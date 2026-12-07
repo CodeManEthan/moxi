@@ -1,7 +1,56 @@
 # Changelog
 
-## 0.1.5 (unreleased)
+## Unreleased
 
+- The scope-leave guard, `launcher.scope-leave`: a turns guard on Claude Code's `Bash`
+  and `PowerShell` and Codex's `Bash` that refuses an agent's `systemd-run --user`
+  outside a `moxi-*.slice`, `systemctl --user start` of a unit not Moxi's, and `ssh` to
+  this machine, saying why and how to keep the work under its memory cap. It reads the
+  call's text, the scripts it hands a shell and the script files it runs, three levels
+  deep; what it can't read runs. It ships off: the new setting `scope_guard.enabled`
+  turns it on.
+- The three cache-timer subscriptions (`launcher.recycle-on-expiry`,
+  `launcher.compact-before-expiry`, `launcher.keep-warm`) no longer set `requires_env`:
+  cache's timer asks about every session it times, and `moxi-launcher-job` decides from
+  the launch log whether the session is a launch's and whether that launch wants the
+  act. No session's environment is read, so the asks run the same on Linux, macOS and
+  Windows, and the `cache-timer` catalog condition no longer needs cache to read session
+  environments: keep-warm and recycle on expiry are offered on Windows too. The launcher
+  still stamps `MOXI_LAUNCHER_REQUEST`, `MOXI_LAUNCHER_KEEP_WARM` and
+  `MOXI_LAUNCHER_RECYCLE_ON_EXPIRY`. The `keep-warm.timer` doctor row loses its `off`
+  case; a null from cache's `asking` now means a cache older than this one.
+- Each expiry and keep-warm ask falls in one class: an act, a block, a fault or a quiet
+  end (`job.ask_class`). It writes its verdict line for an act and a fault at every ask
+  and for a block once when it starts (a lasting block folds into one run and writes
+  nothing more); a quiet end writes nothing. The new setting `asks.quiet_lines` (default
+  off) writes every verdict, for a proof or a diagnosis. An ask logs only warnings and
+  errors.
+- Asks no longer read a failed read as nothing to do: a launch log that exists and will
+  not open ends `unreadable` (only a missing log, or one holding no launch log yet, is
+  `not-launched`); cache installed and not loading, or not installed, at a launch that
+  wants its act ends `cache-unloadable`; an installed turns that cannot answer for a
+  session the log does not hold ends `turns-failed`. An ask exits 1 for a fault, where
+  before a fault with no outcome exited 0.
+
+- `moxi launcher queue add --urgent` marks a job urgent: the pick takes it ahead of
+  every job in its group that is not urgent, while `queue first` ranks still order the
+  jobs inside each group. `--again` copies the mark, and `queue list` and `queue show`
+  say `urgent`.
+- Rotation entries may select a usage account. Queued launches apply only that harness's
+  account home, stamp the account id, use it for room checks, and bracket each run with
+  usage's passive job observation. Launcher config refuses the usage state-home locator
+  in either relaunch environment list, and the doctor reports usage-store agreement.
+  A fork base compares its entry's usage account with its rows, so a base built under one
+  account is not forked under another.
+- Shown times follow the core time settings: the log, the exit log, the past-sessions
+  list, a session's state, holds, the run queue (its page and the fork base's budget
+  notice included), `log --machine` and `log --all-machines`, and a launch's name are in
+  the shown zone and clock, and `--before` reads back what the formatter prints, in either clock.
+- A headless Claude launch with an identity is taken where comms' `HEADLESS` names
+  Claude: it runs `moxi comms claude --headless` in turns' Claude host, with no `-p`, and
+  a continued or forked one passes `--resume <id>` or `--resume <id> --fork-session` to
+  it. With a comms that doesn't name Claude it is refused as before. No code changed:
+  the launcher follows comms' list.
 - The three startup-screen settings, `startup.trust_dialog`, `startup.dev_channels_dialog`
   and `startup.bypass_warning`, are now the launcher's install questions (`QUESTIONS`),
   asked by `moxi install` under the core's rules, suggesting no, in place of the
@@ -63,6 +112,14 @@
   window edge. A harness with no known per-run control still launches and warns.
 - `compaction.enabled = true` restores every harness's own compaction defaults.
   `recycle_on_expiry = compact` is refused while compaction is off.
+- Muse launches now take the compaction setting. Muse has no true off, so with
+  compaction off each launch sets `context_compaction.soft_threshold=0.99` and
+  `context_compaction.hard_threshold=1.0` with `-c`, in both modes, and Muse compacts
+  only at the window's edge. A `config` item, a passed-on `-c` or a passed-on
+  `--context-compaction-soft-threshold` or `--context-compaction-hard-threshold` flag
+  that sets either key is refused while compaction is off (`compaction-off`). A plain catalog's mode table takes
+  `compaction_off` (`args` and `env`) for a harness's per-run control. Grok and
+  Antigravity still launch with the "compaction stays on" warning.
 - Muse, Grok and Antigravity take more per-launch rows, in presets as in flags. Muse's
   `config` (`--config KEY=VALUE`, repeatable) sets one Muse setting for the run; a key
   held or fenced as a posture row when passed on is refused in the row too, in a preset
@@ -138,6 +195,11 @@
   so its trust screen does not hold the session or write a saved trust choice; an
   explicit no-trust choice is refused for that target. Grok's startup probe found only
   its nonblocking, off-by-default data-sharing card, which Moxi leaves unanswered.
+- Interface 6 adds `fork_points(session_ids)`: each fork's parent session id and when the
+  launcher wrote its first launch row (`ForkPoint`), read in one opening of the launch
+  log. A resumed fork is followed back to the launch that made it, so it keeps its first
+  time; an id that is no fork, no launch holds, or whose first launch the log no longer
+  holds answers None.
 - Interface 5 adds `launch_child(name, parent=None, text=None)`: a caller with no
   session of its own launches a child preset, its invocation minted and turns' report
   duty stamped with the target `caller`, and reads its checked report with
@@ -180,8 +242,13 @@
   `MOXI_MEMORY_SUBCONSCIOUS` or `MOXI_MEMORY_SUBCONSCIOUS_ROUTE`, and the `memory` extra
   is gone, since nothing of the launcher needs memory now.
 
-## 0.1.4 (unreleased)
 
+- Every queue terminal, failure, hold, stall and chain notice now goes to comms'
+  configured queue owner while retaining a de-duplicated named copy. Queue add accepts
+  no named recipient when an owner is configured, and otherwise still refuses it.
+- A manual hold writes and attempts an immediate notice and one reminder after the
+  existing stall interval. Queue events and Home's queue block expose owner/copy results;
+  terminal jobs remain retained while their owner notice is unresolved.
 - On Claude Code, a child preset may start `fresh`: a launch of its own into a slot (its
   row's kind reads `child`), on the harness its preset names or its parent's, whose context
   (`none`, the firing `prompt`, or the parent's `recent-turns`) goes ahead of its brief

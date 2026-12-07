@@ -1,7 +1,10 @@
 # Changelog
 
-## 0.1.6 (unreleased)
+## Unreleased
 
+- The push's scan reads every line it judges through repo's shared reader of what a push
+  adds (`read_added`, repo's interface 3), which the push now reaches repo through, and
+  keeps no git reader of its own. What it refuses, allows and advises is unchanged.
 - `moxi loadout push [--json]` commits the loadout folder and pushes its branch to the
   remote `push.remote` (default `origin`), through repo's committer, on demand only.
   Before anything is sent, secrets scans every commit the remote lacks, your own
@@ -72,7 +75,6 @@
   status scoped to a project section or to one item gives none. `/api/status` and
   `/api/view` give them too; a path is marked `path` and a description `redact`.
 
-## 0.1.5 (unreleased)
 
 - `status`'s line for a failed automatic reinstall shows its time in the core's time
   settings (`time.zone`, `time.clock`) through `moxi.times`; `--json` keeps the record's

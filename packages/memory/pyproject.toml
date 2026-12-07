@@ -37,8 +37,10 @@ dependencies = ["moxi>=0.1.13,<0.2", "moxi-turns>=0.2.8,<0.3", "moxi-sessions>=0
 comms = ["moxi-comms>=0.3,<0.4"]
 # Each session's launch kind, which keeps scratch launches out of default search and the
 # start lists, and the child presets memory ships: the subconscious at each prompt of a
-# session that turns it on, and chat recall from the recall tool. memory reaches the
-# launcher only through moxi.modules.load("launcher").
+# session that turns it on, and chat recall from the recall tool. An export keeps a
+# fork's own turns only with the launcher 0.1.5's `fork_points` (interface 6), where each
+# fork began; an older launcher leaves forks out. memory reaches the launcher only
+# through moxi.modules.load("launcher").
 launcher = ["moxi-launcher>=0.1.1,<0.2"]
 # The notes a recall reads, beside past sessions. memory reaches notes only through
 # moxi.modules.load("notes").

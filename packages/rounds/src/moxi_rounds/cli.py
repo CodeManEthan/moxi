@@ -8,6 +8,9 @@
     moxi rounds commission ROUND --repo KEY --branch NAME --builder NAME
                            [--slice ID=TEXT --minutes N]... [--record PTR] [--existing]
                            [--as NAME]
+    moxi rounds brief ROUND STAGE --role build|fix|merge|check [--slices FILE]
+                      [--report FILE] [--base-read PATH]... [--note TEXT] [--out FILE]
+                      [--as NAME]
     moxi rounds claim [ROUND STAGE] [--role ROLE] [--as NAME]
     moxi rounds check [ROUND STAGE] [--step NAME | --full] [--timeout-s N] [--no-wait]
                       [--urgent | --lane NAME] [--as NAME]
@@ -178,6 +181,16 @@ skips, and the brief lines: `defaults.brief`'s, then the repo's own `brief`. The
 tells the lead which standing rulings name the repo in their scope and are cited by no
 row. `next` prints, with a stage whose
 build is open, each ruling recorded since its block that reaches the stage.
+`brief` writes, for a stage's open build, the briefs its workers are handed
+(`briefing`): one per slice of a build, in the order of the `--slices` file, after the
+stage's base brief; one per slice of a fix, the `--slices` file's groups of the
+`--report`'s open findings or one per open finding; one for a merge or a check. Each
+holds the data block, a fixed line naming the round, stage, role, lead and round
+folder, the commission block and the rulings changed since, the role's paragraph, the
+slice list with the brief's own marked (for a check, what `next` prints for the
+verification step), the stop line (not for a check), the repo's `role_brief` lines and
+the `--note`. Each worker's brief is sized as `mark --brief` sizes one, and no file is
+written over.
 `check` runs the repo's declared check for a build at its tip and records the run: in
 the build's worktree, which must be clean with the build's branch checked out, on a
 build that has work, with no shell, stdin closed, no `GIT_` variable, its output in
@@ -217,8 +230,10 @@ nothing would be lost, and with no merge only the scratch folder. Run with no ro
 a build's worktree, it finishes that build. In a repo whose `land` is `queue` it merges
 nothing: it reads the same gates but the target's, the check met by the scoped local
 check, and joins the repo's queue at the tip, printing its position; the repo's lander
-merges it. `--urgent` joins it ahead of every member that is not urgent, and `--leave`
-takes it out of the queue at once.
+merges it. `--urgent` marks the build urgent: it joins ahead of every member that is not
+urgent, now and at every later finish until it lands or is dropped, and a member already
+waiting at the tip is made urgent where it stands. `--leave` takes it out of the queue at
+once.
 `mark ROUND thread:NAME --close` or `--accept-risk`, with `--record` naming where the
 lead wrote why, is the lead's decision on a thread of the design's verification, made
 once the last two verdicts each sent the design back and it was frozen since: no
@@ -493,7 +508,8 @@ def _declare_rule(verbs) -> None:
             "--supersedes it replaces it, and the ITEM revoke:C<n> takes it back. "
             "The ITEM skip:STEP says a step is not done, skip-action:B<n>=ID that "
             "finish does not run one finish action for a stage and treats it as done, "
-            "and flow:NAME moves the round to another flow. credit:B<n> credits to "
+            "skip-precheck:B<n> that the stage's check runs without the pre-check's "
+            "gate, and flow:NAME moves the round to another flow. credit:B<n> credits to "
             "a build what its target gained by a fast-forward. unstage:B<n> takes a "
             "stage out of the plan, and "
             "unafter:B<n>=B<m> takes one stage off what another waits for. "
@@ -517,7 +533,9 @@ def _declare_rule(verbs) -> None:
                              "skip:STEP:B<n> for a step of one stage (docket, "
                              "check, verify-build, a step of your own); "
                              "skip-action:B<n>=ID, the finish action ID that finish "
-                             "does not run for B<n> and treats as done; flow:NAME, "
+                             "does not run for B<n> and treats as done; "
+                             "skip-precheck:B<n>, the stage whose check runs "
+                             "without the pre-check's gate; flow:NAME, "
                              "the flow the round follows from then on; "
                              "credit:B<n>, the head of B<n>'s open build credited "
                              "as its work, for a build unclear because its target "
@@ -1523,6 +1541,10 @@ def _declare_commission(verbs) -> None:
     parser.add_argument("--minutes", metavar="N", action="append", default=[],
                         type=int, dest="minutes",
                         help="how many minutes the --slice before it is given")
+    parser.add_argument("--render-page", metavar="PAGE", action="append", default=[],
+                        dest="render_pages",
+                        help="with no stage: a page the build's shots always take in, "
+                             "<module> or <module>:<route>; repeat it for each page")
     parser.add_argument("--builder", metavar="NAME", required=True,
                         help="who builds it")
     parser.add_argument("--record", metavar="PTR",
@@ -1552,6 +1574,7 @@ def _commission(args, out) -> int:
     made = commissioning.commission(args.round, args.stage, builder=args.builder,
                                     by=_actor(args), repo=args.repo,
                                     branch=args.branch, slices=slices,
+                                    render_pages=args.render_pages,
                                     record=args.record, existing=args.existing)
     for line in made.block.lines:
         print(line, file=out)
@@ -1572,6 +1595,59 @@ def _commission(args, out) -> int:
     _warn_of(made.failed, args.prog, args.verb)
     if made.act_line is not None:
         print(made.act_line, file=out, flush=True)
+    return codes.OK
+
+
+# -- brief -------------------------------------------------------------------------------
+
+def _declare_brief(verbs) -> None:
+    from .settings import BRIEF_ROLES
+
+    said = ("Write the briefs a worker of an open build is handed: one per slice of a "
+            "build or a fix, in order, or one for a merge or a check; for a build, "
+            "the stage's base brief first. Each worker's brief is sized as mark --brief "
+            "sizes one. Prints the paths one a line, in order, the base brief first, "
+            "after 'base: '.")
+    parser = verbs.add_parser("brief", help=said, description=said)
+    parser.add_argument("round", metavar="ROUND",
+                        help="the round's name, <project>/<slug>")
+    parser.add_argument("stage", metavar="STAGE", help="the stage, B<n>, with an open build")
+    parser.add_argument("--role", required=True, choices=list(BRIEF_ROLES),
+                        help="whom the brief is for")
+    parser.add_argument("--slices", metavar="FILE",
+                        help="a build's slices, one a line, in the order they run; for a "
+                             "fix, the groups of the report's open findings, each line "
+                             "starting with their ids, then what they share; without "
+                             "it a fix has one slice per open finding")
+    parser.add_argument("--report", metavar="FILE",
+                        help="for a fix, the check or verification report whose open "
+                             "findings it fixes; for a check, the earlier report a "
+                             "re-check restates")
+    parser.add_argument("--base-read", metavar="PATH", action="append", default=[],
+                        dest="base_reads",
+                        help="for a build, what its stage base brief gives every slice: a "
+                             "file of the round folder, whose text it holds, or a path in "
+                             "the repo, read as it was at the build's base commit; repeat "
+                             "for more")
+    parser.add_argument("--note", metavar="TEXT", help="a lead note, last in the brief")
+    parser.add_argument("--out", metavar="FILE",
+                        help="for a merge or a check, the brief's file in the round folder "
+                             "(a relative path is read from the round folder)")
+    _writes(parser)
+
+
+def _brief(args, out) -> int:
+    from . import briefing
+
+    done = briefing.write(args.round, args.stage, role=args.role, by=_actor(args),
+                             slices=args.slices, report=args.report,
+                             base_reads=args.base_reads, note=args.note, out=args.out)
+    if done.base is not None:
+        print(f"base: {done.base}", file=out)
+    for path in done.briefs:
+        print(path, file=out)
+    for one in done.sized:
+        _warn_of(one.failed, args.prog, args.verb)
     return codes.OK
 
 
@@ -1898,10 +1974,12 @@ def _declare_finish(verbs) -> None:
                              "it did; taken for no other action")
     queued = parser.add_mutually_exclusive_group()
     queued.add_argument("--urgent", action="store_true",
-                        help="in a repo that lands through its queue, join as an urgent "
-                             "member, for a fix to a red target: ahead of every member "
-                             "that is not urgent, and batched even while the queue is "
-                             "paused")
+                        help="in a repo that lands through its queue, mark the build "
+                             "urgent, for a fix to a red target: it joins ahead of every "
+                             "member that is not urgent, and is batched even while the "
+                             "queue is paused, at this join and every later one until it "
+                             "lands or is dropped; a member already waiting at the tip "
+                             "is made urgent where it stands")
     queued.add_argument("--leave", action="store_true",
                         help="in a repo that lands through its queue, take the build "
                              "out of the queue at once")
@@ -2001,8 +2079,11 @@ def _queue_finish(args, name: str, stage: str, out) -> int:
     started = lander.start(joined.repo)
     if joined.moved is not None:
         print(f"left the queue at {joined.moved[:12]}: the branch moved", file=out)
-    how = "already queued" if joined.already else "queued"
+    how = ("made urgent where it waits" if joined.made_urgent
+           else "already queued" if joined.already else "queued")
     urgent = ", urgent" if joined.urgent else ""
+    if joined.urgent and joined.marked and not args.urgent:
+        urgent += " (the build is marked urgent until it lands or is dropped)"
     print(f"{how}: position {joined.position}{urgent}, {joined.name} {joined.stage} at "
           f"{joined.tip[:12]}; the lander merges it, and moxi rounds next names what "
           "becomes of it", file=out)
@@ -2357,13 +2438,15 @@ def _declare_queue(verbs) -> None:
     parser.add_argument("--resume", action="store_true",
                         help="lift the repo's pause, once what paused it is dealt with")
     parser.add_argument("--drop-undelivered", action="store_true",
-                        help="record stale undelivered notices as dropped, without deleting "
-                             "the queue log")
+                        help="resolve every listed undelivered notice as dropped, without "
+                             "deleting the queue log")
     _writes(parser)
 
 
 def _queue(args, out) -> int:
-    from . import lander, queue_file, queue_view, telling
+    import time
+
+    from . import joining, lander, queue_file, queue_view, telling
     from . import settings as own
 
     settings = own.load()
@@ -2389,7 +2472,7 @@ def _queue(args, out) -> int:
         if args.drop_undelivered:
             actor = _actor(args)
             queue = queue_file.read(repo)
-            old = telling.stale(queue)
+            old = telling.unresolved(queue)
             for one in old:
                 queue_file.append(repo, {
                     "event": queue_file.TOLD, "key": one.get("key"), "to": one.get("to"),
@@ -2403,8 +2486,11 @@ def _queue(args, out) -> int:
         for line in queue_view.lines(queue, lander_runs=started is not None
                                      or lander.held(repo),
                                      started=None if started is None else started.how,
+                                     now_s=time.time(),
                                      batches_at_once=own.build_setting(
-                                         settings, repo, "batches_at_once")):
+                                         settings, repo, "batches_at_once"),
+                                     still_urgent=lambda name, stage: joining.still_urgent(
+                                         name, stage, settings=settings)):
             print(line, file=out)
     return codes.OK
 
@@ -2762,7 +2848,8 @@ def _list_questions(args, out) -> int:
 
 #: The function that declares each verb's arguments, in the order `--help` lists them.
 _DECLARE: tuple[Callable, ...] = (_declare_open, _declare_fold, _declare_verdict,
-                                  _declare_commission, _declare_claim, _declare_check,
+                                  _declare_commission, _declare_brief,
+                                  _declare_claim, _declare_check,
                                   _declare_precheck,
                                   _declare_finish, _declare_merge_target, _declare_ask,
                                   _declare_rule,
@@ -2775,6 +2862,7 @@ _DECLARE: tuple[Callable, ...] = (_declare_open, _declare_fold, _declare_verdict
 
 #: Each verb's name -> the function that runs it, as `fn(args, out) -> int`.
 _VERBS: dict[str, Callable] = {"open": _open, "fold": _fold, "verdict": _verdict,
+                               "brief": _brief,
                                "commission": _commission, "claim": _claim,
                                "check": _check,
                                "precheck": _precheck,

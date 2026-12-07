@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.2 (unreleased)
+## Unreleased
 
 - Every pane slots makes can run in a memory-capped job scope of its own, off as shipped.
   Two new settings, `memory.pane_swap_mib` and `memory.pane_max_mib` (MiB, both 0): with
@@ -47,7 +47,6 @@
   number for the launch, false when it took a registered slot (made again when it was
   missing) and for every `respawn`. `to_json()` carries it.
 
-## 0.1.1 (unreleased)
 
 - The registry moves to version 2 at the first change this version makes (a hold, a
   start, a create). An older slots refuses a version 2 registry, so restart every

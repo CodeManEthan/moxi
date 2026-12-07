@@ -1,7 +1,11 @@
 # Changelog
 
-## 0.3.2 (unreleased)
+## Unreleased
 
+- Layer one uses bare `moxi comms` only when the agent shell positively resolves this
+  install. A different or unavailable lookup gets this install's absolute command in
+  POSIX, PowerShell or cmd syntax and a line saying which case it is. Older Claude
+  wrappers keep their generic line, and tools-only sessions keep no shell line.
 - A teller alert can name a heads-up: `api.tell(..., heads_up="<subject>")` (comms API
   interface 6) sends one line to the new `[policy] heads_up_to`, else the queue owner,
   for each named recipient whose delivery reads `held-cold`, `unbound` or `waiting`,
@@ -9,6 +13,24 @@
   once per alert and recipient, under the alert's key plus `heads-up`, is tried again
   as any teller key, and is not sent to the recipient itself or to a name the alert
   reached. `retry_told` sends the heads-up of a send it posts.
+- `moxi comms claude --headless` runs a Claude Code session nobody sits in, which holds
+  its name until its exit rule ends it, as `moxi comms codex --headless` does: the same
+  `--exit WHEN`, `--brief TEXT` or `--brief-file F`, `moxi comms exit-session` and end
+  line. The wrapper binds the name and execs Moxi turns' Claude host
+  (`moxi-turns-claude-host`), which runs each turn as one `claude -p` run on the
+  session, holding a lifeline only the session's adapter holds. The session id is the
+  host's flag; `-- --resume <id>` continues a session and `-- --resume <id>
+  --fork-session` forks one. A resume that names no id, and every line the host would
+  refuse (`-p`, `--bare`, `--worktree`, a `--session-id` after `--`, a `--settings` that
+  turns hooks off, among others), exit 2 before anything starts; a host that isn't
+  installed exits 1. The adapter hands the brief in first and mail after its turn, feeds
+  every turn to the exit watch (one Claude Code starts itself for a background subagent's
+  or monitor's report included), and waits for the work the host lists. A headless
+  session's adapter that dies is not replaced, by the daemon or the listener: the session
+  ends with it, and the listener says so. `HEADLESS` names `claude` and `codex`.
+  It needs the moxi-turns release that ships `moxi-turns-claude-host`.
+- A headless adapter's exit watch, Codex's and Claude's alike, is one shared piece
+  (`headless.HeadlessEnding`); the Codex wrapper's behaviour is unchanged.
 - `store.schema`'s `__all__` is kept one per line in sorted order, between
   `keep-sorted` marks; `tests/test_keep_sorted.py` checks it. Nothing it does changes.
 - `send` and `reply` take `--see PTR`, repeatable (`see` on the agent tools, `api.send`

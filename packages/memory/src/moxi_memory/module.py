@@ -22,7 +22,8 @@ OPTIONAL = {
                 "turns it on, chat recall from the recall tool. Without it neither runs; "
                 "search still works. It also gives each session's launch kind, so "
                 "scratch and fork launches stay out of default search and out of the "
-                "start lists.",
+                "start lists, and where each fork began, so an export holds a fork's own "
+                "turns; without it an export leaves every fork out.",
     "connector": "search_memory and recall in the Claude apps, through the connector's "
                  "MCP host, each hit redacted for a chat. The recall tool also needs the "
                  "launcher, which runs its chat-recall child.",
