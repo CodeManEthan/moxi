@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.2 (unreleased)
+## Unreleased
 
 - `Slot.home_runs_shell` is public and appears in `moxi slots list --json` and `show
   --json`; it says whether the slot's one home pane runs its starting shell or has died.
@@ -27,7 +27,6 @@
   number for the launch, false when it took a registered slot (made again when it was
   missing) and for every `respawn`. `to_json()` carries it.
 
-## 0.1.1 (unreleased)
 
 - The registry moves to version 2 at the first change this version makes (a hold, a
   start, a create). An older slots refuses a version 2 registry, so restart every

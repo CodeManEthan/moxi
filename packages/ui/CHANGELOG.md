@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.9 (unreleased)
+## Unreleased
 
 - The contract check (`ui_component_check`) no longer counts against a component a fetch
   another module's script in the page started while it was placed, such as comms' Home
