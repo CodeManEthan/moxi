@@ -74,11 +74,14 @@ def test_the_set_of_wrappers_that_end_on_a_bind_timeout_is_what_they_do(
 def test_headless_names_the_wrappers_that_take_a_headless_launch():
     """The launcher lifts its refusal of a headless launch with an identity for the
     harnesses `HEADLESS` names, so it names only a wrapper that takes the flags."""
-    from moxi_comms.adapters import codex_wrapper
+    from moxi_comms.adapters import codex_wrapper, session
 
-    assert api.HEADLESS == frozenset({"codex"})
+    assert api.HEADLESS == frozenset({"claude", "codex"})
     assert isinstance(api.HEADLESS, frozenset)
     args = codex_wrapper.build_parser().parse_args(
+        ["--name", "w", "--headless", "--exit", "after=2h", "--brief", "go"])
+    assert (args.headless, args.exit, args.brief) == (True, ["after=2h"], "go")
+    args = session.build_parser().parse_args(
         ["--name", "w", "--headless", "--exit", "after=2h", "--brief", "go"])
     assert (args.headless, args.exit, args.brief) == (True, ["after=2h"], "go")
 

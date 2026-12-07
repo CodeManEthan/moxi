@@ -4,14 +4,14 @@ INTERFACES = frozenset({1})
 API = "moxi_cache.api"
 CLI = "moxi_cache.cli:main"
 SUMMARY = "Know when a session's prompt cache goes cold, and act before it does."
-OPTIONAL = {"ui": "The cache panel and its chip in the browser UI shell."}
+OPTIONAL = {"ui": "The cache panel and its chip in the browser UI shell.",
+            "turns": "Clocks for the sessions turns hosts, which claude agents does not "
+                     "list."}
 GATED = {}
 INTERNAL_ENV = {}
 SETTINGS = "settings.toml"
 SETUP = None
 SEGMENT = "moxi_cache.segment"
-# Its doctor rows: what `moxi doctor` adds for cache.
-DOCTOR = "moxi_cache.doctor:rows"
 #: The watcher, which `moxi install cache` writes as a unit through the core's writer.
 #: `stop = "process"`: a stop or restart ends the watcher alone, never the asks it started,
 #: which run detached and outlive it.

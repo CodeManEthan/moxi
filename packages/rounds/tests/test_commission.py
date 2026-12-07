@@ -95,6 +95,48 @@ def test_a_commission_cuts_the_branch_from_the_target_and_records_the_build(
     assert f"commissioned for coder   build {event['build']}" in said
 
 
+def test_a_commission_records_the_shipped_render_settings_with_no_command(repo, opened):
+    path = opened()
+
+    assert run(ROUND, "B1", "--builder", "coder") == 0
+
+    [event] = events(path, "build.commissioned")
+    assert event["render"] == {
+        "enabled": True,
+        "paths": ["*.html", "*.css", "*.scss", "*.tsx", "*.jsx", "*.vue", "*.svelte"],
+        "widths": [390, 1280, 1440, 1920], "dark_widths": [1280], "pages": [],
+        "max_pages": 6, "command_set": False}
+    assert set(event["render"]) == {*commissioning.RECORDED_RENDER, "command_set"}
+
+
+def test_a_commission_records_the_repos_render_table_and_a_later_edit_leaves_it(
+        repo, opened, write_config):
+    path = opened()
+    other = opened(OTHER, stages=(("B1", "more"),))
+    config = write_config("""\
+        [defaults.render]
+        widths = [390]
+
+        [projects.PROJ-A.render]
+        enabled = false
+        pages = ["rounds"]
+        timeout_s = 60
+        brief = ["Look at the band."]
+    """)
+
+    assert run(ROUND, "B1", "--builder", "coder") == 0
+    config.write_text("[projects.proj-a.render]\nmax_pages = 2\n", encoding="utf-8")
+    assert run(OTHER, "B1", "--builder", "coder") == 0
+
+    [first] = (one["render"] for one in events(path, "build.commissioned"))
+    [second] = (one["render"] for one in events(other, "build.commissioned"))
+    assert first == {"enabled": False, "paths": first["paths"], "widths": [390],
+                     "dark_widths": [1280], "pages": ["rounds"], "max_pages": 6,
+                     "command_set": False}
+    assert (second["enabled"], second["widths"], second["pages"], second["max_pages"]) == (
+        True, [390, 1280, 1440, 1920], [], 2)
+
+
 def test_each_dir_carries_a_marker_naming_the_build(repo, opened):
     path = opened()
 
@@ -832,6 +874,11 @@ def test_a_rerun_of_a_stopped_declaring_commission_declares_one_stage(
      "given twice"),
     ({"repo": "proj-a", "branch": "work", "slices": [("1a", " ", 5)]}, "says nothing"),
     ({"repo": "proj-a", "branch": "work", "slices": [("1a", "x", 0)]}, "whole number"),
+    ({"stage_id": "B1", "render_pages": ["rounds"]}, "--render-page declare a stage"),
+    ({"repo": "proj-a", "branch": "work", "render_pages": ["two words"]},
+     "is not <module> or <module>:<route>"),
+    ({"repo": "proj-a", "branch": "work", "render_pages": ["rounds", "rounds"]},
+     "the render page rounds is given twice"),
 ])
 def test_a_form_that_mixes_or_lacks_what_declaring_needs_is_bad_arguments(
         repo, opened, given, said):
@@ -842,6 +889,38 @@ def test_a_form_that_mixes_or_lacks_what_declaring_needs_is_bad_arguments(
         commissioning.commission(ROUND, builder="coder", by="planner", **given)
 
     assert said in caught.value.reason
+    assert path.read_bytes() == before
+
+
+def test_a_stage_declared_at_commission_keeps_the_render_pages_given(repo, opened):
+    path = opened(stages=())
+
+    assert run(ROUND, "--repo", "proj-a", "--branch", "work", "--builder", "coder",
+               "--render-page", "rounds", "--render-page", "rounds:proj-a/a-round") == 0
+
+    [declared] = events(path, "stage.declared")
+    assert declared["render_pages"] == ["rounds", "rounds:proj-a/a-round"]
+    [stage] = states.fold(log.read(path)).stages
+    assert stage.render_pages == ("rounds", "rounds:proj-a/a-round")
+
+
+def test_a_stage_declared_at_commission_with_no_page_records_none(repo, opened):
+    path = opened(stages=())
+
+    declare(repo="proj-a", branch="work")
+
+    [declared] = events(path, "stage.declared")
+    assert "render_pages" not in declared
+    assert states.fold(log.read(path)).stages[0].render_pages == ()
+
+
+def test_the_render_page_flag_is_refused_with_a_stage_of_the_plan(repo, opened, capsys):
+    path = opened()
+    before = path.read_bytes()
+
+    assert run(ROUND, "B1", "--builder", "coder", "--render-page", "rounds") == 2
+
+    assert "--render-page declare a stage of their own" in capsys.readouterr().err
     assert path.read_bytes() == before
 
 

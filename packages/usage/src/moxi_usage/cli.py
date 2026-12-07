@@ -2,8 +2,8 @@
 
     moxi usage prices [MODEL] [--provider P] [--json]
     moxi usage prices update [--dry-run] [--revert] [--json]
-    moxi usage limits [--harness H] [--no-pull] [--json]
-    moxi usage room HARNESS [--mark WINDOW=PERCENT]... [--pace WINDOW=PACE]...
+    moxi usage limits [--harness H] [--usage-account ID] [--no-pull] [--json]
+    moxi usage room HARNESS [--usage-account ID] [--mark WINDOW=PERCENT]... [--pace WINDOW=PACE]...
         [--wrap WINDOW=PERCENT]... [--when-unknown wait|go] [--no-pull] [--json]
     moxi usage context SESSION [--harness H] [--agent ID] [--json]
     moxi usage restart-point [SESSION [--agent ID] [--harness H]] [--json]
@@ -128,6 +128,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi usage") -> int:
                               "readings kept in the last days.")
     limits.add_argument("--harness", choices=harnesses.LIMITS,
                         help="only this harness's windows")
+    limits.add_argument("--usage-account", help="only this stable usage-account id")
     limits.add_argument("--no-pull", dest="pull", action="store_false",
                         help="never ask Codex for a new reading, even when the newest is "
                              "stale")
@@ -332,10 +333,14 @@ def _limits(args: argparse.Namespace, prog: str, *, now: float | None = None) ->
     from . import limits
 
     try:
-        result = limits.limits(harness=args.harness, now=now, pull=args.pull)
+        result = limits.limits(harness=args.harness, now=now, pull=args.pull,
+                               usage_account=args.usage_account)
     except StoreTooNew as exc:
         print(f"{prog} limits: {exc}", file=sys.stderr)
         return exc.exit_code
+    except ValueError as exc:
+        print(f"{prog} limits: {exc}", file=sys.stderr)
+        return codes.USAGE
     if args.json:
         print(json.dumps(result.as_dict(), indent=2))
         return codes.OK
@@ -350,9 +355,13 @@ def limits_lines(result: Any) -> list[str]:
     from moxi_sessions.api import UNKNOWN
 
     lines = []
-    for harness in dict.fromkeys(row.harness for row in result.rows):
-        rows = result.of(harness)
-        cells = [f"{harness:<7}"] + [_cell(row, result.now) for row in rows]
+    groups = dict.fromkeys((row.usage_account_id, row.harness) for row in result.rows)
+    for account_id, harness in groups:
+        rows = [row for row in result.rows
+                if row.harness == harness and row.usage_account_id == account_id]
+        name = (harness if account_id == harness
+                else rows[0].usage_account_name or account_id or harness)
+        cells = [f"{name:<7}"] + [_cell(row, result.now) for row in rows]
         line = "   ".join(cells)
         ages = [row.age_s for row in rows if row.age_s is not UNKNOWN]
         if ages:
@@ -422,6 +431,7 @@ def _room_parser(verbs: Any) -> None:
                     "Exits 0 when it has room, 1 when it does not, and 2 when the "
                     "rule's shape is refused.")
     room.add_argument("harness", metavar="HARNESS", help="the harness to ask")
+    room.add_argument("--usage-account", help="the stable usage-account id to ask")
     room.add_argument("--mark", action=_OrderedMarks, dest="ordered", default=None,
                       metavar="WINDOW=PERCENT",
                       help="a percent mark; repeat for more than one, in order")
@@ -450,12 +460,16 @@ def _room(args: argparse.Namespace, prog: str) -> int:
             print(problem, file=sys.stderr)
         return codes.USAGE
     try:
-        answer = room(args.harness, mapping, pull=args.pull)
+        answer = room(args.harness, mapping, pull=args.pull,
+                      usage_account=args.usage_account)
     except StoreTooNew as exc:
         print(f"{prog} room: {exc}", file=sys.stderr)
         return exc.exit_code
     except RuleError as exc:
         print(exc, file=sys.stderr)
+        return codes.USAGE
+    except ValueError as exc:
+        print(f"{prog} room: {exc}", file=sys.stderr)
         return codes.USAGE
     if args.json:
         print(json.dumps(answer.as_dict(), indent=2))

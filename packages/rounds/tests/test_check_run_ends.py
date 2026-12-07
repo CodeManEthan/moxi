@@ -16,13 +16,13 @@ import textwrap
 from pathlib import Path
 
 import pytest
-from moxi import proc
+from moxi import config, proc
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 from test_check import ROUND, build, declare, ran, repo  # noqa: F401 -- fixtures
 from test_check_slots import hold
 
-from moxi_rounds import check_line, checking
-from moxi_rounds.errors import Refused
+from moxi_rounds import check_line, checking, settings
+from moxi_rounds.errors import Refused, RoundsError
 
 POSIX = pytest.mark.skipif(sys.platform == "win32",
                            reason="POSIX signals, sessions and environments")
@@ -369,6 +369,52 @@ def test_a_run_alone_records_its_place_and_no_reading(build, declare):
     assert "available_mib" not in event and "need_mib" not in event
 
 
+def test_a_capped_run_records_its_figure(build, declare, config_file):
+    path, _tree, _made = build
+    config.set_value("moxi", "memory_cap.checks", value=True, by="test")
+    declare(PASS)
+    config_file.write_text(config_file.read_text(encoding="utf-8").replace(
+        " }\n", ", memory_mib = 128 }\n"), encoding="utf-8")
+
+    assert checking.check(ROUND, "B1", by="coder").passed
+
+    [event] = ran(path)
+    assert event["cap_mib"] == 128
+    assert "cap_end" not in event
+
+
+@POSIX
+def test_a_check_a_watch_ends_for_memory_records_the_memory_end(build, declare,
+                                                                 config_file):
+    path, _tree, _made = build
+    config.set_value("moxi", "memory_cap.checks", value=True, by="test")
+    assert proc.cap_plan(proc.Cap(128)).backend == "watch"
+    declare("import time\nheld = b'x' * (512 << 20)\ntime.sleep(60)\n", timeout_s=60)
+    config_file.write_text(config_file.read_text(encoding="utf-8").replace(
+        " }\n", ", memory_mib = 128 }\n"), encoding="utf-8")
+
+    assert not checking.check(ROUND, "B1", by="coder").passed
+
+    [event] = ran(path)
+    assert event["exit_code"] < 0
+    assert (event["cap_mib"], event["cap_end"]) == (128, "memory")
+
+
+def test_a_required_check_with_no_memory_figure_refuses_before_the_lock(
+        build, declare):
+    path, _tree, _made = build
+    declare(PASS)
+    read = settings.load()
+    config.set_value("moxi", "memory_cap.required", value=True, by="test")
+
+    with pytest.raises(RoundsError, match="declares no memory_mib"):
+        checking.check(ROUND, "B1", by="coder", settings=read)
+
+    assert ran(path) == []
+    assert not holder_path().exists()
+    assert check_line.tickets(checking.lock_file()) == []
+
+
 def test_a_run_beside_another_records_its_place_the_reading_and_the_need(
         build, two_places, holder):
     path, _tree, _made = build
@@ -474,3 +520,70 @@ def test_no_wait_short_of_memory_is_refused_with_the_reading_and_the_need(
     assert unmet.reason.endswith("held by proj-a/one B1 for 0 min; 0 waiting; "
                                  "0.1G available, 0.2G needed")
     assert ran(path) == []
+
+
+# -- the test workers a check declares ---------------------------------------------------
+
+#: A check that runs nothing, its words holding `{workers}` and `{memory_mib}`.
+WORKERS_WORDS = [PY, "-c", "pass", "-n", "{workers}", "{memory_mib}"]
+
+
+def workers_config(write_config, *, workers: str, lock_lines: str = "") -> None:
+    """Make `proj-a` a queue project whose check and scoped check run `WORKERS_WORDS`,
+    with `workers` in its check table, and `[check_lock]` holding `lock_lines`."""
+    command = shlex.join(WORKERS_WORDS)
+    write_config(f"[check_lock]\n{lock_lines}\n\n[projects.proj-a]\nland = \"queue\"\n"
+                 f"check = {{ command = {json.dumps(command)}, "
+                 f"scoped = {json.dumps(command + ' {base}')}{workers} }}\n")
+
+
+@pytest.fixture
+def seen(monkeypatch):
+    """The fields of every ticket and holder record written: `(tickets, holders)`."""
+    tickets: list[dict] = []
+    holders: list[dict] = []
+    original_take, original_write = check_line.take, check_line.write_holder
+
+    def take(lock_path, fields):
+        tickets.append(dict(fields))
+        return original_take(lock_path, fields)
+
+    def write_holder(lock_path, fields):
+        holders.append(dict(fields))
+        return original_write(lock_path, fields)
+
+    monkeypatch.setattr(check_line, "take", take)
+    monkeypatch.setattr(check_line, "write_holder", write_holder)
+    return tickets, holders
+
+
+@pytest.mark.parametrize("lock_lines", [
+    "",
+    "at_once = 2\nneed_mib = 4096\nreserve_growth = true\nby_package = true",
+], ids=["the check lock at its defaults", "the check lock admitting by memory"])
+@pytest.mark.parametrize("full", [False, True], ids=["scoped", "full"])
+def test_workers_fills_its_command_and_is_carried_in_ticket_holder_and_record(
+        full, lock_lines, build, write_config, seen):
+    path, _tree, _made = build
+    workers_config(write_config, workers=", workers = 3", lock_lines=lock_lines)
+    tickets, holders = seen
+
+    assert checking.check(ROUND, "B1", by="coder", full=full).passed
+
+    [event] = ran(path)
+    assert event["argv"][3:6] == ["-n", "3", "{memory_mib}"]
+    assert len(event["argv"]) == (6 if full else 7)
+    assert (tickets[0]["workers"], holders[0]["workers"], event["workers"]) == (3, 3, 3)
+
+
+def test_an_undeclared_run_leaves_workers_as_written_and_records_none(
+        build, write_config, seen):
+    path, _tree, _made = build
+    workers_config(write_config, workers="")
+    tickets, holders = seen
+
+    assert checking.check(ROUND, "B1", by="coder").passed
+
+    [event] = ran(path)
+    assert event["argv"][3:6] == ["-n", "{workers}", "{memory_mib}"]
+    assert all("workers" not in one for one in [*tickets, *holders, event])

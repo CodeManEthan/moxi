@@ -14,9 +14,7 @@ from playwright.sync_api import expect
 import page_kit
 from page_kit import put, record
 
-pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
-              pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                 reason="cache runs on Linux only")]
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
 
 A = "aaaaaaaa-1111-4111-8111-111111111111"
 B = "bbbbbbbb-2222-4222-8222-222222222222"

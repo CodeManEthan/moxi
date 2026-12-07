@@ -8,7 +8,7 @@ import json
 import pytest
 
 from moxi import cli
-from moxi.config import COMMON_MAX, DEFAULT, FILE, Schema
+from moxi.config import COMMON_MAX, DEFAULT, FILE, ConfigError, Schema
 from moxi.paths import Layout
 
 from moxi_launcher import settings
@@ -34,6 +34,7 @@ DEFAULTS = {
     "wake_guard.enabled": True,
     "keep_warm.subagent_cap": 3,
     "keep_warm.director_cap": 10,
+    "asks.quiet_lines": False,
     "name.template": "<date>-<time>-<project>-<agent>",
     "name.templates": {},
     "page.launch_wait_s": 600,
@@ -43,6 +44,7 @@ DEFAULTS = {
     "declare.rules": [],
     "declare.new_name": "note",
     "declare_guard.enabled": False,
+    "scope_guard.enabled": False,
     "queue.enabled": False,
     "queue.on_switch_off": "wrap",
     "queue.stall_notice_minutes": 60,
@@ -104,6 +106,18 @@ def test_a_key_set_in_the_file_wins():
     assert current["first.wait_s"] == 120
 
 
+@pytest.mark.parametrize("key", ["pass_env", "director_pass_env"])
+def test_relaunch_cannot_pass_the_usage_store_locator(key):
+    text = f'[relaunch]\n{key} = ["MOXI_USAGE_STATE_HOME"]\n'
+    with pytest.raises(ConfigError, match="canonical store"):
+        settings.check(text)
+    path = Layout("launcher").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(ConfigError, match="canonical store"):
+        settings.current()
+
+
 # -- page fields: how the settings page shows each key --------------------------------------
 
 #: The keys the settings page shows before More, in schema order.
@@ -119,8 +133,9 @@ GROUPS = {
                  "relaunch.notice_retry_s", "wake_guard.enabled"],
     "Keep warm": ["keep_warm.subagent_cap", "keep_warm.director_cap",
                   "keep_warm.subagent_texts", "keep_warm.director_texts",
-                  "keep_warm.directing_texts"],
+                  "keep_warm.directing_texts", "asks.quiet_lines"],
     "Declare": ["declare.rules", "declare.new_name", "declare_guard.enabled"],
+    "Memory cap": ["scope_guard.enabled"],
     "Queue": ["queue.enabled", "queue.on_switch_off", "queue.stall_notice_minutes",
               "queue.keep_days", "queue.commands_max", "queue.command_wall_clock_s",
               "queue.wall_clock_cutoffs", "queue.context_handoffs",
@@ -202,13 +217,14 @@ def test_show_json_gives_each_wait_and_count_its_unit(capsys):
             assert key["unit"] is None, name
 
 
-def test_show_json_marks_the_eight_changes_that_can_hurt(capsys):
+def test_show_json_marks_the_nine_changes_that_can_hurt(capsys):
     keys = show_json(capsys)
     hurts = {name: key["hurts"] for name, key in keys.items() if key["hurts"]}
     assert set(hurts) == {"startup.trust_dialog", "startup.dev_channels_dialog",
                           "startup.bypass_warning", "relaunch.pass_env",
                           "relaunch.director_pass_env", "wake_guard.enabled",
-                          "declare_guard.enabled", "queue.enabled"}
+                          "declare_guard.enabled", "scope_guard.enabled",
+                          "queue.enabled"}
     assert hurts["queue.enabled"]["when"] == "on"
     trust = hurts["startup.trust_dialog"]
     assert (trust["when"], trust["stays"]) == ("on", True)
@@ -224,6 +240,8 @@ def test_show_json_marks_the_eight_changes_that_can_hurt(capsys):
     assert hurts["wake_guard.enabled"]["when"] == "off"
     assert hurts["declare_guard.enabled"]["when"] == "on"
     assert "moxi launcher declare" in hurts["declare_guard.enabled"]["confirm"]
+    assert hurts["scope_guard.enabled"]["when"] == "on"
+    assert "ssh to this machine" in hurts["scope_guard.enabled"]["confirm"]
     assert all(hurt["confirm"] for hurt in hurts.values())
 
 

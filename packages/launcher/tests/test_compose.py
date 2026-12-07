@@ -214,6 +214,29 @@ def test_a_headless_claude_launch_with_an_identity_runs_the_wrapper_where_comms_
     assert "-p" not in got.argv and first_mod.on_argv(got.argv)
 
 
+FORKED = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+
+
+@pytest.mark.parametrize("fields, passthrough", [
+    ({"resume": True}, ["--resume", SID]),
+    ({"fork_of": FORKED}, ["--resume", FORKED, "--fork-session"]),
+], ids=["continued", "forked"])
+def test_a_continued_or_forked_headless_claude_launch_passes_its_resume_to_the_wrapper(
+        fields, passthrough):
+    values = claude_values(identity="planner", target="headless")
+    got = claude.compose(values, ctx(modules=frozenset({"comms"}), comms_headless=True,
+                                     brief="b", **fields))
+    assert got.mode == "print"
+    at = got.argv.index("--")
+    wrapper, tail = list(got.argv[:at]), list(got.argv[at + 1:])
+    assert wrapper[wrapper.index("--session-id") + 1] == SID, \
+        "the wrapper names the session; comms puts the id on turns' host"
+    assert tail[:len(passthrough)] == passthrough
+    assert "--session-id" not in tail
+    assert not {"-p", "--print", "--output-format", "--input-format"} & set(got.argv), \
+        "nothing turns' Claude host owns"
+
+
 @pytest.mark.parametrize("target", ["terminal", "slot"])
 def test_claude_is_interactive_in_this_terminal_and_a_slot(target):
     assert claude.compose(claude_values(target=target), ctx()).mode == "interactive"
@@ -282,7 +305,7 @@ def test_the_codex_window_reader_prefers_the_maximum_and_falls_back(tmp_path):
     assert codex.context_window(None, env) is None
 
 
-@pytest.mark.parametrize("harness", ["antigravity", "grok", "muse"])
+@pytest.mark.parametrize("harness", ["antigravity", "grok"])
 def test_compaction_off_warns_when_a_harness_has_no_known_per_run_control(harness):
     got = compose.compose({"harness": harness, "cwd": "/work"},
                           ctx(session_id=None, compaction_enabled=False))
@@ -324,7 +347,7 @@ def test_compaction_on_keeps_each_harness_existing_composition(harness, tmp_path
     assert got.settings_file is None
     assert claude.DISABLE_AUTO_COMPACT_ENV not in got.env
     assert not [word for word in got.argv if "compact_token_limit" in word
-                or "model_context_window" in word]
+                or "model_context_window" in word or "context_compaction" in word]
     assert not [warning for warning in got.warnings if "compaction" in warning]
 
 
