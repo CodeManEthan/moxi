@@ -812,3 +812,13 @@ def test_moxi_config_rounds_check_refuses_a_default_brief_line_by_its_key(write_
     assert cli.main(["config", "rounds", "check"]) == 1
     err = capsys.readouterr().err
     assert str(path) in err and "key 'defaults.brief'" in err
+
+
+def test_a_legacy_drift_ignore_is_warned_by_the_config_check_and_never_refused(capsys):
+    assert settings.check_text(project('drift_ignore = ["docs/ledger.tsv"]')) is None
+    assert capsys.readouterr().err.splitlines() == [
+        "warning: [projects.proj-a] sets drift_ignore, which is read as more globs of "
+        "bookkeeping.paths; fix: move its globs to bookkeeping.paths and remove "
+        "drift_ignore"]
+    assert settings.check_text(project('bookkeeping = { paths = ["docs/*"] }')) is None
+    assert capsys.readouterr().err == ""

@@ -768,8 +768,8 @@ the fix changes nothing a command, hook or page reads, decides, writes, refuses 
 accepts; without it, and for a `blocker` or `major`, the mark is refused and the fix
 gets a re-check of its diff. The build's `verify-build` step is done once its newest
 report is `publishable` and every commit since the head it read is named by a mark or
-is a merge of the target that the drift rule below accepts, the paths on the repo's
-`drift_ignore` list left out. Otherwise `next` says a re-check is owed, with the range
+is a merge of the target that the drift rule below accepts, the project's bookkeeping
+files and generated files left out. Otherwise `next` says a re-check is owed, with the range
 it reads, at the step's re-check tier.
 
 A report step of your own (`does = "report"` in the flow) takes a report of `kind =
@@ -884,15 +884,22 @@ any folder, one with a `/` the whole path. The target merged into the branch aft
 verdict needs no re-check when the branch gained nothing else since and the merge
 changes no path of the build and no shared path.
 
-A path on the repo's `drift_ignore` list, or matched by its `generated_files.paths`
-(see Generated files), matched as a `shared_paths` glob is, counts in
-none of this, a lockfile included: a change to it on the target owes no re-check, and a
-merge of the target that changes it counts as verified for the build's reports, whatever
-the merge wrote there. The check on the merged tree is the net for a clash in such a
-path. The line counts the paths on the list it left out, the ones that would otherwise
-have counted (a build path the target also changed, a shared path the target changed, or
-a build or shared path the merge changed), after the shared ones: `...; 0 paths meet, 1 ignored path changed`. The board's drift section
-names them on its `Ignored:` row, and `show --json` in the drift's `ignored`.
+A project's bookkeeping file (its `bookkeeping` table, see Config) and a path its
+`generated_files.paths` matches (see Generated files), each glob matched as a
+`shared_paths` glob is, count in none of this, a lockfile included: a change to it on
+the target owes no re-check by the count, and a merge of the target that changes it
+counts as verified for the build's reports, whatever the merge wrote there. A path the
+table's `version_only` names is a bookkeeping file only on a side whose diff of it
+changes nothing but `version = "..."` lines: the target's change for the shared and
+meeting tests, the build's for the meeting test, and the commits since the verdict for
+a merge of the target; a path both sides changed is left out when either side's diff
+leaves it out. `checked_lockfiles` is the carry's and does not enter here. The check on
+the merged tree is the net for a clash in such a path. The line counts the paths it left
+out, the ones that would otherwise have counted (a build path the target also changed, a
+shared path the target changed, or a build or shared path the merge changed), after the
+shared ones: `...; 0 paths meet, 1 ignored path changed`. The board's drift section
+names them on its `Ignored:` row, and `show --json` in the drift's `ignored`, with the
+bookkeeping files both sides changed in its `bookkeeping_meeting`.
 
 **The trial merge.** In a queue project whose `drift_merge` is `"on_conflict"` (see
 Config), a re-check owed at a tip that holds no merge of the target since the verdict
@@ -903,9 +910,22 @@ lander's checkout of it has them. When that merge is clean, or every path it con
 on is one `generated_files.paths` matches, no re-check is owed and the build joins the
 queue at its unmerged tip: the lander's candidate merges the target and its CI runs on
 the result, and a conflict there ejects the member as before. A conflict on any other
-path, one on the `drift_ignore` list included, and a trial git gave no answer for (a
+path, a bookkeeping file included, and a trial git gave no answer for (a
 git older than 2.40, which lacks `--attr-source`, or a run that failed) owe the merge
-and the re-check as before. The line says what the trial read: `...; trial merge clean:
+and the re-check as before.
+
+Bookkeeping files leave the count, never the conflict check. In any queue project,
+whatever its `drift_merge`, where the count owes nothing but both sides changed a
+bookkeeping file, at a tip that holds no merge of the target since the verdict, the same
+trial is read: clean, or conflicting only on generated files, owes nothing; a conflict
+on any other path owes the merge and the re-check, its line naming the bookkeeping files
+(`...; re-check owed: the target changed 1 bookkeeping file the build changes
+(README.md); trial merge conflicts on 1 path (README.md)`), as does a trial not read. A
+union merge can still leave a CHANGELOG with two `## Unreleased` headings where both
+sides changed lines around one; the trial reads that as clean, and the repo's own check
+of the merged tree, in the carry or the candidate's CI, is what catches it. A project
+that lands by finish reads no trial: its finish merges the branch and refuses a merge
+that conflicts. The line says what the trial read: `...; trial merge clean:
 left to the lander`, `trial merge: only generated files conflict`, `trial merge
 conflicts on 2 paths` or `trial merge not read`, with when git answered; `show --json`
 gives it in the drift's `trial` (`state`, `tree`, `paths`, `why`, `at`).
@@ -914,7 +934,7 @@ gives it in the drift's `trial` (`state`, `tree`, `paths`, `why`, `at`).
 each time they read the gate, once for each tip and target, and keep git's answer in
 `trial.jsonl` in rounds' cache folder. `show`, the rounds listing, the page, the
 lander and `queue_work` read only what is kept, `trial not read yet` when nothing is,
-and never run it. A
+which owes the re-check, and never run it. A
 kept answer holds git's conflicted paths, and which of them are generated is read
 against the settings as they are then. The trial writes no ref: only objects nothing
 reaches, which git's gc prunes.
@@ -1368,8 +1388,8 @@ fast-forwarded there with no new CI run, when main's change holds no shared path
 batch and main change no path in common, git merges it and the check of the merge
 passes. Each side's bookkeeping files (the project's `bookkeeping` table, see Config)
 and each lockfile its `checked_lockfiles` names leave both tests first; the check of
-the merge reads them. Shared paths are the drift globs (`drift_ignore` does not apply)
-and the path of every workflow `ci` names. No reach runs: two changes to different
+the merge reads them. Shared paths are the drift globs and the path of every workflow
+`ci` names. No reach runs: two changes to different
 files of one package are carried, and the check tests that package. The merges are
 git's own, on `<batch branch>-carry`; in a repo with `generated_files`, a merge whose
 every conflict is a generated file is rebuilt as the candidate's build rebuilds it, and
@@ -1770,8 +1790,8 @@ conflicted merge, the lander's ejection and its message after a landing) names i
 **What never rebuilds.** finish's own merge action lands with no CI run of its own, in
 whichever checkout has the target checked out, often your own, so it never rebuilds: a
 conflict there is refused as before, pointing at `moxi rounds merge-target`. Nor does a
-hand `git merge`. Drift leaves out every path `paths` matches, as it leaves out
-`drift_ignore`'s: two builds that change different sources of one page meet on its
+hand `git merge`. Drift leaves out every path `paths` matches, as it leaves out a
+bookkeeping file: two builds that change different sources of one page meet on its
 outputs alone, which a merge rebuilds, and owe no re-check for that.
 
 ## Dropping a round
@@ -2266,21 +2286,20 @@ and nothing in this version reads them. The `[sweep]` table is this machine's an
 beside the common lockfiles: a change to one on the target owes a build a re-check.
 A carry reads the same globs, and also the path of every workflow the project's `ci`
 names, which counts as shared for the carry without being listed in `shared_paths`.
-`drift_ignore` does not apply to a carry, so a lockfile on that list still blocks one.
 A queue project's `drift_merge` says when a re-check owed for drift merges the target:
 `"always"`, the default, or `"on_conflict"`, only when a trial merge of the tip and the
 target conflicts on a path that is not generated (see the trial merge, under the drift
 rule above). The config check refuses `"on_conflict"` in a project whose `land` is not
 `"queue"`, since only a queue's candidate runs CI on the merged tree.
-A project's `drift_ignore` lists globs of paths the drift rule leaves out, such as a
-ledger every build appends to: `drift_ignore = ["docs/ledger.tsv"]`. A path on the
-list wins over the lockfiles and `shared_paths` for the drift gate. Each entry is relative to the repo's
-root, written with `/`; one that is empty, holds a backslash, starts with `/` or `./`,
-or would match every path is refused.
+A project's `drift_ignore` is a legacy key, from before the `bookkeeping` table: its
+globs are read as more globs of `bookkeeping.paths`, in every gate that reads the table.
+No command refuses it; `moxi config rounds check` and `moxi doctor rounds` warn about
+each project that sets it, with the fix: move its globs to `bookkeeping.paths` and
+remove it. Its entries are held to the rules of `bookkeeping.paths`.
 
 A project's `generated_files` names the files a merge rebuilds instead of conflicting
 on them (see Generated files): `paths`, globs of the paths its commands write, held to
-`drift_ignore`'s rules and matched as its globs are; `commands`, command lines run in
+the rules of `bookkeeping.paths` and matched as its globs are; `commands`, command lines run in
 order in the merge's checkout, each split as a check's command is and run with no shell,
 its first word found on `PATH` (so `npm` finds `npm.cmd` on Windows); and `timeout_s`,
 the seconds all of them together may run, 300 by default. It has no `defaults` entry,
@@ -2296,10 +2315,13 @@ generated_files = { paths = ["packages/*/dist/*", "build-stamp.txt"], commands =
 A project's `bookkeeping` table names its bookkeeping files: files nearly every build
 touches, such as a package's CHANGELOG or README, a renames list, a build stamp or an
 allow file, which the lander's carry leaves out when it counts the paths a batch and
-main's change share. It has no `defaults` entry; every key is a list and defaults to
-empty, so with no table, or an empty one, the carry counts every path as it would
-without it. `paths` holds globs of such files, held to `drift_ignore`'s rules and
-matched as its globs are. `version_only` holds repo-relative paths, each bookkeeping on
+main's change share, and the drift gate when it counts the paths a build and its
+target's move share (see Verifying a build; where both change one, a queue
+project still reads the trial merge). It has no `defaults` entry; every key is a list
+and defaults to empty, so with no table, or an empty one, every gate counts every path
+as it would without it. `paths` holds globs of such files, relative to the repo's root
+and written with `/`, matched as `shared_paths` globs are; an entry that is empty, holds
+a backslash, starts with `/` or `./`, or would match every path is refused. `version_only` holds repo-relative paths, each bookkeeping on
 one side of a change only when that side's diff of it adds or removes nothing but
 `version = "..."` lines: the form of a TOML lockfile (uv, Cargo, poetry) when a release
 bumps member versions. It never matches `package-lock.json`'s JSON, so naming that file
@@ -3285,7 +3307,7 @@ holds either way.
 
 | Row | Says |
 |---|---|
-| `git` | fails when git is missing, won't say its version, or is older than 2.17; warns when it is older than 2.40 while a project sets `drift_merge = "on_conflict"`, naming each such project, since that git reads no trial merge |
+| `git` | fails when git is missing, won't say its version, or is older than 2.17; warns when it is older than 2.40 while a project sets `drift_merge = "on_conflict"`, or a queue project lists bookkeeping files, naming each such project, since that git reads no trial merge |
 | `rounds folders` | warns for each project whose rounds folder can't be worked out or is another project's too, with the setting that fixes it |
 | `logs` | fails for each log that can't be read, with the file, the line and the way back |
 | `index` | warns when the index says something else than the logs do; `moxi rounds list` brings it up to them |
@@ -3294,6 +3316,7 @@ holds either way.
 | `check lock` | the machine's check lock, read without taking a lock: each of its places (`check lock k of N` when there is more than one, a held place above `check_lock.at_once` included), who holds it, for how long, its output file's size and last write, or the orphaned run that keeps it taken; each run waiting in line, in order, a lander's first; and when the first in line waits beside running checks for memory, the reading and the need, or for test workers, those in use and its own; whether places follow memory (`check_lock.by_memory`), with no memory pressure limit read, and the test workers the holders use against `check_lock.workers_max`, or that a limit set is not read. Warns, for each place, when the holder's output has not been written for 30 minutes (it may be hung: end it, and the next in line takes the place), for a place held with no holder record, and for an orphan, a run whose rounds process is gone while it still runs, naming its pid; and for a waiter's ticket not touched for a minute (a waiter stopped or suspended, passed over until it runs again). A holder or waiter whose run another machine sent here, as a lane, names that machine |
 | `lane <name>` | for each lane a project names: a `warn` with the reason and fix when its machine can't be used (not in the machines record, reached by no ssh, or the record unreadable); else a real round trip: ssh with machines' words for a session to the lane's machine, to `<moxi> rounds serve --probe` there, a payload of every byte value, then the input's end. Says the lane's machine, its version, CPUs, free memory, git, and its check lock's holders, each with the machine it came from, and its line. Warns, naming the first that fails: no ssh client here, the host not reached, `serve` missing there, of another version or failing to start (with the last lines it wrote), a session that changes the bytes or doesn't pass on the input's end, no git there, and a preflight line of a project that names the lane, run there in a scratch folder. It never fails: a lane that is down costs only its own checks |
 | `lanes` | when machines isn't installed and a project names a lane: one `warn`, no lane is used, fix `moxi install machines` |
+| `bookkeeping <project>` | warns for each project that still sets the legacy `drift_ignore`, naming its globs, which are read as more globs of `bookkeeping.paths`; fix: move them there and remove `drift_ignore`. No row where none does |
 | `leftovers` | the sweep's dry run: warns with each folder an ended build left on this machine, whether it would go or the check that keeps it, and the command that removes what would go |
 
 The doctor only reads.

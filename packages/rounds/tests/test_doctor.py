@@ -665,3 +665,12 @@ def test_the_doctor_changes_no_byte_or_time_of_any_file(rounds, tmp_path, capsys
                       "index": "warn" if index == "stale" else "ok", "finish locks": "ok",
                       "check lock": "ok", "private files": "ok", "leftovers": "ok"}
     assert os.path.exists(paths.index_file()) == (index != "none")
+
+
+def test_a_legacy_drift_ignore_has_a_warn_row_with_its_fix(write_config):
+    write_config('[projects.proj-a]\ndrift_ignore = ["docs/ledger.tsv"]\n')
+    row = by_name()["bookkeeping proj-a"]
+    assert row.state == "warn" and "docs/ledger.tsv" in row.detail
+    assert row.fix == "move its globs to bookkeeping.paths and remove drift_ignore"
+    write_config('[projects.proj-a]\nbookkeeping = { paths = ["docs/ledger.tsv"] }\n')
+    assert not any(name.startswith("bookkeeping") for name in by_name())
