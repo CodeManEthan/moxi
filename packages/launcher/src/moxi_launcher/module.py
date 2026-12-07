@@ -61,9 +61,11 @@ OPTIONAL = {
              "Without it those rows and Keep warm aren't offered.",
     "usage": "Context warnings and queue observations: warn_at sets the mark where usage "
              "warns the session and stop_at holds a self-relaunching session to wrap up; "
+             "a queued Claude or build run gets a 1x notice and a 1.5x queue stop; "
              "a queue rotation entry may select a usage account and bracket its runs in "
-             "usage's passive job log. Without usage those context rows aren't offered "
-             "and accountless queue entries still launch without observations.",
+             "usage's passive job log. Without usage those context rows aren't offered, "
+             "queued runs run unmarked with the gap shown, and accountless queue entries "
+             "still launch without observations.",
     "sessions": "The latest thing said in each running session, on Home's Sessions row. "
                 "Without it a row shows when it was launched.",
     "connector": "The work section of the connector's startup tool: a new chat in the "
@@ -242,6 +244,10 @@ SESSION_ENV = {
                           "usage installed",
     "MOXI_USAGE_STOP_AT": "usage's stop mark, set from stop_at; scrubbed even without usage "
                           "installed",
+    "MOXI_USAGE_STOP_HANDOFF": "a queued run's exact hand-off file, set with its stop_at; "
+                               "scrubbed even without usage installed",
     "MOXI_USAGE_STOP_HANDOFFS": "the handoff folder a stopped session may still write in, "
                                 "set with stop_at; scrubbed even without usage installed",
+    "MOXI_USAGE_STOP_WAY_OUT": "queue on a queued run whose stop's way out is the queue's "
+                               "next run; scrubbed even without usage installed",
 }

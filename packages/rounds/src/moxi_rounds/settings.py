@@ -144,9 +144,12 @@ def check(settings):
                          settings["defaults.stall_notice_minutes"])
     _check_need(settings.file, "check_lock.need_mib", settings["check_lock.need_mib"])
     _check_peaks(settings)
+    _check_workers_max(settings.file, "check_lock.workers_max",
+                       settings["check_lock.workers_max"])
     _check_stall_notice(settings.file, "check_lock.stall_notice_minutes",
                         settings["check_lock.stall_notice_minutes"])
     _check_director(settings.file, "defaults.director", settings["defaults.director"])
+    _check_landed_to(settings.file, "defaults.landed_to", settings["defaults.landed_to"])
     for key in RENDER_KEYS:
         _RENDER_CHECKS[key](settings.file, f"defaults.{RENDER_KEY}.{key}",
                             settings[f"defaults.{RENDER_KEY}.{key}"])
@@ -175,7 +178,8 @@ def check(settings):
 ROUND_KEYS = ("flow", "dir", "ratify", "trace", "idle_days", "dormant_days",
               "slice_minutes", "sitting_at", "stall_notice_minutes",
               "stage_files",
-              "stage_packages")
+              "stage_packages",
+              "start_when_ready")
 #: The round keys that cap one stage of a design: the files it declares, and its
 #: packages. 0 is no cap.
 STAGE_CAPS = (
@@ -185,6 +189,7 @@ STAGE_CAPS = (
 #: The keys read for a build, from the build's repo.
 BUILD_KEYS = ("into", "land", "check", "ci", "finish", "check_on", "shared_paths",
               "drift_ignore", "drift_merge", "keep_branch", "lock_ref", "brief", "disposable",
+              "landed_to",
               "director", "private_files", "generated_files", "batches_at_once",
               "ci_server_error_minutes", "role_brief")
 #: The keys only a project's own table holds, with no `defaults` form: what the project's
@@ -576,6 +581,8 @@ def _check_project(file, name, table) -> None:
             _check_stage_cap(file, f"{key}.{cap}", table[cap])
     if "director" in table:
         _check_director(file, f"{key}.director", table["director"])
+    if "landed_to" in table:
+        _check_landed_to(file, f"{key}.landed_to", table["landed_to"])
     if "disposable" in table:
         _check_disposable(file, f"{key}.disposable", table["disposable"])
     if "batches_at_once" in table:
@@ -697,6 +704,17 @@ def _check_director(file, where, value) -> None:
                           'at most one @scope; or "" to name nobody')
 
 
+def _check_landed_to(file, where, value) -> None:
+    """The names told the Landed line: each a comms name, a lead's name's shape."""
+    from . import leads
+
+    for one in value:
+        if not leads.is_name(one):
+            raise ConfigError(file, where, f"holds {one!r}, which is not a comms name",
+                              "list comms names: letters, digits, . _ -, and at most one "
+                              "@scope each; or [] to tell nobody")
+
+
 def _check_land(file, where, value) -> None:
     if value not in (LAND_FINISH, LAND_QUEUE):
         raise ConfigError(file, where, f"is {value!r}, which it cannot be",
@@ -782,6 +800,13 @@ def _check_peaks(settings) -> None:
                           f"is {least}, above check_lock.peak_runs ({runs}), so no "
                           "figure would ever be read",
                           f"give at most {runs}, or raise check_lock.peak_runs")
+
+
+def _check_workers_max(file, where, value) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 0",
+                          "give how many test workers the running checks may use "
+                          "together, or 0 for no budget")
 
 
 def _check_stall_notice(file, where, value) -> None:
@@ -1224,6 +1249,7 @@ PROJECT_CHECK_KEYS = (
     "precheck_timeout_s",
     "scoped",
     "settings",
+    "skip_passed",
     "timeout_s",
     "workers",
 )
@@ -1236,8 +1262,9 @@ def _check_project_check(file, where, value) -> None:
     """The project's own check: a check (`_check_check`) that may also name `scoped`, a
     scoped check's `pick`, and the pre-check's command lines, `precheck`, `precheck_run`
     and `settings`, which come together, with `precheck_from`, the commit of the repo
-    the pre-check applies from, and `precheck_timeout_s`, the limit on the gate's and
-    the settings command, which need them."""
+    the pre-check applies from, `precheck_timeout_s`, the limit on the gate's and
+    the settings command, and `skip_passed`, a bool that hands a check the build's line
+    passes, which need them."""
     _check_check(file, where, value, keys=PROJECT_CHECK_KEYS)
     if "pick" in value:
         _check_reach(file, f"{where}.pick", value["pick"], name="pick",
@@ -1261,6 +1288,17 @@ def _check_project_check(file, where, value) -> None:
         if not named:
             raise ConfigError(file, f"{where}.precheck_timeout_s",
                               "sets a limit for a pre-check the table doesn't run",
+                              "name precheck, precheck_run and settings too, or remove "
+                              "it")
+    if "skip_passed" in value:
+        if not isinstance(value["skip_passed"], bool):
+            raise ConfigError(file, f"{where}.skip_passed",
+                              f"is {flows.kind_of(value['skip_passed'])}, not true or false",
+                              "write skip_passed = true, or remove it")
+        if not named:
+            raise ConfigError(file, f"{where}.skip_passed",
+                              "hands on passes recorded under the settings fingerprint, "
+                              "which the table doesn't read",
                               "name precheck, precheck_run and settings too, or remove "
                               "it")
     if "precheck_from" in value:
