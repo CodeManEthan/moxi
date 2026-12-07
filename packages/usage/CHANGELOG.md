@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.2 (unreleased)
+## Unreleased
 
 - Usage accounts now provide launcher-safe home selection, and interface 12 brackets
   queued runs with durable, account-scoped passive observations. The doctor prints the

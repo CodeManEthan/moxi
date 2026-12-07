@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.5 (unreleased)
+## Unreleased
 
 - The scope-leave guard, `launcher.scope-leave`: a turns guard on Claude Code's `Bash`
   and `PowerShell` and Codex's `Bash` that refuses an agent's `systemd-run --user`
@@ -112,6 +112,14 @@
   window edge. A harness with no known per-run control still launches and warns.
 - `compaction.enabled = true` restores every harness's own compaction defaults.
   `recycle_on_expiry = compact` is refused while compaction is off.
+- Muse launches now take the compaction setting. Muse has no true off, so with
+  compaction off each launch sets `context_compaction.soft_threshold=0.99` and
+  `context_compaction.hard_threshold=1.0` with `-c`, in both modes, and Muse compacts
+  only at the window's edge. A `config` item, a passed-on `-c` or a passed-on
+  `--context-compaction-soft-threshold` or `--context-compaction-hard-threshold` flag
+  that sets either key is refused while compaction is off (`compaction-off`). A plain catalog's mode table takes
+  `compaction_off` (`args` and `env`) for a harness's per-run control. Grok and
+  Antigravity still launch with the "compaction stays on" warning.
 - Muse, Grok and Antigravity take more per-launch rows, in presets as in flags. Muse's
   `config` (`--config KEY=VALUE`, repeatable) sets one Muse setting for the run; a key
   held or fenced as a posture row when passed on is refused in the row too, in a preset
@@ -234,7 +242,6 @@
   `MOXI_MEMORY_SUBCONSCIOUS` or `MOXI_MEMORY_SUBCONSCIOUS_ROUTE`, and the `memory` extra
   is gone, since nothing of the launcher needs memory now.
 
-## 0.1.4 (unreleased)
 
 - Every queue terminal, failure, hold, stall and chain notice now goes to comms'
   configured queue owner while retaining a de-duplicated named copy. Queue add accepts
