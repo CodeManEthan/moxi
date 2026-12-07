@@ -8137,7 +8137,7 @@ rounds	packages/rounds/src/moxi_rounds/serving.py	self.closed.set()	keep	set	set
 rounds	packages/rounds/src/moxi_rounds/serving.py	"""What a near side asks: the build (`round`, `stage`, `step`, `repo`, `branch`),	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/serving.py	round=_text(found, "round"), stage=_text(found, "stage"), step=_text(found, "step"),	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/serving.py	self._done.set()	keep	set	set
-rounds	packages/rounds/src/moxi_rounds/serving.py	fields = {**check_line.me(), "round": request.round, "stage": request.stage,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/serving.py	return {**check_line.me(), "round": request.round, "stage": request.stage,	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/serving.py	"round", "stage", "repo", "from_host", "since")}})	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/serving.py	eof = lifeline.closed.wait(PROBE_EOF_WAIT_S) and reader.header() is None	keep	closed	closed
 rounds	packages/rounds/tests/test_serve.py	if not self.proc.stdin.closed:	keep	closed	closed
