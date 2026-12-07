@@ -1490,8 +1490,8 @@ launcher	packages/launcher/src/moxi_launcher/notices.py	NOTE_OUTCOMES = ("expire
 launcher	packages/launcher/src/moxi_launcher/notices.py	NOTE_OUTCOMES = ("expired", "held", "not-held", "stopped", "refused", "changed")	keep	refused	refused
 launcher	packages/launcher/src/moxi_launcher/notices.py	#: on it, also told by a note; `error` only when the run wrote no `exit` event.	keep	error	error
 launcher	packages/launcher/src/moxi_launcher/notices.py	"changed": ("Relaunch note from launcher: run {run} did not run ({detail}). Nothing was "	keep	changed	changed
-launcher	packages/launcher/src/moxi_launcher/page.py	"NAME", "PAGE", "PAST", "PATH_MAX", "PLACE", "PLACES", "PRESET", "PRESETS", "PREVIEW",	keep	NAME	NAME
-launcher	packages/launcher/src/moxi_launcher/page.py	"REFUSAL", "REQUEST", "RUN", "RUNNING", "RUNNING_LAUNCH", "RUNS", "RUN_EVENT",	keep	REQUEST	REQUEST
+launcher	packages/launcher/src/moxi_launcher/page.py	"NAME",	keep	NAME	NAME
+launcher	packages/launcher/src/moxi_launcher/page.py	"REQUEST",	keep	REQUEST	REQUEST
 launcher	packages/launcher/src/moxi_launcher/page.py	#: Where a running launch runs: its target, its slot, its project's key, and `folder`, the	keep	folder	folder
 launcher	packages/launcher/src/moxi_launcher/page.py	_table	kwonly	nullable	nullable
 launcher	packages/launcher/src/moxi_launcher/page.py	_text	kwonly	nullable	nullable
@@ -8137,7 +8137,7 @@ rounds	packages/rounds/src/moxi_rounds/serving.py	self.closed.set()	keep	set	set
 rounds	packages/rounds/src/moxi_rounds/serving.py	"""What a near side asks: the build (`round`, `stage`, `step`, `repo`, `branch`),	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/serving.py	round=_text(found, "round"), stage=_text(found, "stage"), step=_text(found, "step"),	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/serving.py	self._done.set()	keep	set	set
-rounds	packages/rounds/src/moxi_rounds/serving.py	fields = {**check_line.me(), "round": request.round, "stage": request.stage,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/serving.py	return {**check_line.me(), "round": request.round, "stage": request.stage,	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/serving.py	"round", "stage", "repo", "from_host", "since")}})	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/serving.py	eof = lifeline.closed.wait(PROBE_EOF_WAIT_S) and reader.header() is None	keep	closed	closed
 rounds	packages/rounds/tests/test_serve.py	if not self.proc.stdin.closed:	keep	closed	closed

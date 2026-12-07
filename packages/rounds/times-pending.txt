@@ -1,0 +1,3 @@
+packages/rounds/web/src/answers-model.ts: if (at.getUTCFullYear() !== year || at.getUTCMonth() !== month - 1 || at.getUTCDate() !== day
+packages/rounds/web/src/answers-model.ts: || at.getUTCHours() !== hour || at.getUTCMinutes() !== minute || at.getUTCSeconds() !== second) return NaN;
+packages/rounds/web/src/model.ts: made.push(`Told ${receipt.message.to} at ${receipt.message.at ? timeWord(receipt.message.at, today, clock) : ""}, `

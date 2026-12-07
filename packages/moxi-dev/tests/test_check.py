@@ -1094,7 +1094,7 @@ def test_a_stale_lock_stops_before_the_sync(repo):
     result = run_check(repo, runs)
     assert result.code == 1 and len(runs.calls) == 1
     assert ("lock fail | tags not run | refs not run | names not run | ruff not run | "
-            "renames not run | release not run | pronouns not run | machine not run | "
+            "renames not run | release not run | pronouns not run | machine not run | times not run | "
             "stamps not run | web not run | sync not run | lint not run") in result.line()
 
 
@@ -1115,7 +1115,8 @@ def _one_rule(package, work, members):
 
 PACKAGE_SKIPS = ("lock not run | tags not run | refs not run | names not run | "
                  "ruff not run | renames not run | release not run | pronouns not run | "
-                 "machine not run | stamps not run | web not run | sync pass | lint pass")
+                 "machine not run | times not run | stamps not run | web not run | "
+                 "sync pass | lint pass")
 
 
 def test_package_keeps_only_the_named_picked_packages_and_runs_their_steps(
@@ -1213,7 +1214,7 @@ def test_nothing_picked_checks_the_lock_and_passes(repo):
     assert result.code == 0
     assert [cmd for cmd, _, _ in runs.calls] == [["uv", "lock", "--check"]]
     assert ("packages: none | lock pass | tags pass | refs pass | names pass | ruff pass | "
-            "renames none | release pass | pronouns pass | machine pass "
+            "renames none | release pass | pronouns pass | machine pass | times pass "
             "| stamps none | web skipped | sync skipped | lint not run | no suites run") \
         in result.line()
 
@@ -1858,7 +1859,7 @@ def test_static_runs_the_static_steps_and_nothing_else(repo, monkeypatch):
     for module, function in ((check.tags, "scan"), (check.refs, "scan"),
                              (check.naming, "scan"), (check.ruff_check, "scan"),
                              (check.release, "audit"), (check.pronouns, "scan"),
-                             (check.machine_text, "scan")):
+                             (check.machine_text, "scan"), (check.times, "scan")):
         real = getattr(module, function)
         monkeypatch.setattr(module, function,
                             lambda root, real=real, name=module.__name__, **kw:
@@ -1868,14 +1869,14 @@ def test_static_runs_the_static_steps_and_nothing_else(repo, monkeypatch):
     assert result.code == 0 and runs.calls == [], "no command runs: no lock, sync or suite"
     assert [name for name, _ in scanned] == [
         "moxi_dev.tags", "moxi_dev.refs", "moxi_dev.naming", "moxi_dev.ruff_check",
-        "moxi_dev.release", "moxi_dev.pronouns", "moxi_dev.machine_text"]
+        "moxi_dev.release", "moxi_dev.pronouns", "moxi_dev.machine_text", "moxi_dev.times"]
     assert ("moxi_dev.release", {"fork": None}) in scanned, "no fork is compared"
     assert check.STATIC_STEPS == ("tags", "refs", "names", "ruff", "renames",
-                                  "release", "pronouns", "machine")
+                                  "release", "pronouns", "machine", "times")
     line = result.line()
     assert LINE.match(line), line
     assert ("| packages: none | lock not run | tags pass | refs pass | names pass | "
-            "ruff pass | renames none | release pass | pronouns pass | machine pass "
+            "ruff pass | renames none | release pass | pronouns pass | machine pass | times pass "
             + STATIC_NOT_RUN) in line
 
 
@@ -1990,6 +1991,7 @@ LINE = re.compile(
     r"release (pass|fail|not run) \| "
     r"pronouns (pass|fail|not run) \| "
     r"machine (pass|fail|not run) \| "
+    r"times (pass|fail|not run) \| "
     r"stamps (pass|fail|none|skipped|not run) \| "
     r"web (pass|fail|none|skipped|not run) \| "
     r"sync (pass|fail|skipped|not run) \| "
