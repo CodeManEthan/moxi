@@ -58,6 +58,12 @@ Schema version 9 adds `queue_bases`, the run queue's fork-base registry
 repository's canonical Git common directory, with the generation it was built for, why
 it was built, its state (`building`, `ready`, `failed`) and the base job and session.
 
+Schema version 10 rebuilds `queue_bases` so a build may also end `expired` (no longer
+eligible: cold, unreadable or out of date) or `displaced` (ended for an ordinary job that
+needed its lane or place), and adds `queue_base_demand`, one row per fork-base key that a
+job sent fresh asked a base for: why (`first`, `expiry`, `generation`, `retry`), the job
+that asked and its notify name, and when.
+
 Each later version adds through `migrate`; no row of an earlier one is lost.
 
 **A later step never moves a row's state back.** The states go forward in one order,
@@ -77,6 +83,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import secrets
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -436,9 +443,53 @@ CREATE TABLE queue_bases (
 CREATE INDEX queue_bases_key ON queue_bases(entry, work, common_dir, id);
 """
 
+SCHEMA_10 = """
+CREATE TABLE queue_bases_new (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  entry TEXT NOT NULL,
+  work TEXT NOT NULL,
+  common_dir TEXT NOT NULL,
+  generation TEXT NOT NULL,
+  oid TEXT NOT NULL,
+  inputs_digest TEXT NOT NULL,
+  rows_digest TEXT NOT NULL,
+  cause TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('building','ready','failed','expired','displaced')),
+  why TEXT,
+  job_seq INTEGER,
+  job_id TEXT,
+  request_id TEXT,
+  session_id TEXT,
+  started_at TEXT NOT NULL,
+  ended_at TEXT
+);
+INSERT INTO queue_bases_new (id, entry, work, common_dir, generation, oid, inputs_digest,
+  rows_digest, cause, state, why, job_seq, job_id, request_id, session_id, started_at,
+  ended_at)
+  SELECT id, entry, work, common_dir, generation, oid, inputs_digest, rows_digest, cause,
+  state, why, job_seq, job_id, request_id, session_id, started_at, ended_at
+  FROM queue_bases ORDER BY id;
+DELETE FROM sqlite_sequence WHERE name = 'queue_bases_new';
+INSERT INTO sqlite_sequence (name, seq)
+  SELECT 'queue_bases_new', seq FROM sqlite_sequence WHERE name = 'queue_bases';
+DROP TABLE queue_bases;
+ALTER TABLE queue_bases_new RENAME TO queue_bases;
+CREATE INDEX queue_bases_key ON queue_bases(entry, work, common_dir, id);
+CREATE TABLE queue_base_demand (
+  entry TEXT NOT NULL,
+  work TEXT NOT NULL,
+  common_dir TEXT NOT NULL,
+  cause TEXT NOT NULL,
+  job_id TEXT,
+  notify TEXT,
+  at TEXT NOT NULL,
+  PRIMARY KEY (entry, work, common_dir)
+);
+"""
+
 #: The schema's steps, one per version; `PRAGMA user_version` counts those run.
 STEPS: tuple[str, ...] = (SCHEMA_1, SCHEMA_2, SCHEMA_3, SCHEMA_4, SCHEMA_5, SCHEMA_6,
-                          SCHEMA_7, SCHEMA_8, SCHEMA_9)
+                          SCHEMA_7, SCHEMA_8, SCHEMA_9, SCHEMA_10)
 
 
 class TooLarge(store.StoreError):
@@ -651,21 +702,34 @@ def path(env: Mapping[str, str] | None = None) -> Path:
     return Layout(MODULE).state_dir(env) / FILE
 
 
+class NoLaunchLog(store.StoreError):
+    """`connect(create=False)` found no launch log: the file is missing, or holds no
+    launch log yet. Nothing was launched."""
+
+
 def connect(db: str | Path | None = None, *, env: Mapping[str, str] | None = None,
             create: bool = True, timeout: float = 5.0) -> sqlite3.Connection:
     """Open the launch log and bring its schema up to date.
 
     `db` defaults to `path(env)`. With `create=False` nothing is created: a missing store
-    raises `moxi.store.StoreError`, and so does a file that holds no schema yet (an empty
-    file, or one another process has only just created), which is left as it is. A store
-    at an older schema version is still moved forward. A store written by a newer
-    launcher raises `moxi.store.StoreTooNew`.
+    raises `NoLaunchLog`, and so does a file that holds no schema yet (an empty file, or
+    one another process has only just created), which is left as it is; both say nothing
+    was launched. A store at an older schema version is still moved forward. A store
+    written by a newer launcher raises `moxi.store.StoreTooNew`, and any other failure to
+    open one (a lock held past `timeout`, a corrupt file, a permission error) its own
+    error.
     """
     where = path(env) if db is None else db
-    conn = store.connect(where, create=create, timeout_s=timeout)
+    try:
+        conn = store.connect(where, create=create, timeout_s=timeout)
+    except store.StoreError as exc:
+        if not create and not isinstance(exc, store.StoreTooNew) \
+                and not os.path.exists(where):
+            raise NoLaunchLog(f"{where} does not exist") from exc
+        raise
     try:
         if not create and conn.execute("PRAGMA user_version").fetchone()[0] == 0:
-            raise store.StoreError(f"{where} holds no launch log yet")
+            raise NoLaunchLog(f"{where} holds no launch log yet")
         store.migrate(conn, STEPS)
     except BaseException:
         conn.close()
@@ -2405,7 +2469,7 @@ __all__ = ["CAP", "add_values", "COLUMNS", "DECLARATION_COLUMNS", "DECLARE_KINDS
            "Inserted", "Hold", "LaunchRow", "Place", "Run", "RunEvent", "RunOpen", "SessionLive",
            "SessionTaken", "TooLarge", "add_event", "add_exit", "add_pick", "add_run_event",
            "advance_run", "chain",
-           "claim", "connect", "crossing_key", "cut", "drop_run", "end_blocked",
+           "NoLaunchLog", "claim", "connect", "crossing_key", "cut", "drop_run", "end_blocked",
            "end_run", "endpoint_gone", "events", "exits_log", "get", "get_run", "held_by_sibling",
            "holds", "insert",
            "holds_log", "insert_run", "is_launch_parent", "kinds", "launch_of_process", "launched_by", "learn_session", "log", "log_lines",

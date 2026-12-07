@@ -206,7 +206,8 @@ tag's `--cleanup=verbatim` keep them. The hook can't tell which, so the push pie
 
 ## The content piece
 
-On every commit, the piece reads what the commit adds as git stores it: every added line,
+On every commit, the piece reads what the commit adds as git stores it, through repo's
+shared reader of added material (`read_added`, repo's interface 3): every added line,
 whatever `.gitattributes`, diff drivers, text conversion or colour config say, a moved
 file whole (renames are off), and each new path's name. Each goes through secrets'
 `credentials` and `private-names` sets and the provenance rules for files. A refusal names
@@ -289,7 +290,8 @@ the one tag, is not counted.
 Everything the push makes public for the first time is judged as a commit would have
 been. Already public means reachable from the remote's tracking refs or a ref's remote
 tip; a remote with no tracking refs here is asked for its refs, and only an empty one is
-scanned whole. For each commit sent:
+scanned whole. For each commit sent, read through repo's shared reader as the content
+piece's are:
 
 - its added lines and new path names, as the content piece reads them (a merge by its own
   lines), with the allowlists that commit holds;

@@ -2,6 +2,53 @@
 
 ## Unreleased
 
+- A project's `check`, its `ci.local` and its lane tables may declare `workers`, how many
+  test workers one run uses (a whole number of at least 1). It fills a new `{workers}`
+  placeholder in that table's command lines, as `memory_mib` fills `{memory_mib}`, and the
+  run's ticket, holder record and `check.ran` name it, a lander's `ci.local` run's too. It
+  is read whatever the `check_lock` settings say and admits nothing: no project declares
+  it until you set it.
+- A queue project's optional `ci.retest` table lets the lander judge a red batch by
+  running its named pytest failures twice at main's head and once at the candidate when
+  they pass there. Main failures excuse the batch; candidate-only failures continue
+  through confirmation or halving; an incomplete or unreproduced result falls back to
+  the existing full-run path. Excused fail-once tests are recorded as flaky at main,
+  listed after two excuses in seven days, printed by `moxi rounds queue`, and removed
+  after seven quiet days. Projects without the table are unchanged.
+- With the core setting `memory_cap.checks` on, each admitted local check, lander's
+  `ci.local` run and focused `ci.retest` run starts in a run scope whose MemoryMax is its
+  `memory_mib`, in the checks group and bound to the process holding its check-line
+  place. Cap planning failures and a required check with no `memory_mib` refuse before
+  taking a place; a refused retest runs nothing and the lander takes the full-run path.
+  `check.ran` records `cap_mib` and an end by memory.
+- Urgency belongs to a build, not to one join of the merge queue. `finish --urgent`
+  marks the build urgent in its round's log, with who marked it; every later finish of
+  it joins urgent, with `--urgent` or without, through an ejection, a moved branch and
+  every re-check, until it lands or is dropped. `finish --urgent` on a member already
+  waiting at its tip, not urgent, now makes it urgent where it stands (it moves ahead of
+  every member that is not) where it used to say `already queued` and change nothing.
+  `show` gives a build's queue line and who marked it urgent, `next` and `queue` say an
+  urgent build out of the queue stays urgent (`queue` lists it under `urgent, out of the
+  queue`), and the lander's ejection and red-batch notices for an urgent build say it
+  stays urgent and that its fix job is queued with `moxi launcher queue add --urgent`.
+- A lander no longer pauses its queue on a short CI host outage. A read of a candidate's
+  CI that fails with a server error (`HTTP 502` and the like) is read again after a
+  growing wait, up to four minutes, and does not count toward the five failed reads that
+  pause the queue, until `ci_server_error_minutes` (default 15, per project or in
+  `[defaults]`) have passed; then the queue pauses, saying the CI host kept answering
+  with a server error. A read that goes, at any word but red, now ends a run of failed
+  reads, so failures on either side of it are no longer counted as one run.
+- Every merge-queue notice now goes to comms' configured queue owner while retaining
+  de-duplicated lead, live-builder and director copies. Per-recipient results remain in
+  the queue log, sender errors retry under their original shared teller key, and an
+  absent comms module leaves a visible durable record.
+- A shipped 15-minute notice timer records independent semantic clocks for unchanged
+  round and stage obligations. `defaults.stall_notice_minutes` defaults to 60 and is
+  project-overridable from 10 through 1440. One owner notice, with a current-lead copy,
+  is sent per stalled revision; list, next and the Rounds page show open stalls.
+- Upgrades hand unresolved old-format lander failures to the first configured owner once
+  without acknowledging them. Queue output selects unresolved sources from the full
+  append-only record, and `queue --drop-undelivered` explicitly resolves that full set.
 - A lane is now a machine of the machines record (`moxi machines`, the new `machines`
   extra), named by the machine's name. The record keeps how to reach it, how Moxi runs
   there and how long reaching it may take; `[lanes.<name>]` holds only `shared_lock` and
@@ -91,6 +138,17 @@
   to one build that goes through the confirmation. A batch of 18 costs about 11 candidate
   runs, two at a time, rather than 18 at once. Each member's lead is told once, at the
   first halving. Groups recorded as `each-alone` still finish as before.
+- `check.precheck` turns on the pre-check's gate: `moxi rounds check` runs that command
+  in the worktree, with the parts `moxi rounds precheck` recorded at the tip under the
+  settings fingerprint read now on stdin, before the run takes a place in the check
+  lock, goes to a lane or pushes to CI, and refuses unless it says the tip passed. The
+  run's record keeps how the gate let it go (`precheck`). `precheck`, `precheck_run`
+  and `settings` now come together; `check.precheck_timeout_s` bounds the gate and the
+  settings command (120 s by default); a build whose merge-base is before
+  `check.precheck_from` runs no gate. The operator's `skip-precheck:B<n>` ruling lets
+  one stage's check past it. With no `precheck` key nothing changes.
+- No command rounds runs inherits `MOXI_ROUNDS_PASSED`: `gitreads.git_env`, the
+  environment of every command rounds runs, drops it beside every `GIT_` variable.
 - `moxi rounds precheck ROUND B<n> [--part ID | --wait]` runs one part of a build's
   pre-check through the command a project's check table names in `precheck_run`,
   and records its result in the round's log as `precheck.ran` (or a detached part

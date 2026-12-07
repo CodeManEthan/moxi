@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Interface 4 adds the Codex and OpenCode agent-shell lookups. Codex uses its existing
+  shell-selection mirror with model-command arguments; OpenCode mirrors 1.18.34's
+  selector and uses the OS default dialect when that pinned choice cannot be read.
+- A Claude Code fork (a start whose source is `fork`) runs no `start.order` entry: no
+  module, file or run entry adds to the context it inherited. Its `ready` listeners, the
+  floors and the report grant run as before. Its start context is one turns note: the
+  parent its launch stamped, the fork's own session id to use, `moxi` by its bare name,
+  the shell forms its tool list admits, and the report duty when one is owed. A
+  report the fork sends is answered `... End with one word.` in place of `Stop now.`.
+  A refused shell call now names a command entry by its bare words, without the
+  `command:` prefix. Codex sessions are unchanged.
 - What a session hook raises on the endpoint and answers is one function,
   `codex_hooks.answer_hook` (`answer_tool` for a tool hook), which the Codex host's
   `HookServer` and the new `IpcHookServer` both call. The Codex server keeps its raw

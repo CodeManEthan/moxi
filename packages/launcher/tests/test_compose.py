@@ -305,7 +305,7 @@ def test_the_codex_window_reader_prefers_the_maximum_and_falls_back(tmp_path):
     assert codex.context_window(None, env) is None
 
 
-@pytest.mark.parametrize("harness", ["antigravity", "grok", "muse"])
+@pytest.mark.parametrize("harness", ["antigravity", "grok"])
 def test_compaction_off_warns_when_a_harness_has_no_known_per_run_control(harness):
     got = compose.compose({"harness": harness, "cwd": "/work"},
                           ctx(session_id=None, compaction_enabled=False))
@@ -347,7 +347,7 @@ def test_compaction_on_keeps_each_harness_existing_composition(harness, tmp_path
     assert got.settings_file is None
     assert claude.DISABLE_AUTO_COMPACT_ENV not in got.env
     assert not [word for word in got.argv if "compact_token_limit" in word
-                or "model_context_window" in word]
+                or "model_context_window" in word or "context_compaction" in word]
     assert not [warning for warning in got.warnings if "compaction" in warning]
 
 

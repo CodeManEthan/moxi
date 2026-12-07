@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- Every timer ask starts through the core's detached spawn on every system and writes its
+  stdout and stderr to a file of its own, `STATE/cache/asks/<at in ms>-<n>-<subscriber>.log`,
+  made before it runs. Linux and macOS asks no longer write into the watcher's stderr. When
+  the watcher reaps an ask whose file is not empty, it copies the file's last 4 KiB, cut to
+  whole lines and prefixed with the subscriber and the session, into its own log, with one
+  line naming the file and the bytes left out. The bounds that held on Windows hold
+  everywhere: an empty file is deleted, a file keeps its last 256 KiB, 32 files are kept.
+  An ask that could not start is named in the watcher's log too. An ask still running when
+  the watcher is ended without its cleanup (the Windows task's stop, or a crash) gets no
+  timer log line; its own file is its record.
+- Clock records carry `process_started`, the start time of the session's process, or null
+  when it can't be read. The timer asks about a session only while `moxi.proc.alive`
+  confirms that process, so a process that has ended or a reused pid starts no ask; the
+  watcher's log names it once and `moxi cache timers` shows it. A record without the field
+  starts no ask until the next tick rewrites it.
+- On Windows a subscription with `requires_env` is refused at load ("a process's
+  environment can't be read on this system"), and so is one whose `run[0]` is a `.cmd` or
+  `.bat` file, judged as Windows opens the name, since cmd.exe would read its words; name
+  cmd.exe itself as `run[0]` to run one. `api.asking` gives the unconditional names there
+  and no longer answers null. The `timer requires_env` row cache added to `moxi doctor` is
+  gone: the refusal shows in `moxi cache timers` and `moxi cache doctor`.
+- The timer log is created 0600, and cache's state directory, the clock records' directory
+  and the drift record's are made private through the core. Clock records and the drift
+  record are written with the core's atomic write, the drift learner's lock is the core's
+  lock, and `claude agents --json` runs through `moxi.proc.run`.
+- The watcher finds Claude at Claude Code's install place under the home when it is not on
+  PATH on every system, `claude.exe` under the profile on Windows.
 - With turns installed (the new `turns` extra), the watcher gives a clock record to each
   live Claude session turns lists that `claude agents --json` does not, such as a
   headless session turns' Claude host runs, with the host's pid: each tick that reads the

@@ -1,0 +1,100 @@
+"""`moxi remote`: run one command on a recorded machine in a disposable tree.
+
+    moxi remote run NAME [--job JOB] [--from DIR | --no-tree]
+                         [--env KEY=VALUE]... [--system-temp] [--timeout-s N]
+                         (-- WORD... | --line TEXT)
+"""
+
+from __future__ import annotations
+
+import argparse
+import math
+import os
+import re
+import sys
+from collections.abc import Sequence
+
+from moxi import exit as codes
+
+from . import run
+
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _positive_seconds(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("is not a number of seconds") from None
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError("must be a finite number above 0")
+    return value
+
+
+def _env(text: str) -> tuple[str, str]:
+    key, mark, value = text.partition("=")
+    if not mark or not _ENV_NAME.fullmatch(key):
+        raise argparse.ArgumentTypeError("must be KEY=VALUE with a portable environment name")
+    return key, value
+
+
+def _parser(prog: str) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog=prog, description="Run commands on recorded machines in work directories "
+                               "that remove themselves when the sender stops.")
+    verbs = parser.add_subparsers(dest="verb", required=True, metavar="VERB")
+    p = verbs.add_parser("run", help="run a command on one recorded machine")
+    p.add_argument("name", metavar="name".upper())
+    p.add_argument("--job", help="name the work directory; unsafe characters become _")
+    trees = p.add_mutually_exclusive_group()
+    trees.add_argument("--from", dest="from_dir", metavar="DIR",
+                       help="ship this directory's tracked and unignored files")
+    trees.add_argument("--no-tree", action="store_true",
+                       help="ship no files and run in an empty directory")
+    p.add_argument("--env", action="append", default=[], type=_env, metavar="KEY=VALUE",
+                   help="set one environment value on the far command")
+    p.add_argument("--system-temp", action="store_true",
+                   help="leave the far machine's temporary-directory variables alone")
+    p.add_argument("--timeout-s", type=_positive_seconds, default=3600.0, metavar="N",
+                   help="end the far command after this many seconds (default: 3600)")
+    p.add_argument("--line", help="one command line in the far machine's shell; otherwise "
+                                  "give command words after --")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None, *, prog: str = "moxi remote") -> int:
+    words = list(sys.argv[1:] if argv is None else argv)
+    command: list[str] = []
+    if "--" in words:
+        split = words.index("--")
+        command = words[split + 1:]
+        words = words[:split]
+    try:
+        args = _parser(prog).parse_args(words)
+    except SystemExit as exc:
+        return exc.code if isinstance(exc.code, int) else codes.USAGE
+    if args.verb != "run":
+        return codes.USAGE
+    if args.line is not None and command:
+        print(f"{prog} run: --line and command words after -- are two command forms",
+              file=sys.stderr)
+        print("  fix: give one of them", file=sys.stderr)
+        return codes.USAGE
+    if args.line is None and not command:
+        print(f"{prog} run: no command after --", file=sys.stderr)
+        print("  fix: give -- WORD..., or --line TEXT", file=sys.stderr)
+        return codes.USAGE
+    try:
+        request = run.Request(name=args.name, job=args.job, from_dir=args.from_dir,
+                              no_tree=args.no_tree, env=tuple(args.env),
+                              system_temp=args.system_temp, timeout_s=args.timeout_s,
+                              command=tuple(command), line=args.line, cwd=os.getcwd())
+        return run.run(request)
+    except run.RemoteError as exc:
+        print(f"{prog} run: {exc.reason}", file=sys.stderr)
+        if exc.fix:
+            print(f"  fix: {exc.fix}", file=sys.stderr)
+        return exc.exit_code
+
+
+__all__ = ["main"]

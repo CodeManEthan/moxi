@@ -230,8 +230,10 @@ nothing would be lost, and with no merge only the scratch folder. Run with no ro
 a build's worktree, it finishes that build. In a repo whose `land` is `queue` it merges
 nothing: it reads the same gates but the target's, the check met by the scoped local
 check, and joins the repo's queue at the tip, printing its position; the repo's lander
-merges it. `--urgent` joins it ahead of every member that is not urgent, and `--leave`
-takes it out of the queue at once.
+merges it. `--urgent` marks the build urgent: it joins ahead of every member that is not
+urgent, now and at every later finish until it lands or is dropped, and a member already
+waiting at the tip is made urgent where it stands. `--leave` takes it out of the queue at
+once.
 `mark ROUND thread:NAME --close` or `--accept-risk`, with `--record` naming where the
 lead wrote why, is the lead's decision on a thread of the design's verification, made
 once the last two verdicts each sent the design back and it was frozen since: no
@@ -506,7 +508,8 @@ def _declare_rule(verbs) -> None:
             "--supersedes it replaces it, and the ITEM revoke:C<n> takes it back. "
             "The ITEM skip:STEP says a step is not done, skip-action:B<n>=ID that "
             "finish does not run one finish action for a stage and treats it as done, "
-            "and flow:NAME moves the round to another flow. credit:B<n> credits to "
+            "skip-precheck:B<n> that the stage's check runs without the pre-check's "
+            "gate, and flow:NAME moves the round to another flow. credit:B<n> credits to "
             "a build what its target gained by a fast-forward. unstage:B<n> takes a "
             "stage out of the plan, and "
             "unafter:B<n>=B<m> takes one stage off what another waits for. "
@@ -530,7 +533,9 @@ def _declare_rule(verbs) -> None:
                              "skip:STEP:B<n> for a step of one stage (docket, "
                              "check, verify-build, a step of your own); "
                              "skip-action:B<n>=ID, the finish action ID that finish "
-                             "does not run for B<n> and treats as done; flow:NAME, "
+                             "does not run for B<n> and treats as done; "
+                             "skip-precheck:B<n>, the stage whose check runs "
+                             "without the pre-check's gate; flow:NAME, "
                              "the flow the round follows from then on; "
                              "credit:B<n>, the head of B<n>'s open build credited "
                              "as its work, for a build unclear because its target "
@@ -1536,6 +1541,10 @@ def _declare_commission(verbs) -> None:
     parser.add_argument("--minutes", metavar="N", action="append", default=[],
                         type=int, dest="minutes",
                         help="how many minutes the --slice before it is given")
+    parser.add_argument("--render-page", metavar="PAGE", action="append", default=[],
+                        dest="render_pages",
+                        help="with no stage: a page the build's shots always take in, "
+                             "<module> or <module>:<route>; repeat it for each page")
     parser.add_argument("--builder", metavar="NAME", required=True,
                         help="who builds it")
     parser.add_argument("--record", metavar="PTR",
@@ -1565,6 +1574,7 @@ def _commission(args, out) -> int:
     made = commissioning.commission(args.round, args.stage, builder=args.builder,
                                     by=_actor(args), repo=args.repo,
                                     branch=args.branch, slices=slices,
+                                    render_pages=args.render_pages,
                                     record=args.record, existing=args.existing)
     for line in made.block.lines:
         print(line, file=out)
@@ -1964,10 +1974,12 @@ def _declare_finish(verbs) -> None:
                              "it did; taken for no other action")
     queued = parser.add_mutually_exclusive_group()
     queued.add_argument("--urgent", action="store_true",
-                        help="in a repo that lands through its queue, join as an urgent "
-                             "member, for a fix to a red target: ahead of every member "
-                             "that is not urgent, and batched even while the queue is "
-                             "paused")
+                        help="in a repo that lands through its queue, mark the build "
+                             "urgent, for a fix to a red target: it joins ahead of every "
+                             "member that is not urgent, and is batched even while the "
+                             "queue is paused, at this join and every later one until it "
+                             "lands or is dropped; a member already waiting at the tip "
+                             "is made urgent where it stands")
     queued.add_argument("--leave", action="store_true",
                         help="in a repo that lands through its queue, take the build "
                              "out of the queue at once")
@@ -2067,8 +2079,11 @@ def _queue_finish(args, name: str, stage: str, out) -> int:
     started = lander.start(joined.repo)
     if joined.moved is not None:
         print(f"left the queue at {joined.moved[:12]}: the branch moved", file=out)
-    how = "already queued" if joined.already else "queued"
+    how = ("made urgent where it waits" if joined.made_urgent
+           else "already queued" if joined.already else "queued")
     urgent = ", urgent" if joined.urgent else ""
+    if joined.urgent and joined.marked and not args.urgent:
+        urgent += " (the build is marked urgent until it lands or is dropped)"
     print(f"{how}: position {joined.position}{urgent}, {joined.name} {joined.stage} at "
           f"{joined.tip[:12]}; the lander merges it, and moxi rounds next names what "
           "becomes of it", file=out)
@@ -2423,13 +2438,15 @@ def _declare_queue(verbs) -> None:
     parser.add_argument("--resume", action="store_true",
                         help="lift the repo's pause, once what paused it is dealt with")
     parser.add_argument("--drop-undelivered", action="store_true",
-                        help="record stale undelivered notices as dropped, without deleting "
-                             "the queue log")
+                        help="resolve every listed undelivered notice as dropped, without "
+                             "deleting the queue log")
     _writes(parser)
 
 
 def _queue(args, out) -> int:
-    from . import lander, queue_file, queue_view, telling
+    import time
+
+    from . import joining, lander, queue_file, queue_view, telling
     from . import settings as own
 
     settings = own.load()
@@ -2455,7 +2472,7 @@ def _queue(args, out) -> int:
         if args.drop_undelivered:
             actor = _actor(args)
             queue = queue_file.read(repo)
-            old = telling.stale(queue)
+            old = telling.unresolved(queue)
             for one in old:
                 queue_file.append(repo, {
                     "event": queue_file.TOLD, "key": one.get("key"), "to": one.get("to"),
@@ -2469,8 +2486,11 @@ def _queue(args, out) -> int:
         for line in queue_view.lines(queue, lander_runs=started is not None
                                      or lander.held(repo),
                                      started=None if started is None else started.how,
+                                     now_s=time.time(),
                                      batches_at_once=own.build_setting(
-                                         settings, repo, "batches_at_once")):
+                                         settings, repo, "batches_at_once"),
+                                     still_urgent=lambda name, stage: joining.still_urgent(
+                                         name, stage, settings=settings)):
             print(line, file=out)
     return codes.OK
 
