@@ -11,11 +11,9 @@ as they were added. The `urgent` settings key, set at add, puts a job ahead of e
 in its group that has none; the `first_rank` settings key puts a job before those in
 added order. Within the continuing and waiting groups, `walk_order` sorts the urgent jobs
 first, and within the urgent jobs and within the rest, ranked jobs by rank and then the
-rest by `seq`; a base job with no rank of its own walks just before the job whose
-decision made it, at that job's current urgency, rank and `seq`, while that job is walked,
-and at its own place when it is not. Only `write_first_ranks` writes or removes that key.
-`update` keeps the stored value through every other settings write. A job id is held by at
-most one job not yet ended, compared without case; an ended job's id may be taken again.
+rest by `seq`. Only `write_first_ranks` writes or removes that key. `update` keeps the
+stored value through every other settings write. A job id is held by at most one job not
+yet ended, compared without case; an ended job's id may be taken again.
 
 A job's states: `waiting`, `held` (by hand), `launching` (its request id stored, its
 launch not yet known to have started), `running`, `continuing` (waiting again to go on),
@@ -33,9 +31,12 @@ has none. A send the teller ended without a post is its own `notice-refused` eve
 work and the repository's canonical Git common directory, with the generation it was
 built for (the configured ref's commit, the inputs' digest and the resolved rows'
 digest), the cause of the build (`first`, `expiry`, `generation`, `retry`), its state
-(`building` until its base job ends, then `ready` or `failed`, with why), and its base
-job, launch and session. `add_base` adds a base job and its registry row in one
-transaction.
+(`building` until its base job ends, then `ready` or `failed`, with why; a ready build
+later `expired`, or a building one `displaced`, also when no entry accepts its waiting
+base job any more), and its base job, launch and session.
+`queue_base_demand` keeps, per key, that a job sent fresh asked for a base (`Demand`).
+`add_base` adds a base job and its registry row and clears the key's demand in one
+transaction; `displace` ends a building base for an ordinary job in one.
 
 Every write is one transaction. `sweep` deletes ended jobs and their events older than
 `queue.keep_days` only after every notice obligation is resolved, and base builds that
@@ -75,7 +76,7 @@ FIRST_RANK = "first_rank"
 URGENT = "urgent"
 
 #: A base build's states and the failures in a row that latch its generation.
-BASE_STATES = ("building", "ready", "failed")
+BASE_STATES = ("building", "ready", "failed", "expired", "displaced")
 LATCH_FAILURES = 3
 
 _COLUMNS = ("seq", "job_id", "created_at", "actor", "work", "harness", "chain", "notify",
@@ -265,6 +266,27 @@ def _base(values: Sequence[Any] | None) -> Base | None:
     return None if values is None else Base(*values)
 
 
+@dataclass(frozen=True)
+class Demand:
+    """One `queue_base_demand` row: a job sent fresh asked for a base of `key`."""
+
+    entry: str
+    work: str
+    common_dir: str
+    cause: str
+    job_id: str | None
+    notify: str | None
+    at: str
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        return (self.entry, self.work, self.common_dir)
+
+
+_DEMAND_SELECT = ("SELECT entry, work, common_dir, cause, job_id, notify, at "
+                  "FROM queue_base_demand")
+
+
 # -- reading ----------------------------------------------------------------------------
 
 
@@ -285,12 +307,52 @@ def get_base(conn: sqlite3.Connection, base_id: int) -> Base | None:
     return _base(conn.execute(_BASE_SELECT + " WHERE id = ?", (base_id,)).fetchone())
 
 
+def fork_requests(conn: sqlite3.Connection, base_id: int) -> list[str]:
+    """The launch request ids of every queue run that forked base build `base_id` (its
+    `fork_base` names the build), oldest job and run first."""
+    return [str(v) for (v,) in conn.execute(
+        "SELECT json_extract(r.value, '$.request_id') FROM queue_jobs j, "
+        "json_each(j.runs_json) r WHERE j.runs_json LIKE '%\"fork_base\"%' "
+        "AND json_extract(r.value, '$.fork_base.base') = ? ORDER BY j.seq, r.key",
+        (base_id,)) if v]
+
+
+def demands(conn: sqlite3.Connection) -> list[Demand]:
+    """Every key a base is asked for, oldest ask first."""
+    return [Demand(*v) for v in conn.execute(_DEMAND_SELECT + " ORDER BY at, entry, work, "
+                                             "common_dir")]
+
+
+def demand(conn: sqlite3.Connection, key: tuple[str, str, str], cause: str, *,
+           job: Job | None = None, at: str | None = None) -> None:
+    """Record that a base of `key` is asked for, for `cause`, by `job`: one row per key,
+    keeping the first ask's job, notify name and time, and the latest cause."""
+    with store._writing(conn):
+        _demand(conn, key, cause, job.job_id if job else None, job.notify if job else None,
+                at or store.now())
+
+
+def _demand(conn: sqlite3.Connection, key: tuple[str, str, str], cause: str,
+            job_id: str | None, notify: str | None, at: str) -> None:
+    conn.execute("INSERT INTO queue_base_demand (entry, work, common_dir, cause, job_id, "
+                 "notify, at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (entry, work, "
+                 "common_dir) DO UPDATE SET cause = excluded.cause",
+                 (*key, cause, job_id, notify, at))
+
+
+def drop_demand(conn: sqlite3.Connection, key: tuple[str, str, str]) -> None:
+    with store._writing(conn):
+        conn.execute("DELETE FROM queue_base_demand WHERE entry = ? AND work = ? "
+                     "AND common_dir = ?", key)
+
+
 def failures_in_a_row(found: Sequence[Base], generation: str) -> list[Base]:
     """The failed builds of `generation` counted back from the newest of `found` (newest
-    first) until a build that did not fail; builds of other generations are skipped."""
+    first) until a build that did not fail; builds of other generations, and displaced
+    builds, which never ended, are skipped."""
     out: list[Base] = []
     for base in found:
-        if base.generation != generation:
+        if base.generation != generation or base.state == "displaced":
             continue
         if base.state != "failed":
             break
@@ -330,39 +392,19 @@ def jobs(conn: sqlite3.Connection, states: Iterable[str] | None = None) -> list[
         _SELECT + f" WHERE state IN ({marks}) ORDER BY seq", states)]
 
 
-def walk_key(job: Job, walked: Mapping[int, Job]) -> tuple[bool, bool, int, int, int]:
-    """A job's order within its continuing or waiting group: urgent first, then by rank
-    and added order. A base job with no rank of its own is ordered just before the job
-    whose decision made it, by that job's urgency, rank and `seq` now, when `walked` (the
-    walked jobs by `seq`) holds that job; else at its own place."""
-    urgent, rank, seq, before = job.urgent, job.first_rank, job.seq, 1
-    made = job.settings.get("base")
-    maker = (walked.get(made["seq"]) if rank is None and isinstance(made, Mapping)
-             and _whole(made.get("seq")) else None)
-    if maker is not None:
-        urgent, rank, seq, before = maker.urgent, maker.first_rank, maker.seq, 0
-    return (not urgent, rank is None, rank if rank is not None else 0, seq, before)
-
-
-def walked_by_seq(jobs: Iterable[Job]) -> dict[int, Job]:
-    """The walked jobs among `jobs` (those `PICKABLE`) by `seq`: what `walk_key` reads a
-    base job's maker from."""
-    return {job.seq: job for job in jobs if job.state in PICKABLE}
-
-
-def _whole(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
+def walk_key(job: Job) -> tuple[bool, bool, int, int]:
+    """A job's order within its continuing or waiting group: urgent jobs first, then
+    within each, ranked jobs by rank, then the rest, each by `seq`."""
+    rank = job.first_rank
+    return (not job.urgent, rank is None, rank if rank is not None else 0, job.seq)
 
 
 def walk_order(jobs: Iterable[Job]) -> list[Job]:
     """The jobs the pick walks: continuations, then waiting jobs, each urgent first, then
     by rank and added order."""
     found = list(jobs)
-    walked = walked_by_seq(found)
-    return (sorted((job for job in found if job.state == "continuing"),
-                   key=lambda job: walk_key(job, walked))
-            + sorted((job for job in found if job.state == "waiting"),
-                     key=lambda job: walk_key(job, walked)))
+    return (sorted((job for job in found if job.state == "continuing"), key=walk_key)
+            + sorted((job for job in found if job.state == "waiting"), key=walk_key))
 
 
 def positions(jobs: Iterable[Job]) -> dict[int, int]:
@@ -494,11 +536,11 @@ def add(conn: sqlite3.Connection, *, job_id: str, by: str, work: str, harness: s
 def add_base(conn: sqlite3.Connection, *, key: tuple[str, str, str], generation: str,
              oid: str, inputs_digest: str, rows_digest: str, cause: str, job_id: str,
              harness: str, cwd: str, brief: str, settings: Mapping[str, Any],
-             made_by: Job | None = None, at: str | None = None) -> tuple[Job, Base]:
-    """Add a base build of `key` and its base job, waiting, in one transaction. The job's
-    settings get `base`, naming the build and its entry, and the `seq` of `made_by`, the
-    job whose decision made it, at whose current place it walks (`walk_key`).
-    Raises `IdInUse` as `add` does."""
+             notify: str | None = None, at: str | None = None) -> tuple[Job, Base]:
+    """Add a base build of `key` and its base job, waiting, and clear the key's demand,
+    in one transaction. The job's settings get `base`, naming the build and its entry;
+    its notify name is `notify`, the name of the job that asked for it. Raises `IdInUse`
+    as `add` does."""
     store._check_size("brief", brief)
     when = at or store.now()
     entry, work, common_dir = key
@@ -516,14 +558,14 @@ def add_base(conn: sqlite3.Connection, *, key: tuple[str, str, str], generation:
              job_id, when))
         base_id = int(cursor.lastrowid)
         made = {"id": base_id, "entry": entry}
-        if made_by is not None:
-            made["seq"] = made_by.seq
         kept = {**{k: v for k, v in settings.items() if k != FIRST_RANK}, "base": made}
         cursor = conn.execute(
             "INSERT INTO queue_jobs (job_id, created_at, actor, work, harness, chain, "
             "notify, cwd, state, brief, settings_json, runs_json, updated_at) "
-            "VALUES (?, ?, 'queue', ?, ?, ?, NULL, ?, 'waiting', ?, ?, '[]', ?)",
-            (job_id, when, work, harness, job_id, cwd, brief, _encode(kept), when))
+            "VALUES (?, ?, 'queue', ?, ?, ?, ?, ?, 'waiting', ?, ?, '[]', ?)",
+            (job_id, when, work, harness, job_id, notify, cwd, brief, _encode(kept), when))
+        conn.execute("DELETE FROM queue_base_demand WHERE entry = ? AND work = ? "
+                     "AND common_dir = ?", key)
         job = get(conn, int(cursor.lastrowid))
         conn.execute("UPDATE queue_bases SET job_seq = ? WHERE id = ?", (job.seq, base_id))
         _add_event(conn, job, NewEvent("added", {"by": "queue", "work": work,
@@ -535,16 +577,75 @@ def add_base(conn: sqlite3.Connection, *, key: tuple[str, str, str], generation:
 def end_base(conn: sqlite3.Connection, base_id: int, state: str, *,
              why: str | None = None, request_id: str | None = None,
              session_id: str | None = None, at: str | None = None) -> Base | None:
-    """Record that base build `base_id` ended `ready` or `failed`, once: None while it is
-    no longer `building`."""
-    if state not in ("ready", "failed"):
-        raise ValueError(f"a base build ends ready or failed, not {state!r}")
+    """Record that base build `base_id` ended `ready`, `failed` or `expired`, once: None
+    while it is no longer `building`."""
+    if state not in ("ready", "failed", "expired"):
+        raise ValueError(f"a base build ends ready, failed or expired, not {state!r}")
     with store._writing(conn):
         cursor = conn.execute(
             "UPDATE queue_bases SET state = ?, why = ?, request_id = ?, session_id = ?, "
             "ended_at = ? WHERE id = ? AND state = 'building'",
             (state, why, request_id, session_id, at or store.now(), base_id))
         return get_base(conn, base_id) if cursor.rowcount == 1 else None
+
+
+def expire_base(conn: sqlite3.Connection, base_id: int, *, why: str,
+                at: str | None = None) -> Base | None:
+    """Record that ready build `base_id` is no longer eligible, and why: None while it is
+    no longer `ready`. Its `ended_at` stays when its build ended."""
+    with store._writing(conn):
+        cursor = conn.execute("UPDATE queue_bases SET state = 'expired', why = ? "
+                              "WHERE id = ? AND state = 'ready'", (why, base_id))
+        return get_base(conn, base_id) if cursor.rowcount == 1 else None
+
+
+def displace(conn: sqlite3.Connection, base: Base, job: Job, *, why: str,
+             events: Iterable[NewEvent] = (), at: str | None = None) -> Job | None:
+    """In one transaction: build `base` `displaced` with `why`, its base job `job`
+    `removed` (reason `displaced`), so it holds no lane or place from now, `events` added
+    to it, and the base asked for again for the build's cause. None, with nothing
+    changed, when the build is no longer `building` or its job no longer `launching` or
+    `running`."""
+    when = at or store.now()
+    with store._writing(conn):
+        found = get(conn, job.seq)
+        if found is None or found.state not in ("launching", "running"):
+            return None
+        cursor = conn.execute(
+            "UPDATE queue_bases SET state = 'displaced', why = ?, ended_at = ? "
+            "WHERE id = ? AND state = 'building'", (why, when, base.id))
+        if cursor.rowcount != 1:
+            return None
+        conn.execute("UPDATE queue_jobs SET state = 'removed', reason = 'displaced', "
+                     "ended_at = ?, updated_at = ? WHERE seq = ?", (when, when, job.seq))
+        new = get(conn, job.seq)
+        for event in events:
+            _add_event(conn, new, event, when)
+        _demand(conn, base.key, base.cause, found.job_id, found.notify, when)
+        return new
+
+
+def end_unaccepted(conn: sqlite3.Connection, base: Base | None, job: Job, *, why: str,
+                   events: Iterable[NewEvent] = (), at: str | None = None) -> Job | None:
+    """In one transaction: base job `job`, which no entry accepts, `removed` with reason
+    `why` and `events` added, and its build `base` (when given and still `building`)
+    `displaced` with `why`, so it is no failed build and asks for nothing. None, with
+    nothing changed, when the job is no longer `waiting` or `launching`."""
+    when = at or store.now()
+    with store._writing(conn):
+        found = get(conn, job.seq)
+        if found is None or found.state not in ("waiting", "launching"):
+            return None
+        if base is not None:
+            conn.execute("UPDATE queue_bases SET state = 'displaced', why = ?, "
+                         "ended_at = ? WHERE id = ? AND state = 'building'",
+                         (why, when, base.id))
+        conn.execute("UPDATE queue_jobs SET state = 'removed', reason = ?, ended_at = ?, "
+                     "updated_at = ? WHERE seq = ?", (why, when, when, job.seq))
+        new = get(conn, job.seq)
+        for event in events:
+            _add_event(conn, new, event, when)
+        return new
 
 
 def ids_like(conn: sqlite3.Connection, stem: str) -> set[str]:
@@ -804,11 +905,13 @@ def notice_resolved(event: QueueEvent) -> bool:
 
 
 __all__ = ["BASE_STATES", "ENDED", "FIRST_RANK", "HOLDING", "LATCH_FAILURES", "PICKABLE",
-           "STATES", "Base", "FirstRefused", "IdInUse", "Job", "NewEvent", "QueueEvent",
-           "Ranked", "add", "add_base", "add_event", "bases", "building", "end_base",
-           "failures_in_a_row", "get_base",
-           "event_line", "events", "events_log", "find", "get", "get_event", "has_once",
-           "ids_like", "jobs", "last_event", "last_once", "mark_last_run",
-           "notice_resolved", "of_request",
-           "positions", "set_told", "sweep", "trying", "untold", "update", "walk_key",
-           "walk_order", "walked_by_seq", "write_first_ranks"]
+           "STATES", "Base", "Demand", "FirstRefused", "IdInUse", "Job", "NewEvent",
+           "QueueEvent", "Ranked", "add", "add_base", "add_event", "bases", "building",
+           "demand", "demands", "displace", "drop_demand", "end_base", "end_unaccepted",
+           "event_line",
+           "events", "events_log", "expire_base", "failures_in_a_row", "find",
+           "fork_requests", "get",
+           "get_base", "get_event", "has_once", "ids_like", "jobs", "last_event",
+           "last_once", "mark_last_run", "notice_resolved", "of_request", "positions",
+           "set_told", "sweep", "trying", "untold", "update", "walk_key", "walk_order",
+           "write_first_ranks"]

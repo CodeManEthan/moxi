@@ -25,14 +25,17 @@ Repo interface 3 also gives other modules one policy-free read of what commits o
 index add. `moxi_repo.api.read_added(git, ...)` accepts the caller's git function, so a git
 hook keeps its working directory, index and environment. It returns ordered `Added`
 batches with only the parts the caller asks for: commit headers, the whole message, added
-lines, new paths, or changed file blob ids. A source can be revision arguments, exact
+lines, new paths, or changed file blob ids (a gitlink, a submodule's commit, is no file and
+is left out). A source can be revision arguments, exact
 commits, pre-push ref updates, or the index against HEAD and further bases. Literal index
 path filters are supported.
 
 The reader applies no secrets sets, allowances or refusal policy. It reads the objects a
 push sends, with replacement refs, renames, text conversions and external diff drivers
 off; a rename is therefore a deletion and an addition. Merge lines and new paths remain
-only when they are added against every parent. Headers and messages keep their stored bytes
+only when they are added against every parent. A new path is numbered by its place among
+the new files of the first diff (the first parent's, or the index's against HEAD), so a
+path a merge drops leaves a gap. Headers and messages keep their stored bytes
 as UTF-8 with surrogate escapes. Each batch says whether Git converts the whole commit
 from its declared encoding, which the reader asks Git itself. With headers, the reader
 also asks Git for the author and committer as `git log --format=%an <%ae>` and

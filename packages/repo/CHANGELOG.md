@@ -1,11 +1,13 @@
 # Changelog
 
-## 0.1.3 (unreleased)
+## Unreleased
 
 - Interface 3 adds `moxi_repo.api.read_added`, the one policy-free reader of what commits
   or the index add. It accepts revision arguments, exact commits, pre-push updates or the
   index; reads only the requested headers, message, added lines, new paths and changed
-  blobs; intersects merge additions across parents; and ignores replacement refs,
+  blobs; intersects merge additions across parents, numbering each new path among the
+  first diff's new files so one a merge drops leaves a gap; leaves a gitlink (a submodule's
+  commit) out of the changed blobs; and ignores replacement refs,
   renames, text conversions and external diff drivers. Headers and messages keep their
   stored bytes with surrogate escapes, and each batch says whether Git converts the whole
   commit from its declared encoding, as Git itself answers. `identity(batch, header)` gives

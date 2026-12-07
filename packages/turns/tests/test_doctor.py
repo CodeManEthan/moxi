@@ -66,9 +66,11 @@ def test_the_announcement_declares_the_doctor_budget_and_store():
     modules.reset()
     found = modules.load("turns", interface=2)
     assert found.state == modules.PRESENT, found.reason
-    assert module.INTERFACES == frozenset({2, 3})
+    assert module.INTERFACES == frozenset({2, 3, 4})
     fork_found = modules.load("turns", interface=3)
     assert fork_found.state == modules.PRESENT, fork_found.reason
+    shell_found = modules.load("turns", interface=4)
+    assert shell_found.state == modules.PRESENT, shell_found.reason
     assert module.DOCTOR == "moxi_turns.doctor:check"
     assert module.BUDGETS == {"hook_ms": 2.0}
     assert module.STORES["hook-times"]["path"] == hooktimes.FILE
@@ -80,6 +82,8 @@ def test_the_announcement_declares_the_doctor_budget_and_store():
     assert FORK_OF_ENV in fork_found.session_env and FORK_OF_ENV in module.INTERNAL_ENV
     import moxi_turns
 
+    assert callable(shell_found.api.codex_command_lookup)
+    assert callable(shell_found.api.opencode_command_lookup)
     assert not hasattr(moxi_turns, "check") and "check" not in moxi_turns.__all__
     assert "Row" not in moxi_turns.__all__
 

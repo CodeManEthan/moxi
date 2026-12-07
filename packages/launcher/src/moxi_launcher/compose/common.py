@@ -48,7 +48,8 @@ _WIDTH = len("start posture: ")
 #: The commands every launch with turns grants; `commands(values)` adds those its
 #: recycle rows need.
 COMMANDS = ("exit",)
-#: The launch's keep-warm and recycle-on-expiry options, read by cache's timer.
+#: The launch's keep-warm and recycle-on-expiry options, stamped for a user's own cache
+#: subscription to filter by; the launcher's own asks decide by the launch log instead.
 KEEP_WARM_ENV = "MOXI_LAUNCHER_KEEP_WARM"
 RECYCLE_ON_EXPIRY_ENV = "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY"
 #: The identity block's line on a keep-warm launch.
@@ -319,6 +320,7 @@ class Context:
     extra_stamps: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     stable_prefix: bool = False
     context_handoff: str | None = None
+    queue_stop: str | None = None
 
     def posture_of(self, values: Mapping[str, object]) -> str:
         """The start posture the launch shows: the replay's, else the values' own."""
@@ -328,7 +330,7 @@ class Context:
 
     def options(self, values: Mapping[str, object]) -> dict[str, str]:
         """The stamps beyond the request's own: the option rows', then the replay's."""
-        return {**option_stamps(values), **self.extra_stamps}
+        return {**option_stamps(values, queue_stop=self.queue_stop), **self.extra_stamps}
 
 
 @dataclass(frozen=True)
@@ -804,13 +806,16 @@ def commands(values: Mapping[str, object]) -> tuple[str, ...]:
     return tuple(granted)
 
 
-def option_stamps(values: Mapping[str, object]) -> dict[str, str]:
+def option_stamps(values: Mapping[str, object], *,
+                  queue_stop: str | None = None) -> dict[str, str]:
     """The stamps a launch's option rows set: keep-warm on, recycle on expiry's value,
     and the crossing mark (`limit_mark`) for a `relaunch` launch only where it is told it
     may recycle itself (`selfrecycle.missing` with `told`): its arm would be accepted and
-    it warns at a mark. A stop (`stop_holds`) stamps its mark and the launch's handoff
-    folder under usage's variables. The lead_fleet row, on, stamps 1 under fleet's
-    variable, which makes the session the fleet lead."""
+    it warns at a mark. A queued run's stop (`queue_stop_holds`, `queue_stop` its exact
+    hand-off file) stamps its mark, the queue way out and that file under usage's
+    variables; otherwise a stop (`stop_holds`) stamps its mark and the launch's handoff
+    folder. The lead_fleet row, on, stamps 1 under fleet's variable, which makes the
+    session the fleet lead."""
     env: dict[str, str] = {}
     if values.get("keep_warm") == "on":
         env[KEEP_WARM_ENV] = "on"
@@ -818,7 +823,13 @@ def option_stamps(values: Mapping[str, object]) -> dict[str, str]:
         env[RECYCLE_ON_EXPIRY_ENV] = str(values["recycle_on_expiry"])
     if relaunch_holds(values):
         _stamp(env, "usage", 1, "CROSSING_AT_ENV", limit_mark(values))
-    if stop_holds(values):
+    if queue_stop_holds(values, queue_stop):
+        found = modules.load("usage", interface=QUEUE_STOP_USAGE_INTERFACE)
+        if found.ok and found.api is not None:
+            env[found.api.STOP_AT_ENV] = str(values[catalog.STOP_AT])
+            env[found.api.STOP_WAY_OUT_ENV] = str(found.api.QUEUE_STOP_WAY_OUT)
+            env[found.api.STOP_HANDOFF_ENV] = str(queue_stop)
+    elif stop_holds(values):
         from .. import handoffs
 
         _stamp(env, "usage", catalog.STOP_USAGE_INTERFACE, "STOP_AT_ENV",
@@ -854,6 +865,24 @@ def stop_holds(values: Mapping[str, object]) -> bool:
     mark lies past `warn_at` (`catalog.refuse_stop_mark`). A launch is refused before it
     gets here otherwise; a replay whose relaunch no longer holds stamps no stop."""
     if not catalog.is_set(values.get(catalog.STOP_AT)) or not relaunch_holds(values):
+        return False
+    try:
+        catalog.refuse_stop_mark(values)
+    except catalog.Refused:
+        return False
+    return True
+
+
+#: usage's interface that takes a queued run's stop: the way-out and hand-off-file stamps.
+QUEUE_STOP_USAGE_INTERFACE = 9
+
+
+def queue_stop_holds(values: Mapping[str, object], queue_stop: str | None) -> bool:
+    """Whether a launch of `values` takes its `stop_at` as a queued run's stop: the queue
+    gave the run's hand-off file (`queue_stop`), a `stop_at` is set, and the mark lies
+    past `warn_at` (`catalog.refuse_stop_mark`). Its way out is the queue's next run, so
+    it needs no self relaunch."""
+    if not queue_stop or not catalog.is_set(values.get(catalog.STOP_AT)):
         return False
     try:
         catalog.refuse_stop_mark(values)

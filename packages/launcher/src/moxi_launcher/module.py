@@ -61,9 +61,11 @@ OPTIONAL = {
              "Without it those rows and Keep warm aren't offered.",
     "usage": "Context warnings and queue observations: warn_at sets the mark where usage "
              "warns the session and stop_at holds a self-relaunching session to wrap up; "
+             "a queued Claude or build run gets a 1x notice and a 1.5x queue stop; "
              "a queue rotation entry may select a usage account and bracket its runs in "
-             "usage's passive job log. Without usage those context rows aren't offered "
-             "and accountless queue entries still launch without observations.",
+             "usage's passive job log. Without usage those context rows aren't offered, "
+             "queued runs run unmarked with the gap shown, and accountless queue entries "
+             "still launch without observations.",
     "sessions": "The latest thing said in each running session, on Home's Sessions row. "
                 "Without it a row shows when it was launched.",
     "connector": "The work section of the connector's startup tool: a new chat in the "
@@ -95,15 +97,17 @@ INTERNAL_ENV = {
     "MOXI_COMMS_NAME": "comms stamp: the session's comms name, the handoff key of a "
                        "session the launcher did not start",
     "MOXI_LAUNCHER_REQUEST": "launcher stamp: the request id of the launch that started "
-                             "this session, read by cache's timer",
+                             "this session, read where a session finds its own launch; "
+                             "cache's timer asks without it",
     "MOXI_LAUNCHER_RELAUNCH": "launcher stamp: the session is a relaunch, whose handoff "
                               "comes in its first turn",
-    "MOXI_LAUNCHER_KEEP_WARM": "launcher stamp: the launch keeps its session warm, read by "
-                               "a cache watcher started before the timer asked by "
-                               "MOXI_LAUNCHER_REQUEST",
+    "MOXI_LAUNCHER_KEEP_WARM": "launcher stamp: the launch keeps its session warm; "
+                               "cache's timer asks without it, by the launch log, and "
+                               "only a user's own subscription may filter by it",
     "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY": "launcher stamp: the launch clears its session "
                                        "once its cache expires, or compacts it shortly "
-                                       "before, read by cache's timer",
+                                       "before; cache's timer asks without it, by the "
+                                       "launch log",
     "MOXI_LAUNCHER_TURNS": "test seam: the import name of a module that stands in for "
                            "turns' API in the first-turn sender",
     "MOXI_LAUNCHER_SLOTS": "test seam: the import name of a module that stands in for "
@@ -240,6 +244,10 @@ SESSION_ENV = {
                           "usage installed",
     "MOXI_USAGE_STOP_AT": "usage's stop mark, set from stop_at; scrubbed even without usage "
                           "installed",
+    "MOXI_USAGE_STOP_HANDOFF": "a queued run's exact hand-off file, set with its stop_at; "
+                               "scrubbed even without usage installed",
     "MOXI_USAGE_STOP_HANDOFFS": "the handoff folder a stopped session may still write in, "
                                 "set with stop_at; scrubbed even without usage installed",
+    "MOXI_USAGE_STOP_WAY_OUT": "queue on a queued run whose stop's way out is the queue's "
+                               "next run; scrubbed even without usage installed",
 }

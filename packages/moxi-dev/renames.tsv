@@ -3890,7 +3890,7 @@ rounds	packages/rounds/src/moxi_rounds/asking.py	written = write.record(write.Wh
 rounds	packages/rounds/src/moxi_rounds/asking.py	written = write.record(write.Where(home.project, home.folder, slug), actor=by,	use	home.folder	home.rounds_dir
 rounds	packages/rounds/src/moxi_rounds/asking.py	written = write.record(write.Where(home.project, home.folder, slug), by=by,	use	home.folder	home.rounds_dir
 rounds	packages/rounds/src/moxi_rounds/batching.py	"members": [{"round": one.name, "stage": one.stage, "tip": one.tip}	keep	round	round
-rounds	packages/rounds/src/moxi_rounds/batching.py	recorded = {(one.get("round"), one.get("stage"), one.get("tip"))	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/batching.py	recorded = {(one.get("round"), one.get("stage"), one.get("tip")):	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/batching.py	_builder, lead = self.people(str(one["round"]), str(one["stage"]))	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/batching.py	f"{one['round']} {one['stage']} at {str(one['landing'])[:12]} (lead "	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/batching.py	f"{said} It covers your landing of {one['round']} "	keep	round	round
@@ -3953,6 +3953,7 @@ rounds	packages/rounds/src/moxi_rounds/cli.py	filled = choices.fill(args.target,
 rounds	packages/rounds/src/moxi_rounds/cli.py	form.add_argument("--flow", metavar="NAME",	keep	NAME	NAME
 rounds	packages/rounds/src/moxi_rounds/cli.py	form.add_argument("--lead", metavar="NAME",	keep	NAME	NAME
 rounds	packages/rounds/src/moxi_rounds/cli.py	form.add_argument("--step", metavar="NAME",	keep	NAME	NAME
+rounds	packages/rounds/src/moxi_rounds/cli.py	parser.add_argument("--start-builder", metavar="NAME",	keep	NAME	NAME
 rounds	packages/rounds/src/moxi_rounds/cli.py	found = listing.rounds(args.name, ended=args.closed)	keep	closed	closed
 rounds	packages/rounds/src/moxi_rounds/cli.py	found = showing.show(args.round)	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/cli.py	frozen = freezing.freeze(args.round, by=_actor(args),	keep	round	round
@@ -4066,7 +4067,7 @@ rounds	packages/rounds/src/moxi_rounds/errors.py	project's too. `other` is that 
 rounds	packages/rounds/src/moxi_rounds/errors.py	self.folder = Path(folder)	use	self.folder	self.shared_dir
 rounds	packages/rounds/src/moxi_rounds/errors.py	self.folder = Path(shared_dir)	use	self.folder	self.shared_dir
 rounds	packages/rounds/src/moxi_rounds/errors.py	self.problem = (f"it is {self.folder}, which is the rounds folder of the "	use	self.folder	self.shared_dir
-rounds	packages/rounds/src/moxi_rounds/events.py	("id", "repo", "branch", "round", "after", "slices", "why", "render_pages")),	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/events.py	("id", "repo", "branch", "round", "after", "slices", "why", "render_pages",	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/export.py	"""One export: `name` is the round or the project it is of, `round` the round's name	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/export.py	"""What `folder` is to rounds, once every link on the way is followed: the rounds	use	`folder`	`export_dir`
 rounds	packages/rounds/src/moxi_rounds/export.py	"""Write the export into `folder` as `questions.md` and `questions.json`, both from	use	`folder`	`export_dir`
@@ -4452,6 +4453,10 @@ rounds	packages/rounds/src/moxi_rounds/stages.py	write.Where(home.project, home.
 rounds	packages/rounds/src/moxi_rounds/stages.py	write.Where(home.project, home.folder, slug), actor=by,	use	actor=	by=
 rounds	packages/rounds/src/moxi_rounds/stages.py	write.Where(home.project, home.folder, slug), actor=by,	use	home.folder	home.rounds_dir
 rounds	packages/rounds/src/moxi_rounds/stages.py	write.Where(home.project, home.folder, slug), by=by,	use	folder	rounds_dir
+rounds	packages/rounds/src/moxi_rounds/starting.py	if stage.round is not None:	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/starting.py	return [Unmet(f"{stage_id} stands for the round {stage.round}, which is run "	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/starting.py	f"moxi rounds next {stage.round}")]	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/starting.py	if stage.round is not None or stages.build_of(state, stage.id) is not None:	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/state.py	"""A stage of the round's plan: a build in `repo` on `branch`, or the round `round`	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/state.py	CLOSED = "closed"	keep	closed	closed
 rounds	packages/rounds/src/moxi_rounds/state.py	round=event.get("round"), after=_ids(event.get("after")),	keep	round	round
@@ -8110,8 +8115,8 @@ loadout	packages/loadout/src/moxi_loadout/push.py	if done.status == "refused":	k
 loadout	packages/loadout/src/moxi_loadout/push.py	return Result("refused", f"{len(staged)} staged hit{'s' * (len(staged) != 1)}",	keep	refused	refused
 loadout	packages/loadout/src/moxi_loadout/push.py	return Result("refused", f"the commit was refused: {done.detail}", **base)	keep	refused	refused
 loadout	packages/loadout/src/moxi_loadout/push.py	return secrets.Allowlist.read(public=public, private=private,	keep	public	public
-loadout	packages/loadout/src/moxi_loadout/pushscan.py	keep = set(paths)	keep	set	set
-loadout	packages/loadout/src/moxi_loadout/pushscan.py	return [Hit(commit, h.path, h.line, f"{h.hit.set}/{h.hit.rule}", h.hit.fingerprint)	keep	set	set
+loadout	packages/loadout/src/moxi_loadout/push.py	keep = set(paths)	keep	set	set
+loadout	packages/loadout/src/moxi_loadout/push.py	return [Hit(commit, h.path, h.line, f"{h.hit.set}/{h.hit.rule}", h.hit.fingerprint)	keep	set	set
 loadout	packages/loadout/src/moxi_loadout/settings.py	(`project_folders`), and the remote and secrets sets of `moxi loadout push`	keep	project_folders	project_folders
 loadout	packages/loadout/src/moxi_loadout/settings.py	"project_dirs", "push_remote", "push_sets")	keep	project_dirs	project_dirs
 loadout	packages/loadout/tests/test_push.py	result = push.Result("refused", "2 hits", (hit(), hit(None, "notes.md", 1)),	keep	refused	refused

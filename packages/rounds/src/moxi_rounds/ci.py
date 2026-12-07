@@ -178,8 +178,9 @@ class Retest:
 @dataclass(frozen=True)
 class Declared:
     """A repo's `ci` setting: the `workflows`, the words of the `local` command as
-    written with `{memory_mib}` filled from its table (None for `none`), its
-    `local_timeout_s` and `local_memory_mib` (None when it declares none), the
+    written with `{memory_mib}` and `{workers}` filled from its table (None for `none`),
+    its `local_timeout_s`, `local_memory_mib` and `local_workers` (each None when it
+    declares none), the
     `remote` to push to, the
     `ref` template (None where the tip goes to the build's own branch name), the
     `full_ref` template (None for none), the `status`, `ids` and `jobs` commands,
@@ -198,6 +199,7 @@ class Declared:
     jobs: tuple[str, ...] = JOBS
     full_ref: str | None = None
     local_memory_mib: int | None = None
+    local_workers: int | None = None
     reach: tuple[str, ...] | None = None
     reach_timeout_s: float | None = None
     retest: Retest | None = None
@@ -247,10 +249,11 @@ def declared(settings, repo: str) -> Declared | None:
     retest = _retest_of(found)
     return Declared(
         workflows=tuple(_workflow(one) for one in found.get("workflows") or ()),
-        local=(tuple(own.fill_memory(shlex.split(local["command"]), local)) if is_command
+        local=(tuple(own.fill_figures(shlex.split(local["command"]), local)) if is_command
                else None),
         local_timeout_s=local.get("timeout_s") if is_command else None,
         local_memory_mib=own.memory_mib(local) if is_command else None,
+        local_workers=own.workers(local) if is_command else None,
         remote=found.get("remote"),
         status=tuple(found.get("status") or STATUS),
         ids=tuple(found.get("ids") or IDS),

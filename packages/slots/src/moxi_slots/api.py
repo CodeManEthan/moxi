@@ -11,7 +11,9 @@ What a call raises when it does not do what was asked:
 - `TryAgain`: the module lock not had in 10 s, or the server not yet answering;
 - `TmuxError`: a tmux call failed;
 - `RegistryError`: the registry can't be read or written;
-- `UsageError` (a `ValueError`): an argument is wrong.
+- `UsageError` (a `ValueError`): an argument is wrong;
+- `PaneCapError`: `start`, `respawn` or `run_job` found the pane's memory cap on and
+  impossible here, or required and absent; nothing started.
 
 All of them are `SlotsError`s.
 
@@ -43,8 +45,8 @@ as absent.
 
 from __future__ import annotations
 
-from .errors import (REASONS, Refused, RegistryError, SlotsError, TmuxError, TryAgain,
-                     UsageError)
+from .errors import (REASONS, PaneCapError, Refused, RegistryError, SlotsError, TmuxError,
+                     TryAgain, UsageError)
 from .answer import answer_screen, pane_use, read_screen
 from .jobs import job, jobs, run_job
 from .launch import respawn, start, wait_ended
@@ -58,7 +60,7 @@ from .slots import (attach_argv, create, hold, list_slots, release, remove, rena
 from .support import Support, supported
 
 __all__ = ["REASONS", "Refused", "TmuxError", "TryAgain", "RegistryError", "SlotsError",
-           "UsageError", "Support", "supported", "Slot", "Hold", "RunEnd", "Last", "Listing",
+           "PaneCapError", "UsageError", "Support", "supported", "Slot", "Hold", "RunEnd", "Last", "Listing",
            "Drift", "Removed", "Placed", "Job", "Ended", "list_slots", "show", "create",
            "remove", "rename", "hold", "release", "settle", "attach_argv", "start",
            "respawn", "wait_ended",

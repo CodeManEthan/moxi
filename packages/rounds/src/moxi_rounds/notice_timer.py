@@ -1,11 +1,19 @@
-"""One timer pass: retry lander notices, then record and tell round stalls."""
+"""One timer pass: retry lander notices and Landed lines, start the stages the
+self-start finds ready, then record and tell round stalls.
+
+A stall is told to the queue owner with the round's lead as a named copy. Where comms
+offers the heads-up (`telling.HEADS_UP_INTERFACE`), the tell passes the stall's subject,
+`<round> <stage> <step> ready, not started` (`subject`), so comms sends one heads-up
+when the lead's copy is held because its session is cold, or no session holds it.
+"""
 
 from __future__ import annotations
 
 import sys
 import time
 
-from . import checking, folders, leads, next_step, notices, queue_file, showing, telling
+from . import (checking, folders, landed, leads, next_step, notices, queue_file, showing,
+               starting, telling)
 from . import settings as own
 from .errors import RoundsError, UnfencedTest
 
@@ -43,8 +51,9 @@ def _retry_repo(repo: str, *, env=None, comms, settings) -> None:
             passer.tell_unsent(ended)
 
 
-def _comms(comms):
-    return telling.comms_api() if comms is telling.LOAD else comms
+def _comms(comms, interface: int) -> tuple:
+    """comms' API and its interface: loaded for `LOAD`, else `comms` at `interface`."""
+    return telling.comms_at() if comms is telling.LOAD else (comms, interface)
 
 
 def _retry_stalls(comms, *, env=None, now: float | None = None) -> list[dict]:
@@ -54,6 +63,7 @@ def _retry_stalls(comms, *, env=None, now: float | None = None) -> list[dict]:
     try:
         found.extend(comms.retry_told(telling.MODULE, prefix=("stall",)))
         comms.retry_told(telling.MODULE, prefix=("lander-handover",))
+        landed.retry(comms)
     except UnfencedTest:
         raise
     except Exception:  # a later timer pass retries the same durable teller keys
@@ -113,15 +123,26 @@ def _deliveries(comms, told) -> list[dict]:
                      "message_id": None}]
 
 
-def _tell_stall(comms, key, revision: str, lead: str | None, text: str) -> list[dict]:
+def subject(key) -> str:
+    """The heads-up subject of the stall of obligation `key` (round, scope, step): the
+    scope left out for a whole round's step."""
+    name, scope, step = key
+    return " ".join(one for one in (name, "" if scope == "whole" else scope, step)
+                    if one) + " ready, not started"
+
+
+def _tell_stall(comms, key, revision: str, lead: str | None, text: str, *,
+                interface: int = telling.HEADS_UP_INTERFACE) -> list[dict]:
     if comms is None:
         return [{"to": None, "delivery": telling.NOT_SENT, "owner": True,
                  "why": "comms is not installed"}]
+    heads_up = ({"heads_up": subject(key)}
+                if lead and interface >= telling.HEADS_UP_INTERFACE else {})
     told = comms.tell(telling.MODULE, telling.SENDER, ("stall", *key, revision),
                       [lead] if lead else [], text, to_queue_owner=True, split=True,
                       retry_reserved=True,
                       fields={"round_name": key[0], "scope": key[1],
-                              "step": key[2], "revision": revision})
+                              "step": key[2], "revision": revision}, **heads_up)
     return _deliveries(comms, told)
 
 
@@ -131,14 +152,30 @@ def _lead(name: str, settings) -> str | None:
     return None if lead is None else str(lead["name"])
 
 
+def _start_ready(*, settings, env, comms) -> None:
+    """The self-start's pass: every stage that reads ready in a project where it is on
+    is started (`starting.start_ready`), before the obligations are read, so a stage
+    it commissions is no stall."""
+    try:
+        starting.start_ready(by=telling.SENDER, settings=settings, comms=comms, env=env)
+    except UnfencedTest:
+        raise
+    except Exception:  # one failed start cannot hide the round stalls this pass tells
+        pass
+
+
 def scan(*, settings=None, env=None, comms=telling.LOAD,
-         clock=time.time) -> list[dict]:
-    """Run one read-only scan and return the notice events this pass appended."""
+         interface: int = telling.HEADS_UP_INTERFACE, clock=time.time) -> list[dict]:
+    """Run one pass: retry lander notices, start the stages the self-start finds
+    ready, then record the round stalls and tell the due ones; return the notice
+    events this pass appended. `comms` is comms' API at `interface` (None for none),
+    `LOAD` to load it."""
     settings = own.load() if settings is None else settings
     now = clock()
-    api = _comms(comms)
+    api, interface = _comms(comms, interface)
     _lander_retries(env=env, comms=api, settings=settings)
     written = _retry_stalls(api, env=env, now=now)
+    _start_ready(settings=settings, env=env, comms=api)
     current: dict[tuple[str, str, str], tuple[dict, object, object]] = {}
     for home in folders.homes(settings)[0]:
         for slug in folders.slugs(home.rounds_dir):
@@ -197,7 +234,7 @@ def scan(*, settings=None, env=None, comms=telling.LOAD,
                 + f" Read it with: moxi rounds next {key[0]}")
         lead = _lead(key[0], settings)
         try:
-            delivery = _tell_stall(api, key, revision, lead, text)
+            delivery = _tell_stall(api, key, revision, lead, text, interface=interface)
         except UnfencedTest:
             raise
         except Exception as exc:  # one failed source cannot hide later due obligations
@@ -226,4 +263,4 @@ if __name__ == "__main__":
     raise SystemExit(main())
 
 
-__all__ = ["main", "scan"]
+__all__ = ["main", "scan", "subject"]

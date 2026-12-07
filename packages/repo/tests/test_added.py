@@ -168,7 +168,8 @@ def test_roots_and_ordinary_commits_keep_revision_order_and_select_reads(repo):
     assert batches[0].lines == (("README.md", 1, "hello"),)
     assert batches[1].message == "second\n\nbody\n"
     assert batches[1].lines == (("a.md", 1, "one"), ("a.md", 2, "two"))
-    assert batches[2].paths == ((2, "empty"),)
+    # A new path is numbered among the new files alone, not the changed a.md before it.
+    assert batches[2].paths == ((1, "empty"),)
     assert all(batch.files == () for batch in batches)
     assert any(command[1] == "rev-list" for command in commands)
     assert not any("diff-tree" in command for command in commands)
@@ -205,9 +206,7 @@ def test_want_headers_runs_no_patch_and_want_files_runs_no_patch(repo):
     )
     assert paths.paths == ((1, "note.md"),)
     assert any("--raw" in command for command in path_commands)
-    assert not any(
-        command[1] == "log" or "--text" in command for command in path_commands
-    )
+    assert not any("-p" in command or "--text" in command for command in path_commands)
 
 
 def test_removed_lines_typechanges_empty_files_and_renames_are_not_hidden(repo):
@@ -234,7 +233,7 @@ def test_removed_lines_typechanges_empty_files_and_renames_are_not_hidden(repo):
     )
     assert ("renamed.md", 1, "one") in batch.lines
     assert ("renamed.md", 2, "two") in batch.lines
-    assert batch.paths == ((1, "empty.md"), (4, "renamed.md"), (6, "type"))
+    assert batch.paths == ((1, "empty.md"), (2, "renamed.md"), (3, "type"))
     [metadata] = added.read_added(
         reader(repo), commits=(oid(repo),), want=("paths",)
     )
@@ -310,8 +309,12 @@ def test_a_merge_keeps_only_its_own_lines_and_new_paths_with_numbering_gaps(repo
         ("conflict.md", 1, "resolved"),
         ("z-merge.md", 1, "merge only"),
     )
-    # a-side.md is first in the first-parent patch but already exists in the other parent.
-    assert batch.paths == ((3, "z-merge.md"),)
+    # a-side.md is the first new file in the first-parent patch but already exists in the
+    # other parent; conflict.md changes between them and is not counted.
+    assert batch.paths == ((2, "z-merge.md"),)
+    show = ("show", "--diff-merges=first-parent", "--no-renames", "--diff-filter=A")
+    listed = raw_git(repo, *show, "--name-only", "--format=", merge, check=True).stdout
+    assert listed.decode().split() == ["a-side.md", "z-merge.md"]
     [metadata] = added.read_added(
         reader(repo), commits=(merge,), want=("paths",)
     )
@@ -352,6 +355,51 @@ def test_paths_without_lines_keep_full_blob_ids_and_whole_repo_paths(repo):
     ]
     full = len(oid(repo))
     assert {len(blob) for batch in names for _, blob in batch.files} == {full}
+
+
+def test_names_alone_read_every_first_parent_diff_in_one_log(repo):
+    commits = [oid(repo)]
+    for n in range(4):
+        commits.append(
+            commit(repo, f"c{n}", {f"n{n}.md": b"new\n", "README.md": b"%d\n" % n})
+        )
+    raw_git(repo, "commit", "-q", "--allow-empty", "-m", "empty", check=True)
+    commits.append(oid(repo))
+    # A name holding a newline and starting with a colon, made without the work tree.
+    blob = (
+        raw_git(repo, "hash-object", "-w", "--stdin", stdin_data=b"odd\n", check=True)
+        .stdout.decode("ascii")
+        .strip()
+    )
+    listing = raw_git(repo, "ls-tree", "-z", "HEAD", check=True).stdout
+    listing += b"100644 blob " + blob.encode("ascii") + b"\t:odd\nname\0"
+    tree = raw_git(repo, "mktree", "-z", stdin_data=listing, check=True).stdout
+    tree_id = tree.decode("ascii").strip()
+    odd = (
+        raw_git(repo, "commit-tree", tree_id, "-p", "HEAD", "-m", "odd", check=True)
+        .stdout.decode("ascii")
+        .strip()
+    )
+    raw_git(repo, "update-ref", "HEAD", odd, check=True)
+    commits.append(odd)
+    branch(repo, "side", commits[1])
+    side = commit(repo, "side", {"s-side.md": b"s\n"})
+    branch(repo, "main", odd)
+    raw_git(repo, "merge", "-q", "--no-ff", side, "-m", "merge", check=True)
+    commits.append(oid(repo))
+
+    commands: list[tuple[str, ...]] = []
+    names = added.read_added(reader(repo, commands), commits=commits, want=("paths",))
+    whole = added.read_added(reader(repo), commits=commits, want=("lines", "paths"))
+    assert [batch.paths for batch in names] == [batch.paths for batch in whole]
+    assert names[2].paths == ((1, "n1.md"),)
+    assert names[5].paths == ()
+    assert names[6].paths == ((1, ":odd\nname"),)
+    assert names[7].paths == ()
+    # One log read for every first parent, and one diff for the merge's second parent.
+    raw_reads = [command for command in commands if "--raw" in command]
+    assert [command[1] for command in raw_reads] == ["log", "diff"]
+    assert "--stdin" in raw_reads[0]
 
 
 def test_root_and_index_paths_without_lines_follow_the_patch_order(tmp_path):
@@ -462,6 +510,24 @@ def test_an_unborn_index_and_literal_path_filter_return_lines_paths_and_files(tm
     assert batch.lines == (("pick[1].md", 1, "picked"),)
     assert batch.paths == ((1, "pick[1].md"),)
     assert [path for path, _ in batch.files] == ["pick[1].md"]
+
+
+def test_a_gitlink_is_no_file_in_a_commit_or_the_index(repo):
+    # A submodule's commit this repo doesn't hold, as a superproject usually doesn't.
+    absent = "1234567890abcdef1234567890abcdef12345678"
+    raw_git(
+        repo, "update-index", "--add", "--cacheinfo", f"160000,{absent},sub", check=True
+    )
+    (repo / "plain.md").write_bytes(b"plain\n")
+    raw_git(repo, "add", "plain.md", check=True)
+    [staged] = added.read_added(reader(repo), index=True, want=("files", "paths"))
+    assert [path for path, _ in staged.files] == ["plain.md"]
+    raw_git(repo, "commit", "-q", "-m", "sub", check=True)
+    [batch] = added.read_added(
+        reader(repo), commits=[oid(repo)], want=("files", "paths")
+    )
+    assert [path for path, _ in batch.files] == ["plain.md"]
+    assert [path for _, path in batch.paths] == ["plain.md", "sub"]
 
 
 def test_an_index_with_a_further_base_keeps_only_lines_added_against_both(repo):
@@ -698,6 +764,7 @@ def test_empty_commits_and_no_change_merges_have_empty_patches(repo):
         ({"revisions": ("HEAD",), "want": ()}, "rev-list"),
         ({"commits": ("a" * 40,), "want": ("headers",)}, "cat-file"),
         ({"commits": ("a" * 40,), "want": ("lines",)}, "log"),
+        ({"commits": ("a" * 40,), "want": ("paths",)}, "log"),
         ({"commits": ("a" * 40,), "want": ("files",)}, "diff-tree"),
         ({"index": True, "want": ("lines",)}, "rev-parse"),
     ],

@@ -13,8 +13,8 @@ import moxi.config
 import moxi.paths
 from moxi_notes import judge, setup, spec
 
-from gate_kit import (notes_repo, private_names, sh, snapshot, token, tree,
-                      write)
+from gate_kit import (notes_repo, private_names, sh, signed_commit, snapshot, token,
+                      tree, write)
 from notes_kit import configure, git_env, home, repo
 
 posix = pytest.mark.skipif(sys.platform == "win32",
@@ -246,6 +246,16 @@ def test_the_preview_counts_files_and_authors_and_prints_the_allowance_lines(
         f"*\tprivate-names/private-name\ttext:quillon\t{TODAY}\tpaths in my own notes",
         f"@author\tprivate-names/private-name\ttext:quillon\t{TODAY}\tmy own commits",
     ]
+
+
+@posix
+def test_the_preview_judges_the_identity_alone_not_a_signature_check(no_terminal,
+                                                                    tmp_path):
+    root = notes_repo()
+    private_names("quillon")
+    signed_commit(root, tmp_path, "quillon@example.invalid")
+    found = setup.preview(root)
+    assert (found.error, found.authors, found.author_names) == (None, 0, [])
 
 
 @posix

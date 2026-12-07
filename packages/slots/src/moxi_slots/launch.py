@@ -33,6 +33,10 @@ Each placement is a new run: it records a fresh run token and the server's id in
 slot's last launch, and sets the run window's ended hook for that token (see `runs`).
 
 Neither call needs an attached terminal, so a timer can launch into a slot.
+
+The launch file holds the argv under the pane cap when slots' pane figures are on
+(`shell.launch_argv`), worked out before the module lock: a cap that can't be made, or one
+that is required and absent, refuses the start (`PaneCapError`) before any pane is made.
 """
 
 from __future__ import annotations
@@ -41,7 +45,7 @@ import time
 from collections.abc import Mapping, Sequence
 from os import PathLike
 
-from . import launchfile, panes, registry, runs, server, tmux
+from . import launchfile, panes, registry, runs, server, shell, tmux
 from .errors import Refused, SlotsError, TmuxError, TryAgain, UsageError
 from .model import (ENDED, FREE, MISSING, OCCUPIED, RUN_MARK, Ended, Last, Placed, Slot,
                     check_holder, check_label, check_meta, launchable, session_name)
@@ -239,7 +243,7 @@ def start(slot: int | str | None, argv: Sequence[str], *, env: Mapping[str, str]
                          "(`moxi slots create N`)")
     argv, env, cwd, meta = _checked(argv, env, cwd, label, meta, hold, status_trusted)
     script = launchfile.trampoline()
-    server.ensure()
+    argv = shell.launch_argv(argv, env, cwd, server_pid=server.ensure())
     with registry.locked():
         launchfile.sweep()
         reg = registry.read()
@@ -301,7 +305,7 @@ def respawn(slot: int | str, argv: Sequence[str], *, env: Mapping[str, str],
         raise UsageError("respawn names the slot whose run pane it reuses")
     argv, env, cwd, meta = _checked(argv, env, cwd, label, meta, hold, status_trusted)
     script = launchfile.trampoline()
-    server.ensure()
+    argv = shell.launch_argv(argv, env, cwd, server_pid=server.ensure())
     with registry.locked():
         launchfile.sweep()
         reg = registry.read()

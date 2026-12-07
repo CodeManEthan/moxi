@@ -33,7 +33,8 @@ def test_an_empty_config_gives_a_round_the_defaults():
             for key in settings.ROUND_KEYS} == {
         "flow": "full", "dir": "rounds", "ratify": "majors", "trace": False,
         "idle_days": 14, "dormant_days": 30, "slice_minutes": 45, "sitting_at": 10,
-        "stall_notice_minutes": 60, "stage_files": 0, "stage_packages": 0}
+        "stall_notice_minutes": 60, "stage_files": 0, "stage_packages": 0,
+        "start_when_ready": False}
 
 
 def test_an_empty_config_gives_a_build_a_local_merge_and_no_check():
@@ -44,6 +45,7 @@ def test_an_empty_config_gives_a_build_a_local_merge_and_no_check():
         "finish": [{"do": "merge", "id": "merge"}],
         "check_on": "merged", "shared_paths": [], "drift_ignore": [], "drift_merge": "always",
         "keep_branch": False,
+        "landed_to": [],
         "lock_ref": None, "brief": [], "director": "", "private_files": [],
         "generated_files": None, "batches_at_once": 1, "ci_server_error_minutes": 15,
         "role_brief": {"build": [], "fix": [], "merge": [], "check": []},
@@ -172,6 +174,7 @@ def test_the_keys_for_a_round_and_for_a_build_share_none():
     assert not set(settings.ROUND_KEYS) & set(settings.BUILD_KEYS)
     assert set(settings.ROUND_KEYS) | {
         "check_on", "disposable", "director", "brief", "batches_at_once",
+        "landed_to",
         "ci_server_error_minutes", "role_brief"} | {
         f"{settings.RENDER_KEY}.{key}" for key in settings.RENDER_KEYS} >= {
         key.name.removeprefix("defaults.") for key in settings.schema().live()
@@ -395,6 +398,35 @@ def test_a_check_command_that_splits_is_accepted():
 def test_a_malformed_check_is_refused(value, key, words):
     error = refusal(project(f"check = {value}"))
     assert error.key == f"projects.proj-a.{key}" and words in error.problem
+
+
+#: A check's `workers` in each table that takes it: the check, `ci.local` and a lane's.
+WORKERS_TABLES = {
+    "check.workers": 'check = {{ command = "make", workers = {value} }}',
+    "ci.local.workers": ('check = {{ command = "make" }}\nci = {{ workflows = ["a.yml"], '
+                         'local = {{ command = "run-local", workers = {value} }} }}'),
+    "lanes.far.workers": ('check = {{ command = "make" }}\n\n'
+                          "[projects.proj-a.lanes.far]\nworkers = {value}"),
+}
+
+
+def workers_text(key: str, value: str) -> str:
+    """A config whose project `proj-a` declares `workers = value` at `key`."""
+    return '[lanes.far]\nshared_lock = "/var/lock/far.lock"\n\n' + project(WORKERS_TABLES[key].format(value=value))
+
+
+@pytest.mark.parametrize("key", list(WORKERS_TABLES))
+@pytest.mark.parametrize("value", ["0", "-2", "2.5", '"8"', "true"])
+def test_workers_that_is_not_a_whole_number_of_at_least_1_is_refused(key, value):
+    error = refusal(workers_text(key, value))
+    assert error.key == f"projects.proj-a.{key}"
+    assert error.problem.endswith(", not a whole number of at least 1")
+    assert "{workers}" in error.fix
+
+
+@pytest.mark.parametrize("key", list(WORKERS_TABLES))
+def test_workers_of_1_is_taken_in_each_table(key):
+    assert settings.check_text(workers_text(key, "1")) is None
 
 
 @pytest.mark.parametrize("pick, key, words", [

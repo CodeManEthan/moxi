@@ -1,7 +1,10 @@
 # Changelog
 
-## 0.2.11 (unreleased)
+## Unreleased
 
+- OpenCode databases named by a Windows UNC path or a `\\?\` extended path now open
+  read only. The extended spelling stays intact instead of being normalized, which keeps
+  paths over the ordinary length limit readable.
 - Muse Code and Antigravity join the session readers alongside Grok Build. Their native
   request usage feeds the usage index, and Grok's direct credit report supplies its
   weekly limit.

@@ -119,16 +119,23 @@ TYPES = _types(
     # the pointer to the message (`record`). The question changes in no other way.
     EventType("question.put", ("id", "record"), required=("id", "record")),
     # A stage joined the plan: its id, the repo and branch it builds on or the child
-    # round it stands for, the stages it comes after, its slices, and the pages its
-    # build's shots always take in (`render_pages`, each `<module>[:<route>]`), written
-    # only when it names some.
+    # round it stands for, the stages it comes after, the builds of other rounds it
+    # needs, its slices, and the pages its build's shots always take in
+    # (`render_pages`, each `<module>[:<route>]`), written only when it names some.
     EventType("stage.declared",
-              ("id", "repo", "branch", "round", "after", "slices", "why", "render_pages")),
-    # A stage changed: it waits for more stages (`after`, the ones added), which a
-    # mark writes. A stage waits for fewer, or leaves the plan, by the operator's
-    # ruling or by a verdict that applies it, and each of those is its own event:
-    # this one says neither.
-    EventType("stage.changed", ("id", "after"), required=("id",)),
+              ("id", "repo", "branch", "round", "after", "slices", "why", "render_pages",
+               "needs")),
+    # A stage changed: it waits for more stages (`after`, the ones added) or needs more
+    # builds of other rounds (`needs`, the ones added), which a mark writes. A stage
+    # waits for fewer, or leaves the plan, by the operator's ruling or by a verdict that
+    # applies it, and each of those is its own event: this one says neither.
+    EventType("stage.changed", ("id", "after", "needs"), required=("id",)),
+    # What the lead gave ahead for the self-start of a stage: the builder `commission`
+    # gets (`builder`), and the body of a queued builder's brief (`brief`, its
+    # `brief_sha256`, and `harness` as given). Each event holds the whole of it, so the
+    # newest for a stage is what stands; one with all four empty takes it back.
+    EventType("stage.start_set", ("stage", "builder", "brief", "brief_sha256", "harness"),
+              required=("stage",)),
     # A ruling: its id and sentence, the pointer to where the operator said it, a reason,
     # the repos and paths or the stages it applies to, its kind (of substance, or an act
     # on the process) and the item it rules, the key of the option an answer chose, and
@@ -166,9 +173,11 @@ TYPES = _types(
     # written only when turns found one. `render` is the repo's render settings as they
     # stood then, `{enabled, paths, widths, dark_widths, pages, max_pages,
     # command_set}`, `command_set` saying whether the project gave a render command.
+    # `self_start` is true when the self-start commissioned it, written only then.
     EventType("build.commissioned",
               ("stage", "repo", "branch", "base", "target", "worktree", "scratch",
-               "builder", "record", "host", "build", "brought", "started_in", "render")),
+               "builder", "record", "host", "build", "brought", "started_in", "render",
+               "self_start")),
     # A worker claimed a build: the stage, the build's id (`build`), the `role` it
     # works in, the `harness` and `session` turns found above the command (both None
     # where it found none), the act's id (`act`), the agents gate's answer at the
@@ -202,25 +211,30 @@ TYPES = _types(
     # of the machine's check lock it held (`check_lock`), and one started beside others
     # the free memory read then and the need it met (`available_mib`, `need_mib`), and,
     # where it kept room for the running checks to grow, that room (`reserved_mib`): the
-    # sum of each running check's expected peak less its use then. A run whose need was
+    # sum of each running check's expected peak less its use then, and how many places
+    # were held then (`places_held`). A run whose need was
     # its own by its pick names its estimate (`estimate_mib`), what it was expected to
     # reach. A run whose scoped check read a package pick names its packages (`pick`)
     # and the folder template that places each one in the run's root (`pick_folder`).
     # A run on a lane names the lane (`lane`), the name its machine gave (`lane_host`) and the
     # place of that machine's check lock it held (`lane_check_lock`) in their place.
     # A capped run names its MemoryMax (`cap_mib`) and, when that cap ended it, why
-    # (`cap_end`: `memory` or `waiter-gone`).
+    # (`cap_end`: `memory` or `waiter-gone`). A run whose table (the check, `ci.local`,
+    # or the lane's) declares how many test workers it uses names them (`workers`).
     # `first_commit_at` is when the build's first commit past its base was committed,
     # written where git gave it. Where the repo names the pre-check's gate, a run of
     # its check says how the gate let it run (`precheck`): the gate's argv, the tip, the
     # settings fingerprint and how many parts were handed; or that the gate doesn't
-    # apply to the build, or that the operator's skip stands.
+    # apply to the build, or that the operator's skip stands. Where the repo's check
+    # turns `skip_passed` on, a run here names the settings it read (`settings`, None
+    # when they couldn't be read), their `fingerprint`, and the build's line passes it
+    # was handed (`passed`).
     EventType("check.ran",
               ("stage", "step", "commit", "merge_base", "argv", "exit_code", "duration_s",
                "output", "pick", "pick_folder", "pushed", "candidate", "batch",
                "check_lock", "available_mib", "need_mib", "estimate_mib", "reserved_mib",
-               "cap_mib", "cap_end", "lane", "lane_host", "lane_check_lock",
-               "first_commit_at", "precheck")),
+               "places_held", "cap_mib", "cap_end", "lane", "lane_host", "lane_check_lock", "workers",
+               "first_commit_at", "precheck", "fingerprint", "passed", "settings")),
     # CI was read for a build: the commit, its merge-base with the target, the argvs
     # that ran, each workflow by path with the id it read as, its reading and its
     # run's url, and for one read by its jobs each job's reading and url (with the

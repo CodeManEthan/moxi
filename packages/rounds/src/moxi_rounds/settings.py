@@ -41,13 +41,13 @@ role of a machine: a project lane runs on any machine reached by ssh.
 
 A project sends checks only to the lanes its own `[projects.<key>.lanes.<name>]` tables
 name, in the order it names them (`project_lanes`), each needing no `[lanes.<name>]`: each
-may give the words the check runs there (`command`, `scoped`), its time limit and
-`memory_mib` there, and the `preflight` lines run there before each run. `check_text`
-prints, after its check, a note for each lane table that gives its own words, with the
-project's words beside them (`lane_notes`): the two copies can drift; and a note for each
-project lane whose machine can't be used, or one when machines isn't installed
-(`machine_notes`): the record is another module's, so what it lacks is never a refusal
-here. It prints them for `moxi config` (check, set and unset), not for the doctor, which
+may give the words the check runs there (`command`, `scoped`), its time limit,
+`memory_mib` and `workers` there, and the `preflight` lines run there before each run.
+`check_text` prints, after its check, a note for each lane table that gives its own
+words, with the project's words beside them (`lane_notes`): the two copies can drift; and
+a note for each project lane whose machine can't be used, or one when machines isn't
+installed (`machine_notes`): the record is another module's, so what it lacks is never a
+refusal here. It prints them for `moxi config` (check, set and unset), not for the doctor, which
 runs the same check for its settings row and gives rows, not notes (`_under_doctor`).
 
 A project's table is `[projects.<key>]`, and its name finds the project the way the
@@ -144,9 +144,12 @@ def check(settings):
                          settings["defaults.stall_notice_minutes"])
     _check_need(settings.file, "check_lock.need_mib", settings["check_lock.need_mib"])
     _check_peaks(settings)
+    _check_workers_max(settings.file, "check_lock.workers_max",
+                       settings["check_lock.workers_max"])
     _check_stall_notice(settings.file, "check_lock.stall_notice_minutes",
                         settings["check_lock.stall_notice_minutes"])
     _check_director(settings.file, "defaults.director", settings["defaults.director"])
+    _check_landed_to(settings.file, "defaults.landed_to", settings["defaults.landed_to"])
     for key in RENDER_KEYS:
         _RENDER_CHECKS[key](settings.file, f"defaults.{RENDER_KEY}.{key}",
                             settings[f"defaults.{RENDER_KEY}.{key}"])
@@ -175,7 +178,8 @@ def check(settings):
 ROUND_KEYS = ("flow", "dir", "ratify", "trace", "idle_days", "dormant_days",
               "slice_minutes", "sitting_at", "stall_notice_minutes",
               "stage_files",
-              "stage_packages")
+              "stage_packages",
+              "start_when_ready")
 #: The round keys that cap one stage of a design: the files it declares, and its
 #: packages. 0 is no cap.
 STAGE_CAPS = (
@@ -185,6 +189,7 @@ STAGE_CAPS = (
 #: The keys read for a build, from the build's repo.
 BUILD_KEYS = ("into", "land", "check", "ci", "finish", "check_on", "shared_paths",
               "drift_ignore", "drift_merge", "keep_branch", "lock_ref", "brief", "disposable",
+              "landed_to",
               "director", "private_files", "generated_files", "batches_at_once",
               "ci_server_error_minutes", "role_brief")
 #: The keys only a project's own table holds, with no `defaults` form: what the project's
@@ -206,7 +211,7 @@ RENDER_PROJECT_KEYS = {"brief": ()}
 PAGE_FORM = "<module> or <module>:<route>"
 #: The keys of a lane, `[lanes.<name>]`, and of a project's use of one.
 LANE_KEYS = ("shared_lock",)
-PROJECT_LANE_KEYS = ("command", "scoped", "timeout_s", "memory_mib", "preflight")
+PROJECT_LANE_KEYS = ("command", "scoped", "timeout_s", "memory_mib", "workers", "preflight")
 #: A machine's details, which the machines record keeps: a `[lanes.<name>]` holding one
 #: is refused with the commands that move it there (`move_fix`). Each is
 #: `moxi machines add`'s flag for it.
@@ -235,6 +240,9 @@ BASE_FIELD = "{base}"
 MEMORY_FIELD = "{memory_mib}"
 #: The least `memory_mib` a check may declare, in MiB.
 MEMORY_MIB_MIN = 64
+#: What `{workers}` in the same words is filled in with: that table's own `workers`, how
+#: many test workers one run uses.
+WORKERS_FIELD = "{workers}"
 #: The core's two `memory_cap` keys a check's cap reads.
 _CHECK_POLICY_KEYS = ("memory_cap.required", "memory_cap.checks")
 #: The least and the most minutes `check_lock.stall_notice_minutes` takes.
@@ -382,6 +390,26 @@ def fill_memory(words, table) -> list[str]:
     if found is None:
         return [str(word) for word in words]
     return [str(word).replace(MEMORY_FIELD, str(found)) for word in words]
+
+
+def workers(table) -> int | None:
+    """The `workers` a check's table (the project's `check`, `ci.local`, or a project's
+    lane table) declares: how many test workers one run of its command uses; None when it
+    declares none. It is read whatever the `check_lock` settings say."""
+    if not isinstance(table, Mapping):
+        return None
+    value = table.get("workers")
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def fill_figures(words, table) -> list[str]:
+    """`words` with `{memory_mib}` and `{workers}` filled in from `table`, the table the
+    words come from (`fill_memory`); each kept as written where it declares none."""
+    found = workers(table)
+    filled = fill_memory(words, table)
+    if found is None:
+        return filled
+    return [word.replace(WORKERS_FIELD, str(found)) for word in filled]
 
 
 def machines_api():
@@ -553,6 +581,8 @@ def _check_project(file, name, table) -> None:
             _check_stage_cap(file, f"{key}.{cap}", table[cap])
     if "director" in table:
         _check_director(file, f"{key}.director", table["director"])
+    if "landed_to" in table:
+        _check_landed_to(file, f"{key}.landed_to", table["landed_to"])
     if "disposable" in table:
         _check_disposable(file, f"{key}.disposable", table["disposable"])
     if "batches_at_once" in table:
@@ -674,6 +704,17 @@ def _check_director(file, where, value) -> None:
                           'at most one @scope; or "" to name nobody')
 
 
+def _check_landed_to(file, where, value) -> None:
+    """The names told the Landed line: each a comms name, a lead's name's shape."""
+    from . import leads
+
+    for one in value:
+        if not leads.is_name(one):
+            raise ConfigError(file, where, f"holds {one!r}, which is not a comms name",
+                              "list comms names: letters, digits, . _ -, and at most one "
+                              "@scope each; or [] to tell nobody")
+
+
 def _check_land(file, where, value) -> None:
     if value not in (LAND_FINISH, LAND_QUEUE):
         raise ConfigError(file, where, f"is {value!r}, which it cannot be",
@@ -761,6 +802,13 @@ def _check_peaks(settings) -> None:
                           f"give at most {runs}, or raise check_lock.peak_runs")
 
 
+def _check_workers_max(file, where, value) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 0",
+                          "give how many test workers the running checks may use "
+                          "together, or 0 for no budget")
+
+
 def _check_stall_notice(file, where, value) -> None:
     if (isinstance(value, bool) or not isinstance(value, int)
             or not STALL_NOTICE_MINUTES[0] <= value <= STALL_NOTICE_MINUTES[1]):
@@ -781,6 +829,15 @@ def _check_memory_mib(file, where, value) -> None:
                           "give memory_mib: 1.2 x the most memory one run holds, in MiB "
                           "(the MemoryMax its cap enforces), or leave it out to run the "
                           "command only alone")
+
+
+def _check_workers(file, where, value) -> None:
+    """A check's `workers`: how many test workers one run of its command uses, a whole
+    number of at least 1."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 1",
+                          "give how many test workers one run of the command uses, as "
+                          "{workers} fills it in the command, or leave it out")
 
 
 def _check_required_memory(settings) -> None:
@@ -906,6 +963,8 @@ def _check_project_lanes(file, where, value) -> None:
         flows.check_timeout(file, f"{at}.timeout_s", table.get("timeout_s"))  # noqa: MX7 -- at is a config path
         if "memory_mib" in table:
             _check_memory_mib(file, f"{at}.memory_mib", table["memory_mib"])  # noqa: MX7 -- at is a config path
+        if "workers" in table:
+            _check_workers(file, f"{at}.workers", table["workers"])  # noqa: MX7 -- at is a config path
         preflight = table.get("preflight", [])
         if (not isinstance(preflight, list)
                 or not all(isinstance(line, str) and line.strip() for line in preflight)):
@@ -1154,10 +1213,11 @@ def _private_file_problem(entry: str) -> str:
 
 
 def _check_check(file, where, value, *,
-                 keys=("command", "timeout_s", "memory_mib")) -> None:
-    """The repo's check: a command line that splits into a command, its time limit, and
-    the most memory one run holds (`memory_mib`, which `{memory_mib}` in the command
-    line is filled with). The project's own check also takes `scoped`, the command line
+                 keys=("command", "timeout_s", "memory_mib", "workers")) -> None:
+    """The repo's check: a command line that splits into a command, its time limit, the
+    most memory one run holds (`memory_mib`, which `{memory_mib}` in the command line is
+    filled with), and how many test workers one run uses (`workers`, which fills
+    `{workers}`). The project's own check also takes `scoped`, the command line
     a queue project's build is checked by, `{base}` in it filled in at each run
     (`_check_project_check`); `ci.local` takes the others alone."""
     if not isinstance(value, dict):
@@ -1174,6 +1234,8 @@ def _check_check(file, where, value, *,
     flows.check_timeout(file, f"{where}.timeout_s", value.get("timeout_s"))
     if "memory_mib" in value:
         _check_memory_mib(file, f"{where}.memory_mib", value["memory_mib"])
+    if "workers" in value:
+        _check_workers(file, f"{where}.workers", value["workers"])
 
 
 #: The keys of a project's own check table.
@@ -1187,7 +1249,9 @@ PROJECT_CHECK_KEYS = (
     "precheck_timeout_s",
     "scoped",
     "settings",
+    "skip_passed",
     "timeout_s",
+    "workers",
 )
 #: The keys of a project's check table that turn the pre-check and its gate on, which
 #: come together: the gate's command, the part's and the settings command.
@@ -1198,8 +1262,9 @@ def _check_project_check(file, where, value) -> None:
     """The project's own check: a check (`_check_check`) that may also name `scoped`, a
     scoped check's `pick`, and the pre-check's command lines, `precheck`, `precheck_run`
     and `settings`, which come together, with `precheck_from`, the commit of the repo
-    the pre-check applies from, and `precheck_timeout_s`, the limit on the gate's and
-    the settings command, which need them."""
+    the pre-check applies from, `precheck_timeout_s`, the limit on the gate's and
+    the settings command, and `skip_passed`, a bool that hands a check the build's line
+    passes, which need them."""
     _check_check(file, where, value, keys=PROJECT_CHECK_KEYS)
     if "pick" in value:
         _check_reach(file, f"{where}.pick", value["pick"], name="pick",
@@ -1223,6 +1288,17 @@ def _check_project_check(file, where, value) -> None:
         if not named:
             raise ConfigError(file, f"{where}.precheck_timeout_s",
                               "sets a limit for a pre-check the table doesn't run",
+                              "name precheck, precheck_run and settings too, or remove "
+                              "it")
+    if "skip_passed" in value:
+        if not isinstance(value["skip_passed"], bool):
+            raise ConfigError(file, f"{where}.skip_passed",
+                              f"is {flows.kind_of(value['skip_passed'])}, not true or false",
+                              "write skip_passed = true, or remove it")
+        if not named:
+            raise ConfigError(file, f"{where}.skip_passed",
+                              "hands on passes recorded under the settings fingerprint, "
+                              "which the table doesn't read",
                               "name precheck, precheck_run and settings too, or remove "
                               "it")
     if "precheck_from" in value:
@@ -1825,10 +1901,12 @@ __all__ = [
     "SCHEMA_RESOURCE",
     "STAGE_CAPS",
     "STALL_NOTICE_MINUTES",
+    "WORKERS_FIELD",
     "build_setting",
     "check",
     "check_cap_policy",
     "check_text",
+    "fill_figures",
     "fill_memory",
     "finish_actions",
     "generated_files",
@@ -1849,4 +1927,5 @@ __all__ = [
     "render_settings",
     "round_setting",
     "schema",
+    "workers",
 ]

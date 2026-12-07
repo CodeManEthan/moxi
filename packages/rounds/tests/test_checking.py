@@ -1,10 +1,13 @@
 """`check`'s pre-check gate: a run of the repo's check reads the settings, hands the
 gate's command the parts rounds recorded at the tip under their fingerprint, and goes on
 only when the command says the tip passed, before any place, lane or push; which builds
-it applies to, the operator's skip, and the record of how the gate let a run go."""
+it applies to, the operator's skip, and the record of how the gate let a run go. With
+`skip_passed`, the list of the build's line passes a run hands the gate and the check,
+and how the merges since each pass read."""
 
 from __future__ import annotations
 
+import ast
 import json
 import shlex
 import sys
@@ -13,9 +16,10 @@ from pathlib import Path
 
 import pytest
 
-from moxi_rounds import check_line, checking, log, prechecking, ruling
+from moxi_rounds import check_line, checking, gitreads, log, prechecking, ruling, trial
 from moxi_rounds import state as states
 from moxi_rounds.errors import Refused
+from moxi_rounds.events import ENVELOPE
 
 from test_check import PY, ROUND, build, ran, repo  # noqa: F401 -- fixtures
 
@@ -74,8 +78,8 @@ class Gate:
                            "{base}", "--tip", "{tip}", "--round", "{round}"])
 
     def configure(self, *, gated: bool = True, extra: str = "", project: str = "",
-                  after: str = "") -> None:
-        fields = [f"command = {json.dumps(shlex.join(CHECK))}"]
+                  after: str = "", command: list[str] | None = None) -> None:
+        fields = [f"command = {json.dumps(shlex.join(command or CHECK))}"]
         if gated:
             settings_words = shlex.join([PY, str(self.root / "settings.py"),
                                          str(self.settings_file)])
@@ -439,3 +443,325 @@ def test_the_gate_is_not_run_from_the_cli_with_a_flag(build, gate):
     assert main(["check", ROUND, "B1"]) != 0
     assert len(gate.calls()) == 1 and ran(path) == []
 
+
+
+# -- the line passes it hands on -----------------------------------------------------------
+
+#: The check: prints what it was handed in the list's variable.
+SHOW = [PY, "-c", "import os; print('passed=' + repr(os.environ.get('MOXI_ROUNDS_PASSED')))"]
+SKIP = ", skip_passed = true"
+
+
+def handed(done) -> str | None:
+    """What the check `done` ran was handed in the list's variable."""
+    [line] = [one for one in done.output.read_text().splitlines()
+              if one.startswith("passed=")]
+    return ast.literal_eval(line[len("passed="):])
+
+
+def line_pass(path: Path, *, commit: str, merge_base: str | None, drop: tuple = (),
+              **more) -> dict:
+    """Append a `check.ran` of B1, as a run here with the skip on records one: passed,
+    under the step `check` and this machine's fingerprint, but for what `more` sets and
+    the fields `drop` leaves out."""
+    fields = {"stage": "B1", "step": "check", "commit": commit, "merge_base": merge_base,
+              "argv": CHECK, "exit_code": 0, "duration_s": 1.0, "output": "check-0.log",
+              "fingerprint": fingerprint(), **more}
+    for name in drop:
+        fields.pop(name)
+    log.append(path, checking.RAN, fields, by="coder")
+    return fields
+
+
+def test_with_the_skip_on_a_run_records_its_settings_and_hands_on_the_build_s_passes(
+        build, gate, repo):
+    path, tree, _made = build
+    gate.configure(extra=SKIP, command=SHOW)
+    first, base = tree.rev(), repo.rev("main")
+
+    done = checking.check(ROUND, "B1", by="coder")
+
+    [event] = ran(path)
+    assert event["fingerprint"] == fingerprint()
+    assert event["settings"] == prechecking.settings_of({"format": 1,
+                                                        "workers": 8}).settings
+    assert event[checking.PASSED] == [] and handed(done) == ""
+    assert gate.calls()[-1]["passed_env"] == ""
+
+    second = tree.commit("more.txt", "more work")
+    done = checking.check(ROUND, "B1", by="coder")
+
+    listed = [f"{first}:{base}:clean"]
+    assert ran(path)[-1][checking.PASSED] == listed
+    assert handed(done) == gate.calls()[-1]["passed_env"] == ",".join(listed)
+
+    done = checking.check(ROUND, "B1", by="coder")
+
+    listed = [f"{second}:{base}:clean", f"{first}:{base}:clean"]
+    assert ran(path)[-1][checking.PASSED] == listed
+    assert handed(done) == gate.calls()[-1]["passed_env"] == ",".join(listed)
+
+
+def test_the_list_holds_only_this_build_s_passing_runs_here_under_this_fingerprint(
+        build, gate, repo):
+    path, tree, _made = build
+    gate.configure(extra=SKIP, command=SHOW)
+    earlier, base = tree.rev(), repo.rev("main")
+    tip = tree.commit("more.txt", "more work")
+    line_pass(path, commit=earlier, merge_base=base)
+    for more in ({"exit_code": 1}, {"exit_code": None}, {"step": "ci.local"},
+                 {"lane": "far", "lane_host": "far-test"}, {"stage": "B2"},
+                 {"merge_base": None}, {"commit": "not-a-commit"},
+                 {"fingerprint": fingerprint({"format": 1, "workers": 2})},
+                 {"fingerprint": fingerprint({"format": 1, "workers": 8,
+                                              "memory": {"high": 1024}})},
+                 {"fingerprint": fingerprint({"format": 1, "workers": 8,
+                                              "lock": "0" * 64})},
+                 {"fingerprint": prechecking.settings_of(
+                     {"format": 1, "workers": 8}, machine="elsewhere").fingerprint}):
+        line_pass(path, **{"commit": tip, "merge_base": base, **more})
+    line_pass(path, commit=tip, merge_base=base, drop=("fingerprint",))
+    line_pass(path, commit=tip, merge_base=base)
+
+    done = checking.check(ROUND, "B1", by="coder")
+
+    listed = [f"{tip}:{base}:clean", f"{earlier}:{base}:clean"]
+    assert ran(path)[-1][checking.PASSED] == listed
+    assert handed(done) == ",".join(listed)
+
+
+def test_a_dropped_build_s_runs_are_not_handed_on(build, gate, repo):
+    path, tree, _made = build
+    gate.configure(extra=SKIP, command=SHOW)
+    line_pass(path, commit=tree.rev(), merge_base=repo.rev("main"))
+    [made] = [one for one in log.read(path) if one["type"] == "build.commissioned"]
+    log.append(path, "build.dropped", {"stage": "B1", "by": "lead",
+                                       "record": "comms:1234567", "tips": []},
+               by="planner")
+    log.append(path, "build.commissioned",
+               {key: value for key, value in made.items() if key not in ENVELOPE},
+               by="planner")
+
+    done = checking.check(ROUND, "B1", by="coder")
+
+    assert ran(path)[-1][checking.PASSED] == [] and handed(done) == ""
+
+
+def test_a_run_sent_to_a_lane_records_no_settings_and_no_list(build, gate, repo,
+                                                              monkeypatch,
+                                                              machines_record):
+    path, tree, made = build
+    machines_record.add("far", host="far-test")
+    gate.configure(extra=SKIP, after=LANE)
+    line_pass(path, commit=tree.rev(), merge_base=repo.rev("main"))
+
+    def on_lane(found, lane, **_given):
+        output = made.scratch / "check-1.log"
+        output.write_text("ran far\n", encoding="utf-8")
+        return (0, 1.0, output, checking._OnLane(lane, "far-test", 1, tuple(found.argv)),
+                {})
+    monkeypatch.setattr(checking, "_on_lane", on_lane)
+
+    checking.check(ROUND, "B1", by="coder", lane="far")
+
+    event = ran(path)[-1]
+    assert event["lane"] == "far"
+    assert not {"fingerprint", "settings", checking.PASSED} & set(event)
+    assert gate.calls()[-1]["passed_env"] == f"{tree.rev()}:{repo.rev('main')}:clean"
+
+
+@pytest.mark.parametrize("how", ["free", "urgent", "in-line"])
+def test_a_run_kept_here_in_a_project_that_names_lanes_is_handed_the_list(
+        build, gate, repo, monkeypatch, machines_record, how):
+    path, tree, _made = build
+    machines_record.add("far", host="far-test")
+    gate.configure(extra=SKIP, after=LANE, command=SHOW)
+    listed = [f"{tree.rev()}:{repo.rev('main')}:clean"]
+    line_pass(path, commit=tree.rev(), merge_base=repo.rev("main"))
+    monkeypatch.setattr(checking, "_on_lane", _never("a lane"))
+    if how == "in-line":
+        # No place is free at the first ask, so the run waits in the coordinated line
+        # and takes its place there.
+        free = checking._check_lock
+
+        def busy(held, found, **given):
+            if given.get("now"):
+                raise check_line.NotFree("a place is held", reason="busy")
+            return free(held, found, **given)
+        monkeypatch.setattr(checking, "_check_lock", busy)
+
+    done = checking.check(ROUND, "B1", by="coder", urgent=how == "urgent")
+
+    event = ran(path)[-1]
+    assert "lane" not in event
+    assert event[checking.PASSED] == listed and event["fingerprint"] == fingerprint()
+    assert handed(done) == ",".join(listed)
+
+
+def test_a_failed_settings_read_where_the_gate_does_not_apply_hands_an_empty_list(
+        build, gate, repo):
+    path, tree, _made = build
+    later = repo.commit("later.txt", "main moves on")
+    gate.configure(extra=f', precheck_from = "{later}"{SKIP}', command=SHOW)
+    line_pass(path, commit=tree.rev(), merge_base=repo.rev("main"))
+    gate.settings_file.write_text(json.dumps({"code": 1}), encoding="utf-8")
+
+    done = checking.check(ROUND, "B1", by="coder")
+
+    event = ran(path)[-1]
+    assert done.passed and gate.calls() == []
+    assert event["fingerprint"] is None and event["settings"] is None
+    assert event[checking.PASSED] == [] and handed(done) == ""
+
+
+def test_the_check_s_argv_is_the_same_with_the_skip_on_or_off(build, gate):
+    path, _tree, _made = build
+    gate.configure(command=SHOW)
+    checking.check(ROUND, "B1", by="coder")
+    gate.configure(extra=SKIP, command=SHOW)
+    checking.check(ROUND, "B1", by="coder")
+
+    off, on = ran(path)
+    assert off["argv"] == on["argv"] == SHOW
+    assert checking.PASSED not in off and "fingerprint" not in off
+
+
+def test_a_stray_list_from_the_caller_reaches_no_check(build, gate, repo, monkeypatch):
+    path, tree, _made = build
+    first, base = tree.rev(), repo.rev("main")
+    monkeypatch.setenv(gitreads.PASSED_ENV, f"{first}:{base}:clean")
+    line_pass(path, commit=first, merge_base=base)
+    gate.configure(command=SHOW)
+
+    done = checking.check(ROUND, "B1", by="coder")
+
+    assert handed(done) is None and gate.calls()[-1]["passed_env"] is None
+    assert checking.PASSED not in ran(path)[-1]
+
+    tip = tree.commit("more.txt", "more work")
+    monkeypatch.setenv(gitreads.PASSED_ENV, f"{tip}:{base}:clean")
+    gate.configure(extra=SKIP, command=SHOW)
+    done = checking.check(ROUND, "B1", by="coder")
+
+    own = [f"{first}:{base}:clean"]
+    assert ran(path)[-1][checking.PASSED] == own
+    assert handed(done) == gate.calls()[-1]["passed_env"] == ",".join(own)
+
+
+def test_the_parts_command_and_a_queue_project_s_scoped_check_get_the_list(build, gate,
+                                                                           repo):
+    path, tree, _made = build
+    scoped = json.dumps(shlex.join([*SHOW, "{base}"]))
+    gate.configure(project='land = "queue"\n', extra=f", scoped = {scoped}{SKIP}",
+                   command=SHOW)
+    line_pass(path, commit=tree.rev(), merge_base=repo.rev("main"))
+
+    done = checking.check(ROUND, "B1", by="coder")
+
+    assert handed(done) == f"{tree.rev()}:{repo.rev('main')}:clean"
+    assert ran(path)[-1]["argv"] == [*SHOW, repo.rev("main")]
+
+
+# -- how the merges since a pass read ------------------------------------------------------
+
+@pytest.fixture
+def branch(git_repo):
+    """`git_repo` with the branch `work` checked out, one commit past `main`: gives the
+    repo and that commit, the pass."""
+    git_repo.switch("work", new_from="main")
+    return git_repo, git_repo.commit("work.txt", "the work")
+
+
+def merges(git_repo, since: str, *, tip: str | None = None) -> str:
+    tip = tip or git_repo.rev()
+    [base] = git_repo.git("merge-base", "--all", tip, "main").split()
+    return checking.merges_since(git_repo.root, "proj-a", since, tip, base)
+
+
+def main_moves(git_repo, name: str = "main.txt") -> str:
+    git_repo.switch("main")
+    made = git_repo.commit(name, "main moves on")
+    git_repo.switch("work")
+    return made
+
+
+def test_a_pass_at_the_tip_or_with_no_merge_since_is_clean(branch):
+    git_repo, passed = branch
+
+    assert merges(git_repo, passed) == checking.CLEAN
+    git_repo.commit("more.txt", "more work")
+    assert merges(git_repo, passed) == checking.CLEAN
+
+
+def test_merges_of_the_target_git_remakes_with_the_same_tree_are_clean(branch):
+    git_repo, passed = branch
+    main_moves(git_repo)
+    git_repo.merge("main")
+    git_repo.commit("more.txt", "more work")
+    main_moves(git_repo, "again.txt")
+    git_repo.merge("main")
+
+    assert merges(git_repo, passed) == checking.CLEAN
+
+
+def test_a_merge_with_a_hand_edited_result_is_hand(branch):
+    git_repo, passed = branch
+    main_moves(git_repo)
+    git_repo.git("merge", "-q", "--no-ff", "--no-commit", "main")
+    (git_repo.root / "work.txt").write_text("edited in the merge\n", encoding="utf-8")
+    git_repo.git("add", "work.txt")
+    git_repo.git("commit", "-q", "--no-edit")
+
+    assert merges(git_repo, passed) == checking.HAND
+
+
+def test_a_merge_of_a_branch_that_is_not_the_target_is_hand(branch):
+    git_repo, passed = branch
+    git_repo.switch("side", new_from="work")
+    git_repo.commit("side.txt", "a side line")
+    git_repo.switch("work")
+    git_repo.merge("side")
+
+    assert merges(git_repo, passed) == checking.HAND
+
+
+def test_a_three_parent_merge_is_hand(branch):
+    git_repo, passed = branch
+    main_moves(git_repo)
+    git_repo.switch("other", new_from="main~1")
+    git_repo.commit("other.txt", "another line")
+    git_repo.switch("work")
+    git_repo.merge("main", "other")
+
+    assert len(git_repo.git("rev-list", "--parents", "-n", "1", "HEAD").split()) == 4
+    assert merges(git_repo, passed) == checking.HAND
+
+
+def test_a_trial_that_reads_nothing_is_hand(branch, monkeypatch):
+    git_repo, passed = branch
+    main_moves(git_repo)
+    git_repo.merge("main")
+    monkeypatch.setattr(trial, "run", lambda root, tip, target: {
+        "exit": None, "tree": None, "paths": [], "git": None, "why": "no git"})
+
+    assert merges(git_repo, passed) == checking.HAND
+
+
+def test_a_kept_trial_row_is_read_before_a_run(branch, monkeypatch):
+    git_repo, passed = branch
+    main_moves(git_repo)
+    merged = git_repo.merge("main")
+    first, second = git_repo.git("rev-list", "--parents", "-n", "1", merged).split()[1:]
+    tree = git_repo.git("rev-parse", f"{merged}^{{tree}}")
+
+    def never(*_args):
+        raise AssertionError("a trial ran with a kept row there")
+    monkeypatch.setattr(trial, "run", never)
+    answer = {"exit": 0, "tree": tree, "paths": [], "git": "2.40", "why": None}
+    trial.keep("proj-a", first, second, answer)
+
+    assert merges(git_repo, passed) == checking.CLEAN
+
+    trial.keep("proj-a", first, second, {**answer, "tree": "0" * 40})
+
+    assert merges(git_repo, passed) == checking.HAND

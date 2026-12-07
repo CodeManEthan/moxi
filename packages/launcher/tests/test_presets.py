@@ -1008,7 +1008,6 @@ def test_the_cache_timer_rows_are_left_out_of_a_headless_launch_with_an_identity
         path = Layout("launcher").config_file()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("[compaction]\nenabled = true\n", encoding="utf-8")
-    monkeypatch.setattr(catalog, "session_env_readable", lambda: True)
     got = headless_launch(monkeypatch, headless_comms("claude", "codex"), harness="claude",
                           brief="b", **{row: value})
     assert got.values[row] == "off"
@@ -1024,7 +1023,6 @@ def test_the_cache_timer_rows_are_left_out_of_a_headless_launch_with_an_identity
 def test_a_headless_launch_with_an_identity_keeps_its_keep_warm(monkeypatch, value):
     """Its nudges start the exit rule's idle count again, as any turn does, so the
     session ends by its rule once they stop: the row is kept, with no warning."""
-    monkeypatch.setattr(catalog, "session_env_readable", lambda: True)
     got = headless_launch(monkeypatch, headless_comms("claude", "codex"), harness="claude",
                           brief="b", keep_warm=value)
     assert got.values["keep_warm"] == value
@@ -1038,7 +1036,6 @@ WARM = only("turns", "cache", "slots")
 
 @pytest.fixture
 def warm_rows(monkeypatch):
-    monkeypatch.setattr(catalog, "session_env_readable", lambda: True)
     monkeypatch.setattr(catalog, "slots_here", lambda: True)
 
 
