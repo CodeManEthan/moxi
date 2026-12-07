@@ -259,7 +259,7 @@ class Tools:
         try:
             return work()
         except Refused as exc:
-            return self.refused(exc.code, exc.text)
+            return self.refused(exc.code, pathrules.text_of(exc))
         except RedactionOff:
             self.check_redaction()
             return self.refused("redaction-off", REDACTION_OFF)
@@ -269,8 +269,8 @@ class Tools:
         return self.guarded(lambda: self._list(args, fields))
 
     def _list(self, args: Mapping[str, Any], fields: dict) -> Any:
-        root_dir = pathrules.notes_root()
-        rel, resolved = pathrules.judge_dir(root_dir, args.get("folder") or "")
+        rules = pathrules.rules(pathrules.notes_root())
+        rel, resolved = rules.judge_dir(args.get("folder") or "")
         try:
             with os.scandir(resolved) as found:
                 items = list(found)
@@ -278,7 +278,7 @@ class Tools:
             raise Refused("not-found") from None
         shown, hidden, unscanned = [], 0, 0
         for item in items:
-            got, could_not_scan = pathrules.entry(root_dir, rel, item)
+            got, could_not_scan = rules.entry(rel, item)
             if got is None:
                 hidden += 1
                 unscanned += int(could_not_scan)
@@ -366,9 +366,9 @@ class Tools:
         fields.update(hits=len(found.hits), files_read=found.files_read,
                       confirmed=found.confirmed, unscanned=found.unscanned, cut=found.cut)
         value = {
-            "hits": [{"path": rel, "modified": iso_time(mtime),
-                      "modified_shown": shown_time(mtime), "line": line}
-                     for rel, mtime, line in found.hits],
+            "hits": [{"path": hit.rel, "modified": iso_time(hit.mtime),
+                      "modified_shown": shown_time(hit.mtime), "line": hit.line}
+                     for hit in found.hits],
             "files_read": found.files_read, "cut": found.cut, "source": SOURCE,
             "unscanned": found.unscanned}
         return self.result(render_search_notes(value), value)

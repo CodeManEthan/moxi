@@ -211,7 +211,8 @@ TYPES = _types(
     # of the machine's check lock it held (`check_lock`), and one started beside others
     # the free memory read then and the need it met (`available_mib`, `need_mib`), and,
     # where it kept room for the running checks to grow, that room (`reserved_mib`): the
-    # sum of each running check's expected peak less its use then. A run whose need was
+    # sum of each running check's expected peak less its use then, and how many places
+    # were held then (`places_held`). A run whose need was
     # its own by its pick names its estimate (`estimate_mib`), what it was expected to
     # reach. A run whose scoped check read a package pick names its packages (`pick`)
     # and the folder template that places each one in the run's root (`pick_folder`).
@@ -232,7 +233,7 @@ TYPES = _types(
               ("stage", "step", "commit", "merge_base", "argv", "exit_code", "duration_s",
                "output", "pick", "pick_folder", "pushed", "candidate", "batch",
                "check_lock", "available_mib", "need_mib", "estimate_mib", "reserved_mib",
-               "cap_mib", "cap_end", "lane", "lane_host", "lane_check_lock", "workers",
+               "places_held", "cap_mib", "cap_end", "lane", "lane_host", "lane_check_lock", "workers",
                "first_commit_at", "precheck", "fingerprint", "passed", "settings")),
     # CI was read for a build: the commit, its merge-base with the target, the argvs
     # that ran, each workflow by path with the id it read as, its reading and its
@@ -242,7 +243,9 @@ TYPES = _types(
     # queue member's read, which the lander writes, also names the candidate commit, the
     # batch, the run ids and the failures excused as the target's own. A carried landing
     # also names `carried`: the head it was carried onto (`onto`), the merge (`commit`)
-    # and, where `ci.local` ran at that merge, its exit code (`local`). A check by CI
+    # and the check of that merge that decided it, its kind and exit code (`check`). A
+    # carried landing recorded before that check names, where `ci.local` ran at the
+    # merge, its exit code (`local`). A check by CI
     # names how the pre-check's gate let it run (`precheck`), as `check.ran` does.
     EventType("ci.read",
               ("stage", "commit", "merge_base", "status_argv", "ids_argv", "jobs_argvs",

@@ -92,9 +92,14 @@ hand-off reads `state: done`, else `continuing` as a cut-off, reason
 `cut-off (wall-clock)`, told (", from its hand-off" when the run wrote one), and the
 cut-off that makes `queue.wall_clock_cutoffs` (default 3) in a row `failed`
 `wall-clock-loop`; a completed turn whose hand-off reads `state: left`, `continuing`
-`left` (after a wrap-up the queue asked for, with no count), and the third such hand-off
-in a row that no wrap-up asked for `failed` `hand-off-loop`; status 0, or a slot run's end (which has no status), `done` only when
-the brief turn completed;
+`left` (after a wrap-up the queue asked for, with no count; after its context notice or
+queue stop fired inside the run, spending one of `queue.context_handoffs`, and the one
+that reaches it `failed` `context-handoff-loop`), and the third such hand-off in a row
+that no wrap-up asked for `failed` `hand-off-loop`; a hand-off that reads `state: done`,
+`done`, whatever mark fired; no hand-off from a run whose 1.5x queue stop fired inside
+it, `continuing` `context-stop`, spending `queue.context_handoffs` the same way (a run
+whose 1x notice alone fired goes on below and spends nothing); status 0, or a slot run's
+end (which has no status), `done` only when the brief turn completed;
 `brief-failed`, a host stopped before that completion, or a later harness turn ending in
 error before the session ends, `failed` with the turn's error; a turn error reported as
 HTTP 429 or 529, `server_overloaded`, at capacity, overloaded, or the harness's own
@@ -104,11 +109,22 @@ while usage reads a window of its harness at its limit, `continuing` as a cut-of
 non-zero, `failed` `exit <n>` (or `signal <n>`). A base job never continues: an
 outcome that would continue it fails it `base-not-done`. A continuation starts fresh
 with the brief and the last run's hand-off when it wrote one (forking its fork base
-again where one serves it). A run is ended only by its one
+again where one serves it), never resuming the run it follows. A run is ended only by its one
 `ended` event, written by a live process that saw it end; one gone with no such event and
 no live waiter is `lost`, headless or slot. A cut-off writes a `cut-off` event naming its
 reason, `limit` or `wall-clock` (with the bound, where it came from, `job` or `entry`, and
 who ended the run).
+
+Marks: every Claude run and every `build` job's run is intended to get the 1x notice
+and the 1.5x queue stop (`mark_choice`), from queue facts alone. It gets them only where
+usage and turns are installed at the interfaces the marks need, the harness's catalog
+offers `warn_at` and `stop_at`, and usage reads that harness's sessions; otherwise it
+runs unmarked on the same entry and records the missing part as `marks_missing`, a known
+unbounded-run gap. A marked run's stop is the queue's: usage is given the run's exact
+hand-off file, and the run's way out is the queue's next run, never a self relaunch.
+Each agent run in a git repository records the HEAD it ended on and its commits
+(`run_commits`); a job that first settles `done` with other than one commit across its
+runs tells its notify name once, and the count changes nothing else.
 
 Each retry writes an event with the attempt, error and delay. Every rate-limited attempt
 also writes the lane's backoff, including the final attempt after the job exhausts its
@@ -269,10 +285,22 @@ def claude_stable_prefix_supported(
 
 #: The queue's instruction for a run whose usage warning fires.
 CONTEXT_HANDOFF = (
-    "When the context warning arrives, start nothing new. Finish the smallest safe unit, "
-    "write `state: left` to this run's hand-off with done, left, and where, then return. "
-    "The queue starts a fresh run for what remains."
+    "When the 1x context notice arrives, finish the current unit and commit it. For a job "
+    "that runs a build slice, the current unit is the whole slice: if the slice cannot be "
+    "finished before the 1.5x stop, commit nothing. If the job's work is finished, write "
+    "`state: done` and return. If the 1.5x stop ends the run with work left, write "
+    "`state: left` to this run's hand-off with done, left, and where, then return. The "
+    "queue starts a fresh run only for work that remains."
 )
+#: The marks a marked queue run is given: the notice at 1x of its own restart point and
+#: the queue stop at 1.5x. No preset or row shifts them.
+QUEUE_WARN_AT, QUEUE_STOP_AT = "1x", "1.5x"
+#: The usage interface a marked run needs: the queue stop's stamps, `session_readers` and
+#: `fired_purposes`; and the turns interface that delivers the notice and holds the stop.
+MARK_USAGE_INTERFACE = 9
+MARK_TURNS_INTERFACE = 2
+#: usage's names for the two purposes `fired_purposes` reads.
+NOTICE_PURPOSE, QUEUE_STOP_PURPOSE = "notice", "queue-stop"
 #: The teller's record, the send-only name, the first segment of the queue's keys, and
 #: the send states that end without a post.
 MODULE, SENDER, KEY_SEGMENT = "launcher", "console", "queue"
@@ -1179,7 +1207,8 @@ class _Tick:
                          "bound_from": bound_from,
                          **({"usage_account": selected.id,
                              "usage_started_at": time.time()} if selected else {}),
-                         **git_at(cwd), **_reuse_marks(planned, fresh_why)})
+                         **git_at(cwd), **_reuse_marks(planned, fresh_why),
+                         **mark_choice(job, item).as_run()})
             stored = queue_store.update(
                 self.conn, job.seq, expect=queue_store.PICKABLE, state="launching",
                 reason=None, request_id=request_id, entry=item.name, place=place,
@@ -1317,7 +1346,10 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     """The one `LaunchRequest` a job's run on `item` is: the job's preset, else the
     entry's; the job's rows typed; its brief with posture `go` where the harness carries a
     start posture (a plain harness carries none); off-posture only through the entry's
-    own preset; the declaration on the first run only."""
+    own preset; the declaration on the first run only. A marked run (`mark_choice`) is
+    typed `warn_at` 1x and `stop_at` 1.5x over any preset, told the slice words
+    (`CONTEXT_HANDOFF`), and its stop is the queue's (`queue_stop`, its hand-off file);
+    an unmarked one carries none of them."""
     from . import api
     from .compose import plain
 
@@ -1325,7 +1357,7 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     preset = found.get("preset") or item.preset
     kind, _, name = (preset or "").partition(".")
     run = {"n": run_n or len(job.runs) + 1}
-    warned = item.harness == "claude" and "warn_at" in catalog.offered(item.harness)
+    marked = mark_choice(job, item).marked
     typed: dict[str, object] = {
         "harness": item.harness, "brief": job.brief,
         "handoff_to": str(handoff_path(job, run)),
@@ -1342,11 +1374,11 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
                 typed["handoff"] = str(last_handoff)
     if not catalog.plain(item.harness) or plain.not_carried(item.harness, "posture") is None:
         typed["posture"] = "go"
-    if warned:
-        typed["warn_at"] = "2x"
     for row in queue.TYPED_ROWS:
         if found.get(row) is not None:
             typed[row] = found[row]
+    if marked:
+        typed[presets.WARN_AT], typed[catalog.STOP_AT] = QUEUE_WARN_AT, QUEUE_STOP_AT
     if found.get("cwd"):
         typed["cwd"] = found["cwd"]
     stable_prefix = (claude_stable_prefix_supported()
@@ -1360,8 +1392,64 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         wall_clock_s=bound_for(job, item)[0],
         append_flags=((CLAUDE_STABLE_PREFIX_FLAG,) if stable_prefix else ()),
         stable_prefix=stable_prefix,
-        context_handoff=CONTEXT_HANDOFF if warned else None,
+        context_handoff=CONTEXT_HANDOFF if marked else None,
+        queue_stop=str(typed["handoff_to"]) if marked else None,
         stamps=({selected.stamp: selected.id} if selected is not None else {}))
+
+
+@dataclass(frozen=True)
+class MarkChoice:
+    """Whether a job's run is asked for the 1x notice and 1.5x queue stop: `intended`
+    for every Claude run and every `build` job's run, and `missing`, the capability whose
+    absence leaves an intended run unmarked (None when it is marked, or not intended)."""
+
+    intended: bool
+    missing: str | None = None
+
+    @property
+    def marked(self) -> bool:
+        return self.intended and self.missing is None
+
+    def as_run(self) -> dict[str, Any]:
+        """What a run records of the choice: its `marks`, or its `marks_missing` gap."""
+        if self.marked:
+            return {"marks": {presets.WARN_AT: QUEUE_WARN_AT,
+                              catalog.STOP_AT: QUEUE_STOP_AT}}
+        return {"marks_missing": self.missing} if self.intended else {}
+
+
+def mark_choice(job: queue_store.Job, item: rotation.Entry) -> MarkChoice:
+    """The marks a run of `job` on `item` is asked for, from queue facts alone: intended
+    on a Claude entry or for `build` work, never from the brief's words. An intended run
+    is marked only when `marks_missing` finds every part of the path; otherwise it runs
+    unmarked on the same entry, the gap recorded. Marks never make a run ineligible."""
+    intended = not job.is_command and (item.harness == "claude" or job.work == "build")
+    return MarkChoice(intended, marks_missing(item.harness) if intended else None)
+
+
+def marks_missing(harness: str) -> str | None:
+    """The first part of the mark path a `harness` run lacks here, in words, or None:
+    usage at `MARK_USAGE_INTERFACE` and turns at `MARK_TURNS_INTERFACE` installed, the
+    harness's catalog offering both `warn_at` and `stop_at`, and usage reading the
+    harness's sessions (`session_readers`)."""
+    for name, interface in (("usage", MARK_USAGE_INTERFACE),
+                            ("turns", MARK_TURNS_INTERFACE)):
+        if modules.load(name).state == modules.ABSENT:
+            return f"{name} is not installed"
+        if not modules.load(name, interface=interface).ok:
+            return f"{name} lacks interface {interface}"
+    offered = catalog.offered(harness)
+    for row in (presets.WARN_AT, catalog.STOP_AT):
+        if row not in offered:
+            return f"{harness}'s catalog offers no {row}"
+    usage = modules.load("usage", interface=MARK_USAGE_INTERFACE).api
+    try:
+        readers = tuple(usage.session_readers())
+    except Exception:  # noqa: BLE001 -- an unreadable optional answer is a missing part
+        return "usage can't say which sessions it reads"
+    if harness not in readers:
+        return f"usage reads no {harness} sessions"
+    return None
 
 
 #: The launcher's refusals of a fork that send the same run fresh.
@@ -1701,8 +1789,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     cut: dict[str, Any] | None = None
     moved = None if job.is_command else off_branch(run)
     handoff = HandoffResult(None) if job.is_command else handoff_result(job, run, env)
-    context_fired = (_context_handoff(row, end, env=env)
-                     if handoff.state == "left" else None)
+    fired = (marks_fired(row, end)
+             if not job.is_command and handoff.state in ("left", None) else MarksFired())
     turn_result = None
     if not job.is_command and request_id:
         from . import brief
@@ -1784,19 +1872,15 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             turn_result is None or turn_result.completed):
         outcome = "left"
         state, reason = "continuing", "left"
-        if context_fired is not None:
+        if fired:
             run["wrap_asked"] = True
-            run["context_handoff"] = {"fired_at": context_fired}
-            used = 1 + _context_handoffs(runs[:-1])
-            cap = context_handoffs()
-            if used >= cap:
+            run["context_handoff"] = fired.as_json()
+            looped, tell = _spend_context_handoff(
+                runs, f"handed off after its context {fired.words()}")
+            if looped:
                 state, reason, outcome = ("failed", "context-handoff-loop",
                                           "context-handoff-loop")
-                tell, behind = (f"failed (context-handoff-loop: {used} verified context "
-                                "hand-offs reached its cap).", True)
-            else:
-                tell = (f"handed off after its context warning; context_handoffs "
-                        f"{used} used, {cap - used} left.")
+                behind = True
         elif not run.get("wrap_asked"):
             # A hand-off the queue asked for continues with no count; one nobody asked
             # for counts toward the hand-off loop.
@@ -1805,6 +1889,20 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                 state, reason, outcome = "failed", "hand-off-loop", "hand-off-loop"
                 tell, behind = ("failed (hand-off-loop: 3 runs in a row handed off "
                                 "without being asked).", True)
+    elif handoff.state == "done" and not job.is_command:
+        state, reason, outcome = "done", None, "done"
+    elif handoff.state is None and fired.stop is not None:
+        # The 1.5x queue stop ended the run before it wrote a hand-off: it continues.
+        outcome = "context-stop"
+        state, reason = "continuing", "context-stop"
+        run["wrap_asked"] = True
+        run["context_handoff"] = fired.as_json()
+        looped, tell = _spend_context_handoff(
+            runs, "was stopped at its 1.5x context mark with no hand-off; it continues")
+        if looped:
+            state, reason, outcome = ("failed", "context-handoff-loop",
+                                      "context-handoff-loop")
+            behind = True
     elif job.is_command and status == 0:
         state, reason, outcome = "done", None, "done"
     elif turn_result is not None and turn_result.completed:
@@ -1822,6 +1920,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                 f"exit {status}" if status is not None else "exit unknown")
         state, reason, outcome = "failed", word, word
         tell, behind = f"failed ({word}).", True
+    if run and not job.is_command and not moved:
+        run.update(run_commits(run))
     if job.settings.get("base") and state == "continuing":
         # A base job never continues: its build failed.
         tell, behind = (f"failed (base-not-done: a base never continues, and its run "
@@ -1863,6 +1963,18 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         events.append(queue_store.NewEvent("lane-backoff", backoff))
     if cut:
         events.append(queue_store.NewEvent("cut-off", {**cut, "request_id": request_id}))
+    if state == "done" and not job.is_command and not job.settings.get("base") \
+            and any("commits" in one for one in runs) \
+            and not any(one.get("commit_notice") for one in runs[:-1]):
+        # Told only where git counted the commits; a run outside a repository counts none.
+        made = job_commits(runs)
+        if len(made) != 1:
+            run["commit_notice"] = {"count": len(made)}
+            oids = f": {', '.join(oid[:12] for oid in made)}" if made else ""
+            events += notices(
+                conn, job, f"queue: {job.chain}: {job.job_id} ended done with "
+                           f"{len(made)} commits, where one is expected{oids}.",
+                f"commits:{job.seq}")
     if tell:
         if job.is_command:
             shown = queue.command_line(job.command[:3])
@@ -1936,32 +2048,92 @@ def context_handoffs() -> int:
                   CONTEXT_HANDOFFS, CONTEXT_HANDOFFS_DEFAULT)
 
 
-def _context_handoff(row: store.LaunchRow | None, end: Mapping[str, Any], *,
-                     env: Mapping[str, str] | None) -> float | None:
-    """The fired notice time inside `row`'s run, when usage and turns can prove it."""
-    if row is None or row.harness != "claude" or not row.session_id:
-        return None
-    usage = modules.load("usage", interface=8)
-    turns = modules.load("turns", interface=2)
-    if not usage.ok or usage.api is None or not turns.ok:
-        return None
+@dataclass(frozen=True)
+class MarksFired:
+    """The marks that fired inside one run, by usage's reading under its launch row: the
+    1x notice's and the 1.5x queue stop's `fired_at`, each None when it did not fire
+    between the row's start and the run's end."""
+
+    notice: float | None = None
+    stop: float | None = None
+
+    def __bool__(self) -> bool:
+        return self.notice is not None or self.stop is not None
+
+    def as_json(self) -> dict[str, float]:
+        """The run's record of them: `notice_at` and `stop_at`, each only when it fired."""
+        return {name: value for name, value in (("notice_at", self.notice),
+                                                ("stop_at", self.stop))
+                if value is not None}
+
+    def words(self) -> str:
+        if self.notice is not None and self.stop is not None:
+            return "notice and queue stop"
+        return "queue stop" if self.stop is not None else "notice"
+
+
+def marks_fired(row: store.LaunchRow | None, end: Mapping[str, Any]) -> MarksFired:
+    """Which of a run's marks fired during it, read by usage's `fired_purposes` under the
+    launch row's own environment: the notice and the queue stop each independently, a
+    time outside the row's start and the run's end not counted. Nothing fired when the
+    row has no session id, usage lacks `MARK_USAGE_INTERFACE`, or the reading fails."""
+    if row is None or not row.session_id:
+        return MarksFired()
+    usage = modules.load("usage", interface=MARK_USAGE_INTERFACE)
+    if not usage.ok or usage.api is None:
+        return MarksFired()
     from . import api
 
     try:
-        state = usage.api.mark(
-            row.session_id, harness="claude", env=api.launch_env(row), live=False,
-            session_roots=api.session_roots(row))
-        purpose = state.purpose("notice")
-        if purpose.state != "fired":
-            return None
-        fired_at = purpose.fired_at
+        found = usage.api.fired_purposes(row.session_id, harness=row.harness,
+                                         env=api.launch_env(row))
+        times_at = [found.purpose(name).fired_at
+                    for name in (NOTICE_PURPOSE, QUEUE_STOP_PURPOSE)]
         started_at = store.parse_time(row.created_at).timestamp()
         ended_at = store.parse_time(str(end.get("at") or store.now())).timestamp()
     except Exception:  # noqa: BLE001 -- an unsupported optional reading is unverified
-        return None
-    if not isinstance(fired_at, (int, float)):
-        return None
-    return float(fired_at) if started_at <= float(fired_at) <= ended_at else None
+        return MarksFired()
+    inside = [float(at) if isinstance(at, (int, float)) and not isinstance(at, bool)
+              and started_at <= float(at) <= ended_at else None for at in times_at]
+    return MarksFired(inside[0], inside[1])
+
+
+def _spend_context_handoff(runs: Sequence[Mapping[str, Any]], words: str
+                           ) -> tuple[bool, str]:
+    """Spend one of `queue.context_handoffs` for the last of `runs`: whether that reaches
+    the cap, which ends the job `context-handoff-loop`, and the words the job is told,
+    `words` with the count when it goes on."""
+    used = 1 + _context_handoffs(runs[:-1])
+    cap = context_handoffs()
+    if used >= cap:
+        return True, (f"failed (context-handoff-loop: {used} verified context hand-offs "
+                      "reached its cap).")
+    return False, f"{words}; context_handoffs {used} used, {cap - used} left."
+
+
+def run_commits(run: Mapping[str, Any]) -> dict[str, Any]:
+    """A run's ending HEAD (`end_head`) and the commits it made (`commits`): those on the
+    first-parent line from the HEAD it started on to its ending HEAD, oldest first. A
+    merge it made counts once, not the commits it brought in. Nothing outside a git
+    repository or for a run with no starting HEAD."""
+    if not run.get("head") or not run.get("cwd"):
+        return {}
+    now = git_at(str(run["cwd"]))
+    if not now:
+        return {}
+    start, end_head = str(run["head"]), now["head"]
+    if start == end_head:
+        return {"end_head": end_head, "commits": []}
+    listed = _git(str(run["cwd"]), "rev-list", "--first-parent", "--reverse",
+                  f"{start}..{end_head}")
+    if listed is None:
+        return {"end_head": end_head}
+    return {"end_head": end_head, "commits": listed.split()}
+
+
+def job_commits(runs: Sequence[Mapping[str, Any]]) -> list[str]:
+    """A job's commits: each run's in run order, every commit once."""
+    return list(dict.fromkeys(oid for run in runs for oid in run.get("commits") or ()))
 
 
 def _wall_clock_row(runs: Sequence[Mapping[str, Any]]) -> int:
@@ -2743,11 +2915,28 @@ __all__ = ["CLAUDE_STABLE_PREFIX_FLAG", "CONTEXT_HANDOFF", "CONTEXT_HANDOFFS",
            "STAMP_NAME",
            "WAIT_KEYS",
            "WALL_CLOCK_CUTOFFS", "WALL_CLOCK_CUTOFFS_DEFAULT", "TELLER_INTERFACE",
-           "HandoffResult", "MERGE_WAIT_S", "Ticked", "bound_for", "cause",
+           "HandoffResult",
+           "MARK_TURNS_INTERFACE",
+           "MARK_USAGE_INTERFACE",
+           "MERGE_WAIT_S",
+           "MarkChoice",
+           "MarksFired",
+           "NOTICE_PURPOSE",
+           "QUEUE_STOP_AT",
+           "QUEUE_STOP_PURPOSE",
+           "QUEUE_WARN_AT",
+           "Ticked", "bound_for", "cause",
            "clear_handoff", "context_handoffs", "end_at_bound",
            "end_of", "follow_slot", "git_at", "handoff_path", "handoff_result", "held_place",
-           "job_place", "launch_request", "listing", "lock_path", "main", "notices",
+           "job_commits",
+           "job_place", "launch_request", "listing", "lock_path", "main",
+           "mark_choice",
+           "marks_fired",
+           "marks_missing",
+           "notices",
            "off_branch", "on_run_end", "pre_merge", "queue_stamps", "read_room", "read_stamp",
-           "row_refused", "settle", "stamp_path", "write_stamp",
+           "row_refused",
+           "run_commits",
+           "settle", "stamp_path", "write_stamp",
            "listed_slot", "pane_now", "slot_server_answers", "start_slot_waiter", "state_dir", "sweep_handoffs", "tell_notices", "teller_api", "teller_key",
            "tick", "waiter_alive", "wall_clock_cutoffs", "wrap_marks_note"]

@@ -904,13 +904,23 @@ def show(job_id: str | None = None, *, seq: int | None = None,
                        "queue.command_wall_clock_s" if job.is_command else
                        "its entry's wall_clock_s")
     lines.append(f"  wall clock: {wall_clock_note}")
+    from . import tick
+
+    made = [] if job.is_command else tick.job_commits(job.runs)
+    if not job.is_command and any("commits" in run for run in job.runs):
+        lines.append(f"  commits: {len(made)}"
+                     + (f" ({', '.join(oid[:12] for oid in made)})" if made else ""))
     run_details: list[dict[str, Any]] = []
     for run, handoff in zip(job.runs, handoffs):
         lines.append("  run " + ", ".join(f"{k} {_word(v)}" for k, v in run.items()
-                                          if v not in (None, "") and k not in BOUND_KEYS))
+                                          if v not in (None, "") and k not in BOUND_KEYS
+                                          and k not in MARK_KEYS))
         bwords = bound_words(run) if run.get("bound_s") is not None else None
         if bwords is not None:
             lines.append("    " + bwords)
+        marks = marks_words(run)
+        if marks is not None:
+            lines.append("    " + marks)
         end = run.get("end") or {}
         exit_status = None
         if end:
@@ -964,6 +974,9 @@ def show(job_id: str | None = None, *, seq: int | None = None,
             "handoff_path": None if job.is_command else handoff["path"],
             "handoff_first_line": None if job.is_command else handoff["first_line"],
             "handoff_note": handoff_note,
+            "marks": marks,
+            "marks_missing": run.get("marks_missing"),
+            "commits": list(run.get("commits") or []),
         })
     lines.append("  events:")
     event_lines = [queue_store.event_line(event) for event in events]
@@ -977,10 +990,27 @@ def show(job_id: str | None = None, *, seq: int | None = None,
             "reason": reason, "wall_clock_note": wall_clock_note,
             "shown_settings": [{"name": k, "value": v} for k, v in shown_settings],
             "run_details": run_details,
+            "commits": made,
             "events": [{**event.as_json(), "line": line}
                        for event, line in zip(events, event_lines)],
             "handoffs": [] if job.is_command else handoffs}
     return Said(tuple(lines), data)
+
+
+#: The keys of a run that hold its context marks, shown on their own line.
+MARK_KEYS = ("marks", "marks_missing")
+
+
+def marks_words(run: Mapping[str, Any]) -> str | None:
+    """A run's context marks as `queue show` gives them: the marks it was given, or the
+    known gap that left it unmarked; None for a run no marks were meant for."""
+    marks = run.get("marks")
+    if isinstance(marks, Mapping):
+        return (f"marks: notice at {marks.get('warn_at')}, queue stop at "
+                f"{marks.get('stop_at')}")
+    if run.get("marks_missing"):
+        return f"marks: none, a known unbounded-run gap: {run['marks_missing']}"
+    return None
 
 
 #: How much of a hand-off's first line `queue show` prints.
@@ -1201,10 +1231,13 @@ def end_tree(row: store.LaunchRow) -> str:
 
 
 __all__ = ["BOUND_KEYS", "COMMAND_TAKES_NO", "DEVICE_NAMES", "KILL_GRACE_S", "NOT_COPIED", "ONE_PER", "TYPED_ROWS", "Asked",
-           "HANDOFF_LINE_CHARS", "QueueRefused", "Said",
+           "HANDOFF_LINE_CHARS",
+           "MARK_KEYS",
+           "QueueRefused", "Said",
            "add", "bound_words", "check_row", "command_line", "end_launch", "end_run", "end_tree",
            "entries_taking",
            "entry_words",
            "harness_column", "harness_list",
+           "marks_words",
            "handoff_shown", "hold", "move_first", "off_posture", "release", "remove", "run_still_runs",
            "show"]
