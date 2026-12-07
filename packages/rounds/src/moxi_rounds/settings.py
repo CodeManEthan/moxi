@@ -144,9 +144,12 @@ def check(settings):
                          settings["defaults.stall_notice_minutes"])
     _check_need(settings.file, "check_lock.need_mib", settings["check_lock.need_mib"])
     _check_peaks(settings)
+    _check_workers_max(settings.file, "check_lock.workers_max",
+                       settings["check_lock.workers_max"])
     _check_stall_notice(settings.file, "check_lock.stall_notice_minutes",
                         settings["check_lock.stall_notice_minutes"])
     _check_director(settings.file, "defaults.director", settings["defaults.director"])
+    _check_landed_to(settings.file, "defaults.landed_to", settings["defaults.landed_to"])
     for key in RENDER_KEYS:
         _RENDER_CHECKS[key](settings.file, f"defaults.{RENDER_KEY}.{key}",
                             settings[f"defaults.{RENDER_KEY}.{key}"])
@@ -175,7 +178,8 @@ def check(settings):
 ROUND_KEYS = ("flow", "dir", "ratify", "trace", "idle_days", "dormant_days",
               "slice_minutes", "sitting_at", "stall_notice_minutes",
               "stage_files",
-              "stage_packages")
+              "stage_packages",
+              "start_when_ready")
 #: The round keys that cap one stage of a design: the files it declares, and its
 #: packages. 0 is no cap.
 STAGE_CAPS = (
@@ -185,8 +189,9 @@ STAGE_CAPS = (
 #: The keys read for a build, from the build's repo.
 BUILD_KEYS = ("into", "land", "check", "ci", "finish", "check_on", "shared_paths",
               "drift_ignore", "drift_merge", "keep_branch", "lock_ref", "brief", "disposable",
+              "landed_to",
               "director", "private_files", "generated_files", "batches_at_once",
-              "ci_server_error_minutes", "role_brief")
+              "ci_server_error_minutes", "role_brief", "bookkeeping")
 #: The keys only a project's own table holds, with no `defaults` form: what the project's
 #: code is checked against belongs to that project.
 PROJECT_KEYS = ("checklist", "watched_paths", "verifier_brief")
@@ -256,7 +261,7 @@ DEFAULT_FINISH = ({"do": MERGE},)
 _PROJECT_ONLY = {"into": None, "land": LAND_FINISH, "check": None, "ci": None, "finish": DEFAULT_FINISH,
                  "shared_paths": (), "drift_ignore": (), "drift_merge": DRIFT_MERGE_ALWAYS,
                  "keep_branch": False, "lock_ref": None,
-                 "private_files": (), "generated_files": None}
+                 "private_files": (), "generated_files": None, "bookkeeping": None}
 
 #: The keys of a project's `generated_files` table: the globs of the paths its commands
 #: write, the command lines that remake them, and how long all of them together may run.
@@ -576,6 +581,8 @@ def _check_project(file, name, table) -> None:
             _check_stage_cap(file, f"{key}.{cap}", table[cap])
     if "director" in table:
         _check_director(file, f"{key}.director", table["director"])
+    if "landed_to" in table:
+        _check_landed_to(file, f"{key}.landed_to", table["landed_to"])
     if "disposable" in table:
         _check_disposable(file, f"{key}.disposable", table["disposable"])
     if "batches_at_once" in table:
@@ -697,6 +704,17 @@ def _check_director(file, where, value) -> None:
                           'at most one @scope; or "" to name nobody')
 
 
+def _check_landed_to(file, where, value) -> None:
+    """The names told the Landed line: each a comms name, a lead's name's shape."""
+    from . import leads
+
+    for one in value:
+        if not leads.is_name(one):
+            raise ConfigError(file, where, f"holds {one!r}, which is not a comms name",
+                              "list comms names: letters, digits, . _ -, and at most one "
+                              "@scope each; or [] to tell nobody")
+
+
 def _check_land(file, where, value) -> None:
     if value not in (LAND_FINISH, LAND_QUEUE):
         raise ConfigError(file, where, f"is {value!r}, which it cannot be",
@@ -782,6 +800,13 @@ def _check_peaks(settings) -> None:
                           f"is {least}, above check_lock.peak_runs ({runs}), so no "
                           "figure would ever be read",
                           f"give at most {runs}, or raise check_lock.peak_runs")
+
+
+def _check_workers_max(file, where, value) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 0",
+                          "give how many test workers the running checks may use "
+                          "together, or 0 for no budget")
 
 
 def _check_stall_notice(file, where, value) -> None:
@@ -1144,6 +1169,39 @@ def _check_generated_files(file, where, value) -> None:
                               '"make build"')
         _check_command_line(file, f"{where}.commands", command)
     flows.check_timeout(file, f"{where}.timeout_s", value.get("timeout_s"))
+
+
+def _check_bookkeeping(file, where, value) -> None:
+    """Refuse a `bookkeeping` value that is not a table of `paths`, a list of path globs
+    held to `drift_ignore`'s rules, `version_only`, a list of repo-relative paths held to
+    the same rules, and `checked_lockfiles`, a list of names of `drift.LOCKFILES`; each
+    key may be left out."""
+    from . import bookkeeping, drift
+
+    example = ('bookkeeping = { paths = ["packages/*/CHANGELOG.md"], '
+               'version_only = ["uv.lock"], checked_lockfiles = ["uv.lock"] }')
+    if not isinstance(value, dict):
+        raise ConfigError(file, where, f"is {flows.kind_of(value)}, not a table",
+                          f"write it as {example}")
+    for other in value:
+        if other not in bookkeeping.KEYS:
+            raise ConfigError(file, f"{where}.{other}", "is not a key of bookkeeping",
+                              "remove it; bookkeeping takes "
+                              + ", ".join(f"`{key}`" for key in bookkeeping.KEYS))
+    for key in ("paths", "version_only"):
+        if key in value:
+            _check_drift_ignore(file, f"{where}.{key}", value[key],
+                                every="so every change would read as bookkeeping")
+    if "checked_lockfiles" in value:
+        found = value["checked_lockfiles"]
+        _check_strings(file, f"{where}.checked_lockfiles", found)
+        for name in found:
+            if name not in drift.LOCKFILES:
+                raise ConfigError(
+                    file, f"{where}.checked_lockfiles",
+                    f"holds {name!r}, which is not a lockfile rounds knows",
+                    "name only lockfiles the project's check enforces, each one of "
+                    + ", ".join(drift.LOCKFILES))
 
 
 def _check_private_files(file, where, value) -> None:
@@ -1819,6 +1877,7 @@ _PROJECT_CHECKS = {
     "lock_ref": lambda file, where, value: _check_string(file, where, value, "a git ref"),
     "private_files": _check_private_files,
     "generated_files": _check_generated_files,
+    "bookkeeping": _check_bookkeeping,
     "checklist": _check_checklist, "watched_paths": _check_watched_paths,
     "verifier_brief": _check_strings}
 

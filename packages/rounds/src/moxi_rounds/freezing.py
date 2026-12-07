@@ -23,8 +23,10 @@ did not have, that is the whole list. A list that holds up every stage counts as
 stages its own block declares, and one that holds up none as no stage. So a stage
 the list carries unchanged, which the record no longer has because a ruling took it
 off, stays off: the ruling outlasts a block nobody edited there, however else the
-entry changed. `Plan.kept_off` names each such stage with its ruling. Holding it
-again is an act of its own, by the verbs that widen a hold or add a wait.
+entry changed. A need the operator's `unafter` ruling took off stays off whatever
+the version before listed, until a mark makes the stage need it again.
+`Plan.kept_off` names each such stage with its ruling. Holding it again is an act of
+its own, by the verbs that widen a hold or add a wait.
 
 Three things a block may not say of a stage, each refused: a recorded stage's id with
 another repo, branch, child round or `render_pages`; the id of a stage that left the
@@ -100,6 +102,9 @@ from .errors import BadArgument, BadBlock, NoLog, NoRound, Problem, RoundsError,
 #: The step a round's flow must have for its design to be frozen.
 DESIGN = "design"
 
+#: What a `KeptOff` is of when the stage does not need a build of another round again.
+NEEDS = "needs"
+
 #: The states in which a question is still asked, so that its record can change.
 _ASKED = (questions.OPEN, questions.PARKED)
 
@@ -107,9 +112,10 @@ _ASKED = (questions.OPEN, questions.PARKED)
 @dataclass(frozen=True)
 class KeptOff:
     """One stage a block lists that a freezing does not add back: `what` is
-    `state.BLOCKS` (the question `id` does not hold up `stage` again) or `state.AFTER`
-    (the stage `id` does not wait for `stage` again), and `ruling` the id of the
-    ruling that took it off and stands, None when none is found."""
+    `state.BLOCKS` (the question `id` does not hold up `stage` again), `state.AFTER`
+    (the stage `id` does not wait for `stage` again) or `NEEDS` (the stage `id`
+    does not need `stage`, a build of another round, again), and `ruling` the id of
+    the ruling that took it off and stands, None when none is found."""
 
     what: str
     id: str
@@ -123,7 +129,8 @@ class Plan:
 
     - `declared`: the block as the event holds it.
     - `added`: what is new to the record, as the event holds it: `questions` and
-      `stages` (ids), `after` (stage id -> the stages it now also waits for), `blocks`
+      `stages` (ids), `after` (stage id -> the stages it now also waits for), `needs`
+      (stage id -> the builds of other rounds it now also needs), `blocks`
       (question id -> what it now holds up), `options` (question id -> `options`
       added and keys `retired`) and `prepared` (question id -> the answer the block
       prepares, as an event stores it); a key is there only when it has something.
@@ -247,6 +254,8 @@ def _declared(block: design_block.DesignBlock) -> dict:
     planned = []
     for stage in block.stages:
         entry = {"id": stage.id, "after": list(stage.after)}
+        if stage.needs:
+            entry["needs"] = list(stage.needs)
         if stage.round is not None:
             entry["round"] = stage.round
         else:
@@ -345,6 +354,33 @@ def _unwaited_by(state: states.State, stage_id: str, waited: str) -> str | None:
     return None if ruling is None else ruling.id
 
 
+def _adds_need(event: dict, stage_id: str, need: str) -> bool:
+    """Whether `event` made the stage `stage_id` need `need`, a build of another
+    round: a mark, or a freezing that added it."""
+    if event.get("type") == "stage.changed":
+        return event.get("id") == stage_id and need in (event.get("needs") or ())
+    if event.get("type") == "design.frozen":
+        added = event.get("added")
+        added = added if isinstance(added, dict) else {}
+        return need in ((added.get(NEEDS) or {}).get(stage_id) or ())
+    return False
+
+
+def _ruled_off(state: states.State, stage_id: str, need: str) -> str | None:
+    """The id of the ruling that took the need `need` off the stage `stage_id`, when
+    it stands and nothing has made the stage need it again since; None otherwise."""
+    ruling = _unwaited_by(state, stage_id, need)
+    if ruling is None:
+        return None
+    since = None
+    for event in state.history:
+        if event.get("type") == "ruling.recorded" and event.get("id") == ruling:
+            since = ruling
+        elif since is not None and _adds_need(event, stage_id, need):
+            since = None
+    return since
+
+
 def plan(state: states.State, block: design_block.DesignBlock) -> Plan:
     """What freezing `block` would do to the round whose log folded to `state`."""
     problems: list[Problem] = []
@@ -394,6 +430,20 @@ def plan(state: states.State, block: design_block.DesignBlock) -> Plan:
         if more:
             add("after", stage.id, more)
             adds[stage.id] = more
+        # A block only adds needs: one it leaves out is taken off by the operator's
+        # ruling alone, and one the version before listed that the record no longer
+        # has stays off, as a wait does. One the operator's ruling took off stays off
+        # whatever the version before listed, until a mark makes the stage need it
+        # again.
+        had = (stages_before.get(stage.id) or {}).get("needs") or ()
+        lacking = [one for one in stage.needs if one not in have.needs]
+        off = {one: _ruled_off(state, stage.id, one) for one in lacking}
+        needed = [one for one in lacking if one not in had and off[one] is None]
+        kept_off += [KeptOff(NEEDS, stage.id, one,
+                             off[one] or _unwaited_by(state, stage.id, one))
+                     for one in lacking if one not in needed]
+        if needed:
+            add("needs", stage.id, needed)
         if gone:
             pending.append(states.Pending(states.AFTER, stage.id, gone=gone))
     declared_now = tuple(stage.id for stage in block.stages)
@@ -732,6 +782,7 @@ __all__ = [
     "DESIGN",
     "Frozen",
     "KeptOff",
+    "NEEDS",
     "Plan",
     "freeze",
     "mark_problems",
