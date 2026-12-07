@@ -76,7 +76,8 @@ RELAY = textwrap.dedent("""
 FACTS = textwrap.dedent("""
     import json, os, subprocess, sys
     def git(*args):
-        return subprocess.run(["git", *args], capture_output=True, text=True).stdout.strip()
+        return subprocess.run(["git", *args], capture_output=True, text=True,
+                              encoding="utf-8").stdout.strip()
     brought = os.path.join("conf", "secret.env")
     print("the check ran")
     print(json.dumps({
@@ -179,7 +180,7 @@ def test_the_session_is_machines_words_with_the_two_server_alive_settings(fenced
 def test_a_brought_file_the_worktree_no_longer_holds_is_not_sent(work):
     (work.root / "conf" / "secret.env").unlink()
     assert sending.brought_files(work.root, BROUGHT) == []
-    (work.root / "conf" / "secret.env").write_text("X\n", encoding="utf-8")
+    (work.root / "conf" / "secret.env").write_bytes(b"X\n")
     [(meta, data)] = sending.brought_files(work.root, BROUGHT)
     assert meta == {"path": "conf/secret.env", "sha256": hashlib.sha256(b"X\n").hexdigest()}
     assert data == b"X\n"
@@ -362,6 +363,34 @@ def test_a_held_shared_lock_makes_a_no_wait_run_busy(lane, work, tmp_path, holde
 
 
 # -- a lane that can't be reached --------------------------------------------------------
+
+def test_an_unreachable_poll_waits_for_the_exit_reached_after_input_closes(lane):
+    class Popen:
+        def __init__(self):
+            self.waited = []
+
+        def wait(self, timeout):
+            self.waited.append(timeout)
+            return sending.SSH_FAILED if timeout >= sending._EXIT_WAIT_S else None
+
+    class Session:
+        def __init__(self):
+            self.popen = Popen()
+            self.input_shut = False
+
+        def close_stdin(self):
+            self.input_shut = True
+
+        def stderr_words(self):
+            return "no route to host"
+
+    session = Session()
+
+    found = sending._unreachable(session, "far", lane.table, "no answer", wait_s=0)
+
+    assert session.input_shut and session.popen.waited == [sending._EXIT_WAIT_S]
+    assert "ssh could not reach far-test" in found.reason
+
 
 @pytest.mark.parametrize("code, err, words", [
     (255, "ssh: connect to host far-test port 22: Connection refused",

@@ -26,6 +26,14 @@ SCOPED = shlex.join([sys.executable, "-c", "import sys; print(sys.argv)", "--bas
                      "{base}"])
 
 
+@pytest.fixture(autouse=True)
+def no_lander_process(monkeypatch):
+    """`finish` starts no lander process here: one started would outlive the test where
+    its files stay behind it (on Windows the files it holds open do)."""
+    monkeypatch.setattr(lander, "start", lambda repo, *, env=None, spawn=None: lander.Started(
+        "session", lander.log_file(repo)))
+
+
 @pytest.fixture
 def repo(git_repo, tmp_path):
     from moxi import cli

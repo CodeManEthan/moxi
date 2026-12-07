@@ -63,6 +63,11 @@ passed on (`-c`, `--config`, `--option`) or as a `config` item (`catalog.POSTURE
 `catalog.POSTURE_KEYS`). The host's own `--resume`, `--fork`, `--no-window`,
 `--options-file` and `--instructions-file` are refused too (`catalog.HELD_FLAGS`).
 
+**Skills kept** (`skills`, `moxi_launcher.skills`). A launch with a `skills` row adds one
+`skills.config` override after its `config` items (`-c`, or the host's `--option`) that
+switches off, by its `SKILL.md`'s path, every skill the session would see that the row
+does not keep. The launch records the override's SHA-256 as `skills_hash`.
+
 A resume (`Context.resume`, the session id the Codex thread's) is the host's own
 `--resume THREAD_ID`, after the rows. Only the host resumes a thread: a resume in another
 mode is refused. An explicit resume of a launch with a comms name continues its thread
@@ -82,7 +87,7 @@ from collections.abc import Mapping
 
 from moxi import harnesses as harness_table
 
-from .. import catalog
+from .. import catalog, skills
 from . import common
 from .common import Composition, Context, NoBrief, NotYet
 
@@ -246,6 +251,13 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     catalog.refuse_posture_keys(HARNESS, fit.applied.get("config") or (), mode_)
 
     applied = dict(fit.applied)
+    keep = skills.kept_names(values)
+    skills_hash = None
+    if keep:
+        override = skills.codex_config(ctx.skills or (), keep)
+        if override is not None:
+            applied["config"] = [*(applied.get("config") or ()), override]
+        skills_hash = skills.digest(override or "")
     trust = ctx.codex_trust
     if trust is not None:
         if trust.level is not None:
@@ -286,6 +298,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     recorded = common.recorded(HARNESS, values, mode_, not_applied)
     if trust is not None:
         recorded[TRUST] = trust.recorded()
+    if skills_hash is not None:
+        recorded[skills.DIGEST] = skills_hash
     common.check_sizes(argv, values=recorded, brief=ctx.brief, env=env, prompt=prompt,
                        is_windows=ctx.windows)
     return Composition(harness=HARNESS, mode=mode_,
@@ -293,7 +307,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                        env=env, values=recorded, prompt=prompt, first=first,
                        brief=ctx.brief,
                        not_applied=not_applied, warnings=tuple(warnings),
-                       compaction_controlled=not ctx.compaction_enabled)
+                       compaction_controlled=not ctx.compaction_enabled,
+                       skills_hash=skills_hash)
 
 
 def _resumable(mode_: str, identity: str | None, ctx: Context) -> None:

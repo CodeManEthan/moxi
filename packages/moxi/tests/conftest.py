@@ -268,12 +268,11 @@ def link_dir(link: Path, target: Path) -> None:
 
 
 def link_text(path: Path) -> str:
-    """What the link at `path` says, as `os.readlink` reads it, less the `\\\\?\\` a
-    junction's target starts with on Windows."""
-    import os
+    """What the link at `path` says, as the system spells a path (`moxi.paths.link_target`):
+    on Windows without the `\\\\?\\` its target is kept with."""
+    from moxi.paths import link_target
 
-    text = os.readlink(path)
-    return text[4:] if text.startswith("\\\\?\\") else text
+    return link_target(path)
 
 
 def is_link(path: Path) -> bool:
@@ -336,11 +335,13 @@ def offline_uv_env(tmp_path, uv_env):
     """Environment variables for an offline uv that writes nothing outside `tmp_path`.
 
     Its cache is a new one in tmp, so the tests that ask for it see only the wheels they
-    build. The kit's `uv_env` is the other kind: the real cache, for a child that needs
-    what is installed. One thing is taken from it, uv's installed Pythons
-    (`UV_PYTHON_INSTALL_DIR`): the fence points the homes uv would find them under into
-    tmp, so without it a machine whose only Python is one uv installed, off PATH, would
-    have none to build with. Downloads stay off, so uv only reads that directory."""
+    build. The kit's `uv_env` is the other kind: the run's one uv cache, which its
+    workers share. One thing is taken from it, the run's folder for uv's installed
+    Pythons (`UV_PYTHON_INSTALL_DIR`). Downloads stay off, and the kit's seam adds
+    `UV_PYTHON`, the suite's interpreter, which this environment drops, so uv builds with
+    the suite's Python and installs none. On Windows it also sets `PYTHONPATH` to a copy
+    of the suite's psutil: the core wheel lists no dependencies, and `moxi install`
+    there imports psutil from the terminal view."""
     import os
     import shutil
 
@@ -349,16 +350,33 @@ def offline_uv_env(tmp_path, uv_env):
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("UV_", "VIRTUAL_ENV", "PYTHON"))}
     # No other moxi on PATH (the workspace's own), which the tool's moxi would tell as
-    # holding strays.
+    # holding strays, but uv's own folder stays (uv's installer and `uv tool install moxi`
+    # can share one). `shutil.which` finds `moxi.exe` too on Windows.
+    uv_dir = os.path.dirname(shutil.which("uv"))
     env["PATH"] = os.pathsep.join(
         p for p in env.get("PATH", "").split(os.pathsep)
-        if p and not os.path.isfile(os.path.join(p, "moxi")))
+        if p and (shutil.which("moxi", path=p) is None or _same_dir(p, uv_dir)))
     env.update(UV_TOOL_DIR=str(tmp_path / "tools"), UV_TOOL_BIN_DIR=str(tmp_path / "bin"),
                UV_CACHE_DIR=str(tmp_path / "uv-cache"), UV_OFFLINE="1",
                UV_PYTHON_INSTALL_DIR=uv_env["UV_PYTHON_INSTALL_DIR"],
                UV_PYTHON_DOWNLOADS="never", UV_NO_CONFIG="1", UV_NO_PROGRESS="1",
                MOXI_HOME=str(tmp_path / "moxi-home"))
+    if sys.platform == "win32":
+        # Added after the PYTHON* names are stripped above. The copy is the suite's
+        # package, so the tool environment can import it.
+        import psutil
+
+        suite_site = tmp_path / "suite-site"
+        suite_site.mkdir()
+        shutil.copytree(Path(psutil.__file__).parent, suite_site / "psutil")
+        env["PYTHONPATH"] = str(suite_site)
     return env
+
+
+def _same_dir(a: str, b: str) -> bool:
+    import os
+
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
 
 
 def module_wheel(out: Path, name: str, *, requires: tuple[str, ...] = (),

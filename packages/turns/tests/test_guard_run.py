@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import sys
 import threading
 import time
 from dataclasses import replace
@@ -14,6 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from moxi_dev.testing import toml_string
 
 import moxi_turns
 from claude_runner import FakeRunner, pipe_pair, post
@@ -507,7 +509,8 @@ def test_the_table_comes_from_turns_config_and_custom_files(turns_env, tmp_path)
                   "def j(call):\n    return Deny('judged ' + call.input['command'])\n"
                   "GUARDS = (Guard(name='j', calls={'claude': ('Bash',), 'codex': ('Bash',)},"
                   " judge=':j', deadline_ms=900),)\n")
-    write_config(turns_env, f'[guards]\nrun = ["{toml}", "{py}"]\nmax_wait_ms = 250\n')
+    write_config(turns_env, f'[guards]\nrun = [{toml_string(toml)}, {toml_string(py)}]\n'
+                            'max_wait_ms = 250\n')
     runner = GuardRunner("claude", env=dict(os.environ))
     try:
         table = runner.reload()
@@ -607,6 +610,7 @@ def leg_rig(turns_env, rig):
         w.close()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_the_hello_carries_claudes_table_and_the_leg_is_6(leg_rig):
     ep, runner, r = leg_rig(judged("a", lambda c: None, match={"command": "rm"}),
                             data_only("b", "no", calls=("Agent",)))
@@ -621,6 +625,7 @@ def test_the_hello_carries_claudes_table_and_the_leg_is_6(leg_rig):
          "step": "call"}]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_the_hello_and_each_guards_line_say_whether_the_config_read_and_what_stands_in(
         leg_rig):
     ep, runner, r = leg_rig(judged("a", lambda c: None))
@@ -634,6 +639,7 @@ def test_the_hello_and_each_guards_line_say_whether_the_config_read_and_what_sta
     assert [e["id"] for e in line["table"]] == ["t.a"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_each_ready_sends_the_table_again_and_names_a_load_failure_once(leg_rig):
     problem = Problem("t.bad", "load", "the file does not load: OSError: gone", on=True)
     ep, runner, r = leg_rig(judged("a", lambda c: None), problems=(problem,))
@@ -649,6 +655,7 @@ def test_each_ready_sends_the_table_again_and_names_a_load_failure_once(leg_rig)
     assert answer["context"] is None
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_ask_guard_builds_the_call_from_the_leg_and_the_endpoint(leg_rig):
     seen = {}
 
@@ -685,6 +692,7 @@ def test_ask_guard_builds_the_call_from_the_leg_and_the_endpoint(leg_rig):
     (7, "/work"),
     (["/x"], "/work"),
 ], ids=["absolute", "root", "none", "empty", "relative", "dot-relative", "number", "list"])
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_ask_guard_takes_an_absolute_cwd_from_the_ask_else_the_launch_dir(
         leg_rig, given, want):
     seen = {}
@@ -708,12 +716,14 @@ def test_ask_guard_takes_an_absolute_cwd_from_the_ask_else_the_launch_dir(
     {"call": {"tool": "Bash"}},
     {"call": {"tool": "Bash"}, "guards": ["t.a", 3]},
 ], ids=["no-call", "no-tool", "input-not-object", "no-guards", "bad-id"])
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_a_malformed_ask_is_400(leg_rig, body):
     ep, runner, r = leg_rig(judged("a", lambda c: None))
     status, answer = post(runner.mod_sock, leg.PATH_GUARD, body)
     assert status == 400 and answer["ok"] is False
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_an_ask_holds_its_request_thread_no_longer_than_its_deadline(leg_rig, rig):
     gate = rig.gate()
     ep, runner, r = leg_rig(judged("h", lambda c: gate.wait(10), deadline_ms=300))
@@ -801,6 +811,7 @@ def test_decide_matches_by_step():
     assert entries[1].to_leg()["step"] == "ask"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_ask_guard_at_the_ask_step_carries_the_mode_and_the_record_path(leg_rig):
     seen = {}
 
@@ -829,6 +840,7 @@ def test_ask_guard_at_the_ask_step_carries_the_mode_and_the_record_path(leg_rig)
 
 # -- the record of the last table ----------------------------------------------------------
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_an_ask_step_entry_records_ask_step(leg_rig):
     from moxi_turns.guards import seen
 
@@ -839,6 +851,7 @@ def test_an_ask_step_entry_records_ask_step(leg_rig):
         "removal": False, "no_nested_agents": False, "ask_step": True}
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_a_record_that_cant_be_written_costs_no_line(turns_env, rig, tmp_path, caplog):
     blocked = tmp_path / "a-file"
     blocked.write_text("")
@@ -860,6 +873,7 @@ def test_a_record_that_cant_be_written_costs_no_line(turns_env, rig, tmp_path, c
         w.close()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_a_config_that_wont_read_leaves_the_last_record_standing(turns_env, tmp_path,
                                                                    caplog):
     from moxi_turns.guards import seen
@@ -1181,6 +1195,7 @@ def headless(turns_env):
         w.close()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_a_headless_endpoint_sends_the_unwatched_table_and_serves_as_any_session(
         turns_env, headless):
     from moxi_turns.guards import seen
@@ -1208,6 +1223,7 @@ def test_a_headless_endpoint_sends_the_unwatched_table_and_serves_as_any_session
     assert runner.post(leg.PATH_STOP, {"stop_hook_active": False})["ok"] is True
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_a_headless_endpoint_counts_each_reported_turn(turns_env, headless):
     from moxi_turns import run_limit
 
@@ -1225,6 +1241,7 @@ def test_a_headless_endpoint_counts_each_reported_turn(turns_env, headless):
     assert runner.post(leg.PATH_GUARD, body).get("deny") is None
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_the_full_endpoint_keeps_removals_own_on_error_and_question_mode(turns_env):
     write_config(turns_env, SHIPPED_ON)
     rd, w = pipe_pair()
@@ -1272,6 +1289,7 @@ def guards_only(turns_env):
         w.close()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_a_hosts_run_endpoint_serves_the_guards_and_adds_nothing_else(turns_env,
                                                                      guards_only):
     from moxi_turns.guards import seen
@@ -1311,6 +1329,7 @@ def test_a_hosts_run_endpoint_serves_the_guards_and_adds_nothing_else(turns_env,
         runner.lines.get(timeout=0.2)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_a_hosts_run_endpoint_counts_each_reported_turn(turns_env, guards_only):
     from moxi_turns import run_limit
 
@@ -1335,6 +1354,7 @@ def test_a_hosts_run_endpoint_counts_each_reported_turn(turns_env, guards_only):
     assert runner.post(leg.PATH_GUARD, body)["deny"] == run_limit.NO_TURN
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_a_hosts_run_endpoint_whose_config_doesnt_read_stands_in_by_the_record(
         turns_env, guards_only):
     from moxi_turns.guards import seen

@@ -99,7 +99,7 @@ from ..context import (BARE_COMMS, MOXI_COMMS_PATH_LINE, comms_command, layer_on
 from . import opencode_roster
 from .harness import (REQUEUE, SOURCE_CLEAR, SOURCE_COMPACT, SOURCE_STARTUP, TURN_COMPLETED,
                       HarnessAdapter, TurnLedger, launch_stamp, plan_comms, plan_head)
-from .opencode_server import (EventStream, Http, NoAnswer, Server, Unreachable,
+from .opencode_server import (EventStream, Http, NoAnswer, Server, Unreachable, end_group,
                               parse_stream_line)
 
 log = logging.getLogger("comms.opencode")
@@ -884,7 +884,7 @@ class OpenCodeAdapter(HarnessAdapter):
 
         It refreshed when the command exits 0 in time with no `MODELS_FETCH_FAILED`
         line on stderr. It runs in a process group of its own, so an overrun is killed
-        whole. The list is the person's own model cache, which OpenCode rewrites itself
+        whole (on Windows, the command itself). The list is the person's own model cache, which OpenCode rewrites itself
         hourly; a server started within 5 minutes of the write skips its own refresh."""
         import signal
         import subprocess
@@ -903,10 +903,7 @@ class OpenCodeAdapter(HarnessAdapter):
             try:
                 _out, err = proc.communicate(timeout=MODELS_REFRESH_TIMEOUT)
             except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except OSError:
-                    pass
+                end_group(proc, getattr(signal, "SIGKILL", signal.SIGTERM))
                 proc.communicate()
                 reason = f"no answer within {MODELS_REFRESH_TIMEOUT:g}s"
             else:
@@ -1666,7 +1663,16 @@ def print_plan(agent, roster, *, binary, version, comms_path, tools_url=None,
     say(f"  log        {wrapper_log_file(agent.qualified)}")
 
 
+#: Why the wrapper doesn't run on Windows: the window it opens takes the terminal's
+#: foreground group and mode, and it stops on SIGHUP and SIGQUIT, none of which Windows has.
+WINDOWS_REFUSAL = ("the OpenCode window takes a POSIX terminal (its foreground group and "
+                   "mode), so it doesn't run on Windows yet")
+
+
 def main(argv=None, prog: str = PROG) -> int:  # pragma: no cover - the window tests run it
+    if sys.platform == "win32":
+        print(f"{prog}: {WINDOWS_REFUSAL}.", file=sys.stderr)
+        return 2
     import signal
 
     from .opencode_window import EXIT_GAVE_UP, GaveUp, OpenCodeWindow

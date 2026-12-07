@@ -20,8 +20,10 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
   with that finding (see "The tag check" below); `--static` runs only the
   whole-tree static steps (see "The code checks" below); `--only lint` runs only the
   packages' import rules (see "The code checks" below); `--pick` prints the packages
-  the change picks and runs nothing, and `--package NAME` runs one picked package's
-  steps alone (see both below). It runs no `timed` test, in any
+  the change picks and runs nothing (see below); `--package NAME` checks exactly the
+  named packages and `--leave-out NAME` every package but them; with
+  `--with-dependents`, `--package NAME` runs one package from that wider pick (see
+  below). It runs no `timed` test, in any
   form: it holds each one back and its last line counts them as `timed held <n>`;
   `moxi-dev timed` runs them. A finding whose tests are all timed counts as found, with
   a line that says so. Its last line also gives the tests' seconds, the slowest 5 %'s
@@ -283,17 +285,38 @@ package. The JSON then gains `"ignored"`, the changed paths it dropped, sorted (
 no PATH was among them). Without `--ignore` the line is exactly as above, so CI's pick
 is unchanged.
 
-`moxi-dev check --package NAME`, which may be given more than once, picks as the check
-does and then keeps only the named packages, by their folders under `packages/` as
-`--pick` prints them. It runs only the package steps: the environment sync, the named
-packages' import rules, their tests (chosen as the check chooses them) and the
-durations. The lock, the static steps, the build stamps and the web compare are left
-out and read `not run` in the summary line. A name the change doesn't pick stops the
-check with exit 2 and `moxi-dev check: --package NAME: the change does not pick it`.
-It goes with `--base`, `--with-dependents`, `--full` and `--finding`, and is a usage
-error with `--static`, `--only` or `--pick`. `queue.yml` runs each picked package in a
-job of its own this way, with `--with-dependents --base`, beside one job that runs the
-lock check and `--static` over the tree.
+`moxi-dev check --package NAME` checks exactly the packages named, and `--leave-out
+NAME` every package the check would otherwise take but them; each is given once for
+each package, by its folder under `packages/` or its distribution name, as `moxi-dev
+timed --package` takes it. `--package` adds no dependent and replaces the pick (or,
+with `--full`, every package); `--leave-out` takes the named out of the pick, or out of
+every package with `--full`. The changed paths still choose the `touches` tests, and
+`--full` still runs every tier but `live`. The lock and the whole-tree static steps run
+whatever the selection, and the summary's `packages:` names the packages checked. A
+name that names no workspace package stops the check with exit 2 before any step. The
+two refuse each other, `--static`, `--only` and `--pick`.
+
+With exactly one `--package`, `--test-file FILE` runs only that test file of its suite
+and `--leave-out-test-file FILE` every file but that one, each given once for each
+file, by its name in the package's `tests` folder (`test_finish.py`). The two refuse
+each other, and a FILE that names no test file there stops the check with exit 2 before
+any step. Two runs that give one list to each run the whole suite between them, and a
+test file added later runs in the leave-out one. A run of part of a suite keeps no
+durations record.
+
+The repository's `ci.yml` splits both Windows and macOS this way, so each job finishes
+inside its limit. Its shared `other` matrix checks fixed package groups with `--package`.
+`rounds-windows` and `rounds-macos` check rounds in legs: every leg before `rest` names
+its `--test-file`s, and `rest` gives their union as `--leave-out-test-file`s.
+
+The merge queue uses the narrower `--with-dependents --package NAME` form. It first
+picks as `--with-dependents` does and keeps only the named packages, by their folders
+under `packages/` as `--pick` prints them. It runs only the package steps: the
+environment sync, the named packages' import rules, their tests and the durations. The
+lock, static steps, build stamps and web compare run in the queue's separate static job.
+A name the wider pick does not hold stops the check with exit 2. This form goes with
+`--base` and `--finding`; it is a usage error with `--full`, `--static`, `--only` or
+`--pick`.
 
 Run one step without the lock, release, package, lint or test steps with
 `moxi-dev check --only refs [PATH...]`, `moxi-dev check --only names [PATH...]`,

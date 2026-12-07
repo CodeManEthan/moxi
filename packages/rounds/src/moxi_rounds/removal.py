@@ -542,7 +542,7 @@ def _walk(place: Path) -> Kept | None:
             return Kept(place, "B7", f"{walked_dir} can't be read: {exc.strerror}")
         for entry in listed:
             try:
-                found = entry.stat(follow_symlinks=False)
+                found = _entry_stat(entry)
             except OSError as exc:
                 return Kept(place, "B7", f"{entry.path} can't be read: {exc.strerror}")
             if found.st_dev != device:
@@ -595,12 +595,34 @@ def _unescape(field: str) -> str:
     return "".join(out)
 
 
+def _entry_stat(entry: os.DirEntry) -> os.stat_result:
+    """A folder entry's own stat, not following a link. On Windows a listing's stat holds
+    no device (0), so the entry is read again whole there."""
+    if sys.platform == "win32":
+        return os.lstat(entry.path)
+    return entry.stat(follow_symlinks=False)
+
+
 def _reparse(found: os.stat_result) -> bool:
     return sys.platform == "win32" and bool(
         getattr(found, "st_file_attributes", 0) & _REPARSE_POINT)
 
 
 # -- the removal -------------------------------------------------------------------------
+
+def _in_use(place: Path) -> str:
+    """The words a kept worktree's line adds when this process works inside it: Windows
+    removes no folder a process works in, and a later sweep takes it."""
+    try:
+        here = Path(os.getcwd()).resolve()
+        inside = here == Path(place).resolve() or Path(place).resolve() in here.parents
+    except OSError:
+        return ""
+    if not inside:
+        return ""
+    return ("; this command runs inside it, and the system keeps a folder in use, so a "
+            "later sweep removes it once no process works there")
+
 
 def take(proven: Proven, *, env=None, on_rename: Callable[[Path], None] | None = None,
          on_delete: Callable[[Path, bool], None] | None = None) -> Path | Kept:
@@ -612,7 +634,8 @@ def take(proven: Proven, *, env=None, on_rename: Callable[[Path], None] | None =
         try:
             _B1Git(proven.root)._run("worktree", "remove", str(proven.place))
         except GitError as exc:
-            return Kept(proven.place, "removal", f"git did not remove it: {exc.reason}")
+            return Kept(proven.place, "removal",
+                        f"git did not remove it: {exc.reason}{_in_use(proven.place)}")
         return proven.place
     trash = trash_dir(env)
     entry = trash / proven.build
@@ -660,7 +683,7 @@ def _delete(target_dir: Path, device: int) -> None:
         return
     for entry in listed:
         try:
-            found = entry.stat(follow_symlinks=False)
+            found = _entry_stat(entry)
             if found.st_dev != device:
                 continue
             if stat.S_ISDIR(found.st_mode) and not _reparse(found):

@@ -53,6 +53,10 @@
   being read as a literal `~` folder.
 
 
+- `moxi cache timers` said "not asked: the process lacks the process's environment cannot
+  be read" for a `requires_env` subscription where a process's environment can't be read
+  (always on Windows). It says "not asked: the process's environment cannot be read";
+  `timer.ENV_UNREAD` names that entry of `missing_env`.
 - The package metadata records why its operating-system support remains Linux-only.
 - With launcher installed, a warm row whose launch carries launcher's `next_keep_alive_at`
   ends line two in it, in place of the cost: `next keep-alive 19:49`, or `next keep-alive

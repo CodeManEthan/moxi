@@ -221,6 +221,16 @@ group = "access"
 sub = "Tool limit"
 label = "Tool list"
 
+[skills]
+type = "list"
+default = []
+repeatable = true
+doc = "The skills the session keeps, by name; every other skill installed is switched off for this launch, a skill installed later too. On Claude Code, bundled keeps its bundled skills, and a plugin's skills stay listed. Claude Code and Codex only. Unset keeps every skill."
+fork = "copy"
+group = "tools"
+sub = "Skills"
+label = "Skills kept"
+
 [run_limit_s]
 type = "int"
 default = 0

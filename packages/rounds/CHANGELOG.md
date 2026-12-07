@@ -7,6 +7,13 @@
   and never end the turn while a shell runs, since the session ends with the turn. A
   build, fix or merge brief adds "Commit what this brief has you commit before you
   report."; a check brief, which commits nothing, carries the line alone.
+- A flow with `build` has a new step, `render`, after `check`: the judge looks at the
+  pages a build draws. Its row reads `done` unless the build's commission recorded render
+  settings with a `render.command`; then it is owed by an open render finding, or by a
+  commit since the last render verdict that changes a path `render.paths` matches (every
+  commit, on a stage that names pages). The board gains its column, `skip:render:B<n>`
+  skips it for one stage, and a flow may list it with its own `by` and tiers. A config
+  flow's own step named `render` is now refused.
 - `ci.reach`'s command takes a word `{ignore}`, which becomes `--ignore PATH` for each
   bookkeeping path of the member the lander ranks, or nothing when there is none; the
   config check refuses it inside a longer word. A member that only bumped versions in
@@ -14,6 +21,49 @@
   failure. A reach that exits non-zero with paths passed runs once more without them.
   Each member's evidence record names its `ignored` paths, and a recorded rank is
   reused only while those equal the paths the member would be handed now.
+- A lane session that closes its output before it exits now has its input closed before
+  Moxi reads the exit status, so an unreachable ssh client is reported by its status
+  instead of as a failed start on Windows.
+- The git reader keeps, for the life of the process, the answers only the commit
+  graph decides (a commit's tree, parents and date; ranges, ancestries and merge
+  bases): commits are immutable, so a kept answer cannot go stale, and the
+  queue's passes no longer start a git process for each re-read. A branch's
+  position is still read fresh every time, and so is whether the repo holds a
+  commit it lacked before, since a fetch or an unbundle can bring it.
+
+- A finish lock whose holder's process this account can't read (another user's, where
+  the system hides other users' processes) is no longer cleared as dead on Linux and
+  macOS: signal 0 tells such a process from none, as before the lock read its holder
+  through `moxi.proc.identity`.
+- A worktree a finish or drop keeps because git did not remove it says so when the
+  command runs inside it: the system keeps a folder in use (Windows does), and a later
+  sweep removes it once no process works there.
+- On Windows the sweep, and the scratch gate of `finish` and `drop`, read which
+  processes hold a file open under a folder in a child process, ended after 30 s,
+  that reads the system's handle table once and names only disk files. psutil's read
+  there kills a thread of its own when a handle doesn't answer, which could hang the
+  command for good, in that read or at its next thread start, and it walked the whole
+  table again for each process, about 25 s on a loaded machine. A read the child
+  doesn't finish counts as nothing, as an unreadable field always did. A handle whose
+  name doesn't answer within half a second, as a folder a watcher such as watchdog
+  watches doesn't, counts as nothing too, and the child reads every other handle.
+- On Windows a sweep or drop removes a build's folders again. The removal's walk read each
+  entry's device from its folder listing, which on Windows holds none, so every folder
+  read as holding another device and was kept. A scratch folder's trash entry, which the
+  delete read the same way, is deleted there again too; it stayed whole in the trash.
+- Where `systemd-run` can't start the lander, it starts detached through the core's
+  `moxi.proc.spawn`, with no shell, its output appended to `lander.log`. It started
+  through `sh -c`, so `finish` in a queue project failed on Windows.
+- The finish lock clears a dead holder's lock on every system: the holder is gone when no
+  process of this machine has its pid, or when the process that has it started after the
+  lock was taken (`moxi.proc.identity`). On Windows it never cleared one, and on POSIX a
+  pid given to another process since kept the lock.
+- The lander builds one batch beside a hunt (a red batch being halved), so members
+  that join while it runs keep landing: only while exactly one hunt runs and nothing
+  else does, never while two run. Its `built` event records `beside`. Batches now land
+  in an order that puts every beside tree after the others, so a hunt never waits for a
+  beside batch; with no beside batch it is batch-number order. `moxi rounds queue` says
+  `beside:` when members wait at that cap.
 - The notice timer's switch, `notices.timer`, is off by default, as the core asks of
   every timer switch; at `true` it failed `moxi doctor` and the core read it as off. The
   15-minute pass that retries notices and finds stalled rounds runs once you set
@@ -46,6 +96,15 @@
   carried again at the next pass, twice at most. A `carry` run now records `ignored`,
   `rebuilt` and `check`, and the landing notice and a red spell's notice name the check
   that passed. `reach` is read only to rank a red batch's members.
+- The drift gate reads the `bookkeeping` table: its files, and a `version_only` path on a
+  side whose diff changes only version lines, leave the count of meeting and shared
+  paths, generated files still left out beside them. In a queue project, whatever its
+  `drift_merge`, a meeting of bookkeeping files alone is read by the trial merge: clean
+  or generated-only owes nothing, any other conflict or a trial not read owes the
+  re-check. `show --json` gives the drift's `bookkeeping_meeting`.
+- `drift_ignore` is a legacy key: its globs are read as more `bookkeeping.paths`, in
+  every gate. `moxi config rounds check` and `moxi doctor rounds` warn about it, with the
+  fix of moving its globs to `bookkeeping.paths`; nothing refuses it.
 
 - A stage may wait for builds of other rounds: `needs` in its `[[stage]]`, or `mark ROUND
   B<n> --needs <project>/<slug>:B<m>`. `commission` waits and refuses

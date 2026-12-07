@@ -7,8 +7,10 @@ import io
 import json
 import os
 import stat
+import sys
 
 import pytest
+from moxi.paths import link_target
 from moxi_sessions import api
 
 from moxi_memory import settings, setup, start
@@ -212,12 +214,14 @@ def test_a_yes_changes_only_auto_memory_and_keeps_the_mode(spawned, settings_fil
     assert code == 0
     written = json.load(open(settings_file))
     assert written == dict(data, autoMemoryEnabled=False)
-    assert stat.S_IMODE(os.stat(settings_file).st_mode) == 0o644
+    if sys.platform != "win32":  # Windows keeps no POSIX mode bits
+        assert stat.S_IMODE(os.stat(settings_file).st_mode) == 0o644
     assert "auto memory is off" in said
     # Setup said that the key order may change before it asked.
     assert "key order" in ask.said[0] and "auto memory" in ask.questions[0]
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_settings_file_that_is_a_link_stays_a_link_and_its_target_is_written(
         spawned, settings_file, tmp_path):
     target = tmp_path / "dotfiles" / "claude-settings.json"
@@ -226,9 +230,10 @@ def test_a_settings_file_that_is_a_link_stays_a_link_and_its_target_is_written(
     os.symlink(target, settings_file)
     code, said = run(Asker("y", "n"))
     assert os.path.islink(settings_file)
-    assert os.readlink(settings_file) == str(target)
+    assert link_target(settings_file) == str(target)
     assert json.load(open(target)) == {"theme": "dark", "autoMemoryEnabled": False}
-    assert stat.S_IMODE(os.stat(target).st_mode) == 0o640
+    if sys.platform != "win32":  # Windows keeps no POSIX mode bits
+        assert stat.S_IMODE(os.stat(target).st_mode) == 0o640
 
 
 def test_teardown_leaves_the_settings_file(spawned, settings_file):

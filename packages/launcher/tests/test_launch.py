@@ -17,19 +17,19 @@ import pytest
 from moxi import exit as exits
 from moxi import modules, proc, terminal
 from moxi.config import ConfigError
-from moxi_dev.testing import wait_for
+from moxi_dev.testing import toml_string, wait_for
 
 import launcher_fake_turns as fake_turns
+import launcher_starts as starts
 from launcher_fake_harness import Harness, run_child
-from moxi_launcher import api, catalog, children, first, presets, slots, store, targets
+from moxi_launcher import (api, catalog, children, first, presets, skills, slots, store,
+                           targets)
 from moxi_launcher.api import LaunchRequest, ReplayRequest
 from moxi_launcher.compose import Context, claude, codex, common
 
 TESTS = Path(__file__).resolve().parent
 SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
 BRIEF = "Read the design and start the build."
-POSIX = pytest.mark.skipif(sys.platform == "win32",
-                           reason="the fake harness is a script run by its #! line")
 
 @pytest.fixture(autouse=True)
 def no_turns(monkeypatch):
@@ -136,7 +136,6 @@ def test_a_fresh_launch_records_its_resolved_children():
 # -- this terminal, end to end, in a process of its own ------------------------------------
 
 
-@POSIX
 def test_a_terminal_launch_becomes_the_harness(tmp_path, work, harness, monkeypatch):
     monkeypatch.setenv("CLAUDECODE", "1")
     monkeypatch.setenv("LAUNCHER_FAKE_EXIT", "7")
@@ -147,7 +146,8 @@ def test_a_terminal_launch_becomes_the_harness(tmp_path, work, harness, monkeypa
     # exec: the harness has the launcher's pid, its exit code is the launch's, and it
     # runs in the launch's directory with the composed argv.
     assert code == 7, seen["stderr"]
-    assert Path(run["argv"][0]) == harness.bin / "claude"
+    started = Path(run["argv"][0])
+    assert (started.parent, started.stem) == (harness.bin, "claude")
     assert run["argv"][1:] == seen["preview"][1:] and seen["preview"][0] == "claude"
     assert run["cwd"] == str(work)
     assert run["argv"][1].startswith("Brief from launcher, launched by ann")
@@ -163,10 +163,10 @@ def test_a_terminal_launch_becomes_the_harness(tmp_path, work, harness, monkeypa
                        claude.DISABLE_AUTO_COMPACT_ENV: "1"}
     prompt = common.prompt_path(targets.runs_dir(), "r1")
     assert Path(prompt).exists() and "--append-system-prompt-file" in run["argv"]
-    assert stat.S_IMODE(Path(prompt).stat().st_mode) == 0o600
+    if os.name == "posix":
+        assert stat.S_IMODE(Path(prompt).stat().st_mode) == 0o600
 
 
-@POSIX
 def test_a_terminal_launch_records_the_process_that_runs_claude(tmp_path, work, harness):
     # A held claim moves only to an endpoint whose parent is the row's pid and
     # pid_started, so both must name the `claude` process itself: the launcher execs it,
@@ -176,14 +176,14 @@ def test_a_terminal_launch_records_the_process_that_runs_claude(tmp_path, work, 
     code, seen = run_child(tmp_path, req)
     run = harness.one()
     assert code == 0, seen["stderr"]
-    assert Path(run["argv"][0]).name == "claude"
+    # The program, without the suffix a Windows search adds (`claude.EXE`).
+    assert Path(run["argv"][0]).stem == "claude"
     got = row()
     assert got.pid == run["pid"]
     assert run["started"] is not None and got.pid_started is not None
     assert abs(got.pid_started - run["started"]) < 1.0
 
 
-@POSIX
 def test_a_terminal_launch_with_turns_starts_the_deliverer_before_it_execs(
         tmp_path, work, harness, turns):
     req = {"typed": {"brief": BRIEF}, "cwd": str(work), "request_id": "r2",
@@ -210,7 +210,6 @@ def test_a_terminal_launch_with_turns_starts_the_deliverer_before_it_execs(
     wait_for(lambda: log.exists() and "delivered" in log.read_text(), timeout=30)
 
 
-@POSIX
 def test_a_terminal_launch_with_an_identity_runs_comms_wrapper(tmp_path, work, harness):
     if not modules.available("comms"):
         pytest.skip("comms is not installed")
@@ -225,7 +224,6 @@ def test_a_terminal_launch_with_an_identity_runs_comms_wrapper(tmp_path, work, h
     assert row("r3").identity == "planner"
 
 
-@POSIX
 def test_a_terminal_launch_whose_harness_is_missing_writes_nothing(tmp_path, work):
     req = {"typed": {"brief": BRIEF}, "cwd": str(work), "request_id": "r4",
            "session_id": SID, "actor": "ann"}
@@ -238,31 +236,20 @@ def test_a_terminal_launch_whose_harness_is_missing_writes_nothing(tmp_path, wor
 # -- this terminal, in process, with exec stood in for -------------------------------------
 
 
+#: Linux and macOS: the terminal execs the harness. On Windows it starts the harness as a
+#: child and waits for it, with its own tests below (`targets.WINDOWS` set).
+EXECS = pytest.mark.skipif(sys.platform == "win32",
+                           reason="Windows: the terminal starts a waited child, not exec")
+
+
 @pytest.fixture
 def no_exec(monkeypatch):
-    """Record the process invocation and launch row without starting the harness."""
+    """The terminal's start stood in for: records what it was handed, and the row as it
+    was then."""
     seen = []
-
-    def execve(command, argv, env):
-        seen.append({"command": command, "argv": argv, "env": env, "cwd": os.getcwd(),
-                     "row": row(env["MOXI_LAUNCHER_REQUEST"]), "order": "exec"})
-
-    class Child:
-        pid = os.getpid()
-
-        def __init__(self, argv, env, cwd):
-            self.argv = argv
-            self.env = env
-            self.cwd = cwd
-
-        def wait(self):
-            seen.append({"command": self.argv[0], "argv": self.argv, "env": self.env,
-                         "cwd": self.cwd,
-                         "row": row(self.env["MOXI_LAUNCHER_REQUEST"]), "order": "exec"})
-            return 0
-
-    monkeypatch.setattr(targets, "_execve", execve)
-    monkeypatch.setattr(targets, "_popen", Child)
+    starts.stand_in(monkeypatch, lambda command, argv, env, cwd: seen.append(
+        {"command": command, "argv": argv, "env": env, "cwd": cwd,
+         "row": row(env["MOXI_LAUNCHER_REQUEST"]), "order": "exec"}))
     here = os.getcwd()
     yield seen
     os.chdir(here)
@@ -280,6 +267,7 @@ def deliverers(monkeypatch):
     return started
 
 
+@EXECS
 def test_the_terminal_writes_its_pid_and_started_before_it_execs(work, harness, no_exec,
                                                                  deliverers):
     result = api.launch(request(work, brief=BRIEF))
@@ -351,6 +339,7 @@ def test_the_warnings_are_given_before_the_session_starts(work, harness, no_exec
     assert result.warnings == ("identity planner is ignored: comms is not installed",)
 
 
+@EXECS
 def test_the_deliverer_starts_after_started_and_before_exec(work, harness, no_exec,
                                                             deliverers, turns):
     api.launch(request(work, brief=BRIEF))
@@ -376,6 +365,7 @@ def test_a_deliverer_that_fails_to_start_fails_the_terminal_launch(
     assert row().state == "failed" and row().reason == targets.NO_DELIVERER
 
 
+@EXECS
 def test_an_exec_that_fails_ends_the_row_failed(work, harness, monkeypatch):
     def execve(command, argv, env):
         raise PermissionError(13, "Permission denied")
@@ -408,7 +398,8 @@ def test_on_windows_the_terminal_waits_for_its_child(work, harness, monkeypatch,
     monkeypatch.setattr(targets, "WINDOWS", True)
     monkeypatch.setattr(targets, "_popen", Child)
     result = api.launch(request(work, brief=BRIEF))
-    assert Child.seen["argv"][0] == str(harness.bin / "claude")
+    found = Path(Child.seen["argv"][0])
+    assert found.parent == harness.bin and found.stem == "claude"
     assert Child.seen["argv"][1:] == list(result.argv[1:])
     assert Child.seen["cwd"] == str(work) and Child.seen["row"].state == "spawning"
     # Its pid recorded, then the deliverer given that pid, then the child's exit code.
@@ -416,6 +407,22 @@ def test_on_windows_the_terminal_waits_for_its_child(work, harness, monkeypatch,
     assert result.exit_code == 5 and row().pid == Child.pid
     marked = terminal.marked({})[terminal.STARTED_BY_ENV]
     assert Child.seen["env"][terminal.STARTED_BY_ENV] == marked
+
+
+def test_on_windows_a_child_that_cannot_start_ends_the_row_failed(work, harness,
+                                                                  monkeypatch):
+    def broken(argv, env, cwd):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(targets, "WINDOWS", True)
+    monkeypatch.setattr(targets, "_popen", broken)
+    result = api.launch(request(work, brief=BRIEF))
+    assert (result.state, result.reason, result.exit_code) == (
+        "failed", targets.SPAWN_FAILED, exits.ERROR)
+    got = row()
+    assert got.state == "failed" and got.reason == targets.SPAWN_FAILED
+    [event] = [e for e in store.events(store.connect(), "r1") if e.kind == "start-failed"]
+    assert "Permission denied" in event.detail["why"]
 
 
 @pytest.mark.parametrize("argv", [
@@ -487,7 +494,6 @@ def test_on_windows_a_deliverer_that_fails_to_start_fails_the_launch_as_its_row(
 # -- headless, end to end ------------------------------------------------------------------
 
 
-@POSIX
 @pytest.mark.parametrize("harness_name, head", [("claude", ["claude", "-p"]),
                                                 ("codex", ["codex", "exec"])])
 def test_a_headless_launch_starts_detached_and_returns(work, harness, harness_name, head,
@@ -501,7 +507,7 @@ def test_a_headless_launch_starts_detached_and_returns(work, harness, harness_na
     assert result.state == "started" and result.exit_code == exits.OK
     run = harness.one()
     assert run["pid"] == result.pid and run["cwd"] == str(work)
-    assert Path(run["argv"][0]).name == harness_name and run["argv"][1:] == list(
+    assert Path(run["argv"][0]).stem == harness_name and run["argv"][1:] == list(
         shown.argv[1:])
     assert run["env"]["MOXI_LAUNCHER_REQUEST"] == "r1" and "CLAUDECODE" not in run["env"]
     got = row()
@@ -512,7 +518,8 @@ def test_a_headless_launch_starts_detached_and_returns(work, harness, harness_na
     # Its output is appended to the run log, readable by its owner only.
     log = targets.run_log("r1")
     wait_for(lambda: log.exists() and "the fake harness ran" in log.read_text(), timeout=30)
-    assert stat.S_IMODE(log.stat().st_mode) == 0o600
+    if os.name == "posix":
+        assert stat.S_IMODE(log.stat().st_mode) == 0o600
     assert str(log) in result.line
 
 
@@ -529,7 +536,9 @@ def test_a_headless_launch_spawns_from_spawning_and_records_its_process(work, ha
     [handed] = seen
     assert handed["detached"] is True and handed["cwd"] == str(work)
     assert handed["output"] == targets.run_log("r1")
-    assert tuple(handed["argv"]) == result.argv
+    # On Windows the program is started by the path found on PATH, not its bare name.
+    assert tuple(handed["argv"][1:]) == result.argv[1:]
+    assert Path(handed["argv"][0]).stem == result.argv[0]
     assert handed["env"]["MOXI_LAUNCHER_REQUEST"] == "r1"
     assert handed["row"].state == "spawning" and handed["row"].pid is None
     got = row()
@@ -1091,6 +1100,9 @@ def test_an_offline_comms_daemon_is_a_try_again_naming_the_daemon(work, monkeypa
     assert nothing_written()
 
 
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="Windows: comms' wrapper forks, so no wrapped launch runs there "
+                           "and the terminal starts no deliverer for one")
 def test_a_retried_launch_whose_first_run_holds_the_name_gets_the_stored_outcome(
         work, harness, no_exec, deliverers, monkeypatch):
     first_asks = fake_comms(monkeypatch, state("free"))
@@ -1120,7 +1132,6 @@ def test_a_comms_without_the_identity_check_lets_the_wrapper_decide(work, monkey
 SCRATCH_NAME = "20261108-1245"
 
 
-@POSIX
 def test_a_scratch_launch_makes_its_dir_and_never_removes_it(harness, tmp_path):
     req = LaunchRequest(typed={"harness": "codex", "scratch": True, "target": "headless",
                                "brief": BRIEF}, cwd=str(tmp_path), request_id="r9")
@@ -1130,7 +1141,9 @@ def test_a_scratch_launch_makes_its_dir_and_never_removes_it(harness, tmp_path):
     assert not where.exists()
     result = api.launch(req)
     assert row("r9").values["name"] == SCRATCH_NAME
-    assert where.is_dir() and stat.S_IMODE(where.stat().st_mode) == 0o700
+    assert where.is_dir()
+    if os.name == "posix":
+        assert stat.S_IMODE(where.stat().st_mode) == 0o700
     run = harness.one()
     assert run["cwd"] == str(where) and "--skip-git-repo-check" in run["argv"]
     assert row("r9").cwd == str(where) and result.exit_code == exits.OK
@@ -1170,7 +1183,7 @@ def test_a_go_launch_with_no_brief_is_refused_before_anything_is_written(harness
 
 
 def test_a_notes_dir_from_the_defaults_is_left_out_of_a_scratch_launch(harness, tmp_path):
-    write_presets(f'[defaults]\nnotes_dir = "{tmp_path / "notes"}"\n')
+    write_presets(f'[defaults]\nnotes_dir = {toml_string(tmp_path / "notes")}\n')
     req = LaunchRequest(typed={"harness": "codex", "scratch": True, "target": "headless",
                                "brief": BRIEF}, cwd=str(tmp_path), request_id="r9")
     assert api.preview(req).values["notes_dir"] == ""
@@ -1207,7 +1220,14 @@ def test_a_scratch_dir_notes_would_give_a_home_is_refused(harness, tmp_path, mon
     assert nothing_written("r9") and not common.scratch_dir(SCRATCH_NAME).exists()
 
 
-@POSIX
+#: The scratch parent's checks read a uid and mode bits. On Windows the parent is in the
+#: user's own temporary folder, made with an access list, and nothing is read.
+POSIX_SCRATCH = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows: the scratch parent is checked by no uid, mode or link read")
+
+
+@POSIX_SCRATCH
 def test_scratch_launches_go_under_tmp_scratch_uid_whatever_tmpdir_says(
         tmp_path, monkeypatch, real_scratch_tmp):
     # The launcher's own parent, not the tests' stand-in: names only, nothing made.
@@ -1219,7 +1239,19 @@ def test_scratch_launches_go_under_tmp_scratch_uid_whatever_tmpdir_says(
         assert common.scratch_dir("planner-1") == Path(f"/tmp/scratch-{os.getuid()}/planner-1")
 
 
-@POSIX
+def test_scratch_launches_go_under_temp_by_user_name_where_there_is_no_uid(
+        tmp_path, monkeypatch):
+    # Windows' parent: `scratch-<user name>` in TEMP (or TMP), the name made plain.
+    monkeypatch.delattr(os, "getuid", raising=False)
+    monkeypatch.setattr(common.getpass, "getuser", lambda: "Ada Lovelace")
+    monkeypatch.setenv("TEMP", str(tmp_path / "temp"))
+    assert common.scratch_root() == tmp_path / "temp" / "scratch-Ada_Lovelace"
+    monkeypatch.delenv("TEMP")
+    monkeypatch.setenv("TMP", str(tmp_path / "tmp2"))
+    assert common.scratch_dir("planner-1") == tmp_path / "tmp2" / "scratch-Ada_Lovelace" / "planner-1"
+
+
+@POSIX_SCRATCH
 def test_scratch_launches_go_under_a_parent_of_this_users_own(harness, tmp_path,
                                                               own_scratch_tmp):
     root = common.scratch_root()
@@ -1234,7 +1266,6 @@ def test_scratch_launches_go_under_a_parent_of_this_users_own(harness, tmp_path,
     assert row("r9").cwd == str(root / SCRATCH_NAME)
 
 
-@POSIX
 def test_a_scratch_dir_is_named_by_the_session_name_and_a_second_launch_reuses_it(
         harness, tmp_path):
     typed = {"harness": "codex", "scratch": True, "target": "headless", "brief": BRIEF,
@@ -1247,7 +1278,6 @@ def test_a_scratch_dir_is_named_by_the_session_name_and_a_second_launch_reuses_i
     assert row("r2").cwd == str(where) and (where / "left.txt").exists()
 
 
-@POSIX
 @pytest.mark.parametrize(("name", "dir_name"), [
     ("my spike", "my-spike"), ("../x", "x"), ("a/b", "a-b"), ("..", "launch"),
     (".", "launch"), ("Fix: the  pager!", "fix-the-pager"), ("Foo_Bar", "foo-bar"),
@@ -1280,7 +1310,7 @@ def refused_before_the_row(tmp_path, words: str) -> None:
     assert row("r9") is None and not common.scratch_dir(SCRATCH_NAME).exists()
 
 
-@POSIX
+@POSIX_SCRATCH
 def test_a_scratch_parent_open_to_other_users_refuses_the_launch_before_the_row(
         harness, tmp_path):
     root = common.scratch_root()
@@ -1291,7 +1321,8 @@ def test_a_scratch_parent_open_to_other_users_refuses_the_launch_before_the_row(
     assert stat.S_IMODE(root.stat().st_mode) == 0o755
 
 
-@POSIX
+@POSIX_SCRATCH
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_scratch_parent_that_is_a_link_refuses_the_launch(harness, tmp_path):
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir(mode=0o700)
@@ -1300,7 +1331,7 @@ def test_a_scratch_parent_that_is_a_link_refuses_the_launch(harness, tmp_path):
     assert list(elsewhere.iterdir()) == []
 
 
-@POSIX
+@POSIX_SCRATCH
 def test_a_scratch_parent_another_user_owns_refuses_the_launch(harness, tmp_path,
                                                               monkeypatch):
     # The folder is the real user's; the launcher is told it runs as another uid.
@@ -1310,7 +1341,8 @@ def test_a_scratch_parent_another_user_owns_refuses_the_launch(harness, tmp_path
     refused_before_the_row(tmp_path, f"is owned by another user (uid {other - 1})")
 
 
-@POSIX
+@POSIX_SCRATCH
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_scratch_parent_taken_after_the_check_fails_the_row_and_makes_nothing(
         harness, tmp_path, monkeypatch):
     elsewhere = tmp_path / "elsewhere"
@@ -1338,7 +1370,6 @@ def recycling_scratch(monkeypatch, tmp_path, recycle: str) -> LaunchRequest:
                          cwd=str(tmp_path), request_id="r9", session_id=SID)
 
 
-@POSIX
 def test_a_scratch_launch_set_to_recycle_itself_is_refused_before_the_row(
         harness, tmp_path, monkeypatch):
     req = recycling_scratch(monkeypatch, tmp_path, "relaunch")
@@ -1353,7 +1384,6 @@ def test_a_scratch_launch_set_to_recycle_itself_is_refused_before_the_row(
     assert row("r9") is None and not common.scratch_dir("r9").exists()
 
 
-@POSIX
 def test_a_scratch_launch_whose_preset_sets_relaunch_is_refused(harness, tmp_path,
                                                                  monkeypatch):
     recycling_scratch(monkeypatch, tmp_path, "off")
@@ -1366,7 +1396,6 @@ def test_a_scratch_launch_whose_preset_sets_relaunch_is_refused(harness, tmp_pat
     assert row("r9") is None and not common.scratch_dir("r9").exists()
 
 
-@POSIX
 def test_a_scratch_launch_holds_a_defaults_relaunch_off(harness, tmp_path, monkeypatch):
     monkeypatch.setattr("moxi_launcher.slots.links", lambda module: module != "comms")
     write_presets('[defaults]\nrecycle_at_limit = "relaunch"\n')
@@ -1378,13 +1407,11 @@ def test_a_scratch_launch_holds_a_defaults_relaunch_off(harness, tmp_path, monke
     assert row("r9").values["sources"]["recycle_at_limit"] == presets.LEFT_OUT
 
 
-@POSIX
 def test_a_scratch_launch_set_off_is_not_refused(harness, tmp_path, monkeypatch):
     req = recycling_scratch(monkeypatch, tmp_path, "off")
     assert "scratch-recycle" not in {r.code for r in api.check(req)}
 
 
-@POSIX
 def test_a_launch_outside_a_scratch_may_recycle_itself(harness, work, monkeypatch):
     monkeypatch.setattr("moxi_launcher.slots.links", lambda module: True)
     monkeypatch.setattr(catalog, "slots_here", lambda: True)
@@ -1445,7 +1472,8 @@ def test_the_sweep_cuts_a_long_run_log_from_the_front():
     assert rest.endswith(b"line 000299\n") and rest.startswith(b"line ")
     assert lines.endswith(rest)
     assert int(head.split()[3]) == len(lines) - len(rest)
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    if os.name == "posix":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
     # A log at or under the cap, and a prompt file of any size, are left as they are.
     small = runs_file("small.log", b"y" * 1000)
     prompt = runs_file("p.prompt.md", b"z" * 5000)
@@ -1462,6 +1490,22 @@ def test_the_sweep_leaves_the_log_of_a_launch_still_running():
     # Once its process is gone, the next sweep cuts it.
     store.set_facts(conn, "live", pid_started=1.0)
     assert targets.sweep(conn, cap=1000, keep_days=30).cut == ("live.log",)
+
+
+def test_the_sweep_removes_old_skills_settings_files_and_keeps_the_rest():
+    held = targets.skills_dir()
+    held.mkdir(parents=True)
+    old, fresh = held / f"{'a' * 64}.json", held / f"{'b' * 64}.json"
+    other = held / "notes.json"
+    then = time.time() - 31 * 86400
+    for path in (old, fresh, other):
+        path.write_text("{}\n", encoding="utf-8")
+    for path in (old, other):
+        os.utime(path, (then, then))
+    swept = targets.sweep(keep_days=30)
+    assert swept.removed == (f"{skills.SETTINGS_DIR}/{old.name}",)
+    assert not old.exists() and fresh.exists() and other.exists()
+    assert not targets.runs_dir().exists()
 
 
 def test_the_sweep_with_no_runs_dir_does_nothing():

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -42,6 +43,13 @@ def work(tmp_path) -> Path:
 def no_exec(monkeypatch):
     seen = []
     monkeypatch.setattr(targets, "_execve", lambda command, argv, env: seen.append(argv))
+    if sys.platform == "win32":
+        def start_child(self, launch):
+            targets._on_started(launch.conn, launch.request_id, os.getpid())
+            seen.append(list(launch.argv))
+            return targets.Started("started", exits.OK, pid=os.getpid())
+
+        monkeypatch.setattr(targets.Terminal, "_start_child", start_child)
     here = os.getcwd()
     yield seen
     os.chdir(here)

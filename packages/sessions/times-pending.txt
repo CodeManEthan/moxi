@@ -8,7 +8,6 @@ packages/sessions/src/moxi_sessions/connector/reading.py: return (f"{stamp} Resu
 packages/sessions/src/moxi_sessions/connector/reading.py: return f"{stamp} ({kind}, {row['chars']:,} characters)"
 packages/sessions/src/moxi_sessions/connector/tools.py: return (at.astimezone() if shown_zone is None else at.astimezone(shown_zone)) \
 packages/sessions/src/moxi_sessions/lists.py: at = time.localtime(seconds)
-packages/sessions/src/moxi_sessions/view.py: return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
 packages/sessions/src/moxi_sessions/view.py: out = [f"{when}  {did}" + (f" ({label})" if isinstance(label, str) else "")]
 packages/sessions/src/moxi_sessions/view.py: return [f"{when}  -- Synthetic: {_first_line_cut(text, SYNTHETIC_CUT)} --"]
 packages/sessions/src/moxi_sessions/view.py: out = [f"{when}  {label}" + (f" ({', '.join(tags)})" if tags else "")]

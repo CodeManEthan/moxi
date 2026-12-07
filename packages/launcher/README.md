@@ -73,6 +73,30 @@ Codex presets can switch off an account MCP server with a `config` item such as
 host modes. Codex profiles remain available only in interactive and exec modes: turns'
 host has no profile flag, so a chosen profile there is refused rather than ignored.
 
+A Claude or Codex preset can keep a set of skills: `skills = ["commit", "handoff"]`
+switches off, for that launch only, every other skill the session would see, a skill
+installed later too. The launcher lists them at launch from the harness's folders: for
+Claude, the account's skills folder, the `.claude/skills` folder of the launch's folder
+and of each one above it, the `.claude/skills` folder of each folder the launch adds
+(`add_dir`, or a passed-on `--add-dir`), and the skills of installed and claude.ai-synced
+plugins; for
+Codex, its home's skills (`.system` included), `~/.agents/skills`, and the `.agents/skills`
+and `.codex/skills` folders up to the repository's top. Claude gets one settings file,
+named by the SHA-256 of its bytes under the launcher's state folder, that switches each
+one off by name in `skillOverrides`, merged with a `settings` row and the launch's own
+`skillOverrides`; its bundled skills are off too unless the row keeps `bundled`. Claude
+switches no plugin skill off by name, so those stay listed and the launch warns. Codex
+gets a `skills.config` override that switches each one off by its `SKILL.md`'s path; a
+Codex skill is kept by the `name` in its file or by its folder. Every session of a role
+with the same installed skills gets the same file, so `preview` shows the hash (`skills
+kept: <sha>`) and the launch records it as `skills_hash`. The files are kept in the
+launcher's state for `runs.keep_days` after the last launch that passed one, as run files
+are. Every other harness refuses the row, and `presets check` refuses it in that harness's
+presets and warns of a `[defaults]` `skills`, which every launch of it is refused for, at
+`[defaults]` and at each of its seat or project presets that doesn't set `skills = []`.
+The page can't set an empty list: write it with `moxi launcher presets set seat NAME
+skills='[]'` or in the file. A page save of another row keeps it.
+
 `--profile-dir DIR` sets the selected harness's published profile variable in the
 launch only. A harness that publishes none refuses the row. `--usage-state-home DIR`
 sets usage's published state-root variable and is offered when the installed usage

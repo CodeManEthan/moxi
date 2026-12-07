@@ -10,7 +10,7 @@ import pytest
 from moxi import modules
 from moxi.paths import Layout
 
-from moxi_launcher import api, module
+from moxi_launcher import api, module, skills
 
 
 @pytest.fixture
@@ -88,8 +88,8 @@ def test_the_stamps_it_reads_are_declared_internal(found):
 
 def test_its_stores_are_the_launch_log_runs_and_handoffs(found):
     stores = found.stores
-    assert set(stores) == {"launches", "runs", "handoffs", "usage-store", "queue-tick",
-                           "watch"}
+    assert set(stores) == {"launches", "runs", "skills", "handoffs", "usage-store",
+                           "queue-tick", "watch"}
     assert (stores["launches"]["root"], stores["launches"]["path"],
             stores["launches"]["kind"]) == ("state", "launcher.db", "sqlite")
     assert (stores["runs"]["root"], stores["runs"]["path"],
@@ -98,6 +98,9 @@ def test_its_stores_are_the_launch_log_runs_and_handoffs(found):
             stores["handoffs"]["kind"]) == ("data", "handoffs", "dir")
     assert all(entry["private"] for entry in stores.values())
     assert stores["runs"]["rebuildable"] is True
+    assert (stores["skills"]["root"], stores["skills"]["path"],
+            stores["skills"]["kind"]) == ("state", skills.SETTINGS_DIR, "dir")
+    assert stores["skills"]["rebuildable"] is True
     assert stores["launches"]["rebuildable"] is stores["handoffs"]["rebuildable"] is False
     assert (stores["queue-tick"]["root"], stores["queue-tick"]["path"],
             stores["queue-tick"]["kind"]) == ("state", "queue-tick.json", "file")
@@ -118,6 +121,7 @@ def test_the_run_files_declared_age_is_the_keep_days_default():
     from importlib import resources
 
     shipped = tomllib.loads(resources.files("moxi_launcher").joinpath(
-        "settings.toml").read_text())
+        "settings.toml").read_text(encoding="utf-8"))
     days = shipped["runs"]["keep_days"]["default"]
     assert module.STORES["runs"]["retention"] == f"{days}d"
+    assert module.STORES["skills"]["retention"] == f"{days}d"

@@ -25,7 +25,8 @@ def test_the_types_are_the_ones_a_log_holds():
         "finish.kept",
         "queue.join", "queue.urgent", "queue.left", "queue.batch", "queue.landed", "queue.ejected",
         "queue.requeued", "queue.held", "queue.released",
-        "lock.cleared", "build.dropped", "round.dropped", "thread.decided", "repair",
+        "lock.cleared", "build.dropped", "round.dropped", "thread.decided", "render.ran",
+        "repair",
         "round.closed", "decision.settled", "decision.raised"])
 
 

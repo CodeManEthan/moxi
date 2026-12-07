@@ -7,7 +7,7 @@ from __future__ import annotations
 import os
 
 import pytest
-from connector_kit import API, HOST, call, make_root, token, write
+from connector_kit import API, HOST, call, make_fifo, make_root, token, write
 from moxi import times as moxi_times
 from moxi_dev.testing import time_settings
 
@@ -134,6 +134,7 @@ def test_no_words_or_more_than_eight_is_refused(root, tool, words):
     assert result.refusal == "bad-words" and logged["refusal"] == "bad-words"
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_the_walk_skips_what_a_read_would_refuse(root, tool, tmp_path):
     for rel in ("a.md", ".git/config", "sub/.env", "node_modules/x.md", "__pycache__/y.md",
                 "x_history", "credentials", "a.pem", "auth.json", "linked.md",
@@ -145,7 +146,7 @@ def test_the_walk_skips_what_a_read_would_refuse(root, tool, tmp_path):
     os.link(root / "linked.md", tmp_path / "second")
     os.symlink(root / "a.md", root / "via-link.md")
     os.symlink(root, root / "loop")
-    os.mkfifo(root / "pipe.md")
+    make_fifo(root / "pipe.md")
     result, _ = call(tool, {"words": "kiwi"})
     assert [h["path"] for h in result.structured["hits"]] == ["a.md"]
     assert result.structured["files_read"] == 1

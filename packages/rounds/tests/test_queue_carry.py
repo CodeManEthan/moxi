@@ -221,7 +221,7 @@ def _carry(repo, ready, fake, configure, lander_pass, *, extra: str = "", name: 
 def test_an_unlisted_lockfile_on_mains_side_blocks_the_carry(
         repo, ready, fake, configure, lander_pass):
     carried = _carry(repo, ready, fake, configure, lander_pass,
-                     extra='drift_ignore = ["uv.lock"]', name="uv.lock")
+                     extra='bookkeeping = { paths = ["docs/*"] }', name="uv.lock")
     assert carried["carried"] is False
     assert carried["why"] == "main's change holds a shared path: uv.lock"
     assert carried["shared"] == ["uv.lock"] and carried["meeting"] == []
@@ -909,3 +909,12 @@ def test_the_queue_names_a_carry_in_progress_and_a_carried_landing():
     assert line is not None
     assert (f"at {landing[:12]}, carried onto {head[:12]}, on its candidate's run 101"
             in line)
+
+
+def test_a_legacy_drift_ignore_frees_its_paths_in_the_carry_as_bookkeeping(
+        repo, ready, fake, configure, lander_pass):
+    carried = _carry(repo, ready, fake, configure, lander_pass,
+                     extra='drift_ignore = ["uv.lock"]', name="uv.lock")
+    assert carried["carried"] is True
+    assert carried["shared"] == [] and carried["ignored"] == {"batch": [],
+                                                              "main": ["uv.lock"]}

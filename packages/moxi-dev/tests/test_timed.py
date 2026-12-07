@@ -7,7 +7,6 @@ no environment is synced and no test is timed.
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import re
@@ -23,11 +22,22 @@ from moxi import _win, proc
 from moxi_dev import scope, tick, timed, timed_record, timed_show
 from moxi_dev.testing import (DURATIONS_ENV, IDLE_ENV, TIERS_ENV, TIMED_ENV, TIMED_JOB_ENV,
                               TIMED_LOCK_FD_ENV, TIMED_LOCK_TOKEN_ENV, TIMED_SLACK_ENV)
+from moxi_dev.durations import fcntl, msvcrt
 from test_check import LAYOUT, git, write_workspace
 
 SUMMARY = (r"moxi-dev timed: commit [0-9a-f]{12}(\+dirty)? on [A-Za-z0-9._-]+ \| "
            r"(passed \d+, failed \d+, skipped \d+, not measured \d+( \(.*\))?|already measured)"
            r" \| total \d+\.\d s \| exit \d")
+
+
+
+def hold_lock(fd: int) -> None:
+    """Lock `fd` as the run lock is locked on this system (`moxi_dev.timed.lock_run`)."""
+    if fcntl is not None:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    else:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
 
 
 def entry(outcome="passed", *, other=0.1, reading=1.0, budget=2.0, failure=None):
@@ -101,6 +111,13 @@ def kept(root, machine="box", commit=None):
 PLAN = {"moxi": (0, {"tests/test_a.py::test_a": entry()}),
         "comms": (0, {"tests/test_b.py::test_b": entry(),
                       "tests/test_c.py::test_c": entry("skipped")})}
+
+
+@pytest.fixture(autouse=True)
+def stand_in_windows_jobs(monkeypatch):
+    """Unit rows use `Stand`; real Windows jobs run in `test_timed_windows.py`."""
+    if os.name == "nt":
+        monkeypatch.setattr(timed, "WINDOWS", False)
 
 
 # --- the verb --------------------------------------------------------------------------
@@ -211,7 +228,7 @@ def test_the_run_lock_comes_first_and_a_second_run_exits_2_without_syncing(repo,
     lock = record_dir(repo) / ".run-lock"
     lock.parent.mkdir(parents=True)
     fd = os.open(lock, os.O_RDWR | os.O_CREAT)
-    fcntl.flock(fd, fcntl.LOCK_EX)
+    hold_lock(fd)
     try:
         stand = Stand(PLAN)
         assert go(repo, stand).code == 2
@@ -221,12 +238,14 @@ def test_the_run_lock_comes_first_and_a_second_run_exits_2_without_syncing(repo,
         os.close(fd)
 
 
+@pytest.mark.skipif(fcntl is None, reason="Windows has no flock: no tick runs there to "
+                    "hand its run a held descriptor")
 def test_a_descriptor_handed_on_the_lock_file_runs_and_one_on_another_file_exits_2(repo,
                                                                                    tmp_path):
     lock = record_dir(repo) / ".run-lock"
     lock.parent.mkdir(parents=True)
     fd = os.open(lock, os.O_RDWR | os.O_CREAT)
-    fcntl.flock(fd, fcntl.LOCK_EX)
+    hold_lock(fd)
     other = os.open(tmp_path / "other", os.O_RDWR | os.O_CREAT)
     try:
         assert go(repo, Stand(PLAN), env={TIMED_LOCK_FD_ENV: str(fd)}).code == 0
@@ -385,9 +404,10 @@ def tick_lock(repo):
         lock.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(lock, os.O_RDWR | os.O_CREAT)
         opened.append(fd)
-        os.pwrite(fd, b"\0" + f"{line}\n".encode(), 0)
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.write(fd, b"\0" + f"{line}\n".encode())
         if token is not None:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            hold_lock(fd)
         return fd
 
     yield hold
@@ -398,11 +418,21 @@ def tick_lock(repo):
 def lock_is_free(repo):
     fd = os.open(record_dir(repo) / ".run-lock", os.O_RDWR)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        else:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
         return True
-    except BlockingIOError:
+    except OSError:
         return False
     finally:
+        if fcntl is None:
+            try:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
         os.close(fd)
 
 
@@ -507,7 +537,7 @@ def test_outside_git_the_commit_file_and_record_dir_place_the_record(synced, tmp
     assert go(synced, Stand(PLAN), record_dir=results).code == 0
     assert json.loads((results / "box" / f"{'a' * 40}.json").read_text())["commit"] == "a" * 40
     fd = os.open(synced / ".moxi-dev/timed/.run-lock", os.O_RDWR)
-    fcntl.flock(fd, fcntl.LOCK_EX)
+    hold_lock(fd)
     try:
         assert go(synced, Stand(PLAN), record_dir=results).code == 2
     finally:
@@ -694,6 +724,8 @@ def test_an_older_host_file_with_fewer_runs_loses_none_of_the_record(host, rec):
     assert data["collected"] == ["t", "u"]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="a tick file's name holds ':', which Windows "
+                    "refuses in a file name; ticks run on Linux")
 def test_take_adds_a_tick_file_once_and_reads_only_the_name_form(host, rec):
     put(host / "ticks" / "20261118T140000Z.json", tick_file(exit=2))
     put(host / "ticks" / "2026-11-18T14:00:00Z.json", tick_file())
@@ -739,7 +771,7 @@ def test_take_merges_while_its_parent_holds_the_run_lock(repo, host):
     lock = record_dir(repo) / ".run-lock"
     lock.parent.mkdir(parents=True)
     fd = os.open(lock, os.O_RDWR | os.O_CREAT)
-    fcntl.flock(fd, fcntl.LOCK_EX)
+    hold_lock(fd)
     try:
         code, _ = timed_record.take(host, record_dir(repo), "host-b", own="alpha")
     finally:
