@@ -318,6 +318,8 @@ class Stage:
     #: Who declared it and when.
     actor: str
     at: str
+    #: The pages its build's shots always take in, each `<module>[:<route>]`.
+    render_pages: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -913,7 +915,8 @@ def _stage_declared(state: State, event: dict, *, version: int | None = None) ->
         round=event.get("round"), after=_ids(event.get("after")),
         slices=tuple(copy.deepcopy(slices)) if isinstance(slices, list) else (),
         why=event.get("why") or None, version=version,
-        actor=event["actor"], at=event["at"]))
+        actor=event["actor"], at=event["at"],
+        render_pages=_ids(event.get("render_pages"))))
 
 
 def _waits(state: State, stage_id, *, more: tuple[str, ...] = (),

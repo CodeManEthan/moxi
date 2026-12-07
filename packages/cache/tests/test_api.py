@@ -19,7 +19,6 @@ from moxi_cache import api, claude, clock, module, timer
 from moxi_sessions import api as sessions_api
 
 from conftest import claude_config, write_cache_config
-from moxi_dev.testing import toml_string
 
 SRC = Path(api.__file__).parent
 
@@ -141,9 +140,12 @@ def test_the_installed_version_is_the_one_the_pyproject_declares():
 # --- asking -----------------------------------------------------------------------------------
 
 @pytest.fixture
-def subscribed(own_roots, tmp_path):
+def subscribed(own_roots, tmp_path, monkeypatch):
     """Four config subscriptions: one plain, one needing the request stamp, one needing a
-    value, and one `load` refuses, since its run[0] is not executable."""
+    value, and one `load` refuses, since its run[0] is not executable. The requires_env
+    rule is read as where an environment can be read; where it can't, see the test of
+    the unconditional names."""
+    monkeypatch.setattr(timer, "env_checkable", lambda: True)
     exe = tmp_path / "bin" / "verb"
     exe.parent.mkdir()
     exe.write_text("#!/bin/sh\nexit 0\n")
@@ -152,36 +154,28 @@ def subscribed(own_roots, tmp_path):
 [[timer.subscriber]]
 name = "plain"
 at = 0
-run = [{toml_string(exe)}]
+run = ['{exe}']
 
 [[timer.subscriber]]
 name = "stamped"
 at = -900
 requires_env = {{ MOXI_LAUNCHER_REQUEST = "*" }}
-run = [{toml_string(exe)}, "{{session}}"]
+run = ['{exe}', "{{session}}"]
 
 [[timer.subscriber]]
 name = "valued"
 at = 0
 requires_env = {{ V = "on" }}
-run = [{toml_string(exe)}]
+run = ['{exe}']
 
 [[timer.subscriber]]
 name = "refused"
 at = 0
-run = [{toml_string(tmp_path / 'missing')}]
+run = ['{tmp_path / "missing"}']
 """)
     return exe
 
 
-#: Where a process's environment can't be read (Windows), `asking` is None, which
-#: `test_asking_is_none_where_an_env_cannot_be_read` covers on every system.
-READS_ENV = pytest.mark.skipif(not timer.env_checkable(),
-                               reason="Windows: a process's environment can't be read "
-                                      "there, so asking is None")
-
-
-@READS_ENV
 def test_asking_names_what_the_env_meets(subscribed):
     assert api.asking({"MOXI_LAUNCHER_REQUEST": "doctor"}) == ("plain", "stamped")
     assert api.asking({"MOXI_LAUNCHER_REQUEST": "doctor", "V": "on"}) == (
@@ -190,19 +184,18 @@ def test_asking_names_what_the_env_meets(subscribed):
     assert api.asking({}) == ("plain",)
 
 
-@READS_ENV
 def test_asking_reads_the_config_as_it_is_now(subscribed, own_roots):
     assert "stamped" in api.asking({"MOXI_LAUNCHER_REQUEST": "x"})
     write_cache_config(own_roots, "")
     assert api.asking({"MOXI_LAUNCHER_REQUEST": "x"}) == ()
 
 
-def test_asking_is_none_where_an_env_cannot_be_read(subscribed, monkeypatch):
+def test_asking_gives_the_unconditional_names_where_an_env_cannot_be_read(subscribed,
+                                                                           monkeypatch):
     monkeypatch.setattr(timer, "env_checkable", lambda: False)
-    assert api.asking({"MOXI_LAUNCHER_REQUEST": "doctor"}) is None
+    assert api.asking({"MOXI_LAUNCHER_REQUEST": "doctor", "V": "on"}) == ("plain",)
 
 
-@READS_ENV
 def test_asking_starts_no_process_and_writes_no_file(subscribed, monkeypatch, tmp_path):
     def refuse(*a, **k):
         raise AssertionError("asking started a process")

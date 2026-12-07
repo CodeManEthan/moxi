@@ -14,6 +14,7 @@ import os
 import subprocess
 import sys
 import textwrap
+from types import SimpleNamespace
 
 import pytest
 from conftest import LAUNCHES, wait_until
@@ -51,6 +52,36 @@ def test_the_listener_names_the_stamped_comms_in_a_claude_sessions_layer_one(rig
     block, line, roster = text.split("\n\n", 2)
     assert (block, line) == (CONTEXT_BLOCK, LINE), "the block, then the path line"
     assert roster.startswith(shim_roster.LABEL) and "planner@proj-a" in roster
+
+
+@pytest.mark.parametrize(("path_class", "reason"), [
+    (context.DIFFERENT, "selects a different install"),
+    (context.UNAVAILABLE, "is unavailable in this agent shell"),
+])
+def test_a_classified_claude_stamp_gets_the_specific_path_line(
+        rig, capsys, path_class, reason):
+    rig.daemon.stop()
+    env = session_env(MOXI_COMMS_COMMAND=COMMAND, MOXI_COMMS_PATH_CLASS=path_class)
+    text = listener.answer(event("start", env=env))
+    assert f"Run every comms verb with {COMMAND}; bare `moxi` {reason}." in text
+    assert "this agent's own comms install" not in text
+    capsys.readouterr()
+
+
+def test_a_positive_same_class_names_bare_moxi_and_adds_no_path_line(rig, capsys):
+    rig.daemon.stop()
+    env = session_env(MOXI_COMMS_COMMAND=context.BARE_COMMS,
+                      MOXI_COMMS_PATH_CLASS=context.SAME)
+    text = listener.answer(event("start", env=env))
+    assert text == f"{CONTEXT_BLOCK}\n\n{shim_roster.OFFLINE}"
+    capsys.readouterr()
+
+
+def test_tools_only_keeps_no_shell_line_without_a_path_line():
+    text = context.layer_one("roster", comms=COMMAND, form=context.TOOLS_ONLY,
+                             path_class=context.DIFFERENT)
+    assert text.endswith(context.NO_SHELL_LINE)
+    assert "Run every comms verb" not in text
 
 
 def test_the_offline_branch_carries_the_line_too(rig, capsys):
@@ -107,8 +138,28 @@ def test_the_line_and_own_comms_are_held_once_in_context():
     assert codex.MOXI_COMMS_PATH_LINE is context.MOXI_COMMS_PATH_LINE
     assert oc.MOXI_COMMS_PATH_LINE is context.MOXI_COMMS_PATH_LINE
     assert codex.BARE_COMMS == oc.BARE_COMMS == context.BARE_COMMS == "moxi comms"
-    assert codex_wrapper.own_comms is oc.own_comms is context.own_comms
     assert context.MOXI_COMMS_PATH_LINE.format(comms=COMMAND) == LINE
+
+
+def test_absolute_command_forms_are_for_the_agent_shell():
+    posix = context.format_comms_command("/my env/it's/moxi", context.POSIX)
+    powershell = context.format_comms_command("C:\\my env\\it's\\moxi.exe",
+                                              context.POWERSHELL)
+    cmd = context.format_comms_command(r"C:\my env\moxi.exe", context.CMD)
+    assert posix == "'/my env/it'\"'\"'s/moxi' comms"
+    assert powershell == "& 'C:\\my env\\it''s\\moxi.exe' comms"
+    assert cmd == '"C:\\my env\\moxi.exe" comms'
+
+
+def test_only_a_positive_same_script_identity_uses_the_bare_command(tmp_path):
+    own = tmp_path / "moxi"
+    own.write_text("")
+    same = context.comms_command(str(own), context.POSIX, str(own))
+    different = context.comms_command(str(own), context.POSIX, str(tmp_path / "other"))
+    unavailable = context.comms_command(str(own), context.POSIX, None)
+    assert same == context.CommsCommand(context.BARE_COMMS, context.SAME)
+    assert different.path_class == context.DIFFERENT and different.command != context.BARE_COMMS
+    assert unavailable.path_class == context.UNAVAILABLE
 
 
 def test_codex_and_opencode_layer_one_and_its_hash_are_unchanged():
@@ -126,17 +177,24 @@ def test_codex_and_opencode_layer_one_and_its_hash_are_unchanged():
 
 def test_stamped_env_scrubs_an_inherited_comms_command():
     env = session.stamped_env({"MOXI_COMMS_COMMAND": "/other/bin/moxi comms",
+                               "MOXI_COMMS_PATH_CLASS": "different",
                                "PATH": "/bin"}, name="x")
     assert "MOXI_COMMS_COMMAND" not in env
-    assert "MOXI_COMMS_COMMAND" in session.INHERITED_COMMS_ENV
+    assert "MOXI_COMMS_PATH_CLASS" not in env
+    assert {"MOXI_COMMS_COMMAND", "MOXI_COMMS_PATH_CLASS"} <= \
+        set(session.INHERITED_COMMS_ENV)
 
 
 def test_a_session_carries_its_wrappers_command_and_never_an_inherited_one():
-    s = session.Session("pl2", name="x", project="proj-a", comms=COMMAND)
-    env = s.env({"MOXI_COMMS_COMMAND": "/other/bin/moxi comms"})
+    s = session.Session("pl2", name="x", project="proj-a", comms=COMMAND,
+                        path_class=context.DIFFERENT)
+    env = s.env({"MOXI_COMMS_COMMAND": "/other/bin/moxi comms",
+                 "MOXI_COMMS_PATH_CLASS": context.SAME})
     assert env["MOXI_COMMS_COMMAND"] == COMMAND
+    assert env["MOXI_COMMS_PATH_CLASS"] == context.DIFFERENT
     bare = session.Session("pl3", name="x", project="proj-a")
     assert "MOXI_COMMS_COMMAND" not in bare.env({"MOXI_COMMS_COMMAND": "/other"})
+    assert "MOXI_COMMS_PATH_CLASS" not in bare.env({"MOXI_COMMS_PATH_CLASS": "same"})
 
 
 @pytest.fixture
@@ -146,6 +204,7 @@ def fake_claude(tmp_path):
     script.write_text(textwrap.dedent(f"""\
         #!/bin/sh
         echo "command $MOXI_COMMS_COMMAND" >> {out}
+        echo "class $MOXI_COMMS_PATH_CLASS" >> {out}
         """))
     script.chmod(0o755)
     return script, out
@@ -161,6 +220,38 @@ def test_the_claude_wrapper_stamps_its_own_comms_command(rig, fake_claude):
                           text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr
     assert wait_until(lambda: out.exists(), timeout=PROC_WAIT_S)
-    expected = context.own_comms()
-    assert expected and expected.endswith("/moxi comms")
-    assert out.read_text().splitlines() == [f"command {expected}"]
+    assert out.read_text().splitlines() == ["command moxi comms", "class same"]
+
+
+def test_claude_with_no_own_script_stamps_nothing_and_keeps_the_listener_fallback():
+    assert session._claude_comms(find_script=lambda _name: (_ for _ in ()).throw(
+        FileNotFoundError())) is None
+
+
+@pytest.mark.parametrize(("found", "path_class"), [
+    ("/other/moxi", context.DIFFERENT),
+    (None, context.UNAVAILABLE),
+])
+def test_the_claude_wrapper_classifies_a_different_or_unavailable_moxi(
+        found, path_class):
+    choice = session._claude_comms(
+        {"PATH": "/agent/bin"}, find_script=lambda _name: "/this/moxi",
+        which=lambda _name, path=None: found)
+    assert choice == context.CommsCommand("/this/moxi comms", path_class)
+
+
+@pytest.mark.parametrize(("found", "path_class"), [
+    ("/this/moxi", context.SAME),
+    ("/other/moxi", context.DIFFERENT),
+    (None, context.UNAVAILABLE),
+])
+def test_each_wrapper_uses_the_shared_classifier(found, path_class):
+    own = "/this/moxi"
+    result = SimpleNamespace(shell=SimpleNamespace(kind=context.POSIX), path=found)
+    agent = SimpleNamespace(env=lambda: {"PATH": "/bin"})
+    codex_choice = codex_wrapper._codex_comms(
+        agent, find_script=lambda _name: own, lookup=lambda _env: result)
+    opencode_choice = oc._opencode_comms(
+        "opencode", "1.18.34", {}, find_script=lambda _name: own,
+        lookup=lambda _binary, _version, _env: result)
+    assert codex_choice.path_class == opencode_choice.path_class == path_class

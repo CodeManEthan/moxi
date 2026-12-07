@@ -2,6 +2,9 @@
 
 ## 0.2.11 (unreleased)
 
+- Interface 4 adds the Codex and OpenCode agent-shell lookups. Codex uses its existing
+  shell-selection mirror with model-command arguments; OpenCode mirrors 1.18.34's
+  selector and uses the OS default dialect when that pinned choice cannot be read.
 - A Claude Code fork (a start whose source is `fork`) runs no `start.order` entry: no
   module, file or run entry adds to the context it inherited. Its `ready` listeners, the
   floors and the report grant run as before. Its start context is one turns note: the

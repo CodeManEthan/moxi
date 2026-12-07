@@ -32,9 +32,9 @@ Nothing leaves unless every ref the push moves follows these rules:
 And everything the push makes public for the first time passes what a commit would have
 had to pass. Already public means reachable from the remote's tracking refs or a ref
 line's remote tip; with no tracking refs, the remote is asked, and only an empty one is
-scanned whole. For each commit sent: its added lines and new path names, read as the
-content piece reads them (a merge by its own lines only), with the allowlists that commit
-holds; its message, through the message piece's sets and rules and the repo's
+scanned whole. For each commit sent, as repo's shared reader (`moxi_repo.api.read_added`)
+gives it: its added lines and new path names, read as the content piece reads them (a
+merge by its own lines only), with the allowlists that commit holds; its message, through the message piece's sets and rules and the repo's
 `repo/commit-rules` rules; its headers whole (author, committer, a merged signed tag),
 through secrets' sets at `@author`. A trailer still there whose key is on `drop-trailer`
 or `pass-trailer` means a commit-msg hook didn't run; it refuses a commit whose committer
@@ -358,7 +358,7 @@ def judge_history(git, rev: str, from_rev: str | None, *, sets=None) -> list[str
     of its chain. `git(*args, stdin_data=)` runs git with bytes on stdout. Raises
     `content.ScanError`."""
     from moxi_publishing import message
-    from moxi_publishing.content import ScanError, _first_line, read_objects
+    from moxi_publishing.content import ScanError, added, read_objects
 
     reader = _Reader(sets)
     obj = rev
@@ -374,20 +374,12 @@ def judge_history(git, rev: str, from_rev: str | None, *, sets=None) -> list[str
         obj = dict(_headers(found[1])[0]).get("object", "").strip()
     if from_rev is None:
         return reader.reasons
-    done = git("rev-list", f"{from_rev}..{rev}", "--")
-    if done.returncode != 0:
-        raise ScanError(f"git rev-list failed: {_first_line(done.stderr)}")
-    commits = done.stdout.decode("ascii").split()
-    raw = read_objects(git, commits)
-    for sha in commits:
-        kind, data = raw[sha] or ("missing", b"")
-        if kind != "commit":
-            reader.reasons.append(f"{sha[:12]}: can't be read as a commit")
-            continue
-        headers, text = _headers(data)
-        reader.judge_headers(sha[:12], headers, skip=("tree", "parent"))
-        judged = message.judge(text, sets=reader.sets, whole=True)
-        reader.reasons += [f"{sha[:12]} message {line}" for _, line in judged.refusals]
+    for batch in added(git, revisions=(f"{from_rev}..{rev}", "--"),
+                       want=("headers", "message")):
+        short = batch.commit[:12]
+        reader.judge_headers(short, batch.headers, skip=("tree", "parent"))
+        judged = message.judge(batch.message, sets=reader.sets, whole=True)
+        reader.reasons += [f"{short} message {line}" for _, line in judged.refusals]
     return reader.reasons
 
 
@@ -696,21 +688,16 @@ class _Push(_Reader):
         if not commits:
             return
         from moxi_publishing import content, message
-        from moxi_publishing.content import read_objects
 
-        raw = read_objects(self.git, commits)
+        batches = content.added(self.git, commits=commits,
+                                want=("headers", "lines", "message", "paths"))
         drop = self.message_keys(message.DROP_TRAILER)
         passed = self.message_keys(message.PASS_TRAILER)
         own = _own_identity()
         from moxi_repo.api import commit_rules_problems
 
-        for sha in commits:
-            short = sha[:12]
-            kind, data = raw[sha] or ("missing", b"")
-            if kind != "commit":
-                self.reasons.append(f"{short}: can't be read as a commit")
-                continue
-            headers, text = _headers(data)
+        for batch in batches:
+            short, headers, text = batch.commit[:12], batch.headers, batch.message
             committer = _identity(dict(headers).get("committer", ""))
             self.judge_headers(short, headers, skip=("tree", "parent"))
             judged = message.judge(text, passed=passed, whole=True)
@@ -724,7 +711,7 @@ class _Push(_Reader):
                             "commit-msg hook didn't run on this commit; reword it")
             self.reasons += [f"{short} message: {problem}"
                              for problem in commit_rules_problems(self.ctx.root, text)]
-        self.judge_content(commits, content)
+        self.judge_content(batches, content)
 
     def message_keys(self, setting: str) -> set[str]:
         """The trailer keys of one of the message piece's settings in this repo, read from
@@ -739,40 +726,20 @@ class _Push(_Reader):
         values = done.stdout.decode("utf-8", "surrogateescape").split("\n")
         return {v.strip().lower() for v in values if v.strip()}
 
-    def judge_content(self, commits: list[str], content) -> None:
-        import re
-
-        flags = [f for f in content.DIFF_FLAGS if f != "-z"]
-        out = self.checked("log", "--no-walk=unsorted", "--stdin", "-p", "--root",
-                           "--no-show-signature", "--format=format:%x00%H %P",
-                           "--diff-merges=first-parent", *flags,
-                           stdin_data="\n".join(commits) + "\n")
-        per_commit: dict[str, tuple[list[str], list]] = {}
-        for chunk in re.split(rb"(?m)^\x00", out):
-            if not chunk.strip():
-                continue
-            first, _, patch = chunk.partition(b"\n")
-            sha, *parents = first.decode("ascii").split()
-            per_commit[sha] = (parents, content.parse_patch(patch))
+    def judge_content(self, batches, content) -> None:
+        """Each commit's added lines and new names, as repo's reader gives them, with the
+        allowlists of that commit's own tree."""
         public, residue = content.PUBLIC_ALLOW, content.RESIDUE_ALLOW
-        specs = [f"{sha}:{name}" for sha in commits for name in (public, residue)]
+        specs = [f"{batch.commit}:{name}" for batch in batches for name in (public, residue)]
         blobs = content.read_blobs(self.git, specs)
         private = os.path.join(self.ctx.common_dir, content.PRIVATE_ALLOW)
-        for sha in commits:
-            parents, files = per_commit.get(sha, ([], []))
-            lines = [(f.path, n, text) for f in files for n, text in f.lines]
-            names = [f.path for f in files if f.new]
-            for parent in parents[1:]:
-                patch = self.checked("diff", *flags, parent, sha, "--")
-                against = content.parse_patch(patch)
-                added = {(f.path, n) for f in against for n, _ in f.lines}
-                new = {f.path for f in against if f.new}
-                lines = [t for t in lines if (t[0], t[1]) in added]
-                names = [name for name in names if name in new]
+        for batch in batches:
+            sha = batch.commit
+            names = [name for _, name in batch.paths]
             allow, pairs = content.allowlists(blobs, f"{sha}:{public}", f"{sha}:{residue}",
                                               private)
             self.reasons += [f"{sha[:12]} {line}" for line in
-                             content.judge(lines, names, allow=allow, residue=pairs)]
+                             content.judge(batch.lines, names, allow=allow, residue=pairs)]
 
     def judge_tags(self, chains) -> None:
         for u in self.updates:

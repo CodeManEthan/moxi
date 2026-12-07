@@ -1,9 +1,7 @@
 """The content piece: what a commit adds, read whole and as git stores it, judged with the
-allowlists of the index; and the patch reader under it."""
+allowlists of the index; and repo's patch reader, still importable from it."""
 
 from __future__ import annotations
-
-import os
 
 import pytest
 from conftest import commit, fingerprint, git, public_repo, token, write_config
@@ -263,27 +261,74 @@ def test_the_piece_without_the_flag_refuses(repo, names):
 
 # -- the patch reader -----------------------------------------------------------------------
 
-def test_the_patch_reader_takes_quoted_paths_and_header_like_lines_as_text(pub):
-    names = ['with space.md', 'café.md', 'plain.md']
-    if os.name != "nt":  # Windows' file names hold no tab and no double quote
-        names += ['tab\there.md', 'quote"d.md']
-    for name in names:
-        stage(pub, name, "+++ b/x\ndiff --git a/x b/x\n@@ -1 +1 @@\n")
-    done = git(pub, "diff", "--cached", *content.DIFF_FLAGS)
-    files = content.parse_patch(done.stdout.encode("utf-8", "surrogateescape"))
-    assert sorted(f.path for f in files) == sorted(names)
-    for f in files:
-        assert f.new
-        assert f.lines == [(1, "+++ b/x"), (2, "diff --git a/x b/x"), (3, "@@ -1 +1 @@")]
+def test_the_patch_reader_is_repos_own():
+    from moxi_repo import api
+
+    assert content.FileChange is api.FileChange
+    assert content.parse_patch is api.parse_patch
+    assert {"FileChange", "parse_patch"} <= set(content.__all__)
+    with pytest.raises(AttributeError):
+        content.DIFF_FLAGS  # noqa: B018 - the flags are repo's reader's alone
 
 
-def test_the_patch_reader_numbers_lines_on_the_new_side():
-    patch = (b"diff --git a/f b/f\nindex 1..2 100644\n--- a/f\n+++ b/f\n"
-             b"@@ -2 +2,2 @@\n-old\n+new one\n+new two\n\\ No newline at end of file\n"
-             b"@@ -9,0 +11 @@\n+late\n")
-    [f] = content.parse_patch(patch)
-    assert (f.path, f.new) == ("f", False)
-    assert f.lines == [(2, "new one"), (3, "new two"), (11, "late")]
+def test_an_unborn_branchs_first_commit_is_read_whole(pub):
+    git(pub, "switch", "-q", "--orphan", "fresh")
+    stage(pub, "first.md", "plain\nask bobsecret\n")
+    done = git(pub, "commit", "-q", "-m", "First", check=False)
+    assert done.returncode != 0
+    assert "first.md:2: private-names/private-name" in done.stderr
+    stage(pub, "first.md", "plain\n")
+    assert git(pub, "commit", "-q", "-m", "First", check=False).returncode == 0
+
+
+class _Failing:
+    """A git runner whose every call fails, as git does, after `ok` calls that pass."""
+
+    def __init__(self, ok=0, stdout=b""):
+        self.ok, self.stdout, self.calls = ok, stdout, []
+
+    def __call__(self, *args, stdin_data=None):
+        import subprocess
+
+        self.calls.append(args)
+        if len(self.calls) <= self.ok:
+            return subprocess.CompletedProcess(args, 0, self.stdout, "")
+        return subprocess.CompletedProcess(args, 128, b"",
+                                           "fatal: first line\nhint: second line\n")
+
+
+@pytest.mark.parametrize("source, said", [
+    ({"index": True, "want": ("lines", "paths")}, "git rev-parse failed: fatal: first line"),
+    ({"commits": ["a" * 40], "want": ("lines",)}, "git log failed: fatal: first line"),
+    ({"commits": ["a" * 40], "want": ("message",)}, "git cat-file failed: fatal: first line"),
+    ({"revisions": ("x..y", "--"), "want": ("headers",)},
+     "git rev-list failed: fatal: first line"),
+])
+def test_a_failed_read_is_worded_as_publishings_own(source, said):
+    failing = _Failing()
+    with pytest.raises(content.ScanError) as caught:
+        content.added(failing, **source)
+    assert str(caught.value) == said
+    # The runner adds its own --no-replace-objects; the reader's is not passed twice.
+    assert all(call[0] != content.NO_REPLACE for call in failing.calls)
+
+
+def test_a_failed_index_diff_names_diff_cached():
+    head = b"0" * 39 + b"1\n"
+    with pytest.raises(content.ScanError) as caught:
+        content.added(_Failing(ok=1, stdout=head), index=True, want=("lines", "paths"))
+    assert str(caught.value) == "git diff --cached failed: fatal: first line"
+
+
+def test_a_patch_git_wrote_wrong_keeps_the_readers_words():
+    import subprocess
+
+    def git(*args, stdin_data=None):
+        return subprocess.CompletedProcess(args, 0, b"\x00" + b"a" * 40 + b"\n"
+                                           b'diff --git "a/x b/x\n', "")
+
+    with pytest.raises(content.ScanError, match="closing quote|no a/ prefix"):
+        content.added(git, commits=["a" * 40], want=("lines",))
 
 
 def test_the_residue_allowlist_format():

@@ -22,6 +22,11 @@
   `release_commit` (the commit of a member's local release tag at a version) and
   `why_not_ready`, which the gate's check 4 now calls.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
+- The content and push pieces and `scan --from` read what they judge through repo's
+  shared reader, `read_added`: a commit's or the index's added lines and new path names,
+  and a commit's headers and message. They judge, mask, allow and refuse as before. A
+  failed read is worded as before, naming the git command that failed. `content`'s
+  `FileChange` and `parse_patch` are repo's, and its `DIFF_FLAGS` is gone.
 The first version.
 
 - The public flag in a repo's git config, and `moxi publishing enable`, `disable` and

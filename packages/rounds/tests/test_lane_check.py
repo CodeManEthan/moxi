@@ -176,7 +176,8 @@ def test_with_a_place_free_here_the_check_runs_here_and_asks_no_lane(build, lane
 def test_with_this_machine_busy_the_check_goes_to_a_free_lane(build, lanes, holder, repo):
     path, tree, _made = build
     lanes.configure(lane="command = " + json.dumps(
-        shlex.join([*lanes.words, "lane", "{root}", "{tip}"])))
+        shlex.join([*lanes.words, "lane", "{root}", "{tip}", "{workers}"]))
+        + "\nworkers = 2")
     held = holder(checking.lock_file())
     said: list[str] = []
 
@@ -188,10 +189,11 @@ def test_with_this_machine_busy_the_check_goes_to_a_free_lane(build, lanes, hold
     assert (event["lane"], event["lane_host"], event["lane_check_lock"]) == (
         "far", serving.host_name(), 1)
     assert "check_lock" not in event
-    # The record holds the lane's words filled with this machine's root; the far side
-    # ran them with its own tree's.
+    assert (event["workers"], event["argv"][-1]) == (2, "2")
+    # The record holds the lane's words filled with this machine's root and the lane's
+    # workers; the far side ran them with its own tree's.
     assert event["argv"] == [*[places.contract_home(word) for word in lanes.words],
-                             "lane", str(repo.root), tree.rev()]
+                             "lane", str(repo.root), tree.rev(), "2"]
     found = lanes.out(event)
     assert found["words"][:2] == ["lane", found["cwd"]]
     assert Path(found["cwd"]).parent == lanes.lane.trees

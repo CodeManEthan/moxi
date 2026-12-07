@@ -53,6 +53,19 @@ def test_run_packages_generalises_reach_without_changing_its_result(tmp_path):
     assert ci.run_reach(declared, cwd=tmp_path, base="base-sha") == (["a", "b"], None)
 
 
+@pytest.mark.parametrize(("workers", "local", "local_workers"), [
+    (", workers = 4", ("run-local", "-n", "4", "{memory_mib}"), 4),
+    ("", ("run-local", "-n", "{workers}", "{memory_mib}"), None),
+], ids=["declared", "undeclared"])
+def test_ci_local_s_workers_fills_its_command_through_declared(
+        workers, local, local_workers, write_config):
+    write_config('[projects.proj-a]\ncheck = { command = "make -n {workers}" }\n'
+                 'ci = { workflows = ["a.yml"], local = { command = '
+                 f'"run-local -n {{workers}} {{memory_mib}}"{workers} }} }}\n')
+    found = ci.declared(settings.load(), "proj-a")
+    assert (found.local, found.local_workers) == (local, local_workers)
+
+
 def run(**fields) -> dict:
     found = {"databaseId": 1, "workflowDatabaseId": 11, "headSha": "a" * 40,
              "status": "completed", "conclusion": "success",
@@ -762,12 +775,13 @@ def setup(repo, stub, write_config, tmp_path, capsys):
     def configure(local: str = "print('local ran')", *, remote: str | None = None,
                   workflows=(FLOW,), status=None, ref: str | None = None,
                   full_ref: str | None = None, extra: str = "",
-                  pick: str | None = None):
+                  pick: str | None = None, local_fields: str = ""):
         full = shlex.join([PY, "-c", "print('full ran')"])
         if local == ci.NONE:
             local_toml = '"none"'
         else:
-            local_toml = f"{{ command = {json.dumps(shlex.join([PY, '-c', local]))} }}"
+            local_toml = (f"{{ command = {json.dumps(shlex.join([PY, '-c', local]))}"
+                          f"{local_fields} }}")
         status = stub.argv("status", "{tip}") if status is None else status
         flows = ", ".join(
             json.dumps(one) if isinstance(one, str)
@@ -844,6 +858,16 @@ def test_a_check_by_ci_runs_the_local_part_and_records_the_read(setup, stub, rep
                                   "url": "https://example.test/run/1"}]
     assert done.passed
     assert check_step(path).state == steps.DONE
+
+
+def test_ci_local_s_workers_is_recorded_with_its_run(setup, stub):
+    path, tree, _made = setup(local_fields=", workers = 3")
+    green_at(stub, tree.rev())
+
+    checking.check(ROUND, "B1", by="coder")
+
+    [event] = events(path, "check.ran")
+    assert (event["step"], event["workers"]) == (ci.LOCAL, 3)
 
 
 def test_ci_local_does_not_run_a_configured_check_pick(setup, stub, tmp_path):

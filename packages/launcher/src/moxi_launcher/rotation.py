@@ -29,10 +29,11 @@ in one repository shares; a job of that work then forks it instead of starting f
 Each `[[rotation.NAME.fork_base]]` table (`FORK_BASE_KEYS`) names `work` (a work the
 entry accepts), `repo` (a folder in the repository; the base runs there), `ref` (the ref
 whose commit the base read, resolved in `repo`), `brief_file` (the base's own reading
-brief), `inputs` (the files it reads), `max_age_s` (how long a built base may be forked,
-in seconds; positive), `min_jobs` (how many waiting jobs must be able to use a base before
-one is built, 2 to 20, default 6) and `builds_per_day` (how many bases the table may build
-in any 24 hours, 1 to 96, default 8). Only an in-rotation Claude entry with the
+brief), `inputs` (the files it reads) and `builds_per_day` (how many bases the table may
+build in any 24 hours, 1 to 96, default 8). A table has no count of jobs and no age: a
+table written for an older launcher may still set `min_jobs` or `max_age_s`
+(`IGNORED_FORK_BASE_KEYS`), each warned as ignored (`fork-base-ignored`) whatever its
+value, and neither is kept or used. Only an in-rotation Claude entry with the
 `headless` target takes one, and one table per repository and work. `moxi_launcher.forkbase`
 builds and serves the bases.
 
@@ -69,11 +70,12 @@ WORKS = ("build", "check", "recheck", "draft", "bookkeeping", "trial", "command"
 KEYS = ("harness", "usage_account", "in_rotation", "preset", "off_posture",
         "max_running", "accepts", "target", "wall_clock_s", "limit", "fork_base")
 #: A fork-base table's keys.
-FORK_BASE_KEYS = ("work", "repo", "ref", "brief_file", "inputs", "max_age_s", "min_jobs",
-                  "builds_per_day")
-#: The bounds and defaults of a fork-base table's `min_jobs` and `builds_per_day`.
-MIN_JOBS = (2, 20)
-MIN_JOBS_DEFAULT = 6
+FORK_BASE_KEYS = ("work", "repo", "ref", "brief_file", "inputs", "builds_per_day")
+#: Keys an older launcher's fork-base table took, accepted now and ignored with a warning.
+IGNORED_FORK_BASE_KEYS = ("max_age_s", "min_jobs")
+#: The warning code of an ignored fork-base key.
+IGNORED = "fork-base-ignored"
+#: The bounds and default of a fork-base table's `builds_per_day`.
 BUILDS_PER_DAY = (1, 96)
 BUILDS_PER_DAY_DEFAULT = 8
 #: How long a fork-base table's `ref` may take to resolve, in seconds.
@@ -106,14 +108,11 @@ class ForkBase:
     ref: str
     brief_file: str
     inputs: tuple[str, ...]
-    max_age_s: int
-    min_jobs: int = MIN_JOBS_DEFAULT
     builds_per_day: int = BUILDS_PER_DAY_DEFAULT
 
     def as_json(self) -> dict:
         return {"work": self.work, "repo": self.repo, "ref": self.ref,
                 "brief_file": self.brief_file, "inputs": list(self.inputs),
-                "max_age_s": self.max_age_s, "min_jobs": self.min_jobs,
                 "builds_per_day": self.builds_per_day}
 
 
@@ -129,8 +128,6 @@ def fork_base(values: Mapping[str, object]) -> ForkBase:
         work=str(get("work") or ""), repo=str(get("repo") or ""), ref=str(get("ref") or ""),
         brief_file=str(get("brief_file") or ""),
         inputs=tuple(str(p) for p in inputs) if isinstance(inputs, list) else (),
-        max_age_s=get("max_age_s") if _whole(get("max_age_s")) else 0,
-        min_jobs=get("min_jobs") if _whole(get("min_jobs")) else MIN_JOBS_DEFAULT,
         builds_per_day=get("builds_per_day") if _whole(get("builds_per_day"))
         else BUILDS_PER_DAY_DEFAULT)
 
@@ -429,7 +426,8 @@ def fork_base_problems(item: Entry, harness: str | None) -> list[Problem]:
     (`fork-base-twice`). Warnings, which leave the entry its work and send the table's
     jobs fresh naming why: a `repo`, `brief_file` or input that is not a readable folder
     or file now (`fork-base-unreadable`), and a `ref` that does not resolve in `repo` now
-    (`fork-base-ref`)."""
+    (`fork-base-ref`). A warning that changes nothing: `min_jobs` or `max_age_s` is
+    ignored (`fork-base-ignored`)."""
     where, value = item.where, item.values.get("fork_base")
     out: list[Problem] = []
     if not isinstance(value, list) or not all(isinstance(b, Mapping) for b in value):
@@ -452,7 +450,11 @@ def fork_base_problems(item: Entry, harness: str | None) -> list[Problem]:
                 hint, code, level=WARNING)
 
         for key in table:
-            if key not in FORK_BASE_KEYS:
+            if key in IGNORED_FORK_BASE_KEYS:
+                bad(key, f"{key} is ignored: a fork base has no count of jobs and no age, "
+                    "and only a warm cache reading lets a base be forked",
+                    f"remove {key}", IGNORED, level=WARNING)
+            elif key not in FORK_BASE_KEYS:
                 bad(key, f"{key} is not a fork-base table's key",
                     f"the keys are {', '.join(FORK_BASE_KEYS)}", "unknown-key")
         work = table.get("work")
@@ -496,17 +498,12 @@ def fork_base_problems(item: Entry, harness: str | None) -> list[Problem]:
         elif repo_ok and ref_commit(str(repo), ref) is None:
             gone("ref", f"ref {ref} does not name a commit in {repo}",
                  "name a ref the repository has", "fork-base-ref")
-        age = table.get("max_age_s")
-        if not _whole(age) or age <= 0:
-            bad("max_age_s", f"max_age_s is {age!r}, not a positive whole number of "
-                "seconds", "write max_age_s = 3300, under your account's cache lifetime")
-        for key, (low, high), default in (("min_jobs", MIN_JOBS, MIN_JOBS_DEFAULT),
-                                          ("builds_per_day", BUILDS_PER_DAY,
-                                           BUILDS_PER_DAY_DEFAULT)):
-            if key in table and (not _whole(table[key])
-                                 or not low <= table[key] <= high):
-                bad(key, f"{key} is {table[key]!r}, not a whole number from {low} to "
-                    f"{high}", f"write {key} = {default}")
+        low, high = BUILDS_PER_DAY
+        if "builds_per_day" in table and (not _whole(table["builds_per_day"])
+                                          or not low <= table["builds_per_day"] <= high):
+            bad("builds_per_day", f"builds_per_day is {table['builds_per_day']!r}, not a "
+                f"whole number from {low} to {high}",
+                f"write builds_per_day = {BUILDS_PER_DAY_DEFAULT}")
         if repo_ok and isinstance(work, str):
             from . import forkbase
 
@@ -811,8 +808,11 @@ def line(item: Entry, problems: Sequence[Problem] = ()) -> str:
             f"{item.max_running}, {accepts}, {rule}, wall clock {item.wall_clock_s} s, preset {item.preset or '-'}")
 
 
-__all__ = ["BUILDS_PER_DAY", "BUILDS_PER_DAY_DEFAULT", "FORK_BASE_KEYS", "KEYS",
-           "LIMIT_KEYS", "MIN_JOBS", "MIN_JOBS_DEFAULT", "REF_WAIT_S", "UNREADABLE",
+__all__ = ["BUILDS_PER_DAY", "BUILDS_PER_DAY_DEFAULT", "FORK_BASE_KEYS",
+           "IGNORED",
+           "IGNORED_FORK_BASE_KEYS",
+           "KEYS",
+           "LIMIT_KEYS", "REF_WAIT_S", "UNREADABLE",
            "ForkBase",
            "fork_base", "fork_base_problems", "ref_commit", "MAX_RUNNING", "PERSON", "PERSON_ONLY", "TARGETS",
            "WALL_CLOCK_DEFAULT_S", "WALL_CLOCK_S", "WORKS", "Entry", "NoEntry", "PersonOnly",

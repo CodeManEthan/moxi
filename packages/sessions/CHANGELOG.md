@@ -25,6 +25,9 @@
   slashes are dropped as they are for a POSIX folder, and `find` matches its last part.
 - `read --around` takes any time to the end of year 9999 on Windows too, whose `gmtime`
   stops at year 3000. The time a read prints is computed the same way.
+- OpenCode databases named by a Windows UNC path or a `\\?\` extended path now open
+  read only. The extended spelling stays intact instead of being normalized, which keeps
+  paths over the ordinary length limit readable.
 - Muse Code and Antigravity join the session readers alongside Grok Build. Their native
   request usage feeds the usage index, and Grok's direct credit report supplies its
   weekly limit.

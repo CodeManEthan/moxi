@@ -16,10 +16,10 @@ work it handed out, and the named holds that say a director has work out.
 
 **Keep-warm acts only on a launch that is on (`on`): launched with `keep_warm` on.**
 `keep_warm` is off unless a flag, a preset,
-`[defaults]` or the launch page sets it on. cache's timer asks about every session the
-launcher started (the stamp `MOXI_LAUNCHER_REQUEST`), from 900 s before its cache expires
-until 360 s before, every 120 s (`cachetimers`), and an ask about a launch that is not on
-ends at its first read. The timer decides only when to ask; each ask reads for itself, in this
+`[defaults]` or the launch page sets it on. cache's timer asks about every session it
+times, from 900 s before its cache expires until 360 s before, every 120 s
+(`cachetimers`); an ask about a session no launch holds, or whose launch is not on, ends
+quietly at its first read of the launch log. The timer decides only when to ask; each ask reads for itself, in this
 order, and stops at the first that answers:
 
 1. The launch: launched, on (`on`), no open run (a stale one, whose job is gone, is ended
@@ -63,13 +63,18 @@ when holds are open. With holds alone, the director's first text (`keep_warm.dir
 is a plain nudge and the second, used for every later one, asks for a recheck of the open
 holds, named. Every nudge's first line is `Keep-warm from launcher`.
 
-Each ask ends one way: quietly, writing nothing (none of the above holds, the lists it
-rests on were not read whole with no case found (`unreadable`), another run is open, or
-turns refused for a reason that clears by itself: `stale-turn`, `rate`, `in-flight`,
-`loading`); `nudged`; `blocked` (`capped`, or turns' `draft` or `busy-turn` at the
-delivery); `failed` (turns' `not-allowed`, `unsupported`, `gone`, or another refusal); or
-`unconfirmed`, when turns could not say whether the nudge went in. **A repeated `blocked`
-updates one run** (`store.end_blocked`).
+Each ask ends with one verdict, in one of the four classes `job.ask_class` names: quiet
+(no launch holds the session, keep-warm is off for it, it is not live, the cache outside
+the window, a turn open (`busy`), no case (`idle`), another run open, or turns refused for
+a reason that clears by itself: `stale-turn`, `rate`, `in-flight`, `loading`); an act,
+`nudged`, `failed` (turns' `not-allowed`, `unsupported`, `gone`, or another refusal),
+`unconfirmed` when turns could not say whether the nudge went in, or error (a fault
+after the run was written); a block, `blocked` (`capped`, or turns' `draft` or
+`busy-turn` at the delivery); or a fault, every
+other end with no outcome: the launch log, cache's API or turns that could not be read
+(`unreadable`, `cache-unloadable`, `turns-failed`), turns' facts or the lists it rests on
+not read whole with no case found (`unreadable`), cache's `unknown`, or a refusal from
+finding the session. **A repeated `blocked` updates one run** (`store.end_blocked`).
 
 **By hand.** `moxi launcher keep-warm --session ID` makes the same ask of one session, now.
 With `--dry-run` it takes the ask's reads and stops before its first write: it ends as a
@@ -161,15 +166,17 @@ def ask(session_id: str, *, conn: sqlite3.Connection | None = None, turns: Any |
     comms' API (None for comms not installed); it is loaded only when the ask makes the
     directed join. With `dry_run` the ask writes nothing and ends, where it would nudge,
     as `would-nudge`."""
+    from . import recycle
+
     env = dict(os.environ if caller_env is None else caller_env)
-    try:
-        opened = conn if conn is not None else store.connect(create=False)
-    except Exception as exc:  # noqa: BLE001  (no launch log: nothing was launched)
-        return Verdict(None, "not-launched", f"the launch log could not be opened: "
-                                             f"{_words(exc)}")
+    opened = recycle.open_log(conn)
+    if isinstance(opened, Verdict):
+        return opened
     try:
         return _ask(opened, session_id, turns, slots_api, cache, comms, settings, env,
                     dry_run=dry_run)
+    except recycle.CacheUnloadable as unloadable_exc:
+        return Verdict(None, "cache-unloadable", str(unloadable_exc))
     finally:
         if conn is None:
             opened.close()
@@ -180,9 +187,9 @@ def _ask(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: Any, 
          dry_run: bool) -> Verdict:
     from . import exits, job, recycle
 
-    row = target.resolve(conn, session_id, turns=turns)
-    if row is None:
-        return Verdict(None, "not-launched", f"no launch holds session {session_id}")
+    row = recycle.resolved(conn, session_id, turns)
+    if isinstance(row, Verdict):
+        return row
     if catalog.plain(row.harness):
         plain = catalog.PlainHarness(row.harness, "keep warm")
         return Verdict(None, plain.code, plain.problem)
@@ -202,7 +209,7 @@ def _ask(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: Any, 
             return Verdict(None, "not-live", f"session {session_id} is not live")
         session = found.session
         sid = found.session_id or session_id
-        shut = window(cache_read(cache, row, sid, env))
+        shut = window(cache_read(cache, row, sid, env, strict=True))
         if shut is not None:
             return shut
         try:
@@ -246,7 +253,7 @@ def _ask(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: Any, 
             return recycle.end(conn, run, _capped(signal, counts, caps))
         text = nudge_text(pick, counts[pick.case], current_settings)
         return _nudge(conn, run, session, number, pick, text,
-                      final_read=lambda: cache_read(cache, row, sid, env))
+                      final_read=lambda: cache_read(cache, row, sid, env, strict=True))
     finally:
         found.close()
 

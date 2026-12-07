@@ -47,6 +47,10 @@
   holder serves one by its lock, takes one stamped in `MOXI_COMMS_CLAIM_SOCKET` when it
   is named for this comms' runtime folder, refuses any other pipe stamped there by its
   name without opening it, and removes its lock file from that folder.
+- Layer one uses bare `moxi comms` only when the agent shell positively resolves this
+  install. A different or unavailable lookup gets this install's absolute command in
+  POSIX, PowerShell or cmd syntax and a line saying which case it is. Older Claude
+  wrappers keep their generic line, and tools-only sessions keep no shell line.
 - A teller alert can name a heads-up: `api.tell(..., heads_up="<subject>")` (comms API
   interface 6) sends one line to the new `[policy] heads_up_to`, else the queue owner,
   for each named recipient whose delivery reads `held-cold`, `unbound` or `waiting`,
