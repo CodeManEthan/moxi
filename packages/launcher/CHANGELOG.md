@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The page server's route table and its docstring's route list are in path order, one
+  route per entry, and the `__all__` of `page`, `pagehandlers` and `queue_store` and the
+  own-package imports of `page` and `pagehandlers` are kept one per line in sorted order,
+  between `keep-sorted` marks; `tests/test_keep_sorted.py` checks them, and a test holds
+  the docstring's list to the table's order. Every route answers as before.
 - The scope-leave guard, `launcher.scope-leave`: a turns guard on Claude Code's `Bash`
   and `PowerShell` and Codex's `Bash` that refuses an agent's `systemd-run --user`
   outside a `moxi-*.slice`, `systemctl --user start` of a unit not Moxi's, and `ssh` to
