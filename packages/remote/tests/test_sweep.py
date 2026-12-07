@@ -40,7 +40,7 @@ def machine_table(tmp_path: Path, name: str, *, roles=(), reach: str = "ssh",
 
 
 def remote_table(work_dirs: dict[str, Path], extra: str = "") -> str:
-    text = "".join(f"[machines.{name}]\nwork_dir = {str(path)!r}\n"
+    text = "".join(f"[machines.{name}]\nwork_dir = {json.dumps(str(path))}\n"
                    for name, path in work_dirs.items())
     return text + "[sweep]\nage_hours = 1\n" + extra
 

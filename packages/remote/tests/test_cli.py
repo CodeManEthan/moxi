@@ -59,7 +59,7 @@ def test_remote_tables_match_the_canonical_machine_name_ignoring_case(tmp_path):
     text, _ = machine_text(tmp_path)
     write("machines", text)
     work_dir = tmp_path / "chosen" / "moxi-work"
-    write("remote", f"[machines.BOX]\nwork_dir = {str(work_dir)!r}\n"
+    write("remote", f"[machines.BOX]\nwork_dir = {json.dumps(str(work_dir))}\n"
                     "[sweep]\nage_hours = 7\n")
     machine = __import__("moxi_machines.api", fromlist=["machine"]).machine("box")
     found = settings.read(machine)
