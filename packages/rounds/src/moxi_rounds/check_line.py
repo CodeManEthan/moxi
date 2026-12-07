@@ -6,7 +6,8 @@ must wait takes a ticket in the line (`take`), a file `<n>.json` in
 zero-padded to twelve digits, holding the waiting process's `pid` and `created` (its
 start time, so a pid given to another process since never matches), its `round`,
 `stage`, `step` and `repo`, the run's `memory_mib` and `workers` (how many test workers it
-uses) when it declares them, and `since`, when it was taken. Every change to the line is
+uses) when it declares them, `alone` when it must run alone, `cwd`, the run's root, when
+its caller names one, and `since`, when it was taken. Every change to the line is
 made under `check.line.lock` beside it, held only while files are listed, written or
 removed.
 
@@ -60,8 +61,16 @@ A run with no place held still takes the first and reads nothing.
 **The test-worker budget.** With `check_lock.workers_max` above 0, whether places follow
 `at_once` or memory, a run starts beside others only when its own `workers` and those of
 every held place come to at most `workers_max`; a run or a place that declares none
-counts as every logical CPU (`cpu_count`). The memory is read once per poll, before any
-limit is tested, and the first limit that fails, memory then workers, names the wait.
+counts as every logical CPU (`cpu_count`).
+
+**A run that must run alone** (`alone`, from its table) takes a place only when none is
+held, and while it holds one nothing starts beside it. **Free disk.** With
+`check_lock.disk_need_mib` above 0, a run starts beside others only when the filesystem
+that holds its root (`cwd`, else the check lock's own folder) has that much free
+(`disk_free_mib`). Both are read whenever more than one run may hold the lock, at
+`at_once` above 1 or by memory, whatever `need_mib` says. The memory and the free disk are
+each read once per poll, before any limit is tested, and the first limit that fails,
+alone, then memory, then workers, then disk, names the wait.
 
 A waiter whose caller gives a reader of the figures (`limits`, giving a `Limits`) calls
 it at every poll, and decides by what it gives then: a lowered `need_mib` or a raised
@@ -71,10 +80,11 @@ keeps the last good figures, says so once, and says once when they read again
 (`FiguresSaid`); neither line touches its stall clock.
 
 The run that holds a place writes its holder record (`write_holder`): the ticket's
-fields less `since`, `check_lock` (which place), its `memory_mib` and `workers` when
-declared, the run's `run_tag`, `expect_mib` when its repo and step have enough peaks (below), then
-`since`, the time it took the place; it adds `output` (the run's output file) and `cwd`
-(the working directory it starts in) through `update_holder`, and `run_pid` and
+fields less `since`, `check_lock` (which place), its `memory_mib`, `workers` and `alone`
+when declared, the run's `run_tag`, `expect_mib` when its repo and step have enough peaks
+(below), then `since`, the time it took the place; it adds `output` (the run's output
+file) and `cwd` (the working directory it starts in, the root its ticket named when one
+was given) through `update_holder`, and `run_pid` and
 `run_started` once its command has started (`name_first`), and removes the record when
 it releases. A reader trusts it as the holder's only while its `pid` and `created` name a
 live process (`holder`). The doctor's
@@ -788,10 +798,11 @@ class Limits:
     (`reserve_mib`) and the room kept for the rest of the machine to grow (`growth_mib`);
     how many of the newest peaks are kept and read (`peak_runs`) and how many are
     needed before they are read (`peak_min_runs`); whether the number of places follows
-    memory rather than `at_once` (`by_memory`, with `need_mib` above 0); and how many test
-    workers the runs holding places may use together (`workers_max`, 0 for no budget).
-    `problem` is set while the settings can't be read: the figures are then the last good
-    ones."""
+    memory rather than `at_once` (`by_memory`, with `need_mib` above 0); how many test
+    workers the runs holding places may use together (`workers_max`, 0 for no budget);
+    and the free disk a run beside others needs where it runs (`disk_need_mib`, 0 for no
+    such limit). `problem` is set while the settings can't be read: the figures are then
+    the last good ones."""
 
     at_once: int
     need_mib: int
@@ -803,6 +814,7 @@ class Limits:
     peak_min_runs: int = 5
     by_memory: bool = False
     workers_max: int = 0
+    disk_need_mib: int = 0
     problem: str | None = None
 
     @property
@@ -1131,6 +1143,21 @@ def cpu_count() -> int:
     return psutil.cpu_count() or 1
 
 
+def disk_free_mib(path: Path) -> int:
+    """The free space, in MiB, of the filesystem that holds `path`: psutil's
+    `disk_usage(...).free`, read at `path` or, where it is not there yet, at its nearest
+    folder that is."""
+    import psutil
+
+    path = Path(path).absolute()
+    for one in (path, *path.parents):
+        try:
+            return int(psutil.disk_usage(str(one)).free // (1024 * 1024))
+        except OSError:
+            continue
+    raise OSError(f"no folder of {path} can be read for its free disk")
+
+
 @dataclass(frozen=True)
 class Held:
     """A held place of the check lock: its number `k`, its holder `record` (None when
@@ -1164,6 +1191,11 @@ class Held:
         """The test workers its run declares, as its record says; None when it declares
         none."""
         return self._whole("workers")
+
+    @property
+    def alone(self) -> bool:
+        """Whether its run must run alone, as its record says."""
+        return self.record is not None and self.record.get("alone") is True
 
     @property
     def name(self) -> str:
@@ -1209,14 +1241,16 @@ def own_need(lock_path: Path, record: Mapping, limits: Limits) -> Need | None:
 @dataclass(frozen=True)
 class Decision:
     """What the first in line does at one poll: take place `k`, or wait (`k` None), and
-    why (`reason`: `alone`, `beside`, `held` when every place it may take is held,
-    `memory`, `workers` when the test-worker budget is spent, `unknown` when a holder
-    declares no memory_mib, `own` when the run declares none); the places `held`; the
-    memory reading and need, when read; the room kept for the running checks to grow
-    (`reserved_mib`), when reserving; the run's own need by its pick (`own_need`), when
-    it has one; and, when a test-worker budget is read, the run's own workers as counted
-    (`workers`), those of the held places together (`workers_held`) and the budget
-    (`workers_max`)."""
+    why (`reason`: `alone` when it takes the first place with none held, or, waiting,
+    when it or a held place's run must run alone; `beside`, `held` when every place it
+    may take is held, `memory`, `workers` when the test-worker budget is spent, `disk`
+    when the free disk where it runs is short, `unknown` when a holder declares no
+    memory_mib, `own` when the run declares none); the places `held`; the memory reading
+    and need, when read; the room kept for the running checks to grow (`reserved_mib`),
+    when reserving; the run's own need by its pick (`own_need`), when it has one; when a
+    test-worker budget is read, the run's own workers as counted (`workers`), those of
+    the held places together (`workers_held`) and the budget (`workers_max`); and when
+    the free disk is read, that reading (`disk_mib`) and its figure (`disk_need_mib`)."""
 
     k: int | None
     reason: str
@@ -1228,6 +1262,8 @@ class Decision:
     workers: int | None = None
     workers_held: int | None = None
     workers_max: int | None = None
+    disk_mib: int | None = None
+    disk_need_mib: int | None = None
 
 
 def growth_mib(one: Held, need_mib: int) -> int:
@@ -1243,13 +1279,16 @@ def decide(own_mib: int | None, held: list[Held], free: list[int], *, at_once: i
            need_mib: int, available: Callable[[], int],
            reserve_growth: bool = False, own_need: Need | None = None,
            by_memory: bool = False, workers_max: int = 0, own_workers: int | None = None,
-           cpus: Callable[[], int] | None = None) -> Decision:
+           cpus: Callable[[], int] | None = None, alone: bool = False,
+           disk_need_mib: int = 0, disk: Callable[[], int] | None = None) -> Decision:
     """Whether the first in line takes a place now, from the places `held` and `free`
     (the free ones from 1 to `at_once`, or every free one read with `by_memory`). Alone
     it takes the first, reading nothing. Beside others, fewer than `at_once` held (any
-    number with `by_memory` and `need_mib` above 0), it takes the lowest free one when
-    it and every held place declare memory_mib and every limit holds at one reading of
-    `available()`, taken before any is tested. The first that fails names the wait:
+    number with `by_memory` and `need_mib` above 0), it waits while it must run alone
+    (`alone`) or a held place's run must; else it takes the lowest free one when it and
+    every held place declare memory_mib and every limit holds at one reading of
+    `available()` and, with `disk_need_mib` above 0, of `disk()`, each taken before any
+    is tested. The first that fails names the wait:
 
     - memory: `available()` is at least the need: `need_mib` when above 0, else its own
       memory_mib plus every held place's; with `need_mib` above 0 and the run's own need
@@ -1258,18 +1297,23 @@ def decide(own_mib: int | None, held: list[Held], free: list[int], *, at_once: i
       into (`growth_mib`) comes off the available memory first.
     - workers: with `workers_max` above 0, the run's own test workers (`own_workers`)
       and every held place's come to at most `workers_max`; one that declares none
-      counts as every logical CPU (`cpus()`, `cpu_count` when None), read only then."""
+      counts as every logical CPU (`cpus()`, `cpu_count` when None), read only then.
+    - disk: with `disk_need_mib` above 0, the free disk where the run runs (`disk()`,
+      which every caller gives; none given reads no disk) is at least `disk_need_mib`."""
     held_t = tuple(held)
     if not held:
         return Decision(1, "alone", own_need=own_need)
     by_memory = by_memory and need_mib > 0
     if (not by_memory and len(held) >= at_once) or not free:
         return Decision(None, "held", held_t, own_need=own_need)
+    if alone or any(one.alone for one in held):
+        return Decision(None, "alone", held_t, own_need=own_need)
     if own_mib is None:
         return Decision(None, "own", held_t, own_need=own_need)
     if any(one.memory_mib is None for one in held):
         return Decision(None, "unknown", held_t, own_need=own_need)
     found = available()
+    disk_mib = disk() if disk_need_mib > 0 and disk is not None else None
     need = need_mib if need_mib > 0 else own_mib + sum(one.memory_mib for one in held)
     if own_need is not None and need_mib > 0:
         need = own_need.mib
@@ -1284,10 +1328,14 @@ def decide(own_mib: int | None, held: list[Held], free: list[int], *, at_once: i
                        workers_held=sum(every if one is None else one
                                         for one in declared[1:]),
                        workers_max=workers_max)
+    if disk_mib is not None:
+        figures.update(disk_mib=disk_mib, disk_need_mib=disk_need_mib)
     if found - (kept or 0) < need:
         return Decision(None, "memory", **figures)
     if workers_max > 0 and figures["workers"] + figures["workers_held"] > workers_max:
         return Decision(None, "workers", **figures)
+    if disk_mib is not None and disk_mib < disk_need_mib:
+        return Decision(None, "disk", **figures)
     return Decision(min(free), "beside", **figures)
 
 
@@ -1354,11 +1402,28 @@ def _look(lock_path: Path, stack: ExitStack, *,
     return held, free
 
 
+def disk_reader(lock_path: Path, record: Mapping) -> Callable[[], int]:
+    """The reader of the free disk where the run `record` names runs: the filesystem of
+    its root (`cwd`), else of the check lock `lock_path`'s folder, which is also read
+    where the root's can't be."""
+    root = record.get("cwd")
+
+    def read() -> int:
+        if isinstance(root, str) and root:
+            try:
+                return disk_free_mib(Path(root))
+            except OSError:
+                pass
+        return disk_free_mib(lock_path.parent)
+    return read
+
+
 def _try(lock_path: Path, stack: ExitStack, *, own_mib: int | None, record: Mapping,
          limits: Limits, available: Callable[[], int]) -> Decision:
     """Under the line's lock: read the places and decide by the figures `limits`, with
-    the run's own need by its pick (`own_need`) and its test workers as `record` names
-    them; the place decided on is left held in `stack`, every other free one let go."""
+    the run's own need by its pick (`own_need`), its test workers, whether it runs alone
+    and where it runs as `record` names them; the place decided on is left held in
+    `stack`, every other free one let go."""
     workers = record.get("workers")
     with ExitStack() as tried:
         held, free = _look(lock_path, tried, at_once=limits.fixed_places)
@@ -1368,7 +1433,10 @@ def _try(lock_path: Path, stack: ExitStack, *, own_mib: int | None, record: Mapp
                           own_need=own_need(lock_path, record, limits),
                           by_memory=limits.by_memory, workers_max=limits.workers_max,
                           own_workers=(workers if isinstance(workers, int)
-                                       and not isinstance(workers, bool) else None))
+                                       and not isinstance(workers, bool) else None),
+                          alone=record.get("alone") is True,
+                          disk_need_mib=limits.disk_need_mib,
+                          disk=disk_reader(lock_path, record))
         if decision.k is not None:
             stack.enter_context(free.pop(decision.k).pop_all())
     return decision
@@ -1427,8 +1495,13 @@ def _why_words(decision: Decision, *, at_once: int | None,
     else:
         free_k = next((k for k in range(1, at_once + 1) if k not in taken), at_once)
         place = f"check lock {free_k} of {at_once} is free"
+    if decision.reason == "alone":
+        return f"{place}; waiting: {alone_words(decision)}"
     if decision.reason == "workers":
         return (f"{place}; waiting for test workers: {workers_words(decision)}; "
+                f"read every {LINE_POLL_S:g} s")
+    if decision.reason == "disk":
+        return (f"{place}; waiting for disk: {disk_words(decision)}; "
                 f"read every {LINE_POLL_S:g} s")
     if decision.reason == "memory":
         kept = ("" if decision.reserved_mib is None else
@@ -1504,6 +1577,22 @@ def workers_words(decision: Decision, *, whose: str = "yours") -> str:
             f"{whose} {decision.workers}")
 
 
+def alone_words(decision: Decision, *, whose: str = "this check") -> str:
+    """Who must run alone, in words: the first held place whose run must (`moxi/x B1
+    runs alone`), else the run itself, named `whose`."""
+    who = next((one for one in decision.held if one.alone), None)
+    if who is not None:
+        return f"{who.name} runs alone"
+    return f"{whose} runs alone, so it starts once no place is held"
+
+
+def disk_words(decision: Decision) -> str:
+    """The free disk where the run runs against its figure, in words: `1.5G free where
+    it runs, a check needs 2.0G`."""
+    return (f"{gib(decision.disk_mib)} free where it runs, a check needs "
+            f"{gib(decision.disk_need_mib)}")
+
+
 def _orphan_words(one: Held) -> str:
     record = one.record or {}
     return (f"check lock {one.k}'s holder (pid {record.get('pid')}) is gone but its run "
@@ -1544,6 +1633,10 @@ def _refusal(lock_path: Path, decision: Decision | None, waiting: int,
         words += f"; {memory_words(decision)}"
     elif decision is not None and decision.reason == "workers":
         words += f"; test workers {workers_words(decision)}"
+    elif decision is not None and decision.reason == "disk":
+        words += f"; disk {disk_words(decision)}"
+    elif decision is not None and decision.reason == "alone":
+        words += f"; {alone_words(decision)}"
     elif decision is not None and decision.reason in ("own", "unknown"):
         words += "; " + _why_words(decision, at_once=at_once)
     return words
@@ -1576,6 +1669,7 @@ def _shared_state(lock_path: Path, live_tickets: frozenset[int],
 @contextmanager
 def coordinated_place(lock_path: Path, own: Path, fields: Mapping, *,
                       memory_mib: int | None = None, workers: int | None = None,
+                      alone: bool = False, root: Path | None = None,
                       at_once: int = 1,
                       need_mib: int = 0, reserve_growth: bool = False,
                       limits: Callable[[], Limits] | None = None,
@@ -1583,14 +1677,16 @@ def coordinated_place(lock_path: Path, own: Path, fields: Mapping, *,
     """Take a local place for the active coordinated ticket `own`, only when it is
     first and a place is free now. The ticket and its lane ownership end in the same
     line-lock hold. Raise `NotFree` without changing either when it cannot run now.
-    `memory_mib` and `workers` go into the holder record as `slot` puts them. `limits`,
+    `memory_mib`, `workers`, `alone` and `root` go into the holder record as `slot` puts
+    them. `limits`,
     when given, is called once and its figures stand for `at_once`, `need_mib`,
     `reserve_growth` and the rest of `Limits`."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     now = (limits or (lambda: Limits(at_once, need_mib, reserve_growth=reserve_growth)))()
     at_once = now.fixed_places
     tag = new_tag()
-    record = {**fields, **_declared(memory_mib, workers), "run_tag": tag}
+    record = {**fields, **_declared(memory_mib, workers, alone=alone, root=root),
+              "run_tag": tag}
     with ExitStack() as stack:
         with changing(lock_path):
             ahead = _remove_dead(lock_path, own=own)
@@ -1618,7 +1714,8 @@ def coordinated_place(lock_path: Path, own: Path, fields: Mapping, *,
 
 @contextmanager
 def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
-         workers: int | None = None, at_once: int = 1, need_mib: int = 0, reserve_growth: bool = False,
+         workers: int | None = None, alone: bool = False, root: Path | None = None,
+         at_once: int = 1, need_mib: int = 0, reserve_growth: bool = False,
          limits: Callable[[], Limits] | None = None, wait: bool = True,
          first: bool = False, stall_s: float = STALL_S, limit_s: float | None = None,
          say: Callable[[str], None] | None = None,
@@ -1629,15 +1726,19 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
 
     `fields` are what the ticket and the holder record name (the process, round, stage,
     step and repo); `memory_mib` is what the run holds at most, and `workers` how many
-    test workers it uses, each None when it declares none; both go into the ticket and
-    the holder record, and `workers` into the place taken. With `wait` false it takes a place only when no live ticket waits and one can
+    test workers it uses, each None when it declares none; `alone` says it must run alone
+    (its table's `alone`), and `root` is the folder it runs in, whose filesystem's free
+    disk `check_lock.disk_need_mib` reads (as `cwd`; the check lock's folder when None).
+    Each goes into the ticket and the holder record when given, and `workers` into the
+    place taken. With `wait` false it takes a place only when no live ticket waits and one can
     be taken now, and raises `NotFree` otherwise. `say` gets the waiting lines, each once
     and again only when its reason or the figures in it change. `on_poll` gets the run's
     ticket at each poll of a wait, with no lock held. `available` reads the free memory,
     in MiB. `limits`, when given, is called at every poll of the wait (once without
     `wait`) and its figures stand for `at_once`, `need_mib`, `reserve_growth`,
-    `by_package`, `reserve_mib`, `growth_mib`, `peak_runs`, `peak_min_runs`, `by_memory`
-    and `workers_max` at that poll; while its `problem` is set the waiter says so once and keeps waiting.
+    `by_package`, `reserve_mib`, `growth_mib`, `peak_runs`, `peak_min_runs`, `by_memory`,
+    `workers_max` and `disk_need_mib` at that poll; while its `problem` is set the waiter
+    says so once and keeps waiting.
     A waiting run ends with `NotFree(timed_out=True)` after `stall_s` seconds with no
     live ticket added or removed, no holder changed, and no run started or ended.
     Progress restarts that clock, so a moving line has no total wait limit unless
@@ -1649,7 +1750,7 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
     say = say or (lambda _line: None)
     tag = new_tag()
     record = {**{key: value for key, value in fields.items() if key != "first"},
-              **_declared(memory_mib, workers), "run_tag": tag}
+              **_declared(memory_mib, workers, alone=alone, root=root), "run_tag": tag}
     limits = limits or (lambda: Limits(at_once, need_mib, reserve_growth=reserve_growth))
     with ExitStack() as stack:
         if not wait:
@@ -1673,11 +1774,15 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
             remove_holder(taken.path)
 
 
-def _declared(memory_mib: int | None, workers: int | None) -> dict:
+def _declared(memory_mib: int | None, workers: int | None, *, alone: bool = False,
+              root: Path | None = None) -> dict:
     """What a run declares, as its ticket and holder record name it: `memory_mib` and
-    `workers`, each left out when None."""
+    `workers`, each left out when None, `alone` only when true, and its root as `cwd`
+    when given."""
     return {**({} if memory_mib is None else {"memory_mib": memory_mib}),
-            **({} if workers is None else {"workers": workers})}
+            **({} if workers is None else {"workers": workers}),
+            **({"alone": True} if alone else {}),
+            **({} if root is None else {"cwd": str(root)})}
 
 
 def _hold(lock_path: Path, decision: Decision, record: Mapping, limits: Limits,
@@ -1751,7 +1856,7 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
                     say(_orphan_words(one))
             reason = "held" if decision is None else decision.reason
             key = (reason, at_once, read.need_mib, read.reserve_growth, read.workers_max,
-                   None if decision is None else decision.own_need)
+                   read.disk_need_mib, None if decision is None else decision.own_need)
             if key != said:
                 say(_held_words(lock_path, at_once, len(ahead)) if reason == "held"
                     else _why_words(decision, at_once=at_once, own_mib=own_mib))
@@ -1821,8 +1926,9 @@ __all__ = ["LINE_DIR", "LINE_LOCK", "HOLDER_FILE", "LANE_OWNERS_FILE", "SLOT_FIL
            "TICKET_STALE_S", "QUIET_S", "STALL_S", "REMOVE_RETRY_S", "SAMPLE_S", "PEAKS_FILE",
            "PACKAGE_PEAKS_FILE", "Ticket", "line_dir",
            "lane_owners_file", "holder_file", "slot_path", "places", "order", "me", "read_holder", "run_alive",
-           "orphan", "new_tag", "available_mib", "cpu_count", "Limits", "Held", "Need", "own_need",
-           "Decision", "growth_mib", "decide", "memory_words", "workers_words", "Taken",
+           "orphan", "new_tag", "available_mib", "cpu_count", "disk_free_mib", "Limits", "Held",
+           "Need", "own_need", "Decision", "growth_mib", "disk_reader", "decide",
+           "memory_words", "workers_words", "alone_words", "disk_words", "Taken",
            "NotFree", "FiguresSaid", "slot", "coordinated_place", "gib",
            "changing", "tickets", "away_tickets", "records", "ticket_at", "lane_names",
            "lane_owners", "write_lane_owners", "lane_heads", "own_lanes", "release_lanes",

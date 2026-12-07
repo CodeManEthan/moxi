@@ -38,7 +38,10 @@ be, with the right mode and size. These look at what rounds needs and keeps:
   single lock; with more each place is named `check lock k of N`, or `check lock k`
   when places follow memory (`check_lock.by_memory`), which the row then says, with
   that no memory pressure limit is read; with `check_lock.workers_max` above 0 it gives
-  the test workers the held places use against it, or that it is not read. `ok` while every
+  the test workers the held places use against it, or that it is not read; with
+  `check_lock.disk_need_mib` above 0, the free disk where the first in line runs (else
+  the lowest where the held places' runs run) against it, or that it is not read. A
+  holder whose run must run alone (its table's `alone`) is named so. `ok` while every
   place is free with no live ticket, or while each holder's output was written within
   `check_line.QUIET_S`, naming each holder, how long it has held its place, its output's
   size and last write, and each waiter in order, a lander's first; a holder or waiter
@@ -47,7 +50,8 @@ be, with the right mode and size. These look at what rounds needs and keeps:
   checks to grow when `check_lock.reserve_growth` or `by_memory` is on, and the need, with its
   estimate and both headroom figures when `check_lock.by_package` gives the first in
   line its own (`check_line.own_need`); when it waits for test workers, those in use,
-  the budget and its own. `warn`, per
+  the budget and its own; when it waits for disk, the free disk and the figure; when it
+  waits because it or a holder must run alone, who. `warn`, per
   place, when the holder's output has not been written for `check_line.QUIET_S` (an
   empty output counts from when the place was taken), for a place held by a live
   process that wrote no holder record, and for an orphan's run, one whose rounds
@@ -291,7 +295,8 @@ def _check_lock() -> Row:
             fixes.append(f"pid {one.fields.get('pid')} waits but does not run (stopped "
                          "or suspended): resume it to take its place back, or end it")
     detail = "; ".join([*parts, waiting, *([placed] if placed else [])])
-    for more in (_limits_words(limits, held), _waiting_words(path, line, held, limits)):
+    for more in (_limits_words(limits, held, path=path, line=line),
+                 _waiting_words(path, line, held, limits)):
         if more:
             detail = f"{detail}; {more}"
     if warned:
@@ -354,10 +359,11 @@ def _whole(value) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
-def _limits_words(limits, held) -> str:
-    """Whether the number of places follows memory (`check_lock.by_memory`), and the
-    test-worker budget's reading against its figure (`check_lock.workers_max`), or that
-    either is not read; nothing while both are off."""
+def _limits_words(limits, held, *, path, line) -> str:
+    """Whether the number of places follows memory (`check_lock.by_memory`), the
+    test-worker budget's reading against its figure (`check_lock.workers_max`), and the
+    free disk's against its figure (`check_lock.disk_need_mib`, `_disk_words`), or that
+    each is not read; nothing while all are off."""
     from . import check_line
 
     said = []
@@ -377,23 +383,48 @@ def _limits_words(limits, held) -> str:
     elif limits.workers_max > 0:
         said.append("check_lock.workers_max is not read while one run holds the lock at "
                     "a time")
+    if limits.disk_need_mib > 0 and (limits.follows_memory or limits.at_once > 1):
+        said.append(_disk_words(path, line, held, limits.disk_need_mib))
+    elif limits.disk_need_mib > 0:
+        said.append("check_lock.disk_need_mib is not read while one run holds the lock at "
+                    "a time")
     return "; ".join(said)
 
 
+def _disk_words(path, line, held, need_mib: int) -> str:
+    """The free disk against `check_lock.disk_need_mib`: where the first in `line` runs
+    (its ticket's `cwd`), else the lowest of where the `held` places' runs run, read as
+    `check_line.disk_reader` reads it; or that no run names a folder to read now."""
+    from . import check_line
+
+    records = ([line[0].fields] if line else
+               [one.record for one in held if one.record is not None])
+    roots = sorted({root for record in records
+                    if isinstance(root := record.get("cwd"), str) and root})
+    figure = f"a check needs {check_line.gib(need_mib)} (check_lock.disk_need_mib)"
+    if not roots:
+        return f"disk: no run waits or holds a place with a folder to read; {figure}"
+    try:
+        free = min(check_line.disk_reader(path, {"cwd": root})() for root in roots)
+    except OSError as exc:
+        return f"disk: can't be read ({exc}); {figure}"
+    where = "where the first in line runs" if line else "where the running checks run"
+    return f"disk: {check_line.gib(free)} free {where}, {figure}"
+
+
 def _waiting_words(path, line, held, limits) -> str:
-    """When the first in line waits for memory or test workers beside the held places of
-    the check lock `path`: for memory, the reading, the room kept for the running checks
-    to grow when `limits` reserve it (or places follow memory), and the need, its own by
-    its pick when `limits` give it one; for test workers, those in use, the budget and
-    its own; as it reads them now. Else nothing."""
+    """When the first in line waits beside the held places of the check lock `path`:
+    because it or a holder must run alone, who; for memory, the reading, the room kept
+    for the running checks to grow when `limits` reserve it (or places follow memory),
+    and the need, its own by its pick when `limits` give it one; for test workers, those
+    in use, the budget and its own; for disk, the free disk where it runs and the
+    figure; as it reads them now. Else nothing."""
     from . import check_line
 
     at_once = limits.at_once
     if not line or not held or (not limits.follows_memory and len(held) >= at_once):
         return ""
     own_mib = _whole(line[0].fields.get("memory_mib"))
-    if own_mib is None:
-        return ""
     taken = {one.k for one in held}
     top = max(taken) + 1 if limits.follows_memory else at_once
     free = [k for k in range(1, top + 1) if k not in taken]
@@ -404,12 +435,19 @@ def _waiting_words(path, line, held, limits) -> str:
                                  own_need=check_line.own_need(path, line[0].fields, limits),
                                  by_memory=limits.by_memory,
                                  workers_max=limits.workers_max,
-                                 own_workers=_whole(line[0].fields.get("workers")))
+                                 own_workers=_whole(line[0].fields.get("workers")),
+                                 alone=line[0].fields.get("alone") is True,
+                                 disk_need_mib=limits.disk_need_mib,
+                                 disk=check_line.disk_reader(path, line[0].fields))
+    if decision.reason == "alone":
+        return f"the first in line waits: {check_line.alone_words(decision, whose='it')}"
     if decision.reason == "memory":
         return f"the first in line waits for memory: {check_line.memory_words(decision)}"
     if decision.reason == "workers":
         return ("the first in line waits for test workers: "
                 f"{check_line.workers_words(decision, whose='its')}")
+    if decision.reason == "disk":
+        return f"the first in line waits for disk: {check_line.disk_words(decision)}"
     return ""
 
 
@@ -426,8 +464,9 @@ def _held_words(found) -> str:
     picked = found.get("pick")
     pick = (f", pick {', '.join(str(one) for one in picked) or 'no packages'}"
             if isinstance(picked, list) else "")
+    alone = ", runs alone" if found.get("alone") is True else ""
     return (f"({found.get('round')} {found.get('stage')}, repo {found.get('repo')}"
-            f"{pick}{_origin(found)}) for {check_line.age(found.get('since'))}")
+            f"{pick}{alone}{_origin(found)}) for {check_line.age(found.get('since'))}")
 
 
 def _holder_words(found) -> str:

@@ -742,14 +742,15 @@ class _Session:
     def place(self, stack: ExitStack, request: Request, lock_path: Path,
               tree: Path) -> check_line.Taken:
         """Take a place of this machine's check lock into `stack`, or answer busy; a
-        wait reads the check lock's figures at every poll (`self.limits`)."""
+        wait reads the check lock's figures at every poll (`self.limits`), and the free
+        disk the run tree `tree` is on."""
         fields = {**check_line.me(), "round": request.round, "stage": request.stage,
                   "step": request.step, "repo": request.repo,
                   "from_host": request.from_host, "tree_dir": str(tree)}
         try:
             return stack.enter_context(check_line.slot(
-                lock_path, fields, memory_mib=request.memory_mib, limits=self.limits,
-                wait=request.wait, say=self.wait_line))
+                lock_path, fields, memory_mib=request.memory_mib, root=tree,
+                limits=self.limits, wait=request.wait, say=self.wait_line))
         except check_line.NotFree as exc:
             if exc.timed_out:
                 raise self.refuse(exc.words, fix_line(host_name())) from None
@@ -768,7 +769,7 @@ class _Session:
             with ExitStack() as attempt:
                 try:
                     taken = attempt.enter_context(check_line.slot(
-                        lock_path, fields, memory_mib=request.memory_mib,
+                        lock_path, fields, memory_mib=request.memory_mib, root=tree,
                         limits=self.limits, wait=False))
                 except check_line.NotFree as exc:
                     self.out.send_json(frames.BUSY, {"reason": exc.words})

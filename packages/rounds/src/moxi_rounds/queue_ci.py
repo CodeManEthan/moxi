@@ -184,7 +184,7 @@ class QueueCi:
     def _held_run(self, place: Path, argv: tuple[str, ...], *, timeout_s: float,
                   memory_mib: int | None, step: str, output: Path,
                   values: Mapping[str, object], workers: int | None = None,
-                  limit_s: float | None = None) -> _HeldRun:
+                  alone: bool = False, limit_s: float | None = None) -> _HeldRun:
         try:
             cap = checking.check_cap(memory_mib, env=self.env)
         except (OSError, config.ConfigError) as exc:
@@ -195,7 +195,8 @@ class QueueCi:
                   "stage": values.get("stage"), "step": step,
                   "repo": values.get("repo")}
         with check_line.slot(checking.lock_file(self.env), fields,
-                             memory_mib=memory_mib, workers=workers, limits=self.limits,
+                             memory_mib=memory_mib, workers=workers, alone=alone,
+                             root=place, limits=self.limits,
                              first=True, say=self.say,
                              on_poll=None if self.new_alert is None else self.new_alert(),
                              available=check_line.available_mib,
@@ -238,7 +239,8 @@ class QueueCi:
         ran = self._held_run(place, argv,
                              timeout_s=self.found.local_timeout_s or LOCAL_TIMEOUT_S,
                              memory_mib=self.found.local_memory_mib,
-                             workers=self.found.local_workers, step=ci.LOCAL,
+                             workers=self.found.local_workers,
+                             alone=self.found.local_alone, step=ci.LOCAL,
                              output=self.local_log, values=values)
         return Local(ran.argv, ran.exit_code, ran.duration_s, ran.output, ran.held)
 

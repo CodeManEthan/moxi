@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `alone = true` in a project's `check` or `ci.local` keeps its run apart: it takes a
+  place of the check lock only when none is held, and nothing starts beside it while it
+  runs. `check_lock.disk_need_mib` (0, unread, by default) holds a run beside others
+  while the filesystem it runs on has less free than that, read with `at_once` above 1
+  as well as with `by_memory`. The waiting lines and a `--no-wait` refusal name each,
+  and the doctor's row gives the free disk against the figure and names a holder that
+  runs alone.
 - A stage may wait for builds of other rounds: `needs` in its `[[stage]]`, or `mark ROUND
   B<n> --needs <project>/<slug>:B<m>`. `commission` waits and refuses
   (`needs-unfinished`) until each is finished; `unafter:B<n>=<project>/<slug>:B<m>`

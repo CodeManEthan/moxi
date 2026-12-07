@@ -429,6 +429,43 @@ def test_workers_of_1_is_taken_in_each_table(key):
     assert settings.check_text(workers_text(key, "1")) is None
 
 
+#: A check's `alone` in each table that takes it: the check and `ci.local`.
+ALONE_TABLES = {
+    "check.alone": 'check = {{ command = "make", alone = {value} }}',
+    "ci.local.alone": ('check = {{ command = "make" }}\nci = {{ workflows = ["a.yml"], '
+                       'local = {{ command = "run-local", alone = {value} }} }}'),
+}
+
+
+@pytest.mark.parametrize("key", list(ALONE_TABLES))
+@pytest.mark.parametrize("value", ["1", '"yes"', "0"])
+def test_alone_that_is_not_a_bool_is_refused(key, value):
+    error = refusal(project(ALONE_TABLES[key].format(value=value)))
+    assert error.key == f"projects.proj-a.{key}"
+    assert error.problem.endswith(", not true or false")
+
+
+@pytest.mark.parametrize("value", ["true", "false"])
+def test_alone_is_read_from_the_check_and_ci_local(value, write_config):
+    from moxi_rounds import ci
+
+    for key in ALONE_TABLES:
+        assert settings.check_text(project(ALONE_TABLES[key].format(value=value))) is None
+    assert settings.alone({"command": "make", "alone": value == "true"}) is (value == "true")
+    assert settings.alone({"command": "make"}) is False
+    write_config(project(ALONE_TABLES["ci.local.alone"].format(value=value)))
+    assert ci.declared(settings.load(), "proj-a").local_alone is (value == "true")
+    write_config(project('check = { command = "make" }\nci = { workflows = ["a.yml"], '
+                         'local = "none" }'))
+    assert ci.declared(settings.load(), "proj-a").local_alone is False
+
+
+def test_a_lane_table_takes_no_alone():
+    error = refusal('[lanes.far]\nshared_lock = "/var/lock/far.lock"\n\n' + project(
+        'check = { command = "make" }\n\n[projects.proj-a.lanes.far]\nalone = true'))
+    assert error.key == "projects.proj-a.lanes.far.alone"
+
+
 @pytest.mark.parametrize("pick, key, words", [
     ('{ timeout_s = 30 }', "pick.command", "is missing"),
     ('{ command = "pick", timeout_s = 0 }', "pick.timeout_s", "above 0"),
