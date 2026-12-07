@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The Landed line: `defaults.landed_to` (a project's `landed_to` replacing it) lists
+  comms names told `Landed: <round> <stage> is on <target> (<commit>, batch <id>).` once
+  per finish that puts a build on its target, by a plain `moxi rounds finish` and by the
+  lander alike; the lander leaves out each name its own notice of the landing reached.
+  Shipped empty.
+- While a queue owner is set, the lander no longer tells a round's lead of a landing:
+  the owner and the Landed line carry it. Ejections and leaves still go to the lead, and
+  with no owner set the lead is told of a landing as before.
+- The round-stall notice passes its subject as comms' heads-up where comms offers it, so
+  a lead whose copy is held cold gets one heads-up sent to comms' heads-up name.
 - A project's `check`, its `ci.local` and its lane tables may declare `workers`, how many
   test workers one run uses (a whole number of at least 1). It fills a new `{workers}`
   placeholder in that table's command lines, as `memory_mib` fills `{memory_mib}`, and the

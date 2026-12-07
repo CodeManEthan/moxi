@@ -145,6 +145,15 @@ read = "use"
 label = "The project's director"
 line = "A comms name, told about the queue and a red main nobody else can take. Empty: nobody."
 
+[defaults.landed_to]
+type = "list"
+items = "str"
+default = []
+doc = "The comms names told the Landed line, once per finish that puts a stage's build on its target, by a plain finish or by the lander: 'Landed: <round> <stage> is on <target> (<commit>, batch <id>).' A name another notice of that landing already reaches (the lander's own notice of a landed member) is left out. Empty tells nobody."
+read = "use"
+label = "Who is told each landing"
+line = "Comms names told the Landed line once per landing. Empty: nobody."
+
 [defaults.idle_days]
 type = "int"
 default = 14
