@@ -518,6 +518,24 @@ the guard also reads what the session record gained since the previous call. It 
 on a request at the hard mark or a compaction recorded after the warn mark, so the next
 call is held even when the after-tool listener did not run.
 
+A launch can also turn on the commit switch, stamped `MOXI_USAGE_STOP_AT_COMMIT=1` (the
+launcher's `stop_at_commit`, off by default). The stop then latches at the run's first
+commit after its warn mark, so the slice in hand is finished and committed and no new one
+starts. Before each call the guard reads the worktree's `HEAD` (`git rev-parse` in the
+folder the call runs in, at most 2 seconds) and keeps it by the call's id. The crossing
+request is the first request the record shows at or past the warn mark. Each git
+directory has its own baseline: its first `HEAD` read before a call that request, or a
+later one, made. The first call that finds `HEAD` moved from its git directory's baseline
+latches. So a commit made by a call of the crossing request latches at the next call,
+even when the record shows that request a call late, and a later commit at the call after
+it. A `HEAD` that can't be read latches nothing. A call in another repository, even the
+crossing request's first, doesn't hide a later commit in the worktree, but it gives that
+repository a baseline of its own. So a commit there latches too, whoever made it: when two
+calls past the warn mark run in the same other repository (the main checkout, a notes
+repository) and its `HEAD` moves between them, the second call latches, even when the
+commit was a lander's or another agent's. With no warn mark stamped the switch does
+nothing.
+
 From then on usage's guard `usage.stop` refuses every tool call of the main session
 except the wrap-up: git's status, diff, add and commit forms in its working directory;
 writing, editing and reading (with a `limit`) `.md` files under the handoff folder and
@@ -617,7 +635,9 @@ which the refusal names.
 `[[ceiling.scopes]]` rows give selected agents live marks without changing the default
 token-growth rule. Each row has a distinct `name`, a `match` regular expression searched
 from the start of each line in the agent's first prompt, `warn_at` and `stop_at` as
-restart-point multiples such as `1x` and `1.5x`, and its own `allow_commands`. A matching
+restart-point multiples such as `1x` and `1.5x`, its own `allow_commands`, and
+`stop_at_commit` (default false), which latches the agent at its first commit after its
+`warn_at`, read from its own record as the stop reads a run's. A matching
 agent uses those marks from its own calls, capped at 90% of its reported or model-table
 window. Every unmatched agent keeps `ceiling.warn_tokens` and `ceiling.hard_tokens`.
 If `match` captures a group named `root`, an existing absolute folder in that group is an
@@ -1453,9 +1473,12 @@ start = api.begin_job(run_id, entry, "claude", account.usage_account_id, work, m
                       started_at)
 api.finish_job(start, ended_at, "done", session_id)  # JobResult
 api.room("claude", rule, usage_account=account.usage_account_id)
+
+# interface 13: modules.load("usage", interface=13)
+api.STOP_AT_COMMIT_ENV                         # "MOXI_USAGE_STOP_AT_COMMIT"
 ```
 
-usage offers interfaces 1 to 12. Interface 2 is interface 1 plus those four: a limits
+usage offers interfaces 1 to 13. Interface 2 is interface 1 plus those four: a limits
 row's `opened`, `report`'s `folder` filter, the `projects` report by folder, and `saving`
 on a `terms` total. Interface 3 adds the multiple marks (`<k>x`, read by `cost_multiple`)
 and the stop's stamp names. Interface 4 adds `session_restart_point`, a session's own
@@ -1479,6 +1502,7 @@ stopped session may write in, `hand_in` (`HandIn`, `HandInStep`) and `stop_state
 Interface 12 adds the passive job-observation protocol and the launcher account contract:
 `begin_job`, `finish_job`, `JobStart`, `JobResult`, `account_home`, `state_home`,
 `AccountHome`, `ACCOUNT_ENV`, and `usage_account` on `limits` and `room`.
+Interface 13 adds `STOP_AT_COMMIT_ENV`, the stamp of the commit switch (see The stop).
 Interface 1's `threshold(model, mark, population)` and `restart_point()`
 answered from the measure of past sessions, which is retired: `threshold` is always
 unavailable with that reason, and `restart_point()` has no measure and no rows. A module

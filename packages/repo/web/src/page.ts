@@ -26,8 +26,8 @@
 // the last value dim with no acts; the listing's error, its detail in the verdict's
 // place; a 404, nothing drawn.
 //
-// It reads `/api/repos` when it opens, when its tab is shown again, and every 60 seconds
-// while shown.
+// It reads `/api/repos` when it opens, when its tab is shown again, every 60 seconds while
+// shown, and when an act answers, before it draws the answer.
 
 import { css, html, LitElement, noChange, nothing } from "lit";
 import { Directive, directive, PartType } from "lit/directive.js";
@@ -541,7 +541,9 @@ export class RepoPage extends LitElement {
   }
 
   /** Sends the act with the digest of the plan its confirm drew, and the pieces that plan
-   * writes, and draws the answer. */
+   * writes, and draws the answer. An answer that reads the repos again waits for that read,
+   * so what the act changed above the confirm moves it before the answer and any new
+   * button show, not while the user presses that button. */
   async #send(acting: Acting): Promise<void> {
     const plan = acting.plan;
     if (plan === null || plan.digest === null || acting.sending) return;
@@ -554,7 +556,7 @@ export class RepoPage extends LitElement {
     const view = answer === null ? transportView(result.status) : answerView(answer, {
       home: value?.home ?? null, command: refreshCommand(value?.repos.find((repo) => repo.root === acting.root)),
     });
-    if (view.reread) void this.#feed?.refresh();
+    if (view.reread) await this.#feed?.refresh();
     if (this.#acting !== acting) return;
     acting.sending = false;
     acting.outcome = answer?.outcome ?? "unread";

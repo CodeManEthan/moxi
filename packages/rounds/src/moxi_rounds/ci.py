@@ -66,8 +66,8 @@ whole reading of every workflow. The picked packages are recorded as the workflo
 is one string, split with no shell, and `{base}` in it is filled with an ancestor of
 the commit the command runs at. `timeout_s` bounds the run, 300 seconds when left out.
 The command prints one JSON object whose `packages` is a list of strings: every unit
-whose own checks the change could alter, dependents included. A project that leaves
-`reach` out does not carry a batch onto a moved target.
+whose own checks the change could alter, dependents included. The lander reads it to
+rank a red batch's members.
 
 `retest`, when the project sets it, names the focused command the lander runs for the
 pytest ids from a red candidate. Its standalone `{tests}` word expands to one argument
