@@ -172,9 +172,9 @@ def _local(at: datetime) -> datetime:
     (Windows refuses one that falls before the epoch in its own zone), the zone's offset
     now stands in for the offset then."""
     try:
-        return at.astimezone()
+        return at.astimezone()  # noqa: MX7 -- the system zone, where no time settings name one
     except (OSError, OverflowError, ValueError):
-        return at.astimezone(timezone(timedelta(seconds=time.localtime().tm_gmtoff)))
+        return at.astimezone(timezone(timedelta(seconds=time.localtime().tm_gmtoff)))  # noqa: MX7 -- the system zone's offset now
 
 
 def shown_time(epoch: Any) -> str | None:
