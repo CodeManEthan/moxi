@@ -288,7 +288,7 @@ def apply_switch(module: str, key: str, *, runner=None,
     names = switched_daemons(module, key)
     if isinstance(names, DeclarationError):
         say(f"{module}: UNITS_FROM failed ({names.text}), so {key} was not checked as a "
-            f"daemon switch; `moxi install {module}` applies the units once it is fixed")
+            f"daemon switch; `{write_fix(module)}` applies the units once it is fixed")
         return []
     if not names:
         return []

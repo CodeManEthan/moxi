@@ -525,7 +525,8 @@ def test_config_set_with_a_failing_units_from_says_the_key_was_not_checked(w, ca
     assert config.set_value("demo", "relay.enabled", value=True, by="test") == []
     out = capsys.readouterr().out
     assert ("demo: UNITS_FROM failed (OSError: rows missing), so relay.enabled was not "
-            "checked as a daemon switch") in out
+            "checked as a daemon switch; `moxi install demo --units-only` applies the units "
+            "once it is fixed") in out
 
 
 def test_the_config_verb_exits_1_when_the_units_fail(w, capsys):
