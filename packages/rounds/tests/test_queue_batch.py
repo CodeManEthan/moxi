@@ -1383,6 +1383,153 @@ def test_a_timed_out_job_ranks_nobody_and_halves_the_batch(
     assert any("no failure names a member: halving into 1 and 1" in line for line in said)
 
 
+#: A reach command: logs its argv, then names `pkgs/<unit>` for each changed path under
+#: it and every unit for `uv.lock`, less each path given as `--ignore`; with `refuse` it
+#: exits 2 when given `--ignore`, as a command from before `--ignore` does.
+RANK_REACH_PY = """
+import json, subprocess, sys
+log, refuse, args = sys.argv[1], sys.argv[2] == "refuse", sys.argv[3:]
+open(log, "a", encoding="utf-8").write(json.dumps(args) + "\\n")
+if refuse and "--ignore" in args:
+    sys.exit(2)
+base = args[args.index("--base") + 1]
+ignored = {args[i + 1] for i, one in enumerate(args) if one == "--ignore"}
+paths = subprocess.run(["git", "diff", "--name-only", base, "HEAD"], capture_output=True,
+                       text=True, check=True).stdout.split()
+units = []
+for path in paths:
+    if path in ignored:
+        continue
+    if path == "uv.lock":
+        units += ["alpha", "beta"]
+    elif path.startswith("pkgs/"):
+        units.append(path.split("/")[1])
+print(json.dumps({"packages": sorted(set(units))}))
+"""
+
+LOCK_AT = 'version = 1\n\n[[package]]\nname = "alpha"\nversion = "{}"\n'
+
+
+def ranked_with_reach(repo, ready, fake, lander_pass, configure, tmp_path, *,
+                      table: str = 'bookkeeping = { version_only = ["uv.lock"] }',
+                      refuse: bool = False):
+    """Two members ranked on a failure in a file neither changes: ROUND changes
+    `pkgs/alpha/code.py`, OTHER only the version line of `uv.lock`. The reach command
+    takes `{ignore}`. The parent batch, ended, and the reach's log."""
+    log_file = tmp_path / "rank-reach.log"
+    script = tmp_path / "rank_reach.py"
+    script.write_text(RANK_REACH_PY, encoding="utf-8")
+    command = shlex.join([sys.executable, str(script), str(log_file),
+                          "refuse" if refuse else "answer", "--base", "{base}",
+                          "{ignore}"])
+    configure('ci = { workflows = ["ci.yml"], local = "none", '
+              f'reach = {{ command = {json.dumps(command)} }} }}\n{table}')
+    repo.commit("pkgs/alpha/test_a.py", "def test_one(): pass\n")
+    repo.commit("uv.lock", LOCK_AT.format("0.1.0"))
+    ready(file="pkgs/alpha/code.py")
+    ready(OTHER, branch="other", file="uv.lock", text=LOCK_AT.format("0.2.0"))
+    fake.word = ci.RED
+    fake.failed = [{"job": "scoped", "test": "pkgs/alpha/test_a.py::test_one"}]
+    fake.workflows = ({"path": ".github/workflows/ci.yml", "picked": ["alpha", "beta"]},)
+    lander_pass(0.0)
+    parent = queue().running()
+    lander_pass(0.0)
+    lander_pass(batching.ABSENT_S)
+    return queue().batch(parent.id), log_file
+
+
+def reach_runs(log_file: Path) -> list[list[str]]:
+    return [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
+
+
+def evidence_of(batch) -> dict:
+    return [one for one in batch.runs if one["kind"] == batching.EVIDENCE][-1]["evidence"]
+
+
+def test_a_member_that_only_bumps_a_version_is_not_named_by_its_reach(
+        repo, ready, fake, lander_pass, configure, tmp_path):
+    ended, log_file = ranked_with_reach(repo, ready, fake, lander_pass, configure,
+                                        tmp_path)
+    evidence = evidence_of(ended)
+    assert (evidence["rank"], evidence["suspect"]) == ("unique", [ROUND, "B1"])
+    by_key = {tuple(one["key"]): one for one in evidence["members"]}
+    assert by_key[(ROUND, "B1")]["ignored"] == []
+    assert by_key[(ROUND, "B1")]["reach"] == ["alpha"]
+    assert by_key[(OTHER, "B1")]["ignored"] == ["uv.lock"]
+    assert by_key[(OTHER, "B1")]["reach"] == []
+    # `{ignore}` expands per member, and is removed where there is nothing to pass.
+    runs = reach_runs(log_file)
+    assert [one[2:] for one in runs] == [[], ["--ignore", "uv.lock"]]
+    assert ended.why == batching.DIAGNOSING_WHY
+
+
+def test_without_the_list_the_version_bump_reaches_every_unit_and_both_are_named(
+        repo, ready, fake, lander_pass, configure, tmp_path):
+    ended, log_file = ranked_with_reach(repo, ready, fake, lander_pass, configure,
+                                        tmp_path, table="")
+    assert evidence_of(ended)["rank"] == "several"
+    assert all(len(one) == 2 for one in reach_runs(log_file))
+
+
+def test_a_reach_that_refuses_the_paths_runs_again_without_them(
+        repo, ready, fake, lander_pass, configure, tmp_path):
+    ended, log_file = ranked_with_reach(repo, ready, fake, lander_pass, configure,
+                                        tmp_path, refuse=True)
+    evidence = evidence_of(ended)
+    other = next(one for one in evidence["members"] if one["key"] == [OTHER, "B1"])
+    assert (other["ignored"], other["reach"], other["reach_error"]) == (
+        [], ["alpha", "beta"], None)
+    assert [one[2:] for one in reach_runs(log_file)] == [[], ["--ignore", "uv.lock"], []]
+    assert evidence["rank"] == "several"
+
+
+def rank_again(ended, fake) -> dict:
+    lander = batching._Pass("proj-a", settings=settings_now(), candidate_ci=fake,
+                            env=None, comms=None, say=lambda _line: None,
+                            clock=lambda: batching.ABSENT_S)
+    members = [queue().member(name, stage) for name, stage, _tip in ended.members]
+    return lander.rank(queue().batch(ended.id), members, list(fake.failed))
+
+
+def settings_now():
+    from moxi_rounds import settings
+
+    return settings.load()
+
+
+def test_a_recorded_reach_is_reused_only_while_its_ignored_paths_are_today_s(
+        repo, ready, fake, lander_pass, configure, tmp_path, write_config):
+    ended, log_file = ranked_with_reach(repo, ready, fake, lander_pass, configure,
+                                        tmp_path)
+    first = evidence_of(ended)
+    assert rank_again(ended, fake) == first
+    assert len(reach_runs(log_file)) == 2
+
+    # The list changes: only the member whose paths to pass changed is reached again.
+    configure('ci = { workflows = ["ci.yml"], local = "none", reach = { command = '
+              + json.dumps(shlex.join([sys.executable, str(tmp_path / "rank_reach.py"),
+                                       str(log_file), "answer", "--base", "{base}",
+                                       "{ignore}"])) + " } }")
+    again = rank_again(ended, fake)
+    assert [one[2:] for one in reach_runs(log_file)[2:]] == [[]]
+    assert again["rank"] == "several" and evidence_of(queue().batch(ended.id)) == again
+
+
+def test_a_recorded_reach_with_no_ignored_is_reached_again_once(
+        repo, ready, fake, lander_pass, configure, tmp_path):
+    ended, log_file = ranked_with_reach(repo, ready, fake, lander_pass, configure,
+                                        tmp_path)
+    old = evidence_of(ended)
+    for one in old["members"]:
+        del one["ignored"]
+    queue_file.append("proj-a", {"event": queue_file.RUN, "batch": ended.id,
+                                 "kind": batching.EVIDENCE, "evidence": old})
+    assert rank_again(ended, fake)["rank"] == "unique"
+    assert len(reach_runs(log_file)) == 4
+    rank_again(ended, fake)
+    assert len(reach_runs(log_file)) == 4
+
+
 def test_three_members_are_split_uniquely_at_most_twice(
         repo, ready, fake, lander_pass):
     third = "proj-a/c-round"
