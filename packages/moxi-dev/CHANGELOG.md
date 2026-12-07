@@ -62,6 +62,17 @@
   run's inputs); a home the clear keeps is the fence's to point. A pytest run in-process
   inside a run's loop (pytester's) no longer clears the harness homes the outer fence
   points, so the outer run's environment is as it was when the inner run ends.
+- `moxi-dev check` skips a picked package that stands on a passing line check its caller
+  hands it in `MOXI_ROUNDS_PASSED`: at that check's own tip the package is skipped
+  whole; at an earlier commit of the branch, when nothing under the package, the members
+  its `pyproject.toml` files reach (with the registrants of the plugin groups it owns)
+  or any root file changed since, or across clean merges of the target whose reach misses
+  them all, only its test files that list the installed modules run. A package whose src
+  lists them never stands on an earlier commit. Each skip prints a line, and the summary
+  gains a `skipped` field after the packages. With no variable nothing changes.
+  `precheck show` and `run` read the same list (or `--passed LIST`) and owe the same:
+  nothing for a package standing at the tip, a `tests:<package>:listing:k/n` part for
+  one standing at an earlier commit.
 - `moxi-dev timed schedule --take NAME=DIR` checks `NAME` against the machines record
   when machines is installed (the new `machines` extra) and its record holds a machine:
   a name the record lacks, or a record that can't be read, exits 2 before anything is

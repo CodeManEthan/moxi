@@ -49,17 +49,31 @@ IGNORED = ("held-cold", DROPPED)
 HELD = "held"
 #: Load comms when the teller is made (the default of `comms`).
 LOAD = object()
+#: The comms interface of the queue owner route, and the one that adds the heads-up
+#: (`tell(heads_up=...)`) for an alert its recipient hasn't read.
+OWNER_INTERFACE = 5
+HEADS_UP_INTERFACE = 6
 
 
 def comms_api() -> Any | None:
     """comms' shared teller interface, None when comms is not installed or loads no
     compatible interface."""
+    return comms_at()[0]
+
+
+def comms_at() -> tuple[Any | None, int]:
+    """comms' shared teller interface and the interface it was loaded at:
+    `HEADS_UP_INTERFACE` where comms offers it, else `OWNER_INTERFACE`; `(None, 0)` when
+    comms is not installed or offers neither."""
     from moxi import modules
 
     if not modules.available("comms"):
-        return None
-    found = modules.load("comms", interface=5)
-    return found.api if found.ok else None
+        return None, 0
+    for interface in (HEADS_UP_INTERFACE, OWNER_INTERFACE):
+        found = modules.load("comms", interface=interface)
+        if found.ok:
+            return found.api, interface
+    return None, 0
 
 
 def _newest(queue: queue_file.Queue) -> list[dict]:
@@ -264,6 +278,18 @@ class Teller:
         identity = getattr(owner, "identity", None)
         return identity if isinstance(identity, str) and identity else None
 
+    def queue_owner(self) -> str:
+        """The configured queue owner's comms name, empty when none is set, comms is
+        absent, or the read raises."""
+        if self.comms is None:
+            return ""
+        try:
+            return str(self.comms.queue_owner() or "")
+        except UnfencedTest:
+            raise
+        except Exception:  # noqa: BLE001  (an unreadable policy reads as no owner)
+            return ""
+
     def record_of(self, key: str) -> dict | None:
         """The newest record of the send `key`, None when there is none."""
         return next((one for one in reversed(queue_file.read(self.repo, self.env).told)
@@ -418,13 +444,7 @@ class Teller:
     def reconcile(self, told, *, about: str, key: str, text: str, fields: dict,
                   why_nobody: str = "") -> list[dict]:
         """Append each new per-recipient result in shared `told` to the repo queue."""
-        owner = ""
-        try:
-            owner = str(self.comms.queue_owner() or "")
-        except UnfencedTest:
-            raise
-        except Exception:  # the Told still contains every resolved recipient
-            pass
+        owner = self.queue_owner()
         written: list[dict] = []
         sends = tuple(getattr(told, "sends", ()) or ())
         if not sends:
@@ -484,6 +504,7 @@ class Teller:
 
 __all__ = ["MODULE", "SENDER", "UNSENT_S", "OFFLINE", "UNSENT", "REFUSED", "ERROR",
            "NOBODY", "DROPPED", "NOT_SENT", "NOT_DELIVERED", "IGNORED", "HELD", "LOAD",
-           "comms_api", "handover", "legacy_sources", "message_of", "source_line",
+           "OWNER_INTERFACE", "HEADS_UP_INTERFACE",
+           "comms_api", "comms_at", "handover", "legacy_sources", "message_of", "source_line",
            "undelivered", "unresolved", "unresolved_rows", "stale", "sends_of",
            "trying", "Teller"]

@@ -82,7 +82,7 @@ import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import datablock, folders, options, pointers, questions
+from . import datablock, folders, needs, options, pointers, questions
 from . import settings as own
 from .datablock import Entry, Found, Table, count, ident, idents, line, word
 from .errors import BadBlock, Problem
@@ -188,6 +188,8 @@ class Stage(Entry):
     packages: tuple[str, ...] | None = None
     #: The pages its build's shots always take in; empty when it names none.
     render_pages: tuple[str, ...] = ()
+    #: The builds of other rounds finished before it starts, `<project>/<slug>:B<n>`.
+    needs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -296,6 +298,8 @@ def _token(name: str, says: str) -> datablock.Key:
 
 
 _STAGE_IDS = "the stages finished before this one starts; none when left out"
+_NEEDS = ("the builds of other rounds finished before this one starts; none when left "
+          "out")
 
 
 def _packages(value: object) -> str | None:
@@ -366,6 +370,7 @@ STAGE = Table("stage", "one for each planned build, or round in place of a build
     datablock.Key("round", _round, '"<project>/<slug>"',
                   "the round that stands in place of a build", required=False),
     idents("after", questions.STAGE, "B<n>", _STAGE_IDS),
+    idents("needs", needs.NEED, "<project>/<slug>:B<n>", _NEEDS),
     line("why", "for a second stage in one repo: why it lands on its own",
          required=False),
     count("files", "the files it adds or changes, as the design counts them",
@@ -421,8 +426,8 @@ CHECKLIST = datablock.Key(
 SCHEMA = Table("", keys=(CHECKLIST,), tables=(QUESTION, STAGE, TRACE, COMMITMENT, EXPECT))
 
 #: A stage's keys in each of its two forms: a build, and a round in place of one.
-_BUILD = ("id", "repo", "branch", "after", "why", "files", "packages", "render_pages",
-          "slice")
+_BUILD = ("id", "repo", "branch", "after", "needs", "why", "files", "packages",
+          "render_pages", "slice")
 _CHILD = ("id", "round", "after")
 
 
@@ -607,6 +612,7 @@ def _stage(found: Found, number: int, one: dict) -> Stage:
     return Stage(
         id=one["id"], repo=one.get("repo"), branch=one.get("branch"),
         round=one.get("round"), after=tuple(one.get("after", ())),
+        needs=tuple(one.get("needs", ())),
         why=one.get("why", ""), files=one.get("files"),
         packages=None if "packages" not in one else tuple(one["packages"]),
         render_pages=tuple(one.get("render_pages", ())),

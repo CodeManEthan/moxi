@@ -25,6 +25,22 @@
   flag where the system has one, and the file read must still be the file judged. The
   search's walk read each file's link count from its folder entry, which on Windows is
   always zero, so it found nothing there; it now reads it from the file.
+- The pre-commit gate, the push gate and setup's preview (and so `moxi notes scan`) read
+  what a commit or push adds through repo's shared reader, `moxi_repo.api.read_added`
+  (repo interface 3), in place of reads of their own. They judge what they judged before,
+  with the same allowances and lines. Two reads change. Every read of a commit, a tree or
+  a blob, the export's copy included, skips replacement refs, so a local `git replace`
+  stand-in is never judged in place of the object a push sends. And an author or
+  committer is judged without the signature check `git log` prints above it when
+  `log.showSignature` is on, which before could be judged as part of the identity. notes
+  needs moxi-repo 0.1.3 or later.
+- The push gate also judges each pushed commit's message and the name of each file a
+  commit adds, with the credentials set only. A hit refuses the push as `message line <n>
+  of <commit>` or `path <n> of <commit>` and never prints the text; a file whose name
+  holds a credential is named by that number in its own lines too, and the `fix:` line
+  names `@message` and `@path` as the paths an allowance takes. A private name in a
+  message or a file name is still not judged, and the commit gate, the snapshot, the
+  export, setup's preview and `moxi notes scan` judge what they judged before.
 - Per-project exports. A row of the new `exports` table (`moxi config set notes
   exports.NAME '{ folder = "...", clone = "..." }'`) names a notes folder and a clone of
   a private repo. `moxi notes export [NAME ...] [--all] [--no-push] [--json]` copies the
