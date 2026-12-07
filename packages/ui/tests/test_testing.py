@@ -984,15 +984,43 @@ def test_a_page_is_shot_in_tiles_at_each_band_state_and_equal_shots_are_kept_onc
     assert sorted(path.name for path in tmp_path.iterdir()) == files
 
 
-#: An inner run's render tests: the fixture's page shot, a page left out of
-#: `--ui-shot-pages`, and a test that takes `ui_render` unmarked.
+#: An inner run's render tests: the fixture's page shot, with what the page shows of its
+#: clock, colour scheme, pixel ratio and viewport read just before each shot; the same
+#: page shot again by a second test; a page left out of `--ui-shot-pages`; and a test that
+#: takes `ui_render` unmarked.
 _RENDER_TESTS = """
+import calendar
+import time
+
 import pytest
 
+READ = ("() => ({now: Date.now(), dark: matchMedia('(prefers-color-scheme: dark)').matches, "
+        "ratio: devicePixelRatio, width: innerWidth, height: innerHeight})")
+
 @pytest.mark.render
-def test_the_fixture_page(ui_page, ui_render):
+def test_the_fixture_page(ui_page, ui_render, monkeypatch):
+    from moxi_ui.testing import browser
+
+    shoot, seen = browser.shoot_page, []
+
+    def reading(page, **kwargs):
+        seen.append((kwargs["theme"], page.evaluate(READ)))
+        return shoot(page, **kwargs)
+
+    monkeypatch.setattr(browser, "shoot_page", reading)
     record = ui_render(ui_page, module="fixture")
     assert record["page"] == "fixture"
+    assert [(theme, read["width"], read["height"]) for theme, read in seen] == [
+        ("light", 390, 844), ("light", 1280, 900), ("dark", 1280, 900)], seen
+    clock_ms = calendar.timegm(time.strptime(record["clock_at"], "%Y-%m-%dT%H:%M:%SZ")) * 1000
+    for theme, read in seen:
+        assert read["now"] == clock_ms, ("clock", theme, read)
+        assert read["dark"] == (theme == "dark"), ("scheme", theme, read)
+        assert read["ratio"] == 1, ("ratio", theme, read)
+
+@pytest.mark.render
+def test_the_same_page_again(ui_page, ui_render):
+    ui_render(ui_page, module="fixture")
 
 @pytest.mark.render
 def test_a_page_not_asked_for(ui_page, ui_render):
@@ -1031,8 +1059,9 @@ def test_ui_render_with_ui_shots_shoots_the_page_and_writes_its_record(
                           cwd=run_dir, capture_output=True, text=True, timeout=150,
                           env={**os.environ, "PLAYWRIGHT_BROWSERS_PATH": str(browsers_dir)})
     out = done.stdout + done.stderr
-    assert "1 failed, 1 passed, 1 skipped" in out, out
+    assert "2 failed, 1 passed, 1 skipped" in out, out
     assert "is marked render" in out, out
+    assert "another render test already shot fixture into" in out, out
     record = json.loads((shots_dir / "fixture.json").read_text())
     assert {key: record[key] for key in ("page", "stem", "module", "route", "data")} == {
         "page": "fixture", "stem": "fixture", "module": "fixture", "route": "",
@@ -1053,4 +1082,40 @@ def test_ui_render_with_ui_shots_shoots_the_page_and_writes_its_record(
             named.add(name)
         if "same_as" in shot:
             assert shot["same_as"] in written
+        # The dark scheme changes the page, so no dark shot is kept as a light one.
+        assert shot["theme"] == "light" or "files" in shot, shot
     assert written == named | {"fixture.json"}
+
+
+def test_a_page_whose_record_is_already_shot_moves_none_of_its_files_in(tmp_path):
+    from moxi_ui.testing import _publish
+
+    shots_dir = tmp_path / "shots"
+    shots_dir.mkdir()
+    (shots_dir / "p.json").write_text("first")
+    again, other = tmp_path / "again", tmp_path / "other"
+    for stage_dir, stem in ((again, "p"), (other, "q")):
+        stage_dir.mkdir()
+        (stage_dir / f"{stem}-390-shown.png").write_bytes(b"png")
+        (stage_dir / f"{stem}.json").write_text("second")
+    with pytest.raises(AssertionError, match="another render test already shot p into"):
+        _publish(shots_dir, [(again, "p"), (other, "q")])
+    assert (shots_dir / "p.json").read_text() == "first"
+    assert {path.name for path in shots_dir.iterdir()} == {"p.json", "q-390-shown.png",
+                                                           "q.json"}
+
+
+@pytest.mark.browser
+@pytest.mark.render
+@IN_PAGE
+def test_ui_render_without_ui_shots_runs_the_clipped_text_check_on_the_page(
+        ui_page, ui_render):
+    read = ui_render(ui_page, module="fixture")
+    states = ["band hidden", "band shown", "band hidden again", "band shown again"]
+    assert [(one["width"], one["band"]) for one in read] == [
+        (width, state) for width in (1280, 1440, 1920, 390) for state in states]
+    expect(ui_page.locator("#moxi-panel > moxi-fixture-page")).to_be_attached()
+    ui_page.evaluate(f"""() => {{ {CLIP_KIT}
+        document.body.append(box("wrapper", "width: 200px; overflow: hidden", line("text"))); }}""")
+    with pytest.raises(AssertionError, match=r"(?s)fixture's page cuts off .*span#text"):
+        ui_render(ui_page, module="fixture")
