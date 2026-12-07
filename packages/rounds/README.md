@@ -1963,6 +1963,33 @@ No command rounds runs inherits `MOXI_ROUNDS_PASSED` from your shell: the check 
 gate, the pre-check's commands, a step of your own, a lane's far side, CI's push and
 local part, finish's commands and a merge's rebuild all run without it.
 
+**The line passes a check hands on.** With `skip_passed = true` in the same table (it needs
+`precheck`, `precheck_run` and `settings`; false when left out), each run of the repo's
+check on this machine records the settings it read and their fingerprint (`settings`,
+`fingerprint`), and rounds hands the build's line passes to the gate's command, the
+part's command and the check run here, in `MOXI_ROUNDS_PASSED`, so the check may skip
+what they cover. The list holds every `check.ran` of the stage's current build under
+the step `check` that passed on this machine (no `lane`) with a merge-base, under the
+fingerprint read for this call: newest first, the tip's own included, each once as
+`<commit>:<merge-base>:<merges>`, joined with `,`, and empty when none counts.
+`<merges>` is `clean` when the pass is at the tip, or when every merge commit since it
+that isn't on the target has two parents, the second on the target, and the tree git's
+trial merge of the two gives (a trial kept in rounds' cache folder is read first);
+any other merge, or a trial that reads nothing, gives `hand`. The run's record keeps the
+list (`passed`). A run sent to a lane, and the local part of a check by CI, get no list
+and record none of these. Where the gate doesn't apply and the settings can't be read,
+the list is empty and the record's `fingerprint` is null. The check's words don't
+change.
+
+```toml
+[projects.alpha.check]
+command = "make check"
+precheck = "make precheck-show BASE={base}"
+precheck_run = "make precheck BASE={base} PART={part}"
+settings = "make precheck-settings"
+skip_passed = true
+```
+
 With the optional `repo` extra installed, a repo that registers the commit-proof piece
 must have proof for every commit at the build's tip that is not on the target. The
 check refuses before its suite starts when a commit is unproved, and names the repair
