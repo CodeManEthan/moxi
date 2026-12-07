@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The Landed line: `defaults.landed_to` (a project's `landed_to` replacing it) lists
+  comms names told `Landed: <round> <stage> is on <target> (<commit>, batch <id>).` once
+  per finish that puts a build on its target, by a plain `moxi rounds finish` and by the
+  lander alike; the lander leaves out each name its own notice of the landing reached.
+  Shipped empty.
+- While a queue owner is set, the lander no longer tells a round's lead of a landing:
+  the owner and the Landed line carry it. Ejections and leaves still go to the lead, and
+  with no owner set the lead is told of a landing as before.
+- The round-stall notice passes its subject as comms' heads-up where comms offers it, so
+  a lead whose copy is held cold gets one heads-up sent to comms' heads-up name.
 - A project's `check`, its `ci.local` and its lane tables may declare `workers`, how many
   test workers one run uses (a whole number of at least 1). It fills a new `{workers}`
   placeholder in that table's command lines, as `memory_mib` fills `{memory_mib}`, and the
@@ -149,6 +159,15 @@
   one stage's check past it. With no `precheck` key nothing changes.
 - No command rounds runs inherits `MOXI_ROUNDS_PASSED`: `gitreads.git_env`, the
   environment of every command rounds runs, drops it beside every `GIT_` variable.
+- `check.skip_passed = true` (it needs `precheck`, `precheck_run` and `settings`)
+  hands a build's line passes on: each run of the repo's check here records the
+  settings it read and their fingerprint, and the gate's command, the part's command
+  and the check run here get, in `MOXI_ROUNDS_PASSED`, the build's passing checks run
+  here under the same fingerprint, newest first, the tip's own included, joined with
+  `,`, each `<commit>:<merge-base>:clean` or `:hand`: `clean` when every merge since
+  is a merge of the target a trial merge remakes with the same tree. The run's record
+  keeps the list (`passed`). A run on a lane gets none. Off by default; with it off
+  nothing changes.
 - `moxi rounds precheck ROUND B<n> [--part ID | --wait]` runs one part of a build's
   pre-check through the command a project's check table names in `precheck_run`,
   and records its result in the round's log as `precheck.ran` (or a detached part

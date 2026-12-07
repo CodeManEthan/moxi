@@ -2044,6 +2044,11 @@ def _finish(args, out) -> int:
     if done.branch is not None:
         print(f"branch: {done.branch}", file=out)
     _ref_lines(done.refs, out)
+    if done.landed:
+        print(f"Landed line: {', '.join(done.landed)}", file=out)
+    if done.landed_unsent is not None:
+        print(f"{args.prog} finish: warning: {done.landed_unsent}; the finish stands",
+              file=sys.stderr)
     if done.unrecorded is not None:
         print(f"{args.prog} finish: warning: {done.unrecorded}; the finish stands",
               file=sys.stderr)
