@@ -1045,14 +1045,30 @@ def _current_basetemp(parent: Path) -> Path | None:
     return Path(os.path.realpath(parent / target))
 
 
-def _remove_tree(path: Path, *, stayed: list[tuple[Path, OSError]] | None = None) -> None:
+def _remove_tree(path: Path, *, stayed: list[tuple[Path, OSError]] | None = None,
+                 trash: Path | None = None) -> None:
     """Remove `path` and everything under it. A call that refuses with `PermissionError`
     (Windows' read-only flag, or a directory without write on Linux) gets owner read and
     write added to the path and to its parents up to `path`, and is then tried once more.
-    With `stayed` given, each path that still refuses, or that refuses with any other error
-    but a missing file, goes into it with its error, deepest first; without it, nothing
-    that stays is reported."""
+    With `trash` given, a path whose second try still refuses with `PermissionError` (on
+    Windows, a link to an image a process has loaded) is renamed into `trash`, a directory
+    made when first needed on the same volume, under a fresh name, and counts as removed.
+    With `stayed` given, each path that still refuses (its rename refused too), or that
+    refuses with any other error but a missing file, goes into it with its error, deepest
+    first; without it, nothing that stays is reported."""
     start = Path(path)
+
+    def move_aside(name: str) -> bool:
+        if trash is None:
+            return False
+        try:
+            os.makedirs(trash, exist_ok=True)
+            os.rename(name, os.path.join(trash, os.urandom(8).hex()))
+        except FileNotFoundError:
+            return not os.path.lexists(name)
+        except OSError:
+            return False
+        return True
 
     def note(name: str, exc: BaseException) -> None:
         if stayed is not None and isinstance(exc, OSError):
@@ -1081,6 +1097,9 @@ def _remove_tree(path: Path, *, stayed: list[tuple[Path, OSError]] | None = None
             function(name)
         except FileNotFoundError:
             pass
+        except PermissionError as retry_exc:
+            if not move_aside(name):
+                note(name, retry_exc)
         except OSError as retry_exc:
             note(name, retry_exc)
 
