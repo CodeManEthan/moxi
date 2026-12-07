@@ -15,7 +15,7 @@ import pytest
 
 import fake_opencode
 from fake_opencode import DROP_ADMITTED, DROP_UNADMITTED, FakeOpenCode
-from moxi_dev.testing import PROC_WAIT_S
+from moxi_dev.testing import PROC_WAIT_S, console_script
 from moxi_turns import opencode, opencode_plugin
 from moxi_turns.client import TurnsError
 from moxi_turns.results import (Agent, Ended, Failed, Lost, Ran, Refused, Started,
@@ -157,7 +157,8 @@ def test_options_are_laid_unread_with_turns_instructions_at_every_server_start(h
     path = h.instructions_path
     assert path.parent == h.endpoint.dir
     assert path.read_text() == "Layer one text."
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    if sys.platform != "win32":                  # mode bits mean nothing on Windows
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert world.configs == [{**options, "instructions": [str(path)]}]
     world.servers[-1].kill()
     assert until(lambda: len(world.configs) == 2 and h._ready)
@@ -811,8 +812,7 @@ def test_a_launch_whose_server_never_listens_fails_with_the_reason(turns_env, tm
                                                                    monkeypatch):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    (bin_dir / "opencode").write_text("#!/bin/sh\nexit 3\n")
-    (bin_dir / "opencode").chmod(0o755)
+    console_script(bin_dir, "opencode", "import sys\nsys.exit(3)\n")
     monkeypatch.setenv("PATH", str(bin_dir))
     with pytest.raises(opencode.OpenCodeOffline, match="exit 3"):
         opencode.launch(tmp_path)

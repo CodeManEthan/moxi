@@ -198,9 +198,9 @@ def test_served_serves_and_stops_within_its_poll(kind):
         where = None
         if kind is _Unix:
             where = Path(server.server_address).parent
-            # The test's short dir sits in its process's short process dir:
-            # /var/tmp/mx-<6>/<1>, 20 characters, and a short_dir inside it.
-            assert len(server.server_address) < 44
+            # macOS resolves /tmp to /private/tmp: 26 bytes for
+            # /private/tmp/mx-<6>/<1>/<1>, plus 18 for /mxs-<8>/sock.
+            assert len(server.server_address) <= 44
             assert where.is_dir()
         began = time.monotonic()
     stopped = time.monotonic() - began
@@ -222,10 +222,11 @@ def test_short_dir_is_short_and_goes():
     with short_dir() as where:
         assert where.is_dir()
         if hasattr(socket, "AF_UNIX"):
-            # <root>/mx-<6>/<1>/mx-<8>: 24 bytes past the temp root, however the system
+            # <root>/mx-<6>/<1>/<1>/mx-<8>: the process dir, the run's short directory,
+            # the test's, then this one: 26 bytes past the temp root, however the system
             # spells the root (macOS's /tmp is /private/tmp).
-            root = where.parents[2]
-            assert len(str(where)) - len(str(root)) == 24, where
+            root = where.parents[3]
+            assert len(str(where)) - len(str(root)) == 26, where
         else:
             # The bound is for a Unix socket's path, and Python has no Unix sockets here
             # (Windows): the directory is a short name right in the short root.
@@ -621,12 +622,13 @@ def test_the_core_no_longer_holds_the_check():
 
 # --- stacks ----------------------------------------------------------------------------
 
-#: Imports the kit, says so, reads the stacks time from stdin, arms, prints the file it
-#: armed, and sleeps.
+#: Imports the kit, says so with its own pid (on Windows a venv's python is a launcher
+#: whose pid is not the interpreter's), reads the stacks time from stdin, arms, prints
+#: the file it armed, and sleeps.
 ARMED = """\
 import os, sys, time
 from moxi_dev import testing
-print("ready", flush=True)
+print("ready", os.getpid(), flush=True)
 at = sys.stdin.readline().strip()
 print(testing.arm_stacks({**os.environ, testing.STACKS_AT_ENV: at}), flush=True)
 time.sleep(60)
@@ -641,11 +643,12 @@ def test_a_process_still_running_at_the_stacks_time_writes_every_threads_stack(t
     child = subprocess.Popen([sys.executable, "-c", ARMED], env=env, text=True,
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     try:
-        assert child.stdout.readline().strip() == "ready"
+        said, own_pid = child.stdout.readline().split()
+        assert said == "ready"
         child.stdin.write(f"{time.time() + 0.5}\n")
         child.stdin.flush()
         path = Path(child.stdout.readline().strip())
-        assert path == stacks_dir / f"gw3-{child.pid}.txt"
+        assert path == stacks_dir / f"gw3-{own_pid}.txt"
         wait_for(lambda: "most recent call first" in path.read_text(), testing.PROC_WAIT_S,
                  what="the armed process to write its stacks")
         text = path.read_text()
@@ -804,3 +807,24 @@ def test_without_a_stacks_dir_and_a_time_to_come_nothing_is_armed(tmp_path, give
            for key, value in given.items()}
     assert testing.arm_stacks(env) is None
     assert not stacks_dir.exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="platform asks WMI on Windows only")
+def test_a_test_process_makes_no_wmi_query_through_platform(monkeypatch):
+    """xdist's workers read `platform.platform()` as they start; on Windows that and
+    `win32_ver()` ask WMI on every call unless the kit refuses the query."""
+    import platform
+
+    import _wmi
+
+    asked = []
+
+    def query(text):
+        asked.append(text)
+        raise OSError("timed out")
+
+    monkeypatch.setattr(_wmi, "exec_query", query)
+    monkeypatch.setattr(platform, "_uname_cache", None)
+    monkeypatch.setattr(platform, "_platform_cache", {})
+    assert platform.platform() and platform.win32_ver()
+    assert asked == []

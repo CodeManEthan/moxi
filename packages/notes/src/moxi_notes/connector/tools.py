@@ -27,8 +27,9 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from collections.abc import Callable, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 from moxi import times
@@ -160,10 +161,20 @@ def iso_time(epoch: Any) -> str | None:
     try:
         at = datetime.fromtimestamp(epoch, UTC)
         shown_zone = times.zone()
-        return ((at.astimezone() if shown_zone is None  # noqa: MX7 -- the zone the time settings name
-                 else at.astimezone(shown_zone)).isoformat(timespec="seconds"))
+        return (_local(at) if shown_zone is None else at.astimezone(shown_zone)) \
+            .isoformat(timespec="seconds")
     except (OverflowError, OSError, ValueError):
         return None
+
+
+def _local(at: datetime) -> datetime:
+    """`at` in the system's own zone. Where the system can't read the time as local
+    (Windows refuses one that falls before the epoch in its own zone), the zone's offset
+    now stands in for the offset then."""
+    try:
+        return at.astimezone()  # noqa: MX7 -- the system zone, where no time settings name one
+    except (OSError, OverflowError, ValueError):
+        return at.astimezone(timezone(timedelta(seconds=time.localtime().tm_gmtoff)))  # noqa: MX7 -- the system zone's offset now
 
 
 def shown_time(epoch: Any) -> str | None:

@@ -44,6 +44,11 @@ tools/web/**/*.woff2 binary
 
 package-lock.json text eol=lf
 
+# publishing's workflow templates and the repo's own workflows are compared byte for
+# byte (the committed files equal the templates), so both keep LF on every checkout.
+packages/publishing/src/moxi_publishing/templates/*.yml text eol=lf
+.github/workflows/*.yml text eol=lf
+
 # The rename table is a list of rows that builds append to, so two builds that each add
 # rows meet at its end. Git merges it by keeping both sides' lines (union, built into
 # git on every system). moxi-dev reads the rows in whatever order the merge leaves them,

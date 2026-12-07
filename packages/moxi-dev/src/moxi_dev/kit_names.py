@@ -3,10 +3,10 @@
 The kit (`moxi_dev.testing`) is a pytest plugin and imports pytest. A command that
 imported it would be a process with pytest loaded, which the core's units fence counts as
 a test and refuses the real supervisor. So the variables the kit reads, which `moxi-dev
-check`, `moxi-dev timed` and the pre-check set for the runs they start, and the clear's
-rule for which `MOXI_` names it keeps, live here. The kit imports them from here and
-re-exports them, so `moxi_dev.testing.<name>` still names each. No module of moxi-dev but
-the kit imports pytest or the kit.
+check`, `moxi-dev timed` and the pre-check set for the runs they start, the clear's
+rule for which `MOXI_` names it keeps, and where a run's durations journals lie, live
+here. The kit imports them from here and re-exports them, so `moxi_dev.testing.<name>`
+still names each. No module of moxi-dev but the kit imports pytest or the kit.
 
 The sections each comment names ("Selection", "Timed tests", "The gauge", "Stacks", "The
 idle gate") are those of the kit's module doc.
@@ -15,6 +15,7 @@ idle gate") are those of the kit's module doc.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 from moxi.files import LOCK_FD_ENV
 from moxi.paths import HOME_ENV, REAL_PLACES_ENV
@@ -95,9 +96,26 @@ def is_kept_moxi_name(name: str, *, fold: bool = False) -> bool:
             or KEPT_LOCATOR.fullmatch(name) is not None)
 
 
+def durations_journal(path: Path, run: str | None = None) -> Path:
+    """The incremental report beside a run's completed durations file; with `run`,
+    that run's own report, otherwise the shared name a completed run leaves absent."""
+    if run is None:
+        return path.with_name(f"{path.stem}.partial.jsonl")
+    return path.with_name(f"{path.stem}.partial.{run}.jsonl")
+
+
+def durations_journals(path: Path) -> list[Path]:
+    """Every incremental report beside a durations file, the shared name included."""
+    found = sorted(path.parent.glob(f"{path.stem}.partial.*.jsonl"))
+    shared = durations_journal(path)
+    if shared.is_file() and shared not in found:
+        found.append(shared)
+    return found
+
+
 __all__ = ["CHANGED_ENV", "DURATIONS_ENV", "FINDING_ENV", "FINDING_NAME", "IDLE_ENV",
            "KEPT_LOCATOR", "KEPT_MOXI_ENV", "LEAVE_OUT_ENV", "PARENT_PID_ENV",
            "RUN_INPUT_ATTR", "SELECTION_ENV", "SHARD_ENV", "STACKS_AT_ENV", "STACKS_ENV",
            "TEST_PREFIX_ENV", "TIERS_ENV", "TIMED_ENV", "TIMED_JOB_ENV",
            "TIMED_LOCK_FD_ENV", "TIMED_LOCK_TOKEN_ENV", "TIMED_SLACK_ENV",
-           "is_kept_moxi_name"]
+           "durations_journal", "durations_journals", "is_kept_moxi_name"]

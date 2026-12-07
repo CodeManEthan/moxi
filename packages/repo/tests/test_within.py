@@ -123,6 +123,7 @@ def test_a_repo_inside_whose_hooks_dir_is_outside_is_refused(demo):
         str(copy), f"the hooks folder of {repo}, {hooks},"))
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_link_into_the_copys_home_is_read_by_where_it_leads(demo):
     real = demo.tmp / "copy"
     real.mkdir()
@@ -153,6 +154,7 @@ def test_a_refresh_given_a_copys_home_names_its_repo(demo):
 
 # -- the page server's reading --------------------------------------------------------------
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_the_page_server_keeps_to_the_home_its_anchor_names(tmp_path):
     real = tmp_path / "copy"
     real.mkdir()

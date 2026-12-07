@@ -299,13 +299,17 @@ def group_reads(tmp_path, monkeypatch):
 
 
 def _install(site, name, *, age_s=60.0):
-    """A distribution declaring a timer entry, its files last changed `age_s` ago."""
+    """A distribution declaring a timer entry, its files last changed `age_s` ago. `site`
+    itself is set a second older still: importlib.metadata keeps a folder's listing by the
+    folder's modification time, and Windows' clock can give the folder one time before and
+    after a quick install, so the listing read before it would hide the new distribution."""
     info = site / f"moxi_{name}-0.1.dist-info"
     info.mkdir()
     (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: moxi-{name}\n"
                                    "Version: 0.1\n")
     (info / "entry_points.txt").write_text(f"[moxi.cache.timers]\n{name} = {name}_timers\n")
     _touch(info, age_s)
+    _touch(site, age_s + 1.0)
     return info
 
 

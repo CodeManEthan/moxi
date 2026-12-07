@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from moxi_dev.testing import toml_string
 
 import moxi.store
 from moxi import modules
@@ -372,7 +373,7 @@ def test_an_index_older_than_a_week_warns():
 def test_an_offline_archive_lane_and_its_held_rows_are_named(tmp_path):
     drive = tmp_path / "drive"
     transcript(drive / "projects", "0190b000-0000-7000-8000-0000000000d2")
-    write_config(f'[[claude.archive_roots]]\npath = "{drive}"\nid = "old"\n')
+    write_config(f'[[claude.archive_roots]]\npath = {toml_string(drive)}\nid = "old"\n')
     run_pass()
     assert row("index").state == "ok"
     shutil.rmtree(drive)                                  # the drive unplugged
@@ -555,7 +556,14 @@ def test_the_cores_doctor_runs_usages_rows_and_its_stores(capsys):
     code = moxi_cli.main(["doctor", "usage", "--json"])
     out = json.loads(capsys.readouterr().out)
     names = {r["name"]: r["state"] for r in out if r["module"] == "usage"}
-    assert code == 0, out
+    # Where a supervisor runs under the suite (Task Scheduler on Windows), the unit plan
+    # refuses the timers, since the fence sets the module's home and the suite runs from
+    # source; elsewhere the fenced run has no supervisor and the timers skip.
+    refused = [r for r in out if r["name"].startswith("timer ") and r["state"] == "fail"
+               and ("is set, and a unit's name" in r["detail"]
+                    or "is an editable install" in r["detail"])]
+    assert all(r["state"] != "fail" for r in out if r not in refused), out
+    assert code == (1 if refused else 0), out
     assert {"models.snapshot", "models.unpriced", "index", "codex.imports",
             "marks", "turns"} <= set(names)
     assert names["store index"] == names["store readings"] == "ok"

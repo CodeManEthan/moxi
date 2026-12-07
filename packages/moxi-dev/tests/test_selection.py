@@ -431,6 +431,8 @@ def test_durations_hold_each_test_s_phases_and_outcome(pytester, monkeypatch):
     assert sleeps["setup"] >= 0.05 and sleeps["call"] >= 0.1 and sleeps["outcome"] == "passed"
     assert tests["test_fails"]["outcome"] == "failed"
     assert tests["test_skipped"]["outcome"] == "skipped"
+    assert not testing.durations_journal(out).exists()
+    assert testing.durations_journals(out) == []
 
 
 def test_durations_go_to_the_pytest_cache_by_default(pytester):
@@ -439,6 +441,44 @@ def test_durations_go_to_the_pytest_cache_by_default(pytester):
     pytester.runpytest()
     path = pytester.path / ".pytest_cache" / "d" / "moxi-dev" / "durations.json"
     assert list(json.loads(path.read_text())["tests"]) == ["test_d.py::test_one"]
+
+
+def test_overlapping_controllers_each_keep_their_own_journal(tmp_path, monkeypatch):
+    import types
+
+    out = tmp_path / "durations.json"
+    monkeypatch.setenv(testing.DURATIONS_ENV, str(out))
+
+    def controller():
+        config = types.SimpleNamespace(stash={})
+        one = testing._Durations(config)  # noqa: SLF001 -- the kit's own controller
+        one.pytest_sessionstart(None)
+        return one
+
+    def report(nodeid):
+        return types.SimpleNamespace(
+            nodeid=nodeid, when="call", duration=0.01, keywords={},
+            failed=False, skipped=False, outcome="passed", longreprtext="")
+
+    first, second = controller(), controller()
+    try:
+        assert first.journal_path is not None and second.journal_path is not None
+        assert first.journal_path != second.journal_path
+        first.pytest_runtest_logreport(report("test_a.py::test_first"))
+        second.pytest_runtest_logreport(report("test_b.py::test_second"))
+        first_path, second_path = first.journal_path, second.journal_path
+        first.pytest_sessionfinish(None)
+        assert not first_path.exists()
+        assert second_path.is_file()
+        records = [json.loads(line) for line in
+                   second_path.read_text(encoding="utf-8").splitlines()]
+        assert [r["nodeid"] for r in records] == ["test_b.py::test_second"]
+        second.pytest_sessionfinish(None)
+        assert testing.durations_journals(out) == []
+    finally:
+        for one in (first, second):
+            if one.journal is not None:
+                one.journal.close()
 
 
 # --- touches globs ---------------------------------------------------------------------

@@ -17,7 +17,7 @@ MOVED = ("CHANGED_ENV", "DURATIONS_ENV", "FINDING_ENV", "FINDING_NAME", "IDLE_EN
          "RUN_INPUT_ATTR", "SELECTION_ENV", "SHARD_ENV", "STACKS_AT_ENV", "STACKS_ENV",
          "TEST_PREFIX_ENV", "TIERS_ENV", "TIMED_ENV", "TIMED_JOB_ENV",
          "TIMED_LOCK_FD_ENV", "TIMED_LOCK_TOKEN_ENV", "TIMED_SLACK_ENV",
-         "is_kept_moxi_name")
+         "durations_journal", "durations_journals", "is_kept_moxi_name")
 
 #: Imports each module of moxi_dev but the kit in a fresh interpreter and prints, per
 #: module, whether pytest or the kit is loaded after it, or the error its import raised.

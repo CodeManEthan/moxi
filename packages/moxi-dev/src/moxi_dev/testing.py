@@ -41,8 +41,10 @@ fixture returns its value):
   homes under `tmp_path / "home"`, and every built-in row with a `~/` default (Claude
   Code, Codex and Grok) inside it, and
   `XDG_RUNTIME_DIR` and each installed module's `MOXI_<MODULE>_HOME` in a short
-  per-test directory (see `short_dir`), so a socket under them keeps a short path (on
-  Windows the module homes are in the test's profile instead; see below).
+  per-test directory, made inside the run's short directory (see `short_dir` and The
+  run, below), so a socket under them keeps a short path (on Windows the module homes
+  are in the test's profile instead; see below). The run's child keys and
+  `PLAYWRIGHT_BROWSERS_PATH` are carried over from the run's environment (The run).
   `TMPDIR`, and `tempfile`'s own default with it, point into that short directory too,
   so a temp file the test or a child makes lands in the test's tmp and goes with it.
   `MOXI_TEST_FENCED` holds the same directory: a pytest run that starts with it in its
@@ -111,8 +113,9 @@ fixture returns its value):
 
 The hook can't be removed, so it checks a flag the arming fixture raises for the test's setup,
 call and teardown and lowers after. The fixture is function-scoped, so a fixture of any
-wider scope (class, module, package or session) runs outside the fence: it sees the real
-environment, while the core's write guard still refuses writes into real Moxi places. A
+wider scope (class, module, package or session) runs outside every test's fence: it sees
+the run's environment (The run, below), and the hook doesn't judge the writes it makes in
+process, while the core's write guard still refuses writes into real Moxi places. A
 pytest run inside a test, in process
 (`pytester.runpytest()`), fences its own tests and puts the outer test's fence back
 when it ends. A refusal
@@ -120,13 +123,13 @@ raises `FenceError` (a `PermissionError`) where the write or connect was tried a
 also recorded, so a test that catches the error still fails. The arming fixture keeps its
 own `pytest.MonkeyPatch`, so a test's undo or environment patch restores the fenced values,
 not the operator's. The hook sees this process only: a subprocess gets the fenced
-environment but not the hook. Paths are judged after
+environment, through the seam (The run), but not the hook. Paths are judged after
 symlinks resolve (a link inside tmp to a place outside is outside); a name relative to a
 `dir_fd` is resolved from the descriptor on Linux, macOS and Windows and let through
 where the descriptor can't be read.
 
-The run-level clear. The fence above empties each test's environment, but a fixture of
-wider scope, collection and the processes they start see the run's own. So at its
+The run-level clear. The fence empties each test's environment and the run's (below), but
+collection and the processes it starts see the environment the run started with. So at its
 configure, before collection, before any fixture and before xdist starts a worker, the
 kit removes from its own process's environment what a harness or a Moxi program stamps
 into an agent's session, so a run started in one sees what a run in CI sees
@@ -144,7 +147,9 @@ name the command starting the run sets for it and a plugin of the run reads: tha
 lists it in a module-level tuple, `RUN_INPUT_ENV`, which the kit reads from every plugin
 pytest has registered by then (`-p` plugins, `pytest11` entry points, the conftests'
 `pytest_plugins`). On Windows names match without case. Nothing else is cleared, and a
-variable a test or fixture sets later is left alone. The launcher's scrub is another rule:
+variable a test or fixture sets later is left alone. A run inside a run's loop
+(pytester's in-process run) leaves the homes the outer fence points
+(`CLAUDE_CONFIG_DIR`, `CODEX_HOME`), which no session set. The launcher's scrub is another rule:
 it keeps the user's Claude sign-in for the session it starts, and a test needs none.
 
 The run's name. The core's agent test (`moxi.terminal.agent`) also walks up the process
@@ -158,16 +163,90 @@ whose environment is built from nothing lacks it and answers as it would outside
 pass the name on to it. A pytest run that doesn't load the kit is named by nothing, and
 neither is a process merely called `pytest`.
 
-uv in a child: a test whose subprocess runs uv asks for the `uv_env` fixture and passes
-it as that child's environment. It is the fenced environment plus uv's real cache
-(`UV_CACHE_DIR`) and installed Pythons (`UV_PYTHON_INSTALL_DIR`), read when pytest
-starts, before any test empties the environment; where neither is set, uv's own default
-under the real home (`$XDG_CACHE_HOME/uv` or `~/.cache/uv`, `$XDG_DATA_HOME/uv/python`
-or `~/.local/share/uv/python`; on Windows `%LOCALAPPDATA%\\uv\\cache` and
-`%APPDATA%\\uv\\python`, or `%APPDATA%\\uv\\data\\python` where uv's older `data` folder
-is there). It
-also sets `UV_PYTHON_DOWNLOADS=never`, so a child finds the Pythons already installed
-and never adds one to the real directory. The test's own process stays fenced.
+The run. When the test loop starts, after collection and before the first fixture of any
+scope sets up (a wrapper on `pytest_runtestloop`), the kit puts the run's environment in
+its own process, and puts the started one back when the loop ends. So every fixture of any
+scope, and every process it starts, sees the run's environment, never the account's. It
+is what a test's fence builds, from the environment pytest started with: the homes under
+run-home in the run's pytest temp root (under xdist, the worker's), and the runtime
+directory, each module's home and the temp directory (`TMPDIR`, `tempfile`'s default,
+and on Windows `TEMP` and `TMP`) in the run's short directory, which `MOXI_TEST_FENCED`
+names, so a pytest a fixture starts as a child is nested (Temp files). It also carries
+the child keys below, `PLAYWRIGHT_BROWSERS_PATH`, the browsers folder the started
+environment finds, which Playwright reads and no test writes, and the `MOXI_` names the
+run-level clear keeps that are no home: the kit's own `MOXI_TEST_` names, the start mark,
+`MOXI_RUN_TAG`, the core's descriptors and the run's inputs. Collection runs before the
+loop and sees the started environment; `started_env()` gives it, inside the loop too, to
+a test or fixture that reads the account's environment on purpose (an opt-in tier).
+
+The run's roots are its pytest temp root, its short directory and its one uv cache. The
+short directory holds every short directory the loop makes: each test's, and each
+`short_dir()` a fixture of wider scope makes (`short_root()` names it outside a test). It
+is removed when the loop ends. A process that outlives the test that started it still
+writes inside the roots, since every place its environment names is in them until then.
+
+The child keys, made once when the loop starts:
+
+- `UV_CACHE_DIR`, the run's one uv cache, and `UV_PYTHON_INSTALL_DIR`,
+  `UV_PYTHON_BIN_DIR`, `UV_TOOL_DIR` and `UV_TOOL_BIN_DIR`, folders under run-uv in the
+  run's temp root, so uv never falls back to a default (on Windows uv may take one from
+  the shell's known folders, whatever `LOCALAPPDATA` says);
+- `UV_PYTHON`, the suite's interpreter, and `UV_PYTHON_DOWNLOADS=never`, so every uv a
+  test reaches, the product's own included, runs the suite's Python and installs none;
+- `PYTHONDONTWRITEBYTECODE=1`, so a Python child writes no byte code, unless the same
+  environment sets `PYTHONPYCACHEPREFIX` to a folder under the roots.
+
+The run's uv cache is the run's own, new each run, in the run's temporary folder: uv-cache
+in its pytest temp root, or under xdist in the controller's, beside the workers' own temp
+roots. The controller makes it and hands its path to each worker, so the workers share it
+(uv locks its cache) and a run downloads each package once. It goes when pytest removes
+that temp root (pytest keeps the last three runs'). No setting points a run at the
+account's uv cache, so a test that installs a third-party package needs the network.
+
+uv in a child: the `uv_env` fixture is the fenced environment, a copy, which holds the
+child keys; a test may pass it as its child's environment, or pass none. An environment a
+fixture builds itself keeps any uv folder it sets under the roots.
+
+The seam. While the loop runs, `subprocess.Popen` starts every child through the kit, so
+every `subprocess` and `asyncio` child passes it. A child given no `env` inherits the
+run's environment or the test's, which holds every key, and so does whatever it starts
+from its own. To an `env` the caller passes, the seam adds each child key it lacks, a
+temp directory and `HOME` it lacks, and on Windows each folder of `WINDOWS_HOMES` it
+lacks, laid out under its own home where it names one (`USERPROFILE`, else `HOME`), else
+this process's. It refuses, with `FenceError`, an `env` that:
+
+- sets a uv folder of the child keys outside the roots;
+- turns byte code on (`PYTHONDONTWRITEBYTECODE` unset or empty) with no
+  `PYTHONPYCACHEPREFIX` under the roots;
+- sets a variable the fence moves (a home, `XDG_RUNTIME_DIR`, the temp directory,
+  `MOXI_HOME`, a module's home) to a path that exists outside the roots. A path that
+  names nothing on disk (`/nowhere`) passes. A `live` test, and a run that started with
+  `MOXI_TEST_REAL_SUPERVISOR=1`, may name the account's own here; the rest still holds.
+
+A Python child started isolated (`-I` or `-E` among its interpreter options) ignores both
+byte-code variables. So to an argument list whose first word is a Python interpreter (the
+suite's, or a file whose name starts with `python`) with such an option, the seam adds
+`-X pycache_prefix=` naming the pycache folder in the run's temp root after the
+interpreter, unless the list gives `-B` or a prefix of its own; a prefix of its own
+outside the roots is refused. A shell command string gets no prefix.
+
+For the whole loop, not only a test's span, the audit hook judges an environment passed
+to `os.exec*`, `os.spawn*` or `os.posix_spawn` as the seam judges one, and also refuses
+one that lacks a child key; it can add nothing there.
+
+The first loop in a process owns the run. A loop that starts while it runs (pytester's
+in-process run) borrows it: it makes and removes nothing, and puts the kit's state and
+this process's environment back when it ends; `started_env()` inside it is the outer
+test's environment when it started the inner run. xdist's controller runs the loop but
+no test, so it puts nothing in place.
+
+What the run leaves out: byte code the pytest process writes beside the source it imports
+outside a test (chiefly at collection); an isolated Python child started some way the
+seam doesn't see (a shell string, `tmux`, `os.exec*`); a process whose parent built its
+environment afresh (`env -i`) rather than from the one it was handed; what a fixture of
+wider scope writes in process to a path it names itself; processes started outside the
+loop (collection, xdist's workers); and a program that asks Windows for a known folder
+itself, with no variable that moves it, other than uv, platformdirs and the core.
 
 Temp files. `MOXI_TEST_TEMP` (`disk`, the default, or `ram`) decides where a run keeps
 pytest's temp root and its short directories (`moxi_dev.temp` holds the rules: on
@@ -181,16 +260,17 @@ given to the controller leaves the run to pytest: no root is set, nothing of pyt
 is removed and nothing is swept. One that could clear a shared temp root stops with a
 usage error before pytest uses it. A run is nested when a fence is active in its process
 (pytester's in-process run) or its environment carries `MOXI_TEST_FENCED` (a child a
-fenced test started): it chooses nothing, records nothing, sweeps nothing and puts its
-short directories in the outer test's short directory. pytest's header gets one
+fenced test, or a fixture under the run's environment, started): it chooses nothing,
+records nothing, sweeps nothing and puts its short directories in the outer test's short
+directory, or the outer run's. pytest's header gets one
 `moxi-dev temp:` line saying where the temp is and why, and one more for what a sweep
 removed. The durations file gets the choice as its `temp` entry.
 
 Each process of a run that isn't nested makes one short process dir at its configure,
 `mx-` and 6 characters under the short root, with its owner record beside it (see
-`moxi_dev.temp`), and removes it at its end, the record last. Outside a fence
-`short_root()` names it, so each test's short directory, and every `short_dir` a wider
-fixture makes, is made inside it. When the root is in memory, a test's `tmp_path` is
+`moxi_dev.temp`), and removes it at its end, the record last. The run's short directory is made inside it
+(The run), and every short directory the loop makes inside that; outside the loop
+`short_root()` names the process dir. When the root is in memory, a test's `tmp_path` is
 removed once its teardown ends unless a phase of the test failed, and the controller
 removes the whole basetemp at the run's end, failed tests' files and browser traces
 with it; the basetemp and each worker's are recorded so a later sweep can remove them
@@ -352,7 +432,12 @@ has a `gate` entry: the gauge, the line, the deadline, the gate's first sample a
 seconds it waited in all. It goes to the path in
 `MOXI_TEST_DURATIONS`, else to
 `moxi-dev/durations.json` in pytest's cache directory; with neither (the cache plugin
-off) nothing is written.
+off) nothing is written. While the run is live, its controller flushes each phase's
+node id, outcome, elapsed seconds and failure text beside that file in a partial JSONL
+report of its own, named for its process and run, so overlapping controllers never
+share one. A completed run removes only its own report and replaces the durations
+file with `durations.json`; a run ended at its bound leaves its partial report for
+the check's cutoff summary and CI artifact, which find it beside the durations file.
 
 Stacks. With `MOXI_TEST_STACKS=<dir>` and `MOXI_TEST_STACKS_AT=<time>` (seconds since
 the epoch) in the environment pytest starts with, each process of the run (under xdist
@@ -371,6 +456,13 @@ first process watches that process (`watch_parent`) and, once it has ended by an
 (a SIGKILL, a TerminateProcess), ends every process under it, SIGTERM and then SIGKILL,
 then on Linux and macOS its own process group, then itself.
 
+WMI. On Windows, each pytest process of a run (under xdist the controller and every
+worker) refuses `platform`'s WMI query for its whole life (`_refuse_wmi`), so `platform`
+answers from its own fallback. xdist's workers read `platform.platform()` as they start
+and the junit report reads `platform.node()`; CPython 3.12 asks WMI there on a thread of
+its own, and a query that outlasts its wait leaves that thread to close a handle it reads
+from the caller's gone stack frame (`moxi.paths.uname` says more), which killed workers.
+
 A seam with two implementations: `Seam` parametrizes a fixture over every
 implementation for the contract suites and gives the rest the default one.
 """
@@ -382,6 +474,8 @@ import dataclasses
 import hashlib
 import faulthandler
 import functools
+import inspect
+import io
 import ipaddress
 import json
 import math
@@ -392,11 +486,15 @@ import re
 import shutil
 import socket
 import sqlite3
+import subprocess
 import stat
 import sys
+import sysconfig
 import tempfile
 import threading
 import time
+import uuid
+import zipfile
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from enum import Enum
 from pathlib import Path, PurePath
@@ -404,8 +502,8 @@ from typing import Any, TypeVar
 
 import pytest
 from moxi import _harness_rows, modules, names, proc, writes
-from moxi.paths import (ANCHOR_HOME_ENV, REAL_PLACES_ENV, publish_real_places,
-                        register_fence)
+from moxi.paths import (ANCHOR_HOME_ENV, HOME_ENV, REAL_PLACES_ENV,
+                        publish_real_places, register_fence)
 
 from moxi_dev import scope, temp
 from moxi_dev.kit_names import CHANGED_ENV as CHANGED_ENV
@@ -429,6 +527,8 @@ from moxi_dev.kit_names import TIMED_JOB_ENV as TIMED_JOB_ENV
 from moxi_dev.kit_names import TIMED_LOCK_FD_ENV as TIMED_LOCK_FD_ENV
 from moxi_dev.kit_names import TIMED_LOCK_TOKEN_ENV as TIMED_LOCK_TOKEN_ENV
 from moxi_dev.kit_names import TIMED_SLACK_ENV as TIMED_SLACK_ENV
+from moxi_dev.kit_names import durations_journal as durations_journal
+from moxi_dev.kit_names import durations_journals as durations_journals
 from moxi_dev.kit_names import is_kept_moxi_name as is_kept_moxi_name
 from moxi_dev.temp import FENCED_ENV as FENCED_ENV
 from moxi_dev.temp import TEMP_ENV as TEMP_ENV
@@ -582,15 +682,40 @@ WINDOWS_HOMES = {
 #: On Windows, the system's variables carried into the fence unchanged, when set: what a
 #: process needs to start and load its libraries (`SYSTEMROOT` above all: sockets and
 #: OpenSSL need it), `PATHEXT` to find a program by its bare name, `COMSPEC` for a
-#: shell, and `USERNAME`, the only place `getpass.getuser` finds the user's name there.
+#: shell, `USERNAME`, the only place `getpass.getuser` finds the user's name there, and
+#: `PROGRAMDATA`, the machine's shared settings folder, without which Windows' own
+#: OpenSSH exits 255 at once. It is no user's folder, and Windows hands a program that
+#: folder whatever the variable says, so clearing it moved nothing.
 WINDOWS_KEPT_ENV = ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "OS",
-                    "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "USERNAME")
+                    "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "USERNAME",
+                    "PROGRAMDATA")
+
+#: The child keys that name a folder uv writes, each under the run's roots (module doc,
+#: The run).
+UV_DIRS_ENV = ("UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR", "UV_PYTHON_BIN_DIR", "UV_TOOL_DIR",
+               "UV_TOOL_BIN_DIR")
+#: The interpreter uv runs, and whether it may download another.
+UV_PYTHON_ENV = "UV_PYTHON"
+UV_DOWNLOADS_ENV = "UV_PYTHON_DOWNLOADS"
+#: Python's two byte-code variables: set non-empty, the first writes none; the second
+#: names the folder byte code goes to instead of beside its source.
+NO_BYTE_CODE_ENV = "PYTHONDONTWRITEBYTECODE"
+PYCACHE_PREFIX_ENV = "PYTHONPYCACHEPREFIX"
+#: Every child key, which the run's environment and each test's carry.
+CHILD_ENV = (*UV_DIRS_ENV, UV_PYTHON_ENV, UV_DOWNLOADS_ENV, NO_BYTE_CODE_ENV)
+#: Where Playwright finds its browsers, which the run's environment sets to the folder
+#: the started environment finds.
+BROWSERS_ENV = "PLAYWRIGHT_BROWSERS_PATH"
+
+#: The run's folders in its pytest temp root: its homes, uv's folders but the cache, the
+#: cache when the run has no xdist controller, and an isolated child's byte code.
+RUN_HOME = "run-home"
+RUN_UV = "run-uv"
+UV_CACHE = "uv-cache"
+PYCACHE = "pycache"
 
 #: A path of either flavour, kept as the caller's.
 _P = TypeVar("_P", bound=PurePath)
-
-#: What `uv_env` adds to the fenced environment, besides uv's two directories.
-_UV_NO_DOWNLOADS = {"UV_PYTHON_DOWNLOADS": "never"}
 
 _KEPT_PREFIXES = ("LC_",)
 _REAL_FSYNC = os.fsync
@@ -743,15 +868,44 @@ def _on_reach(event: str, args: tuple) -> str | None:
 _REACH_EVENTS = frozenset({"socket.connect", "socket.sendto", "socket.sendmsg"})
 
 
+def _on_start(env_at: int) -> Callable[[str, tuple], str | None]:
+    """A start by `os.exec*`, `os.spawn*` or `os.posix_spawn*`: its environment, at
+    `env_at` in the event's arguments, is judged as the seam judges one (`_refusal`), and
+    must also hold every child key. None inherits this process's."""
+    def check(event: str, args: tuple) -> str | None:
+        env = args[env_at] if len(args) > env_at else None
+        if env is None:
+            return None
+        try:
+            given = {os.fsdecode(key): os.fsdecode(value) for key, value in env.items()}
+        except (AttributeError, TypeError):
+            return None
+        lacks = [key for key in _RUN.child if not _holds(given, key)]
+        if lacks:
+            return f"a start whose environment lacks {', '.join(lacks)}"
+        return _refusal(given)
+    return check
+
+
+#: The starts the hook judges for the whole loop, not only a test's span.
+_START_HANDLERS: dict[str, Callable[[str, tuple], str | None]] = {
+    "os.exec": _on_start(2),
+    "os.spawn": _on_start(3),
+    "os.posix_spawn": _on_start(2),
+}
+
+
 def _audit(event: str, args: tuple) -> None:
-    if not _GUARD.active:
-        return
-    if event in writes.EVENTS:
-        handler = _on_write
-    elif event in _REACH_EVENTS:
-        handler = _on_reach
-    else:
-        return
+    handler = _START_HANDLERS.get(event) if _RUN.depth else None
+    if handler is None:
+        if not _GUARD.active:
+            return
+        if event in writes.EVENTS:
+            handler = _on_write
+        elif event in _REACH_EVENTS:
+            handler = _on_reach
+        else:
+            return
     if getattr(_LOCAL, "busy", False):
         return
     _LOCAL.busy = True
@@ -760,8 +914,14 @@ def _audit(event: str, args: tuple) -> None:
     finally:
         _LOCAL.busy = False
     if refusal:
+        _refuse(refusal)
+
+
+def _refuse(refusal: str) -> None:
+    """Record a refusal (while a test is fenced) and raise it."""
+    if _GUARD.active:
         _GUARD.breaches.append(refusal)
-        raise FenceError(f"the test fence refused {refusal}")
+    raise FenceError(f"the test fence refused {refusal}")
 
 
 def _install() -> None:
@@ -794,11 +954,12 @@ _SHORT: dict[str, str] = {}
 
 def short_root() -> str:
     """Where short directories go: inside the current test's short directory while a
-    test is fenced, else this process's short process dir (module doc, Temp files), else
-    the system temp directory."""
+    test is fenced, else inside the run's short directory while the test loop runs
+    (module doc, The run), else this process's short process dir (module doc, Temp
+    files), else the system temp directory."""
     if _GUARD.active and _GUARD.short:
         return _GUARD.short
-    return _SHORT.get("root") or tempfile.gettempdir()
+    return _RUN.short or _SHORT.get("root") or tempfile.gettempdir()
 
 
 #: The characters of a test's short directory's one-character name.
@@ -809,12 +970,14 @@ _SHORT_NAMES: list[str] = []
 
 
 def _make_test_short_dir(root: str) -> Path:
-    """Make the test's short directory, private, in `root`: `short_root()`, the process
-    dir, or in a nested run the outer test's short directory.
+    """Make a test's short directory, or the run's, private, in `root`: `short_root()`,
+    which is the run's short directory for a test's, and the process dir (or in a nested
+    run the outer test's short directory) for the run's.
 
-    Its name is one character, so a fenced test's short path is as short as a short dir
-    `mx-` and 8 characters made straight in the root: on macOS `/tmp/mx-<6>/<1>`, 16
-    bytes, and a module's sockets under it keep within macOS's 104-byte limit. The
+    Its name is one character, so a fenced test's short path is two bytes longer than a
+    short dir `mx-` and 8 characters made straight in the root: on macOS
+    `/tmp/mx-<6>/<1>/<1>`, 18 bytes, and a module's sockets under it keep within macOS's
+    104-byte limit. The
     names are given in shuffled turns of 36: no name repeats within a turn, and each
     turn is a fresh shuffle, so a name may come back as soon as the next turn starts.
     A name that exists is always passed over, so the directory is always new. When every
@@ -886,28 +1049,378 @@ def _fenced_env(source: Mapping[str, str], home: Path, runtime: Path, short: Pat
     return env
 
 
-def _uv_dirs(env: Mapping[str, str], home: str, *,
-             is_windows: bool | None = None) -> dict[str, str]:
-    """uv's cache and installed-Python directories, as uv finds them from `environ`;
-    `is_windows` is `WINDOWS` unless given."""
-    def given(key: str) -> str | None:
-        return env.get(key) or None
+# --- the run ---------------------------------------------------------------------------
 
-    if WINDOWS if is_windows is None else is_windows:
-        local = given("LOCALAPPDATA") or os.path.join(home, "AppData", "Local")
-        roaming = given("APPDATA") or os.path.join(home, "AppData", "Roaming")
-        cache = os.path.join(local, "uv", "cache")
-        # uv keeps its Pythons in <Roaming>\uv\python, unless its older folder
-        # <Roaming>\uv\data is there, which it goes on using.
-        legacy = os.path.join(roaming, "uv", "data")
-        pythons = os.path.join(legacy if os.path.exists(legacy)
-                               else os.path.join(roaming, "uv"), "python")
+class _Run:
+    """The run's state in this process (module doc, The run)."""
+
+    def __init__(self) -> None:
+        #: How many test loops run in this process: 1 in the loop that owns the run, more
+        #: in a loop that borrows it.
+        self.depth = 0
+        #: The environment pytest started with; inside a borrowing loop, the outer test's
+        #: when that loop started.
+        self.started: dict[str, str] | None = None
+        #: The child keys and their values.
+        self.child: dict[str, str] = {}
+        #: What every test's environment carries from the run's: the child keys and
+        #: Playwright's browsers folder.
+        self.carried: dict[str, str] = {}
+        #: The run's roots, by their real paths: its pytest temp root, its short
+        #: directory and its uv cache.
+        self.roots: tuple[str, ...] = ()
+        #: The run's short directory, which holds every short directory the loop makes.
+        self.short: str | None = None
+        #: Where an isolated Python child puts its byte code.
+        self.pycache: str | None = None
+        #: Whether the run opted into the real supervisor, where a child's homes and temp
+        #: directory may be the account's own.
+        self.real_supervisor = False
+
+
+_RUN = _Run()
+
+#: The key a controller hands its xdist workers the run's uv cache under.
+_UV_CACHE_KEY = "moxi_dev_uv_cache"
+
+#: The temp directory's variables a child is given when it lacks them: `tempfile` reads
+#: `TMPDIR`, then `TEMP` and `TMP`, on every system.
+_TEMP_KEYS = ("TMPDIR", "TEMP", "TMP")
+
+#: A module's home variable, which the fence moves.
+_MODULE_HOME = re.compile(r"MOXI_[A-Z0-9]+_HOME")
+
+#: `subprocess.Popen`'s own `__init__`, which the seam calls on.
+_POPEN_INIT = subprocess.Popen.__init__
+_POPEN_SIGNATURE = inspect.signature(_POPEN_INIT)
+
+
+def started_env() -> dict[str, str]:
+    """The environment pytest started with, before the run's or any test's fence: a
+    copy. Inside a pytest run inside a test (pytester's in-process run), the outer
+    test's environment when it started that run. Before the test loop (at collection)
+    it is this process's environment, which is still the started one."""
+    return dict(_RUN.started if _RUN.started is not None else os.environ)
+
+
+def _name(key: str) -> str:
+    """A variable's name as this system compares it: on Windows, in upper case."""
+    return key.upper() if WINDOWS else key
+
+
+def _value(env: Mapping[str, str], key: str) -> str | None:
+    """`key`'s value in `env`, on Windows in whatever case `env` spells it; None when
+    unset."""
+    value = env.get(key)
+    if value is not None or not WINDOWS:
+        return value
+    wanted = key.upper()
+    for name, value in env.items():
+        if name.upper() == wanted:
+            return value
+    return None
+
+
+def _holds(env: Mapping[str, str], key: str) -> bool:
+    return _value(env, key) is not None
+
+
+def _put(env: dict[str, str], key: str, value: str) -> None:
+    """Set `key` in `env`, dropping any other spelling of it on Windows."""
+    for name in [name for name in env if _name(name) == _name(key)]:
+        del env[name]
+    env[key] = value
+
+
+def _moved(key: str) -> bool:
+    """Whether the fence moves the variable `key`: a home, the runtime or temp directory,
+    `MOXI_HOME` or a module's home."""
+    name = _name(key)
+    return (name in HARNESS_HOMES or name in _TEMP_KEYS
+            or name in ("XDG_RUNTIME_DIR", HOME_ENV) or bool(_MODULE_HOME.fullmatch(name))
+            or (WINDOWS and name in WINDOWS_HOMES))
+
+
+def _in_roots(path: str) -> bool:
+    """Whether `path`, resolved, is one of the run's roots or inside one."""
+    roots = (*_RUN.roots, *_GUARD.roots, *_SHORT_DIRS)
+    real = os.path.realpath(path)
+    if WINDOWS:
+        return _under(ntpath.normcase(real), [ntpath.normcase(root) for root in roots])
+    return _under(real, roots)
+
+
+def _lax() -> bool:
+    """Whether a child's homes and temp directory may name the account's own: a run that
+    opted into the real supervisor, or a `live` test."""
+    return _RUN.real_supervisor or (_GUARD.active and not _GUARD.network)
+
+
+def _refusal(env: Mapping[str, str]) -> str | None:
+    """Why the fence refuses a child `env`, or None: a uv folder outside the run's roots,
+    byte code on with no prefix under them, or, outside the opt-in tiers, a variable the
+    fence moves set to a path that exists outside them (one that names nothing on disk,
+    such as `/nowhere`, passes)."""
+    for key in UV_DIRS_ENV:
+        value = _value(env, key)
+        if value and not _in_roots(value):
+            return f"a child's {key}={value}: outside the run's roots"
+    if not _value(env, NO_BYTE_CODE_ENV):
+        prefix = _value(env, PYCACHE_PREFIX_ENV)
+        if not (prefix and _in_roots(prefix)):
+            return (f"a child with byte code on and no {PYCACHE_PREFIX_ENV} under the "
+                    "run's roots")
+    if not _lax():
+        for key, value in env.items():
+            if value and _moved(key) and os.path.exists(value) and not _in_roots(value):
+                return f"a child's {key}={value}: outside the run's roots"
+    return None
+
+
+def _child_env(given: Mapping[Any, Any]) -> dict[str, str]:
+    """The environment the seam hands a child given `given`: each missing child key
+    added, a missing temp directory and home added, then judged (`_refusal`)."""
+    env = {os.fsdecode(key): os.fsdecode(value) for key, value in given.items()}
+    # This process's environment: the run's, or the test's inside a fence.
+    current_env = dict(os.environ)
+    for key, value in _RUN.child.items():
+        current = _value(env, key)
+        # An empty uv variable reads as unset to uv; an empty byte-code one turns it on.
+        if current is None or (not current and key != NO_BYTE_CODE_ENV):
+            _put(env, key, value)
+    for key in _TEMP_KEYS if WINDOWS else _TEMP_KEYS[:1]:
+        if not _holds(env, key) and current_env.get(key):
+            _put(env, key, current_env[key])
+    if WINDOWS:
+        own = _value(env, "USERPROFILE") or _value(env, "HOME")
+        for key, rel in WINDOWS_HOMES.items():
+            if not _holds(env, key):
+                value = ((own if rel == "." else ntpath.join(own, *rel.split("/")))
+                         if own else current_env.get(key))
+                if value:
+                    env[key] = value
+    if not _holds(env, "HOME") and current_env.get("HOME"):
+        env["HOME"] = current_env["HOME"]
+    refusal = _refusal(env)
+    if refusal:
+        _refuse(refusal)
+    return env
+
+
+def _is_python(program: str) -> bool:
+    """Whether `program` names a Python interpreter: the suite's own, or a file whose name
+    starts with `python`."""
+    if os.path.basename(program).lower().startswith("python"):
+        return True
+    suite = _suite_python()
+    return bool(suite) and os.path.realpath(program) == suite
+
+
+@functools.cache
+def _suite_python() -> str:
+    """The suite's interpreter, resolved once; empty when Python can't tell it."""
+    return os.path.realpath(sys.executable) if sys.executable else ""
+
+
+def _with_prefix(argv: Any) -> list[Any] | None:
+    """`argv` with `-X pycache_prefix=<the run's byte-code folder>` after the interpreter,
+    when it starts a Python interpreter isolated (`-I` or `-E` among its options) and
+    gives neither `-B` nor a prefix of its own; else None. A prefix of its own outside
+    the run's roots is refused."""
+    if isinstance(argv, (str, bytes)) or not _RUN.pycache:
+        return None
+    try:
+        items = list(argv)
+        words = [os.fsdecode(item) for item in items]
+    except TypeError:
+        return None
+    if not words or not _is_python(words[0]):
+        return None
+    isolated = no_byte_code = False
+    prefix = None
+    at = 1
+    while at < len(words):
+        word = words[at]
+        if word in ("-X", "-W", "--check-hash-based-pycs"):
+            option = words[at + 1] if at + 1 < len(words) else ""
+            if word == "-X" and option.startswith("pycache_prefix="):
+                prefix = option.partition("=")[2]
+            at += 2
+            continue
+        if word.startswith("-X"):
+            if word[2:].startswith("pycache_prefix="):
+                prefix = word.partition("=")[2]
+            at += 1
+            continue
+        if word.startswith("-W"):
+            at += 1
+            continue
+        if word in ("-", "--") or not word.startswith("-") or word.startswith("--"):
+            break
+        flags = word[1:]
+        for flag in flags:
+            if flag in "cm":
+                break
+            isolated = isolated or flag in "IE"
+            no_byte_code = no_byte_code or flag == "B"
+        if "c" in flags or "m" in flags:
+            break
+        at += 1
+    if prefix is not None:
+        if prefix and not _in_roots(prefix):
+            _refuse(f"a child's -X pycache_prefix={prefix}: outside the run's roots")
+        return None
+    if not isolated or no_byte_code:
+        return None
+    return [items[0], "-X", f"pycache_prefix={_RUN.pycache}", *items[1:]]
+
+
+@functools.wraps(_POPEN_INIT)
+def _seam_init(self: subprocess.Popen, *args: Any, **kwargs: Any) -> None:
+    """The seam over `subprocess.Popen`, in place for the whole test loop (module doc,
+    The run): a child given an environment gets what it lacks and is refused what points
+    outside; an isolated Python child gets a byte-code prefix under the run's roots."""
+    if _RUN.depth:
+        bound = _POPEN_SIGNATURE.bind(self, *args, **kwargs)
+        given = bound.arguments
+        if given.get("env") is not None:
+            given["env"] = _child_env(given["env"])
+        if not given.get("shell"):
+            argv = _with_prefix(given.get("args"))
+            if argv is not None:
+                given["args"] = argv
+        args, kwargs = bound.args[1:], bound.kwargs
+    _POPEN_INIT(self, *args, **kwargs)
+
+
+def _browsers_dir(env: Mapping[str, str]) -> str:
+    """The folder Playwright finds its browsers in under `env`: its own variable, else
+    its per-system default under the home."""
+    given = env.get(BROWSERS_ENV)
+    if given:
+        return given
+    home = env.get("HOME") or os.path.expanduser("~")
+    if WINDOWS:
+        base = env.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local")
+    elif sys.platform == "darwin":
+        base = os.path.join(home, "Library", "Caches")
     else:
-        cache = os.path.join(given("XDG_CACHE_HOME") or os.path.join(home, ".cache"), "uv")
-        pythons = os.path.join(given("XDG_DATA_HOME")
-                               or os.path.join(home, ".local", "share"), "uv", "python")
-    return {"UV_CACHE_DIR": given("UV_CACHE_DIR") or cache,
-            "UV_PYTHON_INSTALL_DIR": given("UV_PYTHON_INSTALL_DIR") or pythons}
+        base = env.get("XDG_CACHE_HOME") or os.path.join(home, ".cache")
+    return os.path.join(base, "ms-playwright")
+
+
+def _uv_cache(basetemp: Path) -> Path:
+    """The run's one uv cache in `basetemp`, made."""
+    cache = basetemp / UV_CACHE
+    cache.mkdir(exist_ok=True)
+    return cache
+
+
+def _run_kept(started: Mapping[str, str], inputs: Iterable[str]) -> dict[str, str]:
+    """The `MOXI_` names in `started` that the run-level clear keeps and the fence doesn't
+    move: the kit's own, the start mark, the run's tag, the core's descriptors and the
+    run's inputs. A home the clear keeps (`MOXI_HOME`, a module's) is the fence's to
+    point."""
+    cleared = set(cleared_names(started, inputs))
+    return {key: value for key, value in started.items()
+            if _name(key).startswith(MOXI_ENV_PREFIX) and key not in cleared
+            and not _moved(key) and KEPT_LOCATOR.fullmatch(_name(key)) is None}
+
+
+def _put_env(env: Mapping[str, str]) -> None:
+    """Make this process's environment exactly `env`."""
+    os.environ.clear()
+    os.environ.update(env)
+
+
+@contextlib.contextmanager
+def _owned(config: pytest.Config) -> Iterator[None]:
+    """The run, for the loop that owns it: the run's environment in place, the seam on,
+    and at the end the started environment back and the run's short directory gone."""
+    factory = getattr(config, "_tmp_path_factory", None)
+    if factory is None:                 # pytest's tmp_path plugin is off: no run
+        yield
+        return
+    basetemp = _spelled_long(Path(os.path.realpath(factory.getbasetemp())))
+    started = dict(os.environ)
+    tempdir = tempfile.tempdir
+    short = _spelled_long(_make_test_short_dir(short_root()))
+    try:
+        home = basetemp / RUN_HOME
+        home.mkdir(exist_ok=True)
+        home = _spelled_long(home)
+        runtime = short / "run"
+        runtime.mkdir(mode=0o700)
+        workerinput = getattr(config, "workerinput", None) or {}
+        cache = Path(workerinput.get(_UV_CACHE_KEY) or _uv_cache(basetemp))
+        uv_dir, pycache = basetemp / RUN_UV, basetemp / PYCACHE
+        pycache.mkdir(exist_ok=True)
+        child = {"UV_CACHE_DIR": str(cache),
+                 "UV_PYTHON_INSTALL_DIR": str(uv_dir / "python"),
+                 "UV_PYTHON_BIN_DIR": str(uv_dir / "python-bin"),
+                 "UV_TOOL_DIR": str(uv_dir / "tools"),
+                 "UV_TOOL_BIN_DIR": str(uv_dir / "tool-bin"),
+                 UV_PYTHON_ENV: sys.executable, UV_DOWNLOADS_ENV: "never",
+                 NO_BYTE_CODE_ENV: "1"}
+        env = _fenced_env(started, home, runtime, short, _SESSION.get("modules") or _modules())
+        env.update(_run_kept(started, run_inputs(config.pluginmanager.get_plugins())))
+        run_temp = str(short)
+        if _inside_marked_work(started):
+            name = "TEMP" if WINDOWS else "TMPDIR"
+            run_temp = started.get(name) or (started.get("TMP") if WINDOWS else None) \
+                or run_temp
+            for key in _TEMP_KEYS if WINDOWS else _TEMP_KEYS[:1]:
+                if started.get(key):
+                    env[key] = started[key]
+        else:
+            env["TMPDIR"] = run_temp
+        env[FENCED_ENV] = str(short)
+        _RUN.carried = {**child, BROWSERS_ENV: _browsers_dir(started)}
+        env.update(_RUN.carried)
+        _RUN.started, _RUN.child, _RUN.short = started, child, str(short)
+        _RUN.roots = tuple(dict.fromkeys(os.path.realpath(path)
+                                         for path in (basetemp, short, cache, run_temp)))
+        _RUN.pycache = str(pycache)
+        _RUN.real_supervisor = started.get(REAL_SUPERVISOR_ENV) == "1"
+        _put_env(env)
+        tempfile.tempdir = run_temp
+        subprocess.Popen.__init__ = _seam_init          # type: ignore[method-assign]
+        _RUN.depth = 1
+        yield
+    finally:
+        _RUN.depth = 0
+        subprocess.Popen.__init__ = _POPEN_INIT         # type: ignore[method-assign]
+        _put_env(started)
+        tempfile.tempdir = tempdir
+        _RUN.__init__()
+        shutil.rmtree(short, ignore_errors=True)
+
+
+@contextlib.contextmanager
+def _borrowed() -> Iterator[None]:
+    """The run, for a loop inside the loop that owns it (pytester's in-process run): the
+    kit's state saved and put back at the end; nothing made and nothing removed."""
+    saved = (_GUARD.save(), _RUN.started, dict(os.environ), tempfile.tempdir)
+    _RUN.started = dict(os.environ)
+    _RUN.depth += 1
+    try:
+        yield
+    finally:
+        _RUN.depth -= 1
+        guard, _RUN.started, env, tempfile.tempdir = saved
+        _GUARD.restore(guard)
+        if dict(os.environ) != env:
+            _put_env(env)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtestloop(session: pytest.Session) -> Iterator[None]:
+    """Put the run in place for the test loop (module doc, The run). xdist's controller
+    runs no test, so it puts nothing in place."""
+    if session.config.pluginmanager.has_plugin("dsession"):
+        return (yield)
+    with _borrowed() if _RUN.depth else _owned(session.config):
+        return (yield)
 
 
 def _quiet_fsync(fd: Any) -> None:
@@ -929,6 +1442,24 @@ def _quiet_ports(monkeypatch: pytest.MonkeyPatch) -> None:
         return
     if hasattr(_plan, "answers"):
         monkeypatch.setattr(_plan, "answers", _nothing_answers)
+
+
+def _refuse_wmi() -> None:
+    """Have `platform` make no WMI query in this process from now on (module doc, WMI):
+    its query refuses, as it does where Python has no `_wmi`. `platform.platform()` and
+    `win32_ver()` ask again on every call, so `moxi.paths.uname`'s fill alone can't keep
+    them from it."""
+    if not WINDOWS:
+        return
+    import platform
+
+    if getattr(platform, "_wmi_query", None) is None:
+        return
+
+    def refused(*_args: object) -> object:
+        raise OSError("not supported: the test kit refuses WMI queries")
+
+    platform._wmi_query = refused
 
 
 def run_inputs(plugins: Iterable[object]) -> frozenset[str]:
@@ -978,9 +1509,12 @@ def cleared_names(env: Mapping[str, str], inputs: Iterable[str] = (), *,
 
 def clear_run_env(config: pytest.Config) -> list[str]:
     """Remove from this process's environment every name `cleared_names` gives, keeping
-    the inputs the plugins pytest has registered declare; the names removed."""
+    the inputs the plugins pytest has registered declare; the names removed. In a run
+    inside a run's loop (pytester's in-process run) a home the outer fence points is
+    the fence's, not a session's, and stays."""
     inputs = run_inputs(config.pluginmanager.get_plugins())
-    names = cleared_names(os.environ, inputs)
+    names = [name for name in cleared_names(os.environ, inputs)
+             if not (_RUN.depth and _moved(name))]
     for name in names:
         del os.environ[name]
     return names
@@ -1002,8 +1536,9 @@ def pytest_configure(config: pytest.Config) -> None:
     # Then every fixture, worker and child this run starts inherits the cleared
     # environment, and the run's name. A worker keeps its controller's.
     clear_run_env(config)
-    if not hasattr(config, "workerinput"):
+    if not hasattr(config, "workerinput") and not _RUN.depth:
         name_run()
+    _refuse_wmi()
     for name, line in MARKERS.items():
         config.addinivalue_line("markers", f"{name}: {line}")
     config.addinivalue_line("markers", f"{LIFTED}: set by the kit on a tier test this "
@@ -1026,7 +1561,6 @@ def pytest_configure(config: pytest.Config) -> None:
     _SESSION.setdefault("live", os.environ.get(LIVE_ENV) == "1")
     _SESSION.setdefault("timed_slack", _timed_slack(os.environ))
     _SESSION.setdefault("modules", _modules())
-    _SESSION.setdefault("uv", _uv_dirs(os.environ, os.path.expanduser("~")))
     arm_stacks(os.environ)
     if not hasattr(config, "workerinput"):
         watch_parent(os.environ)
@@ -1440,13 +1974,26 @@ class _ShardCount:
 # --- durations -------------------------------------------------------------------------
 
 class _Durations:
-    """Collects each test's seconds by phase and writes `durations.json` at the end."""
+    """Collect phase durations and keep an incremental report until the final file."""
 
     def __init__(self, config: pytest.Config) -> None:
         self.config = config
         self.tests: dict[str, dict[str, Any]] = {}
         self.held: set[str] = set()
+        self.journal: Any = None
+        self.journal_path: Path | None = None
         self.selected: int | None = None
+
+    def pytest_sessionstart(self, session: pytest.Session) -> None:
+        """Start the controller's journal before a test can report."""
+        path = self.path()
+        if path is None or hasattr(self.config, "workerinput"):
+            return
+        run = f"{os.getpid()}-{uuid.uuid4().hex[:12]}"
+        journal = durations_journal(path, run=run)
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        self.journal_path = journal
+        self.journal = journal.open("w", encoding="utf-8", newline="\n")
 
     @pytest.hookimpl(optionalhook=True)
     def pytest_testnodedown(self, node: Any, error: Any) -> None:
@@ -1475,6 +2022,13 @@ class _Durations:
             # A teardown that failed fails the test, whatever its window read.
             entry["timed"] = {**entry["timed"], "outcome": "failed",
                               "failure": entry["timed"]["failure"] or report.longreprtext}
+        if self.journal is not None:
+            record = {"nodeid": report.nodeid, "phase": report.when,
+                      "outcome": report.outcome,
+                      "elapsed_s": round(report.duration, 6),
+                      "failure": report.longreprtext if report.failed else ""}
+            self.journal.write(json.dumps(record, sort_keys=True) + "\n")
+            self.journal.flush()
 
     def path(self) -> Path | None:
         given = os.environ.get(DURATIONS_ENV)
@@ -1484,9 +2038,14 @@ class _Durations:
         return cache.mkdir("moxi-dev") / "durations.json" if cache is not None else None
 
     def pytest_sessionfinish(self, session: pytest.Session) -> None:
+        if hasattr(self.config, "workerinput"):
+            return
         path = self.path()
         if path is None:
             return
+        if self.journal is not None:
+            self.journal.close()
+            self.journal = None
         path.parent.mkdir(parents=True, exist_ok=True)
         part = path.with_name(path.name + ".part")
         body: dict[str, Any] = {"format": 1, "tests": self.tests}
@@ -1507,6 +2066,9 @@ class _Durations:
         part.write_text(json.dumps(body, indent=1, sort_keys=True) + "\n",
                         encoding="utf-8")
         os.replace(part, path)
+        if self.journal_path is not None:
+            self.journal_path.unlink(missing_ok=True)
+            self.journal_path = None
 
 
 # --- temp files ------------------------------------------------------------------------
@@ -1670,11 +2232,13 @@ class _TempRun:
         self.process_dir: temp.Held | None = None
         self.browser_dir: temp.Held | None = None
         self.basetemp: temp.Held | None = None
+        self.started_env: dict[str, str] = {}
 
     @classmethod
     def start(cls, config: pytest.Config) -> _TempRun:
         """Choose (a top-level controller), take the controller's choice (a worker) or
         leave it all to the outer run (a nested run); then make the process dir."""
+        started_env = dict(os.environ)
         workerinput = getattr(config, "workerinput", None)
         swept = None
         if workerinput is not None:
@@ -1696,6 +2260,7 @@ class _TempRun:
                 raise pytest.UsageError(str(exc)) from exc
             temp.put_root(choice, os.environ)
         run = cls(config, choice, swept)
+        run.started_env = started_env
         if not choice.is_nested:
             run.process_dir = temp.make_process_dir(choice.short_root)
             _SHORT["root"] = str(run.process_dir.path)
@@ -1705,8 +2270,13 @@ class _TempRun:
 
     @pytest.hookimpl(optionalhook=True)
     def pytest_configure_node(self, node: Any) -> None:
-        """An xdist worker starts: hand it the whole choice."""
+        """An xdist worker starts: hand it the whole choice, and the run's one uv cache,
+        which this controller makes in its own temp root (module doc, The run)."""
         node.workerinput[_TEMP_KEY] = self.choice.as_dict()
+        factory = getattr(self.config, "_tmp_path_factory", None)
+        if factory is not None:
+            basetemp = _spelled_long(Path(os.path.realpath(factory.getbasetemp())))
+            node.workerinput[_UV_CACHE_KEY] = str(_uv_cache(basetemp))
 
     @pytest.hookimpl(tryfirst=True)
     def pytest_sessionstart(self, session: pytest.Session) -> None:
@@ -1733,10 +2303,14 @@ class _TempRun:
         """The owned directory Playwright's driver inherits from this process."""
         if self.choice.mode != temp.RAM:
             assert self.process_dir is not None
-            return self.process_dir.path
-        if self.browser_dir is None:
-            self.browser_dir = temp.make_process_dir(temp.disk_short_root())
-        return self.browser_dir.path
+            path = self.process_dir.path
+        else:
+            if self.browser_dir is None:
+                self.browser_dir = temp.make_process_dir(temp.disk_short_root())
+            path = self.browser_dir.path
+        browser_root = os.path.realpath(path)
+        _RUN.roots = tuple(dict.fromkeys((*_RUN.roots, browser_root)))
+        return path
 
     @pytest.hookimpl(wrapper=True)
     def pytest_fixture_setup(self, fixturedef: Any,
@@ -1747,7 +2321,7 @@ class _TempRun:
         marked remote run keeps the browser temp and removes it with the run.
         """
         if self.choice.is_nested or fixturedef.argname != "ui_browser" \
-                or _inside_marked_work(os.environ):
+                or _inside_marked_work(self.started_env):
             return (yield)
         tempfile.gettempdir()          # fill the process's cache before the environment moves
         before_temp = os.environ.get("TEMP") if WINDOWS else None
@@ -2364,6 +2938,7 @@ def _moxi_dev_fence(request: pytest.FixtureRequest, tmp_path: Path,
     env = _fenced_env(os.environ, home, runtime, short,
                       _SESSION.get("modules") or _modules())
     env["TMPDIR"] = env[FENCED_ENV] = str(short)
+    env.update(_RUN.carried)
     patcher = pytest.MonkeyPatch()
     roots: list[str] = []
     try:
@@ -2409,10 +2984,10 @@ def fence(_moxi_dev_fence: Fence) -> Fence:
 
 @pytest.fixture
 def uv_env(_moxi_dev_fence: Fence) -> dict[str, str]:
-    """An environment for a child process that runs uv (module doc): the fenced one, with
-    uv's real cache and installed Pythons and no Python downloads. Pass it as the child's
-    `env`; this process's own environment is left as the fence made it."""
-    return {**os.environ, **_SESSION["uv"], **_UV_NO_DOWNLOADS}
+    """An environment for a child process that runs uv: the fenced one, a copy, which
+    holds the child keys (module doc, The run): uv's folders under the run's roots, the
+    run's one uv cache, the suite's Python and no Python downloads."""
+    return {**os.environ, **_RUN.child}
 
 
 # --- the terminal record ---------------------------------------------------------------
@@ -2575,28 +3150,29 @@ def console_script(script_dir: str | os.PathLike[str], name: str,
 
     It has the name this system finds a console script by, so `moxi.paths.script(name)`
     finds it when the scripts directory is `script_dir`, and so does a PATH lookup
-    (`shutil.which`) when `script_dir` is on PATH; and it runs. On POSIX it is `name`, a
-    `/bin/sh` script with mode 0o755. On Windows it is `name.cmd`, a batch file: an
-    installer writes `name.exe`, which a test can't write as text, and `.cmd` is on every
-    `PATHEXT`. A test that needs the path uses the one returned, never `script_dir / name`.
+    (`shutil.which`, or a start by bare name) when `script_dir` is on PATH; and it runs.
+    On POSIX it is `name`, a `/bin/sh` script with mode 0o755. On Windows it is
+    `name.exe`, the launcher uv writes for a console script, copied from this
+    environment's own scripts folder, with its script and its Python replaced. A test
+    that needs the path uses the one returned, never `script_dir / name`.
 
     With no `source` it does nothing and exits 0. With `source`, Python code, it runs
-    that code under this interpreter, with the stand-in's arguments in `sys.argv[1:]`,
-    and exits with its status. On Windows the arguments pass through `cmd.exe`, so one
-    holding `&`, `|`, `^`, `%`, `<` or `>` doesn't arrive as written.
+    that code under this interpreter, with the stand-in's arguments in `sys.argv[1:]`
+    exactly as the program that started it passed them, and exits with its status.
+    `os.getpid()` in that code is the pid of the process that was started: on Windows
+    the launcher runs Python as a child, so the stand-in reads its launcher's pid and
+    answers that. `__file__` in that code is the stand-in's own path on every system
+    (on Windows Python reads the code from a zip inside the `.exe`), so a stand-in can
+    keep its files beside itself. On every system the code runs after a few lines of the
+    stand-in's own, so it can't begin with `from __future__ import ...` (a SyntaxError)
+    and a string it begins with is no module docstring.
     """
-    python = sys.executable
     if WINDOWS:
-        if source is not None and "%" in python:
-            raise ValueError(f"can't quote {python!r} for cmd.exe")
-        path = Path(script_dir, f"{name}.cmd")
-        # `-x` makes Python skip the first line, the one cmd.exe runs; `call` reads
-        # Python's exit status after it ran, not when cmd.exe read the line.
-        head = ("@exit /b 0" if source is None
-                else f'@"{python}" -x "%~f0" %* & call exit /b %%errorlevel%%')
-        path.write_bytes(f"{head}\r\n{source or ''}".replace("\r\n", "\n")
-                         .replace("\n", "\r\n").encode())
+        path = Path(script_dir, f"{name}.exe")
+        script = "" if source is None else _STAND_IN_PID.format(exe=path.name) + source
+        _write_launcher(path, sys.executable, script)
         return path
+    python = sys.executable
     path = Path(script_dir, name)
     if source is None:
         path.write_text("#!/bin/sh\n")
@@ -2607,6 +3183,174 @@ def console_script(script_dir: str | os.PathLike[str], name: str,
         path.write_text(f"#!/bin/sh\n\"exec\" '{python}' \"$0\" \"$@\"\n{source}")
     path.chmod(0o755)
     return path
+
+
+# The head of a Windows stand-in's script. Python runs it as `__main__.py` in the zip
+# inside the `.exe`, so `__file__` is set to the `.exe` itself. The launcher starts Python
+# as its child (and a venv's python.exe starts the base interpreter as one more), so the
+# script's own pid is not the one the product started: it walks up its parents to the
+# nearest process with the stand-in's file name and makes `os.getpid` answer that pid.
+_STAND_IN_PID = """\
+__file__ = __import__("os").path.dirname(__file__)
+def _stand_in_pid(exe):
+    import ctypes, os
+    from ctypes import wintypes
+    class Entry(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("usage", wintypes.DWORD),
+                    ("pid", wintypes.DWORD), ("heap", ctypes.c_size_t),
+                    ("module", wintypes.DWORD), ("threads", wintypes.DWORD),
+                    ("parent", wintypes.DWORD), ("priority", ctypes.c_long),
+                    ("flags", wintypes.DWORD), ("exe", ctypes.c_wchar * 260)]
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(Entry)]
+    kernel.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(Entry)]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    snap = kernel.CreateToolhelp32Snapshot(2, 0)
+    if snap in (None, wintypes.HANDLE(-1).value):
+        return None
+    seen = {{}}
+    try:
+        entry = Entry(size=ctypes.sizeof(Entry))
+        more = kernel.Process32FirstW(snap, ctypes.byref(entry))
+        while more:
+            seen[entry.pid] = (entry.parent, entry.exe.lower())
+            more = kernel.Process32NextW(snap, ctypes.byref(entry))
+    finally:
+        kernel.CloseHandle(snap)
+    pid = os.getpid()
+    for _ in range(4):
+        pid = seen.get(pid, (None, ""))[0]
+        if pid is None:
+            return None
+        if seen.get(pid, (None, ""))[1] == exe:
+            return pid
+    return None
+_pid = _stand_in_pid({exe!r}.lower())
+if _pid is not None:
+    import os as _os
+    _os.getpid = lambda: _pid
+del _stand_in_pid
+"""
+
+# The resources a uv console-script launcher reads (all RT_RCDATA): its kind (1 runs the
+# zip in its own file as a script), the Python it starts, and that zip.
+_LAUNCHER_KIND = "UV_TRAMPOLINE_KIND"
+_LAUNCHER_PYTHON = "UV_PYTHON_PATH"
+_LAUNCHER_SCRIPT = "UV_SCRIPT_DATA"
+_RT_RCDATA = 10
+
+
+def _write_launcher(path: Path, python: str, script: str) -> None:
+    """Write a uv launcher to `path` that runs `script` under `python`.
+
+    It starts from a copy of a launcher in this environment's scripts folder and replaces
+    the resources it reads. The launcher starts `python` on its own file, which Python
+    reads as a zip holding `__main__.py`, and hands it the command line as it got it."""
+    import ctypes
+    from ctypes import wintypes
+
+    template, language = _launcher_template()
+    shutil.copyfile(template, path)
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w", zipfile.ZIP_STORED) as archive:
+        archive.writestr("__main__.py", script)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.BeginUpdateResourceW.restype = wintypes.HANDLE
+    kernel.BeginUpdateResourceW.argtypes = [wintypes.LPCWSTR, wintypes.BOOL]
+    kernel.UpdateResourceW.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.LPCWSTR,
+                                       wintypes.WORD, ctypes.c_char_p, wintypes.DWORD]
+    kernel.EndUpdateResourceW.argtypes = [wintypes.HANDLE, wintypes.BOOL]
+    delete_others = False
+    update = kernel.BeginUpdateResourceW(str(path), delete_others)
+    if not update:
+        raise ctypes.WinError(ctypes.get_last_error())
+    ok = True
+    for resource, value in ((_LAUNCHER_PYTHON, os.fsencode(python)),
+                            (_LAUNCHER_SCRIPT, data.getvalue())):
+        ok = ok and bool(kernel.UpdateResourceW(update, _RT_RCDATA, resource, language,
+                                                value, len(value)))
+    error = ctypes.get_last_error()
+    if not kernel.EndUpdateResourceW(update, not ok) or not ok:
+        raise ctypes.WinError(error or ctypes.get_last_error())
+    # Python finds the script as the last zip in the file; the update leaves the old one
+    # in a later section, so the zip goes at the end as well, where the loader reads
+    # nothing.
+    with open(path, "ab") as exe_fh:
+        exe_fh.write(data.getvalue())
+
+
+@functools.cache
+def _launcher_template() -> tuple[Path, int]:
+    """A uv console-script launcher in this environment's scripts folder (moxi-dev's own
+    first) and the language its script resource is stored under."""
+    import ctypes
+    from ctypes import wintypes
+
+    scripts = Path(sysconfig.get_path("scripts"))
+    found = sorted(scripts.glob("*.exe"), key=lambda p: p.name.lower() != "moxi-dev.exe")
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.LoadLibraryExW.restype = wintypes.HMODULE
+    kernel.LoadLibraryExW.argtypes = [wintypes.LPCWSTR, wintypes.HANDLE, wintypes.DWORD]
+    kernel.FreeLibrary.argtypes = [wintypes.HMODULE]
+    kernel.FindResourceW.restype = ctypes.c_void_p
+    kernel.FindResourceW.argtypes = [wintypes.HMODULE, wintypes.LPCWSTR, ctypes.c_void_p]
+    kernel.LoadResource.restype = ctypes.c_void_p
+    kernel.LoadResource.argtypes = [wintypes.HMODULE, ctypes.c_void_p]
+    kernel.LockResource.restype = ctypes.c_void_p
+    kernel.LockResource.argtypes = [ctypes.c_void_p]
+    kernel.SizeofResource.restype = wintypes.DWORD
+    kernel.SizeofResource.argtypes = [wintypes.HMODULE, ctypes.c_void_p]
+    languages = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HMODULE, ctypes.c_void_p,
+                                   ctypes.c_void_p, wintypes.WORD, ctypes.c_void_p)
+    kernel.EnumResourceLanguagesW.argtypes = [wintypes.HMODULE, ctypes.c_void_p,
+                                              wintypes.LPCWSTR, languages, ctypes.c_void_p]
+    for exe in found:
+        # As data only: nothing in the file runs.
+        module = kernel.LoadLibraryExW(str(exe), None, 0x2 | 0x20)
+        if not module:
+            continue
+        try:
+            kind = kernel.FindResourceW(module, _LAUNCHER_KIND, _RT_RCDATA)
+            if not kind or kernel.SizeofResource(module, kind) != 1:
+                continue
+            if ctypes.string_at(kernel.LockResource(kernel.LoadResource(module, kind)),
+                                1) != b"\x01":
+                continue
+            seen: list[int] = []
+
+            def note(_module: int, _type: int, _name: int, language: int,
+                     _param: int) -> bool:
+                seen.append(language)
+                return True
+
+            kernel.EnumResourceLanguagesW(module, _RT_RCDATA, _LAUNCHER_SCRIPT,
+                                          languages(note), None)
+            if seen:
+                return exe, seen[0]
+        finally:
+            kernel.FreeLibrary(module)
+    raise RuntimeError(f"no uv console-script launcher in {scripts} to copy for a "
+                       "stand-in; install this environment with uv")
+
+
+def toml_string(value: str | os.PathLike[str]) -> str:
+    """`value`, a path or any text, as a TOML basic string, quotes included, that reads
+    back as `value`. A test that writes a path into TOML writes it through this: a path
+    put between quotes as it is breaks on Windows, where its backslashes read as escapes
+    (C:\\Users holds the escape \\U), so the file doesn't parse or names another path."""
+    text = os.fspath(value)
+    out = ['"']
+    for char in text:
+        if char in ('"', "\\"):
+            out.append("\\" + char)
+        elif char == "\t" or (" " <= char and char != "\x7f"):
+            out.append(char)
+        else:
+            out.append(f"\\u{ord(char):04X}")
+    out.append('"')
+    return "".join(out)
 
 
 def write_sqlite(path: str | os.PathLike[str], schema: str = "",
@@ -2889,19 +3633,23 @@ def assert_no_raw_times(text: str, clock: str) -> None:
                                  f"{text!r}")
 
 
-__all__ = ["ANCHOR_HOME_ENV", "CHANGED_ENV", "DURATIONS_ENV", "FINDING_ENV",
-           "GATE_CHAIN_S", "GATE_RESAMPLE_S", "GATE_SAMPLE_S", "GAUGES", "Fence",
-           "FenceError", "Gauge", "GaugeReading", "HARNESS_HOMES", "IDLE_ENV", "Idle",
-           "KEPT_ENV", "LEAVE_OUT_ENV", "LIFTED", "LIVE_ENV", "MARKERS", "NOT_MEASURED",
-           "PARENT_GRACE_S", "PARENT_PID_ENV", "PARENT_POLL_S", "PROC_STAT",
-           "PROC_WAIT_S", "REAL_SUPERVISOR_ENV", "RECORD_FORMAT", "RUN_PID_ENV",
-           "SELECTION_ENV", "SHARD_ENV", "SHUTDOWN_POLL", "STACKS_AT_ENV", "STACKS_ENV",
-           "Seam", "Selection", "TIERS", "TIERS_ENV",
-           "TIMED", "TIMED_CLOCKS", "TIMED_ENV", "TIMED_LOCK_FD_ENV", "TIMED_SLACK_ENV",
-           "WINDOWS_HOMES", "WINDOWS_KEPT_ENV", "FAR_ZONES", "arm_stacks",
-           "assert_no_raw_times", "change_time_settings", "console_script", "far_clock",
-           "far_zone", "fence", "findings_of", "idle", "move_wall_clock", "param_id",
-           "pin_machine_time", "selection", "served", "short_dir", "stat_counts",
-           "terminal_record", "timed_reading", "timed_slack", "time_settings",
-           "touches_match", "uv_env", "wait_for", "watch_parent",
+__all__ = ["ANCHOR_HOME_ENV", "BROWSERS_ENV", "CHANGED_ENV", "CHILD_ENV", "DURATIONS_ENV",
+           "FAR_ZONES", "FINDING_ENV", "Fence", "FenceError", "GATE_CHAIN_S",
+           "GATE_RESAMPLE_S", "GATE_SAMPLE_S", "GAUGES", "Gauge", "GaugeReading",
+           "HARNESS_HOMES", "IDLE_ENV", "Idle", "KEPT_ENV", "LEAVE_OUT_ENV", "LIFTED",
+           "LIVE_ENV", "MARKERS", "NOT_MEASURED", "NO_BYTE_CODE_ENV", "PARENT_GRACE_S",
+           "PARENT_PID_ENV", "PARENT_POLL_S", "PROC_STAT", "PROC_WAIT_S",
+           "PYCACHE_PREFIX_ENV", "REAL_SUPERVISOR_ENV", "RECORD_FORMAT", "RUN_PID_ENV",
+           "SELECTION_ENV", "SHARD_ENV",
+           "SHUTDOWN_POLL", "STACKS_AT_ENV", "STACKS_ENV", "Seam", "Selection", "TIERS",
+           "TIERS_ENV", "TIMED", "TIMED_CLOCKS", "TIMED_ENV", "TIMED_LOCK_FD_ENV",
+           "TIMED_SLACK_ENV", "UV_DIRS_ENV", "UV_DOWNLOADS_ENV", "UV_PYTHON_ENV",
+           "WINDOWS_HOMES", "WINDOWS_KEPT_ENV", "arm_stacks", "assert_no_raw_times",
+           "change_time_settings", "console_script", "durations_journal",
+           "durations_journals", "far_clock",
+           "far_zone", "fence",
+           "findings_of", "idle", "move_wall_clock", "param_id", "pin_machine_time",
+           "selection", "served", "short_dir", "started_env", "stat_counts",
+           "terminal_record", "time_settings", "timed_reading", "timed_slack",
+           "toml_string", "touches_match", "uv_env", "wait_for", "watch_parent",
            "write_sqlite"]

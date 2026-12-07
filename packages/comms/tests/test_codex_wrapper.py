@@ -15,10 +15,11 @@ import os
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import wait_until
+from conftest import LAUNCHES, wait_until
 
 import bind_kit
 from moxi import exit as moxi_exit
@@ -28,7 +29,7 @@ from moxi_comms.adapters.codex_roster import record_write_root
 from moxi_comms.adapters.codex_wrapper import Refused, build_parser, plan
 from moxi_comms.claimhold import CLAIM_SOCKET_ENV
 from moxi_comms.context import CONTEXT_BLOCK
-from moxi_dev.testing import PROC_WAIT_S
+from moxi_dev.testing import PROC_WAIT_S, toml_string
 
 NAME = "coder"
 
@@ -140,7 +141,7 @@ def test_a_roster_launch_is_the_rows_flags_with_no_window(tmp_path, monkeypatch)
     work = tmp_path / "work"
     work.mkdir()
     config = tmp_path / "roster.toml"
-    config.write_text(f'[codex.agents."planner@proj-a"]\ncwd = "{work}"\n'
+    config.write_text(f'[codex.agents."planner@proj-a"]\ncwd = {toml_string(work)}\n'
                       'network_access = false\nmodel = "gpt-sample"\n'
                       'directors = ["lead"]\n')
     launch = plan(args("planner@proj-a", "--config", str(config)))
@@ -194,10 +195,10 @@ def test_the_dry_run_prints_the_host_line_and_starts_nothing(tmp_path, capsys,
     assert code == 0, out
     (line,) = [ln for ln in out.splitlines() if ln.startswith("  launch     ")]
     words = line.split()[1:]
-    assert words[0].endswith("moxi-turns-codex-host")
+    assert Path(words[0]).stem == "moxi-turns-codex-host"
     assert words[1:3] == ["--cwd", str(tmp_path)]
     assert words[-2] == "--instructions-file"
-    assert words[-1].endswith("/instructions.md")
+    assert Path(words[-1]).name == "instructions.md"
     assert "identity   coder" in out and "approvals never by turns" in out
     assert not codex_wrapper.sessions_dir().exists() or not any(
         codex_wrapper.sessions_dir().iterdir())
@@ -293,6 +294,7 @@ def run_wrapper(fake_host, *argv, env=None):
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
 
+@LAUNCHES
 def test_the_launch_binds_then_execs_the_host_which_keeps_the_pid(
         rig, fake_host, tmp_path):
     proc = run_wrapper(fake_host, "--name", NAME, "--scope", "proj-a", "--no-window")
@@ -329,6 +331,7 @@ def test_the_launch_binds_then_execs_the_host_which_keeps_the_pid(
                       PROC_WAIT_S)
 
 
+@LAUNCHES
 def test_a_launch_told_to_resume_binds_the_name_to_that_thread(rig, fake_host):
     """The host gets `--resume`, and the adapter bound the name to the thread before the
     host started, as a resume and not a new session. A host that ends before its
@@ -354,6 +357,7 @@ def test_a_launch_told_to_resume_binds_the_name_to_that_thread(rig, fake_host):
     assert wait_until(lambda: "coder@proj-a" not in rig.daemon.bindings, PROC_WAIT_S)
 
 
+@LAUNCHES
 def test_a_held_name_is_refused_before_the_host_starts(rig, fake_host):
     rig.shim(name="taken")
     proc = run_wrapper(fake_host, "--name", "taken", "--no-window")
@@ -363,6 +367,7 @@ def test_a_held_name_is_refused_before_the_host_starts(rig, fake_host):
     assert not fake_host.out.exists(), "the host never started"
 
 
+@LAUNCHES
 def test_a_reserved_name_reads_reserved_and_is_refused_before_the_host_starts(
         rig, fake_host):
     reserved.reconcile(declared={"launcher": ["console"]}, chain=secrets.from_config())
@@ -376,6 +381,7 @@ def test_a_reserved_name_reads_reserved_and_is_refused_before_the_host_starts(
     assert "console" not in rig.daemon.bindings
 
 
+@LAUNCHES
 def test_a_daemon_that_is_not_running_is_tempfail_before_the_host_starts(fake_host):
     proc = run_wrapper(fake_host, "--name", NAME, "--no-window")
     _, err = proc.communicate(timeout=30)
@@ -410,6 +416,7 @@ def test_an_adapter_startup_failure_names_its_cause(caplog):
     assert f"Codex adapter for planner@proj-a failed during startup: {cause}" in caplog.text
 
 
+@LAUNCHES
 def test_an_adapter_whose_bound_cant_be_delivered_lets_the_name_go(rig, tmp_path):
     """The wrapper gave up waiting and ended: `BOUND` reaches nobody, so the adapter
     unbinds, removes its claim file and ends with `TEMPFAIL`, before it looks for a
@@ -443,6 +450,7 @@ def test_an_adapter_whose_bound_cant_be_delivered_lets_the_name_go(rig, tmp_path
     assert claimfile.read(adapter.claims.key) is None
 
 
+@LAUNCHES
 def test_an_adapter_whose_wrapper_is_gone_before_it_starts_never_binds(rig, tmp_path):
     adapter = codex_adapter(rig, tmp_path)
     started = []
@@ -458,6 +466,7 @@ def test_an_adapter_whose_wrapper_is_gone_before_it_starts_never_binds(rig, tmp_
     assert "planner@proj-a" not in rig.daemon.bindings
 
 
+@LAUNCHES
 def test_a_bind_the_daemon_never_answers_ends_the_codex_launch(tmp_path):
     """The Codex wrapper's wait runs out: 75, no host, the waiting line once."""
     ran = bind_kit.silent_launch("codex", tmp_path, ready_wait=0.5, notice_after=0.1)
@@ -501,8 +510,9 @@ def test_a_headless_launch_the_wrapper_refuses_exits_2_before_any_fork(
     with pytest.raises(Refused) as refused:
         plan(args(*argv), cwd=str(tmp_path))
     assert says in str(refused.value)
-    monkeypatch.setattr(codex_wrapper.os, "fork",
-                        lambda: pytest.fail("nothing is forked for a refused launch"))
+    monkeypatch.setattr(codex_wrapper.os, "fork",                 # none on Windows
+                        lambda: pytest.fail("nothing is forked for a refused launch"),
+                        raising=False)
     assert codex_wrapper.main(argv) == moxi_exit.USAGE
     assert says in capsys.readouterr().err
     assert not codex_wrapper.sessions_dir().exists() or not any(
@@ -513,8 +523,9 @@ def test_cold_without_the_cache_module_is_refused(tmp_path, monkeypatch, capsys)
     from conftest import cache_absent
 
     cache_absent(monkeypatch)
-    monkeypatch.setattr(codex_wrapper.os, "fork",
-                        lambda: pytest.fail("nothing is forked for a refused launch"))
+    monkeypatch.setattr(codex_wrapper.os, "fork",                 # none on Windows
+                        lambda: pytest.fail("nothing is forked for a refused launch"),
+                        raising=False)
     assert codex_wrapper.main([*HEADLESS, "--exit", "cold"]) == moxi_exit.USAGE
     assert "cold needs the cache module" in capsys.readouterr().err
 
@@ -587,6 +598,7 @@ def _pipe_of(pid, fd) -> str:
     return os.readlink(f"/proc/{pid}/fd/{fd}")
 
 
+@LAUNCHES
 def test_the_host_holds_the_lifeline_and_ends_when_the_adapter_dies(
         rig, headless_host):
     import signal
@@ -626,6 +638,7 @@ def test_the_host_holds_the_lifeline_and_ends_when_the_adapter_dies(
     assert wait_until(lambda: "coder@proj-a" not in rig.daemon.bindings, PROC_WAIT_S)
 
 
+@LAUNCHES
 def test_exit_session_ends_the_host_through_its_pidfd_and_releases_the_name(
         rig, headless_host, capsys):
     proc = run_wrapper(headless_host, *HEADLESS, "--exit", "after=2h")

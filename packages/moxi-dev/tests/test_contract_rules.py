@@ -4,6 +4,7 @@ The import rules import-linter and deptry check are proved in test_lint.py; here
 names an import takes, which those tools cannot see.
 """
 
+import os
 import subprocess
 import sys
 import textwrap
@@ -907,9 +908,17 @@ def test_staged_a_skills_dir_missing_or_a_file_in_the_index_fails(repo):
 
 def symlink(path: Path, target: str) -> None:
     """A symlink at `path` whose target is `target`, as written; the test skips where
-    this account may not make one (Windows without Developer Mode or the privilege)."""
+    this account may not make one (Windows without Developer Mode or the privilege).
+
+    On Windows the target is written with `\\` and the link made as a folder's link when
+    the target is a folder, since Windows follows neither a relative target spelled with
+    `/` nor a file's link to a folder (git reads either form back with `/`)."""
     need_symlinks()
-    path.symlink_to(target)
+    if sys.platform == "win32":
+        real = os.path.join(path.parent, target)
+        path.symlink_to(target.replace("/", "\\"), target_is_directory=os.path.isdir(real))
+    else:
+        path.symlink_to(target)
 
 
 def link(repo, rel, target):
@@ -1131,6 +1140,8 @@ class Store:
         Path(path).write_text("x")
         Path(path).write_bytes(b"x")
         fd = os.open(path, os.O_WRONLY | os.O_CREAT)
+        os.open(path, os.O_RDONLY | getattr(os, "O_APPEND", 0))
+        os.open(path, os.O_RDONLY | getattr(os, flag, 0))
         with os.fdopen(fd, "a") as fh:
             pass
         with Path(path).open("w") as fh:
@@ -1153,6 +1164,7 @@ def read(path, mode):
     with Path(path).open() as fh:
         fh.read()
     os.open(path, os.O_RDONLY)
+    os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
     webbrowser.open(path)
     webbrowser.open("https://example.org/")
     zipfile.ZipFile(path).open("data.txt")
@@ -1166,7 +1178,8 @@ def test_every_write_site_is_found_and_reads_are_not(repo):
     found = repo.findings("8")
     assert [m.split(": writes a file itself ")[1].split(";")[0] for m in found] == [
         "(save open)", "(save os.replace)", "(Store.keep .write_text)",
-        "(Store.keep .write_bytes)", "(Store.keep os.open)", "(Store.keep os.fdopen)",
+        "(Store.keep .write_bytes)", "(Store.keep os.open)", "(Store.keep os.open)",
+        "(Store.keep os.open)", "(Store.keep os.fdopen)",
         "(Store.keep .open)", "(Store.keep sqlite3.connect)"]
     assert found[0].startswith("src/moxi_alpha/writes.py:7:")
 
