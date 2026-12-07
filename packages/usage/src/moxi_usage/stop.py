@@ -28,12 +28,13 @@ its first commit after its stop mark (the warn mark). The guard reads the worktr
 list, `HEAD_READ_S` at most) and keeps it by the call's id (`CommitWatch`). The crossing
 request is the first request the record shows at or past the warn mark, its threshold
 read at that request. Each git directory's baseline is its first `HEAD` read before a
-call made by that request or a later one, so a call in another repository neither
-latches nor hides the worktree. The first call that finds `HEAD` moved from its git
-directory's baseline latches. So a commit made by a call of the crossing request latches
-at the next call, whether the guard reads that request at that call or one call later,
-and the calls of one request share one baseline. A `HEAD` that can't be read latches
-nothing.
+call made by that request or a later one, so a call in another repository doesn't hide
+the worktree. The first call that finds `HEAD` moved from its git directory's baseline
+latches. So a commit made by a call of the crossing request latches at the next call,
+whether the guard reads that request at that call or one call later, and the calls of one
+request share one baseline. Any git directory latches, not only the worktree's: a commit
+in another repository between two of the run's calls there latches, whoever made it. A
+`HEAD` that can't be read latches nothing.
 
 With no latch it allows. Latched, it allows only:
 
@@ -477,7 +478,7 @@ def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
 
     warn_mark = selected(session_env)[0]
     watch, head = None, None
-    if warn_mark is not None and commit_switch(session_env):
+    if warn_mark is not None and has_commit_switch(session_env):
         watch = reader.commits = reader.commits or CommitWatch()
         head = read_head(getattr(call, "cwd", None))
         watch.before_call(getattr(call, "tool_use_id", None), head)
@@ -567,7 +568,7 @@ def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
 
 # --- the commit switch ------------------------------------------------------------------
 
-def commit_switch(session_env) -> bool:
+def has_commit_switch(session_env) -> bool:
     """Whether the launch stamped the commit switch on."""
     return session_env.get(STOP_AT_COMMIT_ENV) == SWITCH_ON
 
@@ -1294,9 +1295,9 @@ __all__ = ["GUARD_ID", "NAME", "DENY_TEXT_KEY", "STATE_DIR", "SCHEMA", "COMMS_TO
            "call_view",
            "check_limit",
            "commands",
-           "commit_switch",
            "hand_in",
            "hand_in_roots",
+           "has_commit_switch",
            "read_head",
            "stop_state",
            "timeout_limit",

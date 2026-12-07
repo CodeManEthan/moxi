@@ -1353,7 +1353,6 @@ def test_a_head_in_another_repository_latches_nothing(repo, tmp_path):
     assert judged(repo, run, "call_z") is not None
 
 
-
 @pytest.mark.parametrize("make", [ClaudeRun, CodexRun])
 def test_a_crossing_call_in_another_repository_still_lets_the_worktree_latch(
         repo, tmp_path, make):
@@ -1367,6 +1366,14 @@ def test_a_crossing_call_in_another_repository_still_lets_the_worktree_latch(
     run.request(crossing_tokens() + 1_000, "call_z")
     assert judged(repo, run, "call_z") is not None
     assert stop.latched(run.harness, SESSION)["mark"] == "1x"
+
+
+def test_has_commit_switch_is_on_only_for_the_stamped_value():
+    assert stop.has_commit_switch({stop.STOP_AT_COMMIT_ENV: "1"}) is True
+    assert stop.has_commit_switch({stop.STOP_AT_COMMIT_ENV: "0"}) is False
+    assert stop.has_commit_switch({stop.STOP_AT_COMMIT_ENV: ""}) is False
+    assert stop.has_commit_switch({}) is False
+
 
 def test_read_head_gives_the_git_dir_and_commit_or_none(repo, tmp_path):
     found = stop.read_head(repo.work)

@@ -528,9 +528,13 @@ directory has its own baseline: its first `HEAD` read before a call that request
 later one, made. The first call that finds `HEAD` moved from its git directory's baseline
 latches. So a commit made by a call of the crossing request latches at the next call,
 even when the record shows that request a call late, and a later commit at the call after
-it. A `HEAD` that can't be read latches nothing, and a call in another repository, even
-the crossing request's first, neither latches nor hides a later commit in the worktree. With no warn mark
-stamped the switch does nothing.
+it. A `HEAD` that can't be read latches nothing. A call in another repository, even the
+crossing request's first, doesn't hide a later commit in the worktree, but it gives that
+repository a baseline of its own. So a commit there latches too, whoever made it: when two
+calls past the warn mark run in the same other repository (the main checkout, a notes
+repository) and its `HEAD` moves between them, the second call latches, even when the
+commit was a lander's or another agent's. With no warn mark stamped the switch does
+nothing.
 
 From then on usage's guard `usage.stop` refuses every tool call of the main session
 except the wrap-up: git's status, diff, add and commit forms in its working directory;
