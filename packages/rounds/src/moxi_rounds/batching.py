@@ -222,9 +222,10 @@ pass completes that cascade after a killed lander.
 
 **Telling** (`telling`, through comms where it is installed): a member's end (landed,
 ejected, left) goes to its round's lead (`leads.of`: the round's own, else the
-project's), and to its builder (the build's current builder field, or for a build whose
-`queued` flag is set the comms name bound to its builder claim's session, read through
-comms' `owner`), only while comms reads that name held by a running session; with no
+project's), except a landing while a queue owner is set, which the owner and the
+Landed line carry instead, and to its builder (the build's current builder field, or
+for a build whose `queued` flag is set the comms name bound to its builder claim's
+session, read through comms' `owner`), only while comms reads that name held by a running session; with no
 claim or no bound name for a queued build, no builder is told and that reason is carried
 if the notice reaches nobody. The configured queue owner is a primary recipient of every
 notice, with those names as de-duplicated copies. A notice whose named copies all fail
@@ -239,6 +240,12 @@ director set" is recorded where none is. Each message is recorded per recipient 
 excused for a test that failed only one of the two focused runs records the test as
 flaky at main and names it in the landing notice. Its second excuse in seven days lists
 it and tells the director once; seven quiet days remove it from the computed list.
+Once a landed
+member's finish is on record, its Landed line (`landed`) goes to each `landed_to` name
+the notice of its end did not reach. A resumed landing sends it again, under the same
+key, for each member already recorded landed whose finish is on record, to the names
+the recorded notice of its end did not go to, so a lander that died between the
+member's end and its Landed line still sends it once.
 """
 
 from __future__ import annotations
@@ -249,9 +256,9 @@ from collections.abc import Callable
 from pathlib import Path
 
 from . import (bookkeeping, builds, check_line, check_wait, checking, ci, claiming, drift,
-               finish_gates,
-               finish_lock, finishing, folders, leads, log, places, queue_ci, queue_file,
-               queue_log, rebuilding, removal, retesting, step_workers, telling, workers, write)
+               finish_gates, finish_lock, finishing, folders, landed, leads, log, places,
+               queue_ci, queue_file, queue_log, rebuilding, removal, retesting, step_workers,
+               telling, workers, write)
 from . import failures as failing
 from . import settings as own
 from . import state as states
@@ -315,7 +322,7 @@ GAVE_UP = "gave up"
 #: the machine's check lock the run held and the test workers it declared
 #: (`checking.lock_fields`).
 LOCK_FIELDS = ("check_lock", "available_mib", "need_mib", "estimate_mib",
-               "reserved_mib", "cap_mib", "cap_end", "workers")
+               "reserved_mib", "places_held", "cap_mib", "cap_end", "workers")
 #: Why a head is given up with no push: the `ci` setting names no ref to push it to.
 NO_REF_WHY = "no ref"
 #: Why a pushed head is given up quietly: its push showed no run and nothing still
@@ -2462,45 +2469,62 @@ class _Pass:
             return
         landing_commit = commit or str(batch.candidate)
         landed_carried, read_carried = self.carried_marks(batch, onto, landing_commit)
-        landed: list[tuple[str, str, str, str | None]] = []
+        landed_members: list[tuple[str, str, str, str | None, bool]] = []
+        ended_before: list[tuple[str, str, str, str | None]] = []
         try:
             if not resumed and not self.reread(batch, target, onto=onto):
                 return
             if not resumed and not self.fast_forward(batch, target, commit=landing_commit):
                 return
-            recorded = {(one.get("round"), one.get("stage"), one.get("tip"))
+            recorded = {(one.get("round"), one.get("stage"), one.get("tip")):
+                        one.get("landing")
                         for one in queue_file.read(self.repo, self.env).events
                         if one.get("event") == queue_file.LANDED
                         and one.get("batch") == batch.id}
             for name, stage, tip in batch.members:
                 if (name, stage, tip) in recorded:
+                    ended_before.append((name, stage, tip, recorded[(name, stage, tip)]))
                     continue
                 self.write_check_records(batch, name, stage, tip, carried=read_carried)
+                on_record = True
                 try:
                     finished = finishing.finish_member(name, stage, tip=tip, by=LANDER,
                                                        settings=self.settings,
                                                        env=self.env)
                 except RoundsError as exc:
+                    on_record = False
                     self.say(f"lander of {self.repo}: {name} {stage} landed and is not "
                              f"finished: {exc}")
                 else:
                     if finished is not None and finished.unrecorded is not None:
                         self.say(f"lander of {self.repo}: {name} {stage} finished; "
                                  f"{finished.unrecorded}")
-                landed.append((name, stage, tip, QueueGit(self.root).bringing_merge(
-                    tip, landing_commit)))
+                landed_members.append((name, stage, tip, QueueGit(self.root).bringing_merge(
+                    tip, landing_commit), on_record))
         finally:
             finish_lock.release(taken)
         queue = queue_file.read(self.repo, self.env)
         excused = (_newest(batch.runs, EXCUSED) or {}).get("failures") or None
-        for name, stage, tip, landing in landed:
+        for name, stage, tip, landing, on_record in landed_members:
             member = queue.member(name, stage)
             if member is None:
                 continue
             late = member.tip != tip or not member.waiting
-            self.end_member(dataclasses.replace(member, tip=tip), queue_file.LANDED,
-                            batch=batch.id, landing=landing, excused=excused,
-                            carried=landed_carried, left_late=late or None)
+            reached = self.end_member(dataclasses.replace(member, tip=tip),
+                                      queue_file.LANDED, batch=batch.id, landing=landing,
+                                      excused=excused, carried=landed_carried,
+                                      left_late=late or None)
+            if on_record:
+                self.tell_landed(name, stage, tip, target=target,
+                                 commit=landing or landing_commit, batch=batch.id,
+                                 reached=reached)
+        for name, stage, tip, landing in ended_before:
+            member = queue.member(name, stage)
+            if member is None or not self.finished_at(name, stage, tip):
+                continue
+            self.tell_landed(name, stage, tip, target=target,
+                             commit=landing or landing_commit, batch=batch.id,
+                             reached=self.end_reached(member))
         self.end_batch(batch, LANDED_WHY)
         self.say(f"lander of {self.repo}: batch {batch.id} landed at "
                  f"{landing_commit[:12]}")
@@ -2669,9 +2693,9 @@ class _Pass:
             batch.runs[:] = refreshed.runs
             batch.run = refreshed.run
 
-    def end_member(self, member: queue_file.Member, kind: str, **fields) -> None:
-        """Record the member's end in the queue file and mirror it into its round's
-        log."""
+    def end_member(self, member: queue_file.Member, kind: str, **fields) -> list[str]:
+        """Record the member's end in the queue file, mirror it into its round's log and
+        tell it (`tell_end`); the names that notice was sent to."""
         fields = {key: value for key, value in fields.items() if value is not None}
         queue_file.append(self.repo, {"event": kind, "round": member.name,
                                       "stage": member.stage, "tip": member.tip,
@@ -2689,7 +2713,37 @@ class _Pass:
                     | ({"by": LANDER} if mirrored == queue_log.LEFT else {}))
         self.say(f"lander of {self.repo}: {member.name} {member.stage} {kind}"
                  + (f": {fields['reason']}" if fields.get("reason") else ""))
-        self.tell_end(member, kind, fields)
+        return self.tell_end(member, kind, fields)
+
+    def tell_landed(self, name: str, stage: str, tip: str, *, target: str, commit: str,
+                    batch: str, reached: list[str]) -> None:
+        """Send the Landed line of a member the lander landed and finished at `tip` to
+        each `landed_to` name the notice of its end (`reached`) did not go to."""
+        to = [one for one in landed.names(self.settings, self.repo) if one not in reached]
+        if not to:
+            return
+        landed.tell(name, stage, tip, target=target, commit=commit, to=to, batch=batch,
+                    comms=self.teller.comms,
+                    say=lambda line: self.say(f"lander of {self.repo}: {line}"))
+
+    def end_reached(self, member: queue_file.Member) -> list[str]:
+        """The names the recorded notice of `member`'s landing was sent to, the queue
+        owner's included; empty when no send of it is on record."""
+        key = f"{queue_file.LANDED}:{member.name} {member.stage}:{member.line}"
+        return list(dict.fromkeys(
+            str(one.get("to")) for one in telling.sends_of(
+                queue_file.read(self.repo, self.env), key) if one.get("to")))
+
+    def finished_at(self, name: str, stage: str, tip: str) -> bool:
+        """Whether the build of `name`'s `stage` has its finish on record at `tip`;
+        false when the round can't be read."""
+        try:
+            view = write.look(_where(name, self.settings), env=self.env)
+        except RoundsError:
+            return False
+        build = builds.current(view.state, stage)
+        return (build is not None and build.ended == builds.FINISHED
+                and tip in build.tips)
 
     def mirror(self, name: str, stage: str, kind: str, fields: dict) -> None:
         try:
@@ -2800,26 +2854,30 @@ class _Pass:
         return builder, lead
 
     def tell_member(self, member: queue_file.Member, about: str, key: str,
-                    text: str) -> None:
-        """Tell the member's round's lead, and its builder only while comms reads that
-        name held by a running session (`telling.Teller.can_receive`), each once, a
-        notice of `URGENT_NOTICES` about an urgent member saying it stays urgent; a
-        builder passed over is neither sent nor recorded. With no lead recorded, that is
-        recorded. Then the director is told when no send reached a name
-        (`tell_unreached`)."""
+                    text: str, *, lead_copy: bool = True) -> list[str]:
+        """Tell the member's round's lead (left out when `lead_copy` is false), and its
+        builder only while comms reads that name held by a running session
+        (`telling.Teller.can_receive`), each once, beside the queue owner, a notice of
+        `URGENT_NOTICES` about an urgent member saying it stays urgent; a builder passed
+        over is neither sent nor recorded. With no lead recorded, that is recorded. Then
+        the director is told when no send reached a name (`tell_unreached`). The names
+        the notice was sent to, the queue owner's included."""
         if member.urgent and about in URGENT_NOTICES:
             text += f" {queue_log.STAYS_URGENT[0].upper()}{queue_log.STAYS_URGENT[1:]}."
         builder, lead, builder_why = self.people_detail(member.name, member.stage)
+        told_lead = lead if lead_copy else None
         passed = None
-        if builder and builder != lead and not self.teller.can_receive(builder):
+        if builder and builder != told_lead and not self.teller.can_receive(builder):
             passed, builder = builder, None
-        recipients = [one for one in dict.fromkeys((lead, builder)) if one]
+        recipients = [one for one in dict.fromkeys((told_lead, builder)) if one]
         self.teller.tell_many(
             recipients, about, key, text,
             why_nobody=(f"{member.name} has no lead recorded" if lead is None
                         else f"{member.name} has no live recipient recorded"),
             member=[member.name, member.stage])
         self.tell_unreached(key, text, passed=passed, passed_why=builder_why)
+        owner = self.teller.queue_owner()
+        return [*recipients, *([owner] if owner and owner not in recipients else [])]
 
     def tell_unsent(self, ended: dict, *,
                     queue: queue_file.Queue | None = None) -> None:
@@ -2927,9 +2985,11 @@ class _Pass:
                 "for the next flake-fix round; `moxi rounds queue --repo "
                 f"{self.repo}` lists it.")
 
-    def tell_end(self, member: queue_file.Member, kind: str, fields: dict) -> None:
+    def tell_end(self, member: queue_file.Member, kind: str, fields: dict) -> list[str]:
         """Tell a member's end, and tell each member ejected for a conflict with it
-        that its blocker is out of the way."""
+        that its blocker is out of the way; the names the end was sent to. A landing
+        goes to the lead only while no queue owner is set: with one, the owner and the
+        Landed line carry it, and the lead hears of ejections and leaves."""
         who = f"{member.name} {member.stage}"
         key = f"{kind}:{who}:{member.line}"
         if kind == queue_file.LANDED:
@@ -2946,7 +3006,9 @@ class _Pass:
             text = f"{who} was ejected from {self.repo}'s queue: {fields.get('reason')}."
         else:
             text = f"{who} left {self.repo}'s queue: {fields.get('reason')}."
-        self.tell_member(member, kind, key, text)
+        reached = self.tell_member(
+            member, kind, key, text,
+            lead_copy=kind != queue_file.LANDED or not self.teller.queue_owner())
         if kind == queue_file.LANDED:
             self.tell_listed_flakes(str(fields.get("batch") or ""))
         how = {queue_file.LANDED: "landed", queue_file.EJECTED: "was ejected",
@@ -2963,6 +3025,7 @@ class _Pass:
                 blocked, "blocker", f"blocker:{blocked.name} {blocked.stage}:{blocked.line}",
                 f"{blocked.name} {blocked.stage} was ejected from {self.repo}'s queue for "
                 f"a conflict with {who}, which {how}. Next: {what}.")
+        return reached
 
     def drop_branch(self, branch: str, ref: str | None) -> None:
         """Remove a batch's ref from the remote, when it was pushed, and its local

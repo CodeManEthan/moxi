@@ -23,7 +23,7 @@ from moxi_launcher import brief as brief_result
 T0 = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
 FLAG = "--exclude-dynamic-system-prompt-sections"
 #: The real cache reading and reuse check, before the `world` fixture stands them in.
-CACHE_KIND = forkbase.cache_kind
+CACHE_CLOCK = forkbase.cache_clock
 REUSE_UNAVAILABLE = forkbase.reuse_unavailable
 
 
@@ -114,8 +114,18 @@ def world(tmp_path, monkeypatch) -> World:
     monkeypatch.setattr(tick, "_settings", lambda: {"queue.enabled": True})
     monkeypatch.setattr(tick, "claude_stable_prefix_supported", lambda env=None: True)
     monkeypatch.setattr(forkbase, "reuse_unavailable", lambda: None)
-    monkeypatch.setattr(forkbase, "cache_kind", lambda row, session_id, env: "warm")
+    monkeypatch.setattr(forkbase, "cache_clock", reads("warm"))
     return World(tmp_path, monkeypatch)
+
+
+def reads(kind: str | None, age_s: float | None = None):
+    """A stand-in for cache's reading of every session: `kind`, with a clock of `age_s`
+    (0 for `warm` and `cold` when not given); no cache at all for None."""
+    if kind is None:
+        return lambda row, session_id, env: None
+    if age_s is None and kind in ("warm", "cold"):
+        age_s = 0.0
+    return lambda row, session_id, env: forkbase.Reading(kind, age_s)
 
 
 class Room:
@@ -210,6 +220,19 @@ def launch_row(request_id: str) -> store.LaunchRow:
         return store.get(conn, request_id)
     finally:
         conn.close()
+
+
+def assert_queue_marks(row: store.LaunchRow, job: queue_store.Job, run_) -> None:
+    """The run was given the 1x notice and the 1.5x queue stop, whose way out is the
+    queue and whose hand-off file is the run's own."""
+    assert (row.values["warn_at"], row.values["stop_at"]) == ("1x", "1.5x")
+    assert run_["marks"] == {"warn_at": "1x", "stop_at": "1.5x"}
+    assert (row.env["MOXI_USAGE_WARN_AT"], row.env["MOXI_USAGE_STOP_AT"]) == ("1x", "1.5x")
+    assert row.env["MOXI_USAGE_STOP_WAY_OUT"] == "queue"
+    assert row.env["MOXI_USAGE_STOP_HANDOFF"] == str(tick.handoff_path(job, run_))
+    # The self-relaunch stop's folder is usage's own to derive; the queue gives the file.
+    assert "MOXI_USAGE_STOP_HANDOFFS" not in row.env
+    assert "MOXI_USAGE_CROSSING_AT" not in row.env
 
 
 def built(world: World, *, ids=("a", "b", "c", "d", "e", "f"), account=None,
@@ -445,7 +468,8 @@ def test_jobs_with_no_base_start_fresh_at_once_and_their_ask_makes_one_base_job(
     assert "Read the repository's rules." in base.brief and "state: done" in base.brief
     assert str(world.rule) in base.brief and "Check one thing." not in base.brief
     row = launch_row(base.last_run["request_id"])
-    assert row.values[api.STABLE_PREFIX] is True and row.values.get("warn_at") == "2x"
+    assert row.values[api.STABLE_PREFIX] is True
+    assert_queue_marks(row, base, base.last_run)
     assert FLAG in world.spawned[-1]["argv"]
     [build] = builds()
     assert (build.cause, build.state, build.job_id) == ("first", "building", base.job_id)
@@ -604,7 +628,8 @@ def test_six_jobs_fork_a_ready_base_each_with_its_own_run(world):
         assert run_["fork_of"] == build.session_id and "fresh_because" not in run_
         row = launch_row(run_["request_id"])
         assert row.fork_of == build.session_id and row.session_id != build.session_id
-        assert row.values[api.STABLE_PREFIX] is True and row.values["warn_at"] == "2x"
+        assert row.values[api.STABLE_PREFIX] is True
+        assert_queue_marks(row, job, run_)
         assert run_["session_id"] == row.session_id
         assert row.values["handoff_to"] == str(tick.handoff_path(job, run_))
         assert run_["bound_s"] == 14400
@@ -668,6 +693,58 @@ def test_a_continuation_forks_the_base_again(world):
     assert row.values.get("handoff") == str(tick.handoff_path(a, a.runs[0]))
 
 
+def stopped(job: queue_store.Job, monkeypatch) -> None:
+    """End a job's last run as its 1.5x queue stop leaves it: the brief turn completed,
+    no hand-off written, and usage reading the stop fired inside the run."""
+    run_ = job.last_run
+    path = tick.handoff_path(job, run_)
+    assert not path.exists()
+    result = brief_result.result_path(run_["request_id"])
+    result.parent.mkdir(parents=True, exist_ok=True)
+    result.write_text('{"outcome": "answer", "error": null, "turn": "brief", '
+                      '"brief_completed": true}\n')
+    row = launch_row(run_["request_id"])
+    fired_at = store.parse_time(row.created_at).timestamp()
+    monkeypatch.setattr(tick, "marks_fired", lambda row_, end: tick.MarksFired(
+        fired_at, fired_at) if row_.request_id == row.request_id else tick.MarksFired())
+    conn = store.connect()
+    try:
+        store.add_event(conn, "ended", {"status": 0, "signal": None, "at": store.now()},
+                        request_id=run_["request_id"])
+    finally:
+        conn.close()
+
+
+def test_a_fork_stopped_with_no_hand_off_forks_the_clean_base_again(world, monkeypatch):
+    build = built(world)
+    a = find("a")
+    child = a.last_run["session_id"]
+    stopped(a, monkeypatch)
+    run(T0 + timedelta(seconds=120))
+    a = find("a")
+    first, second = a.runs
+    assert first["end"]["outcome"] == "context-stop"
+    assert first["context_handoff"].keys() == {"notice_at", "stop_at"}
+    # The continuation forks the clean base, not the stopped child, with no hand-off to
+    # carry, and is marked again from its own restart point.
+    assert second["fork_of"] == build.session_id and second["session_id"] != child
+    row = launch_row(second["request_id"])
+    assert row.fork_of == build.session_id and not row.values.get("handoff")
+    assert_queue_marks(row, a, second)
+
+
+def test_a_base_whose_queue_stop_fired_without_done_fails(world, monkeypatch):
+    world.write()
+    world.add("first")
+    run()
+    base = base_job()
+    stopped(base, monkeypatch)
+    run(T0 + timedelta(seconds=30))
+    ended = find(base.job_id)
+    assert (ended.state, ended.reason) == ("failed", "base-not-done")
+    assert builds()[-1].state == "failed"
+
+
 # -- eligibility ---------------------------------------------------------------------------
 
 
@@ -692,7 +769,7 @@ def eligible(world: World, build: queue_store.Base, at: datetime, room=None
                                           (None, False)])
 def test_only_a_warm_reading_is_eligible(world, monkeypatch, kind, ok):
     build = built(world)
-    monkeypatch.setattr(forkbase, "cache_kind", lambda row, session_id, env: kind)
+    monkeypatch.setattr(forkbase, "cache_clock", reads(kind))
     why = eligible(world, build, T0 + timedelta(seconds=120))
     assert (why is None) == ok
     if not ok:
@@ -726,7 +803,7 @@ def test_a_reading_that_raises_or_has_no_clock_is_cold(world, monkeypatch, broke
     monkeypatch.setattr(modules, "load", lambda name, *, interface=None: type(
         "Found", (), {"ok": True, "api": Cache()})() if name == "cache"
         else load(name, interface=interface))
-    monkeypatch.setattr(forkbase, "cache_kind", CACHE_KIND)
+    monkeypatch.setattr(forkbase, "cache_clock", CACHE_CLOCK)
     assert eligible(world, build, T0 + timedelta(seconds=120)) == "cache reads it unknown"
 
 
@@ -735,7 +812,7 @@ def test_a_base_cache_cant_read_warm_when_it_ends_is_a_failed_build(world, monke
     world.add("a")
     run()
     base = base_job()
-    monkeypatch.setattr(forkbase, "cache_kind", lambda row, session_id, env: "unknown")
+    monkeypatch.setattr(forkbase, "cache_clock", reads("unknown"))
     finish(base)
     run(T0 + timedelta(seconds=60))
     [build] = builds()
@@ -774,12 +851,208 @@ def test_cache_reads_the_base_session_under_its_launch_roots(world, monkeypatch)
     monkeypatch.setattr(modules, "load", lambda name, *, interface=None: type(
         "Found", (), {"ok": True, "api": cache})() if name == "cache"
         else load(name, interface=interface))
-    monkeypatch.setattr(forkbase, "cache_kind", CACHE_KIND)
+    monkeypatch.setattr(forkbase, "cache_clock", CACHE_CLOCK)
     assert eligible(world, build, T0 + timedelta(seconds=120)) is None
-    [(harness, session_id, kw)] = cache.reads
+    (harness, session_id, kw), *forks = cache.reads
     assert (harness, session_id) == ("claude", build.session_id)
     assert launch_row(build.request_id).session_id == build.session_id
     assert Path(kw["projects_root"]) == seat / "projects"
+    assert [s for _, s, _ in forks] == fork_sessions(*"abcdef")
+
+
+# -- warmth through live forks -------------------------------------------------------------
+
+
+def by_session(readings: dict[str, forkbase.Reading | None], seen: list | None = None):
+    """A stand-in for cache's reading that gives each session its own reading (a session
+    not named reads `unknown`, no clock) and records the sessions read."""
+    def read(row, session_id, env):
+        if seen is not None:
+            seen.append(session_id)
+        return readings.get(session_id, forkbase.Reading("unknown"))
+    return read
+
+
+def fork_sessions(*job_ids: str) -> list[str]:
+    return [launch_row(find(j).last_run["request_id"]).session_id for j in job_ids]
+
+
+def test_a_live_forks_newer_warm_clock_keeps_a_cold_base_eligible(world, monkeypatch):
+    build = built(world, ids=("a", "b"))
+    a, b = fork_sessions("a", "b")
+    monkeypatch.setattr(forkbase, "cache_clock", by_session({
+        build.session_id: forkbase.Reading("cold", 400.0),
+        a: forkbase.Reading("cold", 350.0), b: forkbase.Reading("warm", 120.0)}))
+    assert eligible(world, build, T0 + timedelta(seconds=500)) is None
+
+
+def test_the_newest_clock_decides_even_over_an_older_warm_one(world, monkeypatch):
+    build = built(world, ids=("a",))
+    [a] = fork_sessions("a")
+    monkeypatch.setattr(forkbase, "cache_clock", by_session({
+        build.session_id: forkbase.Reading("warm", 200.0),
+        a: forkbase.Reading("cold", 30.0)}))
+    assert eligible(world, build, T0 + timedelta(seconds=500)) == "cache reads it cold"
+
+
+@pytest.mark.parametrize("fork_reads", [forkbase.Reading("unknown"), forkbase.Reading("fresh"),
+                                        forkbase.Reading("warm"), None])
+def test_a_fork_with_no_clock_is_passed_over(world, monkeypatch, fork_reads):
+    build = built(world, ids=("a", "b"))
+    a, b = fork_sessions("a", "b")
+    readings = {build.session_id: forkbase.Reading("cold", 400.0), a: fork_reads}
+    monkeypatch.setattr(forkbase, "cache_clock", by_session(readings))
+    assert eligible(world, build, T0 + timedelta(seconds=500)) == "cache reads it cold"
+    readings[b] = forkbase.Reading("warm", 60.0)
+    assert eligible(world, build, T0 + timedelta(seconds=500)) is None
+
+
+def test_with_no_clock_anywhere_the_base_reading_expires_it(world, monkeypatch):
+    built(world, ids=("a", "b"))
+    monkeypatch.setattr(forkbase, "cache_clock", reads("unknown"))
+    assert eligible(world, builds()[-1], T0 + timedelta(seconds=500)) == \
+        "cache reads it unknown"
+    world.add("g")
+    run(T0 + timedelta(seconds=500))
+    g = find("g")
+    assert g.last_run.get("fork_of") is None
+    assert builds()[0].state == "expired" and builds()[0].why == "cache reads it unknown"
+
+
+def test_an_ended_fork_counts_and_a_fork_whose_session_no_longer_resolves_does_not(
+        world, monkeypatch):
+    build = built(world, ids=("a", "b"))
+    a, b = fork_sessions("a", "b")
+    finish(find("a"))
+    run(T0 + timedelta(seconds=90))
+    assert find("a").state == "done"
+    seen: list[str] = []
+    monkeypatch.setattr(forkbase, "cache_clock", by_session({
+        build.session_id: forkbase.Reading("cold", 400.0),
+        a: forkbase.Reading("warm", 100.0), b: forkbase.Reading("warm", 10.0)}, seen))
+    assert eligible(world, build, T0 + timedelta(seconds=500)) is None
+    assert seen == [build.session_id, a, b]
+    conn = store.connect()
+    try:
+        with conn:
+            conn.execute("DELETE FROM session_ids WHERE session_id IN (?, ?)", (a, b))
+    finally:
+        conn.close()
+    seen.clear()
+    assert eligible(world, build, T0 + timedelta(seconds=500)) == "cache reads it cold"
+    assert seen == [build.session_id]
+
+
+def test_only_forks_of_this_build_count(world, monkeypatch):
+    first = built(world, ids=("a",))
+    [a] = fork_sessions("a")
+    # A hand-made fork of the base session is no queue run of the build.
+    conn = store.connect()
+    try:
+        store.insert(conn, request_id="hand-fork", by="t", harness="claude",
+                     target="headless", cwd=str(world.repo), values={}, argv=["claude"],
+                     env={}, posture="go", session_id="hand-fork-session",
+                     fork_of=first.session_id)
+    finally:
+        conn.close()
+    readings = {first.session_id: forkbase.Reading("cold", 400.0),
+                "hand-fork-session": forkbase.Reading("warm", 5.0)}
+    monkeypatch.setattr(forkbase, "cache_clock", by_session(readings))
+    assert eligible(world, first, T0 + timedelta(seconds=500)) == "cache reads it cold"
+    # The build's own fork counts for it, and not for the next generation's build.
+    readings[a] = forkbase.Reading("warm", 60.0)
+    assert eligible(world, first, T0 + timedelta(seconds=500)) is None
+    (world.repo / "more.md").write_text("more\n")
+    git(world.repo, "add", ".")
+    git(world.repo, "commit", "-q", "-m", "two")
+    world.add("g")
+    run(T0 + timedelta(seconds=600))
+    assert find("g").last_run.get("fork_of") is None
+    rebuild = base_job()
+    readings[launch_row(rebuild.last_run["request_id"]).session_id] = \
+        forkbase.Reading("warm", 5.0)
+    finish(rebuild)
+    run(T0 + timedelta(seconds=660))
+    second = builds()[-1]
+    assert second.cause == "generation" and second.state == "ready"
+    readings[second.session_id] = forkbase.Reading("cold", 400.0)
+    assert eligible(world, second, T0 + timedelta(seconds=700)) == "cache reads it cold"
+
+
+def test_a_warm_fork_never_keeps_an_out_of_date_base(world, monkeypatch):
+    build = built(world, ids=("a",))
+    [a] = fork_sessions("a")
+    seen: list[str] = []
+    monkeypatch.setattr(forkbase, "cache_clock", by_session({
+        build.session_id: forkbase.Reading("cold", 400.0),
+        a: forkbase.Reading("warm", 1.0)}, seen))
+    (world.repo / "more.md").write_text("more\n")
+    git(world.repo, "add", ".")
+    git(world.repo, "commit", "-q", "-m", "two")
+    assert "moved from" in eligible(world, build, T0 + timedelta(seconds=90))
+    assert seen == []
+
+
+class AgedCache(RootedCache):
+    """Cache's interface giving each session its own clock, by session id."""
+
+    def __init__(self, ages: dict[str, tuple[str, float]]) -> None:
+        super().__init__()
+        self.ages = ages
+
+    def read(self, harness, session_id, **kw):
+        self.reads.append((harness, session_id, kw))
+        kind, age = self.ages.get(session_id, ("unknown", None))
+        return type("Clock", (), {"kind": kind, "age_s": age})()
+
+
+def test_each_fork_is_read_under_its_own_launch_roots(world, monkeypatch):
+    from moxi import modules
+
+    seat, other = world.root / "seat", world.root / "other"
+    seat.mkdir()
+    other.mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(seat))
+    build = built(world, ids=())
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(other))
+    world.add("a")
+    run(T0 + timedelta(seconds=90))
+    assert find("a").last_run["fork_of"] == build.session_id
+    [a] = fork_sessions("a")
+    cache = AgedCache({build.session_id: ("cold", 400.0), a: ("warm", 30.0)})
+    available, load = modules.available, modules.load
+    monkeypatch.setattr(modules, "available",
+                        lambda name: name == "cache" or available(name))
+    monkeypatch.setattr(modules, "load", lambda name, *, interface=None: type(
+        "Found", (), {"ok": True, "api": cache})() if name == "cache"
+        else load(name, interface=interface))
+    monkeypatch.setattr(forkbase, "cache_clock", CACHE_CLOCK)
+    assert eligible(world, build, T0 + timedelta(seconds=500)) is None
+    roots = {session_id: Path(kw["projects_root"]) for _, session_id, kw in cache.reads}
+    assert roots == {build.session_id: seat / "projects", a: other / "projects"}
+
+
+def test_one_tick_reads_a_bases_warmth_once(world, monkeypatch):
+    build = built(world, ids=("a",))
+    seen: list[str] = []
+    monkeypatch.setattr(forkbase, "cache_clock", by_session({
+        build.session_id: forkbase.Reading("warm", 10.0)}, seen))
+    for job_id in "ghi":
+        world.add(job_id)
+    run(T0 + timedelta(seconds=120))
+    assert all(find(j).last_run["fork_of"] == build.session_id for j in "ghi")
+    assert seen.count(build.session_id) == 1
+
+
+def test_newest_picks_the_smallest_age_among_clocks():
+    base = forkbase.Reading("cold", 400.0)
+    assert forkbase.newest(base, []) is base
+    assert forkbase.newest(base, [None, forkbase.Reading("unknown")]) is base
+    warm = forkbase.Reading("warm", 3.0)
+    assert forkbase.newest(base, [forkbase.Reading("warm", 9.0), warm]) is warm
+    assert forkbase.newest(None, []) is None
+    assert forkbase.newest(None, [warm]) is warm
+    assert not forkbase.Reading("warm").has_clock
 
 
 def test_a_moved_ref_changed_inputs_or_rows_make_a_new_generation(world):
@@ -823,10 +1096,10 @@ def test_an_expired_base_is_rebuilt_for_expiry_and_a_new_commit_for_generation(
     built(world)
     for job_id in "ghijkl":
         world.add(job_id)
-    monkeypatch.setattr(forkbase, "cache_kind", lambda row, session_id, env: "cold")
+    monkeypatch.setattr(forkbase, "cache_clock", reads("cold"))
     run(T0 + timedelta(seconds=60 + 3300))
     assert builds()[-1].cause == "expiry"
-    monkeypatch.setattr(forkbase, "cache_kind", lambda row, session_id, env: "warm")
+    monkeypatch.setattr(forkbase, "cache_clock", reads("warm"))
     finish(base_job())
     run(T0 + timedelta(seconds=60 + 3360))
     (world.repo / "more.md").write_text("more\n")
@@ -1310,7 +1583,7 @@ def test_a_job_starts_fresh_at_once_beside_a_base_that_cant_serve_it(
     else:
         built(world, ids=())
     if state == "cold":
-        monkeypatch.setattr(forkbase, "cache_kind", lambda row, session_id, env: "cold")
+        monkeypatch.setattr(forkbase, "cache_clock", reads("cold"))
     elif state == "out-of-date":
         (world.repo / "more.md").write_text("more\n")
         git(world.repo, "add", ".")

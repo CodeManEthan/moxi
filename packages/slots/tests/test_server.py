@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from moxi_slots import places, server
+from moxi_slots import places, server, shell
 from moxi_slots.errors import TryAgain
 
 from slots_kit import record
@@ -47,19 +47,34 @@ def test_the_config_sources_the_users_then_sets_the_options_after(fence):
     home = fence.short / "h"
     home.mkdir()
     (home / ".tmux.conf").write_text("")
-    text = server.config_text(None, {"HOME": str(home)})
+    text = server.config_text(None, {"HOME": str(home)}, shell_script="/env/bin/sh ell")
     lines = [line for line in text.splitlines() if not line.startswith("#")]
     assert lines == ["source-file -q '/etc/tmux.conf'",
                      f"source-file -q '{home}/.tmux.conf'",
+                     "set -gF @moxi_user_command '#{default-command}'",
                      "set -s exit-empty off", "set -s exit-unattached off",
+                     "set -g default-command \"exec '/env/bin/sh ell'\"",
                      "set -g destroy-unattached off"]
 
 
+def test_the_default_command_carries_only_what_places_the_config():
+    env = {"HOME": "/h", "MOXI_HOME": "/m x", "MOXI_SLOTS_CONFIG_HOME": "/c",
+           "XDG_CONFIG_HOME": "/x", "XDG_STATE_HOME": "/s", "SECRET_TOKEN": "t",
+           "MOXI_SLOTS_HOME": ""}
+    command = shell.command("/env/bin/moxi-slots-shell", env)
+    assert command == ("exec /env/bin/moxi-slots-shell 'MOXI_HOME=/m x' "
+                       "MOXI_SLOTS_CONFIG_HOME=/c XDG_CONFIG_HOME=/x")
+    assert shell.is_command(command, "/env/bin/moxi-slots-shell")
+    assert not shell.is_command("exec zsh", "/env/bin/moxi-slots-shell")
+    assert not shell.is_command("exec '", "/env/bin/moxi-slots-shell")
+
+
 def test_a_named_config_replaces_the_users():
-    text = server.config_text("/conf/it's mine.conf", {"HOME": "/nowhere"})
+    text = server.config_text("/conf/it's mine.conf", {"HOME": "/nowhere"},
+                              shell_script="/s")
     lines = [line for line in text.splitlines() if not line.startswith("#")]
     assert lines[0] == 'source-file -q "/conf/it\'s mine.conf"'
-    assert len(lines) == 4
+    assert len(lines) == 6
 
 
 def test_the_sweep_removes_launch_files_older_than_the_bound(fence):
