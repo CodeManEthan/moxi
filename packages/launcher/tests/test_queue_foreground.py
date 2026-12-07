@@ -314,7 +314,7 @@ def test_the_status_reader_reads_a_path_that_is_not_utf8(tmp_path):
     work.mkdir()
     git(work, "init", "-q", "-b", "main")
     commit(work, "start")
-    with open(os.path.join(os.fsencode(work), b"\xff.txt"), "wb") as made:
-        made.write(b"x\n")
+    with open(os.path.join(os.fsencode(work), b"\xff.txt"), "wb") as fh:
+        fh.write(b"x\n")
     assert tick.worktree_baseline(str(work)) == {"dirty_at_start": 1}
     assert tick.uncommitted(str(work)) == (1, ["\ufffd.txt"])
