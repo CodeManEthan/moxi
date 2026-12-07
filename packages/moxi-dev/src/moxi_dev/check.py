@@ -136,10 +136,10 @@ it there, before any step runs. Then, in order:
    the run and every process under it (`moxi.proc.run`: its process group on Linux and
    macOS, its job on Windows), prints a line naming the package and the bound, and fails
    that package; the other packages still run. A check whose only failures are such
-   packages exits 75 (`BOUND_EXIT`), not 1. `STACKS_LEAD_S` (10 s) before the bound,
-   each process of the run still going writes every thread's stack to a file of its own
-   in `.moxi-dev/run/<package>.stacks/` (the test kit's `MOXI_TEST_STACKS`), and the
-   line names that folder. A run that ends in time leaves no such folder.
+   packages exits 75 (`moxi.exit.TEMPFAIL`), not 1. `STACKS_LEAD_S` (10 s) before the
+   bound, each process of the run still going writes every thread's stack to a file of
+   its own in `.moxi-dev/run/<package>.stacks/` (the test kit's `MOXI_TEST_STACKS`), and
+   the line names that folder. A run that ends in time leaves no such folder.
 
    A check ended by SIGINT, SIGTERM or SIGHUP (Ctrl-Break on Windows) ends the run under
    way with its tree before it exits, with 128 plus the signal's number for the others
@@ -219,7 +219,7 @@ no tests`; the steps it skipped read `not run` in the summary, `timed not run` a
 suites run` among them. `--full` stops at neither: a failed static step or lint still
 lets every suite run.
 
-The exit code is 0 only when every step passed; 75 (`BOUND_EXIT`, EX_TEMPFAIL) when the
+The exit code is 0 only when every step passed; 75 (`moxi.exit.TEMPFAIL`) when the
 only failures are packages whose test run the check ended at their bound, those the
 summary line gives as `ended at its bound`, which says the machine, not the tree, failed
 the check; 1 when anything else failed, with or without such a package, or the check was
@@ -297,6 +297,7 @@ from pathlib import Path
 from typing import Callable, Iterator, Mapping, Protocol, Sequence
 
 from moxi import config, proc
+from moxi import exit as codes
 from moxi.paths import REAL_PLACES_ENV, publish_real_places
 
 from . import (durations, lint, machine_text, naming, passes, pronouns, refs, release,
@@ -341,9 +342,6 @@ DIST_ARGS: tuple[str, ...] = ("--dist", "worksteal")
 #: with its workers; this many keeps a check's held memory where it was before the
 #: workers stole work.
 BROWSER_WORKERS = 6
-#: The check's exit code when the only failures are packages whose test run it ended at
-#: their bound: EX_TEMPFAIL, "try again later", which `os` gives only on Unix.
-BOUND_EXIT = 75
 #: How long before a run's bound its processes write their stacks (the kit's
 #: `MOXI_TEST_STACKS_AT`); at most half the bound.
 STACKS_LEAD_S = 10.0
@@ -1039,7 +1037,9 @@ def check(root: Path, *, full: bool = False, base: str | None = None,
             if steps.all(chosen, whole_tree=not packages):
                 result.code = 0
             else:
-                result.code = BOUND_EXIT if steps.is_bound_only else 1
+                # When the only failures are runs ended at their bound, the machine
+                # failed, not the tree: moxi's "try again later".
+                result.code = codes.TEMPFAIL if steps.is_bound_only else 1
         except CheckError as exc:
             print(f"moxi-dev check: {exc}", file=sys.stderr, flush=True)
             result.code = 2

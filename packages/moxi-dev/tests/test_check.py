@@ -22,6 +22,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from moxi import exit as codes
 from moxi import proc
 
 from moxi_dev import check, stamp, temp, testing
@@ -952,7 +953,7 @@ def test_a_package_run_past_its_bound_is_ended_with_its_tree_and_fails_alone(
     result = run_check(repo, run, full=True,
                        env={**os.environ, "MOXI_TEST_SUITE_BOUND_S": "4"})
     took = time.monotonic() - began
-    assert result.code == check.BOUND_EXIT == 75
+    assert result.code == codes.TEMPFAIL == 75
     assert [(n, ok) for n, ok, _ in result.suites] == [
         (name, name != "cache") for name in LAYOUT]
     assert result.cut == ["cache"]
@@ -1134,6 +1135,13 @@ def test_a_check_whose_only_failures_are_runs_ended_at_their_bound_exits_75(repo
         ("sessions", False), ("cache", True), ("comms", False)]
     result = run_check(repo, _cut_at("cache"), packages=["cache"])
     assert result.code == 75 and result.cut == ["cache"]
+
+
+def test_a_check_ended_only_at_its_bound_exits_moxis_try_again_later_code(repo, monkeypatch):
+    monkeypatch.setattr(codes, "TEMPFAIL", 76)
+    commit_file(repo, "packages/sessions/x.py")
+    result = run_check(repo, _cut_at("cache"), packages=["cache"])
+    assert result.code == 76 and result.line().endswith("| exit 76")
 
 
 def test_a_test_failure_beside_a_run_ended_at_its_bound_exits_1(repo):
