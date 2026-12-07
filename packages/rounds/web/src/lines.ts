@@ -237,12 +237,12 @@ export class BoardFit {
  * part, its longest entries then wrapping inside their lines. The board scrolls sideways
  * only when even that is wider than it. */
 export const LINE_STYLES = css`
-  /* The board's rail cells are 5 px narrower than a rail's own, so the full flow's twelve columns fit
+  /* The board's rail cells are 6 px narrower than a rail's own, so the full flow's twelve columns fit
      a desk-width page and a busy board holds every branch whole there, on fonts a little wider than
      the shell's own. A label wider than its cell, commission, stays centred over it and spills
      evenly onto both neighbours (text-align would push the whole spill to the right), so it
      clears both. */
-  .board { overflow-x: auto; --board-line: 38px; --moxi-rail-cell: 51px; }
+  .board { overflow-x: auto; --board-line: 38px; --moxi-rail-cell: 50px; }
   .inner { min-width: min-content; display: grid;
            grid-template-columns: minmax(min-content, max-content) minmax(min-content, max-content) max-content
                                   minmax(min-content, max-content) minmax(max-content, 1fr); }

@@ -27,12 +27,12 @@ var yt=globalThis,kt=yt.ShadowRoot&&(yt.ShadyCSS===void 0||yt.ShadyCSS.nativeSha
         @click=${()=>t.flip(a)}>${d?"▾":"▸"} ${l.text}</button>
       ${bt(l.cells,l.text)}${l.more?u`<span class="dim">+${l.more}</span>`:h}</span></div>
       ${d?n.filter(c=>c.fold===l.fold).map(r):h}`})}</div>`}var qt=class{#e=null;#a=null;#l=-1;watch(s){if(s!==this.#e){if(this.stop(),this.#e=s,s===null)return;this.#a=new ResizeObserver(([t])=>{t.contentRect.width!==this.#l&&(this.#l=t.contentRect.width,requestAnimationFrame(()=>this.#d()))}),this.#a.observe(s),document.fonts?.ready.then(()=>this.#d()),document.fonts?.addEventListener("loadingdone",this.#c)}this.#d()}stop(){document.fonts?.removeEventListener("loadingdone",this.#c),this.#a?.disconnect(),this.#a=null,this.#e=null,this.#l=-1}#c=()=>this.#d();#d(){let s=this.#e,t=s?.querySelector(".inner");if(!s?.isConnected||!t)return;s.classList.remove("squeezed"),t.style.width="min-content";let n=t.getBoundingClientRect().width;t.style.width="",s.classList.toggle("squeezed",n+1>s.clientWidth)}},Ts=H`
-  /* The board's rail cells are 5 px narrower than a rail's own, so the full flow's twelve columns fit
+  /* The board's rail cells are 6 px narrower than a rail's own, so the full flow's twelve columns fit
      a desk-width page and a busy board holds every branch whole there, on fonts a little wider than
      the shell's own. A label wider than its cell, commission, stays centred over it and spills
      evenly onto both neighbours (text-align would push the whole spill to the right), so it
      clears both. */
-  .board { overflow-x: auto; --board-line: 38px; --moxi-rail-cell: 51px; }
+  .board { overflow-x: auto; --board-line: 38px; --moxi-rail-cell: 50px; }
   .inner { min-width: min-content; display: grid;
            grid-template-columns: minmax(min-content, max-content) minmax(min-content, max-content) max-content
                                   minmax(min-content, max-content) minmax(max-content, 1fr); }
