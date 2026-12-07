@@ -10,16 +10,17 @@ place it is accepted:
 
 - The agent sends it with `moxi turns report`, which hands the text to its own session's
   endpoint. The endpoint keeps it as the invocation's **candidate**, replacing an earlier
-  one, and answers that it is held and checked when the agent stops (`HELD`); nothing
-  goes anywhere yet. With no invocation open the command is refused `no-report-owed`.
-- At each Stop of the main loop, before the session's stop handler, the endpoint checks
-  the candidate (`check`). While refusals are left (`tries`) a failing candidate refuses
-  the stop with the reason. One that passes is announced to the parent's endpoint
-  (`report.accepted`); on `in-flight` it is posted through the report route under the
-  child's granted sender, and a post the route refuses is told to the parent as
-  `undeliverable`; only then does the stop pass. A nothing-found answer with delivery off
-  is told as `nothing-found`, and the last try's failure as `failed`, each answered before
-  the stop passes.
+  one, and answers that it is held and checked when the agent stops (`HELD`; a Claude
+  Code fork is also told to end with one word, `HELD_ONE_WORD`); nothing goes anywhere
+  yet. With no invocation open the command is refused `no-report-owed`.
+- At each Stop of the main loop, before the `stop` listeners and the session's stop
+  handler, the endpoint checks the candidate (`check`). While refusals are left (`tries`)
+  a failing candidate refuses the stop with the reason, on a second try too. One that
+  passes is announced to the parent's endpoint (`report.accepted`); on `in-flight` it is
+  posted through the report route under the child's granted sender, and a post the route
+  refuses is told to the parent as `undeliverable`; only then does the stop pass. A
+  nothing-found answer with delivery off is told as `nothing-found`, and the last try's
+  failure as `failed`, each answered before the stop passes.
 - An invocation the child's endpoint has neither announced nor ended when its endpoint
   ends is told to the parent as `child-gone`.
 - A child that lives with its parent takes each later brief as a turn of its own, handed
@@ -90,6 +91,8 @@ SESSION_ROUTE = "session"
 TARGETS = ("parent", "caller")
 #: The answer to a candidate, and the refusal with no invocation open.
 HELD = "report held: the check runs when you stop. Stop now."
+#: The answer to a Claude Code fork's candidate (`Reporter.end_in_one_word`).
+HELD_ONE_WORD = "report held: the check runs when you stop. End with one word."
 NO_REPORT_OWED = "no-report-owed"
 #: The refusal of a stop with no candidate.
 NOT_SENT = "no report sent: run moxi turns report"
@@ -181,13 +184,20 @@ def read_duty(env: Mapping[str, str]) -> Duty | None:
 
 
 def duty_line(duty: Duty) -> str:
-    """The start line telling the agent its report duty."""
-    parts = [f"[turns: you are the child {duty.child!r}. Before you stop, run exactly "
-             "`moxi turns report '<text>'`; this command is admitted even if another "
-             "shell call was refused. Put the report in one single-quoted argument; it "
-             "cannot contain an apostrophe. It answers that the report is held: the check "
-             "runs when you stop, so stop without sending it again. A report that fails "
-             "refuses your stop with the reason; fix it and send it again."]
+    """The start line telling the agent its report duty: `duty_text` in turns' brackets."""
+    return f"[turns: {duty_text(duty)}]"
+
+
+def duty_text(duty: Duty) -> str:
+    """The report duty's one text, without brackets; `duty_line` and a Claude Code fork's
+    start note each carry it whole."""
+    parts = [f"you are the child {duty.child!r}. Before you stop, run exactly "
+             "`moxi turns report \"<text>\"`; this command is admitted even if another "
+             "shell call was refused. Put the report in one double-quoted argument; an "
+             "apostrophe needs no escape. Backslash-escape each backslash, dollar sign, "
+             "backtick or double quote inside it. It answers that the report is held: the "
+             "check runs when you stop, so stop without sending it again. A report that "
+             "fails refuses your stop with the reason; fix it and send it again."]
     if duty.fields:
         parts.append("It must hold a line starting with each of: "
                      + ", ".join(f"`{f}:`" for f in duty.fields) + ".")
@@ -196,7 +206,7 @@ def duty_line(duty: Duty) -> str:
                      + ", ".join(duty.references) + ".")
     if duty.nothing_found:
         parts.append(f"If you found nothing, report exactly {duty.nothing_found!r}.")
-    return " ".join(parts) + "]"
+    return " ".join(parts)
 
 
 # -- reference kinds ------------------------------------------------------------------
@@ -367,6 +377,8 @@ class Reporter:
         self._known = known if known is not None else kinds()
         self._env = env
         self._s = _State()
+        #: A candidate's answer asks for a one-word close (`end_in_one_word`).
+        self._one_word = False
         #: Serializes `move`, which the prompt and the turn's start may both ask.
         self._moving = threading.Lock()
 
@@ -374,8 +386,14 @@ class Reporter:
     def owes(self) -> bool:
         return self._s.state == "open"
 
+    def end_in_one_word(self) -> None:
+        """Answer each later candidate `HELD_ONE_WORD`: this launch is a Claude Code fork,
+        whose closing reply should be as short as it can be."""
+        self._one_word = True
+
     def hold(self, text: str) -> str:
-        """Keep `text` as the open invocation's candidate. Raises `NoReportOwed`."""
+        """Keep `text` as the open invocation's candidate, answering `HELD`, or
+        `HELD_ONE_WORD` after `end_in_one_word`. Raises `NoReportOwed`."""
         if not isinstance(text, str) or not text.strip():
             raise ValueError("a report is non-empty text")
         if len(text) > TEXT_MAX:
@@ -386,7 +404,7 @@ class Reporter:
             self._s.candidate = text
         log.info("report.candidate session=%s invocation=%s chars=%d", self._session(),
                  self.duty.invocation, len(text))
-        return HELD
+        return HELD_ONE_WORD if self._one_word else HELD
 
     def move(self, invocation: str) -> None:
         """A later invocation's turn starts (a child that lives with its parent takes each
@@ -574,6 +592,7 @@ class Reporter:
 
 
 __all__ = ["REPORT_ENV", "ROUTES_GROUP", "KINDS_GROUP", "SESSION_ROUTE", "TARGETS", "HELD",
-           "NO_REPORT_OWED", "NOT_SENT", "OUTCOMES", "Duty", "DutyError", "read_duty",
-           "duty_line", "Kind", "PATH", "kinds", "route", "Verdict", "check", "store_path",
-           "record", "outcomes", "NoReportOwed", "Reporter"]
+           "HELD_ONE_WORD", "NO_REPORT_OWED", "NOT_SENT", "OUTCOMES", "Duty", "DutyError",
+           "read_duty", "duty_line", "duty_text", "Kind", "PATH", "kinds", "route",
+           "Verdict", "check", "store_path", "record", "outcomes", "NoReportOwed",
+           "Reporter"]

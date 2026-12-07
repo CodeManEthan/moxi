@@ -23,12 +23,14 @@ did not have, that is the whole list. A list that holds up every stage counts as
 stages its own block declares, and one that holds up none as no stage. So a stage
 the list carries unchanged, which the record no longer has because a ruling took it
 off, stays off: the ruling outlasts a block nobody edited there, however else the
-entry changed. `Plan.kept_off` names each such stage with its ruling. Holding it
-again is an act of its own, by the verbs that widen a hold or add a wait.
+entry changed. A need the operator's `unafter` ruling took off stays off whatever
+the version before listed, until a mark makes the stage need it again.
+`Plan.kept_off` names each such stage with its ruling. Holding it again is an act of
+its own, by the verbs that widen a hold or add a wait.
 
 Three things a block may not say of a stage, each refused: a recorded stage's id with
-another repo, branch or child round; the id of a stage that left the plan; and, in a
-round whose flow does not verify its design, a second stage in one repo. And a wait is
+another repo, branch, child round or `render_pages`; the id of a stage that left the
+plan; and, in a round whose flow does not verify its design, a second stage in one repo. And a wait is
 added only while it can still be met: one for a stage that left the plan, or one that
 closes a circle with the waits on record, is refused as the verb that adds a wait by
 hand refuses it.
@@ -72,6 +74,13 @@ them, and says which of the block's slices are given more minutes than the round
 project allows one (`slice_minutes`, read at the freezing): `Frozen.oversized`. That is
 a warning and refuses nothing: whether each slice is one piece is the design pass's
 judgment, and a brief for a slice over the limit is refused when it is sized.
+
+**Stages over the cap.** A build stage may declare its `files` and `packages`, the
+design's own count of what it changes. A freezing says which stages declare more than
+the round's project caps one stage at (`stage_files`, `stage_packages`, read at the
+freezing; 0 is no cap), and, while a cap is set, which declare no count for it:
+`Frozen.over_cap`. That too is a warning and refuses nothing: rounds measures no diff,
+so the cap is applied by the design pass, which checks each count against the design.
 """
 
 from __future__ import annotations
@@ -93,6 +102,9 @@ from .errors import BadArgument, BadBlock, NoLog, NoRound, Problem, RoundsError,
 #: The step a round's flow must have for its design to be frozen.
 DESIGN = "design"
 
+#: What a `KeptOff` is of when the stage does not need a build of another round again.
+NEEDS = "needs"
+
 #: The states in which a question is still asked, so that its record can change.
 _ASKED = (questions.OPEN, questions.PARKED)
 
@@ -100,9 +112,10 @@ _ASKED = (questions.OPEN, questions.PARKED)
 @dataclass(frozen=True)
 class KeptOff:
     """One stage a block lists that a freezing does not add back: `what` is
-    `state.BLOCKS` (the question `id` does not hold up `stage` again) or `state.AFTER`
-    (the stage `id` does not wait for `stage` again), and `ruling` the id of the
-    ruling that took it off and stands, None when none is found."""
+    `state.BLOCKS` (the question `id` does not hold up `stage` again), `state.AFTER`
+    (the stage `id` does not wait for `stage` again) or `NEEDS` (the stage `id`
+    does not need `stage`, a build of another round, again), and `ruling` the id of
+    the ruling that took it off and stands, None when none is found."""
 
     what: str
     id: str
@@ -116,7 +129,8 @@ class Plan:
 
     - `declared`: the block as the event holds it.
     - `added`: what is new to the record, as the event holds it: `questions` and
-      `stages` (ids), `after` (stage id -> the stages it now also waits for), `blocks`
+      `stages` (ids), `after` (stage id -> the stages it now also waits for), `needs`
+      (stage id -> the builds of other rounds it now also needs), `blocks`
       (question id -> what it now holds up), `options` (question id -> `options`
       added and keys `retired`) and `prepared` (question id -> the answer the block
       prepares, as an event stores it); a key is there only when it has something.
@@ -167,6 +181,11 @@ class Frozen:
     oversized: tuple[dict, ...] = ()
     #: The limit of one slice's minutes, as the freezing read it.
     slice_minutes: int | None = None
+    #: Each stage of the block over a cap, or with no count while one is set, as
+    #: `over_cap` gives it.
+    over_cap: tuple[dict, ...] = ()
+    #: The caps of one stage, as the freezing read them: `stage_caps` gives them.
+    caps: dict | None = None
 
 
 def oversized(declared: dict, limit: int) -> tuple[dict, ...]:
@@ -177,6 +196,47 @@ def oversized(declared: dict, limit: int) -> tuple[dict, ...]:
                  for stage in declared.get("stage") or ()
                  for piece in stage.get("slices") or ()
                  if isinstance(piece.get("minutes"), int) and piece["minutes"] > limit)
+
+
+def stage_caps(settings, project: str) -> dict[str, int]:
+    """The caps of one stage for a round whose home is `project`, each of
+    `settings.STAGE_CAPS` with its value, 0 for no cap."""
+    return {cap: own.round_setting(settings, project, cap) for cap in own.STAGE_CAPS}
+
+
+#: What each cap counts in a stage as an event declares it.
+_COUNTED = {
+    "stage_files": "files",
+    "stage_packages": "packages",
+}
+
+
+def over_cap(declared: dict, caps: dict[str, int]) -> tuple[dict, ...]:
+    """Each build stage of a block as an event declares it that declares more than a
+    cap of `caps` allows, or declares no count for a cap that is set, in the block's
+    order, as `{"stage", "over", "missing"}`: `over` maps each cap it is over to the
+    count it declares, `missing` lists each cap set that it declares no count for. A
+    cap of 0 is no cap, and a round in place of a build is counted by its own design."""
+    found = []
+    for stage in declared.get("stage") or ():
+        # Only a build declares a repo; a round in place of one is not counted here.
+        if not isinstance(stage, dict) or "repo" not in stage:
+            continue
+        over: dict[str, int] = {}
+        missing: list[str] = []
+        for cap, limit in caps.items():
+            if not limit:
+                continue
+            value = stage.get(_COUNTED[cap])
+            if value is None:
+                missing.append(cap)
+                continue
+            counted = len(value) if isinstance(value, list) else value
+            if isinstance(counted, int) and counted > limit:
+                over[cap] = counted
+        if over or missing:
+            found.append({"stage": stage.get("id"), "over": over, "missing": missing})
+    return tuple(found)
 
 
 # -- what a block declares ---------------------------------------------------------------
@@ -194,6 +254,8 @@ def _declared(block: design_block.DesignBlock) -> dict:
     planned = []
     for stage in block.stages:
         entry = {"id": stage.id, "after": list(stage.after)}
+        if stage.needs:
+            entry["needs"] = list(stage.needs)
         if stage.round is not None:
             entry["round"] = stage.round
         else:
@@ -202,6 +264,12 @@ def _declared(block: design_block.DesignBlock) -> dict:
                                   "minutes": piece.minutes} for piece in stage.slices])
             if stage.why:
                 entry["why"] = stage.why
+            if stage.files is not None:
+                entry["files"] = stage.files
+            if stage.packages is not None:
+                entry["packages"] = list(stage.packages)
+            if stage.render_pages:
+                entry["render_pages"] = list(stage.render_pages)
         planned.append(entry)
     traced = []
     for row in block.traces:
@@ -286,6 +354,33 @@ def _unwaited_by(state: states.State, stage_id: str, waited: str) -> str | None:
     return None if ruling is None else ruling.id
 
 
+def _adds_need(event: dict, stage_id: str, need: str) -> bool:
+    """Whether `event` made the stage `stage_id` need `need`, a build of another
+    round: a mark, or a freezing that added it."""
+    if event.get("type") == "stage.changed":
+        return event.get("id") == stage_id and need in (event.get("needs") or ())
+    if event.get("type") == "design.frozen":
+        added = event.get("added")
+        added = added if isinstance(added, dict) else {}
+        return need in ((added.get(NEEDS) or {}).get(stage_id) or ())
+    return False
+
+
+def _ruled_off(state: states.State, stage_id: str, need: str) -> str | None:
+    """The id of the ruling that took the need `need` off the stage `stage_id`, when
+    it stands and nothing has made the stage need it again since; None otherwise."""
+    ruling = _unwaited_by(state, stage_id, need)
+    if ruling is None:
+        return None
+    since = None
+    for event in state.history:
+        if event.get("type") == "ruling.recorded" and event.get("id") == ruling:
+            since = ruling
+        elif since is not None and _adds_need(event, stage_id, need):
+            since = None
+    return since
+
+
 def plan(state: states.State, block: design_block.DesignBlock) -> Plan:
     """What freezing `block` would do to the round whose log folded to `state`."""
     problems: list[Problem] = []
@@ -335,6 +430,20 @@ def plan(state: states.State, block: design_block.DesignBlock) -> Plan:
         if more:
             add("after", stage.id, more)
             adds[stage.id] = more
+        # A block only adds needs: one it leaves out is taken off by the operator's
+        # ruling alone, and one the version before listed that the record no longer
+        # has stays off, as a wait does. One the operator's ruling took off stays off
+        # whatever the version before listed, until a mark makes the stage need it
+        # again.
+        had = (stages_before.get(stage.id) or {}).get("needs") or ()
+        lacking = [one for one in stage.needs if one not in have.needs]
+        off = {one: _ruled_off(state, stage.id, one) for one in lacking}
+        needed = [one for one in lacking if one not in had and off[one] is None]
+        kept_off += [KeptOff(NEEDS, stage.id, one,
+                             off[one] or _unwaited_by(state, stage.id, one))
+                     for one in lacking if one not in needed]
+        if needed:
+            add("needs", stage.id, needed)
         if gone:
             pending.append(states.Pending(states.AFTER, stage.id, gone=gone))
     declared_now = tuple(stage.id for stage in block.stages)
@@ -528,7 +637,7 @@ def freeze(name: str, *, by: str, records_only: bool = False,
     that the round already used for one since ruled or withdrawn, a stage named that
     is none, options that break a question's rules, a prepared answer that does not
     speak of exactly the options its question offers, a recorded stage given
-    another repo, branch or child round, a stage that left the plan, a wait added for
+    another repo, branch, child round or `render_pages`, a stage that left the plan, a wait added for
     a stage that left it or that closes a circle of waits, or a second stage in one
     repo where the flow does not verify the design. A version
     frozen as a change of records only is also `Refused` when its pointer is missing
@@ -655,6 +764,7 @@ def freeze(name: str, *, by: str, records_only: bool = False,
     number, target = written.result
     after = states.fold(written.round_events)
     limit = own.round_setting(settings, home.project, "slice_minutes")
+    caps = stage_caps(settings, home.project)
     return Frozen(name=name, version=number, file=target,
                   digest=written.events[0]["digest"], plan=planned(written.view),
                   event=written.events[0],
@@ -662,8 +772,22 @@ def freeze(name: str, *, by: str, records_only: bool = False,
                   trace=tracing.shown(after, written.view.project_state),
                   failed=written.failed,
                   oversized=oversized(written.events[0].get("declared") or {}, limit),
-                  slice_minutes=limit)
+                  slice_minutes=limit,
+                  over_cap=over_cap(written.events[0].get("declared") or {}, caps),
+                  caps=caps)
 
 
-__all__ = ["DESIGN", "CHECKS", "KeptOff", "Plan", "Frozen", "oversized", "plan",
-           "mark_problems", "freeze"]
+__all__ = [
+    "CHECKS",
+    "DESIGN",
+    "Frozen",
+    "KeptOff",
+    "NEEDS",
+    "Plan",
+    "freeze",
+    "mark_problems",
+    "over_cap",
+    "oversized",
+    "plan",
+    "stage_caps",
+]

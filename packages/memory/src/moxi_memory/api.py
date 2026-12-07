@@ -1,4 +1,5 @@
-"""memory's interface 2, the module other Moxi modules reach (`moxi_memory.api`).
+"""memory's interfaces 2 and 3, the module other Moxi modules reach (`moxi_memory.api`).
+Interface 3 is interface 2 and `export`.
 
 * `search(query, *, project=None, since=None, harness=None, results=False,
   subagents=False, scratch=False, forks=False, limit=10) -> Result`: search past
@@ -15,6 +16,11 @@
   `StateUnreadable`, a kind of `IndexUnreadable`, says the index reads but memory's
   state store, which holds the session table, doesn't.
 * `cut(query)`: the tokens a query is searched for.
+* `export(root=None, *, to=None, push=True, cwd=None, env=None) -> Exported`: write one
+  project's past sessions, redacted again, to its export folder, and commit and push it
+  through repo's committer when repo is installed (`moxi_memory.export`). It never
+  raises for a case it refuses: `Exported.ok` is false, `refused` says why, and `lines`
+  holds every line the CLI prints.
 
 Reading a session is sessions' (`moxi sessions read`), not memory's: a hit names its
 harness, session and time for that.
@@ -22,9 +28,10 @@ harness, session and time for that.
 
 from __future__ import annotations
 
+from .export import Exported, export
 from .index import IndexMissing, IndexUnreadable, StateUnreadable
 from .search import Filling, Hit, Result, cut, search
 from .status import Status, status
 
 __all__ = ["search", "Result", "Hit", "Filling", "status", "Status", "IndexMissing",
-           "IndexUnreadable", "StateUnreadable", "cut"]
+           "IndexUnreadable", "StateUnreadable", "cut", "export", "Exported"]

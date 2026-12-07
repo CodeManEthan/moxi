@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import shlex
+import subprocess
 import sys
 from pathlib import Path
 
@@ -39,7 +40,8 @@ class FakeCi:
     commit), each commit they are read at kept in `failure_reads`. While `going`, when
     set, reads true, the run is unfinished as GitHub sees it: a rerun is refused
     "already running" and a failure log read raises `ci.ReadFailed`; each rerun asked
-    for is kept in `reruns` either way."""
+    for is kept in `reruns` either way. With `red_holding` set to a path, a candidate
+    with no word of its own reads red when its commit holds that path, else green."""
 
     def __init__(self):
         self.word = ci.GREEN
@@ -65,6 +67,7 @@ class FakeCi:
         self.workflows: tuple[dict, ...] = ()
         self.failure_reads: list[str] = []
         self.going = None
+        self.red_holding: str | None = None
 
     def push(self, place, commit, ref):
         self.pushes.append((commit, ref))
@@ -93,6 +96,11 @@ class FakeCi:
         runs = ("101",) if candidate else ("201",)
         if commit in self.words:
             return queue_ci.Read(self.words[commit], runs, self.workflows)
+        if candidate and self.red_holding is not None:
+            holds = subprocess.run(
+                ["git", "-C", str(place), "cat-file", "-e", f"{commit}:{self.red_holding}"],
+                capture_output=True, check=False).returncode == 0
+            return queue_ci.Read(ci.RED if holds else ci.GREEN, runs, self.workflows)
         return queue_ci.Read(self.word if candidate else self.main_word, runs,
                              self.workflows)
 
@@ -457,6 +465,53 @@ def test_a_member_a_commit_hook_refuses_is_ejected_with_the_hooks_output(
     assert [one[:2] for one in queue().running().members] == [(ROUND, "B1")]
 
 
+def test_an_urgent_build_ejected_stays_urgent_and_a_plain_finish_joins_it_urgent(
+        repo, ready, fake, lander_pass, tmp_path, capsys):
+    ready()
+    ready(OTHER, branch="other", file="secret.txt", joins=False)
+    joining.join(OTHER, "B1", by="fixer", urgent=True)
+    fake.refusal = "the scan refused: secret.txt holds a key"
+    lander_pass()
+    assert queue().member(OTHER, "B1").state == queue_file.EJECTED
+    told = [one["text"] for one in queue().events
+            if one.get("event") == queue_file.TOLD and one.get("about") == "ejected"]
+    assert told and all("It stays urgent" in one and "moxi launcher queue add --urgent"
+                        in one for one in told)
+    assert joining.still_urgent(OTHER, "B1")
+    capsys.readouterr()
+    assert main(["queue", "--repo", "proj-a"]) == 0
+    out = capsys.readouterr().out
+    assert "urgent, out of the queue:" in out and f"{OTHER} B1 at" in out
+    assert main(["next", OTHER]) == 0
+    assert "it stays urgent" in capsys.readouterr().out
+    assert main(["show", OTHER]) == 0
+    out = capsys.readouterr().out
+    assert "it stays urgent" in out and "(marked urgent by fixer)" in out
+    fake.refusal = None
+    again = joining.join(OTHER, "B1", by="coder")
+    assert again.urgent and queue().member(OTHER, "B1").urgent
+    assert events(tmp_path, OTHER, "queue.join")[-1]["urgent"] is True
+    assert [one.name for one in queue().waiting()][0] == OTHER
+
+
+def test_landing_ends_an_urgent_mark(repo, ready, fake, lander_pass):
+    ready(joins=False)
+    joining.join(ROUND, "B1", by="fixer", urgent=True)
+    assert joining.still_urgent(ROUND, "B1")
+    lander_pass()
+    lander_pass()
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert not joining.still_urgent(ROUND, "B1")
+
+
+def test_a_dropped_builds_urgent_mark_ends(repo, ready, fake):
+    ready(joins=False)
+    joining.join(ROUND, "B1", by="fixer", urgent=True)
+    dropping.drop_build(ROUND, "B1", by="operator", record="comms:7654321",
+                        run_by="planner")
+    assert not joining.still_urgent(ROUND, "B1")
+
+
 def test_a_scan_refusal_naming_a_member_ejects_it_and_the_rest_are_rebuilt(
         repo, ready, fake, lander_pass, tmp_path):
     ready()
@@ -734,6 +789,104 @@ def test_a_failed_read_is_tried_again_and_pauses_the_queue_after_too_many(
     assert queue().paused is None and queue().running() is not None
     lander_pass()
     assert "no network" in queue().paused
+
+
+BAD_GATEWAY = ("exited 1: HTTP 502: Server Error (https://ci.example/runs/101/jobs)")
+
+
+def server_error(place, commit):
+    raise ci.ReadFailed(["gh", "run", "view", "101"], BAD_GATEWAY)
+
+
+def test_a_read_that_fails_with_a_server_error_is_waited_out_and_the_batch_lands(
+        repo, ready, fake, lander_pass):
+    ready()
+    lander_pass(0.0)
+    batch = queue().running()
+    reads = fake.read
+    fake.read = server_error
+    said = lander_pass(10.0)
+    assert any("server error" in line for line in said)
+    now = 10.0
+    for served in range(1, batching.READ_FAILS_MAX):
+        now += batching.server_wait_s(served)
+        lander_pass(now)
+    failed = [one for one in queue().running().runs if one.get("kind") == "read failed"]
+    assert len(failed) == batching.READ_FAILS_MAX and now < 15 * 60.0
+    assert all(one.get("is_server_error") is True for one in failed)
+    assert queue().paused is None and queue().running().id == batch.id
+    fake.read = reads
+    lander_pass(now + batching.server_wait_s(batching.READ_FAILS_MAX))
+    assert repo.rev("main") == batch.candidate
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+
+
+def test_a_server_error_read_again_before_its_wait_is_not_read(
+        repo, ready, fake, lander_pass):
+    ready()
+    lander_pass(0.0)
+    calls: list[str] = []
+
+    def counted(place, commit):
+        calls.append(commit)
+        server_error(place, commit)
+
+    fake.read = counted
+    lander_pass(100.0)
+    lander_pass(100.0 + batching.SERVER_WAIT_S - 1)
+    assert len(calls) == 1
+    lander_pass(100.0 + batching.SERVER_WAIT_S)
+    assert len(calls) == 2
+    lander_pass(100.0 + 2 * batching.SERVER_WAIT_S)
+    assert len(calls) == 2
+    assert batching.server_wait_s(9) == batching.SERVER_WAIT_MAX_S
+
+
+def test_a_server_error_that_lasts_past_its_minutes_pauses_the_queue_saying_so(
+        repo, ready, fake, lander_pass):
+    ready()
+    lander_pass(0.0)
+    fake.read = server_error
+    bound = 15 * 60.0
+    now = 1.0
+    lander_pass(now)
+    while now + batching.SERVER_WAIT_MAX_S < 1.0 + bound:
+        now += batching.SERVER_WAIT_MAX_S
+        lander_pass(now)
+        assert queue().paused is None
+    lander_pass(1.0 + bound)
+    assert "server error on every read for 15 minutes" in queue().paused
+    assert "502" in queue().paused
+
+
+def test_a_server_error_counts_at_once_where_its_minutes_are_0(
+        repo, ready, fake, lander_pass, configure):
+    configure('ci = { workflows = ["ci.yml"], local = "none" }\nci_server_error_minutes = 0')
+    ready()
+    lander_pass(0.0)
+    fake.read = server_error
+    for now in range(batching.READ_FAILS_MAX):
+        lander_pass(float(now))
+    assert "could not be read 5 times in a row" in queue().paused
+
+
+def test_a_read_that_goes_between_failed_reads_ends_their_run(
+        repo, ready, fake, lander_pass):
+    ready()
+    fake.word = ci.PENDING
+    lander_pass()
+    reads = fake.read
+
+    def fails(place, commit):
+        raise ci.ReadFailed(["gh", "run", "list"], "exited 1: no network")
+
+    for _ in range(3):
+        fake.read = fails
+        for _ in range(batching.READ_FAILS_MAX - 1):
+            lander_pass()
+        fake.read = reads
+        lander_pass()
+    assert queue().paused is None and queue().running() is not None
 
 
 # -- a run still running -----------------------------------------------------------------
@@ -1114,13 +1267,14 @@ def test_a_new_failure_splits_the_batch_and_the_earlier_green_half_lands_first(
     lander_pass(0.0)
     split = queue().running()
     lander_pass(batching.ABSENT_S)
-    assert queue().batch(split.id).why == batching.EACH_ALONE_WHY
+    assert queue().batch(split.id).why == batching.HALVED_WHY
     for name in (ROUND, OTHER):
         assert rebuilt_after(tmp_path, name, split.id)
     first, second = queue().running_batches()
     assert [one.members[0][0] for one in (first, second)] == [ROUND, OTHER]
     assert (first.source, second.source) == ((split.id, 0), (split.id, 1))
-    assert (first.role, second.role) == (batching.EACH_ALONE, batching.EACH_ALONE)
+    assert (first.role, second.role) == (batching.HALF, batching.HALF)
+    assert (first.group_id, second.group_id) == (f"{split.id}:half:1", f"{split.id}:half:2")
     assert first.main == second.main == repo.rev("main")
 
     fake.word = ci.GREEN
@@ -1187,7 +1341,7 @@ def test_a_read_comparison_ranks_new_failures_without_not_compared_failures(
     assert evidence["evidence"]["suspect"] == [ROUND, "B1"]
 
 
-def test_a_timed_out_job_ranks_nobody_and_tests_each_member_alone(
+def test_a_timed_out_job_ranks_nobody_and_halves_the_batch(
         repo, ready, fake, lander_pass):
     ready()
     ready(OTHER, branch="other", file="other.txt")
@@ -1200,11 +1354,11 @@ def test_a_timed_out_job_ranks_nobody_and_tests_each_member_alone(
     said = lander_pass(batching.ABSENT_S)
 
     ended = queue().batch(parent.id)
-    assert ended.why == batching.EACH_ALONE_WHY
+    assert ended.why == batching.HALVED_WHY
     evidence = next(one for one in ended.runs if one["kind"] == batching.EVIDENCE)
     assert evidence["evidence"]["rank"] == "none"
-    assert len(queue().running_batches()) == 2
-    assert any("no failure names a member: testing each alone" in line for line in said)
+    assert [one.role for one in queue().running_batches()] == [batching.HALF] * 2
+    assert any("no failure names a member: halving into 1 and 1" in line for line in said)
 
 
 def test_three_members_are_split_uniquely_at_most_twice(
@@ -1236,6 +1390,195 @@ def test_three_members_are_split_uniquely_at_most_twice(
     unique = [one for one in queue().batches if one.why == batching.DIAGNOSING_WHY]
     assert len(unique) == 2 == len(first_parent.members) - 1
     assert [len(one.members) for one in unique] == [3, 2]
+
+
+# -- halving ------------------------------------------------------------------------------
+
+def ready_many(ready, count: int) -> list[str]:
+    """`count` rounds `proj-a/r<k>-round` ready and joined in order, round k's B1
+    writing `m<k>.txt`."""
+    names = [f"proj-a/r{index}-round" for index in range(1, count + 1)]
+    for index, name in enumerate(names, start=1):
+        ready(name, branch=f"b{index}", file=f"m{index}.txt")
+    return names
+
+
+def ended_event(batch_id: str) -> dict:
+    return next(one for one in queue().events if one.get("event") == queue_file.BATCH
+                and one.get("state") == queue_file.ENDED and one.get("id") == batch_id)
+
+
+def halve_four(repo, ready, fake, lander_pass, failed: list[dict]):
+    """Four members whose batch reads red with `failed` and is ranked; its id, the four
+    names, and the batches running after (the halves, or the rest and suspect)."""
+    names = ready_many(ready, 4)
+    fake.word, fake.failed = ci.RED, failed
+    fake.words[repo.rev("main")] = ci.GREEN
+    lander_pass(0.0)
+    parent = queue().running()
+    lander_pass(0.0)
+    said = lander_pass(batching.ABSENT_S)
+    fake.word = ci.PENDING
+    return parent.id, names, queue().running_batches(), said
+
+
+def test_an_unpinned_red_batch_of_four_ends_halved_into_two_halves_on_one_base(
+        repo, ready, fake, lander_pass):
+    head = repo.rev("main")
+    parent, names, running, said = halve_four(repo, ready, fake, lander_pass, [IN_SCOPED])
+    assert queue().batch(parent).why == batching.HALVED_WHY
+    ended = ended_event(parent)
+    assert ended["rank"] == "none" and "implicated" not in ended
+    assert [(one["id"], one["role"]) for one in ended["groups"]] == [
+        (f"{parent}:half:1", batching.HALF), (f"{parent}:half:2", batching.HALF)]
+    first, second = running
+    assert first.n < second.n
+    assert [[one[0] for one in half.members] for half in (first, second)] == [
+        names[:2], names[2:]]
+    assert (first.source, second.source) == ((parent, 0), (parent, 1))
+    assert {one.role for one in running} == {batching.HALF}
+    assert first.main == second.main == first.comparison == second.comparison == head
+    assert fake.full_reads.count(head) >= 1
+    assert any(f"batch {parent}: no failure names a member: halving into 2 and 2" in line
+               for line in said)
+    roles = {one.role for one in queue().batches} | {
+        one.get("role") for event in queue().events for one in event.get("groups") or ()}
+    assert batching.EACH_ALONE not in roles
+    assert all(one.why != "each-alone" for one in queue().batches)
+
+
+def test_a_several_rank_deals_the_implicated_members_across_the_halves(
+        repo, ready, fake, lander_pass):
+    failed = [{"job": "scoped", "test": "m1.txt::test_one"},
+              {"job": "scoped", "test": "m2.txt::test_two"}]
+    parent, names, running, said = halve_four(repo, ready, fake, lander_pass, failed)
+    ended = ended_event(parent)
+    assert (ended["why"], ended["rank"]) == (batching.HALVED_WHY, "several")
+    assert ended["implicated"] == [[names[0], "B1"], [names[1], "B1"]]
+    assert [[one[0] for one in half.members] for half in running] == [
+        [names[0], names[3]], [names[1], names[2]]]
+    assert any("several possible members: halving into 2 and 2" in line for line in said)
+
+
+def test_a_red_half_whose_rank_is_unique_builds_the_rest_then_the_suspect(
+        repo, ready, fake, lander_pass):
+    parent, names, (first, second), _said = halve_four(repo, ready, fake, lander_pass,
+                                                       [IN_SCOPED])
+    fake.words[str(first.candidate)] = ci.RED
+    fake.failed_at[str(first.candidate)] = [{"job": "scoped", "test": "m1.txt::test_one"}]
+    lander_pass(2 * batching.ABSENT_S)
+    lander_pass(3 * batching.ABSENT_S)
+    assert queue().batch(first.id).why == batching.DIAGNOSING_WHY
+    rest = next(one for one in queue().running_batches() if one.role == batching.REST)
+    suspect = next(one for one in queue().running_batches()
+                   if one.role == batching.SUSPECT)
+    assert [one[0] for one in rest.members] == [names[1]]
+    assert [one[0] for one in suspect.members] == [names[0]]
+
+
+def test_halving_finds_the_one_bad_member_of_eight_and_lands_the_other_seven(
+        repo, ready, fake, lander_pass):
+    names = ready_many(ready, 8)
+    bad = names[5]
+    fake.red_holding, fake.failed = "m6.txt", [IN_SCOPED]
+    now = 0.0
+    for _turn in range(80):
+        lander_pass(now)
+        now += batching.ABSENT_S
+        if all(queue().member(name, "B1").state not in (queue_file.IN_BATCH,
+                                                          queue_file.QUEUED)
+               for name in names):
+            break
+    assert queue().member(bad, "B1").state == queue_file.EJECTED
+    assert [name for name in names
+            if queue().member(name, "B1").state == queue_file.LANDED] == [
+        one for one in names if one != bad]
+    halvings = [one for one in queue().batches if one.why == batching.HALVED_WHY]
+    assert [len(one.members) for one in halvings] == [8, 4, 2]
+    moved = [one for one in queue().batches if one.why == batching.MOVED_WHY]
+    assert len([one for one in queue().batches if one.source]) <= 2 * 3 + 1 + len(moved)
+    assert queue().batches[-1].role == batching.CONFIRMATION
+    assert not any(one.role == batching.EACH_ALONE for one in queue().batches)
+
+
+def test_an_absent_half_restarts_as_the_same_half(repo, ready, fake, lander_pass):
+    _parent, _names, (first, _second), _said = halve_four(repo, ready, fake, lander_pass,
+                                                          [IN_SCOPED])
+    fake.words[str(first.candidate)] = ci.ABSENT
+    lander_pass(3 * batching.ABSENT_S)
+    assert queue().batch(first.id).why == batching.ABSENT_WHY
+    restarted = next(one for one in queue().running_batches() if one.n > first.n
+                     and one.group_id == first.group_id)
+    assert restarted.role == batching.HALF
+    assert [one[:2] for one in restarted.members] == [one[:2] for one in first.members]
+
+
+def test_a_half_ended_by_a_pause_keeps_its_role_until_the_queue_resumes(
+        repo, ready, fake, lander_pass):
+    _parent, _names, (first, _second), _said = halve_four(repo, ready, fake, lander_pass,
+                                                          [IN_SCOPED])
+    fake.words[str(first.candidate)] = queue_ci.CANCELLED
+    lander_pass(2 * batching.ABSENT_S)
+    lander_pass(2 * batching.ABSENT_S + 1)
+    paused = queue().batch(first.id)
+    assert paused.why == batching.PAUSED_WHY and queue().paused
+    assert (paused.regroup_roles, paused.regroup_ids) == ([batching.HALF], [first.group_id])
+    queue_file.append("proj-a", {"event": queue_file.RESUMED})
+    lander_pass(2 * batching.ABSENT_S + 2)
+    rebuilt = next(one for one in queue().running_batches() if one.source == (first.id, 0))
+    assert (rebuilt.role, rebuilt.group_id) == (batching.HALF, first.group_id)
+
+
+def test_a_half_whose_carry_fails_is_rebuilt_as_the_same_half(
+        repo, ready, fake, configure, lander_pass):
+    command = shlex.join([sys.executable, "-c", "import sys; sys.exit(1)"])
+    configure(f'ci = {{ workflows = ["ci.yml"], local = "none", '
+              f'reach = {{ command = {json.dumps(command)}, timeout_s = 30 }} }}')
+    _parent, _names, (first, second), _said = halve_four(repo, ready, fake, lander_pass,
+                                                         [IN_SCOPED])
+    repo.commit("hand.txt", "a hand commit on main")
+    fake.words[str(first.candidate)] = ci.GREEN
+    lander_pass(2 * batching.ABSENT_S)
+    carried = [one for one in queue().batch(first.id).runs if one.get("kind") == batching.CARRY]
+    assert carried and carried[-1]["carried"] is False
+    assert queue().batch(first.id).why == batching.MOVED_WHY
+    rebuilt = next(one for one in queue().running_batches() if one.source == (first.id, 0))
+    assert (rebuilt.role, rebuilt.group_id) == (batching.HALF, first.group_id)
+    assert rebuilt.main == repo.rev("main") != second.main
+
+
+def test_each_alone_groups_recorded_before_halving_finish_as_before(
+        repo, ready, fake, lander_pass):
+    head = repo.rev("main")
+    ready()
+    ready(OTHER, branch="other", file="other.txt")
+    fake.word = ci.PENDING
+    lander_pass(0.0)
+    parent = queue().running()
+    queue_file.append("proj-a", {
+        "event": queue_file.BATCH, "state": queue_file.ENDED, "id": parent.id,
+        "why": "each-alone", "rank": "none",
+        "groups": [{"id": f"{parent.id}:each-alone:{index}", "role": batching.EACH_ALONE,
+                    "members": [list(one)]}
+                   for index, one in enumerate(parent.members, start=1)]})
+    lander_pass(0.0)
+    first, second = queue().running_batches()
+    assert (first.role, second.role) == (batching.EACH_ALONE, batching.EACH_ALONE)
+    assert first.comparison == second.comparison == head and head in fake.full_reads
+
+    fake.words[str(second.candidate)] = ci.ABSENT
+    lander_pass(batching.ABSENT_S)
+    restarted = next(one for one in queue().running_batches() if one.n > second.n)
+    assert (restarted.role, restarted.group_id) == (batching.EACH_ALONE, second.group_id)
+    del fake.words[str(second.candidate)]
+
+    fake.words[str(first.candidate)] = ci.RED
+    fake.failed = [IN_SCOPED]
+    lander_pass(batching.ABSENT_S)
+    lander_pass(2 * batching.ABSENT_S)
+    lander_pass(3 * batching.ABSENT_S)
+    assert queue().batch(first.id).why == batching.CONFIRM_WHY
+    assert any(one.role == batching.CONFIRMATION for one in queue().running_batches())
 
 
 def depart(how: str, tree, name: str = OTHER) -> None:

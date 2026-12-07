@@ -38,8 +38,10 @@ background), and every command of the pipeline is admitted by an entry: `read` a
 leading words are those words. A call that asks to run in the background or with a
 timeout of its own (`run_in_background`, `timeout`) is not admitted, nor one whose
 command is not text. One narrow exception lets the listed `moxi turns report` command
-take exactly one single-quoted argument. That argument may contain any character except
-an apostrophe, including newlines; no other command or argument may follow it.
+take exactly one quoted argument. A single-quoted argument keeps the old form. A
+double-quoted argument may hold apostrophes and uses a backslash before a backslash,
+dollar sign, backtick or double quote so the shell treats it as report text. No other
+command or argument may follow it.
 
 **Paths.** `edit` admits a write call only when every file it touches (`touched_files`,
 and a `NotebookEdit`'s `notebook_path`) resolves, against the call's directory, inside
@@ -50,7 +52,8 @@ the session's starting folder.
 (`MOXI_TURNS_TOOLS`) with a JSON object, `{"list": [entries], "dir": "<starting
 folder>"}` (`stamp`), and refuses every call the list does not admit with
 `not in this session's tool list: <tool>`. A refused shell call also names the shell
-forms the list admits. A stamp that does not read refuses every call. It fails closed:
+forms the list admits (`admitted_forms`, which a Claude Code fork's start note shares). A
+stamp that does not read refuses every call. It fails closed:
 `on_error = "deny"`, and a stamped session whose table lacks the guard refuses every
 call by its stand-in (`guards.run.GuardRunner`, and the Claude runner's own copy).
 
@@ -61,6 +64,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 from collections.abc import Iterable, Mapping
@@ -87,8 +91,9 @@ SEARCH_COMMANDS = ("grep", "ls")
 REFUSED_CHARS = frozenset(";&<>(){}`$\\!")
 #: The refusals.
 REFUSAL = "not in this session's tool list: {tool}"
-REPORT_REFUSAL = ("a report's text goes in one single-quoted argument and cannot contain "
-                  "an apostrophe")
+REPORT_REFUSAL = ("a report's text goes in one quoted argument: single quotes, or double "
+                  "quotes with each backslash, dollar sign, backtick and double quote "
+                  "backslash-escaped")
 BAD_STAMP = "this session's tool list does not read, so every call is refused"
 NO_GUARD = ("turns' tool-list guard didn't load, so this session's tool list can't be "
             "checked; nothing ran")
@@ -100,6 +105,10 @@ NOT_YET = "not-yet"
 #: The marks of turns' shell reader a plain pipeline may hold: a glob and a tilde, which the
 #: shell expands to names only. A lone `|` is the one operator.
 _PLAIN_MARKS = frozenset({"glob", "tilde"})
+#: A listed report command with one literal single-quoted argument, or one double-quoted
+#: argument whose shell-active characters are backslash-escaped.
+_REPORT_COMMAND_RE = re.compile(
+    r'''^[ \t]*moxi[ \t]+turns[ \t]+report[ \t]+(?:'[^']*'|"(?:[^"\\$`]|\\["\\$`])*")[ \t]*\Z''')
 
 
 @dataclass(frozen=True)
@@ -319,21 +328,13 @@ def _command_admitted(argv: list[str], entries: Iterable[str]) -> bool:
 
 
 def _report_admitted(command: object, entries: Iterable[str]) -> bool:
-    """Whether `command` is the report command with its one safe text argument."""
+    """Whether `command` is the report command with its one safe quoted text argument."""
     if not isinstance(command, str):
         return False
     report = ("moxi", "turns", "report")
     if not any(tuple(command_words(entry)) == report for entry in entries):
         return False
-    from .guards.shell import read_shell
-
-    read = read_shell(command)
-    if read.marks or len(read.commands) != 1:
-        return False
-    one = read.commands[0]
-    return (not one.redirects and not one.ended_by and len(one.words) == 4
-            and tuple(word.text for word in one.words[:3]) == report
-            and one.words[3].quote == "single")
+    return _REPORT_COMMAND_RE.fullmatch(command) is not None
 
 
 def report_attempt(command: object, entries: Iterable[str]) -> bool:
@@ -348,7 +349,7 @@ def report_attempt(command: object, entries: Iterable[str]) -> bool:
 
 def report_admitted(tool_input: Mapping[str, object], entries: Iterable[str]) -> bool:
     """Whether a shell call with `tool_input` is the listed report command in its one safe
-    single-quoted form, with no backgrounding or custom timeout."""
+    quoted form, with no backgrounding or custom timeout."""
     if tool_input.get("run_in_background") or tool_input.get("timeout") is not None:
         return False
     return _report_admitted(tool_input.get("command"), entries)
@@ -368,8 +369,10 @@ def shell_admits(tool_input: Mapping[str, object], entries: Iterable[str]) -> bo
     return all(_command_admitted(argv, entries) for argv in commands)
 
 
-def _shell_refusal(tool: str, entries: Iterable[str]) -> str:
-    """A shell refusal that names its plain-pipeline rule and admitted forms."""
+def admitted_forms(entries: Iterable[str]) -> str:
+    """The shell forms the list `entries` admits, in list order and joined by `; `:
+    `read` and `search` with the commands they admit, a command entry as its bare words;
+    `none` when no entry admits a shell call (`edit` admits none)."""
     forms = []
     for entry in entries:
         kind = entry_kind(entry)
@@ -378,12 +381,17 @@ def _shell_refusal(tool: str, entries: Iterable[str]) -> str:
         elif kind == "search":
             forms.append("search (" + ", ".join(SEARCH_COMMANDS) + ")")
         elif kind == "command":
-            forms.append(entry)
+            forms.append(" ".join(command_words(entry)))
+    return "; ".join(forms) if forms else "none"
+
+
+def _shell_refusal(tool: str, entries: Iterable[str]) -> str:
+    """A shell refusal that names its plain-pipeline rule and admitted forms."""
     rule = ("plain pipelines only: start each command with the bare words shown, not "
             "an executable path; use only '|' between commands, never ';', with no "
             "redirection, substitution, comment, or background operator")
     return (f"{REFUSAL.format(tool=tool)}; admitted shell forms ({rule}): "
-            + ("; ".join(forms) if forms else "none"))
+            + admitted_forms(entries))
 
 
 # -- the judge ---------------------------------------------------------------------------
@@ -457,4 +465,4 @@ __all__ = ["TOOLS_ENV", "GUARD_ID", "STAND_IN", "KINDS", "COMMAND_PREFIX", "READ
            "NO_GUARD", "ENTRY", "UNMAPPED", "NOT_YET", "Column", "tool_map", "entry_kind",
            "command_words", "entry_problem", "list_problems", "Stamp", "stamp",
            "read_stamp", "stamped", "plain_pipeline", "report_admitted", "report_attempt",
-           "shell_admits", "admits", "judge"]
+           "shell_admits", "admitted_forms", "admits", "judge"]

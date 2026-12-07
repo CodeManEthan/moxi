@@ -788,12 +788,8 @@ def built(monkeypatch):
             holder["harness"] = harness
             raise _Stop
 
-    def run(harness):
-        holder["harness"] = harness
-        raise _Stop
-
     monkeypatch.setattr(codex, "Endpoint", Endpoint)
-    monkeypatch.setattr(opencode, "_run", run)
+    monkeypatch.setattr(opencode, "Endpoint", Endpoint)
     return holder
 
 

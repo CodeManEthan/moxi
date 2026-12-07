@@ -108,10 +108,16 @@ modules.
 
 ## Dependencies
 
-`moxi`, Moxi's core, and `moxi-sessions`. One optional extra, `ui`, shows cache's panel
-and its chip in the browser UI shell (`moxi install cache --with ui`). The watcher lists
+`moxi`, Moxi's core, and `moxi-sessions`. Two optional extras: `ui` shows cache's panel
+and its chip in the browser UI shell (`moxi install cache --with ui`), and `turns` gives a
+clock to the sessions Moxi turns hosts, such as a headless Claude Code session, which
+`claude agents` does not list (`moxi install cache --with turns`). The watcher lists
 live sessions with Claude Code's `claude agents --json`, so it needs `claude` on PATH or
-at `~/.local/bin/claude`. Its unit is written by the core, so it needs a supervisor the
+at Claude Code's install place under your home, `~/.local/bin/claude` (`claude.exe` on
+Windows). With turns installed, each tick that reads that list also calls
+`turns.sessions()`, which probes every live turns endpoint and sweeps dead ones in turns'
+runtime folder, and adds each Claude session it lists that `claude agents` did not. Its
+unit is written by the core, so it needs a supervisor the
 core writes units for: a systemd user manager, launchd or Task Scheduler.
 
 ## License

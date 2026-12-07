@@ -10,6 +10,7 @@ nothing of Playwright. A failed check raises `AssertionError` saying what was wr
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -126,6 +127,37 @@ return async ([mark, token, probes, names]) => {
   return seen[0] !== seen[1];
 };
 """
+
+# Records, for every fetch the page starts from now on, its address, the call stack that
+# started it, and the name of every custom element then inside a placed component (through
+# shadow roots), so a request can be told to come from another module's script already in
+# the page (Home's rows, say) rather than from the component placed or an element it placed
+# in turn. `api()` in client.js reaches `fetch` without a wait, so the stack names the
+# script that asked.
+_JS_WATCH_FETCHES = """() => {
+  if (window.__moxiCheckFetches) return;
+  const seen = window.__moxiCheckFetches = [];
+  const fetched = window.fetch;
+  const inside = () => {
+    const tags = new Set();
+    const go = (root) => {
+      for (const el of root.querySelectorAll("*")) {
+        if (el.localName.includes("-")) tags.add(el.localName);
+        if (el.shadowRoot) go(el.shadowRoot);
+      }
+    };
+    for (const host of document.querySelectorAll("[data-moxi-check]")) go(host);
+    return [...tags];
+  };
+  window.fetch = function (input, init) {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    seen.push([new URL(url, location.href).href, String(new Error().stack ?? ""), inside()]);
+    if (seen.length > 500) seen.splice(0, seen.length - 500);
+    return fetched.call(this, input, init);
+  };
+}"""
+
+_JS_FETCHES = "() => window.__moxiCheckFetches ?? []"
 
 _JS_REMOVE = """(mark) => {
   const check = window.__moxiChecks?.[mark];
@@ -258,7 +290,7 @@ const overlay = (layer) => {
 };
 // Whether a box paints a background, which hides what is under it.
 const paints = (style) => style.backgroundImage !== "none"
-  || !/^(transparent|rgba\(.*,\s*0\))$/.test(style.backgroundColor);
+  || !/^(transparent|rgba\\(.*,\\s*0\\))$/.test(style.backgroundColor);
 // The layer drawn over `element` at a point, when one placed `absolute` that is no overlay
 // covers it there with a background, its own or that of a box in it at the point; null when
 // nothing does, or only an overlay, a layer with nothing painted there, or the flow does.
@@ -414,6 +446,36 @@ def _allowed(url: str, origin: str, modules: Sequence[str], held: set[str]) -> b
     return False
 
 
+#: A frame's script address in a call stack, as each browser writes it.
+_FRAME_URL = re.compile(r"(https?://[^\s()@]+?):\d+:\d+")
+
+
+def _others(origin: str, fetches: Sequence[Sequence[Any]], modules: Sequence[str]) -> set[str]:
+    """The addresses of the fetches in `fetches` (each an address, the stack that started
+    it, and the custom elements then inside the placed component) whose every start came
+    from another module's script: the stack names a script under `/m/<m>/` of the shell's
+    `origin` for some `m` that is neither the shell's own `ui` nor one of `modules`, and
+    none of `modules`, and no element of such an `m` (`moxi-<m>-…`) was inside the
+    component, which would have placed it without `allow`. A fetch from the shell's kit
+    alone (its stack naming only `/m/ui/`) is not another module's."""
+    starts: dict[str, list[bool]] = {}
+    for url, stack, *rest in fetches:
+        inside = rest[0] if rest else []
+        named = set()
+        for frame in _FRAME_URL.findall(stack):
+            parts = urlsplit(frame)
+            if f"{parts.scheme}://{parts.netloc}" != origin:
+                continue
+            bits = parts.path.split("/")
+            if len(bits) > 2 and bits[1] == "m" and bits[2]:
+                named.add(bits[2])
+        foreign = named - {"ui", *modules}
+        placed = any(tag.startswith(f"moxi-{m}-") for m in foreign for tag in inside)
+        other = bool(foreign) and not named & set(modules) and not placed
+        starts.setdefault(url, []).append(other)
+    return {url for url, others in starts.items() if all(others)}
+
+
 def _reaches(page: Any, mark: str, token: str, token_ms: int) -> bool:
     """Whether changing `token` on the placed component's host changes a colour it shows,
     probed again until it does or `token_ms` has passed."""
@@ -440,19 +502,26 @@ def check_component(page: Any, module: str, name: str,
     its data arrives counts); and every request its browser context made from the
     placement until it settled went to the shell's own origin, under `/m/<module>/` (or
     `/m/<m>/` for each `m` of `allow`, the modules whose components it places in turn), or
-    to the push channel for `<module>`'s, `allow`'s and the shell's own topics. The push
+    to the push channel for `<module>`'s, `allow`'s and the shell's own topics, leaving
+    out a fetch another module's script already in the page started while none of that
+    module's elements was inside the component (`_others`: Home's rows go on reading while
+    the component is placed). The push
     channel is one stream for the whole page, which reopens with every topic the page
     holds when a component subscribes, so a topic the page held before the placement is
     not counted against the component.
 
     The component is removed after the check, unless `keep`, when `locator` is the
-    element still in the page.
+    element still in the page. It is placed once the page has settled (`settled`), so the
+    shell has drawn its panel: a panel drawn after the placement would take the
+    component's host out of it.
     """
     _on_shell(page)
+    settled(page)
     # Requests the page was already making (the shell placing its own blocks) are not
     # the component's.
     _settle(page)
     held, held_read = _held(page)
+    page.evaluate(_JS_WATCH_FETCHES)
     origin = page.evaluate("() => location.origin")
     mark = f"{module}.{name}.{time.monotonic_ns()}"
     requests: list[str] = []
@@ -496,7 +565,9 @@ def check_component(page: Any, module: str, name: str,
     finally:
         context.remove_listener("request", seen)
     modules = (module, *allow)
-    strays = [url for url in requests if not _allowed(url, origin, modules, held)]
+    others = _others(origin, page.evaluate(_JS_FETCHES), modules)
+    strays = [url for url in requests
+              if not _allowed(url, origin, modules, held) and url not in others]
     if strays:
         if not keep:
             page.evaluate(_JS_REMOVE, mark)
@@ -531,7 +602,8 @@ def check_width(page: Any, *, module: str | None = None, name: str = "page",
 
     With no `module` it checks the page as it is. With `module` and `name` `page` it
     first opens that module's panel at `route` through `navigate()`; with another `name`
-    it first places that component (with `attrs`) in the panel, where it is left. Raises
+    it first places that component (with `attrs`) in the panel, once the page has settled
+    as `check_component` places, where it is left. Raises
     `AssertionError` naming the elements that reach past the right edge; returns the
     widths it measured.
     """
@@ -541,6 +613,7 @@ def check_width(page: Any, *, module: str | None = None, name: str = "page",
         if name == "page":
             _open_page(page, module, route)
         else:
+            settled(page)
             mark = f"{module}.{name}.{time.monotonic_ns()}"
             placed = page.evaluate(_JS_PLACE, [module, name, dict(attrs or {}), mark])
             if not placed.get("placed"):

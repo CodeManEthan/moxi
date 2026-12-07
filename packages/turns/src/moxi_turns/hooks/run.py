@@ -194,7 +194,8 @@ def guard(body, *args, on_error=None, seconds=None, default=None, where=_BODY):
                 pass               # down has already been outlived by its body
 
 
-def emit(line: str, out: TextIO | None = None) -> None:
+def emit(line: str,
+         out: TextIO | None = None) -> None:  # noqa: F821 -- typing is never imported (law 3)
     """One `write` of `line + "\\n"`, then one `flush`.
 
     One write, because a payload assembled in pieces can be interrupted in pieces, and
@@ -274,7 +275,9 @@ def _once(event, body, stream, out, cap, marker, render, on_error, on_emitted):
         guard(on_emitted, text, on_error=on_error, where=_EMITTED)
 
 
-def run(event: str, body, *, stream: TextIO | None = None, out: TextIO | None = None,
+def run(event: str, body, *,
+        stream: TextIO | None = None,  # noqa: F821 -- typing is never imported (law 3)
+        out: TextIO | None = None,  # noqa: F821 -- typing is never imported (law 3)
         cap: int | None = None, marker: str | None = None, seconds: float | None = None,
         render=envelope, on_error=None, on_emitted=None) -> int:
     """The whole hook, once. Returns 0 on every path, and never calls `sys.exit`.
@@ -297,7 +300,15 @@ def run(event: str, body, *, stream: TextIO | None = None, out: TextIO | None = 
     The deadline, when `seconds` is passed, covers the whole pass (the read, the body,
     the cap, the render and the write), because the thing worth bounding is how long a
     session waits on its hooks, not how long one step of one hook takes.
+
+    On a platform without `SIGALRM` (Windows) `run` arms no wall and reports nothing:
+    the caller bounds its own blocking calls there (the ping's read has its own
+    timeout), and the harness's own hook timeout ends the process. A bound of zero or
+    less is still a caller error, reported as `guard` reports it.
     """
+    if (isinstance(seconds, (int, float)) and not isinstance(seconds, bool)
+            and seconds > 0 and not hasattr(signal, "SIGALRM")):
+        seconds = None
     guard(
         _once, event, body, stream, out, cap, marker, render, on_error, on_emitted,
         on_error=on_error, seconds=seconds, where=_BODY,

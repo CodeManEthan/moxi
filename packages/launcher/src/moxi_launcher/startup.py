@@ -1,6 +1,5 @@
 """Startup screens: the screens a harness shows before any hook can run, watched in every
-slot launch and answered when their settings say so, and the install questions that turn
-the answers on.
+slot launch and answered when their settings say so.
 
 Claude Code can open on a screen of its own before the session starts: the folder-trust
 screen, the development-channels screen, and the bypass-permissions warning. Nothing
@@ -61,30 +60,24 @@ ready wait decides.
 No Codex screen is declared, so a Codex slot launch watches none. Its folder's trust is
 settled on its own argv (`codex_trust`), so Codex's trust screen does not show.
 
-`setup` is the launcher's `SETUP`, which `moxi install launcher` runs: when slots is
-installed it asks the three `startup.*` questions, each once (a key set in the launcher's
-config file has been answered, and install never resets it). With nobody at the keyboard
-all stay off and it prints the `moxi config set` lines that turn them on. Without slots
-it asks nothing.
+The three settings are the launcher's install questions (`QUESTIONS` in its
+announcement), which `moxi install launcher` asks under the core's rules once slots is
+installed, since each `needs` slots.
 """
 
 from __future__ import annotations
 
 import logging
 import sqlite3
-import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, TextIO
+from typing import Any
 
-from moxi import config
-
-from . import slots, store
+from . import store
 
 log = logging.getLogger("moxi.launcher.startup")
 
-MODULE = "launcher"
 #: How often the loop reads the pane, in seconds.
 INTERVAL_S = 0.25
 #: The most one `answer_screen` call may take, in seconds.
@@ -148,23 +141,6 @@ HINTS = {
         "answer Claude Code's Claude-in-Chrome question once in a terminal session; it is "
         "not asked again",
 }
-
-#: The install questions: each `startup.*` switch and the question asked for it.
-QUESTIONS = (
-    ("startup.trust_dialog",
-     "Let slot launches past Claude Code's folder-trust screen? Before a slot launch the "
-     "launcher marks the launch folder's git root as trusted in Claude Code's "
-     "~/.claude.json, and answers the screen if it still shows. Claude Code keeps that "
-     "trust for later sessions there."),
-    ("startup.dev_channels_dialog",
-     "Answer Claude Code's development-channels screen when a slot launch opens on it?"),
-    ("startup.bypass_warning",
-     "Let slot launches past Claude Code's bypass-permissions warning? Each bypass slot "
-     "launch passes a key that should keep the warning away. If it still shows, the "
-     "launcher presses 'Yes, I accept', and Claude Code writes "
-     "skipDangerousModePermissionPrompt: true into ~/.claude/settings.json, which turns "
-     "the warning off for every later bypass session on this machine."),
-)
 
 
 # -- the screens loop -------------------------------------------------------------------
@@ -391,58 +367,7 @@ def _setting(current: Mapping[str, Any] | None, key: str) -> bool:
     return bool(current[key])
 
 
-# -- the install questions ----------------------------------------------------------------
-
-
-def setup(*, ask: Callable[[str], bool] | None = None, out: TextIO | None = None) -> int:
-    """`SETUP`: ask the `startup.*` questions when slots is installed, each once.
-
-    A key already set in the launcher's config file was answered before and is not asked
-    again. Each answer is written with `moxi config set`'s rules, by `moxi install`. With
-    nobody at the keyboard (stdin not a terminal) nothing is written: both stay off, and
-    the line that turns each on is printed. `ask` stands in for the question at the
-    keyboard. Returns 0, or 1 when the config file can't be read or written."""
-    out = sys.stdout if out is None else out
-    if not slots.available():
-        return 0
-    from . import settings
-
-    try:
-        current = settings.current()
-    except config.ConfigError as exc:
-        print(f"moxi launcher: the startup questions were not asked: {exc}", file=out)
-        return 1
-    if ask is None and sys.stdin is not None and sys.stdin.isatty():
-        ask = _ask
-    for key, question in QUESTIONS:
-        if current.source(key) == config.FILE:
-            continue
-        turn_on = f"moxi config set {MODULE} {key} true"
-        if ask is None:
-            print(f"launcher: {key} is off. {question}\n    turn it on with: {turn_on}",
-                  file=out)
-            continue
-        answer = bool(ask(f"launcher: {question} [y/N] "))
-        try:
-            config.set_value(MODULE, key, answer, by="moxi install")
-        except config.ConfigError as exc:
-            print(f"moxi launcher: {key} was not set: {exc}", file=out)
-            return 1
-        if not answer:
-            print(f"    left off; turn it on later with: {turn_on}", file=out)
-    return 0
-
-
-def _ask(question: str) -> bool:
-    try:
-        answer = input(question)
-    except EOFError:
-        print()
-        return False
-    return answer.strip().lower() in ("y", "yes")
-
-
 __all__ = ["ANSWER_WAIT_S", "EVENT", "EXITED", "FIRST_RUN_HINT", "GO_ON", "HINTS", "INTERVAL_S",
            "Listed", "MIN_ANSWER_S", "MISMATCH", "NOT_ANSWERED", "NOT_SETTLED", "PANE_ENDED",
-           "QUESTIONS", "SCREENS", "SCREEN_MISMATCH", "SCREEN_NOT_ANSWERED", "Watched",
-           "held_words", "listed", "setup", "watch"]
+           "SCREENS", "SCREEN_MISMATCH", "SCREEN_NOT_ANSWERED", "Watched", "held_words",
+           "listed", "watch"]

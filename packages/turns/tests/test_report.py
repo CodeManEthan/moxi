@@ -14,7 +14,7 @@ from moxi_turns import report as rp
 from moxi_turns.client import Session
 from moxi_turns.endpoint import Endpoint
 from moxi_turns.invocations import ENDED, IN_FLIGHT
-from moxi_turns.listeners import Registry
+from moxi_turns.listeners import Listener, Registry
 from moxi_turns.results import StopFacts
 
 from fake_harness import FakeHarness
@@ -107,9 +107,9 @@ def test_the_start_line_names_the_command_fields_kinds_and_nothing_found():
                              nothing_found="nothing relevant"))
     assert "moxi turns report" in line and "`Found:`" in line and "path" in line
     assert "'nothing relevant'" in line
-    assert "run exactly `moxi turns report '<text>'`" in line
+    assert 'run exactly `moxi turns report "<text>"`' in line
     assert "admitted even if another shell call was refused" in line
-    assert "single-quoted argument" in line and "cannot contain an apostrophe" in line
+    assert "double-quoted argument" in line and "apostrophe needs no escape" in line
 
 
 def test_the_start_line_and_the_held_answer_say_the_check_runs_at_the_stop():
@@ -118,6 +118,13 @@ def test_the_start_line_and_the_held_answer_say_the_check_runs_at_the_stop():
     assert "stop without sending it again" in line
     assert "refused until a report passes" not in line
     assert rp.HELD == "report held: the check runs when you stop. Stop now."
+
+
+def test_the_start_line_is_the_one_duty_text_in_brackets():
+    d = duty(fields=("Found",), references=("path",), nothing_found="none")
+    assert rp.duty_line(d) == f"[turns: {rp.duty_text(d)}]"
+    assert rp.duty_text(d).startswith("you are the child 'sub'. Before you stop")
+    assert "[" not in rp.duty_text(d) and "]" not in rp.duty_text(d)
 
 
 # -- the check --------------------------------------------------------------------------
@@ -175,6 +182,14 @@ def test_the_route_is_read_from_its_group():
 
 
 # -- the steps at the child's stop ------------------------------------------------------
+
+
+def test_a_launch_marked_for_a_one_word_close_holds_with_that_answer(tmp_path):
+    r, _, _ = reporter(tmp_path)
+    r.end_in_one_word()
+    assert r.hold("Found: it") == rp.HELD_ONE_WORD
+    assert rp.HELD_ONE_WORD == ("report held: the check runs when you stop. End with one "
+                                "word.")
 
 
 def test_a_passing_report_is_announced_then_posted_then_let_through(tmp_path):
@@ -386,14 +401,15 @@ def pair(make_endpoint, monkeypatch):
 def test_the_steps_through_real_endpoints_stay_inside_the_stop_bound(pair):
     parent, child, route = pair
     session = Session(child.address, child.session(), endpoint_dir=child.dir)
-    assert session.report("Found: it") == {"held": True, "reason": rp.HELD,
-                                           "invocation": "i1"}
+    text = "Found: the child's result"
+    assert session.report(text) == {"held": True, "reason": rp.HELD,
+                                    "invocation": "i1"}
     session.close()
     started = time.monotonic()
     assert child.on_stop(StopFacts()) is None
     took = time.monotonic() - started
     assert parent.invocations.state("i1") == {"state": IN_FLIGHT, "end": None}
-    assert route.posts == [("cred-g1", "i1", "Found: it")]
+    assert route.posts == [("cred-g1", "i1", text)]
     # The harness bounds a Stop by stop_handler.wait_ms plus 1 s on both harnesses.
     assert took < child.stop_wait_s + 1.0, took
 
@@ -407,6 +423,34 @@ def test_a_refused_stop_and_the_report_call_with_nothing_owed(pair, make_endpoin
     assert session.report("x")["held"] is False
     assert session.report("x")["reason"] == rp.NO_REPORT_OWED
     session.close()
+
+
+@_POSIX
+def test_the_report_check_precedes_stop_listeners_on_every_try(make_endpoint):
+    calls = []
+
+    def answer(event):
+        calls.append(event.event)
+        return "listener hold"
+
+    registry = Registry((Listener(
+        "sample", frozenset({"stop"}), "sample:answer", _fn=answer,
+    ),))
+    import os
+    stamp = rp.Duty(child="worker", parent=None, invocation="i-stop",
+                    target="caller").stamp()
+    child, _ = make_endpoint(session_id="c-stop", registry=registry,
+                             env={**os.environ, rp.REPORT_ENV: stamp})
+    assert child.on_stop(StopFacts(turn_id="t-stop")) == rp.NOT_SENT
+    assert calls == []
+    # A second try is still the report's to hold, until its own tries run out.
+    second = StopFacts(turn_id="t-stop", stop_hook_active=True)
+    assert child.on_stop(second) == rp.NOT_SENT
+    assert child.on_stop(second) == rp.NOT_SENT
+    assert calls == []
+    # The last try fails the report; the listener is told but cannot hold a second try.
+    assert child.on_stop(second) is None
+    assert calls == ["stop"]
 
 
 @_POSIX

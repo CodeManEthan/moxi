@@ -152,10 +152,11 @@ def options_row() -> Row:
     wrong = [f"{name} is {values[i].strip() if i < len(values) else '(unread)'}, "
              f"not {want}"
              for i, (_, name, want) in enumerate(server.OPTIONS)
-             if i >= len(values) or values[i].strip() != want]
+             if i >= len(values) or not server.holds(name, want, values[i].strip())]
     if wrong:
         return _row("options", "warn",
-                    "; ".join(wrong) + ": a slot may end when it should not",
+                    "; ".join(wrong) + ": a slot may end when it should not, or a pane "
+                    "start outside its memory cap",
                     "remove the setting from your tmux config, or set it back by hand "
                     "with tmux -S " + places.socket() + " set-option")
     return _row("options", "ok", ", ".join(f"{name} {want}"

@@ -56,7 +56,7 @@ compressed Codex rollout, which sessions doesn't read, is recorded in `sources` 
 by `not_read`.
 
 **The walk** lists every folder of each harness, its roots in sessions' order (the live
-root, any Cowork root, then the archive folders), through sessions' `corpus`, each from
+roots, any Cowork root, then the archive folders), through sessions' `corpus`, each from
 that folder's last walk, and reads each source whose
 reuse keys changed. A folder answered the run only when the run listed it, nothing in it
 failed at any depth (a listing's `unreadable`, a read that raised, a `find` probe that
@@ -104,7 +104,9 @@ from a generation from before the column has none, as every row stored before it
 until a rebuild, or a walk reading a waiting source again, reads its source.
 
 **The session table.** For each main session it reads, a child writes the label when the
-row has none, the newest record's time, and the launch kind. It asks the launcher for the
+row has none, the newest record's time, the launch kind, and the working folder the
+transcript's header gives (the folder the label is made from) with its place in the main
+work tree when it is a linked worktree, which memory's export selects sessions by. It asks the launcher for the
 kind of a session whose row has none or isn't settled. The kind is settled once the index
 holds a model answer of the session and the launcher answered, with a kind or with none;
 with no launcher interface, at that read with no kind. A launcher that can't be asked
@@ -124,6 +126,10 @@ lists and reads that harness once more before it decides (`Ingest.walk_again`). 
 compressed Codex rollout, which sessions never reads, never waits: its rows keep no
 writer.
 `writerless` tells the rows with no writer apart by which of these holds.
+
+**An imported index.** While config `import.from` is set, the index came from a
+project's export (`moxi_memory.importer`), and a child does nothing: it records no
+request, takes no lock and reads no transcript.
 
 A failure that stops a child (config memory can't use, a redaction set that can't run) is
 left as the doctor record `ingest`, which the next child that finishes clears.
@@ -179,8 +185,11 @@ class Report:
     compressed: int = 0
     dropped: int | None = None
     kept: int | None = None
+    imported: bool = False
 
     def line(self) -> str:
+        if self.imported:
+            return "the index came from an export (config import.from); nothing done"
         if self.busy:
             return "another ingest is running; nothing done"
         if self.idle:
@@ -460,7 +469,8 @@ class Ingest:
             kind, settled = self.ask_kind(main, answered=self.answered(harness, main))
         table.write_read(self.sc, harness, main,
                          newest=newest if newest is not None else row.newest,
-                         label=label, kind=kind, settled=settled)
+                         label=label, kind=kind, settled=settled, cwd=_text(cwd),
+                         main_cwd=labels.main_tree_cwd(_text(cwd)))
         self.report.sessions += 1
 
     # -- errors, and finding a session ------------------------------------------------
@@ -1745,7 +1755,8 @@ def run(mode: str, harness: str | None = None, session_id: str | None = None, *,
     `all`, `rebuild` or `relabel` for a request; `waiting` to run the request waiting.
 
     A held writer lock gives a busy report at once; a request stays recorded for the
-    holder to start. After it frees the lock, the child starts the next child with
+    holder to start. While config `import.from` is set (the index came from an export),
+    it does nothing and records nothing. After it frees the lock, the child starts the next child with
     `then(args)` (by default `moxi_memory.start.spawn`): the waiting request's, or after
     a rebuild that finished with none waiting, one walk.
     """
@@ -1754,6 +1765,10 @@ def run(mode: str, harness: str | None = None, session_id: str | None = None, *,
     if mode not in (*TRIGGERS, *state.KINDS, WAITING):
         raise ValueError(f"{mode!r} is not a mode of the ingest child")
     config = settings.read(env) if config is None else config
+    from .importer import imported_from
+
+    if imported_from(config) is not None:
+        return Report(mode, imported=True)
     kind = mode if mode in state.KINDS and (asked or mode not in TRIGGERS) else None
     if kind is not None:
         sc = state.connect(env)

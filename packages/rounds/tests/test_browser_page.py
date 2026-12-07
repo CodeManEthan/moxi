@@ -4,7 +4,7 @@ rounds and projects: a small install. The tests of the board's layout run on it 
 again on a full install, every module this environment has. One test per job of the
 page: the contract check; no style the shell's policy refuses; what waits on the
 operator and the walk through it; a question with its options and passage from its
-marker; a failed check's red job, run and output file; a build in a git repo, on the
+marker; a question's references after its origin's passage; a failed check's red job, run and output file; a build in a git repo, on the
 small flow, with its state and its check failed at the tip; a build's verdict; a strip
 card and its stage's tabs; a strip card's step, or the step that failed, with no act
 word; the card staying open with its build when the strip moves; the folds of a
@@ -33,7 +33,7 @@ from playwright.sync_api import expect
 
 import page_kit
 from moxi import modules
-from moxi_rounds import asking, opening, ruling
+from moxi_rounds import asking, notices, opening, options, queue_file, ruling, telling
 from page_kit import BUSY, SHUT
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
@@ -169,6 +169,19 @@ def test_a_question_opens_from_its_marker_with_its_options_and_passage(shell, ui
     expect(pop.get_by_role("textbox", name="Or answer in your own words")).to_be_visible()
     expect(pop.get_by_role("button", name="Add to answers")).to_be_disabled()
     expect(pop).to_contain_text("1 of 2")
+
+
+def test_a_questions_references_show_after_its_origins_passage(shell, ui_page):
+    with page_kit.under(shell):
+        options.fill(BUSY, "Q1", by="scout", see=["file:design.md#rule", "comms:41"])
+    panel = open_panel(ui_page)
+    mark(panel, "docket").click()
+    pop = popover(panel)
+    see = pop.get_by_text("See: file:design.md#rule, comms:41.")
+    expect(see).to_be_visible()
+    expect(pop.locator(".passage")).to_contain_text("Q1 is asked here")
+    body = pop.locator(".body").inner_text()
+    assert body.index("From design.md") < body.index("Q1 is asked here") < body.index("See:")
 
 
 def test_the_page_sets_no_style_the_shells_policy_refuses(shell, ui_page):
@@ -914,6 +927,33 @@ def test_a_closed_rounds_name_opens_its_card(shell, ui_page):
     pop = popover(panel)
     expect(pop.locator(".title")).to_have_text("archive")
     expect(pop).to_contain_text("Ended")
+
+
+def test_stalls_and_unresolved_queue_notices_are_visible(
+        ui_shells, ui_shell_options, times_page):
+    own = ui_shells(**ui_shell_options)
+    with page_kit.under(own):
+        page_kit.seed(page_kit.shell_home(own) / "notes")
+        key = [BUSY, "B1", "check"]
+        notices.append({"event": notices.SEEN, "obligation": key,
+                        "revision": "browser-stall"}, now=0)
+        notices.append({"event": notices.DUE, "obligation": key,
+                        "revision": "browser-stall"}, now=3600)
+        notices.append({"event": notices.SENT, "obligation": key,
+                        "revision": "browser-stall", "delivery": [{
+                            "to": "owner-a", "delivery": telling.ERROR, "owner": True,
+                            "why": "socket broke", "message_id": None}]}, now=3600)
+        queue_file.append("kestrel", {
+            "event": queue_file.TOLD, "key": "landed:lead", "to": "lead-a",
+            "about": "B1 landed", "text": "B1 landed on main.",
+            "delivery": telling.REFUSED, "why": "lead-a is unbound"})
+
+    panel = open_panel(times_page(own))
+    expect(panel.locator('[data-stall="B1:check"]')).to_contain_text(
+        "Stalled at B1 check; owner-a error (socket broke)")
+    unresolved = panel.get_by_role("region", name="Unresolved queue notices")
+    expect(unresolved).to_contain_text("kestrel line 1: B1 landed to lead-a")
+    expect(unresolved).to_contain_text("refused (lead-a is unbound)")
 
 
 def test_the_phone_layout_fits_390_px_and_opens_a_sheet(shell, times_page, ui_width_check):

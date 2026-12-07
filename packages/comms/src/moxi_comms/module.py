@@ -8,8 +8,9 @@ module, dispatch `moxi comms`, offer its extras and check its contract.
 #: rings (`api.ring_chat` and its answer, `Ringing`); interface 4 is interface 3 plus
 #: granted senders (`api.grant_sender`) and the teller (`api.tell`, `api.retry_told`,
 #: `api.told_records`); interface 5 adds the queue owner route (`api.queue_owner`,
-#: `api.tell(to_queue_owner=True)`).
-INTERFACES = frozenset({2, 3, 4, 5})
+#: `api.tell(to_queue_owner=True)`); interface 6 adds the heads-up for an alert its
+#: recipient hasn't read (`api.tell(heads_up=...)`) and `[policy] heads_up_to`.
+INTERFACES = frozenset({2, 3, 4, 5, 6})
 #: The module other code calls: sending, the reads, the names, `api.tokens`.
 API = "moxi_comms.api"
 #: What `moxi comms` runs, in process, as `main(argv, prog="moxi comms")`.
@@ -44,6 +45,8 @@ OPTIONAL = {
 GATED = {"moxi-comms-codex": "codex"}
 #: Each variable of comms' prefix it reads outside moxi.paths and moxi.config, and why.
 INTERNAL_ENV = {
+    "MOXI_COMMS_COMMAND": "wrapper stamp: the shell-formed command for this install's "
+                           "comms",
     "MOXI_COMMS_NAME": "wrapper stamp: the session's chosen identity name",
     "MOXI_COMMS_SCOPE": "wrapper stamp: the session's identity scope",
     "MOXI_COMMS_GLOBAL": "wrapper stamp: the identity is the global one",
@@ -61,6 +64,8 @@ INTERNAL_ENV = {
     "MOXI_COMMS_SHELL_REACH": "wrapper stamp: off when this session's shell can't reach "
                               "comms",
     "MOXI_COMMS_OPERATOR": "wiring: the operator lane's user id for one send",
+    "MOXI_COMMS_PATH_CLASS": "wrapper stamp: whether bare moxi is this install, another "
+                              "install, or unavailable in the agent shell",
     "MOXI_COMMS_SECRET_": "the secrets chain's env step: one credential per variable",
     "MOXI_COMMS_MOCK_BACKEND": "test seam: the mock record's JSON store",
 }

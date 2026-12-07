@@ -672,3 +672,25 @@ def test_a_log_that_cannot_be_written_refuses(pub):
 def test_the_piece_without_the_flag_refuses(pub):
     git(pub, "config", "--unset", "moxi-publishing.public")
     refused(push(pub, "origin", "main"), "isn't marked public")
+
+
+# -- what the push and the history scan read ------------------------------------------------
+
+def test_the_history_scan_reads_headers_and_messages_and_no_patch(repo, names):
+    from moxi_publishing import push as piece
+    from moxi_publishing import tags
+
+    base = head(repo)
+    commit(repo, f"Add\n\nsee {POINTER}\n", env={"GIT_AUTHOR_NAME": "bobsecret"})
+    run, calls = tags.repo_git(str(repo)), []
+
+    def recording(*args, stdin_data=None, timeout_s=None):
+        calls.append(args)
+        return run(*args, stdin_data=stdin_data, timeout_s=timeout_s)
+
+    reasons = piece.judge_history(recording, "HEAD", base)
+    short = head(repo)[:12]
+    assert reasons == [f"{short} author header: private-names/private-name",
+                       f"{short} message line 3, session-pointer: see {POINTER}"]
+    assert ("rev-list", f"{base}..HEAD", "--") in calls
+    assert not any("-p" in call or call[0] in ("diff", "diff-tree") for call in calls)

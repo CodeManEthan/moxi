@@ -1,7 +1,30 @@
 # Changelog
 
-## 0.2.11 (unreleased)
+## Unreleased
 
+- OpenCode databases named by a Windows UNC path or a `\\?\` extended path now open
+  read only. The extended spelling stays intact instead of being normalized, which keeps
+  paths over the ordinary length limit readable.
+- Muse Code and Antigravity join the session readers alongside Grok Build. Their native
+  request usage feeds the usage index, and Grok's direct credit report supplies its
+  weekly limit.
+- The archive folders' answer test and the walk over them are the core's
+  (`moxi.archives`), so sessions requires moxi 0.1.14. On Linux and macOS nothing
+  changes. On Windows a drive or UNC archive folder (`E:\old`, `\\nas\old`), which
+  read as offline ("is not an absolute path"), is now tested and read by `find`, `corpus`,
+  `read` and the listings, and through them by memory and cache; a share that hangs adds
+  up to `archives.answer_wait_s` to a call. A folder with no drive (`/old`) or a
+  drive-relative one (`E:old`) stays offline untested. `archive_tests`' stand-in now
+  reaches setup, doctor and the CLI too.
+- With turns installed, an OpenCode session's page draws the refusals turns' OpenCode
+  plugin kept for the session as Hooks items, each after its call or by its time, read
+  from turns' `/api/hooks` at the open, on a turn's start or end, every 30 s and on
+  `Earlier turns`. Without turns, or where its read fails, none is drawn.
+- `claude.account_dirs` names every Claude Code account folder on the machine. Reads,
+  listings, memory's corpus walk and the transcript-read guard use the reading process's
+  own account first, then the other accounts in configured order, before archive folders.
+  An earlier account wins when two hold the same session; empty keeps the prior one-account
+  behaviour.
 - Ordered harness roots (`roots()`, `HarnessRoot`) with root kinds (`held_in`: `live`,
   `cowork`, `cloud`, `uploaded`, `archive`), shadowing across every root, `held_in` on
   listings, list/opened/facts/connector rows and `read --json` headers, no resume command
@@ -28,6 +51,13 @@
   Codex keeps its tail in the rollout. The module declares that store, doctor reports its
   size, and the retention note names it. OpenCode answers with no entries. A Cowork
   session read from its `audit.jsonl` gives its shells and its inline subagents' shells.
+- A session's page draws its background shells: each start and end is a Background item
+  in the thread, a running shell is a chip in the dock beside the busy subagents, and a
+  shell opens in the pane with its command, folder, times, exit and the last of its output,
+  stripped of the terminal's escapes. An open shell reads running only while turns lists
+  the session (on Codex, only while turns' whole agent list names it); a running Codex
+  shell shows turns' live tail where it is newer, read every 2 seconds while its pane is
+  open.
 - A Codex subagent thread's and an OpenCode child session's page names its parent session
   in the head as a link to the parent's page, and its `Parent session` header fact is a
   link there too.
@@ -82,6 +112,12 @@
   a live one, every session without launcher, and every session on the phone, where Home
   seats no box, draw none, and a Claude Code subagent's transcript draws none. The harness command line stays; on a row that links `Resume`
   its label reads `Resume command`.
+## 0.2.11 (2026-11-29)
+
+- Grok Build joins the session readers as `grok`: sessions discovers its
+  `updates.jsonl` stores, maps messages, thoughts, tools, turn completion and token
+  usage, lists and resumes sessions, reads incrementally and backward, and exposes them
+  through the CLI, connector, page, window block and read API interface 8.
 - The connector's `list_sessions` and `read_session` answers now carry every displayed
   fact in their structured values and render their text from those values. They add
   `around`, `around_shown`, `turns`, `heading`, `source`, `unscanned`, `changed_shown`

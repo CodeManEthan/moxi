@@ -76,8 +76,8 @@ from typing import Any
 
 from . import (answering, builds, checking, ci, closing, corrections, decisions, drift,
                findings, finish_actions, flows, holds, leads, next_step, pointers, questions,
-               report_block, showing, skips, stages, steps, timing, versions, waits,
-               workers)
+               report_block, showing, skips, stages, step_workers, steps, timing, versions,
+               waits, workers)
 from . import state as states
 
 # -- the columns -------------------------------------------------------------------------
@@ -375,11 +375,11 @@ def by_of(step: steps.Step) -> str | None:
 
 def _who(part_: Part, step: steps.Step) -> str | None:
     """The name rounds knows for who does the step: the builder of the stage's build,
-    from its commission."""
+    from its commission or latest `step.worker` mark (None when queued)."""
     build = _build(part_, step.stage)
     if build is None or step.step in BY:
         return None
-    return checking.commission_of(part_.state, build).get("builder")
+    return step_workers.build_worker(part_.state, build).builder
 
 
 def _cell(state_word: str, *, word=None, count=None, step=None, by=None, who=None,
@@ -741,7 +741,7 @@ def rev(value: Mapping) -> str:
 
 
 def round_value(part_: Part, columns_: Sequence[Mapping], items: Items, *,
-                step: Mapping | None, counts: Mapping,
+                step: Mapping | None, counts: Mapping, stalls: Sequence[Mapping] = (),
                 known: workers.Workers | None = None) -> dict:
     """The round as the board shows it: what its show says of it, its lead, `step` and
     `counts` as the rounds listing gives them, its group, phrase, lines and folds, and
@@ -756,6 +756,7 @@ def round_value(part_: Part, columns_: Sequence[Mapping], items: Items, *,
              "standing": str(versions.standing(state)),
              "version": None if version is None else version.n,
              "step": None if step is None else dict(step), "counts": dict(counts),
+             "stalls": [dict(one) for one in stalls],
              "lead": part_.lead, "group": group(part_, found, items),
              "phrase": phrase(part_, found, items), "mine": items.count,
              "last_at": last_at(part_), "lines": made_lines, "folds": folds,
@@ -818,9 +819,13 @@ ACT_WORDS: dict[str, str] = {
     "question.replied": "question marked replied to",
     "question.put": "question put by a message",
     "stage.declared": "stage declared", "stage.changed": "stage changed",
+    "stage.start_set": "self-start set",
     "ruling.recorded": "ruling recorded", "ruling.shown": "rulings shown",
     "build.commissioned": "commissioned", "build.claimed": "claimed",
+    "step.claimed": "step claimed", "step.worker": "step worker set",
     "act.agent": "worker's agent settled", "check.ran": "check ran", "ci.read": "CI read",
+    "precheck.ran": "pre-check part recorded",
+    "precheck.started": "pre-check part started",
     "finding.marked": "finding marked", "wait.marked": "job marked",
     "wait.misfiled": "job marked misfiled",
     "brief.sized": "brief sized", "finish.action": "finish step run",
@@ -829,7 +834,8 @@ ACT_WORDS: dict[str, str] = {
     "build.dropped": "dropped", "round.dropped": "round dropped",
     "thread.decided": "thread decided", "repair": "record repaired",
     "round.closed": "round closed", "lead.changed": "lead changed",
-    "queue.join": "joined the queue", "queue.left": "left the queue",
+    "queue.join": "joined the queue", "queue.urgent": "marked urgent",
+    "queue.left": "left the queue",
     "queue.batch": "batched", "queue.landed": "landed by the queue",
     "queue.ejected": "ejected from the queue", "queue.requeued": "back in the queue",
     "queue.held": "held aside by the queue", "queue.released": "released by the queue",
@@ -898,7 +904,7 @@ def strip(parts: Iterable[Part], *, size: int = STRIP_SIZE) -> list[dict]:
                      "closed": one.state.status != states.OPEN,
                      "act_at": event.get("at"), "act": act_words(event),
                      "on": _build_on(one, build),
-                     "builder": checking.commission_of(one.state, build).get("builder"),
+                     "builder": step_workers.build_worker(one.state, build).builder,
                      "branch": build.branch,
                      "workers": known.of(one.name, build_id),
                      "steps": [step.step for step in stage_steps],
@@ -928,7 +934,8 @@ def tenth_act(parts: Iterable[Part], *, size: int = STRIP_SIZE) -> str | None:
 
 #: The step each type of event belongs to, for a record's events; None for one that
 #: belongs to the round's card alone. `verdict.recorded`, `ruling.recorded`,
-#: `check.ran` and `brief.sized` are read by `event_step`, since their fields say.
+#: `check.ran`, `brief.sized`, `step.claimed` and `step.worker` are read by
+#: `event_step`, since their fields say.
 EVENT_STEPS: dict[str, str | None] = {
     "round.opened": steps.DESIGN, "flow.changed": None, "design.frozen": steps.DESIGN,
     "thread.decided": steps.VERIFIES, "question.asked": steps.QUESTIONS,
@@ -936,15 +943,20 @@ EVENT_STEPS: dict[str, str | None] = {
     "question.answered": steps.QUESTIONS, "question.replied": steps.QUESTIONS,
     "question.put": steps.QUESTIONS,
     "stage.declared": steps.COMMISSION, "stage.changed": steps.COMMISSION,
+    "stage.start_set": steps.COMMISSION,
     "build.commissioned": steps.COMMISSION, "build.dropped": steps.COMMISSION,
-    "build.claimed": None, "act.agent": None,
+    "build.claimed": None, "step.claimed": None, "step.worker": None,
+    "act.agent": None,
     "ci.read": steps.CHECK, "finding.marked": steps.VERIFY_BUILD,
+    "precheck.ran": steps.CHECK,
+    "precheck.started": steps.CHECK,
     "wait.marked": CLOSE, "wait.misfiled": CLOSE, "finish.action": steps.FINISH,
     "finish.done": steps.FINISH, "finish.kept": steps.FINISH,
     "lock.cleared": steps.FINISH, "repair": None, "round.closed": CLOSE,
     "round.dropped": CLOSE, "verdict.recorded": None, "ruling.recorded": None,
     "check.ran": None, "brief.sized": None, "lead.changed": None,
-    "queue.join": steps.FINISH, "queue.left": steps.FINISH, "queue.batch": steps.FINISH,
+    "queue.join": steps.FINISH, "queue.urgent": steps.FINISH,
+    "queue.left": steps.FINISH, "queue.batch": steps.FINISH,
     "queue.landed": steps.FINISH, "queue.ejected": steps.FINISH,
     "queue.requeued": steps.FINISH,
     "queue.held": steps.FINISH, "queue.released": steps.FINISH,
@@ -976,6 +988,12 @@ def event_step(event: Mapping) -> tuple[str | None, str | None]:
         return (steps.CHECK if step in (None, checking.CHECK, ci.LOCAL) else step), stage
     if kind == "brief.sized":
         return (steps.VERIFY_BUILD if event.get("verify") else steps.BUILD), stage
+    if kind == "step.claimed":
+        step = event.get("step")
+        return (step if isinstance(step, str) else None), None
+    if kind == step_workers.EVENT:
+        step = event.get("step")
+        return (step if isinstance(step, str) else None), stage
     if kind == "wait.marked" and isinstance(event.get("id"), str) \
             and not waits.is_job(event["id"]):
         return CLOSE, None
@@ -1030,7 +1048,8 @@ def _facts(part_: Part, column: str, stage: str | None,
         build = builds.current(state, stage)
         if build is not None:
             said = checking.commission_of(state, build)
-            facts += [["builder", said.get("builder")], ["host", said.get("host")],
+            builder = step_workers.build_worker(state, build).builder
+            facts += [["builder", builder], ["host", said.get("host")],
                       ["branch", build.branch], ["target", build.target],
                       ["worktree", said.get("worktree")],
                       ["commissioned", said.get("at")]]
@@ -1259,7 +1278,8 @@ def question_entry(holder: str, question: states.Question, state: states.State, 
                    on_closed: Callable[[str], bool] | None = None) -> dict:
     """A question of `state`, the log `holder` names, as an entry of what waits on the
     operator has it, in whatever state it reads now: open, parked, ruled, withdrawn or
-    moved. `prepared` is the newest answer prepared for it, None when there is none."""
+    moved. `prepared` is the newest answer prepared for it, None when there is none, and
+    `see` its references."""
     blocks = question.blocks
     return {"holder": holder, "id": question.id, "text": question.text,
             "from": question.origin,
@@ -1268,7 +1288,7 @@ def question_entry(holder: str, question: states.Question, state: states.State, 
             "state": questions.current(question, state, on_closed=on_closed),
             "by": question.by, "at": question.at, "until": question.until,
             "options": [{"key": key, "text": text} for key, text in question.options],
-            "prepared": questions.prepared_data(question)}
+            "prepared": questions.prepared_data(question), "see": list(question.see)}
 
 
 def ruling_of(question: states.Question, state: states.State) -> dict | None:

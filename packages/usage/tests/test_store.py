@@ -124,7 +124,7 @@ def test_version_3_keeps_every_row_and_settles_all_but_the_claude_files_read(tmp
             for file_id in (read, archived, rollout):
                 conn.execute("INSERT INTO requests (file_id, key, seq, sidechain, synthetic,"
                              " won) VALUES (?, ?, 1, 0, 0, 1)", (file_id, file_id))
-        result = store.migrate(conn, offline=["archive:old"])
+        result = store.migrate(conn, offline=["archive:old"], steps=store.STEPS[:3])
         assert (result.before, result.after) == (2, 3) and result.dropped == ()
         assert store.get_meta(conn, store.META_INDEX_VERSION) == "3"
         flags = {f["path"]: (f["marks_read"], f["prompts_read"]) for f in store.files(conn)}
@@ -133,6 +133,23 @@ def test_version_3_keeps_every_row_and_settles_all_but_the_claude_files_read(tmp
         assert conn.execute("SELECT count(*) FROM requests").fetchone()[0] == 3
         assert conn.execute("SELECT count(*) FROM prompts").fetchone()[0] == 0
         assert store.check(conn) == [] and skipped
+    finally:
+        conn.close()
+
+
+def test_version_4_keeps_every_row_and_marks_none_carried(tmp_path):
+    conn = store.connect(path=tmp_path / "index.db")
+    try:
+        store.migrate(conn, steps=store.STEPS[:3])
+        file_id = add_file(conn, "/p/fork.jsonl")
+        with moxi.store.transaction(conn):
+            conn.execute("INSERT INTO requests (file_id, key, seq, sidechain, synthetic,"
+                         " won) VALUES (?, 1, 1, 0, 0, 1)", (file_id,))
+        result = store.migrate(conn, steps=store.STEPS[:4])
+        assert (result.before, result.after) == (3, 4) and result.dropped == ()
+        assert [tuple(row) for row in conn.execute(
+            "SELECT key, carried FROM requests")] == [(1, 0)]
+        assert conn.execute("SELECT carried_read FROM files").fetchone()[0] == 0
     finally:
         conn.close()
 
@@ -279,7 +296,7 @@ def test_a_request_becomes_a_row_with_unknown_counts_null_and_named():
                       model="gpt-x", provider="openai", input_tokens=900,
                       cache_read_input_tokens=0, cache_creation_input_tokens=UNKNOWN,
                       output_tokens=40, reasoning_output_tokens=None,
-                      service_tier="priority", turn_id="t1")
+                      service_tier="priority", turn_id="t1", extra={"forkedFrom": {}})
     got = store.request_row(request, lane="codex", path="/r.jsonl")
     assert got.key == keys.request_key("codex", "tc:main:12", lane="codex", path="/r.jsonl")
     assert (got.seq, got.ts, got.model, got.provider) == (12, 50.5, "gpt-x", "openai")
@@ -291,7 +308,7 @@ def test_a_request_becomes_a_row_with_unknown_counts_null_and_named():
                                                   "reasoning"]
     assert (got.service_tier, got.speed, got.turn_id, got.harness_cost) == ("priority", None,
                                                                            "t1", None)
-    assert (got.sidechain, got.synthetic, got.response_model) == (0, 0, None)
+    assert (got.sidechain, got.synthetic, got.response_model, got.carried) == (0, 0, None, 0)
     assert got.context_window is None
     reported = Request(harness="codex", request_id="r", context_window=258_400)
     assert store.request_row(reported, lane="codex", path="/r").context_window == 258_400
@@ -316,7 +333,8 @@ def test_a_claude_transcript_read_by_sessions_gives_rows_keyed_and_ordered(tmp_p
     t.assistant("one", usage=usage(input_tokens=3, cache_read=900, cache_write=50,
                                    cache_write_1h=20, output=40))
     t.user("again")
-    t.assistant("two", request_id=None, message_id=None, usage=usage(output=7))
+    t.request(request_id=None, message_id=None, usage_block=usage(output=7)).text(
+        "two", forkedFrom={"sessionId": "parent", "messageUuid": "message"})
     path = str(t.write())
     found = list(sessions.records(sessions.Source("claude", path, t.session_id),
                                   kinds={"request"}))
@@ -328,6 +346,7 @@ def test_a_claude_transcript_read_by_sessions_gives_rows_keyed_and_ordered(tmp_p
     assert (rows[0].cache_read, rows[0].cache_write, rows[0].cache_write_1h,
             rows[0].output) == (900, 50, 20, 40)
     assert rows[0].sidechain == 0 and rows[0].synthetic == 0
+    assert [row.carried for row in rows] == [0, 1]
 
 
 def test_a_request_that_comes_again_replaces_its_copy(conn):

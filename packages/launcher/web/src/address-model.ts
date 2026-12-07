@@ -16,8 +16,10 @@
 // session's id. The press sends only the session and the box's text, so the place, the
 // harness and model chip and Options are shown off there.
 
-import { DAY, HOUR, placeTime, tilde } from "./prompt-model.ts";
-import type { Clock, Pick } from "./prompt-model.ts";
+import type { TimeAt, Times } from "/m/ui/client.js";
+
+import { placeTime, tilde } from "./prompt-model.ts";
+import type { Pick } from "./prompt-model.ts";
 
 /** The box's addressed states. `resume` is the box on one past session. */
 export type BoxState = "resume" | "name" | "project";
@@ -88,12 +90,12 @@ export interface PastFacts {
  * in one, else its folder, the home folder written `~`. Without an entry, the id.
  */
 export function pastLine(id: string, past: PastFacts | null,
-                         { projects, home, now, hour = HOUR, day = DAY }:
-                         { projects: boolean; home: string; now: Date; hour?: Clock; day?: Clock }): string {
+                         { projects, home, times, now }:
+                         { projects: boolean; home: string; times: Times; now: TimeAt }): string {
   if (past === null) return id;
   const where = past.target === "slot" && past.slot ? `slot ${past.slot}` : past.target;
   const place = projects && past.project_key ? past.project_key : past.cwd === "" ? "" : tilde(past.cwd, home);
-  const time = placeTime(past.created_at, now, hour, day);
+  const time = placeTime(past.created_at, times, now);
   return [past.harness, where, past.identity ?? "", place, time === "" ? "" : `ran ${time}`]
     .filter((part) => part !== "").join(" · ");
 }

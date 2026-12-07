@@ -1,7 +1,216 @@
 # Changelog
 
-## 0.1.6 (unreleased)
+## Unreleased
 
+- A stage may wait for builds of other rounds: `needs` in its `[[stage]]`, or `mark ROUND
+  B<n> --needs <project>/<slug>:B<m>`. `commission` waits and refuses
+  (`needs-unfinished`) until each is finished; `unafter:B<n>=<project>/<slug>:B<m>`
+  takes one off, and a later `fold` keeps it off until `mark --needs` adds it again.
+  `fold` prints an `added:` line for each need a block adds.
+- With the new `defaults.start_when_ready` on (off as shipped), rounds commissions a stage
+  by itself once what it waits for has finished, at each finish and each notice timer
+  pass, and tells the round's lead; a stage whose lead gave a brief body ahead (`mark
+  --start-queued --brief FILE`) is also queued. `mark --start-builder` names its builder
+  and `--start-clear` takes both back.
+- The Landed line: `defaults.landed_to` (a project's `landed_to` replacing it) lists
+  comms names told `Landed: <round> <stage> is on <target> (<commit>, batch <id>).` once
+  per finish that puts a build on its target, by a plain `moxi rounds finish` and by the
+  lander alike; the lander leaves out each name its own notice of the landing reached.
+  Shipped empty.
+- While a queue owner is set, the lander no longer tells a round's lead of a landing:
+  the owner and the Landed line carry it. Ejections and leaves still go to the lead, and
+  with no owner set the lead is told of a landing as before.
+- The round-stall notice passes its subject as comms' heads-up where comms offers it, so
+  a lead whose copy is held cold gets one heads-up sent to comms' heads-up name.
+- A project's `check`, its `ci.local` and its lane tables may declare `workers`, how many
+  test workers one run uses (a whole number of at least 1). It fills a new `{workers}`
+  placeholder in that table's command lines, as `memory_mib` fills `{memory_mib}`, and the
+  run's ticket, holder record and `check.ran` name it, a lander's `ci.local` run's too. It
+  is read whatever the `check_lock` settings say and admits nothing: no project declares
+  it until you set it.
+- A queue project's optional `ci.retest` table lets the lander judge a red batch by
+  running its named pytest failures twice at main's head and once at the candidate when
+  they pass there. Main failures excuse the batch; candidate-only failures continue
+  through confirmation or halving; an incomplete or unreproduced result falls back to
+  the existing full-run path. Excused fail-once tests are recorded as flaky at main,
+  listed after two excuses in seven days, printed by `moxi rounds queue`, and removed
+  after seven quiet days. Projects without the table are unchanged.
+- With the core setting `memory_cap.checks` on, each admitted local check, lander's
+  `ci.local` run and focused `ci.retest` run starts in a run scope whose MemoryMax is its
+  `memory_mib`, in the checks group and bound to the process holding its check-line
+  place. Cap planning failures and a required check with no `memory_mib` refuse before
+  taking a place; a refused retest runs nothing and the lander takes the full-run path.
+  `check.ran` records `cap_mib` and an end by memory.
+- Urgency belongs to a build, not to one join of the merge queue. `finish --urgent`
+  marks the build urgent in its round's log, with who marked it; every later finish of
+  it joins urgent, with `--urgent` or without, through an ejection, a moved branch and
+  every re-check, until it lands or is dropped. `finish --urgent` on a member already
+  waiting at its tip, not urgent, now makes it urgent where it stands (it moves ahead of
+  every member that is not) where it used to say `already queued` and change nothing.
+  `show` gives a build's queue line and who marked it urgent, `next` and `queue` say an
+  urgent build out of the queue stays urgent (`queue` lists it under `urgent, out of the
+  queue`), and the lander's ejection and red-batch notices for an urgent build say it
+  stays urgent and that its fix job is queued with `moxi launcher queue add --urgent`.
+- A lander no longer pauses its queue on a short CI host outage. A read of a candidate's
+  CI that fails with a server error (`HTTP 502` and the like) is read again after a
+  growing wait, up to four minutes, and does not count toward the five failed reads that
+  pause the queue, until `ci_server_error_minutes` (default 15, per project or in
+  `[defaults]`) have passed; then the queue pauses, saying the CI host kept answering
+  with a server error. A read that goes, at any word but red, now ends a run of failed
+  reads, so failures on either side of it are no longer counted as one run.
+- Every merge-queue notice now goes to comms' configured queue owner while retaining
+  de-duplicated lead, live-builder and director copies. Per-recipient results remain in
+  the queue log, sender errors retry under their original shared teller key, and an
+  absent comms module leaves a visible durable record.
+- A shipped 15-minute notice timer records independent semantic clocks for unchanged
+  round and stage obligations. `defaults.stall_notice_minutes` defaults to 60 and is
+  project-overridable from 10 through 1440. One owner notice, with a current-lead copy,
+  is sent per stalled revision; list, next and the Rounds page show open stalls.
+- Upgrades hand unresolved old-format lander failures to the first configured owner once
+  without acknowledging them. Queue output selects unresolved sources from the full
+  append-only record, and `queue --drop-undelivered` explicitly resolves that full set.
+- A lane is now a machine of the machines record (`moxi machines`, the new `machines`
+  extra), named by the machine's name. The record keeps how to reach it, how Moxi runs
+  there and how long reaching it may take; `[lanes.<name>]` holds only `shared_lock` and
+  is optional, and a project's `[projects.<key>.lanes.<name>]` needs no `[lanes]` table.
+  A `[lanes.<name>]` that still holds `host`, `moxi`, `ssh` or `connect_timeout_s` is
+  refused with the commands that move them into the record, quoted for this system's
+  shell. rounds reads no role of a machine.
+- machines builds a lane's ssh session, to which rounds adds its two `ServerAlive`
+  settings, now after `ControlPath=none`, and says why ssh couldn't start or reach the
+  machine. Each fix about reaching a lane's machine names the `moxi machines` command that
+  changes it; serve missing there names `moxi machines set <name> --moxi`.
+- A lane whose machine can't be used (machines not installed, the record lacking it, its
+  `reach` none, or the record unreadable) is passed over by a plain check with one line
+  and its fix, refuses `--lane` before anything is sent, and gets a `warn` doctor row;
+  `moxi config rounds check` notes it and never refuses it. With machines absent and
+  lanes named, one `lanes` doctor row warns. The doctor's lane rows cover the lanes the
+  projects name.
+- The holder of a check-lock place now learns each picked package's memory: when its
+  run names a pick, each sample places every process in the package whose folder holds
+  its working directory (else its parent's, else the run's own part), and each part's
+  peak is kept in `check.package-peaks.json` beside the check lock. With the new
+  `check_lock.by_package` on and `need_mib` above 0, a run's need to start beside others
+  is its estimate, the highest figure among its pick's packages and its own part (a
+  part with too few runs reads as its repo's figure), plus the new `reserve_mib` and
+  `growth_mib`; that estimate is its holder's `expect_mib` and `check.ran`'s
+  `estimate_mib`, and the waiting lines and the doctor name it. The growth reserve's
+  peak counts become `check_lock.peak_runs` (20) and `check_lock.peak_min_runs` (5).
+  Everything new ships off or at 0, so admission is unchanged until you set it.
+- A queue project may set `drift_merge = "on_conflict"`: a drift re-check owed at a tip
+  that holds no merge of the target is then read once more by a trial merge of the tip
+  and the target (`git merge-tree --write-tree`, with the target's own attributes).
+  Clean, or conflicting only on `generated_files.paths`, it owes no merge and no
+  re-check, and the build joins the queue at its unmerged tip; any other conflict, or a
+  git below 2.40, owes them as before. The default, `"always"`, keeps today's rule, and
+  the config check refuses `"on_conflict"` outside a queue project. `finish`, `next`
+  and `verdict` run the trial and keep git's answer in rounds' cache folder; `show`, the
+  listing, the page, the lander and `queue_work` read what is kept. The drift's line and `show
+  --json` say what the trial read, and the doctor's git row warns of a git too old for
+  it where a project sets the value.
+
+- A run that waits in the machine's check line past the new
+  `check_lock.stall_notice_minutes` (120 by default, 10 to 1440) tells its round's lead
+  once, through comms' teller under `rounds`: how long it has waited, how many are ahead,
+  what runs (a holder quiet for 30 minutes reads `may be hung`) and each lane its wait
+  could not reach. A lander's `ci.local` wait tells the project's director. Against comms
+  interface 6 the alert passes a heads-up subject, so a cold lead's alert gets the
+  heads-up name told. Without comms the lines go to the run's output only.
+
+- `moxi rounds brief ROUND B<n> --role build|fix|merge|check` writes the briefs a
+  worker of an open build is handed: one per slice of a build (`--slices FILE`) or of a
+  fix (the `--report`'s open findings, grouped by `--slices` or one each), one for a
+  merge or a check, each with the data block, a fixed line naming the round, stage,
+  role, lead and round folder, the commission block and the rulings changed since, the
+  role's paragraph, the slice list with its own slice marked, the stop line (not for a
+  check), the repo's lines for the role and a lead note. A build also gets its stage
+  base brief, which `--base-read` fills. Each worker's brief is sized in the same call,
+  and no file is written over. `next` prints the commands at a stage's build, check and
+  verification steps.
+- `defaults.role_brief` and a project's `role_brief` hold lines for each role's briefs,
+  the project's after the defaults'; both ship empty.
+- A queue project's scoped check can declare `check.pick`, a short package-list
+  command run in the worktree before the check takes a ticket. It reuses `ci.reach`'s
+  runner and failure words, records a successful pick in the ticket, holder and
+  `check.ran`, and never fails the check when the pick cannot be read. Full checks,
+  command steps and `ci.local` runs do not run it; no project declares one by default.
+- `moxi rounds throughput` prints a queue project's build throughput per UTC day and
+  over 7 days, from its queue's records, its rounds' logs and its CI runs' job times
+  (kept in the new `ci_times` cache store): stages landed, check-to-land time, the batch
+  red rate and each red's cause, runner wait and run length. The lander compares the
+  last 24 hours with the 7 days before at most once an hour and tells the project's
+  director when a figure worsened, naming the standing rulings and landings of the 48
+  hours before. A design's `[[expect]]` rows name the figure it expects to move; seven
+  days after the round lands, `--round` and one message to the director say whether it
+  did, and `--since S<n>` checks a ruling the same way.
+- A `ci.workflows` entry's `stands_for` key may be a matrix pattern
+  (`"scoped (*)" = "linux"`): a failed job is compared with the job its own name maps
+  to, else with that of the first pattern it matches (`ci.stood_for`). A matrix of
+  per-package jobs then compares its whole-job failures with the target's full job.
+- A design's `[[stage]]` may declare its size, `files` (a whole number) and `packages`
+  (a list of names), as the design counts them. With the new round settings
+  `stage_files` and `stage_packages` set above 0 (the default, no cap), `fold` and
+  `commission` warn of a stage that declares more than a cap, and of a build stage that
+  declares no count while a cap is set. They refuse nothing.
+- The lander halves a red batch it can't pin on one build instead of testing each
+  member alone: two `half` groups, the implicated members dealt across them, each an
+  ordinary candidate that lands when green and is ranked and halved again when red, down
+  to one build that goes through the confirmation. A batch of 18 costs about 11 candidate
+  runs, two at a time, rather than 18 at once. Each member's lead is told once, at the
+  first halving. Groups recorded as `each-alone` still finish as before.
+- `check.precheck` turns on the pre-check's gate: `moxi rounds check` runs that command
+  in the worktree, with the parts `moxi rounds precheck` recorded at the tip under the
+  settings fingerprint read now on stdin, before the run takes a place in the check
+  lock, goes to a lane or pushes to CI, and refuses unless it says the tip passed. The
+  run's record keeps how the gate let it go (`precheck`). `precheck`, `precheck_run`
+  and `settings` now come together; `check.precheck_timeout_s` bounds the gate and the
+  settings command (120 s by default); a build whose merge-base is before
+  `check.precheck_from` runs no gate. The operator's `skip-precheck:B<n>` ruling lets
+  one stage's check past it. With no `precheck` key nothing changes.
+- No command rounds runs inherits `MOXI_ROUNDS_PASSED`: `gitreads.git_env`, the
+  environment of every command rounds runs, drops it beside every `GIT_` variable.
+- `check.skip_passed = true` (it needs `precheck`, `precheck_run` and `settings`)
+  hands a build's line passes on: each run of the repo's check here records the
+  settings it read and their fingerprint, and the gate's command, the part's command
+  and the check run here get, in `MOXI_ROUNDS_PASSED`, the build's passing checks run
+  here under the same fingerprint, newest first, the tip's own included, joined with
+  `,`, each `<commit>:<merge-base>:clean` or `:hand`: `clean` when every merge since
+  is a merge of the target a trial merge remakes with the same tree. The run's record
+  keeps the list (`passed`). A run on a lane gets none. Off by default; with it off
+  nothing changes.
+- `moxi rounds precheck ROUND B<n> [--part ID | --wait]` runs one part of a build's
+  pre-check through the command a project's check table names in `precheck_run`,
+  and records its result in the round's log as `precheck.ran` (or a detached part
+  as `precheck.started`), with the tip, its merge-base and a settings fingerprint
+  made from the `settings` command's object and this machine's name. A result is
+  recorded only when it carries the run id rounds handed that call in
+  `MOXI_ROUNDS_PRECHECK_RUN`. `check.precheck_from` limits it to builds whose
+  merge-base holds a commit. With none of these keys set, nothing changes.
+- A question can carry references: `moxi rounds ask ... --see PTR`, repeatable, up to 8
+  pointers of the shapes `--from` takes, each place once. `ask ROUND|PROJECT Q<n>|P<n>
+  --see PTR` adds more to an open or parked question, alone or with `--option` and
+  `--retire`; none is taken out. They show after the origin in `show`, `list
+  --questions`, `list --waiting --json`, the read API, `operator_items()`, the page and
+  the comms block, and adopt and move keep them. A comms send's `--see` gives them to
+  each new question it asks. The chat's `open_questions` items gain `see` (each a
+  `pointer` and a `note`) and `from_note`: the path `read_note` opens for a round
+  question's `file:` pointer under the notes root. The index re-derives each row once.
+- `check_lock.reserve_growth` (off by default) keeps room for running checks to grow:
+  a run starts beside others only when the available memory, less what each running
+  check is still expected to grow by, covers `check_lock.need_mib`. The holder of a
+  place samples its run's process-tree memory every 2 seconds into its holder record,
+  and remembers each run's peak in `check.peaks.json` by repo and step; a running check
+  is expected to reach the highest of its last 20 peaks, or `need_mib` with fewer than
+  5. The waiting, got and refusal lines, the doctor's row and `check.ran`
+  (`reserved_mib`) name the room kept.
+- A run waiting for the machine's check lock reads `check_lock.at_once` and `need_mib`
+  again at every poll, here, on a lane's far side and in the lander's local run, so an
+  edit to rounds' settings reaches runs already waiting. Before, each kept the figures
+  its verb read at start until it was restarted. The settings are loaded again only
+  when the file has changed; while it can't be read, a waiter keeps the last good
+  figures and says so once.
+- The shipped `moxi-rounds` skill points to round and launcher configuration for step
+  routing instead of prescribing a tier or model.
 - Reader-facing times in rounds commands, refusals, connector prose and the page follow
   the core time zone and clock settings. Generated round Markdown keeps UTC ISO stamps.
 - The board fits a desk-width page with a busy operator's rounds: its name, stage and
@@ -256,12 +465,12 @@
   line in order with a lander's first, and the reading and the need when the first in
   line waits for memory. It warns for each place as before, and for an orphan's run
   still running, naming its pid.
-- Lanes: other machines a check can run on, reached over ssh. `[lanes.<name>]` names
-  one (`host`, `moxi`, `ssh`, `connect_timeout_s`, `shared_lock`), and a project sends
-  checks only to the lanes its `[projects.<key>.lanes.<name>]` tables name, each with its
-  own `command`, `scoped`, `timeout_s`, `memory_mib` and `preflight` if it gives them.
-  `moxi config rounds check` refuses a bad lane table, and prints a project's words and
-  a lane's under each other where the lane gives its own.
+- Lanes: other machines a check can run on, reached over ssh, each a machine of the
+  machines record (above), and a project sends checks only to the lanes its
+  `[projects.<key>.lanes.<name>]` tables name, each with its own `command`, `scoped`,
+  `timeout_s`, `memory_mib` and `preflight` if it gives them. `moxi config rounds check`
+  refuses a bad lane table, and prints a project's words and a lane's under each other
+  where the lane gives its own.
 - A check that can't take a place here now runs on the first lane its project names
   that is free now, else waits here as before. `check --urgent` keeps it here, and
   `check --lane NAME` sends it to that lane, waiting in its line. Only the repo's
@@ -331,7 +540,6 @@
   kept on its rail. `GET /api/rounds` gives each recent build its `on`, the step and its
   state. The record popover's events keep their act words.
 
-## 0.1.5 (unreleased)
 
 - The read API gains `operator_items()`: what waits on the operator's answer, read with
   no git and no other process. It gives the open questions and the unruled major
@@ -396,7 +604,6 @@
   line's current step stays 5 px clear of the step words of the line above, where it
   stood 1 px from them. An unreadable round's line keeps at least that height.
 
-## 0.1.4 (unreleased)
 
 - A project's table takes three settings of its own, empty by default and with no
   `defaults.` form: `checklist`, items of an `id`, a line of `text` and the `skills` to

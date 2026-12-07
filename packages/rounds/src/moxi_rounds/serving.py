@@ -650,6 +650,8 @@ class _Session:
         self.run_stop = run_stop
         self.env = env
         self.settings = settings
+        #: The check lock's figures, read again at each poll of a wait for a place.
+        self.limits = checking.LockLimits(settings)
         self.clock = clock
 
     def final(self, kind: str, value: Mapping, *, code: int = 0) -> _Answered:
@@ -688,26 +690,28 @@ class _Session:
 
     def run(self) -> int:
         request = self.request()
+        try:
+            cap = checking.check_cap(request.memory_mib, env=self.env)
+        except OSError as exc:
+            raise self.refuse(str(exc), fix_line(host_name())) from None
         trees = trees_dir(self.env)
         trees.mkdir(parents=True, exist_ok=True)
         tree = trees / secrets.token_hex(8)
         lock_path = checking.lock_file(self.env)
-        at_once = checking.lock_setting(self.settings, "at_once")
         with ExitStack() as stack:
             # Undone last first: the place frees, the tree goes, then its lock.
             stack.callback(check_line.remove, tree_lock(tree))
             stack.enter_context(files.lock(tree_lock(tree), timeout_s=0))
             stack.callback(_remove_tree, tree)
-            taken = (self.poll_place(stack, request, lock_path, tree, at_once)
-                     if request.poll else self.place(stack, request, lock_path, tree,
-                                                     at_once))
+            taken = (self.poll_place(stack, request, lock_path, tree)
+                     if request.poll else self.place(stack, request, lock_path, tree))
             self.run_stop.place = taken.path
             self.out.send_json(frames.PLACED, checking.lock_fields(taken))
             if request.shared_lock is not None and not request.poll:
                 self.shared(stack, request)
             bare = repo_dir(request.from_host, request.repo, self.env)
             brought = self.receive(bare, request)
-            sweep(trees, lock_path, at_once=at_once, own=tree)
+            sweep(trees, lock_path, at_once=self.limits().at_once, own=tree)
             try:
                 with files.lock(bare.with_name(f"{bare.name}.lock")):
                     make_tree(bare, tree, request)
@@ -725,34 +729,36 @@ class _Session:
             try:
                 code, duration_s = checking.run_held(
                     taken, argv, cwd=tree, output=tree_log(tree),
-                    timeout_s=request.timeout_s, fix=fix_line(host_name()))
+                    timeout_s=request.timeout_s, fix=fix_line(host_name()), cap=cap)
             except RoundsError as exc:
                 streamer.stop()
                 raise self.refuse(exc.reason, exc.fix) from None
             streamer.stop()
             raise self.final(frames.RESULT, {
                 "exit_code": code, "duration_s": duration_s, "host": host_name(),
-                **checking.lock_fields(taken)})
+                **checking.lock_fields(taken),
+                **checking.cap_fields(cap, code, tree_log(tree))})
 
-    def place(self, stack: ExitStack, request: Request, lock_path: Path, tree: Path,
-              at_once: int) -> check_line.Taken:
-        """Take a place of this machine's check lock into `stack`, or answer busy."""
+    def place(self, stack: ExitStack, request: Request, lock_path: Path,
+              tree: Path) -> check_line.Taken:
+        """Take a place of this machine's check lock into `stack`, or answer busy; a
+        wait reads the check lock's figures at every poll (`self.limits`)."""
         fields = {**check_line.me(), "round": request.round, "stage": request.stage,
                   "step": request.step, "repo": request.repo,
                   "from_host": request.from_host, "tree_dir": str(tree)}
         try:
             return stack.enter_context(check_line.slot(
-                lock_path, fields, memory_mib=request.memory_mib, at_once=at_once,
-                need_mib=checking.lock_setting(self.settings, "need_mib"),
+                lock_path, fields, memory_mib=request.memory_mib, limits=self.limits,
                 wait=request.wait, say=self.wait_line))
         except check_line.NotFree as exc:
             if exc.timed_out:
                 raise self.refuse(exc.words, fix_line(host_name())) from None
             raise self.final(frames.BUSY, {"reason": exc.words}, code=1) from None
 
-    def poll_place(self, stack: ExitStack, request: Request, lock_path: Path, tree: Path,
-                   at_once: int) -> check_line.Taken:
-        """On each `TRY`, take both far locks now or answer `BUSY` and leave neither
+    def poll_place(self, stack: ExitStack, request: Request, lock_path: Path,
+                   tree: Path) -> check_line.Taken:
+        """On each `TRY`, take both far locks now, by the check lock's figures as the
+        settings give them then (`self.limits`), or answer `BUSY` and leave neither
         held. Return with both held only when the run is placed."""
         fields = {**check_line.me(), "round": request.round, "stage": request.stage,
                   "step": request.step, "repo": request.repo,
@@ -763,9 +769,7 @@ class _Session:
                 try:
                     taken = attempt.enter_context(check_line.slot(
                         lock_path, fields, memory_mib=request.memory_mib,
-                        at_once=at_once,
-                        need_mib=checking.lock_setting(self.settings, "need_mib"),
-                        wait=False))
+                        limits=self.limits, wait=False))
                 except check_line.NotFree as exc:
                     self.out.send_json(frames.BUSY, {"reason": exc.words})
                     continue

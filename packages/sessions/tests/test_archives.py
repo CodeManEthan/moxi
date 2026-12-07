@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from conftest import write_config
 
+from moxi import archives as core_archives
 from moxi import modules
 from moxi_sessions import archives, cli, doctor, find, readguard, retention, setup
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout
@@ -41,20 +42,20 @@ def fresh():
 def spawned(monkeypatch) -> list[str]:
     """The folders each answer test started a child for, in order."""
     seen: list[str] = []
-    real = archives._spawn
+    real = core_archives._spawn
 
     def counting(archive_dir):
         seen.append(archive_dir)
         return real(archive_dir)
 
-    monkeypatch.setattr(archives, "_spawn", counting)
+    monkeypatch.setattr(core_archives, "_spawn", counting)
     return seen
 
 
 @pytest.fixture
 def never_answers(monkeypatch):
     """Swap the answer test for a child that never answers."""
-    monkeypatch.setattr(archives, "_argv", lambda archive_dir: [
+    monkeypatch.setattr(core_archives, "_argv", lambda archive_dir: [
         sys.executable, "-I", "-S", "-c", "import time; time.sleep(60)", archive_dir])
 
 
@@ -184,7 +185,8 @@ def test_the_testing_hold_on_archive_tests_is_put_back(home):
 
     one, two = str(arch(home, "claude", 1)), str(arch(home, "claude", 2))
     started: list[str] = []
-    real = (archives._argv, archives._spawn, archives.KEEP_S, archives.archive_answers)
+    real = (core_archives._argv, core_archives._spawn, core_archives.KEEP_S,
+            core_archives.archive_answers, archives.archive_answers)
     api_had = vars(api).get("archive_answers")
 
     def asleep(archive_dir, *, fresh):
@@ -201,12 +203,12 @@ def test_the_testing_hold_on_archive_tests_is_put_back(home):
         assert started == [two, two, one]                 # nothing kept
     with archive_tests(never_answer=True):
         assert "no answer" in archives.archive_answers([one], wait_s=0.3)[one].reason
-    assert (archives._argv, archives._spawn, archives.KEEP_S,
-            archives.archive_answers) == real
+    assert (core_archives._argv, core_archives._spawn, core_archives.KEEP_S,
+            core_archives.archive_answers, archives.archive_answers) == real
     assert vars(api).get("archive_answers") is api_had
     archives.archive_answers([one])
     forget_archive_answers()
-    assert archives._kept == {}
+    assert core_archives._kept == {}
 
 
 def test_a_kept_answer_tests_each_dir_once(home, spawned):
@@ -484,7 +486,7 @@ def test_the_doctor_archives_row(home, own_config):
     assert row.state == "warn" and missing in row.detail and row.fix == doctor.ARCHIVES_FIX
     configure(own_config, home, claude=[], codex=[])
     assert doctor.archives_row().state == "off"
-    assert [row.name for row in doctor.rows()][4] == "archives"
+    assert [row.name for row in doctor.rows()][7] == "archives"
 
 
 def test_retention_names_each_archive_and_touches_none(home, spawned, monkeypatch):

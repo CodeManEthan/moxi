@@ -2,9 +2,9 @@
 answers.
 
 **The name** is matched exactly, as rounds stores it: a lead's name and a build's
-`builder` are recorded as given, and the page's picker offers comms' bound names in
-their qualified form (`name@scope`, bare for a global name). A name stored in another
-form doesn't match.
+current `builder` record are read as given, and the page's picker offers comms' bound
+names in their qualified form (`name@scope`, bare for a global name). A name stored in
+another form doesn't match.
 
 **The span** runs from `since` to `until`, both included; `until` None runs to now.
 Times are compared as instants, so `2026-11-04T10:44:00Z` and
@@ -32,7 +32,7 @@ import datetime as dt
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from . import board, checking
+from . import board, checking, step_workers
 
 #: The most events one answer carries; older ones in the span are counted in `older`.
 EVENTS_MAX = 500
@@ -78,7 +78,8 @@ def _stages_built(part_: board.Part, name: str, span: Span) -> list[str]:
     for act in board.acts(part_):
         build = act["build"]
         commission = checking.commission_of(part_.state, build)
-        if commission.get("builder") != name or not span.started_by_end(commission.get("at")):
+        builder = step_workers.build_worker(part_.state, build).builder
+        if builder != name or not span.started_by_end(commission.get("at")):
             continue
         if build.ended is None or span.after_start(act["event"].get("at")):
             if build.stage not in made:

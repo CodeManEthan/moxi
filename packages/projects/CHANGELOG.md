@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.5 (unreleased)
+## Unreleased
 
 - The `connector` extra gives the chat apps three read-only tools, `list_files`,
   `read_file` and `search_files`, over the projects projects' new config names

@@ -10,10 +10,10 @@ the newest sessions, and one session's turns.
 
 `find` prints where the session's records are (a Claude Code transcript, every rollout
 file of a Codex thread, or the OpenCode database that holds the session), or every root it
-probed and why each held none, and exits 1 then. It asks the live root, then the archive
-folders sessions' config names for the harness (`claude.archives`, `codex.archives`), then
-each `--root`. Asking for a session this way is asking the archives: when the live root
-doesn't hold it, the archive folders are tested together first, waiting at most
+probed and why each held none, and exits 1 then. It asks every non-archive root, then the
+archive folders sessions' config names for the harness (`claude.archives`,
+`codex.archives`), then each `--root`. Asking for a session this way is asking the
+archives: when no non-archive root holds it, the archive folders are tested together first, waiting at most
 `archives.answer_wait_s`. When no folder holds the session and one didn't answer, the session is
 unknown, not absent: it says so, names that folder, and exits 1. `root` prints the root
 each harness is read from when a caller names none, where that root came from, and its
@@ -21,7 +21,7 @@ archive folders, testing none. With `--json`, each
 prints one JSON object whose first key is `shape`, the shape version, as every JSON
 document sessions writes has.
 
-`list` prints the main sessions of the three harnesses, newest change first, 30 unless
+`list` prints the main sessions of every harness, newest change first, 30 unless
 `--limit` asks for another number: one line a session, with when it started, when it last
 changed, its harness, the name typed for it (else its folder) and its id; `-` stands for
 a fact that was not read. `--harness`, `--since TIME` (changed at or after it, in the
@@ -54,9 +54,9 @@ input names a secret path, or whose call is not among the records read, prints w
 output is withheld instead. `--results` needs the redaction: without the secrets module
 (or with one that offers no `secret_path`) it refuses, exit 3, naming why and
 `moxi install secrets`. Without `--harness`, `read` asks each
-harness's live root for the session, the way `find` does, and reads the one that holds it;
-only when no live root holds it does it test every harness's archive folders together (one
-wait) and ask them. With `--harness`, it asks that harness's live root, then its archive
+harness's non-archive roots for the session, the way `find` does, and reads the one that
+holds it; only when none holds it does it test every harness's archive folders together
+(one wait) and ask them. With `--harness`, it asks that harness's non-archive roots, then its archive
 folders. When more than one harness holds the session, it names them and exits 2 for
 `--harness` to choose. When one harness holds it and another harness's archive folder
 didn't answer, it reads the one it found and names the folder it couldn't ask. A session
@@ -81,7 +81,7 @@ from .archives import archive_dirs
 from .errors import Unreadable
 from .find import Found, find
 from .locate import locate
-from .shape import CLAUDE, CODEX, HARNESSES, document
+from .shape import CLAUDE, CODEX, GROK, HARNESSES, document
 from .source import ARCHIVE, COWORK, LIVE, root, root_origin, roots as harness_roots
 
 #: The turns `read` shows unless asked, and the most it shows without `--all`.
@@ -92,7 +92,9 @@ TURNS_MAX = 50
 LIST_DEFAULT = 30
 
 #: What `find` calls a harness's record when it finds none.
-RECORD = {CLAUDE: "transcript", CODEX: "rollout", "opencode": "session row"}
+RECORD = {CLAUDE: "transcript", CODEX: "rollout", "opencode": "session row",
+          "muse": "session file", GROK: "updates file",
+          "antigravity": "transcript file"}
 
 
 def main(argv: Sequence[str] | None = None, *, prog: str = "moxi sessions") -> int:
@@ -119,7 +121,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi sessions") -> i
 
     lister = verbs.add_parser(
         "list", help="print the newest sessions",
-        description="Print the main sessions of the three harnesses, newest change "
+        description="Print the main sessions of every harness, newest change "
                     "first: when each started and last changed, its harness, its name "
                     "or folder and its id. No message text without --text.")
     lister.add_argument("--harness", choices=HARNESSES,
@@ -227,9 +229,11 @@ def _cowork_from() -> str:
 
 def _root_entries(harness: str, origin) -> list[dict]:
     entries: list[dict] = []
-    for hr in harness_roots(harness):
+    for position, hr in enumerate(harness_roots(harness)):
         if hr.held_in == LIVE:
-            entries.append({"root": str(hr.path), "held_in": LIVE, "from": origin.detail})
+            source = (origin.detail if position == 0 else
+                      "claude.account_dirs" if harness == CLAUDE else origin.detail)
+            entries.append({"root": str(hr.path), "held_in": LIVE, "from": source})
         elif hr.held_in == COWORK:
             summary = cowork.summarize_root(hr.path)
             item: dict = {"root": str(hr.path), "held_in": COWORK, "from": _cowork_from()}

@@ -10,7 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from moxi_rounds import by_branch, commissioning, log, opening, places, steps, write
+from moxi_rounds import (by_branch, commissioning, freezing, log, opening, places, steps,
+                         write)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, Refused
@@ -92,6 +93,48 @@ def test_a_commission_cuts_the_branch_from_the_target_and_records_the_build(
     said = capsys.readouterr().out
     assert f"round {ROUND}   stage B1   flow fix\n" in said
     assert f"commissioned for coder   build {event['build']}" in said
+
+
+def test_a_commission_records_the_shipped_render_settings_with_no_command(repo, opened):
+    path = opened()
+
+    assert run(ROUND, "B1", "--builder", "coder") == 0
+
+    [event] = events(path, "build.commissioned")
+    assert event["render"] == {
+        "enabled": True,
+        "paths": ["*.html", "*.css", "*.scss", "*.tsx", "*.jsx", "*.vue", "*.svelte"],
+        "widths": [390, 1280, 1440, 1920], "dark_widths": [1280], "pages": [],
+        "max_pages": 6, "command_set": False}
+    assert set(event["render"]) == {*commissioning.RECORDED_RENDER, "command_set"}
+
+
+def test_a_commission_records_the_repos_render_table_and_a_later_edit_leaves_it(
+        repo, opened, write_config):
+    path = opened()
+    other = opened(OTHER, stages=(("B1", "more"),))
+    config = write_config("""\
+        [defaults.render]
+        widths = [390]
+
+        [projects.PROJ-A.render]
+        enabled = false
+        pages = ["rounds"]
+        timeout_s = 60
+        brief = ["Look at the band."]
+    """)
+
+    assert run(ROUND, "B1", "--builder", "coder") == 0
+    config.write_text("[projects.proj-a.render]\nmax_pages = 2\n", encoding="utf-8")
+    assert run(OTHER, "B1", "--builder", "coder") == 0
+
+    [first] = (one["render"] for one in events(path, "build.commissioned"))
+    [second] = (one["render"] for one in events(other, "build.commissioned"))
+    assert first == {"enabled": False, "paths": first["paths"], "widths": [390],
+                     "dark_widths": [1280], "pages": ["rounds"], "max_pages": 6,
+                     "command_set": False}
+    assert (second["enabled"], second["widths"], second["pages"], second["max_pages"]) == (
+        True, [390, 1280, 1440, 1920], [], 2)
 
 
 def test_each_dir_carries_a_marker_naming_the_build(repo, opened):
@@ -680,6 +723,70 @@ def test_a_stage_commissioned_by_its_id_warns_of_no_slice(repo, opened):
                                     by="planner").oversized == ()
 
 
+# -- the stage-size cap ------------------------------------------------------------------
+
+CAPS = "[projects.proj-a]\nstage_files = 15\nstage_packages = 2\n"
+
+
+def folded_with(tmp_path, *size):
+    """Open the round on a flow with a design, and fold a design whose one stage, B1 on
+    `work`, declares the TOML lines `size`."""
+    opening.open_round(ROUND, description="a placeholder round", by="planner",
+                       flow="small")
+    block = "\n".join(['[[stage]]', 'id = "B1"', 'repo = "proj-a"', 'branch = "work"',
+                       "after = []", *size])
+    (tmp_path / "notes" / "rounds" / "a-round" / "design.md").write_text(
+        f"# A design\n\n```toml rounds\n{block}\n```\n", encoding="utf-8")
+    freezing.freeze(ROUND, by="planner")
+
+
+def test_a_stage_over_the_cap_is_commissioned_with_the_warning_the_fold_gave(
+        repo, tmp_path, write_config, capsys):
+    write_config(CAPS)
+    folded_with(tmp_path, "files = 20", 'packages = ["rounds", "moxi", "ui"]')
+    capsys.readouterr()
+
+    assert run(ROUND, "B1", "--builder", "coder") == 0
+
+    warnings = [line for line in capsys.readouterr().out.splitlines()
+                if line.startswith("warning:")]
+    assert warnings == [
+        "warning: stage B1 declares 20 files and 3 packages; the project caps a stage "
+        "at 15 files (stage_files) and 2 packages (stage_packages)"]
+    assert len(events(log.round_log(tmp_path / "notes" / "rounds" / "a-round"),
+                      "build.commissioned")) == 1
+
+
+def test_the_cap_is_read_at_the_commission_and_a_count_missing_warns(
+        repo, tmp_path, write_config):
+    folded_with(tmp_path, "files = 20")
+    write_config("[projects.proj-a]\nstage_packages = 2\n")
+
+    made = commissioning.commission(ROUND, "B1", builder="coder", by="planner")
+
+    assert made.caps == {"stage_files": 0, "stage_packages": 2}
+    assert made.over_cap == ({"stage": "B1", "over": {}, "missing": ["stage_packages"]},)
+
+
+def test_caps_of_0_warn_of_no_stage_at_commission(repo, tmp_path):
+    folded_with(tmp_path, "files = 900")
+
+    made = commissioning.commission(ROUND, "B1", builder="coder", by="planner")
+
+    assert made.over_cap == ()
+
+
+def test_a_stage_declared_at_commission_has_no_count_and_no_warning(
+        repo, opened, write_config):
+    write_config(CAPS)
+    opened(stages=())
+
+    made = declare(repo="proj-a", branch="work")
+
+    assert made.over_cap == ()
+    assert made.caps == {"stage_files": 15, "stage_packages": 2}
+
+
 def test_the_stage_declared_takes_the_lowest_id_the_round_has_not_used(repo, opened):
     path = opened(stages=())
     log.append(path, "stage.declared", {"id": "B1", "round": "proj-a/child", "after": []},
@@ -767,6 +874,11 @@ def test_a_rerun_of_a_stopped_declaring_commission_declares_one_stage(
      "given twice"),
     ({"repo": "proj-a", "branch": "work", "slices": [("1a", " ", 5)]}, "says nothing"),
     ({"repo": "proj-a", "branch": "work", "slices": [("1a", "x", 0)]}, "whole number"),
+    ({"stage_id": "B1", "render_pages": ["rounds"]}, "--render-page declare a stage"),
+    ({"repo": "proj-a", "branch": "work", "render_pages": ["two words"]},
+     "is not <module> or <module>:<route>"),
+    ({"repo": "proj-a", "branch": "work", "render_pages": ["rounds", "rounds"]},
+     "the render page rounds is given twice"),
 ])
 def test_a_form_that_mixes_or_lacks_what_declaring_needs_is_bad_arguments(
         repo, opened, given, said):
@@ -777,6 +889,38 @@ def test_a_form_that_mixes_or_lacks_what_declaring_needs_is_bad_arguments(
         commissioning.commission(ROUND, builder="coder", by="planner", **given)
 
     assert said in caught.value.reason
+    assert path.read_bytes() == before
+
+
+def test_a_stage_declared_at_commission_keeps_the_render_pages_given(repo, opened):
+    path = opened(stages=())
+
+    assert run(ROUND, "--repo", "proj-a", "--branch", "work", "--builder", "coder",
+               "--render-page", "rounds", "--render-page", "rounds:proj-a/a-round") == 0
+
+    [declared] = events(path, "stage.declared")
+    assert declared["render_pages"] == ["rounds", "rounds:proj-a/a-round"]
+    [stage] = states.fold(log.read(path)).stages
+    assert stage.render_pages == ("rounds", "rounds:proj-a/a-round")
+
+
+def test_a_stage_declared_at_commission_with_no_page_records_none(repo, opened):
+    path = opened(stages=())
+
+    declare(repo="proj-a", branch="work")
+
+    [declared] = events(path, "stage.declared")
+    assert "render_pages" not in declared
+    assert states.fold(log.read(path)).stages[0].render_pages == ()
+
+
+def test_the_render_page_flag_is_refused_with_a_stage_of_the_plan(repo, opened, capsys):
+    path = opened()
+    before = path.read_bytes()
+
+    assert run(ROUND, "B1", "--builder", "coder", "--render-page", "rounds") == 2
+
+    assert "--render-page declare a stage of their own" in capsys.readouterr().err
     assert path.read_bytes() == before
 
 

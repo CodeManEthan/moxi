@@ -25,8 +25,6 @@ from moxi import modules
 from moxi_cache import api, page, pagehandlers, records
 from moxi_dev.testing import PROC_WAIT_S
 
-pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                reason="cache runs on Linux only")
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = "T" * 43
@@ -611,7 +609,6 @@ WITHOUT_UI = textwrap.dedent("""
 
     import moxi_cache.api
     import moxi_cache.cli
-    import moxi_cache.doctor
     import moxi_cache.module
     import moxi_cache.segment
     import moxi_cache.watch
@@ -649,7 +646,7 @@ def test_the_announcement_names_the_page_and_its_components():
     from moxi_cache import module
 
     assert module.PAGE == "moxi_cache.page:PAGE"
-    assert module.OPTIONAL == {"ui": "The cache panel and its chip in the browser UI shell."}
+    assert module.OPTIONAL["ui"] == "The cache panel and its chip in the browser UI shell."
     assert set(module.COMPONENTS) == {"page", "chip"}
     assert module.COMPONENTS["chip"]["attributes"] == {
         "session": {"type": "string", "required": True, "doc": "the harness's session id"}}

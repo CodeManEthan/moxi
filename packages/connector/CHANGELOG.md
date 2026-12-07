@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.2 (unreleased)
+## Unreleased
 
 - Provider interface 5 adds `filekit`, the one copy of the path rules, the safe read,
   the walk and the word search the chat's file tools use: notes' tools and projects' new
@@ -28,6 +28,10 @@
   handoff and existing informational context. A missing identifier returns no startup
   content; a missing specific file is an explicit partial result. Store and enablement
   changes take effect without a restart.
+- A missing global instructions file is no global layer, not a refusal: `startup` leaves
+  it out with a one-line warning and the identifier's own file still returns; with both
+  files missing the Instructions block is one line saying none are configured, then the
+  handoff and context as before. An empty or otherwise invalid global file still refuses.
 - Status prints one app-neutral setup line and instruction versions and counts without
   bodies or absolute paths. The README gives the separate `Moxi identifier: IDENTIFIER`
   declaration and treats Handoff and Start-up context as information.
@@ -66,7 +70,6 @@
   the chat as a user turn it may not show, which a handoff filed in that turn, asked or
   not, carries to later starts; each with its bounds.
 
-## 0.1.1 (unreleased)
 
 - The times the connector shows follow the core's time settings (`time.zone`,
   `time.clock`) through `moxi.times`: `status`'s last call and `log`'s rows to the

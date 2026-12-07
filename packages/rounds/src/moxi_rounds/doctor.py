@@ -4,7 +4,10 @@ The core's own checks cover the index as a declared store: that it is where it s
 be, with the right mode and size. These look at what rounds needs and keeps:
 
 - git: `fail` when there is no git on PATH, when it won't say its version, or when it
-  is older than `GIT_FLOOR`.
+  is older than `GIT_FLOOR`; `warn` when it is older than `trial.GIT_NEEDED` while a
+  project sets `drift_merge = "on_conflict"`, naming each such project: the trial merge
+  that setting reads is never read there, so each re-check owed for drift merges the
+  target as before.
 - rounds folders: `warn` for each project whose rounds folder can't be worked out, with
   the setting or the command that gives it one. A project nobody opens a round in is
   no fault, so this is not a failure; every verb that names such a project refuses.
@@ -37,19 +40,25 @@ be, with the right mode and size. These look at what rounds needs and keeps:
   `check_line.QUIET_S`, naming each holder, how long it has held its place, its output's
   size and last write, and each waiter in order, a lander's first; a holder or waiter
   that came from another machine (a lane's run, served here) names it. When the first in
-  line waits beside held places for memory, the reading and the need. `warn`, per
+  line waits beside held places for memory, the reading, the room kept for the running
+  checks to grow when `check_lock.reserve_growth` is on, and the need, with its
+  estimate and both headroom figures when `check_lock.by_package` gives the first in
+  line its own (`check_line.own_need`). `warn`, per
   place, when the holder's output has not been written for `check_line.QUIET_S` (an
   empty output counts from when the place was taken), for a place held by a live
   process that wrote no holder record, and for an orphan's run, one whose rounds
   process is gone while it still runs (`check_line.orphan`), naming its pid; and for a
   ticket not touched for `check_line.TICKET_STALE_S`.
-- lanes: one row per lane, `lane <name>`, by a real round trip (`sending.probe`): ssh
-  with the lane's own words and options to `<moxi> rounds serve --probe` there, a
-  payload of every byte value, then stdin's end. `ok` when the payload came back as
-  sent with its end seen, git is there and each preflight line of each project that
-  names the lane passes in a scratch folder there, naming the far machine, its version,
-  CPUs, available memory, git, and its check lock's holders (with the machine each came
-  from) and line. Else `warn`, naming the first that failed: no ssh client here, the
+- lanes: one row per lane a project names, `lane <name>`. A lane whose machine can't be
+  used (`settings.lane_absent`: not in the machines record, its `reach` none, the record
+  unreadable) is a `warn` with the reason and the `moxi machines` fix; with machines not
+  installed one `lanes` row warns that no lane is used. Else a real round trip
+  (`sending.probe`): ssh with machines' words for the session to `<moxi> rounds serve
+  --probe` there, a payload of every byte value, then stdin's end. `ok` when the payload
+  came back as sent with its end seen, git is there and each preflight line of each
+  project that names the lane passes in a scratch folder there, naming the far machine,
+  its version, CPUs, available memory, git, and its check lock's holders (with the
+  machine each came from) and line. Else `warn`, naming the first that failed: no ssh client here, the
   host not reached, `serve` missing there, of another version or failing to start (with
   the last lines it wrote to stderr), the session not carrying binary stdin or its end,
   no git there, a preflight line. It never fails: a lane that is down costs only its
@@ -82,7 +91,7 @@ from pathlib import Path
 from moxi import config, proc, store
 from moxi.doctor import Row
 
-from . import folders, index, paths, write
+from . import folders, index, paths, trial, write
 from .errors import RoundsError
 
 MODULE = "rounds"
@@ -242,8 +251,8 @@ def _check_lock() -> Row:
         settings = own.load()
     except config.ConfigError:
         settings = {}  # the settings' own row says what is wrong with them
-    at_once = checking.lock_setting(settings, "at_once")
-    need_mib = checking.lock_setting(settings, "need_mib")
+    limits = checking.lock_limits(settings)
+    at_once = limits.at_once
     path = checking.lock_file()
     now_s = time.time()
     places = check_line.places(path, at_once)
@@ -277,7 +286,7 @@ def _check_lock() -> Row:
             fixes.append(f"pid {one.fields.get('pid')} waits but does not run (stopped "
                          "or suspended): resume it to take its place back, or end it")
     detail = "; ".join([*parts, waiting, *([placed] if placed else [])])
-    short = _memory_words(line, held, at_once=at_once, need_mib=need_mib)
+    short = _memory_words(path, line, held, limits)
     if short:
         detail = f"{detail}; {short}"
     if warned:
@@ -307,7 +316,7 @@ def _place(path: Path, k: int, now_s: float) -> _Place:
     found = check_line.holder(path)
     if found is not None:
         warned, fixes = [], []
-        if _quiet(found, now_s):
+        if check_line.quiet(found, now_s):
             warned.append("it may be hung")
             output = found.get("output") or "no output file named"
             fixes.append(f"look at pid {found.get('pid')} (its output: {output}); if it "
@@ -336,11 +345,14 @@ def _place(path: Path, k: int, now_s: float) -> _Place:
     return _Place("free", [], [])
 
 
-def _memory_words(line, held, *, at_once: int, need_mib: int) -> str:
-    """When the first in line waits for memory beside the held places: the reading and
-    the need, as it reads them; else nothing."""
+def _memory_words(path, line, held, limits) -> str:
+    """When the first in line waits for memory beside the held places of the check lock
+    `path`: the reading, the room kept for the running checks to grow when `limits`
+    reserve it, and the need, its own by its pick when `limits` give it one, as it reads
+    them; else nothing."""
     from . import check_line
 
+    at_once = limits.at_once
     if not line or not held or len(held) >= at_once:
         return ""
     own_mib = line[0].fields.get("memory_mib")
@@ -348,13 +360,14 @@ def _memory_words(line, held, *, at_once: int, need_mib: int) -> str:
         return ""
     taken = {one.k for one in held}
     free = [k for k in range(1, at_once + 1) if k not in taken]
-    decision = check_line.decide(own_mib, held, free, at_once=at_once, need_mib=need_mib,
-                                 available=check_line.available_mib)
+    decision = check_line.decide(own_mib, held, free, at_once=at_once,
+                                 need_mib=limits.need_mib,
+                                 available=check_line.available_mib,
+                                 reserve_growth=limits.reserve_growth,
+                                 own_need=check_line.own_need(path, line[0].fields, limits))
     if decision.reason != "memory":
         return ""
-    return (f"the first in line waits for memory: "
-            f"{check_line.gib(decision.available_mib)} available, "
-            f"{check_line.gib(decision.need_mib)} needed")
+    return f"the first in line waits for memory: {check_line.memory_words(decision)}"
 
 
 def _origin(found) -> str:
@@ -367,8 +380,11 @@ def _held_words(found) -> str:
     long it has held its place."""
     from . import check_line
 
+    picked = found.get("pick")
+    pick = (f", pick {', '.join(str(one) for one in picked) or 'no packages'}"
+            if isinstance(picked, list) else "")
     return (f"({found.get('round')} {found.get('stage')}, repo {found.get('repo')}"
-            f"{_origin(found)}) for {check_line.age(found.get('since'))}")
+            f"{pick}{_origin(found)}) for {check_line.age(found.get('since'))}")
 
 
 def _holder_words(found) -> str:
@@ -400,21 +416,6 @@ def _output_words(found, now_s: float) -> str:
             f"{_ago(now_s - seen.st_mtime)} ago")
 
 
-def _quiet(found, now_s: float) -> bool:
-    """Whether the holder's output has gone unwritten for `check_line.QUIET_S`: an
-    empty or missing output counts from when the lock was taken."""
-    from . import check_line
-
-    seen = _output_stat(found)
-    if seen is not None and seen.st_size > 0:
-        last_s = seen.st_mtime
-    else:
-        last_s = check_line.seconds(found.get("since"))
-        if last_s is None:
-            return False
-    return now_s - last_s >= check_line.QUIET_S
-
-
 def _size(size: int) -> str:
     if size < 1024:
         return f"{size} B"
@@ -438,10 +439,32 @@ def _lanes() -> Iterator[Row]:
     except config.ConfigError:
         # The settings' own row says what is wrong with them.
         return
-    for name in settings["lanes"]:
+    named = _named_lanes(settings)
+    if not named:
+        return
+    if own.machines_api() is None:
+        yield Row(MODULE, "lanes", "warn", "machines isn't installed, so no lane is used "
+                  f"(the projects name {', '.join(named)})", "moxi install machines")
+        return
+    for name in named:
         lane = own.lane(settings, name)
-        if lane is not None:
-            yield _lane(name, lane, _preflights(settings, name))
+        if lane is None:
+            reason, fix = own.lane_absent(settings, name) or ("it can't be used", "")
+            yield Row(MODULE, f"lane {name}", "warn", reason, fix)
+            continue
+        yield _lane(name, lane, _preflights(settings, name))
+
+
+def _named_lanes(settings) -> list[str]:
+    """Every lane a project names, once each, in the order the projects name them."""
+    from . import settings as own
+
+    named: list[str] = []
+    for repo in settings["projects"]:
+        for name in own.project_lanes(settings, repo):
+            if name not in named:
+                named.append(name)
+    return named
 
 
 def _preflights(settings, name: str) -> dict[str, list[str]]:
@@ -462,11 +485,16 @@ def _lane(name: str, lane: dict, preflight: dict[str, list[str]]) -> Row:
     """The lane `name`'s row, by the doctor's probe."""
     from . import sending
 
-    row, client = f"lane {name}", lane["ssh"][0]
-    if shutil.which(client) is None:
-        return Row(MODULE, row, "warn", f"no ssh client on PATH: {client!r}, the first of "
-                   f"[lanes.{name}]'s ssh words, is not there, so {lane['host']} can't be "
-                   "reached", f"install OpenSSH's client, or set ssh in [lanes.{name}]")
+    from . import settings as own
+
+    row, machine = f"lane {name}", lane["machine"]
+    api = own.machines_api()
+    if not api.client_found(machine):
+        client = machine.ssh[0]
+        fix = api.unreached(machine, error=FileNotFoundError(client)).fix
+        return Row(MODULE, row, "warn", f"no ssh client here: {client!r}, the first of "
+                   f"the machine {machine.name}'s ssh words, is neither on PATH nor a file, "
+                   f"so {lane['host']} can't be reached", fix)
     try:
         found = sending.probe(name, lane, preflight)
     except sending.LaneError as exc:
@@ -478,7 +506,8 @@ def _lane(name: str, lane: dict, preflight: dict[str, list[str]]) -> Row:
         return Row(MODULE, row, "warn", "the ssh session here does not carry binary "
                    f"stdin or its end: {differed}; {said}",
                    f"use an ssh client and server for {lane['host']} that pass stdin as "
-                   f"it is and pass on its end, or set ssh in [lanes.{name}]")
+                   f"it is and pass on its end, or moxi machines set {machine.name} "
+                   "--ssh <words>")
     if not found.get("git"):
         return Row(MODULE, row, "warn", f"no git on {far}, which a lane's run needs there; "
                    f"{said}", f"install git on {far}, on the PATH its ssh sessions get")
@@ -643,7 +672,29 @@ def _git() -> Row:
                    f"{said}, which is older than {_floor()}: rounds removes a build's "
                    "worktree with `git worktree remove`, which that git does not have",
                    install)
+    trial_projects = _trial_projects()
+    if trial_projects and version[:2] < trial.GIT_NEEDED:
+        return Row(MODULE, "git", "warn",
+                   f"{said}, which is older than {trial.needed()}: drift_merge = "
+                   f"\"on_conflict\" in {', '.join(trial_projects)} needs that git for "
+                   "its trial merge, and with none read each drift re-check merges the "
+                   "target as before",
+                   f"install git {trial.needed()} or later, and put it first on PATH")
     return Row(MODULE, "git", "ok", f"{said}, which is {_floor()} or later")
+
+
+def _trial_projects() -> list[str]:
+    """The projects whose `drift_merge` is `"on_conflict"`, sorted; none where the
+    settings can't be read (their own row says why)."""
+    from . import settings as own
+
+    try:
+        settings = own.load()
+    except config.ConfigError:
+        return []
+    return sorted(repo for repo, table in settings["projects"].items()
+                  if isinstance(table, dict)
+                  and table.get("drift_merge") == own.DRIFT_MERGE_ON_CONFLICT)
 
 
 # -- the rounds folders ----------------------------------------------------------------------

@@ -268,7 +268,9 @@ def _of_build(state: states.State, block: report_block.ReportBlock, *, name: str
             f"the report is for the step {step}, and the flow {flow} of {name} has no "
             f'step {step} with does = "{flows.REPORT}": nothing would read its verdict',
             f"give step the name of a report step of the flow ({shown})"))
-    builder = checking.commission_of(state, build).get("builder")
+    from . import step_workers
+
+    builder = step_workers.build_worker(state, build).builder
     if block.by == builder:
         unmet.append(Unmet(
             f"the report is by {block.by}, who built {stage}: a builder's own report "
@@ -464,6 +466,8 @@ def _of_majors(state: states.State, block: report_block.ReportBlock, *, name: st
     shown = f"moxi rounds show {name}"
     unmet = []
     builders = {}
+    from . import step_workers
+
     for stage in block.stages:
         build = builds.current(state, stage)
         if build is None:
@@ -473,7 +477,7 @@ def _of_majors(state: states.State, block: report_block.ReportBlock, *, name: st
             continue
         for one in builds.builds(state):
             if one.stage == stage:
-                builders[checking.commission_of(state, one).get("builder")] = stage
+                builders[step_workers.build_worker(state, one).builder] = stage
     if block.by in builders:
         unmet.append(Unmet(
             f"the report is by {block.by}, who built {builders[block.by]}: a majors "
@@ -636,10 +640,12 @@ def finish_waits(state: states.State, stage: str, *, name: str,
                  settings) -> tuple[str, ...]:
     """What the finish of `stage` still waits for, a line each: every gate of
     `finish_gates` that does not hold at the build's tip, with its number, or what
-    kept the build from being read. Empty once every gate holds. Reads git."""
+    kept the build from being read. Empty once every gate holds. Reads git, running
+    the trial merge a build's drift asks for as finish would (`checking.seen_of` with
+    `run_trial`)."""
     from . import steps
 
-    seen = checking.seen_of(state, name, settings=settings)
+    seen = checking.seen_of(state, name, settings=settings, run_trial=True)
     found = steps.one(state, findings.FINISH, stage, name=name, seen=seen)
     if found is None or found.settled:
         return ()

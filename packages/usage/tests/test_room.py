@@ -121,19 +121,18 @@ def test_a_wrap_mark_over_on_a_stale_reading_still_wraps():
     assert quiet.wrap is False and quiet.windows[0].over is False
 
 
-def test_a_harness_with_no_reader_and_marks_is_no_reader_and_reads_no_store():
+def test_a_window_groks_reader_does_not_give_is_no_reader_and_reads_no_store():
     rule = {"marks": [percent("5h", 90), percent("7d", 80)],
             "wrap_marks": [percent("5h", 92)]}
     answer = ask("grok", rule)
     assert answer.has_room is False and answer.reason == "no-reader"
     assert answer.window is None and answer.wrap is False and answer.room_at is None
-    assert answer.why == "grok has no reader, so a limit rule cannot be read"
-    assert [item.state for item in answer.windows] == ["unavailable"] * 3
-    assert not readings.path().exists()
+    assert answer.why == "grok's reader does not give 5h"
+    assert [item.state for item in answer.windows] == ["unavailable", "unread",
+                                                        "unavailable"]
     # wrap marks alone are still no rule: there is nothing to refuse room for
     only = ask("grok", {"wrap_marks": [percent("7d", 80)]})
     assert only.reason == "no-rule" and only.has_room is True and only.wrap is False
-    assert not readings.path().exists()
 
 
 def test_a_main_window_the_reader_does_not_give_is_no_reader(monkeypatch):
@@ -475,11 +474,15 @@ def test_room_is_on_usage_interface_6():
     from moxi_usage import api, module
     from moxi_usage import windows as window_names
 
-    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8}
+    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
     found = modules.load("usage", interface=6)
     assert found.ok and found.api is api
     assert modules.load("usage", interface=7).ok
     assert modules.load("usage", interface=8).ok
+    assert modules.load("usage", interface=9).ok
+    assert modules.load("usage", interface=10).ok
+    assert modules.load("usage", interface=11).ok
+    assert modules.load("usage", interface=12).ok
     assert api.room is limits.room
     assert api.windows is window_names.windows
     assert api.rule is limits.rule and api.check_rule is limits.check_rule

@@ -155,6 +155,11 @@ export class RoundsPage extends LitElement {
     .waiting .n { font-weight: 600; }
     .walk { border: 1px solid var(--moxi-border-strong); background: var(--moxi-bg-raised); border-radius: 6px;
             padding: 6px 12px; cursor: pointer; }
+    .noticebox { border: 1px solid var(--moxi-state-failed); border-radius: 8px; padding: 9px 12px;
+                 margin-bottom: 20px; display: flex; flex-direction: column; gap: 4px; }
+    .noticebox h2 { color: var(--moxi-state-failed); }
+    .noticerow, .stall { overflow-wrap: anywhere; }
+    .stall { margin: 3px 0 7px 132px; color: var(--moxi-state-failed); }
 
     h2 { font-size: 15px; font-weight: 600; margin: 0; display: inline; }
     .strip-head { margin-bottom: 8px; }
@@ -771,6 +776,7 @@ export class RoundsPage extends LitElement {
     return html`
       <div class=${stale}>
         ${this.#waitingLine(value)}
+        ${this.#unresolved(value)}
         ${this.#trayView(value)}
         ${this.#strip(value)}
         ${value.rounds.length + value.unreadable.length === 0 ? this.#empty(value) : this.#board(value)}
@@ -791,6 +797,16 @@ export class RoundsPage extends LitElement {
         <span class="dim">${one.words}</span>`)}</span>
       <button type="button" class="walk" @click=${() => this.#open({ kind: "walk", item: null })}>${WALK_BUTTON}</button>
     </div>`;
+  }
+
+  #unresolved(value: Board): TemplateResult | typeof nothing {
+    if (value.notices.length === 0) return nothing;
+    return html`<section class="noticebox" aria-label="Unresolved queue notices">
+      <h2>Unresolved queue notices</h2>
+      ${value.notices.map((one) => html`<div class="noticerow" data-notice=${`${one.repo}:${one.line}`}>
+        <span class="strong">${one.repo}</span> line ${one.line}: ${one.about ?? "notice"} to
+        ${one.to ?? "nobody"} — ${one.delivery}${one.why ? html` <span class="dim">(${one.why})</span>` : nothing}
+      </div>`)}</section>`;
   }
 
   #oneMark(cell: Cell): TemplateResult {
@@ -871,7 +887,11 @@ export class RoundsPage extends LitElement {
   }
 
   #round(round: Round, value: Board, many: boolean): TemplateResult {
-    return roundLines(round, value.columns, this.#lineHost(many));
+    return html`${roundLines(round, value.columns, this.#lineHost(many))}
+      ${(round.stalls ?? []).map((stall) => html`<div class="stall" data-stall=${`${stall.scope}:${stall.step}`}>
+        Stalled at ${stall.scope} ${stall.step}; ${stall.delivery.map((one, at) => html`${at ? ", " : ""}${one.to ?? "owner"}
+          ${one.delivery}${one.why ? ` (${one.why})` : ""}`)}
+      </div>`)}`;
   }
 
   /** The board's side of its lines: a mark or a name opens its popover, and a fold is
@@ -1007,7 +1027,8 @@ export class RoundsPage extends LitElement {
       body = html`<div class="question">${view.text}</div>
         ${view.lines.map((one) => html`<div class="dim keeps">${one}</div>`)}
         ${this.#itemBody(item, read.record, view, value)}
-        ${view.passage ? this.#passage(view.passage) : nothing}`;
+        ${view.passage ? this.#passage(view.passage) : nothing}
+        ${view.see ? html`<div class="dim keeps">${view.see}</div>` : nothing}`;
       foot = this.#itemFoot(item, read.record, view, value);
     } else if (address.kind === "step") {
       head = { title: stepName(address.column, address.stage), sub: address.round, cell: this.#cellFor(address, value) };
@@ -1480,6 +1501,7 @@ export class RoundsPage extends LitElement {
     return html`<div class="phone ${this.#feed?.failure ? "stale" : ""}">
       <div class="waiting ${counted ? "" : "none"}">${this.#oneMark(counted ? { ...DONE, state: "yours", settled: false }
         : DONE)}<span class="strong">${phoneWaiting(value)}</span></div>
+      ${this.#unresolved(value)}
       ${value.rounds.length + value.unreadable.length === 0 ? this.#empty(value) : nothing}
       ${groups.map((view, n) => html`<div class="group">${view.label}<span class="dim">
           ${view.rounds.length + view.unreadable.length}</span></div>
@@ -1519,6 +1541,8 @@ export class RoundsPage extends LitElement {
       <moxi-ui-rail vertical>${sheetMarks(round, value.columns, this.#sessions).map((mark) => html`<moxi-ui-mark
         ${attributes(mark.attributes)}></moxi-ui-mark>`)}</moxi-ui-rail>
       ${questions.length ? html`${questions.map((one) => html`<p>${one}</p>`)}<p class="dim">${AT_DESK}</p>` : nothing}
+      ${(round.stalls ?? []).map((stall) => html`<p class="stall" data-stall=${`${stall.scope}:${stall.step}`}>
+        Stalled at ${stall.scope} ${stall.step}</p>`)}
     </div>`;
   }
 }

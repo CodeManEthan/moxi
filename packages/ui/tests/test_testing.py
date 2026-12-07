@@ -28,6 +28,14 @@ import fixture_kit
 IN_PAGE = pytest.mark.timeout(120, method="thread")
 
 
+def test_the_testing_sources_compile_without_warnings():
+    source_dir = Path(__file__).parents[1] / "src" / "moxi_ui" / "testing"
+    for path in sorted(source_dir.rglob("*.py")):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            compile(path.read_bytes(), str(path), "exec")
+
+
 def test_loading_the_plugin_imports_no_moxi_ui_submodule_and_no_playwright(tmp_path):
     # moxi-dev's fence, a plugin of every run here, loads core modules of its own; a run
     # without this plugin shows them, so what this plugin adds is told apart from them.
@@ -112,6 +120,40 @@ def test_the_test_shell_serves_the_fixture_and_reaches_its_page_server(ui_shell)
         assert events.until(lambda name, data: name == "moxi.state"
                             and data["state"] == "up")[1]["module"] == "fixture"
     assert ui_shell.wait_server("fixture", lambda r: r["crashes"] >= 1)["crashes"] == 1
+
+
+def test_a_shell_call_tries_a_missed_proof_again_while_the_shell_runs(ui_shell, monkeypatch):
+    from moxi_ui.loopback import api
+
+    real, missed = api.call, []
+
+    def stalled(info, *args, **kwargs):
+        # The shell's first two proofs come too late, as under a memory stall.
+        if len(missed) < 2:
+            missed.append(kwargs["timeout"])
+            raise api.NotOurServer("no answer to /api/prove within 1.0 s")
+        return real(info, *args, **kwargs)
+
+    monkeypatch.setattr(api, "call", stalled)
+    status, data = ui_shell.call("GET", "/m/ui/api/servers")
+    assert status == 200 and isinstance(data["servers"], list)
+    # Each try has what is left of the one timeout.
+    assert len(missed) == 2 and missed[1] <= missed[0]
+
+
+def test_a_shell_call_whose_proof_never_comes_fails_at_its_timeout(ui_shell, monkeypatch):
+    from moxi_ui.loopback import api
+
+    tries = []
+
+    def never(info, *args, **kwargs):
+        tries.append(kwargs["timeout"])
+        raise api.NotOurServer("no answer to /api/prove within 1.0 s")
+
+    monkeypatch.setattr(api, "call", never)
+    with pytest.raises(api.NotOurServer):
+        ui_shell.call("GET", "/m/ui/api/servers", timeout=0.2)
+    assert len(tries) >= 2 and all(left <= 0.2 for left in tries)
 
 
 def test_the_shells_reads_reuse_one_sign_in_so_a_browsers_session_outlives_them(ui_shell):
@@ -830,3 +872,38 @@ def test_ui_times_opens_a_context_in_the_browsers_zone_and_checks_text_in_shadow
     assert own == {"en-GB": "16:33:00", "en-US": "4:33:00 PM"}[ui_times.locale]
     with pytest.raises(AssertionError, match=f"under {ui_times.clock}"):
         ui_times.check(page)
+
+
+@pytest.mark.parametrize("frame", [
+    "    at #read (http://127.0.0.1:9/m/{m}/web/page.js:1:2)",
+    "#read@http://127.0.0.1:9/m/{m}/web/page.js:1:2",
+])
+def test_the_contract_check_leaves_out_only_fetches_another_modules_script_started(frame):
+    from moxi_ui.testing.browser import _others
+
+    origin = "http://127.0.0.1:9"
+    kit = frame.format(m="ui").replace("web/page.js", "client.js")
+
+    def stack(*modules: str) -> str:
+        return "\n".join([kit, *(frame.format(m=m) for m in modules)])
+
+    mail, own, kit_only, both = (f"{origin}/m/comms/api/{one}"
+                                 for one in ("mail", "own", "kit", "both"))
+    fetches = [[mail, stack("comms")], [own, stack("cache", "comms")],
+               [kit_only, stack()], [both, stack("comms")], [both, stack("cache")],
+               [f"{origin}/m/x/api", stack("comms").replace("127.0.0.1:9", "elsewhere:9")]]
+    assert _others(origin, fetches, ("cache",)) == {mail}
+
+
+def test_the_contract_check_counts_a_fetch_from_another_modules_element_the_component_placed():
+    # The page already holds comms' script, so a comms element the component places
+    # without `allow` reads with only comms' script on its stack, as Home's row does.
+    from moxi_ui.testing.browser import _others
+
+    origin = "http://127.0.0.1:9"
+    stack = f"    at #read ({origin}/m/comms/web/mail.js:1:2)"
+    row, nested, named_like = (f"{origin}/m/comms/api/{one}" for one in ("row", "nested", "like"))
+    fetches = [[row, stack, ["moxi-cache-page"]],
+               [nested, stack, ["moxi-cache-page", "moxi-comms-mail"]],
+               [named_like, stack, ["moxi-cache-page", "moxi-commsx-mail"]]]
+    assert _others(origin, fetches, ("cache",)) == {row, named_like}

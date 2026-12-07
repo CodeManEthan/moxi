@@ -21,6 +21,21 @@
                                             # child, its invocation minted
     wait_report(request_id, timeout_s) -> Report    # interface 5: that child's report
     alive(session_id) -> bool | None        # interface 5: whether a session still runs
+    usage_state_home() -> str | None        # interface 5: queue-observed usage store
+    fork_points(session_ids) -> dict        # interface 6: each fork's parent and start
+    launch_on(machine, words) -> LaunchedOn # a launch on another machine (`remote`)
+    machine_launches() -> list[dict]        # every recorded machine's launches, here too
+
+**A launch on another machine** (`launch_on`, `moxi launcher run --machine NAME`) is handed
+to the launcher installed there over ssh (`remote`), whose `moxi launcher serve` launches
+it with a `Remote` mark: there `launch` refuses a launch whose place nothing set
+(`remote-place`) or whose target is `terminal` (`remote-terminal`), finds the harness on
+`PATH` and then in its catalog's search folders (a `harness` event names where), reads its
+sign-in after the target's `prepare` and before the row is written (refusing
+`not-installed-there`, `signed-out-there`, and for a harness whose sign-in sits in the
+login keychain `keychain-locked-there` in a slot or `no-desktop-there` with no desktop
+session; a headless one runs in the desktop session), and records `from_machine` in the
+row's values. Nothing is written here.
 
 A request is a `LaunchRequest` (presets and flags, resolved here) or a `ReplayRequest`
 (a stored launch made again: a relaunch, a resume or a fork, its values the stored
@@ -153,6 +168,15 @@ A launch learns some ids after its session starts (a Codex launch's id, the new 
 nothing but an older log's schema update, as any opening does; a launch log held too long
 raises `Busy`, and the caller asks again.
 
+**A fork's fork point** (interface 6): `fork_points(session_ids)` gives, for each id whose
+launch is a fork (`fork_of` set), the session id it copied and the `created_at` of the
+fork's first launch, in one opening of the launch log. A resume of a fork records the
+fork's `fork_of` again but a later `created_at`, so the read follows `resume_of` back to
+the launch that made the fork, and a resumed fork keeps its first point. A fork of a fork
+has a launch of its own, so its point is its own. An id no launch holds, a launch that is
+no fork, and a resume whose earlier launch the log no longer holds answer None: the
+caller can't tell where the fork's own turns begin.
+
 **The launches running now** (interface 2): `running()` gives each launch not `failed`
 that records a process or an endpoint, newest first, with whether its process runs now
 (`live.alive`); by default only those whose process runs. It reads the launch log and the
@@ -168,6 +192,7 @@ and the result says that failure, with its exit code.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import dataclasses
 import logging
 import os
@@ -177,7 +202,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from moxi import exit as exits
 from moxi import files
@@ -188,6 +213,7 @@ from moxi import terminal
 
 from . import (caller, catalog, compose, fence, first, handoffs, identity, live, names, parks,
                presets, recycle, slots, store, targets, waiter)
+from . import signin as signin_mod
 from .compose import Composition, common
 from .compose.common import KEEP_WARM_ENV, RECYCLE_ON_EXPIRY_ENV
 from .first import TURNS_ENV
@@ -198,6 +224,14 @@ if TYPE_CHECKING:
     from . import keepwarm
 
 log = logging.getLogger("moxi.launcher.api")
+
+
+def usage_state_home(*, env: Mapping[str, str] | None = None) -> str | None:
+    """The usage store last observed by a queue tick, under interface 5."""
+    from .usage_client import recorded_state_home
+
+    return recorded_state_home(env)
+
 
 #: A refusal: what `check` lists and `launch` raises, with `code`, `problem`, `hint` and
 #: `exit_code`.
@@ -292,6 +326,92 @@ class Reuse:
 
 
 @dataclass(frozen=True)
+class Remote:
+    """The mark of a launch asked from another machine (`moxi launcher serve`):
+    `from_machine`, the host name of the machine it was asked from."""
+
+    from_machine: str
+
+
+class RemotePlace(Refusal):
+    """A launch from another machine whose place nothing set."""
+
+    code = "remote-place"
+
+    def __init__(self, where: str):
+        super().__init__("cwd", f"a launch on {where} needs its folder there",
+                         f"give --cwd PATH (a path on {where}), --project KEY, "
+                         "--scratch, or a preset with a place")
+
+
+class RemoteTerminal(Refusal):
+    """A launch from another machine whose target resolved to `terminal`."""
+
+    code = "remote-terminal"
+
+    def __init__(self, where: str, source: str):
+        super().__init__("target", f"a launch on {where} runs headless or in a slot there "
+                         f"(the target came from {source})",
+                         "add --target headless (with a brief) or --target slot")
+
+
+class NotInstalledThere(Refusal):
+    """A launch from another machine whose harness this machine doesn't have."""
+
+    code = "not-installed-there"
+
+    def __init__(self, harness: str, where: str, search_dirs: Sequence[str]):
+        looked = f", nor in {', '.join(search_dirs)}" if search_dirs else ""
+        super().__init__("harness", f"{harness} is not installed on {where}: not on the "
+                         f"PATH an ssh session gets there{looked}",
+                         "install it there, or add its folder to that PATH")
+
+
+class SignedOutThere(Refusal):
+    """A launch from another machine whose harness reads signed out."""
+
+    code = "signed-out-there"
+
+    def __init__(self, harness: str, where: str, reading):
+        super().__init__("harness", f"{harness} is not signed in on {where}: "
+                         f"{reading.why}", reading.fix)
+
+
+class NoDesktopThere(Refusal):
+    """A keychain harness launched from another machine with no desktop session here."""
+
+    code = "no-desktop-there"
+
+    def __init__(self, harness: str, where: str):
+        super().__init__("harness", f"{harness} on {where} keeps its sign-in in the login "
+                         "keychain, which only the desktop session opens, and no one is "
+                         f"logged in at {where}'s desktop",
+                         f"user required: log in at {where}'s desktop as the user ssh "
+                         "reaches there, then launch again; or give ssh sessions there a "
+                         "sign-in of their own (for Claude Code, claude setup-token at the "
+                         "desktop, and CLAUDE_CODE_OAUTH_TOKEN in the environment ssh "
+                         "sessions get there)")
+
+
+class KeychainLocked(Refusal):
+    """A keychain harness launched from another machine into a slot."""
+
+    code = "keychain-locked-there"
+
+    def __init__(self, harness: str, where: str):
+        super().__init__("target", f"{harness} on {where} keeps its sign-in in the login "
+                         "keychain, which a slot's tmux server started from ssh can't "
+                         "open", f"launch with --target headless, which runs in {where}'s "
+                         "desktop session")
+
+
+#: The values key a launch from another machine records the machine it came from under.
+FROM_MACHINE = "from_machine"
+#: The event a launch from another machine records where its harness was found with.
+HARNESS_EVENT = "harness"
+
+
+@dataclass(frozen=True)
 class LaunchRequest:
     """One launch asked for: at most one preset (`seat` or `project_preset`), the flags
     typed (`typed`, as `catalog.parse(...).values` gives them) and passed on (`extra`),
@@ -332,6 +452,9 @@ class LaunchRequest:
     #: A fresh child launch's mark (`ChildMark`): its row records it, its stamps go on
     #: the launch, and its kind reads `child`. None for a launch no child firing made.
     child: ChildMark | None = None
+    #: The mark of a launch asked from another machine (`Remote`); None for one typed or
+    #: asked on this machine.
+    remote: Remote | None = None
 
 
 @dataclass(frozen=True)
@@ -474,6 +597,7 @@ class LaunchResult:
     base: str | None = None
     finding: str | None = None
     slot_made: bool = False
+    signin: Mapping[str, object] | None = None
     invocation: str | None = None
     end: str | None = None
 
@@ -494,6 +618,9 @@ def launch(request, *, env: Mapping[str, str] | None = None,
     if known is not None:
         return _stored(known)
     resolved = _resolve(request, env)
+    remote = getattr(request, "remote", None)
+    if remote is not None:
+        _refuse_remote(resolved)
     reuse_parent = _reuse_parent(request, resolved, env)
     _person_only(request, resolved, page=page)
     if resolved.target == "slot":
@@ -516,7 +643,12 @@ def launch(request, *, env: Mapping[str, str] | None = None,
                                 create=True)
     target = targets.get(composition.target)
     launch_env = common.child_env(child, composition, moxi_modules.session_env())
+    located = reading = None
+    if remote is not None:
+        launch_env, located = _remote_harness(composition, launch_env)
     command = target.prepare(composition, launch_env)
+    if remote is not None:
+        reading = _remote_signin(composition, launch_env)
     values = composition.values
     resume = bool(getattr(request, "resume_of", None))
     session_id = ids.session_id if composition.harness == "claude" or resume else None
@@ -529,7 +661,8 @@ def launch(request, *, env: Mapping[str, str] | None = None,
         inserted = store.insert(
             conn, request_id=ids.request_id, by=_actor(ids, caller),
             harness=composition.harness, target=composition.target,
-            cwd=str(values["cwd"]), values=_recorded(request, resolved, values),
+            cwd=str(values["cwd"]), values=_with_remote(
+                _recorded(request, resolved, values), remote),
             argv=composition.argv,
             env=composition.env, posture=str(resolved.posture or ""),
             session_id=session_id, slot=_slot_named(values),
@@ -546,6 +679,10 @@ def launch(request, *, env: Mapping[str, str] | None = None,
             return _stored(inserted.row)
 
         rid = ids.request_id
+        if located is not None:
+            store.add_event(conn, HARNESS_EVENT, {"command": located.path,
+                                                  "found": located.where()},
+                            request_id=rid)
         model_pin = getattr(resolved, "model_pin", None)
         if model_pin is not None:
             store.add_event(conn, MODEL_PIN, {"model": model_pin, "how": "pinned"},
@@ -553,6 +690,8 @@ def launch(request, *, env: Mapping[str, str] | None = None,
         warnings = _warnings(resolved, composition)
         if base == "no-credentials":
             warnings += (NO_CREDENTIALS,)
+        if reading is not None and reading.state == signin_mod.UNKNOWN:
+            warnings += (_unknown_signin(reading),)
         try:
             _make_files(composition, env, handoff_key)
         except OSError as exc:
@@ -570,8 +709,13 @@ def launch(request, *, env: Mapping[str, str] | None = None,
             command=command, env=launch_env, cwd=str(values["cwd"]), deliverer_env=caller,
             hold=getattr(request, "hold", None),
             respawn=bool(getattr(request, "respawn", False)),
-            chain=_chain(conn, request, rid)))
-        return _result(composition, rid, session_id, started, warnings, base)
+            chain=_chain(conn, request, rid),
+            desktop=reading is not None
+            and reading.state == signin_mod.SIGNED_IN_KEYCHAIN))
+        result = _result(composition, rid, session_id, started, warnings, base)
+        if reading is not None:
+            result = dataclasses.replace(result, signin=reading.as_dict())
+        return result
     finally:
         conn.close()
 
@@ -679,6 +823,97 @@ def exit_code(error: BaseException) -> int:
     """The code a command exits with for an error `launch`, `check` or `preview` raised:
     its own `exit_code`, else 1."""
     return int(getattr(error, "exit_code", exits.ERROR))
+
+
+# -- a launch from another machine --------------------------------------------------------
+
+
+#: The name the asking machine's record gives this one, while a request from it is served.
+_CALLED = contextvars.ContextVar("moxi_launcher_called", default=None)
+
+
+def here_name() -> str:
+    """This machine as a launch from another machine's lines name it: the name the asking
+    machine's record gives it while its request is served (`called`), else its host
+    name."""
+    import platform
+
+    return _CALLED.get() or platform.node() or "this machine"
+
+
+@contextlib.contextmanager
+def called(name: str | None):
+    """Inside, `here_name` is `name`, the name the asking machine's record gives this one;
+    a None or empty `name` leaves it the host name."""
+    token = _CALLED.set(name or None)
+    try:
+        yield
+    finally:
+        _CALLED.reset(token)
+
+
+def _refuse_remote(resolved) -> None:
+    """A launch from another machine's own refusals of its resolved values: no place
+    (`RemotePlace`), and a target of `terminal` (`RemoteTerminal`, naming where it came
+    from)."""
+    sources = resolved.sources
+    if all(sources.get(name, presets.SHIPPED) in (presets.SHIPPED, presets.LEFT_OUT)
+           for name in presets.PLACE_ROWS):
+        raise RemotePlace(here_name())
+    if resolved.target == "terminal":
+        source = sources.get("target", presets.SHIPPED)
+        came = {presets.TYPED: "the words typed", presets.DEFAULTS: "[defaults] there",
+                presets.PRESET: "a preset there"}.get(source,
+                                                      "the launcher's shipped default")
+        raise RemoteTerminal(here_name(), came)
+
+
+def _remote_harness(composition: Composition, launch_env: dict[str, str]):
+    """The launch's environment and where its harness was found, for a launch from
+    another machine: `PATH` first, then the catalog's search folders; one found in a
+    folder runs with that folder first on `PATH`. Raises `NotInstalledThere`."""
+    search_dirs = targets.search_dirs(composition.harness, launch_env)
+    found = targets.locate(signin_mod.program(composition.harness), launch_env,
+                           search_dirs=search_dirs)
+    if found.path is None:
+        raise NotInstalledThere(composition.harness, here_name(), search_dirs)
+    if found.search_dir is not None:
+        launch_env = targets.with_search_dir(launch_env, found.search_dir)
+    return launch_env, found
+
+
+def _remote_signin(composition: Composition, launch_env: Mapping[str, str]):
+    """The harness's sign-in for a launch from another machine, read in its launch
+    environment; raises the refusal its state calls for (see `signin`)."""
+    where = here_name()
+    reading = signin_mod.read(composition.harness, launch_env, remote=True, where=where)
+    if reading.state == signin_mod.NOT_INSTALLED:
+        raise NotInstalledThere(composition.harness, where, reading.found.tried
+                                if reading.found else ())
+    if reading.state == signin_mod.SIGNED_OUT:
+        raise SignedOutThere(composition.harness, where, reading)
+    if reading.state == signin_mod.SIGNED_IN_KEYCHAIN:
+        if composition.target != "headless":
+            raise KeychainLocked(composition.harness, where)
+        from moxi import units
+
+        if not units.has_session():
+            raise NoDesktopThere(composition.harness, where)
+    return reading
+
+
+def _unknown_signin(reading) -> str:
+    where = here_name()
+    return (f"can't tell whether {reading.harness} is signed in on {where}: "
+            f"{reading.why}; a launch that isn't fails in the harness, and moxi launcher "
+            f"log --machine {where} shows it")
+
+
+def _with_remote(values: Mapping[str, object], remote: Remote | None
+                 ) -> Mapping[str, object]:
+    if remote is None:
+        return values
+    return {**values, FROM_MACHINE: remote.from_machine}
 
 
 # -- the parts ----------------------------------------------------------------------------
@@ -1447,6 +1682,46 @@ def launch_kinds(session_ids: Iterable[str], *,
     return store.kinds(session_ids, timeout=timeout_s)
 
 
+class ForkPoint(NamedTuple):
+    """Where a fork began (interface 6): `parent`, the session id the fork copied, and
+    `created_at`, when the launcher wrote the fork's first launch row, UTC ISO 8601 text
+    as the launch log stores it (`store.stamp`)."""
+
+    parent: str
+    created_at: str
+
+
+def fork_points(session_ids: Iterable[str], *,
+                timeout_s: float = 1.0) -> dict[str, ForkPoint | None]:
+    """Interface 6: each of `session_ids`' fork point, read in one opening of the launch
+    log; None for an id whose launch is no fork, that no launch holds, or whose first fork
+    launch the log no longer holds. With no launch log every id answers None. Raises
+    `Busy` when the log is held past `timeout_s` seconds, and `moxi.store.StoreTooNew`
+    when a newer launcher wrote it."""
+    ids = list(dict.fromkeys(session_ids))
+    if not ids:
+        return {}
+    with store.reading(timeout=timeout_s) as conn:
+        if conn is None:
+            return dict.fromkeys(ids)
+        return {sid: _fork_point(conn, sid) for sid in ids}
+
+
+def _fork_point(conn: sqlite3.Connection, session_id: str) -> ForkPoint | None:
+    """The fork point of the launch `session_id` belongs to: its `resume_of` chain
+    followed back to the launch that made the fork."""
+    row = store.resolve(conn, session_id)
+    seen: set[str] = set()
+    while row is not None and row.fork_of and row.resume_of:
+        seen.add(row.request_id)
+        if row.resume_of in seen:
+            return None
+        row = store.get(conn, row.resume_of)
+    if row is None or not row.fork_of:
+        return None
+    return ForkPoint(row.fork_of, row.created_at)
+
+
 def fork(session_id: str, *, target: str = "terminal", slot: int | str | None = None,
          stamps: Mapping[str, str] | None = None, request_id: str | None = None,
          brief: str | None = None, brief_file: str | None = None,
@@ -1606,16 +1881,70 @@ def _stored(row: store.LaunchRow) -> LaunchResult:
              "nothing was started again")
 
 
-__all__ = ["KINDS", "LAST", "MODEL_PIN", "TAKEN", "KEEP_WARM_ENV", "RECYCLE_ON_EXPIRY_ENV",
-           "RELAUNCH_ENV", "REQUEST_ENV", "SLOTS_ENV", "STAMPS", "TURNS_ENV", "Busy", "CommsOffline",
-           "CommsUnanswered", "ChildMark", "DeclarationOtherName", "DeclarationUnknown",
-           "DeclarationUsed", "IdentityRefused", "IdentityTaken", "LaunchRequest",
-           "LaunchResult", "NoDirectory", "NotACallerChild", "Refusal", "Report", "ReplayRequest", "Replayed", "Running",
-           "Reuse", "ReuseMismatch", "ReuseRefused", "ScratchRecycle", "ScratchRoot",
-           "alive", "check", "child_env", "exit_code", "exit_session", "fork",
-           "launch", "launch_child", "launch_env", "launch_kind", "launch_kinds", "launch_name", "open_hold", "prepare", "preview",
-           "release_hold", "reuse_mismatch", "running", "settable_rows", "slots_here",
-           "session_roots", "turn_result_path", "wait_report"]
+__all__ = [
+    # keep-sorted start
+    "Busy",
+    "ChildMark",
+    "CommsOffline",
+    "CommsUnanswered",
+    "DeclarationOtherName",
+    "DeclarationUnknown",
+    "DeclarationUsed",
+    "ForkPoint",
+    "IdentityRefused",
+    "IdentityTaken",
+    "KEEP_WARM_ENV",
+    "KINDS",
+    "LAST",
+    "LaunchRequest",
+    "LaunchResult",
+    "MODEL_PIN",
+    "NoDirectory",
+    "NotACallerChild",
+    "RECYCLE_ON_EXPIRY_ENV",
+    "RELAUNCH_ENV",
+    "REQUEST_ENV",
+    "Refusal",
+    "ReplayRequest",
+    "Replayed",
+    "Report",
+    "Reuse",
+    "ReuseMismatch",
+    "ReuseRefused",
+    "Running",
+    "SLOTS_ENV",
+    "STAMPS",
+    "ScratchRecycle",
+    "ScratchRoot",
+    "TAKEN",
+    "TURNS_ENV",
+    "alive",
+    "check",
+    "child_env",
+    "exit_code",
+    "exit_session",
+    "fork",
+    "fork_points",
+    "launch",
+    "launch_child",
+    "launch_env",
+    "launch_kind",
+    "launch_kinds",
+    "launch_name",
+    "open_hold",
+    "prepare",
+    "preview",
+    "release_hold",
+    "reuse_mismatch",
+    "running",
+    "session_roots",
+    "settable_rows",
+    "slots_here",
+    "turn_result_path",
+    "usage_state_home",
+    "wait_report",
+    # keep-sorted end
+]
 
 
 #: What `wait_report` read (`caller.Report`), and its refusal for a launch no caller's
@@ -1644,6 +1973,152 @@ def wait_report(request_id: str, *, timeout_s: float,
     or `pending`. A kept end read is acked, so it is read once. Raises
     `NotACallerChild` for a launch `launch_child` did not make (`caller.wait_report`)."""
     return caller.wait_report(request_id, timeout_s=timeout_s, env=env)
+
+
+@dataclass(frozen=True)
+class LaunchedOn:
+    """What a launch on another machine did, as `run --machine` prints it: `out`, the lines
+    it prints on stdout, `err` those on stderr (the warnings of the words here, then the far
+    launcher's own lines), `exit_code`, and `result`, the far launch's (`serve.run_result`),
+    None when it was refused there."""
+
+    machine: str
+    request_id: str
+    exit_code: int
+    out: tuple[str, ...] = ()
+    err: tuple[str, ...] = ()
+    result: Mapping[str, object] | None = None
+
+
+def launch_on(machine: str, words: Sequence[str], *, brief: str | None = None,
+              request_id: str | None = None) -> LaunchedOn:
+    """Launch on the recorded machine `machine` with `words` as typed there (`remote`):
+    `brief`, when given, is sent as the brief's text, else a `--brief-file` the words name
+    is read here; `request_id` resends a launch under its first id. A `--declaration` the
+    words give is checked here and marked used by the launch's request id before the
+    session, and marked unused again when the far side made nothing (a refusal, or no
+    answer before it took the request); it is not sent. Raises the declaration's
+    refusals and those of `remote` before and around the session; the far launcher's own
+    come back in `err`."""
+    from . import remote
+
+    found = remote.machine(machine)
+    prepared = remote.run_words(words, found.name)
+    declaration, marked = prepared.declaration, False
+    if declaration is not None:
+        request_id = request_id or uuid.uuid4().hex
+        marked = _use_declaration(declaration, request_id)
+    try:
+        answer = remote.exchange(found, "run", prepared.words,
+                                 brief=brief if brief is not None else prepared.brief,
+                                 request_id=request_id)
+    except remote.AnswerLost:
+        raise
+    except catalog.Refused:
+        if marked:
+            _release_declaration(declaration, request_id)
+        raise
+    warned = tuple(f"warning: {line}" for line in prepared.warnings)
+    result = answer.result if isinstance(answer.result, Mapping) else None
+    if marked and result is None:
+        _release_declaration(declaration, request_id)
+    if answer.exit_code != exits.OK or result is None:
+        return LaunchedOn(found.name, answer.request_id, answer.exit_code,
+                          answer.out, warned + answer.err, result)
+    where = str(result.get("target") or "")
+    if result.get("slot"):
+        where += f" {result['slot']}"
+    line = (f"launched on {found.name}: {where}, {result.get('harness')}, request "
+            f"{result.get('request_id')}"
+            + (f", pid {result['pid']}" if result.get("pid") else ""))
+    if result.get("duplicate"):
+        line += "; it was launched before under this id, so nothing started again"
+    return LaunchedOn(found.name, answer.request_id, answer.exit_code,
+                      (line, f"follow it: moxi launcher log --machine {found.name}"),
+                      warned + answer.err, result)
+
+
+def _use_declaration(declaration: str, request_id: str) -> bool:
+    """Check `declaration` here for a launch on another machine under `request_id`, and
+    mark it used by that launch: True when this marked it, False when that launch had it
+    already (a resend). Raises `DeclarationUnknown`, or `DeclarationUsed` when another
+    launch used it. The name it is for is not checked: the launch's name is resolved
+    there."""
+    try:
+        conn = store.connect(create=False)
+    except core_store.StoreError as exc:
+        if isinstance(exc, core_store.StoreTooNew):
+            raise
+        raise DeclarationUnknown(declaration) from exc
+    try:
+        found = store.get_declaration(conn, declaration)
+        if found is None:
+            raise DeclarationUnknown(declaration)
+        if found.request_id == request_id:
+            return False
+        if found.request_id is None and store.use_declaration(conn, declaration, request_id):
+            return True
+        now = store.get_declaration(conn, declaration) or found
+        raise DeclarationUsed(declaration, now.request_id)
+    finally:
+        conn.close()
+
+
+def _release_declaration(declaration: str, request_id: str) -> None:
+    """Mark `declaration` unused again: the launch under `request_id` made nothing there."""
+    conn = store.connect(create=False)
+    try:
+        store.release_declaration(conn, declaration, request_id)
+    finally:
+        conn.close()
+
+
+def machine_launches(*, limit: int | None = None, before: str | None = None,
+                     machine: str | None = None) -> list[dict]:
+    """The launches of this machine and of every recorded machine reached by ssh, newest
+    first, cut to `limit`, each a row of `listing.FIELDS` naming its machine (None for
+    this one); then one item per machine that didn't answer (`answered` false, with its
+    `code`, `reason` and `fix`) or isn't reached from here. With `machine`, only that
+    machine's launches, and a refusal when it doesn't answer. Raises machines' absence
+    and the record's errors."""
+    from . import listing, remote
+
+    words = [*(["--limit", str(limit)] if limit is not None else []),
+             *(["--before", before] if before is not None else [])]
+    if machine is not None:
+        found = remote.machine(machine)
+        return _rows_of(remote.exchange(found, "log", words), found.name)
+    api = remote.machines_api()
+    try:
+        every = api.machines()
+    except api.RecordError as exc:
+        raise remote.BadRecord(exc) from None
+    here = listing.rows(limit=limit, before=before)
+
+    def ask(found):
+        if not found.by_ssh:
+            return {"machine": found.name, "answered": False, "code": "not-reached",
+                    "reason": "not reached from here (reach none); not asked", "fix": None}
+        try:
+            return _rows_of(remote.exchange(remote.reachable(api, found), "log", words,
+                                            api=api), found.name)
+        except catalog.Refused as exc:
+            return remote.not_answering(found.name, exc)
+
+    asked = remote.ask_many(every, ask)
+    lists = [here, *(item for item in asked if isinstance(item, list))]
+    missing = [item for item in asked if isinstance(item, dict)]
+    return [*listing.merge(lists, limit=limit), *missing]
+
+
+def _rows_of(answer, name: str) -> list[dict]:
+    """The rows a `log` answer holds, each named `name`; a failed answer raises."""
+    from . import remote
+
+    result = answer.result if isinstance(answer.result, Mapping) else {}
+    if answer.exit_code != exits.OK or not isinstance(result.get("rows"), list):
+        raise remote.NoAnswerThere(name, "; ".join(answer.err))
+    return [{**row, "machine": name} for row in result["rows"] if isinstance(row, Mapping)]
 
 
 def turn_result_path(request_id: str | None = None,

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## Unreleased
 
 The first version.
 
@@ -40,3 +40,12 @@ The first version.
   for a machine whose ssh client isn't found here, and a `start line` row warning, with
   `moxi config set turns start.order --add machines`, when turns is installed and
   machines isn't on its start list. No row reaches a machine.
+- The watch: a five-minute timer, `moxi-machines-watch`, behind `watch.enabled` (off by
+  default), asks every machine reached by ssh that holds a role of `watch.roles`
+  (default `["test"]`) whether it answers. After `watch.notice_after_failures` passes in
+  a row (default 2, 1 to 20) it tells comms' queue owner once per drop, with the check's
+  own reason and fix, and once more when the machine answers again. It keeps
+  `STATE/machines/watch.json` (the `watch` store, rebuildable) and tells under the
+  reserved send-only name `machines`. `moxi machines watch [--dry-run] [--json]` runs
+  one pass by hand. comms is a new optional extra (`comms`, moxi-comms 0.3.2 or newer);
+  without it the watch keeps its record and prints what it would tell.

@@ -38,6 +38,33 @@ print((here / f"{kind}.json").read_text())
 """
 
 
+def test_run_packages_generalises_reach_without_changing_its_result(tmp_path):
+    command = shlex.join([PY, "-c", 'import json; print(json.dumps({"packages": '
+                            '["a", "b"]}))', "{base}"])
+    words, timeout_s = ci.packages_command({"command": command})
+    assert timeout_s == 300
+    assert ci.run_packages(words, timeout_s, cwd=tmp_path, base="base-sha") == (
+        ["a", "b"], None)
+
+    declared = ci.Declared(workflows=(), local=None, local_timeout_s=None, remote=None,
+                           status=(), ids=(), status_timeout_s=1, reach=words,
+                           reach_timeout_s=timeout_s)
+    assert ci.run_reach(declared, cwd=tmp_path, base="base-sha") == (["a", "b"], None)
+
+
+@pytest.mark.parametrize(("workers", "local", "local_workers"), [
+    (", workers = 4", ("run-local", "-n", "4", "{memory_mib}"), 4),
+    ("", ("run-local", "-n", "{workers}", "{memory_mib}"), None),
+], ids=["declared", "undeclared"])
+def test_ci_local_s_workers_fills_its_command_through_declared(
+        workers, local, local_workers, write_config):
+    write_config('[projects.proj-a]\ncheck = { command = "make -n {workers}" }\n'
+                 'ci = { workflows = ["a.yml"], local = { command = '
+                 f'"run-local -n {{workers}} {{memory_mib}}"{workers} }} }}\n')
+    found = ci.declared(settings.load(), "proj-a")
+    assert (found.local, found.local_workers) == (local, local_workers)
+
+
 def run(**fields) -> dict:
     found = {"databaseId": 1, "workflowDatabaseId": 11, "headSha": "a" * 40,
              "status": "completed", "conclusion": "success",
@@ -294,6 +321,86 @@ def test_while_the_run_goes_an_unmatched_pattern_is_pending_and_the_log_unread()
 def test_a_pattern_s_star_stands_for_any_text_and_the_rest_for_itself(pattern, name,
                                                                        matched):
     assert ci.matches(pattern, name) is matched
+
+
+# The queue workflow's scoped job before and after its split into a tree job and a
+# matrix job per package, and the entries that read them: today's, the transitional one
+# that reads both shapes, and the final one.
+_BROWSERS = [job("browser (ui, chromium)"), job("browser (ui, firefox)")]
+OLD_SHAPE = [job("pick"), job("scoped"), job("web (ubuntu-latest)"), *_BROWSERS]
+NEW_SHAPE = [job("pick"), job("scoped-tree"), job("scoped (rounds)"), job("scoped (comms)"),
+             job("web (ubuntu-latest)"), *_BROWSERS]
+NEW_NONE_PICKED = [job("pick"), job("scoped-tree"), job("scoped", conclusion="skipped"),
+                   job("web (ubuntu-latest)"), job("browser", conclusion="skipped")]
+NEW_RED = [job("pick"), job("scoped-tree"), job("scoped (rounds)", conclusion="failure"),
+           job("web (ubuntu-latest)"), *_BROWSERS]
+NEW_TREE_SKIPPED = [job("pick"), job("scoped-tree", conclusion="skipped"),
+                    job("scoped (rounds)"), job("web (ubuntu-latest)"), *_BROWSERS]
+NEW_RUNNING = [job("pick"), job("scoped-tree"),
+               job("scoped (rounds)", status="in_progress", conclusion=""),
+               job("web (ubuntu-latest)"), *_BROWSERS]
+BEFORE = ci.Workflow(FLOW, ("pick", "scoped", "web (ubuntu-latest)"), ("browser (*)",),
+                     "pick", reads_candidates=True, stands_for=(("scoped", "linux"),))
+BOTH = ci.Workflow(FLOW, ("pick", "web (ubuntu-latest)"), ("browser (*)", "scoped*"),
+                   "pick", reads_candidates=True,
+                   stands_for=(("scoped", "linux"), ("scoped-tree", "linux"),
+                               ("scoped (*)", "linux")))
+AFTER = ci.Workflow(FLOW, ("pick", "scoped-tree", "web (ubuntu-latest)"),
+                    ("browser (*)", "scoped (*)"), "pick", reads_candidates=True,
+                    stands_for=(("scoped-tree", "linux"), ("scoped (*)", "linux")))
+
+
+@pytest.mark.parametrize("flow, jobs, picked, fields, whole", [
+    (BEFORE, OLD_SHAPE, ("rounds", "comms"), {}, ci.GREEN),
+    # Today's entry can't read the split: its `scoped` is missing.
+    (BEFORE, NEW_SHAPE, ("rounds", "comms"), {}, ci.ABSENT),
+    (BOTH, OLD_SHAPE, ("rounds", "comms"), {}, ci.GREEN),
+    (BOTH, NEW_SHAPE, ("rounds", "comms"), {}, ci.GREEN),
+    # Nothing picked: GitHub shows one skipped job under the matrix's id.
+    (BOTH, NEW_NONE_PICKED, (), {}, ci.GREEN),
+    (BOTH, NEW_RED, ("rounds",), {}, ci.RED),
+    # Under a pattern a skipped tree job reads skipped.
+    (BOTH, NEW_TREE_SKIPPED, ("rounds",), {}, ci.GREEN),
+    (BOTH, NEW_RUNNING, ("rounds",), {"status": "in_progress", "conclusion": ""},
+     ci.PENDING),
+    (AFTER, NEW_SHAPE, ("rounds", "comms"), {}, ci.GREEN),
+    (AFTER, NEW_NONE_PICKED, (), {}, ci.GREEN),
+    # A job named in `jobs` never reads skipped.
+    (AFTER, NEW_TREE_SKIPPED, ("rounds",), {}, ci.RED),
+    # The final entry can't read the old shape.
+    (AFTER, OLD_SHAPE, ("rounds", "comms"), {}, ci.ABSENT),
+], ids=["before-old", "before-new", "both-old", "both-new", "both-none-picked",
+        "both-red", "both-tree-skipped", "both-running", "after-new", "after-none-picked",
+        "after-tree-skipped", "after-old"])
+def test_the_scoped_split_is_read_by_the_entries_on_either_side_of_it(
+        flow, jobs, picked, fields, whole):
+    browsers = ["ui"] if picked else []
+    _each, got = ci.reading([flow], IDS, [run(**fields)], TIP, jobs_of=lambda one: jobs,
+                            picked_of=lambda one: {None: list(picked),
+                                                   "browser (*)": browsers})
+    assert got == whole
+
+
+def test_stood_for_takes_the_exact_key_then_the_first_matching_pattern():
+    table = {"scoped (*)": "linux", "scoped (rounds)": "rounds-job", "scoped*": "other",
+             "web": "web"}
+    assert ci.stood_for(table, "scoped (rounds)") == "rounds-job"
+    assert ci.stood_for(table, "scoped (comms)") == "linux"
+    assert ci.stood_for(table, "scoped-tree") == "other"
+    assert ci.stood_for(table, "web") == "web"
+    assert ci.stood_for(table, "webby") is None
+    assert ci.stood_for({}, "scoped") is None
+
+
+@pytest.mark.parametrize("stands_for", [
+    'stands_for = { scoped = "linux", "scoped-tree" = "linux", "scoped (*)" = "linux" }',
+    'stands_for = { "scoped-tree" = "linux", "scoped (*)" = "linux" }',
+])
+def test_the_config_check_accepts_stands_for_keys_that_are_patterns(stands_for):
+    settings.check_text(f'[projects.proj-a]\n{CHECK}ci = {{ workflows = ["a.yml", '
+                        f'{{ path = "q.yml", jobs = ["pick"], matrix = ["scoped*"], '
+                        f'pick = "pick", reads_candidates = true, {stands_for} }}], '
+                        f'local = "none" }}\n')
 
 
 def test_the_picks_are_the_last_picked_lines_of_the_log():
@@ -666,12 +773,14 @@ def setup(repo, stub, write_config, tmp_path, capsys):
 
     def configure(local: str = "print('local ran')", *, remote: str | None = None,
                   workflows=(FLOW,), status=None, ref: str | None = None,
-                  full_ref: str | None = None, extra: str = ""):
+                  full_ref: str | None = None, extra: str = "",
+                  pick: str | None = None, local_fields: str = ""):
         full = shlex.join([PY, "-c", "print('full ran')"])
         if local == ci.NONE:
             local_toml = '"none"'
         else:
-            local_toml = f"{{ command = {json.dumps(shlex.join([PY, '-c', local]))} }}"
+            local_toml = (f"{{ command = {json.dumps(shlex.join([PY, '-c', local]))}"
+                          f"{local_fields} }}")
         status = stub.argv("status", "{tip}") if status is None else status
         flows = ", ".join(
             json.dumps(one) if isinstance(one, str)
@@ -686,7 +795,9 @@ def setup(repo, stub, write_config, tmp_path, capsys):
             table += f", ref = {json.dumps(ref)}"
         if full_ref is not None:
             table += f", full_ref = {json.dumps(full_ref)}"
-        write_config(f"[projects.proj-a]\ncheck = {{ command = {json.dumps(full)} }}\n"
+        pick_text = "" if pick is None else f", pick = {pick}"
+        write_config(f"[projects.proj-a]\ncheck = {{ command = {json.dumps(full)}"
+                     f"{pick_text} }}\n"
                      f"{extra}ci = {{ {table} }}\n")
         if done:
             return done[0]
@@ -740,6 +851,30 @@ def test_a_check_by_ci_runs_the_local_part_and_records_the_read(setup, stub, rep
                                   "url": "https://example.test/run/1"}]
     assert done.passed
     assert check_step(path).state == steps.DONE
+
+
+def test_ci_local_s_workers_is_recorded_with_its_run(setup, stub):
+    path, tree, _made = setup(local_fields=", workers = 3")
+    green_at(stub, tree.rev())
+
+    checking.check(ROUND, "B1", by="coder")
+
+    [event] = events(path, "check.ran")
+    assert (event["step"], event["workers"]) == (ci.LOCAL, 3)
+
+
+def test_ci_local_does_not_run_a_configured_check_pick(setup, stub, tmp_path):
+    marker = tmp_path / "picked"
+    command = shlex.join([PY, "-c", f"from pathlib import Path; "
+                            f"Path({str(marker)!r}).write_text('ran')"])
+    path, tree, _made = setup(pick=f"{{ command = {json.dumps(command)} }}")
+    green_at(stub, tree.rev())
+
+    checking.check(ROUND, "B1", by="coder")
+
+    assert not marker.exists()
+    [event] = events(path, "check.ran")
+    assert event["step"] == ci.LOCAL and "pick" not in event
 
 
 def test_a_rerun_after_pending_reads_again_and_does_not_run_the_local_part_again(
@@ -1268,3 +1403,24 @@ def test_the_doctor_asks_gh_with_no_git_variable_of_the_caller(repo, write_confi
     [row] = ci_rows()
 
     assert row.state == "ok"
+
+
+@pytest.mark.parametrize(("said", "is_server"), [
+    ("HTTP 502: Server Error (https://ci.example/runs/7/jobs)", True),
+    ("gh: HTTP 503 Service Unavailable", True),
+    ("error: 504 Gateway Timeout", True),
+    ("Bad Gateway", True),
+    ("HTTP 404: Not Found (https://ci.example/runs/7)", False),
+    ("check your internet connection or the host's status page", False),
+    ("exit code 502 from a script", False),
+])
+def test_a_failed_read_is_a_server_error_where_its_command_said_one(said, is_server):
+    argv = [PY, "-c", f"import sys; sys.stderr.write({said!r} + '\\nmore after it\\n'); "
+            "sys.exit(1)"]
+    with pytest.raises(ci.ReadFailed) as caught:
+        ci.read_runs(ci.Declared(workflows=(ci.Workflow(FLOW),), local=None,
+                                 local_timeout_s=None, remote=None, status=tuple(argv),
+                                 ids=tuple(argv), jobs=tuple(argv), status_timeout_s=30),
+                     values={"tip": TIP}, cwd=None, is_candidate=False)
+    assert caught.value.is_server_error is is_server
+    assert caught.value.why == "exited 1: more after it"

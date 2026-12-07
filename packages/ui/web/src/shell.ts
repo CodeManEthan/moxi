@@ -1,10 +1,23 @@
 // The shell document's own script, run by client.js in the one document: the top line,
-// the band of pages and the panel for the URL. For `/m/<module>/<route>` it places
-// `<moxi-<module>-page route="<route>">`. Moving between panels is `history.pushState`;
-// the push stream and the top line stay. Everything is built with DOM calls and text
-// nodes, never HTML strings. On the phone it hides Settings, which only the desk
-// reaches, and its signed-out notice links to the gateway's sign-in page. Every move off
-// the panel runs through the gate (`hold-model.ts`), so a page that holds is asked first.
+// the band of pages and the panel for the URL. The band lies under the top line and moves
+// the page down. Wider than a phone it is shown until the person hides it with the top
+// line's page name, and the browser keeps that choice; at a phone's width it starts hidden
+// on every page, the name opens it, and a pick, Escape, or a click or focus outside it
+// hides it again. For `/m/<module>/<route>` it places `<moxi-<module>-page
+// route="<route>">`. Moving between panels is `history.pushState`; the push stream and the
+// top line stay. Everything is built with DOM calls and text nodes, never HTML strings. On
+// the phone it hides Settings, which only the desk reaches, and its signed-out notice
+// links to the gateway's sign-in page. Every move off the panel runs through the gate
+// (`hold-model.ts`), so a page that holds is asked first.
+// At the desk, while some module's install choice is unanswered, one line before the page
+// says how many and links to the Settings page's first module holding one
+// (`review-model.ts`); it follows the band when the band is shown. It is read at the start,
+// when the modules change, when the browser signs in again, and on the Settings page's
+// `REVIEW_EVENT`. Every draw of the panel (at the start, at sign-in, because the modules
+// changed it, or on a move within the document: a link, `navigate`, Back or Forward) waits
+// while a read is out and is made in
+// the task that puts the line in its place, so the line's arrival or absence never moves
+// it: nothing of the page is there, to be seen, pressed or measured, before the line is.
 //
 // For `/w/<module>/<route>` it places the same page in the window form, which a pop-out
 // opens: the top line is Moxi, then one line naming the page and the item it reads (the
@@ -19,6 +32,8 @@ import { freshN } from "./passkey.ts";
 import type { UpstreamState } from "./push.ts";
 import { placeOnceMore, scriptFailure } from "./place-model.ts";
 import type { Named } from "./place-model.ts";
+import { REVIEW_EVENT, reviewLine } from "./review-model.ts";
+import type { Review } from "./review-model.ts";
 import { BACK_INTO, backInto, pagePathOf, where as whereIn, windowLine } from "./window-model.ts";
 
 /** One installed module as the band sees it. */
@@ -45,6 +60,9 @@ export interface ShellDeps {
   setNavigator(fn: (module: string, route: string) => void): void;
   /** The gate every move off the panel runs through, and a page's hold on it. */
   gate: Gate;
+  /** The unanswered install choices (`GET /m/ui/api/settings/review`); null when the read
+   * gave nothing the shell can use. */
+  review(): Promise<Review | null>;
 }
 
 /** The module and route the URL path names, and whether it is the window form
@@ -53,10 +71,27 @@ export function where(pathname: string): { module: string; route: string; window
   return whereIn(pathname);
 }
 
+/** The `localStorage` item that holds the person's choice for the band wider than a
+ * phone: `hidden` once they hide it with the page-name button, `shown` once they show it
+ * again. With nothing stored the band is shown. */
+export const BAND_STORAGE = "moxi-ui-band";
+
+/** The widths at which the band starts hidden on every page, opened by the page-name
+ * button, and keeps no choice; shell.css lays it out one name per line there. */
+export const NARROW_BAND = "(max-width: 720px)";
+
+/** Whether the band is shown for a choice `stored` in `BAND_STORAGE`, at a phone's width
+ * or wider (`narrow`), in the window form or not: wider than a phone and outside the
+ * window form, shown unless the person hid it. */
+export function bandStartsShown(stored: string | null, narrow: boolean, windowed: boolean): boolean {
+  return !narrow && !windowed && stored !== "hidden";
+}
+
 let bandShown = false;
 
-/** Whether the shell's band of pages is open above the page, which then takes no list
- * key: Escape closes the band alone. */
+/** Whether the shell's band of pages is open at a phone's width, where the page then takes
+ * no list key: Escape closes the band alone. Wider, the shown band leaves the keys to the
+ * page. */
 export function isBandOpen(): boolean {
   return bandShown;
 }
@@ -181,11 +216,11 @@ export type TabFrom = "button" | "settings" | number | null;
 export type TabMove = "first" | "last" | "button" | "settings" | "close" | null;
 
 /**
- * Keeps Tab with the open band in the order it is seen, the band's `names` names between
- * the page-name button and `Settings` (`back` for Shift+Tab). From the band's last name
- * Tab goes to `Settings`, or with `Settings` hidden closes the band; from `Settings` it
- * closes the band. Either close lets the browser's Tab go on into the page past the
- * hidden names.
+ * Keeps Tab with the band opened at a phone's width in the order it is seen, the band's
+ * `names` names between the page-name button and `Settings` (`back` for Shift+Tab). From
+ * the band's last name Tab goes to `Settings`, or with `Settings` hidden closes the band;
+ * from `Settings` it closes the band. Either close lets the browser's Tab go on into the
+ * page past the hidden names.
  */
 export function bandTab(from: TabFrom, names: number, back: boolean, settingsShown: boolean): TabMove {
   if (names === 0) return null;
@@ -234,11 +269,17 @@ export function boot(deps: ShellDeps): void {
   const notice = root.querySelector("#moxi-notice") as HTMLElement;
   const reads = root.querySelector("#moxi-reads") as HTMLElement;
   const status = root.querySelector("#moxi-status") as HTMLElement;
+  const choices = root.querySelector("#moxi-review") as HTMLElement | null;
   const windowName = root.querySelector("#moxi-window-name") as HTMLElement;
   const back = root.querySelector("#moxi-back-into") as HTMLButtonElement;
   let shown = "";
+  let reviews = 0;
   let pageTitle: string | null = null;
   let seq = 0;
+  // Whether a review read is out whose answer will place the line, and whether a draw of
+  // the panel waits for it.
+  let reading = false;
+  let waiting = false;
 
   const { gate } = deps;
 
@@ -289,7 +330,52 @@ export function boot(deps: ShellDeps): void {
     }
   };
 
-  const renderPanel = async (): Promise<void> => {
+  /** The install choices' line, from a fresh review; an older read's answer is dropped, and
+   * a read that fails reads as none to review. On the phone, which has no Settings page, it
+   * never shows. A draw asked while the read is out (`renderPanel`) is made once the line
+   * is in its place. */
+  const showReview = async (): Promise<void> => {
+    if (choices === null || deps.gateway) return;
+    reviews += 1;
+    const mine = reviews;
+    reading = true;
+    const line = reviewLine(await deps.review().catch(() => null));
+    if (mine !== reviews) return;
+    reading = false;
+    if (line === null) {
+      choices.hidden = true;
+      choices.replaceChildren();
+    } else {
+      const link = el("a", line.text);
+      link.href = `/m/ui/${line.route}`;
+      link.dataset.module = "ui";
+      link.dataset.route = line.route;
+      choices.replaceChildren(link);
+      choices.hidden = false;
+    }
+    if (waiting) {
+      waiting = false;
+      void drawPanel();
+    }
+  };
+
+  /** Draws the panel for the address shown: at once with no review out, as on the phone,
+   * which reads none; while one is out, once its line is in its place. The panel waiting
+   * is emptied at once, so nothing of the page left, or of the one opened, is there to be
+   * seen, pressed or measured before the line is. Every draw comes through here. */
+  const renderPanel = (): void => {
+    if (!reading) {
+      void drawPanel();
+      return;
+    }
+    if (waiting) return;
+    waiting = true;
+    seq += 1;
+    panel.replaceChildren();
+    name(topName(deps.gateway, where(location.pathname), deps.modules()));
+  };
+
+  const drawPanel = async (): Promise<void> => {
     shown = signature();
     gate.markDrawn();
     showStatus();
@@ -350,17 +436,33 @@ export function boot(deps: ShellDeps): void {
     settings.hidden = !settingsShown(deps.gateway, at) || at?.windowed === true;
   };
 
+  // Wider than a phone the band stays as the person left it; at a phone's width it starts
+  // hidden on every page.
+  const narrow = matchMedia(NARROW_BAND);
+  let chosen: string | null = null;
+  try {
+    chosen = localStorage.getItem(BAND_STORAGE);
+  } catch {
+    // A browser that keeps nothing shows the band; a hide holds until the next load.
+  }
+  const keepsChoice = (): boolean => !narrow.matches && !inWindowForm();
   const isOpen = (): boolean => !band.hidden;
   const setOpen = (open: boolean): void => {
     band.hidden = !open;
-    bandShown = open;
+    bandShown = open && narrow.matches;
     button.setAttribute("aria-expanded", String(open));
   };
+  /** Whether the band is open at a phone's width, where Escape, a click outside and a
+   * focus a person moves outside close it and Tab walks it (`bandTab`). */
+  const isOpenNarrow = (): boolean => isOpen() && narrow.matches;
+  /** The band as the width and the person's choice leave it. */
+  const settle = (): void => setOpen(bandStartsShown(chosen, narrow.matches, inWindowForm()));
+  narrow.addEventListener("change", settle);
 
   const go = (): void => {
-    setOpen(false);
+    settle();
     renderBand();
-    void renderPanel();
+    renderPanel();
   };
 
   // A link marked with its module, the shell's own or one a page draws in its shadow
@@ -371,15 +473,30 @@ export function boot(deps: ShellDeps): void {
     if (link === null || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     const picked = band.contains(link);
-    setOpen(false);
     gate.move(() => {
       if (link.pathname !== location.pathname) history.pushState(null, "", link.pathname);
       go();
-      // A pick hides the name that held the focus; the button that opened the band takes it.
-      if (picked) button.focus();
+      // The band is drawn again, so the picked name is gone: the picked page's new name
+      // takes the focus, or, where the move hid the band, the button that opened it.
+      if (!picked) return;
+      const current = band.hidden ? null : band.querySelector<HTMLAnchorElement>("a[aria-current=page]");
+      (current ?? button).focus();
     });
   });
-  button.addEventListener("click", () => setOpen(!isOpen()));
+  // The person's show or hide wider than a phone is kept for the next load; an open or a
+  // close at a phone's width is not.
+  button.addEventListener("click", () => {
+    const open = !isOpen();
+    if (keepsChoice()) {
+      chosen = open ? "shown" : "hidden";
+      try {
+        localStorage.setItem(BAND_STORAGE, chosen);
+      } catch {
+        // Kept for this load only.
+      }
+    }
+    setOpen(open);
+  });
   back.textContent = BACK_INTO;
   back.addEventListener("click", () => {
     const at = where(location.pathname);
@@ -401,9 +518,9 @@ export function boot(deps: ShellDeps): void {
       location.assign(pagePathOf(location.pathname));
     });
   });
-  // The open band closes on Escape, which hands the focus back to its button, and on a
-  // click or a focus that lands outside the top line and the band. Tab walks it in the
-  // order it is seen (`bandTab`).
+  // At a phone's width the opened band closes on Escape, which hands the focus back to its
+  // button, and on a click or a focus that lands outside the top line and the band. Tab
+  // walks it in the order it is seen (`bandTab`). Wider, the shown band takes none of these.
   //
   // A focus closes it only when a person's key or press moved it: the browser moves the
   // focus for a Tab or a press in the same task as the keydown or the press, and `byPerson`
@@ -419,7 +536,7 @@ export function boot(deps: ShellDeps): void {
   for (const kind of ["keydown", "pointerdown", "mousedown"]) document.addEventListener(kind, input, true);
   const outside = (event: Event): void => {
     const target = event.target as Node | null;
-    if (isOpen() && target !== null && !top.contains(target) && !band.contains(target)) setOpen(false);
+    if (isOpenNarrow() && target !== null && !top.contains(target) && !band.contains(target)) setOpen(false);
   };
   document.addEventListener("click", outside);
   document.addEventListener("focusin", (event) => {
@@ -428,7 +545,7 @@ export function boot(deps: ShellDeps): void {
     outside(event);
   });
   document.addEventListener("keydown", (event) => {
-    if (!isOpen()) return;
+    if (!isOpenNarrow()) return;
     if (event.key === "Escape") {
       // The band is the top-most thing open: this Escape closes it and nothing under it.
       event.preventDefault();
@@ -450,17 +567,21 @@ export function boot(deps: ShellDeps): void {
     event.preventDefault();
     ({ first: names[0], last: names[names.length - 1], button, settings })[move].focus();
   });
-  const redraw = (): void => { void renderPanel(); };
+  const redraw = (): void => { renderPanel(); };
   addEventListener("popstate", () => gate.onPopstate(go));
   // While a page holds, the browser's own prompt covers a load of another document.
   addEventListener("beforeunload", (event) => {
     if (gate.held) event.preventDefault();
   });
   deps.setNavigator(go);
+  // Each event that reads the review again starts the read before it asks for a draw, so
+  // the draw waits for its line.
   deps.onModules(() => {
     renderBand();
+    void showReview();
     gate.refresh(signature() !== shown, redraw);
   });
+  addEventListener(REVIEW_EVENT, () => { void showReview(); });
   deps.onState(showStatus);
   // On the phone the way back in is the gateway's sign-in page, with a new `n` each time
   // so no cached answer serves it.
@@ -474,11 +595,15 @@ export function boot(deps: ShellDeps): void {
     if (deps.gateway) signIn.href = `/signin?n=${freshN()}`;
     notice.hidden = signedIn;
     reads.hidden = !deps.gateway || !signedIn;
-    if (signedIn) gate.refresh(true, redraw);
+    if (!signedIn) return;
+    void showReview();
+    gate.refresh(true, redraw);
   });
   // The phone's every page says, first under the top line, that it only reads there.
   reads.hidden = !deps.gateway;
   name(topName(deps.gateway, where(location.pathname), deps.modules()));
+  settle();
   renderBand();
-  void renderPanel();
+  void showReview();
+  renderPanel();
 }

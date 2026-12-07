@@ -37,8 +37,10 @@ dependencies = ["moxi>=0.1.13,<0.2", "moxi-turns>=0.2.8,<0.3", "moxi-sessions>=0
 comms = ["moxi-comms>=0.3,<0.4"]
 # Each session's launch kind, which keeps scratch launches out of default search and the
 # start lists, and the child presets memory ships: the subconscious at each prompt of a
-# session that turns it on, and chat recall from the recall tool. memory reaches the
-# launcher only through moxi.modules.load("launcher").
+# session that turns it on, and chat recall from the recall tool. An export keeps a
+# fork's own turns only with the launcher 0.1.5's `fork_points` (interface 6), where each
+# fork began; an older launcher leaves forks out. memory reaches the launcher only
+# through moxi.modules.load("launcher").
 launcher = ["moxi-launcher>=0.1.1,<0.2"]
 # The notes a recall reads, beside past sessions. memory reaches notes only through
 # moxi.modules.load("notes").
@@ -49,6 +51,9 @@ notes = ["moxi-notes>=0.1,<0.2"]
 # launcher (the `launcher` extra), which runs its chat-recall child. memory reaches the
 # host only through moxi.modules.load("connector", interface=1).
 connector = ["moxi-connector>=0.1.1,<0.2", "python-stdnum>=2.2"]
+# The commit and push of an export through repo's committer. memory reaches repo only
+# through moxi.modules.load("repo"); without it an export writes its files only.
+repo = ["moxi-repo>=0.1.2,<0.2"]
 # secrets' personal-data set by name, beside the sets memory stores with. secrets is
 # already a dependency and `connector` brings the set's python-stdnum, so this adds
 # nothing today. search_memory needs secrets' `chat_redact`, which no released secrets
@@ -94,7 +99,7 @@ memory = "moxi_memory:presets.toml"
 moxi-memory-ingest = "moxi_memory.ingest:main"
 
 [dependency-groups]
-dev = ["pytest", "moxi-dev"]
+dev = ["pytest", "moxi-dev", "packaging"]
 
 [build-system]
 requires = ["hatchling>=1.27"]

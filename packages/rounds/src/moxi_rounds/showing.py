@@ -66,8 +66,8 @@ from moxi import store, times
 from . import (answering, builds, checking, checklist, ci, closing, decisions, drift,
                findings, finish_actions, folders,
                index, leads, log, numbers,
-               open_builds, places, questions, sizing, skips, steps, tracing,
-               versions, waits, workers)
+               open_builds, places, queue_log, questions, sizing, skips, step_workers,
+               steps, tracing, versions, waits, workers)
 from . import settings as own
 from . import state as states
 from .errors import (BadArgument, NoLog, NoRound, Refused, RoundsError, Unmet,
@@ -193,7 +193,8 @@ def _questions(found: Shown) -> list:
         more = {"until": question.until,
                 "options": [{"key": key, "text": line}
                             for key, line in question.options],
-                "retired": list(question.retired), "chose": question.chose,
+                "retired": list(question.retired), "see": list(question.see),
+                "chose": question.chose,
                 "ruling": question.ruling, "record": question.record,
                 "moved_from": question.moved_from,
                 "held": None if question.held is None else questions.stored(question.held),
@@ -235,6 +236,7 @@ def _question_lines(listed: list) -> list[str]:
                       for option in one.get("options", ())]
             if "retired" in one:
                 lines.append(f"    retired: {', '.join(one['retired'])}")
+            lines += [f"    see: {pointer}" for pointer in one.get("see", ())]
             lines += [f"    {line}" for line in questions.prepared_lines(
                 one.get("prepared"))]
     return lines
@@ -311,6 +313,9 @@ def history_of(event: dict, *, here: bool = False) -> str | None:
         more = event.get("after")
         if isinstance(more, list) and more:
             of += f", also after {', '.join(map(str, more))}"
+        needed = event.get("needs")
+        if isinstance(needed, list) and needed:
+            of += f", also needs {', '.join(map(str, needed))}"
     if event.get("type") == "design.frozen":
         of = f"v{event.get('version')}"
     if event.get("type") == "thread.decided":
@@ -334,6 +339,19 @@ def history_of(event: dict, *, here: bool = False) -> str | None:
     if event.get("type") == sizing.SIZED:
         piece = sizing.piece_of(event.get("slice"), event.get("verify"))
         of = f"{event.get('stage')} {piece}, {event.get('brief')}"
+    if event.get("type") == step_workers.EVENT:
+        prefix = (f"{event['stage']} {event.get('step')}" if event.get("stage")
+                  else str(event.get("step")))
+        if event.get("queued"):
+            harness = f", harness {event['harness']}" if event.get("harness") else ""
+            of = f"{prefix}: queued, brief {event.get('brief')}{harness}"
+        elif event.get("worker"):
+            of = f"{prefix}: worker {event['worker']}"
+        else:
+            of = f"{prefix}: none"
+    if event.get("type") == "step.claimed":
+        launch = f", launch {event['launch']}" if event.get("launch") else ""
+        of = f"{event.get('step')} as {event.get('role')}{launch}"
     if event.get("type") == "verdict.recorded" and event.get("design") is not None:
         of = f"{event.get('verdict')} for v{event.get('design')}"
     if event.get("type") == "verdict.recorded" and event.get("stage") is not None:
@@ -474,7 +492,9 @@ def _builds(found: Shown) -> list:
     """Each build of the round in the order commissioned: what its commission
     recorded, where it was started and its workers (`workers`), how it ended when it
     did, and for an open build its state as read from git now, whether it is idle and
-    the builds it shares commits with, or the problem that kept it from being read."""
+    the builds it shares commits with, or the problem that kept it from being read; for
+    the stage's current build, its standing in its queue (`queue`) and who marked it
+    urgent while the mark holds (`urgent_by`)."""
     every = builds.builds(found.state)
     if not every:
         return []
@@ -485,10 +505,14 @@ def _builds(found: Shown) -> list:
     listed = []
     for one in every:
         event = events.get(one.n, {})
+        bw = step_workers.build_worker(found.state, one)
         row = {"stage": one.stage, "repo": one.repo, "branch": one.branch,
                "base": one.base, "target": one.target, "n": one.n,
-               **{key: event.get(key) for key in ("builder", "record", "worktree",
+               **{key: event.get(key) for key in ("record", "worktree",
                                                   "scratch", "host", "build", "at")},
+               "builder": bw.builder, "queued": bw.queued,
+               **({"brief": bw.brief, "brief_sha256": bw.brief_sha256,
+                   "harness": bw.harness} if bw.queued else {}),
                "ended": one.ended, "state": one.ended, "by": None, "why": None,
                "head": None, "idle": False, "shares": [], "problem": None,
                "drop_by": None, "drop": None, "credit": None,
@@ -503,7 +527,12 @@ def _builds(found: Shown) -> list:
                             for finding in findings.of_build(found.state, one)],
                "slices": sizing.slices_of(found.state, one),
                "briefs": sizing.verifications_of(found.state, one),
-               "drift": None, "finish": [], "kept": kept_of(found.state, one)}
+               "drift": None, "finish": [], "kept": kept_of(found.state, one),
+               "queue": None, "urgent_by": None}
+        if builds.current(found.state, one.stage) == one:
+            standing = queue_log.standing(found.state, one.stage)
+            row["queue"] = None if standing is None else standing.line()
+            row["urgent_by"] = queue_log.urgent_by(found.state, one.stage)
         build_id = workers.build_id(found.state, one)
         row["started_in"] = known.started_in(found.name, build_id)
         row["workers"] = known.of(found.name, build_id)
@@ -680,10 +709,11 @@ def check_line(run: dict) -> str:
 def build_line(one: dict) -> str:
     """A build in a line: `B1: proj-a on work, base 81c7f5b, target main, builder
     coder; building, idle, inside proj-a/b-round B2 (finishes first)`, each build it
-    shares commits with worded by its relation (`builds.share_words`)."""
+    shares commits with worded by its relation (`builds.share_words`). A build marked
+    for the queue says `queued` in place of `builder NAME`."""
+    who = "queued" if one.get("queued") else f"builder {one['builder']}"
     line = (f"{one['stage']}: {one['repo']} on {one['branch']}, base "
-            f"{(one['base'] or '')[:7]}, target {one['target']}, builder "
-            f"{one['builder']}; ")
+            f"{(one['base'] or '')[:7]}, target {one['target']}, {who}; ")
     if one["problem"] is not None:
         return line + f"not read: {one['problem']['reason']}"
     line += str(one["state"])
@@ -697,10 +727,28 @@ def build_line(one: dict) -> str:
     return line
 
 
+def queued_line(one: Mapping) -> str:
+    """A queued build's brief and optional harness list in words."""
+    harness = f", harness {one['harness']}" if one.get("harness") else ""
+    return f"queued: brief {one.get('brief')}{harness}"
+
+
+def step_worker_line(one: Mapping) -> str:
+    """A non-build step's worker record in words."""
+    prefix = (f"{one['stage']} {one['step']}" if one.get("stage")
+              else str(one["step"]))
+    if one.get("queued"):
+        harness = f", harness {one['harness']}" if one.get("harness") else ""
+        return f"{prefix}: queued, brief {one.get('brief')}{harness}"
+    return f"{prefix}: {one.get('worker')}"
+
+
 def _build_lines(listed: list) -> list[str]:
     lines = [f"builds: {len(listed)}"]
     for one in listed:
         lines.append(f"  {build_line(one)}")
+        if one.get("queued"):
+            lines.append(f"    {queued_line(one)}")
         lines += [f"    {key}: {one[key]}" for key in ("worktree", "scratch")
                   if one[key] is not None]
         for run in [one.get("check"), *one.get("step_runs", ())]:
@@ -716,6 +764,10 @@ def _build_lines(listed: list) -> list[str]:
             lines.append(f"      report: {one['verdict']['report']}")
         if one.get("drift") is not None:
             lines.append(f"    {drift_line(one['stage'], one['drift'])}")
+        if one.get("queue") is not None:
+            urgent = (f" (marked urgent by {one['urgent_by']})"
+                      if one.get("urgent_by") else "")
+            lines.append(f"    queue: {one['queue']}{urgent}")
         lines += [f"    {finish_action_line(action)}" for action in one.get("finish", ())]
         lines += [f"    {kept_line(kept)}" for kept in one.get("kept", ())]
         lines += [f"    {finding_line(finding)}" for finding in one.get("findings", ())]
@@ -747,11 +799,20 @@ def worker_lines(one: dict) -> list[str]:
         start = one["started_in"]
         lines.append(f"started in: {agent_words(start)}, at {times.moment(start['at'])}")
     for worker in one.get("workers") or ():
-        line = f"worker {worker['role']}: {agent_words(worker)}, claimed at {times.moment(worker['at'])}"
+        launch = f", launch {worker['launch']}" if worker.get("launch") else ""
+        line = (f"worker {worker['role']}: {agent_words(worker)}, claimed at "
+                f"{times.moment(worker['at'])}{launch}")
         if worker["ended"] is not None:
             line += f"; ended: {worker['ended']['why']} at {times.moment(worker['ended']['at'])}"
         lines.append(line)
     return lines
+
+
+def step_claim_line(one: Mapping, *, format_times: bool = False) -> str:
+    """One round-step claim in words; its time stays UTC ISO unless format_times."""
+    launch = f", launch {one['launch']}" if one.get("launch") else ""
+    at = times.moment(one["at"]) if format_times else one["at"]
+    return f"{one['step']} ({one['role']}): {agent_words(one)}, claimed at {at}{launch}"
 
 
 def drop_lines(one: dict) -> list[str]:
@@ -924,6 +985,8 @@ def _head(found: Shown) -> dict:
                           state, on_closed=found.on_closed,
                           ratify=closing.ratify_of(settings, found.name), seen=seen))}),
             "skips": _skips(state), "stages": _stages(state),
+            "step_workers": [one.data() for one in step_workers.of_round(state)],
+            "step_claims": workers.step_claims(state.history),
             "versions": _versions(state), "standing": str(versions.standing(state)),
             "trace": tracing.shown(state, found.register),
             "threads": _threads(state),
@@ -1177,6 +1240,10 @@ def as_text(found: Shown) -> str:
     lines += version_lines(shown_as["versions"], shown_as["standing"],
                            shown_as["threads"], shown_as["trace"], format_times=True)
     lines += [f"stage {stage_line(one)}" for one in shown_as["stages"]]
+    lines += [f"step worker {step_worker_line(one)}"
+              for one in shown_as["step_workers"]]
+    lines += [f"step claim {step_claim_line(one, format_times=True)}"
+              for one in shown_as["step_claims"]]
     if shown_as["parent"] is not None:
         lines.append(f"parent: {shown_as['parent']}")
     if shown_as["inherits"]:
@@ -1202,7 +1269,7 @@ def as_text(found: Shown) -> str:
 
 
 __all__ = ["ci_line", "Shown", "Section", "SECTIONS", "show", "data", "as_json", "as_text",
-           "ended_line", "lead_line", "agent_words", "worker_lines", "skip_line", "marks_line", "stage_line", "build_line", "build_verdict_line",
+           "ended_line", "lead_line", "agent_words", "worker_lines", "step_claim_line", "skip_line", "marks_line", "stage_line", "build_line", "queued_line", "step_worker_line", "build_verdict_line",
            "finding_line", "drift_line", "step_lines", "version_lines", "thread_line",
            "verdict_lines", "history_of", "repair_of", "repair_line", "check_run",
            "ci_read", "build_verdict", "command_steps", "finish_actions_of", "kept_of",
