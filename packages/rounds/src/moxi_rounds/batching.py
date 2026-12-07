@@ -153,7 +153,9 @@ passes at both commits records the fallback and takes the path below in the same
 
 With no focused retest, or after its fallback, two or more members whose base has no
 full run read and whose main is not known red are ranked at once. The lander ranks test
-ids against exact changed paths and each member's recorded `ci.reach`. One implicated
+ids against exact changed paths and each member's recorded `ci.reach`, run at its tip
+with `{ignore}` its bookkeeping paths (recorded as its `ignored`; a recorded reach is
+reused only while that equals the paths it would be handed now). One implicated
 member ends the parent as `diagnosing`: the rest are built together first and the
 suspect alone second. No implicated member, or several, ends it as `halved` with two
 `half` groups (`failures.split`): in merge order when none is implicated, else with the
@@ -1593,28 +1595,48 @@ class _Pass:
 
     def rank(self, batch: queue_file.Batch, members: list[queue_file.Member],
              failures: list[dict]) -> dict:
-        """Record and return the evidence rank of ``failures`` over ``members``."""
+        """Record and return the evidence rank of ``failures`` over ``members``.
+
+        Each member is reached at its tip over its own change, its bookkeeping paths
+        handed to the reach as `{ignore}` and recorded as its `ignored`. A recorded rank
+        is returned as it is when every member's recorded reach was handed the paths it
+        would be handed now; a member whose record differs, or has no `ignored`, is
+        reached again and the rank recorded anew."""
         found = _newest(batch.runs, EVIDENCE)
-        if found is not None:
-            return dict(found.get("evidence") or {})
         git = QueueGit(self.root)
-        read = _newest(batch.runs, READ) or {}
-        workflows = list(read.get("workflows") or [])
+        recorded = {(tuple(one.get("key") or ()), one.get("tip")): one
+                    for one in ((found or {}).get("evidence") or {}).get("members") or ()}
         described = []
+        reused = found is not None
         for member in members:
             bases = git.merge_bases(batch.main, member.tip)
-            paths = sorted(git.changed_paths(bases[0], member.tip)) if len(bases) == 1 else []
+            base = bases[0] if len(bases) == 1 else None
+            paths = sorted(git.changed_paths(base, member.tip)) if base is not None else []
+            reaches = (base is not None and self.declared is not None
+                       and self.declared.reach is not None)
+            ignore = (list(ci.reach_ignores(self.declared, bookkeeping.ignored(
+                git, self.settings, self.repo, paths, base, member.tip)))
+                if reaches else [])
+            before = recorded.get(((member.name, member.stage), member.tip))
+            if before is not None and before.get("ignored") == ignore:
+                described.append(dict(before))
+                continue
+            reused = False
             reach = None
             reach_error = None
-            if len(bases) == 1 and self.declared is not None \
-                    and self.declared.reach is not None:
+            if reaches:
                 self.at_commit(member.tip)
-                reach, reach_error = ci.run_reach(self.declared, cwd=self.place,
-                                                  base=bases[0])
+                reached = ci.run_reach(self.declared, cwd=self.place, base=base,
+                                       ignore=ignore)
+                reach, reach_error, ignore = (reached.packages, reached.error,
+                                              list(reached.ignored))
             described.append({"key": [member.name, member.stage], "tip": member.tip,
-                              "merge_base": bases[0] if len(bases) == 1 else None,
-                              "paths": paths, "reach": reach,
-                              "reach_error": reach_error})
+                              "merge_base": base, "paths": paths, "reach": reach,
+                              "reach_error": reach_error, "ignored": ignore})
+        if reused:
+            return dict(found.get("evidence") or {})
+        read = _newest(batch.runs, READ) or {}
+        workflows = list(read.get("workflows") or [])
         record = failing.evidence(failures, git.tracked_paths(str(batch.candidate)),
                                   workflows, described)
         self.run_event(batch, EVIDENCE, evidence=record)

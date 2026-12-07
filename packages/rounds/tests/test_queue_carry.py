@@ -130,20 +130,21 @@ def reach_declared(argv: tuple[str, ...], timeout_s: float | None = 30) -> ci.De
 
 
 def test_a_reach_that_prints_nothing_usable_fails(tmp_path):
+    def reached(declared) -> tuple:
+        found = ci.run_reach(declared, cwd=tmp_path, base="b")
+        return found.packages, found.error
+
     def ran(code: str, timeout_s: float = 30):
-        return ci.run_reach(reach_declared((sys.executable, "-c", code), timeout_s),
-                            cwd=tmp_path, base="b")
+        return reached(reach_declared((sys.executable, "-c", code), timeout_s))
 
     bare = reach_declared(())
     bare = dataclasses.replace(bare, reach=None, reach_timeout_s=None)
-    assert ci.run_reach(bare, cwd=tmp_path, base="b") == (
-        None, "the project declares no reach")
+    assert reached(bare) == (None, "the project declares no reach")
     assert ran("print('nope')") == (None, "printed no JSON object")
     assert ran('print("{\\"packages\\": 1}")') == (None, "printed no packages list")
     assert ran('import json; print(json.dumps({"packages": [], "note": "kept"}))') == (
         [], None)
-    missing, why = ci.run_reach(reach_declared(("/no/such/reach-command",)), cwd=tmp_path,
-                                base="b")
+    missing, why = reached(reach_declared(("/no/such/reach-command",)))
     assert missing is None and why is not None and why.startswith("could not run:")
     _packages, why = ran("import time; time.sleep(30)", 1)
     assert why == "ran past its limit of 1 s"

@@ -240,6 +240,9 @@ DRIFT_MERGE_ON_CONFLICT = "on_conflict"
 #: What `{base}` in a check's `scoped` command line is filled in with: the merge-base of
 #: the build's tip and its target.
 BASE_FIELD = "{base}"
+#: The word of `ci.reach`'s command that becomes `--ignore PATH` for each bookkeeping path
+#: of the change the rank reaches, or nothing when there is none; only a whole word.
+IGNORE_FIELD = "{ignore}"
 #: What `{memory_mib}` in a check's `command` and `scoped`, and in `ci.local`'s `command`,
 #: is filled in with: that table's own `memory_mib`.
 MEMORY_FIELD = "{memory_mib}"
@@ -1598,7 +1601,7 @@ def _check_ci(file, where, value) -> None:
             flows.check_argv(file, f"{where}.{key}", value[key])
     flows.check_timeout(file, f"{where}.status_timeout_s", value.get("status_timeout_s"))
     if "reach" in value:
-        _check_reach(file, f"{where}.reach", value["reach"])
+        _check_reach(file, f"{where}.reach", value["reach"], ignore=True)
     if "retest" in value:
         _check_retest(file, f"{where}.retest", value["retest"])
 
@@ -1659,9 +1662,10 @@ def _check_retest(file, where, value) -> None:
                           'give job names or patterns, as jobs = ["scoped", "browser *"]')
 
 
-def _check_reach(file, where, value, *, name="reach", extra=()) -> None:
+def _check_reach(file, where, value, *, name="reach", extra=(), ignore=False) -> None:
     """A package-list command: the command that names packages, how long it may run,
-    and the keys its caller adds. `name` is the table's key, as a refusal names it."""
+    and the keys its caller adds. `name` is the table's key, as a refusal names it;
+    `ignore` takes `{ignore}` in the command, as a whole word only."""
     if not isinstance(value, dict):
         raise ConfigError(file, where, f"is {flows.kind_of(value)}, not a table",
                           'write it as { command = "tool {base}", timeout_s = 300 }')
@@ -1672,7 +1676,7 @@ def _check_reach(file, where, value, *, name="reach", extra=()) -> None:
             raise ConfigError(file, f"{where}.{other}", f"is not a key of {name}",
                               f"remove it; {name} takes "
                               + ", ".join(shown[:-1]) + " and " + shown[-1])
-    _check_reach_command(file, f"{where}.command", value.get("command"))
+    _check_reach_command(file, f"{where}.command", value.get("command"), ignore=ignore)
     if "timeout_s" in value:
         _check_reach_timeout(file, f"{where}.timeout_s", value["timeout_s"])
 
@@ -1695,8 +1699,9 @@ def _check_pick_dir(file, where, pick_dir) -> None:
                           'give a folder relative to the run\'s root, as "packages/{name}"')
 
 
-def _check_reach_command(file, where, command) -> None:
-    """A reach command: one string that splits into words. `{base}` stays as written."""
+def _check_reach_command(file, where, command, *, ignore=False) -> None:
+    """A reach command: one string that splits into words. `{base}` stays as written.
+    With `ignore`, a word that holds `{ignore}` is that word alone."""
     import shlex
 
     if command is None:
@@ -1713,6 +1718,10 @@ def _check_reach_command(file, where, command) -> None:
     if not words:
         raise ConfigError(file, where, "splits into no words",
                           "name the command to run")
+    if ignore and any(IGNORE_FIELD in word and word != IGNORE_FIELD for word in words):
+        raise ConfigError(file, where, f"holds {IGNORE_FIELD} inside a word",
+                          f"write {IGNORE_FIELD} as a word of its own, as "
+                          f'command = "tool --base {{base}} {IGNORE_FIELD}"')
 
 
 def _check_reach_timeout(file, where, timeout_s) -> None:
@@ -1917,6 +1926,7 @@ __all__ = [
     "GENERATED_KEYS",
     "GENERATED_TIMEOUT_S",
     "GUARD_SWITCH",
+    "IGNORE_FIELD",
     "LAND_FINISH",
     "LAND_QUEUE",
     "LANES_KEY",
