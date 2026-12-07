@@ -231,8 +231,8 @@ is named that way in its own lines too. An allowance for one takes the path `@me
 `@path` in either allowlist, matched by `sha256:` or `*` as for a file. A snapshot never
 judges a file's name, so a credential in one is caught here, and the commit that added it
 has to be rewritten before the push goes.
-It reads what a push carries through repo's shared reader (`moxi_repo.api.read_added`),
-the same one loadout's and publishing's gates use, and judges the objects git sends:
+It reads what a push carries through repo's shared reader (`moxi_repo.api.read_added`)
+and judges the objects git sends:
 a replacement ref (`git replace`) never stands in for a commit or a blob, and an author
 or committer is judged as `git log` prints it, with no signature check in it when
 `log.showSignature` is on.
