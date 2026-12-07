@@ -293,8 +293,8 @@ unit = "hours"
 
 [notices.timer]
 type = "bool"
-default = true
-doc = "Run the 15-minute pass that retries lander notices and detects stalled round obligations."
+default = false
+doc = "Run the 15-minute pass that retries lander notices and detects stalled round obligations. Off until set to true in rounds' config."
 read = "use"
 label = "Round notice timer"
 line = "Retries queue notices and tells the queue owner about stalled rounds."
@@ -395,7 +395,7 @@ unit = "test workers"
 [lanes]
 type = "table"
 default = {}
-doc = "This machine's own settings for the machines checks can be sent to, [lanes.<name>], each optional, <name> a machine of the machines record (moxi machines), which keeps how to reach it and how Moxi runs there: shared_lock (the path, on that machine, of a lock file its own scheduled work holds; a run there takes it too). A project sends checks only to the lanes its [projects.<key>.lanes.<name>] tables name, which need no [lanes.<name>]."
+doc = "This machine's own settings for the machines checks can be sent to, [lanes.<name>], each optional, <name> a machine of the machines record (moxi machines), which keeps how to reach it and how Moxi runs there: shared_lock (the path, on that machine, of a lock file its own scheduled work holds; a run there takes it too). A run sent to a lane is admitted there by that machine's own check_lock settings, from what the run sends: its pick, the pick's folder and its test workers. A project sends checks only to the lanes its [projects.<key>.lanes.<name>] tables name, which need no [lanes.<name>]."
 read = "use"
 label = "Machines checks can run on"
 line = "[lanes.<name>] tables, <name> a machine of moxi machines: shared_lock."
