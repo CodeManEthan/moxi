@@ -104,9 +104,12 @@ lower-case letters, digits and `-`.
 | `moxi rounds rule ROUND B<n>.M<k>=accept\|reject --record PTR [--text TEXT --said SAID]` | rule a decision a build's report declared; a rejected one is a waiting item until its fix is marked done |
 | `moxi rounds rule ROUND unstage:B<n> --record PTR` | take a stage out of the plan |
 | `moxi rounds rule ROUND unafter:B<n>=B<m> --record PTR` | make a stage wait for one stage fewer |
+| `moxi rounds rule ROUND unafter:B<n>=<project>/<slug>:B<m> --record PTR` | make a stage need one build of another round fewer |
 | `moxi rounds mark ROUND Q<n> --blocks B<n>[,...]\|all`, `mark ROUND Q<n> --reopen` | make a question hold up more stages, or reopen a parked one or one marked answered |
 | `moxi rounds mark PROJECT P<n> --reopen` | take back the mark that the operator answered a question of the project's list |
 | `moxi rounds mark ROUND\|PROJECT Q<n>\|P<n> --put --record PTR` | record that the message PTR put this question, after a send that posted and could not write the put; a later reply to that message still closes the question |
+| `moxi rounds mark ROUND B<n> --needs <project>/<slug>:B<m>[,...]` | make a stage wait for builds of other rounds too; anyone may add one |
+| `moxi rounds mark ROUND B<n> --start-builder NAME`, `--start-queued --brief FILE [--harness H[,H...]]`, `--start-clear` | say ahead what the self-start gives the stage: its builder, and the body of a queued builder's brief, sized now; `--start-clear` takes both back |
 | `moxi rounds mark ROUND --flow NAME` | move the round up to a heavier flow, or to its own flow's steps as the config has them now |
 | `moxi rounds mark ROUND --lead NAME` | record the agent who leads the round now; naming the lead it has already writes nothing |
 | `moxi rounds mark ROUND B<n> --after B<m>[,...]` | make a stage wait for more stages |
@@ -389,7 +392,10 @@ and the stages a stage waits for, the ones the block's list gained since the ver
 before. A hold on every stage counts as the stages that block declares. So a stage the
 operator's ruling took off (`narrow:`, `unafter:`) stays off while the block lists it
 as it did before, whatever else of the entry changed; `fold` prints a `kept off:` line
-for each, with the ruling. `mark` holds it again, with `--blocks` or `--after`.
+for each, with the ruling. `mark` holds it again, with `--blocks` or `--after`. A need
+the operator's `unafter:` ruling took off stays off whatever the version before listed,
+until `mark --needs` adds it again. `fold` prints an `added:` line for each need a block
+adds.
 
 `next`, `commission` and the check read whether `design.md` still holds the current
 version's digest. When it does not, they say `design.md changed since v<N> was frozen`,
@@ -531,6 +537,33 @@ do; only the operator takes one off, with `unafter:B<n>=B<m>`. A wait is added o
 while it can still be met: `mark --after` and `fold` both refuse one for a stage that
 left the plan, and one that closes a circle with the waits on record; `fold` also
 refuses one for a stage its own block leaves out, unless that stage is finished.
+
+A stage may also wait for builds of other rounds: `needs = ["<project>/<slug>:B<m>"]`
+in its `[[stage]]`, or `mark ROUND B<n> --needs <project>/<slug>:B<m>`, which anyone
+may do. A need is met once that round records the stage finished. Until then the stage's
+`commission` waits and `next` names the build; `commission` refuses with
+`needs-unfinished`. A later design only adds needs; only the operator takes one off, with
+`unafter:B<n>=<project>/<slug>:B<m>`. A need whose stage left its round's plan, or whose
+round ended without finishing it, never is met.
+
+**The self-start.** With `defaults.start_when_ready` on (off as shipped; a project's own
+table may set it), rounds commissions every stage by itself once every stage in its
+`after` and every build in its `needs` has finished. It looks after each finish, at the
+finished round and at every round with a stage that needs it, and at each pass of the
+notice timer, so a stage a ruling frees starts too. It goes through `commission`'s own
+gates, with the builder `mark --start-builder` named, else the round's lead; writes the
+commission block to `commission.txt` in the build's scratch folder; and tells the round's
+lead once, by comms. Where the lead gave a body with `mark --start-queued --brief FILE`,
+it also writes the builder's brief, `brief-build.md` beside the block (the block, then
+the body), and marks the build step `--queued` with it, so the queue starts the build. A
+refusal at any step is told to the lead once per step and code, and leaves what was done
+standing: a stage commissioned stays commissioned. A stage that waits is left alone and
+nothing is told, except a need that can never be met, told once. A self-start cut off
+after its commission is taken up by a later pass on the machine that made the build: it
+writes the block and brief again, queues the build unless it is marked for the queue
+already, and tells the lead, who hears it once. A build given its worker by hand
+meanwhile is left alone. A design that lists again a need the operator took off does
+not add it back.
 
 A round whose flow does not verify its design builds one stage in a repo: `fold`
 refuses a second stage in one repo, and `commission` refuses a second build in a repo
@@ -1859,6 +1892,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `tiers` | `["fix", "small", "full"]` | the flows from lightest to heaviest; each must be a flow |
 | `models` | `{}` | the model each tier names, per harness or one for all; see below |
 | `defaults.trace` | `false` | run the trace check when a design is frozen |
+| `defaults.start_when_ready` | `false` | commission every stage by itself once what it waits for has finished, and tell the round's lead (see the self-start, under Stages) |
 | `defaults.idle_days` | `14` | days a build's head may go without a commit before the read API's `builds` gives the build as idle |
 | `defaults.batches_at_once` | `1` | how many merge-queue batches a project may run at once by stacking; a whole number of at least 1 |
 | `defaults.ci_server_error_minutes` | `15` | how many minutes a lander reads a candidate's CI again through server errors before it counts one and pauses the queue; a whole number of at least 0, where 0 counts a server error as any other failed read |

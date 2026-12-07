@@ -216,6 +216,14 @@ label = "Most packages in one stage"
 line = "0 is no cap."
 unit = "packages"
 
+[defaults.start_when_ready]
+type = "bool"
+default = false
+doc = "Start every stage by itself once every stage it waits for, and every build of another round it needs, has finished: rounds commissions it, with the builder its lead named ahead (mark --start-builder) or else the round's lead, queues it when the lead gave a brief ahead (mark --start-queued), and tells the round's lead. Read at each finish and each pass of the round notice timer."
+read = "use"
+label = "Start a stage once what it waits for has finished"
+line = "Commissions the stage and tells its lead; queues it when a brief was given ahead."
+
 [defaults.disposable]
 type = "list"
 items = "str"

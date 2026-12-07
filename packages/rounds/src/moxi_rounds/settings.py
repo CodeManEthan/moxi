@@ -176,7 +176,8 @@ def check(settings):
 ROUND_KEYS = ("flow", "dir", "ratify", "trace", "idle_days", "dormant_days",
               "slice_minutes", "sitting_at", "stall_notice_minutes",
               "stage_files",
-              "stage_packages")
+              "stage_packages",
+              "start_when_ready")
 #: The round keys that cap one stage of a design: the files it declares, and its
 #: packages. 0 is no cap.
 STAGE_CAPS = (
