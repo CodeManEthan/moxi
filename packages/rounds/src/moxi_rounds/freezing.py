@@ -100,6 +100,9 @@ from .errors import BadArgument, BadBlock, NoLog, NoRound, Problem, RoundsError,
 #: The step a round's flow must have for its design to be frozen.
 DESIGN = "design"
 
+#: What a `KeptOff` is of when the stage does not need a build of another round again.
+NEEDS = "needs"
+
 #: The states in which a question is still asked, so that its record can change.
 _ASKED = (questions.OPEN, questions.PARKED)
 
@@ -107,9 +110,10 @@ _ASKED = (questions.OPEN, questions.PARKED)
 @dataclass(frozen=True)
 class KeptOff:
     """One stage a block lists that a freezing does not add back: `what` is
-    `state.BLOCKS` (the question `id` does not hold up `stage` again) or `state.AFTER`
-    (the stage `id` does not wait for `stage` again), and `ruling` the id of the
-    ruling that took it off and stands, None when none is found."""
+    `state.BLOCKS` (the question `id` does not hold up `stage` again), `state.AFTER`
+    (the stage `id` does not wait for `stage` again) or `NEEDS` (the stage `id`
+    does not need `stage`, a build of another round, again), and `ruling` the id of
+    the ruling that took it off and stands, None when none is found."""
 
     what: str
     id: str
@@ -398,8 +402,14 @@ def plan(state: states.State, block: design_block.DesignBlock) -> Plan:
             add("after", stage.id, more)
             adds[stage.id] = more
         # A block only adds needs: one it leaves out is taken off by the operator's
-        # ruling alone.
-        needed = [one for one in stage.needs if one not in have.needs]
+        # ruling alone, and one the version before listed that the record no longer
+        # has stays off, as a wait does.
+        had = (stages_before.get(stage.id) or {}).get("needs") or ()
+        lacking = [one for one in stage.needs if one not in have.needs]
+        needed = [one for one in lacking if one not in had]
+        kept_off += [KeptOff(NEEDS, stage.id, one,
+                             _unwaited_by(state, stage.id, one))
+                     for one in lacking if one in had]
         if needed:
             add("needs", stage.id, needed)
         if gone:
@@ -740,6 +750,7 @@ __all__ = [
     "DESIGN",
     "Frozen",
     "KeptOff",
+    "NEEDS",
     "Plan",
     "freeze",
     "mark_problems",

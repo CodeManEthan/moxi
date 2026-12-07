@@ -173,9 +173,11 @@ TYPES = _types(
     # written only when turns found one. `render` is the repo's render settings as they
     # stood then, `{enabled, paths, widths, dark_widths, pages, max_pages,
     # command_set}`, `command_set` saying whether the project gave a render command.
+    # `self_start` is true when the self-start commissioned it, written only then.
     EventType("build.commissioned",
               ("stage", "repo", "branch", "base", "target", "worktree", "scratch",
-               "builder", "record", "host", "build", "brought", "started_in", "render")),
+               "builder", "record", "host", "build", "brought", "started_in", "render",
+               "self_start")),
     # A worker claimed a build: the stage, the build's id (`build`), the `role` it
     # works in, the `harness` and `session` turns found above the command (both None
     # where it found none), the act's id (`act`), the agents gate's answer at the

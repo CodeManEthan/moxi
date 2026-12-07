@@ -29,6 +29,14 @@ never be met (`needs-gone`), once per need.
    own verb with its own sizing and refusals.
 4. The round's lead is told, under the key `("started", round, stage, build)`.
 
+**A start cut off.** The self-start's commission says so in its event (`self_start`),
+and once the steps after it are done, told or refused, it leaves `self-start.done` in
+the build's scratch folder. A later pass takes up each open build of the self-start's on
+this machine that has no such file: it reads the block as the commission printed it and
+does steps 2 to 4 again, queueing only where nothing marked the build for the queue
+since; the lead is told once, as the keys are the same. A build given its worker by hand
+meanwhile is left as it is, and nothing is told.
+
 A refusal at any step is told to the lead once per step and code, under
 `("start-refused", round, stage, step, code)`; what the lead gave ahead stays, and a
 refusal after step 1 leaves the stage commissioned. The code is the refusal's own word
@@ -53,8 +61,9 @@ from pathlib import Path
 
 from moxi import files
 
-from . import (acts, commissioning, ending, flows, folders, leads, needs, places, questions,
-               showing, sizing, stages, step_workers, steps, telling, verdicts, write)
+from . import (acts, briefing, commissioning, ending, flows, folders, leads, needs, places,
+               questions, showing, sizing, stages, step_workers, steps, telling, verdicts,
+               write)
 from . import settings as own
 from . import state as states
 from .errors import (BadArgument, BadBlock, NoLog, NoRound, Refused, RoundsError,
@@ -78,6 +87,8 @@ MARK = "mark"
 #: The files written into the build's scratch folder.
 BLOCK_FILE = "commission.txt"
 BRIEF_FILE = "brief-build.md"
+#: The file left in the build's scratch folder once the steps after the commission end.
+DONE_FILE = "self-start.done"
 
 #: What a start came to, in `Start.outcome`.
 QUEUED = "queued"
@@ -271,9 +282,12 @@ def after_finish(name: str, stage: str, *, by: str, settings=None, comms=telling
     is comms' teller (`telling.LOAD` loads it, None sends nothing), `env` the
     environment for paths, `say` a callback given each line, and `reader` answers how
     a need reads (`needs.read` when left out)."""
-    need = f"{name}:{stage}"
+    # A need names the project by its key in any case, as the round's name may.
+    need = f"{name}:{stage}".casefold()
     names = [one for one in _rounds(settings=settings)
-             if one[0] == name or any(need in other.needs for other in one[1].state.stages)]
+             if one[0] == name or any(need == written.casefold()
+                                      for other in one[1].state.stages
+                                      for written in other.needs)]
     return _run(names, by=by, settings=settings, comms=comms, env=env, say=say,
                 reader=reader)
 
@@ -309,14 +323,20 @@ def _run(rounds: Iterable[tuple[str, showing.Shown]], *, by: str, settings, comm
         lead = leads.of(state, shown.project_lead)
         lead_name = None if lead is None else str(lead["name"])
         for stage in stages.in_plan(state):
-            if stage.round is not None or stages.build_of(state, stage.id) is not None:
+            if stage.round is not None:
+                continue
+            ctx = _Context(name=name, stage=stage.id, lead=lead_name, by=by,
+                           settings=settings, api=api, env=env, say=say)
+            built = stages.build_of(state, stage.id)
+            if built is not None:
+                cut_off = _cut_off(state, stage.id) if built == stages.BUILDING else None
+                if cut_off is not None:
+                    done.append(_resume(ctx, state, cut_off))
                 continue
             step = steps.one(state, steps.COMMISSION, stage.id, name=name,
                              register=shown.register)
             if step is None:
                 continue
-            ctx = _Context(name=name, stage=stage.id, lead=lead_name, by=by,
-                           settings=settings, api=api, env=env, say=say)
             if step.state == steps.READY:
                 done.append(_start(ctx, given(state, stage.id)))
             elif step.state == steps.WAITING:
@@ -362,7 +382,7 @@ def _start(ctx: _Context, ahead: Given | None) -> Start:
     try:
         made = commissioning.commission(ctx.name, ctx.stage, builder=builder, by=ctx.by,
                                         settings=ctx.settings, env=ctx.env,
-                                        caller_=acts.NO_SESSION)
+                                        caller_=acts.NO_SESSION, self_start=True)
     except UnfencedTest:
         raise
     except Refused as exc:
@@ -373,56 +393,116 @@ def _start(ctx: _Context, ahead: Given | None) -> Start:
         return _refused(ctx, COMMISSION, None, [one.reason for one in exc.unmet])
     except RoundsError as exc:
         return _refused(ctx, COMMISSION, None, [exc.reason])
-    block_file = made.scratch / BLOCK_FILE
     lines = list(made.block.lines) if made.block is not None else []
+    return _ended(_carry(ctx, ahead, build=made.build, scratch=made.scratch, lines=lines,
+                         marked=False), made.scratch)
+
+
+def _cut_off(state: states.State, stage_id: str) -> dict | None:
+    """The open build's commission when the self-start made it here and the steps after
+    it never ended: no `DONE_FILE` in its scratch folder, which is still there."""
+    found = None
+    for event in state.history:
+        if event.get("type") == "build.commissioned" and event.get("stage") == stage_id:
+            found = event
+    if found is None or found.get("self_start") is not True \
+            or not places.made_here(found, unrecorded_is_here=False):
+        return None
+    scratch = Path(places.expand_home(found["scratch"]))
+    if not scratch.is_dir() or (scratch / DONE_FILE).exists():
+        return None
+    return found
+
+
+def _resume(ctx: _Context, state: states.State, commissioned: dict) -> Start:
+    """Do again the steps after a self-start's commission that were cut off."""
+    scratch = Path(places.expand_home(commissioned["scratch"]))
+    build = commissioned.get("build")
+    try:
+        lines = briefing.block_lines(ctx.name, ctx.stage, settings=ctx.settings)
+    except UnfencedTest:
+        raise
+    except RoundsError as exc:
+        return _ended(_refused(ctx, BRIEF, "block-unread", [exc.reason], build=build),
+                      scratch)
+    marks = [event for event in state.history
+             if event.get("type") == step_workers.EVENT and event.get("stage") == ctx.stage
+             and event.get("step") == steps.BUILD and event["n"] > commissioned["n"]]
+    if marks and not marks[-1].get("queued"):
+        # Someone gave the build its worker by hand since: it is theirs now.
+        return _ended(Start(ctx.name, ctx.stage, TAKEN,
+                            f"{ctx.name} {ctx.stage} was given its builder meanwhile",
+                            lead=ctx.lead, build=build), scratch)
+    return _ended(_carry(ctx, given(state, ctx.stage), build=build, scratch=scratch,
+                         lines=lines, marked=bool(marks)), scratch)
+
+
+def _ended(start: Start, scratch: Path) -> Start:
+    """Leave `DONE_FILE` in the build's scratch folder: the steps after the commission
+    ended, so no later pass takes them up. A file that can't be written leaves them to
+    the next pass, whose tells comms sends no second time."""
+    try:
+        _write(scratch / DONE_FILE, f"{start.outcome}\n")
+    except OSError:
+        pass
+    return start
+
+
+def _carry(ctx: _Context, ahead: Given | None, *, build: str, scratch: Path,
+           lines: list[str], marked: bool) -> Start:
+    """Steps 2 to 4 for the build `build`: write its block and brief into `scratch`,
+    queue it where a body was given ahead unless it is `marked` for the queue already,
+    and tell the lead."""
+    block_file = scratch / BLOCK_FILE
     try:
         _write(block_file, "\n".join(lines) + "\n")
     except OSError as exc:
         return _refused(ctx, BRIEF, "block-unwritten",
                         [f"the commission block can't be written to {block_file}: "
-                         f"{exc.strerror or exc}"], build=made.build)
+                         f"{exc.strerror or exc}"], build=build)
     if ahead is None or not ahead.is_queued:
         line = (f"{ctx.name} {ctx.stage} is commissioned and ready to start: its "
                 f"commission block is in {block_file}; start its builder, or queue it "
                 f"with mark --step build --queued --brief")
-        _tell(ctx, (STARTED, ctx.name, ctx.stage, made.build), line)
-        return Start(ctx.name, ctx.stage, READY, line, lead=ctx.lead, build=made.build,
+        _tell(ctx, (STARTED, ctx.name, ctx.stage, build), line)
+        return Start(ctx.name, ctx.stage, READY, line, lead=ctx.lead, build=build,
                      block=block_file)
-    body_file = _stored(ahead.brief, made, ctx)
+    body_file = _stored(ahead.brief, ctx)
     try:
         body = body_file.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError) as exc:
         said = exc.strerror if isinstance(exc, OSError) else "it is not UTF-8 text"
         return _refused(ctx, BRIEF, "body-gone",
                         [f"the brief's body {body_file} can't be read: {said or exc}"],
-                        build=made.build)
-    brief_file = made.scratch / BRIEF_FILE
+                        build=build)
+    brief_file = scratch / BRIEF_FILE
     try:
         _write(brief_file, "\n".join(lines) + "\n\n" + body)
     except OSError as exc:
         return _refused(ctx, BRIEF, "brief-unwritten",
                         [f"the brief can't be written to {brief_file}: "
-                         f"{exc.strerror or exc}"], build=made.build)
+                         f"{exc.strerror or exc}"], build=build)
     try:
-        step_workers.mark(ctx.name, steps.BUILD, stage=ctx.stage, queued=True,
-                          brief=brief_file, harness=ahead.harness, by=ctx.by,
-                          settings=ctx.settings)
+        if not marked:
+            step_workers.mark(ctx.name, steps.BUILD, stage=ctx.stage, queued=True,
+                              brief=brief_file, harness=ahead.harness, by=ctx.by,
+                              settings=ctx.settings)
     except UnfencedTest:
         raise
     except Refused as exc:
         return _refused(ctx, MARK, None, [one.reason for one in exc.unmet],
-                        build=made.build)
+                        build=build)
     except BadBlock as exc:
-        return _refused(ctx, MARK, None, [exc.reason], build=made.build)
+        return _refused(ctx, MARK, None, [exc.reason], build=build)
     except RoundsError as exc:
-        return _refused(ctx, MARK, None, [exc.reason], build=made.build)
+        return _refused(ctx, MARK, None, [exc.reason], build=build)
     line = f"{ctx.name} {ctx.stage} is commissioned and queued: brief {brief_file}"
-    _tell(ctx, (STARTED, ctx.name, ctx.stage, made.build), line)
-    return Start(ctx.name, ctx.stage, QUEUED, line, lead=ctx.lead, build=made.build,
+    _tell(ctx, (STARTED, ctx.name, ctx.stage, build), line)
+    return Start(ctx.name, ctx.stage, QUEUED, line, lead=ctx.lead, build=build,
                  block=block_file, brief=brief_file)
 
 
-def _stored(recorded: str, made: commissioning.Commissioned, ctx: _Context) -> Path:
+def _stored(recorded: str, ctx: _Context) -> Path:
     """The body file as the log names it: from the round's folder when relative."""
     path = Path(places.expand_home(recorded))
     if path.is_absolute():
@@ -484,6 +564,6 @@ def _tell(ctx: _Context, key: tuple[str, ...], text: str) -> None:
 
 
 __all__ = ["EVENT", "SETTING", "STARTED", "REFUSED", "NEEDS_GONE", "COMMISSION", "BRIEF",
-           "MARK", "BLOCK_FILE", "BRIEF_FILE", "QUEUED", "READY", "TAKEN", "NOT_STARTED",
+           "MARK", "BLOCK_FILE", "BRIEF_FILE", "DONE_FILE", "QUEUED", "READY", "TAKEN", "NOT_STARTED",
            "GONE", "Given", "SetStart", "Start", "given", "set_start", "is_on",
            "start_ready", "after_finish", "code_of"]

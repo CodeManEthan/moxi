@@ -293,6 +293,105 @@ def test_a_stage_commissioned_by_hand_meanwhile_tells_nothing(planned, comms,
     assert comms.told == {}
 
 
+class Killed(BaseException):
+    """The process ended there."""
+
+
+def kill_once(monkeypatch, module, attr):
+    """The first call of `module.attr` ends the process; later ones run."""
+    real = getattr(module, attr)
+    calls = []
+
+    def once(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise Killed
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, attr, once)
+
+
+def test_a_start_cut_off_after_its_commission_is_told_by_the_next_pass(
+        planned, comms, monkeypatch):
+    own_dir = planned()
+    finished(own_dir)
+    kill_once(monkeypatch, starting, "_write")
+    with pytest.raises(Killed):
+        start(comms)
+    [made] = events(own_dir, "build.commissioned")
+    assert made["self_start"] is True and comms.told == {}
+
+    [done] = starting.start_ready(by="timer", comms=comms)
+
+    block = Path(places_expand(made["scratch"])) / starting.BLOCK_FILE
+    assert (done.outcome, done.build, done.block) == (starting.READY, made["build"], block)
+    assert block.read_text(encoding="utf-8").startswith(f"round {ROUND}   stage B2")
+    assert list(comms.told) == [(starting.STARTED, ROUND, "B2", made["build"])]
+    assert starting.start_ready(by="timer", comms=comms) == []
+    assert len(comms.calls) == 1
+
+
+def test_a_queued_start_cut_off_at_its_tell_is_told_and_not_queued_twice(
+        planned, comms, tmp_path, monkeypatch):
+    own_dir = planned()
+    starting.set_start(ROUND, "B2", queued=True, brief=body_file(tmp_path), by=LEAD)
+    finished(own_dir)
+    kill_once(monkeypatch, starting, "_tell")
+    with pytest.raises(Killed):
+        start(comms)
+    assert len(events(own_dir, step_workers.EVENT)) == 1
+
+    [done] = starting.start_ready(by="timer", comms=comms)
+
+    assert done.outcome == starting.QUEUED
+    assert len(events(own_dir, step_workers.EVENT)) == 1
+    [key] = comms.told
+    assert comms.told[key].text == f"{ROUND} B2 is commissioned and queued: brief {done.brief}"
+    assert starting.start_ready(by="timer", comms=comms) == []
+
+
+def test_a_queued_start_cut_off_before_its_mark_is_queued_by_the_next_pass(
+        planned, comms, tmp_path, monkeypatch):
+    own_dir = planned()
+    starting.set_start(ROUND, "B2", queued=True, brief=body_file(tmp_path), by=LEAD)
+    finished(own_dir)
+    kill_once(monkeypatch, step_workers, "mark")
+    with pytest.raises(Killed):
+        start(comms)
+    assert not events(own_dir, step_workers.EVENT)
+
+    [done] = starting.start_ready(by="timer", comms=comms)
+
+    assert done.outcome == starting.QUEUED
+    [marked] = events(own_dir, step_workers.EVENT)
+    assert marked["queued"] is True and Path(places_expand(marked["brief"])) == done.brief
+
+
+def test_a_start_cut_off_whose_build_was_given_a_worker_by_hand_tells_nothing(
+        planned, comms, monkeypatch):
+    own_dir = planned()
+    finished(own_dir)
+    kill_once(monkeypatch, starting, "_write")
+    with pytest.raises(Killed):
+        start(comms)
+    step_workers.mark(ROUND, "build", stage="B2", worker="by-hand", by=LEAD)
+
+    [done] = starting.start_ready(by="timer", comms=comms)
+
+    assert done.outcome == starting.TAKEN and comms.told == {}
+    assert starting.start_ready(by="timer", comms=comms) == []
+
+
+def test_a_build_commissioned_by_hand_is_never_taken_up(planned, comms):
+    own_dir = planned()
+    finished(own_dir)
+    commissioning.commission(ROUND, "B2", builder="by-hand", by="planner")
+
+    assert starting.start_ready(by="timer", comms=comms) == []
+    assert "self_start" not in events(own_dir, "build.commissioned")[0]
+    assert comms.told == {}
+
+
 def test_the_timer_pass_starts_a_stage_a_ruling_freed(planned, comms):
     own_dir = planned(question=True)
     finished(own_dir)
@@ -445,6 +544,19 @@ def test_the_finish_of_the_build_a_stage_needs_starts_it(planned, comms, tmp_pat
     assert [one["stage"] for one in events(own_dir, "build.commissioned")] == ["B1", "B2"]
 
 
+def test_a_need_written_in_another_case_is_started_by_that_finish(planned, comms,
+                                                                    tmp_path):
+    own_dir = planned(b2_after=(), b2_needs=("PROJ-A/b-round:B1",))
+    opening.open_round(OTHER, description="another round", by="planner", flow="fix")
+    commissioning.commission(ROUND, "B1", builder="coder", by="planner")
+    finished(round_dir(tmp_path, OTHER))
+
+    [done] = starting.after_finish(OTHER, "B1", by="finisher", comms=comms)
+
+    assert (done.name, done.stage, done.outcome) == (ROUND, "B2", starting.READY)
+    assert [one["stage"] for one in events(own_dir, "build.commissioned")] == ["B1", "B2"]
+
+
 def test_a_need_whose_stage_left_its_plan_tells_the_lead_once(planned, comms, tmp_path):
     own_dir = planned(b2_after=(), b2_needs=(f"{OTHER}:B1",))
     commissioning.commission(ROUND, "B1", builder="coder", by="planner")
@@ -503,6 +615,25 @@ def test_the_design_block_declares_needs_and_a_later_block_only_adds(planned, tm
     freezing.freeze(ROUND, by="scout")
 
     assert folded(own_dir).stages[1].needs == (f"{OTHER}:B1", f"{OTHER}:B2")
+
+
+def test_a_need_the_operator_took_off_stays_off_when_a_later_block_still_lists_it(
+        planned, capsys):
+    own_dir = planned(b2_needs=(f"{OTHER}:B1",))
+    unneeded = ruling.rule(ROUND, item=f"unafter:B2={OTHER}:B1", record=PTR,
+                           by="planner")
+    assert folded(own_dir).stages[1].needs == ()
+
+    (own_dir / "design.md").write_text(
+        "# A design\n\n```toml rounds\n" + stage_rows(b2_needs=(f"{OTHER}:B1",))
+        + "\n# edited\n```\n", encoding="utf-8")
+    capsys.readouterr()
+    assert main(["fold", ROUND, "--as", "scout"]) == 0
+
+    assert folded(own_dir).stages[1].needs == ()
+    out = capsys.readouterr().out
+    assert f"kept off: B2 still does not need {OTHER}:B1: {unneeded.id} took it off" in out
+    assert "a need kept off is held again by mark --needs" in out
 
 
 def test_a_need_reads_from_the_other_rounds_log(planned, tmp_path):

@@ -555,7 +555,12 @@ it also writes the builder's brief, `brief-build.md` beside the block (the block
 the body), and marks the build step `--queued` with it, so the queue starts the build. A
 refusal at any step is told to the lead once per step and code, and leaves what was done
 standing: a stage commissioned stays commissioned. A stage that waits is left alone and
-nothing is told, except a need that can never be met, told once.
+nothing is told, except a need that can never be met, told once. A self-start cut off
+after its commission is taken up by a later pass on the machine that made the build: it
+writes the block and brief again, queues the build unless it is marked for the queue
+already, and tells the lead, who hears it once. A build given its worker by hand
+meanwhile is left alone. A design that lists again a need the operator took off does
+not add it back.
 
 A round whose flow does not verify its design builds one stage in a repo: `fold`
 refuses a second stage in one repo, and `commission` refuses a second build in a repo
