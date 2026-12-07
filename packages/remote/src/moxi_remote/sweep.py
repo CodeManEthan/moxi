@@ -87,11 +87,19 @@ def targets(names: Sequence[str], env: Mapping[str, str] | None = None) -> list:
         record = machines.machines(env)
     except config.ConfigError as exc:
         raise _refusal(exc, "machines config") from None
+    held = set(roles(env))
+    return [machine for machine in record if machine.by_ssh and held & set(machine.roles)]
+
+
+def roles(env: Mapping[str, str] | None = None) -> tuple[str, ...]:
+    """`sweep.roles`: the roles whose machines a sweep with no name reaches.
+
+    Raises `run.RemoteError` for a remote config that can't be read.
+    """
     try:
-        roles = set(settings.sweep_roles(env))
+        return settings.sweep_roles(env)
     except config.ConfigError as exc:
         raise _refusal(exc, "remote config") from None
-    return [machine for machine in record if machine.by_ssh and roles & set(machine.roles)]
 
 
 def parse(stdout: bytes) -> tuple[Child, ...]:

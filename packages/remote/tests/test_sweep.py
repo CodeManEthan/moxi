@@ -119,12 +119,27 @@ def test_a_bare_sweep_reaches_the_machines_holding_a_role_of_sweep_roles(tmp_pat
     write("remote", remote_table(work_dirs, "roles = []\n"))
     assert sweep.targets([]) == []
     assert cli.main(["sweep"]) == 0
-    err = capsys.readouterr().err
-    assert "no machine reached by ssh holds a role of sweep.roles" in err
-    # machines' --role replaces the list, so the fix keeps the roles a machine holds.
-    fix = err.split("fix: ", 1)[1]
-    assert "moxi machines show NAME" in fix
-    assert "--role ROLE for each one it holds and --role test" in fix
+    note, fix = capsys.readouterr().err.split("  fix: ", 1)
+    assert note == "moxi remote sweep: no machine reached by ssh holds a role of " \
+                   "sweep.roles, which is empty\n"
+    assert fix == "name the machines, or give sweep.roles a role: " \
+                  "moxi config set remote sweep.roles --add test\n"
+
+
+def test_the_no_role_fix_names_the_roles_of_sweep_roles(tmp_path, capsys):
+    write("machines", machine_table(tmp_path, "tester", roles=["test"]))
+    for roles, named, add, which in ((["ci"], "(ci)", "--role ci", "add ci"),
+                                     (["ci", "nightly"], "(ci, nightly)", "--role ci",
+                                      "add one of ci, nightly")):
+        write("remote", remote_table({}, f"roles = {json.dumps(roles)}\n"))
+        assert cli.main(["sweep"]) == 0
+        note, fix = capsys.readouterr().err.split("  fix: ", 1)
+        assert note.endswith(f"holds a role of sweep.roles {named}\n")
+        assert fix.startswith(f"name the machines, or {which} to one's roles")
+        # machines' --role replaces the list, so the fix keeps the roles a machine holds.
+        assert "moxi machines show NAME" in fix
+        assert fix.endswith(f"--role ROLE for each one it holds and {add}\n")
+        assert "--role test" not in fix
 
 
 def test_named_machines_are_swept_whatever_their_roles(tmp_path):

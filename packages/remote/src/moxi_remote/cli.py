@@ -70,20 +70,34 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     return parser
 
 
+def _no_role(prog: str, roles: tuple[str, ...]) -> tuple[str, str]:
+    """The note and fix for a bare sweep that reaches no machine, naming sweep.roles."""
+    if not roles:
+        return (f"{prog} sweep: no machine reached by ssh holds a role of sweep.roles, "
+                "which is empty",
+                "name the machines, or give sweep.roles a role: "
+                "moxi config set remote sweep.roles --add test")
+    which = roles[0] if len(roles) == 1 else "one of " + ", ".join(roles)
+    return (f"{prog} sweep: no machine reached by ssh holds a role of sweep.roles "
+            f"({', '.join(roles)})",
+            f"name the machines, or add {which} to one's roles: --role replaces the list, "
+            "so read them with moxi machines show NAME, then moxi machines set NAME "
+            f"--role ROLE for each one it holds and --role {roles[0]}")
+
+
 def _sweep(prog: str, names: list[str], *, dry_run: bool) -> int:
     try:
         machines = sweep.targets(names)
+        roles = sweep.roles() if not machines else ()
     except run.RemoteError as exc:
         print(f"{prog} sweep: {exc.reason}", file=sys.stderr)
         if exc.fix:
             print(f"  fix: {exc.fix}", file=sys.stderr)
         return codes.ERROR
     if not machines:
-        print(f"{prog} sweep: no machine reached by ssh holds a role of sweep.roles",
-              file=sys.stderr)
-        print("  fix: name the machines, or add test to one's roles: --role replaces the list, "
-              "so read them with moxi machines show NAME, then moxi machines set NAME "
-              "--role ROLE for each one it holds and --role test", file=sys.stderr)
+        note, fix = _no_role(prog, roles)
+        print(note, file=sys.stderr)
+        print(f"  fix: {fix}", file=sys.stderr)
         return codes.OK
     results = []
     for machine in machines:
