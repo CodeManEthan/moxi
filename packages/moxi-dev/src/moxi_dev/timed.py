@@ -91,9 +91,9 @@ from moxi import config, proc
 
 from . import check, scope, temp, timed_record
 from .durations import fcntl, msvcrt
-from .testing import (DURATIONS_ENV, FINDING_ENV, IDLE_ENV, TIERS_ENV, TIMED_ENV,
-                      TIMED_JOB_ENV, TIMED_LOCK_FD_ENV, TIMED_LOCK_TOKEN_ENV,
-                      TIMED_SLACK_ENV)
+from .kit_names import (DURATIONS_ENV, FINDING_ENV, IDLE_ENV, TIERS_ENV, TIMED_ENV,
+                        TIMED_JOB_ENV, TIMED_LOCK_FD_ENV, TIMED_LOCK_TOKEN_ENV,
+                        TIMED_SLACK_ENV)
 
 ENV_DIR = Path(".moxi-dev") / f"timed-env-{check.PYTHON}"
 RUN_DIR = Path(".moxi-dev") / "timed-run"

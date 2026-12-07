@@ -110,7 +110,7 @@ from moxi.modules import KNOWN, _check, _relative, _TooNew
 # The test kit's prefix is also the prefix of the variables the contributors' package
 # reads, having no announcement to declare them in: the test tiers' and the check's own
 # (`MOXI_TEST_LIVE`, `MOXI_TEST_WORKERS`).
-from moxi_dev.testing import RUN_INPUT_ATTR, TEST_PREFIX_ENV, is_kept_moxi_name
+from moxi_dev.kit_names import RUN_INPUT_ATTR, TEST_PREFIX_ENV, is_kept_moxi_name
 
 #: The distribution and import name of the core.
 CORE = names.HARNESS

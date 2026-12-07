@@ -285,10 +285,10 @@ from moxi.paths import REAL_PLACES_ENV, publish_real_places
 
 from . import (durations, lint, machine_text, naming, passes, pronouns, refs, release,
                rename, ruff_check, scope, stamp, tags, temp)
+from .kit_names import (CHANGED_ENV, DURATIONS_ENV, FINDING_ENV, FINDING_NAME,
+                        LEAVE_OUT_ENV, PARENT_PID_ENV, SELECTION_ENV, STACKS_AT_ENV,
+                        STACKS_ENV, TIERS_ENV, TIMED_ENV)
 from .scope import CORE_SCOPE_ENV, SCOPE_ENV, WORKERS_ENV
-from .testing import (CHANGED_ENV, DURATIONS_ENV, FINDING_ENV, FINDING_NAME,
-                      LEAVE_OUT_ENV, PARENT_PID_ENV, SELECTION_ENV, STACKS_AT_ENV,
-                      STACKS_ENV, TIERS_ENV, TIMED_ENV)
 
 PYTHON = "3.12"
 ENV_DIR = Path(".moxi-dev") / f"env-{PYTHON}"
