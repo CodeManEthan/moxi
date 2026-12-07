@@ -9,6 +9,13 @@
   commit, on a stage that names pages). The board gains its column, `skip:render:B<n>`
   skips it for one stage, and a flow may list it with its own `by` and tiers. A config
   flow's own step named `render` is now refused.
+- `ci.reach`'s command takes a word `{ignore}`, which becomes `--ignore PATH` for each
+  bookkeeping path of the member the lander ranks, or nothing when there is none; the
+  config check refuses it inside a longer word. A member that only bumped versions in
+  a `version_only` lockfile no longer reaches, and is no longer named for, every
+  failure. A reach that exits non-zero with paths passed runs once more without them.
+  Each member's evidence record names its `ignored` paths, and a recorded rank is
+  reused only while those equal the paths the member would be handed now.
 - The notice timer's switch, `notices.timer`, is off by default, as the core asks of
   every timer switch; at `true` it failed `moxi doctor` and the core read it as off. The
   15-minute pass that retries notices and finds stalled rounds runs once you set

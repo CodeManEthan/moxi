@@ -464,3 +464,43 @@ needs = "comms"
 label = "Also tell of a queue stop"
 line = "Comms names told beside the queue owner when the queue stops."
 group = "Queue"
+
+[memory.job_max_mib]
+type = "int"
+default = 0
+doc = "The MemoryMax, in MiB, of the job scope each queued run starts in: past it the kernel ends the scope's largest process, usually a test the agent runs, sometimes its harness. Read only while memory.job_swap_mib is above 0; 0 sets no MemoryMax, which memory_cap.required refuses. With it set, the memory gate counts a queued launch at this figure."
+read = "use"
+label = "Queued run's cap"
+line = "In MiB; 0 sets no MemoryMax."
+group = "Memory caps"
+unit = "MiB"
+
+[memory.job_swap_mib]
+type = "int"
+default = 0
+doc = "The MemorySwapMax, in MiB, of the job scope each queued run starts in, bound to its waiter, in moxi-jobs.slice; above 0 turns the queue's job scopes on, 0 starts each run as before."
+read = "use"
+label = "Queued run's swap"
+line = "In MiB; 0 starts queued runs in no job scope."
+group = "Memory caps"
+unit = "MiB"
+
+[memory.session_max_mib]
+type = "int"
+default = 0
+doc = "The MemoryMax, in MiB, of the job scope each headless or terminal launch outside the queue starts in: past it the kernel ends the scope's largest process. Read only while memory.session_swap_mib is above 0; 0 sets no MemoryMax, which memory_cap.required refuses."
+read = "use"
+label = "Session's cap"
+line = "In MiB; 0 sets no MemoryMax."
+group = "Memory caps"
+unit = "MiB"
+
+[memory.session_swap_mib]
+type = "int"
+default = 0
+doc = "The MemorySwapMax, in MiB, of the job scope each headless or terminal launch outside the queue starts in, in moxi-sessions.slice; above 0 turns session job scopes on, 0 starts each launch as before."
+read = "use"
+label = "Session's swap"
+line = "In MiB; 0 starts sessions in no job scope."
+group = "Memory caps"
+unit = "MiB"

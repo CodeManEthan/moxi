@@ -1439,7 +1439,8 @@ candidate's run never meets the check `main` waits for. `reach`, when set, is th
 same scope: the command whose packages are what a candidate's run checks, which the
 lander reads to rank a red batch's members. For moxi it
 is the pick command `queue.yml` already runs, `moxi-dev check --pick
---with-dependents --base {base}`. The carry does not read it. The project reads it with a
+--with-dependents --base {base}`, with `{ignore}` after it once `moxi-dev check --pick`
+takes `--ignore`. The carry does not read it. The project reads it with a
 second entry, whose `stands_for` says that the scoped jobs' failures are compared with
 the full run's `linux` job, the package jobs by a matrix pattern:
 
@@ -1479,7 +1480,17 @@ list and tells the director once. `moxi rounds queue --repo KEY` prints that lis
 days with no new excuse take a test off it.
 
 For two or more members, the lander ranks test failures against each member's exact
-changed paths and the units its recorded `ci.reach` reached. A unique rank pulls that
+changed paths and the units its recorded `ci.reach` reached. Each member is reached at
+its tip with `{base}` its merge-base with the batch's base, and a word `{ignore}` in the
+command becomes `--ignore PATH` for each of the member's bookkeeping paths (see the
+`bookkeeping` table), so a member that only bumped versions in a lockfile named in
+`version_only`, or touched an allow file, reaches no unit; a member whose only change is
+a bookkeeping file a test reads, such as a README, is then not named, and the builds that
+follow find it. The member's record names the paths as `ignored`. A reach that exits
+non-zero with paths passed runs once more without them, as a command from before
+`--ignore` refuses it, and records `ignored` empty. A recorded rank is reused only while
+each member's recorded `ignored` equals the paths it would be handed now; a member whose
+record differs, or has none, is reached again. A unique rank pulls that
 member out: the rest are built together first, then the likely cause is built alone.
 If no failure names one member, or several members may be responsible, the batch is
 halved: two groups, side by side, their sizes differing by at most one. With no member
@@ -2114,7 +2125,9 @@ A build's own `ci.local` run leaves `{base}` as written.
 `reach`, left out by default, is the command that names the packages a change reaches,
 which the lander reads to rank the members of a red batch (see The merge queue). It is `{ command, timeout_s }`, shaped as `local` is: `command` is one string,
 split with no shell, and `{base}` in it is filled with an ancestor of the commit the
-command runs at; `timeout_s` bounds the run and defaults to 300 seconds. The command
+command runs at. A word that is exactly `{ignore}` becomes `--ignore PATH` for each
+bookkeeping path of the change, or nothing when there is none; the config check refuses
+`{ignore}` inside a longer word. `timeout_s` bounds the run and defaults to 300 seconds. The command
 prints one JSON object whose `packages` is a list of strings. That list holds every
 unit whose own checks the change could alter, dependents included, and a change to a
 file every unit's checks read names every unit. A path no unit's checks read may name
