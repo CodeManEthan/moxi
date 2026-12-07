@@ -330,8 +330,8 @@ retired = "the launcher no longer compacts at a context mark; remove limit_at (t
 [stop_at]
 type = "string"
 default = ""
-requires = ["usage", "turns", "slots"]
-doc = "The context mark past which the session may only wrap up (commit, write its handoff, use comms, relaunch itself): a multiple <k>x past warn_at, such as 2.5x; only on a launch that relaunches itself and warns at a mark. Unset, no stop."
+requires = ["usage", "turns"]
+doc = "The context mark past which the session may only wrap up (commit, write its handoff, use comms, relaunch itself): a multiple <k>x past warn_at, such as 2.5x; only on a launch that relaunches itself and warns at a mark. A queued run's stop is the queue's own, whose way out is the queue's next run. Unset, no stop."
 fork = "drop"
 group = "lifecycle"
 sub = "Context"
