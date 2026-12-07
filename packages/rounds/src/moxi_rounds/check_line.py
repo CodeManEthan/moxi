@@ -5,7 +5,9 @@ must wait takes a ticket in the line (`take`), a file `<n>.json` in
 `STATE/rounds/locks/check.line/` (`line_dir`), `n` one above the highest there and
 zero-padded to twelve digits, holding the waiting process's `pid` and `created` (its
 start time, so a pid given to another process since never matches), its `round`,
-`stage`, `step` and `repo`, and `since`, when it was taken. Every change to the line is
+`stage`, `step` and `repo`, the run's `memory_mib` and `workers` (how many test workers it
+uses) when it declares them, and `since`, when it was taken. No figure of the line admits
+a run on its `workers`. Every change to the line is
 made under `check.line.lock` beside it, held only while files are listed, written or
 removed.
 
@@ -57,8 +59,8 @@ keeps the last good figures, says so once, and says once when they read again
 (`FiguresSaid`); neither line touches its stall clock.
 
 The run that holds a place writes its holder record (`write_holder`): the ticket's
-fields less `since`, `check_lock` (which place), its `memory_mib` when declared, the
-run's `run_tag`, `expect_mib` when its repo and step have enough peaks (below), then
+fields less `since`, `check_lock` (which place), its `memory_mib` and `workers` when
+declared, the run's `run_tag`, `expect_mib` when its repo and step have enough peaks (below), then
 `since`, the time it took the place; it adds `output` (the run's output file) and `cwd`
 (the working directory it starts in) through `update_holder`, and `run_pid` and
 `run_started` once its command has started (`name_first`), and removes the record when
@@ -163,6 +165,10 @@ PACKAGE_PEAKS_FILE = "check.package-peaks.json"
 #: Held around every change to a holder record this process makes, so a sampler's
 #: write and the run's own never drop each other's fields.
 _HOLDER_LOCK = threading.Lock()
+#: The clock and the sleep this module's waiting and retry loops use. A test that fakes
+#: them patches these, never the `time` module every thread in the process shares.
+_monotonic = time.monotonic
+_sleep = time.sleep
 
 
 def order(ticket: Ticket) -> tuple[int, int, int, int]:
@@ -404,15 +410,15 @@ def lane_owners(lock_path: Path) -> dict[str, dict]:
 
 def _retry_change(change: Callable[[], None]) -> bool:
     """Run a replace or rename Windows may briefly refuse. Whether it succeeded."""
-    deadline = time.monotonic() + REMOVE_RETRY_S
+    deadline = _monotonic() + REMOVE_RETRY_S
     while True:
         try:
             change()
             return True
         except PermissionError:
-            if time.monotonic() >= deadline:
+            if _monotonic() >= deadline:
                 return False
-            time.sleep(files.POLL)
+            _sleep(files.POLL)
         except OSError:
             return False
 
@@ -568,7 +574,7 @@ def remove(path: Path) -> bool:
     """Remove a ticket or the holder record; whether it is gone. One already gone is no
     matter. A removal refused (Windows refuses one while another process has the file
     open) is tried again for `REMOVE_RETRY_S`, then left where it is: it never raises."""
-    deadline = time.monotonic() + REMOVE_RETRY_S
+    deadline = _monotonic() + REMOVE_RETRY_S
     while True:
         try:
             path.unlink()
@@ -576,9 +582,9 @@ def remove(path: Path) -> bool:
         except FileNotFoundError:
             return True
         except PermissionError:
-            if time.monotonic() >= deadline:
+            if _monotonic() >= deadline:
                 return False
-            time.sleep(files.POLL)
+            _sleep(files.POLL)
         except OSError:
             return False
 
@@ -1218,8 +1224,8 @@ def decide(own_mib: int | None, held: list[Held], free: list[int], *, at_once: i
 @dataclass(frozen=True)
 class Taken:
     """A place a run holds: its number `k` of `at_once`, its lock file `path`, the run's
-    `tag`, how it was taken (`decision`), and the check lock's figures it was taken by
-    (`limits`)."""
+    `tag`, how it was taken (`decision`), the check lock's figures it was taken by
+    (`limits`), and the test workers the run declares (`workers`, None for none)."""
 
     k: int
     at_once: int
@@ -1227,6 +1233,7 @@ class Taken:
     tag: str
     decision: Decision
     limits: Limits
+    workers: int | None = None
 
     @property
     def beside(self) -> bool:
@@ -1440,13 +1447,13 @@ def _refusal(lock_path: Path, decision: Decision | None, waiting: int, at_once: 
 
 
 def _timeout_words(lock_path: Path, decision: Decision | None, waiting: int,
-                   at_once: int, stall_s: float) -> str:
+                   at_once: int, stall_s: float, *, word: str = "stalled for") -> str:
     """Why a wait ended at its time limit, naming the lock or memory it waited for."""
     if decision is None or decision.reason == "held":
         words = _held_words(lock_path, at_once, waiting)
-        return f"check line stalled for {stall_s:g} s while {words}"
+        return f"check line {word} {stall_s:g} s while {words}"
     words = _why_words(decision, at_once=at_once)
-    return f"check line stalled for {stall_s:g} s: {words}"
+    return f"check line {word} {stall_s:g} s: {words}"
 
 
 def _shared_state(lock_path: Path, live_tickets: frozenset[int], at_once: int) -> tuple:
@@ -1464,22 +1471,22 @@ def _shared_state(lock_path: Path, live_tickets: frozenset[int], at_once: int) -
 
 @contextmanager
 def coordinated_place(lock_path: Path, own: Path, fields: Mapping, *,
-                      memory_mib: int | None = None, at_once: int = 1,
+                      memory_mib: int | None = None, workers: int | None = None,
+                      at_once: int = 1,
                       need_mib: int = 0, reserve_growth: bool = False,
                       limits: Callable[[], Limits] | None = None,
                       available: Callable[[], int] = available_mib) -> Iterator[Taken]:
     """Take a local place for the active coordinated ticket `own`, only when it is
     first and a place is free now. The ticket and its lane ownership end in the same
     line-lock hold. Raise `NotFree` without changing either when it cannot run now.
-    `limits`, when given, is called once and its figures stand for `at_once`, `need_mib`
+    `memory_mib` and `workers` go into the holder record as `slot` puts them. `limits`,
+    when given, is called once and its figures stand for `at_once`, `need_mib`
     and `reserve_growth`."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     now = (limits or (lambda: Limits(at_once, need_mib, reserve_growth=reserve_growth)))()
     at_once = now.at_once
     tag = new_tag()
-    record = {**fields,
-              **({} if memory_mib is None else {"memory_mib": memory_mib}),
-              "run_tag": tag}
+    record = {**fields, **_declared(memory_mib, workers), "run_tag": tag}
     with ExitStack() as stack:
         with changing(lock_path):
             ahead = _remove_dead(lock_path, own=own)
@@ -1507,9 +1514,9 @@ def coordinated_place(lock_path: Path, own: Path, fields: Mapping, *,
 
 @contextmanager
 def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
-         at_once: int = 1, need_mib: int = 0, reserve_growth: bool = False,
+         workers: int | None = None, at_once: int = 1, need_mib: int = 0, reserve_growth: bool = False,
          limits: Callable[[], Limits] | None = None, wait: bool = True,
-         first: bool = False, stall_s: float = STALL_S,
+         first: bool = False, stall_s: float = STALL_S, limit_s: float | None = None,
          say: Callable[[str], None] | None = None,
          on_poll: Callable[[Path], None] | None = None,
          available: Callable[[], int] = available_mib) -> Iterator[Taken]:
@@ -1517,8 +1524,9 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
     the block, taken in the line's order (`first` for a lander), by the rules above.
 
     `fields` are what the ticket and the holder record name (the process, round, stage,
-    step and repo); `memory_mib` is what the run holds at most, None when it declares
-    none. With `wait` false it takes a place only when no live ticket waits and one can
+    step and repo); `memory_mib` is what the run holds at most, and `workers` how many
+    test workers it uses, each None when it declares none; both go into the ticket and
+    the holder record, and `workers` into the place taken. With `wait` false it takes a place only when no live ticket waits and one can
     be taken now, and raises `NotFree` otherwise. `say` gets the waiting lines, each once
     and again only when its reason or the figures in it change. `on_poll` gets the run's
     ticket at each poll of a wait, with no lock held. `available` reads the free memory,
@@ -1528,14 +1536,16 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
     poll; while its `problem` is set the waiter says so once and keeps waiting.
     A waiting run ends with `NotFree(timed_out=True)` after `stall_s` seconds with no
     live ticket added or removed, no holder changed, and no run started or ended.
-    Progress restarts that clock, so a moving line has no total wait limit.
+    Progress restarts that clock, so a moving line has no total wait limit unless
+    `limit_s` is given: then the wait also ends with `NotFree(timed_out=True)` once
+    `limit_s` seconds have passed since it began, however the line moves.
     The holder record is written before the block, with the run's tag, and removed after
     it, however it ends."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     say = say or (lambda _line: None)
     tag = new_tag()
     record = {**{key: value for key, value in fields.items() if key != "first"},
-              **({} if memory_mib is None else {"memory_mib": memory_mib}), "run_tag": tag}
+              **_declared(memory_mib, workers), "run_tag": tag}
     limits = limits or (lambda: Limits(at_once, need_mib, reserve_growth=reserve_growth))
     with ExitStack() as stack:
         if not wait:
@@ -1550,12 +1560,19 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
                 taken = _hold(lock_path, decision, record, now, tag)
         else:
             taken = _wait(lock_path, stack, record, first=first, say=say, tag=tag,
-                          stall_s=stall_s, own_mib=memory_mib, limits=limits,
-                          available=available, on_poll=on_poll)
+                          stall_s=stall_s, limit_s=limit_s, own_mib=memory_mib,
+                          limits=limits, available=available, on_poll=on_poll)
         try:
             yield taken
         finally:
             remove_holder(taken.path)
+
+
+def _declared(memory_mib: int | None, workers: int | None) -> dict:
+    """What a run declares, as its ticket and holder record name it: `memory_mib` and
+    `workers`, each left out when None."""
+    return {**({} if memory_mib is None else {"memory_mib": memory_mib}),
+            **({} if workers is None else {"workers": workers})}
 
 
 def _hold(lock_path: Path, decision: Decision, record: Mapping, limits: Limits,
@@ -1569,12 +1586,15 @@ def _hold(lock_path: Path, decision: Decision, record: Mapping, limits: Limits,
                            peak_runs=limits.peak_runs, peak_min_runs=limits.peak_min_runs))
     write_holder(path, {**record, "check_lock": decision.k,
                         **({} if expect is None else {"expect_mib": expect})})
-    return Taken(decision.k, limits.at_once, path, tag, decision, limits)
+    workers = record.get("workers")
+    return Taken(decision.k, limits.at_once, path, tag, decision, limits,
+                 workers=(workers if isinstance(workers, int)
+                          and not isinstance(workers, bool) else None))
 
 
 def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, say, tag: str,
           stall_s: float, own_mib: int | None, limits: Callable[[], Limits],
-          available: Callable[[], int],
+          available: Callable[[], int], limit_s: float | None = None,
           on_poll: Callable[[Path], None] | None = None) -> Taken:
     """The line has made progress whenever anything a waiter can read from the line's
     shared state has changed since its last poll: the set of live tickets (one removed
@@ -1590,7 +1610,7 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
     waiter leaves is removed by the next poll of another.
     """
     ticket = take(lock_path, {**record, **({"first": True} if first else {})})
-    started = time.monotonic()
+    started = _monotonic()
     last_progress = started
     previous_state: tuple | None = None
     said: tuple | None = None
@@ -1615,7 +1635,7 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
                         taken = _hold(lock_path, decision, record, read, tag)
                         remove(ticket)
                         break
-            now = time.monotonic()
+            now = _monotonic()
             state = _shared_state(lock_path, live_tickets, at_once)
             if previous_state is not None and state != previous_state:
                 last_progress = now
@@ -1634,14 +1654,18 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
             if now - last_progress >= stall_s:
                 raise NotFree(_timeout_words(lock_path, decision, len(ahead), at_once,
                                              stall_s), timed_out=True)
+            if limit_s is not None and now - started >= limit_s:
+                raise NotFree(_timeout_words(lock_path, decision, len(ahead), at_once,
+                                             limit_s, word="still busy after"),
+                              timed_out=True)
             if on_poll is not None:
                 on_poll(ticket)
-            time.sleep(LINE_POLL_S)
+            _sleep(LINE_POLL_S)
     finally:
         if taken is None:
             leave(lock_path, ticket)
     if said is not None:
-        say(_got_words(taken, time.monotonic() - started))
+        say(_got_words(taken, _monotonic() - started))
     return taken
 
 

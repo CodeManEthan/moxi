@@ -684,6 +684,28 @@ def test_a_declared_stage_joins_the_plan_and_changes_nothing_else():
     assert dataclasses.replace(after, stages=[], history=before.history) == before
 
 
+def test_a_declared_stage_keeps_the_pages_its_shots_take_in():
+    named = event(2, "stage.declared", id="B1", repo="proj-a", branch="branch-b1",
+                  after=[], slices=[], render_pages=["rounds", "rounds:proj-a/x"])
+    unnamed = event(3, "stage.declared", id="B2", repo="proj-b", branch="branch-b2",
+                    after=[], slices=[])
+
+    found = state.fold([opened(), named, unnamed])
+
+    assert [one.render_pages for one in found.stages] == [
+        ("rounds", "rounds:proj-a/x"), ()]
+
+
+def test_a_stage_a_frozen_version_declares_keeps_its_pages():
+    declared = copy.deepcopy(DECLARED)
+    declared["stage"][0]["render_pages"] = ["rounds"]
+
+    found = state.fold([opened(), frozen(2, 1, declared=declared,
+                                         added={"stages": ["B1", "B2"]})])
+
+    assert [one.render_pages for one in found.stages] == [("rounds",), ()]
+
+
 def test_a_stage_declared_with_no_id_declares_none():
     assert state.fold([opened(), event(2, "stage.declared", repo="proj-a")]).stages == []
 

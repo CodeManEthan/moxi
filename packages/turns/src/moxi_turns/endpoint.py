@@ -93,6 +93,8 @@ from . import invocations as turns_invocations
 from . import kept as turns_kept
 from . import report as turns_report
 from . import listeners as turns_listeners
+from . import tool_list as turns_tool_list
+from .fork_context import FORK_OF_ENV
 from . import protocol
 from .harness import SHELL_STOP_S, CommandRequest, Delivery, Harness, Live
 from .ledger import Reading, Turn, TurnLedger
@@ -447,8 +449,9 @@ class Endpoint:
         #: cannot read is logged and owes nothing, so a broken launch is told loudly
         #: and never stops the session.
         self.reporter: turns_report.Reporter | None = None
-        #: A duty line a late ready could not give, for the next prompt's context.
-        self._duty_at_prompt: str | None = None
+        #: A duty line or fork note a late ready could not give, for the next prompt's
+        #: context.
+        self._note_at_prompt: str | None = None
         try:
             duty = turns_report.read_duty(self.env)
         except turns_report.DutyError as exc:
@@ -741,7 +744,12 @@ class Endpoint:
         added context for the event. `announce=False` asks the listeners without raising
         ``Ready``, for an event whose ``Ready`` the host already raised. `late=True` says
         the answer reaches no one (the harness's start passed before it was asked): a
-        reporting child's duty line then goes with the next prompt's context."""
+        reporting child's duty line, or a fork's note, then goes with the next prompt's
+        context.
+
+        A Claude Code fork's start (`listeners.is_claude_fork`) asks no start entry; its
+        context is one note (`fork_note`), which carries the duty line's text, and a
+        candidate report is then answered with a one-word close."""
         with self._lock:
             if self._gone is not None:
                 return None
@@ -761,14 +769,23 @@ class Endpoint:
         context = self._ask(event)
         if refresh is not None:
             refresh.join(self.after_tool_wait_s + 1.0)
-        if self.reporter is not None and self.reporter.owes:
+        owes = self.reporter is not None and self.reporter.owes
+        if owes:
             # The grant is claimed at the session's start, before its first turn.
             threading.Thread(target=self.reporter.claim, daemon=True,
                              name="turns-report-claim").start()
+        line = None
+        if turns_listeners.is_claude_fork(event):
+            line = fork_note(event.session_id, self.env,
+                             self.reporter.duty if owes else None)
+            if self.reporter is not None:
+                self.reporter.end_in_one_word()
+        elif owes:
             line = turns_report.duty_line(self.reporter.duty)
+        if line is not None:
             if late:
                 with self._lock:
-                    self._duty_at_prompt = line
+                    self._note_at_prompt = line
             else:
                 context = line if not context else f"{line}{turns_listeners.JOIN}{context}"
         return context
@@ -808,7 +825,7 @@ class Endpoint:
                                                     after=self.floors.after_call)
         with self._lock:
             late, self._late_reports = self._late_reports, []
-            duty, self._duty_at_prompt = self._duty_at_prompt, None
+            duty, self._note_at_prompt = self._note_at_prompt, None
         parts = [t for t in (duty, context, *late) if t]
         if not fired:
             return turns_listeners.JOIN.join(parts) or None
@@ -2587,6 +2604,31 @@ class Endpoint:
             log.warning("rewriting %s failed: %s", self.hello_path, exc)
 
 
+def fork_note(fork: str | None, env: Mapping[str, str],
+              duty: turns_report.Duty | None) -> str:
+    """A Claude Code fork's start note: the parent its launch stamped (`FORK_OF_ENV`,
+    left out when unstamped), the fork's own session id `fork` to use, `moxi` by its bare
+    name, the shell forms its tool list admits (`tool_list.admitted_forms`), and, when
+    `duty` is owed, the report duty's text (`report.duty_text`), in one pair of
+    brackets."""
+    parent = (env.get(FORK_OF_ENV) or "").strip()
+    head = f"fork of session {parent}. " if parent else ""
+    if not turns_tool_list.stamped(env):
+        forms = "not narrowed by a Moxi tool list"
+    else:
+        the_stamp = turns_tool_list.read_stamp(env.get(turns_tool_list.TOOLS_ENV))
+        forms = "none" if the_stamp is None else \
+            turns_tool_list.admitted_forms(the_stamp.entries)
+    me = (f"This fork is session {fork}; use {fork}, not an earlier session id or "
+          "identity in the inherited conversation." if fork else
+          "This is a fork; use no earlier session id or identity in the inherited "
+          "conversation.")
+    parts = [f"{head}{me} Run moxi by its bare name. Allowed shell forms: {forms}."]
+    if duty is not None:
+        parts.append(turns_report.duty_text(duty))
+    return "[turns: " + " ".join(parts) + "]"
+
+
 @dataclass
 class _Hold:
     """One prompt's hold on one invocation."""
@@ -2639,4 +2681,4 @@ def _moved(reading: Reading, version_seen: int | None) -> str | None:
 
 __all__ = ["COMMAND_RATE_S", "COMMAND_WAIT_S", "SETTLED_KEPT", "PENDING_TTL_S",
            "SHELL_REPORT_MARGIN_S", "Endpoint",
-           "Handed", "package_version"]
+           "Handed", "fork_note", "package_version"]
