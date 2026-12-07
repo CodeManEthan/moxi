@@ -47,6 +47,11 @@
   holder serves one by its lock, takes one stamped in `MOXI_COMMS_CLAIM_SOCKET` when it
   is named for this comms' runtime folder, refuses any other pipe stamped there by its
   name without opening it, and removes its lock file from that folder.
+- A headless Claude session's adapter writes the launcher's turn record, as the Codex
+  adapter does: the brief's turn and each later turn that ends `answer` or `error`, with
+  the harness's error, keeping the first error. The launcher no longer has to read a
+  Claude launch's turn from its run log. The writer is `HeadlessEnding`'s, shared by
+  both adapters.
 - Layer one uses bare `moxi comms` only when the agent shell positively resolves this
   install. A different or unavailable lookup gets this install's absolute command in
   POSIX, PowerShell or cmd syntax and a line saying which case it is. Older Claude

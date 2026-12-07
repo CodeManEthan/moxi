@@ -311,6 +311,99 @@ def test_structured_error_without_detail_fails_a_successful_run(
         "failed", "brief-failed", "brief-failed", "error with no detail")
 
 
+WRAPPED_CLAUDE = ("moxi", "comms", "claude", "--headless")
+
+_LIMIT_ALLOWED = ('{"type":"rate_limit_event","rate_limit_info":{"status":"allowed",'
+                  '"resetsAt":1797051600,"rateLimitType":"seven_day","overageStatus":'
+                  '"rejected","overageDisabledReason":"out_of_credits","isUsingOverage":'
+                  'false,"unifiedWindows":{"seven_day":{"utilization":0.37,'
+                  '"resetsAt":1797051600,"status":"allowed"}}}}\n')
+_ENDED_TURN = ('{"type":"result","subtype":"success","is_error":false,"stop_reason":'
+               '"end_turn","terminal_reason":"completed","num_turns":4,'
+               '"api_error_status":null,"result":"done","permission_denials":[]}\n')
+_HOST_LINES = ("session 49216af2-5fc8-436e-b0bf-d0709f3ed421\n"
+               "  headless   no window; ends on done, exit-session, or its host or "
+               "adapter ending\n"
+               "moxi-turns-claude-host[1] INFO moxi.turns.claude.host run 1 started\n")
+# A headless Claude run whose one Bash call a guard refused: an error tool_result, then
+# the session wrote its file and ended its turn.
+GUARD_REFUSED_LOG = (
+    _HOST_LINES
+    + '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use",'
+      '"id":"toolu_1","name":"Bash","input":{"command":"systemd-run --user --scope -- '
+      'sleep 1"}}],"stop_reason":null}}\n'
+    + _LIMIT_ALLOWED
+    + '{"type":"user","message":{"role":"user","content":[{"type":"tool_result",'
+      '"content":"<tool_use_error>This call runs systemd-run --user outside a Moxi '
+      'slice, so it did not run</tool_use_error>","is_error":true,"tool_use_id":'
+      '"toolu_1"}]}}\n'
+    + '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_2",'
+      '"type":"tool_result","content":"File created successfully"}]}}\n'
+    + "moxi-turns-claude-host[1] INFO moxi.turns.claude.host Stop: background []\n"
+    + _ENDED_TURN
+    + "moxi-turns-claude-host[1] INFO moxi.turns.claude.host run 1 exited with 143\n")
+# A headless Claude run that ran one plain echo: its only limit line is the
+# informational notice, status `allowed`.
+PLAIN_ECHO_LOG = (
+    _HOST_LINES
+    + '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use",'
+      '"id":"toolu_1","name":"Bash","input":{"command":"echo host-probe-ok"}}],'
+      '"stop_reason":null}}\n'
+    + _LIMIT_ALLOWED
+    + '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_1",'
+      '"type":"tool_result","content":"(Bash completed with no output)",'
+      '"is_error":false}]}}\n'
+    + _ENDED_TURN
+    + "moxi-turns-claude-host[1] INFO moxi.turns.claude.host run 1 exited with 143\n")
+
+
+@pytest.mark.parametrize("log", [GUARD_REFUSED_LOG, PLAIN_ECHO_LOG],
+                         ids=["guard-refused", "plain-echo"])
+def test_a_wrapped_claude_run_that_ended_its_turn_completed(log):
+    """With no adapter record, a log whose last result ended the turn is a completed
+    brief, whatever its tool results said and however many allowed notices it holds."""
+    request_id = "wrapped-ended"
+    write_run_log(request_id, log)
+    result = brief_result.from_end(request_id, argv=WRAPPED_CLAUDE, status=0, signal=None)
+    assert (result.completed, result.error, result.rate_limited) == (True, None, False)
+    assert result.brief_completed
+
+
+def test_an_error_tool_result_and_an_allowed_notice_are_no_harness_error():
+    """A wrapped run cut before its result fails as a host stopped, not as the error
+    inside a tool's result, and not as a rate limit."""
+    request_id = "wrapped-cut"
+    write_run_log(request_id, GUARD_REFUSED_LOG.split(_ENDED_TURN)[0])
+    result = brief_result.from_end(request_id, argv=WRAPPED_CLAUDE, status=0, signal=None)
+    assert (result.completed, result.error, result.rate_limited) == (
+        False, "host stopped before its first turn completed", False)
+
+
+def test_only_a_rate_limit_event_that_refuses_reads_as_rate_limited():
+    request_id = "wrapped-refused"
+    write_run_log(request_id, _HOST_LINES + _LIMIT_ALLOWED.replace(
+        '"status":"allowed","resetsAt"', '"status":"rejected","resetsAt"').replace(
+        '"rateLimitType":"seven_day"', '"rateLimitType":"five_hour"'))
+    result = brief_result.from_end(request_id, argv=WRAPPED_CLAUDE, status=0, signal=None)
+    assert (result.completed, result.error, result.rate_limited) == (
+        False, "rate limit rejected (five_hour)", True)
+
+
+@pytest.mark.parametrize("log", [GUARD_REFUSED_LOG, PLAIN_ECHO_LOG],
+                         ids=["guard-refused", "plain-echo"])
+def test_a_wrapped_claude_run_that_ended_its_turn_is_done(usage, brief, tmp_path, log):
+    write_rotation(("c1", HARNESS_B, 1))
+    add(brief, tmp_path, "--id", "j", "--harness", HARNESS_B, "--notify", "lead")
+    launcher = Launcher(argv=WRAPPED_CLAUDE)
+    run_tick(usage, launcher)
+    job = find("j")
+    write_run_log(job.request_id, log)
+    end_row(job.request_id, 0)
+    run_tick(usage, launcher)
+    job = find("j")
+    assert (job.state, job.reason, job.runs[0]["end"]["outcome"]) == ("done", None, "done")
+
+
 @contextlib.contextmanager
 def held_lock():
     """The queue's lock held by another process for the block."""

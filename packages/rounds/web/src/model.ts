@@ -7,11 +7,12 @@
 // string goes into the page as text, never as markup. The clock is passed in, so the
 // tests read the same words in any zone and locale.
 
+import type { TimeAt, Times, TimeSpan } from "/m/ui/client.js";
+
 import type {
   Answered, Board, Cell, Closed, Column, Entry, Happened, Job, Line, PhrasePart, Prepared, Recent, RecordValue, Round,
   Since, StartedIn, Unreadable, Worker,
 } from "./feed.ts";
-import type { TimeAt, Times } from "/m/ui/client.js";
 
 // --- times ---------------------------------------------------------------------------------
 
@@ -40,15 +41,56 @@ export function pointerWord(pointer: string): string {
   return pointer;
 }
 
-/** How long ago a moment was: `7m` under an hour, `7h` under two days, else `2d`. */
-export function ageWord(iso: string | null | undefined, now: number | null): string {
-  const at = epoch(iso);
-  if (at === null || now === null) return "";
-  const minutes = Math.max(0, Math.floor((now - at) / 60));
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 48) return `${hours}h`;
-  return `${Math.floor(hours / 24)}d`;
+/** ui's `duration`, the shared form every length the page shows is worded with. */
+export type Duration = (lengthS: number | null, span?: TimeSpan) => string;
+
+/** What the page words a length with: the server's time now, in epoch seconds (null
+ * before a read), and the shared `duration` form. */
+export interface Lengths {
+  now: number | null;
+  duration: Duration;
+}
+
+/** How long since a moment, in the shared form (`7m`, `3h 05m`, `2d 4h`); empty when
+ * there is no moment or no time now. */
+export function ageWord(iso: string | null | undefined, lengths: Lengths): string {
+  if (epoch(iso) === null || lengths.now === null) return "";
+  return lengths.duration(null, { start: iso!, end: lengths.now });
+}
+
+/** How long a step took, from when it became due to when it was settled, in the shared
+ * form; empty when rounds can't name either. */
+export function tookWord(cell: Cell, lengths: Lengths): string {
+  if (epoch(cell.from_at) === null || epoch(cell.done_at) === null) return "";
+  return lengths.duration(null, { start: cell.from_at!, end: cell.done_at! });
+}
+
+/** A cell's times, to follow its state in words: ` 2h ago, took 14m` for a settled step,
+ * ` for 14m` for one due and not settled; empty for a step not reached, one built in a
+ * round of its own, or one whose times rounds can't give. */
+export function cellTimes(cell: Cell, lengths: Lengths | undefined): string {
+  if (!lengths) return "";
+  if (cell.settled) {
+    const ago = ageWord(cell.done_at, lengths);
+    if (!ago) return "";
+    const took = tookWord(cell, lengths);
+    return ` ${ago} ago${took ? `, took ${took}` : ""}`;
+  }
+  if (cell.state === "todo" || cell.state === "child") return "";
+  const since = ageWord(cell.from_at, lengths);
+  return since ? ` for ${since}` : "";
+}
+
+/** The words an owed step's cell may carry that say no more than its marker does: owed,
+ * a build not yet committed to, a commission ready. `pending` (CI) and `drift` say more. */
+const OWED_WORDS: readonly (string | null)[] = [null, "owed", "building", "ready"];
+
+/** The word a mark shows under its marker: the cell's own word, except on the here mark
+ * of an owed step, which shows how long its line has been on it (`14m`) in place of a
+ * word that only says owed, since the marker already says it. */
+export function markWord(cell: Cell, lengths: Lengths | undefined): string | null {
+  if (!lengths || !cell.here || cell.state !== "owed" || !OWED_WORDS.includes(cell.word)) return cell.word;
+  return ageWord(cell.from_at, lengths) || cell.word;
 }
 
 /** `n thing` or `n things`. */
@@ -108,18 +150,26 @@ export function stateWords(cell: Cell): string {
   }
 }
 
-/** A marker's accessible name: the step, the stage, the round and the state in words
- * (`check of B1, billing-export: failed, red`). */
-export function cellLabel(column: Column, stage: string | null, slug: string, cell: Cell): string {
-  const words = stateWords(cell);
-  const word = cell.word && !words.includes(cell.word) ? `, ${cell.word}` : "";
-  return `${stepName(column, stage)}, ${slug}: ${words}${word}`;
+/** A cell's state in words with its times, when `lengths` is given: `done 2h ago, took
+ * 14m`, `owed by builder for 14m`. */
+export function stateTimes(cell: Cell, lengths?: Lengths): string {
+  return `${stateWords(cell)}${cellTimes(cell, lengths)}`;
 }
 
-/** A mark's attributes for one cell; every key is set, null for an attribute left off. */
+/** A marker's accessible name, which is also its hover title: the step, the stage, the
+ * round and the state in words, with its times when `lengths` is given (`check of B1,
+ * billing-export: failed for 2h, red`, `check of B1, ledger: done 2h ago, took 14m`). */
+export function cellLabel(column: Column, stage: string | null, slug: string, cell: Cell, lengths?: Lengths): string {
+  const words = stateWords(cell);
+  const word = cell.word && !words.includes(cell.word) ? `, ${cell.word}` : "";
+  return `${stepName(column, stage)}, ${slug}: ${words}${cellTimes(cell, lengths)}${word}`;
+}
+
+/** A mark's attributes for one cell; every key is set, null for an attribute left off.
+ * With `lengths`, its name carries its times and an owed here mark its time on the step. */
 export function markAttributes(column: Column, stage: string | null, slug: string, cell: Cell | null,
-                               { open = false, quiet = false, motion = null as Motion }:
-                               { open?: boolean; quiet?: boolean; motion?: Motion } = {})
+                               { open = false, quiet = false, lengths, motion = null as Motion }:
+                                 { open?: boolean; quiet?: boolean; lengths?: Lengths; motion?: Motion } = {})
   : Record<string, string | null> {
   const flag = (on: boolean): string | null => (on ? "" : null);
   if (cell === null) {
@@ -127,8 +177,8 @@ export function markAttributes(column: Column, stage: string | null, slug: strin
              open: null, quiet: null, wide: null, moving: null, stalled: null };
   }
   return {
-    state: cell.state, word: cell.word, count: cell.count ? String(cell.count) : null,
-    label: cellLabel(column, stage, slug, cell), key: markKey(column.id, stage),
+    state: cell.state, word: markWord(cell, lengths), count: cell.count ? String(cell.count) : null,
+    label: cellLabel(column, stage, slug, cell, lengths), key: markKey(column.id, stage),
     settled: flag(cell.settled), here: flag(cell.here), open: flag(open), quiet: flag(quiet), wide: null,
     moving: flag(motion === "moving"), stalled: flag(motion === "stalled"),
   };
@@ -242,6 +292,35 @@ export function roundSession(round: Round, roster: readonly RosterSession[]): Se
 export function cellAt(line: Line | Recent, columns: readonly Column[], column: string): Cell | null {
   const at = columns.findIndex((one) => one.id === column);
   return at === -1 ? null : line.cells[at] ?? null;
+}
+
+/** The cell of the step an address names: on its round's line for that step (the round
+ * line for a round step), else on the strip's card of its build; null where neither has it. */
+export function stepCell(board: Board, address: { round: string; column: string; stage: string | null }): Cell | null {
+  const round = board.rounds.find((one) => one.name === address.round);
+  const column = board.columns.find((one) => one.id === address.column);
+  if (round && column) {
+    const line = column.part === "stage" ? round.lines.find((one) => one.stage === address.stage) : round.lines[0];
+    if (line) return cellAt(line, board.columns, address.column);
+  }
+  const entry = board.recent.find((one) => one.round === address.round && one.stage === address.stage);
+  if (!entry) return null;
+  const at = entry.steps.indexOf(address.column);
+  return at === -1 ? null : entry.cells[at] ?? null;
+}
+
+/** A line's age column: on the round line, how long since the round's newest event; on a
+ * build's line, how long since its commission; with its hover title. Empty where rounds
+ * can't name the moment. */
+export function lineAge(round: Round, line: Line, columns: readonly Column[], lengths: Lengths)
+  : { text: string; title: string } {
+  if (line === round.lines[0]) {
+    const text = ageWord(round.last_at, lengths);
+    return { text, title: text ? `${text} since the round's newest event` : "" };
+  }
+  if (line.kind !== "build") return { text: "", title: "" };
+  const text = ageWord(cellAt(line, columns, "commission")?.done_at, lengths);
+  return { text, title: text ? `${text} since ${line.stage ?? "its build"} was commissioned` : "" };
 }
 
 // --- phrases -------------------------------------------------------------------------------
@@ -727,6 +806,10 @@ export interface Context {
   home: string | null;
   now: number | null;
   clock: Times;
+  /** ui's `times`, the shared formatter's moments. */
+  times: Times;
+  /** ui's `duration`, the shared formatter's lengths. */
+  duration: Duration;
   /** Whether the Sessions page is installed, so session addresses are links. */
   hasSessions?: boolean;
   /** The kind of one of the operator's items in a round, by its id. */
@@ -794,7 +877,7 @@ export function checkWord(step: string | null): string {
 function runRows(run: NonNullable<RecordValue["runs"]>[number], ctx: Context): Row[] {
   const passed = run.exit_code === 0;
   const what = run.exit_code === null ? "ran" : passed ? "passed" : `failed (exit ${run.exit_code})`;
-  const took = run.duration_s === null ? "" : ` in ${Math.round(run.duration_s)} s`;
+  const took = run.duration_s === null ? "" : ` in ${ctx.duration(run.duration_s)}`;
   const rows: Row[] = [[
     { text: `${checkWord(run.step)} ` },
     { text: what, tone: run.exit_code === null ? undefined : passed ? "done" : "failed" },
@@ -839,6 +922,24 @@ function factRow(fact: { key: string; value: string }, ctx: Context): Row {
   return [{ text: `${fact.key} `, tone: "dim" }, value];
 }
 
+/** A step's times, from its cell on the board: when it became due and when it was
+ * settled, each a moment with its day in words, and how long it took; null when rounds
+ * names neither. */
+export function timesSection(cell: Cell | null, ctx: Context): Section | null {
+  if (cell === null) return null;
+  const rows: Row[] = [];
+  const moment = (label: string, at: string | null | undefined): void => {
+    if (epoch(at) === null) return;
+    rows.push([{ text: `${label} `, tone: "dim" },
+               { text: ctx.times.near(at!, { words: true, ...(ctx.now === null ? {} : { now: ctx.now }) }) }]);
+  };
+  moment("Due from", cell.from_at);
+  moment("Done at", cell.done_at);
+  const took = cell.settled ? tookWord(cell, { now: ctx.now, duration: ctx.duration }) : "";
+  if (took) rows.push([{ text: "Took ", tone: "dim" }, { text: took }]);
+  return rows.length ? section("Times", rows) : null;
+}
+
 function placePiece(place: StartedIn, ctx: Context): Piece {
   const route = sessionRoute(place);
   return { text: sessionWords(place), mono: true, session: ctx.hasSessions ? route ?? undefined : undefined };
@@ -857,14 +958,15 @@ export function workerSections(record: RecordValue, ctx: Context): Section[] {
   return made;
 }
 
-/** A step record's sections, in the record's order: build sessions, facts, CI, checks
- * run, verdicts, open findings, drift, finish gates, decisions, the operator's items,
- * settled questions, fixes owed, what the close waits for, the next step, and what
- * happened. */
-export function stepSections(record: RecordValue, ctx: Context): Section[] {
+/** A step record's sections, in the record's order: build sessions, facts, the step's
+ * times (from `cell`, its cell on the board), CI, checks run, verdicts, open findings,
+ * drift, finish gates, decisions, the operator's items, settled questions, fixes owed,
+ * what the close waits for, the next step, and what happened. */
+export function stepSections(record: RecordValue, ctx: Context, cell: Cell | null = null): Section[] {
   const made: (Section | null)[] = [...workerSections(record, ctx)];
   const round = record.round ?? "";
   if (record.facts?.length) made.push(section(null, record.facts.map((one) => factRow(one, ctx))));
+  made.push(timesSection(cell, ctx));
   if (record.ci) made.push(ciSection(record.ci, ctx));
   if (record.runs?.length) made.push(runsSection(record.runs, ctx));
   if (record.verdicts?.length) {
@@ -1095,7 +1197,8 @@ export function itemView(record: RecordValue, ctx: Context): ItemView {
   const kind = (record.what ?? "question") as ViewKind;
   const ruling = kind === "ruling" ? record.ruling ?? null : null;
   const holder = ruling ? record.holder ?? "" : item.holder ?? item.round ?? "";
-  const asked = (verb: string) => (item.at ? `${verb} ${ageWord(item.at, ctx.now)} ago` : "");
+  const age = ageWord(item.at, { now: ctx.now, duration: ctx.duration });
+  const asked = (verb: string) => (age ? `${verb} ${age} ago` : "");
   const lines: string[] = [];
   let options: ItemView["options"] = [];
   let passage: ItemView["passage"] = null;
@@ -1300,9 +1403,11 @@ export const KEY_STATES: readonly { state: string; words: string }[] = [
   { state: "child", words: "Built in a round of its own." },
 ];
 export const KEY_HERE = "▼ marks where a line is: on a build's line, its stage's next step; on the round line, "
-  + "the round's own step and its lead stage's next step, which can be two.";
+  + "the round's own step and its lead stage's next step, which can be two. On an owed step it shows how long "
+  + "the line has been on it, such as 14m; every mark's title gives its times.";
 export const KEY_COLUMNS = "Columns: the round's own steps, each stage's steps, then ratify, retro and the close. "
-  + "One line per build in flight; landed and unstarted stages are folded.";
+  + "One line per build in flight; landed and unstarted stages are folded. The last column is how long since "
+  + "the round's newest event, and on a build's line since its commission.";
 export const KEY_TITLE = "Key";
 
 /** The where-it-is codes and their words, as the key lists them. A code's own words are
@@ -1352,12 +1457,22 @@ export function stripKey(entry: Recent): string {
 const ON_STATES: Record<string, string> = { ready: "owed", waiting: "waits", "not-due": "not due" };
 
 /** The step a strip card's build is on, in words: the step and what it waits for, such as
- * `check owed` or `verify waits`; `landed` or `dropped` once the build has ended. */
-export function onWords(on: Recent["on"]): string {
+ * `check owed` or `verify waits`; `landed` or `dropped` once the build has ended. With
+ * `since`, how long the step has been due, an owed step reads `check 14m`. */
+export function onWords(on: Recent["on"], since = ""): string {
   if (!on) return "";
   const step = on.step === "verify-build" || on.step === "verify-design" ? "verify" : on.step;
   const state = ON_STATES[on.state];
+  if (since && on.state === "ready") return `${step} ${since}`;
   return state ? `${step} ${state}` : step;
+}
+
+/** How long the step a strip card's build is on has been due, in the shared form; empty
+ * once the build has ended, or where rounds can't name it. */
+export function onSince(entry: Recent, lengths: Lengths): string {
+  if (!entry.on || entry.on.state === "done") return "";
+  const cell = entry.cells[entry.steps.indexOf(entry.on.step)] ?? null;
+  return cell === null || cell.settled ? "" : ageWord(cell.from_at, lengths);
 }
 
 /** What a strip card says of its build's first step that failed, in its stage's order:
@@ -1373,15 +1488,19 @@ export function failedWords(entry: Recent): string | null {
   return `${entry.steps[at]} failed`;
 }
 
-/** A strip card's words: the slug and stage, its age, and the step its build is on, or
- * the step that failed in its place. */
-export function stripCard(entry: Recent, now: number | null): { slug: string; stage: string; age: string; on: string;
-                                                                   label: string } {
+/** A strip card's words: the slug and stage, how long since its newest act, and the step
+ * its build is on with the time on it (`check 14m`), or the step that failed in its
+ * place. Its name says the time on the step in full: `check owed for 14m`. */
+export function stripCard(entry: Recent, lengths: Lengths): { slug: string; stage: string; age: string; on: string;
+                                                              label: string } {
   const slug = slugOf(entry.round);
-  const age = ageWord(entry.act_at, now);
-  const on = failedWords(entry) ?? onWords(entry.on);
+  const age = ageWord(entry.act_at, lengths);
+  const since = onSince(entry, lengths);
+  const failed = failedWords(entry);
+  const on = failed ?? onWords(entry.on, since);
+  const said = failed ?? `${onWords(entry.on)}${since ? ` for ${since}` : ""}`;
   return { slug, stage: entry.stage, age, on,
-           label: `${slug} ${entry.stage}${on ? `, ${on}` : ""}${age ? `, ${age} ago` : ""}` };
+           label: `${slug} ${entry.stage}${said ? `, ${said}` : ""}${age ? `, ${age} ago` : ""}` };
 }
 
 /** A strip card's tabs: each of its stage's steps, with its cell. */
@@ -1443,9 +1562,11 @@ export const AT_DESK = "Answer these at your desk.";
 export const SHEET_BUILDS = 3;
 
 /** The phone sheet's vertical rail: the round line's steps, then up to three builds in
- * flight, each step a row named `check of B1`, with `here` only on the step the round is
- * at. */
-export function sheetMarks(round: Round, columns: readonly Column[], sessions: readonly LiveSession[] = [])
+ * flight, each step a row named for the step and its state, with its times when `lengths`
+ * is given (`check of B1: owed by builder for 14m`), with `here` only on the step the
+ * round is at. */
+export function sheetMarks(round: Round, columns: readonly Column[], lengths?: Lengths,
+                           sessions: readonly LiveSession[] = [])
   : { attributes: Record<string, string | null> }[] {
   const lines = [round.lines[0], ...round.lines.filter((line) => line.kind === "build").slice(0, SHEET_BUILDS)];
   const at = round.step;
@@ -1459,10 +1580,11 @@ export function sheetMarks(round: Round, columns: readonly Column[], sessions: r
       const stage = stageOf(column, line);
       const isHere = n === 0 && at !== null && at.step === column.id
         && (column.part !== "stage" || at.stage === stage);
-      made.push({ attributes: { ...markAttributes(column, stage, round.slug, { ...cell, here: isHere }, { quiet: true }),
+      const here = { ...cell, here: isHere };
+      made.push({ attributes: { ...markAttributes(column, stage, round.slug, here, { quiet: true, lengths }),
                                 moving: motion === "moving" && stage !== null && cell.here && cell.state === "owed" ? "" : null,
                                 stalled: motion === "stalled" && stage !== null && cell.here && cell.state === "owed" ? "" : null,
-                                label: stepName(column, stage) } });
+                                label: `${stepName(column, stage)}: ${stateTimes(here, lengths)}` } });
     }
   }
   return made;

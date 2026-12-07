@@ -231,19 +231,34 @@ remote_checksum() {
     cksum "$1" 2>/dev/null | awk '{print $1 ":" $2}'
 }
 
+# A line counts only whole: ended by its newline, three fields, and a time of digits not
+# after now. A line cut short (one sweep renaming another's half-written file) is dropped.
 remote_seen_find() {
     remote_seen_file=$1
     remote_seen_name=$2
     remote_seen_sum=$3
+    remote_seen_now=$4
     [ -f "$remote_seen_file" ] && [ ! -L "$remote_seen_file" ] || return 1
-    awk -F '\t' -v n="$remote_seen_name" -v s="$remote_seen_sum" \
-        '$1==n && $2==s { print $3; exit }' "$remote_seen_file"
+    remote_seen_whole=$(wc -l < "$remote_seen_file" | tr -d ' ')
+    awk -F '\t' -v n="$remote_seen_name" -v s="$remote_seen_sum" -v now="$remote_seen_now" \
+        -v whole="$remote_seen_whole" \
+        'NR<=whole+0 && NF==3 && $1==n && $2==s && $3 ~ /^[0-9]+$/ &&
+         $3+0 <= now+0 { print $3; exit }' "$remote_seen_file"
+}
+
+# One line on stdout per child the sweep met: `sweep`, what it did, `hand` or `-`, the
+# name, separated by tabs. The start sweep of a run reports nothing.
+remote_report() {
+    if [ "$remote_reporting" = 1 ]; then
+        printf 'sweep\t%s\t%s\t%s\n' "$1" "$2" "$3"
+    fi
 }
 
 remote_sweep() {
     remote_work=$(remote_guard "$1" 0) || return 125
     remote_age_hours=$2
     remote_dry=$3
+    remote_reporting=${4:-1}
     remote_now=$(date -u +%s) || return 125
     remote_limit=$((remote_age_hours * 3600))
     remote_seen=$remote_work/moxi-sweep.seen
@@ -254,32 +269,59 @@ remote_sweep() {
         [ -e "$remote_child" ] || [ -L "$remote_child" ] || continue
         remote_name=${remote_child##*/}
         case "$remote_name" in moxi-sweep.seen|moxi-sweep.seen.new) continue ;; esac
-        [ -d "$remote_child" ] && [ ! -L "$remote_child" ] || continue
-        remote_marker=$remote_child/moxi-work.marker
-        if ! remote_is_marker "$remote_marker"; then
-            if [ "$remote_dry" != 1 ]; then
-                case "$remote_name" in
-                    *.moxi-sweep) rmdir -- "$remote_child" 2>/dev/null || true ;;
-                esac
-            fi
+        if [ -L "$remote_child" ]; then
+            remote_report link - "$remote_name"
             continue
         fi
+        [ -d "$remote_child" ] || continue
+        remote_marker=$remote_child/moxi-work.marker
+        if ! remote_is_marker "$remote_marker"; then
+            remote_kind=unmarked
+            case "$remote_name" in
+                *.moxi-sweep)
+                    if [ "$remote_dry" = 1 ]; then
+                        [ -n "$(ls -A -- "$remote_child" 2>/dev/null)" ] ||
+                            remote_kind=would-remove
+                    elif rmdir -- "$remote_child" 2>/dev/null; then
+                        remote_kind=removed
+                    fi ;;
+            esac
+            remote_report "$remote_kind" - "$remote_name"
+            continue
+        fi
+        remote_by=-
+        [ "$(remote_marker_value "$remote_marker" by 2>/dev/null)" = hand ] && remote_by=hand
         remote_sum=$(remote_checksum "$remote_marker") || continue
         remote_made=$(remote_marker_value "$remote_marker" made 2>/dev/null || true)
         remote_then=$(remote_epoch "$remote_made" 2>/dev/null || true)
         remote_unreadable=0
+        remote_first=0
         if [ -z "$remote_then" ] || [ "$remote_then" -gt $((remote_now + 600)) ]; then
             remote_unreadable=1
-            remote_then=$(remote_seen_find "$remote_seen" "$remote_name" "$remote_sum" || true)
+            remote_then=$(remote_seen_find "$remote_seen" "$remote_name" "$remote_sum" \
+                "$remote_now" || true)
             if [ -z "$remote_then" ]; then
                 remote_then=$remote_now
+                remote_first=1
             fi
         fi
         remote_old=0
         [ $((remote_now - remote_then)) -ge "$remote_limit" ] && remote_old=1
         case "$remote_name" in *.moxi-sweep) remote_old=1 ;; esac
-        if [ "$remote_old" -eq 1 ] && ! remote_is_live "$remote_child"; then
-            [ "$remote_dry" = 1 ] || remote_take "$remote_child" || true
+        if [ "$remote_old" -eq 0 ]; then
+            if [ "$remote_first" -eq 1 ]; then
+                remote_report first-seen "$remote_by" "$remote_name"
+            else
+                remote_report young "$remote_by" "$remote_name"
+            fi
+        elif remote_is_live "$remote_child"; then
+            remote_report live "$remote_by" "$remote_name"
+        elif [ "$remote_dry" = 1 ]; then
+            remote_report would-remove "$remote_by" "$remote_name"
+        elif remote_take "$remote_child"; then
+            remote_report removed "$remote_by" "$remote_name"
+        else
+            remote_report failed "$remote_by" "$remote_name"
         fi
         if [ "$remote_unreadable" -eq 1 ] && [ -d "$remote_child" ]; then
             remote_seen_output="${remote_seen_output}${remote_name}${remote_tab}${remote_sum}${remote_tab}${remote_then}
@@ -326,7 +368,7 @@ remote_prepare() {
     remote_tar_bytes=$5
     remote_silence=$6
     remote_work=$(remote_guard "$remote_work_raw" 1) || return 125
-    remote_sweep "$remote_work" "$remote_age" 0 || return
+    remote_sweep "$remote_work" "$remote_age" 0 0 || return
     remote_run_dir=$remote_work/$remote_job-$(remote_random)
     (umask 077 && mkdir -- "$remote_run_dir") || {
         remote_fail "work directory exists: $remote_run_dir"; return; }

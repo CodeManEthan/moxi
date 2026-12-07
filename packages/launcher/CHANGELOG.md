@@ -6,6 +6,13 @@
   as POSIX launches record their `XDG_` folders. Replaying a launch recorded before base
   environments keeps the overrides in its short environment, so its run files stay under
   that profile.
+- A headless wrapper launch with no adapter record reads its run log's last Claude Code
+  `result`: a `success` that is not `is_error` is a completed brief. A tool call's
+  result in the log (an `is_error` tool_result) is no longer read as the harness's
+  error, so a session whose tool call a guard refused no longer fails
+  `brief-failed: tool_result`, and a `rate_limit_event` is a rate limit only when its
+  status is neither `allowed` nor `allowed_warning`, so Claude Code's informational
+  notice no longer reads as `rate-limited`.
 - The scope-leave guard, `launcher.scope-leave`: a turns guard on Claude Code's `Bash`
   and `PowerShell` and Codex's `Bash` that refuses an agent's `systemd-run --user`
   outside a `moxi-*.slice`, `systemctl --user start` of a unit not Moxi's, and `ssh` to
