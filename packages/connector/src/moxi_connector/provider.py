@@ -1,6 +1,6 @@
 """What a module gives the connector to serve its tools, its section of `startup` and its
 part in that tool's session hand-off, and what the connector gives each call: the
-connector's interfaces 1, 2, 3 and 4, the one part of it a provider reaches.
+connector's interfaces 1 to 5, the one part of it a provider reaches.
 
 A provider that has the connector only through an extra reaches this module through
 `moxi.modules.load("connector", interface=N).api`, the way any module reaches an optional
@@ -14,7 +14,10 @@ without them. A provider built against interface 1 or 2 works unchanged.
 Interface 4 adds keyed sections and the identifier contract shared by connector calls
 and providers:
 `IDENTIFIER_PATTERN`, `IDENTIFIER_MAX_CHARS`, `check_identifier` and
-`identifier_component`.
+`identifier_component`. Interface 5 adds `filekit` (`moxi_connector.filekit`), the one
+copy of the path rules, the safe read, the walk and the word search a provider that lets
+the chat read files uses. The provider passes it secrets' `chat_redact` and
+`is_secret_path` unchanged, so it imports nothing of secrets or of any provider.
 
 A module offers a provider as an entry of the group `moxi.connector.providers`, named by
 the module and pointing at a `Provider` in its package:
@@ -27,8 +30,8 @@ The connector refuses an entry whose name is not the declaring distribution's mo
 The seam runs both ways. The connector imports nothing of any provider; it loads the entry
 and nothing else. A provider imports nothing of the connector but this module. No code,
 token, grant, grants file or origin crosses to a provider: per call it gets a `Ctx`, and
-nothing more. This module is standard library only, so importing it costs a provider
-nothing of the connector's HTTP or MCP code.
+nothing more. This module and `filekit` are standard library only at import, so importing
+them costs a provider nothing of the connector's HTTP or MCP code.
 
 A provider gives:
 
@@ -162,6 +165,8 @@ import threading
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
+
+from . import filekit
 
 #: The extension group providers are declared in.
 GROUP = "moxi.connector.providers"
@@ -561,5 +566,5 @@ __all__ = ["BUSY", "Ctx", "FORBIDDEN", "GROUP", "Gate", "HOST_FIELDS",
            "KIND_PATTERN", "LEVELS", "LIMIT_AT_ONCE", "LIMIT_CALL_S", "LIMIT_WAIT_S",
            "Limit", "NOTE_MAX_CHARS", "Provider", "READING_STATES", "Reading", "Result",
            "SECTION_KINDS", "Section", "StatusRow", "TIMEOUT", "TITLE_MAX_CHARS",
-           "TOOL_FAILED", "Tool", "WHY_MAX_CHARS", "check_identifier",
+           "TOOL_FAILED", "Tool", "WHY_MAX_CHARS", "check_identifier", "filekit",
            "identifier_component", "note_problem", "refused_field", "section_problem"]

@@ -64,19 +64,19 @@ def test_over_interface_4_the_provider_declares_its_section():
     assert API.section_problem(provider.section) is None
 
 
-def test_a_host_offering_interface_4_is_loaded_at_4(monkeypatch):
+def test_a_host_offering_interface_5_is_loaded_at_5(monkeypatch):
     offered = SimpleNamespace(ok=True, api=API, state="present", reason="")
     refused = SimpleNamespace(ok=False, api=None, state="broken",
-                              reason="offers interfaces {1}; the caller speaks 4")
+                              reason="offers interfaces {1}; the caller speaks 5")
     asked = []
 
     def load(name, interface=None):
         asked.append(interface)
-        return offered if interface == 4 else refused
+        return offered if interface == 5 else refused
 
     monkeypatch.setattr(connector.modules, "load", load)
     assert connector._interface() is API
-    assert asked == [4]
+    assert asked == [5]
 
 
 def test_a_host_offering_neither_is_an_import_error(monkeypatch):

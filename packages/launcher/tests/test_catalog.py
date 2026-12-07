@@ -1084,8 +1084,11 @@ def test_the_stop_mark_row_is_a_lifecycle_string_off_unless_set():
     row = catalog.launcher()["stop_at"]
     assert (row.type, row.default, row.group, row.sub, row.label, row.fork) == (
         "string", "", "lifecycle", "Context", "Stop mark", "drop")
-    assert sorted(row.required) == ["slots", "turns", "usage"]
-    assert row.unoffered(lambda module: module != "slots", "claude") is not None
+    # The slot is the self-relaunch way out's need, which `selfrecycle.missing` tests; a
+    # queued run's stop leaves by the queue and needs no slot.
+    assert sorted(row.required) == ["turns", "usage"]
+    assert row.unoffered(lambda module: module != "slots", "claude") is None
+    assert row.unoffered(lambda module: module != "turns", "claude") is not None
 
 
 @pytest.mark.parametrize("stop, warn", [

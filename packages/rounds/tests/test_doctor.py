@@ -421,6 +421,60 @@ def test_the_doctors_memory_words_name_the_first_in_lines_own_need(
                            "rest of the machine)")
 
 
+def with_fields(k: int, **fields) -> None:
+    """Add `fields` to the holder record of place `k`."""
+    place = check_line.slot_path(checking.lock_file(), k)
+    record = check_line.read_holder(place)
+    check_line.holder_file(place).write_text(json.dumps({**record, **fields}),
+                                             encoding="utf-8")
+
+
+def test_the_doctor_says_places_follow_memory_with_no_pressure_limit_read(
+        write_config, holder, monkeypatch):
+    write_config("[check_lock]\nneed_mib = 4096\nby_memory = true\nworkers_max = 16\n")
+    monkeypatch.setattr(check_line, "cpu_count", lambda: 12)
+    first = hold(holder, 1, memory_mib=1024, name="proj-a/one")
+    second = hold(holder, 2, memory_mib=1024, name="proj-a/two")
+    with_fields(1, workers=4)
+
+    detail = by_name()["check lock"].detail
+    first.stdin.close()
+    second.stdin.close()
+
+    assert detail.startswith("check lock 1: held by pid ")
+    assert "; check lock 2: held by pid " in detail
+    assert "check lock 1 of" not in detail and "check lock 2 of" not in detail
+    assert ("; places follow memory (check_lock.by_memory): check_lock.at_once is not read "
+            "and the room for the running checks to grow is always kept; no memory "
+            "pressure limit is read; test workers: 16 of 16 in use "
+            "(check_lock.workers_max)") in detail
+
+
+@pytest.mark.parametrize("text, words", [
+    ("need_mib = 0\nby_memory = true",
+     "check_lock.by_memory is on but not read while check_lock.need_mib is 0"),
+    ("workers_max = 16",
+     "check_lock.workers_max is not read while one run holds the lock at a time"),
+])
+def test_the_doctor_says_when_a_limit_is_set_but_not_read(write_config, text, words):
+    write_config(f"[check_lock]\n{text}\n")
+    assert by_name()["check lock"].detail.endswith(f"; {words}")
+
+
+def test_the_doctor_names_a_wait_for_test_workers(write_config, holder, monkeypatch):
+    write_config("[check_lock]\nat_once = 2\nneed_mib = 2048\nworkers_max = 16\n")
+    held = hold(holder, 1, memory_mib=1024)
+    with_fields(1, workers=12)
+    wait_in_line("proj-a/w", "B1", memory_mib=1024, workers=8)
+    monkeypatch.setattr(check_line, "available_mib", lambda: 8192)
+
+    detail = by_name()["check lock"].detail
+    held.stdin.close()
+
+    assert detail.endswith("; test workers: 12 of 16 in use (check_lock.workers_max); the "
+                           "first in line waits for test workers: 12 of 16 in use, its 8")
+
+
 def test_the_doctor_says_the_check_lock_is_free():
     row = by_name()["check lock"]
 

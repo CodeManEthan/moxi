@@ -106,7 +106,8 @@ def test_the_local_run_is_admitted_beside_a_check_by_its_own_memory_mib(
     done = local_ci(tmp_path, "pass", memory_mib=150, at_once=2).local(tmp_path, VALUES)
 
     assert done.exit_code == 0
-    assert done.held == {"check_lock": 2, "available_mib": 300, "need_mib": 250}
+    assert done.held == {"check_lock": 2, "available_mib": 300, "need_mib": 250,
+                         "places_held": 1}
 
 
 def test_the_local_run_carries_its_workers_into_its_ticket_holder_and_place(
@@ -170,7 +171,8 @@ def test_a_landers_local_run_reads_a_lowered_need_while_it_waits(
         other.stdin.close()
 
     assert done and done[0].exit_code == 0
-    assert done[0].held == {"check_lock": 2, "available_mib": 12000, "need_mib": 10240}
+    assert done[0].held == {"check_lock": 2, "available_mib": 12000, "need_mib": 10240,
+                            "places_held": 1}
 
 
 def test_a_local_run_with_no_memory_mib_waits_until_it_would_be_alone(

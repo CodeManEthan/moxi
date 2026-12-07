@@ -44,6 +44,25 @@
   in the checks group and bound to the process holding its check-line place. Cap
   planning failures and a required check with no `memory_mib` refuse before taking a
   place. `check.ran` records `cap_mib` and an end by memory.
+- A project's new `bookkeeping` table names its bookkeeping files: `paths` (globs, such
+  as package CHANGELOG and README files), `version_only` (lockfiles that count as
+  bookkeeping on a side whose diff changes only `version = "..."` lines) and
+  `checked_lockfiles` (lockfiles the project's check enforces). Every key defaults to
+  empty; a project with no table reads as before. The config check refuses another key,
+  an empty or match-everything entry and a lockfile name rounds does not know.
+- The lander carries a green batch onto a moved target with no `reach`: each side's
+  bookkeeping files and checked lockfiles leave the count, and the carry is refused only
+  when main's change holds a shared path or both sides change a path in common, so two
+  changes to different files of one package are carried. A merge whose every conflict is
+  a generated file is rebuilt, as the candidate's build does. The merge is then checked
+  by the repo's scoped check (`{base}` the batch's base), or by `ci.local` alone when its
+  tree is one CI read green and nothing was rebuilt; the check waits at most 15 minutes
+  for a place in the check line. A check the machine ended (no place in time, memory,
+  the time limit, a signal or exit 75) is recorded as a `carry wait` run and the batch is
+  carried again at the next pass, twice at most. A `carry` run now records `ignored`,
+  `rebuilt` and `check`, and the landing notice and a red spell's notice name the check
+  that passed. `reach` is read only to rank a red batch's members.
+
 - A stage may wait for builds of other rounds: `needs` in its `[[stage]]`, or `mark ROUND
   B<n> --needs <project>/<slug>:B<m>`. `commission` waits and refuses
   (`needs-unfinished`) until each is finished; `unafter:B<n>=<project>/<slug>:B<m>`
@@ -54,6 +73,17 @@
   pass, and tells the round's lead; a stage whose lead gave a brief body ahead (`mark
   --start-queued --brief FILE`) is also queued. `mark --start-builder` names its builder
   and `--start-clear` takes both back.
+- `check_lock.by_memory` (off by default, read with `need_mib` above 0) lets memory decide
+  how many checks run at once: `at_once` is not read, and a run beside others takes the
+  lowest free place of any number while every running check's expected peak and its own
+  need fit the memory there is, the room for growth always kept. `check_lock.workers_max`
+  (0, no budget, by default) holds a run beside others while its `workers` and those of
+  every running check would pass it, a run that declares none counting as every logical
+  CPU; it is read with `at_once` above 1 as well as with `by_memory`. The waiting lines
+  name each limit, the line where a run got in names the workers in use, a run started
+  beside others records `places_held` in its `check.ran`, and the doctor's row says when
+  places follow memory, that no memory pressure limit is read then, and the workers in
+  use against the budget.
 - The Landed line: `defaults.landed_to` (a project's `landed_to` replacing it) lists
   comms names told `Landed: <round> <stage> is on <target> (<commit>, batch <id>).` once
   per finish that puts a build on its target, by a plain `moxi rounds finish` and by the
@@ -67,9 +97,8 @@
 - A project's `check`, its `ci.local` and its lane tables may declare `workers`, how many
   test workers one run uses (a whole number of at least 1). It fills a new `{workers}`
   placeholder in that table's command lines, as `memory_mib` fills `{memory_mib}`, and the
-  run's ticket, holder record and `check.ran` name it, a lander's `ci.local` run's too. It
-  is read whatever the `check_lock` settings say and admits nothing: no project declares
-  it until you set it.
+  run's ticket, holder record and `check.ran` name it, a lander's `ci.local` run's too,
+  whatever the `check_lock` settings say: no project declares it until you set it.
 - A queue project's optional `ci.retest` table lets the lander judge a red batch by
   running its named pytest failures twice at main's head and once at the candidate when
   they pass there. Main failures excuse the batch; candidate-only failures continue

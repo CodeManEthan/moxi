@@ -1079,3 +1079,341 @@ def test_stop_state_with_no_mark_stamped_reads_only_the_latch(where):
                                                         "no stop mark is stamped")
     latch()
     assert stop.stop_state(SESSION, harness="claude", stamps={}).past_mark is True
+
+
+# --- the commit switch ------------------------------------------------------------------
+
+COMMIT_MODEL = "claude-small-window"
+
+
+@pytest.fixture()
+def repo(where, monkeypatch):
+    """`where.work` as a git repository with one commit, read with no user or system git
+    config."""
+    empty = os.path.join(where.root, "gitconfig")
+    open(empty, "w").close()
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", empty)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    git(where.work, "init", "-q")
+    commit(where.work)
+    return where
+
+
+def git(work, *args):
+    import subprocess
+
+    done = subprocess.run(["git", "-C", work, "-c", "user.name=t", "-c",
+                           "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+                           *args], capture_output=True, text=True, check=True)
+    return done.stdout.strip()
+
+
+def commit(work, message="step"):
+    git(work, "commit", "-q", "--allow-empty", "-m", message)
+    return git(work, "rev-parse", "HEAD")
+
+
+def other_repo(tmp_path):
+    """A second repository whose commit differs from the worktree's."""
+    other = os.path.realpath(tmp_path / "other")
+    os.makedirs(other)
+    git(other, "init", "-q")
+    commit(other, "elsewhere")
+    return other
+
+
+def commit_env(where, *, switch_on=True):
+    env = {**stamps(where, "1.5x"), "MOXI_USAGE_WARN_AT": "1x"}
+    return {**env, stop.STOP_AT_COMMIT_ENV: "1"} if switch_on else env
+
+
+def settled():
+    """A fold of the four settled requests every commit record starts with."""
+    fold = thresholds.Fold()
+    for _ in range(4):
+        fold.add(thresholds.Call(40_000, cache_read=20_000, write_5m=0, write_1h=0,
+                                 model=COMMIT_MODEL))
+    return fold
+
+
+def settles_at(mark_name):
+    """The least context of a fifth request at or past the mark it reads with."""
+    fold = settled()
+    candidate = thresholds.point(fold, marks=(mark_name,)).marks[mark_name].tokens
+    for _ in range(20):
+        future = fold.copy()
+        future.add(thresholds.Call(candidate, cache_read=1_000, write_5m=0, write_1h=0,
+                                   model=COMMIT_MODEL))
+        limit = thresholds.point(future, marks=(mark_name,)).marks[mark_name].tokens
+        if candidate >= limit:
+            return candidate
+        candidate = limit
+    raise AssertionError(f"the {mark_name} mark did not settle")
+
+
+def crossing_tokens():
+    return settles_at("1x")
+
+
+def model_config(model, more=""):
+    write_config(f'''{more}[[model]]
+id = "{model}"
+input = 10.0
+output = 50.0
+cache_read = 0.5
+window = 1000000
+''')
+
+
+class ClaudeRun:
+    """A marked Claude run's record: four settled requests, then requests that make
+    calls, each added only when the test says the record shows it."""
+
+    harness = "claude"
+
+    def __init__(self):
+        model_config(COMMIT_MODEL)
+        self.t = sessions.testing.ClaudeTranscript(Path(sessions.root("claude")),
+                                                   session_id=SESSION)
+        for _ in range(4):
+            self.t.user("go")
+            self.t.assistant("ok", usage=sessions.testing.usage(
+                input_tokens=20_000, cache_read=20_000, cache_write=0), model=COMMIT_MODEL)
+        self.t.flush()
+        self.path = str(self.t.path)
+
+    def request(self, tokens, *call_ids):
+        self.t.user("go")
+        made = self.t.request(usage_block=sessions.testing.usage(
+            input_tokens=tokens - 1_000, cache_read=1_000, cache_write=0),
+            model=COMMIT_MODEL)
+        for call_id in call_ids:
+            made.tool_use("Bash", {"command": "git status"}, call_id=call_id)
+        self.t.flush()
+
+
+class CodexRun:
+    """The same on a Codex rollout, where a request's calls come before its count."""
+
+    harness = "codex"
+
+    def __init__(self):
+        model_config(COMMIT_MODEL)
+        self.r = sessions.testing.CodexRollout(Path(sessions.root("codex")),
+                                               thread_id=SESSION)
+        self.r.turn(COMMIT_MODEL, context_window=1_000_000)
+        for _ in range(4):
+            self.r.user("go")
+            self.r.request(sessions.testing.token_usage(input_tokens=40_000,
+                                                        cached=20_000),
+                           context_window=1_000_000)
+        self.r.flush()
+        self.path = str(self.r.path)
+
+    def calls(self, *call_ids):
+        for call_id in call_ids:
+            self.r.tool_call("exec_command", {"cmd": "git status"}, kind="function_call",
+                             call_id=call_id)
+        self.r.flush()
+
+    def count(self, tokens):
+        self.r.request(sessions.testing.token_usage(input_tokens=tokens, cached=1_000),
+                       context_window=1_000_000)
+        self.r.flush()
+
+    def request(self, tokens, *call_ids):
+        self.calls(*call_ids)
+        self.count(tokens)
+
+
+def judged(where, run, call_id, *, env=None, cwd=None):
+    """The stop's answer for the run's call `call_id`."""
+    fields = dict(harness=run.harness, session_id=SESSION, agent_id=None, tool="Grep",
+                  tool_use_id=call_id, input={"pattern": "x"},
+                  cwd=where.work if cwd is None else cwd, record_path=run.path,
+                  env=commit_env(where) if env is None else env)
+    return stop.decide(SimpleNamespace(**fields, prompts=()))
+
+
+def test_the_crossing_request_reads_under_the_hard_mark():
+    model_config(COMMIT_MODEL)
+    assert 50_000 < crossing_tokens() < settles_at("1.5x") - 2_000
+
+
+@pytest.mark.parametrize("make", [ClaudeRun, CodexRun])
+def test_with_no_commit_the_switch_latches_nothing(repo, make):
+    run = make()
+    run.request(41_000, "call_a")
+    assert judged(repo, run, "call_a") is None
+    run.request(crossing_tokens(), "call_x")
+    assert judged(repo, run, "call_x") is None
+    run.request(crossing_tokens() + 500, "call_y")
+    assert judged(repo, run, "call_y") is None
+    assert stop.latched(run.harness, SESSION) is None
+
+
+def test_a_commit_by_the_crossing_call_latches_at_the_next_call(repo):
+    run = ClaudeRun()
+    run.request(crossing_tokens(), "call_x")
+    assert judged(repo, run, "call_x") is None            # the record shows its request
+    commit(repo.work)
+    run.request(crossing_tokens() + 500, "call_y")
+    reason = judged(repo, run, "call_y")
+    assert reason is not None and reason.startswith("This session is past its stop mark")
+    held = stop.latched("claude", SESSION)
+    assert (held["mark"], held["tokens"]) == ("1x", crossing_tokens())
+
+
+@pytest.mark.parametrize("make", [ClaudeRun, CodexRun])
+def test_a_crossing_read_one_call_late_keeps_the_read_before_its_call(repo, make):
+    run = make()
+    if make is CodexRun:
+        run.calls("call_x")                               # its count is not written yet
+    assert judged(repo, run, "call_x") is None
+    commit(repo.work)
+    if make is CodexRun:
+        run.count(crossing_tokens())
+        run.calls("call_y")
+    else:
+        run.request(crossing_tokens(), "call_x")
+        run.request(crossing_tokens() + 500, "call_y")
+    assert judged(repo, run, "call_y") is not None
+    assert stop.latched(run.harness, SESSION)["mark"] == "1x"
+
+
+@pytest.mark.parametrize("make", [ClaudeRun, CodexRun])
+def test_a_commit_after_the_crossing_latches_at_the_call_after_it(repo, make):
+    run = make()
+    run.request(crossing_tokens(), "call_x")
+    assert judged(repo, run, "call_x") is None
+    run.request(crossing_tokens() + 500, "call_y")
+    assert judged(repo, run, "call_y") is None
+    commit(repo.work)                                     # call_y commits
+    run.request(crossing_tokens() + 1_000, "call_z")
+    assert judged(repo, run, "call_z") is not None
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_two_calls_of_the_crossing_request_share_one_baseline(repo, late):
+    run = ClaudeRun()
+    if not late:
+        run.request(crossing_tokens(), "call_x1", "call_x2")
+    assert judged(repo, run, "call_x1") is None
+    commit(repo.work)                                     # call_x1 commits
+    if late:
+        run.request(crossing_tokens(), "call_x1", "call_x2")
+    assert judged(repo, run, "call_x2") is not None
+
+
+def test_a_commit_before_the_crossing_is_the_baseline_and_latches_nothing(repo):
+    run = ClaudeRun()
+    run.request(41_000, "call_a")
+    assert judged(repo, run, "call_a") is None
+    commit(repo.work)                                     # call_a commits, under the mark
+    run.request(crossing_tokens(), "call_x")
+    assert judged(repo, run, "call_x") is None
+    run.request(crossing_tokens() + 500, "call_y")
+    assert judged(repo, run, "call_y") is None
+
+
+def test_without_the_switch_a_commit_past_the_mark_latches_nothing(repo, monkeypatch):
+    run = ClaudeRun()
+    monkeypatch.setattr(stop, "read_head", lambda cwd: pytest.fail("HEAD was read"))
+    env = commit_env(repo, switch_on=False)
+    run.request(crossing_tokens(), "call_x")
+    assert judged(repo, run, "call_x", env=env) is None
+    commit(repo.work)
+    run.request(crossing_tokens() + 500, "call_y")
+    assert judged(repo, run, "call_y", env=env) is None
+
+
+def test_with_no_stop_mark_the_switch_reads_no_head(repo, monkeypatch):
+    run = ClaudeRun()
+    monkeypatch.setattr(stop, "read_head", lambda cwd: pytest.fail("HEAD was read"))
+    env = {**stamps(repo, "1.5x"), stop.STOP_AT_COMMIT_ENV: "1"}
+    run.request(crossing_tokens(), "call_x")
+    assert judged(repo, run, "call_x", env=env) is None
+
+
+@pytest.mark.parametrize("fails", ["baseline", "current", "all"])
+def test_a_head_that_cannot_be_read_latches_nothing(repo, monkeypatch, fails):
+    run = ClaudeRun()
+    real = stop.read_head
+    reads = iter([fails != "current", fails != "baseline"])
+    monkeypatch.setattr(stop, "read_head",
+                        lambda cwd: real(cwd) if next(reads) and fails != "all" else None)
+    run.request(crossing_tokens(), "call_x")
+    assert judged(repo, run, "call_x") is None
+    commit(repo.work)
+    run.request(crossing_tokens() + 500, "call_y")
+    assert judged(repo, run, "call_y") is None
+
+
+def test_a_head_in_another_repository_latches_nothing(repo, tmp_path):
+    other = other_repo(tmp_path)
+    assert stop.read_head(other)[1] != stop.read_head(repo.work)[1]
+    run = ClaudeRun()
+    run.request(crossing_tokens(), "call_x")
+    assert judged(repo, run, "call_x") is None
+    run.request(crossing_tokens() + 500, "call_y")
+    assert judged(repo, run, "call_y", cwd=other) is None
+    commit(repo.work)
+    run.request(crossing_tokens() + 1_000, "call_z")
+    assert judged(repo, run, "call_z") is not None
+
+
+@pytest.mark.parametrize("make", [ClaudeRun, CodexRun])
+def test_a_crossing_call_in_another_repository_still_lets_the_worktree_latch(
+        repo, tmp_path, make):
+    other = other_repo(tmp_path)
+    run = make()
+    run.request(crossing_tokens(), "call_x")
+    assert judged(repo, run, "call_x", cwd=other) is None
+    run.request(crossing_tokens() + 500, "call_y")
+    assert judged(repo, run, "call_y") is None
+    commit(repo.work)                                     # call_y commits
+    run.request(crossing_tokens() + 1_000, "call_z")
+    assert judged(repo, run, "call_z") is not None
+    assert stop.latched(run.harness, SESSION)["mark"] == "1x"
+
+
+def test_has_commit_switch_is_on_only_for_the_stamped_value():
+    assert stop.has_commit_switch({stop.STOP_AT_COMMIT_ENV: "1"}) is True
+    assert stop.has_commit_switch({stop.STOP_AT_COMMIT_ENV: "0"}) is False
+    assert stop.has_commit_switch({stop.STOP_AT_COMMIT_ENV: ""}) is False
+    assert stop.has_commit_switch({}) is False
+
+
+def test_read_head_gives_the_git_dir_and_commit_or_none(repo, tmp_path):
+    found = stop.read_head(repo.work)
+    assert found is not None
+    assert found[1] == git(repo.work, "rev-parse", "HEAD")
+    assert os.path.isabs(found[0])
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert stop.read_head(str(plain)) is None
+    assert stop.read_head("relative/path") is None
+    assert stop.read_head(None) is None
+
+
+def test_a_builder_latched_by_its_last_commit_still_hands_in(repo):
+    run = ClaudeRun()
+    model_config(COMMIT_MODEL, "[stop]\nallow_commands = " + json.dumps([CAPPED, *CHECK])
+                 + "\n\n")
+    r = rounds(repo)
+    env = {**queue_stamps(repo), "MOXI_USAGE_WARN_AT": "1x",
+           stop.STOP_AT_COMMIT_ENV: "1", stop.STOP_ROOT_ENV: r.mine}
+    run.request(crossing_tokens(), "call_x")
+    assert judged(repo, run, "call_x", env=env) is None
+    commit(repo.work)                                     # the slice's commit
+    run.request(crossing_tokens() + 500, "call_y")
+    assert judged(repo, run, "call_y", env=env).startswith(
+        "This queue run is past its stop mark")
+    assert stop.latched("claude", SESSION)["purpose"] == stop.QUEUE
+    assert stop.decide(bash(repo, f"{CAPPED_TEXT} packages/usage/tests/test_stop.py",
+                            env=env)) is None
+    assert stop.decide(bash(repo, "moxi rounds check", env=env)) is None
+    report = os.path.join(r.mine, "build-report.md")
+    assert stop.decide(call(repo, "Write", {"file_path": report, "content": "state: done"},
+                            env=env)) is None
+    assert stop.decide(call(repo, "Grep", {"pattern": "x"}, env=env)) is not None

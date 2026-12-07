@@ -13,6 +13,11 @@
   drive form (`/c/Users/...`), which is read as the drive path it names; it was resolved
   as a folder `c` on the current drive and refused, so an agent on Git Bash was refused
   its own hand-off commit.
+- The stop has a commit switch: a marked launch stamped `MOXI_USAGE_STOP_AT_COMMIT=1`
+  latches at its first commit after its warn mark. The guard reads the worktree's `HEAD`
+  before each call and compares it with the read before the first call of the request
+  that crossed the mark. A `[[ceiling.scopes]]` row's `stop_at_commit` (default false)
+  does the same for a scoped agent. Module interface 13 adds `STOP_AT_COMMIT_ENV`.
 - Usage accounts now provide launcher-safe home selection, and interface 12 brackets
   queued runs with durable, account-scoped passive observations. The doctor prints the
   canonical usage store and checks the launcher's last observation.

@@ -520,6 +520,7 @@ def test_the_announcement_loads_with_its_stores_doctor_and_stamps():
         "MOXI_USAGE_ACCOUNT",
         "MOXI_USAGE_CROSSING_AT",
         "MOXI_USAGE_STOP_AT",
+        "MOXI_USAGE_STOP_AT_COMMIT",
         "MOXI_USAGE_STOP_HANDOFF",
         "MOXI_USAGE_STOP_HANDOFFS",
         "MOXI_USAGE_STOP_ROOT",

@@ -25,6 +25,12 @@
   flag where the system has one, and the file read must still be the file judged. The
   search's walk read each file's link count from its folder entry, which on Windows is
   always zero, so it found nothing there; it now reads it from the file.
+- notes' tools in the chat apps judge paths with the connector's file kit, provider
+  interface 5, which the `connector` extra's connector 0.1.2 brings. On Linux and macOS
+  nothing a chat sees changes. On Windows `list_notes`, `read_note` and `search_notes`
+  now refuse a path Windows reads as another file or a stream (`note.md.`,
+  `note.md:hidden`, a device name such as `NUL.txt`), and `search_notes` no longer walks
+  into a junction.
 - The pre-commit gate, the push gate and setup's preview (and so `moxi notes scan`) read
   what a commit or push adds through repo's shared reader, `moxi_repo.api.read_added`
   (repo interface 3), in place of reads of their own. They judge what they judged before,

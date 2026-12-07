@@ -35,15 +35,19 @@ be, with the right mode and size. These look at what rounds needs and keeps:
 - check lock: the machine's check lock, every place of it (`check_line.places`, from
   `check_lock.at_once`), each one's holder record, and its line of waiting tickets
   (`check_line`), read without taking any lock. One row: with one place it reads as a
-  single lock; with more each place is named `check lock k of N`. `ok` while every
+  single lock; with more each place is named `check lock k of N`, or `check lock k`
+  when places follow memory (`check_lock.by_memory`), which the row then says, with
+  that no memory pressure limit is read; with `check_lock.workers_max` above 0 it gives
+  the test workers the held places use against it, or that it is not read. `ok` while every
   place is free with no live ticket, or while each holder's output was written within
   `check_line.QUIET_S`, naming each holder, how long it has held its place, its output's
   size and last write, and each waiter in order, a lander's first; a holder or waiter
   that came from another machine (a lane's run, served here) names it. When the first in
   line waits beside held places for memory, the reading, the room kept for the running
-  checks to grow when `check_lock.reserve_growth` is on, and the need, with its
+  checks to grow when `check_lock.reserve_growth` or `by_memory` is on, and the need, with its
   estimate and both headroom figures when `check_lock.by_package` gives the first in
-  line its own (`check_line.own_need`). `warn`, per
+  line its own (`check_line.own_need`); when it waits for test workers, those in use,
+  the budget and its own. `warn`, per
   place, when the holder's output has not been written for `check_line.QUIET_S` (an
   empty output counts from when the place was taken), for a place held by a live
   process that wrote no holder record, and for an orphan's run, one whose rounds
@@ -271,7 +275,8 @@ def _check_lock() -> Row:
             parts.append(place.detail)
             warned += place.warned
         else:
-            label = (f"check lock {k} of {at_once}" if k <= at_once
+            label = (f"check lock {k}" if limits.follows_memory
+                     else f"check lock {k} of {at_once}" if k <= at_once
                      else f"check lock {k}, above check_lock.at_once")
             parts.append(f"{label}: {place.detail}")
             warned += [f"{label}: {one}" for one in place.warned]
@@ -286,9 +291,9 @@ def _check_lock() -> Row:
             fixes.append(f"pid {one.fields.get('pid')} waits but does not run (stopped "
                          "or suspended): resume it to take its place back, or end it")
     detail = "; ".join([*parts, waiting, *([placed] if placed else [])])
-    short = _memory_words(path, line, held, limits)
-    if short:
-        detail = f"{detail}; {short}"
+    for more in (_limits_words(limits, held), _waiting_words(path, line, held, limits)):
+        if more:
+            detail = f"{detail}; {more}"
     if warned:
         return Row(MODULE, "check lock", "warn", f"{detail}; " + "; ".join(warned),
                    "; ".join(fixes))
@@ -345,29 +350,67 @@ def _place(path: Path, k: int, now_s: float) -> _Place:
     return _Place("free", [], [])
 
 
-def _memory_words(path, line, held, limits) -> str:
-    """When the first in line waits for memory beside the held places of the check lock
-    `path`: the reading, the room kept for the running checks to grow when `limits`
-    reserve it, and the need, its own by its pick when `limits` give it one, as it reads
-    them; else nothing."""
+def _whole(value) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _limits_words(limits, held) -> str:
+    """Whether the number of places follows memory (`check_lock.by_memory`), and the
+    test-worker budget's reading against its figure (`check_lock.workers_max`), or that
+    either is not read; nothing while both are off."""
+    from . import check_line
+
+    said = []
+    if limits.follows_memory:
+        said.append("places follow memory (check_lock.by_memory): check_lock.at_once is "
+                    "not read and the room for the running checks to grow is always kept; "
+                    "no memory pressure limit is read")
+    elif limits.by_memory:
+        said.append("check_lock.by_memory is on but not read while check_lock.need_mib "
+                    "is 0")
+    if limits.workers_max > 0 and (limits.follows_memory or limits.at_once > 1):
+        declared = [one.workers for one in held]
+        every = check_line.cpu_count() if None in declared else 0
+        in_use = sum(every if one is None else one for one in declared)
+        said.append(f"test workers: {in_use} of {limits.workers_max} in use "
+                    "(check_lock.workers_max)")
+    elif limits.workers_max > 0:
+        said.append("check_lock.workers_max is not read while one run holds the lock at "
+                    "a time")
+    return "; ".join(said)
+
+
+def _waiting_words(path, line, held, limits) -> str:
+    """When the first in line waits for memory or test workers beside the held places of
+    the check lock `path`: for memory, the reading, the room kept for the running checks
+    to grow when `limits` reserve it (or places follow memory), and the need, its own by
+    its pick when `limits` give it one; for test workers, those in use, the budget and
+    its own; as it reads them now. Else nothing."""
     from . import check_line
 
     at_once = limits.at_once
-    if not line or not held or len(held) >= at_once:
+    if not line or not held or (not limits.follows_memory and len(held) >= at_once):
         return ""
-    own_mib = line[0].fields.get("memory_mib")
-    if not isinstance(own_mib, int) or isinstance(own_mib, bool):
+    own_mib = _whole(line[0].fields.get("memory_mib"))
+    if own_mib is None:
         return ""
     taken = {one.k for one in held}
-    free = [k for k in range(1, at_once + 1) if k not in taken]
+    top = max(taken) + 1 if limits.follows_memory else at_once
+    free = [k for k in range(1, top + 1) if k not in taken]
     decision = check_line.decide(own_mib, held, free, at_once=at_once,
                                  need_mib=limits.need_mib,
                                  available=check_line.available_mib,
                                  reserve_growth=limits.reserve_growth,
-                                 own_need=check_line.own_need(path, line[0].fields, limits))
-    if decision.reason != "memory":
-        return ""
-    return f"the first in line waits for memory: {check_line.memory_words(decision)}"
+                                 own_need=check_line.own_need(path, line[0].fields, limits),
+                                 by_memory=limits.by_memory,
+                                 workers_max=limits.workers_max,
+                                 own_workers=_whole(line[0].fields.get("workers")))
+    if decision.reason == "memory":
+        return f"the first in line waits for memory: {check_line.memory_words(decision)}"
+    if decision.reason == "workers":
+        return ("the first in line waits for test workers: "
+                f"{check_line.workers_words(decision, whose='its')}")
+    return ""
 
 
 def _origin(found) -> str:

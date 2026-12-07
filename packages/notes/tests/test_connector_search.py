@@ -75,7 +75,7 @@ def test_a_text_is_cut_and_folded_as_memory_s_tokenizer_does():
 
 
 def test_with_no_fts5_a_character_folds_by_its_decomposition():
-    folds = search_mod._Folds()
+    folds = search_mod.KIT._Folds()
     folds._fts = False
     assert "Café, naïve!".translate(folds) == "cafe  naive "
 
@@ -155,15 +155,15 @@ def test_the_walk_skips_what_a_read_would_refuse(root, tool, tmp_path):
 def test_a_file_swapped_between_the_walk_and_its_open_is_skipped(root, tool, monkeypatch):
     write(root, "a.md", "kiwi\n")
     write(root, "b.md", "kiwi\n")
-    real = pathrules.walk
+    real = pathrules.KIT.Walk.__iter__
 
-    def swapping(root_dir, *, cap_bytes):
-        for walked in real(root_dir, cap_bytes=cap_bytes):
+    def swapping(walk):
+        for walked in real(walk):
             if walked.rel == "a.md":
                 os.replace(write(root, "c.tmp", "kiwi\n"), root / "a.md")
             yield walked
 
-    monkeypatch.setattr(pathrules, "walk", swapping)
+    monkeypatch.setattr(pathrules.KIT.Walk, "__iter__", swapping)
     assert hits(tool, "kiwi") == ["b.md"]
 
 
