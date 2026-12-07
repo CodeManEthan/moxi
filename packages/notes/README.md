@@ -638,8 +638,9 @@ one of notes' dependencies, so with `connector` alone the tools redact with ever
 set; the `secrets` extra names the personal-data set and adds nothing more. While secrets
 or one of its chat sets can't run (python-stdnum removed, say), every tool refuses
 `redaction-off` and the `notes redaction` row of `moxi doctor connector` says why. The
-provider needs connector 0.1.2 and provider interface 4, which the `connector` extra
-brings. An older connector cannot load notes' connector tools or keyed section.
+provider needs connector 0.1.2 and provider interface 5, whose file kit holds the path
+rules, the safe read and the search, which the `connector` extra brings. An older
+connector cannot load notes' connector tools or keyed section.
 
 The tools read only your notes root, the `root` setting, read at each call. Every path
 they take or give is relative to it.

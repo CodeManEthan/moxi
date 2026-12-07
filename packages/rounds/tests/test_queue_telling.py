@@ -9,6 +9,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from moxi_dev.testing import time_settings
 from test_queue_batch import (  # noqa: F401 -- fixtures
     FULL, IN_LINUX, IN_SCOPED, OTHER, ROUND, SCOPED, FakeCi, configure, fake, queue, ready,
     repo)
@@ -16,6 +17,8 @@ from test_queue_batch import (  # noqa: F401 -- fixtures
 from moxi_rounds import (batching, ci, joining, lander, leads, module, queue_file, queue_view,
                          telling)
 from moxi_rounds.cli import main
+
+AT = "2026-11-08T19:12:30Z"
 
 
 class FakeComms:
@@ -1136,22 +1139,26 @@ def test_unresolved_rows_collect_every_repo_with_source_lines(repo):
 
 def test_legacy_failure_is_handed_to_the_first_owner_once_and_stays_unresolved(
         repo, comms):
-    queue_file.append("proj-a", told_event(
+    old = told_event(
         "old:lead", "old-lead", telling.REFUSED, text="the full old notice",
-        why="never-bound: old-lead"))
+        why="never-bound: old-lead")
+    old["at"] = AT
+    queue_file.append("proj-a", old)
     # A successful copy and an unrelated later success do not hide the source.
     queue_file.append("proj-a", told_event("old:builder", "builder", "live",
                                            text="the full old notice"))
     queue_file.append("proj-a", told_event("new:lead", "new-lead", "live",
                                            member=(ROUND, "B2")))
     comms.queue_owner_name = "owner-a"
+    time_settings("Asia/Kolkata", "12-hour")
 
     assert telling.handover("proj-a", comms=comms) == 1
     assert telling.handover("proj-a", comms=comms) == 1
     assert len(comms.to("owner-a")) == 1
     notice = comms.to("owner-a")[0]
     assert all(words in notice for words in (
-        "queue line 1", "old-lead", "delivery refused", "the full old notice",
+        "queue line 1", "2026-11-09 12:42 AM", "old-lead", "delivery refused",
+        "the full old notice",
         "moxi rounds queue --repo proj-a"))
     assert [one["key"] for one in telling.unresolved(queue_file.read("proj-a"))] == [
         "old:lead"]

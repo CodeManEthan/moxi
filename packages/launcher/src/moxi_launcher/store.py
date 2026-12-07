@@ -1801,7 +1801,7 @@ RETIRED = "retired"
 
 def crossing_key(session_id: str, mark: Any, at: Any) -> str:
     """A crossing's key, `<session id>|<mark>|<at>`: one crossing writes once."""
-    return f"{session_id}|{mark}|{at}"
+    return f"{session_id}|{mark}|{at}"  # noqa: MX7 -- a store key
 
 
 def chain(conn: sqlite3.Connection, request_id: str) -> list[str]:

@@ -306,6 +306,23 @@ def test_exports_names_each_row_and_its_last_push(tmp_path, monkeypatch):
     assert "last pushed never" not in rows()["exports"].detail
 
 
+@pytest.mark.parametrize("clock, at", [("12-hour", "2026-11-09 12:42 AM"),
+                                       ("24-hour", "2026-11-09 00:42")])
+def test_exports_shows_the_last_push_in_the_setting(tmp_path, monkeypatch, clock, at):
+    from moxi_dev.testing import assert_no_raw_times, time_settings
+    from moxi_notes import export_state
+
+    from export_kit import world
+
+    no_projects(monkeypatch)
+    time_settings("Asia/Kolkata", clock)
+    _, _, clone = world(tmp_path)
+    export_state.update("api", made="2026-11-08T19:12:30Z")
+    found = rows()["exports"]
+    assert found.state == "ok" and found.detail.endswith(f"last pushed {at}")
+    assert_no_raw_times(found.detail.replace(str(clone), ""), clock)
+
+
 def test_exports_fails_on_a_clone_off_its_default_branch(tmp_path, monkeypatch):
     from moxi_notes import export
 

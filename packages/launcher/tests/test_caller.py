@@ -128,6 +128,36 @@ def test_a_child_that_needs_a_parent_is_refused_with_none(start, to, lifetime):
     assert caught.value.code == code and launched.requests == [], caught.value.problem
 
 
+FORK_RECALL = RECALL.replace('start = "fresh"\ncontext = "prompt"\n', 'start = "fork"\n')
+
+
+@pytest.mark.parametrize("values, rows", [
+    ({"tool_limit": "listed", "tool_limit_list": ["read", "command:git status"]},
+     {"tool_limit": "listed",
+      "tool_limit_list": ["read", "command:git status", "command:moxi turns report"]}),
+    ({}, {})])
+def test_a_fork_caller_child_takes_its_parent_s_limit_with_the_report_command(values,
+                                                                               rows):
+    write(FORK_RECALL)
+    with contextlib.closing(store.connect()) as conn:
+        store.insert(conn, request_id="p1", by="someone", harness="claude", target="slot",
+                     cwd="/work", values=values, argv=["claude"], env={},
+                     posture="operator", session_id=PARENT_SID, identity="lead")
+    started = []
+
+    def start(session_id, **kw):
+        started.append(kw)
+        return api.LaunchResult(request_id=kw["request_id"], harness="claude",
+                                target=kw["target"], state="started", exit_code=0,
+                                session_id=CHILD_SID), session_id
+
+    got, _ = launch(parent=PARENT_SID, start=start)
+    assert got.end is None
+    mark = started[0]["child"]
+    assert {k: mark.rows[k] for k in ("tool_limit", "tool_limit_list")
+            if k in mark.rows} == rows
+
+
 def test_a_child_reporting_to_its_parent_is_refused_with_a_parent_too():
     write(RECALL.replace('to = "caller"', 'to = "parent"'))
     with contextlib.closing(store.connect()) as conn:

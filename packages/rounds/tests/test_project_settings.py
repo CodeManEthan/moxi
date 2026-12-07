@@ -49,6 +49,7 @@ def test_an_empty_config_gives_a_build_a_local_merge_and_no_check():
         "lock_ref": None, "brief": [], "director": "", "private_files": [],
         "generated_files": None, "batches_at_once": 1, "ci_server_error_minutes": 15,
         "role_brief": {"build": [], "fix": [], "merge": [], "check": []},
+        "bookkeeping": None,
         "disposable": [".venv", "__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache",
                        ".mypy_cache", "node_modules", "*.egg-info"]}
 
@@ -697,6 +698,47 @@ def test_generated_files_is_a_projects_own_key_with_no_default():
     error = refusal('[defaults]\ngenerated_files = { paths = ["out/*"], '
                     'commands = ["make"] }\n')
     assert error.key == "defaults.generated_files"
+
+
+# -- bookkeeping -------------------------------------------------------------------------
+
+BOOKKEEPING = ('bookkeeping = { paths = ["packages/*/CHANGELOG.md", ".residue-allow"], '
+               'version_only = ["uv.lock"], checked_lockfiles = ["uv.lock", "Cargo.lock"] }')
+
+
+def test_a_bookkeeping_table_passes_the_check_and_reads_as_written(write_config):
+    assert settings.check_text(project(BOOKKEEPING)) is None
+    assert settings.check_text(project("bookkeeping = {}")) is None
+    write_config(project(BOOKKEEPING))
+    assert settings.build_setting(settings.load(), "proj-a", "bookkeeping") == {
+        "paths": ["packages/*/CHANGELOG.md", ".residue-allow"],
+        "version_only": ["uv.lock"], "checked_lockfiles": ["uv.lock", "Cargo.lock"]}
+    assert settings.build_setting(settings.load(), "proj-b", "bookkeeping") is None
+
+
+@pytest.mark.parametrize("value, key, words", [
+    ('["CHANGELOG.md"]', "", "is a list, not a table"),
+    ('{ paths = "CHANGELOG.md" }', ".paths", "is not a list of strings"),
+    ('{ paths = [""] }', ".paths", "which is empty"),
+    ('{ paths = ["*"] }', ".paths", "so every change would read as bookkeeping"),
+    ('{ paths = ["/CHANGELOG.md"] }', ".paths", "not relative"),
+    ('{ version_only = "uv.lock" }', ".version_only", "is not a list of strings"),
+    ('{ version_only = [""] }', ".version_only", "which is empty"),
+    ('{ checked_lockfiles = "uv.lock" }', ".checked_lockfiles", "is not a list of strings"),
+    ('{ checked_lockfiles = [""] }', ".checked_lockfiles", "which is not a lockfile"),
+    ('{ checked_lockfiles = ["requirements.txt"] }', ".checked_lockfiles",
+     "'requirements.txt', which is not a lockfile rounds knows"),
+    ('{ paths = ["README.md"], ignore = ["x"] }', ".ignore", "is not a key of bookkeeping"),
+])
+def test_a_bookkeeping_table_that_is_not_lists_of_its_keys_is_refused(value, key, words):
+    error = refusal(project(f"bookkeeping = {value}"))
+    assert error.key == f"projects.proj-a.bookkeeping{key}"
+    assert words in error.problem
+
+
+def test_bookkeeping_is_a_projects_own_key_with_no_default():
+    error = refusal('[defaults]\nbookkeeping = { paths = ["README.md"] }\n')
+    assert error.key == "defaults.bookkeeping"
 
 
 def test_a_project_that_is_not_a_table_is_refused():

@@ -1363,14 +1363,16 @@ class NotFree(Exception):
     """No place of the check lock can be taken now, and the run does not wait: `words`
     says who holds it, how many wait, and the memory reading when it is short.
     `timed_out` says a wait reached its time limit rather than refusing immediately.
-    `reason` is the stable admission reason when the caller will keep trying."""
+    `reason` is the stable admission reason when the caller will keep trying, and
+    `need` the run's own need by its pick at that try (None when it has none)."""
 
     def __init__(self, words: str, *, timed_out: bool = False,
-                 reason: str | None = None):
+                 reason: str | None = None, need: Need | None = None):
         super().__init__(words)
         self.words = words
         self.timed_out = timed_out
         self.reason = reason
+        self.need = need
 
 
 def _look(lock_path: Path, stack: ExitStack, *,
@@ -1699,7 +1701,8 @@ def coordinated_place(lock_path: Path, own: Path, fields: Mapping, *,
                 words = (_held_words(lock_path, at_once, len(ahead))
                          if reason == "held" else
                          _why_words(decision, at_once=at_once, own_mib=memory_mib))
-                raise NotFree(words, reason=reason)
+                raise NotFree(words, reason=reason,
+                              need=None if decision is None else decision.own_need)
             taken = _hold(lock_path, decision, record, now, tag)
             identity = _identity(ticket)
             owners = {lane: owner for lane, owner in lane_owners(lock_path).items()

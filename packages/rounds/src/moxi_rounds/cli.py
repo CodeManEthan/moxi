@@ -1943,23 +1943,23 @@ def _precheck_words(done) -> str:
     owed and the command to run next."""
     from . import prechecking
 
-    at = f"{done.stage} of {done.name} at {done.commit[:12]}"
+    where = f"{done.stage} of {done.name} at {done.commit[:12]}"
     wait = f"{done.again} --wait"
     if done.exit_code == prechecking.NOT_RUN:
         why = f": {done.said}" if done.said else ""
-        return (f"{at}: the pre-check part could not run (exit 2){why}, so nothing is "
+        return (f"{where}: the pre-check part could not run (exit 2){why}, so nothing is "
                 "recorded")
     if done.part is None:
-        return (f"{at}: nothing owed at {done.commit[:12]}; moxi rounds check {done.name} "
+        return (f"{where}: nothing owed at {done.commit[:12]}; moxi rounds check {done.name} "
                 f"{done.stage} may take its place")
     if done.exit_code == prechecking.DETACHED:
         how = "still running" if done.recorded is None else "running detached"
-        return f"{at}: {how}: {done.part}; wait with {wait}"
+        return f"{where}: {how}: {done.part}; wait with {wait}"
     how = ("pass" if done.exit_code == prechecking.PASSED
            else "cut" if done.entry.get("cut") else "fail")
     kept = ("recorded" if done.recorded is not None
             else "recorded before" if done.already else "not recorded")
-    return (f"{at}: {done.part} {how}, {kept} | owed {done.owed} | next: "
+    return (f"{where}: {done.part} {how}, {kept} | owed {done.owed} | next: "
             f"{done.again}")
 
 
@@ -2720,7 +2720,7 @@ def _throughput(args, out) -> int:
                     if args.repo is not None:
                         raise
             if not resolved:
-                raise BadArgument(f"no queue project has standing ruling {args.since}",
+                raise BadArgument(f"no queue project has standing ruling {args.since}",  # noqa: MX7 -- echoes a standing ruling id
                                   "give an ISO time, or name the ruling's project with "
                                   "--repo KEY")
         else:
@@ -2729,7 +2729,7 @@ def _throughput(args, out) -> int:
         for repo, at in resolved:
             records = throughput.load(repo, now=now, since=at - throughput.WEEK,
                                       settings=settings, on_reading=reading)
-            label = f"since {args.since}" + (f" ({at:%Y-%m-%d %H:%M} UTC)"
+            label = f"since {args.since}" + (f" ({at:%Y-%m-%d %H:%M} UTC)"  # noqa: MX7 -- throughput windows are UTC
                                              if throughput.STANDING.fullmatch(args.since)
                                              else "")
             found.append((repo, records, throughput.effects(

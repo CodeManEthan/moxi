@@ -188,14 +188,38 @@ from moxi import store as core_store
 from moxi.config import ConfigError
 from moxi.paths import Layout
 
-from . import (agent_names, api, catalog, children, fence, first, identity, job, joiner, names, parks,
-               presets, queue, queue_store, relaunch, settings, slots, state, store,
-               target, targets, tick)
+# keep-sorted start
+from . import agent_names
+from . import api
+from . import catalog
+from . import children
+from . import fence
+from . import first
+from . import identity
+from . import job
+from . import joiner
+from . import names
+from . import parks
+from . import presets
+from . import queue
+from . import queue_store
+from . import relaunch
 from . import resume as resuming
+from . import settings
+from . import slots
+from . import state
+from . import store
+from . import target
+from . import targets
+from . import tick
 from .compose import common
-from .live import alive, live
-from .page import LAUNCH, LIMIT, RUN
+from .live import alive
+from .live import live
+from .page import LAUNCH
+from .page import LIMIT
+from .page import RUN
 from .resume import sessions as past_sessions
+# keep-sorted end
 
 _ui = modules.load("ui", interface=3)
 if not _ui.ok:
@@ -1949,7 +1973,7 @@ def ticket(body: Mapping[str, Any], request_id: str,
     wait = int(settings.current()["page.launch_wait_s"])
     expires = int(time.time() if now is None else now) + wait
     at = store.stamp(datetime.fromtimestamp(expires, timezone.utc))
-    return f"{request_id}.{expires}.{_signed(body, request_id, expires)}", at
+    return f"{request_id}.{expires}.{_signed(body, request_id, expires)}", at  # noqa: MX7 -- a signed token
 
 
 def verify(body: Mapping[str, Any],
@@ -2977,19 +3001,112 @@ def resume(call: Any) -> Any:
                     "command": None}
 
 
-__all__ = ["EVENT_CUT", "FIRST_JOIN_WAIT_S", "GIVEN", "KEY_BYTES", "KEY_FILE", "HEAD_MAX", "NOT_ON_PATH", "NO_RECENT", "NO_RECENT_HINT",
-           "NO_SLOTS", "PROJECTS", "RECENTS_MAX", "REFUSALS", "REGATHER",
-           "RESUME_USED", "STATUS", "TICK", "TOPICS", "UNEXPECTED", "UNJOINED", "UNREADABLE", "USED", "WHOSE",
-           "WITHHELD", "alive", "body_of", "canonical", "danger", "events", "field", "fields", "form", "form_rows",
-           "gather_launches", "gather_queue", "gather_running", "gather_sessions", "handed_rows", "head", "last", "launch", "launch_request", "launch_row",
-           "launched", "launches", "launches_of", "live", "live_states", "made_again", "modes", "name_now", "on_path", "page_key",
-           "places", "preview", "previewed", "read_catalog", "remove_preset", "removed_preset",
-           "remove_child_preset", "removed_child_preset", "save_child_attachment",
-           "saved_child_attachment", "save_child_preset", "saved_child_preset",
-           "save_preset", "saved_preset", "read_form", "read_last", "read_launches", "read_queue",
-           "read_queue_job", "queue_job_detail", "hold_queue_job", "release_queue_job",
-           "remove_queue_job", "tick_queue",
-           "read_name", "read_places", "read_presets", "read_recent", "read_recents", "read_running", "read_runs", "read_sessions", "read_state",
-           "read_targets", "recent", "recents", "refusal", "request_of", "resumable", "resume", "resumed", "run_entry", "running_entry",
-           "session_state", "spelled", "spelled_table", "targets_now", "ticket", "tokens", "unreadable",
-           "verify", "whose"]
+__all__ = [
+    # keep-sorted start
+    "EVENT_CUT",
+    "FIRST_JOIN_WAIT_S",
+    "GIVEN",
+    "HEAD_MAX",
+    "KEY_BYTES",
+    "KEY_FILE",
+    "NOT_ON_PATH",
+    "NO_RECENT",
+    "NO_RECENT_HINT",
+    "NO_SLOTS",
+    "PROJECTS",
+    "RECENTS_MAX",
+    "REFUSALS",
+    "REGATHER",
+    "RESUME_USED",
+    "STATUS",
+    "TICK",
+    "TOPICS",
+    "UNEXPECTED",
+    "UNJOINED",
+    "UNREADABLE",
+    "USED",
+    "WHOSE",
+    "WITHHELD",
+    "alive",
+    "body_of",
+    "canonical",
+    "danger",
+    "events",
+    "field",
+    "fields",
+    "form",
+    "form_rows",
+    "gather_launches",
+    "gather_queue",
+    "gather_running",
+    "gather_sessions",
+    "handed_rows",
+    "head",
+    "hold_queue_job",
+    "last",
+    "launch",
+    "launch_request",
+    "launch_row",
+    "launched",
+    "launches",
+    "launches_of",
+    "live",
+    "live_states",
+    "made_again",
+    "modes",
+    "name_now",
+    "on_path",
+    "page_key",
+    "places",
+    "preview",
+    "previewed",
+    "queue_job_detail",
+    "read_catalog",
+    "read_form",
+    "read_last",
+    "read_launches",
+    "read_name",
+    "read_places",
+    "read_presets",
+    "read_queue",
+    "read_queue_job",
+    "read_recent",
+    "read_recents",
+    "read_running",
+    "read_runs",
+    "read_sessions",
+    "read_state",
+    "read_targets",
+    "recent",
+    "recents",
+    "refusal",
+    "release_queue_job",
+    "remove_child_preset",
+    "remove_preset",
+    "remove_queue_job",
+    "removed_child_preset",
+    "removed_preset",
+    "request_of",
+    "resumable",
+    "resume",
+    "resumed",
+    "run_entry",
+    "running_entry",
+    "save_child_attachment",
+    "save_child_preset",
+    "save_preset",
+    "saved_child_attachment",
+    "saved_child_preset",
+    "saved_preset",
+    "session_state",
+    "spelled",
+    "spelled_table",
+    "targets_now",
+    "tick_queue",
+    "ticket",
+    "tokens",
+    "unreadable",
+    "verify",
+    "whose",
+    # keep-sorted end
+]

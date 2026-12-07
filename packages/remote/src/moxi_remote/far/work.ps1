@@ -153,10 +153,20 @@ function Remote-ReadSeen([string]$Path) {
   return $Rows
 }
 
-function Remote-Sweep([string]$WorkRaw, [string]$AgeText, [string]$DryText) {
+# One line on stdout per child the sweep met: sweep, what it did, hand or -, the name,
+# separated by tabs. The start sweep of a run reports nothing.
+function Remote-Report([string]$Kind, [string]$By, [string]$Name) {
+  if ($global:RemoteReporting) {
+    [Console]::Out.WriteLine("sweep`t$Kind`t$By`t$Name")
+  }
+}
+
+function Remote-Sweep([string]$WorkRaw, [string]$AgeText, [string]$DryText,
+    [string]$ReportText = '1') {
   $Work = Remote-Guard $WorkRaw $false
   $AgeHours = [int]$AgeText
   $Dry = $DryText -eq '1'
+  $global:RemoteReporting = $ReportText -eq '1'
   $Now = [DateTimeOffset]::UtcNow
   $SeenPath = Join-Path $Work 'moxi-sweep.seen'
   $NewPath = Join-Path $Work 'moxi-sweep.seen.new'
@@ -165,28 +175,60 @@ function Remote-Sweep([string]$WorkRaw, [string]$AgeText, [string]$DryText) {
   foreach ($Child in [IO.Directory]::EnumerateFileSystemEntries($Work)) {
     $Name = [IO.Path]::GetFileName($Child)
     if ($Name -in @('moxi-sweep.seen', 'moxi-sweep.seen.new')) { continue }
-    if (-not [IO.Directory]::Exists($Child) -or (Remote-IsReparse $Child)) { continue }
+    if (Remote-IsReparse $Child) { Remote-Report 'link' '-' $Name; continue }
+    if (-not [IO.Directory]::Exists($Child)) { continue }
     $Marker = Join-Path $Child 'moxi-work.marker'
     if (-not (Remote-IsMarker $Marker)) {
-      if (-not $Dry -and $Name.EndsWith('.moxi-sweep', [StringComparison]::OrdinalIgnoreCase)) {
-        try { [IO.Directory]::Delete((Remote-Long $Child), $false) } catch {}
+      $Kind = 'unmarked'
+      if ($Name.EndsWith('.moxi-sweep', [StringComparison]::OrdinalIgnoreCase)) {
+        if ($Dry) {
+          $Inside = @([IO.Directory]::EnumerateFileSystemEntries((Remote-Long $Child)))
+          if ($Inside.Count -eq 0) { $Kind = 'would-remove' }
+        } else {
+          try { [IO.Directory]::Delete((Remote-Long $Child), $false); $Kind = 'removed' } catch {}
+        }
       }
+      Remote-Report $Kind '-' $Name
       continue
     }
+    $By = '-'
+    if ((Remote-MarkerValue $Marker 'by') -eq 'hand') { $By = 'hand' }
+    $First = $false
     $Checksum = Remote-Checksum $Marker
     $Made = Remote-MarkerEpoch (Remote-MarkerValue $Marker 'made')
     $SeenLine = $null
     if ($null -eq $Made -or $Made -gt $Now.AddMinutes(10)) {
       $Key = $Name + "`0" + $Checksum
+      $Made = $null
       if ($Seen.ContainsKey($Key)) {
-        try { $Made = [DateTimeOffset]::Parse($Seen[$Key], [Globalization.CultureInfo]::InvariantCulture) }
-        catch { $Made = $Now }
-      } else { $Made = $Now }
+        # A line counts only whole: a round-trip time not after now. A line cut short (one
+        # sweep renaming another's half-written file) is dropped.
+        try {
+          $Made = [DateTimeOffset]::ParseExact($Seen[$Key], 'o',
+            [Globalization.CultureInfo]::InvariantCulture)
+          if ($Made -gt $Now) { $Made = $null }
+        } catch { $Made = $null }
+      }
+      if ($null -eq $Made) { $Made = $Now; $First = $true }
       $SeenLine = $Name + "`t" + $Checksum + "`t" + $Made.ToString('o')
     }
     $Old = ($Now - $Made).TotalHours -ge $AgeHours
-    if ($Name.EndsWith('.moxi-sweep', [StringComparison]::OrdinalIgnoreCase)) { $Old = $true }
-    if ($Old -and -not $Dry) { Remote-Take $Child | Out-Null }
+    $Taking = $Name.EndsWith('.moxi-sweep', [StringComparison]::OrdinalIgnoreCase)
+    if ($Taking) { $Old = $true }
+    if (-not $Old) {
+      if ($First) { Remote-Report 'first-seen' $By $Name }
+      else { Remote-Report 'young' $By $Name }
+    } elseif ($Dry) {
+      # The rename is Windows' test of a held folder, so a dry run can't make it.
+      Remote-Report 'would-remove' $By $Name
+    } else {
+      $Clash = [IO.Directory]::Exists($Child + '.moxi-sweep') -or
+        [IO.File]::Exists($Child + '.moxi-sweep')
+      if (Remote-Take $Child) { Remote-Report 'removed' $By $Name }
+      elseif (-not $Taking -and -not $Clash -and [IO.Directory]::Exists($Child)) {
+        Remote-Report 'live' $By $Name
+      } else { Remote-Report 'failed' $By $Name }
+    }
     if ($null -ne $SeenLine -and [IO.Directory]::Exists($Child)) {
       $NewRows.Add($SeenLine)
     }
@@ -223,7 +265,7 @@ function Remote-Sweep([string]$WorkRaw, [string]$AgeText, [string]$DryText) {
 function Remote-Prepare([string]$WorkRaw, [string]$Job, [string]$FromName,
     [string]$AgeHours, [string]$TarBytes, [string]$SilenceText) {
   $Work = Remote-Guard $WorkRaw $true
-  Remote-Sweep $Work $AgeHours '0'
+  Remote-Sweep $Work $AgeHours '0' '0'
   do {
     $RunDir = Join-Path $Work ($Job + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
   } while ([IO.Directory]::Exists($RunDir) -or [IO.File]::Exists($RunDir))

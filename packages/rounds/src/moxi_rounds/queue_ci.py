@@ -9,7 +9,8 @@ takes any object with the same methods, so a test gives it a stand-in.
   run on it. It gives git's exit code and what it printed.
 - `local(place, values)` runs the setting's `local` command at the candidate checked out
   at `place`, placeholders filled from `values`, for at most its `timeout_s`; None when
-  `local` is `none`. Its output goes to `local_log`. It holds a place of the machine's
+  `local` is `none`. With `wait_s` it waits at most that long for its place in the check
+  line, as `retest` does. Its output goes to `local_log`. It holds a place of the machine's
   check lock for the run, as a check's run does (`check_line.slot`), its ticket first in
   line (`first`), admitted beside running checks by `ci.local`'s own `memory_mib`; the
   waiting lines go to `say`, and a wait calls the alert `new_alert` makes for it
@@ -19,6 +20,12 @@ takes any object with the same methods, so a test gives it a stand-in.
   `memory_cap.checks`, it runs in a check cap at `memory_mib`, planned before the place
   is taken. The `Local` it gives names the place and cap it held, and the test workers
   `ci.local` declares (`Local.held`).
+- `check(place, argv, values)` runs the words `argv`, filled by the caller, at the
+  checkout at `place` for at most `timeout_s`, holding a place of the check lock as
+  `local` does, admitted by the `memory_mib` and `workers` it is given, and with `wait_s`
+  waiting at most that long for it. The lander's carry runs the repo's scoped check at
+  its merge this way. Its output goes to `carry.log` beside `local_log`, and the
+  `HeldRun` it gives says how the run ended.
 - `retest(place, values, report)` runs the setting's focused retest command from
   `place`, expanding the standalone `{tests}` word and writing its output to
   `retest.log`. It removes `report` first and holds the same check line as `local`,
@@ -69,6 +76,8 @@ from . import failures as failing
 PUSH_TIMEOUT_S = checking.PUSH_TIMEOUT_S
 #: How long `ci.local` may run when its setting names no limit, in seconds.
 LOCAL_TIMEOUT_S = 4 * 3600.0
+#: The step a carry's check names in the check lock's holder record.
+CARRY_STEP = "queue.carry"
 #: The reading of a run that was cancelled.
 CANCELLED = "cancelled"
 #: The command that prints the logs of a run's failed jobs, `{run}` its id.
@@ -86,15 +95,16 @@ class Said:
 @dataclass(frozen=True)
 class Local:
     """A run of `ci.local` at a candidate: the argv, its exit code (None when it ran past
-    its limit), how long it took, the file its output went to, and what its record says
-    of the check lock's place it held (`held`, as `checking.lock_fields` gives it; empty
-    when none is known)."""
+    its limit), how long it took, the file its output went to, what its record says of
+    the check lock's place it held (`held`, as `checking.lock_fields` gives it; empty
+    when none is known), and how it ended (`ended`, as `HeldRun.ended` says it)."""
 
     argv: tuple[str, ...]
     exit_code: int | None
     duration_s: float
     output: str
     held: Mapping = field(default_factory=dict)
+    ended: str = "exit"
 
 
 @dataclass(frozen=True)
@@ -111,7 +121,12 @@ class RetestRun:
 
 
 @dataclass(frozen=True)
-class _HeldRun:
+class HeldRun:
+    """A run that held a place of the check lock: its argv, its exit code (None when it
+    ran past its time limit), how it ended (`exit`; `signal`; `time`, at its limit;
+    `memory`, ended for memory; `could not start`), how long it took, the file its
+    output went to, and the place and cap it held (`held`)."""
+
     argv: tuple[str, ...]
     exit_code: int | None
     ended: str
@@ -184,13 +199,14 @@ class QueueCi:
     def _held_run(self, place: Path, argv: tuple[str, ...], *, timeout_s: float,
                   memory_mib: int | None, step: str, output: Path,
                   values: Mapping[str, object], workers: int | None = None,
-                  alone: bool = False, limit_s: float | None = None) -> _HeldRun:
+                  alone: bool = False, limit_s: float | None = None) -> HeldRun:
         try:
             cap = checking.check_cap(memory_mib, env=self.env)
         except (OSError, config.ConfigError) as exc:
-            what = "local CI" if step == ci.LOCAL else "the focused retest"
+            what = {ci.LOCAL: "local CI", CARRY_STEP: "the carry's check"}.get(
+                step, "the focused retest")
             files.atomic_write(output, f"{what} could not be started: {exc}\n", mode=0o600)
-            return _HeldRun(argv, 127, "could not start", 0.0, str(output), {})
+            return HeldRun(argv, 127, "could not start", 0.0, str(output), {})
         fields = {**check_line.me(), "round": values.get("round"),
                   "stage": values.get("stage"), "step": step,
                   "repo": values.get("repo")}
@@ -226,10 +242,11 @@ class QueueCi:
         if ended in ("exit", "signal") and (capped.get("cap_end") == "memory"
                                             or _memory_end(output, output_start)):
             ended = "memory"
-        return _HeldRun(argv, code, ended, duration_s, str(output),
+        return HeldRun(argv, code, ended, duration_s, str(output),
                         {**checking.lock_fields(taken), **capped})
 
-    def local(self, place: Path, values: Mapping[str, str]) -> Local | None:
+    def local(self, place: Path, values: Mapping[str, str], *,
+              wait_s: float | None = None) -> Local | None:
         if self.found.local is None:
             return None
         argv = tuple(checking.fill(self.found.local, values))
@@ -241,8 +258,23 @@ class QueueCi:
                              memory_mib=self.found.local_memory_mib,
                              workers=self.found.local_workers,
                              alone=self.found.local_alone, step=ci.LOCAL,
-                             output=self.local_log, values=values)
-        return Local(ran.argv, ran.exit_code, ran.duration_s, ran.output, ran.held)
+                             output=self.local_log, values=values, limit_s=wait_s)
+        return Local(ran.argv, ran.exit_code, ran.duration_s, ran.output, ran.held,
+                     ran.ended)
+
+    def check(self, place: Path, argv: Sequence[str], values: Mapping[str, object], *,
+              timeout_s: float, memory_mib: int | None = None, workers: int | None = None,
+              alone: bool = False, wait_s: float | None = None) -> HeldRun:
+        """Run `argv` at `place` under a place of the check lock, first in line, for at
+        most `timeout_s`; with `wait_s`, raise `check_line.NotFree` once the wait for the
+        place has lasted that long, however the line moves. `values` names the round,
+        stage and repo the holder record shows; with `alone`, the run takes the check lock
+        to itself."""
+        return self._held_run(place, tuple(str(word) for word in argv),
+                              timeout_s=timeout_s, memory_mib=memory_mib, workers=workers,
+                              alone=alone, step=CARRY_STEP,
+                              output=self.local_log.with_name("carry.log"), values=values,
+                              limit_s=wait_s)
 
     def retest(self, place: Path, values: Mapping[str, object], report: Path, *,
                wait_s: float | None = None) -> RetestRun:
@@ -344,6 +376,8 @@ def _memory_end(output: Path, start: int) -> bool:
 
 __all__ = [
     "CANCELLED",
+    "CARRY_STEP",
+    "HeldRun",
     "LOCAL_TIMEOUT_S",
     "LOG_FAILED",
     "Local",

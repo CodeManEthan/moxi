@@ -48,7 +48,7 @@ DEFAULTS = {
     "sweep.armed": False,
     "sweep.at_start": False,
     "sweep.grace_hours": 2,
-    "notices.timer": True,
+    "notices.timer": False,
     "check_lock.at_once": 1,
     "check_lock.need_mib": 0,
     "check_lock.stall_notice_minutes": 120,
