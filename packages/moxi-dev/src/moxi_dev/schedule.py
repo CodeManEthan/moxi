@@ -104,9 +104,11 @@ exit 2 with the call's text; any other exception still raises, after the same cl
 Windows won't delete a link to an image a process has loaded, and uv installs a package's
 files as links to one file in its cache, the file the verb's own environment may have
 loaded. So on Windows `schedule`'s `uv sync` passes `--link-mode copy`, as the timed
-verb's own sync does (`moxi_dev.timed`), and the environments it makes share no file with
-any other. A path a removal still can't delete there, refused with `PermissionError` after
-the read-only step (a tree synced with links), is renamed into the trash,
+verb's own sync does (`moxi_dev.timed`), and the files those syncs install are copies. A
+tick's own `uv run --locked` in the tree keeps uv's default link mode, so a package a
+lock change brings in may be linked again. A path a removal still can't delete there,
+refused with `PermissionError` after the read-only step (a tree synced or resynced with
+links), is renamed into the trash,
 `<LocalAppData>/moxi-dev/timed/trash`, beside the run directories, and counts as removed;
 a path whose rename is refused too stays, and the removal reports it as above. Every
 `schedule` and `unschedule`, and every timed run a tick starts, first removes what the

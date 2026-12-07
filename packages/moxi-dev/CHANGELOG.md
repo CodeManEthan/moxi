@@ -4,10 +4,10 @@
 
 - On Windows `moxi-dev timed unschedule`, and `schedule` over a leftover, remove the run
   directory even while the verb itself has a file of it loaded: `schedule`'s sync and the
-  timed verb's own sync use uv's copy link mode there, so the run tree's environments
-  share no file with another, and a path Windows still refuses to delete (a tree synced
-  before, with links) is renamed into `trash` beside the run directories and counts as
-  removed. Every `schedule`, `unschedule` and run a tick starts first empties that trash,
+  timed verb's own sync use uv's copy link mode there, so the files they install are
+  copies, and a path Windows still refuses to delete (a tree synced before with links, or
+  a package a tick's own `uv run` linked after a lock change) is renamed into `trash`
+  beside the run directories and counts as removed. Every `schedule`, `unschedule` and run a tick starts first empties that trash,
   leaving what is still refused without failing for it.
 - `moxi-dev timed schedule` and `unschedule` on Windows are no longer refused by the
   core's test fence outside a test: no moxi-dev module but the test kit imports pytest
