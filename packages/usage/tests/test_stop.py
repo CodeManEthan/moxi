@@ -1099,9 +1099,18 @@ def git(work, *args):
     return done.stdout.strip()
 
 
-def commit(work):
-    git(work, "commit", "-q", "--allow-empty", "-m", "step")
+def commit(work, message="step"):
+    git(work, "commit", "-q", "--allow-empty", "-m", message)
     return git(work, "rev-parse", "HEAD")
+
+
+def other_repo(tmp_path):
+    """A second repository whose commit differs from the worktree's."""
+    other = os.path.realpath(tmp_path / "other")
+    os.makedirs(other)
+    git(other, "init", "-q")
+    commit(other, "elsewhere")
+    return other
 
 
 def commit_env(where, *, switch=True):
@@ -1332,10 +1341,8 @@ def test_a_head_that_cannot_be_read_latches_nothing(repo, monkeypatch, fails):
 
 
 def test_a_head_in_another_repository_latches_nothing(repo, tmp_path):
-    other = os.path.realpath(tmp_path / "other")
-    os.makedirs(other)
-    git(other, "init", "-q")
-    commit(other)
+    other = other_repo(tmp_path)
+    assert stop.read_head(other)[1] != stop.read_head(repo.work)[1]
     run = ClaudeRun()
     run.request(crossing_tokens(), "call_x")
     assert judged(repo, run, "call_x") is None
@@ -1345,6 +1352,21 @@ def test_a_head_in_another_repository_latches_nothing(repo, tmp_path):
     run.request(crossing_tokens() + 1_000, "call_z")
     assert judged(repo, run, "call_z") is not None
 
+
+
+@pytest.mark.parametrize("make", [ClaudeRun, CodexRun])
+def test_a_crossing_call_in_another_repository_still_lets_the_worktree_latch(
+        repo, tmp_path, make):
+    other = other_repo(tmp_path)
+    run = make()
+    run.request(crossing_tokens(), "call_x")
+    assert judged(repo, run, "call_x", cwd=other) is None
+    run.request(crossing_tokens() + 500, "call_y")
+    assert judged(repo, run, "call_y") is None
+    commit(repo.work)                                     # call_y commits
+    run.request(crossing_tokens() + 1_000, "call_z")
+    assert judged(repo, run, "call_z") is not None
+    assert stop.latched(run.harness, SESSION)["mark"] == "1x"
 
 def test_read_head_gives_the_git_dir_and_commit_or_none(repo, tmp_path):
     found = stop.read_head(repo.work)

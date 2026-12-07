@@ -27,9 +27,10 @@ its first commit after its stop mark (the warn mark). The guard reads the worktr
 `HEAD` before every call (`read_head`: `git rev-parse` in the call's folder, an argument
 list, `HEAD_READ_S` at most) and keeps it by the call's id (`CommitWatch`). The crossing
 request is the first request the record shows at or past the warn mark, its threshold
-read at that request; the baseline is the `HEAD` read before the first call made by that
-request or a later one. The first call that finds `HEAD` moved from the baseline, in the
-same git directory, latches. So a commit made by a call of the crossing request latches
+read at that request. Each git directory's baseline is its first `HEAD` read before a
+call made by that request or a later one, so a call in another repository neither
+latches nor hides the worktree. The first call that finds `HEAD` moved from its git
+directory's baseline latches. So a commit made by a call of the crossing request latches
 at the next call, whether the guard reads that request at that call or one call later,
 and the calls of one request share one baseline. A `HEAD` that can't be read latches
 nothing.
@@ -557,7 +558,7 @@ def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
     for request_id in batch.closed:
         reader.open_ids.discard(request_id)
     reader.cursor = batch.cursor
-    if cause is None and watch is not None and watch.moved(head):
+    if cause is None and watch is not None and watch.record_head(head):
         tokens, limit, model = watch.crossing
         import time
 
@@ -605,12 +606,12 @@ class CommitWatch:
     tool calls (`call`) wait for the request that made them (`request`): a call comes
     before its request in both Claude's and Codex's records. A request with a `crossing`
     (context, threshold, model) at or past the stop mark is the crossing request; until
-    then the reads of the calls each request made are dropped. `moved` fixes the baseline,
-    the read before the first call of the crossing request or a later one (the current
-    read when the record shows such calls and none was read here), and says whether the
-    current read is a different commit in the baseline's git directory."""
+    then the reads of the calls each request made are dropped. `record_head` fixes one
+    baseline per git directory: the first read in that directory before a call of the
+    crossing request or a later one, else the first read there it is given. It answers
+    whether the current read is a different commit from its git directory's baseline."""
 
-    __slots__ = ("heads", "pending", "crossed", "crossing", "after", "baseline")
+    __slots__ = ("heads", "pending", "crossed", "crossing", "after", "baselines")
 
     def __init__(self):
         self.heads: dict[str, tuple[str, str] | None] = {}
@@ -618,16 +619,17 @@ class CommitWatch:
         self.crossed = False
         self.crossing: tuple | None = None
         self.after: list[str] = []
-        self.baseline: tuple[str, str] | None = None
+        #: git directory -> its baseline commit; None until the crossing's calls show.
+        self.baselines: dict[str, str] | None = None
 
     def before_call(self, call_id, head: tuple[str, str] | None) -> None:
         """Keep the read made before the call `call_id` (the first, if judged twice)."""
-        if self.baseline is None and isinstance(call_id, str) and call_id:
+        if self.baselines is None and isinstance(call_id, str) and call_id:
             self.heads.setdefault(call_id, head)
 
     def call(self, call_id) -> None:
         """A tool call the record shows."""
-        if self.baseline is not None or not isinstance(call_id, str) or not call_id:
+        if self.baselines is not None or not isinstance(call_id, str) or not call_id:
             return
         (self.after if self.crossed else self.pending).append(call_id)
 
@@ -644,26 +646,32 @@ class CommitWatch:
         self.pending = []
 
     def restart(self) -> None:
-        """The record is read again from its start: what it showed is forgotten, and a
-        baseline already fixed is kept."""
-        if self.baseline is None:
+        """The record is read again from its start: what it showed is forgotten, and
+        baselines already fixed are kept."""
+        if self.baselines is None:
             self.pending, self.after = [], []
             self.crossed, self.crossing = False, None
 
-    def moved(self, head: tuple[str, str] | None) -> bool:
-        """Whether `head`, the read before this call, is a commit past the baseline."""
+    def record_head(self, head: tuple[str, str] | None) -> bool:
+        """Take `head`, the read before this call, fixing the baselines when the
+        crossing's calls first show and a git directory's baseline at its first read;
+        return whether `head` is a commit past its git directory's baseline."""
         if not self.crossed:
             return False
-        if self.baseline is None:
-            self.baseline = next((self.heads[c] for c in self.after
-                                  if self.heads.get(c) is not None), None)
-            if self.baseline is None and self.after:
-                self.baseline = head
-            if self.baseline is None:
+        if self.baselines is None:
+            if not self.after:
                 return False
+            self.baselines = {}
+            for call_id in self.after:
+                read = self.heads.get(call_id)
+                if read is not None:
+                    self.baselines.setdefault(read[0], read[1])
             self.heads.clear()
             self.after = []
-        return head is not None and head[0] == self.baseline[0] and head[1] != self.baseline[1]
+        if head is None:
+            return False
+        git_dir, commit = head
+        return self.baselines.setdefault(git_dir, commit) != commit
 
 
 def _record_source(reader: _RecordReader, call):

@@ -523,12 +523,13 @@ launcher's `stop_at_commit`, off by default). The stop then latches at the run's
 commit after its warn mark, so the slice in hand is finished and committed and no new one
 starts. Before each call the guard reads the worktree's `HEAD` (`git rev-parse` in the
 folder the call runs in, at most 2 seconds) and keeps it by the call's id. The crossing
-request is the first request the record shows at or past the warn mark; the baseline is
-the `HEAD` read before the first call that request, or a later one, made. The first call
-that finds `HEAD` moved from the baseline, in the same git directory, latches. So a commit
-made by a call of the crossing request latches at the next call, even when the record
-shows that request a call late, and a later commit at the call after it. A `HEAD` that
-can't be read, and a folder in another repository, latch nothing. With no warn mark
+request is the first request the record shows at or past the warn mark. Each git
+directory has its own baseline: its first `HEAD` read before a call that request, or a
+later one, made. The first call that finds `HEAD` moved from its git directory's baseline
+latches. So a commit made by a call of the crossing request latches at the next call,
+even when the record shows that request a call late, and a later commit at the call after
+it. A `HEAD` that can't be read latches nothing, and a call in another repository, even
+the crossing request's first, neither latches nor hides a later commit in the worktree. With no warn mark
 stamped the switch does nothing.
 
 From then on usage's guard `usage.stop` refuses every tool call of the main session

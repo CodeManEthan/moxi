@@ -409,9 +409,9 @@ def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
     from . import thresholds
     from .mark import bound_thresholds
 
-    switch = any(scope.stop_at_commit for scope in r.scopes)
+    has_switched_scope = any(scope.stop_at_commit for scope in r.scopes)
     watch, head = None, None
-    if switch and (agent.scope.stop_at_commit if agent.scope is not None
+    if has_switched_scope and (agent.scope.stop_at_commit if agent.scope is not None
                    else not agent.scope_checked):
         from .stop import CommitWatch, read_head
 
@@ -423,7 +423,7 @@ def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
         source = agent.source = _agent_source(sessions, call, harness, session_id, agent_id)
     if source is None:
         return None
-    kinds = ("marker", "message", "request") + (("tool_call",) if switch else ())
+    kinds = ("marker", "message", "request") + (("tool_call",) if has_switched_scope else ())
     batch = sessions.records_since(source, agent.cursor, kinds=kinds)
     if batch.reset:
         agent.cursor = None
@@ -530,7 +530,7 @@ def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
     warn = point.marks[scope.warn_at].tokens
     hard = point.marks[scope.stop_at].tokens
     committed = (scope.stop_at_commit and agent.commits is not None
-                 and agent.commits.moved(head))
+                 and agent.commits.record_head(head))
     return {"current": agent.fold.last_context, "warn": warn, "hard": hard,
             "hard_crossed": hard_crossed, "compacted": compacted_past_warn,
             "committed": committed, "model": point.model}
