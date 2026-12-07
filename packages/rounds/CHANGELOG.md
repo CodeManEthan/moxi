@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- With `check_lock.by_memory` on, a run beside others also waits while memory pressure is
+  above the core memory gate's figure, `memory_gate.psi_some_avg60_max` in the core's
+  config (0, read nothing, as shipped); rounds reads the gate's own pressure reading and
+  adds no key. Where the gate reads none (macOS, Windows) the limit passes. The waiting
+  line says `waiting for memory pressure: 14.0 over 10.0`, the line where a run got in
+  and a `--no-wait` refusal give the reading, and the doctor's check lock row gives the
+  reading against the figure, says the gate reads none there, or says no pressure limit
+  is read while the figure is 0.
 - A stage may wait for builds of other rounds: `needs` in its `[[stage]]`, or `mark ROUND
   B<n> --needs <project>/<slug>:B<m>`. `commission` waits and refuses
   (`needs-unfinished`) until each is finished; `unafter:B<n>=<project>/<slug>:B<m>`

@@ -60,8 +60,16 @@ A run with no place held still takes the first and reads nothing.
 **The test-worker budget.** With `check_lock.workers_max` above 0, whether places follow
 `at_once` or memory, a run starts beside others only when its own `workers` and those of
 every held place come to at most `workers_max`; a run or a place that declares none
-counts as every logical CPU (`cpu_count`). The memory is read once per poll, before any
-limit is tested, and the first limit that fails, memory then workers, names the wait.
+counts as every logical CPU (`cpu_count`).
+
+**Memory pressure.** With places following memory and the core memory gate's pressure
+figure above 0 (the core's `memory_gate.psi_some_avg60_max`, which the caller reads into
+`Limits.pressure_max`; rounds has no key of its own), a run starts beside others only
+while the gate's pressure reading (`pressure_now`, `moxi.memgate.pressure`, some avg60) is
+at or under it. Where the gate reads none (off Linux, or a kernel with no pressure file)
+the limit passes; a reading that fails holds the run, as it holds the gate's launches.
+Each reading (the memory, then the pressure) is taken once per poll, before any limit is
+tested, and the first limit that fails, memory, workers, then pressure, names the wait.
 
 A waiter whose caller gives a reader of the figures (`limits`, giving a `Limits`) calls
 it at every poll, and decides by what it gives then: a lowered `need_mib` or a raised
@@ -788,10 +796,12 @@ class Limits:
     (`reserve_mib`) and the room kept for the rest of the machine to grow (`growth_mib`);
     how many of the newest peaks are kept and read (`peak_runs`) and how many are
     needed before they are read (`peak_min_runs`); whether the number of places follows
-    memory rather than `at_once` (`by_memory`, with `need_mib` above 0); and how many test
-    workers the runs holding places may use together (`workers_max`, 0 for no budget).
-    `problem` is set while the settings can't be read: the figures are then the last good
-    ones."""
+    memory rather than `at_once` (`by_memory`, with `need_mib` above 0); how many test
+    workers the runs holding places may use together (`workers_max`, 0 for no budget);
+    and the memory pressure above which no run starts beside others while places follow
+    memory (`pressure_max`, the core's `memory_gate.psi_some_avg60_max` as the caller
+    read it, not a rounds setting; 0 reads no pressure). `problem` is set while the
+    settings can't be read: the figures are then the last good ones."""
 
     at_once: int
     need_mib: int
@@ -803,6 +813,7 @@ class Limits:
     peak_min_runs: int = 5
     by_memory: bool = False
     workers_max: int = 0
+    pressure_max: float = 0.0
     problem: str | None = None
 
     @property
@@ -1131,6 +1142,22 @@ def cpu_count() -> int:
     return psutil.cpu_count() or 1
 
 
+def pressure_now() -> float | None:
+    """Memory pressure now as the core memory gate reads it (`moxi.memgate.pressure`:
+    some avg60, a percent); None where the gate reads none, off Linux or on a kernel with
+    no pressure file. OSError or ValueError when the file is there and can't be read."""
+    if not sys.platform.startswith("linux"):
+        return None
+    from moxi import memgate
+
+    try:
+        # The gate's reader reads only the pressure file its Machine names, by default
+        # the kernel's; it reads none of the rest of the machine.
+        return memgate.pressure(memgate.Machine(system=None))
+    except FileNotFoundError:
+        return None
+
+
 @dataclass(frozen=True)
 class Held:
     """A held place of the check lock: its number `k`, its holder `record` (None when
@@ -1214,9 +1241,12 @@ class Decision:
     declares no memory_mib, `own` when the run declares none); the places `held`; the
     memory reading and need, when read; the room kept for the running checks to grow
     (`reserved_mib`), when reserving; the run's own need by its pick (`own_need`), when
-    it has one; and, when a test-worker budget is read, the run's own workers as counted
+    it has one; when a test-worker budget is read, the run's own workers as counted
     (`workers`), those of the held places together (`workers_held`) and the budget
-    (`workers_max`)."""
+    (`workers_max`); and when a pressure limit is read, its figure (`pressure_max`), the
+    reading (`pressure`, None where the gate reads none) or why it failed
+    (`pressure_problem`). `reason` is `pressure` while the reading is above the figure or
+    can't be read."""
 
     k: int | None
     reason: str
@@ -1228,6 +1258,9 @@ class Decision:
     workers: int | None = None
     workers_held: int | None = None
     workers_max: int | None = None
+    pressure: float | None = None
+    pressure_max: float | None = None
+    pressure_problem: str | None = None
 
 
 def growth_mib(one: Held, need_mib: int) -> int:
@@ -1243,13 +1276,15 @@ def decide(own_mib: int | None, held: list[Held], free: list[int], *, at_once: i
            need_mib: int, available: Callable[[], int],
            reserve_growth: bool = False, own_need: Need | None = None,
            by_memory: bool = False, workers_max: int = 0, own_workers: int | None = None,
-           cpus: Callable[[], int] | None = None) -> Decision:
+           cpus: Callable[[], int] | None = None, pressure_max: float = 0.0,
+           pressure: Callable[[], float | None] | None = None) -> Decision:
     """Whether the first in line takes a place now, from the places `held` and `free`
     (the free ones from 1 to `at_once`, or every free one read with `by_memory`). Alone
     it takes the first, reading nothing. Beside others, fewer than `at_once` held (any
     number with `by_memory` and `need_mib` above 0), it takes the lowest free one when
     it and every held place declare memory_mib and every limit holds at one reading of
-    `available()`, taken before any is tested. The first that fails names the wait:
+    `available()` and, when its limit is read, of `pressure()`, each taken before any
+    limit is tested. The first that fails names the wait:
 
     - memory: `available()` is at least the need: `need_mib` when above 0, else its own
       memory_mib plus every held place's; with `need_mib` above 0 and the run's own need
@@ -1258,7 +1293,10 @@ def decide(own_mib: int | None, held: list[Held], free: list[int], *, at_once: i
       into (`growth_mib`) comes off the available memory first.
     - workers: with `workers_max` above 0, the run's own test workers (`own_workers`)
       and every held place's come to at most `workers_max`; one that declares none
-      counts as every logical CPU (`cpus()`, `cpu_count` when None), read only then."""
+      counts as every logical CPU (`cpus()`, `cpu_count` when None), read only then.
+    - pressure: with `by_memory`, `need_mib` above 0 and `pressure_max` above 0, the
+      memory pressure (`pressure()`, `pressure_now` when None) is at most `pressure_max`;
+      a reading of None passes, and one that raises OSError or ValueError holds."""
     held_t = tuple(held)
     if not held:
         return Decision(1, "alone", own_need=own_need)
@@ -1270,6 +1308,13 @@ def decide(own_mib: int | None, held: list[Held], free: list[int], *, at_once: i
     if any(one.memory_mib is None for one in held):
         return Decision(None, "unknown", held_t, own_need=own_need)
     found = available()
+    read_pressure = by_memory and pressure_max > 0
+    pressure_found, pressure_problem = None, None
+    if read_pressure:
+        try:
+            pressure_found = (pressure or pressure_now)()
+        except (OSError, ValueError) as exc:
+            pressure_problem = str(exc) or type(exc).__name__
     need = need_mib if need_mib > 0 else own_mib + sum(one.memory_mib for one in held)
     if own_need is not None and need_mib > 0:
         need = own_need.mib
@@ -1284,10 +1329,16 @@ def decide(own_mib: int | None, held: list[Held], free: list[int], *, at_once: i
                        workers_held=sum(every if one is None else one
                                         for one in declared[1:]),
                        workers_max=workers_max)
+    if read_pressure:
+        figures.update(pressure=pressure_found, pressure_max=pressure_max,
+                       pressure_problem=pressure_problem)
     if found - (kept or 0) < need:
         return Decision(None, "memory", **figures)
     if workers_max > 0 and figures["workers"] + figures["workers_held"] > workers_max:
         return Decision(None, "workers", **figures)
+    if read_pressure and (pressure_problem is not None or (
+            pressure_found is not None and pressure_found > pressure_max)):
+        return Decision(None, "pressure", **figures)
     return Decision(min(free), "beside", **figures)
 
 
@@ -1368,7 +1419,8 @@ def _try(lock_path: Path, stack: ExitStack, *, own_mib: int | None, record: Mapp
                           own_need=own_need(lock_path, record, limits),
                           by_memory=limits.by_memory, workers_max=limits.workers_max,
                           own_workers=(workers if isinstance(workers, int)
-                                       and not isinstance(workers, bool) else None))
+                                       and not isinstance(workers, bool) else None),
+                          pressure_max=limits.pressure_max)
         if decision.k is not None:
             stack.enter_context(free.pop(decision.k).pop_all())
     return decision
@@ -1429,6 +1481,9 @@ def _why_words(decision: Decision, *, at_once: int | None,
         place = f"check lock {free_k} of {at_once} is free"
     if decision.reason == "workers":
         return (f"{place}; waiting for test workers: {workers_words(decision)}; "
+                f"read every {LINE_POLL_S:g} s")
+    if decision.reason == "pressure":
+        return (f"{place}; waiting for memory pressure: {pressure_words(decision)}; "
                 f"read every {LINE_POLL_S:g} s")
     if decision.reason == "memory":
         kept = ("" if decision.reserved_mib is None else
@@ -1504,6 +1559,19 @@ def workers_words(decision: Decision, *, whose: str = "yours") -> str:
             f"{whose} {decision.workers}")
 
 
+def pressure_words(decision: Decision) -> str:
+    """The memory pressure reading against its figure, in words: `14.0 over 10.0`, `9.0,
+    at most 10.0`, that the core gate reads none here, or that it can't be read."""
+    if decision.pressure_problem is not None:
+        return f"it can't be read ({decision.pressure_problem})"
+    if decision.pressure is None:
+        return ("not read here (the core memory gate reads none), at most "
+                f"{decision.pressure_max:.1f}")
+    if decision.pressure > decision.pressure_max:
+        return f"{decision.pressure:.1f} over {decision.pressure_max:.1f}"
+    return f"{decision.pressure:.1f}, at most {decision.pressure_max:.1f}"
+
+
 def _orphan_words(one: Held) -> str:
     record = one.record or {}
     return (f"check lock {one.k}'s holder (pid {record.get('pid')}) is gone but its run "
@@ -1524,6 +1592,8 @@ def _got_words(taken: Taken, waited_s: float) -> str:
     workers = ("" if decision.workers_max is None else
                f"; {decision.workers_held + decision.workers} of {decision.workers_max} "
                "workers")
+    if decision.pressure_max is not None:
+        workers += f"; memory pressure {pressure_words(decision)}"
     return (f"{where}, beside {', '.join(one.name for one in decision.held)} "
             f"({gib(decision.available_mib)} available, {kept}"
             f"{gib(decision.need_mib)} needed{workers})")
@@ -1544,6 +1614,8 @@ def _refusal(lock_path: Path, decision: Decision | None, waiting: int,
         words += f"; {memory_words(decision)}"
     elif decision is not None and decision.reason == "workers":
         words += f"; test workers {workers_words(decision)}"
+    elif decision is not None and decision.reason == "pressure":
+        words += f"; memory pressure {pressure_words(decision)}"
     elif decision is not None and decision.reason in ("own", "unknown"):
         words += "; " + _why_words(decision, at_once=at_once)
     return words
@@ -1751,7 +1823,7 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
                     say(_orphan_words(one))
             reason = "held" if decision is None else decision.reason
             key = (reason, at_once, read.need_mib, read.reserve_growth, read.workers_max,
-                   None if decision is None else decision.own_need)
+                   read.pressure_max, None if decision is None else decision.own_need)
             if key != said:
                 say(_held_words(lock_path, at_once, len(ahead)) if reason == "held"
                     else _why_words(decision, at_once=at_once, own_mib=own_mib))
@@ -1821,8 +1893,8 @@ __all__ = ["LINE_DIR", "LINE_LOCK", "HOLDER_FILE", "LANE_OWNERS_FILE", "SLOT_FIL
            "TICKET_STALE_S", "QUIET_S", "STALL_S", "REMOVE_RETRY_S", "SAMPLE_S", "PEAKS_FILE",
            "PACKAGE_PEAKS_FILE", "Ticket", "line_dir",
            "lane_owners_file", "holder_file", "slot_path", "places", "order", "me", "read_holder", "run_alive",
-           "orphan", "new_tag", "available_mib", "cpu_count", "Limits", "Held", "Need", "own_need",
-           "Decision", "growth_mib", "decide", "memory_words", "workers_words", "Taken",
+           "orphan", "new_tag", "available_mib", "cpu_count", "pressure_now", "Limits", "Held", "Need", "own_need",
+           "Decision", "growth_mib", "decide", "memory_words", "workers_words", "pressure_words", "Taken",
            "NotFree", "FiguresSaid", "slot", "coordinated_place", "gib",
            "changing", "tickets", "away_tickets", "records", "ticket_at", "lane_names",
            "lane_owners", "write_lane_owners", "lane_heads", "own_lanes", "release_lanes",
