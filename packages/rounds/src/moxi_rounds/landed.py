@@ -11,7 +11,8 @@ Two callers send it, each once its finish is on record:
 - a plain `moxi rounds finish` (`finishing.finish`), after it records `finish.done`
   with a merge action `ok` or `found`, to every `landed_to` name;
 - the lander, after a landed member's end (`batching`), to the `landed_to` names its
-  own notice of that member's end did not reach.
+  own notice of that member's end did not reach; a resumed landing sends it again for
+  each member already recorded landed, so a pass that died before the send sends it.
 
 It goes through comms' teller under the key `("landed", <round>, <stage>, <tip>)`, the
 tip `finish.done` records, so a finish run again, or a lander pass that dies after the

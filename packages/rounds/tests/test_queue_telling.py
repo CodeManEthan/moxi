@@ -648,6 +648,46 @@ def test_a_project_s_landed_to_wins_over_the_defaults(
     assert landed_lines(comms, "all-a") == []
 
 
+class _Died(BaseException):
+    """The lander process ending between a member's recorded end and its Landed line."""
+
+
+def test_a_lander_that_died_before_the_landed_line_sends_it_when_the_landing_resumes(
+        repo, ready, lander_pass, comms, write_config, monkeypatch):
+    write_config(config_text(defaults='landed_to = ["owner-a", "claude-app", "lead-a"]'))
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    comms.queue_owner_name = "owner-a"
+    lander_pass()
+    sends = batching._Pass.tell_landed
+
+    def dies(*_args, **_kwargs):
+        raise _Died
+
+    monkeypatch.setattr(batching._Pass, "tell_landed", dies)
+    with pytest.raises(_Died):
+        lander_pass()
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert not queue().batches[-1].ended
+    assert landed_lines(comms, "claude-app") == []
+
+    monkeypatch.setattr(batching._Pass, "tell_landed", sends)
+    lander_pass()
+
+    batch = queue().batches[-1]
+    landing = next(one for one in queue().events
+                   if one.get("event") == queue_file.LANDED)["landing"]
+    line = f"Landed: {ROUND} B1 is on main ({landing[:12]}, batch {batch.id})."
+    assert batch.ended
+    assert landed_lines(comms, "claude-app") == [line]
+    assert landed_lines(comms, "lead-a") == [line]
+    # The owner was sent the notice of the landing before the lander died.
+    assert landed_lines(comms, "owner-a") == []
+    assert len(comms.to("owner-a")) == 1
+    lander_pass()
+    assert landed_lines(comms, "claude-app") == [line]
+
+
 #: What a notice about an urgent member adds.
 STAYS = ("It stays urgent: its next finish joins the queue urgent, with or without "
          "--urgent, until it lands or is dropped; queue its fix job with moxi launcher "

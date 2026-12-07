@@ -1528,8 +1528,10 @@ landed member's finish is recorded, to the names its own notice of that landing 
 reach (the queue owner, the live builder, and the lead where no owner is set). Each goes
 once per finish record, under the teller key `landed`, the round, the stage and the
 finished tip, so a finish run again or a lander pass that dies after the send sends no
-second; the notice timer retries one comms couldn't take. With `landed_to` empty (as
-shipped) nothing is sent.
+second. A lander pass that dies after recording a member landed and before its Landed
+line sends it when the batch's landing is resumed, to the names the recorded notice of
+that landing did not go to. The notice timer retries one comms couldn't take. With
+`landed_to` empty (as shipped) nothing is sent.
 
 `moxi rounds queue [--repo KEY]` shows each queue project's queue: whether a lander
 runs, a pause and its reason, each running batch and its CI reading (a run still

@@ -221,7 +221,10 @@ flaky at main and names it in the landing notice. Its second excuse in seven day
 it and tells the director once; seven quiet days remove it from the computed list.
 Once a landed
 member's finish is on record, its Landed line (`landed`) goes to each `landed_to` name
-the notice of its end did not reach.
+the notice of its end did not reach. A resumed landing sends it again, under the same
+key, for each member already recorded landed whose finish is on record, to the names
+the recorded notice of its end did not go to, so a lander that died between the
+member's end and its Landed line still sends it once.
 """
 
 from __future__ import annotations
@@ -2377,17 +2380,20 @@ class _Pass:
         landing_commit = commit or str(batch.candidate)
         landed_carried, read_carried = self.carried_marks(batch, onto, landing_commit)
         landed_members: list[tuple[str, str, str, str | None, bool]] = []
+        ended_before: list[tuple[str, str, str, str | None]] = []
         try:
             if not resumed and not self.reread(batch, target, onto=onto):
                 return
             if not resumed and not self.fast_forward(batch, target, commit=landing_commit):
                 return
-            recorded = {(one.get("round"), one.get("stage"), one.get("tip"))
+            recorded = {(one.get("round"), one.get("stage"), one.get("tip")):
+                        one.get("landing")
                         for one in queue_file.read(self.repo, self.env).events
                         if one.get("event") == queue_file.LANDED
                         and one.get("batch") == batch.id}
             for name, stage, tip in batch.members:
                 if (name, stage, tip) in recorded:
+                    ended_before.append((name, stage, tip, recorded[(name, stage, tip)]))
                     continue
                 self.write_check_records(batch, name, stage, tip, carried=read_carried)
                 on_record = True
@@ -2422,6 +2428,13 @@ class _Pass:
                 self.tell_landed(name, stage, tip, target=target,
                                  commit=landing or landing_commit, batch=batch.id,
                                  reached=reached)
+        for name, stage, tip, landing in ended_before:
+            member = queue.member(name, stage)
+            if member is None or not self.finished_at(name, stage, tip):
+                continue
+            self.tell_landed(name, stage, tip, target=target,
+                             commit=landing or landing_commit, batch=batch.id,
+                             reached=self.end_reached(member))
         self.end_batch(batch, LANDED_WHY)
         self.say(f"lander of {self.repo}: batch {batch.id} landed at "
                  f"{landing_commit[:12]}")
@@ -2621,6 +2634,25 @@ class _Pass:
         landed.tell(name, stage, tip, target=target, commit=commit, to=to, batch=batch,
                     comms=self.teller.comms,
                     say=lambda line: self.say(f"lander of {self.repo}: {line}"))
+
+    def end_reached(self, member: queue_file.Member) -> list[str]:
+        """The names the recorded notice of `member`'s landing was sent to, the queue
+        owner's included; empty when no send of it is on record."""
+        key = f"{queue_file.LANDED}:{member.name} {member.stage}:{member.line}"
+        return list(dict.fromkeys(
+            str(one.get("to")) for one in telling.sends_of(
+                queue_file.read(self.repo, self.env), key) if one.get("to")))
+
+    def finished_at(self, name: str, stage: str, tip: str) -> bool:
+        """Whether the build of `name`'s `stage` has its finish on record at `tip`;
+        false when the round can't be read."""
+        try:
+            view = write.look(_where(name, self.settings), env=self.env)
+        except RoundsError:
+            return False
+        build = builds.current(view.state, stage)
+        return (build is not None and build.ended == builds.FINISHED
+                and tip in build.tips)
 
     def mirror(self, name: str, stage: str, kind: str, fields: dict) -> None:
         try:
