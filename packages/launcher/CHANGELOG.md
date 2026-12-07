@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- A `skills` launcher row keeps a set of skills on a Claude or Codex launch and switches
+  every other skill the session would see off for that launch only (for Claude, the
+  skills of the folders it adds with `add_dir` or `--add-dir` too). Claude gets one
+  settings file named by the SHA-256 of its bytes under the launcher's state folder,
+  holding `skillOverrides` (merged with a `settings` row and the launch's own) and, unless
+  `bundled` is kept, `disableBundledSkills`, with `CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1`
+  stamped; plugin skills stay listed, with a warning. Codex gets a `skills.config`
+  override that switches skills off by path. `preview` shows the hash and the launch
+  records it as `skills_hash`; the run-file sweep removes a file no launch has passed in
+  `runs.keep_days`, and `uninstall --purge` removes the folder. Every plain harness
+  refuses the row, and `presets check` refuses it in a seat or project preset of a plain
+  harness and warns of a `[defaults]` `skills`, which every launch of one is refused for,
+  at `[defaults]` and at each of its seat or project presets that doesn't set `skills = []`
+  (written with `presets set` or in the file; a page save of another row keeps it).
 - The prompt piece's import lists with more than one name (`web/src/prompt.ts`) hold one
   name per line in sorted order, between `keep-sorted` marks, with the import statements
   in the order they were; `tests/test_keep_sorted.py` checks them. The built `prompt.js`

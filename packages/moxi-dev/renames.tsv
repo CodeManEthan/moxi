@@ -1932,6 +1932,7 @@ launcher	packages/launcher/tests/test_seed.py	return {"HOME": str(home), "USERPR
 launcher	packages/launcher/tests/test_skill.py	-	name	test_the_skill_ships_in_the_skills_folder_with_its_name_and_description	test_the_skill_ships_in_the_skills_dir_with_its_name_and_description
 launcher	packages/launcher/tests/test_skill.py	-	name	test_the_skill_states_the_folder_and_the_file_name_rule	test_the_skill_states_the_dir_and_the_file_name_rule
 launcher	packages/launcher/tests/test_skill.py	skill_text	name	folder	skill_dir
+launcher	packages/launcher/tests/test_skills.py	return {"HOME": str(homes["home"]), "USERPROFILE": str(homes["home"]),	keep	HOME	HOME
 launcher	packages/launcher/tests/test_slot.py	"CLAUDE_TRUST_FOLDER", "CLAUDE_DEV_CHANNELS")	use	CLAUDE_TRUST_FOLDER	CLAUDE_TRUST_DIR
 launcher	packages/launcher/tests/test_slot.py	("CLAUDE_TRUST_FOLDER", "gone"))	use	CLAUDE_TRUST_FOLDER	CLAUDE_TRUST_DIR
 launcher	packages/launcher/tests/test_slot.py	("CLAUDE_TRUST_FOLDER", fake.CLAUDE_TRUST_FOLDER),	use	CLAUDE_TRUST_FOLDER	CLAUDE_TRUST_DIR
