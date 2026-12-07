@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- turns' Claude host ends a turn whose result is not a success with a one-line `error`
+  (`result_error`): the rate limit the run's stream last refused (`refused_limit`, a
+  `rate_limit_event` whose status is neither `allowed` nor `allowed_warning`), the API
+  status, and the result's text. A tool call that failed inside a turn still leaves
+  its outcome to the result.
 - `moxi-turns-claude-host` is declared in `pyproject.toml` again, so an install has the
   host comms' Claude wrapper execs. A test reads every name the workspace's code hands
   `moxi.paths.script` and fails on one no package declares.
