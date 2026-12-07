@@ -160,11 +160,39 @@ def test_each_verb_parses(argv, expected):
 
 
 def test_every_verb_has_a_handler():
-    assert set(cli.VERBS) == {"run", "preview", "declare", "log", "presets", "catalog", "handoff",
-                              "handoffs", "deliver", "fire", "child", "end-child", "relaunch", "exit-session", "exits",
-                              "sessions", "resume", "fork", "park", "restore", "unpark",
-                              "clear-expired", "keep-warm", "show", "queue", "wait", "signins",
-                              "serve", "watch"}
+    assert set(cli.VERBS) == {
+        # keep-sorted start
+        "catalog",
+        "child",
+        "clear-expired",
+        "declare",
+        "deliver",
+        "end-child",
+        "exit-session",
+        "exits",
+        "fire",
+        "fork",
+        "handoff",
+        "handoffs",
+        "keep-warm",
+        "log",
+        "park",
+        "presets",
+        "preview",
+        "queue",
+        "relaunch",
+        "restore",
+        "resume",
+        "run",
+        "serve",
+        "sessions",
+        "show",
+        "signins",
+        "unpark",
+        "wait",
+        "watch",
+        # keep-sorted end
+    }
 
 
 REFUSED = [

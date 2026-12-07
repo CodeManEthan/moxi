@@ -1054,7 +1054,7 @@ def apply(steps: Sequence[Step], *, replace: bool = False, accept_diff: bool = F
     import time
 
     steps = list(steps)
-    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())  # noqa: MX7 -- a backup file name
     done: list[Placed] = []
     notes: list[str] = []
     with _core_lock():
@@ -1389,7 +1389,7 @@ def move_aside(path: str | os.PathLike, *, harness: str) -> Path:
     key = os.path.normpath(os.path.abspath(os.fspath(path)))
     if not os.path.lexists(key):
         raise FileNotFoundError(f"{key} is not there")
-    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())  # noqa: MX7 -- a backup file name
     return _displace(key, stamp, harness, os.path.basename(key))
 
 
@@ -1558,7 +1558,7 @@ def remove(owner: str, *, say: Callable[[str], object] = print) -> list[Placed]:
     """
     import time
 
-    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())  # noqa: MX7 -- a backup file name
     gone: list[Placed] = []
     with _core_lock():
         ledger = _read_ledger()

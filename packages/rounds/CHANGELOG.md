@@ -48,6 +48,11 @@
   took or how long it has been due, a step's record gains `Times`, a strip card reads
   `check 14m`, and a build's line gives how long since its commission. Every length on
   the page, a check run's included, is worded by the shell's shared `duration` form.
+- A check sent to a lane sends what the run is with its request: its pick, the pick's
+  folder and its test workers. The lane puts them on its ticket and holder record, so
+  its own `check_lock` settings admit the run by its estimate and its workers, and its
+  samples teach that machine's own package peaks. A lane or a sender of older Moxi works
+  as before, the run admitted by the repo's figure.
 - A project's new `bookkeeping` table names its bookkeeping files: `paths` (globs, such
   as package CHANGELOG and README files), `version_only` (lockfiles that count as
   bookkeeping on a side whose diff changes only `version = "..."` lines) and

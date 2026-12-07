@@ -933,7 +933,7 @@ def _show_keys(module: str, schema, path) -> int:
         record = last.get(key.name)
         if record is not None:
             print(f"    last {_DONE.get(record.get('op'), 'changed')} by "
-                  f"{record.get('by')} at {_shown_at(record.get('at'))}")
+                  f"{record.get('by')} at {_shown_at(record.get('at'))}")  # noqa: MX7 -- _shown_at uses the shared formatter
     return 0
 
 
@@ -979,7 +979,7 @@ def _show_tables(module: str, found) -> int:
         record = last.get(item["name"])
         if record is not None:
             print(f"    last {_DONE.get(record.get('op'), 'changed')} by "
-                  f"{record.get('by')} at {_shown_at(record.get('at'))}")
+                  f"{record.get('by')} at {_shown_at(record.get('at'))}")  # noqa: MX7 -- _shown_at uses the shared formatter
     return 1 if failed else 0
 
 

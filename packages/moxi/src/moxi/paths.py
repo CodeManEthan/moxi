@@ -968,11 +968,39 @@ def _arm() -> None:
         _guard.capture_account_resolvers(_account_home)
 
 
-__all__ = ["CONFIG_FILE", "LOCATORS", "HOME_ENV", "DEVICE_ENV", "DEVICE_ID", "SOCKET_MAX",
-           "ANCHOR_HOME_ENV", "TERMINAL_RECORD", "Layout", "NoAnchor", "core", "core_lock",
-           "device_id", "device_label", "socket_path", "script", "python", "home",
-           "claude_home", "windows_dirs", "which", "anchor_dir", "terminal_record", "uname",
-           "link_target", "REAL_PLACES_ENV", "UnfencedTest", "running_under_pytest",
-           "publish_real_places", "register_fence"]
+__all__ = [
+    # keep-sorted start
+    "ANCHOR_HOME_ENV",
+    "CONFIG_FILE",
+    "DEVICE_ENV",
+    "DEVICE_ID",
+    "HOME_ENV",
+    "LOCATORS",
+    "Layout",
+    "NoAnchor",
+    "REAL_PLACES_ENV",
+    "SOCKET_MAX",
+    "TERMINAL_RECORD",
+    "UnfencedTest",
+    "anchor_dir",
+    "claude_home",
+    "core",
+    "core_lock",
+    "device_id",
+    "device_label",
+    "home",
+    "link_target",
+    "publish_real_places",
+    "python",
+    "register_fence",
+    "running_under_pytest",
+    "script",
+    "socket_path",
+    "terminal_record",
+    "uname",
+    "which",
+    "windows_dirs",
+    # keep-sorted end
+]
 
 _arm()

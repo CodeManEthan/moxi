@@ -19,7 +19,7 @@ from test_check import PY, ROUND, build, folded, ran, repo  # noqa: F401 -- fixt
 from test_lane_send import Lane
 
 from moxi_rounds import (board, builds, check_line, checking, places, sending, serving,
-                         showing)
+                         showing, write)
 from moxi_rounds import settings as own
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, Refused
@@ -511,6 +511,63 @@ def test_a_scoped_check_that_goes_to_a_lane_carries_its_pick(
     [event] = ran(path)
     assert done.passed and event["lane"] == "far"
     assert (event["pick"], event["pick_folder"]) == (["a"], "{name}")
+
+
+def far_admits_by_package(lanes: Lanes, held) -> None:
+    """The far side's settings, two places that admit by package, with proj-a's repo
+    figure 64 MiB and the package `a`'s far past any memory; its place 1 held by
+    `held`."""
+    from moxi import proc
+
+    config = Path(checking.paths.LAYOUT.config_file(lanes.lane.env))
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("[check_lock]\nat_once = 2\nneed_mib = 64\nby_package = true\n"
+                      "peak_min_runs = 1\n", encoding="utf-8")
+    lock = lanes.lane.lock
+    check_line.peaks_file(lock).write_text(json.dumps({"proj-a": {"check": [64]}}),
+                                           encoding="utf-8")
+    check_line.package_peaks_file(lock).write_text(
+        json.dumps({"proj-a": {"check": {"a": [1_000_000_000]}}}), encoding="utf-8")
+    check_line.write_holder(lock, {
+        "pid": held.pid, "created": proc.identity(held.pid).started, write.ROUND: "p/held",
+        "stage": "B1", "step": "check", "repo": "p", "check_lock": 1, "memory_mib": 64})
+
+
+def test_a_far_side_that_reads_no_pick_in_the_request_admits_by_its_repo_figure(
+        build, lanes, holder, monkeypatch):
+    from moxi_rounds import sending
+
+    path, _tree, _made = build
+    pick = shlex.join([PY, "-c", "print('{\"packages\": [\"a\"]}')"])
+    lanes.configure(project='land = "queue"', scoped=True,
+                    check=f", memory_mib = 64, pick = {{ command = {json.dumps(pick)} }}")
+    held = holder(lanes.lane.lock)
+    far_admits_by_package(lanes, held)
+
+    # Sent with its pick, the far side admits by the pick's estimate, and is busy.
+    with pytest.raises(Refused) as refused:
+        checking.check(ROUND, "B1", by="coder", lane="far", wait=False)
+    assert "its pick's estimate 976562.5G" in str(refused.value)
+    assert ran(path) == []
+
+    # A near side of older Moxi sends no pick: the far side's repo figure admits it.
+    original = sending.request_of
+    sent: list[dict] = []
+
+    def older(**given):
+        request = {key: value for key, value in original(**given).items()
+                   if key not in ("pick", "pick_folder", "workers")}
+        sent.append(request)
+        return request
+
+    monkeypatch.setattr(sending, "request_of", older)
+    done = checking.check(ROUND, "B1", by="coder", lane="far", wait=False)
+    held.stdin.close()
+
+    assert "pick" not in sent[0]
+    [event] = ran(path)
+    assert done.passed and event["lane"] == "far" and event["lane_check_lock"] == 2
+    assert event["pick"] == ["a"]
 
 
 # -- the lane's words --------------------------------------------------------------------

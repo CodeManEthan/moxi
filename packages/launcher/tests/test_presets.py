@@ -16,12 +16,15 @@ from moxi.config import ConfigError
 from moxi.paths import Layout
 
 from launcher_rooted import rooted
+from moxi_dev.testing import toml_string
 
-from moxi_launcher import catalog, presets
+# keep-sorted start
+from moxi_launcher import catalog
+from moxi_launcher import presets
 from moxi_launcher.catalog import NeedsModule
 from moxi_launcher.compose import common
 from moxi_launcher.presets import Request
-from moxi_dev.testing import toml_string
+# keep-sorted end
 
 
 #: Absolute paths as a presets file spells them (TOML strings) and as a launch reads them.

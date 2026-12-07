@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `paths`'s `__all__` is kept one per line in sorted order, between `keep-sorted` marks;
+  `tests/test_keep_sorted.py` checks it. Nothing it does changes.
 - New public module `moxi.archives`: archive folders a module reads after its live
   folders, each tested before anything touches it. `archive_answers(paths, fresh=False,
   wait_s=5.0)` tests every folder it holds no kept answer for at once, one child process

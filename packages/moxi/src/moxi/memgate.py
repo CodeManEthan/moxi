@@ -44,7 +44,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import _cap
+from . import _cap, times
 
 #: Seconds an admission holds the gate's lock when its scope never shows: half the
 #: run queue's one-minute tick, so a launch that shows no scope frees it before the
@@ -414,7 +414,7 @@ def doctor_rows(present=(), *, env: Mapping[str, str] | None = None,
                        "scopes to sum), so the queue starts at most one launch per tick")
         last = last_reading(env)
         if last:
-            when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(float(last.get("at", 0))))
+            when = times.moment(float(last.get("at", 0)), show_seconds=True)
             verdict = "admitted" if last.get("admitted") else "held"
             detail += f"; last reading {when}: {verdict}, {last.get('words', '')}"
         else:

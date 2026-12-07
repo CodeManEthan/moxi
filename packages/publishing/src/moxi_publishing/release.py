@@ -493,7 +493,7 @@ def bump(path: str, packages, *, part: str = "patch", today: str | None = None,
     except tags.ReleaseError as exc:
         raise Failure(f"the workspace can't be read: {exc}", 1) from None
     git = tags.repo_git(root)
-    date = today or datetime.date.today().isoformat()
+    date = today or datetime.date.today().isoformat()  # noqa: MX7 -- a date written to a file
     plan: dict[str, str] = {}
     seen: set[str] = set()
     named: list[str] = []

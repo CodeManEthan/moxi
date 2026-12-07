@@ -1,0 +1,11 @@
+packages/repo/web/src/items-model.ts: if (record !== null) dim.push(time === null ? "it broke" : `it broke at ${at(ctx, time)}`);
+packages/repo/web/src/items-model.ts: return spec.last_commit_time === null ? [] : [`last commit ${at(ctx, spec.last_commit_time)}`];
+packages/repo/web/src/items-model.ts: const also = spec.refused_since !== null ? [`refused since ${at(ctx, spec.refused_since)}`]
+packages/repo/web/src/items-model.ts: : spec.error_since !== null ? [`failed since ${at(ctx, spec.error_since)}`] : [];
+packages/repo/web/src/opened-model.ts: : ` at ${at(spec.last_commit_time)}`}`);
+packages/repo/web/src/opened-model.ts: const when = spec.time === null ? "" : ` at ${at(spec.time)}`;
+packages/repo/web/src/page.ts: ${this.#actAt(HOOKS_END, drawn, acts)}
+packages/repo/web/src/page.ts: ${open && row.repo !== null ? this.#opened(row, drawn) : nothing}
+packages/repo/web/src/rows-model.ts: const last = spec.last_commit_time === null ? null : `last commit ${at(spec.last_commit_time)}`;
+packages/repo/web/src/rows-model.ts: if (spec.refused_since !== null) return head + [`refused since ${at(spec.refused_since)}`, last].filter(Boolean).join(" · ");
+packages/repo/web/src/rows-model.ts: if (spec.error_since !== null) return head + [`failed since ${at(spec.error_since)}`, last].filter(Boolean).join(" · ");

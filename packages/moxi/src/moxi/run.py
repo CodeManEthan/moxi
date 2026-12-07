@@ -314,7 +314,8 @@ def stamp_path(module: str, name: str, env: Mapping[str, str] | None = None) -> 
 
 
 def _utc(wall: float) -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(wall))
+    return time.strftime(  # noqa: MX7 -- a stored UTC stamp
+        "%Y-%m-%dT%H:%M:%SZ", time.gmtime(wall))
 
 
 def _line(args: Args, *, at: float | str, seconds: float, result: str, code: int,
@@ -700,7 +701,7 @@ def condition(args: Args) -> int:
         paths.core().runtime_dir(create=True)
         files.atomic_write(stamp, json.dumps({"at": _utc(start), "mono": mono}))
     except OSError as exc:
-        _say(f"cannot write the start stamp {stamp}: {exc}")
+        _say(f"cannot write the start stamp {stamp}: {exc}")  # noqa: MX7 -- stamp names a file
         _line(args, at=start, seconds=time.monotonic() - mono, result=NOT_STARTED,
               code=NOT_STARTED_EXIT)
         return CONDITION_FAULT
@@ -717,7 +718,7 @@ def result(args: Args, env: Mapping[str, str] | None = None) -> int:
     except FileNotFoundError:
         return 0
     except (OSError, UnicodeDecodeError) as exc:
-        _say(f"cannot read the start stamp {stamp}: {exc}")
+        _say(f"cannot read the start stamp {stamp}: {exc}")  # noqa: MX7 -- stamp names a file
         _remove(stamp)
         return 0
     _remove(stamp)
@@ -727,7 +728,7 @@ def result(args: Args, env: Mapping[str, str] | None = None) -> int:
         if not isinstance(at, str):
             raise TypeError("at is not a string")
     except (ValueError, TypeError, KeyError) as exc:
-        _say(f"the start stamp {stamp} is not one --condition wrote ({exc}); "
+        _say(f"the start stamp {stamp} is not one --condition wrote ({exc}); "  # noqa: MX7 -- stamp names a file
              "no run line")
         return 0
     service_result = effective_env.get("SERVICE_RESULT")

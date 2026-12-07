@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import shlex
 import subprocess
+import threading
 import time
 from contextlib import ExitStack
 from pathlib import Path
@@ -114,17 +115,21 @@ def test_a_stale_holder_is_replaced_before_a_polling_place_is_answered(lane, wor
         poll.close()
 
 
-def far_need(lane: Lane, need_mib: int) -> None:
-    """Write the far side's rounds config: two places and `need_mib`; its modification
-    time moved on, so a file system whose clock is coarse still shows a rewrite."""
+def far_settings(lane: Lane, text: str) -> None:
+    """Write the far side's rounds config, `text`; its modification time moved on, so a
+    file system whose clock is coarse still shows a rewrite."""
     import os
 
     path = Path(checking.paths.LAYOUT.config_file(lane.env))
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(f"[check_lock]\nat_once = 2\nneed_mib = {need_mib}\n",
-                    encoding="utf-8")
+    path.write_text(text, encoding="utf-8")
     found = path.stat()
     os.utime(path, ns=(found.st_atime_ns, found.st_mtime_ns + 1_000_000_000))
+
+
+def far_need(lane: Lane, need_mib: int) -> None:
+    """Write the far side's rounds config: two places and `need_mib`."""
+    far_settings(lane, f"[check_lock]\nat_once = 2\nneed_mib = {need_mib}\n")
 
 
 def test_a_far_side_try_reads_a_need_lowered_since_the_session_began(
@@ -153,6 +158,107 @@ def test_a_far_side_try_reads_a_need_lowered_since_the_session_began(
         held.stdin.close()
 
     assert done.exit_code == 0 and done.check_lock == 2
+
+
+#: A far run's command: prints, as JSON, the holder record of the far check lock's place
+#: 2, which the run holds while place 1 is held.
+HOLDER_TWO = (
+    "import json, pathlib, sys\n"
+    "from moxi_rounds import check_line\n"
+    "print(json.dumps(check_line.holder(check_line.slot_path(pathlib.Path(sys.argv[1]), 2))))\n")
+
+WHAT_IT_IS = {"pick": ["a", "b"], "pick_folder": "packages/{name}", "workers": 2}
+
+
+def hold_first(lane: Lane, held, **record) -> None:
+    """Write the holder record of the far place 1 that `held` holds."""
+    identity = proc.identity(held.pid)
+    check_line.write_holder(lane.lock, {
+        "pid": held.pid, "created": identity.started, write.ROUND: "p/held",
+        "stage": "B1", "step": "check", "repo": "p", "check_lock": 1, "memory_mib": 64,
+        **record})
+
+
+def test_a_far_side_holds_the_requests_pick_and_workers_and_admits_by_its_workers(
+        lane, work, tmp_path, holder):
+    far_settings(lane, "[check_lock]\nat_once = 2\nneed_mib = 64\nworkers_max = 4\n")
+    held = holder(lane.lock)
+    hold_first(lane, held, workers=3)
+    output = tmp_path / "check-1.log"
+    poll = sending.PollSession("far", lane.table, {
+        **request(work, [PY, "-c", HOLDER_TWO, str(lane.lock)]), "memory_mib": 64,
+        **WHAT_IT_IS})
+    try:
+        poll.ask()
+        kind, reason = read_answer(poll)
+        assert kind == "busy" and reason.endswith("test workers 3 of 4 in use, yours 2")
+
+        hold_first(lane, held, workers=2)
+        poll.ask()
+        assert read_answer(poll)[0] == "placed"
+        done = poll.finish(worktree=work.root, output=output)
+    finally:
+        poll.close()
+        held.stdin.close()
+
+    assert done.exit_code == 0 and done.check_lock == 2
+    found = json.loads(output.read_text().strip().splitlines()[-1])
+    assert {key: found[key] for key in WHAT_IT_IS} == WHAT_IT_IS
+    assert Path(found["tree_dir"]).parent == lane.trees
+
+
+def far_peaks(lane: Lane, parts: dict) -> None:
+    """Write the far side's package peaks for proj-a's check."""
+    path = check_line.package_peaks_file(lane.lock)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"proj-a": {"check": parts}}), encoding="utf-8")
+
+
+def test_a_far_side_admits_by_the_estimate_of_the_requests_pick(
+        lane, work, tmp_path, holder):
+    far_settings(lane, "[check_lock]\nat_once = 2\nneed_mib = 64\nby_package = true\n"
+                       "peak_min_runs = 1\n")
+    far_peaks(lane, {"": [64], "a": [1_000_000_000], "b": [64]})
+    held = holder(lane.lock)
+    hold_first(lane, held)
+    output = tmp_path / "check-1.log"
+    poll = sending.PollSession("far", lane.table, {
+        **request(work, [PY, "-c", "print('ran')"]), "memory_mib": 64, **WHAT_IT_IS})
+    try:
+        poll.ask()
+        kind, reason = read_answer(poll)
+        assert kind == "busy" and "its pick's estimate 976562.5G" in reason
+
+        far_peaks(lane, {"": [64], "a": [64], "b": [64]})
+        poll.ask()
+        assert read_answer(poll)[0] == "placed"
+        done = poll.finish(worktree=work.root, output=output)
+    finally:
+        poll.close()
+        held.stdin.close()
+
+    assert done.exit_code == 0 and done.check_lock == 2
+
+
+def test_a_waiting_far_run_s_ticket_carries_the_requests_pick_and_workers(
+        lane, work, tmp_path, holder):
+    held = holder(lane.lock)
+    tickets: list[dict] = []
+
+    def say(line: str) -> None:
+        if not tickets:
+            tickets.extend(dict(one.fields) for one in check_line.tickets(lane.lock))
+            held.stdin.close()
+
+    done = sending.send("far", lane.table, {
+        **request(work, [PY, "-c", "print('ran')"]), "version": frames.VERSION,
+        "poll": False, "wait": True, **WHAT_IT_IS},
+        worktree=work.root, output=tmp_path / "check-1.log", say=say)
+
+    assert done.exit_code == 0
+    [ticket] = tickets
+    assert {key: ticket[key] for key in WHAT_IT_IS} == WHAT_IT_IS
+    assert ticket["from_host"] == serving.host_name()
 
 
 def test_polling_names_a_held_shared_lock_and_releases_the_check_place(
@@ -382,6 +488,56 @@ def test_a_plain_coordinated_wait_says_memory_and_the_place_it_got(
     assert done.lane is None and ran(path)[0]["check_lock"] == 2
     assert any("waiting for memory" in line for line in said)
     assert any(line.startswith("got check lock 2 of 2 after ") for line in said)
+
+
+def test_a_coordinated_wait_says_its_line_again_when_its_estimate_changes(
+        build, lanes, holder, monkeypatch):
+    path, _tree, _made = build
+    pick = shlex.join([PY, "-c", "print('{\"packages\": [\"a\"]}')"])
+    lanes.configure(project='land = "queue"', scoped=True,
+                    check=f", memory_mib = 1024, pick = {{ command = {json.dumps(pick)} }}")
+    held = holder(checking.lock_file())
+    identity = proc.identity(held.pid)
+    check_line.write_holder(checking.lock_file(), {
+        "pid": held.pid, "created": identity.started, write.ROUND: "p/held",
+        "stage": "B1", "step": "check", "repo": "p", "check_lock": 1,
+        "memory_mib": 1024})
+    far = holder(lanes.lane.lock)
+    peaks = check_line.package_peaks_file(checking.lock_file())
+
+    def estimate(mib: int) -> None:
+        peaks.write_text(json.dumps({"proj-a": {"check": {"": [64], "a": [mib]}}}),
+                         encoding="utf-8")
+
+    estimate(2048)
+    available = [100]
+    monkeypatch.setattr(check_line, "available_mib", lambda: available[0])
+    monkeypatch.setattr(checking, "LANE_POLL_S", 0.1)
+    lanes.write_config(
+        "[check_lock]\nat_once = 2\nneed_mib = 2048\nby_package = true\n"
+        "peak_min_runs = 1\n" + Path(checking.paths.LAYOUT.config_file()).read_text())
+    said: list[str] = []
+
+    def free() -> None:
+        available[0] = 8192
+
+    def say(line: str) -> None:
+        said.append(line)
+        if "its pick's estimate 2.0G" in line:
+            estimate(3072)
+            # Freed in any case, so a wait that never says its new estimate ends.
+            threading.Timer(3.0, free).start()
+        elif "its pick's estimate 3.0G" in line:
+            free()
+
+    done = checking.check(ROUND, "B1", by="coder", say=say)
+    held.stdin.close()
+    far.stdin.close()
+
+    memory = [line for line in said if "waiting for memory" in line]
+    assert [("2.0G" in line, "3.0G" in line) for line in memory] == [
+        (True, False), (False, True)]
+    assert done.lane is None and ran(path)[0]["check_lock"] == 2
 
 
 def test_poll_and_reconnect_constants_are_internal_and_distinct():

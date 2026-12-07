@@ -302,7 +302,7 @@ def render(reports: Sequence[dict[str, Any]], rev: str, tip: str, days: float,
             if row["outcome"] == "failed":
                 since = row["last_passed"][:12] if row["last_passed"] else "none on the walk"
                 text += (f"; failing since {row['first_failed'][:12]}, last passed at "
-                         f"{since}")
+                         f"{since}")  # noqa: MX7 -- since is a commit id
             lines.append(text)
         for why in report["unreadable"]:
             lines.append(f"  not read: {why}")

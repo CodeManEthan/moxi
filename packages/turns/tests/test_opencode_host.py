@@ -571,6 +571,13 @@ def _settled(world, count):
     return until(lambda: len(world.fake.answers) >= count)
 
 
+def _logged(caplog, lines):
+    """Whether every line is in the log by the bound. The host logs an answer after the
+    server has taken it, so a line can land after `_settled` returns: wait for it inside
+    the `caplog.at_level` block, which drops what is logged after it ends."""
+    return until(lambda: all(line in caplog.text for line in lines))
+
+
 @pytest.mark.parametrize("asks", opencode.ASK_ANSWERS)
 def test_every_permission_ask_of_a_host_that_answers_is_answered_at_once_and_logged(
         host, caplog, asks):
@@ -580,11 +587,11 @@ def test_every_permission_ask_of_a_host_that_answers_is_answered_at_once_and_log
         asked = {world.fake.ask(sid, key, [f"{key}-pattern"]): key
                  for key in opencode.PERMISSION_KEYS}
         assert _settled(world, len(asked))
+        assert _logged(caplog, [
+            f"answered the ask {rid} of session {sid}, {key} ({key}-pattern): {asks}"
+            for rid, key in asked.items()])
     assert sorted(world.fake.answers) == sorted((rid, asks) for rid in asked)
     assert world.fake.asks == {}
-    for rid, key in asked.items():
-        assert (f"answered the ask {rid} of session {sid}, {key} ({key}-pattern): "
-                f"{asks}") in caplog.text
 
 
 def test_a_child_sessions_ask_is_answered_and_another_sessions_is_not(host):
@@ -604,9 +611,9 @@ def test_a_question_of_a_host_that_answers_is_rejected(host, caplog):
     with caplog.at_level(logging.INFO, logger="moxi.turns.opencode"):
         rid = world.fake.ask_question(h.session_id)
         assert _settled(world, 1)
+        assert _logged(caplog, [
+            f"answered the ask {rid} of session {h.session_id}, a question: reject"])
     assert world.fake.answers == [(rid, "reject")]
-    assert f"answered the ask {rid} of session {h.session_id}, a question: reject" in (
-        caplog.text)
 
 
 def test_a_host_that_answers_no_asks_leaves_them_open(host):
@@ -999,16 +1006,23 @@ def test_a_finished_tool_part_tells_the_after_tool_rows_once_and_drops_the_text(
     world.fake.tool_part(sid, "call_1", "oc_echo", "completed", part_id=part)
     world.fake.tool_part(sid, "call_1", "oc_echo", "completed", part_id=part)  # sent again
     world.fake.tool_part(sid, "call_2", "oc_fail", "error")
-    assert until(lambda: _after_calls(after_rows, "oc_fail"))
+    assert until(lambda: _after_calls(after_rows, "oc_echo")
+                 and _after_calls(after_rows, "oc_fail"))
     time.sleep(0.2)
     # (tool, agent_id, is_error, point, record_path, cwd): the session's own calls.
     assert _after_calls(after_rows, "oc_echo") == [
         ("after", "oc_echo", None, False, "after", None, h.cwd)]
     assert _after_calls(after_rows, "oc_fail") == [
         ("after", "oc_fail", None, True, "after", None, h.cwd)]
-    dropped = [r.getMessage() for r in caplog.records
-               if "after-tool rows' text" in r.getMessage()]
-    assert len(dropped) == 1 and "after oc_" not in dropped[0]
+
+    def dropped():
+        return [r.getMessage() for r in caplog.records
+                if "after-tool rows' text" in r.getMessage()]
+
+    # The host logs the drop after the rows have answered, so the line can land after
+    # their call is seen: wait for it, then assert on what was logged.
+    assert until(dropped)
+    assert len(dropped()) == 1 and "after oc_" not in dropped()[0]
 
 
 def test_a_subagents_tool_part_carries_its_session_and_a_strangers_is_not_told(
