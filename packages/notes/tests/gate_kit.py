@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import random
+import shutil
 import string
 import subprocess
 from pathlib import Path
@@ -107,3 +108,27 @@ def snapshot(root: Path):
 
 def allow_line(path: str, rule: str, match: str = "*") -> str:
     return "\t".join([path, rule, match, "2026-11-01", "made up for a test"]) + "\n"
+
+
+def signed_commit(root: Path, tmp_path: Path, principal: str) -> None:
+    """A commit signed with an SSH key whose allowed signer is `principal`, with
+    `log.showSignature` on, so `git log` prints the check above each commit."""
+    import pytest
+
+    if shutil.which("ssh-keygen") is None:
+        pytest.skip("no ssh-keygen to sign a commit")
+    key = tmp_path / "signing-key"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "test",
+                    "-f", str(key)], check=True, capture_output=True, timeout=60)
+    public = (tmp_path / "signing-key.pub").read_text(encoding="utf-8").split()[:2]
+    allowed = tmp_path / "allowed-signers"
+    allowed.write_text(f"{principal} {' '.join(public)}\n", encoding="utf-8")
+    for key_name, value in (("gpg.format", "ssh"), ("user.signingkey", str(key)),
+                            ("gpg.ssh.allowedSignersFile", str(allowed)),
+                            ("log.showSignature", "true")):
+        sh(root, "config", key_name, value)
+    write(root, "signed.md", "fine\n")
+    sh(root, "add", "signed.md")
+    sh(root, "commit", "-q", "-S", "-m", "signed")
+    shown = sh(root, "log", "-1", "--format=%an <%ae>").stdout
+    assert principal in shown, "git printed no signature check to judge"

@@ -36,7 +36,10 @@ The first line installs `moxi`, the core. The repository lists the other modules
 - It installs a user unit that runs its tmux server (`moxi-slots-server`). The server
   reads your usual tmux config, or the file in the `tmux_conf` setting, so your bindings
   work when you attach. After that it sets `exit-empty` and `exit-unattached` off and the
-  global `destroy-unattached` off, since slots rely on them.
+  global `destroy-unattached` off, since slots rely on them, and the global
+  `default-command` to `moxi-slots-shell`, which runs the `default-command` your config
+  set (else your shell as a login shell) under the pane cap below. The unit runs in
+  `moxi-sessions.slice` on systemd.
 - On systemd, with linger off, the server and every slot stop at your last logout. The
   doctor warns and names `loginctl enable-linger`.
 - It presses keys in Claude Code, on four screens only: the folder trust warning, the
@@ -118,6 +121,8 @@ isn't answering yet.
 | `tmux` | `tmux` | the tmux binary. `moxi install slots` writes the absolute path it found here; an absolute path you set is kept |
 | `tmux_conf` | empty | a tmux config file for the slots server. Empty reads your usual one |
 | `max_slots` | 999 | the most slots there may be, from 1 to 999. A value below 1 is read as 1 and one above 999 as 999, and `moxi doctor slots` warns of it |
+| `memory.pane_swap_mib` | 0 | in MiB. Above 0, every pane slots makes runs in a job scope of its own (`moxi-pane-*.scope` in `moxi-sessions.slice`) with this MemorySwapMax; Linux with a systemd user manager only, and elsewhere a launch is refused, saying why. 0 runs panes as before |
+| `memory.pane_max_mib` | 0 | in MiB, that scope's MemoryMax: past it the kernel ends the pane's largest process. 0 sets none |
 
 ## The Python API
 
@@ -155,7 +160,8 @@ isn't answering yet.
   answers one of the first four, and is the only call that sends a key. `pane_use` reads whether a person
   is at the pane.
 - Errors are `SlotsError`s: `Refused` (with a `reason` word from `REASONS`), `TryAgain`,
-  `TmuxError`, `RegistryError` and `UsageError`.
+  `TmuxError`, `RegistryError`, `UsageError`, and `PaneCapError` when a launch's pane cap
+  is on and can't be made, or is required by the core's `memory_cap.required` and absent.
 
 Every call reaches the server through the socket under `MOXI_HOME`, so a caller gets a
 server of its own by setting `MOXI_HOME`.
