@@ -6,6 +6,8 @@
 // run itself, it shows `red` and `word` as the state sent them.
 
 import { entryOf } from "./feed.ts";
+import type { Times } from "/m/ui/client.js";
+
 import type { Failure, LaunchRow, Launches, RunLine, SessionState, States } from "./feed.ts";
 
 /** A component's data as its `Feed` holds it. */
@@ -23,12 +25,10 @@ export const SERVER_ERROR = "the launcher's page server hit an error";
 export const UNREADABLE = "state ?";
 export const NOT_LAUNCHED = "not launched";
 
-/** A store time (UTC ISO 8601) cut to the minute: `2026-10-31 12:04 UTC`. Anything else
- * comes back as it is. */
-export function when(stamp: string | null): string {
+/** A store time in the shown zone and clock. Anything else comes back as it is. */
+export function when(stamp: string | null, times: Times): string {
   if (stamp === null) return "";
-  const match = /^(\d{4}-\d\d-\d\d)T(\d\d:\d\d)/.exec(stamp);
-  return match ? `${match[1]} ${match[2]} UTC` : stamp;
+  return times.moment(stamp);
 }
 
 /** Where a run stands, in a few words: its state, or its outcome once ended, and its word. */
@@ -39,15 +39,15 @@ export function said(run: RunLine): string {
 }
 
 /** The first line: `ok`, or the word, since when and why. */
-export function headline(entry: SessionState): string {
+export function headline(entry: SessionState, times: Times): string {
   if (entry.unreadable !== null) return `the state could not be read: ${entry.unreadable}`;
   if (!entry.red) return "ok";
-  const since = entry.since ? ` since ${when(entry.since)}` : "";
+  const since = entry.since ? ` since ${when(entry.since, times)}` : ""; // noqa: MX7 -- when calls times.moment
   return `${entry.word ?? "failed"}${since}${entry.why ? `: ${entry.why}` : ""}`;
 }
 
 /** The relaunch, recycle and keep-warm lines, as `moxi launcher show` prints them. */
-export function stateLines(entry: SessionState): string[] {
+export function stateLines(entry: SessionState, times: Times): string[] {
   const lines: string[] = [];
   const relaunch = entry.relaunch;
   if (relaunch !== null) {
@@ -62,8 +62,8 @@ export function stateLines(entry: SessionState): string[] {
   if (recycle !== null) {
     let line = `recycle: on expiry ${recycle.on_expiry}, at limit ${recycle.at_limit}`;
     if (recycle.mark) line += ` (${recycle.mark})`;
-    if (recycle.last !== null) line += `; last: ${recycle.last.kind} ${said(recycle.last)} at ${when(recycle.last.updated_at)}`;
-    if (recycle.told_at) line += `; told to recycle itself at ${when(recycle.told_at)}`;
+    if (recycle.last !== null) line += `; last: ${recycle.last.kind} ${said(recycle.last)} at ${when(recycle.last.updated_at, times)}`; // noqa: MX7 -- when calls times.moment
+    if (recycle.told_at) line += `; told to recycle itself at ${when(recycle.told_at, times)}`; // noqa: MX7 -- when calls times.moment
     lines.push(line);
   }
   const warm = entry.keep_warm;
@@ -72,7 +72,7 @@ export function stateLines(entry: SessionState): string[] {
     if (warm.on) {
       line += `; holds: ${warm.holds.join(", ") || "none"}`;
       if (warm.nudges) line += `; nudges in a row: ${warm.nudges}`;
-      if (warm.last !== null) line += `; last: ${said(warm.last)} at ${when(warm.last.updated_at)}`;
+      if (warm.last !== null) line += `; last: ${said(warm.last)} at ${when(warm.last.updated_at, times)}`; // noqa: MX7 -- when calls times.moment
     }
     lines.push(line);
   }
@@ -108,7 +108,7 @@ export interface StateView {
 
 /** The `state` component for `session`, whose launch is `request` once the route has
  * resolved it: the entry may carry a newer id than the one the component was placed with. */
-export function stateView(data: FeedState<States>, session: string,
+export function stateView(data: FeedState<States>, session: string, times: Times,
                           request: string | null = null): StateView {
   const base = { red: false, word: null };
   if (data.gone) return { ...base, state: "gone", tone: "none", text: "", title: null };
@@ -128,7 +128,7 @@ export function stateView(data: FeedState<States>, session: string,
              title: value.refused?.problem ?? `no launch holds the session ${session}` };
   }
   if (entry.unreadable !== null) {
-    return { ...base, state: "unreadable", tone: "muted", text: UNREADABLE, title: headline(entry) };
+    return { ...base, state: "unreadable", tone: "muted", text: UNREADABLE, title: headline(entry, times) };
   }
   return {
     state: "up",
@@ -136,7 +136,7 @@ export function stateView(data: FeedState<States>, session: string,
     red: entry.red,
     word: entry.red ? (entry.word ?? "failed") : null,
     text: summary(entry),
-    title: [headline(entry), ...stateLines(entry)].join("\n"),
+    title: [headline(entry, times), ...stateLines(entry, times)].join("\n"),
   };
 }
 
@@ -180,7 +180,7 @@ export function launchWhere(row: LaunchRow): string {
 }
 
 /** One session's row, labelled from its launch row when it has been read. */
-export function sessionRow(entry: SessionState, launch: LaunchRow | undefined): SessionRow {
+export function sessionRow(entry: SessionState, launch: LaunchRow | undefined, times: Times): SessionRow {
   const unreadable = entry.unreadable !== null;
   return {
     session: entry.session_id,
@@ -191,19 +191,19 @@ export function sessionRow(entry: SessionState, launch: LaunchRow | undefined): 
     word: entry.red ? (entry.word ?? "failed") : null,
     tone: unreadable ? "muted" : entry.red ? "red" : "ok",
     text: summary(entry),
-    head: headline(entry),
-    lines: stateLines(entry),
+    head: headline(entry, times),
+    lines: stateLines(entry, times),
   };
 }
 
 /** The live sessions, in the server's order (newest first), each labelled from the launch
  * log when it holds the session's launch. The launch log failing leaves the labels out and
  * nothing else. */
-export function sessionsView(states: FeedState<States>, launches: FeedState<Launches>): SessionsView {
+export function sessionsView(states: FeedState<States>, launches: FeedState<Launches>, times: Times): SessionsView {
   const rows = (launches.value?.state === "up" ? launches.value.launches : []);
   const byRequest = new Map(rows.map((row) => [row.request_id, row]));
   const kept = states.value?.state === "up" ? states.value.sessions : [];
-  const shown = kept.map((entry) => sessionRow(entry, byRequest.get(entry.request_id)));
+  const shown = kept.map((entry) => sessionRow(entry, byRequest.get(entry.request_id), times));
   const red = shown.filter((row) => row.red).length;
   if (states.gone) return { state: "gone", rows: [], red: 0, detail: null };
   if (states.failure !== null) return { state: "failed", rows: shown, red, detail: states.failure.why };

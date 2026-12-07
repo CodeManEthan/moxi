@@ -25,7 +25,7 @@ your home directory, and the CLI and the adapters reach the daemon over Unix soc
 The daemon also serves comms' tools to sessions over MCP on `127.0.0.1:8450`, a loopback
 TCP port on by default; every request needs the token minted for one session, and
 `[mcp] enabled = false` in the config file and a daemon restart turn it off. Any account
-on the machine can connect to that port, so read [docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.1/packages/comms/docs/security.md)
+on the machine can connect to that port, so read [docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.2/packages/comms/docs/security.md)
 before using comms on a machine other people log in to.
 
 ```
@@ -52,8 +52,12 @@ as directives, and every other message as information from a peer.
 
 ## Install
 
-Linux, Python 3.12 or later, and [uv](https://docs.astral.sh/uv/). macOS and Windows are
-not supported yet.
+Linux, Python 3.12 or later, and [uv](https://docs.astral.sh/uv/). On Windows the daemon
+and the `moxi comms` commands run, and you start the daemon yourself (`moxi-comms-daemon`;
+no service is written, and Ctrl+Break in its console stops it cleanly). A Claude Code
+session there reads the roster at its start, but no mail is delivered into it yet:
+delivery goes through turns' Claude leg, which is POSIX only. The Codex and OpenCode
+wrappers need a POSIX terminal and don't run there. macOS is not supported yet.
 
 ```sh
 uv tool install moxi
@@ -128,6 +132,15 @@ so these two are `planner` and `reviewer`; add `@scope` only to keep apart two a
 one name in different projects. Each session is shown a short block at start explaining
 how to send and reply, and the current roster.
 
+That block uses bare `moxi` only when the wrapper's lookup positively identifies this
+install. Otherwise it gives this install's absolute command in the agent shell's syntax.
+Claude Code may later prepend another install through the user's shell-configuration
+snapshot; its wrapper cannot see that later PATH or an alias from it, so this is a known
+limit of Claude Code's comparison. The wrapper never changes PATH.
+
+`--headless` runs a Claude Code session with no window and nobody in it, which holds its
+name until its exit rule ends it (see "A headless session" below).
+
 In either session, ask the model to message the other, or type the command yourself:
 
 ```sh
@@ -147,6 +160,7 @@ meets.
 |---|---|
 | Local backend (SQLite record), daemon, `moxi comms` CLI | supported |
 | Claude Code sessions through `moxi comms claude` | supported, through Moxi turns: the session must load turns' Claude plugin; until its adapter finds the session's turns endpoint, mail to it waits and a send says `waiting` |
+| A headless Claude Code or Codex session (`--headless`), ended by its exit rule | supported for Claude Code, through Moxi turns' Claude host; experimental for Codex |
 | The daemon as a systemd user unit, written by `moxi install comms` | supported |
 | Held mail, catch-up on start, delivery at turn boundaries | supported |
 | Attribution and the binding history | supported |
@@ -154,7 +168,9 @@ meets.
 | Codex adapter (`moxi-comms-codex`) | experimental |
 | OpenCode adapter (`moxi-comms-opencode`) | experimental |
 | Cold-cache hold: a message to an agent whose prompt cache is cold waits for its next session start, /clear, compaction or turn, on any adapter and from any sender; a send comms cannot read the cache for is refused; checked on send and again by the daemon at delivery | experimental |
-| macOS, Windows through WSL2 | not yet |
+| Windows: the daemon (started by hand) and the `moxi comms` commands, sending from your own terminal | supported |
+| Windows: delivery into Claude Code sessions; the Codex and OpenCode wrappers | not yet |
+| macOS | not yet |
 
 ## Commands
 
@@ -162,12 +178,15 @@ meets.
 |---|---|
 | `moxi comms send <name> --posture none\|optional\|once\|open "text"` | message one or more names (comma-separated) |
 | `moxi comms reply <message-id> "text"` | answer a message |
+| `moxi comms send ... --ask "<sentence>" [--asks REF,...] [--see PTR ...] [--on ROUND\|PROJECT]` | put questions to the user that a module keeps, with references for the new ones (also on `reply`) |
 | `moxi comms remove <message-id>` | take back a message you sent from whoever hasn't had it yet |
 | `moxi comms agents` | who you can message (`--seats`: bindings and waiting mail; `--json`: one row per address, as comms' browser panel lists them) |
 | `moxi comms history <name>` | an identity's record |
 | `moxi comms help [term]` | explain a comms word |
 | `moxi comms whois <name>` | the card an identity wrote about itself |
 | `moxi comms explain <name> [id]` | why a message did or didn't land |
+| `moxi comms notices [--json]` | message copies that expired undelivered and still need explicit resolution, newest first |
+| `moxi comms notices --resolve <message-id> <recipient> --as <name>` | mark one expiry obligation resolved, keeping its history |
 | `moxi comms cache` | how cold each agent's prompt cache is (for the callers `[policy] cache_callers` names) |
 | `moxi comms doctor` | what this machine resolved, and whether the daemon answers |
 | `moxi comms whoami` | which comms identity this session holds |
@@ -177,7 +196,7 @@ meets.
 | `moxi comms exit-session <name> [--scope S \| --global]` | end a headless session by its name, and wait for the name to be released |
 | `moxi comms reserved renew <name>` | mint a fresh token for a send-only name a module reserved, into this process's credential chain; with `--word`, `<name>` is a word a module declares for scoped senders |
 | `moxi comms migrate [--dry-run]` | move an older comms' files into `comms.db` now (the daemon's start does it too) |
-| `moxi comms claude` | launch a named Claude Code session (also `"$(uv tool dir)/moxi/bin/moxi-comms-claude"`) |
+| `moxi comms claude` | launch a named Claude Code session (also `"$(uv tool dir)/moxi/bin/moxi-comms-claude"`); `--headless` runs one with no window and nobody in it |
 | `moxi comms codex` | launch a named Codex session through Moxi turns' Codex host (experimental) |
 | `moxi comms opencode` | launch an OpenCode session for a roster identity (also `"$(uv tool dir)/moxi/bin/moxi-comms-opencode"`; experimental) |
 | `"$(uv tool dir)/moxi/bin/moxi-comms-daemon"` | the daemon, in the foreground |
@@ -200,8 +219,37 @@ nobody mails it, no session binds it and no roster lists it; its messages read
 `(send-only)` and `[no reply]`. A module declares the word by an entry point in
 `moxi.comms.scoped_senders` and sends with `moxi_comms.api.send_scoped` (comms' API,
 interface 3);
-[docs/adapters.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.1/packages/comms/docs/adapters.md#scoped-senders)
+[docs/adapters.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.2/packages/comms/docs/adapters.md#scoped-senders)
 says how, with the refusals and the read-back.
+
+A launch may be granted a sender formed the same way, for a word of its own
+(`builder-subconscious@acme` for the recipient `builder@acme` and the word
+`subconscious`). `moxi_comms.api.grant_sender` records the grant and returns its id.
+The name is refused `grant-conflict` when a live session holds it, it is a send-only
+name, a module declares the word for a scoped sender, or an unrevoked grant holds it,
+and the refusal names what holds it. While the grant stands, no session binds the name,
+no program registers it and nobody mails it. `claim` hands the grant's credential to
+the first caller, once, and stores only its hash. A grant still unclaimed past the
+bound it was given is revoked. A second claim, a revoked grant or an unknown one is
+refused `grant-refused`. `deliver` posts one message from that sender to its
+recipient, with `[no reply]`, and hands the invocation id to the recipient with the
+message. The result says whether the daemon accepted it, why nothing was posted, or
+that the post left and no answer came back. turns posts that message through the
+entry point group `moxi.turns.report_routes`: comms' entry there is `session`, the
+object `moxi_comms.grants:ROUTE`. Its `claim(grant)` answers one string that carries
+the grant id and the credential, kept only in the memory of the process that claimed,
+and its `deliver(claim, invocation, text)` answers None when the daemon accepted the
+post and the reason otherwise. A post that left and got no answer answers its reason
+too, since turns can only count it refused: the parent may then see the report both
+posted and told undeliverable.
+`revoke_grant` revokes one grant and frees
+its name; an unknown id does nothing. comms also revokes a grant when the daemon
+starts, when it reconciles send-only names, and in `moxi doctor`: one whose claiming
+process is gone, one whose launch has ended, or one still unclaimed past the bound it
+was given. A launch the launcher does not list is left alone. That list omits a launch
+that failed before it had a process, and it keeps only the newest launches, so those
+wait for `revoke_grant`.
+This is interface 4.
 
 A module that has to tell someone something once, from outside every session, uses the
 **teller**, `moxi_comms.api.tell` (comms' API, interface 4): it sends under the module's
@@ -210,6 +258,29 @@ and its outcome after, and tries a send again for an hour (`bound_s`) while comm
 can't be reached. The module's next call of `retry_told` carries on what is still owed,
 `told_records` reads the record back, and `moxi doctor` shows a `told:` row for each
 module that has one.
+
+Comms API interface 5 adds a generic queue-notice owner. `[policy] queue_owner` is a
+qualified standing comms identity; its shipped default is empty, so Moxi builds in no
+agent name. A teller call with `to_queue_owner=True` always includes the configured
+owner, keeps any named copies, de-duplicates an identity in both roles, and gives the
+owner's copy no expiry. `moxi comms doctor` says whether the setting is empty, invalid,
+not provisioned or ready.
+
+Comms API interface 6 adds the heads-up for an alert its recipient hasn't read. A teller
+call given `heads_up`, the alert's one-line subject, sends one more line for each name in
+`to` whose delivery reads `held-cold`, `unbound` or `waiting`: to `[policy]
+heads_up_to`, or to the queue owner when that is empty, naming the recipient, the
+module, the subject, when it was sent and why comms holds it, never the alert itself.
+Each goes once, under the alert's key plus `heads-up` and the recipient's name, and
+none goes to the recipient itself or to a name the alert already reached. Both
+settings ship empty, so out of the box no heads-up is sent.
+
+When one recipient's copy of a message expires undelivered, comms keeps a durable
+obligation for that copy and tries a non-expiring, owner-only notice under
+`comms-notices`. An empty owner leaves it pending; an owner attempt records `pending`,
+`queued`, `delivered` or `refused`. `moxi comms notices` and the Comms page show the same
+unresolved list newest first. Resolving one with `moxi comms notices --resolve
+<message-id> <recipient> --as <name>` timestamps its record rather than deleting it.
 
 Every new `moxi comms send` says what it wants back with `--posture`: `none` (no reply; a
 reply to it is refused), `optional` (a reply only if the recipient has something to add;
@@ -229,6 +300,36 @@ hasn't reached the recipient by then; the default is `[delivery] expiry`, 24 hou
 posting and then stop: it prints `would send <N> message(s) to <names>`, any `held:`
 lines and every NOTE the post would print, or the send's own refusal with its exit code,
 and sends nothing).
+
+A message that wants the user's answer names its questions: `--ask "<sentence>"`, once
+for each new question, one line each, or `--asks <ref>,...` for questions already
+recorded (`<round>:Q<n>` or `<project>:P<n>`), on `moxi comms send` and `moxi comms
+reply`, with `--on ROUND|PROJECT` to say where they go. comms records none of them
+itself. A module that keeps questions plugs into the `moxi.comms.asks` entry-point group
+(Moxi rounds does): it checks them before the post, adds them after your text, and
+records them once the message is posted. A record that fails after the post says `NOT
+recorded`, prints the command that records it by hand, and the send exits 1. Without
+`--on`, the questions go to the project of the folder you send from; through comms'
+tools, the folder the session was launched in, which its adapter names when it binds.
+While such a module is installed and `[asks] person_answers` is `require` (the default),
+a send or reply to a person other than the chat (the operator, or a binding of a person
+kind) whose `--posture` is `once`, `open` or `optional` and that names no question is
+refused where its project keeps questions. Elsewhere it posts, with a line saying nothing
+was recorded, and each `--ask` sentence goes as a `Question:` line. A reply with no
+`--posture` is never checked, nor is a person's own send, and a person's reply is handed
+to the module after it posts. Without such a module, or with `person_answers = "off"`,
+`--ask` and `--asks` are refused and nothing is checked. While one answers, comms'
+context block, the `send` and `reply` tools' descriptions and `moxi comms send --help`
+carry the line that teaches the options.
+
+`--see PTR`, given once for each (`see` on the tools and the API), gives every new
+question the message asks a reference: a pointer to a file, design section, message or
+session that bears on it, such as `file:design.md#<anchor>`. It goes to the module with
+the questions, which checks and records it; a module that answers without reading it
+refuses the send, so no reference is dropped unseen, and with no project that keeps
+questions it goes as one plain `See:` line after the `Question:` lines. `--see` with no
+`--ask` is refused: a question already recorded gains references with `moxi rounds ask
+<round> Q<n> --see PTR`.
 
 No message reaches an agent live while its prompt cache is cold, because a message that
 wakes an agent on an expired cache writes all of its context to cache again at full
@@ -257,7 +358,7 @@ recipient this same text as its `reason`, null where the send says nothing for i
 
 ## Other agents (experimental)
 
-[docs/adapters.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.1/packages/comms/docs/adapters.md) says what each adapter supports, what makes a CLI
+[docs/adapters.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.2/packages/comms/docs/adapters.md) says what each adapter supports, what makes a CLI
 a harness comms can reach, and how to add one.
 
 comms reads a Codex agent's cache from its thread's rollout and an OpenCode agent's
@@ -265,7 +366,7 @@ from `opencode.db`, for the lifetime its harness, provider and model have in the
 comms ships. Under the cold-cache rule above, a message to one is delivered while its
 cache counts warm and held once it is cold, as for a Claude session; an OpenCode agent
 on one of Zen's free models is reached at any age, and so is one on a model the table
-has no row for, which comms has no clock for. [docs/adapters.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.1/packages/comms/docs/adapters.md) has
+has no row for, which comms has no clock for. [docs/adapters.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.2/packages/comms/docs/adapters.md) has
 the detail.
 
 - **Codex**: `moxi comms codex --name <name>` launches one identity's thread through Moxi
@@ -293,10 +394,11 @@ the detail.
 cwd  = "/home/me/src/my-project"
 ```
 
-### A headless Codex session
+### A headless session
 
-`moxi comms codex --name <name> --headless --brief "TEXT"` (or `--brief-file F`) starts a
-Codex session with no window that holds its name like any other. The brief is its first
+`moxi comms claude --name <name> --headless --brief "TEXT"` (or `--brief-file F`, and
+`moxi comms codex` the same) starts a session with no window that holds its name like any
+other. The brief is its first
 turn; after that, mail sent to the name starts turns while its cache is warm, as in a
 session nobody types into. It ends by its exit rule, `--exit WHEN`, which repeats; the
 first value to fire ends it:
@@ -317,6 +419,20 @@ released. Nothing holds the name after that.
 Mail sent once its cache is cold is held, as for any agent, and nothing in a headless
 session starts the turn that would read it: it waits for the name's next holder. With
 `idle=` or `after=` and no `cold`, the wrapper prints a warning saying so.
+
+A headless Claude Code session runs through Moxi turns' Claude host
+(`moxi-turns-claude-host`, which `moxi install comms` brings with turns): each turn is
+one `claude -p` run on the same session, so you can open the session later with `claude
+--resume <id>`. A background subagent or monitor a turn started runs on after the turn's
+answer and reports in a turn of its own, and mail that arrives meanwhile joins the same
+run; `--interrupt` mail goes into the running turn. `-- --resume <id>` continues an
+earlier session, and `-- --resume <id> --fork-session` forks one; a resume that names no
+id (`--continue`) is refused. The host refuses `-p`, `--bare`, `--worktree`, a
+`--session-id` after `--` (the wrapper names the session itself), a `--settings` that
+turns hooks off and the rest [docs/adapters.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.2/packages/comms/docs/adapters.md#a-headless-claude-code-session)
+lists, and the wrapper refuses each before anything starts. A headless
+session's adapter that dies ends the session with it: no new adapter is started for it.
+Claude Code 2.1.332 or later is needed.
 
 The wrapper runs the session in your terminal's foreground, as every comms wrapper does,
 so it ends when that terminal closes. To leave it running, start it detached: through the
@@ -353,6 +469,10 @@ bottom:
   Show` adds thirty more of today; `Before today · N messages, back to <day> · Show`
   adds the day it names under its own label, and the line moves below it to count the
   days before that (`Before yesterday`, `Before <date>`).
+- **Expiry notices**, when any remain unresolved: one row per recipient copy, newest
+  first, with the source message, expired recipient, queue owner, delivery state and any
+  refusal reason. `moxi comms notices` shows the same list and is where a row is
+  explicitly resolved.
 - **`Other names · <names> · Show`**: the standing names with no session, mail or ask;
   a scoped address with neither mail nor a session, by its full address; and the
   send-only names, `sent by <module>` for a module's and `sent by a program` for one a
@@ -436,15 +556,15 @@ border and background colours, with the accent on `Send` alone. A time is the ho
 minute; a day is worded against the page server's date: `yesterday`, the weekday within
 six days, else the date.
 
-**Its reads.** The roster follows comms' `roster` topic. The mail state, today's messages
-and an opened address's queue are read when the page opens, when the roster's waiting
+**Its reads.** The roster follows comms' `roster` topic. The mail state, expiry notices,
+today's messages and an opened address's queue are read when the page opens, when the roster's waiting
 mail or running names change, after a send or a take-back, when the tab shows again, and
 every 30 s while it is shown. Each refresh reads every message the page shows again, so
 `not read yet` clears once its reader has it. An opened thread is read again with them,
 above the newest message it holds and with the read state of the messages from the oldest
 it holds, so a refresh costs what the page shows, not what comms has stored. The message
-reads open comms' store on connections that can't write and ask the daemon nothing, so
-they go on while the daemon is down.
+and expiry-notice reads open comms' store on connections that can't write and ask the
+daemon nothing, so they go on while the daemon is down.
 
 **Its addresses**, after `/m/comms/`. Opening or closing something rewrites the address
 in place, so Back leaves the page; a page placed anew (Back from another page) opens what
@@ -483,9 +603,14 @@ reads adds to it when installed:
   words, the next keep-alive at the end of a warm `Cache` line where launcher gives one
   (`kept warm while 1 agent works, next keep-alive 19:49`, or `next keep-alive due` once
   that time has come), and the row for a warm session waiting on other agents with nothing
-  keeping it warm, a warning with nothing to press: keep-warm is set at launch. Without
-  launcher, or while its read fails: none of these, the cache fact from comms alone, and
-  the empty state gives the command instead of `Launch one from Home`.
+  keeping it warm, a warning with nothing to press: keep-warm is set at launch. A closed
+  row whose top case is mail and that no session holds also links `Launch`, which opens
+  Home's box filled with that name (`/m/ui/box/name/<name>`) and applies no preset, or,
+  for a name that is a seat's identity, on that seat with its preset. A name a session
+  holds draws no `Launch`. Without launcher, and on the phone, where Home seats no box,
+  that link is absent. Without launcher, or while its read fails: none of these, the
+  cache fact from comms alone, and the empty state gives the command instead of
+  `Launch one from Home`.
 - **connector**: the words `Claude's apps, through the connector` as the where of the
   name the connector's binding holds. Without it, that row has no where.
 - **cache**: the cache fact, `Deliver`, the `held until its next turn` words and the
@@ -520,8 +645,7 @@ release or the next change), newest first, even after the binding has ended.
 count each, and how many messages it wrote. comms keeps a session's spans for 90 days
 after they end, at most 10,000 of them; past that a session reads as never bound.
 
-Not on the page yet: launching an agent from a name with mail (`Launch`), and whether a
-session's turn is open.
+Not on the page yet: whether a session's turn is open.
 
 ### The row on Home
 
@@ -669,7 +793,7 @@ the attempt.
 A name is a claim made by a process running as your user. comms keeps agents from
 confusing each other and shows who said what, but any process running as you can speak
 as any name, read the token store, or write comms' store. It is not access control. Read
-[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.1/packages/comms/docs/security.md) before running agents you don't trust, and before
+[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.2/packages/comms/docs/security.md) before running agents you don't trust, and before
 using comms on a machine other people log in to: it also covers the tools' loopback port
 and the OpenCode adapter's server.
 
@@ -723,7 +847,7 @@ token. A sandbox that denies an agent the token store but lets it read comms'
 
 Nothing needs configuring for the default path. Everything that can be set, every
 environment variable and every key of the one config file, is in
-[docs/configuration.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.1/packages/comms/docs/configuration.md); `moxi config comms` shows each key with
+[docs/configuration.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.2/packages/comms/docs/configuration.md); `moxi config comms` shows each key with
 its value. By default:
 
 - data: `~/.local/share/moxi/comms/`
@@ -732,7 +856,7 @@ its value. By default:
 - sockets: `$XDG_RUNTIME_DIR/moxi/comms/`
 
 How messages are routed, delivered and attributed is in
-[docs/protocol.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.1/packages/comms/docs/protocol.md).
+[docs/protocol.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.2/packages/comms/docs/protocol.md).
 
 ## Troubleshooting
 
@@ -747,13 +871,13 @@ How messages are routed, delivered and attributed is in
   restart comms/daemon`, or with the supervisor (`systemctl --user restart` on its unit).
   Or run the daemon in a terminal: `"$(uv tool dir)/moxi/bin/moxi-comms-daemon"`.
 - **The daemon refuses to start because a token is missing.** The token store lost
-  credentials the store expects; see [docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.1/packages/comms/docs/security.md).
+  credentials the store expects; see [docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.2/packages/comms/docs/security.md).
 
 ## Contributing
 
-See [CONTRIBUTING.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.1/packages/comms/CONTRIBUTING.md). Changes are listed in
-[CHANGELOG.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.1/packages/comms/CHANGELOG.md).
+See [CONTRIBUTING.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.2/packages/comms/CONTRIBUTING.md). Changes are listed in
+[CHANGELOG.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.2/packages/comms/CHANGELOG.md).
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.1/packages/comms/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.2/packages/comms/LICENSE).

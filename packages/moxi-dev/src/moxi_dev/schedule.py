@@ -1,5 +1,6 @@
 """`moxi-dev timed schedule` and `moxi-dev timed unschedule`: the machine's timer for the
-scheduled timed run, as systemd user units (Linux only).
+scheduled timed run, as systemd user units on Linux and as one Task Scheduler task per
+account on Windows.
 
 `moxi-dev timed schedule --machine NAME [--slack F] [--idle-line CPUS] [--record-dir DIR]
 [--stamp] [--take NAME=DIR]...` runs once from the tree the machine measures, the source,
@@ -16,7 +17,21 @@ The run directory is `<user cache>/moxi-dev/timed/<12 hex of the source's path>`
 user cache is `$XDG_CACHE_HOME`, else `~/.cache`). It holds the run tree, `tree/`; the
 settings, `schedule.json`, in the fields `moxi_dev.tick` reads; and the tick script,
 `tick.py`, a copy of `moxi_dev/tick.py`. Both files are written to a part file, then
-renamed into place.
+renamed into place, `schedule.json` last.
+
+A run directory is a finished `schedule`'s exactly when its `schedule.json` exists. One
+without it is a leftover of a `schedule` that didn't finish, whatever it holds, and on a
+clone so is the clone's entry for its tree while the clone lists it. Every `schedule`
+removes a leftover before it makes the run tree again, and `unschedule` removes it as it
+removes a made one. A removal (`remove_run_dir`) deletes `schedule.json` first, then the
+rest of the run directory, tree included, whatever git says of it, adding owner write to
+a read-only path and trying it once more (`temp._remove_tree`). Then, on a clone, once
+the tree is gone and while the clone still lists it, `git worktree remove <tree>` drops
+that one entry; no removal uses `--force`. It is done when the run directory is gone and
+the clone no longer lists the tree. Otherwise the command exits 2 naming the first path
+that stayed and its error (`run schedule again once nothing holds it, or remove it`), or
+the entry the clone still lists, and the next `schedule` or `unschedule` picks up from
+there.
 
 The units go in the user unit directory (`$XDG_CONFIG_HOME/systemd/user`, else
 `~/.config/systemd/user`), each starting with the mark `# moxi-dev timed: <run
@@ -38,16 +53,21 @@ it wrote:
    rev-parse --show-toplevel` prints it.
 2. `uv`, Python 3.12 (`uv python find --system 3.12`, and its version) and, on a clone,
    `git` resolve to absolute paths.
-3. With `--stamp`, main's reflog exists; each `--take` folder exists.
+3. With `--stamp`, main's reflog exists; each `--take` folder exists. Before any of
+   these, each `--take` NAME is a machine of the machines record, when machines is
+   installed and its record holds one (any `reach`; `--machine` is not checked).
 4. Linger: anything but `Linger=yes` from `loginctl show-user` prints that the timer fires
    only while the user is logged in, and goes on.
-5. The run tree: when it already exists, the run lock is taken first without waiting
-   ("a timed run is measuring here" when it is held) and held until `schedule` ends, so
-   a refused `schedule` writes nothing. A new run tree is made (the worktree, or the
-   first verified copy, which stops at a tree not settled); then `uv sync --locked` in it.
+5. The run tree: a leftover is removed first, taking no lock. In a made run directory
+   whose tree exists, the run lock is taken first without waiting ("a timed run is
+   measuring here" when it is held) and held until `schedule` ends, so a refused
+   `schedule` writes nothing. A new run tree is made (the worktree, or the first verified
+   copy, which stops at a tree not settled); then `uv sync --locked --python <python>` in
+   it, `<python>` being the Python 3.12 of check 2, which `schedule.json` records.
 6. The units are written and each checked with `systemd-analyze --user verify`. A unit
    that fails puts back what each file held before (removing a new one); a run directory
-   this `schedule` made is removed. Then `tick.py` and `schedule.json`, the user manager's
+   this `schedule` made is removed, and what of it stayed is added to the reason. Then
+   `tick.py` and `schedule.json`, the user manager's
    reload, and `systemctl --user enable --now` of the timer and, with `--stamp`, the path
    unit. Stamp units an earlier `schedule --stamp` wrote are stopped and removed when
    `--stamp` is not given.
@@ -60,14 +80,46 @@ directory stays until `unschedule` runs there.
 `moxi-dev timed unschedule`, from the source: takes the run lock without waiting when the
 run tree exists (refused, it changes nothing), stops and disables the timer and the path
 unit, removes the units that carry this run directory's mark, reloads the user manager,
-and removes the run directory (on a clone with `git worktree remove --force`). It never
-touches the record, the source, a drop-in or units another source's `schedule` wrote.
+and removes the run directory, made or a leftover, by the removal above; what stayed
+exits 2 after the units are gone. With neither its units nor a run directory it says
+nothing is scheduled and removes nothing. It never touches the record, the source, a
+drop-in or units another source's `schedule` wrote.
+
+On Windows the run directory is `<LocalAppData>/moxi-dev/timed/<12 hex of the source's
+path>`, holding the run tree, `schedule.json`, `tick.py` and `tick_win.py`, a byte copy of
+the core's `_win.py` the tick loads beside `tick.py`. `schedule` registers one task
+through `moxi.units.register_task` (`moxi-dev-timed`, run with `pythonw.exe -I
+<run dir>/tick.py` in the run directory at 08:00, 09:00, 10:00 and 11:00, stopped after
+40 minutes) and starts no `schtasks` process itself; a missing `pythonw.exe` beside uv's
+Python 3.12 exits 2 before any registration. In place of linger it reads the Winlogon
+`AutoAdminLogon` and `DefaultUserName` values and says the task fires only while the
+account is signed in when automatic sign-in is not set for it. `--stamp` stamps at each
+tick only. `unschedule` takes the run lock without waiting, removes the task through
+`moxi.units.remove_task` with this run directory's mark, and runs the removal every time,
+so it also drops a listed entry whose run directory is gone. When the core's task call
+raises `OSError` or `RuntimeError` (`NotImplementedError` off Task Scheduler and the
+units fence's refusal among them), `schedule` removes a run directory it made and both
+exit 2 with the call's text; any other exception still raises, after the same clean-up.
+
+Windows won't delete a link to an image a process has loaded, and uv installs a package's
+files as links to one file in its cache, the file the verb's own environment may have
+loaded. So on Windows `schedule`'s `uv sync` passes `--link-mode copy`, as the timed
+verb's own sync does (`moxi_dev.timed`), and the files those syncs install are copies. A
+tick's own `uv run --locked` in the tree keeps uv's default link mode, so a package a
+lock change brings in may be linked again. A path a removal still can't delete there,
+refused with `PermissionError` after the read-only step (a tree synced or resynced with
+links), is renamed into the trash,
+`<LocalAppData>/moxi-dev/timed/trash`, beside the run directories, and counts as removed;
+a path whose rename is refused too stays, and the removal reports it as above. Every
+`schedule` and `unschedule`, and every timed run a tick starts, first removes what the
+trash holds, on every system, leaving what is still refused and never failing for it.
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import getpass
 import hashlib
 import json
 import math
@@ -80,7 +132,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import check, tick, timed, timed_record
+from . import check, temp, tick, timed, timed_record
 
 TIMER = "moxi-dev-timed.timer"
 SERVICE = "moxi-dev-timed.service"
@@ -99,7 +151,20 @@ GUARD = ('test -x "$0" || { printf "%s\\n" "moxi-dev timed tick: $2: interpreter
          '$0 (Python $3); run schedule again"; exit 2; }; exec "$0" -I "$1"')
 LINGER_LINE = ("the timer fires only while you are logged in; `loginctl enable-linger` keeps "
                "it firing")
+SIGNIN_LINE = ("the task fires only while you are signed in to Windows; signing in "
+               "automatically at start keeps it firing")
+STAMP_TICKS_LINE = "on Windows --stamp writes the stamp at each tick, not when main moves"
+#: The key `moxi.units.register_task` names the Windows task from, per account.
+TASK_KEY = "moxi-dev-timed"
+#: The mark of the Windows task, followed by the run directory.
+TASK_MARK = "moxi-dev timed: "
+#: The Windows task's daily local times and its limit, in minutes.
+TASK_TIMES = ((8, 0), (9, 0), (10, 0), (11, 0))
+TASK_LIMIT_MINUTES = 40
 MEASURING = "a timed run is measuring here"
+#: The directory beside the run directories that a removal on Windows moves a refused
+#: path into (module doc).
+TRASH = "trash"
 
 
 class ScheduleError(Exception):
@@ -110,15 +175,18 @@ def _system() -> str:
     return sys.platform
 
 
+def _is_windows() -> bool:
+    return _system().startswith(("win", "cygwin", "msys"))
+
+
 def _refuse_platform() -> None:
     system = _system()
     if system == "darwin":
-        raise ScheduleError("the timer is Linux only; on macOS run `moxi-dev timed` by hand")
-    if system.startswith(("win", "cygwin", "msys")):
-        raise ScheduleError("the timer is Linux only; a Windows machine's scheduled run is "
-                            "not built yet")
-    if not system.startswith("linux"):
-        raise ScheduleError(f"the timer is Linux only; this system is {system}")
+        raise ScheduleError("the timer is Linux and Windows only; on macOS run "
+                            "`moxi-dev timed` by hand")
+    if _is_windows() or system.startswith("linux"):
+        return
+    raise ScheduleError(f"the timer is Linux and Windows only; this system is {system}")
 
 
 def _home(env: Mapping[str, str]) -> Path:
@@ -130,10 +198,83 @@ def _xdg(env: Mapping[str, str], name: str, default: str) -> Path:
     return Path(value) if value and os.path.isabs(value) else _home(env) / default
 
 
+def _local_app_data() -> Path:
+    """This account's local application data folder, from the core's known folder."""
+    from moxi import _win
+    return Path(_win.known_folder("local"))
+
+
+def register_task(key, command, *, at, mark, cwd, limit_minutes):
+    """The core's one writer for the Windows task (module doc); tests replace it."""
+    from moxi.units import register_task as core_register_task
+    return core_register_task(key, command, at=at, mark=mark, cwd=cwd,
+                              limit_minutes=limit_minutes)
+
+
+def remove_task(key, *, mark):
+    """The core's removal of the Windows task by its mark; tests replace it."""
+    from moxi.units import remove_task as core_remove_task
+    return core_remove_task(key, mark=mark)
+
+
+def _win_py_bytes() -> bytes:
+    """The core `_win.py`'s bytes, for the tick's `tick_win.py` copy."""
+    from moxi import _win
+    return Path(_win.__file__).read_bytes()
+
+
+def read_winlogon() -> tuple[str | None, str | None]:
+    """The Winlogon `AutoAdminLogon` and `DefaultUserName` values; tests replace it."""
+    try:
+        import winreg
+    except ImportError:
+        return None, None
+    try:
+        key = winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon")
+    except OSError:
+        return None, None
+    try:
+        values: list[str | None] = []
+        for name in ("AutoAdminLogon", "DefaultUserName"):
+            try:
+                value, _ = winreg.QueryValueEx(key, name)
+                values.append(str(value) if value is not None else None)
+            except OSError:
+                values.append(None)
+        return values[0], values[1]
+    finally:
+        winreg.CloseKey(key)
+
+
+def _account_name(env: Mapping[str, str]) -> str:
+    return env.get("USERNAME") or getpass.getuser()
+
+
+def timed_root(env: Mapping[str, str]) -> Path:
+    """The directory that holds every source's run directory, and the trash (module
+    doc)."""
+    if _is_windows():
+        return _local_app_data() / "moxi-dev" / "timed"
+    return _xdg(env, "XDG_CACHE_HOME", ".cache") / "moxi-dev" / "timed"
+
+
 def run_dir_of(source: Path, env: Mapping[str, str]) -> Path:
     """The run directory of a source (module doc)."""
     digest = hashlib.sha256(str(source).encode("utf-8", "surrogateescape")).hexdigest()
-    return _xdg(env, "XDG_CACHE_HOME", ".cache") / "moxi-dev" / "timed" / digest[:12]
+    return timed_root(env) / digest[:12]
+
+
+def empty_trash(env: Mapping[str, str]) -> None:
+    """Remove what the trash holds (module doc), leaving what still refuses; it never
+    fails."""
+    try:
+        trash = timed_root(env) / TRASH
+        if trash.exists():
+            temp._remove_tree(trash)
+    except OSError:
+        pass
 
 
 def unit_dir(env: Mapping[str, str]) -> Path:
@@ -179,6 +320,7 @@ class Plan:
     python: str
     python_version: str
     common_dir: Path | None = None
+    pythonw: str | None = None
 
     @property
     def tree(self) -> Path:
@@ -295,6 +437,17 @@ def _lock(source: Path, tree: Path, *, has_git: bool) -> int:
         raise ScheduleError(f"the run lock {lock_path}: {exc}") from exc
 
 
+def _release_lock(fd: int | None) -> None:
+    """Let go of a run lock `_lock` took and close its descriptor, if any."""
+    if fd is None:
+        return
+    try:
+        with contextlib.suppress(OSError):
+            timed._unlock(fd)
+    finally:
+        os.close(fd)
+
+
 def find_clone(source: Path, env: Mapping[str, str]) -> tuple[bool, str | None, Path | None]:
     """Whether the source is in a git checkout, git's path (None when not on PATH) and the
     checkout's top level (None outside one)."""
@@ -323,7 +476,7 @@ def _schedule_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="moxi-dev timed schedule",
         description="Write this machine's timer for the scheduled timed run, measuring the "
-                    "tree this runs from (Linux only).")
+                    "tree this runs from.")
     parser.add_argument("--machine", metavar="NAME", required=True,
                         help="the machine the record files the runs under")
     parser.add_argument("--slack", type=float, default=1.0, metavar="F",
@@ -345,6 +498,35 @@ def _schedule_parser() -> argparse.ArgumentParser:
 
 def _absolute(raw: str) -> Path:
     return Path(os.path.abspath(Path(raw).expanduser()))
+
+
+def _check_take_names(takes: Mapping[str, Path]) -> None:
+    """Each `--take` NAME is a machine of the machines record, when machines is
+    installed and its record holds a machine; any `reach` passes, since a timed host's
+    results arrive by file sync. The record is the user's, read from this process's
+    environment. A record that can't be read refuses with its reason. With machines
+    absent or the record empty, nothing is checked."""
+    if not takes:
+        return
+    from moxi import config, modules
+
+    found = modules.load("machines", interface=1)
+    if not found.ok:
+        return
+    try:
+        recorded = found.api.machines()
+    except config.ConfigError as exc:
+        raise ScheduleError(f"--take: the machines record can't be read: {exc.problem}; "
+                            f"fix: {exc.fix}") from None
+    if not recorded:
+        return
+    known = {machine.name.casefold() for machine in recorded}
+    for name in takes:
+        if name.casefold() not in known:
+            listed = ", ".join(machine.name for machine in recorded)
+            raise ScheduleError(f"--take {name}: the machines record has no machine {name} "
+                                f"(its machines: {listed}); fix: moxi machines add {name} "
+                                "--reach none --os <its system>, or take one of those")
 
 
 @dataclass
@@ -377,6 +559,7 @@ class _Schedule:
             if name == args.machine:
                 raise ScheduleError(f"--take {name} names this machine")
             takes[name] = _absolute(where)
+        _check_take_names(takes)
         has_git, git, top = find_clone(source, env)
         # 1. the source
         if timed.workspace_root(source) != source:
@@ -400,6 +583,13 @@ class _Schedule:
         found = re.fullmatch(r"Python (\S+)", said)
         if not found or not (found[1] + ".").startswith(check.PYTHON + "."):
             raise ScheduleError(f"{python} is not Python {check.PYTHON} ({said!r})")
+        pythonw = None
+        if _is_windows():
+            beside = Path(python).parent / "pythonw.exe"
+            if not beside.is_file():
+                raise ScheduleError(f"pythonw.exe is missing beside {python} ({beside}); "
+                                    f"the Windows task runs the tick with no window")
+            pythonw = str(beside)
         # 3. the stamp's reflog, the takes' folders, and what a tree with no git needs
         if not has_git:
             if args.stamp:
@@ -418,7 +608,8 @@ class _Schedule:
                     record_dir=_absolute(args.record_dir) if args.record_dir else None,
                     slack=args.slack, idle_line=args.idle_line, takes=takes,
                     writes_stamp=args.stamp, uv=uv, git=git if has_git else None,
-                    python=python, python_version=found[1], common_dir=common_dir)
+                    python=python, python_version=found[1], common_dir=common_dir,
+                    pythonw=pythonw)
 
     def linger(self) -> None:
         """Check 4: say when linger is off; never stops."""
@@ -431,6 +622,16 @@ class _Schedule:
             held = ""
         if held != "Linger=yes":
             self.say(f"moxi-dev timed schedule: {LINGER_LINE}")
+
+    def signin(self) -> None:
+        """Check 4 on Windows: say when automatic sign-in is off; never stops."""
+        auto, user = read_winlogon()
+        account = _account_name(self.env)
+        signed = auto == "1" and user is not None and (
+            user.casefold() == account.casefold()
+            or user.rsplit("\\", 1)[-1].casefold() == account.casefold())
+        if not signed:
+            self.say(f"moxi-dev timed schedule: {SIGNIN_LINE}")
 
     def make_tree(self, plan: Plan) -> None:
         """Check 5, after the lock: the run tree, then its environment."""
@@ -450,7 +651,9 @@ class _Schedule:
                                     f"run schedule again once the sync is idle") from None
             except tick.TickError as exc:
                 raise ScheduleError(f"copy failed: {exc}") from None
-        _need([plan.uv, "sync", "--locked"], check._base_env(self.env), plan.tree)
+        _need([plan.uv, "sync", "--locked",
+               *(timed.UV_COPY_LINKS if _is_windows() else ()), "--python", plan.python],
+              check._base_env(self.env), plan.tree)
 
     def write_units(self, plan: Plan) -> list[str]:
         """Check 6: the units, written and verified; the names written."""
@@ -476,20 +679,73 @@ class _Schedule:
                 else:
                     _put(where / name, before)
 
+    def go_windows(self, plan: Plan) -> int:
+        """`schedule` on Windows: the run tree, one task through the core, then the
+        tick's files."""
+        self.signin()
+        if plan.writes_stamp:
+            self.say(f"moxi-dev timed schedule: {STAMP_TICKS_LINE}")
+        fresh = self.clear_leftover(plan)
+        fd = None if fresh or not plan.tree.exists() else _lock(
+            plan.source, plan.tree, has_git=plan.has_git)
+        try:
+            try:
+                self.make_tree(plan)
+                registered = register_task(
+                    TASK_KEY,
+                    [plan.pythonw, "-I", str(plan.run_dir / TICK_SCRIPT)],
+                    at=list(TASK_TIMES), mark=f"{TASK_MARK}{plan.run_dir}",
+                    cwd=str(plan.run_dir), limit_minutes=TASK_LIMIT_MINUTES)
+            except ScheduleError as exc:
+                raise self.failed(plan, str(exc), fresh=fresh) from None
+            except (OSError, RuntimeError) as exc:
+                # the core call's failures, NotImplementedError and the fence's refusal
+                # among them
+                raise self.failed(plan, str(exc), fresh=fresh) from exc
+            except BaseException:
+                self.failed(plan, None, fresh=fresh, say_line=True)
+                raise
+            mark = f"{TASK_MARK}{plan.run_dir}"
+            if registered.earlier_mark and registered.earlier_mark != mark:
+                held = registered.earlier_mark
+                held = held[len(TASK_MARK):] if held.startswith(TASK_MARK) else held
+                self.say(f"moxi-dev timed schedule: the task ran from {held}; it now "
+                         f"measures {plan.source}, and that run directory stays until "
+                         f"unschedule runs from its source")
+            _put(plan.run_dir / TICK_SCRIPT, Path(tick.__file__).read_bytes())
+            _put(plan.run_dir / tick.TICK_WIN, _win_py_bytes())
+            _put(plan.run_dir / tick.SCHEDULE_JSON,
+                 (json.dumps(plan.settings(), indent=1) + "\n").encode("utf-8"))
+        finally:
+            _release_lock(fd)
+        self.say(f"moxi-dev timed schedule: {plan.machine}: task {registered.task} "
+                 f"registered; ticks at 08:00, 09:00, 10:00 and 11:00 local time, "
+                 f"in {plan.run_dir}")
+        self.say(f"moxi-dev timed schedule: one tick now: schtasks /run /tn "
+                 f"{registered.task}")
+        self.say(f"moxi-dev timed schedule: its lines: {plan.run_dir / tick.TICK_LOG}; "
+                 f"its last result: schtasks /query /tn {registered.task} /v /fo list")
+        return 0
+
     def go(self) -> int:
+        empty_trash(self.env)
         plan = self.plan()
+        if _is_windows():
+            return self.go_windows(plan)
         self.linger()
-        fresh = not plan.run_dir.exists()
+        fresh = self.clear_leftover(plan)
         fd = None if fresh or not plan.tree.exists() else _lock(plan.source, plan.tree,
                                                                 has_git=plan.has_git)
         try:
             try:
                 self.make_tree(plan)
                 written = self.write_units(plan)
+            except ScheduleError as exc:
+                self.put_back()
+                raise self.failed(plan, str(exc), fresh=fresh) from None
             except BaseException:
                 self.put_back()
-                if fresh:
-                    self.remove_run_dir(plan)
+                self.failed(plan, None, fresh=fresh, say_line=True)
                 raise
             self.say_takeover(plan)
             _put(plan.run_dir / TICK_SCRIPT, Path(tick.__file__).read_bytes())
@@ -536,12 +792,33 @@ class _Schedule:
         for name in ours:
             (where / name).unlink(missing_ok=True)
 
-    def remove_run_dir(self, plan: Plan) -> None:
-        with contextlib.suppress(ScheduleError):
-            if plan.has_git and plan.tree.exists():
-                _need([plan.git, "worktree", "remove", "--force", str(plan.tree)], self.env,
-                      plan.source)
-        shutil.rmtree(plan.run_dir, ignore_errors=True)
+    def clear_leftover(self, plan: Plan) -> bool:
+        """Whether the run directory is fresh, holding no `schedule.json`; a fresh one's
+        leftover, and on a clone a listed entry of its tree, is removed first. What stays
+        is a ScheduleError, and nothing is made."""
+        if (plan.run_dir / tick.SCHEDULE_JSON).exists():
+            return False
+        stayed = remove_run_dir(plan.source, plan.run_dir, has_git=plan.has_git,
+                                git=plan.git, env=self.env)
+        if stayed is not None:
+            raise ScheduleError(stayed)
+        return True
+
+    def failed(self, plan: Plan, why: str | None, *, fresh: bool,
+               say_line: bool = False) -> ScheduleError:
+        """The error `schedule` stops with after a failure, `why`, once a fresh run
+        directory is removed again; what of it stayed is added to `why`, or with
+        `say_line` printed to stderr."""
+        stayed = None
+        if fresh:
+            try:
+                stayed = remove_run_dir(plan.source, plan.run_dir, has_git=plan.has_git,
+                                        git=plan.git, env=self.env)
+            except ScheduleError as exc:
+                stayed = str(exc)
+        if stayed is not None and say_line:
+            print(f"moxi-dev timed schedule: {stayed}", file=sys.stderr, flush=True)
+        return ScheduleError("; ".join(part for part in (why, stayed) if part))
 
 
 def schedule_main(argv: Sequence[str], *, env: Mapping[str, str] | None = None,
@@ -560,9 +837,96 @@ def schedule_main(argv: Sequence[str], *, env: Mapping[str, str] | None = None,
 
 # --- unschedule ------------------------------------------------------------------------
 
+NO_GIT = "git is not on PATH, and the run tree is a worktree"
+
+
+def _refusal(exc: OSError) -> str:
+    return exc.strerror or str(exc) or type(exc).__name__
+
+
+def remove_run_dir(source: Path, run_dir: Path, *, has_git: bool, git: str | None,
+                   env: Mapping[str, str]) -> str | None:
+    """Remove a run directory, made or a leftover (module doc); None when it is done,
+    else the line that names what stayed. Done is the end state: the run directory is
+    gone and, on a clone, the clone no longer lists its tree.
+
+    `schedule.json` goes first, so a directory that stays is a leftover; when it refuses,
+    nothing else is touched. Then the rest goes, tree included, whatever git says of it,
+    with `temp._remove_tree`'s read-only step. Then, on a clone, once the tree is gone
+    and only while the clone lists it, `git worktree remove <tree>` drops that one entry.
+    No call here uses `--force`."""
+    tree = run_dir / TREE
+    if has_git and git is None:
+        if run_dir.exists():
+            raise ScheduleError(NO_GIT)
+        return None
+    stayed: list[tuple[Path, OSError]] = []
+    settings = run_dir / tick.SCHEDULE_JSON
+    try:
+        settings.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        return (f"{run_dir} could not be removed: {settings}: {_refusal(exc)}; "
+                f"run schedule again once nothing holds it, or remove it")
+    if run_dir.exists():
+        temp._remove_tree(run_dir, stayed=stayed,
+                          trash=run_dir.parent / TRASH if _is_windows() else None)
+    entry = None
+    if has_git and git is not None and not tree.exists() and _listed(git, source, tree,
+                                                                     env):
+        dropped = _call([git, "worktree", "remove", str(tree)], env, source)
+        if _listed(git, source, tree, env):
+            entry = f"the clone still lists {tree}: {_why(dropped)}"
+    if run_dir.exists():
+        if stayed:
+            path, exc = stayed[0]
+            first = f"{path}: {_refusal(exc)}"
+        else:
+            first = f"{run_dir}: still there"
+        return (f"{run_dir} could not be removed: {first}; run schedule again once "
+                f"nothing holds it, or remove it")
+    return entry
+
+
+def _unschedule_windows(source: Path, env: Mapping[str, str],
+                        say: Callable[[str], None]) -> int:
+    empty_trash(env)
+    run_dir = run_dir_of(source, env)
+    tree = run_dir / TREE
+    has_git, git, _ = find_clone(source, env)
+    existed = run_dir.exists()
+    if has_git and git is None and existed:
+        raise ScheduleError(NO_GIT)
+    fd = _lock(source, tree, has_git=has_git) if tree.exists() else None
+    try:
+        try:
+            removed = remove_task(TASK_KEY, mark=f"{TASK_MARK}{run_dir}")
+        except (OSError, RuntimeError) as exc:
+            # the core call's failures, NotImplementedError and the fence's refusal among
+            # them
+            raise ScheduleError(str(exc)) from exc
+    finally:
+        _release_lock(fd)
+    stayed = remove_run_dir(source, run_dir, has_git=has_git, git=git, env=env)
+    if stayed is not None:
+        raise ScheduleError(f"removed the task; {stayed}" if removed else stayed)
+    if removed:
+        say(f"moxi-dev timed unschedule: removed the task and {run_dir}")
+    elif existed:
+        say(f"moxi-dev timed unschedule: removed {run_dir}; the task is another "
+            f"source's and stays")
+    else:
+        say(f"moxi-dev timed unschedule: nothing is scheduled from {source}")
+    return 0
+
+
 def unschedule(source: Path, env: Mapping[str, str],
                say: Callable[[str], None] = print) -> int:
     """`moxi-dev timed unschedule` from `source` (module doc); its exit code."""
+    if _is_windows():
+        return _unschedule_windows(source, env, say)
+    empty_trash(env)
     run_dir = run_dir_of(source, env)
     tree = run_dir / TREE
     has_git, git, _ = find_clone(source, env)
@@ -573,6 +937,8 @@ def unschedule(source: Path, env: Mapping[str, str],
     if not ours and not run_dir.exists():
         say(f"moxi-dev timed unschedule: nothing is scheduled from {source}")
         return 0
+    if has_git and git is None and run_dir.exists():
+        raise ScheduleError(NO_GIT)
     fd = _lock(source, tree, has_git=has_git) if tree.exists() else None
     try:
         started = [name for name in (TIMER, STAMP_PATH) if name in ours]
@@ -582,14 +948,12 @@ def unschedule(source: Path, env: Mapping[str, str],
             (where / name).unlink(missing_ok=True)
         if ours:
             _systemctl(env, "daemon-reload")
-        if has_git and tree.exists():
-            if git is None:
-                raise ScheduleError("git is not on PATH, and the run tree is a worktree")
-            _need([git, "worktree", "remove", "--force", str(tree)], env, source)
-        shutil.rmtree(run_dir, ignore_errors=True)
+        stayed = remove_run_dir(source, run_dir, has_git=has_git, git=git, env=env)
     finally:
         if fd is not None:
             os.close(fd)
+    if stayed is not None:
+        raise ScheduleError(f"removed {', '.join(ours) or 'no unit'}; {stayed}")
     if others:
         say(f"moxi-dev timed unschedule: {', '.join(others)} serve another source's run "
             f"directory and stay")

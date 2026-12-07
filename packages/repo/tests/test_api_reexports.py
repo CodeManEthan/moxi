@@ -3,6 +3,7 @@ modules: each is the package's own object, and importing the API loads nothing m
 
 from __future__ import annotations
 
+import functools
 import importlib
 import json
 import subprocess
@@ -14,11 +15,43 @@ import moxi_repo
 from moxi_repo import api
 
 #: Every name another module reaches repo's committer and pieces by.
-NAMES = ("git", "changes", "Change", "literal_pathspec", "Spec", "save_spec", "remove_spec",
-         "commit", "commit_saved", "CommitResult", "PrepareContext", "Prepared",
-         "HookContext", "Outcome", "PATHSPEC_VARS", "SpecError", "saved_spec",
-         "last_commit_time", "commit_rules_problems", "interpreter", "resolve_project",
-         "ProjectUnavailable", "resolve_repo", "NotARepo", "comment_prefix", "quote_arg")
+NAMES = (
+    "Added",
+    "Change",
+    "CommitProof",
+    "CommitResult",
+    "FileChange",
+    "HookContext",
+    "NotARepo",
+    "Outcome",
+    "PATHSPEC_VARS",
+    "PrepareContext",
+    "Prepared",
+    "ProjectUnavailable",
+    "Proof",
+    "ReadError",
+    "ScanError",
+    "Spec",
+    "SpecError",
+    "changes",
+    "comment_prefix",
+    "commit",
+    "commit_rules_problems",
+    "commit_saved",
+    "git",
+    "identity",
+    "interpreter",
+    "last_commit_time",
+    "literal_pathspec",
+    "parse_patch",
+    "quote_arg",
+    "read_added",
+    "remove_spec",
+    "resolve_project",
+    "resolve_repo",
+    "save_spec",
+    "saved_spec",
+)
 
 #: The package's own modules that `import moxi_repo.api` loaded before the API handed out
 #: any of these names. It loads no other module outside the standard library.
@@ -37,8 +70,16 @@ def _loaded(code: str) -> set[str]:
 
 
 def _not_stdlib(names: set[str]) -> set[str]:
+    """`names` outside the standard library, less what an interpreter loads at its start
+    (a `.pth` file's imports: pywin32's on Windows, for one)."""
     return {n for n in names if n.split(".")[0] not in sys.stdlib_module_names} - {
-        "__main__", "_virtualenv", "site", "sitecustomize", "usercustomize"}
+        "__main__", "_virtualenv", "site", "sitecustomize", "usercustomize"} - _at_start()
+
+
+@functools.cache
+def _at_start() -> frozenset[str]:
+    """What a bare interpreter has loaded before it runs any code."""
+    return frozenset(_loaded(""))
 
 
 @pytest.mark.parametrize("name", NAMES)

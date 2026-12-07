@@ -9,7 +9,9 @@ launcher installed, a reload's scroll that lands only once launcher's running la
 have answered.
 
 Each test runs twice: on a small install, the core with ui and sessions alone, and on
-the full one. Both are over the same roots: a hundred sessions active recently in one
+the full one but projects, so both filter lines show `Folder` (with projects, `Project`
+stands in its place, and `test_browser_project_filter.py` checks its address). Both are
+over the same roots: a hundred sessions active recently in one
 folder, and in `atlas` a day two days back with 45 sessions started in a terminal (more
 than a day's first eight and one `Show` of thirty) and three started by a program, two
 older sessions, and a Codex session four days back.
@@ -39,7 +41,7 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(240, method="thread"),
 
 LIST = "#moxi-panel > moxi-sessions-page moxi-sessions-list"
 PAGE = "#moxi-panel > moxi-sessions-page"
-#: The modules a small install holds; the full one leaves out none.
+#: The modules a small install holds; the full one leaves out projects alone.
 SMALL = ("sessions", "ui")
 #: The sessions active recently, and the atlas day's sessions started in a terminal.
 RECENT = 100
@@ -98,7 +100,8 @@ def seed(env: dict[str, str]) -> None:
 @pytest.fixture(scope="module", params=["small", "full"])
 def shell(request, ui_shells, tmp_path_factory):
     """A shell over the seeded roots: the small install, then the full one."""
-    leave_out = [found.name for found in modules.scan() if found.name not in SMALL] if request.param == "small" else []
+    leave_out = ([found.name for found in modules.scan() if found.name not in SMALL] if request.param == "small"
+                 else ["projects"])
     made = ui_shells(leave_out=leave_out, **env_of(tmp_path_factory.mktemp(request.param)))
     seed(made.env)
     return made
@@ -448,7 +451,6 @@ def test_a_read_landing_after_the_bands_sessions_writes_neither_address_nor_memo
     held = Held(page)
     show(view, "recent")
     held.wait()
-    page.locator("#moxi-pages-button").click()
     page.locator("#moxi-pages a[data-module=sessions]").click()
     view = page.locator(LIST)
     expect(rows(view, "recent")).to_have_count(30)
@@ -462,10 +464,9 @@ def test_a_read_landing_after_the_bands_sessions_writes_neither_address_nor_memo
 # -- 10: the shell and the other pages -----------------------------------------------------
 
 def band(page, module: str) -> None:
-    """Picks `module`'s page from the band. The top line scrolls with the document, so a
-    pointer would first bring the document to its top; the clicks are sent where the
-    button and the link are, so the scroll the list had is the one to bring back."""
-    page.locator("#moxi-pages-button").dispatch_event("click")
+    """Picks `module`'s page from the band. The band scrolls with the document, so a
+    pointer would first bring the document to its top; the click is sent where the link
+    is, so the scroll the list had is the one to bring back."""
     page.locator(f'#moxi-pages a[data-module={module}][data-route=""]').dispatch_event("click")
 
 

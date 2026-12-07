@@ -1,5 +1,6 @@
-"""moxi_ui.testing: the plugin's load, the test shell over the fixture module, and the
-contract and width checks in a browser."""
+"""moxi_ui.testing: the plugin's load, the test shell over the fixture module, the
+contract, width and clipped-text checks in a browser, and the time arrangements a page's times are
+tested in."""
 
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ from moxi_dev.testing import short_dir, wait_for
 from moxi_ui.session import LIMIT
 from moxi_ui.testing import LANDING_PATH, WAIT_S
 from moxi_ui.testing.shell import Session
+from moxi_ui.testing.times import ARRANGEMENTS, TimeArrangement, no_raw_times
 from playwright.sync_api import expect
 
 import fixture_kit
@@ -26,20 +28,41 @@ import fixture_kit
 IN_PAGE = pytest.mark.timeout(120, method="thread")
 
 
+def test_the_testing_sources_compile_without_warnings():
+    source_dir = Path(__file__).parents[1] / "src" / "moxi_ui" / "testing"
+    for path in sorted(source_dir.rglob("*.py")):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            compile(path.read_bytes(), str(path), "exec")
+
+
 def test_loading_the_plugin_imports_no_moxi_ui_submodule_and_no_playwright(tmp_path):
+    # moxi-dev's fence, a plugin of every run here, loads core modules of its own; a run
+    # without this plugin shows them, so what this plugin adds is told apart from them.
     (tmp_path / "test_plain.py").write_text(textwrap.dedent("""
         import sys
 
         def test_plain(request):
-            assert request.config.pluginmanager.has_plugin("moxi_ui")
             loaded = sorted(m for m in sys.modules if m.split(".")[0] in ("moxi_ui", "moxi",
                             "playwright"))
-            assert loaded == ["moxi_ui", "moxi_ui.testing"]
+            has = request.config.pluginmanager.has_plugin("moxi_ui")
+            print("LOADED", has, *loaded)
     """))
-    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                           str(tmp_path)], cwd=tmp_path, capture_output=True, text=True,
-                          timeout=60)
-    assert done.returncode == 0, done.stdout + done.stderr
+
+    def loaded(*options: str) -> tuple[str, set[str]]:
+        done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-s", "-p",
+                               "no:cacheprovider", *options, str(tmp_path)], cwd=tmp_path,
+                              capture_output=True, text=True, timeout=60)
+        assert done.returncode == 0, done.stdout + done.stderr
+        line = next(line for line in done.stdout.splitlines() if "LOADED" in line)
+        _, has, *names = line[line.index("LOADED"):].split()
+        return has, set(names)
+
+    has, with_plugin = loaded()
+    has_not, without = loaded("-p", "no:moxi_ui")
+    assert (has, has_not) == ("True", "False")
+    assert with_plugin - without == {"moxi_ui", "moxi_ui.testing"}
+    assert not {name for name in with_plugin if name.split(".")[0] == "playwright"}
 
 
 @pytest.mark.browser
@@ -99,6 +122,40 @@ def test_the_test_shell_serves_the_fixture_and_reaches_its_page_server(ui_shell)
     assert ui_shell.wait_server("fixture", lambda r: r["crashes"] >= 1)["crashes"] == 1
 
 
+def test_a_shell_call_tries_a_missed_proof_again_while_the_shell_runs(ui_shell, monkeypatch):
+    from moxi_ui.loopback import api
+
+    real, missed = api.call, []
+
+    def stalled(info, *args, **kwargs):
+        # The shell's first two proofs come too late, as under a memory stall.
+        if len(missed) < 2:
+            missed.append(kwargs["timeout"])
+            raise api.NotOurServer("no answer to /api/prove within 1.0 s")
+        return real(info, *args, **kwargs)
+
+    monkeypatch.setattr(api, "call", stalled)
+    status, data = ui_shell.call("GET", "/m/ui/api/servers")
+    assert status == 200 and isinstance(data["servers"], list)
+    # Each try has what is left of the one timeout.
+    assert len(missed) == 2 and missed[1] <= missed[0]
+
+
+def test_a_shell_call_whose_proof_never_comes_fails_at_its_timeout(ui_shell, monkeypatch):
+    from moxi_ui.loopback import api
+
+    tries = []
+
+    def never(info, *args, **kwargs):
+        tries.append(kwargs["timeout"])
+        raise api.NotOurServer("no answer to /api/prove within 1.0 s")
+
+    monkeypatch.setattr(api, "call", never)
+    with pytest.raises(api.NotOurServer):
+        ui_shell.call("GET", "/m/ui/api/servers", timeout=0.2)
+    assert len(tries) >= 2 and all(left <= 0.2 for left in tries)
+
+
 def test_the_shells_reads_reuse_one_sign_in_so_a_browsers_session_outlives_them(ui_shell):
     # A sign-in of its own stands in for a browser's, made after the shell's first.
     browser = Session.sign_in(ui_shell.port, ui_shell.ticket())
@@ -151,6 +208,39 @@ def test_a_shell_reads_the_record_under_the_test_kits_anchor(fence, tmp_path, mo
     monkeypatch.delenv("MOXI_ANCHOR_HOME")
     env = shell_env(tmp_path)
     assert env["MOXI_ANCHOR_HOME"] == env.get("LOCALAPPDATA", str(tmp_path))
+
+
+def test_a_shell_anchored_at_home_keeps_the_record_under_its_own_home(fence, tmp_path):
+    from moxi_ui.testing.shell import shell_env
+
+    env = shell_env(tmp_path, anchor_at_home=True)
+    assert env["MOXI_ANCHOR_HOME"] == env.get("LOCALAPPDATA", str(tmp_path))
+    assert env["MOXI_ANCHOR_HOME"] != str(fence.anchor_home)
+
+
+@pytest.fixture(scope="module")
+def wider_fixture_says():
+    from moxi_ui import testing
+
+    return testing._in_wider_fixture()
+
+
+@pytest.fixture
+def function_fixture_says():
+    from moxi_ui import testing
+
+    return testing._in_wider_fixture()
+
+
+def test_ui_shells_anchors_a_wider_fixture_s_shell_at_its_home(wider_fixture_says,
+                                                                function_fixture_says):
+    from moxi_ui import testing
+
+    # A shell a fixture of wider scope starts would otherwise share the run's anchor
+    # with every other such shell of the run.
+    assert wider_fixture_says is True
+    assert function_fixture_says is False
+    assert testing._in_wider_fixture() is False
 
 
 def test_a_shell_and_what_it_starts_carry_the_test_kits_run_name(tmp_path, monkeypatch):
@@ -390,6 +480,101 @@ def test_the_width_check_names_what_no_scroll_container_inside_the_edge_holds(
         ui_width_check(ui_page)
 
 
+#: Builders the clipped-text cases below put together in the shell's panel, beside the
+#: width cases': a line of text that runs to 600 px, and a layer with a background.
+CLIP_KIT = WIDTH_KIT + """
+const line = (id) => {
+  const made = document.createElement("span");
+  made.id = id;
+  made.style.cssText = "display: inline-block; white-space: nowrap; font: 20px monospace";
+  made.textContent = "x".repeat(50);
+  return made;
+};
+const layer = (id, style) => box(id, "position: absolute; top: 0; left: 0; width: 400px; height: 400px; "
+  + "background: rgb(200, 0, 0); " + style);
+"""
+
+#: Text and controls the clipped-text check passes: whole, or cut on purpose.
+NOT_CLIPPED = {
+    "whole": 'panel.append(box("wrapper", "", line("text")));',
+    "short-ellipsis": """panel.append(box("wrapper", "width: 540px; overflow: hidden; white-space: nowrap; "
+                                           + "text-overflow: ellipsis; font: 20px monospace",
+                                           "x".repeat(50)));""",
+    "below-a-scroll-boxs-fold": """
+      const lines = box("wrapper", "height: 40px; overflow-y: auto");
+      for (let i = 0; i < 10; i += 1) lines.append(box("row" + i, "", "a row of the list " + i));
+      panel.append(lines);""",
+    "visually-hidden": """panel.append(box("wrapper", "position: absolute; width: 1px; height: 1px; "
+                                            + "overflow: hidden", "Only for a screen reader"));""",
+    "under-a-fixed-overlay": """panel.append(box("wrapper", "", line("text")));
+      document.body.append(layer("over", "position: fixed"));""",
+    "under-a-menu": """panel.style.position = "relative";
+      panel.append(box("wrapper", "", line("text")));
+      const menu = layer("over", "");
+      menu.setAttribute("role", "menu");
+      panel.append(menu);""",
+    "under-a-layer-with-no-background": """panel.style.position = "relative";
+      panel.append(box("wrapper", "", line("text")));
+      panel.append(box("over", "position: absolute; top: 0; left: 0; width: 400px; height: 400px"));""",
+}
+
+#: Text and controls the layout cuts off, and what the check says of them.
+CLIPPED = {
+    "hidden": ('panel.append(box("wrapper", "width: 200px; overflow: hidden", line("text")));',
+               r'span#text "x+" is cut off by the overflow of div#wrapper'),
+    "past-a-scroll-boxs-edge": (
+        'panel.append(box("wrapper", "width: 200px; overflow-x: auto", line("text")));',
+        r"span#text .* past the shown edge of the scroll box div#wrapper"),
+    "inside-a-shadow-root": (
+        'panel.append(shadow(box("wrapper", "width: 200px; overflow: clip", line("text"))));',
+        r"div > span#text .* cut off by the overflow of div > div#wrapper"),
+    "long-ellipsis": (
+        """panel.append(box("wrapper", "width: 200px; overflow: hidden; white-space: nowrap; "
+                                     + "text-overflow: ellipsis; font: 20px monospace", "x".repeat(50)));""",
+        r"div#wrapper hides \d+% of .* under an ellipsis of div#wrapper"),
+    "a-control-cut-in-half": (
+        """const button = document.createElement("button");
+        button.id = "act";
+        button.style.cssText = "height: 40px; margin-top: 20px";
+        button.textContent = "Go";
+        panel.append(box("wrapper", "height: 40px; overflow: hidden", button));""",
+        r"button#act .* cut off by the overflow of div#wrapper"),
+    "under-a-layer-of-the-layout": (
+        """panel.style.position = "relative";
+        panel.append(box("wrapper", "", line("text")));
+        panel.append(layer("over", ""));""",
+        r"span#text .* is covered by div#over, placed absolute and no overlay"),
+}
+
+
+@pytest.mark.browser
+@IN_PAGE
+@pytest.mark.parametrize("case", list(NOT_CLIPPED))
+def test_the_clip_check_passes_whole_text_and_what_is_cut_on_purpose(ui_page, ui_clip_check, case):
+    ui_page.evaluate(f"() => {{ {CLIP_KIT} {NOT_CLIPPED[case]} }}")
+    ui_clip_check(ui_page, widths=(1280,), toggle_band=False)
+
+
+@pytest.mark.browser
+@IN_PAGE
+@pytest.mark.parametrize("case", list(CLIPPED))
+def test_the_clip_check_names_what_the_layout_cuts_off(ui_page, ui_clip_check, case):
+    script, named = CLIPPED[case]
+    ui_page.evaluate(f"() => {{ {CLIP_KIT} {script} }}")
+    with pytest.raises(AssertionError, match=named):
+        ui_clip_check(ui_page, widths=(1280,), toggle_band=False)
+
+
+@pytest.mark.browser
+@IN_PAGE
+def test_the_clip_check_reads_each_width_with_the_band_hidden_and_shown(ui_page, ui_clip_check):
+    read = ui_clip_check(ui_page)
+    states = ["band hidden", "band shown", "band hidden again", "band shown again"]
+    assert [(one["width"], one["band"]) for one in read] == [
+        (width, state) for width in (1280, 1440, 1920, 390) for state in states]
+    expect(ui_page.locator("#moxi-pages")).to_be_hidden()
+
+
 @pytest.mark.browser
 @IN_PAGE
 def test_each_context_is_fresh_from_one_stored_sign_in_and_a_refused_one_signs_in_again(
@@ -511,7 +696,10 @@ def test_a_teardown_whose_browser_stops_answering_ends_at_the_bound(tmp_path, ui
     # Playwright gives no timeout. The plugin ends the browser's processes at the bound.
     import psutil
 
-    stopped = tmp_path / "stopped"
+    # The inner run writes the list into its own basetemp, the folder its fence lets it
+    # write.
+    inner = tmp_path / "inner"
+    stopped = inner / "stopped"
     (tmp_path / "test_stops_answering.py").write_text(textwrap.dedent(f"""
         from types import SimpleNamespace
 
@@ -521,14 +709,14 @@ def test_a_teardown_whose_browser_stops_answering_ends_at_the_bound(tmp_path, ui
 
         moxi_ui.testing.CALL_S = {_INNER_CALL_S}
 
-        def test_a_page_whose_browser_stops_answering(ui_contexts):
+        def test_a_page_whose_browser_stops_answering(ui_contexts, tmp_path_factory):
             context = ui_contexts(SimpleNamespace(url="http://127.0.0.1:9/"), sign_in=False)
             context.new_page().set_content("<p>here</p>")
             # This process's one child is Playwright's driver; every process under it is
             # the browser's.
             browser = [found for driver in psutil.Process().children()
                        for found in driver.children(recursive=True)]
-            with open({str(stopped)!r}, "w") as fh:
+            with open(tmp_path_factory.getbasetemp() / "stopped", "w") as fh:
                 fh.write("\\n".join(f"{{p.pid}} {{p.create_time()}}" for p in browser))
             for found in browser:
                 found.suspend()
@@ -537,6 +725,7 @@ def test_a_teardown_whose_browser_stops_answering_ends_at_the_bound(tmp_path, ui
     browsers_dir = _browsers_dir(ui_browser.browser_type.executable_path)
     try:
         done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                               "--basetemp", str(inner),
                                "--ui-browser", ui_browser.browser_type.name, str(tmp_path)],
                               cwd=tmp_path, capture_output=True, text=True,
                               timeout=_INNER_RUN_S,
@@ -638,3 +827,328 @@ def _stopped(listed: Path) -> list:
         except psutil.Error:
             pass
     return found
+
+
+# --- the time arrangements -------------------------------------------------------------------
+
+#: Texts and whether each clock passes them.
+SHOWN = [
+    ("2026-11-08 7:33 PM", {"12-hour": True, "24-hour": False}),
+    ("2026-11-08 19:33", {"12-hour": False, "24-hour": True}),
+    ("today 9:05 am", {"12-hour": True, "24-hour": False}),
+    ("at 09:05", {"12-hour": False, "24-hour": True}),
+    ("at 9:05", {"12-hour": True, "24-hour": True}),
+    ("2026-11-08T14:03:09Z", {"12-hour": False, "24-hour": False}),
+    ("14:03 UTC", {"12-hour": False, "24-hour": False}),
+    ("3h 05m, 14 items, version 1:2:3", {"12-hour": True, "24-hour": True}),
+]
+
+
+@pytest.mark.parametrize("clock", ["12-hour", "24-hour"])
+@pytest.mark.parametrize(("text", "passes"), SHOWN)
+def test_no_raw_times_refuses_what_moxi_devs_check_refuses(text, passes, clock):
+    from moxi_dev.testing import assert_no_raw_times
+
+    for check in (no_raw_times, assert_no_raw_times):
+        if passes[clock]:
+            check(text, clock)
+        else:
+            with pytest.raises(AssertionError):
+                check(text, clock)
+
+
+def test_ui_times_gives_each_arrangement_with_the_browser_opposite_the_root(ui_times):
+    assert ui_times.zone == "Asia/Kolkata"
+    assert ui_times.context_args == {"timezone_id": "America/St_Johns",
+                                     "locale": ARRANGEMENTS[ui_times.clock]}
+    assert (ui_times.clock, ui_times.locale) in (("12-hour", "en-GB"), ("24-hour", "en-US"))
+
+
+def test_an_arrangement_is_one_of_the_two_and_opens_no_context_without_the_fixture():
+    with pytest.raises(ValueError, match="no arrangement for the clock 'machine'"):
+        TimeArrangement("machine")
+    with pytest.raises(RuntimeError, match="made without the ui_times fixture"):
+        TimeArrangement("24-hour").context()
+
+
+def test_applying_an_arrangement_sets_the_shells_root_once(ui_shell, ui_times, monkeypatch):
+    ui_times.apply(ui_shell)
+    status, data = ui_shell.session().get("/m/ui/api/times")
+    assert (status, data) == (200, {"zone": ui_times.zone, "clock": ui_times.clock})
+    # Set already, it runs no command.
+    monkeypatch.setattr(ui_shell, "moxi", lambda *args, **kwargs: pytest.fail(f"ran {args}"))
+    ui_times.apply(ui_shell)
+
+
+@pytest.mark.browser
+@IN_PAGE
+def test_ui_times_opens_a_context_in_the_browsers_zone_and_checks_text_in_shadow_roots(
+        ui_shell, ui_contexts, ui_times):
+    page = ui_times.context(ui_shell).pages[0]
+    html = page.locator("html")
+    expect(html).to_have_attribute("data-time-zone", ui_times.zone)
+    expect(html).to_have_attribute("data-clock", ui_times.clock)
+    assert page.evaluate("() => Intl.DateTimeFormat().resolvedOptions().timeZone") == \
+        ui_times.timezone_id
+    assert page.evaluate("() => navigator.language") == ui_times.locale
+    ui_times.check(page)
+    # A time the browser formats itself, inside a shadow root: 20:03 UTC is 16:33 in the
+    # browser's zone, in its locale's clock, the one opposite the root's.
+    page.evaluate("""() => {
+      const host = document.createElement("div");
+      host.id = "own";
+      host.attachShadow({mode: "open"}).append(
+        new Date(Date.UTC(2026, 10, 8, 20, 3)).toLocaleTimeString());
+      document.body.append(host);
+    }""")
+    own = ui_times.text(page.locator("#own")).replace("\u202f", " ")
+    assert own == {"en-GB": "16:33:00", "en-US": "4:33:00 PM"}[ui_times.locale]
+    with pytest.raises(AssertionError, match=f"under {ui_times.clock}"):
+        ui_times.check(page)
+
+
+@pytest.mark.parametrize("frame", [
+    "    at #read (http://127.0.0.1:9/m/{m}/web/page.js:1:2)",
+    "#read@http://127.0.0.1:9/m/{m}/web/page.js:1:2",
+])
+def test_the_contract_check_leaves_out_only_fetches_another_modules_script_started(frame):
+    from moxi_ui.testing.browser import _others
+
+    origin = "http://127.0.0.1:9"
+    kit = frame.format(m="ui").replace("web/page.js", "client.js")
+
+    def stack(*modules: str) -> str:
+        return "\n".join([kit, *(frame.format(m=m) for m in modules)])
+
+    mail, own, kit_only, both = (f"{origin}/m/comms/api/{one}"
+                                 for one in ("mail", "own", "kit", "both"))
+    fetches = [[mail, stack("comms")], [own, stack("cache", "comms")],
+               [kit_only, stack()], [both, stack("comms")], [both, stack("cache")],
+               [f"{origin}/m/x/api", stack("comms").replace("127.0.0.1:9", "elsewhere:9")]]
+    assert _others(origin, fetches, ("cache",)) == {mail}
+
+
+def test_the_contract_check_counts_a_fetch_from_another_modules_element_the_component_placed():
+    # The page already holds comms' script, so a comms element the component places
+    # without `allow` reads with only comms' script on its stack, as Home's row does.
+    from moxi_ui.testing.browser import _others
+
+    origin = "http://127.0.0.1:9"
+    stack = f"    at #read ({origin}/m/comms/web/mail.js:1:2)"
+    row, nested, named_like = (f"{origin}/m/comms/api/{one}" for one in ("row", "nested", "like"))
+    fetches = [[row, stack, ["moxi-cache-page"]],
+               [nested, stack, ["moxi-cache-page", "moxi-comms-mail"]],
+               [named_like, stack, ["moxi-cache-page", "moxi-commsx-mail"]]]
+    assert _others(origin, fetches, ("cache",)) == {row, named_like}
+
+
+@pytest.mark.parametrize(("width", "height"), [(390, 844), (767, 844), (768, 900), (1280, 900),
+                                               (1440, 900), (1919, 900), (1920, 1080),
+                                               (2560, 1080)])
+def test_a_shot_is_a_viewport_high_by_the_height_rule(width, height):
+    from moxi_ui.testing.browser import shot_height
+
+    assert shot_height(width) == height
+
+
+def test_a_shot_stem_keeps_a_plain_name_and_marks_a_changed_one_with_its_hash():
+    import hashlib
+
+    from moxi_ui.testing.browser import shot_stem
+
+    assert shot_stem("rounds") == "rounds"
+    named = "rounds:moxi/render-judge"
+    assert shot_stem(named) == "rounds_moxi_render-judge-" + hashlib.sha1(
+        named.encode()).hexdigest()[:6]
+    long = "a" * 70
+    assert shot_stem(long) == "a" * 60 + "-" + hashlib.sha1(long.encode()).hexdigest()[:6]
+    # Two names that read the same once replaced still differ.
+    assert shot_stem("m:a/b") != shot_stem("m:a?b")
+    assert re.fullmatch(r"[A-Za-z0-9._-]+", shot_stem("m:ä <x>|y"))
+
+
+@pytest.mark.browser
+@IN_PAGE
+def test_read_clipped_returns_what_check_clipped_raises_on(ui_page):
+    from moxi_ui.testing.browser import check_clipped, read_clipped
+
+    ui_page.evaluate(f"() => {{ {CLIP_KIT} {CLIPPED['hidden'][0]} }}")
+    read = read_clipped(ui_page, widths=(1280,), toggle_band=False)
+    # Untoggled, the one read is named by the band's state as the page has it.
+    shown = ui_page.evaluate("() => document.querySelector('#moxi-pages').hidden === false")
+    assert [(one["width"], one["band"]) for one in read] == [
+        (1280, "band shown" if shown else "band hidden")]
+    assert any("span#text" in found for found in read[0]["found"])
+    with pytest.raises(AssertionError, match="span#text"):
+        check_clipped(ui_page, widths=(1280,), toggle_band=False)
+
+
+@pytest.mark.browser
+@IN_PAGE
+def test_a_page_is_shot_in_tiles_at_each_band_state_and_equal_shots_are_kept_once(
+        ui_page, tmp_path):
+    from moxi_ui.testing.browser import shoot_page, shot_height
+
+    ui_page.set_viewport_size({"width": 390, "height": shot_height(390)})
+    ui_page.evaluate(f"""() => {{ {CLIP_KIT} {CLIPPED['hidden'][0]}
+        panel.append(box("tall", "height: 4000px")); }}""")
+    kept: dict[str, str] = {}
+    shots, clipped = shoot_page(ui_page, stem="p", theme="light", shots_dir=tmp_path, kept=kept)
+    assert [shot["band"] for shot in shots] == ["shown", "hidden", "again"]
+    shown = shots[0]
+    assert shown["files"] == ["p-390-shown-t1.png", "p-390-shown-t2.png", "p-390-shown-t3.png"]
+    assert shown["cut"] is True and shown["theme"] == "light" and shown["width"] == 390
+    for name in shown["files"]:
+        data = (tmp_path / name).read_bytes()
+        # At device pixel ratio 1 a tile is as many pixels wide as the viewport's CSS px.
+        assert int.from_bytes(data[16:20], "big") == 390
+        assert int.from_bytes(data[20:24], "big") == 844
+    assert {one["band"] for one in clipped} == {"shown", "hidden", "again"}
+    assert all(one["width"] == 390 and one["theme"] == "light" for one in clipped)
+    assert any("span#text" in one["text"] for one in clipped)
+    # The same states shot again keep nothing new: each names the shot first kept.
+    files = sorted(path.name for path in tmp_path.iterdir())
+    again, _ = shoot_page(ui_page, stem="p", theme="dark", shots_dir=tmp_path, kept=kept,
+                          again=False)
+    assert [shot["band"] for shot in again] == ["shown", "hidden"]
+    assert [shot.get("same_as") for shot in again] == [
+        shots[0].get("files", [shots[0].get("same_as")])[0],
+        shots[1].get("files", [shots[1].get("same_as")])[0]]
+    assert sorted(path.name for path in tmp_path.iterdir()) == files
+
+
+#: An inner run's render tests: the fixture's page shot, with what the page shows of its
+#: clock, colour scheme, pixel ratio and viewport read just before each shot; the same
+#: page shot again by a second test; a page left out of `--ui-shot-pages`; and a test that
+#: takes `ui_render` unmarked.
+_RENDER_TESTS = """
+import calendar
+import time
+
+import pytest
+
+READ = ("() => ({now: Date.now(), dark: matchMedia('(prefers-color-scheme: dark)').matches, "
+        "ratio: devicePixelRatio, width: innerWidth, height: innerHeight})")
+
+@pytest.mark.render
+def test_the_fixture_page(ui_page, ui_render, monkeypatch):
+    from moxi_ui.testing import browser
+
+    shoot, seen = browser.shoot_page, []
+
+    def reading(page, **kwargs):
+        seen.append((kwargs["theme"], page.evaluate(READ)))
+        return shoot(page, **kwargs)
+
+    monkeypatch.setattr(browser, "shoot_page", reading)
+    record = ui_render(ui_page, module="fixture")
+    assert record["page"] == "fixture"
+    assert [(theme, read["width"], read["height"]) for theme, read in seen] == [
+        ("light", 390, 844), ("light", 1280, 900), ("dark", 1280, 900)], seen
+    clock_ms = calendar.timegm(time.strptime(record["clock_at"], "%Y-%m-%dT%H:%M:%SZ")) * 1000
+    for theme, read in seen:
+        assert read["now"] == clock_ms, ("clock", theme, read)
+        assert read["dark"] == (theme == "dark"), ("scheme", theme, read)
+        assert read["ratio"] == 1, ("ratio", theme, read)
+
+@pytest.mark.render
+def test_the_same_page_again(ui_page, ui_render):
+    ui_render(ui_page, module="fixture")
+
+@pytest.mark.render
+def test_a_page_not_asked_for(ui_page, ui_render):
+    ui_render(ui_page, module="fixture", route="kit")
+
+def test_unmarked(ui_page, ui_render):
+    ui_render(ui_page, module="fixture")
+"""
+
+
+@pytest.mark.browser
+def test_ui_render_with_ui_shots_shoots_the_page_and_writes_its_record(
+        tmp_path, ui_browser, fixture_site):
+    import json
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "conftest.py").write_text(textwrap.dedent(f"""
+        import pytest
+
+        pytest_plugins = ["moxi_dev.testing"]
+
+        @pytest.fixture(scope="module")
+        def ui_shell_options():
+            return {{"site": [{str(fixture_site)!r}]}}
+    """))
+    (run_dir / "test_render.py").write_text(_RENDER_TESTS)
+    shots_dir = tmp_path / "shots"
+    browsers_dir = _browsers_dir(ui_browser.browser_type.executable_path)
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                           "--basetemp", str(tmp_path / "inner"),
+                           "--ui-browser", ui_browser.browser_type.name,
+                           "--ui-shots", str(shots_dir), "--ui-shot-pages", "fixture",
+                           "--ui-shot-widths", "390,1280", "--ui-shot-dark-widths", "1280",
+                           str(run_dir)],
+                          cwd=run_dir, capture_output=True, text=True, timeout=150,
+                          env={**os.environ, "PLAYWRIGHT_BROWSERS_PATH": str(browsers_dir)})
+    out = done.stdout + done.stderr
+    assert "2 failed, 1 passed, 1 skipped" in out, out
+    assert "is marked render" in out, out
+    assert "another render test already shot fixture into" in out, out
+    record = json.loads((shots_dir / "fixture.json").read_text())
+    assert {key: record[key] for key in ("page", "stem", "module", "route", "data")} == {
+        "page": "fixture", "stem": "fixture", "module": "fixture", "route": "",
+        "data": "fixture"}
+    assert record["test"].endswith("test_the_fixture_page")
+    assert [(s["width"], s["band"], s["theme"]) for s in record["shots"]] == [
+        (390, "shown", "light"), (390, "hidden", "light"), (390, "again", "light"),
+        (1280, "shown", "light"), (1280, "hidden", "light"), (1280, "again", "light"),
+        (1280, "shown", "dark"), (1280, "hidden", "dark")]
+    written = {path.name for path in shots_dir.iterdir()}
+    named = set()
+    for shot in record["shots"]:
+        assert ("files" in shot) != ("same_as" in shot), shot
+        for name in shot.get("files", []):
+            assert re.fullmatch(rf"fixture-{shot['width']}-{shot['band']}"
+                                rf"{'-dark' if shot['theme'] == 'dark' else ''}(-t\d)?\.png",
+                                name), name
+            named.add(name)
+        if "same_as" in shot:
+            assert shot["same_as"] in written
+        # The dark scheme changes the page, so no dark shot is kept as a light one.
+        assert shot["theme"] == "light" or "files" in shot, shot
+    assert written == named | {"fixture.json"}
+
+
+def test_a_page_whose_record_is_already_shot_moves_none_of_its_files_in(tmp_path):
+    from moxi_ui.testing import _publish
+
+    shots_dir = tmp_path / "shots"
+    shots_dir.mkdir()
+    (shots_dir / "p.json").write_text("first")
+    again, other = tmp_path / "again", tmp_path / "other"
+    for stage_dir, stem in ((again, "p"), (other, "q")):
+        stage_dir.mkdir()
+        (stage_dir / f"{stem}-390-shown.png").write_bytes(b"png")
+        (stage_dir / f"{stem}.json").write_text("second")
+    with pytest.raises(AssertionError, match="another render test already shot p into"):
+        _publish(shots_dir, [(again, "p"), (other, "q")])
+    assert (shots_dir / "p.json").read_text() == "first"
+    assert {path.name for path in shots_dir.iterdir()} == {"p.json", "q-390-shown.png",
+                                                           "q.json"}
+
+
+@pytest.mark.browser
+@pytest.mark.render
+@IN_PAGE
+def test_ui_render_without_ui_shots_runs_the_clipped_text_check_on_the_page(
+        ui_page, ui_render):
+    read = ui_render(ui_page, module="fixture")
+    states = ["band hidden", "band shown", "band hidden again", "band shown again"]
+    assert [(one["width"], one["band"]) for one in read] == [
+        (width, state) for width in (1280, 1440, 1920, 390) for state in states]
+    expect(ui_page.locator("#moxi-panel > moxi-fixture-page")).to_be_attached()
+    ui_page.evaluate(f"""() => {{ {CLIP_KIT}
+        document.body.append(box("wrapper", "width: 200px; overflow: hidden", line("text"))); }}""")
+    with pytest.raises(AssertionError, match=r"(?s)fixture's page cuts off .*span#text"):
+        ui_render(ui_page, module="fixture")

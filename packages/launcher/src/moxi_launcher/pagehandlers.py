@@ -1,11 +1,12 @@
-"""The handlers of the launcher's page.
+"""The handlers of the launcher's page server.
 
 The reads answer from the launcher's own calls: the catalog (`catalog.offered`'s rows, as
 the UI shell's form reads them), the presets file checked (`presets.check`), the launch
 form's values (`presets.layered`), the launch
 log (`store.log`), the runs with their events (`store.runs`, `store.run_events`), the
-past-sessions list (`resume.sessions`), a session's state (`state.state`, or
-`state.of_launch` for every live launch), the places the page server's own actor last
+past-sessions list (`resume.sessions`, or one entry of it by session or request id), a session's
+state (`state.state`, or `state.of_launch` for every live launch), the places the page
+server's own actor last
 launched in (`store.places`), where a launch may run now (slots' `list_slots`, joined
 with the launch log, its park entries and read-only crash discovery) and the session name a launch would take (`names`). Each holds `busy("read")` for its own length only.
 
@@ -87,15 +88,18 @@ its project's agents that sets no identity, the seat's own name; else a project 
 that name. With no launch at all the answer has no `at` and no values, only the
 identities.
 
-**A preset from the page** is written by `/api/preset` and taken out by
-`/api/preset-remove`, through `presets.save` and `presets.remove`, each one locked edit of
-the presets file that keeps every other byte. A save sends the rows set and the rows
+**Presets from the page** are read with child origins, sparse customization seeds and
+attachments. `/api/child-preset` writes a user definition, `/api/child-preset-remove`
+removes it, and `/api/child-attachment` saves or detaches one nested table. The generated
+catalog data includes child and report specs, disabled not-yet choices and the catalog
+rows each start mode accepts. `/api/preset` writes a seat or project and may carry its
+attachment changes in the same locked edit; `/api/preset-remove` takes one out. A save sends the rows set and the rows
 cleared; a row it names in neither keeps what the file holds, an inline brief or
 instructions byte for byte, since the page is never sent that text. It sends the table
 as the page read it (`was`), and a table that differs on disk now is refused
 `preset-changed` with the rows that differ; with no `was` the preset is new, and a name
 its kind holds is refused `preset-exists`. A save the check refuses answers every
-problem the table meets and writes nothing; one it takes answers the warnings and the
+problem the complete candidate file meets and writes nothing; one it takes answers the warnings and the
 preset as the file now holds it, spelled as `/api/presets` spells it.
 
 **A launch from the page** goes in two steps. The request carries the whole form: each
@@ -148,22 +152,12 @@ with the status path holding that id. What the resume meets later (a run opened 
 slot slots won't give, another resume of the session starting first) the job records as it
 records a launch's refusal.
 
-`/api/keep-warm` is the press of `Keep warm` on Home's Sessions row (`keep_warm`). It finds
-the launch's session as the joiner does, slots never asked, and reads now, through one
-`waits.Reads` whose deadline is `joiner.JOIN_BUDGET_S` from the press, what a join pass
-reads of that launch, the directed join made where the ask would make it
-(`keepwarm.joins`). A session keep-warm's next ask would already nudge is answered not
-refused, with nothing written. Else it reads the ask's steps as if cover had just been set
-(`keepwarm.reading` with `pressed`) and answers the first that does not pass as a refusal;
-when every one passes it writes the cover (`keepwarm.cover_on`), the one event a press
-writes, and wakes the joiner for a pass. It sends nothing to the session and starts no
-job: cache's timer's next ask sends the first nudge.
-
 A handler cuts each answer to its route's declared keys, and turns any failure it did not
 expect into `state` `error` with a fixed `detail` naming only the exception's class, so no
 message text, which may hold a path, reaches the browser. The class and its traceback are
 logged once. A query the read can't take (a `before` that is not a time, a `limit` under
-1, `request` with paging) is refused (422) with what to send instead.
+1, `request` with paging, `session` with anything else) is refused (422) with what to
+send instead.
 
 Like `page`, this module reaches loopback only through `moxi.modules.load`.
 """
@@ -182,7 +176,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -194,18 +188,42 @@ from moxi import store as core_store
 from moxi.config import ConfigError
 from moxi.paths import Layout
 
-from . import (agent_names, api, catalog, first, identity, job, joiner, keepwarm, names,
-               parks, presets, recycle, relaunch, settings, slots, state, store, target,
-               targets, waits)
+# keep-sorted start
+from . import agent_names
+from . import api
+from . import catalog
+from . import children
+from . import fence
+from . import first
+from . import identity
+from . import job
+from . import joiner
+from . import names
+from . import parks
+from . import presets
+from . import queue
+from . import queue_store
+from . import relaunch
 from . import resume as resuming
+from . import settings
+from . import slots
+from . import state
+from . import store
+from . import target
+from . import targets
+from . import tick
 from .compose import common
-from .live import alive, live
-from .page import LAUNCH, LIMIT, RUN
+from .live import alive
+from .live import live
+from .page import LAUNCH
+from .page import LIMIT
+from .page import RUN
 from .resume import sessions as past_sessions
+# keep-sorted end
 
 _ui = modules.load("ui", interface=3)
 if not _ui.ok:
-    raise ImportError(f"the launcher's page needs the ui module: {_ui.reason}")
+    raise ImportError(f"the launcher's page server needs the ui module: {_ui.reason}")
 lb = _ui.api.loopback
 
 #: The detail of a read that failed in a way it did not expect.
@@ -221,10 +239,10 @@ WITHHELD = presets.INLINE_TEXT
 #: saved screen, which the detail's text can't mark as a path.
 EVENT_CUT = ("text", "pane_id", "capture")
 #: The stream's topics.
-TOPICS = ("sessions", "launches", "running")
+TOPICS = ("sessions", "launches", "running", "queue")
 #: The facts of a running launch that are read beyond the launch log, each as it is when
 #: none was read.
-UNJOINED = {"cache": None, "waits": None, "covered": False, "coverable": None,
+UNJOINED = {"cache": None, "waits": None, "covered": False,
             "activity": None, "next_keep_alive_at": None}
 #: Seconds between the poller's reads of the launch log's data version, which moves at
 #: every write to the log.
@@ -309,8 +327,10 @@ def _offered_values(row: catalog.Row, available: Callable[[str], bool],
 
 def field(row: catalog.Row, available: Callable[[str], bool], harness: str) -> dict[str, Any]:
     """One catalog row as the UI shell's form reads it, for a `harness` launch. A row
-    whose catalog entry has no `label` is called by its name, the underscores as spaces."""
-    why = row.unoffered(available, harness)
+    whose catalog entry has no `label` is called by its name, the underscores as spaces.
+    A row this install doesn't offer for the harness, or one a plain harness's launch
+    can't carry, is marked `needs_absent` with the reason in `note`."""
+    why = catalog.not_offered(row, available, harness)
     values, notes = _offered_values(row, available, harness)
     default, items = _value_of(row, row.default)
     return {
@@ -329,29 +349,110 @@ def field(row: catalog.Row, available: Callable[[str], bool], harness: str) -> d
         "danger": list(row.danger), "carry": row.carry, "modes": list(row.modes),
         "shown": why is None and all(available(module) for module in row.shown_with),
         "typed": row.typed_with is None or available(row.typed_with),
+        "not_yet": [],
     }
+
+
+def child_field(name: str, spec: children.KeySpec) -> dict[str, Any]:
+    """One child `KeySpec` in the catalog field shape used by the page form."""
+    default, items = presets.spelling(None, spec.default)
+    return {
+        "name": name, "type": spec.kind, "doc": spec.doc,
+        "default": default, "value_items": items,
+        "values": list(spec.values) or None, "items": spec.items,
+        "flag": None, "since": None, "repeatable": False,
+        "optional_value": False, "hidden": False, "posture": False,
+        "requires": None, "needs_absent": False, "note": None,
+        "group": spec.group, "sub": None,
+        "label": spec.label or name.replace("_", " ").capitalize(),
+        "danger": [], "carry": True, "modes": [], "shown": True, "typed": True,
+        "not_yet": sorted(children.NOT_YET.get(name, ())),
+    }
+
+
+def child_keys() -> dict[str, Any]:
+    """The fields of every key a child preset takes and of its report, the same for every
+    harness."""
+    return {"definition_fields": [child_field(name, spec) for name, spec in children.KEYS.items()],
+            "report_fields": [child_field(name, spec)
+                              for name, spec in children.REPORT_KEYS.items()]}
+
+
+#: The note a child key a fork leaves unused carries on the page.
+_UNUSED_FOR_FORK = "unused for a fork"
+
+
+def child_fields(harness: str, available: Callable[[str], bool]) -> dict[str, Any]:
+    """The generated definition, attachment, report and catalog fields for children.
+
+    A start's list holds the catalog rows that start takes, none named as a child key, and
+    for a fork each key it leaves unused (`children.FORK_UNUSED`), shown off with the note
+    `unused for a fork`: the form draws that descriptor in the key's place."""
+    keys = child_keys()
+    definition, report = keys["definition_fields"], keys["report_fields"]
+    attachment = [entry for entry in definition if entry["name"] != "from"]
+    rows = [row for row in (*catalog.launcher(), *catalog.load(harness))
+            if row.settable and row.name not in children.KEYS]
+    fresh = [field(row, available, harness) for row in rows]
+    fork = [field(row, available, harness) for row in rows
+            if row.fork == "own" or row.name in children.FORK_ROWS]
+    fork += [{**entry, "needs_absent": True, "note": _UNUSED_FOR_FORK}
+             for entry in definition if entry["name"] in children.FORK_UNUSED]
+    return {"definition_fields": definition, "attachment_fields": attachment,
+            "report_fields": report, "rows_by_start": {"fork": fork, "fresh": fresh}}
 
 
 def fields(harness: str, available: Callable[[str], bool]) -> list[dict[str, Any]]:
     """Every row a user may set for a `harness` launch, the launcher's then the harness's,
     in catalog order, with those this install doesn't offer marked so."""
     rows = [*catalog.launcher(), *catalog.load(harness)]
+    if fence.person_only(harness):
+        rows = [row for row in rows if fence.page_row(harness, row.name)]
     return [field(row, available, harness) for row in rows if row.settable]
 
 
 def read_catalog(call: Any) -> dict[str, Any]:
-    """`GET /api/catalog`: per harness, the rows a launch may set."""
+    """`GET /api/catalog`: per harness, the rows a launch may set; and the keys a child
+    preset takes, which Home's preset sheet types a child's table by whatever harness it
+    runs on."""
     with call.busy("read"):
         try:
+            from moxi.harnesses import display_name
+
             available = _available()
-            harnesses = [{"name": harness, "fields": fields(harness, available)}
+            harnesses = [{"name": harness,
+                          "person_only": fence.person_only(harness),
+                          "fields": fields(harness, available),
+                          "child": child_fields(harness, available)
+                          if children.runs_children(harness) else None}
                          for harness in catalog.HARNESSES]
+            harness_names = {name: display_name(name)
+                             for name in catalog.HARNESSES}
         except Exception as exc:
-            return _failed(exc, "reading the catalog failed", harnesses=[])
-        return _up(harnesses=harnesses)
+            return _failed(exc, "reading the catalog failed", harnesses=[], harness_names={},
+                           child_keys=None)
+        return _up(harnesses=harnesses, harness_names=harness_names, child_keys=child_keys())
 
 
 # -- /api/presets ---------------------------------------------------------------------------
+
+
+def _child_values(values: Mapping[str, object]) -> list[dict[str, Any]]:
+    out = []
+    for name, value in values.items():
+        if name == "report" and isinstance(value, Mapping):
+            for report_name, report_value in value.items():
+                shown, items = presets.spelling(None, report_value)
+                out.append({"name": f"report.{report_name}", "value": shown,
+                            "items": items})
+        else:
+            shown, items = presets.spelling(None, value)
+            out.append({"name": name, "value": shown, "items": items})
+    return out
+
+
+def _attachment(name: str, values: Mapping[str, object]) -> dict[str, Any]:
+    return {"name": name, "values": _child_values(values)}
 
 
 def _preset(preset: presets.Preset) -> dict[str, Any]:
@@ -365,7 +466,27 @@ def _preset(preset: presets.Preset) -> dict[str, Any]:
         else:
             shown, items = _value_of(found, value)
         rows.append({"name": name, "value": shown, "items": items})
-    return {"kind": preset.kind, "name": preset.name, "harness": harness, "values": rows}
+    return {"kind": preset.kind, "name": preset.name, "harness": harness, "values": rows,
+            "children": [_attachment(name, values)
+                         for name, values in preset.children.items()]}
+
+
+def _child_summary(cat: children.Catalogue, found: presets.Presets,
+                   name: str) -> dict[str, Any]:
+    attached = int(name in found.default_children) + sum(
+        int(name in preset.children) for preset in found.all())
+    if name in cat.conflicts:
+        return {"name": name, "origin": "conflict: " + ", ".join(cat.conflicts[name]),
+                "user": False, "shadows": None, "from": None, "attachments": attached,
+                "values": [], "copy": [], "edit": []}
+    saved = cat.saved(name)
+    user = name in cat.user
+    shadows = cat.modules[name].origin if user and name in cat.modules else None
+    seeds = children.customization(cat, name) if not user else {"copy": {}, "edit": {}}
+    return {"name": name, "origin": saved.origin, "user": user, "shadows": shadows,
+            "from": saved.values.get("from"), "attachments": attached,
+            "values": _child_values(saved.values),
+            "copy": _child_values(seeds["copy"]), "edit": _child_values(seeds["edit"])}
 
 
 def _file_problem(err: ConfigError) -> dict[str, Any]:
@@ -382,12 +503,18 @@ def read_presets(call: Any) -> dict[str, Any]:
             try:
                 found = presets.read()
             except ConfigError as exc:
-                return _up(presets=[], problems=[_file_problem(exc)])
+                return _up(presets=[], children=[], default_children=[],
+                           problems=[_file_problem(exc)])
             problems = presets.check(available=_available(), presets=found)
+            cat = children.Catalogue.of(found.children)
             return _up(presets=[_preset(p) for p in found.all()],
+                       children=[_child_summary(cat, found, name) for name in cat.names()],
+                       default_children=[_attachment(name, values)
+                                         for name, values in found.default_children.items()],
                        problems=[p.as_json() for p in problems])
         except Exception as exc:
-            return _failed(exc, "reading the presets failed", presets=[], problems=[])
+            return _failed(exc, "reading the presets failed", presets=[], children=[],
+                           default_children=[], problems=[])
 
 
 def read_agent_names(call: Any) -> dict[str, Any]:
@@ -449,6 +576,38 @@ def _was(body: Mapping[str, Any]) -> dict[str, Any] | None:
     return was
 
 
+def _child_map(body: Mapping[str, Any], key: str) -> dict[str, Mapping[str, object]]:
+    """`body[key]`, a JSON object of child name to table sent as text, with each table
+    typed; empty when `body` has no `key`. Text that is not such an object is the
+    request's fault, so it is the server's 400 naming `key`, not a refusal."""
+    text = body.get(key)
+    if text is None:
+        return {}
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        raise lb.BadRequest(key, "not JSON") from None
+    if not isinstance(parsed, dict):
+        raise lb.BadRequest(key, "not a JSON object")
+    for name, values in parsed.items():
+        if not isinstance(values, dict):
+            raise lb.BadRequest(f"{key}.{name}", "not a table")
+    return {str(name): _structured_child_values(values) for name, values in parsed.items()}
+
+
+def _structured_child_values(values: Mapping[str, object]) -> dict[str, object]:
+    """A page child table with catalog spellings parsed to the library's typed form."""
+    own = {key: value for key, value in values.items()
+           if key in children.KEYS or key == "report"}
+    raw = {key: value for key, value in values.items()
+           if key not in children.KEYS and key != "report" and isinstance(value, str)}
+    typed = presets.typed_child_values(raw) if raw else {}
+    for key, value in values.items():
+        if key not in children.KEYS and key != "report" and not isinstance(value, str):
+            typed[key] = value
+    return {**own, **typed}
+
+
 def _saved(**answer: Any) -> dict[str, Any]:
     return {"refused": None, "rows": [], "changed": False, "preset": None, "problems": [],
             **answer}
@@ -464,6 +623,10 @@ def saved_preset(body: Mapping[str, Any]) -> dict[str, Any]:
                              body.get("values") or {}, body.get("cleared") or [], was,
                              create=was is None, old_name=body.get("old_name") or None,
                              start_from=body.get("start_from") or None,
+                             child_values=_child_map(body, "children"),
+                             detached_children=body.get("detached_children") or (),
+                             was_children=(_child_map(body, "was_children")
+                                           if "was_children" in body else None),
                              available=_available())
     except presets.Unsaved as exc:
         return _saved(refused=_refusal(exc), problems=[p.as_json() for p in exc.problems])
@@ -480,6 +643,8 @@ def save_preset(call: Any) -> dict[str, Any]:
     with call.busy("preset"):
         try:
             return saved_preset(call.body)
+        except lb.BadRequest:
+            raise
         except Exception as exc:
             return _saved(refused=_unexpected(exc, "a preset save from the page failed"))
 
@@ -508,6 +673,117 @@ def remove_preset(call: Any) -> dict[str, Any]:
                     "rows": []}
 
 
+def _child_saved(**answer: Any) -> dict[str, Any]:
+    saved = _saved(**answer)
+    saved.pop("preset")
+    saved.setdefault("child", None)
+    return saved
+
+
+def saved_child_preset(body: Mapping[str, Any]) -> dict[str, Any]:
+    """`/api/child-preset`'s answer for one structured child-definition save.
+
+    As for a seat or project save, a body without `was` creates a new table and refuses
+    a name already present instead of merging into it without an optimistic token.
+    """
+    name = str(body["name"])
+    was = (_structured_child_values(body.get("was") or {})
+           if "was" in body else None)
+    try:
+        saved = presets.save_child(
+            presets.ChildTable.definition(name),
+            _structured_child_values(body.get("values") or {}),
+            body.get("cleared") or (), was,
+            create=was is None, available=_available())
+    except presets.Unsaved as exc:
+        return _child_saved(refused=_refusal(exc),
+                            problems=[problem.as_json() for problem in exc.problems])
+    except presets.PresetChanged as exc:
+        return _child_saved(refused=_refusal(exc), rows=list(exc.rows))
+    except REFUSALS as exc:
+        return _child_saved(refused=_refusal(exc))
+    found = presets.read()
+    cat = children.Catalogue.of(found.children)
+    return _child_saved(changed=saved.changed, child=_child_summary(cat, found, name),
+                        problems=[problem.as_json() for problem in saved.warnings])
+
+
+def save_child_preset(call: Any) -> dict[str, Any]:
+    """`POST /api/child-preset`: one top-level child definition written."""
+    with call.busy("preset"):
+        try:
+            return saved_child_preset(call.body)
+        except Exception as exc:
+            return _child_saved(refused=_unexpected(exc, "a child preset save failed"))
+
+
+def removed_child_preset(body: Mapping[str, Any]) -> dict[str, Any]:
+    """`/api/child-preset-remove`'s answer for one user child definition removal."""
+    try:
+        presets.remove_child(presets.ChildTable.definition(str(body["name"])),
+                             was=(_structured_child_values(body.get("was") or {})
+                                  if "was" in body else None),
+                             available=_available())
+    except presets.Unsaved as exc:
+        return {"refused": _refusal(exc), "rows": [],
+                "problems": [problem.as_json() for problem in exc.problems]}
+    except presets.PresetChanged as exc:
+        return {"refused": _refusal(exc), "rows": list(exc.rows), "problems": []}
+    except REFUSALS as exc:
+        return {"refused": _refusal(exc), "rows": [], "problems": []}
+    return {"refused": None, "rows": [], "problems": []}
+
+
+def remove_child_preset(call: Any) -> dict[str, Any]:
+    """`POST /api/child-preset-remove`: one user child definition removed."""
+    with call.busy("preset"):
+        try:
+            return removed_child_preset(call.body)
+        except Exception as exc:
+            return {"refused": _unexpected(exc, "a child preset removal failed"),
+                    "rows": [], "problems": []}
+
+
+def saved_child_attachment(body: Mapping[str, Any]) -> dict[str, Any]:
+    """Save or detach one defaults, seat or project child attachment.
+
+    A save without `was` creates the attachment and refuses one already present. A
+    detach keeps the removal contract, where `was` is optional.
+    """
+    parent = str(body["parent"])
+    table = presets.ChildTable.attachment(parent, str(body["name"]),
+                                          body.get("preset") or None)
+    was = (_structured_child_values(body.get("was") or {})
+           if "was" in body else None)
+    try:
+        if body.get("detach", False):
+            presets.remove_child(table, was=was, available=_available())
+            return _child_saved(changed=True)
+        saved = presets.save_child(table,
+                                   _structured_child_values(body.get("values") or {}),
+                                   body.get("cleared") or (), was,
+                                   create=was is None,
+                                   available=_available())
+    except presets.Unsaved as exc:
+        return _child_saved(refused=_refusal(exc),
+                            problems=[problem.as_json() for problem in exc.problems])
+    except presets.PresetChanged as exc:
+        return _child_saved(refused=_refusal(exc), rows=list(exc.rows))
+    except REFUSALS as exc:
+        return _child_saved(refused=_refusal(exc))
+    return _child_saved(changed=saved.changed,
+                        problems=[problem.as_json() for problem in saved.warnings])
+
+
+def save_child_attachment(call: Any) -> dict[str, Any]:
+    """`POST /api/child-attachment`: one nested attachment saved or detached."""
+    with call.busy("preset"):
+        try:
+            return saved_child_attachment(call.body)
+        except Exception as exc:
+            return _child_saved(refused=_unexpected(exc, "a child attachment save failed"))
+
+
 # -- /api/form ------------------------------------------------------------------------------
 
 
@@ -519,6 +795,8 @@ def form_rows(laid: presets.Layered) -> list[dict[str, Any]]:
     out = []
     for row in (*catalog.launcher(), *catalog.load(laid.harness)):
         if not row.settable or row.name not in laid.values:
+            continue
+        if fence.person_only(laid.harness) and not fence.page_row(laid.harness, row.name):
             continue
         value, source = laid.values[row.name], laid.sources[row.name]
         withheld = (row.name in WITHHELD and source in (presets.DEFAULTS, presets.PRESET)
@@ -540,21 +818,40 @@ def _form_harness(request: presets.Request, asked: str | None) -> str:
         return _shipped_harness()
 
 
+def _fixed_values(harness: str, mode: str | None, target: str) -> list[dict[str, Any]]:
+    """The row values `harness`'s `mode` fixes for `target`, spelled as a preset's values
+    are; empty when `mode` is None or fixes none."""
+    if mode is None:
+        return []
+    cat = catalog.load(harness)
+    table = cat.modes.get(mode)
+    if table is None:
+        return []
+    rows = []
+    for name, value in table.target_values.get(target, {}).items():
+        shown, items = _value_of(cat.rows.get(name), value)
+        rows.append({"name": name, "value": shown, "items": items})
+    return rows
+
+
 def modes(harness: str, identity: str | None,
           available: Callable[[str], bool]) -> list[dict[str, Any]]:
     """The command a `harness` launch composes in each place the `target` row names, in
-    the row's order, as the resolver decides it (`presets.mode_of`); null where the
-    resolver refuses such a launch. `identity` counts only with comms installed, since
-    the resolver drops it without."""
+    the row's order, as the resolver decides it (`presets.mode_of`), and the row values
+    that mode fixes for that target; `mode` is null where the resolver refuses such a
+    launch. `identity` counts only with comms installed, since the resolver drops it
+    without."""
     name = identity if identity and available("comms") else None
     out = []
     for where in catalog.launcher()["target"].values or ():
+        target = str(where)
         try:
-            mode: str | None = presets.mode_of(harness, str(where), identity=name,
+            mode: str | None = presets.mode_of(harness, target, identity=name,
                                                available=available)[0]
         except catalog.Refused:
             mode = None
-        out.append({"target": str(where), "mode": mode})
+        out.append({"target": target, "mode": mode,
+                    "fixed": _fixed_values(harness, mode, target)})
     return out
 
 
@@ -570,6 +867,8 @@ def form(seat: str | None = None, project_preset: str | None = None,
     request = presets.Request(seat=seat or None, project_preset=project_preset or None)
     available = _available()
     try:
+        if fence.person_only(harness) and (request.seat or request.project_preset):
+            fence.refuse_person_only(harness)
         laid = presets.layered(request, harness=harness, available=available)
     except REFUSALS as exc:
         drawn = _form_harness(request, harness)
@@ -634,18 +933,12 @@ def _alone(query: Mapping[str, Any], key: str) -> None:
         raise lb.Refused(f"{key} is asked alone, without {', '.join(sorted(set(query) - {key}))}")
 
 
-def _recorded(row: store.LaunchRow, key: str) -> str | None:
-    """A value the launch `row` records, as the command line spells it and `api.running`
-    gives it; None where the launch set none."""
-    value = row.values.get(key)
-    return None if value is None or value == "" else str(value)
-
-
 def launch_row(row: store.LaunchRow, stale_after: float, now: datetime) -> dict[str, Any]:
     """One launch log row as the page shows it."""
     data = {key: getattr(row, key, None) for key in LAUNCH.items}
     return {**data, "stale": row.stale(stale_after, now), "name": names.shown(row),
-            "model": _recorded(row, "model"), "effort": _recorded(row, "effort")}
+            "model": api._spelled(row.values.get("model")),
+            "effort": api._spelled(row.values.get("effort"))}
 
 
 def refusal(detail: Mapping[str, Any]) -> dict[str, Any]:
@@ -755,15 +1048,66 @@ def _home() -> str:
     return os.path.expanduser("~")
 
 
+#: The optional module whose inbox one-offs the line's menu lists.
+NOTES = "notes"
+
+
+def _why(exc: BaseException) -> str:
+    """What a module's read failure says: its own reason where it gives one, else its
+    class and text."""
+    reason = getattr(exc, "reason", None) or getattr(exc, "problem", None)
+    return str(reason) if reason else f"{type(exc).__name__}: {exc}"
+
+
+def _listed() -> tuple[list[dict[str, str]] | None, str | None]:
+    """Every projects row as `{key, kind, root}`, by key, read through projects' API as a
+    launch's place reads it, and why it could not be read; None without projects, and an
+    empty list with the reason when projects can't be read."""
+    avail = _available()
+    if not avail(PROJECTS):
+        return None, None
+    try:
+        api_ = presets.projects_api("the place menu", avail)
+        rows = api_.list_projects()
+    except Exception as exc:  # noqa: BLE001 - a broken projects costs the list, not the read
+        return [], f"projects can't be read: {_why(exc)}"
+    return [{"key": row.key, "kind": row.kind, "root": str(row.root)} for row in rows], None
+
+
+def _inbox() -> tuple[list[dict[str, str]] | None, str | None]:
+    """notes' inbox one-offs as `{slug, path, modified}`, and why they could not be read;
+    None without notes, and an empty list with the reason when notes can't be read."""
+    if not _available()(NOTES):
+        return None, None
+    found = modules.load(NOTES, interface=1)
+    inbox_list = getattr(found.api, "inbox_list", None) if found.ok else None
+    if inbox_list is None:
+        return [], f"notes can't be read: {found.reason or 'it has no inbox_list'}"
+    try:
+        return [one.as_dict() for one in inbox_list()], None
+    except Exception as exc:  # noqa: BLE001 - a broken notes costs the list, not the read
+        return [], f"notes' inbox can't be read: {_why(exc)}"
+
+
 def places() -> dict[str, Any]:
     """`/api/places`' answer: who the page server launches as, the places that actor last
     launched in, newest first, whether a launch here may name a project, and the home
-    folder, so the page can write a place under it with `~`."""
+    folder, so the page can write a place under it with `~`. With projects, `listed` is
+    every projects row with its kind and root; with notes, `inbox` is every inbox
+    one-off; `unread` says why either could not be read, null when both were."""
     actor = first.actor()
     with _store() as conn:
         found = [] if conn is None else store.places(conn, actor)
+    listed, listed_why = _listed()
+    inbox, inbox_why = _inbox()
+    more: dict[str, Any] = {}
+    if listed is not None:
+        more["listed"] = listed
+    if inbox is not None:
+        more["inbox"] = inbox
+    unread = "; ".join(why for why in (listed_why, inbox_why) if why) or None
     return _up(projects=_available()(PROJECTS), actor=actor, home=_home(),
-               places=[place._asdict() for place in found])
+               places=[place._asdict() for place in found], unread=unread, **more)
 
 
 def read_places(call: Any) -> dict[str, Any]:
@@ -1029,15 +1373,41 @@ def read_state(call: Any) -> dict[str, Any]:
             return _failed(exc, "reading the state failed", sessions=[], refused=None)
 
 
+def _one_past_session(conn: sqlite3.Connection,
+                      row: store.LaunchRow | None) -> list[dict[str, Any]]:
+    """`row`'s one past-sessions entry, with its liveness read now, or none."""
+    if row is None:
+        return []
+    return [resuming.entry(conn, row, first.turns_api(quiet=True)).as_json()]
+
+
 def read_sessions(call: Any) -> dict[str, Any]:
     """`GET /api/sessions`: the past-sessions list, newest first, paged, each entry's
-    liveness read now. A read of one entry that fails marks only that entry."""
-    limit, before = _paging(call.query)
+    liveness read now. With `session` or `request`, each asked alone, the one entry that
+    session id or launch belongs to, or none when no launch holds it. A read of one entry
+    that fails marks only that entry."""
+    query = call.query
+    _alone(query, "session")
+    _alone(query, "request")
+    limit, before = _paging(query)
     with call.busy("read"):
         try:
             with _store() as conn:
-                found = [] if conn is None else past_sessions(
-                    limit=limit, before=before, conn=conn).data["sessions"]
+                if conn is None:
+                    found = []
+                elif "session" in query:
+                    raw = query.get("session")
+                    session_id = raw.strip() if isinstance(raw, str) else ""
+                    found = ([] if session_id == ""
+                             else _one_past_session(conn, store.resolve(conn, session_id)))
+                elif "request" in query:
+                    raw = query.get("request")
+                    request_id = raw.strip() if isinstance(raw, str) else ""
+                    found = ([] if request_id == ""
+                             else _one_past_session(conn, store.get(conn, request_id)))
+                else:
+                    found = past_sessions(limit=limit, before=before,
+                                          conn=conn).data["sessions"]
             return _up(sessions=found)
         except Exception as exc:
             return _failed(exc, "reading the past sessions failed", sessions=[])
@@ -1063,6 +1433,302 @@ def gather_launches() -> dict[str, Any]:
     except Exception as exc:
         return _failed(exc, "gathering the launch log failed", launches=[])
     return {key: found[key] for key in ("state", "detail", "launches")}
+
+
+def _queue_answer(answer: Any, room_expected: str | None) -> dict[str, Any] | None:
+    if not isinstance(answer, Mapping):
+        return None
+    used = answer.get("used_percent")
+    used_percent = (float(used) if isinstance(used, (int, float))
+                    and not isinstance(used, bool) else None)
+    room_at = answer.get("room_at")
+    return {
+        "has_room": bool(answer.get("has_room", False)),
+        "wrap": bool(answer.get("wrap", False)),
+        "reason": str(answer.get("reason") or ""),
+        "why": str(answer.get("why") or ""),
+        "window": str(answer["window"]) if answer.get("window") is not None else None,
+        "used_percent": used_percent,
+        "room_at": str(room_at) if room_at is not None else None,
+        "room_expected": room_expected,
+        "at": str(answer["at"]) if answer.get("at") is not None else None,
+    }
+
+
+def _queue_rotation(item: Mapping[str, Any]) -> dict[str, Any]:
+    accepts = item.get("accepts")
+    return {
+        "name": str(item["name"]),
+        "harness": str(item["harness"]),
+        "in_rotation": bool(item.get("in_rotation", True)),
+        "preset": str(item["preset"]) if item.get("preset") is not None else None,
+        "max_running": int(item.get("max_running", 1)),
+        "running": int(item.get("running", 0)),
+        "wall_clock_s": int(item.get("wall_clock_s", 14400)),
+        "target": str(item.get("target") or "headless"),
+        "accepts": [str(w) for w in accepts] if isinstance(accepts, list) else None,
+        "has_rule": bool(item.get("has_rule", False)),
+        "pulled": bool(item.get("pulled", False)),
+        "answer": _queue_answer(item.get("answer"), item.get("room_expected")),
+        "refused": [str(p) for p in (item.get("refused") or ())],
+        "warnings": [str(p) for p in (item.get("warnings") or ())],
+        "wrap_marks_note": (str(item["wrap_marks_note"])
+                            if item.get("wrap_marks_note") is not None else None),
+    }
+
+
+def _queue_harnesses(raw: Mapping[str, Any]) -> list[str] | None:
+    if raw.get("harness") == "command":
+        return None
+    settings_map = raw.get("settings") if isinstance(raw.get("settings"), Mapping) else {}
+    held = settings_map.get("harness")
+    if isinstance(held, list):
+        return [str(h) for h in held] or None
+    text = held if isinstance(held, str) and held else str(raw.get("harness") or "")
+    names_list = [n.strip() for n in text.split(",") if n.strip()]
+    return None if names_list in ([], ["any"]) else names_list
+
+
+def _queue_summary(raw: Mapping[str, Any]) -> str | None:
+    if raw.get("harness") != "command":
+        return None
+    settings_map = raw.get("settings") if isinstance(raw.get("settings"), Mapping) else {}
+    argv = settings_map.get("argv")
+    if not isinstance(argv, list) or not all(isinstance(w, str) for w in argv):
+        return None
+    return queue.command_line(argv[:3])
+
+
+def _queue_notices(notices: Sequence[queue_store.QueueEvent]) -> list[dict[str, Any]]:
+    """Each terminal and hold notice of one queued job: its kind, told state, whether it
+    is resolved, and its owner and copy outcomes."""
+    return [{"kind": str(event.detail.get("kind") or "notice"),
+             "state": str((event.told or {}).get("state") or "not-yet-told"),
+             "resolved": queue_store.notice_resolved(event),
+             "owner": dict((event.told or {}).get("owner")
+                           or {"name": None, "state": None}),
+             "copies": [dict(one) for one in (event.told or {}).get("copies") or ()]}
+            for event in notices]
+
+
+def _queue_job_row(raw: Mapping[str, Any], group: str,
+                   notices: Sequence[queue_store.QueueEvent] = ()) -> dict[str, Any]:
+    """One queued job from `tick.listing()`'s data, shaped for `/api/queue` and the
+    `queue` topic. Keeps `queue list`'s order without sorting."""
+    pos = raw.get("position")
+    bound_s = raw.get("bound_s")
+    is_command = raw.get("harness") == "command"
+    return {
+        "seq": int(raw["seq"]),
+        "job_id": str(raw["job_id"]),
+        "group": group,
+        "state": str(raw["state"]),
+        "reason": str(raw["reason"]) if raw.get("reason") is not None else None,
+        "work": str(raw["work"]),
+        "harness": "command" if is_command else str(raw["harness"]),
+        "harnesses": _queue_harnesses(raw),
+        "summary": _queue_summary(raw),
+        "cwd": str(raw["cwd"]),
+        "entry": str(raw["entry"]) if raw.get("entry") is not None else None,
+        "position": pos if isinstance(pos, int) and not isinstance(pos, bool) else None,
+        "moved_first": bool(raw.get("moved_first", False)),
+        "model": str(raw["model"]) if raw.get("model") is not None else None,
+        "run_harness": str(raw["run_harness"]) if raw.get("run_harness") is not None else None,
+        "since": str(raw["since"]) if raw.get("since") is not None else None,
+        "ends_by": str(raw["ends_by"]) if raw.get("ends_by") is not None else None,
+        "bound_s": bound_s if isinstance(bound_s, int) and not isinstance(bound_s, bool) else None,
+        "bound_from": str(raw["bound_from"]) if raw.get("bound_from") is not None else None,
+        "request_id": str(raw["request_id"]) if raw.get("request_id") is not None else None,
+        "session_id": str(raw["session_id"]) if raw.get("session_id") is not None else None,
+        "ended_by_hand": bool(raw.get("ended_by_hand", False)),
+        "created_at": str(raw["created_at"]),
+        "updated_at": str(raw["updated_at"]),
+        "ended_at": str(raw["ended_at"]) if raw.get("ended_at") is not None else None,
+        "notices": _queue_notices(notices),
+    }
+
+
+def gather_queue() -> dict[str, Any]:
+    """The `queue` topic and `/api/queue`: rotation entries in rotation order, then
+    running, waiting (in pick order from `tick.listing()`) and last ended jobs."""
+    try:
+        listed = tick.listing().data
+        entries = [_queue_rotation(item) for item in listed.get("entries") or ()]
+        grouped = [(group, item) for group in ("running", "waiting", "ended")
+                   for item in listed.get(group) or ()]
+        with _store() as conn:
+            notice_rows = ({} if conn is None else {
+                int(item["seq"]): [event for event in queue_store.events(conn, int(item["seq"]))
+                                   if event.kind == "notice"] for _, item in grouped})
+        jobs = [_queue_job_row(item, group, notice_rows.get(int(item["seq"]), ()))
+                for group, item in grouped]
+        return _up(entries=entries, presets_error=listed.get("presets_error"),
+                   walked=int(listed.get("walked") or 0), jobs=jobs)
+    except Exception as exc:
+        return _failed(exc, "reading the run queue failed", entries=[], presets_error=None,
+                       walked=0, jobs=[])
+
+
+def read_queue(call: Any) -> dict[str, Any]:
+    """`GET /api/queue`: rotation entries and queued jobs from `queue list`'s data."""
+    with call.busy("read"):
+        return gather_queue()
+
+
+def queue_job_detail(job_id: str | None = None, *, seq: int | None = None) -> dict[str, Any]:
+    """One queued job's detail: settings, brief text, runs, hand-offs and
+    events, from `queue.show`'s data."""
+    try:
+        shown = queue.show(job_id, seq=seq).data
+    except queue.QueueRefused as exc:
+        return _up(item=None, refused={"code": exc.code, "row": None,
+                                       "problem": exc.problem, "hint": exc.hint})
+    except Exception as exc:
+        return _failed(exc, "reading the queued job failed", item=None, refused=None)
+    raw = shown["job"]
+    is_command = raw.get("harness") == "command"
+    settings_map = raw.get("settings") if isinstance(raw.get("settings"), Mapping) else {}
+    raw_argv = settings_map.get("argv") if is_command else None
+    argv = ([str(w) for w in raw_argv] if isinstance(raw_argv, list) else None)
+    rank = settings_map.get(queue_store.FIRST_RANK)
+    first_rank = rank if isinstance(rank, int) and not isinstance(rank, bool) else None
+    pos = shown.get("position")
+    runs = []
+    for run in shown.get("run_details") or ():
+        n_val = run.get("n")
+        bound_s = run.get("bound_s")
+        runs.append({
+            "n": n_val if isinstance(n_val, int) and not isinstance(n_val, bool) else None,
+            "request_id": run.get("request_id"),
+            "session_id": run.get("session_id"),
+            "entry": run.get("entry"),
+            "harness": run.get("harness"),
+            "model": run.get("model"),
+            "target": run.get("target"),
+            "bound_s": bound_s if isinstance(bound_s, int) and not isinstance(bound_s, bool) else None,
+            "bound_from": run.get("bound_from"),
+            "ends_by": run.get("ends_by"),
+            "bound_words": run.get("bound_words"),
+            "outcome": run.get("outcome"),
+            "end_reason": run.get("end_reason"),
+            "exit_status": run.get("exit_status"),
+            "ended_by_hand": bool(run.get("ended_by_hand", False)),
+            "run_log": run.get("run_log"),
+            "handoff_path": run.get("handoff_path"),
+            "handoff_first_line": run.get("handoff_first_line"),
+            "handoff_note": run.get("handoff_note"),
+        })
+    events = [{
+        "id": int(event["id"]),
+        "at": str(event["at"]),
+        "kind": str(event["kind"]),
+        "line": str(event.get("line") or ""),
+        "detail": json.dumps(event.get("detail") or {}, sort_keys=True),
+    } for event in shown.get("events") or ()]
+    item = {
+        "seq": int(raw["seq"]),
+        "job_id": str(raw["job_id"]),
+        "state": str(raw["state"]),
+        "reason": shown.get("reason"),
+        "work": str(raw["work"]),
+        "harness": "command" if is_command else str(raw["harness"]),
+        "harnesses": _queue_harnesses(raw),
+        "chain": str(raw["chain"]),
+        "notify": str(raw["notify"]) if raw.get("notify") is not None else None,
+        "cwd": str(raw["cwd"]),
+        "actor": str(raw["actor"]),
+        "entry": str(raw["entry"]) if raw.get("entry") is not None else None,
+        "created_at": str(raw["created_at"]),
+        "updated_at": str(raw["updated_at"]),
+        "ended_at": str(raw["ended_at"]) if raw.get("ended_at") is not None else None,
+        "position": pos if isinstance(pos, int) and not isinstance(pos, bool) else None,
+        "walked": int(shown.get("walked") or 0),
+        "moved_first": bool(shown.get("moved_first", False)),
+        "first_rank": first_rank,
+        "wall_clock_note": str(shown.get("wall_clock_note") or ""),
+        "argv": argv,
+        "settings": [{"name": str(s["name"]), "value": str(s["value"])}
+                     for s in shown.get("shown_settings") or ()],
+        "brief": None if is_command else str(raw.get("brief") or ""),
+        "runs": runs,
+        "events": events,
+    }
+    return _up(item=item, refused=None)
+
+
+def read_queue_job(call: Any) -> dict[str, Any]:
+    """`GET /api/queue-job`: one queued job's settings, brief, runs, hand-offs and events."""
+    with call.busy("read"):
+        return queue_job_detail(call.query.get("job_id"), seq=call.query.get("seq"))
+
+
+async def _notify_changed() -> None:
+    """Refresh active stream topics on the current event loop after a queue mutation."""
+    if _current is not None and _current.loop is asyncio.get_running_loop():
+        await _current.on_changed()
+
+
+def _queue_refusal(exc: queue.QueueRefused) -> dict[str, Any]:
+    return {"code": exc.code, "row": None, "problem": exc.problem, "hint": exc.hint}
+
+
+async def hold_queue_job(call: Any) -> dict[str, Any]:
+    """`POST /api/queue-hold`: hold a waiting or continuing job by hand."""
+    job_id = str(call.body["job_id"])
+    reason = call.body.get("reason")
+    with call.busy("queue-hold"):
+        try:
+            said = await aio.offload(
+                lambda: queue.hold(job_id, reason=reason if reason else None))
+        except queue.QueueRefused as exc:
+            return {"refused": _queue_refusal(exc), "lines": []}
+        except Exception as exc:
+            return {"refused": _unexpected(exc, "holding a queued job failed"), "lines": []}
+    await _notify_changed()
+    return {"refused": None, "lines": list(said.lines)}
+
+
+async def release_queue_job(call: Any) -> dict[str, Any]:
+    """`POST /api/queue-release`: let a held job return to its waiting group."""
+    job_id = str(call.body["job_id"])
+    with call.busy("queue-release"):
+        try:
+            said = await aio.offload(lambda: queue.release(job_id))
+        except queue.QueueRefused as exc:
+            return {"refused": _queue_refusal(exc), "lines": []}
+        except Exception as exc:
+            return {"refused": _unexpected(exc, "releasing a queued job failed"), "lines": []}
+    await _notify_changed()
+    return {"refused": None, "lines": list(said.lines)}
+
+
+async def remove_queue_job(call: Any) -> dict[str, Any]:
+    """`POST /api/queue-remove`: take a waiting, continuing or held job out."""
+    job_id = str(call.body["job_id"])
+    with call.busy("queue-remove"):
+        try:
+            said = await aio.offload(lambda: queue.remove(job_id, end=False))
+        except queue.QueueRefused as exc:
+            return {"refused": _queue_refusal(exc), "lines": []}
+        except Exception as exc:
+            return {"refused": _unexpected(exc, "removing a queued job failed"), "lines": []}
+    await _notify_changed()
+    return {"refused": None, "lines": list(said.lines)}
+
+
+async def tick_queue(call: Any) -> dict[str, Any]:
+    """`POST /api/queue-tick`: run one queue tick now, asking every eligible entry afresh."""
+    with call.busy("queue-tick"):
+        try:
+            done = await aio.offload(tick.tick)
+        except Exception as exc:
+            return {"refused": _unexpected(exc, "running a queue tick failed"),
+                    "outcome": "error", "enabled": None, "lines": []}
+    await _notify_changed()
+    enabled = done.data.get("enabled")
+    return {"refused": None, "outcome": str(done.data.get("outcome") or "ticked"),
+            "enabled": enabled if isinstance(enabled, bool) else None,
+            "lines": list(done.lines)}
 
 
 def running_entry(found: api.Running) -> dict[str, Any]:
@@ -1098,29 +1764,33 @@ def gather_running(joined: Mapping[str, Mapping[str, Any]] | None = None) -> dic
 
 class _Version:
     """The store's data version, read on one connection kept open: SQLite moves it each
-    time another connection commits. Read from the poller's worker thread, one read at a
+    time another connection commits, plus `tick.queue_stamps()` for the queue's room
+    answers and rotation presets. Read from the poller's worker thread, one read at a
     time."""
 
     def __init__(self) -> None:
         self.conn: sqlite3.Connection | None = None
         self.opened = 0
 
-    def read(self) -> tuple[int, int] | None:
-        """`(which connection, its data version)`, or None while the store doesn't exist
-        or can't be read. A connection opened again counts as a move, since the version
-        is a count kept per connection."""
+    def read(self) -> tuple[tuple[int, int] | None, tuple[int, int] | None,
+                            tuple[int, int] | None]:
+        """`(db version, queue-room stamp, presets stamp)`, each None while its file
+        doesn't exist or can't be read. A connection opened again counts as a move, since
+        the version is a count kept per connection."""
+        db_part: tuple[int, int] | None = None
         try:
             if self.conn is None:
                 self.conn = core_store.connect(store.path(), create=False, timeout_s=1.0,
                                                check_same_thread=False)
                 self.opened += 1
-            return self.opened, self.conn.execute("PRAGMA data_version").fetchone()[0]
+            db_part = (self.opened, self.conn.execute("PRAGMA data_version").fetchone()[0])
         except Exception as exc:
             if not isinstance(exc, core_store.StoreError) or isinstance(
                     exc, core_store.StoreTooNew):
                 _log_once(exc, "reading the launch log's data version failed")
             self.close()
-            return None
+        room_part, presets_part = tick.queue_stamps()
+        return db_part, room_part, presets_part
 
     def close(self) -> None:
         if self.conn is not None:
@@ -1130,14 +1800,13 @@ class _Version:
 
 
 class _Feed:
-    """The three topics, a Snapshot for each, the poller and the joiner, on one event loop.
+    """The topics, a Snapshot for each, the poller and the joiner, on one event loop.
 
     The joiner (`joiner.Joiner`) keeps, by request id, the facts of a running launch read
     beyond the launch log (the keys of `UNJOINED`), which `gather_running` lays over that
     launch's entry. Its task runs one pass at a time, off the poller, which never awaits
-    it: a pass when the set of running launches and their session ids changed, or when a
-    press of `Keep warm` wakes it (`wake`), else `joiner.JOIN_EVERY` seconds after the last
-    pass ended. Each pass asks the `running`
+    it: a pass when the set of running launches and their session ids changed, else
+    `joiner.JOIN_EVERY` seconds after the last pass ended. Each pass asks the `running`
     topic for a rebuild once its facts are kept; `joined_once` is set at the first."""
 
     def __init__(self, loop: asyncio.AbstractEventLoop):
@@ -1146,7 +1815,8 @@ class _Feed:
         self.joiner = joiner.Joiner()
         self.snapshots = (lb.Snapshot(gather_sessions, self.topics, "sessions"),
                           lb.Snapshot(gather_launches, self.topics, "launches"),
-                          lb.Snapshot(self.running, self.topics, "running"))
+                          lb.Snapshot(self.running, self.topics, "running"),
+                          lb.Snapshot(gather_queue, self.topics, "queue"))
         self.version = _Version()
         self.joined_once = asyncio.Event()
         self._wake = asyncio.Event()
@@ -1303,7 +1973,7 @@ def ticket(body: Mapping[str, Any], request_id: str,
     wait = int(settings.current()["page.launch_wait_s"])
     expires = int(time.time() if now is None else now) + wait
     at = store.stamp(datetime.fromtimestamp(expires, timezone.utc))
-    return f"{request_id}.{expires}.{_signed(body, request_id, expires)}", at
+    return f"{request_id}.{expires}.{_signed(body, request_id, expires)}", at  # noqa: MX7 -- a signed token
 
 
 def verify(body: Mapping[str, Any],
@@ -1392,7 +2062,7 @@ def tokens(values: Mapping[str, Any], harness: str,
 #: The rows that exclude each other: the place rows, and each text's two spellings. The
 #: resolver takes one place, and one spelling of a text, from the latest layer that names
 #: one.
-_GROUPS = (("cwd", "project", "scratch"), *presets.TWO_SPELLINGS)
+_GROUPS = (presets.PLACE_ROWS, *presets.TWO_SPELLINGS)
 
 
 def _both(name: str) -> catalog.BadValue:
@@ -1452,6 +2122,9 @@ def launch_request(body: Mapping[str, Any], request_id: str):
     if harness not in catalog.HARNESSES:
         raise catalog.BadValue("harness", f"harness cannot be {harness!r}",
                                f"set it to one of {', '.join(catalog.HARNESSES)}")
+    fence.refuse_page_request(harness, seat=seat, project_preset=project_preset,
+                              values=values, left_out=asked_out,
+                              filled=body.get("filled") or ())
     # A row's empty state is a leave-out, however the form spells it.
     for name, value in list(values.items()):
         row = catalog.row(harness, name)
@@ -1481,7 +2154,8 @@ def launch_request(body: Mapping[str, Any], request_id: str):
     named = {*found.defaults, *(preset.values if preset is not None else ())}
     left_out = tuple(
         name for name in asked_out
-        if (name in named if name not in offered
+        if name.startswith(children.LEAVE_OUT_PREFIX)
+        or (name in named if name not in offered
             else laid.sources[name] in (presets.DEFAULTS, presets.PRESET)
             and catalog.is_set(layered[name])))
 
@@ -1515,7 +2189,7 @@ GIVEN = (presets.TYPED, api.LAST)
 #: The rows that say where a launch runs, which a launch made again never takes from the
 #: earlier one.
 _WHERE_IT_RAN = ("target", "slot")
-_PLACE_ROWS = ("cwd", "project", "scratch")
+_PLACE_ROWS = presets.PLACE_ROWS
 _BRIEF_ROWS = ("brief", "brief_file")
 
 
@@ -1884,7 +2558,8 @@ def _previewed(**answer: Any) -> dict[str, Any]:
     empty = {"refused": [], "harness": None, "mode": None, "target": None,
              "identity": None, "scope": None, "identity_filled": False, "argv": [],
              "stamps": [], "first_turn": None, "not_applied": [], "warnings": [],
-             "left_out": [], "command": None, "request_id": None, "ticket": None, "expires_at": None}
+             "left_out": [], "removes": [], "children": [], "command": None,
+             "request_id": None, "ticket": None, "expires_at": None}
     return {**empty, **answer}
 
 
@@ -1945,6 +2620,20 @@ def _previewing(body: Mapping[str, Any], request_id: str):
     return request, words, resolved, composition, checked, identity_filled
 
 
+def _preview_child(child: children.Child) -> dict[str, Any]:
+    """One resolved child in the fixed response shape the page renders."""
+    settings = child.settings
+    report = settings.get("report") if isinstance(settings.get("report"), Mapping) else {}
+    rows = settings.get("rows") if isinstance(settings.get("rows"), Mapping) else {}
+    overrides = [{"name": name, "value": catalog.toml_literal(value)}
+                 for name, value in rows.items()]
+    return {"preset": child.preset, "origin": child.origin, "name": child.name,
+            "start": str(settings["start"]), "route": str(settings["route"]),
+            "target": [str(value) for value in settings["target"]],
+            "lifetime": str(settings["lifetime"]),
+            "report_to": str(report.get("to") or "none"), "overrides": overrides}
+
+
 def _refusals(checked: list[dict[str, Any]], composition: Any) -> list[dict[str, Any]]:
     """`checked`, then the PATH's refusal of a launch that is not in a terminal, each
     once."""
@@ -1980,8 +2669,10 @@ def previewed(body: Mapping[str, Any]) -> dict[str, Any]:
         target=composition.target, identity=bound, scope=scope,
         identity_filled=identity_filled, argv=list(composition.argv),
         stamps=[{"name": str(k), "value": str(v)} for k, v in composition.env.items()],
+        children=[_preview_child(child) for child in resolved.children],
         first_turn=composition.first, not_applied=list(composition.not_applied),
         warnings=list(composition.warnings), left_out=list(request.left_out),
+        removes=list(composition.unset_env),
         command=_command(words) if terminal else None,
         request_id=None if issued is None else request_id, ticket=issued,
         expires_at=expires_at)
@@ -2044,6 +2735,8 @@ def recents(query: Mapping[str, Any]) -> dict[str, Any]:
     listed: list[dict[str, Any]] = []
     asked: list[dict[str, Any]] = []
     for row in found:
+        if fence.person_only(row.harness):
+            continue
         handed = request_of(row, available)
         if handed in asked:
             continue
@@ -2092,6 +2785,8 @@ def recent(query: Mapping[str, Any]) -> dict[str, Any]:
     if row is None or not made_again(row, first.actor()):
         return _not_again({"code": "no-recent", "row": None,
                            "problem": NO_RECENT.format(request_id), "hint": NO_RECENT_HINT})
+    if fence.person_only(row.harness):
+        return _not_again(_refusal(fence.PersonOnly(row.harness)))
     available = _available()
     handed = request_of(row, available)
     values = {**handed["values"], "target": query["target"]}
@@ -2191,7 +2886,8 @@ def launched(body: Mapping[str, Any]) -> Any:
         "act": "launch", "request_id": request_id, "seat": request.seat,
         "project_preset": request.project_preset, "typed": dict(request.typed),
         "extra": list(request.extra), "left_out": list(request.left_out),
-        "filled": list(request.filled), "off_posture": request.off_posture})
+        "filled": list(request.filled), "off_posture": request.off_posture,
+        "via": "page"})
 
 
 def _run_job(request_id: str, data: Mapping[str, Any], used: str = USED) -> Any:
@@ -2305,219 +3001,112 @@ def resume(call: Any) -> Any:
                     "command": None}
 
 
-# -- /api/keep-warm -------------------------------------------------------------------------
-
-#: The hint of an `unreadable` refusal.
-TRY_AGAIN = "try again"
-
-_pressing = threading.Lock()
-
-
-def _no(code: str, problem: str, hint: str = "") -> dict[str, Any]:
-    return {"refused": {"code": code, "row": None, "problem": problem, "hint": hint}}
-
-
-def press(request_id: str) -> dict[str, Any]:
-    """What `/api/keep-warm` answers for the launch `request_id`: `{"refused": None}` when
-    the session is covered after the press (by this press, or already), else the refusal
-    of the first step that does not pass. One press at a time, so a second press sees the
-    first's cover."""
-    deadline = time.monotonic() + joiner.JOIN_BUDGET_S
-    with _pressing, _store() as conn:
-        row = None if conn is None else store.get(conn, request_id)
-        if row is None:
-            return _no("not-launched", f"no launch has the request id {request_id}")
-        known = store.session_ids(conn, request_id)
-        sid = known[-1][0] if known else row.session_id
-        if sid is None:
-            return _no("no-session", f"launch {request_id} has no session id yet")
-        turns = first.turns_api(quiet=True)
-        try:
-            found = target.find(sid, conn=conn, turns=turns, slot=False)
-        except catalog.Refused as exc:
-            return {"refused": _refused(exc)}
-        try:
-            if not found.live or found.session is None:
-                return _no("not-live", f"the session of launch {request_id} is not live")
-            reads = waits.Reads(deadline=deadline, comms=joiner.comms_api(), turns=turns)
-            answer = _cover(conn, found, found.session_id or sid, reads)
-        finally:
-            found.close()
-    return answer or {"refused": None}
-
-
-def _cover(conn: sqlite3.Connection, found: target.Target, sid: str,
-           reads: waits.Reads) -> dict[str, Any] | None:
-    """Read the launch as a join pass does, through `reads`, then cover it and wake the
-    joiner: None when it is covered (written now, or already), else the refusal."""
-    row, session = found.row, found.session
-    cache = joiner.cache_api()
-    try:
-        now = time.time()
-        clock = None if cache is None else reads.call(
-            recycle.cache_read, cache, row, sid, dict(os.environ), now=now)
-        facts = reads.call(session.facts)
-        closed = getattr(facts, "turn_open", None) is False
-        listed, joined, live_agents, held = None, None, (), ()
-        if closed:
-            try:
-                listed = reads.call(session.agents)
-            except waits.Late:
-                raise
-            except Exception:  # noqa: BLE001  (an unread list counts no subagent)
-                listed = None
-        current = reads.call(settings.current)
-        records = () if cache is None else reads.call(cache.clock_records)
-        tick_s = None if cache is None else reads.call(joiner.cache_tick_s)
-        if closed:
-            now_sid = getattr(facts, "session_id", None) or sid
-            nudges = reads.call(keepwarm.run_of_nudges, conn, row.request_id, now_sid,
-                                getattr(facts, "turn_number", None))
-            signal = reads.call(keepwarm.signal_now, conn, row, listed, nudges,
-                                sid=now_sid, pressed=True)
-            live_agents, held = signal.agents, signal.holds
-            # The join is the last read, so one the deadline cuts short keeps what it
-            # found. It is made where the ask would make it (`keepwarm.joins`).
-            has_room = keepwarm.subagent_room(conn, row, now_sid, nudges, current)
-            if reads.comms is not None and keepwarm.joins(signal, has_room=has_room):
-                joined = waits.directed(reads, sid)
-    except waits.Late:
-        return _no("unreadable", "the session was not read within "
-                                 f"{joiner.JOIN_BUDGET_S:g} s", TRY_AGAIN)
-    except Exception as exc:
-        _log_once(exc, "reading a session for keep-warm failed")
-        return _no("unreadable", f"the session could not be read ({type(exc).__name__})",
-                   TRY_AGAIN)
-    if cache is not None and tick_s is None:
-        return _no("unreadable", "cache's watcher tick could not be read", TRY_AGAIN)
-    readings = (conn, row, sid, clock, facts, listed, current, records)
-    options = {"gone": joiner.proc_gone, "now": now, "tick_s": tick_s, "directed": joined}
-    if keepwarm.would_nudge(*readings, **options):
-        return None
-    got = keepwarm.reading(*readings, **options, pressed=True)
-    names = joined.names if joined is not None else ()
-    refused = _press_refused(conn, row, sid, got, clock, facts, listed, joined, tick_s,
-                             current, at_work=bool(live_agents or names or held))
-    if refused is not None:
-        return refused
-    fact = ({"kind": "subagents", "count": len(live_agents)} if live_agents
-            else {"kind": "agents", "count": len(names)} if names
-            else {"kind": "holds", "count": len(held)})
-    keepwarm.cover_on(conn, row, getattr(facts, "session_id", None) or sid,
-                      turn_number=getattr(facts, "turn_number", None), waits=fact)
-    feed = _current
-    if feed is not None:
-        feed.wake()
-    return None
-
-
-def _press_refused(conn: sqlite3.Connection, row: store.LaunchRow, sid: str,
-                   got: keepwarm.Reading, clock: Any, facts: Any, listed: Any | None,
-                   joined: waits.Directed | None, tick_s: float | None,
-                   current: Mapping[str, Any], *, at_work: bool) -> dict[str, Any] | None:
-    """The refusal of the first step a press does not pass, in the order of the ask's
-    steps (`got`, the reading with `pressed`), or None when every one passes. `current`
-    is the launcher's settings."""
-    step = got.step
-    if step == 2:
-        return _no("run-open", f"a run is open on launch {row.request_id}",
-                   "another act is running on this session")
-    if step == 3:
-        return _no("no-timer", "cache's watcher does not ask keep-warm about this session",
-                   "moxi doctor's row keep-warm.timer says why and what cures it; cache "
-                   "does not time a Codex or a headless session")
-    kind = getattr(clock, "kind", None)
-    if kind != "warm":
-        return _no("cold", f"the session's cache is {kind or 'unknown'}",
-                   "nothing is sent to a session whose cache is cold")
-    ttl, age = getattr(clock, "ttl_s", None), getattr(clock, "age_s", None)
-    if step == 4:
-        margin = keepwarm.ASK_EVERY_S + (tick_s or 0.0)
-        if not isinstance(ttl, (int, float)) or ttl <= keepwarm.SHUT_S + margin:
-            return _no("no-window", "the session's cache lifetime leaves no ask certain "
-                                    "before it goes cold")
-        aged = (f"the session's cache is {age:.0f} s old, of a lifetime of {ttl:.0f} s"
-                if isinstance(age, (int, float)) else "the session's cache has no age")
-        return _no("too-late", aged, "the cold time is too near for a nudge to be sent")
-    if step == 5:
-        return _no("busy", "the session's own turn is open", "it is working, not waiting")
-    if not at_work:
-        unread = _unread(listed, joined)
-        if not unread:
-            return _no("not-waiting", "no subagent of the session and no agent it directs "
-                                      "is at work, and no hold is open")
-        return _no("unreadable", f"nobody was found at work, but {'; '.join(unread)}",
-                   TRY_AGAIN)
-    if step == 7:
-        key = keepwarm.CAPS[got.case]
-        try:
-            int(current[key])
-        except (KeyError, TypeError, ValueError):
-            return _no("capped", f"keep-warm's cap setting {key} could not be read, so a "
-                                 "press has no nudge to send to this session")
-        return _no("capped", "keep-warm's cap of nudges in a row leaves a press none to send "
-                             "to this session")
-    if step == 8:
-        boxed = ("there is text typed in the session's prompt box"
-                 if getattr(facts, "draft", None) is True
-                 else "the session's prompt box could not be read")
-        return _no("draft", boxed, "clear the text typed in the session")
-    if step == 9:
-        run = _last_ask(conn, row.request_id)
-        ended = "" if run is None else f" {run.outcome}, {run.word}"
-        return _no("ask-failed", f"keep-warm's last ask since the session's last request "
-                                 f"ended{ended}",
-                   f"a press does not change it; moxi launcher show {sid} has the run")
-    return None
-
-
-def _unread(listed: Any | None, joined: waits.Directed | None) -> list[str]:
-    """Each list a finding of nobody at work rests on that was not read whole, in words."""
-    parts = []
-    if listed is None:
-        parts.append("turns could not list its subagents")
-    elif getattr(listed, "complete", True) is False:
-        parts.append("turns' list of its subagents is incomplete")
-    if joined is not None and joined.raised:
-        parts.append("comms or turns could not be read for the agents it directs")
-    if joined is not None and joined.late:
-        parts.append("the agents it directs were not read within "
-                     f"{joiner.JOIN_BUDGET_S:g} s")
-    if joined is not None and joined.unlisted:
-        parts.append("turns could not list a directed agent's subagents")
-    return parts
-
-
-def _last_ask(conn: sqlite3.Connection, request_id: str) -> store.Run | None:
-    """The launch's newest keep-warm run but one ended `blocked` at the cap, which a press
-    passes over."""
-    for run in store.runs(conn, request_id=request_id):
-        if run.kind == keepwarm.KIND and not (run.outcome == "blocked"
-                                              and run.word == "capped"):
-            return run
-    return None
-
-
-def keep_warm(call: Any) -> dict[str, Any]:
-    """`POST /api/keep-warm`: keep-warm cover for a running launch's session, set when a
-    press would make keep-warm's next ask nudge it. Not the gateway's."""
-    with call.busy("keep-warm"):
-        try:
-            return press(call.body["request_id"])
-        except Exception as exc:
-            return {"refused": _unexpected(exc, "a keep-warm press failed")}
-
-
-__all__ = ["EVENT_CUT", "FIRST_JOIN_WAIT_S", "GIVEN", "KEY_BYTES", "KEY_FILE", "HEAD_MAX", "NOT_ON_PATH", "NO_RECENT", "NO_RECENT_HINT",
-           "NO_SLOTS", "PROJECTS", "RECENTS_MAX", "REFUSALS", "REGATHER",
-           "RESUME_USED", "STATUS", "TICK", "TOPICS", "UNEXPECTED", "UNJOINED", "UNREADABLE", "USED", "WHOSE",
-           "WITHHELD", "alive", "body_of", "canonical", "danger", "events", "field", "fields", "form", "form_rows",
-           "gather_launches", "gather_running", "gather_sessions", "handed_rows", "head", "last", "launch", "launch_request", "launch_row",
-           "launched", "launches", "launches_of", "live", "live_states", "made_again", "modes", "name_now", "on_path", "page_key",
-           "places", "preview", "previewed", "read_catalog", "remove_preset", "removed_preset",
-           "save_preset", "saved_preset", "read_form", "read_last", "read_launches",
-           "read_name", "read_places", "read_presets", "read_recent", "read_recents", "read_running", "read_runs", "read_sessions", "read_state",
-           "read_targets", "recent", "recents", "refusal", "request_of", "resumable", "resume", "resumed", "run_entry", "running_entry",
-           "TRY_AGAIN", "keep_warm", "press",
-           "session_state", "spelled", "spelled_table", "targets_now", "ticket", "tokens", "unreadable",
-           "verify", "whose"]
+__all__ = [
+    # keep-sorted start
+    "EVENT_CUT",
+    "FIRST_JOIN_WAIT_S",
+    "GIVEN",
+    "HEAD_MAX",
+    "KEY_BYTES",
+    "KEY_FILE",
+    "NOT_ON_PATH",
+    "NO_RECENT",
+    "NO_RECENT_HINT",
+    "NO_SLOTS",
+    "PROJECTS",
+    "RECENTS_MAX",
+    "REFUSALS",
+    "REGATHER",
+    "RESUME_USED",
+    "STATUS",
+    "TICK",
+    "TOPICS",
+    "UNEXPECTED",
+    "UNJOINED",
+    "UNREADABLE",
+    "USED",
+    "WHOSE",
+    "WITHHELD",
+    "alive",
+    "body_of",
+    "canonical",
+    "danger",
+    "events",
+    "field",
+    "fields",
+    "form",
+    "form_rows",
+    "gather_launches",
+    "gather_queue",
+    "gather_running",
+    "gather_sessions",
+    "handed_rows",
+    "head",
+    "hold_queue_job",
+    "last",
+    "launch",
+    "launch_request",
+    "launch_row",
+    "launched",
+    "launches",
+    "launches_of",
+    "live",
+    "live_states",
+    "made_again",
+    "modes",
+    "name_now",
+    "on_path",
+    "page_key",
+    "places",
+    "preview",
+    "previewed",
+    "queue_job_detail",
+    "read_catalog",
+    "read_form",
+    "read_last",
+    "read_launches",
+    "read_name",
+    "read_places",
+    "read_presets",
+    "read_queue",
+    "read_queue_job",
+    "read_recent",
+    "read_recents",
+    "read_running",
+    "read_runs",
+    "read_sessions",
+    "read_state",
+    "read_targets",
+    "recent",
+    "recents",
+    "refusal",
+    "release_queue_job",
+    "remove_child_preset",
+    "remove_preset",
+    "remove_queue_job",
+    "removed_child_preset",
+    "removed_preset",
+    "request_of",
+    "resumable",
+    "resume",
+    "resumed",
+    "run_entry",
+    "running_entry",
+    "save_child_attachment",
+    "save_child_preset",
+    "save_preset",
+    "saved_child_attachment",
+    "saved_child_preset",
+    "saved_preset",
+    "session_state",
+    "spelled",
+    "spelled_table",
+    "targets_now",
+    "tick_queue",
+    "ticket",
+    "tokens",
+    "unreadable",
+    "verify",
+    "whose",
+    # keep-sorted end
+]

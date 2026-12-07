@@ -1,7 +1,32 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## Unreleased
 
+- `bump` sets each released package's floors on the other packages it requires to the
+  versions the run leaves in the tree, keeping ceilings; an extra's floor rises only when
+  that package is in the run or released. It refuses a run that leaves out a package its
+  `dependencies` need, directly or through others, with unreleased changes (no release tag
+  at its version, a line under `## Unreleased`, or a file changed since its tag), and
+  prints the command that takes them along; and a floor to set on a requirement written
+  with a clause other than `>=` and `<`.
+- `bump` takes the release version from the CHANGELOG: a version its newest dated
+  heading names is raised by `--part`, and an undated one is released as it stands
+  unless the raise is higher. It refuses a version below the newest dated one, a package
+  the gate's check 4 would refuse, an empty `## Unreleased` section and a cycle in the
+  run's `dependencies`, says when a dated version has no release tag here, and prints
+  the order to tag the run in. It keeps the files' line endings.
+- `tags` holds the readers a release and `moxi-dev check` share: `read_changelog`
+  (the `## Unreleased` headings, the section under the first, the version headings
+  above the newest dated one, and that dated heading), `requirement_floor` (a
+  requirement's floor, and whether it has a clause other than `>=` and `<`),
+  `release_commit` (the commit of a member's local release tag at a version) and
+  `why_not_ready`, which the gate's check 4 now calls.
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
+- The content and push pieces and `scan --from` read what they judge through repo's
+  shared reader, `read_added`: a commit's or the index's added lines and new path names,
+  and a commit's headers and message. They judge, mask, allow and refuse as before. A
+  failed read is worded as before, naming the git command that failed. `content`'s
+  `FileChange` and `parse_patch` are repo's, and its `DIFF_FLAGS` is gone.
 The first version.
 
 - The public flag in a repo's git config, and `moxi publishing enable`, `disable` and
@@ -35,7 +60,18 @@ The first version.
   test fence its conftest loads is there.
 - `moxi publishing workflows write`: the public scan and release workflow files. The
   release workflow's upload job runs only pinned actions, never the repo's code; a
-  verify job before it runs the gate with the build's files.
+  verify job before it runs the gate with the build's files. A workflow file whose lines
+  end CRLF (a Windows checkout with `core.autocrlf`) reads as its template, in `workflows
+  write` and in the doctor, so it is not rewritten or warned on.
+- On Windows the doctor's push-log row judges the log's folder by a write
+  (`moxi.files.writable`): `os.access` there reads no access list, so a folder closed
+  to the account read as writable. Needs moxi 0.1.11.
+- The push piece shows no remote URL's secret in git's own words either: a git message
+  it relays has the push URL's userinfo taken out wherever it stands when it holds a
+  password or is an http(s) URL's token (Git for Windows names a file URL with a host as
+  a local path, `//user:token@host/...`), and any scheme-and-userinfo prefix in it
+  cleaned as a shown URL is, on every system. A bare login name such as ssh's `git` is
+  left in the line, which taking out every `git` garbled.
 - `moxi publishing github show` and `github apply`: the rulesets, secret scanning and
   `pypi` environment a public repo expects of GitHub, read with `gh` and printed field
   by field, or written. `moxi-main` requires the root `pyproject.toml`'s `check-job`
@@ -148,3 +184,7 @@ The first version.
   nothing, a CHANGELOG with more than one `## Unreleased` heading, naming their lines,
   and the tag gate's check 2 refuses one with a second heading for the release's
   version, since the notes would carry only the first.
+- The `session-link` rule also refuses the session and share URLs of the other
+  harnesses: a Codex cloud task, a Grok share (on `grok.com` or a host under it, Grok's
+  web app among them) and an OpenCode share. A host's other pages still pass. Muse has
+  no such URL.

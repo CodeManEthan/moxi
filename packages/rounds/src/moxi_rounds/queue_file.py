@@ -13,18 +13,36 @@ The kinds:
   `urgent` or not, by `by`.
 - `left`: a member left (`reason`: "by hand", "moved", or the gate that failed), by
   `by`.
-- `batch`: a candidate was built (`state` "built", with its `id`, `n`, `main` (`M`),
-  `branch` and `members`, and `source`, `[batch id, index]`, when it is one of the
-  groups an ended batch named) or ended (`state` "ended", with why, and `regroups`, the
+- `urgent`: a member waiting at `tip` was made urgent, by `by`, after it joined: it is
+  taken from then on as if it had joined urgent.
+- `batch`: a candidate was built (`state` "built", with its `id`, `n`, `main` (`B`),
+  `branch` and `members`, `on`, the batch below it when stacked, and `source`,
+  `[batch id, index]`, when it is one of the groups an ended batch named) or ended
+  (`state` "ended", with why, and `regroups`, the
   groups of its members, each a list of `[round, stage, tip]`, to be built as batches of
   their own: the halves of a split, or a half rebuilt without a member or on a moved
   target).
 - `run`: what the lander read of a batch's CI run or did to it, or, with `head` and no
   batch, of the target's full run at `head`: a read, a rerun, `ci.local` there, a push
   of the head to the target's `ci` ref, and giving the head up after two pushes showed
-  no run.
-- `landed`, `ejected`: a member's end in a batch, with its `landing` or `reason`.
-- `waiting`: the lander waits on something outside the queue (`reason`).
+  no run. A batch's run may also be a `carry`: one attempt to land the batch on a moved
+  target, with `onto`, `base`, `commit` (the merge), `carried`, `why` when it was not,
+  main's `paths`, the `shared` and `meeting` paths, `ignored` (`batch` and `main`, the
+  paths of each side that left the count as bookkeeping or a checked lockfile),
+  `rebuilt` (the generated paths the merge rebuilt, by `<round> <stage>`) and `check`,
+  the check of the merge: its `kind` (`scoped`, `local` or `none`), `same_tree` (the
+  green commit whose tree the merge's is, or None), and for a run its `argv`,
+  `exit_code`, `ended`, `duration_s`, `output` and the check lock's place. A
+  `carry wait` is a carry whose check the machine ended (the check line was not free in
+  time, memory, the time limit, a signal or exit 75), so the next pass carries the
+  batch again: `onto`, `commit`, `reason` and `check`. A `reach` run, and a carry's
+  `reach` and flat `ci.local` fields, are found only in records from before the carry
+  took its check from the scoped check; they are read as before.
+- `landed`, `ejected`: a member's end in a batch, with its `landing` or `reason`. A
+  carried landing names `carried`: the head it was carried onto, the merge, and the
+  candidate whose run was read.
+- `waiting`: the lander waits on something outside the queue (`reason`), with `on`
+  when a red stacked batch waits on its lower batch.
 - `paused`, `resumed`: the queue stopped taking members that are not urgent, with its
   `reason`, and started again.
 - `red`, `green`: a full run on the target at `head` as the lander read it, with its
@@ -32,10 +50,24 @@ The kinds:
   landed), the landings it `covers` and, for red, its `failures` and its red
   spell: the head the spell started at (`since`), main's `owner` and the build that
   makes it the owner (`owning`), and `starts` on the run that starts the spell.
+- `flaky`: one test a focused retest excused as flaky at main, with its repo-wide key,
+  batch, main head, candidate and rolling seven-day count; `listed` marks the excuse
+  that put it on the flake list.
 - `told`: a message the lander sent or could not send, with what comms reported.
 
-Several batches run at once only while a red batch is split (`running_batches`); a
-group an ended batch named and no batch has been built from yet is `regrouped`.
+Several batches run at once while candidates stack, or while a red batch is split
+(`running_batches`); a group an ended batch named and no batch has been built from yet
+is `regrouped`.
+
+**Trees** (`Queue.trees`). A batch's parent is the batch its `source` names, or, for a
+stacked batch, the batch its `on` names; its root is the first batch up that chain with
+neither. A root's tree is the root and every batch whose root it is. A batch belongs to
+a hunt when a batch of its root's tree ended `halved` (`HALVED`); a hunt is such a tree
+with a batch running. A batch built `beside` (`Batch.beside`) is an ordinary batch the
+lander built while a hunt ran, and a tree whose root is one is a beside tree. The
+landing order puts every batch of a tree whose root is not a beside batch first, in
+batch-number order, then each beside tree by its root's number; with no beside batch it
+is batch-number order.
 
 **A member** is a build's newest `join` and what came after it. It is waiting until it
 leaves, lands or is ejected; while a batch that names it has been built and not ended,
@@ -57,7 +89,7 @@ from pathlib import Path
 
 from moxi import files
 
-from . import log, paths
+from . import log, paths, write
 
 #: The folder, in rounds' state directory, of each repo's queue folder.
 QUEUE_DIR = "queue"
@@ -70,30 +102,53 @@ BATCH = "batch"
 RUN = "run"
 LANDED = "landed"
 EJECTED = "ejected"
+FLAKY = "flaky"
 WAITING = "waiting"
 PAUSED = "paused"
 RESUMED = "resumed"
 RED = "red"
 GREEN = "green"
 TOLD = "told"
+HOLD = "hold"
+RELEASED = "released"
+URGENT = "urgent"
 #: Every kind of event the file holds.
-KINDS = (JOIN, LEFT, BATCH, RUN, LANDED, EJECTED, WAITING, PAUSED, RESUMED, RED, GREEN,
-         TOLD)
+KINDS = (
+    BATCH,
+    EJECTED,
+    FLAKY,
+    GREEN,
+    HOLD,
+    JOIN,
+    LANDED,
+    LEFT,
+    PAUSED,
+    RED,
+    RELEASED,
+    RESUMED,
+    RUN,
+    TOLD,
+    URGENT,
+    WAITING,
+)
 
 #: A batch's states: built and not yet ended, or ended.
 BUILT = "built"
 ENDED = "ended"
+#: Why a red batch ended split in two halves: its tree is a hunt while a batch of it runs.
+HALVED = "halved"
 
 #: A member's states.
 QUEUED = "queued"
 IN_BATCH = "in batch"
+HELD = "held"
 #: The reasons a member leaves that are not a gate: `finish --leave`, and a branch that
 #: moved after the member joined.
 BY_HAND = "by hand"
 MOVED = "moved"
 #: The kind of a `run` event that records a read of CI.
 READ_KIND = "read"
-#: The start of a candidate's local branch name, `queue-<M12>-<n>`.
+#: The start of a candidate's local branch name, `queue-<B12>-<n>`.
 BRANCH_PREFIX = "queue-"
 
 
@@ -110,7 +165,8 @@ def queue_file(repo: str, env=None) -> Path:
 class Member:
     """One build in the queue, from its newest `join`: the round `name`, the `stage`,
     the tip `tip` it joined at, the target's head `main` then, whether it is `urgent`,
-    who joined it (`by`), when (`joined_at`) and its join's line (`line`, from 1).
+    who joined it (`by`), when (`joined_at`) and its join's line (`line`, from 1);
+    `urgent_by`, who made it urgent after it joined (an `urgent` event).
     `state` is `QUEUED`, `IN_BATCH`, or the kind of its end (`LANDED`, `EJECTED`,
     `LEFT`); `batch` the batch it is in or ended in; `reason` why it left or was
     ejected; `blocker`, for a conflict, the member (`<round> <stage>`) or target it
@@ -130,6 +186,7 @@ class Member:
     landing: str | None = None
     blocker: str | None = None
     ended_at: str | None = None
+    urgent_by: str | None = None
 
     @property
     def key(self) -> tuple[str, str]:
@@ -137,17 +194,19 @@ class Member:
 
     @property
     def waiting(self) -> bool:
-        return self.state in (QUEUED, IN_BATCH)
+        return self.state in (QUEUED, IN_BATCH, HELD)
 
 
 @dataclass
 class Batch:
-    """One candidate: its `id` (`<M12>-<n>`), number `n`, the target's head `main` it was
-    built on, its local `branch`, its `members` as `(name, stage, tip)` in merge order,
+    """One candidate: its `id` (`<B12>-<n>`), number `n`, the base `main` it was built
+    on, its local `branch`, its `members` as `(name, stage, tip)` in merge order,
     the `candidate` commit, whether it has `ended` and why (`why`), the newest `run`
-    event about it and every one (`runs`), the group of an ended batch it was built
-    from (`source`), the groups its end named (`regroups`), and the branch it lands on
-    (`target`)."""
+    event about it (a read, a reach, a carry, or what was done to its CI) and every
+    one (`runs`), the group of an ended batch it was built
+    from (`source`), the batch below it when stacked (`on`), the groups its end named
+    (`regroups`), the branch it lands on (`target`), and whether it was built beside a
+    hunt (`beside`, false for every batch whose `built` event does not say so)."""
 
     id: str
     n: int
@@ -160,8 +219,66 @@ class Batch:
     run: dict | None = None
     runs: list[dict] = field(default_factory=list)
     source: tuple[str, int] | None = None
+    on: str | None = None
     regroups: list[tuple[tuple[str, str, str], ...]] = field(default_factory=list)
+    regroup_roles: list[str | None] = field(default_factory=list)
+    regroup_ids: list[str | None] = field(default_factory=list)
     target: str | None = None
+    role: str | None = None
+    group_id: str | None = None
+    comparison: str | None = None
+    beside: bool = False
+
+
+@dataclass(frozen=True)
+class Trees:
+    """The batches as trees, as `Queue.trees` reads them: each batch's root by id
+    (`roots`), the ids of the roots whose tree holds a batch ended `halved` (`halved`),
+    and the batches built and not ended (`running`), oldest first."""
+
+    roots: dict[str, Batch]
+    halved: frozenset[str]
+    running: tuple[Batch, ...]
+
+    def root(self, batch: Batch) -> Batch:
+        """The root of `batch`'s tree: itself when it has no parent in the file."""
+        return self.roots.get(batch.id, batch)
+
+    def hunting(self, batch: Batch) -> bool:
+        """Whether `batch` belongs to a hunt: a batch of its root's tree ended
+        `halved`. Read by root, never by its own `source` chain alone."""
+        return self.root(batch).id in self.halved
+
+    def order(self, batch: Batch) -> tuple[bool, int, int]:
+        """`batch`'s place in the landing order: every batch of a tree whose root is
+        not a beside batch first, by number, then each beside tree by its root's
+        number, its batches by number."""
+        root = self.root(batch)
+        return (root.beside, root.n if root.beside else 0, batch.n)
+
+    def landing_order(self) -> list[Batch]:
+        """The running batches in the landing order."""
+        return sorted(self.running, key=self.order)
+
+    def hunts(self) -> list[Batch]:
+        """The roots of the running hunts, each once, by number: trees that hold a
+        halving and a running batch."""
+        found = {self.root(one).id: self.root(one) for one in self.running
+                 if self.hunting(one)}
+        return sorted(found.values(), key=lambda one: one.n)
+
+    def beside_holder(self) -> Batch | None:
+        """The root of the first running tree, in the landing order, that holds no
+        halving: while one runs, no beside batch starts. None when every running batch
+        belongs to a hunt."""
+        return next((self.root(one) for one in self.landing_order()
+                     if not self.hunting(one)), None)
+
+    def beside_open(self) -> bool:
+        """Whether the running batches leave room for a beside batch: exactly one hunt
+        runs and every running batch belongs to it (so at least one runs, none belongs
+        to a tree without a halving, and fewer than two hunts run)."""
+        return self.beside_holder() is None and len(self.hunts()) == 1
 
 
 @dataclass
@@ -240,12 +357,56 @@ class Queue:
                     found.append(((batch.id, index), members))
         return found
 
+    def group_fields(self, source: tuple[str, int]) -> dict:
+        """The additive fields of an ended batch's source group."""
+        batch = self.batch(source[0])
+        if batch is None or source[1] >= len(batch.regroups):
+            return {}
+        index = source[1]
+        return {"role": batch.regroup_roles[index], "group_id": batch.regroup_ids[index]}
+
+    def held(self) -> list[Member]:
+        """The members set aside by a presence hold, in join order."""
+        return sorted((one for one in self.members.values() if one.state == HELD),
+                      key=lambda one: one.line)
+
     def main_at(self, head: str) -> dict | None:
         """The newest `red` or `green` event of the target's full run at `head`."""
         return next((one for one in reversed(self.mains) if one.get("head") == head), None)
 
     def batch(self, batch_id: str) -> Batch | None:
         return next((one for one in self.batches if one.id == batch_id), None)
+
+    def trees(self) -> Trees:
+        """The batches as trees: each one's root (parents through `source`, then `on`),
+        the roots whose tree holds a halving, and the running batches."""
+        by_id = {one.id: one for one in self.batches}
+        roots: dict[str, Batch] = {}
+
+        def root_of(batch: Batch) -> Batch:
+            chain: list[Batch] = []
+            seen: set[str] = set()
+            found = batch
+            while found.id not in roots:
+                chain.append(found)
+                seen.add(found.id)
+                parent_id = found.source[0] if found.source else found.on
+                parent = by_id.get(str(parent_id)) if parent_id is not None else None
+                if parent is None or parent.id in seen:
+                    roots[found.id] = found
+                    break
+                found = parent
+            top = roots[found.id]
+            for one in chain:
+                roots[one.id] = top
+            return top
+
+        for one in self.batches:
+            root_of(one)
+        halved = frozenset(roots[one.id].id for one in self.batches
+                           if one.ended and one.why == HALVED)
+        return Trees(roots=roots, halved=halved,
+                     running=tuple(one for one in self.batches if not one.ended))
 
 
 def read(repo: str, env=None) -> Queue:
@@ -276,6 +437,9 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
             tip=str(event.get("tip")), main=event.get("main"),
             urgent=bool(event.get("urgent")), by=event.get("by"),
             joined_at=event.get("at"), line=line)
+    elif kind == URGENT and member is not None and member.waiting \
+            and event.get("tip") == member.tip:
+        member.urgent, member.urgent_by = True, event.get("by")
     elif kind in (LEFT, LANDED, EJECTED) and member is not None \
             and event.get("tip") in (None, member.tip) and (
                 member.waiting or _landed_late(member, event)):
@@ -292,7 +456,10 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
                                     for one in event.get("members") or ()),
                       candidate=event.get("candidate"),
                       source=(tuple(event["source"]) if event.get("source") else None),
-                      target=event.get("target"))
+                      on=event.get("on"),
+                      target=event.get("target"), role=event.get("role"),
+                      group_id=event.get("group_id"), comparison=event.get("comparison"),
+                      beside=bool(event.get("beside")))
         queue.batches.append(batch)
         queue.waiting_on = None
         for name, stage, tip in batch.members:
@@ -303,12 +470,27 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
         batch = queue.batch(str(event.get("id")))
         if batch is not None:
             batch.ended, batch.why = True, event.get("why")
-            batch.regroups = [tuple((str(name), str(stage), str(tip))
-                                    for name, stage, tip in group)
-                              for group in event.get("regroups") or ()]
+            groups = event.get("groups")
+            if groups is None:
+                batch.regroups = [tuple((str(name), str(stage), str(tip))
+                                        for name, stage, tip in group)
+                                  for group in event.get("regroups") or ()]
+                batch.regroup_roles = [None] * len(batch.regroups)
+                batch.regroup_ids = [None] * len(batch.regroups)
+            else:
+                batch.regroups = [tuple((str(one.get(write.ROUND)), str(one.get("stage")),
+                                         str(one.get("tip"))) if isinstance(one, dict)
+                                        else (str(one[0]), str(one[1]), str(one[2]))
+                                        for one in group.get("members") or ())
+                                  for group in groups]
+                batch.regroup_roles = [group.get("role") for group in groups]
+                batch.regroup_ids = [group.get("id") for group in groups]
             for one in queue.members.values():
                 if one.state == IN_BATCH and one.batch == batch.id:
                     one.state = QUEUED
+            if ((queue.waiting_on or {}).get("batch") == batch.id
+                    or (queue.waiting_on or {}).get("on") == batch.id):
+                queue.waiting_on = None
     elif kind == RUN and event.get("head") and not event.get("batch"):
         queue.head_runs.append(event)
     elif kind == RUN:
@@ -329,6 +511,17 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
         queue.mains.append(event)
     elif kind == TOLD:
         queue.told.append(event)
+    elif kind == HOLD and member is not None and member.waiting:
+        member.state = HELD
+        member.batch = event.get("batch") or member.batch
+        member.reason = event.get("reason")
+    elif kind == RELEASED and member is not None and member.state in (HELD, QUEUED):
+        member.state = QUEUED
+        batch = queue.batch(str(event.get("batch")))
+        if batch is not None:
+            batch.regroups.append(((member.name, member.stage, member.tip),))
+            batch.regroup_roles.append(event.get("role"))
+            batch.regroup_ids.append(event.get("group_id"))
 
 
 def _landed_late(member: Member, event: dict) -> bool:
@@ -368,8 +561,44 @@ def append(repo: str, event: dict, env=None) -> dict:
         return add(event)
 
 
-__all__ = ["QUEUE_DIR", "QUEUE_FILE", "KINDS", "JOIN", "LEFT", "BATCH", "RUN", "LANDED",
-           "EJECTED", "WAITING", "PAUSED", "RESUMED", "RED", "GREEN", "TOLD", "BUILT",
-           "ENDED", "QUEUED", "IN_BATCH", "BY_HAND", "MOVED", "READ_KIND",
-           "BRANCH_PREFIX", "queue_dir", "queue_file", "Member", "Batch", "Queue", "read",
-           "fold", "appending", "append"]
+__all__ = [
+    "BATCH",
+    "BRANCH_PREFIX",
+    "BUILT",
+    "BY_HAND",
+    "Batch",
+    "EJECTED",
+    "ENDED",
+    "FLAKY",
+    "GREEN",
+    "HALVED",
+    "HELD",
+    "HOLD",
+    "IN_BATCH",
+    "JOIN",
+    "KINDS",
+    "LANDED",
+    "LEFT",
+    "MOVED",
+    "Member",
+    "PAUSED",
+    "QUEUE_DIR",
+    "QUEUE_FILE",
+    "QUEUED",
+    "Queue",
+    "READ_KIND",
+    "RED",
+    "RELEASED",
+    "RESUMED",
+    "RUN",
+    "TOLD",
+    "Trees",
+    "URGENT",
+    "WAITING",
+    "append",
+    "appending",
+    "fold",
+    "queue_dir",
+    "queue_file",
+    "read",
+]

@@ -22,7 +22,7 @@ MINTED = "3c1d2e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
 CLEARED = "7e8f9a0b-1c2d-4e3f-9a5b-6c7d8e9f0a1b"
 COMPACTED = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
 V1_TABLES = ("launches", "session_ids", "events", "picks")
-V1_COLUMNS = store.COLUMNS[:-3]
+V1_COLUMNS = store.COLUMNS[:-6]
 T0 = datetime(2026, 10, 30, 12, 0, tzinfo=timezone.utc)
 
 
@@ -128,11 +128,12 @@ def test_a_version_3_log_moves_to_4_with_fork_of_and_keeps_its_park_entries(
         conn.close()
 
 
-def test_a_fresh_log_is_made_at_version_7_with_fork_of_and_declaration(conn):
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 7 == len(store.STEPS)
+def test_a_fresh_log_is_made_at_version_10_with_queue_child_and_base_parts(conn):
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 10 == len(store.STEPS)
     assert conn.execute("SELECT count(*) FROM queue_jobs").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM queue_bases").fetchone()[0] == 0
     columns = [r[1] for r in conn.execute("PRAGMA table_info(launches)")]
-    assert columns[-2:] == ["fork_of", "declaration"]
+    assert columns[-5:] == ["fork_of", "declaration", "child_of", "child", "lifetime"]
     assert conn.execute("SELECT count(*) FROM park_entries").fetchone()[0] == 0
     launch(conn, "r1")
     launch(conn, "r2", fork_of="r1-0000-4000-8000-000000000000")
@@ -568,9 +569,108 @@ def test_no_launcher_code_reads_or_writes_pending_compacts_but_prune():
     assert text.count("FROM pending_compacts") == body.count("FROM pending_compacts") == 2
 
 
-def test_the_schema_stays_at_version_7(conn):
-    assert len(store.STEPS) == 7
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
+def test_a_version_6_log_moves_to_10_with_no_child_launch(tmp_path, monkeypatch):
+    db = version_1(tmp_path / "launcher.db")
+    with monkeypatch.context() as patched:
+        patched.setattr(store, "STEPS", store.STEPS[:6])
+        conn = store.connect(db)
+        try:
+            before = snapshot(conn)
+        finally:
+            conn.close()
+    conn = store.connect(db)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert snapshot(conn) == before
+        assert set(conn.execute("SELECT child_of, child, lifetime FROM launches")) \
+            == {(None, None, None)}
+        launch(conn, "r9", child_of="parent-s", child="sub", lifetime="until-report")
+        launch(conn, "r10", child_of="other-s", child="sub")
+        assert [r.request_id for r in store.children_of(conn, ["parent-s", "nope"])] \
+            == ["r9"]
+        assert store.children_of(conn, ["parent-s"], child="else") == []
+        assert store.children_of(conn, []) == []
+        assert store.get(conn, "r9").lifetime == "until-report"
+    finally:
+        conn.close()
+
+
+def test_a_version_7_log_moves_to_10_with_child_columns_and_rows_kept(
+        tmp_path, monkeypatch):
+    db = version_1(tmp_path / "launcher.db")
+    with monkeypatch.context() as patched:
+        patched.setattr(store, "STEPS", store.STEPS[:7])
+        conn = store.connect(db)
+        try:
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
+            columns = [r[1] for r in conn.execute("PRAGMA table_info(launches)")]
+            assert "child_of" not in columns
+            assert "child" not in columns
+            assert "lifetime" not in columns
+            conn.execute(
+                "INSERT INTO queue_jobs (job_id, created_at, actor, work, harness, chain,"
+                " cwd, state, brief, settings_json, runs_json, updated_at)"
+                " VALUES ('job-7', ?, 'someone', 'work', 'claude', 'chain', '/work',"
+                " 'waiting', 'brief', '{}', '[]', ?)", (at(), at()))
+            before = snapshot(conn)
+        finally:
+            conn.close()
+    conn = store.connect(db)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10 == len(store.STEPS)
+        assert snapshot(conn) == before
+        assert conn.execute("SELECT job_id, state FROM queue_jobs").fetchall() == [
+            ("job-7", "waiting")]
+        assert set(conn.execute("SELECT child_of, child, lifetime FROM launches")) \
+            == {(None, None, None)}
+        assert conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'index' "
+                            "AND name = 'launches_child_of'").fetchone() is not None
+        launch(conn, "r9", child_of="parent-s", child="sub", lifetime="until-report")
+        assert [r.request_id for r in store.children_of(conn, ["parent-s"])] == ["r9"]
+        assert store.get(conn, "r9").lifetime == "until-report"
+    finally:
+        conn.close()
+
+
+def test_a_version_9_log_moves_to_10_keeping_every_build_and_its_ids(
+        tmp_path, monkeypatch):
+    db = version_1(tmp_path / "launcher.db")
+    base = ("INSERT INTO queue_bases (entry, work, common_dir, generation, oid, "
+            "inputs_digest, rows_digest, cause, state, job_id, started_at) "
+            "VALUES ('c1', 'check', '/repo/.git', 'g', 'o', 'i', 'r', 'first', ?, ?, ?)")
+    with monkeypatch.context() as patched:
+        patched.setattr(store, "STEPS", store.STEPS[:9])
+        conn = store.connect(db)
+        try:
+            for n, state in enumerate(("ready", "failed", "building")):
+                conn.execute(base, (state, f"b{n}", at(n)))
+            conn.execute("DELETE FROM queue_bases WHERE job_id = 'b2'")
+            with pytest.raises(sqlite3.IntegrityError):
+                conn.execute(base, ("expired", "bx", at()))
+            before = conn.execute("SELECT * FROM queue_bases ORDER BY id").fetchall()
+        finally:
+            conn.close()
+    conn = store.connect(db)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10 == len(store.STEPS)
+        assert conn.execute("SELECT * FROM queue_bases ORDER BY id").fetchall() == before
+        for state in ("expired", "displaced"):
+            conn.execute(base, (state, state, at()))
+        # Ids go on past every id used before, the swept one too.
+        assert [i for (i,) in conn.execute("SELECT id FROM queue_bases ORDER BY id")] \
+            == [1, 2, 4, 5]
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(base, ("gone", "by", at()))
+        assert conn.execute("SELECT count(*) FROM queue_base_demand").fetchone()[0] == 0
+        assert conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'index' "
+                            "AND name = 'queue_bases_key'").fetchone() is not None
+    finally:
+        conn.close()
+
+
+def test_the_schema_stays_at_version_10(conn):
+    assert len(store.STEPS) == 10
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
 
 
 def test_a_version_4_log_moves_to_5_keeping_every_pick_and_allowing_taken(
@@ -634,7 +734,7 @@ def test_a_newer_store_than_this_launchers_is_refused(tmp_path):
         store.connect(db)
 
 
-def test_a_version_6_log_moves_to_7_keeping_every_row_with_an_empty_queue(
+def test_a_version_6_log_moves_to_8_keeping_every_row_with_an_empty_queue(
         tmp_path, monkeypatch):
     db = version_1(tmp_path / "launcher.db")
     with monkeypatch.context() as patched:
@@ -646,7 +746,7 @@ def test_a_version_6_log_moves_to_7_keeping_every_row_with_an_empty_queue(
             conn.close()
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
         assert snapshot(conn) == before
         for table in ("queue_jobs", "queue_events"):
             assert conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0

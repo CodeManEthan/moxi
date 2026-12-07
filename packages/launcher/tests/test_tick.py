@@ -6,21 +6,26 @@ cause, a waiter settling its own job, and `queue list`."""
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 import os
 import subprocess
 import sys
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from moxi import exit as codes
+from moxi import exit as codes, modules
+from moxi_dev.testing import time_settings
 
-from moxi_launcher import (catalog, cli, module, presets, queue, queue_store, rotation, store,
-                           targets, tick, waiter)
+from moxi_launcher import (api, brief as brief_result, catalog, cli, module, presets,
+                           queue, queue_store, rotation, store, targets, tick, usage_client,
+                           waiter)
 
 REAL_UNDER_WAITER = targets._under_waiter
+CLAUDE_SUPPORT = tick.claude_stable_prefix_supported
 
 HARNESS_A, HARNESS_B = "claude", "codex"
 RULE = '\n[rotation.{name}.limit]\nmarks = [{{ window = "5h", percent = 90 }}]\n'
@@ -61,14 +66,20 @@ class Teller:
         self.retried: list = []
         self.refuse: set[str] = set()
         self.raise_with: BaseException | None = None
+        self.owner = ""
 
-    def tell(self, module_name, name, key, to, text, *, split, retry_reserved):
+    def tell(self, module_name, name, key, to, text, *, split, to_queue_owner,
+             retry_reserved, why_nobody):
         if self.raise_with is not None:
             raise self.raise_with
         self.calls.append({"module": module_name, "key": key, "split": split,
+                           "to_queue_owner": to_queue_owner,
                            "retry_reserved": retry_reserved})
         sends = []
-        for one in to:
+        recipients = list(dict.fromkeys(([self.queue_owner()]
+                                         if to_queue_owner and self.queue_owner() else [])
+                                        + list(to or [])))
+        for one in recipients:
             if one in self.refuse:
                 sends.append(SimpleNamespace(to=[one], state="refused", code="unknown-name",
                                              why="no such name"))
@@ -82,6 +93,9 @@ class Teller:
         self.retried.append((module_name, prefix))
         return ()
 
+    def queue_owner(self):
+        return self.owner
+
 
 Comms = Teller
 
@@ -90,6 +104,7 @@ Comms = Teller
 def quiet(monkeypatch):
     monkeypatch.setattr(queue, "_comms_installed", lambda comms: False)
     monkeypatch.setattr(tick, "_settings", lambda: {"queue.enabled": True})
+    monkeypatch.setattr(tick, "claude_stable_prefix_supported", lambda: True)
 
 
 @pytest.fixture
@@ -134,7 +149,7 @@ def _flags(argv) -> dict:
             flag = "job_id"
         if flag == "after":
             out.setdefault("after", []).append(value)
-        elif flag == "wall_clock_s":
+        elif flag in ("wall_clock_s", "run_limit_s", "run_limit_calls"):
             out[flag] = int(value)
         else:
             out[flag] = value
@@ -153,11 +168,14 @@ class Launcher:
     """The launcher's `launch`: writes the row and starts nothing; the row's pid is this
     test process, so the run reads as running until a test ends it."""
 
-    def __init__(self) -> None:
+    def __init__(self, argv=("x",)) -> None:
         self.requests: list = []
+        self.envs: list[dict | None] = []
+        self.argv = list(argv)
 
     def __call__(self, request, *, env=None):
         self.requests.append(request)
+        self.envs.append(env)
         conn = store.connect()
         try:
             if store.get(conn, request.request_id) is None:
@@ -166,7 +184,7 @@ class Launcher:
                              target=request.typed["target"], cwd=request.cwd,
                              values={waiter.BOUND: request.wall_clock_s}
                              if request.wall_clock_s else {},
-                             argv=["x"], env={}, posture="go",
+                             argv=self.argv, env={}, posture="go",
                              session_id=str(uuid.uuid4())
                              if request.typed["harness"] == "claude" else None)
                 targets._on_started(conn, request.request_id, os.getpid())
@@ -200,6 +218,190 @@ def end_row(request_id: str, status: int | None = 0, *, lost: bool = False) -> N
                                             "at": store.now()}, request_id=request_id)
     finally:
         conn.close()
+
+
+def write_run_log(request_id: str, text: str) -> None:
+    path = targets.run_log(request_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def write_brief_result(request_id: str, outcome: str, error: str | None = None) -> None:
+    path = brief_result.result_path(request_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"outcome": outcome, "error": error, "turn": "brief",
+                                "brief_completed": outcome == "answer"}) + "\n")
+
+
+def write_later_result(request_id: str, outcome: str, error: str | None = None) -> None:
+    path = brief_result.result_path(request_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"outcome": outcome, "error": error, "turn": "later",
+                                "brief_completed": True}) + "\n")
+
+
+@pytest.mark.parametrize(("harness", "native", "error"), [
+    ("claude", '{"type":"result","is_error":true,"api_error_status":529,'
+               '"result":"API Error: 529 overloaded"}\n', "API Error: 529 overloaded"),
+    ("codex", "exceeded retry limit, last status: 429 Too Many Requests\n",
+     "exceeded retry limit, last status: 429 Too Many Requests"),
+    ("grok", '{"error":{"message":"server_overloaded"}}\n', "server_overloaded"),
+    ("muse", '{"type":"error","message":"rate_limit exceeded"}\n',
+     "rate_limit exceeded"),
+    ("codex", "Selected model is at capacity\n", "Selected model is at capacity"),
+])
+def test_each_native_harness_rate_limit_has_one_turn_result(harness, native, error):
+    request_id = f"native-{harness}"
+    write_run_log(request_id, native)
+    result = brief_result.from_end(request_id, argv=(harness,), status=1, signal=None)
+    assert (result.completed, result.error, result.rate_limited, result.reported) == (
+        False, error, True, True)
+
+
+@pytest.mark.parametrize("native", [
+    '{"type":"result","is_error":false,"result":"All tests passed"}\n',
+    "Fixed error handling; 0 failed tests.\n",
+    '{"type":"message","message":"Work completed"}\n',
+    "429 tests passed.\n",
+    "529 passed in 5.0s\n",
+    "API Error: 529 overloaded\n",
+    "Selected model is at capacity\n",
+    '{"error":{"message":"server_overloaded"}}\n',
+])
+def test_successful_native_output_settles_done(
+        usage, brief, tmp_path, native):
+    job = launched(usage, brief, tmp_path)
+    write_run_log(job.request_id, native)
+    end_row(job.request_id, 0)
+    run_tick(usage)
+    job = find("j")
+    assert (job.state, job.reason, job.runs[0]["end"]["outcome"]) == (
+        "done", None, "done")
+
+
+@pytest.mark.parametrize(("native", "error"), [
+    ('{"type":"error","message":"authentication failed"}\n',
+     "authentication failed"),
+    ('{"type":"result","is_error":true,"result":"permission denied"}\n',
+     "permission denied"),
+])
+def test_structured_native_error_overrides_a_successful_exit(native, error):
+    request_id = "structured-native-error"
+    write_run_log(request_id, native)
+    result = brief_result.from_end(request_id, argv=("claude",), status=0, signal=None)
+    assert (result.completed, result.error, result.rate_limited, result.reported) == (
+        False, error, False, True)
+
+
+@pytest.mark.parametrize("native", [
+    '{"type":"result","is_error":true}\n',
+    '{"type":"error","message":""}\n',
+    '{"type":"error","message":null}\n',
+    '{"type":"error","code":0}\n',
+])
+def test_structured_error_without_detail_fails_a_successful_run(
+        usage, brief, tmp_path, native):
+    job = launched(usage, brief, tmp_path)
+    write_run_log(job.request_id, native)
+    end_row(job.request_id, 0)
+    run_tick(usage)
+    job = find("j")
+    assert (job.state, job.reason, job.runs[0]["end"]["outcome"],
+            job.runs[0]["end"]["error"]) == (
+        "failed", "brief-failed", "brief-failed", "error with no detail")
+
+
+WRAPPED_CLAUDE = ("moxi", "comms", "claude", "--headless")
+
+_LIMIT_ALLOWED = ('{"type":"rate_limit_event","rate_limit_info":{"status":"allowed",'
+                  '"resetsAt":1797051600,"rateLimitType":"seven_day","overageStatus":'
+                  '"rejected","overageDisabledReason":"out_of_credits","isUsingOverage":'
+                  'false,"unifiedWindows":{"seven_day":{"utilization":0.37,'
+                  '"resetsAt":1797051600,"status":"allowed"}}}}\n')
+_ENDED_TURN = ('{"type":"result","subtype":"success","is_error":false,"stop_reason":'
+               '"end_turn","terminal_reason":"completed","num_turns":4,'
+               '"api_error_status":null,"result":"done","permission_denials":[]}\n')
+_HOST_LINES = ("session 49216af2-5fc8-436e-b0bf-d0709f3ed421\n"
+               "  headless   no window; ends on done, exit-session, or its host or "
+               "adapter ending\n"
+               "moxi-turns-claude-host[1] INFO moxi.turns.claude.host run 1 started\n")
+# A headless Claude run whose one Bash call a guard refused: an error tool_result, then
+# the session wrote its file and ended its turn.
+GUARD_REFUSED_LOG = (
+    _HOST_LINES
+    + '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use",'
+      '"id":"toolu_1","name":"Bash","input":{"command":"systemd-run --user --scope -- '
+      'sleep 1"}}],"stop_reason":null}}\n'
+    + _LIMIT_ALLOWED
+    + '{"type":"user","message":{"role":"user","content":[{"type":"tool_result",'
+      '"content":"<tool_use_error>This call runs systemd-run --user outside a Moxi '
+      'slice, so it did not run</tool_use_error>","is_error":true,"tool_use_id":'
+      '"toolu_1"}]}}\n'
+    + '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_2",'
+      '"type":"tool_result","content":"File created successfully"}]}}\n'
+    + "moxi-turns-claude-host[1] INFO moxi.turns.claude.host Stop: background []\n"
+    + _ENDED_TURN
+    + "moxi-turns-claude-host[1] INFO moxi.turns.claude.host run 1 exited with 143\n")
+# A headless Claude run that ran one plain echo: its only limit line is the
+# informational notice, status `allowed`.
+PLAIN_ECHO_LOG = (
+    _HOST_LINES
+    + '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use",'
+      '"id":"toolu_1","name":"Bash","input":{"command":"echo host-probe-ok"}}],'
+      '"stop_reason":null}}\n'
+    + _LIMIT_ALLOWED
+    + '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_1",'
+      '"type":"tool_result","content":"(Bash completed with no output)",'
+      '"is_error":false}]}}\n'
+    + _ENDED_TURN
+    + "moxi-turns-claude-host[1] INFO moxi.turns.claude.host run 1 exited with 143\n")
+
+
+@pytest.mark.parametrize("log", [GUARD_REFUSED_LOG, PLAIN_ECHO_LOG],
+                         ids=["guard-refused", "plain-echo"])
+def test_a_wrapped_claude_run_that_ended_its_turn_completed(log):
+    """With no adapter record, a log whose last result ended the turn is a completed
+    brief, whatever its tool results said and however many allowed notices it holds."""
+    request_id = "wrapped-ended"
+    write_run_log(request_id, log)
+    result = brief_result.from_end(request_id, argv=WRAPPED_CLAUDE, status=0, signal=None)
+    assert (result.completed, result.error, result.rate_limited) == (True, None, False)
+    assert result.brief_completed
+
+
+def test_an_error_tool_result_and_an_allowed_notice_are_no_harness_error():
+    """A wrapped run cut before its result fails as a host stopped, not as the error
+    inside a tool's result, and not as a rate limit."""
+    request_id = "wrapped-cut"
+    write_run_log(request_id, GUARD_REFUSED_LOG.split(_ENDED_TURN)[0])
+    result = brief_result.from_end(request_id, argv=WRAPPED_CLAUDE, status=0, signal=None)
+    assert (result.completed, result.error, result.rate_limited) == (
+        False, "host stopped before its first turn completed", False)
+
+
+def test_only_a_rate_limit_event_that_refuses_reads_as_rate_limited():
+    request_id = "wrapped-refused"
+    write_run_log(request_id, _HOST_LINES + _LIMIT_ALLOWED.replace(
+        '"status":"allowed","resetsAt"', '"status":"rejected","resetsAt"').replace(
+        '"rateLimitType":"seven_day"', '"rateLimitType":"five_hour"'))
+    result = brief_result.from_end(request_id, argv=WRAPPED_CLAUDE, status=0, signal=None)
+    assert (result.completed, result.error, result.rate_limited) == (
+        False, "rate limit rejected (five_hour)", True)
+
+
+@pytest.mark.parametrize("log", [GUARD_REFUSED_LOG, PLAIN_ECHO_LOG],
+                         ids=["guard-refused", "plain-echo"])
+def test_a_wrapped_claude_run_that_ended_its_turn_is_done(usage, brief, tmp_path, log):
+    write_rotation(("c1", HARNESS_B, 1))
+    add(brief, tmp_path, "--id", "j", "--harness", HARNESS_B, "--notify", "lead")
+    launcher = Launcher(argv=WRAPPED_CLAUDE)
+    run_tick(usage, launcher)
+    job = find("j")
+    write_run_log(job.request_id, log)
+    end_row(job.request_id, 0)
+    run_tick(usage, launcher)
+    job = find("j")
+    assert (job.state, job.reason, job.runs[0]["end"]["outcome"]) == ("done", None, "done")
 
 
 @contextlib.contextmanager
@@ -372,6 +574,117 @@ def test_a_continuing_job_is_picked_first_and_walks_the_same_way(usage, brief, t
     assert find("early").state == "waiting"
 
 
+def test_jobs_moved_first_are_walked_first_by_their_rank(usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    for job_id in ("a", "b", "c", "d"):
+        add(brief, tmp_path, "--id", job_id)
+    queue.move_first(["c", "a"])
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    assert find("c").state == "running"
+    assert launcher.requests[0].request_id == find("c").request_id
+    assert all(find(job_id).state == "waiting" for job_id in ("a", "b", "d"))
+
+
+def test_an_urgent_job_added_last_launches_first_when_a_lane_frees(usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    for job_id in ("a", "b", "c"):
+        add(brief, tmp_path, "--id", job_id)
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    a = find("a")
+    assert a.state == "running"
+    queue.move_first(["c"])
+    work_dir = tmp_path / "work" / "fix"
+    work_dir.mkdir(parents=True)
+    queue.add(queue.Asked(brief_file=str(brief), cwd=str(work_dir), job_id="fix",
+                          caller_cwd=str(tmp_path), urgent=True))
+    run_tick(usage, launcher)
+    assert find("fix").state == "waiting"
+    end_row(a.request_id, 0)
+    run_tick(usage, launcher)
+    assert find("fix").state == "running"
+    assert launcher.requests[-1].request_id == find("fix").request_id
+    assert all(find(job_id).state == "waiting" for job_id in ("b", "c"))
+
+
+def test_a_held_moved_job_is_passed_over_and_goes_first_once_released(
+        usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    for job_id in ("a", "b", "c", "d"):
+        add(brief, tmp_path, "--id", job_id)
+    queue.hold("c")
+    queue.move_first(["c"])
+    assert (find("c").state, find("c").reason) == ("held", "held by hand")
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    a = find("a")
+    assert a.state == "running"
+    queue.release("c")
+    end_row(a.request_id, 0)
+    run_tick(usage, launcher)
+    assert find("a").state == "done" and find("c").state == "running"
+    assert all(find(job_id).state == "waiting" for job_id in ("b", "d"))
+    queue.move_first(["b"])
+    rank = find("b").first_rank
+    queue.hold("b")
+    assert find("b").first_rank == rank
+    queue.release("b")
+    assert find("b").first_rank == rank
+
+
+def test_a_moved_job_waiting_on_after_is_passed_over_until_its_job_ends_done(
+        usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    for job_id in ("x", "a", "b"):
+        add(brief, tmp_path, "--id", job_id)
+    add(brief, tmp_path, "--id", "c", "--after", "x")
+    queue.move_first(["c"])
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    assert find("c").reason == "after x" and find("x").state == "running"
+    end_row(find("x").request_id, 0)
+    run_tick(usage, launcher)
+    assert find("c").state == "running"
+    assert all(find(job_id).state == "waiting" for job_id in ("a", "b"))
+
+
+def test_a_continuation_goes_before_a_moved_job_at_the_pick(usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    a = add(brief, tmp_path, "--id", "a")
+    add(brief, tmp_path, "--id", "b")
+    queue.move_first(["b"])
+    conn = store.connect()
+    try:
+        queue_store.update(conn, a.seq, state="continuing")
+    finally:
+        conn.close()
+    run_tick(usage)
+    assert find("a").state == "running" and find("b").state == "waiting"
+
+
+def test_a_ticks_settings_write_from_before_a_move_keeps_the_rank(
+        usage, brief, tmp_path, monkeypatch):
+    write_rotation(("a1", HARNESS_A, 1))
+    usage.full = {HARNESS_A}
+    add(brief, tmp_path, "--id", "a")
+    add(brief, tmp_path, "--id", "b")
+    real_waits = tick._Tick._waits
+    moved = False
+
+    def waits(self, job, reasons):
+        nonlocal moved
+        if job.job_id == "b" and not moved:
+            queue_store.write_first_ranks(self.conn, ["b"])
+            moved = True
+        return real_waits(self, job, reasons)
+
+    monkeypatch.setattr(tick._Tick, "_waits", waits)
+    run_tick(usage)
+    b = find("b")
+    assert b.first_rank is not None and b.settings.get("waits_since")
+
+
 # -- holds before the walk ----------------------------------------------------------------
 
 
@@ -428,8 +741,8 @@ def test_a_person_only_harness_holds_the_job(usage, brief, tmp_path, monkeypatch
 
 def test_work_no_entry_accepts_holds_the_job(usage, brief, tmp_path):
     write_rotation(("a1", HARNESS_A, 1))
-    rotation.save("a1", {"accepts": ["check"]})
     add(brief, tmp_path, "--id", "j")
+    rotation.save("a1", {"accepts": ["check"]})
     run_tick(usage)
     assert find("j").reason == "no-entry-accepts build"
 
@@ -450,6 +763,121 @@ def test_a_plain_harness_run_carries_no_start_posture(usage, brief, tmp_path):
         assert "posture" not in typed and typed["brief"] == job.brief, harness
 
 
+def test_a_claude_queue_run_uses_the_stable_prefix_and_context_warning(
+        usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    job = add(brief, tmp_path, "--id", "j")
+    request = tick.launch_request(
+        job, rotation.entry("a1", {"harness": HARNESS_A}), "r", first=True)
+    assert request.stable_prefix
+    assert request.append_flags == (tick.CLAUDE_STABLE_PREFIX_FLAG,)
+    assert (request.typed["warn_at"], request.typed["stop_at"]) == ("1x", "1.5x")
+    assert request.context_handoff == tick.CONTEXT_HANDOFF
+    assert request.queue_stop == request.typed["handoff_to"]
+
+
+def test_a_claude_without_stable_prefix_support_records_no_layout(
+        usage, brief, tmp_path, monkeypatch):
+    monkeypatch.setattr(tick, "claude_stable_prefix_supported", lambda: False)
+    write_rotation(("a1", HARNESS_A, 1))
+    job = add(brief, tmp_path, "--id", "j")
+    request = tick.launch_request(
+        job, rotation.entry("a1", {"harness": HARNESS_A}), "r", first=True)
+    assert request.stable_prefix is False
+    assert request.append_flags == ()
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [("Options:\n  --exclude-dynamic-system-prompt-sections  stable prompt\n", True),
+     ("Options:\n  --other-flag  another option\n", False)],
+    ids=["supported", "unsupported"],
+)
+def test_claude_stable_prefix_support_caches_one_successful_read(
+        text, expected, tmp_path, monkeypatch):
+    executable = tmp_path / "claude"
+    executable.write_text("stand-in")
+    calls = []
+
+    def read(argv, *, remove):
+        calls.append((tuple(argv), tuple(remove)))
+        return 0, text
+
+    monkeypatch.setattr(catalog, "_read_help", read)
+    monkeypatch.setattr(targets, "find", lambda command, env: str(executable))
+    tick._CLAUDE_STABLE_PREFIX_SUPPORT.clear()
+    env = {"PATH": "stand-in"}
+    assert CLAUDE_SUPPORT(env) is expected
+    assert CLAUDE_SUPPORT(env) is expected
+    assert [argv for argv, _ in calls] == [(str(executable), "--help")]
+
+
+@pytest.mark.parametrize(
+    "failed",
+    [None, OSError("cannot run"), subprocess.TimeoutExpired(("claude", "--help"), 20.0),
+     (1, "Options:\n  --exclude-dynamic-system-prompt-sections  stable prompt\n"),
+     (2, "Error: something broke\n"), (0, ""), (0, "\n  \n")],
+    ids=["missing", "os-error", "timeout", "nonzero-with-flag", "nonzero-error-text",
+         "empty", "blank"],
+)
+def test_claude_stable_prefix_support_retries_a_failed_read(
+        failed, tmp_path, monkeypatch):
+    executable = tmp_path / "claude"
+    executable.write_text("stand-in")
+    results = [failed,
+               (0, "Options:\n  --exclude-dynamic-system-prompt-sections  stable prompt\n")]
+    calls = []
+
+    def read(argv, *, remove):
+        calls.append((tuple(argv), tuple(remove)))
+        result = results.pop(0)
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+    monkeypatch.setattr(catalog, "_read_help", read)
+    monkeypatch.setattr(targets, "find", lambda command, env: str(executable))
+    tick._CLAUDE_STABLE_PREFIX_SUPPORT.clear()
+    env = {"PATH": "stand-in"}
+    assert not CLAUDE_SUPPORT(env)
+    assert CLAUDE_SUPPORT(env)
+    assert CLAUDE_SUPPORT(env)
+    assert [argv for argv, _ in calls] == [
+        (str(executable), "--help"), (str(executable), "--help")]
+
+
+FAILING_HELP = """#!/bin/sh
+echo "Options:"
+echo "  --exclude-dynamic-system-prompt-sections  stable prompt"
+echo "fatal: cannot start" >&2
+exit 1
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in claude is a sh script")
+def test_claude_stable_prefix_support_does_not_cache_a_real_nonzero_exit(
+        tmp_path, monkeypatch):
+    executable = tmp_path / "claude"
+    executable.write_text(FAILING_HELP)
+    executable.chmod(0o755)
+    monkeypatch.setattr(targets, "find", lambda command, env: str(executable))
+    reads = []
+    real = catalog._read_help
+
+    def counted(argv, *, remove):
+        read = real(argv, remove=remove)
+        reads.append(read)
+        return read
+
+    monkeypatch.setattr(catalog, "_read_help", counted)
+    tick._CLAUDE_STABLE_PREFIX_SUPPORT.clear()
+    env = {"PATH": "stand-in"}
+    assert not CLAUDE_SUPPORT(env)
+    assert not CLAUDE_SUPPORT(env)
+    assert [status for status, _ in reads] == [1, 1]
+    assert tick._CLAUDE_STABLE_PREFIX_SUPPORT == {}
+
+
 def test_the_declaration_goes_on_the_first_run_only(usage, brief, tmp_path):
     write_rotation(("a1", HARNESS_A, 1))
     job = add(brief, tmp_path, "--id", "j")
@@ -462,6 +890,44 @@ def test_the_declaration_goes_on_the_first_run_only(usage, brief, tmp_path):
     job = find("j")
     assert tick.launch_request(job, item, "r", first=True).declaration == "d1"
     assert tick.launch_request(job, item, "r", first=False).declaration is None
+
+
+def test_each_run_gets_its_own_hand_off_destination(usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    job = add(brief, tmp_path, "--id", "j")
+    item = rotation.entry("a1", {"harness": HARNESS_A})
+    first_request = tick.launch_request(job, item, "r1", first=True, run_n=1)
+    second_request = tick.launch_request(job, item, "r2", first=False, run_n=2)
+    assert first_request.typed["handoff_to"] == str(tick.state_dir() / "queue/j/1.md")
+    assert second_request.typed["handoff_to"] == str(tick.state_dir() / "queue/j/2.md")
+
+
+def test_a_continuation_starts_fresh_with_the_last_written_hand_off(
+        usage, brief, tmp_path):
+    job = launched(usage, brief, tmp_path)
+    first_handoff = tick.handoff_path(job, job.last_run)
+    first_handoff.write_text("state: left\n\nContinue with the tests.\n")
+    end_row(job.request_id, 0)
+    launcher = Launcher()
+    run_tick(usage, launcher=launcher)
+    job = find("j")
+    [request] = launcher.requests
+    assert request.typed["brief"] == "Do the work.\n"
+    assert request.typed["handoff"] == str(first_handoff)
+    assert request.typed["handoff_to"] == str(tick.state_dir() / "queue/j/2.md")
+    assert request.declaration is None
+    assert len(job.runs) == 2 and job.request_id == request.request_id
+
+
+def test_a_continuation_with_no_written_hand_off_carries_none(
+        usage, brief, tmp_path):
+    job = launched(usage, brief, tmp_path)
+    end_row(job.request_id, lost=True)
+    launcher = Launcher()
+    run_tick(usage, launcher=launcher)
+    [request] = launcher.requests
+    assert "handoff" not in request.typed
+    assert request.typed["brief"] == "Do the work.\n"
 
 
 def test_a_refused_launch_ends_the_job_failed_and_told(usage, brief, tmp_path):
@@ -477,7 +943,82 @@ def test_a_refused_launch_ends_the_job_failed_and_told(usage, brief, tmp_path):
     job = find("j")
     assert (job.state, job.reason) == ("failed", "bad-value")
     texts = [e.detail["text"] for e in queue_store_events(job.seq) if e.kind == "notice"]
-    assert texts and "j failed (bad-value: no such model)" in texts[0]
+    assert len(texts) == 1 and "j failed (bad-value: no such model)" in texts[0]
+
+
+def test_pre_merge_runs_before_the_first_launch_only(usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    git(repo_dir, "init", "-q", "-b", "main")
+    git(repo_dir, "config", "user.name", "t")
+    git(repo_dir, "config", "user.email", "t@t")
+    (repo_dir / "base.txt").write_text("base\n")
+    git(repo_dir, "add", "base.txt")
+    git(repo_dir, "commit", "-q", "-m", "base")
+    git(repo_dir, "checkout", "-q", "-b", "topic")
+    (repo_dir / "topic.txt").write_text("topic\n")
+    git(repo_dir, "add", "topic.txt")
+    git(repo_dir, "commit", "-q", "-m", "topic")
+    git(repo_dir, "checkout", "-q", "main")
+    queue.add(queue.Asked(brief_file=str(brief), cwd=str(repo_dir), job_id="j",
+                          pre_merge=("topic",), caller_cwd=str(tmp_path)))
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    job = find("j")
+    assert (repo_dir / "topic.txt").read_text() == "topic\n"
+    assert tick._git(str(repo_dir), "rev-parse", "MERGE_HEAD")
+    assert job.runs[0]["head"] == tick._git(str(repo_dir), "rev-parse", "HEAD")
+    tick.handoff_path(job, job.last_run).write_text("state: left\n")
+    end_row(job.request_id, 0)
+    run_tick(usage, launcher)
+    assert len(launcher.requests) == 2
+    assert tick._git(str(repo_dir), "rev-parse", "MERGE_HEAD")
+
+
+def test_a_pre_merge_failure_ends_the_job_without_launching(usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    git(repo_dir, "init", "-q", "-b", "main")
+    git(repo_dir, "config", "user.name", "t")
+    git(repo_dir, "config", "user.email", "t@t")
+    git(repo_dir, "commit", "-q", "--allow-empty", "-m", "base")
+    queue.add(queue.Asked(brief_file=str(brief), cwd=str(repo_dir), job_id="j", notify="lead",
+                          pre_merge=("missing-ref",), caller_cwd=str(tmp_path)))
+    launcher = Launcher()
+    comms = Comms()
+    run_tick(usage, launcher, comms=comms)
+    job = find("j")
+    assert launcher.requests == []
+    assert (job.state, job.reason) == ("failed", "pre-merge-failed")
+    assert any("pre-merge-failed" in text and "missing-ref" in text
+               for _, _, text in comms.sent)
+    assert len(comms.sent) == 1 and comms.sent[0][1] == ["lead"]
+
+
+def test_a_pre_merge_conflict_is_left_for_the_run(usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    git(repo_dir, "init", "-q", "-b", "main")
+    git(repo_dir, "config", "user.name", "t")
+    git(repo_dir, "config", "user.email", "t@t")
+    (repo_dir / "same.txt").write_text("base\n")
+    git(repo_dir, "add", "same.txt")
+    git(repo_dir, "commit", "-q", "-m", "base")
+    git(repo_dir, "checkout", "-q", "-b", "topic")
+    (repo_dir / "same.txt").write_text("topic\n")
+    git(repo_dir, "commit", "-q", "-am", "topic")
+    git(repo_dir, "checkout", "-q", "main")
+    (repo_dir / "same.txt").write_text("main\n")
+    git(repo_dir, "commit", "-q", "-am", "main")
+    queue.add(queue.Asked(brief_file=str(brief), cwd=str(repo_dir), job_id="j",
+                          pre_merge=("topic",), caller_cwd=str(tmp_path)))
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    assert find("j").state == "running" and len(launcher.requests) == 1
+    assert tick._git(str(repo_dir), "ls-files", "-u")
 
 
 def test_a_launching_job_with_no_row_launches_again_with_its_request_id(
@@ -517,33 +1058,753 @@ def test_a_run_ending_zero_is_done_and_its_chain_told(usage, brief, tmp_path):
     run_tick(usage, comms=comms)
     job = find("j")
     assert (job.state, job.runs[0]["end"]["outcome"]) == ("done", "done")
-    assert [t for _, _, t in comms.sent] == [
-        f"queue: j done: 1 job(s), the last j at {job.ended_at[:16].replace('T', ' ')}Z."]
-    assert comms.sent[0][:2] == ("console", ["lead"])
+    assert [t for _, _, t in comms.sent] == ["queue: j: j ended done."]
+    assert [sent[:2] for sent in comms.sent] == [("console", ["lead"])]
 
 
-def test_a_run_ending_non_zero_fails_told_with_its_run_log(usage, brief, tmp_path):
+def test_a_queue_run_is_stamped_home_selected_and_bracketed(brief, tmp_path):
+    class AccountUsage(Usage):
+        ACCOUNT_ENV = "MOXI_USAGE_ACCOUNT"
+        JobStart = SimpleNamespace
+
+        def __init__(self):
+            super().__init__()
+            self.begun = []
+            self.finished = []
+
+        def account_home(self, harness, account, *, env=None):
+            assert (harness, account) == ("claude", "max")
+            return SimpleNamespace(usage_account_id="max", harness=harness,
+                                   variable="CLAUDE_CONFIG_DIR", value="/accounts/max",
+                                   source_root="/accounts/max/projects")
+
+        def state_home(self, *, env=None):
+            return "/state/usage"
+
+        def begin_job(self, run_id, entry, harness, account, work, model, started_at,
+                      *, env=None):
+            values = dict(run_id=run_id, usage_account_id=account, harness=harness,
+                          source_root="/accounts/max/projects", started_at=started_at)
+            self.begun.append((entry, work, values))
+            return SimpleNamespace(as_dict=lambda: values)
+
+        def finish_job(self, start, ended_at, outcome, session_id, *, env=None):
+            self.finished.append((start, outcome, session_id))
+            values = {"run_id": start.run_id, "session_state": "joined",
+                      "telemetry_state": "complete", "tokens": 1, "windows": 1,
+                      "error": None}
+            return SimpleNamespace(as_dict=lambda: values)
+
+    usage = AccountUsage()
+    write_rotation(("a1", HARNESS_A, 1), rules=False)
+    rotation.save("a1", {"usage_account": "max"},
+                  check_account=lambda harness, account: [])
+    add(brief, tmp_path, "--id", "j")
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    job = find("j")
+    assert job.runs[0]["usage_account"] == "max"
+    assert launcher.requests[0].stamps == {"MOXI_USAGE_ACCOUNT": "max"}
+    assert launcher.envs[0]["CLAUDE_CONFIG_DIR"] == "/accounts/max"
+    assert usage.begun[0][:2] == ("a1", "build")
+    assert job.runs[0]["usage_started_at"] == usage.begun[0][2]["started_at"]
+    assert usage_client.recorded_state_home() == "/state/usage"
+    end_row(job.request_id, 0)
+    run_tick(usage)
+    job = find("j")
+    assert job.runs[0]["usage_result"]["telemetry_state"] == "complete"
+    assert usage.finished[0][1] == "done"
+    assert usage.finished[0][2]
+
+
+def test_an_accountless_run_keeps_its_harness_home_and_skips_usage(
+        brief, tmp_path, monkeypatch):
+    real_usage = modules.load("usage", interface=12).api
+
+    backup = tmp_path / "claude-backup"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(backup))
+    implicit = real_usage.account_home("claude")
+    assert implicit.usage_account_id == "claude"
+    # usage folds a root's case where the system does (Windows).
+    assert implicit.source_root == os.path.normcase(backup / "projects")
+    assert implicit.value is None
+
+    class InstalledUsage(Usage):
+        ACCOUNT_ENV = real_usage.ACCOUNT_ENV
+        JobStart = real_usage.JobStart
+
+        def __init__(self):
+            super().__init__()
+            self.accounts = []
+
+        def account_home(self, harness, account, *, env=None):
+            self.accounts.append((harness, account))
+            return real_usage.account_home(harness, account, env=env)
+
+        def state_home(self, *, env=None):
+            return real_usage.state_home(env=env)
+
+        def begin_job(self, *args, **kwargs):
+            raise OSError("usage store unavailable")
+
+    usage = InstalledUsage()
+    write_rotation(("a1", HARNESS_A, 1), rules=False)
+    add(brief, tmp_path, "--id", "j")
+    launcher = Launcher()
+    run_tick(usage, launcher)
+
+    job = find("j")
+    assert job.state == "running" and "usage_account" not in job.runs[0]
+    assert usage.accounts == []
+    assert launcher.requests[0].stamps == {}
+    assert launcher.envs == [None]
+    assert os.environ["CLAUDE_CONFIG_DIR"] == str(backup)
+
+
+def test_a_default_account_removes_the_harness_home_override():
+    selected = usage_client.Selected(
+        "ultra", "claude", "CLAUDE_CONFIG_DIR", None, "/accounts/ultra/projects",
+        "MOXI_USAGE_ACCOUNT")
+    env = usage_client.launch_env(
+        selected, {"CLAUDE_CONFIG_DIR": "/wrong-account", "KEPT": "yes"})
+    assert env == {"KEPT": "yes"}
+
+
+def test_a_recovered_launch_keeps_the_account_recorded_on_its_run(
+        brief, tmp_path):
+    class ChangedUsage(Usage):
+        ACCOUNT_ENV = "MOXI_USAGE_ACCOUNT"
+        JobStart = SimpleNamespace
+
+        def __init__(self):
+            super().__init__()
+            self.accounts = []
+            self.begun = []
+
+        def account_home(self, harness, account, *, env=None):
+            self.accounts.append(account)
+            root = f"/accounts/{account}"
+            return SimpleNamespace(usage_account_id=account, harness=harness,
+                                   variable="CLAUDE_CONFIG_DIR", value=root,
+                                   source_root=f"{root}/projects")
+
+        def state_home(self, *, env=None):
+            return "/state/usage"
+
+        def begin_job(self, run_id, entry, harness, account, work, model, started_at,
+                      *, env=None):
+            values = {"run_id": run_id, "usage_account_id": account,
+                      "harness": harness, "source_root": f"/accounts/{account}/projects",
+                      "started_at": started_at}
+            self.begun.append(values)
+            return SimpleNamespace(as_dict=lambda: values)
+
+    usage = ChangedUsage()
+    write_rotation(("a1", HARNESS_A, 1), rules=False)
+    rotation.save("a1", {"usage_account": "new"},
+                  check_account=lambda harness, account: [])
+    job = add(brief, tmp_path, "--id", "j")
+    conn = store.connect()
+    try:
+        queue_store.update(
+            conn, job.seq, state="launching", request_id="rid-1", entry="a1",
+            runs=[{"n": 1, "request_id": "rid-1", "entry": "a1",
+                   "harness": HARNESS_A, "usage_account": "old",
+                   "usage_started_at": 100.0}])
+    finally:
+        conn.close()
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    assert usage.accounts == ["new", "old"]
+    assert usage.begun[0]["started_at"] == 100.0
+    assert launcher.requests[0].stamps == {"MOXI_USAGE_ACCOUNT": "old"}
+    assert launcher.envs[0]["CLAUDE_CONFIG_DIR"] == "/accounts/old"
+
+
+def test_a_failure_after_usage_begin_closes_the_observation(
+        usage, brief, tmp_path, monkeypatch):
+    selected = usage_client.Selected(
+        "max", HARNESS_A, "CLAUDE_CONFIG_DIR", "/accounts/max",
+        "/accounts/max/projects", "MOXI_USAGE_ACCOUNT")
+    finished = []
+    monkeypatch.setattr(usage_client, "select", lambda *args, **kwargs: selected)
+    monkeypatch.setattr(
+        usage_client, "begin",
+        lambda *args, **kwargs: {"run_id": "run", "source_root": selected.source_root})
+    monkeypatch.setattr(
+        usage_client, "finish",
+        lambda api, handle, ended_at, outcome, session_id, **kwargs:
+        finished.append((handle, outcome, session_id)) or {"telemetry_state": "unavailable"})
+    monkeypatch.setattr(
+        tick, "clear_handoff",
+        lambda *args, **kwargs: (_ for _ in ()).throw(OSError("read only")))
+    write_rotation(("a1", HARNESS_A, 1), rules=False)
+    add(brief, tmp_path, "--id", "j")
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    job = find("j")
+    assert launcher.requests == []
+    assert (job.state, job.reason) == ("failed", "handoff-folder")
+    assert finished[0][1:] == ("launch-failed", None)
+    assert job.runs[0]["usage_result"]["telemetry_state"] == "unavailable"
+
+
+@pytest.mark.parametrize(("again", "new_id"), [
+    (True, "j"),
+    (False, "j"),
+    (True, "j-2"),
+])
+def test_a_job_readded_after_remove_gets_its_own_done_notice_once(
+        usage, brief, tmp_path, again, new_id):
+    write_rotation(("a1", HARNESS_A, 1))
+    removed = add(brief, tmp_path, "--id", "j", "--notify", "old-lead")
+    queue.remove("j")
+    if again:
+        queue.add(queue.Asked(again="j", job_id=new_id, notify="new-lead",
+                              caller_cwd=str(tmp_path)))
+    else:
+        add(brief, tmp_path, "--id", new_id, "--notify", "new-lead")
+
+    teller = Teller()
+    run_tick(usage, comms=teller)
+    job = find(new_id)
+    assert job.state == "running" and job.seq != removed.seq
+    end_row(job.request_id, 0)
+    run_tick(usage, comms=teller)
+    run_tick(usage, comms=teller)
+
+    job = find(new_id)
+    assert job.state == "done"
+    expected = [
+        ("old-lead", "queue: j: j ended removed."),
+        ("new-lead", f"queue: {new_id}: {new_id} ended done."),
+    ]
+    assert [(to[0], text) for _, to, text in teller.sent] == expected
+    conn = store.connect()
+    try:
+        assert queue_store.get(conn, removed.seq).state == "removed"
+        removed_notices = [event for event in queue_store.events(conn, removed.seq)
+                           if event.kind == "notice"]
+        events = queue_store.events(conn, job.seq)
+        notices = [event for event in events
+                   if event.kind == "notice"]
+    finally:
+        conn.close()
+    assert "launch" in [event.kind for event in events]
+    assert "ended" in [event.kind for event in events]
+    assert len(removed_notices) == 1
+    assert all(event.told["state"] == "sent" for event in removed_notices)
+    assert len(notices) == 1
+    assert all(event.told["state"] == "sent" for event in notices)
+    assert queue.show(new_id).data["job"]["seq"] == job.seq
+    ended_seqs = {row["seq"] for row in tick.listing().data["ended"]}
+    assert {removed.seq, job.seq} <= ended_seqs
+
+
+@pytest.mark.parametrize(("statuses", "states"), [
+    ((0, 0, 0), ("done", "done", "done")),
+    ((3, 4, 5), ("failed", "failed", "failed")),
+    ((3, 0, 0), ("failed", "done", "done")),
+], ids=("all-success", "all-failure", "failure-first"))
+def test_each_chain_member_end_is_its_one_notice_and_the_chain_sends_no_summary(
+        usage, brief, tmp_path, statuses, states):
+    write_rotation(("a1", HARNESS_A, 3))
+    for job_id in ("a", "b", "c"):
+        add(brief, tmp_path, "--id", job_id, "--chain", "shared",
+            "--notify", f"{job_id}-lead")
+
+    teller = Teller()
+    run_tick(usage, comms=teller)
+    jobs = [find(job_id) for job_id in ("a", "b", "c")]
+    assert all(job.state == "running" for job in jobs)
+
+    for job, status in zip(jobs, statuses, strict=True):
+        before = len(teller.sent)
+        end_row(job.request_id, status)
+        run_tick(usage, comms=teller)
+        assert [sent[1] for sent in teller.sent[before:]] == [[f"{job.job_id}-lead"]]
+
+    assert [to for _, to, _ in teller.sent] == [["a-lead"], ["b-lead"], ["c-lead"]]
+    for (_, _, text), job_id, state in zip(teller.sent, ("a", "b", "c"), states,
+                                           strict=True):
+        assert text.startswith(f"queue: shared: {job_id} ")
+        assert ("ended done." in text) == (state == "done")
+
+    conn = store.connect()
+    try:
+        notices = [event for job in queue_store.jobs(conn)
+                   for event in queue_store.events(conn, job.seq)
+                   if event.kind == "notice"]
+    finally:
+        conn.close()
+    assert [event.job_id for event in notices] == ["a", "b", "c"]
+    assert [find(job_id).state for job_id in ("a", "b", "c")] == list(states)
+    sent = list(teller.sent)
+    run_tick(usage, comms=teller)
+    assert teller.sent == sent
+
+
+def test_readded_members_of_a_chain_each_send_their_own_end_notice(
+        usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 2))
+    add(brief, tmp_path, "--id", "A", "--chain", "shared", "--notify", "old-lead")
+    queue.remove("A")
+    add(brief, tmp_path, "--id", "B", "--chain", "shared", "--notify", "b-lead")
+
+    teller = Teller()
+    run_tick(usage, comms=teller)
+    b = find("B")
+    for number, status in ((1, 0), (2, 3)):
+        queue.add(queue.Asked(again="A", job_id="A", chain="shared",
+                              notify=f"a{number}-lead", caller_cwd=str(tmp_path)))
+        run_tick(usage, comms=teller)
+        end_row(find("A").request_id, status)
+        run_tick(usage, comms=teller)
+    end_row(b.request_id, 0)
+    run_tick(usage, comms=teller)
+
+    assert [(to[0], text.split(". ")[0]) for _, to, text in teller.sent] == [
+        ("old-lead", "queue: shared: A ended removed."),
+        ("a1-lead", "queue: shared: A ended done."),
+        ("a2-lead", "queue: shared: A failed (exit 3)"),
+        ("b-lead", "queue: shared: B ended done."),
+    ]
+    sent = list(teller.sent)
+    run_tick(usage, comms=teller)
+    assert teller.sent == sent
+
+
+def test_a_run_ending_non_zero_fails_told_with_its_exit_and_run_log(
+        usage, brief, tmp_path):
     job = launched(usage, brief, tmp_path)
+    add(brief, tmp_path, "--id", "k", "--after", "j")
+    write_run_log(job.request_id, "authentication failed\n")
     end_row(job.request_id, 3)
     comms = Comms()
     run_tick(usage, comms=comms)
     job = find("j")
     assert (job.state, job.reason) == ("failed", "exit 3")
     [(_, to, text)] = comms.sent
-    assert to == ["lead"] and "j failed (exit 3). Held behind it: 0 job(s)." in text
+    assert to == ["lead"] and "failed (exit 3)." in text
+    assert "Held behind it: 1 job(s), first k." in text
     assert "Run log:" in text
+    assert find("k").reason == "after-failed j"
     comms2 = Comms()
     run_tick(usage, comms=comms2)
     assert comms2.sent == []
 
 
-def test_a_non_zero_end_at_the_limit_is_a_cut_off(usage, brief, tmp_path):
+def test_a_running_job_removed_by_hand_has_its_end_and_chain_told(
+        usage, brief, tmp_path):
+    job = launched(usage, brief, tmp_path)
+    conn = store.connect()
+    try:
+        job = queue_store.mark_last_run(conn, job.seq, expect=("running",),
+                                        ended_by_hand=True)
+    finally:
+        conn.close()
+    end_row(job.request_id, 0)
+    teller = Teller()
+    run_tick(usage, comms=teller)
+
+    assert find("j").state == "removed"
+    assert [(to[0], text) for _, to, text in teller.sent] == [
+        ("lead", "queue: j: j ended removed."),
+    ]
+    events = queue_store_events(job.seq)
+    removed = [event for event in events if event.kind == "ended"]
+    notices = [event for event in events if event.kind == "notice"]
+    assert len(removed) == 1 and len(notices) == 1
+    assert removed[0].id < notices[0].id
+
+
+def test_a_blocked_hand_off_fails_before_other_outcomes(usage, brief, tmp_path):
+    job = launched(usage, brief, tmp_path)
+    path = tick.handoff_path(job, job.last_run)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("state: blocked: waiting for access\n\nWhat remains.\n")
+    end_row(job.request_id, 0)
+    comms = Comms()
+    run_tick(usage, comms=comms)
+    job = find("j")
+    assert (job.state, job.reason, job.runs[0]["end"]["outcome"]) == (
+        "failed", "blocked", "blocked")
+    assert any("blocked: waiting for access" in text for _, _, text in comms.sent)
+
+
+def test_three_unasked_hand_offs_end_the_job(usage, brief, tmp_path):
+    job = launched(usage, brief, tmp_path)
+    launcher = Launcher()
+    for run_n in range(1, 4):
+        path = tick.handoff_path(job, job.last_run)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"state: left\n\nRun {run_n} left.\n")
+        end_row(job.request_id, 0)
+        comms = Comms()
+        run_tick(usage, launcher=launcher, comms=comms)
+        job = find("j")
+    assert (job.state, job.reason) == ("failed", "hand-off-loop")
+    assert [run["end"]["outcome"] for run in job.runs] == [
+        "left", "left", "hand-off-loop"]
+    assert any("hand-off-loop" in text for _, _, text in comms.sent)
+
+
+def fired_usage(monkeypatch, *, notice=None, stop=None, ok=True, seen=None):
+    """Make usage's `fired_purposes` answer `notice` and `stop` as the fired times, and
+    note in `seen` what it was asked."""
+    def fired_purposes(session_id, *, harness=None, env=None):
+        if seen is not None:
+            seen.update(session_id=session_id, harness=harness, env=env)
+        times = {tick.NOTICE_PURPOSE: notice, tick.QUEUE_STOP_PURPOSE: stop}
+        return SimpleNamespace(purpose=lambda name: SimpleNamespace(fired_at=times[name]))
+
+    real_load = tick.modules.load
+
+    def load(name, **kw):
+        if name == "usage" and kw.get("interface") == tick.MARK_USAGE_INTERFACE:
+            if seen is not None:
+                seen["usage_interface"] = kw["interface"]
+            return SimpleNamespace(ok=ok, api=SimpleNamespace(fired_purposes=fired_purposes))
+        return real_load(name, **kw)
+
+    monkeypatch.setattr(tick.modules, "load", load)
+
+
+def test_a_usage_verified_context_hand_off_uses_its_own_total_counter(
+        usage, brief, tmp_path, monkeypatch):
+    job = launched(usage, brief, tmp_path)
+    path = tick.handoff_path(job, job.last_run)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("state: left\n\nContinue later.\n")
+    conn = store.connect()
+    try:
+        row = store.get(conn, job.request_id)
+        started = store.parse_time(row.created_at)
+        fired_at = started.timestamp() + 0.5
+        ended_at = store.stamp(started + timedelta(seconds=1))
+        fired_usage(monkeypatch, notice=fired_at)
+        new = tick.settle(
+            conn, job, row,
+            {"status": 0, "signal": None, "at": ended_at}, room_api=usage)
+    finally:
+        conn.close()
+    run = new.runs[-1]
+    assert (new.state, new.reason) == ("continuing", "left")
+    assert run["wrap_asked"] is True
+    assert run["context_handoff"] == {"notice_at": fired_at}
+
+
+def test_fired_marks_are_read_under_the_launch_rows_env(
+        usage, brief, tmp_path, monkeypatch):
+    job = launched(usage, brief, tmp_path)
+    conn = store.connect()
+    try:
+        row = store.get(conn, job.request_id)
+    finally:
+        conn.close()
+    row = dataclasses.replace(
+        row, env_json=json.dumps({"MOXI_USAGE_STATE_HOME": str(tmp_path / "usage")}))
+    started_at = store.parse_time(row.created_at).timestamp()
+    end = {"at": store.stamp(datetime.fromtimestamp(
+        started_at + 2, tz=timezone.utc))}
+    seen = {}
+    fired_usage(monkeypatch, notice=started_at + 1, stop=started_at + 1.5, seen=seen)
+    assert tick.marks_fired(row, end) == tick.MarksFired(started_at + 1, started_at + 1.5)
+    assert seen == {"usage_interface": 9, "session_id": row.session_id,
+                    "harness": row.harness, "env": api.launch_env(row)}
+
+
+@pytest.mark.parametrize(("case", "notice_s", "stop_s", "usage_ok", "expected"), [
+    ("before-run", -1.0, -1.0, True, (None, None)),
+    ("after-run", 3.0, 3.0, True, (None, None)),
+    ("neither-fired", None, None, True, (None, None)),
+    ("notice-only", 1.0, None, True, (1.0, None)),
+    ("stop-only", None, 1.0, True, (None, 1.0)),
+    ("both", 0.5, 1.0, True, (0.5, 1.0)),
+    ("usage-before-interface-9", 1.0, 1.0, False, (None, None)),
+])
+def test_fired_marks_count_only_in_run_evidence(
+        usage, brief, tmp_path, monkeypatch, case, notice_s, stop_s, usage_ok, expected):
+    job = launched(usage, brief, tmp_path)
+    conn = store.connect()
+    try:
+        row = store.get(conn, job.request_id)
+    finally:
+        conn.close()
+    started_at = store.parse_time(row.created_at).timestamp()
+    end = {"at": store.stamp(datetime.fromtimestamp(
+        started_at + 2, tz=timezone.utc))}
+    fired_usage(monkeypatch, ok=usage_ok,
+                notice=None if notice_s is None else started_at + notice_s,
+                stop=None if stop_s is None else started_at + stop_s)
+    fired = tick.marks_fired(row, end)
+    assert (fired.notice, fired.stop) == tuple(
+        None if at is None else started_at + at for at in expected), case
+
+
+def test_context_hand_offs_are_counted_across_other_outcomes():
+    runs = [
+        {"context_handoff": {"fired_at": 1.0}},
+        {"end": {"outcome": "cut-off"}},
+        {"context_handoff": {"fired_at": 2.0}},
+    ]
+    assert tick._context_handoffs(runs) == 2
+
+
+@pytest.mark.parametrize("configured", [1, 3, 5])
+def test_context_hand_off_ends_the_job_at_its_configured_total(
+        usage, brief, tmp_path, monkeypatch, configured):
+    monkeypatch.setattr(tick, "_settings", lambda: {
+        "queue.enabled": True, "queue.context_handoffs": configured,
+    })
+    job = launched(usage, brief, tmp_path)
+    previous = [
+        {"n": n, "request_id": f"old-{n}",
+         "context_handoff": {"fired_at": float(n)},
+         "end": {"outcome": "left"}}
+        for n in range(1, configured)
+    ]
+    current = {**job.last_run, "n": configured}
+    conn = store.connect()
+    try:
+        queue_store.update(conn, job.seq, runs=[*previous, current])
+    finally:
+        conn.close()
+    job = find("j")
+    path = tick.handoff_path(job, job.last_run)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("state: left\n")
+    conn = store.connect()
+    try:
+        row = store.get(conn, job.request_id)
+        started = store.parse_time(row.created_at)
+        fired_at = started.timestamp() + 0.5
+        ended_at = store.stamp(started + timedelta(seconds=1))
+        fired_usage(monkeypatch, notice=fired_at)
+        new = tick.settle(
+            conn, job, row,
+            {"status": 0, "signal": None, "at": ended_at}, room_api=usage)
+    finally:
+        conn.close()
+    assert (new.state, new.reason) == ("failed", "context-handoff-loop")
+    assert tick._context_handoffs(new.runs) == configured
+
+
+@pytest.mark.parametrize(("state", "expected"), [
+    ("blocked: no token", ("failed", "blocked")),
+    ("done", ("done", None)),
+])
+def test_wall_clock_reads_blocked_and_done_before_continuing(
+        usage, brief, tmp_path, state, expected):
+    job = launched(usage, brief, tmp_path)
+    path = tick.handoff_path(job, job.last_run)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"state: {state}\n")
+    conn = store.connect()
+    try:
+        row = store.get(conn, job.request_id)
+        end = {"status": None, "signal": 15, "cause": waiter.WALL_CLOCK,
+               "bound_s": 60, "by": "waiter", "at": store.now()}
+        new = tick.settle(conn, job, row, end, room_api=usage)
+    finally:
+        conn.close()
+    assert (new.state, new.reason) == expected
+
+
+def test_a_wall_clock_cut_off_stays_a_cut_off_when_the_context_notice_fired(
+        usage, brief, tmp_path, monkeypatch):
+    job = launched(usage, brief, tmp_path)
+    path = tick.handoff_path(job, job.last_run)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("state: left\n")
+    monkeypatch.setattr(tick, "marks_fired", lambda *a, **kw: tick.MarksFired(1.0, 2.0))
+    conn = store.connect()
+    try:
+        row = store.get(conn, job.request_id)
+        end = {"status": None, "signal": 15, "cause": waiter.WALL_CLOCK,
+               "bound_s": 60, "by": "waiter", "at": store.now()}
+        new = tick.settle(conn, job, row, end, room_api=usage)
+    finally:
+        conn.close()
+    assert (new.state, new.reason) == ("continuing", "cut-off (wall-clock)")
+    assert new.runs[-1]["end"]["outcome"] == "cut-off"
+    assert "context_handoff" not in new.runs[-1]
+
+
+def test_an_unidentified_non_zero_end_at_the_limit_is_a_cut_off(
+        usage, brief, tmp_path):
     job = launched(usage, brief, tmp_path)
     usage.at_limit = {HARNESS_A}
     end_row(job.request_id, 1)
     run_tick(usage, launcher=Launcher())
     job = find("j")
     assert job.runs[0]["end"]["outcome"] == "cut-off"
+
+
+def test_a_rate_limited_brief_retries_after_backoff_then_completes(
+        usage, brief, tmp_path):
+    write_rotation(("c1", HARNESS_B, 1))
+    add(brief, tmp_path, "--id", "j", "--harness", HARNESS_B, "--notify", "lead")
+    add(brief, tmp_path, "--id", "k", "--harness", HARNESS_B)
+    launcher = Launcher(argv=("moxi", "comms", "codex", "--headless"))
+    start = datetime.now(timezone.utc)
+    run_tick(usage, launcher, at=start)
+    job = find("j")
+    write_brief_result(job.request_id, "error", "429 Too Many Requests")
+    handoff = tick.handoff_path(job, job.last_run)
+    handoff.write_text("state: left\n\nstale work from the failed attempt\n")
+    end_row(job.request_id, 0)
+    run_tick(usage, launcher, at=start)
+    job = find("j")
+    assert job.state == "waiting" and job.reason.startswith("backoff c1 until ")
+    assert len(job.runs) == 1 and find("k").state == "waiting"
+    run_tick(usage, launcher, at=start + timedelta(seconds=59))
+    assert len(find("j").runs) == 1
+    run_tick(usage, launcher, at=start + timedelta(seconds=60))
+    job = find("j")
+    assert job.state == "running" and len(job.runs) == 2
+    assert "handoff" not in launcher.requests[-1].typed, "a retry starts its brief afresh"
+    write_brief_result(job.request_id, "answer")
+    end_row(job.request_id, 0)
+    run_tick(usage, launcher, at=start + timedelta(seconds=61))
+    assert find("j").state == "done"
+    assert find("k").state == "running", "the completed brief reset the lane backoff"
+    conn = store.connect()
+    try:
+        retries = [e for e in queue_store.events(conn, job.seq) if e.kind == "retry"]
+    finally:
+        conn.close()
+    assert [(e.detail["attempt"], e.detail["delay_s"], e.detail["error"])
+            for e in retries] == [(1, 60, "429 Too Many Requests")]
+
+
+def test_six_rate_limited_attempts_fail_and_hold_the_lane_at_the_cap(
+        usage, brief, tmp_path):
+    write_rotation(("c1", HARNESS_B, 1))
+    add(brief, tmp_path, "--id", "j", "--harness", HARNESS_B, "--notify", "lead")
+    add(brief, tmp_path, "--id", "k", "--harness", HARNESS_B)
+    launcher = Launcher(argv=("moxi", "comms", "codex", "--headless"))
+    now = datetime.now(timezone.utc)
+    run_tick(usage, launcher, at=now)
+    delays = [60, 120, 240, 480, 900]
+    for attempt in range(1, 7):
+        job = find("j")
+        error = f"HTTP 429 Too Many Requests, attempt {attempt}"
+        write_brief_result(job.request_id, "error", error)
+        end_row(job.request_id, 0)
+        comms = Comms()
+        run_tick(usage, launcher, comms=comms, at=now)
+        job = find("j")
+        if attempt == 6:
+            assert (job.state, job.reason) == ("failed", "brief-failed")
+            assert error in comms.sent[0][2]
+            assert find("k").state == "waiting"
+            break
+        assert job.state == "waiting"
+        now += timedelta(seconds=delays[attempt - 1])
+        run_tick(usage, launcher, at=now)
+        assert find("j").state == "running"
+    conn = store.connect()
+    try:
+        retries = [e for e in queue_store.events(conn, job.seq) if e.kind == "retry"]
+        backoffs = [e for e in queue_store.events(conn, job.seq)
+                    if e.kind == "lane-backoff"]
+        until = tick.lane_backoff(conn, "c1", at=now)
+    finally:
+        conn.close()
+    assert [e.detail["delay_s"] for e in retries] == delays
+    assert [e.detail["delay_s"] for e in backoffs] == [*delays, 900]
+    assert until == now + timedelta(seconds=900)
+    run_tick(usage, launcher, at=now + timedelta(seconds=899))
+    assert find("k").state == "waiting"
+    run_tick(usage, launcher, at=now + timedelta(seconds=900))
+    assert find("k").state == "running"
+
+
+def test_a_later_turn_error_from_the_adapter_settles_failed(
+        usage, brief, tmp_path):
+    job = launched(usage, brief, tmp_path)
+    write_later_result(job.request_id, "error", "the tool server crashed")
+    end_row(job.request_id, 0)
+    run_tick(usage)
+    job = find("j")
+    assert (job.state, job.reason, job.runs[0]["end"]["error"]) == (
+        "failed", "turn-failed", "the tool server crashed")
+
+
+@pytest.mark.parametrize("handoff_state", ["done", "left"])
+def test_a_plain_harness_error_takes_precedence_over_its_hand_off(
+        usage, brief, tmp_path, handoff_state):
+    job = launched(usage, brief, tmp_path)
+    tick.handoff_path(job, job.last_run).write_text(f"state: {handoff_state}\n")
+    write_run_log(job.request_id, "API Error: 529 overloaded\n")
+    end_row(job.request_id, 1)
+    now = datetime.now(timezone.utc)
+    run_tick(usage, at=now)
+    job = find("j")
+    assert (job.state, job.reason, job.runs[0]["end"]["outcome"]) == (
+        "waiting", "backoff a1 until " + store.stamp(now + timedelta(seconds=60)),
+        "rate-limited")
+
+
+def test_an_ordinary_nonzero_exit_takes_precedence_over_a_left_hand_off(
+        usage, brief, tmp_path):
+    job = launched(usage, brief, tmp_path)
+    tick.handoff_path(job, job.last_run).write_text("state: left\n")
+    write_run_log(job.request_id, "")
+    end_row(job.request_id, 1)
+    run_tick(usage)
+    job = find("j")
+    assert (job.state, job.reason, job.runs[0]["end"]["outcome"]) == (
+        "failed", "exit 1", "exit 1")
+
+
+def test_a_wrapped_host_stopped_before_its_brief_fails(usage, brief, tmp_path):
+    write_rotation(("c1", HARNESS_B, 1))
+    add(brief, tmp_path, "--id", "j", "--harness", HARNESS_B, "--notify", "lead")
+    launcher = Launcher(argv=("moxi", "comms", "codex", "--headless"))
+    run_tick(usage, launcher)
+    job = find("j")
+    end_row(job.request_id, 0)
+    comms = Comms()
+    run_tick(usage, launcher, comms=comms)
+    assert (find("j").state, find("j").reason) == ("failed", "brief-failed")
+    assert "host stopped before its first turn completed" in comms.sent[0][2]
+
+
+def test_a_later_turn_error_fails_after_the_brief_completed(usage, brief, tmp_path):
+    write_rotation(("c1", HARNESS_B, 1))
+    add(brief, tmp_path, "--id", "j", "--harness", HARNESS_B, "--notify", "lead")
+    launcher = Launcher(argv=("moxi", "comms", "codex", "--headless"))
+    run_tick(usage, launcher)
+    job = find("j")
+    write_later_result(job.request_id, "error", "the tool server crashed")
+    end_row(job.request_id, 0)
+    comms = Comms()
+    run_tick(usage, launcher, comms=comms)
+    assert (find("j").state, find("j").reason) == ("failed", "turn-failed")
+    assert "turn-failed: the tool server crashed" in comms.sent[0][2]
+
+
+def test_server_overloaded_after_the_brief_retries_from_sixty_seconds(
+        usage, brief, tmp_path):
+    write_rotation(("c1", HARNESS_B, 1))
+    add(brief, tmp_path, "--id", "j", "--harness", HARNESS_B)
+    launcher = Launcher(argv=("moxi", "comms", "codex", "--headless"))
+    now = datetime.now(timezone.utc)
+    run_tick(usage, launcher, at=now)
+    job = find("j")
+    write_later_result(job.request_id, "error", "server_overloaded: model is at capacity")
+    end_row(job.request_id, 0)
+    run_tick(usage, launcher, at=now)
+    job = find("j")
+    conn = store.connect()
+    try:
+        [retry] = [event for event in queue_store.events(conn, job.seq)
+                   if event.kind == "retry"]
+    finally:
+        conn.close()
+    assert job.state == "waiting" and retry.detail["delay_s"] == 60
 
 
 def test_a_run_lost_once_continues_and_twice_fails(usage, brief, tmp_path):
@@ -620,7 +1881,7 @@ def test_a_failure_tells_the_chains_held_behind_it(usage, brief, tmp_path):
     end_row(find("j").request_id, 2)
     comms = Comms()
     run_tick(usage, comms=comms)
-    told = {to[0]: text for _, to, text in comms.sent if "failed" in text}
+    told = {to[0]: text for _, to, text in comms.sent if ": j failed (" in text}
     assert set(told) == {"lead", "other"}
     assert "Held behind it: 1 job(s), first k." in told["lead"]
     assert find("k").reason == "after-failed j"
@@ -720,15 +1981,78 @@ def test_a_job_held_by_an_entry_is_stall_told_with_the_jobs_behind_it(usage, bri
     """A hold no entry can lift is a stall like no room; the count is the job and the
     jobs held behind it."""
     write_rotation(("a1", HARNESS_A, 1))
-    rotation.save("a1", {"accepts": ["check"]})
-    add(brief, tmp_path, "--id", "j", "--notify", "lead")
+    add(brief, tmp_path, "--id", "j", "--harness", HARNESS_A, "--notify", "lead")
     add(brief, tmp_path, "--id", "k", "--after", "j", "--notify", "lead")
+    write_rotation(("b1", HARNESS_B, 1))
     start = datetime.now(timezone.utc)
     comms = Comms()
     run_tick(usage, comms=comms, at=start)
     run_tick(usage, comms=comms, at=start + timedelta(minutes=61))
     assert [t for _, _, t in comms.sent if "wait on" in t] == [
-        "queue: j: 2 job(s) wait on no-entry-accepts build."]
+        f"queue: j: 2 job(s) wait on {HARNESS_A}: harness-not-in-rotation."]
+
+
+def test_a_job_no_entry_takes_is_told_within_ten_minutes_then_hourly(usage, brief,
+                                                                    tmp_path):
+    """An entry taken out of rotation after the job was added: the job is told on its own
+    clock, naming the entry out of rotation, and never also as a stall."""
+    write_rotation(("a1", HARNESS_A, 1), ("a2", HARNESS_A, 1))
+    rotation.save("a1", {"accepts": ["check"]})
+    add(brief, tmp_path, "--id", "j", "--harness", HARNESS_A, "--notify", "lead")
+    add(brief, tmp_path, "--id", "k", "--after", "j", "--notify", "lead")
+    rotation.save("a2", {"in_rotation": False})
+    start = datetime.now(timezone.utc)
+    comms = Comms()
+
+    def told_at(minutes):
+        run_tick(usage, comms=comms, at=start + timedelta(minutes=minutes))
+        return [(to, t) for _, to, t in comms.sent
+                if t.startswith("queue: j:") and ("waits on" in t or "wait on" in t)]
+
+    assert told_at(0) == []
+    assert find("j").reason == "no-entry-accepts build"
+    assert told_at(tick.NO_ENTRY_FIRST_MINUTES - 1) == []
+    text = (f"queue: j: j waits on no-entry-accepts build: no entry in rotation can take "
+            f"work build on harness {HARNESS_A}; out of rotation, a2 ({HARNESS_A}) would "
+            "take it. Held behind it: 1 job(s), first k.")
+    assert told_at(tick.NO_ENTRY_FIRST_MINUTES) == [(["lead"], text)]
+    assert tick.NO_ENTRY_FIRST_MINUTES <= 10
+    # k waits on j too, and could not run after it either: it is told on its own.
+    assert [t for _, _, t in comms.sent if t.startswith("queue: k: k waits on after j; "
+                                                         "no-entry-accepts build")]
+    for minutes in (30, 61, tick.NO_ENTRY_FIRST_MINUTES + 59):
+        assert len(told_at(minutes)) == 1
+    assert told_at(tick.NO_ENTRY_FIRST_MINUTES + 60) == [(["lead"], text)] * 2
+    assert len(told_at(tick.NO_ENTRY_FIRST_MINUTES + 119)) == 2
+    assert len(told_at(tick.NO_ENTRY_FIRST_MINUTES + 120)) == 3
+    rotation.save("a1", {"accepts": ["build"]})
+    run_tick(usage, comms=comms, at=start + timedelta(minutes=130))
+    assert find("j").state == "running"
+    assert "no_entry_since" not in find("j").settings
+
+
+def test_a_job_whose_hold_lifts_stops_its_no_entry_clock(usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    add(brief, tmp_path, "--id", "j", "--notify", "lead")
+    rotation.save("a1", {"accepts": ["check"]})
+    start = datetime.now(timezone.utc)
+    comms = Comms()
+    run_tick(usage, comms=comms, at=start)
+    assert find("j").settings["no_entry_since"]
+    usage.full.add(HARNESS_A)
+    rotation.save("a1", {"accepts": ["build"]})
+    run_tick(usage, comms=comms, at=start + timedelta(minutes=1))
+    assert find("j").reason.startswith("no-room a1")
+    assert "no_entry_since" not in find("j").settings
+    rotation.save("a1", {"accepts": ["check"]})
+    run_tick(usage, comms=comms, at=start + timedelta(minutes=2))
+    run_tick(usage, comms=comms, at=start + timedelta(minutes=6))
+    assert [t for _, _, t in comms.sent if "waits on" in t] == []
+    run_tick(usage, comms=comms, at=start + timedelta(minutes=7))
+    assert [t for _, _, t in comms.sent if "waits on" in t] == [
+        "queue: j: j waits on no-entry-accepts build: no entry in rotation can take work "
+        "build on any harness; no entry out of rotation takes it either. Held behind it: "
+        "0 job(s)."]
 
 
 def test_a_job_held_by_its_chain_by_hand_or_by_a_busy_place_is_no_stall(
@@ -755,6 +2079,72 @@ def test_a_job_held_by_its_chain_by_hand_or_by_a_busy_place_is_no_stall(
     assert [t for _, _, t in comms.sent if "wait on" in t and "job(s)" in t] == []
 
 
+def test_a_manual_hold_tells_immediately_and_reminds_once_until_release(
+        usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    add(brief, tmp_path, "--id", "j", "--notify", "lead")
+    teller = Teller()
+    teller.owner = "owner"
+    queue.hold("j", reason="waiting on review", teller=teller)
+    assert [(to[0], text) for _, to, text in teller.sent] == [
+        ("owner", "queue: j: j held by hand: waiting on review."),
+        ("lead", "queue: j: j held by hand: waiting on review."),
+    ]
+    conn = store.connect()
+    try:
+        held = queue_store.last_event(conn, find("j").seq, "held")
+    finally:
+        conn.close()
+    start = store.parse_time(held.at)
+    run_tick(usage, comms=teller, at=start + timedelta(minutes=61))
+    run_tick(usage, comms=teller, at=start + timedelta(minutes=62))
+    reminders = [text for _, _, text in teller.sent if "remains held" in text]
+    assert reminders == [
+        "queue: j: j remains held by hand after 60 minutes: waiting on review.",
+        "queue: j: j remains held by hand after 60 minutes: waiting on review.",
+    ]
+
+    queue.release("j")
+    queue.hold("j", reason="waiting again", teller=teller)
+    assert sum("held by hand: waiting again" in text for _, _, text in teller.sent) == 2
+
+
+def test_the_owner_is_primary_and_deduplicated_with_a_named_copy(
+        usage, brief, tmp_path):
+    job = launched(usage, brief, tmp_path)
+    end_row(job.request_id, 3)
+    teller = Teller()
+    teller.owner = "lead"
+    run_tick(usage, comms=teller)
+    [notice] = [event for event in queue_store_events(job.seq)
+                if event.kind == "notice"]
+    assert [(to, text) for _, to, text in teller.sent] == [
+        (["lead"], notice.detail["text"]),
+    ]
+    assert notice.told["resolved"] is True
+    assert notice.told["owner"] == {"name": "lead", "state": "sent"}
+    assert notice.told["copies"] == []
+    assert "; owner lead sent" in queue_store.event_line(notice)
+
+
+@pytest.mark.parametrize(("refused", "resolved"), [
+    ("lead", True),
+    ("owner", False),
+])
+def test_owner_delivery_controls_resolution_while_named_failures_stay_history(
+        usage, brief, tmp_path, refused, resolved):
+    job = launched(usage, brief, tmp_path)
+    end_row(job.request_id, 3)
+    teller = Teller()
+    teller.owner = "owner"
+    teller.refuse = {refused}
+    run_tick(usage, comms=teller)
+    [notice] = [event for event in queue_store_events(job.seq)
+                if event.kind == "notice"]
+    assert notice.told["state"] == "incomplete"
+    assert notice.told["resolved"] is resolved
+
+
 def test_the_cause_holds_codes_and_names_not_words():
     assert tick.cause(["no-room a1: 5h at 93% (room expected 14:20)", "full b1",
                        "row-refused c1: effort"]) == ["no-room a1", "full b1",
@@ -775,11 +2165,36 @@ def test_queue_list_shows_entries_then_jobs(usage, brief, tmp_path, capsys):
     assert "  a1  claude, in rotation, running 1 of 1, room" in out
     assert "  b1  codex, in rotation, running 0 of 1, no room: 5h at 93%, room " \
            "expected 14:20" in out
-    assert "  j  on a1" in out and "  k  waiting, work build, harness codex: no-room b1" \
-        in out
+    assert "  j  on a1" in out and "  k  waiting, position 1 of 1, work build, " \
+        "harness codex: no-room b1" in out
     assert cli.main(["queue", "list", "--json"]) == codes.OK
     data = json.loads(capsys.readouterr().out)
     assert [e["name"] for e in data["entries"]] == ["a1", "b1"]
+
+
+def test_queue_list_shows_a_headless_codex_wrap_note(monkeypatch, capsys):
+    from moxi_launcher import compose
+
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text("""\
+[project.codex-queue]
+harness = "codex"
+identity = "coder"
+
+[rotation.codex]
+harness = "codex"
+preset = "project.codex-queue"
+
+[rotation.codex.limit]
+wrap_marks = [{ window = "5h", percent = 92 }]
+""")
+    monkeypatch.setattr(compose, "installed", lambda: frozenset({"comms", "turns"}))
+    monkeypatch.setattr(compose, "host_script", lambda: "/host")
+
+    assert cli.main(["queue", "list"]) == codes.OK
+    assert "wrap_marks can't reach its runs: headless Codex runs as codex exec" in \
+        capsys.readouterr().out
 
 
 def test_queue_tick_by_hand_with_the_switch_off(capsys, monkeypatch):
@@ -830,11 +2245,18 @@ def test_each_notice_is_told_once_through_the_teller_keyed_by_its_event(usage, b
     end_row(job.request_id, 3)
     teller = Teller()
     run_tick(usage, comms=teller)
-    [call] = teller.calls
-    [notice] = [e for e in queue_store_events(job.seq) if e.kind == "notice"]
-    assert call == {"module": "launcher", "key": ("queue", str(notice.id), notice.at),
-                    "split": True, "retry_reserved": True}
-    assert notice.told == {"key": ["queue", str(notice.id), notice.at], "state": "sent"}
+    notices = [event for event in queue_store_events(job.seq) if event.kind == "notice"]
+    assert len(teller.calls) == len(notices) == 1
+    for call, notice in zip(teller.calls, notices, strict=True):
+        assert call == {"module": "launcher",
+                        "key": ("queue", str(notice.id), notice.at),
+                        "split": True, "to_queue_owner": True,
+                        "retry_reserved": True}
+        assert notice.told == {
+            "key": ["queue", str(notice.id), notice.at], "state": "sent",
+            "resolved": True,
+            "owner": {"name": "", "state": "not-configured"},
+            "copies": [{"name": "lead", "state": "sent"}]}
     assert teller.retried == [("launcher", ("queue",))]
     run_tick(usage, comms=teller)
     assert len(teller.calls) == 1 and len(teller.retried) == 2
@@ -848,11 +2270,16 @@ def test_a_send_ended_without_a_post_is_logged_and_counts_as_told(usage, brief,
     teller.refuse = {"lead"}
     run_tick(usage, comms=teller)
     events = queue_store_events(job.seq)
-    [refused] = [e for e in events if e.kind == "notice-refused"]
-    [notice] = [e for e in events if e.kind == "notice"]
-    assert refused.detail == {"event": notice.id, "to": ["lead"], "state": "refused",
-                              "code": "unknown-name", "words": "no such name"}
-    assert notice.told["state"] == "incomplete"
+    refused = [event for event in events if event.kind == "notice-refused"]
+    notices = [event for event in events if event.kind == "notice"]
+    assert len(refused) == len(notices) == 1
+    assert {event.detail["event"] for event in refused} == {
+        event.id for event in notices}
+    assert all(event.detail["to"] == ["lead"] and
+               event.detail["state"] == "refused" and
+               event.detail["code"] == "unknown-name" and
+               event.detail["words"] == "no such name" for event in refused)
+    assert all(event.told["state"] == "incomplete" for event in notices)
     run_tick(usage, comms=teller)
     assert len(teller.calls) == 1
 
@@ -864,37 +2291,42 @@ def test_a_tell_that_raises_before_its_key_is_told_at_the_next_tick(usage, brief
     teller = Teller()
     teller.raise_with = OSError("record not writable")
     run_tick(usage, comms=teller)
-    [notice] = [e for e in queue_store_events(job.seq) if e.kind == "notice"]
-    assert notice.told is None
+    notices = [event for event in queue_store_events(job.seq) if event.kind == "notice"]
+    assert len(notices) == 1 and all(event.told is None for event in notices)
     teller.raise_with = None
     run_tick(usage, comms=teller)
-    assert len(teller.calls) == 1 and teller.sent[0][1] == ["lead"]
+    assert len(teller.calls) == 1 and [sent[1] for sent in teller.sent] == [["lead"]]
 
 
-def test_a_name_the_teller_refuses_outright_counts_as_told(usage, brief, tmp_path):
+def test_a_name_the_teller_refuses_outright_stays_an_open_notice(usage, brief, tmp_path):
     job = launched(usage, brief, tmp_path)
     end_row(job.request_id, 3)
     teller = Teller()
     teller.raise_with = ValueError("bad name")
     run_tick(usage, comms=teller)
     events = queue_store_events(job.seq)
-    assert [e.detail["words"] for e in events if e.kind == "notice-refused"] == ["bad name"]
-    assert [e.told["state"] for e in events if e.kind == "notice"] == ["refused"]
+    assert [event.detail["words"] for event in events
+            if event.kind == "notice-refused"] == ["bad name"]
+    [notice] = [event for event in events if event.kind == "notice"]
+    assert notice.told["state"] == "incomplete"
+    assert notice.told["resolved"] is False
 
 
 def test_without_a_teller_notices_are_kept_not_sent(usage, brief, tmp_path):
     job = launched(usage, brief, tmp_path)
     end_row(job.request_id, 3)
     run_tick(usage, comms=None)
-    [notice] = [e for e in queue_store_events(job.seq) if e.kind == "notice"]
-    assert notice.told["state"] == "not-sent" and "failed (exit 3)" in notice.detail["text"]
+    notices = [event for event in queue_store_events(job.seq) if event.kind == "notice"]
+    assert len(notices) == 1
+    assert all(event.told["state"] == "not-sent" for event in notices)
+    assert "failed (exit 3)" in notices[0].detail["text"]
     teller = Teller()
     run_tick(usage, comms=teller)
     assert teller.calls == []
 
 
 def test_the_teller_seam_loads_comms_teller_interface():
-    assert tick.TELLER_INTERFACE == 4
+    assert tick.TELLER_INTERFACE == 5
     found = tick.teller_api()
     assert found is not None
     assert callable(found.tell) and callable(found.retry_told)
@@ -908,19 +2340,22 @@ def test_one_bad_name_does_not_drop_the_notice_for_the_rest(usage, brief, tmp_pa
     end_row(find("j").request_id, 2)
 
     class Picky(Teller):
-        def tell(self, module_name, name, key, to, text, *, split, retry_reserved):
+        def tell(self, module_name, name, key, to, text, *, split, to_queue_owner,
+                 retry_reserved, why_nobody):
             if "bad name" in to:
                 raise ValueError("a name comms refuses")
             return super().tell(module_name, name, key, to, text, split=split,
-                                retry_reserved=retry_reserved)
+                                to_queue_owner=to_queue_owner,
+                                retry_reserved=retry_reserved, why_nobody=why_nobody)
 
     teller = Picky()
     run_tick(usage, comms=teller)
-    assert [to for _, to, text in teller.sent if "failed" in text] == [["lead"]]
+    assert [to for _, to, text in teller.sent if ": j failed (" in text] == [["lead"]]
     events = queue_store_events(find("j").seq)
     [refused] = [e for e in events if e.kind == "notice-refused"]
     assert refused.detail["to"] == ["bad name"]
-    [notice] = [e for e in events if e.kind == "notice" and "failed" in e.detail["text"]]
+    [notice] = [e for e in events
+                if e.kind == "notice" and ": j failed (" in e.detail["text"]]
     assert notice.told["state"] == "incomplete"
     assert teller.calls[0]["key"][-1] == "lead"
 
@@ -935,11 +2370,13 @@ def test_a_retried_name_of_a_notice_told_name_by_name_keeps_the_notice_whole(
     end_row(find("j").request_id, 2)
 
     class Picky(Teller):
-        def tell(self, module_name, name, key, to, text, *, split, retry_reserved):
+        def tell(self, module_name, name, key, to, text, *, split, to_queue_owner,
+                 retry_reserved, why_nobody):
             if "bad name" in to:
                 raise ValueError("a name comms refuses")
             told = super().tell(module_name, name, key, to, text, split=split,
-                                retry_reserved=retry_reserved)
+                                to_queue_owner=to_queue_owner,
+                                retry_reserved=retry_reserved, why_nobody=why_nobody)
             if "lead" in to:
                 return SimpleNamespace(key=key, state="trying", sends=[
                     SimpleNamespace(to=["lead"], state="trying", code="offline", why=None)])
@@ -948,7 +2385,7 @@ def test_a_retried_name_of_a_notice_told_name_by_name_keeps_the_notice_whole(
     teller = Picky()
     run_tick(usage, comms=teller)
     [notice] = [e for e in queue_store_events(find("j").seq)
-                if e.kind == "notice" and "failed" in e.detail["text"]]
+                if e.kind == "notice" and ": j failed (" in e.detail["text"]]
     assert notice.told["each"] is True and notice.told["state"] == "trying"
     whole = tuple(notice.told["key"])
     assert len(whole) == 3
@@ -961,7 +2398,8 @@ def test_a_retried_name_of_a_notice_told_name_by_name_keeps_the_notice_whole(
         ended, SimpleNamespace(key=(*whole, "other"), state="sent", sends=[]))
     run_tick(usage, comms=teller)
     events = queue_store_events(find("j").seq)
-    [notice] = [e for e in events if e.kind == "notice" and "failed" in e.detail["text"]]
+    [notice] = [e for e in events
+                if e.kind == "notice" and ": j failed (" in e.detail["text"]]
     assert notice.told["each"] is True and tuple(notice.told["key"]) == whole
     assert notice.told["state"] == "incomplete"
     assert {tuple(e.detail["to"]) for e in events if e.kind == "notice-refused"} >= {
@@ -977,7 +2415,8 @@ def test_a_send_still_trying_is_read_again_from_the_teller(usage, brief, tmp_pat
             super().__init__()
             self.ended = False
 
-        def tell(self, module_name, name, key, to, text, *, split, retry_reserved):
+        def tell(self, module_name, name, key, to, text, *, split, to_queue_owner,
+                 retry_reserved, why_nobody):
             self.calls.append({"key": key})
             return SimpleNamespace(key=key, state="trying", sends=[
                 SimpleNamespace(to=list(to), state="trying", code="offline", why=None)])
@@ -991,14 +2430,16 @@ def test_a_send_still_trying_is_read_again_from_the_teller(usage, brief, tmp_pat
 
     teller = Slow()
     run_tick(usage, comms=teller)
-    [notice] = [e for e in queue_store_events(job.seq) if e.kind == "notice"]
-    assert notice.told["state"] == "trying"
+    notices = [event for event in queue_store_events(job.seq) if event.kind == "notice"]
+    assert len(notices) == 1 and all(event.told["state"] == "trying"
+                                     for event in notices)
     teller.ended = True
     run_tick(usage, comms=teller)
     events = queue_store_events(job.seq)
-    [notice] = [e for e in events if e.kind == "notice"]
-    assert notice.told["state"] == "incomplete"
-    assert [e.detail["state"] for e in events if e.kind == "notice-refused"] == ["unsent"]
+    notices = [event for event in events if event.kind == "notice"]
+    assert all(event.told["state"] == "incomplete" for event in notices)
+    assert [event.detail["state"] for event in events
+            if event.kind == "notice-refused"] == ["unsent"]
     assert len(teller.calls) == 1
 
 
@@ -1088,7 +2529,7 @@ def test_a_run_at_its_bound_whose_hand_off_says_done_is_done(usage, brief, tmp_p
     run_tick(usage)
     job = find("j")
     handoff = tick.handoff_path(job, job.runs[0])
-    handoff.parent.mkdir(parents=True)
+    handoff.parent.mkdir(parents=True, exist_ok=True)
     handoff.write_text("state: done\nall of it\n")
     end_at_wall_clock(job.request_id)
     end_row_dead(job.request_id)
@@ -1096,7 +2537,7 @@ def test_a_run_at_its_bound_whose_hand_off_says_done_is_done(usage, brief, tmp_p
     job = find("j")
     assert (job.state, job.runs[0]["end"]["reason"]) == ("done", "wall-clock")
     handoff.write_text("state: left\n")
-    assert tick.handoff_state(job, job.runs[0]) == "left"
+    assert tick.handoff_result(job, job.runs[0]).state == "left"
 
 
 def sleeper() -> subprocess.Popen:
@@ -1204,6 +2645,68 @@ def test_an_entry_whose_bound_undercuts_the_jobs_run_limit_is_passed_over(usage,
         queue_store.update(conn, job.seq, settings={**job.settings, "run_limit_s": 600})
     finally:
         conn.close()
+    done = run_tick(usage)
+    assert find("j").state == "waiting"
+    assert "row-refused a1: run_limit_s" in json.dumps(done.data)
+
+
+def write_limited(bound: int, limit: int) -> None:
+    """Entry a1 on claude at `bound` seconds, its own preset setting run_limit_s
+    `limit`: a pair `presets check` warns of."""
+    text = (f"\n[project.limited]\nharness = \"{HARNESS_A}\"\nrun_limit_s = {limit}\n"
+            f"\n[rotation.a1]\nharness = \"{HARNESS_A}\"\npreset = \"project.limited\"\n"
+            f"wall_clock_s = {bound}\n")
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text)
+
+
+def test_a_jobs_own_bound_above_the_entrys_preset_limit_is_added_and_run_on_it(
+        usage, brief, tmp_path):
+    write_limited(600, 600)
+    add(brief, tmp_path, "--id", "j", "--wall-clock-s", "900")
+    launcher = Launcher()
+    done = run_tick(usage, launcher)
+    assert find("j").state == "running"
+    assert launcher.requests[0].wall_clock_s == 900
+    assert "a1: wall_clock_s 600 would end each run" in "\n".join(done.lines)
+
+
+def test_a_job_with_no_side_of_its_own_is_added_and_passed_over_on_a_warned_entry(
+        usage, brief, tmp_path):
+    write_limited(600, 600)
+    add(brief, tmp_path, "--id", "j")
+    done = run_tick(usage)
+    assert find("j").state == "waiting"
+    assert "row-refused a1: run_limit_s" in json.dumps(done.data)
+
+
+def test_a_jobs_own_bound_at_the_entrys_preset_limit_is_refused_at_add(brief, tmp_path):
+    write_limited(1200, 600)
+    with pytest.raises(queue.QueueRefused) as refused:
+        add(brief, tmp_path, "--id", "j", "--wall-clock-s", "600")
+    assert refused.value.code == "wall-clock-under-run-limit"
+    assert "rotation entry a1" in str(refused.value)
+
+
+def test_a_jobs_own_run_limit_over_the_entrys_bound_is_refused_and_one_under_it_runs(
+        usage, brief, tmp_path):
+    write_bounded(600)
+    with pytest.raises(queue.QueueRefused) as refused:
+        add(brief, tmp_path, "--id", "j", "--run-limit-s", "600")
+    assert refused.value.code == "wall-clock-under-run-limit"
+    add(brief, tmp_path, "--id", "j", "--run-limit-s", "300", "--run-limit-calls", "40")
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    typed = launcher.requests[0].typed
+    assert (typed["run_limit_s"], typed["run_limit_calls"]) == (300, 40)
+
+
+def test_a_rotation_change_after_add_passes_the_entry_over_at_the_pick(usage, brief,
+                                                                       tmp_path):
+    write_bounded(1200)
+    add(brief, tmp_path, "--id", "j", "--run-limit-s", "600")
+    write_bounded(600)
     done = run_tick(usage)
     assert find("j").state == "waiting"
     assert "row-refused a1: run_limit_s" in json.dumps(done.data)
@@ -1576,7 +3079,8 @@ def test_two_jobs_with_no_cwd_never_share_the_place_their_preset_resolves_to(usa
     shared_dir.mkdir()
     file = presets.path()
     file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(f'[project.web]\nharness = "{HARNESS_A}"\ncwd = "{shared_dir}"\n\n'
+    file.write_text(f'[project.web]\nharness = "{HARNESS_A}"\n'
+                    f'cwd = {catalog.toml_literal(shared_dir)}\n\n'
                     f'[rotation.a1]\nharness = "{HARNESS_A}"\nmax_running = 3\n'
                     'preset = "project.web"\n')
     for job_id in ("one", "two"):
@@ -1598,9 +3102,10 @@ def test_room_expected_is_printed_as_a_time_and_told_on_a_limit_cut_off(usage, b
                                                                          tmp_path):
     from moxi_launcher import room
 
+    time_settings("UTC", "24-hour")
     at = datetime(2026, 11, 29, 14, 20, tzinfo=timezone.utc)
-    assert room.expected(at.timestamp()) == "2026-11-29 14:20Z"
-    assert room.expected(at) == "2026-11-29 14:20Z"
+    assert room.expected(at.timestamp()) == "2026-11-29 14:20"
+    assert room.expected(at) == "2026-11-29 14:20"
     assert room.expected("14:20") == "14:20"
 
     class Epoch(Usage):
@@ -1617,12 +3122,12 @@ def test_room_expected_is_printed_as_a_time_and_told_on_a_limit_cut_off(usage, b
     comms = Comms()
     run_tick(epoch, Launcher(), comms=comms)
     assert any("j was cut off by claude's limit; it continues when room returns "
-               "(expected 2026-11-29 14:20Z)." in t for _, _, t in comms.sent)
+               "(expected 2026-11-29 14:20)." in t for _, _, t in comms.sent)
     epoch.full = {HARNESS_A}
     add(brief, tmp_path, "--id", "k", "--harness", HARNESS_A)
     write_rotation(("a1", HARNESS_A, 3))
     run_tick(epoch, Launcher())
-    assert find("k").reason == "no-room a1: 5h at 93% (room expected 2026-11-29 14:20Z)"
+    assert find("k").reason == "no-room a1: 5h at 93% (room expected 2026-11-29 14:20)"
 
 
 # -- queue remove --end and a waiter settling meanwhile --------------------------------------
@@ -1636,9 +3141,7 @@ def test_a_hand_end_never_overwrites_an_end_settled_meanwhile(usage, brief, tmp_
     run_tick(usage)
     settled = find("j")
     assert settled.state == "done"
-    from moxi_launcher import api
-
-    monkeypatch.setattr(api, "end_headless", lambda *a, **kw: pytest.fail("ended again"))
+    monkeypatch.setattr(queue, "end_tree", lambda *a, **kw: pytest.fail("ended again"))
     conn = store.connect()
     try:
         assert queue.end_run(conn, stale) == "its run had already ended"
@@ -1646,3 +3149,285 @@ def test_a_hand_end_never_overwrites_an_end_settled_meanwhile(usage, brief, tmp_
         conn.close()
     after = find("j")
     assert after.runs == settled.runs and "ended_by_hand" not in after.runs[-1]
+
+
+# -- a run's own hand-off ------------------------------------------------------------------
+
+
+def _end_job(job_id: str, status: int = 0) -> queue_store.Job:
+    job = find(job_id)
+    end_row(job.request_id, status)
+    return job
+
+
+def test_a_job_given_an_ended_jobs_id_settles_from_its_own_run_only(usage, brief, tmp_path):
+    old = launched(usage, brief, tmp_path)
+    stale = tick.handoff_path(old, old.last_run)
+    stale.write_text("state: blocked: old\n")
+    (stale.parent / "2.md").write_text("state: left\n")
+    _end_job("j")
+    run_tick(usage)
+    assert (find("j").state, find("j").reason) == ("failed", "blocked")
+    add(brief, tmp_path, "--id", "j", "--notify", "lead")
+    run_tick(usage)
+    new = find("j")
+    assert new.seq != old.seq and new.state == "running"
+    assert stale.parent.is_dir() and list(stale.parent.iterdir()) == []
+    _end_job("j")
+    run_tick(usage)
+    new = find("j")
+    assert (new.state, new.reason, len(new.runs)) == ("done", None, 1)
+
+
+def test_a_swept_jobs_hand_offs_go_and_its_minted_id_starts_clean(usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    work = tmp_path / "work"
+    work.mkdir()
+    queue.add(queue.Asked(brief_file=str(brief), cwd=str(work), notify="lead",
+                          caller_cwd=str(tmp_path)))
+    run_tick(usage)
+    old = find("job-1")
+    path = tick.handoff_path(old, old.last_run)
+    _end_job("job-1")
+    run_tick(usage, comms=Teller())
+    assert find("job-1").state == "done"
+    path.write_text("state: blocked: old\n")
+    # A job still in the store keeps its folder, its id compared without case.
+    add(brief, tmp_path, "--id", "Keep")
+    queue.hold("Keep")
+    kept = tick.state_dir() / "queue" / "keep"
+    kept.mkdir(parents=True)
+    run_tick(usage, at=datetime.now(timezone.utc) + timedelta(days=100))
+    assert find("job-1") is None and not path.parent.exists()
+    assert kept.is_dir()
+    queue.add(queue.Asked(brief_file=str(brief), cwd=str(work), caller_cwd=str(tmp_path)))
+    run_tick(usage)
+    assert find("job-1").state == "running"
+    _end_job("job-1")
+    run_tick(usage)
+    assert find("job-1").state == "done"
+
+
+def test_a_hand_off_with_a_byte_order_mark_is_read(usage, brief, tmp_path):
+    job = launched(usage, brief, tmp_path)
+    tick.handoff_path(job, job.last_run).write_text(
+        "\ufeffstate: blocked: no token\n", encoding="utf-8")
+    _end_job("j")
+    run_tick(usage)
+    assert (find("j").state, find("j").reason) == ("failed", "blocked")
+
+
+def test_a_wall_clock_cut_off_with_a_hand_off_says_it_goes_on_from_it(usage, brief,
+                                                                       tmp_path):
+    write_bounded(600)
+    add(brief, tmp_path, "--id", "j", "--notify", "lead")
+    run_tick(usage)
+    job = find("j")
+    tick.handoff_path(job, job.last_run).write_text("state: left\n\nNext: the docs.\n")
+    end_at_wall_clock(job.request_id)
+    end_row_dead(job.request_id)
+    comms = Comms()
+    launcher = Launcher()
+    run_tick(usage, launcher, comms=comms)
+    assert ("queue: j: j was cut off at its wall-clock limit (600 s, from its entry) on a1; "
+            "it continues at the next tick with room, from its hand-off.") in [
+        t for _, _, t in comms.sent]
+    assert launcher.requests[0].typed["handoff"] == str(tick.handoff_path(job, job.runs[0]))
+
+
+def test_a_continuation_launched_again_keeps_the_hand_off_it_was_launched_from(
+        usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    job = add(brief, tmp_path, "--id", "j")
+    runs = [{"n": 1, "request_id": "rid-1", "entry": "a1", "harness": HARNESS_A,
+             "end": {"outcome": "left"}},
+            {"n": 2, "request_id": "rid-2", "entry": "a1", "harness": HARNESS_A}]
+    conn = store.connect()
+    try:
+        job = queue_store.update(conn, job.seq, state="launching", request_id="rid-2",
+                                 entry="a1", runs=runs)
+    finally:
+        conn.close()
+    first = tick.handoff_path(job, runs[0])
+    first.parent.mkdir(parents=True, exist_ok=True)
+    first.write_text("state: left\n")
+    stale = tick.handoff_path(job, runs[1])
+    stale.write_text("state: done\n")
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    [request] = launcher.requests
+    assert request.request_id == "rid-2" and request.declaration is None
+    assert request.typed["handoff"] == str(first)
+    assert request.typed["handoff_to"] == str(stale)
+    assert first.is_file() and not stale.exists()
+
+
+def test_a_hand_off_place_that_cant_be_made_fails_that_job_not_the_tick(
+        usage, brief, tmp_path, monkeypatch):
+    write_rotation(("a1", HARNESS_A, 2))
+    job = add(brief, tmp_path, "--id", "j")
+    conn = store.connect()
+    try:
+        queue_store.update(conn, job.seq, state="launching", request_id="rid-1",
+                           entry="a1", runs=[{"n": 1, "request_id": "rid-1",
+                                              "entry": "a1", "harness": HARNESS_A}])
+    finally:
+        conn.close()
+    add(brief, tmp_path, "--id", "k")
+    real = tick.clear_handoff
+
+    def refuse(job, run):
+        if job.job_id == "j":
+            raise PermissionError("access denied")
+        return real(job, run)
+
+    monkeypatch.setattr(tick, "clear_handoff", refuse)
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    assert (find("j").state, find("j").reason) == ("failed", "handoff-folder")
+    assert find("k").state == "running"
+    assert [r.request_id for r in launcher.requests] == [find("k").request_id]
+    run_tick(usage, launcher)
+    assert find("j").state == "failed"
+
+
+# -- pre-merge's git -----------------------------------------------------------------------
+
+
+def _two_branch_repo(tmp_path, *, conflict: bool = False):
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    git(repo_dir, "init", "-q", "-b", "main")
+    git(repo_dir, "config", "user.name", "t")
+    git(repo_dir, "config", "user.email", "t@t")
+    (repo_dir / "same.txt").write_text("base\n")
+    git(repo_dir, "add", "same.txt")
+    git(repo_dir, "commit", "-q", "-m", "base")
+    git(repo_dir, "checkout", "-q", "-b", "topic")
+    (repo_dir / "same.txt").write_text("topic\n")
+    git(repo_dir, "commit", "-q", "-am", "topic")
+    git(repo_dir, "checkout", "-q", "-b", "other", "main")
+    (repo_dir / "other.txt").write_text("other\n")
+    git(repo_dir, "add", "other.txt")
+    git(repo_dir, "commit", "-q", "-m", "other")
+    git(repo_dir, "checkout", "-q", "main")
+    if conflict:
+        (repo_dir / "same.txt").write_text("main\n")
+        git(repo_dir, "commit", "-q", "-am", "main")
+    return repo_dir
+
+
+def test_a_pre_merge_an_earlier_try_left_is_aborted_and_made_again(tmp_path):
+    repo_dir = _two_branch_repo(tmp_path)
+    assert tick.pre_merge(str(repo_dir), ["topic"]) is None
+    merging = tick._merge_head(str(repo_dir))
+    assert merging == [tick._git(str(repo_dir), "rev-parse", "topic")]
+    assert tick.pre_merge(str(repo_dir), ["topic"]) is None
+    assert tick._merge_head(str(repo_dir)) == merging
+    # Another merge in progress is not this job's: left alone, and the job fails.
+    words = tick.pre_merge(str(repo_dir), ["other"])
+    assert words and tick._merge_head(str(repo_dir)) == merging
+
+
+def test_a_pre_merge_ref_that_starts_with_a_dash_never_reaches_git(tmp_path):
+    repo_dir = _two_branch_repo(tmp_path)
+    assert "starts with '-'" in tick.pre_merge(str(repo_dir), ["-s", "ours"])
+    assert tick._merge_head(str(repo_dir)) == []
+
+
+def test_a_pre_merge_past_its_bound_is_stopped_and_aborted(tmp_path):
+    repo_dir = _two_branch_repo(tmp_path, conflict=True)
+    slow = f'"{Path(sys.executable).as_posix()}" -c "import time; time.sleep(8)"'
+    git(repo_dir, "config", "merge.slow.driver", slow)
+    (repo_dir / ".git" / "info" / "attributes").write_text("* merge=slow\n")
+    head = tick._git(str(repo_dir), "rev-parse", "HEAD")
+    words = tick.pre_merge(str(repo_dir), ["topic"], wait_s=1)
+    assert words and "still running after 1 s" in words
+    assert not (repo_dir / ".git" / "index.lock").exists()
+    assert tick._merge_head(str(repo_dir)) == []
+    assert tick._git(str(repo_dir), "rev-parse", "HEAD") == head
+    assert (repo_dir / "same.txt").read_text() == "main\n"
+
+# -- two launches from one name sequence in one tick -----------------------------------------
+
+
+class NamingLauncher(Launcher):
+    """`Launcher`, with the row holding the comms name its preset resolves to, as
+    `api.launch` writes it: the run has not bound it in comms yet."""
+
+    def __call__(self, request, *, env=None):
+        self.requests.append(request)
+        resolved = presets.resolve(request, env=env)
+        conn = store.connect()
+        try:
+            store.insert(conn, request_id=request.request_id, by="queue",
+                         harness=request.typed["harness"], target=request.typed["target"],
+                         cwd=request.cwd, values={}, argv=["x"], env={}, posture="go",
+                         session_id=str(uuid.uuid4()), identity=resolved.identity,
+                         scope=resolved.scope)
+            targets._on_started(conn, request.request_id, os.getpid())
+        finally:
+            conn.close()
+        return SimpleNamespace(state="started", target=request.typed["target"],
+                               reason=None)
+
+
+def test_two_launches_in_one_tick_on_one_name_sequence_take_two_names(usage, brief, tmp_path,
+                                                                      monkeypatch):
+    from moxi_launcher import slots
+
+    def identity_state(name, scope=None, *, timeout_s=2.0):
+        # Every name is free: neither run has bound its name in comms yet.
+        return SimpleNamespace(qualified=name, state="free", holder=None, module=None,
+                               reason=None, registered=False)
+
+    comms_api = SimpleNamespace(identity_state=identity_state,
+                                HEADLESS=frozenset({HARNESS_A}))
+    monkeypatch.setattr(slots, "links", lambda name: name == "comms")
+    monkeypatch.setattr(presets, "comms_api", lambda: comms_api)
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(f'[project.crew]\nharness = "{HARNESS_A}"\n\n'
+                    f'[rotation.x]\nharness = "{HARNESS_A}"\nmax_running = 2\n'
+                    'preset = "project.crew"\n' + RULE.format(name="x"))
+    add(brief, tmp_path, "--id", "one")
+    add(brief, tmp_path, "--id", "two")
+    launcher = NamingLauncher()
+    run_tick(usage, launcher)
+    assert (find("one").state, find("two").state) == ("running", "running")
+    conn = store.connect()
+    try:
+        names = [store.get(conn, r.request_id).identity for r in launcher.requests]
+    finally:
+        conn.close()
+    assert names == ["crew-lead", "crew-helper"]
+
+
+def test_a_slot_runs_waiter_calls_its_watch_with_the_row_while_the_run_lives(
+        usage, brief, tmp_path, monkeypatch):
+    monkeypatch.setattr(tick, "start_slot_waiter", lambda request_id, **kw: None)
+    monkeypatch.setattr(tick, "slot_server_answers", lambda row: True)
+    job = launched(usage, brief, tmp_path, "--target", "slot")
+    harness = sleeper()
+    try:
+        as_harness(job.request_id, harness, bound=600)
+        made, seen = [], []
+
+        def watch(conn, request_id):
+            made.append(request_id)
+
+            def call(row):
+                seen.append((row.request_id, row.pid))
+                harness.kill()
+                harness.wait(timeout=30)
+            return call
+
+        assert tick.follow_slot(job.request_id, db=str(store.path()), poll_s=0.05,
+                                watch=watch) == codes.OK
+    finally:
+        if harness.poll() is None:
+            harness.kill()
+            harness.wait(timeout=30)
+    assert made == [job.request_id]
+    assert seen == [(job.request_id, harness.pid)]
+    assert len(_ended(job.request_id)) == 1

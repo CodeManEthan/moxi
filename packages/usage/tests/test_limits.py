@@ -93,6 +93,43 @@ def test_a_weekly_reading_in_primary_newer_than_a_five_hour_one_leaves_the_5h_ro
     assert [r.label for r in result.rows] == ["5h", "7d"]
 
 
+def test_a_window_a_newer_reading_no_longer_names_is_not_reported_after_its_reset(fence):
+    put(codex(4.0, 300, NOW - 6 * HOUR, NOW - 13 * HOUR),
+        codex(7.0, 10080, NOW + 3 * DAY, NOW - 13 * HOUR, slot="secondary"))
+    built = builders.CodexRollout(
+        sessions_root(fence), thread_id="0190c000-0000-7000-8000-00000000cccc",
+        start=NOW - 5 * MIN, step=MIN, originator="moxi-turns")
+    built.request(limits=builders.rate_limits(
+        primary=(9.0, 10080, NOW + 3 * DAY), secondary=None, plan_type="prolite"))
+    built.write()
+    os.utime(built.path, (NOW - MIN, NOW - MIN))
+    result = limits.limits(harness="codex", now=NOW, pull=False)
+    week, five = row(result, "codex", "7d"), row(result, "codex", "5h")
+    assert (week.used_percent, week.session_id) == (9.0, built.thread_id)
+    assert week.age_s < 10 * MIN
+    assert (five.state, five.reason, five.age_s) == (
+        "reset", limits.NOT_REPORTED, limits.UNKNOWN)
+
+
+def test_not_reported_applies_to_each_harness():
+    put(claude(4.0, 300, NOW - 6 * HOUR, NOW - 13 * HOUR),
+        claude(9.0, 10080, NOW + 3 * DAY, NOW - MIN))
+    five = row(limits.limits(harness="claude", now=NOW, pull=False), "claude", "5h")
+    assert (five.state, five.reason, five.age_s) == (
+        "reset", limits.NOT_REPORTED, limits.UNKNOWN)
+
+
+def test_a_window_reported_after_another_window_stays_reported():
+    reset = NOW - 6 * HOUR
+    reported = [{"kind": "five_hour", "percentUsed": 4, "resetsAt": reset}]
+    readings.add_claude(reported, observed_at=NOW - 13 * HOUR, session_id="s", now=NOW)
+    put(claude(9.0, 10080, NOW + 3 * DAY, NOW - 5 * MIN))
+    readings.add_claude(reported, observed_at=NOW - MIN, session_id="s", now=NOW)
+    five = row(limits.limits(harness="claude", now=NOW, pull=False), "claude", "5h")
+    assert (five.state, five.reason, five.age_s) == (
+        "reset", "the window has reset since the reading", MIN)
+
+
 # --- picking --------------------------------------------------------------------------
 
 def test_codex_picks_the_newest_reading_from_either_source():
@@ -190,7 +227,8 @@ def test_the_main_windows_are_always_rows_and_say_why_they_are_empty():
     assert [(r.harness, r.label, r.state) for r in result.rows] == [
         ("claude", "5h", "unavailable"), ("claude", "7d", "unavailable"),
         ("claude", "7d opus", "fresh"),
-        ("codex", "5h", "unavailable"), ("codex", "7d", "unavailable")]
+        ("codex", "5h", "unavailable"), ("codex", "7d", "unavailable"),
+        ("grok", "7d", "unavailable")]
     assert row(result, "codex", "5h").reason == ("no Codex reading of this window in the "
                                                  "last 8 days")
 

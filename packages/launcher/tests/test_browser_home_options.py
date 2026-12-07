@@ -1,9 +1,9 @@
 """The Options panel of the box on Home in a browser, through a real shell that starts the
 launcher's real page server: the word that opens it, the panel at the window's right edge
 with Home's column moved aside, its groups and their subgroups, the find field, a row
-changed there reaching the harness's command line, the line under the box that names the
-changed rows with its `Reset`, a value that can do harm turned on and launched or copied
-once, the rows the button's place draws, a tool denied in Tools > Built-in reaching the
+changed there reaching the harness's command line, the rows a plain harness can't carry
+left out, the line under the box that names the changed rows with its `Reset`, a value
+that can do harm turned on and launched or copied once, the rows the button's place draws, a tool denied in Tools > Built-in reaching the
 command line beside the rules the defaults hold, and the panel on a narrow page.
 
 The shell runs the fake slots in slots' place and a fake `claude` first on its `PATH`, so
@@ -13,6 +13,7 @@ a launch from Home starts no real session.
 from __future__ import annotations
 
 import json
+import re
 import sys
 
 import pytest
@@ -25,9 +26,7 @@ from moxi_launcher import presets
 WAIT_S = pytest.importorskip("moxi_ui.testing", reason="ui is not installed").WAIT_S
 _copying = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
 
-pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
-              pytest.mark.skipif(sys.platform == "win32",
-                                 reason="the fake harness is a script run by its #! line")]
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
 
 BRIEF = "say the word options"
 PREVIEW = "/m/launcher/api/preview"
@@ -161,8 +160,8 @@ def test_a_group_opens_in_place_with_its_subgroups_and_their_rows(fake, ui_page)
     access.click()
     expect(access).to_have_attribute("aria-expanded", "true")
     subs = panel.locator('[data-body="access"] button[data-sub]')
-    assert subs.evaluate_all("found => found.map((one) => one.dataset.sub)") == ["access/Mode", "access/Reach"]
-    assert subs.locator(".sum").all_inner_texts() == ["defaults", "defaults"]
+    assert subs.evaluate_all("found => found.map((one) => one.dataset.sub)") == ["access/Mode", "access/Reach", "access/Tool limit"]
+    assert subs.locator(".sum").all_inner_texts() == ["defaults", "defaults", "defaults"]
     # The body sits between its group's line and the next group's.
     body = panel.locator('[data-body="access"]').bounding_box()
     assert access.bounding_box()["y"] < body["y"] < group(panel, "tools").bounding_box()["y"], body
@@ -193,6 +192,38 @@ def test_a_group_opens_in_place_with_its_subgroups_and_their_rows(fake, ui_page)
     # Closing a group folds its rows away.
     access.click()
     expect(panel.locator('[data-row="permission_mode"]')).to_have_count(0)
+
+
+def drawn_rows(panel) -> list[str]:
+    """Every row the panel draws, each group and subgroup opened."""
+    for key in panel.locator("button[data-group]").evaluate_all("found => found.map((one) => one.dataset.group)"):
+        if group(panel, key).get_attribute("aria-expanded") == "false":
+            group(panel, key).click()
+    for key in panel.locator("button[data-sub]").evaluate_all("found => found.map((one) => one.dataset.sub)"):
+        sub = panel.locator(f'button[data-sub="{key}"]')
+        if sub.get_attribute("aria-expanded") == "false":
+            sub.click()
+    return panel.locator("[data-row]").evaluate_all("found => found.map((one) => one.dataset.row)")
+
+
+def test_a_plain_harness_picked_leaves_the_rows_it_cant_carry_out_of_the_panel(fake, ui_page):
+    piece = home_at(ui_page, 1400)
+    chip = piece.locator(".chip")
+    chip.click()
+    piece.locator('[data-menu="chip"] [data-list="harness"] .row', has_text="Grok").click()
+    expect(chip).to_have_text(re.compile(r"^grok · "))
+    ui_page.keyboard.press("Escape")
+    drawn = drawn_rows(open_options(piece))
+    assert "permission_mode" in drawn, drawn
+    assert not {"identity", "scope", "director", "posture", "instructions",
+                "instructions_file"} & set(drawn), drawn
+    # Claude's panel has its standing instructions.
+    chip.click()
+    piece.locator('[data-menu="chip"] [data-list="harness"] .row', has_text="Claude Code").click()
+    expect(chip).to_have_text(re.compile(r"^claude · "))
+    ui_page.keyboard.press("Escape")
+    assert {"instructions", "instructions_file"} <= set(drawn_rows(piece.get_by_role(
+        "complementary", name="Options")))
 
 
 def test_a_row_found_and_changed_is_in_the_launch_and_on_its_groups_line(fake, ui_page, ui_shell, harness):
@@ -647,6 +678,46 @@ def test_a_row_drawn_for_one_places_mode_is_gone_once_the_button_launches_in_ano
     piece.locator('[data-menu="run"] button[data-run="Slot 2"]').click()
     expect(group(panel, "runs-in")).to_have_attribute("aria-expanded", "true")
     expect(panel.get_by_label("Remote Control", exact=True)).not_to_be_checked()
+
+
+def test_a_muse_slot_launch_shows_trust_cwd_fixed_in_the_options_panel(fake, ui_page):
+    piece = home_at(ui_page, 1400)
+    expect(piece.locator(".go")).to_have_text("Launch in slot 2")
+    chip = piece.locator(".chip")
+    chip.click()
+    piece.locator('[data-menu="chip"] [data-list="harness"] .row', has_text="muse").click()
+    expect(chip).to_have_text(re.compile(r"^muse · "))
+    ui_page.keyboard.press("Escape")
+    panel = open_options(piece)
+    # In a slot, the closed Access group summarizes the target-fixed trust flag as on.
+    expect(group(panel, "access").locator(".sum")).to_contain_text("Trust the launch folder on")
+    expect(piece.locator(".opt")).to_have_text("Options")
+    expect(changed_line(piece)).to_have_count(0)
+    group(panel, "access").click()
+    reach = panel.locator('button[data-sub="access/Reach"]')
+    expect(reach.locator(".sum")).to_contain_text("Trust the launch folder on")
+    reach.click()
+    trust_row = panel.locator('[data-row="trust_cwd"]')
+    trust = trust_row.get_by_label("Trust the launch folder", exact=True)
+    expect(trust).to_be_checked()
+    expect(trust).to_be_disabled()
+    expect(trust_row.locator(".off-line")).to_have_text("fixed for slot launches")
+    # Switching to terminal returns trust_cwd to its default (off) and makes it editable.
+    piece.locator(".more").click()
+    piece.locator('[data-menu="run"] button[data-run="Your terminal"]').click()
+    expect(trust).not_to_be_checked()
+    expect(trust).not_to_be_disabled()
+    expect(trust_row.locator(".off-line")).to_have_count(0)
+    trust.check()
+    expect(changed_line(piece).locator("b")).to_have_text(["Trust the launch folder"])
+    # Switching back to slot drops the manual edit and shows the fixed value again.
+    piece.locator(".more").click()
+    piece.locator('[data-menu="run"] button[data-run="Slot 2"]').click()
+    expect(changed_line(piece)).to_have_count(0)
+    expect(piece.locator(".opt")).to_have_text("Options")
+    expect(trust).to_be_checked()
+    expect(trust).to_be_disabled()
+    expect(trust_row.locator(".off-line")).to_have_text("fixed for slot launches")
 
 
 def test_a_tool_denied_launches_with_the_defaults_scoped_rule_beside_it(fake, ui_page, ui_shell, harness):

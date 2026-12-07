@@ -149,6 +149,8 @@ def test_a_sound_guard_of_every_kind_has_no_problems():
         Guard("removal", {"claude": ("Bash",)}, match={"command": REMOVAL_MATCH},
               match_flags="i", judge="moxi_turns.guards.removal:judge",
               switch="guards.removal", doc="refuse shell removals"),
+        Guard("any-string", {"claude": ("*",)}, match={"*": "agy"},
+              judge="pkg.person:judge"),
         Guard("calendar", {"claude": ("mcp__*Google_Calendar__*",)}, deny="not here"),
         Guard("nested", {"claude": ("Agent", "Task"), "codex": ("spawn_agent",)},
               who="agents", deny="no", switch="guards.no_nested_agents"),
@@ -235,6 +237,8 @@ def test_match_compiles_ascii_and_case_blind_under_i():
     assert guards.compile_match(Guard("x", {}, deny="no")) == {}
     assert guards.compile_match(Guard("x", {}, match={"a": "A"}, deny="n"))["a"].search(
         "a") is None
+    assert guards.compile_match(Guard("x", {}, match={"*": "agy"}, deny="n"))["*"].search(
+        "agy")
 
 
 # -- module guards ---------------------------------------------------------------------
@@ -529,7 +533,7 @@ def test_an_own_judge_needs_its_own_file():
 
 @pytest.mark.parametrize("entry, why", [
     ("rel/guards.toml", "not an absolute path"),
-    ("/x/guards.yaml", "a .toml or a .py file"),
+    (os.path.abspath("/x/guards.yaml"), "a .toml or a .py file"),
 ])
 def test_a_file_entry_of_the_wrong_form_is_a_problem(entry, why):
     loaded = load([entry])
@@ -547,6 +551,7 @@ def test_a_missing_or_raising_py_file_fails_as_a_whole(tmp_path):
 
 def test_a_tilde_entry_is_a_file(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     (tmp_path / "g.toml").write_text('[[guard]]\nname = "g"\ncalls = {}\ndeny = "n"\n')
     assert [o.id for o in load(["~/g.toml"]).on] == ["file:g.g"]
     assert guards.is_file_entry("~/g.toml") and not guards.is_file_entry("turns.removal")

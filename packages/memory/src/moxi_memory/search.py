@@ -21,7 +21,9 @@ the list.
 (`tails`: the end of each tool result) only with `results`; subagent rows only with
 `subagents` (they exist only when config `index.include_subagents` is on). A session whose launch
 kind is `scratch` is left out of every tier unless `scratch` is asked, and one whose kind
-is `fork` (a launch that copied another session's transcript) unless `forks` is asked.
+is `fork` (a launch that copied another session's transcript) or `child` (a child
+preset's launch, such as a chat recall, which recalls from the others) unless `forks` is
+asked.
 The kind is read from the session table, attached read-only beside the index, so a kind learned after the
 rows were written applies at the next search with no rewrite of the index.
 
@@ -47,7 +49,7 @@ from datetime import datetime
 
 from . import index
 from .index import IndexMissing, IndexUnreadable, StateUnreadable
-from .table import FORK, SCRATCH
+from .table import CHILD, FORK, SCRATCH
 
 #: The most tokens a query keeps; the rest are dropped.
 MAX_TOKENS = 64
@@ -99,6 +101,7 @@ class Hit:
     failed: bool | None = None
     writer: str | None = None
     every_word: bool = True
+    held_in: str = "live"
 
 
 @dataclass(frozen=True)
@@ -186,11 +189,15 @@ def match_every(tokens: tuple[str, ...]) -> str:
 
 def since_seconds(since: float | int | datetime | None) -> float | None:
     """`since` as seconds since the epoch: a number as given, a datetime with no zone
-    read as local time."""
+    read in the time setting's zone (`moxi.times.read_local`)."""
     if since is None:
         return None
     if isinstance(since, datetime):
-        return (since if since.tzinfo else since.astimezone()).timestamp()
+        if since.tzinfo is not None:
+            return since.timestamp()
+        from moxi import times
+
+        return times.read_local(since.isoformat())
     if isinstance(since, bool) or not isinstance(since, (int, float)):
         raise TypeError(f"since is {since!r}: give seconds since the epoch or a datetime")
     return float(since)
@@ -219,7 +226,8 @@ class _Filters:
             self.clauses.append(f"{alias}.agent_id IS NULL")
         #: The launch kinds whose sessions this search leaves out.
         self.kinds_out: tuple[str, ...] = () if not with_state else tuple(
-            kind for kind, asked in ((SCRATCH, scratch), (FORK, forks)) if not asked)
+            kind for kind, asked in ((SCRATCH, scratch), (FORK, forks), (CHILD, forks))
+            if not asked)
 
     def _kinds(self) -> str:
         return ", ".join(f"'{kind}'" for kind in self.kinds_out)
@@ -237,11 +245,12 @@ class _Filters:
 def _hits(conn, table: str, expr: str, filters: _Filters, limit: int, *,
           every_word: bool) -> list[tuple]:
     fts = f"{table}_fts"
+    held = "coalesce(r.held_in, 'live')" if index.has_held_in(conn) else "'live'"
     if table == "rows":
         wrote = "r.writer" if index.has_writer(conn) else "NULL"
-        extra = f"r.agent_id, r.kind, NULL, {wrote}"
+        extra = f"r.agent_id, r.kind, NULL, {wrote}, {held}"
     else:
-        extra = f"NULL, '{RESULT}', r.failed, NULL"
+        extra = f"NULL, '{RESULT}', r.failed, NULL, {held}"
     sql = (f"SELECT r.id, r.harness, r.session_id, r.label, r.time, r.key, {extra}, "
            f"snippet({fts}, 0, ?, ?, ?, ?), bm25({fts}) AS score "
            f"FROM {fts} JOIN {table} AS r ON r.id = {fts}.rowid "
@@ -250,7 +259,7 @@ def _hits(conn, table: str, expr: str, filters: _Filters, limit: int, *,
     params = [SNIPPET_OPEN, SNIPPET_CLOSE, SNIPPET_CUT, SNIPPET_TOKENS, expr,
               *filters.params, limit]
     found = []
-    for (rid, harness, sid, label, at, key, agent, kind, failed, wrote, snippet,
+    for (rid, harness, sid, label, at, key, agent, kind, failed, wrote, held_in, snippet,
          score) in conn.execute(sql, params):
         tier: int | str = 2 if table == "tails" else ("subagent" if agent else 1)
         found.append((score, -(at if at is not None else float("-inf")),
@@ -260,7 +269,8 @@ def _hits(conn, table: str, expr: str, filters: _Filters, limit: int, *,
                           snippet=" ".join(str(snippet or "").split()), key=key,
                           score=float(score),
                           failed=None if failed is None else bool(failed),
-                          writer=wrote, every_word=every_word)))
+                          writer=wrote, every_word=every_word,
+                          held_in=str(held_in or "live"))))
     return found
 
 
@@ -277,7 +287,7 @@ def _best(conn, filters: Mapping[str, _Filters], expr: str, limit: int, *,
 
 def _count(conn, table: str, filters: _Filters) -> int:
     """The rows `filters` let through in `table`: those its plain clauses admit, less
-    those of the sessions whose kind it leaves out (scratch, fork), counted from the
+    those of the sessions whose kind it leaves out (scratch, fork, child), counted from the
     session table's few rows of those kinds so the count never looks a kind up row by
     row."""
     total = conn.execute(f"SELECT count(*) FROM {table} AS r WHERE "
@@ -386,7 +396,7 @@ def stamp(epoch: float | None) -> str:
     `moxi sessions read --around` takes back; `-` for none."""
     if epoch is None:
         return "-"
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))  # noqa: MX7 -- the UTC stamp --around takes back
 
 
 __all__ = ["MAX_TOKENS", "Hit", "Filling", "Result", "IndexMissing", "IndexUnreadable",

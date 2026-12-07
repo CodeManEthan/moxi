@@ -114,6 +114,11 @@ def chip(roster, qualified, session_id):
 
 
 def place_roster(page) -> object:
+    """The roster placed in the panel, once the shell has drawn the panel, which would put
+    the host out of it."""
+    settled = pytest.importorskip("moxi_ui.testing.browser").settled
+
+    settled(page)
     assert page.evaluate(_PLACE), "the shell placed no roster"
     return page.locator("#placed moxi-comms-roster div.roster")
 

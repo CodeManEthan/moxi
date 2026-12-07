@@ -142,10 +142,10 @@ def test_a_person_only_harness_is_refused_by_its_catalog_never_its_name(monkeypa
 
 
 def test_a_catalog_field_says_who_may_start_a_harness(monkeypatch):
-    # The shipped catalogs leave every harness to anyone.
+    # The shipped catalogs carry the rule; Antigravity is person-only.
     assert not hasattr(catalog, "launched_by")
     assert {h: rotation.launched_by(h) for h in catalog.HARNESSES} == {
-        h: "anyone" for h in catalog.HARNESSES}
+        h: ("person" if h == "antigravity" else "anyone") for h in catalog.HARNESSES}
     write(FILE)
     found = presets.read()
     real = catalog.load
@@ -168,6 +168,21 @@ def test_usage_checks_the_rule_and_its_absence_is_a_warning():
     wrap_only = rotation.entry("codex", {"limit": {"wrap_marks": [{"window": "5h",
                                                                    "percent": 92}]}})
     assert wrap_only.has_rule
+
+
+def test_usage_checks_an_entrys_account_even_without_a_limit_rule():
+    write(FILE)
+    found = presets.read()
+    item = rotation.entry("claude", {"usage_account": "max"})
+    assert item.as_json()["usage_account"] == "max"
+    [problem] = rotation.check_entry(
+        item, found, check_account=lambda harness, account: [
+            f"{account} belongs to codex, not {harness}"])
+    assert (problem.code, problem.key) == ("usage-account", "usage_account")
+    [missing] = rotation.check_entry(
+        item, found, check_account=lambda harness, account: (_ for _ in ()).throw(
+            LookupError("usage missing")))
+    assert (missing.code, missing.level) == ("usage-missing", "error")
 
 
 def test_presets_set_and_remove_rotation_keep_every_other_byte(capsys):
@@ -259,3 +274,35 @@ def test_at_limit_asks_a_full_rule_over_usages_windows():
                                       "when_unknown": "wait"})]
     assert not room.at_limit("codex", api=Usage(answer={"reason": "under"}))
     assert not room.at_limit("codex", api=None)
+
+
+def test_wrap_marks_no_steer_can_reach_are_warned_of(monkeypatch):
+    rule = ("\n[rotation.{name}.limit]\nwrap_marks = [{{ window = \"5h\", percent = 92 }}]\n")
+    write("\n[rotation.codex]\n" + rule.format(name="codex")
+          + "\n[rotation.grok]\n" + rule.format(name="grok"))
+    found = presets.read()
+    monkeypatch.setattr(presets, "_host_installed", lambda: False)
+
+    def codes_of(name, links):
+        item = next(e for e in rotation.entries(found) if e.name == name)
+        return [p.code for p in rotation.check_entry(item, found,
+                                                     available=lambda m: m in links)]
+
+    assert "wrap-unreachable" in codes_of("codex", {"turns"})
+    assert "wrap-unreachable" in codes_of("grok", {"turns"})
+    monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    # Where Python has no Unix sockets (Windows) the host can't run a headless launch.
+    assert ("wrap-unreachable" in codes_of("codex", {"turns"})) is not presets.unix_sockets()
+    assert "wrap-unreachable" in codes_of("codex", set())
+
+
+def test_a_headless_codex_run_where_python_has_no_unix_sockets_is_unreachable(monkeypatch):
+    """On Windows Python has no Unix sockets, so turns' Codex host can't run a headless
+    launch and the run is codex exec, which no steer reaches."""
+    import socket
+
+    monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    monkeypatch.delattr(socket, "AF_UNIX", raising=False)
+    said = rotation.steer_unreachable("codex", "headless", available=lambda m: True)
+    assert said is not None and "Unix sockets" in said
+    assert rotation.steer_unreachable("codex", "slot", available=lambda m: True) is None

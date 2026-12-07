@@ -15,12 +15,16 @@ line of doc and, for a few, the one variable that overrides it for one process:
 
     [credentials]
     chain = ["env", "keychain", "store"]    # the credential chain, in order
+    keychain_home = ""                        # a moved home allowed to use keychain
     store = "~/.../tokens"                  # empty: STATE/comms/tokens
     roles = ["calendar"]                    # role holders this box adds
 
     [policy]
     cache_callers = ["operator"]            # the identities `moxi comms cache` answers
     labels = { "notifier@proj" = "the notifier, which only sends" }
+    queue_owner = "ops"                     # owns queue notices; empty sends no copy
+    heads_up_to = "watcher"                 # gets a cold lead's heads-up; empty: the
+                                            # queue owner
     directors = ["fleet-lead"]              # direct every session that doesn't opt out
 
     [provision]
@@ -29,6 +33,10 @@ line of doc and, for a few, the one variable that overrides it for one process:
     [cache]
     required = false                        # true: the daemon refuses to start
                                             # without the cache module
+
+    [asks]
+    person_answers = "require"              # or "off": a message to a person that
+                                            # wants an answer names its questions
 
     [mcp]
     enabled = true                          # serve comms' tools over MCP
@@ -131,10 +139,11 @@ class ThreadsConfig:
 
 @dataclass
 class CredentialsConfig:
-    """`[credentials]`: WHICH steps the credential chain has, in what order, where the token store
-    is (empty: `paths.tokens_dir()`), and the role holders this box adds."""
+    """`[credentials]`: which steps the credential chain has, which moved home may use
+    the keychain, where the token store is, and the role holders this box adds."""
 
     chain: tuple = tuple(_default("credentials.chain"))
+    keychain_home: str = ""
     store: str = ""
     roles: tuple = ()
 
@@ -142,12 +151,15 @@ class CredentialsConfig:
 @dataclass
 class PolicyConfig:
     """`[policy]`: the identities `moxi comms cache` answers, each send-only
-    identity's refusal words, by qualified name, and the policy directors: the names
-    that direct every comms session on this box that doesn't opt out, qualified as
-    `--director` is (`directors.declare`)."""
+    identity's refusal words, by qualified name, the queue notice owner, the name a
+    teller's heads-up goes to (`heads_up_to`, empty for the queue owner), and the policy
+    directors: the names that direct every comms session on this box that doesn't opt
+    out, qualified as `--director` is (`directors.declare`)."""
 
     cache_callers: tuple = tuple(_default("policy.cache_callers"))
     labels: dict = field(default_factory=dict)
+    queue_owner: str = _default("policy.queue_owner")
+    heads_up_to: str = _default("policy.heads_up_to")
     directors: tuple = tuple(_default("policy.directors"))
 
 
@@ -188,6 +200,14 @@ class DeliveryConfig:
     @property
     def expiry_seconds(self) -> int | None:
         return parse_duration(self.expiry)
+
+
+@dataclass
+class AsksConfig:
+    """`[asks]`: whether a message to a person that wants an answer must name its
+    questions while a module records them (`asks.py`): `require` or `off`."""
+
+    person_answers: str = _default("asks.person_answers")
 
 
 @dataclass
@@ -252,6 +272,7 @@ class CommsConfig:
     policy: PolicyConfig = field(default_factory=PolicyConfig)
     provision: ProvisionConfig = field(default_factory=ProvisionConfig)
     cache: CacheConfig = field(default_factory=CacheConfig)
+    asks: AsksConfig = field(default_factory=AsksConfig)
     delivery: DeliveryConfig = field(default_factory=DeliveryConfig)
     replay: ReplayConfig = field(default_factory=ReplayConfig)
     archive: ArchiveConfig = field(default_factory=ArchiveConfig)
@@ -475,14 +496,19 @@ def _typed(settings, path: Path | None) -> CommsConfig:
                           retain_days=v["local.retain_days"]),
         threads=ThreadsConfig(reply_cap=v["threads.reply_cap"]),
         credentials=CredentialsConfig(chain=_chain(bad, v["credentials.chain"]),
+                              keychain_home=str(v["credentials.keychain_home"] or ""),
                               store=str(v["credentials.store"] or ""),
                               roles=_roles(bad, v["credentials.roles"])),
         policy=PolicyConfig(cache_callers=_names(bad, "policy.cache_callers",
                                                  v["policy.cache_callers"]),
                             labels=_labels(bad, v["policy.labels"]),
+                            queue_owner=_queue_owner(bad, v["policy.queue_owner"]),
+                            heads_up_to=_one_name(bad, "policy.heads_up_to",
+                                                  v["policy.heads_up_to"]),
                             directors=_policy_directors(bad, v["policy.directors"])),
         provision=ProvisionConfig(operator=operator),
         cache=CacheConfig(required=v["cache.required"]),
+        asks=AsksConfig(person_answers=v["asks.person_answers"]),
         delivery=DeliveryConfig(expiry=str(v["delivery.expiry"]).strip().lower()),
         replay=ReplayConfig(messages=v["replay.messages"], hours=v["replay.hours"]),
         archive=ArchiveConfig(record=str(v["archive.record"] or ""),
@@ -565,6 +591,27 @@ def _policy_directors(bad, value) -> tuple:
         raise bad("policy.directors", f"holds a bad name: {exc}",
                   "write each as name or name@scope (letters, digits, dots, dashes, "
                   "underscores), or remove it") from None
+
+
+def _queue_owner(bad, value) -> str:
+    """`[policy] queue_owner`: empty, or one name qualified as a director is."""
+    return _one_name(bad, "policy.queue_owner", value)
+
+
+def _one_name(bad, key: str, value) -> str:
+    """A `[policy]` key holding one name: empty, or the name qualified as a director
+    is."""
+    from .directors import BadDirector, declare
+
+    text = str(value).strip()
+    if not text:
+        return ""
+    try:
+        return declare([text])[0]
+    except (BadDirector, IndexError) as exc:
+        raise bad(key, f"holds a bad name: {exc}",
+                  "write one name or name@scope (letters, digits, dots, dashes and "
+                  "underscores), or leave it empty") from None
 
 
 def _roles(bad, value) -> tuple:

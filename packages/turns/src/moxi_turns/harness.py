@@ -265,6 +265,20 @@ class Delivery:
     #: A fork's or a round's bound in seconds, as its asker set it; None for the
     #: adapter's default, and for every delivery that is no fork.
     round_timeout_s: float | None = None
+    #: A fork's name (its label in the agent list), or None to let the adapter label it.
+    name: str | None = None
+    #: A fresh subagent instead of a fork of the session: it starts with no context.
+    fresh: bool = False
+    #: A child fork's invocation id and report check, or None: the endpoint checks its
+    #: round's answer before it is returned (a mapping with `invocation`, `fields`,
+    #: `references`, `tries`, `nothing_found`, `deliver_nothing_found`, `cwd`).
+    report: object | None = None
+    #: A fork's tool-list entries (turns' one form), enforced on its agent id by the
+    #: tool-list guard; empty for a fork with no list.
+    tools: tuple[str, ...] = ()
+    #: A fresh fork's model, as its asker set it; None for the agent's own, and for
+    #: every fork (which inherits its parent's).
+    model: str | None = None
 
 
 @dataclass(frozen=True)
@@ -284,7 +298,8 @@ class Harness:
     name: str = ""
     #: What this session can do: a subset of `results.CAPABILITIES`.
     can: frozenset[str] = frozenset()
-    #: The harness process's pid, which `find(pid=…)` matches.
+    #: The harness process's pid, which `find(harness_pid=…)` matches exactly and
+    #: `find(pid=…)` may meet while walking up.
     pid: int = 0
     #: The session's working directory.
     cwd: str = ""
@@ -330,6 +345,11 @@ class Harness:
         """Whether this adapter has no accepted load to receive input."""
         return False
 
+    def recent_turns(self, count: int) -> tuple:
+        """The session's last `count` turns, each a `(prompt, answer)` pair of text,
+        oldest first, read live from the harness. The base gives none."""
+        return ()
+
     def steering(self, delivery_id: str) -> None:
         """A steer is being recorded, under the endpoint's lock: no harness call here."""
 
@@ -340,6 +360,10 @@ class Harness:
         raise NotImplementedError
 
     def fork(self, delivery: Delivery) -> None:
+        raise NotImplementedError
+
+    def cancel_fork(self, delivery: Delivery) -> None:
+        """End the fork `delivery.agent_id` names because its invocation ended."""
         raise NotImplementedError
 
     def command(self, request: CommandRequest) -> None:

@@ -22,14 +22,23 @@ Moxi whose files change under a long run can't mix two versions in it. In order:
    its end.
 2. **The request** (`frames.REQUEST`): a version `serve` doesn't speak is refused,
    naming both, with the fix line "update Moxi on <host>, or repair its environment
-   there". Then a place of **this machine's own check lock** is taken by
-   `check_line.slot` with this machine's `check_lock` settings: the same lock, line and
+   there". An ordinary version-1 request then takes a place of **this machine's own
+   check lock** through `check_line.slot` with this machine's `check_lock` settings: the same lock, line and
    holder record a `moxi rounds check` typed here takes. The holder record names the
    round, stage, step and repo as sent, `from_host` (the near machine's name) and
-   `tree_dir` (the run's tree). Asked not to wait with no place free now, the answer is
+   `tree_dir` (the run's tree). What the run is comes with the request: the packages its
+   pick names with their folder (`pick`, `pick_folder`) and its test `workers`. They go
+   on the ticket and the holder record as a run typed here puts its own, so this
+   machine's figures admit it (its estimate by its pick, its workers within
+   `workers_max`) and its samples teach this machine's own package peaks. A request
+   that names none of them (a near side of older code) is admitted by the repo's figure,
+   as a run with no pick is. Asked not to wait with no place free now, the answer is
    `frames.BUSY` and nothing more happens; waiting lines go to the near side as
    `frames.WAIT`. Where the request names a `shared_lock` (a lock file this machine's
    own scheduled work holds), it is taken next, the same way, and held to the run's end.
+   A polling version-2 request instead waits for `frames.TRY`. Each try takes both locks
+   now or answers `frames.BUSY` and releases both. It sends `frames.PLACED` only with
+   both held, and leaves the session ready for another try after a busy answer.
 3. **The refs** (`frames.REFS`): the commits held in the bare repository kept for that
    sender and project (`repo_dir`, in rounds' cache folder); then the bundle
    (`frames.BUNDLE`, empty when nothing is missing) is fetched into it, and the build's
@@ -91,7 +100,7 @@ from pathlib import Path, PurePosixPath
 from moxi import files, proc
 from moxi.config import ConfigError
 
-from . import check_line, checking, frames, gitreads, paths, places
+from . import check_line, checking, frames, gitreads, paths, places, write
 from . import settings as own
 from .errors import RoundsError
 
@@ -291,7 +300,10 @@ class Request:
     the commit to run (`tip`), the target's name (`into`) and head (`into_head`, None
     when the near side has none), the `argv` to run, its `timeout_s`, its `memory_mib`,
     the `preflight` lines, whether to `wait` for the far lock, the near machine's name
-    (`from_host`) and the `shared_lock` to take with the place (None for none)."""
+    (`from_host`) and the `shared_lock` to take with the place (None for none); and what
+    the run is, each None when the request names none: the packages its `pick` names,
+    the folder template that places each in the run's root (`pick_dir`, sent as
+    `pick_folder`), and its test `workers`."""
 
     round: str
     stage: str
@@ -308,6 +320,18 @@ class Request:
     wait: bool
     from_host: str
     shared_lock: str | None = None
+    poll: bool = False
+    pick: tuple[str, ...] | None = None
+    pick_dir: str | None = None
+    workers: int | None = None
+
+    def fields(self) -> dict:
+        """What the ticket and holder record carry of the run's pick: `pick` and
+        `pick_folder`, left out when the request names no pick."""
+        if self.pick is None:
+            return {}
+        return {"pick": list(self.pick),
+                **({} if self.pick_dir is None else {"pick_folder": self.pick_dir})}
 
 
 class Unreadable(Exception):
@@ -351,6 +375,17 @@ def read_request(found) -> Request:
             raise Unreadable(f"its {key} is {value!r}, not text")
     if not isinstance(found.get("wait"), bool):
         raise Unreadable(f"its wait is {found.get('wait')!r}, not true or false")
+    pick = found.get("pick")
+    if pick is not None and (not isinstance(pick, list)
+                             or not all(isinstance(one, str) and one for one in pick)):
+        raise Unreadable(f"its pick is {pick!r}, not a list of names")
+    pick_dir = found.get("pick_folder")
+    if pick_dir is not None and (not isinstance(pick_dir, str) or not pick_dir):
+        raise Unreadable(f"its pick_folder is {pick_dir!r}, not text")
+    workers = found.get("workers")
+    if workers is not None and (isinstance(workers, bool) or not isinstance(workers, int)
+                                or workers < 1):
+        raise Unreadable(f"its workers is {workers!r}, not a whole number of at least 1")
     tip = _text(found, "tip")
     if not gitreads.is_id(tip) or (into_head is not None and not gitreads.is_id(into_head)):
         raise Unreadable("its tip or into_head is not a full commit id")
@@ -359,16 +394,20 @@ def read_request(found) -> Request:
         repo=_text(found, "repo"), branch=_text(found, "branch"), tip=tip,
         into=_text(found, "into"), into_head=into_head, argv=tuple(argv),
         timeout_s=float(timeout_s), memory_mib=memory_mib, preflight=tuple(preflight),
-        wait=found["wait"], from_host=_text(found, "from_host"), shared_lock=shared_lock)
+        wait=found["wait"], from_host=_text(found, "from_host"), shared_lock=shared_lock,
+        poll=found.get("poll") is True, pick=None if pick is None else tuple(pick),
+        pick_dir=pick_dir, workers=workers)
 
 
 def _version_words(found) -> str | None:
     """Why a request's version is not this one's, or None when it is."""
     version = found.get("version") if isinstance(found, Mapping) else None
-    if version == frames.VERSION:
+    poll = isinstance(found, Mapping) and found.get("poll") is True
+    expected = frames.POLL_VERSION if poll else frames.VERSION
+    if version == expected:
         return None
     return (f"the request is of version {version!r}, and this Moxi on {host_name()} "
-            f"speaks version {frames.VERSION}")
+            f"speaks version {expected} for {'polling' if poll else 'ordinary traffic'}")
 
 
 # -- the bare repository -----------------------------------------------------------------
@@ -626,6 +665,14 @@ class _Streamer:
 
 # -- serve -------------------------------------------------------------------------------
 
+def _fields(request: Request, tree: Path) -> dict:
+    """What the ticket and holder record of a lane's run name: this process, the build
+    as sent, the near machine (`from_host`), the run's tree (`tree_dir`) and its pick."""
+    return {**check_line.me(), "round": request.round, "stage": request.stage,
+            "step": request.step, "repo": request.repo, "from_host": request.from_host,
+            "tree_dir": str(tree), **request.fields()}
+
+
 class _Answered(Exception):
     """The session's final answer is sent; `code` is serve's exit code."""
 
@@ -643,6 +690,8 @@ class _Session:
         self.run_stop = run_stop
         self.env = env
         self.settings = settings
+        #: The check lock's figures, read again at each poll of a wait for a place.
+        self.limits = checking.LockLimits(settings)
         self.clock = clock
 
     def final(self, kind: str, value: Mapping, *, code: int = 0) -> _Answered:
@@ -681,24 +730,28 @@ class _Session:
 
     def run(self) -> int:
         request = self.request()
+        try:
+            cap = checking.check_cap(request.memory_mib, env=self.env)
+        except OSError as exc:
+            raise self.refuse(str(exc), fix_line(host_name())) from None
         trees = trees_dir(self.env)
         trees.mkdir(parents=True, exist_ok=True)
         tree = trees / secrets.token_hex(8)
         lock_path = checking.lock_file(self.env)
-        at_once = checking.lock_setting(self.settings, "at_once")
         with ExitStack() as stack:
             # Undone last first: the place frees, the tree goes, then its lock.
             stack.callback(check_line.remove, tree_lock(tree))
             stack.enter_context(files.lock(tree_lock(tree), timeout_s=0))
             stack.callback(_remove_tree, tree)
-            taken = self.place(stack, request, lock_path, tree, at_once)
+            taken = (self.poll_place(stack, request, lock_path, tree)
+                     if request.poll else self.place(stack, request, lock_path, tree))
             self.run_stop.place = taken.path
             self.out.send_json(frames.PLACED, checking.lock_fields(taken))
-            if request.shared_lock is not None:
+            if request.shared_lock is not None and not request.poll:
                 self.shared(stack, request)
             bare = repo_dir(request.from_host, request.repo, self.env)
             brought = self.receive(bare, request)
-            sweep(trees, lock_path, at_once=at_once, own=tree)
+            sweep(trees, lock_path, at_once=self.limits().at_once, own=tree)
             try:
                 with files.lock(bare.with_name(f"{bare.name}.lock")):
                     make_tree(bare, tree, request)
@@ -716,28 +769,63 @@ class _Session:
             try:
                 code, duration_s = checking.run_held(
                     taken, argv, cwd=tree, output=tree_log(tree),
-                    timeout_s=request.timeout_s, fix=fix_line(host_name()))
+                    timeout_s=request.timeout_s, fix=fix_line(host_name()), cap=cap)
             except RoundsError as exc:
                 streamer.stop()
                 raise self.refuse(exc.reason, exc.fix) from None
             streamer.stop()
             raise self.final(frames.RESULT, {
                 "exit_code": code, "duration_s": duration_s, "host": host_name(),
-                **checking.lock_fields(taken)})
+                **checking.lock_fields(taken),
+                **checking.cap_fields(cap, code, tree_log(tree))})
 
-    def place(self, stack: ExitStack, request: Request, lock_path: Path, tree: Path,
-              at_once: int) -> check_line.Taken:
-        """Take a place of this machine's check lock into `stack`, or answer busy."""
-        fields = {**check_line.me(), "round": request.round, "stage": request.stage,
-                  "step": request.step, "repo": request.repo,
-                  "from_host": request.from_host, "tree_dir": str(tree)}
+    def place(self, stack: ExitStack, request: Request, lock_path: Path,
+              tree: Path) -> check_line.Taken:
+        """Take a place of this machine's check lock into `stack`, or answer busy; a
+        wait reads the check lock's figures at every poll (`self.limits`)."""
+        fields = _fields(request, tree)
         try:
             return stack.enter_context(check_line.slot(
-                lock_path, fields, memory_mib=request.memory_mib, at_once=at_once,
-                need_mib=checking.lock_setting(self.settings, "need_mib"),
-                wait=request.wait, say=self.wait_line))
+                lock_path, fields, memory_mib=request.memory_mib, workers=request.workers,
+                limits=self.limits, wait=request.wait, say=self.wait_line))
         except check_line.NotFree as exc:
+            if exc.timed_out:
+                raise self.refuse(exc.words, fix_line(host_name())) from None
             raise self.final(frames.BUSY, {"reason": exc.words}, code=1) from None
+
+    def poll_place(self, stack: ExitStack, request: Request, lock_path: Path,
+                   tree: Path) -> check_line.Taken:
+        """On each `TRY`, take both far locks now, by the check lock's figures as the
+        settings give them then (`self.limits`), or answer `BUSY` and leave neither
+        held. Return with both held only when the run is placed."""
+        fields = _fields(request, tree)
+        while True:
+            self.expect(frames.TRY)
+            with ExitStack() as attempt:
+                try:
+                    taken = attempt.enter_context(check_line.slot(
+                        lock_path, fields, memory_mib=request.memory_mib,
+                        workers=request.workers, limits=self.limits, wait=False))
+                except check_line.NotFree as exc:
+                    self.out.send_json(frames.BUSY, {"reason": exc.words})
+                    continue
+                if request.shared_lock is not None:
+                    path = Path(places.expand_home(request.shared_lock))
+                    try:
+                        attempt.enter_context(files.lock(path, timeout_s=0))
+                    except files.LockTimeout as exc:
+                        who = f"pid {exc.holder}" if exc.holder else "another process"
+                        self.out.send_json(frames.BUSY, {
+                            "reason": f"the shared lock {path} is held by {who}, which "
+                                      "this machine's own scheduled work holds"})
+                        continue
+                    except OSError as exc:
+                        raise self.refuse(
+                            f"the shared lock {path} can't be taken: {exc}",
+                            "fix shared_lock in the lane's settings on the near side") \
+                            from None
+                stack.enter_context(attempt.pop_all())
+                return taken
 
     def wait_line(self, line: str) -> None:
         self.out.send_json(frames.WAIT, {"line": line})
@@ -851,7 +939,12 @@ def _lock_line(lock_path: Path, at_once: int) -> dict:
             holders.append({"check_lock": k, **{key: record.get(key) for key in (
                 "round", "stage", "repo", "from_host", "since")}})
     waiting = [one for one in check_line.tickets(lock_path) if not one.dead]
-    return {"at_once": at_once, "holders": holders, "waiting": len(waiting)}
+    placed_away = [
+        {key: one.fields.get(key) for key in
+         (write.ROUND, "stage", "repo", "from_host", "accepted_lane", "since")}
+        for one in check_line.away_tickets(lock_path) if not one.dead]
+    return {"at_once": at_once, "holders": holders, "waiting": len(waiting),
+            **({"placed_away": placed_away} if placed_away else {})}
 
 
 def probe(*, fd_in: int = 0, fd_out: int = 1, env=None, settings=None) -> int:

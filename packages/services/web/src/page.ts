@@ -60,7 +60,7 @@
 import { css, html, LitElement, nothing, unsafeCSS } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { repeat } from "lit/directives/repeat.js";
-import { api, components, confirm, gateway, gatewayActs, installed, navigate, subscribe, WaitClock } from "/m/ui/client.js";
+import { api, components, confirm, gateway, gatewayActs, installed, navigate, subscribe, times, WaitClock } from "/m/ui/client.js";
 
 import { NO_SUCH_ADDRESS, NOTHING_OPEN, parseRoute, pathToWrite, resolve } from "./address.ts";
 import type { Address } from "./address.ts";
@@ -70,6 +70,7 @@ import {
   STOP_LASTS, transportSaid, usageConfirm, warned,
 } from "./acts-model.ts";
 import type { Act as RowAct, Confirm, Ends, Sends } from "./acts-model.ts";
+import type { When } from "./facts.ts";
 import { Feed, parseEnds, parseOne, parseProjects, parseRows, parseStatus, saidOf, statusPathOf } from "./feed.ts";
 import type { Projects, Row, Rows, Status } from "./feed.ts";
 import {
@@ -808,10 +809,16 @@ export class ServicesPage extends LitElement {
 
   // -- rendering ---------------------------------------------------------------------------
 
+  /** What the list and the opened row word their times against: now, ui's shared
+   * formatter in the shown zone and clock, and whether that is the machine's zone. */
+  #when(): When {
+    return { now: Date.now() / 1000, times, inMachineZone: this.#rows?.value?.in_machine_zone ?? true };
+  }
+
   render() {
     const rows = this.#rows;
     if (rows === null) return nothing;
-    const when = { now: Date.now() / 1000 };
+    const when = this.#when();
     const state = pageState(rows, this.#waited.waitedMs(), this.#phone, when);
     if (state.state === "gone") return html`<p class="state problem" data-line="gone">${state.line}</p>`;
     const told = this.#told;
@@ -917,7 +924,7 @@ export class ServicesPage extends LitElement {
         ${opens ? html`<button type="button" slot="acts-one" class="do" data-action="open" aria-expanded=${open ? "true" : "false"}
           aria-label=${`${open ? "Close" : "Open"} ${row.name}`} @click=${() => this.#toggle(row.id)}>${open ? "Close" : "Open"}</button>`
           : nothing}
-        ${open ? this.#opened(row) : nothing}
+        ${open ? this.#openedPart(row) : nothing}
       </moxi-ui-row>
       ${told !== null ? this.#saidPart(told) : nothing}
     </div>`;
@@ -925,14 +932,14 @@ export class ServicesPage extends LitElement {
 
   /** The opened row's lines, each only when its fact is there, then, once its own reads
    * have answered, its foot and its module's links. */
-  #opened(row: Row) {
+  #openedPart(row: Row) {
     const reads = this.#reads?.id === row.id ? this.#reads : null;
     const answered = reads !== null && !reads.one.loading && !(reads.ends?.loading ?? false);
     const opened: Opened = {
       phone: this.#phone, usage: installed("usage"),
       modulePage: components(row.module).some((item) => item.name === "page") ? row.module : null,
     };
-    const lines = openedLines(row, reads?.one.value ?? null, reads?.ends?.value ?? null, { now: Date.now() / 1000 }, opened);
+    const lines = openedLines(row, reads?.one.value ?? null, reads?.ends?.value ?? null, this.#when(), opened);
     const links = footLinks(row, opened);
     const ended = this.#ended?.where === row.id ? this.#ended : null;
     return html`<div class="det" data-part="opened">
@@ -1063,7 +1070,7 @@ export class ServicesPage extends LitElement {
     const projects = this.#projects;
     return keyed(this.#panelKey, html`<moxi-services-panel way=${way} ?busy=${this.#busy} .said=${told}
       .projects=${projects === null ? null : { value: projects.value, failure: projects.failure?.why ?? null }}
-      .withProjects=${installed("projects")} ?hidden=${!acts}
+      .withProjects=${installed("projects")} .inMachineZone=${this.#rows?.value?.in_machine_zone ?? true} ?hidden=${!acts}
       @moxi-services-panel-close=${() => this.#closePanel()}
       @moxi-services-panel-way=${(event: CustomEvent<Way>) => this.#pickWay(event.detail)}
       @moxi-services-panel-send=${(event: CustomEvent<Built>) => void this.#add(event.detail)}></moxi-services-panel>`);

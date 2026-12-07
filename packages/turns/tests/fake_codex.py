@@ -53,24 +53,16 @@ LIMITS = {"rateLimits": {"limitId": "codex", "primary": {"usedPercent": 12,
 
 
 def install(bin_dir: Path, name: str = "codex") -> Path:
-    """Write a program `name` into `bin_dir` that runs this stub, and return its path: an
-    executable script whose first line names this interpreter, or on Windows a `.cmd`
-    file that runs this interpreter on a script beside it."""
+    """Write a stand-in program `name` into `bin_dir` that runs this stub, and return its
+    path."""
+    from moxi_dev.testing import console_script
+
     bin_dir.mkdir(parents=True, exist_ok=True)
-    body = ("import sys\n"
-            f"sys.path.insert(0, {str(HERE)!r})\n"
-            "import fake_codex\n"
-            "sys.exit(fake_codex.main(sys.argv[1:]))\n")
-    if sys.platform == "win32":
-        script = bin_dir / f"{name}.py"
-        script.write_text(body)
-        path = bin_dir / f"{name}.cmd"
-        path.write_text(f'@"{sys.executable}" "{script}" %*\r\n')
-        return path
-    path = bin_dir / name
-    path.write_text(f"#!{sys.executable}\n" + body)
-    path.chmod(0o755)
-    return path
+    return console_script(bin_dir, name, (
+        "import sys\n"
+        f"sys.path.insert(0, {str(HERE)!r})\n"
+        "import fake_codex\n"
+        "sys.exit(fake_codex.main(sys.argv[1:]))\n"))
 
 
 def records() -> Path | None:
@@ -326,8 +318,8 @@ def _hash(label: str, handler: dict, matcher) -> str:
     ident = {"event_name": label, "hooks": [one]}
     if matcher is not None:
         ident["matcher"] = matcher
-    blob = json.dumps(ident, sort_keys=True, separators=(",", ":"))
-    return "sha256:" + hashlib.sha256(blob.encode()).hexdigest()
+    blob = json.dumps(ident, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return "sha256:" + hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
 def user_hooks() -> list[dict]:

@@ -18,7 +18,9 @@ Measured on OpenCode 1.18.34, and each one a rule here:
   * **The log is read, and drained, continuously.** A pipe nobody drains would stall the
     server's logging. Each line goes to `on_line` (the host logs it at debug level).
   * **The child dies with the host**, by the parent-death signal (`procs.die_with_parent`),
-    and is signalled only through the handle that spawned it.
+    and is signalled only through the handle that spawned it. On Linux and macOS a stop
+    signals the server's own process group; Windows has none, so there a stop ends the
+    server's process tree (`moxi.proc.end_tree`).
 """
 
 from __future__ import annotations
@@ -137,6 +139,15 @@ class Server:
 
     def stop(self, grace: float = TERM_GRACE) -> None:
         proc, self.process = self.process, None
+        if proc is not None and proc.poll() is None and not hasattr(os, "killpg"):
+            from moxi import proc as moxi_proc
+
+            found = moxi_proc.identity(proc.pid)
+            if found is not None:
+                moxi_proc.end_tree(found, grace_s=grace)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=grace)
+            return
         if proc is not None and proc.poll() is None:
             with contextlib.suppress(OSError, ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGTERM)

@@ -8,7 +8,7 @@ import time
 
 import loadout_kit as kit
 import pytest
-from moxi_dev.testing import timed_slack
+from moxi_dev.testing import timed_slack, toml_string
 
 from moxi_loadout import doctor, install
 
@@ -106,7 +106,7 @@ def test_a_hook_command_the_shell_runs_does_not_warn(lo, command):
         fh.write("#!/bin/sh\n")
     os.chmod(script, 0o755)
     kit.manifest(lo, '[user]\nhooks = ["guard"]\n[hook.guard]\nevent = "PreToolUse"\n'
-                     f'command = "{command}"\n')
+                     f'command = {toml_string(command)}\n')
     row = by_name(doctor.rows())["hooks"]
     assert row.state == "ok", row.detail
 
@@ -115,8 +115,15 @@ def test_a_key_section_without_projects_warns(lo, site):
     kit.manifest(lo, '[project.app]\nskills = ["review"]\n')
     row = by_name(doctor.rows())["projects"]
     assert row.state == "warn" and "app" in row.detail
+    assert row.needs is None
     kit.manifest(lo, '[user]\nskills = ["review"]\n')
-    assert by_name(doctor.rows())["projects"].state == "off"
+    row = by_name(doctor.rows())["projects"]
+    assert row.state == "off" and row.needs == "projects"
+
+
+def test_the_projects_row_needs_nothing_with_projects_installed(lo):
+    row = by_name(doctor.rows())["projects"]
+    assert row.state == "ok" and row.needs is None
 
 
 def test_a_generated_file_no_agent_uses_warns(lo):
@@ -159,6 +166,19 @@ def test_an_adopted_skill_whose_module_is_gone_reads_off(lo, site):
     assert row.state == "off"
     assert "launcher/moxi-handoff" in row.detail
     assert row.fix == "moxi install launcher"
+    assert row.needs == "launcher"
+
+
+def test_an_adopted_skill_whose_module_is_broken_needs_nothing(lo, site):
+    from moxi import modules
+
+    site.module("launcher")
+    site.write("moxi_launcher/module.py", "raise RuntimeError('broken here')\n")
+    modules.reset()
+    kit.manifest(lo, '[user]\nskills = ["launcher/moxi-handoff"]\n')
+    row = by_name(doctor.rows())["module launcher"]
+    assert row.state == "off" and row.fix == "moxi install launcher"
+    assert row.needs is None
 
 
 def test_the_announcement_names_the_rows(lo):

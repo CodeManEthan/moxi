@@ -26,9 +26,10 @@ finding names them:
 4. Extras and reasons out of step: an extra without an `OPTIONAL` sentence or the
    reverse; an extra that installs an optional Moxi module under another name than the
    module's; a `GATED` script or extra that does not exist.
-5. A setting in the environment (in `src/`): an environment read whose key is neither a
-   literal nor a module-level string constant, unless it falls under a prefix entry of
-   `INTERNAL_ENV`; a key starting `MOXI_` that `INTERNAL_ENV` does not declare. And in a
+5. A setting in the environment (in `src/`): an environment read whose key is not a
+   literal, a module-level string constant, or a name imported at the module's top from
+   another module of the package that binds it to one, unless it falls under a prefix
+   entry of `INTERNAL_ENV`; a key starting `MOXI_` that `INTERNAL_ENV` does not declare. And in a
    pytest plugin, a file that defines a top-level `pytest_*` function: a `MOXI_` key it
    reads that its own module-level `RUN_INPUT_ENV` tuple does not name, other than a
    `MOXI_TEST_` name, `MOXI_STARTED_BY` and the locators. The test kit clears every other
@@ -104,12 +105,13 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from moxi import names
+from moxi._harness_rows import ROWS as HARNESS_ROWS
 from moxi.modules import KNOWN, _check, _relative, _TooNew
 
 # The test kit's prefix is also the prefix of the variables the contributors' package
 # reads, having no announcement to declare them in: the test tiers' and the check's own
 # (`MOXI_TEST_LIVE`, `MOXI_TEST_WORKERS`).
-from moxi_dev.testing import RUN_INPUT_ATTR, TEST_PREFIX_ENV, is_kept_moxi_name
+from moxi_dev.kit_names import RUN_INPUT_ATTR, TEST_PREFIX_ENV, is_kept_moxi_name
 
 #: The distribution and import name of the core.
 CORE = names.HARNESS
@@ -122,9 +124,10 @@ GROUP = "moxi.modules"
 #: The core modules another module may import (the core's table of what it holds). The
 #: core's other modules (install, uninstall, run, strays, home and the underscored ones)
 #: are its own.
-CORE_MODULES = frozenset({"names", "paths", "config", "modules", "cli", "files", "store",
-                          "proc", "log", "exit", "aio", "ipc", "units", "doctor", "place",
-                          "terminal", "render", "harnessfile", "catalogue", "times"})
+CORE_MODULES = frozenset({"names", "paths", "config", "memgate", "modules", "cli", "files",
+                          "store", "proc", "log", "exit", "aio", "ipc", "units", "doctor",
+                          "place", "terminal", "render", "harnessfile", "harnesses",
+                          "catalogue", "times", "writes", "archives"})
 #: Where the core keeps its vendored copies of released libraries, which no check reads.
 VENDORED = "src/moxi/_vendor/"
 #: The core's one console script.
@@ -134,7 +137,11 @@ CORE_ENV_READERS = frozenset({"moxi.paths", "moxi.config", "moxi.log", "moxi.pro
                               "moxi.units._fence"})
 #: The core's own plumbing variables, and the test kit's run name its agent test reads,
 #: which the core reads where check 5 applies.
-CORE_INTERNAL_ENV = frozenset({"MOXI_CORE_LOCK_FD", "MOXI_STARTED_BY", "MOXI_TEST_RUN_PID"})
+CORE_INTERNAL_ENV = frozenset({"MOXI_CORE_LOCK_FD", "MOXI_REAL_PLACES", "MOXI_STARTED_BY",
+                               "MOXI_TEST_RUN_PID"})
+#: Plumbing variables the contributor command reads. moxi-dev has no module
+#: announcement in which to declare `INTERNAL_ENV`.
+DEV_INTERNAL_ENV = frozenset({"MOXI_ROUNDS_PRECHECK_RUN"})
 #: What a segment's closure may not import (top-level package names), besides turns.
 SEGMENT_IMPORTS = frozenset({"subprocess", "socket", "multiprocessing", "ctypes", "http",
                              "urllib"})
@@ -515,8 +522,66 @@ def _assignments(tree: ast.Module) -> dict[str, ast.AST]:
 
 
 def _string_constants(tree: ast.Module) -> dict[str, str]:
-    return {name: value.value for name, value in _assignments(tree).items()
-            if isinstance(value, ast.Constant) and isinstance(value.value, str)}
+    assignments = _assignments(tree)
+    found = {name: value.value for name, value in assignments.items()
+             if isinstance(value, ast.Constant) and isinstance(value.value, str)}
+    tables = _harness_table_names(tree)
+    homes = {row["name"]: row["own_dir_env"] for row in HARNESS_ROWS}
+    for name, value in assignments.items():
+        if (home_env := _harness_home_env(value, tables, homes)) is not None:
+            found[name] = home_env
+    return found
+
+
+def _imported_constants(source: _Source, by_module: Mapping[str, _Source]) -> dict[str, str]:
+    """The names `source` imports at its top from another module of the package that binds
+    them to a module-level string constant there, with their values."""
+    found: dict[str, str] = {}
+    for node in source.tree.body:
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        imp = _Import(node.lineno, node.module or "", tuple(a.name for a in node.names),
+                      node.level, at_import=True)
+        other = by_module.get(source.absolute(imp) or "")
+        if other is None:
+            continue
+        consts = _string_constants(other.tree)
+        for alias in node.names:
+            if alias.name in consts:
+                found[alias.asname or alias.name] = consts[alias.name]
+    return found
+
+
+def _harness_table_names(tree: ast.Module) -> set[str]:
+    """Names bound to `moxi.harnesses` in one source file."""
+    found = set()
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module == "moxi":
+            for alias in node.names:
+                if alias.name == "harnesses":
+                    found.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "moxi.harnesses" and alias.asname:
+                    found.add(alias.asname)
+    return found
+
+
+def _harness_home_env(node: ast.AST, tables: set[str], homes: Mapping[str, str]
+                      ) -> str | None:
+    """The built-in row's home variable for a table-derived constant expression."""
+    if not (isinstance(node, ast.Attribute) and node.attr == "own_dir_env"
+            and isinstance(node.value, ast.Subscript)):
+        return None
+    subscript = node.value
+    call = subscript.value
+    if not (isinstance(call, ast.Call) and not call.args and not call.keywords
+            and isinstance(call.func, ast.Attribute) and call.func.attr == "built_in"
+            and isinstance(call.func.value, ast.Name) and call.func.value.id in tables
+            and isinstance(subscript.slice, ast.Constant)
+            and isinstance(subscript.slice.value, str)):
+        return None
+    return homes.get(subscript.slice.value)
 
 
 def _is_type_checking(test: ast.AST) -> bool:
@@ -960,16 +1025,21 @@ class _Repo:
         exact = {k for k in internal if not k.endswith("_")}
         if self.core:
             exact |= CORE_INTERNAL_ENV
+        if self.dev:
+            exact |= DEV_INTERNAL_ENV
         prefixes = tuple(k for k in internal if k.endswith("_"))
         if self.dev:
             prefixes += (TEST_PREFIX_ENV,)
+        by_module = {source.module: source for source in self.sources.values()
+                     if source.module}
         for source in self.sources.values():
             if not source.in_src:
                 continue
             if self.core and source.module in CORE_ENV_READERS:
                 continue
             names_ = _OsNames(source.tree)
-            consts = _string_constants(source.tree)
+            consts = {**_imported_constants(source, by_module),
+                      **_string_constants(source.tree)}
             inputs = _run_inputs(source.tree, consts)
             for line, key in names_.env_reads():
                 literal, prefix = _key_text(key, consts)
@@ -1385,11 +1455,37 @@ def _path_mode_writes(node: ast.AST | None) -> bool:
     return bool(letters) and letters <= _MODE_LETTERS and bool(letters & _WRITE_MODE)
 
 
+def _optional_flag(node: ast.AST) -> str | None:
+    """The flag `getattr(os, "O_NAME", <constant>)` names, a flag only some systems have
+    (`O_NOFOLLOW`, `O_BINARY`), or None for any other node."""
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id == "getattr" and len(node.args) == 3 and not node.keywords):
+        return None
+    owner, name, default = node.args
+    if (isinstance(owner, ast.Name) and owner.id == "os" and isinstance(name, ast.Constant)
+            and isinstance(name.value, str) and isinstance(default, ast.Constant)):
+        return name.value
+    return None
+
+
+def _flag_names(node: ast.AST) -> set[str]:
+    optional = _optional_flag(node)
+    if optional is not None:
+        return {"os", optional}
+    named = set()
+    if isinstance(node, ast.Attribute):
+        named.add(node.attr)
+    elif isinstance(node, ast.Name):
+        named.add(node.id)
+    for child in ast.iter_child_nodes(node):
+        named |= _flag_names(child)
+    return named
+
+
 def _flags_write(node: ast.AST | None) -> bool:
     if node is None:
         return False
-    named = {n.attr if isinstance(n, ast.Attribute) else n.id
-             for n in ast.walk(node) if isinstance(n, (ast.Attribute, ast.Name))}
+    named = _flag_names(node)
     if named & _WRITE_FLAGS:
         return True
     # A flags value the check can't read (a variable, a call) counts as a write.

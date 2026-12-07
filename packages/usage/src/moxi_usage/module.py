@@ -7,14 +7,40 @@
 #: Interface 5 is 4 plus the page's reads of a window and a session: `readings`,
 #: `per_percent`, `periods` and `session_resume`. Interface 6 is 5 plus the room answer:
 #: `room`, `check_rule`, `rule`, `windows`, and the types `Room`, `WindowRoom`, `Rule`,
-#: `LimitMark` and `RuleError`. A caller that needs a name asks for the interface that
-#: adds it or a later one; one written against 1 still loads.
-INTERFACES = frozenset({1, 2, 3, 4, 5, 6})
+#: `LimitMark` and `RuleError`. Interface 7 is 6 plus `STATE_HOME_ENV`, the name that
+#: moves usage's state root. Interface 8 adds `session_roots` to `context`, `mark` and
+#: `session_restart_point`, so a caller can read a launch under its recorded transcript
+#: root. Interface 9 adds the queue stop's stamps and public fired-purpose reading.
+#: Interface 10 adds the `skills` report kind and `skills_answer`: each skill's loads in
+#: the last 30 days and whether every transcript was read. Interface 11 is 10 plus the
+#: stop's hand-in: `STOP_ROOT_ENV`, the round folder a
+#: stopped session may still write in, `hand_in`, the hand-in steps a run's record shows,
+#: and `stop_state`, whether a run has passed its stop mark. Interface 12 is 11 plus the
+#: passive job-observation protocol and launcher account contract: `begin_job`,
+#: `finish_job`, `JobStart`, `JobResult`, `account_home`, `state_home`, `AccountHome`,
+#: `ACCOUNT_ENV`, and `usage_account` on `limits` and `room`. Interface 13 is 12 plus
+#: `STOP_AT_COMMIT_ENV`, the commit switch's stamp. A caller that needs a name
+#: asks for the interface that adds it or a later one; one written against 1 still loads.
+INTERFACES = frozenset({
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+})
 API = "moxi_usage.api"
 CLI = "moxi_usage.cli:main"
 SUMMARY = ("How much of each plan window is used, whether a harness has room under a "
-           "limit rule, how full a session's context is, and what the tokens cost, from "
-           "each harness's own records.")
+           "limit rule, how full a session's context is, what the tokens cost and how "
+           "often each skill is loaded, from each harness's own records.")
 OPTIONAL = {
     "turns": "Claude limits, Codex limits from the app-server, the warn-at mark, the "
              "worker ceiling and the stop",
@@ -27,28 +53,53 @@ OPTIONAL = {
     "secrets": "refresh_usage names today's dearest sessions, each name and folder "
                "through secrets' chat redaction; without it the sessions are left out. "
                "The connector extra brings it",
+    "comms": "limit notices are delivered under usage's reserved name; without it each "
+             "firing is recorded and sent to no one",
+    "launcher": "the store doctor compares the launcher's last queue observation; "
+                "without it the canonical usage store is still shown",
 }
 GATED = {}
 #: The launcher stamps these per launch; usage reads them in the session's listener.
 INTERNAL_ENV = {
-    "MOXI_USAGE_WARN_AT": "launcher stamp: the launch's warn-at mark",
+    "MOXI_USAGE_ACCOUNT": "launcher stamp: the usage account selected for this launch",
     "MOXI_USAGE_CROSSING_AT": "launcher stamp: the mark whose crossing goes to crossing "
                               "handlers",
     "MOXI_USAGE_STOP_AT": "launcher stamp: the launch's stop mark, a multiple <k>x",
+    "MOXI_USAGE_STOP_AT_COMMIT": "launcher stamp: 1 latches the stop at the first commit "
+                                 "after the stop mark",
+    "MOXI_USAGE_STOP_HANDOFF": "launcher stamp: a queue run's exact hand-off file",
     "MOXI_USAGE_STOP_HANDOFFS": "launcher stamp: the handoff folder a stopped session may "
                                 "still write in",
+    "MOXI_USAGE_STOP_ROOT": "launcher stamp: the round folder a stopped session may still "
+                            "write in",
+    "MOXI_USAGE_STOP_WAY_OUT": "launcher stamp: queue when the queue owns the next run",
+    "MOXI_USAGE_WARN_AT": "launcher stamp: the launch's warn-at mark",
 }
 #: Per-session variables a launcher stamps for usage, so it scrubs them from what a launch
 #: inherits.
 SESSION_ENV = {
-    "MOXI_USAGE_WARN_AT": "launcher stamp: the launch's warn-at mark",
+    "MOXI_USAGE_ACCOUNT": "launcher stamp: the usage account selected for this launch",
     "MOXI_USAGE_CROSSING_AT": "launcher stamp: the mark whose crossing goes to crossing "
                               "handlers",
     "MOXI_USAGE_STOP_AT": "launcher stamp: the launch's stop mark, a multiple <k>x",
+    "MOXI_USAGE_STOP_AT_COMMIT": "launcher stamp: 1 latches the stop at the first commit "
+                                 "after the stop mark",
+    "MOXI_USAGE_STOP_HANDOFF": "launcher stamp: a queue run's exact hand-off file",
     "MOXI_USAGE_STOP_HANDOFFS": "launcher stamp: the handoff folder a stopped session may "
                                 "still write in",
+    "MOXI_USAGE_STOP_ROOT": "launcher stamp: the round folder a stopped session may still "
+                            "write in",
+    "MOXI_USAGE_STOP_WAY_OUT": "launcher stamp: queue when the queue owns the next run",
+    "MOXI_USAGE_WARN_AT": "launcher stamp: the launch's warn-at mark",
 }
 SETTINGS = "settings.toml"
+#: The send-only name the notice timer uses through comms' teller.
+RESERVED_NAMES = ["usage"]
+#: The timer the core writes once its switch is on: one read-only check of the limits
+#: readings store outside agent sessions.
+TIMERS = {"notice": {"command": "moxi-usage-notice", "args": [], "every": "5m",
+                     "switch": "notices.enabled",
+                     "doc": "announce configured limit marks and resets"}}
 #: The install question: the worker ceiling's switch, asked as "usage: <text>? [y/N]".
 QUESTIONS = {
     "ceiling.enabled": "the worker ceiling (warn a subagent, then refuse its tools except to "
@@ -90,8 +141,8 @@ CONFIG_CHECK = "moxi_usage.settings:check"
 #: What usage keeps, for `moxi paths usage`, the doctor's checks and `moxi uninstall
 #: --purge`. Each is made by its first write. The index and the model snapshot can be
 #: made again (a rebuild, `moxi usage prices update`). Limits readings, fired marks, the
-#: ceiling's markers and the stop's latches are history no harness file holds whole, so
-#: nothing rebuilds them. The index's lock is declared beside it so `--purge` takes it
+#: ceiling's markers, stop's latches and notice firings are history no harness file holds
+#: whole, so nothing rebuilds them. The index's lock is declared beside it so `--purge` takes it
 #: with the index. `restart_point` is the file the measure of past sessions wrote; nothing
 #: writes it now, and it stays declared so `--purge` removes one an earlier usage left.
 STORES = {
@@ -100,7 +151,9 @@ STORES = {
     "index_lock": {"root": "state", "path": "index.lock", "kind": "file", "private": True,
                    "retention": "keep", "rebuildable": True, "lazy": True},
     "readings": {"root": "state", "path": "readings.db", "kind": "sqlite", "private": True,
-                 "retention": "8d", "rebuildable": False, "lazy": True},
+                 "retention": "90d", "rebuildable": False, "lazy": True},
+    "notices": {"root": "state", "path": "notices.json", "kind": "file", "private": True,
+                "retention": "8d", "rebuildable": False, "lazy": True},
     "marks": {"root": "state", "path": "marks", "kind": "dir", "private": True,
               "retention": "7d", "rebuildable": False, "lazy": True},
     "ceiling": {"root": "state", "path": "ceiling", "kind": "dir", "private": True,

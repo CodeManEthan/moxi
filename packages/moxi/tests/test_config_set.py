@@ -16,6 +16,9 @@ import pytest
 from moxi import cli, config
 from moxi.config import ConfigError, Schema, SchemaError
 
+#: An absolute path on this system (on Windows a root path names no drive).
+ROOTED = os.path.abspath("/var/r")
+
 SCHEMA = """
 [backend]
 type = "enum"
@@ -158,7 +161,7 @@ def test_a_bool_is_read_from_its_words(demo, given, stored):
     ("watch.tick", "2.5", 2.5), ("watch.tick", 3, 3.0),
     ("name", "a name", "a name"), ("name", 12, "12"),
     ("backend", "remote", "remote"),
-    ("local.root", "~/record", "~/record"), ("local.root", "/var/r", "/var/r"),
+    ("local.root", "~/record", "~/record"), ("local.root", ROOTED, ROOTED),
     ("local.root", "", ""),
 ])
 def test_each_scalar_type_is_coerced(demo, key, given, stored):
@@ -379,11 +382,13 @@ def test_a_new_file_is_0600_and_an_existing_files_mode_is_kept(demo):
     assert stat.S_IMODE(os.stat(demo).st_mode) == 0o644
 
 
+#: A holder prints its own pid: on Windows a venv's python.exe starts the interpreter as its
+#: child, so `Popen.pid` is not the pid the lock records.
 HOLDER = textwrap.dedent("""
-    import sys, time
+    import os, sys, time
     from moxi import files
     with files.lock(sys.argv[1]):
-        print("held", flush=True)
+        print("held", os.getpid(), flush=True)
         time.sleep(30)
 """)
 
@@ -394,12 +399,13 @@ def test_a_lock_held_past_the_wait_refuses_with_exit_75(demo, monkeypatch):
     proc = subprocess.Popen([sys.executable, "-c", HOLDER, str(lock)],
                             stdout=subprocess.PIPE, text=True)
     try:
-        assert proc.stdout.readline().strip() == "held"
+        said, _, own_pid = proc.stdout.readline().strip().partition(" ")
+        assert said == "held"
         exc = refused(config.set_value, "demo", "block", value=True, by="cli")
     finally:
         proc.kill()
         proc.wait()
-    assert exc.exit_code == 75 and str(proc.pid) in exc.problem
+    assert exc.exit_code == 75 and own_pid in exc.problem
     assert not demo.exists()
 
 
@@ -556,14 +562,25 @@ def test_load_and_config_read_a_named_file_in_place(tmp_path):
 def test_the_cores_schema_and_its_defaults(tmp_path, monkeypatch):
     monkeypatch.setenv("MOXI_HOME", str(tmp_path))
     schema = config._core_schema()
-    assert list(schema.keys) == ["skills.form", "skills.harnesses", "harnesses", "time.zone",
-                                 "time.clock"]
+    assert list(schema.keys) == ["skills.form", "skills.harnesses", "harnesses",
+                                 "memory_cap.checks", "memory_cap.dev_scopes",
+                                 "memory_cap.required", "memory_cap.static_max_mib",
+                                 "memory_cap.tests", "memory_cap.tests_max_mib",
+                                 "memory_gate.job_need_mib",
+                                 "memory_gate.psi_some_avg60_max", "memory_gate.reserve_mib",
+                                 "time.zone", "time.clock"]
     s = config.load("moxi", schema)
     assert s["skills.form"] == "auto"
     assert s["skills.harnesses"] == ["claude", "codex"]
     assert s["harnesses"] == [{"name": "claude", "skills": "", "agents": ""},
                               {"name": "codex", "skills": "", "agents": ""}]
     assert (s["time.zone"], s["time.clock"]) == ("machine", "machine")
+    assert [s[key] for key in ("memory_cap.checks", "memory_cap.dev_scopes",
+                               "memory_cap.required", "memory_cap.static_max_mib",
+                               "memory_cap.tests", "memory_cap.tests_max_mib",
+                               "memory_gate.job_need_mib", "memory_gate.psi_some_avg60_max",
+                               "memory_gate.reserve_mib")] == [
+        False, False, False, 0, False, 0, 0, 0.0, 0]
 
 
 def test_a_harness_row_is_added_to_the_cores_table(tmp_path, monkeypatch):
@@ -572,7 +589,8 @@ def test_a_harness_row_is_added_to_the_cores_table(tmp_path, monkeypatch):
                                           "agents": ""}, by="cli")
     s = config.load("moxi", config._core_schema())
     assert [row["name"] for row in s["harnesses"]] == ["claude", "codex", "opencode"]
-    assert "{name = \"opencode\"" in config._config_file("moxi").read_text()
+    text = config._config_file("moxi").read_text()
+    assert text.count("[[harnesses]]") == 3 and 'name = "opencode"' in text
 
 
 def test_the_cores_settings_and_history_follow_only_moxi_home(tmp_path, monkeypatch,
@@ -720,13 +738,14 @@ def test_config_set_json_on_a_locked_file_exits_75(demo, monkeypatch, capsys):
     proc = subprocess.Popen([sys.executable, "-c", HOLDER, str(lock)],
                             stdout=subprocess.PIPE, text=True)
     try:
-        assert proc.stdout.readline().strip() == "held"
+        said, _, own_pid = proc.stdout.readline().strip().partition(" ")
+        assert said == "held"
         code, out = change_json(capsys, "set", "demo", "block", "true")
     finally:
         proc.kill()
         proc.wait()
     assert code == 75 and out["changed"] is False
-    assert out["problem"] == f"{demo}: key 'block': is locked by pid {proc.pid}"
+    assert out["problem"] == f"{demo}: key 'block': is locked by pid {own_pid}"
     assert out["fix"] == "try again once it is free"
 
 

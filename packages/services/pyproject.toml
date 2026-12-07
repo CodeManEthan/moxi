@@ -12,12 +12,14 @@ classifiers = [
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.12",
     "Topic :: System :: Systems Administration",
 ]
-dependencies = ["moxi>=0.1.11,<0.2", "psutil>=5.9"]
+dependencies = ["moxi>=0.1.13,<0.2", "psutil>=5.9"]
 
 [project.optional-dependencies]
 # Project keys on services and projects' remove check. services reaches projects only

@@ -2,20 +2,117 @@
 
 ## Unreleased
 
+- On Windows `moxi notes home-paths` finds a link whose target is under the home folder
+  again (rule L): it read the target in the `\\?\` long form Windows reads a link back
+  with, so no link matched and each was left as it was with no word. A link's target is
+  now read through `moxi.paths.link_target` and matched with the system's separator, and
+  the relative link written in its place is spelled with `\` there.
+- On Windows `moxi notes home-paths --apply` writes the relative link. It renamed the new
+  link onto the old one, which Windows refuses where the name is taken, so each link was
+  left as it was and listed as "changed while this run read them". It now replaces it
+  through the core's `moxi.files.replace`, which needs `moxi>=0.1.11`.
+- `moxi notes home-paths` takes a session path under the home folder on Windows. Rule SI's
+  root had to start with `~` or `/`, so a session path spelled from a home with a drive
+  (`C:\Users\...`) was left whole and only Rule HP wrote its home as `~`, which a second
+  run then took. The root may now start with the home folder itself, and on Windows `\`
+  divides a session path as `/` does.
+
+- On Windows, `list_notes`, `read_note` and `search_notes` give a note changed near the
+  epoch its `modified` time where no zone is set to show times in: Windows refuses that
+  local time in a zone west of UTC, and the zone's offset now stands in.
+- `read_note` and `search_notes` read files on Windows. Their open asked for
+  `O_NOFOLLOW`, which Windows lacks, so every read failed there; it now takes each open
+  flag where the system has one, and the file read must still be the file judged. The
+  search's walk read each file's link count from its folder entry, which on Windows is
+  always zero, so it found nothing there; it now reads it from the file.
+- notes' tools in the chat apps judge paths with the connector's file kit, provider
+  interface 5, which the `connector` extra's connector 0.1.2 brings. On Linux and macOS
+  nothing a chat sees changes. On Windows `list_notes`, `read_note` and `search_notes`
+  now refuse a path Windows reads as another file or a stream (`note.md.`,
+  `note.md:hidden`, a device name such as `NUL.txt`), and `search_notes` no longer walks
+  into a junction.
+- The pre-commit gate, the push gate and setup's preview (and so `moxi notes scan`) read
+  what a commit or push adds through repo's shared reader, `moxi_repo.api.read_added`
+  (repo interface 3), in place of reads of their own. They judge what they judged before,
+  with the same allowances and lines. Two reads change. Every read of a commit, a tree or
+  a blob, the export's copy included, skips replacement refs, so a local `git replace`
+  stand-in is never judged in place of the object a push sends. And an author or
+  committer is judged without the signature check `git log` prints above it when
+  `log.showSignature` is on, which before could be judged as part of the identity. notes
+  needs moxi-repo 0.1.3 or later.
+- The push gate also judges each pushed commit's message and the name of each file a
+  commit adds, with the credentials set only. A hit refuses the push as `message line <n>
+  of <commit>` or `path <n> of <commit>` and never prints the text; a file whose name
+  holds a credential is named by that number in its own lines too, and the `fix:` line
+  names `@message` and `@path` as the paths an allowance takes. A private name in a
+  message or a file name is still not judged, and the commit gate, the snapshot, the
+  export, setup's preview and `moxi notes scan` judge what they judged before.
+- Per-project exports. A row of the new `exports` table (`moxi config set notes
+  exports.NAME '{ folder = "...", clone = "..." }'`) names a notes folder and a clone of
+  a private repo. `moxi notes export [NAME ...] [--all] [--no-push] [--json]` copies the
+  folder as the notes repo's `HEAD` holds it into the clone, less other projects' and
+  rows' folders, `exclude` globs, links, submodules, files over `max_mib`, binary files
+  unless taken, names this system can't hold and every file notes' judge finds a secret
+  in now, judged at its notes-repo path against the notes repo's allowlists. It writes the
+  marker `moxi-notes-export.json` with a judged catalogue of the listed rows, then commits
+  and pushes through repo's committer with the spec `notes/export.<name>`, whose prepare
+  step judges each staged file again. A per-row cache of path and blob ids judged clean,
+  under a fingerprint of the judge's inputs, keeps later passes fast; it also keeps the
+  ids of blobs found binary. A pass that takes out a file the export held prints a
+  `history:` line. `moxi notes export list [--json]` prints every row.
+- Three settings: `export.include_binaries` (false), `export.after_snapshot` (true) and
+  `export.inline_files` (500).
+- After a snapshot pass that committed, the timer, `moxi notes snapshot` and an ended
+  session's pass export each row whose export the commit touched, one after another. The
+  timer and the verb print the exports' lines; the snapshot's result and exit code stand.
+  An export there that ends refused or failed before repo's committer ran leaves the
+  doctor record `export.<name>`, cleared by the row's next export that succeeds.
+- Interface 2: `exports()`, `export_for(root)`, `export(names, *, own_root, push,
+  inline)`, `catalogue()`, `MARKER` and `FORMAT`. notes declares interfaces 1 and 2. A row
+  that is a checkout's own export records the GitHub `owner/name` of the code repo it
+  serves.
+- A doctor row, `exports`: `fail` for a row that breaks a rule or whose clone is off
+  `origin`'s default branch, `warn` while a row's remote holds files an export took out,
+  `off` with no rows.
+- notes needs moxi-secrets 0.1.1 or later: the judge's fingerprint reads secrets'
+  `names_fingerprint()`.
+
+- Shown times follow the core's time settings (`time.zone`, `time.clock`) through
+  `moxi.times`: `moxi notes inbox list` shows when each one-off changed (`--json` keeps
+  the UTC stamp), and `handoff`'s refusal after a full hour names when the next can be
+  filed, with its weekday and date when that is the next day, in place of a UTC time.
+  notes requires `moxi>=0.1.12`.
+- The doctor's `topics` row, `off` while projects is not installed, now says so in a
+  field of its own: `moxi doctor --json` writes `"needs": "projects"` on it. Its words
+  are unchanged. notes needs moxi 0.1.10 or later.
+
+- `handoff` now requires the shared Moxi identifier and files under
+  `chat-handoffs/by-identifier/id-<identifier>/` with a matching header. Newest
+  selection, duplicate detection and the hourly cap are independent for each identifier.
+- notes provides `last-handoff` as an interface-4 keyed section. Startup reads only the
+  exact identifier's checked handoff and never falls back to another identifier, project,
+  agent, seat handoff, global newest file or legacy flat file.
+- `moxi notes handoffs migrate --identifier IDENTIFIER PATH...` previews explicit,
+  non-destructive legacy assignment; `--all` selects every checked legacy flat handoff
+  and `--apply` copies them. Sources remain, collisions are preserved and retries are
+  idempotent.
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - Connector tool values now add `skip`, `next_skip`, `entries_total`, `modified_shown`,
   `source` and `unscanned`. Raw `modified` times use ISO 8601 with the shown zone's
   offset, while `modified_shown` follows the configured zone and clock. Every tool's
   text is rendered from its structured value.
-- `handoff` in the Claude apps files a handoff of a chat into a new `chat-handoffs` folder
-  under the base folder when the user asks for one. Its description tells the app to call
+- `handoff` in assistant apps files a handoff of a chat into the selected identifier's
+  folder under `chat-handoffs/by-identifier/` when the user asks for one. Its description
+  tells the app to call
   it only when the user asks, in the chat or in the user's own instructions to the app,
   and never on its own. Each handoff restates the whole conversation so far (what was
   decided, done and left open, and the follow-ups, as short items: lists of 30, the input
   at most 12,000 characters), redacted before it is written. `request`, the user's words
   or their first 300 characters, is optional and goes in the header, outside the digest.
-  A call whose state matches the newest handoff of the last hour files nothing and isn't
-  counted, so a retry files once. One cap holds every call as a backstop against a chat
-  calling it in a loop: 90 handoffs in an hour, whatever their title, and the refusal says
+  A call whose state matches that identifier's newest handoff of the last hour files
+  nothing and isn't counted, so a retry files once. One cap per identifier is a backstop
+  against a chat calling it in a loop: 90 handoffs in an hour, whatever their title, and
+  the refusal says
   when the next can be filed. Every handoff's path is at most 180 characters and one the
   redaction leaves as it is, the slug cut or left out to fit; a prefix that leaves no room
   refuses `long-path`. A taken name is never overwritten, and nothing is put in place past
@@ -25,13 +122,21 @@
   notes folder lands there.
 - The README's "In the Claude apps" says how these chat handoffs relate to the seat
   handoffs agent sessions keep in each notes directory's `handoffs/` folder.
-- notes gives the connector's `startup` tool its `last-handoff` section, `Last
-  handoff`: the newest handoff of the last 7 days, with when it was filed and its
+- notes gives the connector's `startup` tool its keyed `last-handoff` section, `Last
+  handoff`: the exact identifier's newest handoff of the last 7 days, with when it was
+  filed and its
   title, a count of the items not shown, its path alone on a line, and up to four open
   items and follow-ups. It shows only a file whose digest proves it is `handoff`'s own and
   whose path line shows whole and unchanged, else the next older one. The provider loads
   the connector's interface 2, and without it serves its tools and no section; the
   `connector` extra now needs connector 0.1.1.
+- `search_notes` cuts and folds words as memory's index does, through SQLite's
+  `unicode61` tokenizer with `remove_diacritics 2` and no stemmer, so `cafe` finds
+  `café`, as search_memory does. A path and a text are folded the same way. Where
+  SQLite has no FTS5, a character is folded by its decomposition without its accents.
+  whose path line shows whole and unchanged, else the next older one. The provider
+  requires the connector's interface 4; an older connector cannot load its tools or
+  section. The `connector` extra now needs connector 0.1.2.
 - With the secrets release whose credentials set finds `sk-` keys and real URL
   passwords, every judge (the snapshot, the pre-commit and push gates, the clean filter)
   refuses a note holding one. A note already committed with one is refused when it is
@@ -57,7 +162,8 @@
   give tools to the Claude apps. The `connector` extra brings the host and python-stdnum,
   which secrets' personal-data set runs with, so the tools redact with every chat set
   from `connector` alone; a `secrets` extra names that set and adds nothing more. The
-  install line is `moxi-notes[connector,secrets]`. The provider reads only the notes root, judges every path by one
+  install line is `moxi-notes[connector,secrets]`. The provider reads only the notes root,
+  judges every path by one
   set of rules (relative, no dot part, no secret path, no name the chat redaction would
   change, links followed and judged again, plain files of one link, text only, a size
   cap, and the file read checked against the file judged), and shows a `root` and a

@@ -11,7 +11,7 @@ import json
 import re
 
 import pytest
-from conftest import LIVE_S, projects_root, wait_until, warm_session
+from conftest import LIVE_S, projects_root, same_history_lines, wait_until, warm_session
 
 from moxi_comms import claimfile, config, sending
 from moxi_comms.client import DaemonClient
@@ -86,8 +86,9 @@ def test_the_parameters_are_the_designed_ones():
     props = {name: set(schema["properties"]) for name, schema in got.items()}
     assert props == {
         "send": {"to", "text", "posture", "expires", "interrupt", "reply_to", "new",
-                 "new_name"},
-        "reply": {"message_id", "text", "posture", "expires", "interrupt"},
+                 "new_name", "ask", "asks", "see", "on"},
+        "reply": {"message_id", "text", "posture", "expires", "interrupt", "ask", "asks",
+                  "see", "on"},
         "agents": set(), "whoami": set(), "history": {"identity", "limit", "skip"},
         "remove": {"message_id"}}
     assert got["send"]["required"] == ["to", "text", "posture"]
@@ -105,6 +106,13 @@ def test_the_parameters_are_the_designed_ones():
                                                     "default": 0}
     for name in ("interrupt", "new", "new_name"):
         assert got["send"]["properties"][name] == {"type": "boolean", "default": False}
+    for tool in ("send", "reply"):
+        props = got[tool]["properties"]
+        for name in ("ask", "asks"):
+            assert props[name]["type"] == "array", (tool, name)
+            assert props[name]["items"] == {"type": "string"}, (tool, name)
+        assert props["on"]["type"] == "string", tool
+        assert all(n not in got[tool]["required"] for n in ("ask", "asks", "on")), tool
 
 
 def test_each_signature_takes_exactly_the_published_parameters():
@@ -133,9 +141,10 @@ def test_no_tool_names_a_sender():
             assert "identity" not in names
 
 
-def test_the_whole_list_is_at_most_6000_characters():
+def test_the_whole_list_is_at_most_7000_characters():
+    """About 1.75k tokens: Codex loads the list into every thread up front."""
     size = len(json.dumps(listed()))
-    assert size <= 6000, size
+    assert size <= 7000, size
 
 
 def test_descriptions_are_the_designed_texts_in_plain_words():
@@ -475,7 +484,7 @@ def test_history_lines_are_the_verbs(rig, planner, reviewer, tools):
     got = call(tools, "history", identity="reviewer", limit=20)
     code, out = rig.cli(["history", "reviewer", "--limit", "20"])
     assert code == 0
-    assert text_of(got).splitlines() == out.splitlines()
+    assert same_history_lines(text_of(got), out)
 
 
 def test_history_refuses_a_limit_outside_its_bounds(rig, planner, tools):

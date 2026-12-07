@@ -13,11 +13,38 @@ Moxi's repo module does two jobs for the git repos you name.
    lets a prepare step drop paths, commits those paths alone with the git hooks running,
    and pushes. A spec can be saved in the repo and run by `moxi repo commit`.
 
-repo also ships two pieces of its own. `repo/commit-rules` checks a commit message's
+repo also ships four pieces of its own. `repo/commit-rules` checks a commit message's
 trailers and refuses tags you define. `repo/commit-proof` refuses a commit whose message
 lacks the line `moxi repo rules` prints for the staged tree, so a committer has to run
-that command, and see the repo's rules, before each commit. Each is in no repo until you
-add it.
+that command, and see the repo's rules, before each commit. Its companions,
+`repo/commit-proof-replay` and `repo/commit-proof-record`, preserve proof after Git
+rewrites or makes a commit. The two main pieces are in no repo until you add them; adding
+commit-proof adds both companions.
+
+Repo interface 3 also gives other modules one policy-free read of what commits or the
+index add. `moxi_repo.api.read_added(git, ...)` accepts the caller's git function, so a git
+hook keeps its working directory, index and environment. It returns ordered `Added`
+batches with only the parts the caller asks for: commit headers, the whole message, added
+lines, new paths, or changed file blob ids (a gitlink, a submodule's commit, is no file and
+is left out). A source can be revision arguments, exact
+commits, pre-push ref updates, or the index against HEAD and further bases. Literal index
+path filters are supported.
+
+The reader applies no secrets sets, allowances or refusal policy. It reads the objects a
+push sends, with replacement refs, renames, text conversions and external diff drivers
+off; a rename is therefore a deletion and an addition. Merge lines and new paths remain
+only when they are added against every parent. A new path is numbered by its place among
+the new files of the first diff (the first parent's, or the index's against HEAD), so a
+path a merge drops leaves a gap. Headers and messages keep their stored bytes
+as UTF-8 with surrogate escapes. Each batch says whether Git converts the whole commit
+from its declared encoding, which the reader asks Git itself. With headers, the reader
+also asks Git for the author and committer as `git log --format=%an <%ae>` and
+`%cn <%ce>` print them in the caller's output encoding (`to`, UTF-8 by default);
+`identity(batch, "author")` returns that text. Git's own encoding names, conversions and
+fallbacks therefore hold: an encoding Git doesn't know, or a byte that cannot be
+converted, leaves the commit stored as-is instead of breaking a scan, and text that
+cannot reach `to` stays UTF-8. `FileChange`, `parse_patch`,
+`ReadError` and its compatibility name `ScanError` are part of the same interface.
 
 ```sh
 moxi repo git-hooks available                    # the pieces installed modules declare
@@ -374,6 +401,8 @@ git commit -m 'notes: add today' -m 'Commit-Check: 3fa1c2d4e5b6'
   with no conflict (`git merge-tree --write-tree`, which git has from 2.38, under the
   2.39 repo needs anyway). A merge with a resolved conflict, or
   with a change added by hand, holds changes of its own and needs the line.
+- During a replay, a resolved commit may carry the line for its newly staged tree. The
+  piece reads and drops a matching line; a missing or wrong line still passes as replay.
 - **What is refused**: no line, more than one, a line that isn't 12 hex characters, and
   a line that doesn't match the tree being committed. Each refusal names the command and
   the work tree to run it in:
@@ -392,6 +421,29 @@ commits a temporary index, so the line for the work tree's whole index doesn't m
 those commit something else: `git commit -a` over unstaged changes is refused as stale,
 and so is a commit whose pre-commit hook staged more files. Stage first, run the command,
 then commit with plain `git commit`; after a hook restages, run the command again.
+
+The `repo/commit-proof-replay` companion keeps proof when amend or rebase preserves a
+commit's change. The `repo/commit-proof-record` companion records a pending line or
+committer pass after Git makes the commit. They store the local record in the repo's
+common git folder, shared by linked work trees. Adding `repo/commit-proof` also adds both
+companions and starts the record.
+
+`moxi repo proof RANGE [PATH]` reads that local record and reports each commit as proved
+or unproved. It recognizes preserved changes, clean merges, cherry-picks and reverts, and
+prints amend or interactive-rebase commands for commits that need proof.
+
+A commit accepted by its line or by repo's committer is written to the local record in
+the repo's git folder after git makes it; the commit message does not keep the line. The
+record is local to this clone, so the same commit on another machine reads unproved there.
+If an older registration lacks either support piece, run `moxi repo git-hooks add PATH
+repo/commit-proof` again to add them and start the record.
+
+A replay proves the committed change, not its message, so it does not rerun message
+checks. A change moved elsewhere in the same file can still read `replay` because proof
+compares patches without context lines. A line pass can also remain pending when a later
+commit-msg hook refuses; a later `--no-verify` commit of the same tree and parent can take
+that stale pass. The proof output says `replay`, never `line`, when only the change is
+known.
 
 One config key turns it on more widely: `commit_proof.everywhere` (default false) makes
 `git-hooks add` and `refresh` register the piece in each repo they touch that lacks it,
@@ -583,7 +635,9 @@ event with its pieces in the order they run, today's records, the auto-commit's 
 pass, commit and pushes, the repo's rules, git's version and mode, and its commands.
 `Pieces` lists every piece the installed modules offer, where each is in use, and what
 happens when one breaks. The page reads the same facts as `moxi repo git-hooks list
---json` and `moxi repo specs --json`.
+--json` and `moxi repo specs --json`. Its times, and "today", follow the core time zone
+and clock settings (`moxi config moxi`), as do the times `moxi repo specs`, the doctor's
+rows and the committer's records show; `--json` keeps epoch seconds.
 
 The page can do three things itself: add pieces to a repo (or add the repo alone to the
 list), turn a registered piece on, and refresh a repo, each only where it would change

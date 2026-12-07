@@ -15,8 +15,9 @@ from test_page import post, write_presets
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
 from moxi import exit as codes
-from moxi_launcher import (api, cli, first, identity, job, pagehandlers, presets, slots,
-                           store)
+from moxi_dev.testing import toml_string
+from moxi_launcher import (api, catalog, cli, first, identity, job, pagehandlers, presets,
+                           slots, store)
 
 
 def _fake_comms(states: dict[str, str]):
@@ -84,6 +85,35 @@ def test_resolve_fills_next_free_name_into_identity_as_filled(with_comms, work):
     assert "comms" in resolved.links
 
 
+def test_a_sequence_filled_identity_lets_a_reporting_child_pass(
+        with_comms, work, monkeypatch):
+    monkeypatch.setattr(catalog, "CONDITIONS",
+                        {**catalog.CONDITIONS, "slots-here": lambda harness: None})
+    write_presets(
+        '[child.reporter]\ntarget = ["slot"]\ntrigger = "prompt-submit"\n'
+        'hold = "until-report"\ndelivery = "with-prompt"\n'
+        'lifetime = "until-report"\n[child.reporter.report]\nto = "parent"\n\n'
+        '[project.kestrel]\nproject = "kestrel"\nharness = "claude"\n'
+        '[project.kestrel.child.reporter]\n')
+    resolved = presets.resolve(presets.Request(project_preset="kestrel"),
+                               available=lambda name: True)
+    assert resolved.identity == "kestrel-lead"
+    assert [child.preset for child in resolved.children] == ["reporter"]
+
+
+def test_resolve_fills_no_name_for_a_plain_harness(with_comms, work):
+    write_presets('[project.kestrel]\nproject = "kestrel"\nharness = "claude"\n'
+                  '[project.kgrok]\nproject = "kestrel"\nharness = "grok"\n')
+    on_preset = presets.resolve(presets.Request(project_preset="kgrok"))
+    typed = presets.resolve(presets.Request(project_preset="kestrel",
+                                            typed={"harness": "grok"}))
+    for resolved in (on_preset, typed):
+        assert resolved.harness == "grok"
+        assert resolved.identity is None
+        assert resolved.sources.get("identity") != presets.FILLED
+        assert not any("not filled" in w for w in resolved.warnings)
+
+
 def test_resolve_respects_typed_identity_preset_identity_and_leave_out(with_comms, work):
     write_presets('[project.kestrel]\nproject = "kestrel"\nharness = "claude"\n'
                   '[project.fixed]\nproject = "kestrel"\nharness = "claude"\n'
@@ -109,7 +139,7 @@ def test_resolve_gives_a_preset_naming_no_project_its_own_names_under_a_projects
     monkeypatch.setattr(presets, "projects_api", lambda what="this", avail=None: SimpleNamespace(
         list_projects=lambda: [kestrel], get=lambda key: kestrel,
         for_path=lambda path: kestrel))
-    write_presets(f'[project.folderish]\ncwd = "{work}"\nharness = "claude"\n')
+    write_presets(f'[project.folderish]\ncwd = {toml_string(work)}\nharness = "claude"\n')
     resolved = presets.resolve(presets.Request(project_preset="folderish"))
     assert resolved.project_key == "kestrel"
     assert resolved.identity == "folderish-lead"
@@ -138,7 +168,7 @@ def test_resolve_takes_the_presets_own_names_in_a_place_picked_elsewhere(
 
 def test_resolve_without_comms_fills_no_name(monkeypatch, work):
     monkeypatch.setattr(slots, "links", lambda name: False)
-    write_presets(f'[project.kestrel]\ncwd = "{work}"\nharness = "claude"\n')
+    write_presets(f'[project.kestrel]\ncwd = {toml_string(work)}\nharness = "claude"\n')
     resolved = presets.resolve(presets.Request(project_preset="kestrel"))
     assert resolved.identity is None
     assert resolved.values["identity"] == ""
@@ -242,7 +272,7 @@ def test_preview_returns_resolved_identity_signs_it_and_copies_with_flag(
     assert spawned == [said["request_id"]]
 
 
-# -- the page's launch body against the real ticket, in a scope -------------------------------
+# -- the page server's launch body against the real ticket, in a scope ------------------------
 
 WEB = Path(__file__).resolve().parents[1] / "web"
 REPO = Path(__file__).resolve().parents[3]

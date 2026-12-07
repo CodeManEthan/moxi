@@ -16,9 +16,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from moxi_dev.testing import console_script
 
 from moxi import exit as moxi_exit
-from moxi_comms import cli, config, paths
+from moxi_comms import checks, cli, config, paths
 
 
 def doctor(env=None, socket_path=None):
@@ -59,22 +60,22 @@ def test_a_box_with_its_daemon_up(rig):
     assert r["CONFIG"] == str(home / "config" / "comms") == str(paths.config_dir())
     assert r["RUNTIME"] == str(paths.runtime_dir())
     assert r["backend"] == "local (the default)"
-    assert r["credentials"] == "env, keychain, store (the default)"
+    skipped = ("keychain (skipped: this comms home is not the account's default: "
+               f"{paths.state_dir()}), store (the default)")
+    assert r["credentials"] == f"env, {skipped}"
     assert r["daemon"].startswith("answers at ")
     assert set(r) == {"device", "DATA", "STATE", "CACHE", "CONFIG", "RUNTIME", "config",
-                      "backend", "credentials", "directors", "cache", "claude", "codex",
-                      "opencode", "daemon", "waiting"}, out
+                      "backend", "credentials", "queue owner", "directors", "cache",
+                      "claude", "codex", "opencode", "daemon", "waiting"}, out
 
 
 def test_adapter_binaries_and_their_versions(tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    fake = bin_dir / "claude"
-    fake.write_text("#!/bin/sh\necho '9.9.9 (Claude Code)'\n")
-    fake.chmod(0o755)
+    fake = console_script(bin_dir, "claude", "print('9.9.9 (Claude Code)')\n")
     _, out = doctor(env={"PATH": str(bin_dir)})
     r = rows(out)
-    assert r["claude"] == f"{fake}, 9.9.9 (Claude Code)"
+    assert os.path.normcase(r["claude"]) == os.path.normcase(f"{fake}, 9.9.9 (Claude Code)")
     assert r["codex"] == "not on PATH"
 
 
@@ -177,8 +178,8 @@ def test_a_programs_name_whose_token_this_process_cant_read_says_renew_where_it_
     from moxi_comms.tokens import TokenStore
 
     store = TokenStore(profile / "tokens")
-    reserved.register("ticker", chain=secrets.build(["store"], store=store))
-    assert reserved.token_rows(chain=secrets.build(["store"], store=store)) == []
+    reserved.register("ticker", chain=secrets.build(["store"], env={}, store=store))
+    assert reserved.token_rows(chain=secrets.build(["store"], env={}, store=store)) == []
     (row,) = reserved.token_rows(chain=secrets.build(["env"], env={}))
     assert row.state == "warn"
     assert "a program registered it, and sends under it from its own" in row.detail
@@ -194,11 +195,11 @@ def test_a_stale_copy_of_a_programs_token_is_named_by_the_step_that_holds_it(pro
     from moxi_comms.tokens import TokenStore
 
     store, keychain = TokenStore(profile / "tokens"), FakeKeychain()
-    reserved.register("ticker", chain=secrets.build(["store"], store=store))
+    reserved.register("ticker", chain=secrets.build(["store"], env={}, store=store))
     keychain.set_password(secrets.KEYCHAIN_SERVICE, "send-only:comms/send-only/ticker",
                           "an-old-token")
-    (row,) = reserved.token_rows(chain=secrets.build(["keychain", "store"], store=store,
-                                                     keychain=keychain))
+    (row,) = reserved.token_rows(chain=secrets.build(
+        ["keychain", "store"], env={}, store=store, keychain=keychain))
     assert row.detail.startswith("the keychain (service moxi-comms, user "
                                  "send-only:comms/send-only/ticker) holds a stale token "
                                  "for ticker")
@@ -229,3 +230,32 @@ def test_an_empty_policy_says_so(tmp_path):
     _code, out = doctor(socket_path=tmp_path / "none.sock")
     assert rows(out)["directors"] == "policy: none ([policy] directors is empty)"
     assert "warning:" not in out
+
+
+def test_queue_owner_doctor_rows_cover_empty_invalid_and_not_standing(tmp_path):
+    from conftest import write_config
+
+    empty = checks.queue_owner_rows()[0]
+    assert empty.state == "off" and "policy.queue_owner is empty" in empty.detail
+
+    write_config(None, '[policy]\nqueue_owner = "bad name"\n')
+    invalid = checks.queue_owner_rows()[0]
+    assert invalid.state == "fail" and "setting is invalid" in invalid.detail
+
+    write_config(None, '[policy]\nqueue_owner = "queue-lead"\n')
+    missing = checks.queue_owner_rows()[0]
+    assert missing.state == "warn" and "not a standing identity" in missing.detail
+
+
+def test_queue_owner_doctor_accepts_a_standing_identity(tmp_path):
+    from conftest import write_config
+    from moxi_comms.mock_record import MockRecord
+    from moxi_comms.provision import provision
+
+    write_config(None, '[policy]\nqueue_owner = "queue-lead"\n')
+    provision(MockRecord(), paths.comms_db(), standing=[("queue-lead", "global")])
+    found = checks.queue_owner_rows()[0]
+    assert found.state == "ok" and found.detail == "queue-lead, a standing identity"
+
+    _code, out = doctor(socket_path=tmp_path / "none.sock")
+    assert rows(out)["queue owner"] == "queue-lead, a standing identity"

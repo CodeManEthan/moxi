@@ -7,11 +7,13 @@ import io
 import json
 import os
 import stat
+import sys
 
 import pytest
+from moxi.paths import link_target
 from moxi_sessions import api
 
-from moxi_memory import setup, start
+from moxi_memory import settings, setup, start
 
 T = api.testing
 
@@ -115,14 +117,32 @@ def test_the_roots_and_their_sessions_and_the_codex_sessions_turns_never_saw(spa
     assert setup.TIMER_LINE not in said
 
 
+def test_root_lines_name_harnesses_from_the_core_table():
+    from moxi import config
+
+    config.add_item("moxi", "harnesses", {"name": "copilot",
+                                            "display_name": "Copilot CLI"}, by="test")
+    assert setup._harness_name("claude") == "Claude Code"
+    assert setup._harness_name("codex") == "Codex"
+    assert setup._harness_name("opencode") == "OpenCode"
+    assert setup._harness_name("grok") == "Grok Build"
+    assert setup._harness_name("copilot") == "Copilot CLI"
+    assert setup._harness_name("unlisted") == "unlisted"
+
+
 # -- retention ------------------------------------------------------------------------------
 
 def test_the_retention_lines_come_from_sessions(spawned, settings_file):
     write_settings(settings_file, {"cleanupPeriodDays": 90, "autoMemoryEnabled": False})
     code, said = run()
-    for item in api.retention():
+    harnesses = settings.read()["harnesses"]
+    items = api.retention()
+    for item in items:
         for line in item.lines:
-            assert f"memory: {line}" in said
+            assert (f"memory: {line}" in said) == (item.harness in harnesses)
+    grok = [item for item in items if item.harness == "grok"]
+    assert grok and "grok" not in harnesses
+    assert "Grok Build" not in said
     assert "cleanupPeriodDays is 90" in said
     assert "Setup changes no retention setting" in said
 
@@ -194,12 +214,14 @@ def test_a_yes_changes_only_auto_memory_and_keeps_the_mode(spawned, settings_fil
     assert code == 0
     written = json.load(open(settings_file))
     assert written == dict(data, autoMemoryEnabled=False)
-    assert stat.S_IMODE(os.stat(settings_file).st_mode) == 0o644
+    if sys.platform != "win32":  # Windows keeps no POSIX mode bits
+        assert stat.S_IMODE(os.stat(settings_file).st_mode) == 0o644
     assert "auto memory is off" in said
     # Setup said that the key order may change before it asked.
     assert "key order" in ask.said[0] and "auto memory" in ask.questions[0]
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_settings_file_that_is_a_link_stays_a_link_and_its_target_is_written(
         spawned, settings_file, tmp_path):
     target = tmp_path / "dotfiles" / "claude-settings.json"
@@ -208,9 +230,10 @@ def test_a_settings_file_that_is_a_link_stays_a_link_and_its_target_is_written(
     os.symlink(target, settings_file)
     code, said = run(Asker("y", "n"))
     assert os.path.islink(settings_file)
-    assert os.readlink(settings_file) == str(target)
+    assert link_target(settings_file) == str(target)
     assert json.load(open(target)) == {"theme": "dark", "autoMemoryEnabled": False}
-    assert stat.S_IMODE(os.stat(target).st_mode) == 0o640
+    if sys.platform != "win32":  # Windows keeps no POSIX mode bits
+        assert stat.S_IMODE(os.stat(target).st_mode) == 0o640
 
 
 def test_teardown_leaves_the_settings_file(spawned, settings_file):

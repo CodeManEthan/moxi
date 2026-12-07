@@ -1,6 +1,6 @@
 [project]
 name = "moxi"
-version = "0.1.12"
+version = "0.1.14"
 description = "Moxi's core: the names, paths, config and module discovery every Moxi module shares, and the moxi command"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -12,6 +12,8 @@ classifiers = [
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.12",
@@ -34,7 +36,18 @@ Repository = "https://github.com/CodeManEthan/moxi"
 Issues = "https://github.com/CodeManEthan/moxi/issues"
 
 [dependency-groups]
-dev = ["pytest", "moxi-dev"]
+# tests/test_doctor_run.py reaches these modules through modules.load.
+dev = [
+    "moxi-cache",
+    "moxi-comms",
+    "moxi-dev",
+    "pytest",
+]
+
+# Import names that differ from their distribution's name. pytest's own modules are
+# imported as `_pytest`.
+[tool.moxi.imports]
+_pytest = "pytest"
 
 [build-system]
 requires = ["hatchling>=1.27"]

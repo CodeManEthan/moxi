@@ -9,7 +9,9 @@ the page has no view for; the 360 px width check, and the filter line wrapped at
 with no line starting with a separator.
 
 Three shells, each over roots of its own written with `moxi_sessions.testing`: one with
-sessions of every kind, one with none, and one whose Codex root cannot be listed. Every
+sessions of every kind, one with none, and one whose Codex root cannot be listed. The first
+leaves projects out, so its filter line shows `Folder`; `test_browser_project_filter.py`
+checks `Project` in its place. Every
 session is timed from the moment the test runs; a past day's sessions are set at that
 day's local noon, so no test depends on the hour it runs at.
 """
@@ -137,7 +139,7 @@ def seed(env: dict[str, str]) -> None:
 
 @pytest.fixture(scope="module")
 def ui_shell_options(tmp_path_factory) -> dict:
-    return env_of(tmp_path_factory.mktemp("harnesses"))
+    return {**env_of(tmp_path_factory.mktemp("harnesses")), "leave_out": ["projects"]}
 
 
 @pytest.fixture(scope="module")
@@ -190,7 +192,7 @@ def filter_button(view, key: str):
 
 
 def test_the_page_keeps_the_contract_and_has_no_heading(seeded, ui_page, ui_component_check):
-    check = ui_component_check(ui_page, "sessions", "page", keep=True, allow=("launcher", "turns", "cache"))
+    check = ui_component_check(ui_page, "sessions", "page", keep=True, allow=("launcher", "turns", "cache", "comms"))
     assert check.element == "moxi-sessions-page"
     view = check.locator.locator("moxi-sessions-list")
     expect(count_line(view)).to_have_text(f"{ALL} sessions")
@@ -541,7 +543,7 @@ def test_a_machine_with_no_session_says_so_and_draws_no_field_or_filter(bare_she
     view = open_list(page)
     expect(view.locator('[data-line="empty"]')).to_have_text("No sessions yet.")
     expect(view.locator('[data-line="empty-sentence"]')).to_have_text(
-        "Moxi lists every Claude Code, Codex and OpenCode session on this machine, whether it was started "
+        "Moxi lists every Claude Code, Codex, OpenCode and Grok Build session on this machine, whether it was started "
         "here or in a terminal. It looked and found none.")
     for absent in ('[data-part="find"]', '[data-part="filters"]', '[data-line="count"]', "section", "moxi-ui-row",
                    '[data-line="unread"]', '[data-line="unlisted"]'):

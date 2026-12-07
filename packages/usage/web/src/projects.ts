@@ -3,10 +3,10 @@
 // and places what the model returns:
 //
 //   div[data-part=projects]
-//     section[data-part=charts]   the dearest places' cost each day for 30 days, one
-//                                 small chart each on one scale, the leading window's
-//                                 days shaded; `Table` puts the charts' figures in their
-//                                 place. A chart opens Sessions filtered to its place.
+//     section[data-part=charts]   the range's dearest places, one small chart each on one
+//                                 scale, by day or by month, the leading window's periods
+//                                 shaded; `Table` puts the charts' figures in their place.
+//                                 A chart opens Sessions filtered to its place.
 //     section[data-part=places]   the places of the tab's range, dearest first, with the
 //                                 range menu; a row opens Sessions filtered to it;
 //                                 `Table` opens every figure of those places under them
@@ -17,6 +17,7 @@
 
 import { css, html, nothing, svg } from "lit";
 import type { TemplateResult } from "lit";
+import { times } from "/m/ui/client.js";
 import type { ApiResult } from "/m/ui/client.js";
 
 import type { Table } from "./chart-model.ts";
@@ -52,8 +53,8 @@ export interface ProjectsActs {
   table(table: Table): unknown;
 }
 
-/** The tab's reads, each once by its path: the places of the charts' 30 days, of the
- * window, of the range, and each charted place's days. */
+/** The tab's reads, each once by its path: the places of the range and window, and each
+ * charted place's periods. */
 export class ProjectsTab {
   #read: (path: string) => Promise<ApiResult>;
   #onChange: () => void;
@@ -77,12 +78,12 @@ export class ProjectsTab {
     this.#shown ||= shown;
     if (!this.#shown) return;
     const paths = projectsPaths(held.range, opened, today, folders);
-    const month = this.#readOf<Report<ProjectRow>>(paths.month)?.value ?? null;
-    const charts = chartedPlaces(month, folders).map((row) => ({
-      key: placeKey(row, folders) as string, name: placeName(row, folders, month?.home),
-      path: chartPath(row, folders, today) as string,
+    const places = this.#readOf<Report<ProjectRow>>(paths.table)?.value ?? null;
+    const charts = chartedPlaces(places, folders).map((row) => ({
+      key: placeKey(row, folders) as string, name: placeName(row, folders, places?.home),
+      path: chartPath(row, folders, held.range, opened, today, times) as string,
     }));
-    const wanted = new Set([paths.month, paths.table, ...(paths.window === null ? [] : [paths.window]),
+    const wanted = new Set([paths.table, ...(paths.window === null ? [] : [paths.window]),
                             ...charts.map((chart) => chart.path)]);
     const lastTable = this.#paths === null ? null : this.#readOf<Report<ProjectRow>>(this.#paths.table)?.value ?? null;
     for (const [path, feed] of this.#feeds) {
@@ -113,8 +114,7 @@ export class ProjectsTab {
     if (paths === null) return [];
     const noun = this.#folders ? "folders" : "projects";
     const named: [string, string | null][] = [
-      [`The ${noun} of the last 30 days`, paths.month], [`The ${noun} of this window`, paths.window],
-      [`The ${noun} of the range`, paths.table],
+      [`The ${noun} of this window`, paths.window], [`The ${noun} of the range`, paths.table],
       ...this.#charts.map((chart): [string, string] => [`The chart of ${chart.name}`, chart.path])];
     const seen = new Set<string>();
     return named.flatMap(([what, path]) => {
@@ -142,17 +142,15 @@ export class ProjectsTab {
     if (paths === null) return null;
     const value = (path: string | null) => this.#readOf<Report<ProjectRow>>(path)?.value ?? null;
     return projectsModel({
-      range: held.range, opened, today, folders, month: value(paths.month), window: value(paths.window),
-      table: value(paths.table),
+      range: held.range, opened, today, folders, window: value(paths.window), table: value(paths.table),
       daily: new Map(this.#charts.map((chart) => [chart.key, this.#readOf<Report<DayRow>>(chart.path)?.value ?? null])),
-    });
+    }, times);
   }
 
   /** The tab. */
   view(opened: string | null, today: string, folders: boolean, acts: ProjectsActs): TemplateResult | typeof nothing {
     const model = this.model(opened, today, folders);
     if (model === null) return nothing;
-    const month = this.#readOf<unknown>(this.#paths?.month ?? null);
     const table = this.#readOf<unknown>(this.#paths?.table ?? null);
     const toggle = (key: "chartsTable" | "figures", part: string) => html`<button type="button" class="act"
       data-part=${part} aria-expanded=${String(held[key])}
@@ -161,7 +159,7 @@ export class ProjectsTab {
       <section class="pcharts" data-part="charts">
         <p class="ph"><span class="b">${model.chartsHeading}</span> <span class="dim">${model.chartsNote}</span>
           ${model.charts.length ? toggle("chartsTable", "charts-table") : nothing}</p>
-        ${model.charts.length === 0 ? html`<p class="dim">${month?.loading ? READING : nothing}</p>`
+        ${model.charts.length === 0 ? html`<p class="dim">${table?.loading ? READING : nothing}</p>`
           : held.chartsTable ? acts.table(model.chartsTable)
           : html`<div class="mult">${model.charts.map((chart) => this.#chart(chart, model, acts))}</div>`}
       </section>
@@ -169,8 +167,8 @@ export class ProjectsTab {
         <p class="ph"><span class="b">${model.tableHeading}</span>${this.#range(opened, today)}</p>
         ${held.custom || held.range.kind === "custom" ? this.#custom(opened, today) : nothing}
         ${model.rows === null ? html`<p class="dim">${table?.loading ? READING : nothing}</p>` : html`
-          ${model.rows.length === 0 ? nothing : html`<div class="scroll"><table class=${table?.stale ? "tbl stale" : "tbl"}
-            data-part="place-rows">
+          ${model.rows.length === 0 ? nothing : html`<div class="scroll" data-part="place-scroll"><table
+            class=${table?.stale ? "tbl stale" : "tbl"} data-part="place-rows">
             <thead><tr><th>${model.column}</th><th class="n">Cost</th><th class="n">Output</th></tr></thead>
             <tbody>${model.rows.map((row) => {
               const patch = row.patch;
@@ -267,7 +265,9 @@ export const PROJECTS_STYLES = css`
   .pcustom input { font: inherit; color: var(--moxi-text); background: var(--moxi-bg);
                    border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius); }
   .pcustom .act { color: var(--moxi-accent); }
-  .tbl td.pn { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+  /* The figures take the width they need; the name takes what is left and alone is cut. */
+  .ptable { min-width: 0; }
+  .ptable .tbl td.pn { width: 100%; max-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .tbl.stale { opacity: 0.6; }
   .pcount { padding: 8px 0 0; font-size: var(--moxi-font-size-sm); line-height: 18px; }
   @media (max-width: 720px) {

@@ -80,6 +80,7 @@ is a rendering choice, not a protocol one.
 from __future__ import annotations
 
 import calendar
+import inspect
 import logging
 import os
 import sys
@@ -94,7 +95,7 @@ from .. import (attribution, cache, claimfile, constants, delivered,
 from ..claimhold import ClaimHolder, is_given_refusal
 from ..attribution import TIER_CHOSEN, TIER_OPERATOR, VERIFIED
 from ..client import (DaemonClient, DaemonError, DaemonOffline, DaemonTimeout,
-                      backoff_delays)
+                      backoff_delays, own_work_dir)
 from ..directors import standing_of
 from ..scoping import GLOBAL, project_key, qualify
 from . import binding
@@ -308,16 +309,15 @@ def held_mark(stamp, *, now=None) -> str:
 
 
 def sent_at(stamp, *, now=None) -> str | None:
-    """A record timestamp as the local wall clock: `19:22`, or `Sep 26 19:22` when it
-    was not today. None when the stamp will not parse; a rendering never raises."""
+    """A record timestamp in the shown zone and clock. None when the stamp will not
+    parse; a rendering never raises."""
     epoch = parse_timestamp(stamp)
     if epoch is None:
         return None
+    from moxi import times
+
     now = time.time() if now is None else now
-    then = time.localtime(epoch)
-    if time.strftime("%Y-%m-%d", then) == time.strftime("%Y-%m-%d", time.localtime(now)):
-        return time.strftime("%H:%M", then)
-    return time.strftime("%b %d %H:%M", then)
+    return times.near(epoch, now=now)
 
 
 def end_line(payload: dict) -> str:
@@ -453,6 +453,52 @@ def digest_senders(payloads: list) -> tuple[str, ...]:
     return tuple(names)
 
 
+def invocation_of(payload) -> str | None:
+    """The invocation id on a granted send's payload, or None for ordinary mail."""
+    if not isinstance(payload, dict):
+        return None
+    value = payload.get("report")
+    return value if isinstance(value, str) and value else None
+
+
+def first_hand(batch: list) -> tuple[list, list]:
+    """One hand-in from `batch`, and what stays queued.
+
+    A batch with no invocation is one hand-in, the whole batch. A batch that carries
+    any takes the oldest invocation on its own, and leaves the rest queued, so one
+    hand-in carries one invocation and a report is not held behind other mail.
+    """
+    reports = [payload for payload in batch if invocation_of(payload)]
+    if not reports:
+        return list(batch), []
+    key = invocation_of(reports[0])
+    take = [payload for payload in batch if invocation_of(payload) == key]
+    rest = [payload for payload in batch if invocation_of(payload) != key]
+    return take, rest
+
+
+def takes_report(fn) -> bool:
+    """Whether `fn` accepts `report`, by that name or by `**kwargs`."""
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(p.name == "report" or p.kind is inspect.Parameter.VAR_KEYWORD
+               for p in params)
+
+
+def report_kw(fn, batch: list) -> dict:
+    """`{"report": invocation}` when `batch` is one invocation and `fn` accepts it.
+
+    Ordinary mail, and a callable that has no such parameter, get nothing: the keyword
+    stays off the call.
+    """
+    report = invocation_of(batch[0]) if batch else None
+    if report is None or not takes_report(fn):
+        return {}
+    return {"report": report}
+
+
 def render_digest(payloads: list, notice: str | None = None, directors=(), *,
                   clock=time.time, steered: bool = False, policy=()) -> str:
     # The header's attribution note and the per-frame `(unverified)` marks are ONE
@@ -495,9 +541,10 @@ class ClaudeShim:
                  project=None, injector=None, socket_path=None, status_sink=None,
                  autoreconnect: bool = False, backoff=None, directors=(),
                  clock=time.time, session_id=None, owed_query=None,
-                 projects_root=None,
+                 projects_root=None, work_dir=None,
                  claim_key=None, claim_socket=None, claim_roots=None,
-                 listen_claims: bool = False, claim_proc=None, policy_directors=()):
+                 listen_claims: bool = False, claim_proc=None, policy_directors=(),
+                 headless_exit=None):
         #: The live Claude session behind this shim, the latest it has been told. It
         #: starts from the environment Claude
         #: Code spawned the shim with, which is right at spawn and goes stale after a
@@ -519,6 +566,11 @@ class ClaudeShim:
             str(projects_root) if projects_root is not None
             else cache.projects_root(os.environ))
         self.turned = False
+        #: The folder the session was launched in: this shim's own working folder, since
+        #: Claude Code spawns it there. It rides `register`, for comms' tools to hand to a
+        #: module that keeps questions as the sender's folder.
+        self.work_dir: str | None = (str(work_dir) if work_dir is not None
+                                     else own_work_dir())
         #: Whether the session has a turns endpoint this shim delivers through, as its
         #: adapter last found it. None for a shim with no such state (the `--inject-file`
         #: seam, a test's shim): nothing is reported. The Claude adapter sets it, and it
@@ -610,6 +662,9 @@ class ClaudeShim:
         #: reported only in that hold of that name.
         self.awaiting_mark = None
         self.listen_claims = listen_claims
+        #: A headless launch's exit rule as its `--exit` values; None for a launch with a
+        #: person. A new claim records it as `headless` and `exit`.
+        self.headless_exit = None if headless_exit is None else tuple(headless_exit)
         self._make_holder(claim_key, claim_socket, claim_roots, claim_proc)
         # The claim socket's `mail` answers the replies this session owes from the
         # ledger; the holder keeps the last refusal itself.
@@ -649,6 +704,8 @@ class ClaudeShim:
                  "qualified": qualify(name, scope) if name else None,
                  "tier": None, "directors": list(self.directors),
                  "policy_directors": list(self.policy_directors)}
+        if self.headless_exit is not None:
+            claim.update(headless=True, exit=list(self.headless_exit))
         self.claims.start_launch(claim)
 
     def _apply_claim(self, claim: dict) -> None:
@@ -782,7 +839,7 @@ class ClaudeShim:
                                adapter="claude-shim", session_id=session_id,
                                projects_root=projects_root,
                                turned=turned, endpoint=endpoint,
-                               claim=self.claims.key)
+                               claim=self.claims.key, work_dir=self.work_dir)
 
         owed_ready = None
 
@@ -1281,13 +1338,22 @@ class ClaudeShim:
             self.queue = []
             notice, self.replay_notice = self.replay_notice, None
             identity = self.identity
+        batch, rest = first_hand(batch)
+        if rest:
+            with self._lock:
+                self.queue = rest + self.queue
+                if invocation_of(batch[0]) is not None and notice is not None:
+                    self.replay_notice = notice
+            if invocation_of(batch[0]) is not None:
+                notice = None
         batch, digest = self._open(batch)
         if not batch:
             return None
         text = render_digest(batch, notice, self.directors, clock=self.clock,
                              policy=self.policy_directors)
         if self.handover is not None:
-            self.handover(text, digest, steer=False, senders=digest_senders(batch))
+            self.handover(text, digest, steer=False, senders=digest_senders(batch),
+                          **report_kw(self.handover, batch))
         else:
             self.injector(text)
         high = max(int(p["message_id"]) for p in batch)
@@ -1339,13 +1405,18 @@ class ClaudeShim:
             self.queue = [p for p in self.queue if not p.get("interrupt")]
             batch.sort(key=lambda p: int(p["message_id"]))
             identity = self.identity
+        batch, rest = first_hand(batch)
+        if rest:
+            with self._lock:
+                self.queue = rest + self.queue
         batch, digest = self._open(batch)
         if not batch:
             return None
         text = render_digest(batch, None, self.directors, clock=self.clock, steered=True,
                              policy=self.policy_directors)
         if self.handover is not None:
-            self.handover(text, digest, steer=True, senders=digest_senders(batch))
+            self.handover(text, digest, steer=True, senders=digest_senders(batch),
+                          **report_kw(self.handover, batch))
         else:
             self.injector(text)
         with self._lock:

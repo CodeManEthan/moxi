@@ -22,19 +22,111 @@ label = "Skills are placed for"
 line = "The harnesses moxi install places a module's skills for."
 common = true
 
-# An empty folder means the harness's built-in one, which only claude and codex have:
-# claude's under $CLAUDE_CONFIG_DIR, else ~/.claude; codex's under $CODEX_HOME, else
-# ~/.codex (not ~/.agents/skills, which other harnesses read too). `~` is expanded.
+# One row per harness of yours, or per harness Moxi ships whose folders or words you
+# change. A row holds name, skills and agents (an empty folder is the built-in one, which
+# only claude and codex have: claude's under $CLAUDE_CONFIG_DIR, else ~/.claude; codex's
+# under $CODEX_HOME, else ~/.codex (not ~/.agents/skills, which other harnesses read too);
+# `~` is expanded), and for the agent test display_name, programs (bare process names),
+# own_dir_env (the variable that moves its own folder), own_dir and tool_marks (variables
+# its tools set on every command). Moxi ships rows for claude, codex, opencode, grok, muse
+# and antigravity: a row of one of those names may set display_name and add programs and
+# tool_marks, and its own_dir_env and own_dir are not read.
 [harnesses]
 type = "list"
 default = [
     { name = "claude", skills = "", agents = "" },
     { name = "codex", skills = "", agents = "" },
 ]
-doc = "The harness table: each row's name and its skills and agents folders (empty: the built-in one)."
+doc = "The harness table: each row's name, its skills and agents folders (empty: the built-in one), and its display_name, programs, own_dir_env, own_dir and tool_marks; a row for a harness Moxi ships may rename it and add programs and tool marks."
 read = "use"
-label = "Harness folders"
+label = "Harnesses"
 line = "An empty folder means the harness's built-in one."
+
+[memory_cap.checks]
+type = "bool"
+default = false
+doc = "Whether moxi rounds runs each admitted check in a memory scope of its own at its memory_mib."
+read = "use"
+label = "Cap each check"
+line = "Each admitted check runs in a scope capped at its memory_mib."
+group = "Memory caps"
+
+[memory_cap.dev_scopes]
+type = "bool"
+default = false
+doc = "Whether moxi-dev's own cap and check scopes start in the group of the run they hold, bound to moxi-dev's process; off keeps them in no group and unbound."
+read = "use"
+label = "Group and bind moxi-dev's scopes"
+line = "moxi-dev's cap and check scopes go in their group and end with moxi-dev."
+group = "Memory caps"
+
+[memory_cap.required]
+type = "bool"
+default = false
+doc = "Whether every run Moxi starts must run under a memory cap that can end it: none is refused, CI is no escape, and a start that finds no cap is refused."
+read = "use"
+label = "Require a memory cap"
+line = "A run, check, job, session or pane that can't be capped is refused."
+group = "Memory caps"
+
+[memory_cap.static_max_mib]
+type = "int"
+default = 0
+doc = "The MemoryMax, in MiB, of the scope moxi-dev check --static and --only run in; 0 runs them in place."
+read = "use"
+label = "Static run's cap"
+line = "In MiB; 0 runs static steps uncapped."
+group = "Memory caps"
+unit = "MiB"
+
+[memory_cap.tests]
+type = "bool"
+default = false
+doc = "Whether moxi-dev's pytest plugin re-runs a pytest that has no run cap in a scope at moxi-dev's figures, and moxi-dev timed runs in one."
+read = "use"
+label = "Cap each test run"
+line = "A pytest with no cap above it re-runs itself in a capped scope."
+group = "Memory caps"
+
+[memory_cap.tests_max_mib]
+type = "int"
+default = 0
+doc = "The most, in MiB, all test runs outside the check lock hold together (the tests group's MemoryMax); at least the largest one run's; 0 sets no group figure."
+read = "use"
+label = "All test runs' cap"
+line = "In MiB, for every test run outside the check lock together; 0 for none."
+group = "Memory caps"
+unit = "MiB"
+
+[memory_gate.job_need_mib]
+type = "int"
+default = 0
+doc = "The room, in MiB, a queue launch of an agent or command job needs from the memory gate; where the launcher's memory.job_max_mib is set, that figure is used instead."
+read = "use"
+label = "A job's need"
+line = "In MiB; the job scope's own figure wins where one is set."
+group = "Memory gate"
+unit = "MiB"
+
+[memory_gate.psi_some_avg60_max]
+type = "float"
+default = 0.0
+doc = "The memory pressure (some avg60, a percent) above which no queue launch starts; 0 reads no pressure. Read only while the gate is on, and only on Linux."
+read = "use"
+label = "Most memory pressure"
+line = "A percent of the last minute; 0 reads none."
+group = "Memory gate"
+unit = "percent"
+
+[memory_gate.reserve_mib]
+type = "int"
+default = 0
+doc = "What a queue launch must leave free, in MiB, after the room every running Moxi scope may still take and its own need; 0 turns the memory gate off."
+read = "use"
+label = "Memory kept free"
+line = "In MiB; 0 turns the gate off and every launch starts as it comes."
+group = "Memory gate"
+unit = "MiB"
 
 [time.zone]
 type = "string"

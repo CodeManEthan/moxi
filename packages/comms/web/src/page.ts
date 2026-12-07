@@ -8,9 +8,12 @@
 // It places what the frame's model (`frame-model.ts`) and the rows' model
 // (`agents-model.ts`) return and decides nothing about what is shown; every word comes from
 // there and goes into the page as text. A row's lines, its `Message` act, its `Reply` act
-// and its address all open it in place; one thing is open at a time, and the page writes
-// what is open into its address with `history.replaceState` (`address-model.ts`), so Back
-// leaves the page. While the roster isn't up the last rows read stay, dim, with no acts,
+// and its address all open it in place. With launcher installed, at the desk, a closed row
+// whose top case is mail and that no session holds also offers `Launch`, which opens
+// Home's box on that name, or on the seat whose comms name it is (launcher decides); on
+// the phone Home seats no box. One thing is open at a time, and the page writes what is
+// open into its address with `history.replaceState` (`address-model.ts`), so Back leaves
+// the page. While the roster isn't up the last rows read stay, dim, with no acts,
 // and none opens.
 //
 // An opened row (`opened-model.ts`) speaks for one address, the lead or the one pressed: the
@@ -35,6 +38,7 @@
 // today's `/api/messages` and the opened address's `/api/queue` with them, when it opens, when the roster's waiting mail
 // or its bound names change, when its tab is shown again and every 30 s while the tab is
 // visible, and after a send or a take-back; a newly opened address's queue is read at once.
+// `/api/notices` is read on the same cadence and shown as `Expiry notices`, newest first.
 // Today's read takes as many messages as the page shows, so a refresh leaves no gap; each
 // day before today the page added is read again from its cursor, as many as it shows, so
 // every message shown carries its read state as the books hold it now.
@@ -67,11 +71,11 @@
 import { css, html, LitElement, nothing } from "lit";
 import { ifDefined } from "lit/directives/if-defined.js";
 import { repeat } from "lit/directives/repeat.js";
-import { api, installed, navigate, subscribe, WaitClock } from "/m/ui/client.js";
+import { api, gateway, installed, navigate, subscribe, times, WaitClock } from "/m/ui/client.js";
 
 import { addressWrite, NOTHING_OPEN, parseAddress, sameAddress, threadAddress } from "./address-model.ts";
 import type { Address } from "./address-model.ts";
-import { operatorAddresses, parseMailState, parsePageRoster } from "./agents-model.ts";
+import { launchRoute, operatorAddresses, parseMailState, parsePageRoster } from "./agents-model.ts";
 import type { Act, MailState, Owed, PageRoster } from "./agents-model.ts";
 import { SendBox, TAKE_BACK } from "./box-model.ts";
 import { failureWhy, Feed, parseRoster } from "./feed.ts";
@@ -85,6 +89,8 @@ import type { OtherName } from "./agents-model.ts";
 import { joinRunning, parseRunning, RUNNING_PATH, runningLine, SESSIONS_LINK } from "./launched-model.ts";
 import type { Running } from "./launched-model.ts";
 import { byHim, parseQueue } from "./messages-model.ts";
+import { noticeRow, parseNotices } from "./notices-model.ts";
+import type { Notices } from "./notices-model.ts";
 import { headerOf, isDue, keyOf, parseSessionHeader, rereadable, rereadAnswered, sessionLine, sessionOf, sessionPath,
   sessionWhere, wantedSessions } from "./session-model.ts";
 import type { SessionKey, SessionRead } from "./session-model.ts";
@@ -127,7 +133,7 @@ const STYLES = css`
          padding: 5px 2px; }
   .grp .gk { color: var(--moxi-text-dim); padding-top: 7px; }
   .grp .gl { grid-column: 2; min-width: 0; }
-  moxi-ui-row[open] + moxi-ui-row { border-top: 1px solid var(--moxi-border); padding-top: 3px; }
+  moxi-ui-row[open] + moxi-ui-row { padding-top: 3px; }
   .do { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
   /* The last rows read while the daemon isn't answering: every word dim. */
   .stale moxi-ui-row { --moxi-text: var(--moxi-text-dim); }
@@ -216,6 +222,7 @@ export class CommsPage extends LitElement {
   tick = 0;
   #feed: Feed<PageRoster> | null = null;
   #mail: Feed<MailState> | null = null;
+  #notices: Feed<Notices> | null = null;
   /** Today's read, and what the page shows of today and of the days before it added. */
   #messages: Feed<Messages> | null = null;
   #todayRead: ReadDay | null = null;
@@ -305,6 +312,7 @@ export class CommsPage extends LitElement {
    * added and the opened row's queue. */
   #readMail(): void {
     void this.#mail?.refresh();
+    void this.#notices?.refresh();
     void this.#messages?.refresh();
     void this.#rereadDays();
     void this.#queue?.refresh();
@@ -465,6 +473,8 @@ export class CommsPage extends LitElement {
       this.#today = newestDay(this.#today, this.#mail?.value?.today ?? null);
       this.requestUpdate();
     }, { clocked: false });
+    this.#notices = new Feed<Notices>(() => api("comms", "api/notices"), parseNotices,
+                                      () => this.requestUpdate(), { clocked: false });
     void feed.refresh().then(() => {
       if (this.#feed === feed) this.#stop = subscribe("comms", "roster", (data) => feed.topic(data));
     });
@@ -477,6 +487,7 @@ export class CommsPage extends LitElement {
       }, { clocked: false });
     this.#messages = messages;
     void this.#mail.refresh();
+    void this.#notices.refresh();
     void messages.refresh();
     void this.#readRunning();
     document.addEventListener("visibilitychange", this.#shown);
@@ -495,6 +506,7 @@ export class CommsPage extends LitElement {
     super.disconnectedCallback();
     this.#feed?.close();
     this.#mail?.close();
+    this.#notices?.close();
     this.#messages?.close();
     this.#messages = null;
     this.#queue?.close();
@@ -503,6 +515,7 @@ export class CommsPage extends LitElement {
     this.#box?.close();
     this.#box = null;
     this.#feed = this.#mail = this.#queue = null;
+    this.#notices = null;
     this.#queueFor = null;
     this.#sessionFor = null;
     this.#stop?.();
@@ -597,6 +610,17 @@ export class CommsPage extends LitElement {
     this.requestUpdate();
   }
 
+  /** `Launch` on a closed row: Home's box on `name`, ready to launch, or on the seat whose
+   * comms name it is. */
+  #launch(name: string) {
+    const route = launchRoute(name);
+    return html`<a slot="acts" class="do" href=${`/m/ui/${route}`} data-action="launch" @click=${(event: MouseEvent) => {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      navigate("ui", route);
+    }}>${ACT_WORDS.launch}</a>`;
+  }
+
   #link(module: string, route: string, text: string, extra: { cls?: string; action: string }) {
     return html`<a class=${ifDefined(extra.cls)} href=${`/m/${module}/${route}`} data-action=${extra.action}
       @click=${(event: MouseEvent) => {
@@ -615,14 +639,14 @@ export class CommsPage extends LitElement {
     if (feed === null || mail === null) return null;
     const frame = frameModel({
       roster: feed, kept: this.#kept, mail, now: feed.now(), today: this.#today, hasCache: installed("cache"),
-      hasLauncher: installed("launcher"), waitedMs: this.#waited.waitedMs(), at: this.#at, placed: this.#placed,
+      hasLauncher: installed("launcher"), opensBox: installed("launcher") && !gateway(), waitedMs: this.#waited.waitedMs(), at: this.#at, placed: this.#placed,
       launched: installed("launcher") ? joinRunning(this.#running, this.#kept?.value.rows ?? [], this.#when) : null,
       runningLine: installed("launcher") ? this.#runningLine : null,
       // The box that sent keeps its row, and so its answer, until the next act in it.
       keep: this.#box !== null && this.#box.lineFrom === "send" ? this.#box.to : null,
       messagesRead: this.#messages !== null && !this.#messages.loading,
       authorOf: (id) => authorIn([this.#todayRead, ...this.#days], id),
-    });
+    }, times);
     this.#placed = frame.placed;
     return frame;
   }
@@ -655,6 +679,7 @@ export class CommsPage extends LitElement {
         : frame.others.length > 0 && !frame.stale ? html`<div class="grps" data-part="agents">${this.#others(frame)}</div>`
         : nothing}
       ${frame.empty !== null ? this.#empty(frame.empty) : nothing}
+      ${this.#noticesPart(frame.stale)}
       ${this.#messagesPart(frame.stale)}
       <div class="cfoot" data-part="foot"><span data-line="answering">${frame.foot ?? ""}</span>${
         this.#link("ui", SETTINGS_ROUTE, SETTINGS_LINK, { action: "settings" })}</div>
@@ -664,10 +689,25 @@ export class CommsPage extends LitElement {
   #lines(frame: Frame) {
     const read = this.#messages;
     const failed = read === null ? null : readLine("The messages", read);
+    const noticesFailed = this.#notices === null ? null : readLine("The expiry notices", this.#notices);
     const lines = [...frame.lines, ...(failed !== null ? [{ key: "messages", text: failed }] : []),
+                   ...(noticesFailed !== null ? [{ key: "notices", text: noticesFailed }] : []),
                    ...(this.#showFailed !== null ? [{ key: "show", text: this.#showFailed }] : []),
                    ...(this.#rereadFailed !== null ? [{ key: "reread", text: this.#rereadFailed }] : [])];
     return lines.map((line) => html`<p class="last" data-line=${`foot-${line.key}`} role="status">${line.text}</p>`);
+  }
+
+  /** The durable owner obligations for message copies that expired undelivered. */
+  #noticesPart(stale: boolean) {
+    const notices = this.#notices?.value?.notices ?? [];
+    if (notices.length === 0) return nothing;
+    return html`<div class=${stale ? "grps stale" : "grps"} data-part="notices">
+      <section class="grp" data-group="expiry-notices"><div class="gk">Expiry notices</div>
+        <div class="gl">${repeat(notices, (notice) => `${notice.message_id}:${notice.expired_recipient}`, (notice) => {
+          const row = noticeRow(notice, times);
+          return html`<moxi-ui-row name=${row.name} where=${row.where} fact=${row.fact} lead=${row.lead}></moxi-ui-row>`;
+        })}</div></section>
+    </div>`;
   }
 
   // -- messages ----------------------------------------------------------------------------
@@ -696,7 +736,7 @@ export class CommsPage extends LitElement {
     const view = messagesView(this.#todayRead, this.#days, {
       bound: (qualified) => rows.some((row) => row.qualified === qualified && row.live), hasCache: installed("cache"),
       him: (tag) => him.has(tag),
-    }, this.#when, this.#today);
+    }, this.#when, this.#today, times);
     if (view.groups.length === 0 && view.before === null && thread === null) return nothing;
     const show = (key: string, read: () => Promise<void>) => html`<button type="button" data-action=${key}
       ?disabled=${stale || this.#showing !== null} @click=${() => void this.#show(key, read)}>${SHOW}</button>`;
@@ -869,8 +909,9 @@ export class CommsPage extends LitElement {
           data-action="message" @click=${() => this.#act({ kind: "message", to: item.to as string })}>${ACT_WORDS.message
           }</button>` : nothing}<button type="button" slot="acts" class="do" data-action="close" aria-expanded="true"
           @click=${toggle}>${CLOSE}</button>`
-        : row.acts.map((act) => html`<button type="button" slot="acts" class="do" data-action=${act.kind}
-          @click=${() => this.#act(act)}>${ACT_WORDS[act.kind]}</button>`)}
+        : row.acts.map((act) => act.kind === "launch" ? this.#launch(row.name)
+          : html`<button type="button" slot="acts" class="do" data-action=${act.kind} @click=${() => this.#act(act)}>${
+            ACT_WORDS[act.kind]}</button>`)}
       ${item.open && item.to !== null ? mail ? this.#mailPart() : this.opened(item, item.to) : nothing}
     </moxi-ui-row>`;
   }
@@ -899,8 +940,8 @@ export class CommsPage extends LitElement {
       || (drawn !== null && !this.#sessionsAnswered.has(keyOf(drawn)));
     const view = openedAgent({
       row: item.row, to, roster, asks: this.#mail?.value?.asks ?? [], queue, now,
-      when: (at) => whenWords(at, this.#today), hasCache: installed("cache"), hasSessions: installed("sessions"),
-      session: installed("sessions") ? sessionLine(headerOf(this.#sessionReads, live), this.#today) : null,
+      when: (at) => whenWords(at, this.#today, times), hasCache: installed("cache"), hasSessions: installed("sessions"),
+      session: installed("sessions") ? sessionLine(headerOf(this.#sessionReads, live), this.#today, times) : null,
       sessionOut, showsDetails: this.#details,
     });
     const sessionId = view.sessionId;
@@ -944,11 +985,11 @@ export class CommsPage extends LitElement {
       @click=${() => void box.takeBack(item.message_id)}>${TAKE_BACK}</button>`;
   }
 
-  #when = (at: number): string => whenWords(at, this.#today);
+  #when = (at: number): string => whenWords(at, this.#today, times);
 
   /** sessions' where for a row's lead, where launcher gives none: null without sessions. */
   #sessionWhere(lead: RosterRow | null): string | null {
-    return installed("sessions") ? sessionWhere(headerOf(this.#sessionReads, lead), this.#today) : null;
+    return installed("sessions") ? sessionWhere(headerOf(this.#sessionReads, lead), this.#today, times) : null;
   }
 
   /** The send box of an opened row, written to `to`, and the line under it: comms' `send`

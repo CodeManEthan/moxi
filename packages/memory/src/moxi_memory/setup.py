@@ -39,8 +39,6 @@ from collections.abc import Callable, Mapping
 from typing import TextIO
 
 MODULE = "memory"
-#: Each harness's name in setup's lines.
-NAMES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode"}
 #: Claude Code's setting for auto memory, and the variable that turns it off.
 AUTO_MEMORY_KEY = "autoMemoryEnabled"
 AUTO_MEMORY_ENV = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
@@ -108,7 +106,14 @@ def _outside_turns(header) -> bool:
     return originator != TURNS_CODEX_CLIENT
 
 
-def roots(harnesses, out: TextIO) -> int:
+def _harness_name(name: str, env: Mapping[str, str] | None = None) -> str:
+    """Harness `name` as the core's harness table names it."""
+    from moxi import harnesses
+
+    return harnesses.display_name(name, env)
+
+
+def roots(harnesses, out: TextIO, env: Mapping[str, str] | None = None) -> int:
     """Print each folder of each harness (its root, then its archive folders) and how
     many sessions each holds, and each archive folder that doesn't answer; return how many
     Codex sessions turns didn't start."""
@@ -118,17 +123,19 @@ def roots(harnesses, out: TextIO) -> int:
 
     outside = 0
     for harness in harnesses:
-        name = NAMES.get(harness, harness)
+        name = _harness_name(harness, env)
         try:
             listings = api.corpus(harness, heads=(harness == "codex"))
         except Exception as exc:  # noqa: BLE001 - folders that can't be read are said
             _say(out, f"{name}: its folders can't be read: {exc}")
             continue
         for listing in listings:
-            where = (f"archive folder {listing.root}" if listing.is_archive
-                     else listing.root)
+            held_in = getattr(listing, "held_in", "archive" if listing.is_archive else "live")
+            where = (f"archive folder {listing.root}" if held_in == "archive"
+                     else listing.root if held_in == "live"
+                     else f"{held_in} root {listing.root}")
             if not listing.ok:
-                if listing.is_archive:
+                if held_in == "archive":
                     _say(out, f"{name}: {where} doesn't answer: {listing.reason}")
                 else:
                     _say(out, f"{name}: no sessions found ({listing.root}: "
@@ -145,7 +152,7 @@ def roots(harnesses, out: TextIO) -> int:
                                                or imported(header)):
                         continue
                     if header is not None and _outside_turns(header) \
-                            and not listing.is_archive:
+                            and held_in == "live":
                         outside += 1
                 if harness == "opencode" and header is not None:
                     if getattr(header, "parent", None) not in (None, api.UNKNOWN):
@@ -339,7 +346,7 @@ def setup(*, ask: Callable[[str], str] | None = None, out: TextIO | None = None,
     if ask is None and sys.stdin is not None and sys.stdin.isatty():
         ask = _ask
     harnesses = _harnesses(env)
-    outside = roots(harnesses, out)
+    outside = roots(harnesses, out, env)
     timer_lines(outside, timer_on=_timer_on(env), out=out)
     retention_lines(harnesses, out, env)
     ok = True

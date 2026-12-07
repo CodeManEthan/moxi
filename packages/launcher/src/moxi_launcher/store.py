@@ -48,6 +48,22 @@ round step an event was made for (a JSON list: round, stage, step and the brief'
 sha256), empty for every other event; an event of a step whose add was refused has no
 job.
 
+Schema version 8 adds a child launch's mark: `launches.child_of`, the session id of the
+parent session that launched it as a child (`moxi_launcher.children`), `launches.child`,
+the name it runs under, and `launches.lifetime`, when it ends; all three null on every
+other row and on every row made before version 8.
+
+Schema version 9 adds `queue_bases`, the run queue's fork-base registry
+(`queue_store`): one row per base build, keyed by rotation entry, work and the
+repository's canonical Git common directory, with the generation it was built for, why
+it was built, its state (`building`, `ready`, `failed`) and the base job and session.
+
+Schema version 10 rebuilds `queue_bases` so a build may also end `expired` (no longer
+eligible: cold, unreadable or out of date) or `displaced` (ended for an ordinary job that
+needed its lane or place), and adds `queue_base_demand`, one row per fork-base key that a
+job sent fresh asked a base for: why (`first`, `expiry`, `generation`, `retry`), the job
+that asked and its notify name, and when.
+
 Each later version adds through `migrate`; no row of an earlier one is lost.
 
 **A later step never moves a row's state back.** The states go forward in one order,
@@ -67,6 +83,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import secrets
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -86,11 +103,16 @@ FILE = "launcher.db"
 #: The largest brief, `values_json` or `argv_json` the store keeps, in bytes.
 CAP = 64 * 1024
 
-HARNESSES = ("claude", "codex", "grok")
+#: Harnesses the launch command offers.
+HARNESSES = ("claude", "codex", "grok", "muse", "antigravity", "opencode")
+#: Harness-shaped run kinds the launch log can keep in addition to current agent
+#: harnesses. `command` is the run queue's headless command process, not a harness the
+#: launch command offers.
+ROW_ONLY_HARNESSES = ("command",)
 TARGETS = ("terminal", "headless", "slot")
 PRESET_KINDS = ("seat", "project")
 #: A launch's kind, as `LaunchRow.kind` decides it: the first that holds, in this order.
-KINDS = ("fork", "scratch", "seat", "project", "one-off")
+KINDS = ("fork", "child", "scratch", "seat", "project", "one-off")
 #: The event a claim that moved to a new endpoint records.
 RECLAIMED = "reclaimed"
 #: The event a launch made from the page records, under its request id, when it is refused
@@ -391,9 +413,83 @@ CREATE INDEX queue_events_step ON queue_events(step_key);
 CREATE INDEX queue_events_at ON queue_events(at);
 """
 
+SCHEMA_8 = """
+ALTER TABLE launches ADD COLUMN child_of TEXT;
+ALTER TABLE launches ADD COLUMN child TEXT;
+ALTER TABLE launches ADD COLUMN lifetime TEXT;
+CREATE INDEX launches_child_of ON launches(child_of);
+"""
+
+SCHEMA_9 = """
+CREATE TABLE queue_bases (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  entry TEXT NOT NULL,
+  work TEXT NOT NULL,
+  common_dir TEXT NOT NULL,
+  generation TEXT NOT NULL,
+  oid TEXT NOT NULL,
+  inputs_digest TEXT NOT NULL,
+  rows_digest TEXT NOT NULL,
+  cause TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('building','ready','failed')),
+  why TEXT,
+  job_seq INTEGER,
+  job_id TEXT,
+  request_id TEXT,
+  session_id TEXT,
+  started_at TEXT NOT NULL,
+  ended_at TEXT
+);
+CREATE INDEX queue_bases_key ON queue_bases(entry, work, common_dir, id);
+"""
+
+SCHEMA_10 = """
+CREATE TABLE queue_bases_new (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  entry TEXT NOT NULL,
+  work TEXT NOT NULL,
+  common_dir TEXT NOT NULL,
+  generation TEXT NOT NULL,
+  oid TEXT NOT NULL,
+  inputs_digest TEXT NOT NULL,
+  rows_digest TEXT NOT NULL,
+  cause TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('building','ready','failed','expired','displaced')),
+  why TEXT,
+  job_seq INTEGER,
+  job_id TEXT,
+  request_id TEXT,
+  session_id TEXT,
+  started_at TEXT NOT NULL,
+  ended_at TEXT
+);
+INSERT INTO queue_bases_new (id, entry, work, common_dir, generation, oid, inputs_digest,
+  rows_digest, cause, state, why, job_seq, job_id, request_id, session_id, started_at,
+  ended_at)
+  SELECT id, entry, work, common_dir, generation, oid, inputs_digest, rows_digest, cause,
+  state, why, job_seq, job_id, request_id, session_id, started_at, ended_at
+  FROM queue_bases ORDER BY id;
+DELETE FROM sqlite_sequence WHERE name = 'queue_bases_new';
+INSERT INTO sqlite_sequence (name, seq)
+  SELECT 'queue_bases_new', seq FROM sqlite_sequence WHERE name = 'queue_bases';
+DROP TABLE queue_bases;
+ALTER TABLE queue_bases_new RENAME TO queue_bases;
+CREATE INDEX queue_bases_key ON queue_bases(entry, work, common_dir, id);
+CREATE TABLE queue_base_demand (
+  entry TEXT NOT NULL,
+  work TEXT NOT NULL,
+  common_dir TEXT NOT NULL,
+  cause TEXT NOT NULL,
+  job_id TEXT,
+  notify TEXT,
+  at TEXT NOT NULL,
+  PRIMARY KEY (entry, work, common_dir)
+);
+"""
+
 #: The schema's steps, one per version; `PRAGMA user_version` counts those run.
 STEPS: tuple[str, ...] = (SCHEMA_1, SCHEMA_2, SCHEMA_3, SCHEMA_4, SCHEMA_5, SCHEMA_6,
-                          SCHEMA_7)
+                          SCHEMA_7, SCHEMA_8, SCHEMA_9, SCHEMA_10)
 
 
 class TooLarge(store.StoreError):
@@ -474,6 +570,8 @@ class LaunchRow:
     `base_env_json` is null on a row made before schema version 2. `fork_of` is the
     session id a fork launch copied, null on any other launch. `declaration` is the id of
     the declaration the launch used (`run --declaration`), null on any other launch.
+    `child_of`, `child` and `lifetime` mark a child launch: its parent's session id, the
+    name it runs under and when it ends; null on any other launch.
     """
 
     request_id: str
@@ -507,6 +605,9 @@ class LaunchRow:
     base_env_json: str | None = None
     fork_of: str | None = None
     declaration: str | None = None
+    child_of: str | None = None
+    child: str | None = None
+    lifetime: str | None = None
     newest_session_id: str | None = None
 
     @property
@@ -525,12 +626,16 @@ class LaunchRow:
     def kind(self) -> str:
         """The launch's kind, the first of `KINDS` that holds: `fork` for a launch that
         forked another session (`fork_of` set), since it copies that session's whole
-        transcript; `scratch` when it works in a scratch folder, whatever its preset;
+        transcript; `child` for a fresh child launch (`child_of` set, or the `child` name
+        alone for a child a caller launched with no parent, and no `fork_of`);
+        `scratch` when it works in a scratch folder, whatever its preset;
         `seat` for a seat preset; `project` when it names a project, by a project preset
         or a project key; else `one-off`. Scratch comes before the presets so that a seat
         launched in a scratch folder, as a test tool does, reads as scratch."""
         if self.fork_of:
             return "fork"
+        if self.child_of or self.child:
+            return "child"
         if self.values.get("scratch"):
             return "scratch"
         if self.preset_kind == "seat":
@@ -597,21 +702,34 @@ def path(env: Mapping[str, str] | None = None) -> Path:
     return Layout(MODULE).state_dir(env) / FILE
 
 
+class NoLaunchLog(store.StoreError):
+    """`connect(create=False)` found no launch log: the file is missing, or holds no
+    launch log yet. Nothing was launched."""
+
+
 def connect(db: str | Path | None = None, *, env: Mapping[str, str] | None = None,
             create: bool = True, timeout: float = 5.0) -> sqlite3.Connection:
     """Open the launch log and bring its schema up to date.
 
     `db` defaults to `path(env)`. With `create=False` nothing is created: a missing store
-    raises `moxi.store.StoreError`, and so does a file that holds no schema yet (an empty
-    file, or one another process has only just created), which is left as it is. A store
-    at an older schema version is still moved forward. A store written by a newer
-    launcher raises `moxi.store.StoreTooNew`.
+    raises `NoLaunchLog`, and so does a file that holds no schema yet (an empty file, or
+    one another process has only just created), which is left as it is; both say nothing
+    was launched. A store at an older schema version is still moved forward. A store
+    written by a newer launcher raises `moxi.store.StoreTooNew`, and any other failure to
+    open one (a lock held past `timeout`, a corrupt file, a permission error) its own
+    error.
     """
     where = path(env) if db is None else db
-    conn = store.connect(where, create=create, timeout_s=timeout)
+    try:
+        conn = store.connect(where, create=create, timeout_s=timeout)
+    except store.StoreError as exc:
+        if not create and not isinstance(exc, store.StoreTooNew) \
+                and not os.path.exists(where):
+            raise NoLaunchLog(f"{where} does not exist") from exc
+        raise
     try:
         if not create and conn.execute("PRAGMA user_version").fetchone()[0] == 0:
-            raise store.StoreError(f"{where} holds no launch log yet")
+            raise NoLaunchLog(f"{where} holds no launch log yet")
         store.migrate(conn, STEPS)
     except BaseException:
         conn.close()
@@ -682,7 +800,8 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
            handoff_key: str | None = None, relaunch_of: str | None = None,
            resume_of: str | None = None, base_env: Mapping[str, str | None] | None = None,
            fork_of: str | None = None, starting_s: float | None = None,
-           declaration: str | None = None,
+           declaration: str | None = None, child_of: str | None = None,
+           child: str | None = None, lifetime: str | None = None,
            declaration_check: Callable[[Declaration | None], BaseException | None]
            | None = None,
            at: str | None = None) -> Inserted:
@@ -706,6 +825,8 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
     `fork_of` is the session id a fork launch copies (`moxi launcher fork`); the fork's
     own session id is minted for it, like any new launch's.
 
+    `child_of`, `child` and `lifetime` mark a child launch (`LaunchRow`).
+
     `declaration` is the id of the declaration the launch uses (`run --declaration`). The
     same transaction reads it and hands it, or None when there is none, to
     `declaration_check`, which returns the refusal to raise, or None; then it writes the
@@ -720,7 +841,7 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
     write lock is held past the timeout, and `ValueError` for a harness, target or preset
     kind the store doesn't know, or a Claude launch with no session id.
     """
-    if harness not in HARNESSES:
+    if harness not in (*HARNESSES, *ROW_ONLY_HARNESSES):
         raise ValueError(f"unknown harness {harness!r}")
     if target not in TARGETS:
         raise ValueError(f"unknown target {target!r}")
@@ -749,6 +870,7 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
         "updated_at": at,
         "base_env_json": None if base_env is None else _encode(dict(base_env)),
         "fork_of": fork_of, "declaration": declaration,
+        "child_of": child_of, "child": child, "lifetime": lifetime,
     }
     conn.execute("PRAGMA synchronous = FULL")
     try:
@@ -835,12 +957,21 @@ def set_state(conn: sqlite3.Connection, request_id: str, state: str, *,
         allowed = leaving
     at = at or now()
     with _writing(conn):
-        _write_facts(conn, request_id, facts, at)
-        cursor = conn.execute(
-            f"UPDATE launches SET state = ?, reason = ?, updated_at = ? "
-            f"WHERE request_id = ? AND state IN ({', '.join('?' * len(allowed))})",
-            (state, reason, at, request_id, *allowed))
-        return cursor.rowcount == 1
+        return _move_state(conn, request_id, state, reason=reason, leaving=allowed,
+                           at=at, **facts)
+
+
+def _move_state(conn: sqlite3.Connection, request_id: str, state: str, *,
+                reason: str | None, leaving: Iterable[str], at: str,
+                **facts: Any) -> bool:
+    """Move a launch row while the caller holds its store's write transaction."""
+    allowed = tuple(leaving)
+    _write_facts(conn, request_id, facts, at)
+    cursor = conn.execute(
+        f"UPDATE launches SET state = ?, reason = ?, updated_at = ? "
+        f"WHERE request_id = ? AND state IN ({', '.join('?' * len(allowed))})",
+        (state, reason, at, request_id, *allowed))
+    return cursor.rowcount == 1
 
 
 def set_facts(conn: sqlite3.Connection, request_id: str, *, at: str | None = None,
@@ -1099,6 +1230,22 @@ def get(conn: sqlite3.Connection, request_id: str) -> LaunchRow | None:
     return _row(cursor, cursor.fetchone())
 
 
+def children_of(conn: sqlite3.Connection, session_ids: Iterable[str], *,
+                child: str | None = None) -> list[LaunchRow]:
+    """The child launches whose parent is any of `session_ids` (`child_of`), oldest first;
+    only those running as `child` when it is given."""
+    ids = sorted({i for i in session_ids if i})
+    if not ids:
+        return []
+    where = f"child_of IN ({', '.join('?' * len(ids))})"
+    params: list[Any] = list(ids)
+    if child is not None:
+        where += " AND child = ?"
+        params.append(child)
+    cursor = conn.execute(f"{_SELECT} WHERE {where} ORDER BY created_at, rowid", params)
+    return [_row(cursor, values) for values in cursor.fetchall()]
+
+
 def resolve(conn: sqlite3.Connection, session_id: str) -> LaunchRow | None:
     """The launch a session id belongs to, with `newest_session_id` the id it was last
     known by; None when no launch holds the id.
@@ -1265,10 +1412,12 @@ def places(conn: sqlite3.Connection, by: str, limit: int = 5) -> list[Place]:
 
 
 def running(conn: sqlite3.Connection) -> list[LaunchRow]:
-    """Launches that may still run, newest first: every row not `failed` that records a
-    process or an endpoint to look at. Whether that process runs is the caller's look."""
-    cursor = conn.execute(f"{_SELECT} WHERE state != 'failed' AND (pid IS NOT NULL OR "
-                          "endpoint IS NOT NULL) ORDER BY created_at DESC, rowid DESC")
+    """Agent launches that may still run, newest first: every non-command row not
+    `failed` that records a process or endpoint to look at. Whether that process runs is
+    the caller's look. Queue command rows are read through the queue store instead."""
+    cursor = conn.execute(f"{_SELECT} WHERE harness != 'command' AND state != 'failed' "
+                          "AND (pid IS NOT NULL OR endpoint IS NOT NULL) "
+                          "ORDER BY created_at DESC, rowid DESC")
     return [_row(cursor, values) for values in cursor.fetchall()]
 
 
@@ -1652,7 +1801,7 @@ RETIRED = "retired"
 
 def crossing_key(session_id: str, mark: Any, at: Any) -> str:
     """A crossing's key, `<session id>|<mark>|<at>`: one crossing writes once."""
-    return f"{session_id}|{mark}|{at}"
+    return f"{session_id}|{mark}|{at}"  # noqa: MX7 -- a store key
 
 
 def chain(conn: sqlite3.Connection, request_id: str) -> list[str]:
@@ -2073,6 +2222,27 @@ def add_declaration(conn: sqlite3.Connection, *, name: str, by: str, owner: str,
     return row
 
 
+def use_declaration(conn: sqlite3.Connection, declaration_id: str, request_id: str, *,
+                    at: str | None = None) -> bool:
+    """Mark a declaration used by launch `request_id`, one made on another machine, which
+    writes no row here; say whether this marked it (False when it is unknown or a launch
+    already used it)."""
+    with _writing(conn):
+        return conn.execute("UPDATE declarations SET request_id = ?, used_at = ? "
+                            "WHERE declaration_id = ? AND request_id IS NULL",
+                            (request_id, at or now(), declaration_id)).rowcount == 1
+
+
+def release_declaration(conn: sqlite3.Connection, declaration_id: str,
+                        request_id: str) -> bool:
+    """Mark a declaration that launch `request_id` used unused again, for a launch on
+    another machine that made nothing there; say whether it did."""
+    with _writing(conn):
+        return conn.execute("UPDATE declarations SET request_id = NULL, used_at = NULL "
+                            "WHERE declaration_id = ? AND request_id = ?",
+                            (declaration_id, request_id)).rowcount == 1
+
+
 def get_declaration(conn: sqlite3.Connection, declaration_id: str) -> Declaration | None:
     """One declaration, or None."""
     return _declaration(conn.execute(f"{_SELECT_DECLARATION} WHERE declaration_id = ?",
@@ -2214,8 +2384,11 @@ def log_lines(*, limit: int | None = None, before: str | datetime | None = None,
               stale_after: float | None = None,
               when: datetime | None = None) -> list[str]:
     """What `moxi launcher log --json` prints: one JSON line per launch, newest first,
-    `values_json`, `argv_json` and `env_json` expanded and `stale` set. A store not made
-    yet has no launches; nothing is created to say so."""
+    `values_json`, `argv_json` and `env_json` expanded and `stale` set. `end` is how the
+    launch's process ended (`live.end_words`), or null. A store not made yet has no
+    launches; nothing is created to say so."""
+    from . import live
+
     try:
         conn = connect(db, env=env, create=False)
     except store.StoreError as exc:
@@ -2223,12 +2396,14 @@ def log_lines(*, limit: int | None = None, before: str | datetime | None = None,
             raise
         return []
     try:
-        rows = log(conn, limit=limit, before=before)
+        rows = [(row, live.end_words(conn, row))
+                for row in log(conn, limit=limit, before=before)]
     finally:
         conn.close()
     after = stale_after_s() if stale_after is None else stale_after
     moment = when or datetime.now(timezone.utc)
-    return [_encode(row.as_json(stale_after=after, now=moment)) for row in rows]
+    return [_encode({**row.as_json(stale_after=after, now=moment), "end": end})
+            for row, end in rows]
 
 
 #: The tables `log --table` reads besides the launches.
@@ -2294,13 +2469,13 @@ __all__ = ["CAP", "add_values", "COLUMNS", "DECLARATION_COLUMNS", "DECLARE_KINDS
            "Inserted", "Hold", "LaunchRow", "Place", "Run", "RunEvent", "RunOpen", "SessionLive",
            "SessionTaken", "TooLarge", "add_event", "add_exit", "add_pick", "add_run_event",
            "advance_run", "chain",
-           "claim", "connect", "crossing_key", "cut", "drop_run", "end_blocked",
+           "NoLaunchLog", "claim", "connect", "crossing_key", "cut", "drop_run", "end_blocked",
            "end_run", "endpoint_gone", "events", "exits_log", "get", "get_run", "held_by_sibling",
            "holds", "insert",
            "holds_log", "insert_run", "is_launch_parent", "kinds", "launch_of_process", "launched_by", "learn_session", "log", "log_lines",
            "made_by", "reading",
            "new_run_id",
            "now", "open_hold", "open_holds", "open_run", "parse_endpoint", "parse_time", "path",
-           "picked", "places", "prune", "release_hold", "resolve",
+           "picked", "places", "prune", "release_hold", "resolve", "children_of",
            "running", "run_events", "run_stale", "runs", "seen_at", "session_ids", "set_facts",
            "set_run_job", "set_state", "stale_after_s", "stamp", "table", "table_lines"]

@@ -32,7 +32,7 @@ import time
 
 import pytest
 from conftest import (cursor_of, projects_root, put_cursor, raw_connection, record_rows, send_ready, send_turn, settle,
-                      wait_for_queue, wait_until, write_config, write_transcript)
+                      unreadable, wait_for_queue, wait_until, write_config, write_transcript)
 
 from moxi import exit as moxi_exit
 from moxi_comms.store import books as books_mod
@@ -343,12 +343,8 @@ def test_warm_and_fresh_go_through_silently(rig):
 def test_a_failed_read_refuses_the_post(rig):
     """A clock comms cannot read refuses the send, nothing posted, exit 6: the sender sends it again in a moment."""
     reviewer_with_session(rig)
-    path = write_transcript(SESS_REVIEWER, 60)
-    path.chmod(0)
-    try:
-        code, out = send(rig, REVIEWER_Q)
-    finally:
-        path.chmod(0o600)
+    unreadable(write_transcript(SESS_REVIEWER, 60))
+    code, out = send(rig, REVIEWER_Q)
     assert code == moxi_exit.TEMPFAIL and posted(rig) == [], out
     lines = out.splitlines()
     assert lines[0].startswith("Nothing was sent: comms could not read reviewer@proj-a's "
@@ -668,7 +664,7 @@ def test_the_recipients_own_turn_hands_it_over_and_handled_settles_it(rig):
     assert payload["message_id"] == mid and payload["held"] is True
     assert held_of(rig) == {mid}, "the row stays until the adapter names it handled"
     line = frame_line(payload)
-    assert re.search(r"\[held\] sent (\w{3} \d{2} )?\d{2}:\d{2}", line), line
+    assert re.search(r"\[held\] sent .+, waited", line), line
     reviewer.on_turn_boundary()                 # the idle flush injects it
     assert "when you are next" in reviewer.injected[-1]
     send_turn(reviewer, handled=[mid])

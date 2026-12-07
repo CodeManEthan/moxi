@@ -1,18 +1,24 @@
-"""The browser checks every module runs on its own components: the contract check and the
-360 px width check; the two helpers a test uses to read back what its page copied,
-`ready_copying` and `copied`, in any engine; and `press`, the click that waits until no
-read that decides the page's layout is out (`settled`).
+"""The browser checks every module runs on its own components: the contract check, the
+360 px width check and the clipped-text check (`check_clipped`, which raises on what
+`read_clipped` finds); the shots a render test takes of its page (`shoot_page`, with
+`shot_height` and `shot_stem`); the two helpers a test uses to read back what its page
+copied, `ready_copying` and `copied`, in any engine; and `press`, the click that waits until
+no read that decides the page's layout is out (`settled`).
 
-Both checks take a Playwright page (the sync API) already on the shell's document, signed
+The checks take a Playwright page (the sync API) already on the shell's document, signed
 in (`TestShell.sign_in`). They call only the page's own methods, so this module imports
 nothing of Playwright. A failed check raises `AssertionError` saying what was wrong.
 """
 
 from __future__ import annotations
 
+import hashlib
+import math
+import re
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -20,6 +26,22 @@ from . import WAIT_MS
 
 #: The width every page and component lays out down to, in CSS px.
 PHONE_WIDTH = 360
+#: The widths, in CSS px, the clipped-text check reads a page at: three desk widths and a
+#: phone's.
+CLIP_WIDTHS = (1280, 1440, 1920, 390)
+#: The largest share of an element's text an ellipsis or a line clamp may hide before the
+#: clipped-text check counts the element as cut off.
+ELLIPSIS_SHARE = 0.25
+#: The most tiles, each a viewport high, one shot of a page is taken in; a longer page is
+#: shot to that depth and marked cut.
+SHOT_TILES = 3
+#: The most characters of a page's name a shot's file name keeps (`shot_stem`).
+STEM_CHARS = 60
+#: A run of characters a shot's file name may not hold: any outside `[A-Za-z0-9._-]`.
+_STEM_OUTSIDE = re.compile(r"[^A-Za-z0-9._-]+")
+#: The shell's button that shows and hides its band of pages, and the band.
+_BAND_BUTTON = "#moxi-pages-button"
+_BAND = "#moxi-pages"
 #: Milliseconds a placed component has to render into its shadow root.
 RENDER_MS = WAIT_MS
 #: Milliseconds a rendered component has to show each token it takes in a colour, unless
@@ -118,12 +140,43 @@ return async ([mark, token, probes, names]) => {
 };
 """
 
+# Records, for every fetch the page starts from now on, its address, the call stack that
+# started it, and the name of every custom element then inside a placed component (through
+# shadow roots), so a request can be told to come from another module's script already in
+# the page (Home's rows, say) rather than from the component placed or an element it placed
+# in turn. `api()` in client.js reaches `fetch` without a wait, so the stack names the
+# script that asked.
+_JS_WATCH_FETCHES = """() => {
+  if (window.__moxiCheckFetches) return;
+  const seen = window.__moxiCheckFetches = [];
+  const fetched = window.fetch;
+  const inside = () => {
+    const tags = new Set();
+    const go = (root) => {
+      for (const el of root.querySelectorAll("*")) {
+        if (el.localName.includes("-")) tags.add(el.localName);
+        if (el.shadowRoot) go(el.shadowRoot);
+      }
+    };
+    for (const host of document.querySelectorAll("[data-moxi-check]")) go(host);
+    return [...tags];
+  };
+  window.fetch = function (input, init) {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    seen.push([new URL(url, location.href).href, String(new Error().stack ?? ""), inside()]);
+    if (seen.length > 500) seen.splice(0, seen.length - 500);
+    return fetched.call(this, input, init);
+  };
+}"""
+
+_JS_FETCHES = "() => window.__moxiCheckFetches ?? []"
+
 _JS_REMOVE = """(mark) => {
   const check = window.__moxiChecks?.[mark];
   if (check) { check.host.remove(); delete window.__moxiChecks[mark]; }
 }"""
 
-_JS_WIDTH = _JS_WALK + """
+_JS_NODES = """
 const name = (node) => {
   let text = node.localName;
   if (node.id) text += "#" + node.id;
@@ -140,6 +193,9 @@ const up = (node) => {
   const root = node.getRootNode();
   return root instanceof ShadowRoot ? root.host : null;
 };
+"""
+
+_JS_WIDTH = _JS_WALK + _JS_NODES + """
 // Whether a scroll container that ends inside the edge holds `node`, so scrolling it
 // reaches the part past the edge. A box placed `absolute` is clipped only from its
 // containing block up (taken as its nearest positioned ancestor); one placed `fixed` by
@@ -167,6 +223,157 @@ return async () => {
     .filter((node) => node.getBoundingClientRect().right > width + 0.5 && !held(node, width))
     .slice(0, 8).map((node) => `${name(node)} (right edge ${Math.round(node.getBoundingClientRect().right)})`);
   return {width, scroll: document.documentElement.scrollWidth, body: document.body.scrollWidth, wide};
+};
+"""
+
+_JS_CLIPPED = _JS_WALK + _JS_NODES + """
+const CONTROLS = "button, a[href], input:not([type=hidden]), select, textarea, "
+  + "[role=button], [role=link], [role=tab], [role=checkbox], [role=switch]";
+const OVERLAY_ROLES = new Set(["dialog", "alertdialog", "menu", "listbox", "tooltip", "status", "alert"]);
+const SKIPPED = new Set(["script", "style", "template", "noscript", "title", "textarea", "option"]);
+const short = (text) => {
+  const one = text.replace(/\\s+/g, " ").trim();
+  return one.length > 60 ? one.slice(0, 59) + "…" : one;
+};
+const seen = (element) => element.checkVisibility
+  ? element.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+  : getComputedStyle(element).visibility !== "hidden";
+// The boxes that can cut `element` off: its own (for its own text), then each one up that
+// clips it. A box placed `absolute` is clipped only from its containing block up (taken as
+// its nearest positioned ancestor); one placed `fixed` by none.
+function* clippers(element, own) {
+  if (own) yield element;
+  let position = getComputedStyle(element).position;
+  for (let box = up(element); box; box = up(box)) {
+    const style = getComputedStyle(box);
+    const clips = position === "fixed" ? false : position === "absolute" ? style.position !== "static" : true;
+    if (!clips) continue;
+    yield box;
+    position = style.position;
+  }
+}
+// The part of a box that shows what it holds: its padding box, less any scroll bar.
+const room = (box) => {
+  const r = box.getBoundingClientRect();
+  const left = r.left + box.clientLeft, top = r.top + box.clientTop;
+  return { left, top, right: left + box.clientWidth, bottom: top + box.clientHeight,
+           width: r.width, height: r.height };
+};
+const union = (rects) => {
+  const all = [...rects].filter((r) => r.width > 0 && r.height > 0);
+  if (!all.length) return null;
+  return { left: Math.min(...all.map((r) => r.left)), right: Math.max(...all.map((r) => r.right)),
+           top: Math.min(...all.map((r) => r.top)), bottom: Math.max(...all.map((r) => r.bottom)) };
+};
+// How far `box` cuts `rect` off, across and down, or null where it cuts nothing.
+const cutBy = (box, rect) => {
+  const style = getComputedStyle(box);
+  if (style.display === "inline" || style.display === "contents") return null;
+  const across = style.overflowX !== "visible", down = style.overflowY === "hidden" || style.overflowY === "clip";
+  if (!across && !down) return null;
+  const shown = room(box);
+  const x = across ? Math.max(0, shown.left - rect.left) + Math.max(0, rect.right - shown.right) : 0;
+  const y = down ? Math.max(0, shown.top - rect.top) + Math.max(0, rect.bottom - shown.bottom) : 0;
+  if (x <= 1 && y <= 1) return null;
+  return { box, style, shown, x: x > 1 ? x : 0, y: y > 1 ? y : 0 };
+};
+// The element `element` is drawn under at a point, through shadow roots.
+const hitAt = (x, y) => {
+  let root = document, hit = null;
+  for (;;) {
+    const next = root.elementFromPoint(x, y);
+    if (!next || next === hit) return hit;
+    hit = next;
+    if (!next.shadowRoot) return hit;
+    root = next.shadowRoot;
+  }
+};
+const holds = (outer, inner) => {
+  for (let node = inner; node; node = up(node)) if (node === outer) return true;
+  return false;
+};
+const overlay = (layer) => {
+  for (let node = layer; node; node = up(node)) {
+    if (node.localName === "dialog" || node.hasAttribute("popover") || node.getAttribute("aria-modal") === "true"
+        || OVERLAY_ROLES.has(node.getAttribute("role") ?? "")) return true;
+    if (getComputedStyle(node).position === "fixed") return true;
+  }
+  return false;
+};
+// Whether a box paints a background, which hides what is under it.
+const paints = (style) => style.backgroundImage !== "none"
+  || !/^(transparent|rgba\\(.*,\\s*0\\))$/.test(style.backgroundColor);
+// The layer drawn over `element` at a point, when one placed `absolute` that is no overlay
+// covers it there with a background, its own or that of a box in it at the point; null when
+// nothing does, or only an overlay, a layer with nothing painted there, or the flow does.
+const coverAt = (element, x, y) => {
+  const hit = hitAt(x, y);
+  if (!hit || holds(element, hit) || holds(hit, element)) return null;
+  let painted = false;
+  for (let node = hit; node && !holds(node, element); node = up(node)) {
+    const style = getComputedStyle(node);
+    painted ||= paints(style);
+    if (style.position === "fixed") return null;
+    if (style.position === "absolute") return painted && !overlay(node) ? node : null;
+  }
+  return null;
+};
+return async (share) => {
+  await frames();
+  const width = window.innerWidth, height = window.innerHeight;
+  const page = { left: 0, right: width };
+  const found = new Map();
+  const say = (element, what) => { if (!found.has(element)) found.set(element, `${name(element)} ${what}`); };
+  const look = (element, rect, text, own) => {
+    if (!rect) return;
+    for (const box of clippers(element, own)) {
+      const cut = cutBy(box, rect);
+      if (!cut) continue;
+      // A box a pixel or less across hides what it holds on purpose (a visually hidden label).
+      if (cut.shown.width <= 1 || cut.shown.height <= 1) return;
+      const ellipsis = cut.style.textOverflow === "ellipsis" && cut.x > 0 && cut.y === 0;
+      const clamped = (cut.style.webkitLineClamp ?? "none") !== "none" && cut.y > 0 && cut.x === 0;
+      if (ellipsis || clamped) {
+        const hidden = ellipsis ? cut.x / (rect.right - rect.left) : cut.y / (rect.bottom - rect.top);
+        if (hidden <= share) continue;
+        say(element, `hides ${Math.round(hidden * 100)}% of "${short(text)}" under ${ellipsis ? "an ellipsis" : "a line clamp"} of ${name(box)}`);
+        return;
+      }
+      const how = cut.style.overflowX === "auto" || cut.style.overflowX === "scroll"
+        ? "past the shown edge of the scroll box" : "cut off by the overflow of";
+      say(element, `"${short(text)}" is ${how} ${name(box)} (${Math.round(cut.x)} px across, ${Math.round(cut.y)} px down)`);
+      return;
+    }
+    if (rect.right > page.right + 1 || rect.left < page.left - 1) {
+      say(element, `"${short(text)}" runs past the page's edge (${Math.round(rect.left)} to ${Math.round(rect.right)} px)`);
+      return;
+    }
+    // What is drawn over it, at a few points of the part inside the window.
+    const xs = [0.1, 0.5, 0.9].map((f) => rect.left + f * (rect.right - rect.left));
+    const ys = [0.25, 0.75].map((f) => rect.top + f * (rect.bottom - rect.top));
+    for (const y of ys) for (const x of xs) {
+      if (x < 0 || x >= width || y < 0 || y >= height) continue;
+      const layer = coverAt(element, x, y);
+      if (layer) {
+        say(element, `"${short(text)}" is covered by ${name(layer)}, placed absolute and no overlay`);
+        return;
+      }
+    }
+  };
+  for (const element of walk(document.documentElement)) {
+    if (SKIPPED.has(element.localName) || !seen(element)) continue;
+    const texts = [...element.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE && node.data.trim());
+    if (texts.length) {
+      const range = document.createRange();
+      const rects = texts.flatMap((node) => { range.selectNodeContents(node); return [...range.getClientRects()]; });
+      look(element, union(rects), texts.map((node) => node.data).join(" "), true);
+    }
+    if (element.matches(CONTROLS) && !found.has(element)) {
+      const label = element.innerText || element.value || element.getAttribute("aria-label") || element.localName;
+      look(element, union([element.getBoundingClientRect()]), String(label), false);
+    }
+  }
+  return { width, found: [...found.values()] };
 };
 """
 
@@ -251,6 +458,36 @@ def _allowed(url: str, origin: str, modules: Sequence[str], held: set[str]) -> b
     return False
 
 
+#: A frame's script address in a call stack, as each browser writes it.
+_FRAME_URL = re.compile(r"(https?://[^\s()@]+?):\d+:\d+")
+
+
+def _others(origin: str, fetches: Sequence[Sequence[Any]], modules: Sequence[str]) -> set[str]:
+    """The addresses of the fetches in `fetches` (each an address, the stack that started
+    it, and the custom elements then inside the placed component) whose every start came
+    from another module's script: the stack names a script under `/m/<m>/` of the shell's
+    `origin` for some `m` that is neither the shell's own `ui` nor one of `modules`, and
+    none of `modules`, and no element of such an `m` (`moxi-<m>-…`) was inside the
+    component, which would have placed it without `allow`. A fetch from the shell's kit
+    alone (its stack naming only `/m/ui/`) is not another module's."""
+    starts: dict[str, list[bool]] = {}
+    for url, stack, *rest in fetches:
+        inside = rest[0] if rest else []
+        named = set()
+        for frame in _FRAME_URL.findall(stack):
+            parts = urlsplit(frame)
+            if f"{parts.scheme}://{parts.netloc}" != origin:
+                continue
+            bits = parts.path.split("/")
+            if len(bits) > 2 and bits[1] == "m" and bits[2]:
+                named.add(bits[2])
+        foreign = named - {"ui", *modules}
+        placed = any(tag.startswith(f"moxi-{m}-") for m in foreign for tag in inside)
+        other = bool(foreign) and not named & set(modules) and not placed
+        starts.setdefault(url, []).append(other)
+    return {url for url, others in starts.items() if all(others)}
+
+
 def _reaches(page: Any, mark: str, token: str, token_ms: int) -> bool:
     """Whether changing `token` on the placed component's host changes a colour it shows,
     probed again until it does or `token_ms` has passed."""
@@ -277,19 +514,26 @@ def check_component(page: Any, module: str, name: str,
     its data arrives counts); and every request its browser context made from the
     placement until it settled went to the shell's own origin, under `/m/<module>/` (or
     `/m/<m>/` for each `m` of `allow`, the modules whose components it places in turn), or
-    to the push channel for `<module>`'s, `allow`'s and the shell's own topics. The push
+    to the push channel for `<module>`'s, `allow`'s and the shell's own topics, leaving
+    out a fetch another module's script already in the page started while none of that
+    module's elements was inside the component (`_others`: Home's rows go on reading while
+    the component is placed). The push
     channel is one stream for the whole page, which reopens with every topic the page
     holds when a component subscribes, so a topic the page held before the placement is
     not counted against the component.
 
     The component is removed after the check, unless `keep`, when `locator` is the
-    element still in the page.
+    element still in the page. It is placed once the page has settled (`settled`), so the
+    shell has drawn its panel: a panel drawn after the placement would take the
+    component's host out of it.
     """
     _on_shell(page)
+    settled(page)
     # Requests the page was already making (the shell placing its own blocks) are not
     # the component's.
     _settle(page)
     held, held_read = _held(page)
+    page.evaluate(_JS_WATCH_FETCHES)
     origin = page.evaluate("() => location.origin")
     mark = f"{module}.{name}.{time.monotonic_ns()}"
     requests: list[str] = []
@@ -333,7 +577,9 @@ def check_component(page: Any, module: str, name: str,
     finally:
         context.remove_listener("request", seen)
     modules = (module, *allow)
-    strays = [url for url in requests if not _allowed(url, origin, modules, held)]
+    others = _others(origin, page.evaluate(_JS_FETCHES), modules)
+    strays = [url for url in requests
+              if not _allowed(url, origin, modules, held) and url not in others]
     if strays:
         if not keep:
             page.evaluate(_JS_REMOVE, mark)
@@ -368,7 +614,8 @@ def check_width(page: Any, *, module: str | None = None, name: str = "page",
 
     With no `module` it checks the page as it is. With `module` and `name` `page` it
     first opens that module's panel at `route` through `navigate()`; with another `name`
-    it first places that component (with `attrs`) in the panel, where it is left. Raises
+    it first places that component (with `attrs`) in the panel, once the page has settled
+    as `check_component` places, where it is left. Raises
     `AssertionError` naming the elements that reach past the right edge; returns the
     widths it measured.
     """
@@ -376,13 +623,9 @@ def check_width(page: Any, *, module: str | None = None, name: str = "page",
     if module is not None:
         _on_shell(page)
         if name == "page":
-            page.evaluate("async ([m, r]) => (await import('/m/ui/client.js')).navigate(m, r)",
-                          [module, route])
-            page.locator(f"#moxi-panel > moxi-{module}-page").wait_for(state="attached")
-            page.wait_for_function(
-                f"() => document.querySelector('#moxi-panel > moxi-{module}-page')"
-                "?.shadowRoot?.querySelector('*') != null", timeout=RENDER_MS)
+            _open_page(page, module, route)
         else:
+            settled(page)
             mark = f"{module}.{name}.{time.monotonic_ns()}"
             placed = page.evaluate(_JS_PLACE, [module, name, dict(attrs or {}), mark])
             if not placed.get("placed"):
@@ -398,6 +641,218 @@ def check_width(page: Any, *, module: str | None = None, name: str = "page",
         raise AssertionError(f"{what} reaches past the right edge at {width} px, cut off "
                              "where it doesn't scroll: " + "; ".join(seen["wide"]))
     return seen
+
+
+def _open_page(page: Any, module: str, route: str) -> None:
+    """Open `module`'s panel at `route` through `navigate()`, and wait until it has drawn."""
+    page.evaluate("async ([m, r]) => (await import('/m/ui/client.js')).navigate(m, r)",
+                  [module, route])
+    page.locator(f"#moxi-panel > moxi-{module}-page").wait_for(state="attached")
+    page.wait_for_function(
+        f"() => document.querySelector('#moxi-panel > moxi-{module}-page')"
+        "?.shadowRoot?.querySelector('*') != null", timeout=RENDER_MS)
+
+
+def _band_open(page: Any) -> bool:
+    return page.evaluate(f"() => document.querySelector('{_BAND}')?.hidden === false")
+
+
+def _flip_band(page: Any, *, show: bool) -> None:
+    """Show or hide the shell's band of pages through its button, as a person would."""
+    if _band_open(page) != show:
+        page.locator(_BAND_BUTTON).click()
+    page.locator(_BAND).wait_for(state="visible" if show else "hidden")
+
+
+def read_clipped(page: Any, *, module: str | None = None, route: str = "",
+                 widths: Sequence[int] = CLIP_WIDTHS, height: int = 900,
+                 toggle_band: bool = True,
+                 ellipsis_share: float = ELLIPSIS_SHARE) -> list[dict[str, Any]]:
+    """What the clipped-text check finds, without raising: one entry for each width and
+    band state it read, with the `width`, the `band` (`band hidden`, `band shown`, `band
+    hidden again` or `band shown again`) and `found`, a line for each element cut off (see
+    `check_clipped`, which raises on any).
+
+    With `toggle_band`, at each width it reads the page with the shell's band of pages
+    hidden, shown, hidden again and shown again, toggled through its button, and leaves it
+    hidden. Without it, it reads the page once at each width, in the band state the page
+    is in. With `module` it first opens that module's panel at `route` through
+    `navigate()`; with none it reads the page as it is.
+    """
+    if module is not None:
+        _on_shell(page)
+    has_band = page.evaluate(f"() => document.querySelector('{_BAND_BUTTON}') !== null")
+    toggled = toggle_band and has_band
+    script = _function(_JS_CLIPPED)
+    read: list[dict[str, Any]] = []
+    for width in widths:
+        page.set_viewport_size({"width": width, "height": height})
+        if module is not None and not read:
+            _open_page(page, module, route)
+        states = [False, True, False, True] if toggled else [has_band and _band_open(page)]
+        for at, show in enumerate(states):
+            if toggled and (at > 0 or _band_open(page)):
+                _flip_band(page, show=show)
+            settled(page)
+            seen = page.evaluate(script, ellipsis_share)
+            state = ("band shown" if show else "band hidden") + (" again" if at > 1 else "")
+            read.append({"width": width, "band": state, "found": seen["found"]})
+        if toggled:
+            _flip_band(page, show=False)
+    return read
+
+
+def check_clipped(page: Any, *, module: str | None = None, route: str = "",
+                  widths: Sequence[int] = CLIP_WIDTHS, height: int = 900,
+                  toggle_band: bool = True,
+                  ellipsis_share: float = ELLIPSIS_SHARE) -> list[dict[str, Any]]:
+    """The clipped-text check: at each of `widths` (CSS px; 1280, 1440, 1920 and 390 by
+    default), no text and no control on the page is cut off by the layout.
+
+    Each element that shows text of its own, and each control (a button, a link, a field,
+    a select, or an element with a control's role), is read through every shadow root, by
+    its text's boxes (a control by its own box). It counts as cut off when:
+
+    - a box that holds it and clips it (`overflow` other than `visible` across, or
+      `hidden` or `clip` down; its own box too, for its own text) shows only part of it,
+      or none: so text past the shown edge of a box that scrolls sideways counts, as
+      the part out of sight shows nothing until scrolled to; a box that scrolls only
+      down does not cut what is below its fold;
+    - its box runs past the page's left or right edge; or
+    - a layer placed `absolute` that is no overlay paints a background over part of it.
+
+    An ellipsis (`text-overflow: ellipsis`) or a line clamp (`-webkit-line-clamp`) that
+    hides `ellipsis_share` of its text or less (a quarter by default) is allowed; one that
+    hides more counts. A box a pixel or less across hides what it holds on purpose, as a
+    visually hidden label does, and counts nothing. So does an element not shown.
+
+    Cutting is read from the layout, never from what is drawn on top, so a deliberate
+    overlay covering content is no cut: an open dropdown, menu, popover, dialog, sheet or
+    toast. What is drawn over an element is looked at for one case only, a layer placed
+    `absolute` in the page's layout, such as a band or a bar that opens over the page,
+    read at a few points of the element through `elementFromPoint`; it counts where it,
+    or a box in it at that point, paints a background, unless it, or a box it is in, is
+    an overlay: placed `fixed`, a `dialog`, a
+    `popover` element, `aria-modal`, or of the role `dialog`, `alertdialog`, `menu`,
+    `listbox`, `tooltip`, `status` or `alert`. A layer placed `sticky` and the page's
+    own flow never count.
+
+    It reads the page through `read_clipped`, with the same arguments: with `toggle_band`,
+    at each width with the shell's band of pages hidden, shown, hidden again and shown
+    again, toggled through its button, leaving it hidden. With `module` it first opens
+    that module's panel at `route` through `navigate()`; with none it reads the page as it
+    is. Raises `AssertionError` naming each element cut off, at what width and band state,
+    and the text it hides; returns what it read at each width and state.
+    """
+    read = read_clipped(page, module=module, route=route, widths=widths, height=height,
+                        toggle_band=toggle_band, ellipsis_share=ellipsis_share)
+    what = f"{module}'s page" if module else page.url
+    cut = [f"at {one['width']} px, {one['band']}: {found}" for one in read for found in one["found"]]
+    if cut:
+        raise AssertionError(f"{what} cuts off text or controls ({len(cut)}):\n  "
+                             + "\n  ".join(cut[:40]) + ("\n  ..." if len(cut) > 40 else ""))
+    return read
+
+
+def shot_height(width: int) -> int:
+    """The viewport height, in CSS px, a page is shot at when it is `width` CSS px wide: 844
+    below 768 (a phone's, as 390x844), 900 from 768 to below 1920 (1280x900, 1440x900),
+    and 1080 from 1920 up (1920x1080)."""
+    if width < 768:
+        return 844
+    if width < 1920:
+        return 900
+    return 1080
+
+
+def shot_stem(page_name: str) -> str:
+    """The stem a page's shot files are named by, made of characters every OS takes in a
+    file name: `page_name` (`<module>[:<route>]`) with each run of characters outside
+    `[A-Za-z0-9._-]` made one `_`, cut to `STEM_CHARS` (60) characters, and, when anything
+    was replaced or cut, `-` and the first 6 hex of the SHA-1 of `page_name` added, so two
+    pages never share a stem."""
+    stem = _STEM_OUTSIDE.sub("_", page_name)
+    changed = stem != page_name or len(stem) > STEM_CHARS
+    stem = stem[:STEM_CHARS]
+    if changed:
+        stem += "-" + hashlib.sha1(page_name.encode("utf-8")).hexdigest()[:6]
+    return stem
+
+
+def _tiles(page: Any, width: int, height: int) -> tuple[list[bytes], bool]:
+    """The page, top down, in PNG tiles `width` by `height` CSS px (the last one shorter
+    when the page ends inside it), at most `SHOT_TILES`; and whether the page runs past
+    them."""
+    full = max(height, page.evaluate(
+        "() => Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight ?? 0)"))
+    count = math.ceil(full / height)
+    tiles = []
+    for tile in range(min(count, SHOT_TILES)):
+        top = tile * height
+        tiles.append(page.screenshot(
+            full_page=True, animations="disabled", scale="css",
+            clip={"x": 0, "y": top, "width": width, "height": min(height, full - top)}))
+    return tiles, count > SHOT_TILES
+
+
+def shoot_page(page: Any, *, stem: str, theme: str, shots_dir: Path, kept: dict[str, str],
+               again: bool = True,
+               ellipsis_share: float = ELLIPSIS_SHARE) -> tuple[list[dict[str, Any]],
+                                                                list[dict[str, Any]]]:
+    """Shoot `page`, already open on the page to shoot, at its viewport's size, into
+    `shots_dir`, and read the clipped-text check at each shot.
+
+    It shoots with the shell's band of pages shown, then hidden, then, with `again`, shown
+    again after the hide; a page with no band is shot once, as `hidden`. Each shot is the
+    page top down in viewport-high tiles, at most `SHOT_TILES` (3), and is `cut` when the
+    page runs past them. Its files are `<stem>-<width>-<band>[-dark]-t<n>.png`, the `-t<n>`
+    only when it has more than one tile, and `-dark` when `theme` is `dark`.
+
+    `kept` maps a digest of a shot's bytes to the first file of the shot first kept with
+    them, across every call for one page: a shot equal to one already kept writes no file
+    and names that file as `same_as`.
+
+    Returns the shots, each with `width`, `band` (`shown`, `hidden` or `again`), `theme`,
+    `cut` and either `files` or `same_as`; and the elements `read_clipped` found cut off
+    at each shot, each with `width`, `band`, `theme` and its `text`.
+    """
+    from moxi.files import atomic_write
+
+    size = page.viewport_size
+    width, height = size["width"], size["height"]
+    has_band = page.evaluate(f"() => document.querySelector('{_BAND_BUTTON}') !== null")
+    states: list[tuple[str, bool | None]] = [("hidden", None)]
+    if has_band:
+        states = [("shown", True), ("hidden", False)] + ([("again", True)] if again else [])
+    dark = "-dark" if theme == "dark" else ""
+    shots: list[dict[str, Any]] = []
+    clipped: list[dict[str, Any]] = []
+    for band, show in states:
+        if show is not None:
+            _flip_band(page, show=show)
+        settled(page)
+        tiles, cut = _tiles(page, width, height)
+        shot: dict[str, Any] = {"width": width, "band": band, "theme": theme}
+        digest = hashlib.sha256()
+        for tile in tiles:
+            digest.update(hashlib.sha256(tile).digest())
+        key = digest.hexdigest()
+        if key in kept:
+            shot["same_as"] = kept[key]
+        else:
+            names = [f"{stem}-{width}-{band}{dark}" + (f"-t{n}" if len(tiles) > 1 else "")
+                     + ".png" for n in range(1, len(tiles) + 1)]
+            for name, tile in zip(names, tiles, strict=True):
+                atomic_write(shots_dir / name, tile)
+            kept[key] = names[0]
+            shot["files"] = names
+        shot["cut"] = cut
+        shots.append(shot)
+        found = read_clipped(page, widths=(width,), height=height, toggle_band=False,
+                             ellipsis_share=ellipsis_share)[0]["found"]
+        clipped += [{"width": width, "band": band, "theme": theme, "text": text}
+                    for text in found]
+    return shots, clipped
 
 
 # The page's copies, kept where a test can read them back. The kit grants the clipboard

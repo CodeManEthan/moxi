@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { setHarnessNames } from "../src/harness-names.ts";
+
 import {
   AGENT_ONLY_CLAUDE, CUT, charCount, cutAt, entryView, ERROR, ERROR_FLAG, FAILED, failureWord, fmtBytes, fmtCount,
   fmtDuration, fmtTime, headerFields, headingOf, HIDDEN, itemOf, keepEarlier, LIMIT_LINE, listingView, markerLine,
-  NO_SUBAGENTS, pages, parseRoute, requestLine, routeOf, sentLine, START_LINE, subagentsPath,
-  textView, UNKNOWN_ROUTE, unknownLine, windowPath, windowView,
+  NO_SUBAGENTS, pages, parentOf, parseRoute, requestLine, routeOf, sentLine, START_LINE, subagentsPath,
+  textView, UNKNOWN_ROUTE, unknownLine, windowPath, windowView, HARNESS_LABELS, HARNESSES,
 } from "../src/views.ts";
+
+setHarnessNames({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode",
+                  muse: "Muse Code", grok: "Grok Build", antigravity: "Antigravity" });
 
 const state = (over) => ({ loading: false, gone: false, failure: null, refused: null, value: null, ...over });
 const at = (offset, line = null) => ({ line, offset });
@@ -35,6 +40,14 @@ test("a route names a session by harness and id, and a Claude subagent under it"
   assert.deepEqual(parseRoute("claude/s1/a1"), { view: "session", target: { harness: "claude", session: "s1", agent: "a1" } });
   assert.deepEqual(parseRoute("opencode/ses_1/"), { view: "session", target: { harness: "opencode", session: "ses_1", agent: null } });
   assert.deepEqual(parseRoute("codex/t%201"), { view: "session", target: { harness: "codex", session: "t 1", agent: null } });
+  assert.deepEqual(parseRoute("grok/g1"), { view: "session", target: { harness: "grok", session: "g1", agent: null } });
+});
+
+test("the added harnesses are named in the page's harness table", () => {
+  assert.deepEqual(HARNESSES.slice(3), ["muse", "grok", "antigravity"]);
+  assert.equal(HARNESS_LABELS.muse, "Muse Code");
+  assert.equal(HARNESS_LABELS.grok, "Grok Build");
+  assert.equal(HARNESS_LABELS.antigravity, "Antigravity");
 });
 
 test("an agent under a harness whose subagents are sessions of their own is refused", () => {
@@ -97,6 +110,22 @@ test("the header shows what the harness said, and leaves out what it did not", (
   assert.equal(sub.find((f) => f.name === "title").value, HIDDEN);
   assert.equal(sub.find((f) => f.name === "last_activity").value, "none in these turns");
   assert.equal(sub.find((f) => f.name === "path").value, HIDDEN);
+});
+
+test("the parent is the session itself for a subagent, else the header's parent", () => {
+  const child = { ...WINDOW, harness: "codex", session: "t2", header: { ...WINDOW.header, parent: "t1" } };
+  assert.deepEqual(parentOf(child, { harness: "codex", session: "t2", agent: null }),
+                   { harness: "codex", session: "t1", agent: null });
+  const kid = { ...WINDOW, harness: "opencode", session: "ses_2", header: { ...WINDOW.header, parent: "ses_1" } };
+  assert.deepEqual(parentOf(kid, { harness: "opencode", session: "ses_2", agent: null }),
+                   { harness: "opencode", session: "ses_1", agent: null });
+  assert.deepEqual(parentOf(WINDOW, { harness: "claude", session: "s1", agent: "a1" }),
+                   { harness: "claude", session: "s1", agent: null });
+  assert.equal(parentOf(WINDOW, { harness: "claude", session: "s1", agent: null }), null);
+  assert.equal(parentOf({ ...child, header: { ...child.header, parent: null } },
+                        { harness: "codex", session: "t2", agent: null }), null);
+  assert.equal(parentOf({ ...child, header: { ...child.header, parent: "" } },
+                        { harness: "codex", session: "t2", agent: null }), null);
 });
 
 test("the heading is the title, else the harness and id", () => {

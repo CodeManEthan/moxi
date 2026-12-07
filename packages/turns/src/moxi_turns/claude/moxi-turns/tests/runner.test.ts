@@ -24,11 +24,18 @@ async function attached($: E, w: World): Promise<void> {
 const startAs = ($: E, isInteractive: unknown) => $.session.start({ cwd: '/work', surface: 'terminal', isInteractive })
 const sessionStart = ($: E) => $.classic.SessionStart({ source: 'startup', session_id: 'S-1', transcript_path: '/p/S-1.jsonl' })
 const READY = { event: 'ready', source: 'startup', session_id: 'S-1', transcript_path: '/p/S-1.jsonl' }
-const readies = (w: World) => w.got.filter(g => g.path === '/ask/context' && g.body.event === 'ready').map(g => g.body)
+const readies = (w: World) => w.got.filter(g => g.path === '/ask/context' && g.body.event === 'ready').map(g => {
+  const body = { ...g.body }
+  delete body.wait_ms
+  delete body.abandon_ms
+  return body
+})
 const DROPPED = 'moxi-turns: the ready context was dropped: SessionStart ran out its 1 s hold before session.start'
-const NOT_INTERACTIVE = 'moxi-turns: session.start says the session is not interactive: a guards-only endpoint, and every hook but the guards passes'
+const NOT_INTERACTIVE = 'moxi-turns: session.start says the session is not interactive: a headless endpoint, with no question mode'
 /** A headless session's endpoint command. */
-const GUARDS_ONLY_ARGV = [...ROOT_ARGV, '--guards-only']
+const HEADLESS_ARGV = [...ROOT_ARGV, '--headless']
+/** The late ready's ask. */
+const LATE_READY = { ...READY, late: true }
 /** A data-only ask entry: it denies every Bash permission ask. */
 const ASK_GUARD = { id: 't.asks', calls: ['Bash'], who: 'any', match: null, match_flags: '', judge: false, deny: 'nobody is there to ask', wants: [], on_error: 'allow', deadline_ms: 500, step: 'ask' }
 const permission = ($: E) => $.classic.PermissionRequest({
@@ -44,19 +51,18 @@ async function settled(w: World, p: Promise<unknown>): Promise<boolean> {
   return done
 }
 
-/** After a headless decision: the endpoint was spawned guards-only; once its first line
- *  brings an empty table, the later hooks of a turn and an ask post nothing but the
- *  session line, and nothing else is spawned or written for the gate. */
-async function quietAfter($: E, w: World): Promise<void> {
-  await w.hello({ guards: [] })
+/** After a headless decision and the endpoint's first line: the endpoint was spawned
+ *  `--headless`, and a turn's hooks report to it and its Stop is asked, as in any
+ *  session. */
+async function fullAfter($: E, w: World): Promise<void> {
   await turnStart($, 't1')
   await turnEnd($, 't1')
-  await $.classic.Stop({ stop_hook_active: false })
+  w.answers['/ask/stop'] = { reason: 'report first' }
+  expect((await $.classic.Stop({ stop_hook_active: false })).block).toBe('report first')
   expect((await permission($)).decision).toBeUndefined()
-  expect(w.spawned).toEqual([GUARDS_ONLY_ARGV])
-  expect(w.kinds()).toEqual(['session'])
-  expect(w.got.map(g => g.path)).toEqual(['/report'])
-  expect(w.stateWrites.filter(x => x.value !== null)).toEqual([])
+  expect(w.spawned).toEqual([HEADLESS_ARGV])
+  expect(w.kinds().slice(0, 3)).toEqual(['session', 'turn.start', 'turn.complete'])
+  expect(w.got.map(g => g.path)).toContain('/ask/stop')
 }
 
 describe('the non-interactive rule', () => {
@@ -74,13 +80,15 @@ describe('the non-interactive rule', () => {
     expect(w.spawned).toEqual([ROOT_ARGV])
   })
 
-  test('session.start first, not interactive: spawned guards-only, SessionStart passes at once, later hooks post nothing', async ($: E, on) => {
+  test('session.start first, not interactive: spawned headless, SessionStart asks as on any start, later hooks report', async ($: E, on) => {
     const w = world(on)
+    w.answers['/ask/context'] = { context: 'DUTY' }
     await startAs($, false)
-    const r = await sessionStart($)
-    expect(w.clock.now()).toBe(1_000)
-    expect(r.additionalContext ?? []).toEqual([])
-    await quietAfter($, w)
+    const r = sessionStart($)
+    await w.hello({ guards: [] })
+    expect((await r).additionalContext).toEqual(['DUTY'])
+    expect(readies(w)).toEqual([READY])
+    await fullAfter($, w)
     expect(w.logs).toContain(NOT_INTERACTIVE)
   })
 
@@ -101,7 +109,7 @@ describe('the non-interactive rule', () => {
     expect(w.clock.now()).toBe(1_150)
   })
 
-  test('the -p order: SessionStart holds 1 s and passes with nothing, then session.start not interactive spawns guards-only and makes no ready', async ($: E, on) => {
+  test('the -p order: SessionStart holds 1 s and passes with nothing, then session.start not interactive spawns headless and makes the late ready', async ($: E, on) => {
     const w = world(on)
     const r = sessionStart($)
     await w.clock.advance(999)
@@ -109,9 +117,12 @@ describe('the non-interactive rule', () => {
     await w.clock.advance(1)
     expect((await r).additionalContext ?? []).toEqual([])
     expect(w.spawned).toEqual([])
-    await startAs($, false)
-    await quietAfter($, w)
-    expect(w.logs).not.toContain(DROPPED)
+    const s = startAs($, false)
+    await w.clock.settle()
+    await w.hello({ guards: [] })
+    await s
+    expect(readies(w)).toEqual([LATE_READY])
+    await fullAfter($, w)
   })
 
   test('a missed hold: session.start interactive spawns and makes the ready itself, settling only after the ask', async ($: E, on) => {
@@ -132,7 +143,7 @@ describe('the non-interactive rule', () => {
     expect(done).toBe(false)
     await w.hello()
     await s
-    expect(readies(w)).toEqual([READY])
+    expect(readies(w)).toEqual([LATE_READY])
     expect(doneAtAsk).toBe(false)
     expect(w.logs).toContain(DROPPED)
   })
@@ -146,9 +157,7 @@ describe('the non-interactive rule', () => {
   test('surfaces do not decide: a terminal and not interactive is headless', async ($: E, on) => {
     const w = world(on, { surfaces: ['terminal'] })
     await startAs($, false)
-    await sessionStart($)
-    expect(w.clock.now()).toBe(1_000)
-    await quietAfter($, w)
+    expect(w.spawned).toEqual([HEADLESS_ARGV])
   })
 
   for (const [name, carried, logged] of [['absent', undefined, 'nothing'], ['a string', 'yes', '"yes"'], ['null', null, 'null'], ['a number', 0, '0']] as const) {
@@ -189,15 +198,17 @@ describe('the non-interactive rule', () => {
     expect((await permission($)).decision).toEqual({ behavior: 'deny', message: 'nobody is there to ask' })
   })
 
-  test('in the -p order the ask goes to the guards-only table', async ($: E, on) => {
+  test('in the -p order the ask goes to the headless table', async ($: E, on) => {
     const w = world(on)
     const r = sessionStart($)
     await w.clock.advance(1_000)
     await r
-    await startAs($, false)
+    const s = startAs($, false)
+    await w.clock.settle()
     await w.hello({ guards: [ASK_GUARD] })
+    await s
     expect((await permission($)).decision).toEqual({ behavior: 'deny', message: 'nobody is there to ask' })
-    expect(readies(w)).toEqual([])
+    expect(readies(w)).toEqual([LATE_READY])
   })
 
   test('a subagent\'s SessionStart never holds, even before the decision, and leaves nothing missed', async ($: E, on) => {
@@ -226,7 +237,7 @@ describe('the non-interactive rule', () => {
       await s
       release()
       expect((await r).additionalContext ?? []).toEqual([])
-      expect(readies(w)).toEqual([READY])
+      expect(readies(w)).toEqual([LATE_READY])
       expect(w.logs).toContain(DROPPED)
     })
 
@@ -256,21 +267,23 @@ describe('the non-interactive rule', () => {
       await w.clock.settle()
       await w.hello()
       await s
-      expect(readies(w)).toEqual([READY])
+      expect(readies(w)).toEqual([LATE_READY])
       expect(w.logs).toContain(DROPPED)
     })
   })
 
-  test('a not-interactive decision inside the hold: SessionStart resumes at once with nothing', async ($: E, on) => {
+  test('a not-interactive decision inside the hold: SessionStart resumes and makes the ready', async ($: E, on) => {
     const w = world(on)
+    w.answers['/ask/context'] = { context: 'DUTY' }
     const r = sessionStart($)
     await w.clock.advance(150)
     await startAs($, false)
-    expect(await settled(w, r)).toBe(true)
-    expect((await r).additionalContext ?? []).toEqual([])
+    expect(w.spawned).toEqual([HEADLESS_ARGV])
+    await w.hello({ guards: [] })
+    expect((await r).additionalContext).toEqual(['DUTY'])
     expect(w.clock.now()).toBe(1_150)
-    expect(w.spawned).toEqual([GUARDS_ONLY_ARGV])
-    expect(w.got).toEqual([])
+    expect(readies(w)).toEqual([READY])
+    expect(w.logs).not.toContain(DROPPED)
   })
 
   describe('the switch at the hold\'s entry, as shipped (on)', () => {
@@ -283,9 +296,12 @@ describe('the non-interactive rule', () => {
       expect(w.clock.now()).toBe(1_000)
       expect(r.additionalContext ?? []).toEqual([])
       expect(w.logs).toContain(SKIPPED)
-      await startAs($, false)
-      await quietAfter($, w)
-      expect(w.logs).not.toContain(DROPPED)
+      const s = startAs($, false)
+      await w.clock.settle()
+      await w.hello({ guards: [] })
+      await s
+      expect(readies(w)).toEqual([LATE_READY])
+      await fullAfter($, w)
     })
 
     test('an sdk- entrypoint, then session.start interactive: the late ready, as after a missed hold', async ($: E, on) => {
@@ -298,7 +314,7 @@ describe('the non-interactive rule', () => {
       expect(w.spawned).toEqual([ROOT_ARGV])
       await w.hello({ guards: [ASK_GUARD] })
       await s
-      expect(readies(w)).toEqual([READY])
+      expect(readies(w)).toEqual([LATE_READY])
       expect(w.logs).toContain(DROPPED)
       expect((await permission($)).decision).toEqual({ behavior: 'deny', message: 'nobody is there to ask' })
     })
@@ -427,7 +443,7 @@ describe('the report queue', () => {
     expect(w.got).toEqual([])
     await w.hello()
     expect(w.kinds()).toEqual(['session', 'turn.start', 'turn.complete'])
-    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.4' })
+    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.13' })
     expect(w.reports().map(r => r.seq)).toEqual([1, 2, 3])
     expect(w.reports()[2]).toEqual({ seq: 3, kind: 'turn.complete', turn_id: 't1', reason: 'answer', is_aborted: false, answer: 'done.' })
   })
@@ -500,7 +516,7 @@ describe('the context asks', () => {
     await w.hello()
     const out = await r
     expect(out.additionalContext).toEqual(['ROSTER'])
-    expect(w.got.find(g => g.path === '/ask/context')?.body).toEqual({ event: 'ready', source: 'startup', session_id: expect.any(String), transcript_path: '/home/u/.claude/projects/p/S-1.jsonl' })
+    expect(w.got.find(g => g.path === '/ask/context')?.body).toEqual({ event: 'ready', source: 'startup', session_id: expect.any(String), transcript_path: '/home/u/.claude/projects/p/S-1.jsonl', abandon_ms: 3000, wait_ms: 3000 })
   })
 
   test('SessionStart gives up on the first line after 2 s', async ($: E, on) => {
@@ -550,6 +566,42 @@ describe('the context asks', () => {
     await w.clock.advance(1)
     await w.clock.settle()
     expect(readyDone).toBe(true)
+  })
+
+  test('a prompt ask polls one context operation past the mod HTTP limit', async ($: E, on) => {
+    const w = world(on)
+    await start($)
+    await w.hello({ prompt_wait_ms: 90000 })
+    let polls = 0
+    w.answers['/ask/context'] = body => {
+      polls += 1
+      if (polls < 3) return { ask: 7, pending: true }
+      return { context: 'HELD' }
+    }
+    const out = await $.classic.UserPromptSubmit({ prompt: 'hi' })
+    expect(out.additionalContext).toEqual(['HELD'])
+    expect(w.got.filter(g => g.path === '/ask/context').map(g => g.body)).toEqual([
+      { event: 'prompt', source: null, session_id: expect.any(String), text: 'hi', origin: null, opens: true, abandon_ms: 91000, wait_ms: 20000 },
+      { ask: 7, wait_ms: 20000 },
+      { ask: 7, wait_ms: 20000 },
+    ])
+  })
+
+  test('a context poll abandoned at the outer bound is cancelled', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    let polls = 0
+    w.answers['/ask/context'] = body => {
+      if (body.cancel === true) return {}
+      polls += 1
+      if (polls === 1) return { ask: 7, pending: true }
+      return new Promise(() => {})
+    }
+    const result = $.classic.UserPromptSubmit({ prompt: 'hi' })
+    await w.clock.advance(3000)
+    expect((await result).additionalContext ?? []).toEqual([])
+    await w.clock.settle()
+    expect(w.got.filter(g => g.path === '/ask/context').at(-1)?.body).toEqual({ ask: 7, cancel: true })
   })
 
   test('a prompt ask says whether it opens a turn or joins the running one', async ($: E, on) => {
@@ -743,7 +795,7 @@ describe('the other lines', () => {
     await attached($, w)
     w.agents = [
       { id: 'a', type: 'Explore', description: 'look', status: 'running' },
-      { id: 'b', type: 'fork', description: 'subconscious', status: 'waiting', parentId: 'a' },
+      { id: 'b', type: 'fork', description: 'recall', status: 'waiting', parentId: 'a' },
       { id: 'c', type: 'teammate', description: 'mate', status: 'idle', teammateId: 'ann@crew' },
     ]
     w.box = 'half typed'
@@ -845,7 +897,7 @@ describe('the session record: the transcript path kept across a reload', () => {
     await sessionStart($)
     expect(w.stateWrites).toContainEqual({ key: 'session', value: RECORD })
     // A fresh start has nothing kept yet, so its session report names no path.
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.4' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.13' })
   })
 
   test("a clear's ready keeps the new session's path in place of the old", async ($: E, on) => {
@@ -868,7 +920,7 @@ describe('the session record: the transcript path kept across a reload', () => {
     const w = world(on)
     w.keptSession = RECORD
     await attached($, w)
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.4', transcript_path: '/p/S-1.jsonl' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.13', transcript_path: '/p/S-1.jsonl' })
     expect(readies(w)).toEqual([])
   })
 

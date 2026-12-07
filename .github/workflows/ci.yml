@@ -4,10 +4,15 @@
 # A merge queue's candidate, pushed to a ci/queue- branch, is checked by queue.yml
 # instead, and this workflow ignores those branches; it runs on every other one.
 # Linux runs on every push to any of them; Windows and macOS run on pushes to main,
-# after the merge, and to a ci-full/ branch, and gate nothing while the packages are
-# Linux-only. secrets' tests also run in a Windows job of their own, on the same terms:
+# after the merge, and to a ci-full/ branch, and gate nothing while any package declares
+# an operating-system classifier exception. On Windows and macOS the check runs in one
+# job per package group, with rounds in separate legs on each system, all side by side
+# and inside their time limits. secrets' tests also run in a Windows job
+# of their own, on the same terms:
 # on pushes to main and to a ci-full/ branch, gating nothing, with only secrets and what
 # it needs installed and line-ending conversion on.
+# The every-os job runs each named package's tests on Windows and macOS, on those
+# same non-gating terms, with only that package and what it needs installed.
 # The web job runs on all three systems on every push but one to a ci/ branch: the web
 # pages' built files must be what the pinned Node toolchain makes from their sources,
 # byte for byte.
@@ -66,12 +71,22 @@ jobs:
 
   other:
     if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/ci-full/')) && !github.event.deleted
-    # Linux-only packages today: these runs report and gate nothing.
+    # These Windows and macOS runs report and gate nothing while any package declares
+    # an operating-system classifier exception.
     continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-latest]
+        group: [group-1, group-2, group-3]
+        include:
+          - group: group-1
+            packages: [moxi, sessions, cache, comms, connector, statusline]
+          - group: group-2
+            packages: [turns, launcher, repo, slots, services, ui, notes]
+          - group: group-3
+            packages: [usage, moxi-dev, secrets, projects, loadout, tunnel, publishing, memory, directories, fleet, machines, remote]
+    name: other (${{ matrix.os }}, ${{ matrix.group }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -93,7 +108,143 @@ jobs:
         if: runner.os == 'macOS'
         run: echo "TMPDIR=/tmp" >> "$GITHUB_ENV"
       - run: uv sync --locked
-      - run: uv run --locked moxi-dev check --full
+      - name: check the group's packages
+        env:
+          MOXI_TEST_SUITE_BOUND_S: ${{ matrix.bound || '' }}
+        run: uv run --locked moxi-dev check --full --package ${{ join(matrix.packages, ' --package ') }}
+      - name: a cut package run's evidence
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: other-evidence-${{ matrix.os }}-${{ matrix.group }}
+          path: |
+            .moxi-dev/run/*.stacks/**
+            .moxi-dev/run/*.durations.partial.jsonl
+            .moxi-dev/run/*.durations.partial.*.jsonl
+          if-no-files-found: ignore
+
+  rounds-windows:
+    # rounds' Windows check, out of other's Windows leg so each finishes inside its
+    # limit; on other's terms: pushes to main and to a ci-full/ branch, gating nothing.
+    # rounds alone runs past one job's limit, so its test files are split over legs:
+    # `first` runs the files named here, sized from per-file times on a Windows machine,
+    # and `rest` runs every other file, one added later included.
+    if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/ci-full/')) && !github.event.deleted
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [first, rest]
+    name: rounds-windows (${{ matrix.leg }})
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+        with:
+          version: "0.12.19"
+          python-version: "3.12"
+      - run: uv sync --locked
+      # The check's default bound (900 s) ends a rounds leg early on the runner. The
+      # job spends about 5 minutes before the tests start and a few seconds after, so
+      # each leg may run for the rest of the hour and no longer.
+      - name: check rounds' first leg of its test files, its run bounded by what the job's limit leaves
+        if: matrix.leg == 'first'
+        env:
+          MOXI_TEST_SUITE_BOUND_S: "3240"
+        run: uv run --locked moxi-dev check --full --package rounds --test-file test_finish.py --test-file test_queue_batch.py --test-file test_queue_main.py --test-file test_ci_refs.py --test-file test_sweep.py --test-file test_queue_stack.py --test-file test_private_files.py --test-file test_stacked_finish.py --test-file test_page_answers.py --test-file test_queue_carry.py --test-file test_check.py --test-file test_finish_actions.py --test-file test_queue_telling.py --test-file test_waits.py
+      - name: check the rest of rounds' test files, its run bounded by what the job's limit leaves
+        if: matrix.leg == 'rest'
+        env:
+          MOXI_TEST_SUITE_BOUND_S: "3240"
+        run: uv run --locked moxi-dev check --full --package rounds --leave-out-test-file test_finish.py --leave-out-test-file test_queue_batch.py --leave-out-test-file test_queue_main.py --leave-out-test-file test_ci_refs.py --leave-out-test-file test_sweep.py --leave-out-test-file test_queue_stack.py --leave-out-test-file test_private_files.py --leave-out-test-file test_stacked_finish.py --leave-out-test-file test_page_answers.py --leave-out-test-file test_queue_carry.py --leave-out-test-file test_check.py --leave-out-test-file test_finish_actions.py --leave-out-test-file test_queue_telling.py --leave-out-test-file test_waits.py
+      - name: a cut rounds run's evidence
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: rounds-windows-evidence-${{ matrix.leg }}
+          path: |
+            .moxi-dev/run/rounds.stacks/**
+            .moxi-dev/run/rounds.durations.partial.jsonl
+            .moxi-dev/run/rounds.durations.partial.*.jsonl
+          if-no-files-found: ignore
+
+  rounds-macos:
+    # rounds' macOS check, in legs matching the Windows job's shape and on other's terms.
+    if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/ci-full/')) && !github.event.deleted
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [first, rest]
+    name: rounds-macos (${{ matrix.leg }})
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+        with:
+          version: "0.12.19"
+          python-version: "3.12"
+      - name: install tmux, which the slots tests drive
+        run: brew install tmux
+      - name: keep the temp root short
+        run: echo "TMPDIR=/tmp" >> "$GITHUB_ENV"
+      - run: uv sync --locked
+      - name: check rounds' first leg of its test files, its run bounded by what the job's limit leaves
+        if: matrix.leg == 'first'
+        env:
+          MOXI_TEST_SUITE_BOUND_S: "3240"
+        run: uv run --locked moxi-dev check --full --package rounds --test-file test_finish.py --test-file test_queue_batch.py --test-file test_queue_main.py --test-file test_ci_refs.py --test-file test_sweep.py --test-file test_queue_stack.py --test-file test_private_files.py --test-file test_stacked_finish.py --test-file test_page_answers.py --test-file test_queue_carry.py --test-file test_check.py --test-file test_finish_actions.py --test-file test_queue_telling.py --test-file test_waits.py
+      - name: check the rest of rounds' test files, its run bounded by what the job's limit leaves
+        if: matrix.leg == 'rest'
+        env:
+          MOXI_TEST_SUITE_BOUND_S: "3240"
+        run: uv run --locked moxi-dev check --full --package rounds --leave-out-test-file test_finish.py --leave-out-test-file test_queue_batch.py --leave-out-test-file test_queue_main.py --leave-out-test-file test_ci_refs.py --leave-out-test-file test_sweep.py --leave-out-test-file test_queue_stack.py --leave-out-test-file test_private_files.py --leave-out-test-file test_stacked_finish.py --leave-out-test-file test_page_answers.py --leave-out-test-file test_queue_carry.py --leave-out-test-file test_check.py --leave-out-test-file test_finish_actions.py --leave-out-test-file test_queue_telling.py --leave-out-test-file test_waits.py
+      - name: a cut rounds run's evidence
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: rounds-macos-evidence-${{ matrix.leg }}
+          path: |
+            .moxi-dev/run/rounds.stacks/**
+            .moxi-dev/run/rounds.durations.partial.jsonl
+            .moxi-dev/run/rounds.durations.partial.*.jsonl
+          if-no-files-found: ignore
+
+  every-os:
+    if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/ci-full/')) && !github.event.deleted
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+        part: [moxi, cache]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+        with:
+          version: "0.12.19"
+          python-version: "3.12"
+      # macOS's own TMPDIR is long, under /var/folders: a socket under the tests' temp
+      # root exceeds Unix sockets' path limit, and the short path the code falls back
+      # to, in /private/tmp, is outside the test fence. With TMPDIR=/tmp the temp root
+      # and its sockets stay short and inside it.
+      - name: keep the temp root short
+        if: runner.os == 'macOS'
+        run: echo "TMPDIR=/tmp" >> "$GITHUB_ENV"
+      - run: uv sync --locked --package ${{ matrix.part == 'moxi' && 'moxi' || format('moxi-{0}', matrix.part) }}
+      - name: the package tests
+        working-directory: packages/${{ matrix.part }}
+        run: uv run --locked --package ${{ matrix.part == 'moxi' && 'moxi' || format('moxi-{0}', matrix.part) }} pytest -n auto
 
   web:
     if: ${{ !github.event.deleted }}
@@ -138,7 +289,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [ui, cache, comms, launcher, usage, loadout, projects, sessions, turns, services, connector, rounds]
+        package: [ui, cache, comms, launcher, usage, loadout, projects, sessions, turns, services, connector, rounds, repo, statusline]
         engine: [chromium, firefox]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -149,16 +300,69 @@ jobs:
           version: "0.12.19"
           python-version: "3.12"
       - run: uv sync --locked --all-packages --all-extras
+      # apt gives up on a host that doesn't answer in 20 s, not in minutes, so an archive
+      # outage fails a try quickly and the window below tries again.
+      - name: apt fails fast on a host that does not answer
+        run: |
+          printf '%s\n' 'Acquire::Retries "3";' 'Acquire::http::Timeout "20";' 'Acquire::https::Timeout "20";' | sudo tee /etc/apt/apt.conf.d/80-moxi-ci
+      # An apt fetch failure (Playwright's exit code 100) is tried again until 12 minutes
+      # have passed since the first try, 30 s, then 60 s, then 120 s apart; any other
+      # failure ends the step at once.
       - name: install the browser and the system libraries it needs
         working-directory: packages/${{ matrix.package }}
-        run: uv run --locked --all-packages --all-extras playwright install --with-deps ${{ matrix.engine }}
+        run: |
+          set -o pipefail
+          started="$(date +%s)"
+          attempt=1
+          while :; do
+            log="$(mktemp)"
+            set +e
+            uv run --locked --all-packages --all-extras playwright install --with-deps ${{ matrix.engine }} 2>&1 | tee "$log"
+            status="${PIPESTATUS[0]}"
+            set -e
+            if [ "$status" -eq 0 ]; then
+              rm -f "$log"
+              exit 0
+            fi
+            if ! grep -q "Installation process exited with code: 100" "$log"; then
+              rm -f "$log"
+              exit "$status"
+            fi
+            rm -f "$log"
+            case "$attempt" in 1) pause_s=30 ;; 2) pause_s=60 ;; *) pause_s=120 ;; esac
+            left_s="$((started + 720 - $(date +%s)))"
+            if [ "$left_s" -le "$pause_s" ]; then
+              echo "apt fetch failed on try $attempt; the 12-minute window is spent"
+              exit "$status"
+            fi
+            attempt="$((attempt + 1))"
+            echo "apt fetch failed; try $attempt in ${pause_s}s, $(((left_s - pause_s) / 60)) of 12 minutes left"
+            sleep "$pause_s"
+          done
       # The browser tests run without the theme's first font, Adwaita Sans, in the face the
       # runner falls back to, DejaVu Sans, so a layout that holds only in Adwaita's widths
       # fails here. A runner image that gains Adwaita fails the job rather than hide that.
+      # The step takes no apt step when DejaVu Sans and fc-match are already there, and
+      # otherwise runs apt under the browser install's 12-minute window.
       - name: the fallback fonts
         run: |
-          sudo apt-get update
-          sudo apt-get install -y fontconfig fonts-dejavu-core
+          if command -v fc-match >/dev/null && command -v fc-list >/dev/null && fc-list : family | grep -q "DejaVu Sans"; then
+            echo "DejaVu Sans and fc-match are installed: no apt step"
+            exit 0
+          fi
+          started="$(date +%s)"
+          attempt=1
+          until sudo apt-get update && sudo apt-get install -y fontconfig fonts-dejavu-core; do
+            case "$attempt" in 1) pause_s=30 ;; 2) pause_s=60 ;; *) pause_s=120 ;; esac
+            left_s="$((started + 720 - $(date +%s)))"
+            if [ "$left_s" -le "$pause_s" ]; then
+              echo "apt failed on try $attempt; the 12-minute window is spent"
+              exit 1
+            fi
+            attempt="$((attempt + 1))"
+            echo "apt failed; try $attempt in ${pause_s}s, $(((left_s - pause_s) / 60)) of 12 minutes left"
+            sleep "$pause_s"
+          done
       - name: the theme's first font is not installed
         run: |
           family="$(fc-match -f '%{family}' 'Adwaita Sans')"
@@ -179,20 +383,32 @@ jobs:
           if-no-files-found: ignore
 
   browser-other:
-    # ui's tests in Chromium on Windows and macOS, and in WebKit on macOS, in the full
-    # workspace like the Linux ones. Like the other non-Linux runs, on pushes to main and
-    # to a ci-full/ branch, gating nothing.
+    # ui's and cache's tests in Chromium on Windows and macOS, and in WebKit on macOS, in
+    # the full workspace like the Linux ones. Like the other non-Linux runs, on pushes to
+    # main and to a ci-full/ branch, gating nothing.
     if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/ci-full/')) && !github.event.deleted
     continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
+          - package: ui
+            os: windows-latest
             engine: chromium
-          - os: macos-latest
+          - package: ui
+            os: macos-latest
             engine: chromium
-          - os: macos-latest
+          - package: ui
+            os: macos-latest
+            engine: webkit
+          - package: cache
+            os: windows-latest
+            engine: chromium
+          - package: cache
+            os: macos-latest
+            engine: chromium
+          - package: cache
+            os: macos-latest
             engine: webkit
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -202,19 +418,24 @@ jobs:
         with:
           version: "0.12.19"
           python-version: "3.12"
+      # cache's browser tests run its naming rules under Node, which these runners may
+      # lack at the version the rules need.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc
       - run: uv sync --locked --all-packages --all-extras
       - name: install the browser and the system libraries it needs
-        working-directory: packages/ui
+        working-directory: packages/${{ matrix.package }}
         run: uv run --locked --all-packages --all-extras playwright install --with-deps ${{ matrix.engine }}
       - name: the browser tests
-        working-directory: packages/ui
+        working-directory: packages/${{ matrix.package }}
         run: uv run --locked --all-packages --all-extras pytest -m browser --ui-browser ${{ matrix.engine }} -n auto --ui-traces ui-traces
       - name: a failed test's Playwright traces
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: ui-traces-${{ matrix.os }}-${{ matrix.engine }}
-          path: packages/ui/ui-traces
+          name: ui-traces-${{ matrix.package }}-${{ matrix.os }}-${{ matrix.engine }}
+          path: packages/${{ matrix.package }}/ui-traces
           if-no-files-found: ignore
 
   secrets-windows:

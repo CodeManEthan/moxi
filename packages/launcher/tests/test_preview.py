@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -14,11 +13,11 @@ from types import SimpleNamespace
 import pytest
 from moxi import modules
 from moxi.paths import Layout
-from moxi_dev.testing import wait_for
+from moxi_dev.testing import toml_string, wait_for
 
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness, run_child
-from moxi_launcher import api, compose, first, handoffs, names, presets
+from moxi_launcher import api, cli, compose, first, handoffs, names, presets
 from moxi_launcher.compose import Additions, common
 
 SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
@@ -206,6 +205,63 @@ def test_claude_without_comms_asks_turns_for_its_additions_once(turns, monkeypat
     assert call["env"]["MOXI_LAUNCHER_REQUEST"] == "r1" and "CLAUDECODE" not in call["env"]
 
 
+def test_profile_sensitive_claude_context_uses_the_resolved_launch_env(
+        turns, monkeypatch, tmp_path):
+    work = str(tmp_path / "work")
+    main_profile = str(tmp_path / "profiles" / "main")
+    second_profile = str(tmp_path / "profiles" / "second")
+    main_usage = str(tmp_path / "usage" / "main")
+    second_usage = str(tmp_path / "usage" / "second")
+    caller = {"CLAUDE_CONFIG_DIR": main_profile,
+              "MOXI_USAGE_STATE_HOME": main_usage}
+    seen = {}
+
+    def actor(env):
+        seen["actor"] = env
+        return "ann"
+
+    def roles(harness, *, cwd=None, env=None):
+        seen["roles"] = env
+        return frozenset({"reviewer"})
+
+    monkeypatch.setattr(first, "actor", actor)
+    monkeypatch.setattr(presets, "roles", roles)
+    values = {"harness": "claude", "cwd": work, "agent": "reviewer",
+              "profile_dir": second_profile,
+              "usage_state_home": second_usage}
+    got = compose.context(values, request_id="r1", session_id=SID, env=caller,
+                          modules=frozenset({"turns"}))
+    expected = {"CLAUDE_CONFIG_DIR": second_profile,
+                "MOXI_USAGE_STATE_HOME": second_usage}
+    assert got.role_found is True
+    assert seen["actor"] == expected and seen["roles"] == expected
+    assert {name: turns.calls[0]["env"][name] for name in expected} == expected
+    assert caller == {"CLAUDE_CONFIG_DIR": main_profile,
+                      "MOXI_USAGE_STATE_HOME": main_usage}
+
+
+def test_codex_trust_uses_the_resolved_profile_and_usage_env(monkeypatch, tmp_path):
+    work = str(tmp_path / "work")
+    main_profile = str(tmp_path / "profiles" / "main")
+    second_profile = str(tmp_path / "profiles" / "second")
+    main_usage = str(tmp_path / "usage" / "main")
+    second_usage = str(tmp_path / "usage" / "second")
+    seen = []
+    monkeypatch.setattr(compose.codex_trust, "settle",
+                        lambda cwd, env, *, trust_cwd: seen.append((cwd, env, trust_cwd)))
+    values = {"harness": "codex", "cwd": work, "trust_cwd": True,
+              "profile_dir": second_profile,
+              "usage_state_home": second_usage}
+    compose.context(values, request_id="r1",
+                    child_env={"CODEX_HOME": main_profile,
+                               "MOXI_USAGE_STATE_HOME": main_usage},
+                    modules=frozenset())
+    [(cwd, env, trust_cwd)] = seen
+    assert cwd == work and trust_cwd is True
+    assert env["CODEX_HOME"] == second_profile
+    assert env["MOXI_USAGE_STATE_HOME"] == second_usage
+
+
 @pytest.mark.parametrize("values, links", [
     ({"harness": "claude", "cwd": "/work", "identity": "p"}, {"turns", "comms"}),
     ({"harness": "codex", "cwd": "/work"}, {"turns"}),
@@ -320,7 +376,8 @@ def test_preview_composes_what_resolve_returns(monkeypatch):
     assert list(got.argv) == [
         "claude", "--session-id", SID, "--append-system-prompt-file",
         str(Layout("launcher").state_dir() / "runs" / "r1.prompt.md"),
-        "--model", "opus", "-n", "20261108-1245-work", "--permission-mode", "default"]
+        "--model", "opus", "-n", "20261108-1245-work", "--permission-mode", "default",
+        "--settings", str(Layout("launcher").state_dir() / "runs" / "r1.settings.json")]
     assert got.target == "terminal" and got.mode == "interactive"
     # It starts nothing and writes nothing of the launcher's.
     assert not (Layout("launcher").state_dir() / "runs").exists()
@@ -361,9 +418,10 @@ LAUNCHES = [
 ]
 
 
-@pytest.mark.skipif(sys.platform == "win32",
-                    reason="the fake harness is a script run by its #! line")
-@pytest.mark.parametrize("name, typed, with_turns", LAUNCHES, ids=[c[0] for c in LAUNCHES])
+@pytest.mark.parametrize("name, typed, with_turns", [
+    pytest.param(*case, id=case[0],
+                 marks=pytest.mark.slot_target if case[1].get("target") == "slot" else ())
+    for case in LAUNCHES])
 def test_preview_argv_is_the_argv_launch_hands_the_target(tmp_path, monkeypatch, no_turns,
                                                           name, typed, with_turns):
     """For each target, with a fake harness on PATH, turns and slots faked on their seams
@@ -395,7 +453,7 @@ def test_preview_argv_is_the_argv_launch_hands_the_target(tmp_path, monkeypatch,
     code, seen = run_child(tmp_path, req, moxi="moxi-comms-fake", free_identity=True)
     assert code == 0, seen["stderr"]
     run = rig.one()
-    handed = [Path(run["argv"][0]).name, *run["argv"][1:]]
+    handed = [Path(run["argv"][0]).stem, *run["argv"][1:]]
     assert handed == seen["preview"]
     assert run["env"]["MOXI_LAUNCHER_REQUEST"] == "r1"
     if with_turns and typed.get("target") not in ("headless", "slot"):
@@ -409,7 +467,9 @@ def test_a_scratch_launch_works_in_a_dir_named_by_its_session_name(tmp_path):
                          "target": "headless", "brief": "b", "name": "planner-1"})
     got = compose.build(Request(), resolved, modules=frozenset())
     where = str(common.scratch_root() / "planner-1")
-    assert list(got.argv[3:7]) == ["-c", "check_for_update_on_startup=false", "-C", where]
+    assert list(got.argv[3:9]) == [
+        "-c", "check_for_update_on_startup=false",
+        "-c", "model_auto_compact_token_limit=10000000", "-C", where]
     assert "--skip-git-repo-check" in got.argv and got.values["cwd"] == where
     # Only the path: the launch makes the folder.
     assert not common.scratch_dir("planner-1").exists()
@@ -442,9 +502,9 @@ permission_mode = "acceptEdits"
 
 [seat.lead]
 harness = "claude"
-cwd = "{tmp_path}"
+cwd = {toml_string(tmp_path)}
 model = "opus"
-add_dir = ["{tmp_path}"]
+add_dir = [{toml_string(tmp_path)}]
 """)
     request = presets.Request(seat="lead", typed={"effort": "high"})
     request = SimpleNamespace(**vars(request), request_id="r1", session_id=SID, actor="ann")
@@ -453,7 +513,8 @@ add_dir = ["{tmp_path}"]
     assert list(got.argv) == [
         "claude", "--session-id", SID, "--append-system-prompt-file", prompt_file,
         "--model", "opus", "--effort", "high", "--add-dir", str(tmp_path),
-        "-n", f"20261108-1245-{tmp_path.name}-lead", "--permission-mode", "acceptEdits"]
+        "-n", f"20261108-1245-{tmp_path.name}-lead", "--permission-mode", "acceptEdits",
+        "--settings", str(Layout("launcher").state_dir() / "runs" / "r1.settings.json")]
     assert "handoff dir:" in got.prompt_file.text      # the seat's name is its key
     assert got.values["mode"] == "interactive" and got.values["off_posture"] is False
     resolved = presets.resolve(request)
@@ -552,6 +613,41 @@ def test_child_env_is_the_scrubbed_caller_with_the_launchs_stamps(tmp_path):
     assert {k: env[k] for k in composition.env} == dict(composition.env)
 
 
+def test_native_and_nested_children_inherit_the_launch_roots(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    main_profile = str(tmp_path / "profiles" / "main")
+    second_profile = str(tmp_path / "profiles" / "second")
+    main_usage = str(tmp_path / "usage" / "main")
+    second_usage = str(tmp_path / "usage" / "second")
+    outer = api.LaunchRequest(
+        typed={"target": "headless", "brief": "b",
+               "profile_dir": second_profile,
+               "usage_state_home": second_usage},
+        cwd=str(work), request_id="r1", session_id=SID, actor="ann")
+    composition = api.preview(
+        outer, env={"CLAUDE_CONFIG_DIR": main_profile,
+                    "MOXI_USAGE_STATE_HOME": main_usage})
+    assert composition.values["profile_dir"] == second_profile
+    assert composition.values["usage_state_home"] == second_usage
+    native = api.child_env(
+        outer, composition,
+        env={"CLAUDE_CONFIG_DIR": main_profile,
+             "MOXI_USAGE_STATE_HOME": main_usage})
+    assert native["CLAUDE_CONFIG_DIR"] == second_profile
+    assert native["MOXI_USAGE_STATE_HOME"] == second_usage
+
+    nested = api.LaunchRequest(typed={"target": "headless", "brief": "nested"},
+                               cwd=str(work), request_id="r2", session_id=SID,
+                               actor="ann")
+    nested_composition = api.preview(nested, env=native)
+    nested_env = api.child_env(nested, nested_composition, env=native)
+    assert nested_composition.values["profile_dir"] == ""
+    assert nested_composition.values["usage_state_home"] == ""
+    assert nested_env["CLAUDE_CONFIG_DIR"] == second_profile
+    assert nested_env["MOXI_USAGE_STATE_HOME"] == second_usage
+
+
 def test_settable_rows_name_every_row_a_request_may_leave_out():
     rows = api.settable_rows("claude")
     assert {"identity", "keep_warm", "tools", "mcp_config", "extra_flags"} <= set(rows)
@@ -560,3 +656,26 @@ def test_settable_rows_name_every_row_a_request_may_leave_out():
                             left_out=[r for r in rows
                                       if r not in ("harness", "target", "brief")])
     presets.layered(req)
+
+
+def test_a_preview_shows_the_hash_of_the_skills_a_launch_keeps(tmp_path, monkeypatch,
+                                                                 capsys):
+    Harness.on_path(tmp_path, monkeypatch)
+    claude_home = tmp_path / "claude-home"
+    for name in ("kept", "dropped"):
+        (claude_home / "skills" / name).mkdir(parents=True)
+        (claude_home / "skills" / name / "SKILL.md").write_text("---\n---\n",
+                                                                encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude_home))
+    work = tmp_path / "work"
+    work.mkdir()
+    req = api.LaunchRequest(typed={"skills": ["kept"]}, cwd=str(work), request_id="r1",
+                            session_id=SID, actor="ann")
+    got = api.preview(req)
+    assert got.skills_hash is not None
+    assert Path(got.settings_file.path).name == f"{got.skills_hash}.json"
+    assert got.values["skills_hash"] == got.skills_hash
+    assert cli.preview_json(got)["skills_hash"] == got.skills_hash
+    monkeypatch.setattr(api, "preview", lambda request, **kw: got)
+    assert cli.main(["preview"]) == 0
+    assert f"skills kept: {got.skills_hash}" in capsys.readouterr().out.splitlines()

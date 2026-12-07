@@ -12,9 +12,8 @@ const BOARD = {
   today: "2026-11-21", home: "/home/u", read_at: "2026-11-21T12:00:00Z", state: "up", detail: null,
   columns: [{ id: "design", label: "design", part: "round" }],
   waiting: { questions: [{ holder: "kestrel/a", id: "Q1", text: "Which?" }], parked_questions: [], decisions: [], waits: [],
-             not_shown: [],
              parked: 1 },
-  recent: [], rounds: [ROUND], closed: [], unreadable: [],
+  recent: [], rounds: [ROUND], closed: [], unreadable: [], notices: [],
 };
 const UP = { now: 1000, ...BOARD };
 
@@ -123,7 +122,7 @@ test("each value taken counts, a read's or a topic's, also at the same read_at; 
   await feed.refresh();
   assert.equal(feed.taken, 1);
   // The same second's gather: read_at is as it was, and the value is still a new one.
-  feed.topic({ ...BOARD, waiting: { ...BOARD.waiting, not_shown: [] } });
+  feed.topic({ ...BOARD, waiting: { ...BOARD.waiting, parked: 2 } });
   assert.equal(feed.taken, 2);
   await feed.refresh();
   assert.equal(feed.taken, 2);

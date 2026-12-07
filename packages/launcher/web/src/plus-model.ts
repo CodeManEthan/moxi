@@ -32,6 +32,12 @@ export const RESUMES_IN_SLOT = "resumes in a slot";
 export const COPIES_RESUME = "copies the resume command";
 /** The entry's dim line while the line names a scratch folder. */
 export const NONE_TO_CONTINUE = "none to continue in a throwaway folder";
+export const NONE_IN_NEW_INBOX = "none to continue in a new inbox folder";
+
+/** What the dim entry says for the place `pick` names. */
+export function noneWords(pick: Pick | null): string {
+  return pick !== null && pick.kind === "inbox" ? NONE_IN_NEW_INBOX : NONE_TO_CONTINUE;
+}
 export const HANDOFF_FROM_FILE = "Handoff from a file";
 export const HANDOFF_FILE_FIELD = "Path to a handoff file";
 /** The word that takes the brief file or the handoff off, on its line under the box. */
@@ -72,9 +78,10 @@ export function lastSession(pasts: readonly Past[], pick: Pick | null, actor: st
     && past.actor === actor && ofPlace(past, pick, home)) ?? null;
 }
 
-/** Whether the entry says there is no session to continue: the line names a scratch folder. */
+/** Whether the entry says there is no session to continue: the line names a scratch folder
+ * or a new inbox folder. */
 export function noneToContinue(pick: Pick | null): boolean {
-  return pick !== null && pick.kind === "scratch";
+  return pick !== null && (pick.kind === "scratch" || pick.kind === "inbox");
 }
 
 /** The entry's dim line: what a click does with the session. */
@@ -84,9 +91,9 @@ export function continueWords(past: Past): string {
 
 /** The body of the click's `POST /api/resume`: the session, and `brief`, the box's text, as
  * its brief, or `briefFile` in its place while one is set, as a launch sends them. Each goes
- * only when it holds more than spaces, as a past session's resume on the launcher page
- * sends them. With neither, `plain` goes: Home's continue resumes the session with no
- * first turn, where the page's resume refuses a `go` session with no brief. */
+ * only when it holds more than spaces. With neither, `plain` goes: Home's continue resumes
+ * the session with no first turn, where `/api/resume` refuses a `go` session's resume that
+ * carries no brief and is not `plain`. */
 export function resumeBody(past: Past, brief: string, briefFile: string): ContinueBody {
   const session = past.session_id ?? "";
   const body: ContinueBody = briefFile === "" ? pastResumeBody(session, brief, "")

@@ -1,5 +1,5 @@
 {
-  "entries": {"page.js": "src/page.ts", "prompt.js": "src/prompt.ts", "running.js": "src/running.ts", "sessions.js": "src/sessions.ts", "state.js": "src/state.ts",
+  "entries": {"prompt.js": "src/prompt.ts", "running.js": "src/running.ts", "sessions.js": "src/sessions.ts", "state.js": "src/state.ts",
               "launches.js": "src/launches.ts",
-              "project-facts.js": "src/project-facts.ts"}
+              "project-facts.js": "src/project-facts.ts", "queue.js": "src/queue.ts"}
 }

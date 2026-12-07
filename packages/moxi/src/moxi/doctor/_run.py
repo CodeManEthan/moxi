@@ -1,6 +1,6 @@
 """The doctor's runner: every check `moxi doctor` makes, and the command itself.
 
-    moxi doctor [MODULE...] [--json] [--costs]
+    moxi doctor [MODULE...] [--json] [--costs] [--fix]
     moxi doctor --clear MODULE KEY
 
 `run(modules)` makes the checks in this order and returns their rows:
@@ -25,17 +25,30 @@
         as the fix;
      9. records left by `moxi.doctor.record`;
     10. placements: each placement `moxi.place` holds that is `stale`, `modified` or
-        `missing` (a gone source reads "source missing: <path>"), and each harness row and
-        `skills.harnesses` name the placer skips, on module `moxi`;
+        `missing` (a gone source reads "source missing: <path>"), and, on module `moxi`,
+        each harness row and `skills.harnesses` name the placer skips, each row or key the
+        harness table skips (`moxi.harnesses`), a row of the person's that gives no
+        program and no tool mark or adds one this process's tree or start environment
+        holds, and one `ok` row listing the harnesses the table knows;
     11. the terminal record, on module `moxi`: whether a command typed here records the
         terminal's environment in the account's record, or what stops it, with the one
         step that fixes it (`terminal_row`);
-    12. the time row, on module `moxi`: the zone and clock times are shown in and where
+    12. the units' PATH, on module `moxi`: who gives this home's units their PATH, the
+        terminal record's PATH taken with what was left out, or why none is written
+        (`units_path_row`);
+    13. the time row, on module `moxi`: the zone and clock times are shown in and where
         each came from, failing on a setting that can't be used and warning on a
         fallback, an ignored `TZ` or a macOS clock forced against its locale (`time_row`);
-    13. each `moxi.doctor` extension entry's rows;
-    14. each module's `DOCTOR` rows;
-    15. with `costs=True`, each module's active daemons against its `BUDGETS`. On
+    14. the memory cap rows, on module `moxi`: the backend this machine's caps get and
+        what it measures, `memory_cap.required` and which caps are on, failing on a
+        setting that can't be used; on the scope backend the `tests` group's figure and
+        use, and each Moxi scope whose waiter is gone, ended with `fix=True`
+        (`moxi._cap.doctor_rows`); then the memory gate's figures and last reading, and
+        each present module's daemon that declares a `slice`, with it, or that this
+        system's supervisor ignores it (`moxi.memgate.doctor_rows`);
+    15. each `moxi.doctor` extension entry's rows;
+    16. each module's `DOCTOR` rows;
+    17. with `costs=True`, each module's active daemons against its `BUDGETS`. On
         Windows their open handles are shown and never compared with the `fds` budget,
         a POSIX fd limit: a handle count also holds events, threads and registry keys.
 
@@ -45,9 +58,10 @@ each, a `HEALTH` target with `HEALTH_SECONDS`; one that overruns, raises or retu
 another type is a `fail` row naming it, and a thread that overran is left to finish on
 its own (a daemon thread, its result dropped).
 
-The checks only read (the placements too: the doctor never places or removes one), with one
-exception: `--costs` appends one sample per measured
-daemon to `STATE/moxi/costs.jsonl`, the history its idle CPU rate is taken against.
+The checks only read (the placements too: the doctor never places or removes one), with two
+exceptions: `--costs` appends one sample per measured
+daemon to `STATE/moxi/costs.jsonl`, the history its idle CPU rate is taken against, and
+`--fix` ends each Moxi memory scope whose waiter is gone.
 """
 
 from __future__ import annotations
@@ -91,18 +105,20 @@ _SIZES = {"": 1, "K": 1024, "M": 1024 ** 2, "G": 1024 ** 3}
 # -- the run -----------------------------------------------------------------------------------
 
 def run(modules: Iterable[str] | None = None, *, costs: bool = False,
-        runner=None) -> list[Row]:
+        runner=None, fix: bool = False) -> list[Row]:
     """Every check, in order, for `modules` (every module and the core when None).
 
     `runner` is the supervisor runner `moxi.units.status` is given (tests pass a fake).
+    With `fix`, the memory cap check ends each Moxi scope whose waiter is gone.
     """
     ctx = _Context(modules, runner)
+    ctx.fix = fix
     rows: list[Row] = []
     failed: list[Row] = []
     checks = [_check_modules, _check_settings, _check_extensions, _check_units,
               _check_stores, _check_home, _check_strays, _check_setup, _check_records,
-              _check_placements, _check_terminal, _check_time, _check_entries,
-              _check_doctors]
+              _check_placements, _check_terminal, _check_units_path, _check_time,
+              _check_memory_cap, _check_entries, _check_doctors]
     if costs:
         checks.append(_check_costs)
     for check in checks:
@@ -129,6 +145,7 @@ class _Context:
         self.present = [found for found in self.scan
                         if found.state == modules.PRESENT and self.wanted(found.name)]
         self.states: list = []
+        self.fix = False
 
     def wanted(self, module: str) -> bool:
         return self.selected is None or module in self.selected
@@ -504,8 +521,18 @@ def _fix_in(reason: str) -> str | None:
 
 
 def _stale(change) -> str:
-    """"stale", or for a unit whose written port differs from its setting, which port is
-    written and which the setting says."""
+    """"stale", or the PATH-only or written-port change that makes the unit stale."""
+    from ..units import _path
+
+    changed = _path.path_change(change)
+    if changed is not None:
+        old, new = changed
+        if old is not None and new is not None:
+            return "PATH written from an older terminal record"
+        if new is not None:
+            return "PATH not written yet"
+        if old is not None:
+            return f"PATH written, no longer wanted: {_path_case()}"
     socket = change.entry.get("socket") if change.entry else None
     if not socket:
         return "stale"
@@ -520,6 +547,16 @@ def _stale(change) -> str:
     if written is None or written == str(port):
         return "stale"
     return f"port {written} written, setting says {port}"
+
+
+def _path_case() -> str:
+    """Why a PATH line is not wanted in a unit."""
+    from .. import units
+
+    source = units.path_source()
+    if source is not None and source.problem is None:
+        return f"{source.source} sets PATH"
+    return units.recorded_path().problem or "there is no PATH to write"
 
 
 def _written_port(change, port) -> str | None:
@@ -595,18 +632,18 @@ def _last_row(module: str, label: str, line: Mapping | None, log: str | None) ->
     if result == "ran" and code == 0:
         seconds = line.get("seconds")
         took = f" in {seconds} s" if isinstance(seconds, (int, float)) else ""
-        return Row(module, name, "ok", f"ran at {at}, exit 0{took}")
+        return Row(module, name, "ok", f"ran at {at}, exit 0{took}")  # noqa: MX7 -- at is shared-formatter output
     if result == "ran":
-        return Row(module, name, "warn", f"ran at {at}, exit {code}", log)
+        return Row(module, name, "warn", f"ran at {at}, exit {code}", log)  # noqa: MX7 -- at is shared-formatter output
     if result == "off":
-        return Row(module, name, "ok", f"at {at}: switched off, so it did not run")
+        return Row(module, name, "ok", f"at {at}: switched off, so it did not run")  # noqa: MX7 -- at is shared-formatter output
     if result == "unreadable":
         return Row(module, name, "fail",
-                   f"at {at}: its config file could not be read, so it did not run",
+                   f"at {at}: its config file could not be read, so it did not run",  # noqa: MX7 -- at is shared-formatter output
                    f"moxi config {module} check")
     if result == "not-started":
-        return Row(module, name, "fail", f"at {at}: the command did not start", log)
-    return Row(module, name, "warn", f"at {at}: result {result!r}, exit {code}", log)
+        return Row(module, name, "fail", f"at {at}: the command did not start", log)  # noqa: MX7 -- at is shared-formatter output
+    return Row(module, name, "warn", f"at {at}: result {result!r}, exit {code}", log)  # noqa: MX7 -- at is shared-formatter output
 
 
 def _wrap_rows(module: str, ref: str, wrapped, state) -> list[Row]:
@@ -834,9 +871,22 @@ def _check_setup(ctx: _Context) -> list[Row]:
     return rows
 
 
+def _command_word(text: str) -> str:
+    """`text` as one word of a command line a person pastes on this system: on Windows
+    as `subprocess.list2cmdline` quotes it (double quotes, which cmd.exe and PowerShell
+    both read), elsewhere by `shlex.quote`. `moxi.units._fence.Ran.command` prints a
+    command by the same rule."""
+    if _WINDOWS:
+        import subprocess
+
+        return subprocess.list2cmdline([text])
+    import shlex
+
+    return shlex.quote(text)
+
+
 def _check_records(ctx: _Context) -> list[Row]:
     import json
-    import shlex
 
     from .. import names, paths
 
@@ -857,7 +907,7 @@ def _check_records(ctx: _Context) -> list[Row]:
             continue
         for key, record in sorted(held.items()):
             record = record if isinstance(record, dict) else {"text": str(record)}
-            clear = f"moxi doctor --clear {module} {shlex.quote(key)}"
+            clear = f"moxi doctor --clear {module} {_command_word(key)}"
             fix = record.get("fix")
             at = record.get("at")
             if at:
@@ -865,7 +915,7 @@ def _check_records(ctx: _Context) -> list[Row]:
 
                 at = times.moment(at)
             rows.append(Row(module, f"record {key}", "fail",
-                            str(record.get("text", "")) + (f" (at {at})" if at else ""),
+               str(record.get("text", "")) + (f" (at {at})" if at else ""),  # noqa: MX7 -- at is shared-formatter output
                             f"{fix}, then: {clear}" if fix else clear))
     return rows
 
@@ -880,22 +930,37 @@ def _check_placements(ctx: _Context) -> list[Row]:
 
 
 def _harness_rows() -> list[Row]:
-    """A `warn` row on module `moxi` for each harness row the placer skips and each name in
-    `skills.harnesses` that has no row. A core config that can't be read is row 2's."""
+    """On module `moxi`: a `warn` row for each harness row the placer skips, each row or
+    key the harness table skips (`moxi.harnesses.table`), each row of the person's own
+    that gives no program and no tool mark, each program or tool mark a row of the
+    person's adds that this process's tree or start environment holds (every command run
+    here would read as that harness's), and each name in `skills.harnesses` that has no
+    row; then one `ok` row listing the harnesses the table knows. A core config that
+    can't be read is row 2's."""
     import shlex
 
-    from .. import config, names, place
+    from .. import config, harnesses, names, place
 
     try:
         settings = place._core_settings()
         rows_by_name, skipped = place.harnesses(settings)
         _, unnamed = place.chosen(settings)
+        known, unread = harnesses.table(settings=settings)
     except config.ConfigError:
         return []
     where = settings.file
     edit = (f"edit or remove that row of harnesses in {where}" if where is not None
             else "edit or remove that row of harnesses: moxi config moxi")
-    rows = [Row(names.HARNESS, "harnesses", "warn", line, edit) for line in skipped]
+    rows = [Row(names.HARNESS, "harnesses", "warn", line, edit)
+            for line in (*skipped, *unread)]
+    for facts in known.values():
+        if not facts.built_in and not facts.programs and not facts.tool_marks:
+            rows.append(Row(names.HARNESS, "harnesses", "warn",
+                            f"harnesses row {facts.name} gives no program and no tool mark, "
+                            "so the agent test never names it",
+                            f"give that row of harnesses programs or tool_marks in "
+                            f"{where if where is not None else 'moxi config moxi'}"))
+    rows.extend(_lock_out_rows(known, harnesses.built_in(), where))
     # chosen() says one line per name with no row, in the setting's order.
     missing = [name for name in settings["skills.harnesses"] if name not in rows_by_name]
     for name, line in zip(missing, unnamed):
@@ -904,6 +969,48 @@ def _harness_rows() -> list[Row]:
                         f"moxi config set moxi skills.harnesses --remove {quoted}, or add "
                         f"its row: moxi config set moxi harnesses --add "
                         f"'{{name = \"{name}\", skills = \"...\", agents = \"...\"}}'"))
+    shipped = ", ".join(facts.display_name for facts in known.values() if facts.built_in)
+    yours = ", ".join(facts.display_name for facts in known.values() if not facts.built_in)
+    rows.append(Row(names.HARNESS, "harness table", "ok",
+                    f"harnesses: {shipped}" + (f"; yours: {yours}" if yours else "")))
+    return rows
+
+
+def _lock_out_rows(known, shipped, where) -> list[Row]:
+    """A `warn` row for each program or tool mark a person's row adds that this process's
+    tree or start environment holds: every command run here then reads as that
+    harness's, so the person's own pushes, timers and terminal record are refused."""
+    from .. import _mark, names
+    from ..terminal import _walk
+
+    added = {}
+    for name, facts in known.items():
+        base = shipped.get(name)
+        programs = [p for p in facts.programs if base is None or p not in base.programs]
+        marks = [m for m in facts.tool_marks if base is None or m not in base.tool_marks]
+        if programs or marks:
+            added[name] = (facts, programs, marks)
+    if not added:
+        return []
+    try:
+        held = set(_walk.held_programs([p for _, ps, _ in added.values() for p in ps]))
+    except Exception:  # noqa: BLE001 -- a process view that fails names no program
+        held = set()
+    in_start = set(_mark.present(_mark.start_names,
+                                 [m for _, _, ms in added.values() for m in ms]))
+    file = where if where is not None else "moxi config moxi"
+    rows = []
+    for name, (facts, programs, marks) in added.items():
+        found = ([f"program {p} is in this terminal's process tree" for p in programs
+                  if p in held]
+                 + [f"tool mark {m} is in this command's environment" for m in marks
+                    if m in in_start])
+        for why in found:
+            rows.append(Row(names.HARNESS, "harnesses", "warn",
+                            f"harnesses row {name}: every command run here reads as "
+                            f"{facts.display_name}'s ({why})",
+                            f"if this terminal isn't {facts.display_name}'s, edit that row "
+                            f"in {file}"))
     return rows
 
 
@@ -1319,7 +1426,8 @@ def _started(pid: int) -> float | None:
 
 
 def _stamp(when: float) -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when))
+    return time.strftime(  # noqa: MX7 -- a stored UTC stamp
+        "%Y-%m-%dT%H:%M:%SZ", time.gmtime(when))
 
 
 def _parse_stamp(text) -> float | None:
@@ -1333,7 +1441,7 @@ def _parse_stamp(text) -> float | None:
         return None
 
 
-# -- 11. the terminal record -------------------------------------------------------------------
+# -- 11-13. the terminal record, units PATH and time -------------------------------------------
 
 def _check_time(ctx: _Context) -> list[Row]:
     from .. import names
@@ -1387,10 +1495,75 @@ def time_row() -> Row:
     return Row(names.HARNESS, "time", "ok", detail)
 
 
+def _check_memory_cap(ctx: _Context) -> list[Row]:
+    from .. import _cap, memgate, names
+
+    if not ctx.wanted(names.HARNESS):
+        return []
+    present = [found for found in ctx.scan if ctx.is_present(found.name)]
+    return [*_cap.doctor_rows(fix=ctx.fix), *memgate.doctor_rows(present)]
+
+
 def _check_terminal(ctx: _Context) -> list[Row]:
     from .. import names
 
     return [terminal_row()] if ctx.wanted(names.HARNESS) else []
+
+
+def _check_units_path(ctx: _Context) -> list[Row]:
+    from .. import names
+
+    row = units_path_row()
+    return [row] if row is not None and ctx.wanted(names.HARNESS) else []
+
+
+def units_path_row() -> Row | None:
+    """Who gives this home's units their PATH, or why Moxi writes none."""
+    from .. import units
+    from ..terminal import RECORD_COMMAND
+    from ..units import _backend
+
+    try:
+        impl = _backend.implementation()
+    except NotImplementedError:
+        return None
+    if impl is None:
+        return None
+    source = impl.path_source()
+    if source is not None and source.problem is None:
+        detail = f"left to {source.source}"
+        if impl.supervisor == "systemd":
+            detail += ": units start with the user manager's PATH"
+        return Row("moxi", "units PATH", "ok", detail)
+    if source is not None:
+        return Row(
+            "moxi", "units PATH", "warn",
+            f"{source.problem}; units keep the PATH line they have, and a unit written "
+            "new gets none, until Moxi can read it",
+            f"make {source.file} readable",
+        )
+    taken = units.recorded_path()
+    if taken.value is not None:
+        count = len(taken.value.split(":"))
+        detail = (f"written into each unit from your terminal record: {count} "
+                  f"{'folder' if count == 1 else 'folders'}")
+        if taken.left_out:
+            detail += "; left out: " + ", ".join(
+                f"{entry} ({word})" for entry, word in taken.left_out)
+        return Row("moxi", "units PATH", "ok", detail)
+    default = ("launchd's default PATH" if impl.name == "launchd"
+               else "the user manager's PATH")
+    fixes = {
+        "record": (f"type {RECORD_COMMAND} in your own terminal, then moxi install each "
+                   "module that has units"),
+        "unreadable": ("fix the record's permissions or remove it, then type "
+                       f"{RECORD_COMMAND} in your own terminal"),
+        "path": ("give your terminal a PATH of full folder paths, then type "
+                 f"{RECORD_COMMAND} there and moxi install each module that has units"),
+    }
+    return Row("moxi", "units PATH", "warn",
+               f"no PATH is written into units, so they start with {default}: {taken.problem}",
+               fixes[taken.case])
 
 
 def terminal_row(*, keyboard: bool | None = None, view=None, run=None) -> Row:
@@ -1456,11 +1629,13 @@ def _unwritable(record: Path) -> OSError | None:
     nearest folder above it that exists must be writable by this account."""
     import errno
 
+    from .. import files
+
     check_dir = record.parent
     while not check_dir.exists() and check_dir.parent != check_dir:
         check_dir = check_dir.parent
     for path in ((record,) if record.exists() else ()) + (check_dir,):
-        if not os.access(path, os.W_OK):
+        if not files.writable(path):
             return PermissionError(errno.EACCES, f"{path}: {os.strerror(errno.EACCES)}")
     return None
 
@@ -1486,9 +1661,11 @@ def main(argv: list[str]) -> int:
                         help="also measure each module's daemons against its BUDGETS")
     parser.add_argument("--clear", nargs=2, metavar=("MODULE", "KEY"),
                         help="remove the record KEY a program left for MODULE, and exit")
+    parser.add_argument("--fix", action="store_true",
+                        help="end each Moxi memory scope whose waiter is gone")
     args = parser.parse_args(argv)
     if args.clear is not None:
-        if args.modules or args.json or args.costs:
+        if args.modules or args.json or args.costs or args.fix:
             parser.error("--clear takes a module and a key and nothing else")
         module, key = args.clear
         try:
@@ -1501,7 +1678,7 @@ def main(argv: list[str]) -> int:
     for name in args.modules:
         if not names.is_module_name(name):
             parser.error(f"{name!r} is not a module name")
-    rows = run(args.modules or None, costs=args.costs)
+    rows = run(args.modules or None, costs=args.costs, fix=args.fix)
     if args.json:
         print(json.dumps([as_json(row) for row in rows], indent=2))
     else:

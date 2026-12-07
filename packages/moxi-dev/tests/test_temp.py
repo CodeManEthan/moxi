@@ -4,10 +4,12 @@ file and statvfs here is a stand-in under the test's tmp."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -19,6 +21,7 @@ import pytest
 
 from moxi_dev import temp
 from moxi_dev.temp import DISK, FENCED_ENV, RAM, TEMP_ENV, TEMPROOT_ENV, Places
+from moxi_dev.testing import need_symlinks, wait_for
 
 POSIX = os.name == "posix"
 MIB = 1024 * 1024
@@ -144,6 +147,106 @@ def test_a_basetemp_wins_over_the_setting(machine):
     assert temp.choose({}, basetemp="/x/y", where=where).short_root == str(machine.disk)
 
 
+def test_a_shared_root_basetemp_is_refused_before_it_changes_files(machine):
+    sentinel = machine.system / "running-check" / "sentinel"
+    sentinel.parent.mkdir()
+    sentinel.write_text("still here")
+    with pytest.raises(temp.TempError) as caught:
+        temp.choose({}, basetemp=str(machine.system), where=machine.places())
+    assert str(caught.value) == (
+        f"--basetemp {machine.system} is the shared temp root {machine.system}; leave "
+        "--basetemp off, or give it a fresh directory belonging only to this run")
+    assert sentinel.read_text() == "still here"
+
+
+def test_an_ancestor_of_a_shared_root_is_refused(machine):
+    with pytest.raises(temp.TempError) as caught:
+        temp.choose({}, basetemp=str(machine.base), where=machine.places())
+    assert str(caught.value) == (
+        f"--basetemp {machine.base} contains the shared temp root {machine.system}; leave "
+        "--basetemp off, or give it a fresh directory belonging only to this run")
+
+
+def test_a_shared_pytest_user_container_is_refused(machine, monkeypatch):
+    monkeypatch.setattr(temp, "_user", lambda: "tester")
+    container = machine.system / "pytest-of-tester"
+    container.mkdir()
+    with pytest.raises(temp.TempError) as caught:
+        temp.choose({}, basetemp=str(container), where=machine.places())
+    assert str(caught.value) == (
+        f"--basetemp {container} is pytest's shared container under {machine.system}; "
+        "leave --basetemp off, or give it a fresh directory belonging only to this run")
+
+
+def test_a_configured_pytest_root_is_shared(machine, tmp_path):
+    configured = tmp_path / "configured-root"
+    with pytest.raises(temp.TempError, match="is the shared temp root"):
+        temp.choose({TEMPROOT_ENV: str(configured)}, basetemp=str(configured),
+                    where=machine.places())
+
+
+def test_a_dedicated_child_basetemp_is_accepted(machine):
+    child = machine.system / "bt-this-run"
+    chosen = temp.choose({}, basetemp=str(child), where=machine.places())
+    assert chosen.source == temp.BY_BASETEMP and chosen.basetemp == str(child)
+
+
+def test_a_symlink_to_a_shared_root_is_refused(machine, tmp_path, needs_symlinks):
+    link = tmp_path / "system-temp-link"
+    link.symlink_to(machine.system, target_is_directory=True)
+    with pytest.raises(temp.TempError, match="is the shared temp root"):
+        temp.choose({}, basetemp=str(link), where=machine.places())
+
+
+def test_an_ancestor_of_a_shared_root_with_a_symlinked_parent_is_refused(
+        machine, tmp_path, needs_symlinks):
+    real_parent = tmp_path / "real-parent"
+    shared = real_parent / "nested" / "shared"
+    shared.mkdir(parents=True)
+    linked_parent = tmp_path / "linked-parent"
+    linked_parent.symlink_to(shared.parent, target_is_directory=True)
+    where = dataclasses.replace(machine.places(),
+                                system_temp=str(linked_parent / shared.name))
+    with pytest.raises(temp.TempError, match="contains the shared temp root"):
+        temp.choose({}, basetemp=str(real_parent), where=where)
+
+
+def test_a_symlinked_basetemp_containing_a_symlinked_shared_root_is_refused(
+        machine, tmp_path, needs_symlinks):
+    real_parent = tmp_path / "real-parent"
+    shared = real_parent / "nested" / "shared"
+    shared.mkdir(parents=True)
+    shared_link = tmp_path / "shared-link"
+    shared_link.symlink_to(shared, target_is_directory=True)
+    basetemp_link = tmp_path / "basetemp-link"
+    basetemp_link.symlink_to(real_parent, target_is_directory=True)
+    where = dataclasses.replace(machine.places(), system_temp=str(shared_link))
+    with pytest.raises(temp.TempError, match="contains the shared temp root"):
+        temp.choose({}, basetemp=str(basetemp_link), where=where)
+
+
+def test_shared_basetemps_follow_the_filesystems_case_rules(machine, monkeypatch):
+    alias = machine.system.with_name(machine.system.name.swapcase())
+    if not alias.is_dir():
+        pytest.skip("the filesystem distinguishes names by case")
+    monkeypatch.setattr(temp, "_user", lambda: "tester")
+    container = machine.system / "pytest-of-tester"
+    container.mkdir()
+    for candidate, message in ((alias, "is the shared temp root"),
+                               (alias / container.name, "is pytest's shared container")):
+        with pytest.raises(temp.TempError, match=message):
+            temp.choose({}, basetemp=str(candidate), where=machine.places())
+
+
+def test_paths_that_differ_by_case_stay_distinct(machine):
+    other = machine.system.with_name(machine.system.name.swapcase())
+    if other.exists():
+        pytest.skip("the filesystem ignores case in names")
+    other.mkdir()
+    chosen = temp.choose({}, basetemp=str(other), where=machine.places())
+    assert chosen.source == temp.BY_BASETEMP and chosen.basetemp == str(other)
+
+
 def test_the_setting_overrides_another_temproot_and_says_so(machine, tmp_path):
     scratch = tmp_path / "scratch"
     scratch.mkdir()
@@ -175,7 +278,8 @@ def test_a_temproot_is_honoured_when_the_setting_is_unset(machine, tmp_path):
     assert chosen.header() == f"disk, {scratch} (PYTEST_DEBUG_TEMPROOT)"
 
 
-def test_a_temproot_naming_the_default_root_reads_as_the_default(machine, tmp_path):
+def test_a_temproot_naming_the_default_root_reads_as_the_default(machine, tmp_path,
+                                                                 needs_symlinks):
     link = tmp_path / "link"
     link.symlink_to(machine.disk)
     where = machine.places()
@@ -486,6 +590,22 @@ def _basetemp_parent(machine: Machine) -> Path:
     return parent
 
 
+def _numbered_basetemp(machine: Machine, number: int, *, pid: int | None) -> Path:
+    """A numbered disk basetemp, old through its first two levels."""
+    parent = machine.disk / f"pytest-of-{temp._user()}"
+    parent.mkdir(exist_ok=True)
+    path = parent / f"pytest-{number}"
+    leaf = path / "one" / "two"
+    leaf.mkdir(parents=True)
+    (leaf / "data").write_text("x")
+    if pid is not None:
+        (path / ".lock").write_text(str(pid))
+    past = time.time() - temp.KILLED_MIN_AGE_S - 30
+    for made in [*path.rglob("*"), path]:
+        os.utime(made, (past, past))
+    return path
+
+
 def test_a_live_owners_dir_is_kept_and_goes_once_it_exits(machine, tmp_path):
     where = machine.places()
     holder = Holder(tmp_path, "dir", machine.disk)
@@ -611,7 +731,8 @@ def test_a_child_forked_from_the_owner_holds_nothing_once_the_owner_is_gone(mach
     holder.proc.wait(timeout=30)
     try:
         _old(holder.path)
-        assert temp.sweep(machine.places()).count == 1
+        wait_for(lambda: temp.sweep(machine.places()).count == 1,
+                 what="the forked child to close its inherited owner record")
         assert not holder.path.exists()
     finally:
         os.kill(grandchild, signal.SIGKILL)
@@ -655,6 +776,7 @@ def test_the_sweep_never_removes_what_is_not_provably_the_kits(machine, tmp_path
     temp.record_of(a_file).write_text('{"kit": "moxi-dev"}')
     kept.append(a_file)
     if POSIX:
+        need_symlinks()
         target = tmp_path / "target"
         target.mkdir()
         link = machine.disk / "mx-link00"
@@ -675,6 +797,62 @@ def test_the_sweep_never_removes_what_is_not_provably_the_kits(machine, tmp_path
     assert temp.sweep(machine.places()).count == 0
     for path in kept:
         assert os.path.lexists(path), path
+
+
+def test_the_killed_basetemp_sweep_keeps_each_protected_case(machine, monkeypatch):
+    removed = _numbered_basetemp(machine, 0, pid=999_999_999)
+    no_lock = _numbered_basetemp(machine, 1, pid=None)
+    live = _numbered_basetemp(machine, 2, pid=os.getpid())
+    recent = _numbered_basetemp(machine, 3, pid=999_999_999)
+    os.utime(recent / "one" / "two", None)
+    newest = [_numbered_basetemp(machine, number, pid=999_999_999)
+              for number in range(4, 7)]
+    monkeypatch.setenv(temp.SWEEP_KILLED_ENV, "on")
+
+    swept = temp.sweep(machine.places())
+
+    assert swept.count == 1 and not removed.exists()
+    assert all(path.is_dir() for path in [no_lock, live, recent, *newest])
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows marks files read-only")
+def test_the_killed_basetemp_sweep_removes_read_only_files(machine, monkeypatch):
+    removed = _numbered_basetemp(machine, 0, pid=999_999_999)
+    (removed / "one" / "two" / "data").chmod(stat.S_IREAD)
+    for number in range(1, 4):
+        _numbered_basetemp(machine, number, pid=999_999_999)
+    monkeypatch.setenv(temp.SWEEP_KILLED_ENV, "on")
+
+    swept = temp.sweep(machine.places())
+
+    assert swept.count == 1 and not removed.exists()
+
+
+@pytest.mark.parametrize("setting", [None, "off"], ids=["unset", "off"])
+def test_the_killed_basetemp_sweep_is_off_unless_asked(machine, monkeypatch, setting):
+    candidate = _numbered_basetemp(machine, 0, pid=999_999_999)
+    for number in range(1, 4):
+        _numbered_basetemp(machine, number, pid=999_999_999)
+    if setting is None:
+        monkeypatch.delenv(temp.SWEEP_KILLED_ENV, raising=False)
+    else:
+        monkeypatch.setenv(temp.SWEEP_KILLED_ENV, setting)
+
+    assert temp.sweep(machine.places()).count == 0
+    assert candidate.is_dir()
+
+
+def test_the_killed_basetemp_sweep_keeps_pytests_current_target(machine, monkeypatch,
+                                                                needs_symlinks):
+    removed = _numbered_basetemp(machine, 0, pid=999_999_999)
+    current = _numbered_basetemp(machine, 1, pid=999_999_999)
+    for number in range(2, 5):
+        _numbered_basetemp(machine, number, pid=999_999_999)
+    current.with_name("pytest-current").symlink_to(current.name, target_is_directory=True)
+    monkeypatch.setenv(temp.SWEEP_KILLED_ENV, "on")
+
+    assert temp.sweep(machine.places()).count == 1
+    assert not removed.exists() and current.is_dir()
 
 
 def test_a_sweep_with_no_places_does_nothing_inside_a_test(machine):

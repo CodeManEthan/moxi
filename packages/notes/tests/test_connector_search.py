@@ -7,7 +7,7 @@ from __future__ import annotations
 import os
 
 import pytest
-from connector_kit import API, HOST, call, make_root, token, write
+from connector_kit import API, HOST, call, make_fifo, make_root, token, write
 from moxi import times as moxi_times
 from moxi_dev.testing import time_settings
 
@@ -39,6 +39,45 @@ def hits(tool, words, **args):
 
 def test_words_are_cut_as_memory_cuts_them():
     assert search_mod.cut("Deploy_plan, deploy-PLAN! v2") == ("deploy", "plan", "v2")
+
+
+def test_words_fold_diacritics_as_memory_does(root, tool):
+    assert search_mod.cut("Café CRÈME naïve") == ("cafe", "creme", "naive")
+    write(root, "a.md", "un café crème\n")
+    write(root, "Résumé.md", "nothing here\n")
+    write(root, "b.md", "a cafeteria\n")
+    assert hits(tool, "cafe") == ["a.md"]
+    assert hits(tool, "CAFÉ creme") == ["a.md"]
+    assert hits(tool, "resume") == ["Résumé.md"]
+
+
+def sqlite_words(text):
+    """`text`'s words as memory's tokenizer, without its stemmer, cuts and folds them."""
+    import sqlite3
+
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.execute(f"CREATE VIRTUAL TABLE f USING fts5(x, tokenize = "
+                     f"'{search_mod.TOKENIZER}')")
+    except sqlite3.OperationalError as exc:
+        pytest.skip(f"this SQLite has no FTS5: {exc}")
+    conn.execute("CREATE VIRTUAL TABLE v USING fts5vocab(f, 'instance')")
+    conn.execute("INSERT INTO f (x) VALUES (?)", (text,))
+    return [t for (t,) in conn.execute("SELECT term FROM v ORDER BY offset")]
+
+
+def test_a_text_is_cut_and_folded_as_memory_s_tokenizer_does():
+    chars = [chr(c) for c in (*range(0x20, 0x250), *range(0x370, 0x530),
+                              *range(0x1E00, 0x1F00), *range(0x3040, 0x30A0))
+             if chr(c).isprintable()]
+    text = " ".join(f"a{ch}b {ch}" for ch in chars) + " e\u0301te CAFÉ ﬁn ß Ǆ"
+    assert [w for w in search_mod.fold(text).split(" ") if w] == sqlite_words(text)
+
+
+def test_with_no_fts5_a_character_folds_by_its_decomposition():
+    folds = search_mod.KIT._Folds()
+    folds._fts = False
+    assert "Café, naïve!".translate(folds) == "cafe  naive "
 
 
 def test_a_word_matches_whole_and_case_is_ignored(root, tool):
@@ -95,6 +134,7 @@ def test_no_words_or_more_than_eight_is_refused(root, tool, words):
     assert result.refusal == "bad-words" and logged["refusal"] == "bad-words"
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_the_walk_skips_what_a_read_would_refuse(root, tool, tmp_path):
     for rel in ("a.md", ".git/config", "sub/.env", "node_modules/x.md", "__pycache__/y.md",
                 "x_history", "credentials", "a.pem", "auth.json", "linked.md",
@@ -106,7 +146,7 @@ def test_the_walk_skips_what_a_read_would_refuse(root, tool, tmp_path):
     os.link(root / "linked.md", tmp_path / "second")
     os.symlink(root / "a.md", root / "via-link.md")
     os.symlink(root, root / "loop")
-    os.mkfifo(root / "pipe.md")
+    make_fifo(root / "pipe.md")
     result, _ = call(tool, {"words": "kiwi"})
     assert [h["path"] for h in result.structured["hits"]] == ["a.md"]
     assert result.structured["files_read"] == 1
@@ -115,15 +155,15 @@ def test_the_walk_skips_what_a_read_would_refuse(root, tool, tmp_path):
 def test_a_file_swapped_between_the_walk_and_its_open_is_skipped(root, tool, monkeypatch):
     write(root, "a.md", "kiwi\n")
     write(root, "b.md", "kiwi\n")
-    real = pathrules.walk
+    real = pathrules.KIT.Walk.__iter__
 
-    def swapping(root_dir, *, cap_bytes):
-        for walked in real(root_dir, cap_bytes=cap_bytes):
+    def swapping(walk):
+        for walked in real(walk):
             if walked.rel == "a.md":
                 os.replace(write(root, "c.tmp", "kiwi\n"), root / "a.md")
             yield walked
 
-    monkeypatch.setattr(pathrules, "walk", swapping)
+    monkeypatch.setattr(pathrules.KIT.Walk, "__iter__", swapping)
     assert hits(tool, "kiwi") == ["b.md"]
 
 

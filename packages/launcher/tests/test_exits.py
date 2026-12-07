@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 from types import SimpleNamespace
 
 import pytest
 from moxi import proc
-from moxi_dev.testing import PROC_WAIT_S
+from moxi_dev.testing import PROC_WAIT_S, time_settings
 
 from moxi_launcher import exits, first, fork, job, relaunch, store, target
 
@@ -190,6 +191,49 @@ def test_a_slot_session_exits_through_turns_and_its_pane_ending(conn):
     assert kinds[:3] == ["exit", "exit-result", "pane-ended"] and kinds[-1] == "ended"
 
 
+def test_a_child_sessions_exit_revokes_its_granted_sender(conn, monkeypatch):
+    from moxi_launcher import firing
+
+    launched(conn)
+    conn.execute("UPDATE launches SET child_of = 'parent-sid', child = 'sub' "
+                 "WHERE request_id = 'r1'")
+    conn.commit()
+    revoked = []
+    monkeypatch.setattr(firing, "revoke_grant",
+                        lambda row, turns=None: revoked.append(row.request_id))
+    result = go(conn)
+    assert result.data["outcome"] == "exited" and revoked == ["r1"]
+
+
+def test_a_child_exit_ends_a_session_while_its_turn_runs(conn):
+    conn.execute("UPDATE launches SET child_of = 'parent-sid', child = 'sub' "
+                 "WHERE request_id = 'r1'")
+    conn.commit()
+    session = FakeSession(facts_seq=[facts(turn_open=True)])
+    result = go(conn, session=session, mode="child")
+    assert result.data["outcome"] == "exited"
+    assert session.commands == [("exit", None)]
+    assert session.facts_seq == [facts(turn_open=True)]
+
+
+def test_a_plain_sessions_exit_revokes_nothing(conn, monkeypatch):
+    from moxi_launcher import firing
+
+    launched(conn)
+    revoked = []
+    monkeypatch.setattr(firing, "revoke_grant",
+                        lambda row, turns=None: revoked.append(row.request_id))
+    assert go(conn).data["outcome"] == "exited" and revoked == []
+
+
+def test_a_launch_is_exited_by_its_request_id(conn):
+    session, slots_api = FakeSession(), FakeSlots(ended=True)
+    result = go(conn, "r1", session=session, slots_api=slots_api)
+    assert result.exit_code == 0 and result.data["outcome"] == "exited"
+    [row] = logged(conn)
+    assert row.session_id == SID
+
+
 def test_the_exit_dialog_is_answered_after_two_full_reads(conn):
     slots_api = FakeSlots(ended=False, answer="ended")
     result = go(conn, session=FakeSession(exits=(Result("failed", "not-exited"),)),
@@ -305,27 +349,21 @@ def test_a_person_at_the_pane_holds(conn):
     assert (result.data["outcome"], result.run.word) == ("held", "person")
 
 
-def mark_recall_fork(conn, monkeypatch):
-    stamp = "MOXI_MEMORY_SUBCONSCIOUS_FORK"
-    conn.execute("UPDATE launches SET env_json = ?, fork_of = ? WHERE request_id = 'r1'",
-                 (json.dumps({stamp: "recall-1"}), OTHER))
-    memory = SimpleNamespace(ok=True, api=SimpleNamespace(SUBCONSCIOUS_FORK_ENV=stamp))
-    load = fork.moxi_modules.load
-    monkeypatch.setattr(fork.moxi_modules, "load",
-                        lambda name, *a, **k: memory if name == "memory" else load(
-                            name, *a, **k))
+def mark_callers_child(conn):
+    conn.execute("UPDATE launches SET child = 'chat-recall' WHERE request_id = 'r1'")
+    conn.commit()
 
 
-def test_recent_client_activity_does_not_hold_a_recall_fork(conn, monkeypatch):
-    mark_recall_fork(conn, monkeypatch)
+def test_recent_client_activity_does_not_hold_a_callers_child(conn):
+    mark_callers_child(conn)
     pane = SimpleNamespace(pane_id="%9", pane_in_mode=False,
                            client_activity=time.time() - 5, pane_activity=None)
     result = go(conn, slots_api=FakeSlots(ended=True, pane=pane))
     assert result.data["outcome"] == "exited"
 
 
-def test_an_open_turn_still_holds_a_recall_fork(conn, monkeypatch):
-    mark_recall_fork(conn, monkeypatch)
+def test_an_open_turn_still_holds_a_callers_child(conn):
+    mark_callers_child(conn)
     session = FakeSession(facts_seq=[facts(turn_open=True)])
     result = go(conn, session=session)
     assert (result.data["outcome"], result.run.word) == ("held", "turn")
@@ -443,6 +481,16 @@ def test_a_session_no_launch_holds_is_not_launched_and_logged_nowhere(conn):
     assert logged(conn) == [] and store.runs(conn) == []
 
 
+def test_a_launch_with_no_session_id_is_refused_by_its_request_id(conn):
+    launched(conn, request_id="r2", target_name="headless", session_id=None,
+             claimed=False, harness="codex")
+    with pytest.raises(exits.Refused) as caught:
+        go(conn, "r2")
+    assert caught.value.code == "no-session-id"
+    [row] = [one for one in logged(conn) if one.request_id == "r2"]
+    assert (row.verdict, row.word) == ("refused", "no-session-id")
+
+
 def test_an_unclaimed_launch_is_refused_and_logged_without_a_run(tmp_path):
     conn = store.connect(tmp_path / "launcher.db")
     launched(conn, claimed=False)
@@ -471,6 +519,13 @@ def test_a_harness_that_offers_no_exit_is_refused(conn):
     assert logged(conn)[0].word == "no-exit"
 
 
+def test_an_exit_line_of_a_launch_with_no_session_id_names_the_launch_alone():
+    row = store.ExitRow(1, "2026-01-01T00:00:00Z", None, "r1", "", "exited",
+                        "ended", "its process tree was ended", "3", None)
+    line = exits.exit_line(row)
+    assert " launch r1" in line and "session ," not in line
+
+
 # -- Codex under the host ---------------------------------------------------------------
 
 
@@ -484,7 +539,7 @@ def _host(tmp_path, *, ignores_term=False):
             + ("signal.signal(signal.SIGTERM, signal.SIG_IGN)\n" if ignores_term else "")
             + "print('ready', flush=True)\ntime.sleep(60)\n")
     child = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE)
-    assert child.stdout.readline() == b"ready\n"
+    assert child.stdout.readline().rstrip() == b"ready"
     ident = proc.identity(child.pid)
     conn = store.connect(tmp_path / "launcher.db")
     store.insert(conn, request_id="r1", by="ann", harness="codex", target="slot",
@@ -516,6 +571,8 @@ def test_a_quiet_codex_session_exits_by_its_host_stopping(tmp_path):
         conn.close()
 
 
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="Windows: SIGTERM is TerminateProcess, which no host can ignore")
 def test_a_codex_host_still_running_at_the_bound_is_not_exited(tmp_path):
     child, conn, session = _host(tmp_path, ignores_term=True)
     try:
@@ -737,13 +794,14 @@ def test_background_shells_reads_the_children_of_the_process(tmp_path):
 
 
 def test_the_exit_log_lists_every_verdict_newest_first(conn):
+    time_settings("Asia/Kolkata", "12-hour")
     store.add_exit(conn, request_id="r1", session_id=SID, verdict="refused", word="changed",
                    detail="another endpoint", at="2026-10-01T00:00:00.000000Z")
     store.add_exit(conn, request_id="r1", session_id=SID, verdict="exited", slot="3",
                    at="2026-10-02T00:00:00.000000Z")
     result = exits.exits(conn=conn)
     assert result.exit_code == 0
-    assert result.lines[0].startswith("2026-10-02T00:00:00.000000Z exited session")
+    assert result.lines[0].startswith("2026-10-02 5:30:00 AM exited session")
     assert "refused (changed)" in result.lines[1] and "another endpoint" in result.lines[1]
     assert [e["verdict"] for e in result.data["exits"]] == ["exited", "refused"]
     assert len(exits.exits(conn=conn, limit=1).data["exits"]) == 1

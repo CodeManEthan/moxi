@@ -11,13 +11,16 @@ import subprocess
 import sys
 import textwrap
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 import pytest
 from moxi import exit as codes
 from moxi import proc
 from moxi.paths import Layout
+from moxi_dev.testing import time_settings
 
+import launcher_starts as starts
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
 from moxi_launcher import api, catalog, cli, names, presets, store, targets
@@ -211,7 +214,8 @@ def test_a_launch_is_shown_by_its_name_else_its_identity_else_its_dir_and_start(
         bare = seeded(conn, "c")
     finally:
         conn.close()
-    started = store.parse_time(bare.created_at).astimezone()
+    time_settings("Asia/Kolkata", "24-hour")
+    started = store.parse_time(bare.created_at).astimezone(ZoneInfo("Asia/Kolkata"))
     assert names.shown(named) == "proj-a-1" and names.shown(bound) == "planner"
     assert names.shown(bare) == f"proj-b {started:%H:%M}"
 
@@ -238,9 +242,9 @@ def work(tmp_path) -> Path:
 
 @pytest.fixture
 def no_exec(monkeypatch):
-    """exec stood in for, so a launch in this terminal returns and its row records this
-    process, which runs."""
-    monkeypatch.setattr(targets, "_execve", lambda command, argv, env: None)
+    """The terminal's start stood in for, so a launch in this terminal returns and its row
+    records this process, which runs."""
+    starts.stand_in(monkeypatch, starts.ignored)
     here = os.getcwd()
     yield
     os.chdir(here)

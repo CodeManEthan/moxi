@@ -161,37 +161,39 @@ def _changed(path, tree, repo, configure):
     (tree.root / "work.txt").write_text("changed, not committed\n", encoding="utf-8")
 
 
-@pytest.mark.parametrize("act, number, said, fix", [
-    (_unverified, finish_gates.VERIFIED, "the verification of B1 does not count at",
+@pytest.mark.parametrize("act, expected, said, fix", [
+    (_unverified, {finish_gates.VERIFIED}, "the verification of B1 does not count at",
      f"moxi rounds verdict {ROUND} <your report>"),
-    (_a_finding_open, finish_gates.FINDINGS,
+    (_a_finding_open, {finish_gates.FINDINGS, finish_gates.CHECKED},
      "finding B1.L1: minor, open: a name is unclear",
      f"moxi rounds mark {ROUND} B1.L1 --fixed"),
-    (_asked, finish_gates.QUESTIONS, "holds B1: Is the page right?",
+    (_asked, {finish_gates.QUESTIONS}, "holds B1: Is the page right?",
      f"moxi rounds rule {ROUND} Q"),
-    (_target_moved_onto_the_build, finish_gates.DRIFT,
+    (_target_moved_onto_the_build, {finish_gates.DRIFT},
      "the target moved under B1 since the newest report of verify-build",
      'a re-check with pass = "drift", reading'),
-    (_target_moved_apart, finish_gates.TARGET,
+    (_target_moved_apart, {finish_gates.TARGET},
      "does not hold the target main", "git merge --no-ff main"),
-    (_untracked, finish_gates.WORKTREE, "the worktree of B1 holds a change not committed",
+    (_untracked, {finish_gates.WORKTREE},
+     "the worktree of B1 holds a change not committed",
      "commit or put away"),
-    (_changed, finish_gates.WORKTREE, "the worktree of B1 holds a change not committed",
+    (_changed, {finish_gates.WORKTREE},
+     "the worktree of B1 holds a change not committed",
      "commit or put away"),
-], ids=["verification", "findings", "questions", "drift", "target", "untracked",
+], ids=["verification", "findings-and-check", "questions", "drift", "target", "untracked",
         "tracked-change"])
 def test_each_gate_unmet_alone_is_named_with_the_command_that_meets_it(
-        ready, repo, configure, act, number, said, fix):
+        ready, repo, configure, act, expected, said, fix):
     path, tree = ready
 
     act(path, tree, repo, configure)
 
     found = gates(path)
-    assert set(numbers(found)) == {number}
+    assert set(numbers(found)) == expected
     assert any(said in one.unmet.reason and fix in one.unmet.fix for one in found)
     step = finish_step(path)
     assert step.state == steps.WAITING
-    assert set(step.gates) == {number}
+    assert set(step.gates) == expected
 
 
 @pytest.mark.parametrize("act, number", [
@@ -383,13 +385,13 @@ def test_a_skip_of_the_check_meets_the_check_gate(opened):
     assert gates(path) == ()
 
 
-USER_FLOW = """
+USER_FLOW = f"""
 [flows.gated]
 steps = [
-  { step = "build", by = "builder" },
-  { step = "verify-build", by = "checker" },
-  { step = "staging", does = "command", before = "finish", argv = ["true"] },
-  { step = "finish", by = "builder" },
+  {{ step = "build", by = "builder" }},
+  {{ step = "verify-build", by = "checker" }},
+  {{ step = "staging", does = "command", before = "finish", argv = {json.dumps([sys.executable, "-c", "pass"])} }},
+  {{ step = "finish", by = "builder" }},
 ]
 """
 

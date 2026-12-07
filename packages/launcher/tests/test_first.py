@@ -10,6 +10,7 @@ import os
 import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from moxi import exit as exits
@@ -53,14 +54,18 @@ def conn():
 
 
 def launch(conn, request_id="r-1", *, harness="claude", state="started", brief=BRIEF,
-           handoff=None, argv=None, pid=None, mode=None, by="ada"):
+           handoff=None, handoff_to=None, fork_of=None, argv=None, pid=None, mode=None,
+           by="ada", target="terminal"):
     """A launch row as the launcher leaves it before its first turn."""
     mode = mode or ("interactive" if harness == "claude" else "host")
+    values = {"mode": mode}
+    if handoff_to is not None:
+        values["handoff_to"] = handoff_to
     store.insert(conn, request_id=request_id, by=by, harness=harness,
-                 target="terminal", cwd="/work", values={"mode": mode},
+                 target=target, cwd="/work", values=values,
                  argv=argv or [harness, "--permission-mode", "default"], env={},
                  posture="go", session_id=CLAUDE_ID if harness == "claude" else None,
-                 brief=brief, handoff_path=handoff)
+                 brief=brief, handoff_path=handoff, fork_of=fork_of)
     if state != "spawning":
         for step in ("started", "ready", "sending", "first-sent"):
             store.set_state(conn, request_id, step)
@@ -91,6 +96,15 @@ def outcomes(conn, request_id="r-1"):
 def test_a_brief_alone_starts_with_its_header():
     assert first.text(by="ada", brief=BRIEF) == (
         "Brief from launcher, launched by ada\n\n" + BRIEF)
+
+
+def test_a_hand_off_destination_is_named_with_its_first_line_rule(tmp_path):
+    destination = tmp_path / "queue" / "job" / "1.md"
+    assert first.text(by="ada", brief=BRIEF, handoff_to=destination) == (
+        "Brief from launcher, launched by ada\n\n"
+        f"When you stop before the work is done, write your hand-off to {destination}. "
+        "Its first line is `state: left`, `state: blocked: <why>`, or `state: done`.\n\n"
+        + BRIEF)
 
 
 def test_a_handoff_names_its_path_and_comes_before_the_brief(tmp_path):
@@ -195,6 +209,13 @@ def test_delivered(turns, conn):
     assert [c["timeout"] for c in turns.calls("wait_started")] == [120]
     assert outcomes(conn) == [{"outcome": "started", "ref": "launcher:r-1",
                                "delivery": "d-1", "turn_id": "t-1"}]
+
+
+def test_an_empty_fork_handoff_target_adds_no_instruction(turns, conn):
+    launch(conn, handoff_to="", fork_of="0b1c2d3e-4f50-4617-8899-aabbccddeeff")
+    assert send(conn).outcome == "sent"
+    [given] = turns.calls("deliver")
+    assert given["text"] == "Brief from launcher, launched by ada\n\n" + BRIEF
 
 
 def test_a_relaunch_s_handoff_goes_under_the_relaunch_header(turns, conn, tmp_path):
@@ -416,23 +437,82 @@ def test_no_ready_ends_any_state_before_the_send(turns, conn, state):
     assert row(conn).state == "failed"
 
 
-def test_codex_is_found_by_the_host_s_pid_and_its_thread_id_learned(turns, conn):
+def test_codex_is_found_by_the_host_s_pid_and_its_thread_id_learned(
+        turns, conn, monkeypatch):
+    monkeypatch.setattr(first, "WINDOWS", False)
     turns.script(session_id=THREAD_ID)
     launch(conn, harness="codex", pid=777)
     outcome = send(conn)
     assert outcome.outcome == "sent" and outcome.session_id == THREAD_ID
     [ready] = turns.calls("wait_ready")
-    assert (ready["pid"], ready["session_id"]) == (777, None)
+    assert (ready["harness_pid"], ready["pid"], ready["session_id"]) == (777, None, None)
     assert row(conn).session_id == THREAD_ID
     assert store.session_ids(conn, "r-1") == [(THREAD_ID, "sender")]
     assert store.resolve(conn, THREAD_ID).request_id == "r-1"
 
 
-def test_codex_takes_the_pid_it_is_given(turns, conn):
+def test_codex_takes_the_pid_it_is_given(turns, conn, monkeypatch):
+    monkeypatch.setattr(first, "WINDOWS", False)
     turns.script(session_id=THREAD_ID)
     launch(conn, harness="codex", pid=777)
     send(conn, pid=888)
-    assert turns.calls("wait_ready")[0]["pid"] == 888
+    assert turns.calls("wait_ready")[0]["harness_pid"] == 888
+
+
+def test_codex_waits_for_the_launched_host_not_a_ready_ancestor(conn, monkeypatch):
+    monkeypatch.setattr(first, "WINDOWS", False)
+    launch(conn, harness="codex", pid=777)
+    ancestor = fake.Session("codex", 111, "ancestor")
+    child = fake.Session("codex", 777, THREAD_ID)
+
+    class NestedTurns:
+        def __init__(self):
+            self.looks = []
+
+        def wait_ready(self, *, session_id=None, pid=None, harness_pid=None, timeout_s):
+            if pid is not None:
+                return ancestor
+            assert (session_id, harness_pid, timeout_s) == (None, 777, 1)
+            self.looks.append(None)
+            self.looks.append(child)
+            return child
+
+    turns = NestedTurns()
+    found = first._wait_ready(turns, row(conn), None, 1)
+    assert found is child
+    assert turns.looks == [None, child]
+
+
+def test_a_windows_terminal_waits_for_the_host_below_its_launcher(conn, monkeypatch):
+    monkeypatch.setattr(first, "WINDOWS", True)
+    launch(conn, harness="codex", pid=777)
+    child = fake.Session("codex", 999, THREAD_ID)
+
+    class NestedTurns:
+        def wait_ready(self, *, session_id=None, pid=None, harness_pid=None,
+                       descendant_of_pid=None, timeout_s):
+            assert (session_id, pid, harness_pid, descendant_of_pid, timeout_s) == (
+                None, None, None, 777, 1)
+            return child
+
+    assert first._wait_ready(NestedTurns(), row(conn), None, 1) is child
+
+
+def test_a_windows_headless_host_is_found_below_its_console_script(conn, monkeypatch):
+    """On Windows a headless launch's row holds the pid of the host's console-script
+    `.exe`, which starts the Python process the host names itself by."""
+    monkeypatch.setattr(first, "WINDOWS", True)
+    launch(conn, harness="codex", pid=777, target="headless")
+    child = fake.Session("codex", 999, THREAD_ID)
+
+    class NestedTurns:
+        def wait_ready(self, *, session_id=None, pid=None, harness_pid=None,
+                       descendant_of_pid=None, timeout_s):
+            assert (session_id, pid, harness_pid, descendant_of_pid, timeout_s) == (
+                None, None, None, 777, 1)
+            return child
+
+    assert first._wait_ready(NestedTurns(), row(conn), None, 1) is child
 
 
 def test_codex_with_no_pid_is_not_ready(turns, conn):
@@ -650,11 +730,14 @@ def test_the_detached_deliverer_sends_writes_the_row_and_logs(turns, conn, monke
     assert isinstance(child, int) and child != os.getpid()
     wait_for(lambda: row(conn).state == "first-sent", timeout=30)
     [given] = turns.calls("deliver")
-    assert given["pid"] == child
+    # The deliverer itself, or on Windows the interpreter a venv's python.exe starts as its
+    # child.
+    assert child in (given["pid"], given["ppid"]) and given["pid"] != os.getpid()
     assert given["ref"] == "launcher:r-1"
     log_path = first.run_log("r-1")
     wait_for(lambda: log_path.exists() and "delivered" in log_path.read_text(), timeout=30)
-    assert oct(log_path.stat().st_mode & 0o777) == oct(0o600)
+    if os.name == "posix":
+        assert oct(log_path.stat().st_mode & 0o777) == oct(0o600)
 
 
 def test_the_detached_deliverer_takes_the_launcher_s_own_pid(monkeypatch):
@@ -664,3 +747,150 @@ def test_the_detached_deliverer_takes_the_launcher_s_own_pid(monkeypatch):
     assert first.start_deliverer("r-1") == 99
     assert seen["argv"][-2:] == ["--pid", str(os.getpid())]
     assert seen["detached"] is True and seen["output"] == first.run_log("r-1")
+
+
+# -- a headless session that ends with its first turn -------------------------------------
+
+
+def headless_host(conn, request_id="r-h"):
+    """A headless Codex launch under turns' host with no window, its pid a live child."""
+    import subprocess
+
+    from moxi import proc
+
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    store.insert(conn, request_id=request_id, by="ada", harness="codex",
+                 target="headless", cwd="/work", values={"mode": "host"},
+                 argv=["moxi-turns-codex-host", "--cwd", "/work", "--no-window"], env={},
+                 posture="go", session_id=None, brief=BRIEF)
+    ident = proc.identity(child.pid)
+    store.set_facts(conn, request_id, pid=child.pid, pid_started=ident.started)
+    return request_id, child
+
+
+class EndingTurns:
+    """turns' `wait_ref`, answering the first turn's end at once."""
+
+    def __init__(self, value):
+        self.value, self.asked = value, []
+
+    def wait_ref(self, ref, *, session_id, until="ended", timeout_s=None):
+        self.asked.append((ref, session_id, until))
+        return self.value
+
+
+def test_only_a_windowless_host_launch_ends_with_its_first_turn(conn):
+    rid, child = headless_host(conn)
+    try:
+        assert first.ends_with_its_turn(row(conn, rid))
+        launch(conn, "r-t", harness="codex")
+        assert not first.ends_with_its_turn(row(conn, "r-t"))
+        store.insert(conn, request_id="r-w", by="ada", harness="codex", target="headless",
+                     cwd="/work", values={"mode": "host"},
+                     argv=["moxi", "comms", "codex", "--name", "n", "--headless",
+                           "--brief", "b"], env={}, posture="go", brief=BRIEF)
+        assert not first.ends_with_its_turn(row(conn, "r-w"))
+    finally:
+        child.kill()
+        child.wait()
+
+
+@pytest.mark.parametrize("ended, completed", [("answer", True), ("error", False)])
+def test_the_first_turns_end_is_recorded_and_the_session_ended(conn, ended, completed):
+    from moxi_launcher import brief
+
+    rid, child = headless_host(conn)
+    turns = EndingTurns(SimpleNamespace(KIND="ended", outcome=ended,
+                                        error=None if completed else "boom"))
+    sent = first.Outcome(rid, "sent", "first-sent", session_id=THREAD_ID)
+    said = first.finish_turn(conn, row(conn, rid), sent, turns=turns)
+    assert child.wait(timeout=30) is not None
+    assert turns.asked == [(first.ref(rid), THREAD_ID, "ended")]
+    assert f"ended ({ended})" in said
+    result = brief.read(rid)
+    assert result is not None and result.completed is completed
+    assert result.brief_completed is completed
+
+
+class DroppingTurns(EndingTurns):
+    """turns' `wait_ref` raising `TimeoutError` at once, as it does when it can't hold the
+    wait open, `drops` times, then answering."""
+
+    def __init__(self, value, drops, then=None):
+        super().__init__(value)
+        self.drops, self.then = drops, then
+
+    def wait_ref(self, ref, *, session_id, until="ended", timeout_s=None):
+        if self.drops:
+            self.drops -= 1
+            self.asked.append((ref, session_id, until))
+            if not self.drops and self.then is not None:
+                self.then()
+            raise TimeoutError("the wait was not held open")
+        return super().wait_ref(ref, session_id=session_id, until=until)
+
+
+def test_a_wait_turns_cant_hold_open_is_waited_out_while_the_host_lives(conn,
+                                                                         monkeypatch):
+    from moxi_launcher import brief
+
+    monkeypatch.setattr(first, "TURN_END_RETRY_S", 0)
+    rid, child = headless_host(conn)
+    try:
+        turns = DroppingTurns(SimpleNamespace(KIND="ended", outcome="answer", error=None),
+                              drops=2)
+        sent = first.Outcome(rid, "sent", "first-sent", session_id=THREAD_ID)
+        said = first.finish_turn(conn, row(conn, rid), sent, turns=turns)
+        assert child.wait(timeout=30) is not None
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+    assert len(turns.asked) == 3 and "ended (answer)" in said
+    assert brief.read(rid).brief_completed is True
+
+
+def test_a_wait_turns_cant_hold_open_once_the_host_is_gone_ends_unread(conn, monkeypatch):
+    from moxi_launcher import brief
+
+    monkeypatch.setattr(first, "TURN_END_RETRY_S", 0)
+    rid, child = headless_host(conn)
+
+    def gone():
+        child.kill()
+        child.wait()
+
+    turns = DroppingTurns(None, drops=1, then=gone)
+    sent = first.Outcome(rid, "sent", "first-sent", session_id=THREAD_ID)
+    said = first.finish_turn(conn, row(conn, rid), sent, turns=turns)
+    assert len(turns.asked) == 1 and "TimeoutError" in said
+    assert brief.read(rid) is None
+
+
+def test_the_deliverer_finishes_a_windowless_host_s_first_turn(turns, conn, monkeypatch):
+    monkeypatch.setattr(first, "WINDOWS", False)
+    turns.script(session_id=THREAD_ID)
+    rid, child = headless_host(conn)
+    finished = []
+    monkeypatch.setattr(first, "finish_turn", lambda conn, row, outcome, *, turns=None: (
+        finished.append((row.request_id, outcome.outcome)) or "finished"))
+    out = io.StringIO()
+    try:
+        assert first.deliver(rid, pid=child.pid, out=out) == exits.OK
+    finally:
+        child.kill()
+        child.wait()
+    assert finished == [(rid, "sent")]
+    assert out.getvalue().splitlines()[-1] == f"launch {rid}: finished"
+
+
+def test_a_first_turn_not_sent_ends_the_session_with_nothing_recorded(conn):
+    from moxi_launcher import brief
+
+    rid, child = headless_host(conn)
+    turns = EndingTurns(None)
+    failed = first.Outcome(rid, "no-ready", "failed", first.NO_READY)
+    said = first.finish_turn(conn, row(conn, rid), failed, turns=turns)
+    assert child.wait(timeout=30) is not None
+    assert turns.asked == [] and "not sent" in said
+    assert brief.read(rid) is None

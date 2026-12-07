@@ -52,21 +52,21 @@ def count(conn, table):
 # -- schema ------------------------------------------------------------------------------
 
 
-def test_a_new_store_is_version_seven_in_wal_and_private(tmp_path):
+def test_a_new_store_is_version_ten_in_wal_and_private(tmp_path):
     db = tmp_path / "state" / "launcher.db"
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
         tables = {name for (name,) in conn.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table'")}
         assert tables == {"launches", "session_ids", "events", "picks", "runs", "run_events",
                           "pending_compacts", "warm_holds", "exits", "park_entries",
-                          "declarations", "queue_jobs", "queue_events",
-                          "sqlite_sequence"}
+                          "declarations", "queue_jobs", "queue_events", "queue_bases",
+                          "queue_base_demand", "sqlite_sequence"}
         indexes = {name for (name,) in conn.execute(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL")}
-        assert len(indexes) == 25
+        assert len(indexes) == 27
     finally:
         conn.close()
     if os.name == "posix":
@@ -76,8 +76,8 @@ def test_a_new_store_is_version_seven_in_wal_and_private(tmp_path):
 def test_the_launches_columns_are_the_ones_part_two_reads(conn):
     columns = [row[1] for row in conn.execute("PRAGMA table_info(launches)")]
     assert columns == list(store.COLUMNS)
-    assert columns[0] == "request_id" and columns[-3:] == ["base_env_json", "fork_of",
-                                                         "declaration"]
+    assert columns[0] == "request_id" and columns[-6:] == [
+        "base_env_json", "fork_of", "declaration", "child_of", "child", "lifetime"]
 
 
 def test_opening_again_runs_no_step(tmp_path):
@@ -85,7 +85,7 @@ def test_opening_again_runs_no_step(tmp_path):
     store.connect(db).close()
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
     finally:
         conn.close()
 
@@ -563,7 +563,7 @@ def test_log_json_expands_the_json_columns_and_marks_stale_rows(tmp_path):
     assert rows[0]["values_json"] == {"sandbox": "workspace-write"}
     assert rows[0]["argv_json"] == ["moxi-turns-codex-host", "--cwd", "/work"]
     assert rows[0]["env_json"] == {"MOXI_LAUNCHER_REQUEST": "fresh"}
-    assert set(rows[0]) == set(store.COLUMNS) | {"stale"}
+    assert set(rows[0]) == set(store.COLUMNS) | {"stale", "end"}
     assert all("\n" not in line for line in lines)
 
 

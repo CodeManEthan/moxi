@@ -38,12 +38,17 @@ import type { FormChange, FormValue } from "/m/ui/client.js";
 
 import type { Refusal } from "./feed.ts";
 import { refusalNote } from "./fill-model.ts";
-import { changedValue, isDanger, PANEL_GROUPS, rowLabel, summaryWords } from "./options-model.ts";
-import type { PanelField, Word } from "./options-model.ts";
+import { childLeaveOutFlag } from "./fill-model.ts";
+import {
+  changedValue, childForm, DEFAULT_START, isDanger, isNotYet, PANEL_GROUPS, REPORT_PREFIX, rowLabel, summaryWords,
+} from "./options-model.ts";
+import type { ChildFormKind, PanelField, Word } from "./options-model.ts";
 import {
   filledFields, GROUPS, isListField, leaveOutChoice, parsePresets, refusalOf, same, shownValue, sourceNote,
 } from "./panel.ts";
-import type { Choice, Form, FormRow, Preset, PresetValue } from "./panel.ts";
+import type {
+  ChildAttachment, ChildFields, ChildKeys, ChildSummary, Choice, Form, FormRow, Preset, PresetValue,
+} from "./panel.ts";
 import type { Kind } from "./preset-model.ts";
 import type { AgentNameEntry } from "./prompt-model.ts";
 
@@ -173,6 +178,12 @@ export interface Sheet {
   startFrom: string;
   /** Remove has been pressed once and is waiting for the press that does it. */
   asking: boolean;
+  /** Attachments added or edited here, each as its complete table of override rows. */
+  attach: Record<string, Record<string, FormValue>>;
+  /** Attachments of the preset to take out. */
+  detach: readonly string[];
+  /** Attachments whose overrides are drawn open. */
+  childOpen: readonly string[];
 }
 
 /** One row as the sheet draws it. */
@@ -231,7 +242,7 @@ export function openSheet(preset: Preset): Sheet {
     kind, named: preset.name, name: preset.name, fields: [], form: null, base: null, held: preset,
     edited: {}, cleared: [], replacing: [], query: "", opened: [PRESET_GROUP.toLowerCase()],
     refusal: null, differ: [], problems: [], saving: false, creating: false, startFrom: "",
-    asking: false,
+    asking: false, attach: {}, detach: [], childOpen: [],
   };
 }
 
@@ -242,7 +253,7 @@ export function openNew(kind: Kind): Sheet {
     held: { kind, name: "", harness: null, values: [] },
     edited: {}, cleared: [], replacing: [], query: "", opened: [PRESET_GROUP.toLowerCase()],
     refusal: null, differ: [], problems: [], saving: false, creating: true, startFrom: "",
-    asking: false,
+    asking: false, attach: {}, detach: [], childOpen: [],
   };
 }
 
@@ -258,7 +269,7 @@ export function setStart(sheet: Sheet, preset: Preset | null): Sheet {
     startFrom: same === null ? "" : `${same.kind}.${same.name}`,
     held: same ?? { kind: sheet.kind, name: "", harness: null, values: [] },
     fields: [], form: null, base: null, edited: {}, cleared: [], replacing: [],
-    refusal: null, differ: [], problems: [], saving: false,
+    refusal: null, differ: [], problems: [], saving: false, attach: {}, detach: [], childOpen: [],
   };
 }
 
@@ -305,6 +316,12 @@ function heldRow(preset: Preset, name: string): PresetValue | undefined {
 
 function heldHas(sheet: Sheet, name: string): boolean {
   return heldRow(sheet.held, name) !== undefined;
+}
+
+/** Whether the preset holds row `name` spelled as no value and no items. */
+function heldEmpty(sheet: Sheet, name: string): boolean {
+  const held = heldRow(sheet.held, name);
+  return held !== undefined && held.value === null && (held.items === null || held.items.length === 0);
 }
 
 function formRow(form: Form | null, name: string): FormRow | undefined {
@@ -670,7 +687,7 @@ export function adoptForms(sheet: Sheet, fields: readonly PanelField[], form: Fo
  * which groups are open stay. */
 export function reopenSheet(sheet: Sheet, preset: Preset): Sheet {
   const fresh = openSheet(preset);
-  return { ...fresh, query: sheet.query, opened: sheet.opened };
+  return { ...fresh, query: sheet.query, opened: sheet.opened, childOpen: sheet.childOpen };
 }
 
 /** The first press of Remove: the sheet asks, and the next press is the one that does it.
@@ -725,9 +742,10 @@ function wasOf(preset: Preset): { was: Record<string, string | string[]>; was_ro
  * holds only rows the user set: rows copied from Start from stay out, so their bytes,
  * an inline text among them, are copied. `start_from` names that preset when there is
  * one. A withheld text the user neither replaced nor cleared is absent. A row the user
- * cleared, or emptied, is named in `cleared` and not sent empty.
+ * cleared, or emptied, is named in `cleared` and not sent empty; an empty list the preset
+ * holds that the user left alone is neither sent nor cleared, so the file keeps it.
  */
-export function presetSave(sheet: Sheet): Record<string, unknown> | null {
+export function presetSave(sheet: Sheet, child: ChildFields | null = null): Record<string, unknown> | null {
   if (!canSave(sheet)) return null;
   const values: Record<string, string | string[]> = {};
   const cleared = new Set<string>();
@@ -747,6 +765,10 @@ export function presetSave(sheet: Sheet): Record<string, unknown> | null {
     const current = field === undefined ? fieldValue(sheet, textField(name, name)) : fieldValue(sheet, field);
     const sent = sendValue(field, current);
     if (sent === null) {
+      // An empty list the file holds (spelled with no value and no items) that the user
+      // left alone stays as it is: the save keeps every row it is not given, and
+      // `skills = []` is a value of its own.
+      if (!touched && field !== undefined && isListField(field) && heldEmpty(sheet, name)) return;
       if (held && (touched || (!creating && sheetSource(sheet, name) === "preset"))) cleared.add(name);
       return;
     }
@@ -764,6 +786,7 @@ export function presetSave(sheet: Sheet): Record<string, unknown> | null {
   }
   const name = sheet.name.trim();
   const body: Record<string, unknown> = { kind: sheet.kind, name, values, cleared: [...cleared] };
+  Object.assign(body, attachmentSave(sheet, child));
   if (creating) {
     if (sheet.startFrom !== "") body.start_from = sheet.startFrom;
     return body;
@@ -848,4 +871,558 @@ export function sheetTitle(sheet: Sheet): string {
 /** The line under the title. */
 export function sheetSub(sheet: Sheet): string {
   return sheet.kind === "seat" ? "a named agent, with its project" : "where to work, by project";
+}
+
+// --- child presets -------------------------------------------------------------------------
+//
+// A child preset opens in the same side sheet. The Child presets palette lists every child
+// a launch can name, with where it comes from as `/api/presets` says it, never guessed from
+// its name. The user's own table opens to edit, and Remove takes it out; where it hides a
+// shipped child of the same name, removing it shows the shipped one again. A shipped child
+// offers Copy and Edit: Copy asks for a new name and starts from the seed `/api/presets`
+// gives for it (`from` the shipped child, or a snapshot of a derived one), and Edit saves
+// the user's own table under the shipped name from its snapshot seed, which then hides the
+// shipped one whole. The form is the generated child fields for the start mode the table
+// resolves to. A save sends the typed table to `/api/child-preset`; an existing user table
+// sends its rows as read as `was`, and a table that changed on disk is `preset-changed`.
+// A save the checker refuses shows each problem in its own words.
+//
+// A seat or project sheet lists the children it starts: the ones `[defaults]` attaches,
+// marked inherited, then the preset's own. Attach child picks any child; a local row can be
+// detached or opened for overrides; an inherited row can be overridden by a local row of
+// the same name, and taken out of one launch with `--leave-out child.NAME`, but not
+// removed here. The preset's save carries its attachments in the same locked edit, so its
+// identity and a reporting child are saved together. A child that reports to its parent
+// through comms needs the parent's comms identity: the seat's Identity row is drawn again
+// beside it, the same value, and with none the row says the launch will refuse.
+
+/** The palette's title and the words of its acts. */
+export const CHILD_PALETTE = "Child presets";
+export const COPY = "Copy";
+export const NEW_CHILD = "New child preset";
+export const SAVE_CHILD = "Save child preset";
+export const CREATE_CHILD = "Create child preset";
+export const REMOVE_CHILD_ASK = "Remove this child preset?";
+/** What a user row says when it hides a shipped child of the same name. */
+export const SHADOWS = "replaces the shipped";
+/** What the attachment section is titled, and its act. */
+export const CHILDREN_GROUP = "Children";
+export const ATTACH = "Attach child";
+export const DETACH = "Detach";
+export const OVERRIDE = "Override here";
+export const OVERRIDES = "Overrides";
+/** How a row from `[defaults]` reads, and a local one over it. */
+export const INHERITED = "from your defaults";
+export const OVERRIDES_INHERITED = "over your defaults";
+/** The identity callout, and what it says with no identity. */
+export const NEEDS_IDENTITY = "reports to its parent through comms, so the parent needs a comms identity";
+export const LAUNCH_REFUSES = "launch will refuse";
+/** A project or defaults row's word for an identity the parent has now. */
+export const IDENTITY_SET = "identity set";
+
+/** The values a child row takes in a save: a child key's or a report key's own type, a
+ * catalog row's text, which the page server reads as that row's type. */
+export type ChildSent = string | number | boolean | string[];
+export type ChildTable = Record<string, ChildSent | Record<string, ChildSent>>;
+
+/** How a child sheet opened: a new table, the user's own, a copy of a shipped one under a
+ * new name, or the user's own table under a shipped name. */
+export type ChildMode = "new" | "own" | "copy" | "edit";
+
+/** The side sheet, open on one child preset. */
+export interface ChildSheet {
+  mode: ChildMode;
+  /** The child the sheet opened on; "" for a new one. */
+  source: string;
+  /** The table's name on disk, or "" while it has none. */
+  named: string;
+  /** The name in the Name field. */
+  name: string;
+  /** Where the child the sheet opened on came from; "" for a new one. */
+  origin: string;
+  /** The shipped origin the user's table hides, if any. */
+  shadows: string | null;
+  /** The rows the table starts with: its own as read, or the seed it is made from. */
+  seed: PresetValue[];
+  /** The user's table as read, sent as `was`; null while the save creates one. */
+  held: PresetValue[] | null;
+  edited: Record<string, FormValue>;
+  cleared: readonly string[];
+  refusal: Refusal | null;
+  differ: readonly string[];
+  problems: readonly SheetProblem[];
+  saving: boolean;
+  asking: boolean;
+}
+
+function rowsOf(values: readonly PresetValue[]): Record<string, FormValue> {
+  return Object.fromEntries(values.map((row) => [row.name, row.items !== null ? [...row.items] : row.value]));
+}
+
+function isSet(value: FormValue | undefined): boolean {
+  if (value === undefined || value === null) return false;
+  if (Array.isArray(value)) return value.length > 0;
+  return value !== "";
+}
+
+/** A sheet on `summary`: the user's own table, or a shipped one under Copy or Edit. */
+export function openChild(summary: ChildSummary, mode: "copy" | "edit" | null = null): ChildSheet {
+  const base: ChildSheet = {
+    mode: "own", source: summary.name, named: summary.name, name: summary.name, origin: summary.origin, shadows: summary.shadows,
+    seed: summary.values, held: summary.values, edited: {}, cleared: [], refusal: null, differ: [], problems: [],
+    saving: false, asking: false,
+  };
+  if (summary.user) return base;
+  if (mode === "copy") return { ...base, mode, named: "", name: "", seed: summary.copy, held: null };
+  return { ...base, mode: "edit", seed: summary.edit, held: null };
+}
+
+/** A sheet for a new child preset with no row set. */
+export function openNewChild(): ChildSheet {
+  return {
+    mode: "new", source: "", named: "", name: "", origin: "", shadows: null, seed: [], held: null, edited: {}, cleared: [],
+    refusal: null, differ: [], problems: [], saving: false, asking: false,
+  };
+}
+
+/** Whether the save makes a table rather than editing the user's own. */
+export function childCreating(sheet: ChildSheet): boolean {
+  return sheet.held === null;
+}
+
+/** The table's rows now: the seed, less what was cleared, with the edits over it. */
+export function childRows(sheet: ChildSheet): Record<string, FormValue> {
+  const rows = rowsOf(sheet.seed);
+  for (const name of sheet.cleared) delete rows[name];
+  for (const [name, value] of Object.entries(sheet.edited)) {
+    if (isSet(value)) rows[name] = value;
+    else delete rows[name];
+  }
+  return rows;
+}
+
+/** The child `from` names now, else null. */
+export function childFrom(sheet: ChildSheet): string | null {
+  const from = childRows(sheet).from;
+  return typeof from === "string" && from !== "" ? from : null;
+}
+
+/** The rows the table's base gives: the saved rows of the child its `from` names. */
+export function childBase(sheet: ChildSheet, summaries: readonly ChildSummary[]): Record<string, FormValue> {
+  const from = childFrom(sheet);
+  const base = from === null ? undefined : summaries.find((item) => item.name === from);
+  return base === undefined ? {} : rowsOf(base.values);
+}
+
+function defaultOf(fields: readonly PanelField[], name: string): string | null {
+  const found = fields.find((field) => field.name === name);
+  return typeof found?.default === "string" && found.default !== "" ? found.default : null;
+}
+
+/** The start mode the table resolves to: its own, else its base's, else the spec's. */
+export function childStart(sheet: ChildSheet, summaries: readonly ChildSummary[], child: ChildFields): string {
+  const own = childRows(sheet).start ?? childBase(sheet, summaries).start;
+  return typeof own === "string" && own !== "" ? own : defaultOf(child.definition, "start") ?? DEFAULT_START;
+}
+
+/** The fields the child sheet draws, for the start mode the table resolves to. */
+export function childSheetFields(sheet: ChildSheet, summaries: readonly ChildSummary[], child: ChildFields): PanelField[] {
+  return childForm(child, "definition", childStart(sheet, summaries, child));
+}
+
+/** Where a row of the child sheet gets its value: the table, its base, or the spec. */
+export type ChildSource = "table" | "base" | "default";
+
+/** One row of the child sheet as it is drawn. */
+export interface ChildLine {
+  name: string;
+  label: string;
+  field: PanelField;
+  /** The value the table sets, else what its base or the spec gives. */
+  value: FormValue;
+  source: ChildSource;
+  /** The words under the row: `from <base>`, `default`, or none for the table's own. */
+  sourceText: string | null;
+  /** The row offers Clear. */
+  clear: boolean;
+  /** The value is one this launcher can't run yet. */
+  notYet: boolean;
+}
+
+/** Each row the child sheet draws, in the form's order. */
+export function childLines(sheet: ChildSheet, summaries: readonly ChildSummary[], child: ChildFields): ChildLine[] {
+  const rows = childRows(sheet);
+  const base = childBase(sheet, summaries);
+  const from = childFrom(sheet);
+  return childSheetFields(sheet, summaries, child).map((field) => {
+    const name = field.name;
+    const own = rows[name];
+    const fromBase = name !== "from" ? base[name] : undefined;
+    const source: ChildSource = isSet(own) ? "table" : isSet(fromBase) ? "base" : "default";
+    const value: FormValue = source === "table" ? own ?? null : source === "base" ? fromBase ?? null : shownValue(field);
+    return {
+      name, label: rowLabel(field), field, value, source,
+      sourceText: source === "base" ? `from ${from}` : null,
+      clear: source === "table", notYet: isNotYet(field, value),
+    };
+  });
+}
+
+/** The child sheet after one change of a row. A list changes from what the row shows,
+ * `shown`, while the table sets none of it. A value put back to the one the table holds is
+ * untouched. */
+export function editChild(sheet: ChildSheet, field: PanelField, change: FormChange, shown: FormValue = null): ChildSheet {
+  const now = Object.hasOwn(sheet.edited, field.name) ? sheet.edited[field.name]
+    : sheet.cleared.includes(field.name) ? shown : rowsOf(sheet.seed)[field.name] ?? shown;
+  const next = changedValue(field, now, change);
+  const edited = { ...sheet.edited };
+  const held = rowsOf(sheet.seed)[field.name];
+  if (held !== undefined && same(next, held) && !sheet.cleared.includes(field.name)) delete edited[field.name];
+  else edited[field.name] = next;
+  return { ...sheet, edited, cleared: sheet.cleared.filter((name) => name !== field.name), ...dropChildRefusal() };
+}
+
+/** The child sheet with an enum row set to `value`, "" leaving it unset. */
+export function pickChild(sheet: ChildSheet, field: PanelField, value: string): ChildSheet {
+  if (value === "") return clearChild(sheet, field.name);
+  return editChild(sheet, field, { name: field.name, value } as FormChange);
+}
+
+/** Takes `name` out of the table: the row then shows what the base or the spec gives. */
+export function clearChild(sheet: ChildSheet, name: string): ChildSheet {
+  const edited = { ...sheet.edited };
+  delete edited[name];
+  const seeded = sheet.seed.some((row) => row.name === name);
+  const cleared = seeded && !sheet.cleared.includes(name) ? [...sheet.cleared, name] : sheet.cleared;
+  return { ...sheet, edited, cleared, ...dropChildRefusal() };
+}
+
+/** The Name field takes `name`. */
+export function editChildName(sheet: ChildSheet, name: string): ChildSheet {
+  return { ...sheet, name, ...dropChildRefusal() };
+}
+
+function dropChildRefusal(): Pick<ChildSheet, "refusal" | "differ" | "problems" | "asking"> {
+  return { refusal: null, differ: [], problems: [], asking: false };
+}
+
+function childKeyField(child: ChildKeys, name: string): PanelField | undefined {
+  if (name.startsWith(REPORT_PREFIX)) {
+    return child.report.find((field) => field.name === name.slice(REPORT_PREFIX.length));
+  }
+  return child.definition.find((field) => field.name === name);
+}
+
+/** One row as a save types it: a child or report key by its spec's type, a catalog row as
+ * its text or items; null for a row that sets nothing. A number the user typed that is not
+ * one is sent as typed, so the page server's refusal names it. */
+function typedRow(spec: PanelField | undefined, value: FormValue): ChildSent | null {
+  if (!isSet(value)) return null;
+  if (Array.isArray(value)) return [...value];
+  const said = String(value);
+  if (spec?.type === "int") return /^-?\d+$/.test(said.trim()) ? Number(said.trim()) : said;
+  if (spec?.type === "bool") return said === "true";
+  return said;
+}
+
+/** `rows` as the structured table `/api/child-preset` and an attachment save take: child and
+ * report keys typed by their specs, report keys in a nested `report` table. */
+export function childTable(child: ChildKeys, rows: Readonly<Record<string, FormValue>>): ChildTable {
+  const out: ChildTable = {};
+  const report: Record<string, ChildSent> = {};
+  for (const [name, value] of Object.entries(rows)) {
+    const typed = typedRow(childKeyField(child, name), value);
+    if (typed === null) continue;
+    if (name.startsWith(REPORT_PREFIX)) report[name.slice(REPORT_PREFIX.length)] = typed;
+    else out[name] = typed;
+  }
+  if (Object.keys(report).length > 0) out.report = report;
+  return out;
+}
+
+/** Whether Save can be pressed: a name, no save in flight, and no row at a value this
+ * launcher can't run yet. */
+export function canSaveChild(sheet: ChildSheet, summaries: readonly ChildSummary[], child: ChildFields): boolean {
+  if (sheet.saving || sheet.name.trim() === "") return false;
+  return !childLines(sheet, summaries, child).some((line) => line.notYet && line.source === "table");
+}
+
+/**
+ * The body of `POST /api/child-preset`, or null when Save can't be pressed. Creating sends
+ * every row the table holds and no `was`, so a name already taken is refused. The user's
+ * own table sends the rows set here, the rows cleared, and its rows as read as `was`.
+ */
+export function childSave(sheet: ChildSheet, summaries: readonly ChildSummary[], child: ChildFields): Record<string, unknown> | null {
+  if (!canSaveChild(sheet, summaries, child)) return null;
+  const name = sheet.name.trim();
+  if (sheet.held === null) return { name, values: childTable(child, childRows(sheet)), cleared: [] };
+  const edited = Object.fromEntries(Object.entries(sheet.edited).filter(([, value]) => isSet(value)));
+  const emptied = Object.entries(sheet.edited).filter(([, value]) => !isSet(value)).map(([row]) => row);
+  const held = new Set(sheet.held.map((row) => row.name));
+  const cleared = [...new Set([...sheet.cleared, ...emptied])].filter((row) => held.has(row));
+  return { name, values: childTable(child, edited), cleared, was: childTable(child, rowsOf(sheet.held)) };
+}
+
+/** The body of `POST /api/child-preset-remove` for the user's own table; null otherwise.
+ * `keys` are the catalog's child keys, which type the table as read whatever harness a
+ * launch takes. */
+export function childRemove(sheet: ChildSheet, keys: ChildKeys): Record<string, unknown> | null {
+  if (sheet.held === null) return null;
+  return { name: sheet.named, was: childTable(keys, rowsOf(sheet.held)) };
+}
+
+/** The child sheet after a save's or a removal's answer; null when it was taken and the
+ * sheet closes. */
+export function applyChildAnswer(sheet: ChildSheet, saved: Saved): ChildSheet | null {
+  if (saved.refused === null) return null;
+  const changed = saved.refused.code === CHANGED_CODE;
+  return { ...sheet, saving: false, asking: false, refusal: saved.refused, differ: changed ? saved.rows : [],
+           problems: saved.problems };
+}
+
+/** What the child sheet says at its top: the refusal, then each problem the check met, each
+ * in the words the page server gave. */
+export function childProblemLines(sheet: ChildSheet): string[] {
+  const lines: string[] = [];
+  if (sheet.refusal !== null) lines.push(refusalNote(sheet.refusal));
+  for (const problem of sheet.problems) {
+    const line = refusalNote(problem);
+    if (!lines.includes(line)) lines.push(line);
+  }
+  return lines;
+}
+
+/** The child sheet's title. */
+export function childTitle(sheet: ChildSheet): string {
+  if (sheet.mode === "new") return NEW_CHILD;
+  if (sheet.mode === "copy") return `Copy of child preset ${sheet.source}`;
+  return `Child preset ${sheet.name.trim() || sheet.named}`;
+}
+
+/** The line under the child sheet's title: where the table comes from and what it does. */
+export function childSub(sheet: ChildSheet): string {
+  if (sheet.mode === "copy") return "a new child preset of your own, with its own name";
+  if (sheet.mode === "edit") return `your own table under this name replaces the one ${sheet.origin} ships`;
+  if (sheet.shadows !== null) return `your own table, which replaces the one ${sheet.shadows} ships`;
+  return sheet.mode === "new" ? "a child a seat or project can start" : "your own child preset";
+}
+
+// --- the children a seat or project starts --------------------------------------------------
+
+/** One row of the attachment section. */
+export interface AttachmentRow {
+  name: string;
+  /** `defaults` for a row `[defaults]` attaches, `local` for the preset's own. */
+  layer: "defaults" | "local";
+  /** The override rows the attachment sets now. */
+  values: Record<string, FormValue>;
+  /** A local row over a `[defaults]` row of the same name, or a defaults row such a local
+   * row overrides. */
+  overridden: boolean;
+  /** Where the child comes from, as `/api/presets` lists it; "" when it lists no such child. */
+  origin: string;
+  /** The resolved child reports to its parent through comms. */
+  needsIdentity: boolean;
+  /** The one-shot escape hatch, as the command line spells it. */
+  leaveOut: string;
+  /** The row's overrides are drawn open. */
+  open: boolean;
+}
+
+function heldAttachments(sheet: Sheet): ChildAttachment[] {
+  return sheet.held.children ?? [];
+}
+
+/** The local attachments now: the preset's own less those detached, then those added. */
+function localTables(sheet: Sheet): Map<string, Record<string, FormValue>> {
+  const out = new Map<string, Record<string, FormValue>>();
+  for (const row of heldAttachments(sheet)) {
+    if (sheet.detach.includes(row.name)) continue;
+    out.set(row.name, sheet.attach[row.name] ?? rowsOf(row.values));
+  }
+  for (const [name, values] of Object.entries(sheet.attach)) {
+    if (!out.has(name)) out.set(name, values);
+  }
+  return out;
+}
+
+/**
+ * Whether child `name` reports to its parent through comms once resolved: its saved rows
+ * over the rows of the child its `from` names, then each attachment layer's, read for
+ * `route` and `report.to` with the specs' defaults under them.
+ */
+export function childNeedsIdentity(name: string, summaries: readonly ChildSummary[], child: ChildFields | null,
+                                   layers: readonly Readonly<Record<string, FormValue>>[]): boolean {
+  const own = summaries.find((item) => item.name === name);
+  const from = own?.values.find((row) => row.name === "from")?.value ?? null;
+  const base = from === null ? undefined : summaries.find((item) => item.name === from);
+  const merged: Record<string, FormValue> = {
+    ...(base === undefined ? {} : rowsOf(base.values)), ...(own === undefined ? {} : rowsOf(own.values)),
+  };
+  for (const layer of layers) Object.assign(merged, layer);
+  const route = isSet(merged.route) ? merged.route : defaultOf(child?.definition ?? [], "route");
+  const to = isSet(merged[`${REPORT_PREFIX}to`]) ? merged[`${REPORT_PREFIX}to`] : defaultOf(child?.report ?? [], "to");
+  return route === "session" && to === "parent";
+}
+
+/** The attachment section's rows: `[defaults]`'s, then the preset's own. */
+export function attachmentRows(sheet: Sheet, defaults: readonly ChildAttachment[], summaries: readonly ChildSummary[],
+                               child: ChildFields | null): AttachmentRow[] {
+  const local = localTables(sheet);
+  const inherited = new Map(defaults.map((row) => [row.name, rowsOf(row.values)]));
+  const originOf = (name: string): string => summaries.find((item) => item.name === name)?.origin ?? "";
+  const out: AttachmentRow[] = [];
+  for (const [name, values] of inherited) {
+    const layers = [values, ...(local.has(name) ? [local.get(name) ?? {}] : [])];
+    out.push({
+      name, layer: "defaults", values, overridden: local.has(name), origin: originOf(name),
+      needsIdentity: childNeedsIdentity(name, summaries, child, layers), leaveOut: childLeaveOutFlag(name),
+      open: false,
+    });
+  }
+  for (const [name, values] of local) {
+    const layers = [...(inherited.has(name) ? [inherited.get(name) ?? {}] : []), values];
+    out.push({
+      name, layer: "local", values, overridden: inherited.has(name), origin: originOf(name),
+      needsIdentity: childNeedsIdentity(name, summaries, child, layers), leaveOut: childLeaveOutFlag(name),
+      open: sheet.childOpen.includes(name),
+    });
+  }
+  return out;
+}
+
+/** The children Attach child offers: every child a launch can name that is not already
+ * attached here. */
+export function attachChoices(sheet: Sheet, summaries: readonly ChildSummary[]): string[] {
+  const local = localTables(sheet);
+  return summaries.filter((item) => !local.has(item.name) && !item.origin.startsWith("conflict")).map((item) => item.name);
+}
+
+/** The sheet with child `name` attached here, with no override: the saved child as it is.
+ * A row detached in this sheet comes back as it was. Overriding a `[defaults]` row is the
+ * same act. */
+export function attachChild(sheet: Sheet, name: string): Sheet {
+  if (sheet.detach.includes(name)) {
+    return { ...sheet, detach: sheet.detach.filter((item) => item !== name), ...dropRefusal(sheet) };
+  }
+  if (localTables(sheet).has(name)) return sheet;
+  return { ...sheet, attach: { ...sheet.attach, [name]: {} }, ...dropRefusal(sheet) };
+}
+
+/** The sheet with the local attachment `name` taken out. The child's own table stays. */
+export function detachChild(sheet: Sheet, name: string): Sheet {
+  const attach = { ...sheet.attach };
+  delete attach[name];
+  const held = heldAttachments(sheet).some((row) => row.name === name);
+  const detach = held && !sheet.detach.includes(name) ? [...sheet.detach, name] : sheet.detach;
+  return { ...sheet, attach, detach, childOpen: sheet.childOpen.filter((item) => item !== name), ...dropRefusal(sheet) };
+}
+
+/** Opens or closes a local attachment's overrides. */
+export function toggleAttachment(sheet: Sheet, name: string): Sheet {
+  const open = sheet.childOpen.includes(name);
+  return { ...sheet, childOpen: open ? sheet.childOpen.filter((item) => item !== name) : [...sheet.childOpen, name] };
+}
+
+/** The fields an attachment's overrides are drawn with: an attachment's keys (no `from`),
+ * the report's, and the catalog rows its resolved start mode accepts. */
+export function attachmentFields(row: AttachmentRow, summaries: readonly ChildSummary[], child: ChildFields,
+                                 kind: ChildFormKind = "attachment"): PanelField[] {
+  const own = summaries.find((item) => item.name === row.name);
+  const from = own?.values.find((value) => value.name === "from")?.value ?? null;
+  const base = from === null ? undefined : summaries.find((item) => item.name === from);
+  const rows = { ...(base === undefined ? {} : rowsOf(base.values)), ...(own === undefined ? {} : rowsOf(own.values)),
+                 ...row.values };
+  const start = typeof rows.start === "string" && rows.start !== "" ? rows.start
+    : defaultOf(child.definition, "start") ?? DEFAULT_START;
+  return childForm(child, kind, start);
+}
+
+/** The sheet after one change of an attachment's override row. */
+export function editAttachment(sheet: Sheet, name: string, field: PanelField, change: FormChange): Sheet {
+  const table = { ...(localTables(sheet).get(name) ?? {}) };
+  const next = changedValue(field, table[field.name] ?? null, change);
+  if (isSet(next)) table[field.name] = next;
+  else delete table[field.name];
+  return { ...sheet, attach: { ...sheet.attach, [name]: table }, ...dropRefusal(sheet) };
+}
+
+/** The sheet with an attachment's enum row set to `value`, "" taking it out. */
+export function pickAttachment(sheet: Sheet, name: string, field: PanelField, value: string): Sheet {
+  if (value !== "") return editAttachment(sheet, name, field, { name: field.name, value } as FormChange);
+  return clearAttachment(sheet, name, field.name);
+}
+
+/** The sheet with one override row of an attachment taken out. */
+export function clearAttachment(sheet: Sheet, name: string, row: string): Sheet {
+  const table = { ...(localTables(sheet).get(name) ?? {}) };
+  delete table[row];
+  return { ...sheet, attach: { ...sheet.attach, [name]: table }, ...dropRefusal(sheet) };
+}
+
+/** The harness the preset runs on as the sheet has it: the one set here, else the preset's
+ * own while it is not cleared, else the form's. A form for a harness only the person may
+ * start is refused and read for another harness, so the form's alone can't say. */
+export function sheetHarness(sheet: Sheet): string {
+  const edited = sheet.edited.harness;
+  if (typeof edited === "string" && edited !== "") return edited;
+  const own = sheet.held.harness;
+  if (!sheet.cleared.includes("harness") && typeof own === "string" && own !== "") return own;
+  return sheet.form?.harness ?? "";
+}
+
+/** The identity row the attachment section draws beside a child that needs it: the very
+ * row the Preset group draws, so both edit one value. Null for a project preset, and where
+ * the sheet has no identity row. */
+export function identityLine(sheet: Sheet): SheetLine | null {
+  if (sheet.kind !== "seat") return null;
+  return leadLines(sheet).find((line) => line.name === "identity") ?? null;
+}
+
+/** Whether the parent as the sheet has it now gives the launch a comms identity: the
+ * identity field the sheet holds, else, on a project sheet, the preset's name sequence,
+ * which names the launch with its next name. `names` is the names read the sheet holds
+ * (`sheetNames`), taken only while it answers the sheet as it is now. */
+export function identitySupplied(sheet: Sheet, names: SheetNames | null = null): boolean {
+  const field = sheet.fields.find((item) => item.name === "identity");
+  if (field !== undefined && isSet(fieldValue(sheet, field))) return true;
+  if (sheet.kind !== "project") return false;
+  return sheetNames(sheet, names)?.names.some((entry) => entry.state === "next") ?? false;
+}
+
+/** What a row that needs an identity says: null for a row that needs none, `identity set`
+ * where the parent has one, else that the launch will refuse. */
+export function identityNote(sheet: Sheet, row: AttachmentRow, names: SheetNames | null = null): string | null {
+  if (!row.needsIdentity) return null;
+  return identitySupplied(sheet, names) ? IDENTITY_SET : LAUNCH_REFUSES;
+}
+
+/** The problems a refused save met that no row of the sheet draws, each in the page
+ * server's words: a child's among them. */
+export function attachmentProblems(sheet: Sheet): string[] {
+  const lines: string[] = [];
+  for (const problem of sheet.problems) {
+    if (problem.key !== null || problem.level !== "error") continue;
+    const line = refusalNote(problem);
+    if (!lines.includes(line)) lines.push(line);
+  }
+  return lines;
+}
+
+/** The attachment fields of the preset save: each attachment added or changed here as its
+ * complete table, the detached names, and, for a preset that exists, every attachment as
+ * the sheet read it (`was_children`), each map as JSON text. Empty with no change. */
+export function attachmentSave(sheet: Sheet, child: ChildFields | null): Record<string, unknown> {
+  const names = Object.keys(sheet.attach).filter((name) => !sheet.detach.includes(name));
+  if (child === null || (names.length === 0 && sheet.detach.length === 0)) return {};
+  const out: Record<string, unknown> = {};
+  if (names.length > 0) {
+    out.children = JSON.stringify(Object.fromEntries(names.map((name) => [name, childTable(child, sheet.attach[name])])));
+  }
+  if (sheet.detach.length > 0) out.detached_children = [...sheet.detach];
+  if (!sheet.creating) {
+    out.was_children = JSON.stringify(Object.fromEntries(heldAttachments(sheet).map((row) =>
+      [row.name, childTable(child, rowsOf(row.values))])));
+  }
+  return out;
 }

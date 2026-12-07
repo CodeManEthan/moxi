@@ -9,7 +9,8 @@ text), so a matrix's jobs need not be listed one by one. An entry may name its r
 `reads_candidates` reads a merge queue's candidate (`candidate_workflows`), where the
 others read a full run (`full_workflows`), a build's or the target's; and an entry's
 `stands_for` names, for a job of its run, the job of the target's full run its failures
-are compared with (`failures.is_own`); `local`, the short local run of what CI can't do, or the word `none`
+are compared with (`failures.is_own`), each key a job's name or a matrix pattern
+(`stood_for`); `local`, the short local run of what CI can't do, or the word `none`
 where CI does all of it; `remote`, where `check` pushes the branch before it reads;
 `ref`, a template of the branch name it pushes to, one fixed prefix ending in `/` and
 then `{branch}` (`ref_problem`), where the ref is CI's own; `full_ref`, a second
@@ -35,6 +36,9 @@ pattern (`picks_in`); a pattern with no such line takes the picked packages. Any
 than 0, running past its limit, or printing anything else (an object missing a field,
 two `ids` objects with one `path`, a run read by its jobs with no `databaseId`, a pick
 job's log with no `picked:` line) is a failed read (`ReadFailed`), and nothing is read from it.
+A failed read whose command said a server error (`SERVER_ERROR`: an HTTP status of 500 to
+599, or a server error's name, anywhere in its error output) is marked `is_server_error`, so
+a reader may wait it out as a short-lived fault of the CI host.
 
 **The reading** (`reading`). A path's id is the `id` of the one `ids` object with that
 path; a path none names reads `absent`. Of the `status` objects whose
@@ -57,6 +61,23 @@ reads `absent`. Such a workflow reads `green` only when every job it names reads
 or `skipped`, else the first of `red`, `absent` and `pending` that one reads; so does the
 whole reading of every workflow. The picked packages are recorded as the workflow's
 `picked`.
+
+`reach`, when the project sets it, names the packages a change reaches. Its `command`
+is one string, split with no shell, and `{base}` in it is filled with an ancestor of
+the commit the command runs at. A word that is exactly `{ignore}` becomes `--ignore PATH`
+for each path the caller leaves out (the change's bookkeeping paths), or nothing when
+there is none; a reach that exits non-zero with paths passed runs once more with none
+(`run_reach`). `timeout_s` bounds each run, 300 seconds when left out. The command
+prints one JSON object whose `packages` is a list of strings: every unit whose own
+checks the change could alter, dependents included. The lander reads it to rank a red
+batch's members.
+
+`retest`, when the project sets it, names the focused command the lander runs for the
+pytest ids from a red candidate. Its standalone `{tests}` word expands to one argument
+per id; `{report}` is the JUnit file it writes. `timeout_s` bounds each run,
+`memory_mib` admits it to the machine's check line, and `jobs` limits which failed CI
+jobs the command can retest. A project that leaves `retest` out keeps the full-run red
+path.
 
 **CI's form of the gate** (`why_not`), apart from the target: the newest `ci.read` of
 the build at the tip reads `green` and named the workflows the setting names now, each
@@ -147,14 +168,28 @@ class Workflow:
 
 
 @dataclass(frozen=True)
+class Retest:
+    """A focused red-batch retest: its command words, one run's bounds and the CI job
+    name patterns it accepts."""
+
+    command: tuple[str, ...]
+    timeout_s: float
+    memory_mib: int | None = None
+    jobs: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class Declared:
     """A repo's `ci` setting: the `workflows`, the words of the `local` command as
-    written with `{memory_mib}` filled from its table (None for `none`), its
-    `local_timeout_s` and `local_memory_mib` (None when it declares none), the
+    written with `{memory_mib}` and `{workers}` filled from its table (None for `none`),
+    its `local_timeout_s`, `local_memory_mib` and `local_workers` (each None when it
+    declares none), the
     `remote` to push to, the
     `ref` template (None where the tip goes to the build's own branch name), the
-    `full_ref` template (None for none), the `status`, `ids` and `jobs` commands, and
-    `status_timeout_s`."""
+    `full_ref` template (None for none), the `status`, `ids` and `jobs` commands,
+    `status_timeout_s`, the words of the `reach` command with `{base}` still unfilled
+    (None when the project declares none), `reach_timeout_s` (None then too), and the
+    focused red-batch `retest` (None when absent)."""
 
     workflows: tuple[Workflow, ...]
     local: tuple[str, ...] | None
@@ -167,6 +202,10 @@ class Declared:
     jobs: tuple[str, ...] = JOBS
     full_ref: str | None = None
     local_memory_mib: int | None = None
+    local_workers: int | None = None
+    reach: tuple[str, ...] | None = None
+    reach_timeout_s: float | None = None
+    retest: Retest | None = None
 
     @property
     def templates(self) -> tuple[str, ...]:
@@ -209,19 +248,156 @@ def declared(settings, repo: str) -> Declared | None:
         return None
     local = found.get("local")
     is_command = isinstance(local, Mapping)
+    reach, reach_timeout_s = _reach_of(found)
+    retest = _retest_of(found)
     return Declared(
         workflows=tuple(_workflow(one) for one in found.get("workflows") or ()),
-        local=(tuple(own.fill_memory(shlex.split(local["command"]), local)) if is_command
+        local=(tuple(own.fill_figures(shlex.split(local["command"]), local)) if is_command
                else None),
         local_timeout_s=local.get("timeout_s") if is_command else None,
         local_memory_mib=own.memory_mib(local) if is_command else None,
+        local_workers=own.workers(local) if is_command else None,
         remote=found.get("remote"),
         status=tuple(found.get("status") or STATUS),
         ids=tuple(found.get("ids") or IDS),
         status_timeout_s=found.get("status_timeout_s") or STATUS_TIMEOUT_S,
         ref=found.get("ref"),
         jobs=tuple(found.get("jobs") or JOBS),
-        full_ref=found.get("full_ref"))
+        full_ref=found.get("full_ref"),
+        reach=reach,
+        reach_timeout_s=reach_timeout_s,
+        retest=retest)
+
+
+def _retest_of(found: Mapping) -> Retest | None:
+    """The checked `ci.retest` table as a ``Retest``, or None when absent."""
+    table = found.get("retest")
+    if not isinstance(table, Mapping) or not isinstance(table.get("command"), str):
+        return None
+    try:
+        words = tuple(own.fill_memory(shlex.split(table["command"]), table))
+    except ValueError:
+        return None
+    timeout_s = table.get("timeout_s")
+    if (isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float))
+            or timeout_s <= 0):
+        return None
+    return Retest(words, float(timeout_s), own.memory_mib(table),
+                  tuple(str(one) for one in table.get("jobs") or ()))
+
+
+def _reach_of(found: Mapping) -> tuple[tuple[str, ...] | None, float | None]:
+    """The words of `ci.reach` and its time limit, or `(None, None)` when it is absent.
+    `{base}` is left for the run to fill. The config check has already refused a reach
+    that is not a command."""
+    return packages_command(found.get("reach"))
+
+
+def packages_command(table) -> tuple[tuple[str, ...] | None, float | None]:
+    """The words and time limit of a command table that prints packages, or
+    ``(None, None)`` when it has no command. ``{base}`` stays for the run to fill. The
+    config check has already refused a command that does not split or a bad limit."""
+    if not isinstance(table, Mapping) or not isinstance(table.get("command"), str):
+        return None, None
+    try:
+        words = tuple(shlex.split(table["command"]))
+    except ValueError:
+        return None, None
+    if not words:
+        return None, None
+    raw = table.get("timeout_s", own.REACH_TIMEOUT_S)
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw <= 0:
+        return words, float(own.REACH_TIMEOUT_S)
+    return words, float(raw)
+
+
+#: The option `{ignore}` in a reach command passes once for each path left out.
+IGNORE_OPTION = "--ignore"
+
+
+@dataclass(frozen=True)
+class Reach:
+    """One reach of a change: the packages the `reach` command printed (None when it
+    failed), why it failed (None when it did not), and the paths it was handed as
+    `--ignore` on the run that answered (empty when none were, or when the run with them
+    exited non-zero and the run without them answered)."""
+
+    packages: list[str] | None
+    error: str | None
+    ignored: tuple[str, ...] = ()
+
+
+def reach_ignores(declared: Declared, paths: Sequence[str]) -> tuple[str, ...]:
+    """The paths of `paths` the project's `reach` command is handed as `--ignore`: all of
+    them, sorted and each once, when a word of it is `{ignore}`; none when no word is, or
+    when the project declares no reach."""
+    if declared.reach is None or own.IGNORE_FIELD not in declared.reach:
+        return ()
+    return tuple(sorted(set(paths)))
+
+
+def ignore_words(words: Sequence[str], paths: Sequence[str]) -> tuple[str, ...]:
+    """`words` with each word that is exactly `{ignore}` replaced by `--ignore PATH` for
+    each of `paths`, in order, or removed when `paths` is empty."""
+    out: list[str] = []
+    for word in words:
+        if word == own.IGNORE_FIELD:
+            for path in paths:
+                out.extend((IGNORE_OPTION, path))
+        else:
+            out.append(word)
+    return tuple(out)
+
+
+def run_reach(declared: Declared, *, cwd, base: str, ignore: Sequence[str] = ()) -> Reach:
+    """Run the project's `reach` command at the commit checked out in `cwd`, `{base}`
+    filled with `base` and `{ignore}` with the paths of `ignore` (`reach_ignores`). A run
+    that exits non-zero with paths passed runs once more with none, as a command from
+    before `--ignore` refuses it; its failure then is the reach's failure."""
+    if declared.reach is None:
+        return Reach(None, "the project declares no reach")
+    limit = declared.reach_timeout_s if declared.reach_timeout_s is not None else 300
+    passed = reach_ignores(declared, ignore)
+    packages, error, code = _packages_run(ignore_words(declared.reach, passed), limit,
+                                          cwd=cwd, base=base)
+    if passed and code not in (None, 0):
+        passed = ()
+        packages, error, code = _packages_run(ignore_words(declared.reach, passed), limit,
+                                              cwd=cwd, base=base)
+    return Reach(packages, error, passed)
+
+
+def run_packages(words: Sequence[str], timeout_s: float, *, cwd,
+                 base: str) -> tuple[list[str] | None, str | None]:
+    """Run a command that prints one JSON object holding a ``packages`` list at the
+    commit checked out in ``cwd``, with ``{base}`` filled. The packages it printed, or
+    None and why it failed."""
+    packages, error, _code = _packages_run(words, timeout_s, cwd=cwd, base=base)
+    return packages, error
+
+
+def _packages_run(words: Sequence[str], timeout_s: float, *, cwd,
+                  base: str) -> tuple[list[str] | None, str | None, int | None]:
+    """`run_packages`, with the run's exit code last: None when it ran past its limit or
+    could not start."""
+    argv = [word.replace("{base}", base) for word in words]
+    try:
+        done = proc.run(argv, timeout_s=timeout_s, env=gitreads.git_env(), cwd=cwd,
+                        stdin_data="")
+    except subprocess.TimeoutExpired:
+        return None, f"ran past its limit of {timeout_s:g} s", None
+    except OSError as exc:
+        return None, f"could not run: {exc}", None
+    if done.returncode != 0:
+        return None, f"exited {done.returncode}", done.returncode
+    try:
+        found = json.loads(done.stdout or "")
+    except json.JSONDecodeError:
+        return None, "printed no JSON object", 0
+    packages = found.get("packages") if isinstance(found, dict) else None
+    if (not isinstance(packages, list) or not all(isinstance(one, str) for one in packages)):
+        return None, "printed no packages list", 0
+    return list(packages), None, 0
 
 
 # -- the ref -----------------------------------------------------------------------------
@@ -285,13 +461,24 @@ def now_of(found: Declared, values: Mapping[str, str]) -> Now:
 
 # -- the read ----------------------------------------------------------------------------
 
-class ReadFailed(Exception):
-    """A read of CI that gave nothing: `command` is the argv that failed, `why` says how."""
+#: The words a read command prints for a server error: an HTTP status of 500 to 599, as
+#: `HTTP 502` or `502 Bad Gateway`, or the name of one.
+SERVER_ERROR = re.compile(
+    r"\bHTTP(?:/[\d.]+)?:? 5\d\d\b|\b5\d\d (?:Server Error|Internal Server Error|Bad Gateway|"
+    r"Service Unavailable|Gateway Time-?out)\b|\b(?:Internal Server Error|Bad Gateway|"
+    r"Service Unavailable|Gateway Time-?out)\b", re.IGNORECASE)
 
-    def __init__(self, command: Sequence[str], why: str):
+
+class ReadFailed(Exception):
+    """A read of CI that gave nothing: `command` is the argv that failed, `why` says how.
+    `is_server_error` is whether `why` or `said`, the command's whole error output, names a
+    server error (`SERVER_ERROR`)."""
+
+    def __init__(self, command: Sequence[str], why: str, *, said: str = ""):
         super().__init__(f"{shlex.join(command)}: {why}")
         self.command = tuple(command)
         self.why = why
+        self.is_server_error = bool(SERVER_ERROR.search(why) or SERVER_ERROR.search(said))
 
 
 @dataclass(frozen=True)
@@ -318,9 +505,10 @@ def _output(argv: Sequence[str], *, cwd, timeout_s: float) -> bytes:
     except OSError as exc:
         raise ReadFailed(argv, f"could not be started: {exc}") from None
     if done.returncode != 0:
-        said = (done.stderr or b"").decode(errors="replace").strip().splitlines()
+        error = (done.stderr or b"").decode(errors="replace").strip()
+        said = error.splitlines()
         tail = f": {said[-1]}" if said else ""
-        raise ReadFailed(argv, f"exited {done.returncode}{tail}")
+        raise ReadFailed(argv, f"exited {done.returncode}{tail}", said=error)
     return done.stdout or b""
 
 
@@ -370,6 +558,16 @@ def matches(pattern: str, name: str) -> bool:
     """Whether the job name `name` matches the `matrix` pattern `pattern`, each `*` in it
     standing for any text, the rest for itself."""
     return re.fullmatch(".*".join(map(re.escape, pattern.split("*"))), name) is not None
+
+
+def stood_for(stands_for: Mapping[str, str], job: str) -> str | None:
+    """The job of the target's full run `job` stands for: the value of `stands_for`'s
+    key equal to `job`, else that of its first key holding a `*` that `job` matches
+    (`matches`), in the table's order, else None."""
+    if job in stands_for:
+        return stands_for[job]
+    return next((stood for key, stood in stands_for.items()
+                 if "*" in key and matches(key, job)), None)
 
 
 def _job_words(flow: Workflow, run: Mapping, jobs: Sequence[Mapping],
@@ -663,11 +861,55 @@ def met(state: states.State, stage: str, *, tip: str, now: Now) -> bool:
     return why_not(state, stage, tip=tip, now=now) is None
 
 
-__all__ = ["READ", "LOCAL", "NONE", "STATUS", "IDS", "JOBS", "BRANCH", "STATUS_TIMEOUT_S",
-           "GREEN", "SKIPPED", "PENDING", "RED", "ABSENT", "Workflow", "Declared",
-           "declared", "matches", "JOB", "PICK_LOG", "picks_in", "gh_repo",
-           "ref_problem", "overlap_problem", "prefix_of", "ref_for", "RUN", "Now", "now_of",
-           "ReadFailed", "Reading", "run_of", "reading", "read", "read_runs", "run_jobs",
-           "newest",
-           "why_not", "met",
-           "LOCAL_JOB", "candidate_why_not"]
+__all__ = [
+    "ABSENT",
+    "BRANCH",
+    "Declared",
+    "GREEN",
+    "IDS",
+    "IGNORE_OPTION",
+    "JOB",
+    "JOBS",
+    "LOCAL",
+    "LOCAL_JOB",
+    "NONE",
+    "Now",
+    "PENDING",
+    "PICK_LOG",
+    "READ",
+    "RED",
+    "RUN",
+    "Reach",
+    "ReadFailed",
+    "Reading",
+    "Retest",
+    "SERVER_ERROR",
+    "SKIPPED",
+    "STATUS",
+    "STATUS_TIMEOUT_S",
+    "Workflow",
+    "candidate_why_not",
+    "declared",
+    "gh_repo",
+    "ignore_words",
+    "matches",
+    "met",
+    "newest",
+    "now_of",
+    "overlap_problem",
+    "packages_command",
+    "picks_in",
+    "prefix_of",
+    "reach_ignores",
+    "read",
+    "read_runs",
+    "reading",
+    "ref_for",
+    "ref_problem",
+    "run_jobs",
+    "run_of",
+    "run_packages",
+    "run_reach",
+    "stood_for",
+    "why_not",
+]

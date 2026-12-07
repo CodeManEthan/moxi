@@ -12,19 +12,20 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from moxi_dev.testing import timed_slack
+from moxi_dev.testing import timed_slack, toml_string
 
 from moxi import modules
 from moxi.config import ConfigError
 from moxi.paths import Layout
 from moxi.units import switch_problem
 from moxi_sessions import api as sessions
-from moxi_usage import ceiling, cli, doctor, settings
+from moxi_usage import ceiling, cli, doctor, settings, thresholds
 
 from conftest import write_config
 
 ClaudeTranscript = sessions.testing.ClaudeTranscript
 CodexRollout = sessions.testing.CodexRollout
+spawn_meta = sessions.testing.spawn_meta
 token_usage = sessions.testing.token_usage
 usage = sessions.testing.usage
 
@@ -60,16 +61,18 @@ def write_turns_config(text: str) -> None:
 class Agent:
     """A Claude session with one subagent whose context the test sets call by call."""
 
-    def __init__(self, agent_id=AGENT):
+    def __init__(self, agent_id=AGENT, *, first_prompt="look"):
         self.t = ClaudeTranscript(Path(sessions.root("claude")), session_id=SESSION)
         self.t.user("go")
         self.t.assistant("ok", usage=usage(input_tokens=10_000, cache_read=0, cache_write=0),
                          model=MODEL)
         self.agent_id = agent_id
         self.child = self.t.subagent(agent_id)
+        self.first_prompt = first_prompt
 
     def context(self, tokens):
-        self.child.user("look")
+        self.child.user(self.first_prompt or "look")
+        self.first_prompt = None
         self.child.assistant("found", usage=usage(input_tokens=tokens - 10, cache_read=10,
                                                   cache_write=0), model=MODEL)
         self.t.write()
@@ -177,6 +180,268 @@ def test_marks_reads_only_ceiling_on_when_turns_is_absent(monkeypatch):
     assert doctor.marks_row(now=NOW).state == "warn"
 
 
+# --- first-prompt scopes ---------------------------------------------------------------
+
+def scope_config(*, default=False, window=None, at_commit=None):
+    fixed = f"warn_tokens = 500000\nhard_tokens = 600000\n" if default else ""
+    switch = "" if at_commit is None else f"stop_at_commit = {str(at_commit).lower()}\n"
+    model = "" if window is None else f'''\n[[model]]
+id = "{MODEL}"
+window = {window}
+'''
+    return f'''[ceiling]
+enabled = true
+{fixed}[[ceiling.scopes]]
+name = "build"
+match = "Brief for round .+, stage N4, role (?:build|fix); round folder (?P<root>\\\\S+)"
+warn_at = "1x"
+stop_at = "1.5x"
+allow_commands = [["make", "handoff"]]
+{switch}{model}'''
+
+
+def scoped(root, *, prompt=None):
+    line = prompt or f"Brief for round example, stage N4, role build; round folder {root}"
+    a = Agent(first_prompt=line)
+    for _ in range(4):
+        a.context(40_000)
+    assert ceiling.judge(a.call()) is None
+    return a
+
+
+def scope_at(mark_name):
+    agent = ceiling._agent("claude", SESSION, AGENT)
+    candidate = thresholds.point(agent.fold, marks=(mark_name,)).marks[mark_name].tokens
+    for _ in range(20):
+        future = agent.fold.copy()
+        future.add(thresholds.Call(candidate, cache_read=10, write_5m=0, write_1h=0,
+                                   model=MODEL))
+        limit = thresholds.point(future, marks=(mark_name,)).marks[mark_name].tokens
+        if candidate >= limit:
+            return candidate
+        candidate = limit
+    raise AssertionError("scope threshold did not settle")
+
+
+def test_a_matching_scope_takes_live_marks_commands_and_its_captured_root(tmp_path):
+    root = tmp_path / "round"
+    root.mkdir()
+    write_config(scope_config())
+    a = scoped(root)
+    a.context(scope_at("1x"))
+    assert isinstance(ceiling.judge(a.call(turns_call=True)), turns.Allow)
+    a.context(scope_at("1.5x"))
+    assert isinstance(ceiling.judge(a.call()), turns.Deny)
+    assert ceiling.judge(a.call("Write", {"file_path": str(root / "build-report.md"),
+                                           "content": "state: left"})) is None
+    assert ceiling.judge(a.call("Bash", {"command": "make handoff"})) is None
+
+
+def test_a_scope_matches_only_from_a_lines_start_and_an_unmatched_agent_keeps_default(tmp_path):
+    write_config(scope_config(default=True))
+    quoted = f"Someone quoted Brief for round x, stage N4, role build; round folder {tmp_path}"
+    a = scoped(tmp_path, prompt=quoted)
+    a.context(640_000)
+    assert isinstance(ceiling.judge(a.call()), turns.Deny)
+    assert ceiling._agent("claude", SESSION, AGENT).scope is None
+
+
+@pytest.mark.parametrize("root", ["relative/report", "missing/report"])
+def test_a_relative_or_missing_scope_root_is_not_a_hand_off_root(tmp_path, root):
+    captured = root if root.startswith("relative") else str(tmp_path / root)
+    write_config(scope_config())
+    scoped(captured)
+    assert ceiling._agent("claude", SESSION, AGENT).handoff_root is None
+
+
+def test_a_scope_bounds_both_marks_and_uses_the_bound_as_its_hard_mark(tmp_path):
+    root = tmp_path / "round"
+    root.mkdir()
+    write_config(scope_config(window=100_000))
+    a = scoped(root)
+    a.context(90_000)
+    assert isinstance(ceiling.judge(a.call()), turns.Deny)
+    assert (ceiling.marker_dir(SESSION, AGENT) / "hard-90000").is_file()
+
+
+def test_a_scope_latches_on_a_compaction_past_its_warn_mark(tmp_path):
+    root = tmp_path / "round"
+    root.mkdir()
+    write_config(scope_config())
+    a = scoped(root)
+    a.child.compaction(pre_tokens=scope_at("1x"))
+    a.t.write()
+    assert isinstance(ceiling.judge(a.call()), turns.Deny)
+
+
+def test_a_scope_does_not_latch_when_a_below_mark_compaction_precedes_a_request(tmp_path):
+    root = tmp_path / "round"
+    root.mkdir()
+    write_config(scope_config())
+    a = scoped(root)
+    agent = ceiling._agent("claude", SESSION, AGENT)
+    warn = thresholds.point(agent.fold, marks=("1x",)).marks["1x"].tokens
+    assert warn is not None
+    a.child.compaction(pre_tokens=warn - 1)
+    a.context(8_000)
+    assert ceiling.judge(a.call()) is None
+    assert not list(ceiling.marker_dir(SESSION, AGENT).glob("hard-*"))
+
+
+def git(work, *args):
+    import subprocess
+
+    done = subprocess.run(["git", "-C", str(work), "-c", "user.name=t", "-c",
+                           "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+                           *args], capture_output=True, text=True, check=True)
+    return done.stdout.strip()
+
+
+@pytest.fixture()
+def worktree(tmp_path, monkeypatch):
+    """A git repository with one commit, read with no user or system git config."""
+    empty = tmp_path / "gitconfig"
+    empty.write_text("", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    work = tmp_path / "work"
+    work.mkdir()
+    git(work, "init", "-q")
+    git(work, "commit", "-q", "--allow-empty", "-m", "start")
+    return str(work.resolve())
+
+
+def scoped_call(a, call_id, tokens, cwd):
+    """The agent's request of `tokens` making the call `call_id`, and that call."""
+    made = a.child.request(usage_block=usage(input_tokens=tokens - 10, cache_read=10,
+                                             cache_write=0), model=MODEL)
+    made.tool_use("Bash", {"command": "git status"}, call_id=call_id)
+    a.t.write()
+    return SimpleNamespace(harness="claude", session_id=SESSION, agent_id=AGENT,
+                           tool="Grep", tool_use_id=call_id, input={"pattern": "x"},
+                           cwd=cwd, record_path=str(a.t.path), env={}, prompts=())
+
+
+@pytest.mark.parametrize("at_commit", [True, False, None])
+def test_a_scope_with_the_commit_switch_latches_at_its_first_commit_past_warn(
+        tmp_path, worktree, at_commit):
+    root = tmp_path / "round"
+    root.mkdir()
+    write_config(scope_config(at_commit=at_commit))
+    a = scoped(root)
+    crossing = scope_at("1x")
+    first = ceiling.judge(scoped_call(a, "toolu_x", crossing, worktree))
+    assert isinstance(first, turns.Allow)                 # the warning, once
+    git(worktree, "commit", "-q", "--allow-empty", "-m", "slice")
+    second = ceiling.judge(scoped_call(a, "toolu_y", crossing + 100, worktree))
+    if at_commit:
+        assert isinstance(second, turns.Deny)
+        assert list(ceiling.marker_dir(SESSION, AGENT).glob("hard-*"))
+        assert ceiling.judge(a.call("Write", {"file_path": str(root / "build-report.md"),
+                                               "content": "state: done"})) is None
+    else:
+        assert not isinstance(second, turns.Deny)
+        assert not list(ceiling.marker_dir(SESSION, AGENT).glob("hard-*"))
+
+
+def test_a_scope_with_the_switch_and_no_commit_latches_nothing(tmp_path, worktree):
+    root = tmp_path / "round"
+    root.mkdir()
+    write_config(scope_config(at_commit=True))
+    a = scoped(root)
+    crossing = scope_at("1x")
+    assert isinstance(ceiling.judge(scoped_call(a, "toolu_x", crossing, worktree)),
+                      turns.Allow)
+    for call_id, tokens in (("toolu_y", crossing + 100), ("toolu_z", crossing + 200)):
+        got = ceiling.judge(scoped_call(a, call_id, tokens, worktree))
+        assert not isinstance(got, turns.Deny)
+    assert not list(ceiling.marker_dir(SESSION, AGENT).glob("hard-*"))
+
+
+def test_an_unmatched_agent_reads_no_head_under_a_switched_scope(tmp_path, monkeypatch):
+    from moxi_usage import stop
+
+    write_config(scope_config(default=True, at_commit=True))
+    quoted = f"Someone quoted Brief for round x, stage N4, role build; round folder {tmp_path}"
+    a = scoped(tmp_path, prompt=quoted)
+    monkeypatch.setattr(stop, "read_head", lambda cwd: pytest.fail("HEAD was read"))
+    assert ceiling.judge(scoped_call(a, "toolu_x", 50_000, str(tmp_path))) is None
+
+
+def test_a_codex_child_skips_carried_history_and_keeps_the_default_rule(tmp_path):
+    write_config(scope_config(default=True))
+    parent = "0190c000-0000-7000-8000-0000000004c3"
+    meta = spawn_meta(parent)
+    meta["subagent_history_start_ordinal"] = 5
+    r = CodexRollout(Path(sessions.root("codex")), thread_id=THREAD, meta_fields=meta)
+    r.user(f"Brief for round example, stage N4, role build; round folder {tmp_path}")
+    r.request(token_usage(input_tokens=10_000, cached=0), response_id="parent")
+    r.assistant("parent history ends")
+    r.event("agent_message", encrypted_content="gAAAA")
+    r.request(token_usage(input_tokens=30_000, cached=0), response_id="child-1")
+    r.request(token_usage(input_tokens=700_000, cached=0), response_id="child-2")
+    r.write()
+    call = SimpleNamespace(harness="codex", session_id=parent, agent_id=THREAD,
+                           tool="exec_command", input={}, cwd="/work/project",
+                           record_path=str(r.path), env={})
+    assert isinstance(ceiling.judge(call), turns.Deny)
+    agent = ceiling._agent("codex", parent, THREAD)
+    assert agent.scope is None and agent.scope_checked
+    assert (ceiling.marker_dir(parent, THREAD) / "hard-600000").is_file()
+
+
+def test_a_nested_codex_child_takes_its_history_start_from_line_one_only(tmp_path):
+    """A child of a child carries its parent's line-1 `session_meta`, with the parent's
+    own, smaller history start. Only line 1's start counts, so the brief in the parent's
+    own range stays carried history and matches no scope."""
+    write_config(scope_config(default=True))
+    grandparent = "0190c000-0000-7000-8000-0000000004c2"
+    parent = "0190c000-0000-7000-8000-0000000004c3"
+    meta = spawn_meta(parent, depth=2)
+    meta["subagent_history_start_ordinal"] = 10
+    r = CodexRollout(Path(sessions.root("codex")), thread_id=THREAD, meta_fields=meta)
+    carried = spawn_meta(grandparent)
+    carried["subagent_history_start_ordinal"] = 2
+    assert r.line("session_meta", {"session_id": parent, "id": parent, **carried}) == 2
+    r.request(token_usage(input_tokens=5_000, cached=0), response_id="grandparent")
+    assert r.user("Brief for round example, stage N4, role build; "
+                  f"round folder {tmp_path}") == 5
+    r.request(token_usage(input_tokens=10_000, cached=0), response_id="parent")
+    r.assistant("parent history")
+    r.assistant("parent history ends")
+    r.assistant("spawning")
+    assert r.event("agent_message", encrypted_content="gAAAA") == 11
+    r.request(token_usage(input_tokens=30_000, cached=0), response_id="child-1")
+    r.request(token_usage(input_tokens=700_000, cached=0), response_id="child-2")
+    r.write()
+    call = SimpleNamespace(harness="codex", session_id=parent, agent_id=THREAD,
+                           tool="exec_command", input={}, cwd="/work/project",
+                           record_path=str(r.path), env={})
+    assert isinstance(ceiling.judge(call), turns.Deny)
+    agent = ceiling._agent("codex", parent, THREAD)
+    assert agent.history_start == 10
+    assert agent.prompt is None
+    assert agent.scope is None and agent.scope_checked
+    assert (ceiling.marker_dir(parent, THREAD) / "hard-600000").is_file()
+
+
+@pytest.mark.parametrize("row,said", [
+    ('name = "build"\nmatch = "["\nwarn_at = "1x"\nstop_at = "1.5x"',
+     "invalid match"),
+    ('name = "build"\nmatch = "Brief"\nwarn_at = "soon"\nstop_at = "1.5x"',
+     "warn_at"),
+    ('name = "build"\nmatch = "Brief"\nwarn_at = "1.5x"\nstop_at = "1x"',
+     "stop_at"),
+    ('name = "build"\nmatch = "Brief"\nwarn_at = "1x"\nstop_at = "1.5x"\nextra = 1',
+     "unknown keys"),
+    ('name = "build"\nmatch = "Brief"\nwarn_at = "1x"\nstop_at = "1.5x"\n'
+     'stop_at_commit = "yes"', "stop_at_commit"),
+])
+def test_a_bad_scope_is_refused(row, said):
+    with pytest.raises(ConfigError, match=said):
+        settings.check(f"[[ceiling.scopes]]\n{row}\n")
+
+
 # --- the bands --------------------------------------------------------------------------
 
 def test_below_the_warning_band_the_call_runs_with_nothing_added():
@@ -280,17 +545,18 @@ def test_past_the_ceiling_the_allowlist_lets_the_hand_off_through(tmp_path):
     repo = work / "build"
     for d in (notes, repo):
         d.mkdir(parents=True)
-    write_config(THRESHOLDS + f'handoff_roots = ["{notes}"]\nwork_roots = ["{work}"]\n'
+    write_config(THRESHOLDS + f'handoff_roots = [{toml_string(notes)}]\n'
+                 f'work_roots = [{toml_string(work)}]\n'
                  'allow_commands = [["make", "handoff"]]\n')
     a = started()
     a.context(20_000 + HARD)
     cwd = str(tmp_path)
     assert ceiling.judge(a.call("Write", {"file_path": str(notes / "r.md")}, cwd=cwd)) is None
-    assert ceiling.judge(a.call("Bash", {"command": f"git -C {repo} status --short"},
+    assert ceiling.judge(a.call("Bash", {"command": f"git -C {repo.as_posix()} status --short"},
                                 cwd=cwd)) is None
-    assert ceiling.judge(a.call("Bash", {"command": f"cd {repo} && make handoff"},
+    assert ceiling.judge(a.call("Bash", {"command": f"cd {repo.as_posix()} && make handoff"},
                                 cwd=cwd)) is None
-    got = ceiling.judge(a.call("Bash", {"command": f"git -C {repo} push"}, cwd=cwd))
+    got = ceiling.judge(a.call("Bash", {"command": f"git -C {repo.as_posix()} push"}, cwd=cwd))
     assert isinstance(got, turns.Deny) and "git push is not a wrap-up git form" in got.reason
     got = ceiling.judge(a.call("Write", {"file_path": str(tmp_path / "r.md")}, cwd=cwd))
     assert isinstance(got, turns.Deny)
@@ -331,7 +597,8 @@ def test_a_latched_codex_agent_can_still_write_its_hand_off_and_commit(tmp_path)
     repo = work / "build"
     for d in (notes, repo):
         d.mkdir(parents=True)
-    write_config(THRESHOLDS + f'handoff_roots = ["{notes}"]\nwork_roots = ["{work}"]\n')
+    write_config(THRESHOLDS + f'handoff_roots = [{toml_string(notes)}]\n'
+                 f'work_roots = [{toml_string(work)}]\n')
     r = CodexRollout(Path(sessions.root("codex")), thread_id=THREAD)
     r.turn()
     r.user("look into it")
@@ -356,8 +623,8 @@ def test_a_latched_codex_agent_can_still_write_its_hand_off_and_commit(tmp_path)
     assert ceiling.judge(call("apply_patch", {"command": patch(
         "*** Update File: notes/hand-off.md", "@@", "-done: the parser",
         "+done: the parser and its tests")})) is None
-    assert ceiling.judge(call("Bash", {"command": f"cd {repo} && git add -A"})) is None
-    assert ceiling.judge(call("Bash", {"command": f"git -C {repo} commit -m 'hand off'"})) is None
+    assert ceiling.judge(call("Bash", {"command": f"cd {repo.as_posix()} && git add -A"})) is None
+    assert ceiling.judge(call("Bash", {"command": f"git -C {repo.as_posix()} commit -m 'hand off'"})) is None
     for tool, tool_input, why in [
         ("apply_patch", {"command": patch(f"*** Add File: {repo}/x.py", "+x")}, "must end in .md"),
         ("apply_patch", {"command": patch(f"*** Delete File: {report}")}, "deletes a file"),
@@ -365,7 +632,7 @@ def test_a_latched_codex_agent_can_still_write_its_hand_off_and_commit(tmp_path)
                                           f"*** Move to: {notes}/moved.md", "@@", "+x")},
          "moves a file"),
         ("apply_patch", {"input": patch(f"*** Add File: {report}", "+x")}, "no patch text"),
-        ("Bash", {"command": f"git -C {repo} push"}, "git push is not a wrap-up git form"),
+        ("Bash", {"command": f"git -C {repo.as_posix()} push"}, "git push is not a wrap-up git form"),
     ]:
         got = ceiling.judge(call(tool, tool_input))
         assert isinstance(got, turns.Deny) and why in got.reason, (tool_input, got)
@@ -381,8 +648,9 @@ def test_markers_live_in_a_private_dir_per_agent():
     where = ceiling.marker_dir(SESSION, AGENT)
     assert where == Layout("usage").state_dir() / "ceiling" / SESSION / AGENT
     assert (where / f"warn-{WARN}").is_file()
-    assert os.stat(where).st_mode & 0o777 == 0o700
-    assert os.stat(where.parent).st_mode & 0o777 == 0o700
+    if os.name == "posix":  # Windows keeps no mode bits
+        assert os.stat(where).st_mode & 0o777 == 0o700
+        assert os.stat(where.parent).st_mode & 0o777 == 0o700
 
 
 def test_making_an_agents_dir_sweeps_old_ones():
@@ -469,7 +737,7 @@ def test_the_config_check_takes_roots_from_home_and_word_lists():
     settings.check('[ceiling]\nhandoff_roots = ["~/notes"]\nwork_roots = ["/tmp/w"]\n'
                    'allow_commands = [["make", "handoff"]]\n')
     write_config('[ceiling]\nhandoff_roots = ["~/notes"]\n')
-    assert ceiling.rules().handoff_roots == (os.path.expanduser("~/notes"),)
+    assert ceiling.rules().handoff_roots == (os.path.normpath(os.path.expanduser("~/notes")),)
 
 
 def test_a_config_that_cannot_be_read_allows_every_call(caplog):
@@ -537,9 +805,9 @@ def test_a_latched_agent_may_get_its_commit_line_with_no_config(tmp_path):
     a = started()
     a.context(20_000 + HARD)
     cwd = str(tmp_path)
-    assert ceiling.judge(a.call("Bash", {"command": f"cd {repo} && moxi repo rules"},
+    assert ceiling.judge(a.call("Bash", {"command": f"cd {repo.as_posix()} && moxi repo rules"},
                                 cwd=cwd)) is None
-    got = ceiling.judge(a.call("Bash", {"command": f"cd {repo} && moxi repo rules x"},
+    got = ceiling.judge(a.call("Bash", {"command": f"cd {repo.as_posix()} && moxi repo rules x"},
                                cwd=cwd))
     assert isinstance(got, turns.Deny) and "CEILING HANDOFF" in got.reason
 

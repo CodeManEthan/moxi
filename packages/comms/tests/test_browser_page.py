@@ -14,10 +14,10 @@ token store and its daemon's socket, all under the test's tmp. The first test pr
 page server reads the rig's record: a message the rig posted is on the page.
 
 Launcher's `/api/running` is answered by a route stub in the browser (`LauncherStub`) in
-launcher's declared shape, its entries joined to the rig's session ids, and the stub also
-records any post to launcher's `/api/keep-warm`; so is turns' `/api/sessions`
-(`TurnsStub`), each session's facts read under a rig session id. The small install leaves out every module but the core, ui and comms, and comms'
-seam finds no cache.
+launcher's declared shape, its entries joined to the rig's session ids; so is turns'
+`/api/sessions` (`TurnsStub`), each session's facts read under a rig session id. The
+small install leaves out every module but the core, ui and comms, and comms' seam finds no
+cache.
 """
 
 from __future__ import annotations
@@ -51,6 +51,25 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
                                  reason="comms runs on Linux only"),
               pytest.mark.parametrize("backend", ["local"], indirect=True)]
+
+_ACTIVE_TIMES: Any = None
+_TIME_TARGETS: list[Any] = []
+
+
+@pytest.fixture(autouse=True)
+def _shown_times(ui_times, ui_contexts):
+    """Run every page drawing in both shown-time arrangements and reject raw times."""
+    global _ACTIVE_TIMES, _TIME_TARGETS
+    _ACTIVE_TIMES = ui_times
+    _TIME_TARGETS = []
+    yield
+    try:
+        for target in _TIME_TARGETS:
+            if target.count() > 0:
+                ui_times.check(target=target)
+    finally:
+        _ACTIVE_TIMES = None
+        _TIME_TARGETS = []
 
 #: The modules the small install leaves out: every one but the core, ui and comms.
 SMALL = ["launcher", "cache", "sessions", "usage", "turns", "projects"]
@@ -117,7 +136,7 @@ def iso_in(seconds: float) -> str:
 
 
 def running_entry(request_id: str, session_id: str, name: str, *, slot_number: str, project: str,
-                  waits: int = 0, covered: bool = False, coverable: bool = False,
+                  waits: int = 0, covered: bool = False,
                   model: str | None = None, effort: str | None = None) -> dict:
     """One running launch in launcher's declared shape (`RUNNING_LAUNCH`), warm for 20
     minutes, waiting on `waits` agents, started with `model` and `effort`."""
@@ -128,22 +147,19 @@ def running_entry(request_id: str, session_id: str, name: str, *, slot_number: s
         "started_at": iso_in(-3600), "model": model, "effort": effort,
         "cache": {"state": "warm", "until": iso_in(20 * 60), "estimated": False},
         "waits": {"kind": "agents", "count": waits} if waits else None,
-        "covered": covered, "coverable": {"cap": 3} if coverable else None, "activity": None,
+        "covered": covered, "activity": None,
         "next_keep_alive_at": None,
     }
 
 
 class LauncherStub:
     """Launcher's `running` route, answered in the browser: `sessions` is what `running`
-    lists. Between `hold()` and `release()` a read of `running` waits unanswered. `posts`
-    holds each body posted to launcher's `keep-warm` route, which the page never calls."""
+    lists. Between `hold()` and `release()` a read of `running` waits unanswered."""
 
     def __init__(self, page: Any, sessions: list[dict]) -> None:
         self.sessions = sessions
-        self.posts: list[dict] = []
         self.held: list[Any] | None = None
         page.route("**/m/launcher/api/running", self._running)
-        page.route("**/m/launcher/api/keep-warm", self._keep_warm)
 
     def hold(self) -> None:
         """Answer no read of `running` until `release()`."""
@@ -161,10 +177,6 @@ class LauncherStub:
             return
         body = {"state": "up", "detail": None, "count": len(self.sessions), "sessions": self.sessions}
         route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
-
-    def _keep_warm(self, route: Any) -> None:
-        self.posts.append(route.request.post_data_json)
-        route.fulfill(status=200, content_type="application/json", body=json.dumps({"refused": None}))
 
 
 def turns_session(session_id: str, *, turn_open: bool) -> dict:
@@ -231,14 +243,17 @@ def open_page(shell, ui_contexts, launcher: list[dict] | None = None,
     The shell places the page again on a modules event when the address differs from the
     one it placed, and the page writes its address as things open; the stream's first
     value of the modules would place a page a test had already acted on anew."""
-    page = ui_contexts(shell).pages[0]
+    assert _ACTIVE_TIMES is not None
+    page = _ACTIVE_TIMES.context(shell).pages[0]
     page.add_init_script(_PUSHED)
     stub = LauncherStub(page, launcher) if launcher is not None else None
     if turns is not None:
         turns.attach(page)
     page.goto(PAGE)
     page.wait_for_function("() => window.pushed.includes('ui.modules')")
-    return page, page.locator("#moxi-panel > moxi-comms-page"), stub
+    root = page.locator("#moxi-panel > moxi-comms-page")
+    _TIME_TARGETS.append(root)
+    return page, root, stub
 
 
 def visit(page, route: str) -> Any:
@@ -277,6 +292,38 @@ def ask_him(rig, by: str, text: str) -> Any:
 def address(page) -> str:
     """The page's address after `/m/comms/`."""
     return urllib.parse.unquote(page.evaluate("() => location.pathname").removeprefix(PAGE))
+
+
+# --- the durable expiry list ---------------------------------------------------------------
+
+
+def test_expiry_notices_are_visible_newest_first(page_shell, rig, ui_contexts):
+    conn = store.open_write()
+    try:
+        with transaction(conn):
+            conn.executemany(
+                "INSERT INTO expiry_notices(message_id, expired_recipient, source_author, "
+                "source_sent_at, expired_at, state, owner, attempted_at, delivery, reason) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [("101", P, R, "2027-01-14T08:00:00Z", "2027-01-15T08:00:00Z",
+                  "queued", "fleet-lead", "2027-01-15T08:01:00Z", "unbound", None),
+                 ("102", R, P, "2027-01-15T08:00:00Z", "2027-01-16T08:00:00Z",
+                  "refused", "fleet-lead", "2027-01-16T08:01:00Z", None,
+                  "credential missing")])
+    finally:
+        conn.close()
+
+    shell = page_shell()
+    page, root, _ = open_page(shell, ui_contexts, [])
+    expect(page).to_have_url(PAGE)
+    rows = root.locator('[data-group="expiry-notices"] moxi-ui-row')
+    expect(rows).to_have_count(2)
+    expect(rows.first).to_have_attribute("name", R)
+    expect(rows.first).to_have_attribute("where", f"message 102 · from {P}")
+    expect(rows.first).to_have_attribute("fact", "refused · fleet-lead")
+    expect(rows.first).to_have_attribute(
+        "lead", re.compile(r"^Expired 2027-01-16 (?:1:30 PM|13:30) · credential missing$"))
+    expect(rows.nth(1)).to_have_attribute("fact", "queued · fleet-lead · unbound")
 
 
 # --- M1: who can I message, and in which session ------------------------------------------------
@@ -428,18 +475,75 @@ def test_which_names_need_launching_one_row_per_name_with_its_address_line(
     expect(opened.locator('[data-line="waiting"]')).to_contain_text("Pick up the parser.")
 
 
+@needs_launcher
+def test_launch_on_a_name_with_mail_and_no_session_opens_the_box(page_shell, rig, ui_contexts):
+    rig.shim(**PLANNER)
+    bound(rig, P)
+    send(rig, "builder-2", "Pick up the parser.", "--posture", "none", who=PLANNER)
+    shell = page_shell()
+    roster_kit.current(shell, holding([P]))
+    page, root, _ = open_page(shell, ui_contexts, [])
+    row = agent(root, "builder-2")
+    expect(row).to_have_attribute("lead", "not running")
+    link = row.get_by_role("link", name="Launch", exact=True)
+    expect(link).to_have_attribute("href", "/m/ui/box/name/builder-2")
+    expect(row.locator('[data-action="message"]')).to_have_count(1)
+    expect(agent(root, P).locator('[data-action="launch"]')).to_have_count(0)
+    launches: list[str] = []
+    page.on("request", lambda request: launches.append(request.url)
+            if request.method == "POST" and request.url.endswith("/m/launcher/api/launch") else None)
+    assert _ACTIVE_TIMES is not None
+    _ACTIVE_TIMES.check(target=root)
+    link.click()
+    expect(page).to_have_url("/m/ui/box/name/builder-2")
+    expect(page.locator("#moxi-pages-button")).to_contain_text("Home")
+    piece = page.locator("moxi-launcher-prompt")
+    expect(piece.locator("[data-box=name]")).to_be_visible()
+    piece.locator(".go:not([disabled])").wait_for()
+    # A slot target says `Launch …`; the terminal target says `Copy command`. Either is the
+    # box ready on this name, and neither has launched.
+    expect(piece.locator(".go")).to_have_text(re.compile(r"^(Launch|Copy command)"))
+    expect(piece.locator("[data-line=seat]")).to_have_count(0)
+    piece.get_by_role("button", name=re.compile(r"^Options")).click()
+    panel = piece.get_by_role("complementary", name="Options")
+    panel.get_by_role("textbox", name="Find an option").fill("identity")
+    expect(panel.locator('[data-row="identity"] [data-control="identity"]')).to_have_value("builder-2")
+    panel.get_by_role("button", name="Close").click()
+    with page.expect_request(lambda request: request.url.endswith("/m/launcher/api/preview")) as posted:
+        piece.locator(".go").click()
+    body = json.loads(posted.value.post_data)
+    assert body["values"]["identity"] == "builder-2", body
+    assert "seat" not in body and "project_preset" not in body, body
+    assert launches == []
+
+
+def test_without_launcher_a_name_with_mail_draws_no_launch(page_shell, rig, ui_contexts, monkeypatch):
+    cache_absent(monkeypatch)
+    rig.shim(**PLANNER)
+    bound(rig, P)
+    send(rig, "builder-2", "Pick up the parser.", "--posture", "none", who=PLANNER)
+    shell = page_shell(leave_out=SMALL)
+    roster_kit.current(shell, holding([P]))
+    _, root, _ = open_page(shell, ui_contexts)
+    row = agent(root, "builder-2")
+    expect(row).to_have_attribute("lead", "not running")
+    expect(row.locator('[data-action="launch"]')).to_have_count(0)
+    expect(row.locator("[data-action]")).to_have_count(1)
+    expect(row.locator('[data-action="message"]')).to_have_text("Message")
+    expect(root.locator("moxi-launcher-prompt")).to_have_count(0)
+
+
 # --- the loud row, through the stub ---------------------------------------------------------
 
 @needs_launcher
-def test_a_loud_row_is_a_plain_warning_with_message_alone_and_posts_nothing(page_shell, rig, ui_contexts):
+def test_a_loud_row_is_a_plain_warning_with_message_alone(page_shell, rig, ui_contexts):
     planner = rig.shim(**PLANNER)
     bound(rig, P)
     shell = page_shell()
     roster_kit.current(shell, holding([P]))
-    # Launcher says keep-warm could cover it; the row draws nothing for that.
     loud = running_entry("r-planner", planner.session_id, "planner's session", slot_number="3",
-                         project="atlas-api", waits=2, coverable=True)
-    page, root, stub = open_page(shell, ui_contexts, [loud])
+                         project="atlas-api", waits=2)
+    page, root, _ = open_page(shell, ui_contexts, [loud])
     row = agent(root, P)
     expect(row).to_have_attribute("fact", re.compile(r"^goes cold at \S+"))
     expect(row).to_have_attribute("fact-heavy", "")
@@ -450,11 +554,10 @@ def test_a_loud_row_is_a_plain_warning_with_message_alone_and_posts_nothing(page
     expect(acts).to_have_attribute("data-action", "message")
     expect(row.locator('[data-action="keep-warm"]')).to_have_count(0)
     expect(row.get_by_role("button", name="Keep warm")).to_have_count(0)
-    # A read of `running` again changes nothing, and nothing was posted.
+    # A read of `running` again changes nothing.
     roster_kit.show_tab(page)
     expect(row).to_have_attribute("lead", "waiting on 2 agents")
     expect(row.locator('[slot~="acts"]')).to_have_count(1)
-    assert stub.posts == []
 
 
 # --- M4: who owes a reply, to him and between agents -----------------------------------------
@@ -1092,6 +1195,7 @@ def test_on_the_small_install_mail_reads_not_read_yet_with_no_session_cache_or_l
     for line in ("session", "cache"):
         expect(opened.locator(f'[data-line="{line}"]')).to_have_count(0)
     expect(opened.locator('[data-action="sessions"], [data-action="cache"]')).to_have_count(0)
+    expect(opened.locator('[data-line="dry"]')).to_contain_text("If sent now")
     opened.locator('[data-action="details"]').click()
     expect(opened.locator('[data-line="address"]').last).to_contain_text("planner")
     expect(opened.locator('[data-action="sessions"], [data-action="cache"]')).to_have_count(0)

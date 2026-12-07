@@ -27,7 +27,11 @@ tip as read (its head, once the branch is gone), in this order:
    findings, the check, questions, steps of the user's own) still hold at `T`; else
    refuse with what is owed. The build is read at `T` here, not at its branch's tip
    now: `T` is what the merge took, and a commit made on the branch while the actions
-   ran is not part of this finish.
+   ran is not part of this finish. The record holds when the build's first commit
+   past its base was committed (`first_commit_at`), where git gives it.
+   With the finish lock released, when a merge action is `ok` or `found`, the Landed
+   line goes to every name the project's `landed_to` lists (`landed`), once per
+   finish.
 6. Clean up (`_clean_up`), with the finish lock released. After a merge action that is
    `ok` or `found`, and only while the branch's tip is still `T`: remove the build's
    worktree, then its scratch folder, then delete the branch with `git branch -d`,
@@ -113,11 +117,11 @@ from moxi import exit as exits
 from moxi import proc
 
 from . import (builds, checking, ci_refs, finish_actions, finish_gates, finish_lock,
-               folders, gitreads, open_builds, places, questions, rebuilding, removal,
-               sweeping, write)
+               folders, gitreads, landed, open_builds, places, questions, rebuilding,
+               removal, sweeping, write)
 from . import settings as own
 from . import state as states
-from .errors import RoundsError, Refused, Unmet
+from .errors import RoundsError, Refused, UnfencedTest, Unmet
 from .gitreads import Git, GitError, git_env
 
 #: The event of one finish action's result, of a whole finish done, and of one thing a
@@ -206,8 +210,13 @@ class Finished:
     `deleted`, or why it stayed (None when the repo keeps its branches or no merge put
     the work on the target); what became of each of CI's own `refs` the build
     pushed; `unscanned`, a line saying the scratch gate was not run, where the
-    processes could not be read; and `unrecorded`, why what the cleanup left could not
-    be recorded as `finish.kept`, None when it was or nothing was left."""
+    processes could not be read; `unrecorded`, why what the cleanup left could not
+    be recorded as `finish.kept`, None when it was or nothing was left; `landed`, the
+    names comms' record says the Landed line reached, empty when it went to none;
+    `landed_unsent`, why a Landed line owed was not sent, None when it was or none was
+    owed; and `started`, what the self-start did after this finish's `finish.done`
+    (`starting.after_finish`), one `starting.Start` per stage, empty where it is off or
+    did nothing."""
 
     name: str
     stage: str
@@ -223,6 +232,27 @@ class Finished:
     refs: tuple = ()
     unscanned: tuple[str, ...] = ()
     unrecorded: str | None = None
+    landed: tuple[str, ...] = ()
+    landed_unsent: str | None = None
+    started: tuple = ()
+
+
+def _start_next(name: str, stage: str, written: write.Written, *, by: str, settings,
+                env) -> tuple:
+    """Run the self-start after a finish that appended `finish.done`. The finish
+    stands whatever happens here: a self-start that fails is left to the next pass of
+    the round notice timer."""
+    if not written.events:
+        return ()
+    from . import starting
+
+    try:
+        return tuple(starting.after_finish(name, stage, by=by, settings=settings,
+                                           env=env))
+    except UnfencedTest:
+        raise
+    except Exception:  # the notice timer's next pass starts what this one did not
+        return ()
 
 
 def finish(name: str, stage: str, *, by: str, settings=None,
@@ -255,7 +285,7 @@ def finish(name: str, stage: str, *, by: str, settings=None,
         raise Refused([Unmet(f"land is queue: finish enqueues, and {build.repo}'s "
                              "lander makes every merge",
                              f"join the queue: moxi rounds finish {name} {stage}")])
-    seen = seen_now(view, name, stage, settings)
+    seen = seen_now(view, name, stage, settings, run_trial=True)
     tip = seen.tip or seen.head
     # Read again at `T` after the actions only where `T` was the branch's tip: a build
     # whose branch was gone is read as gone.
@@ -287,7 +317,7 @@ def finish(name: str, stage: str, *, by: str, settings=None,
             recorded.append("the finish lock of a holder that had ended was cleared")
         view = write.look(where, wait_s=wait_s, env=env)
         read = open_builds.of_round(name, [build.repo], settings=settings)
-        seen = seen_now(view, name, stage, settings, read=read)
+        seen = seen_now(view, name, stage, settings, read=read, run_trial=True)
         status = read[stage].status
         target_head = Git(root).branch(build.target)
         moved = _moved(seen, tip, name=name, stage=stage)
@@ -357,18 +387,37 @@ def finish(name: str, stage: str, *, by: str, settings=None,
         raise Refused(exc.unmet, done=said) from None
     finally:
         released = finish_lock.release(taken)
+    told, unsent = _tell_landed(name, build, tip, done, settings)
     cleaned = _clean_up(view.state, name, build, tip, done, root, settings=settings,
                         env=env)
     left = _record_kept(where, build, tip, cleaned, by=by, wait_s=wait_s, at=at, env=env)
     refs = ci_refs.remove(written.view.state, build, settings)
     return Finished(name=name, stage=stage, tip=tip, actions=tuple(done),
-                    cleared=None if taken.cleared is None else taken.cleared.line,
+                    cleared=None if taken.cleared is None else taken.cleared.shown,
                     event=written.events[-1] if written.events else None,
                     released=released, failed=written.failed + left.failed,
                     removed=cleaned.removed, kept=cleaned.kept, branch=cleaned.branch,
                     refs=refs,
                     unscanned=tuple(dict.fromkeys(unscanned + cleaned.unscanned)),
-                    unrecorded=left.unrecorded)
+                    unrecorded=left.unrecorded, landed=told, landed_unsent=unsent,
+                    started=_start_next(name, stage, written, by=by, settings=settings,
+                                        env=env))
+
+
+def _tell_landed(name: str, build: builds.Build, tip: str, done: list[Action],
+                 settings) -> tuple[tuple[str, ...], str | None]:
+    """Send the Landed line of a finish whose merge action put the build on its
+    target to every `landed_to` name. The names comms' record says it reached, and why
+    it was not sent when it was owed and not sent."""
+    merged = next((one for one in done if one.kind == own.MERGE
+                   and one.state in (OK, FOUND) and one.landing), None)
+    if merged is None:
+        return (), None
+    unsent: list[str] = []
+    told = landed.tell(name, build.stage, tip, target=build.target,
+                       commit=str(merged.landing),
+                       to=landed.names(settings, build.repo), say=unsent.append)
+    return tuple(getattr(told, "reached", ()) or ()), (unsent[0] if unsent else None)
 
 
 def _record_action(where: write.Where, stage: str, tip: str, result: Action, *, by: str,
@@ -447,7 +496,8 @@ def _record_done(where: write.Where, name: str, stage: str, tip: str,
     def event(view, _result):
         if _ended(view.state, stage):
             return None
-        return write.Entry(DONE, {"stage": stage, "tip": tip})
+        return write.Entry(DONE, {"stage": stage, "tip": tip,
+                                  **_first_at(view.state, stage, tip)})
 
     return write.record(where, by=by, gates=[after], event=event, wait_s=wait_s, at=at,
                         env=env)
@@ -520,7 +570,9 @@ def finish_member(name: str, stage: str, *, tip: str, by: str, settings,
                     event=written.events[-1] if written.events else None,
                     failed=written.failed + left.failed, removed=cleaned.removed,
                     kept=cleaned.kept, branch=cleaned.branch, refs=refs,
-                    unscanned=cleaned.unscanned, unrecorded=left.unrecorded)
+                    unscanned=cleaned.unscanned, unrecorded=left.unrecorded,
+                    started=_start_next(name, stage, written, by=by, settings=settings,
+                                        env=env))
 
 
 def _acts(recorded: list[str], done: list[Action], build: builds.Build,
@@ -648,20 +700,34 @@ def open_build(state: states.State, name: str, stage: str) -> builds.Build:
     return build
 
 
+def _first_at(state: states.State, stage: str, tip: str) -> dict:
+    """`finish.done`'s `first_commit_at` for the stage's build at `tip`, where git gives
+    it."""
+    build = builds.current(state, stage)
+    try:
+        _key, root = folders.root(build.repo) if build is not None else (None, None)
+    except RoundsError:
+        return {}
+    first = (None if root is None
+             else checking.first_commit_at(Git(root), build.base, tip))
+    return {} if first is None else {"first_commit_at": first}
+
+
 def _ended(state: states.State, stage: str) -> bool:
     build = builds.current(state, stage)
     return build is not None and build.ended is not None
 
 
 def seen_now(view, name: str, stage: str, settings, *, refuse: bool = True,
-          tips: Mapping[str, str] | None = None, read=None):
+             tips: Mapping[str, str] | None = None, read=None, run_trial: bool = False):
     """What git and the settings say now of the stage's build, at the tip `tips` gives
     it, else at its branch's tip now; `read` is the round's open builds as
-    `open_builds.of_round` read them, read here when left out. With `refuse` false,
-    the problem that kept it from being read is given back as an `Unmet` instead of
-    raised."""
+    `open_builds.of_round` read them, read here when left out. With `run_trial` the
+    drift's trial merge is run, as a reader that decides the drift gate runs it
+    (`checking.seen_of`). With `refuse` false, the problem that kept it from being read
+    is given back as an `Unmet` instead of raised."""
     seen = checking.seen_of(view.state, name, settings=settings, tips=tips,
-                            read=read).get(stage)
+                            read=read, run_trial=run_trial).get(stage)
     problem = (Unmet(f"{stage}'s build can't be read", f"moxi rounds show {name}")
                if seen is None else seen.problem)
     if problem is None:

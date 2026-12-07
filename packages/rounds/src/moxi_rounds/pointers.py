@@ -10,10 +10,10 @@ A pointer is one token, with no white space, of one of five shapes:
 - `file:<path>#<anchor>`: a place in a file of the round's folder, the path relative to
   that folder;
 - `page:<page>/<act>@<UTC time>`: one act on a module's page, as in
-  `page:rounds/k3J9xQ2aZf1T@2026-11-21T04:18:05Z`. `<page>` is the module whose page it
-  was (lower-case letters, digits and `-`, from a letter), `<act>` the id the page
-  minted for that one act (8 to 64 letters, digits, `_` and `-`), and the time is UTC
-  to the second. The act id keeps two acts in one second two pointers. A page on this
+  `page:rounds/k3J9xQ2aZf1T@2026-11-21T04:18:05Z`. `<page>` is the module whose page or
+  door the act came through (lower-case letters, digits and `-`, from a letter), `<act>`
+  the id the page minted for that one act (8 to 64 letters, digits, `_` and `-`), and
+  the time is UTC to the second. The act id keeps two acts in one second two pointers. A page on this
   machine has no `https://` address, so its acts point at themselves this way.
 
 Only the shape is checked. Nothing here reads a message, a session, a page or a file, so
@@ -28,6 +28,7 @@ does not know it and no flag accepts it.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from datetime import datetime
 
 from .errors import Unmet
@@ -122,6 +123,18 @@ def same(one: object, other: object) -> bool:
     return shape(one) == COMMS and shape(other) == COMMS and number(one) == number(other)
 
 
+def added(given: Iterable[object], had: Iterable[str] = ()) -> tuple[str, ...]:
+    """The pointers of `given` that are strings and point at no place one of `had` or an
+    earlier one of `given` points at (`same`), in the order given."""
+    kept: list[str] = []
+    known = tuple(had)
+    for one in given:
+        if isinstance(one, str) and not any(same(one, other)
+                                            for other in (*known, *kept)):
+            kept.append(one)
+    return tuple(kept)
+
+
 def unmet(pointer: object, fix: str, *,
           names: str = "where the operator said it") -> Unmet | None:
     """The unmet condition of a pointer that has none of the five shapes, or None for one
@@ -151,4 +164,4 @@ def _is_under(path: str) -> bool:
 
 
 __all__ = ["COMMS", "SESSION", "URL", "FILE", "PAGE", "SHAPES", "BUILD", "shape",
-           "page_at", "page_act", "number", "same", "unmet", "build_origin", "is_build_origin"]
+           "page_at", "page_act", "number", "same", "added", "unmet", "build_origin", "is_build_origin"]

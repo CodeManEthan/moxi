@@ -26,12 +26,15 @@ starts an act refuses (422, nothing written):
   manifest names it, by its project key, or by an absolute path, and one the manifest
   names by a relative path goes to the job as its absolute root;
 - a `--replace` path that isn't absolute, for the same reason;
-- `enable` or `disable` naming both the user section and a project section;
+- `enable`, `disable`, `copy-back` or a Replace naming both the user section and a
+  project section;
+- a `copy-back` id for every harness (`@*`): it copies one harness's copy;
 - a `job` that isn't 32 hex characters;
 - a job that didn't start (its record is removed), or a `job` that names a job of other
   arguments.
 
-`/api/replace` and `/api/global-remove` run as the job their body's `job` names, the id
+`/api/replace`, `/api/copy-back` and `/api/global-remove` run as the job their body's
+`job` names, the id
 the page mints for each press, so a repeat of the press (two at once, or a retry after
 the page server restarted) finds the job it started and answers 202 for it again,
 without starting a second. Other acts use a fresh id.
@@ -103,7 +106,7 @@ def status(call: Any) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 - a read says what failed, it never raises
         return {"problem": _problem(exc, "the status"), "rows": [], "lines": [],
                 "notes": [], "counts": {}, "exit": 1, "kept": [],
-                "reinstall_failed": None, "strays": []}
+                "reinstall_failed": None, "strays": [], "codex_skills": []}
     return {"problem": None, **outcome.as_json()}
 
 
@@ -205,7 +208,9 @@ def view(call: Any) -> dict[str, Any]:
     lines, notes and counts), whether every section resolved, the note, the home,
     loadout and manifest paths, the harness table's names, those on this machine
     (`harness.present`) and those the page draws (`harness.shown`), the sections (each path section with the project it is in), the
-    items as `/api/list` gives them, and the global file as `/api/global` does."""
+    items as `/api/list` gives them, the global file as `/api/global` does, and the
+    skills Codex brings itself as `status` gives them."""
+    from moxi.harnesses import display_name
     from moxi_loadout import doctor, harness, homes, install
     from moxi_loadout import view as view_mod
 
@@ -225,6 +230,7 @@ def view(call: Any) -> dict[str, Any]:
             "folder": os.fspath(plan.loadout_dir),
             "manifest": os.fspath(found.path),
             "harnesses": list(plan.harnesses),
+            "harness_names": {name: display_name(name) for name in plan.harnesses},
             "present": harness.present(plan.harnesses),
             "shown": harness.shown(plan.harnesses,
                                    [(r["harness"], r["state"], r["target"])
@@ -237,14 +243,17 @@ def view(call: Any) -> dict[str, Any]:
                                                          view_mod.row_facts(done))],
             "item_notes": list(done.run.item_notes),
             "global": _view_global(install.global_preview_of(plan, done.run), found),
+            "codex_skills": outcome["codex_skills"],
         }
     except Exception as exc:  # noqa: BLE001 - a read says what failed, it never raises
         return {"problem": _problem(exc, "the status"), "lines": [], "notes": [],
                 "counts": {}, "note": None, "home": None, "folder": None, "manifest": None,
-                "harnesses": [], "present": [], "shown": [], "resolved_all": False, "sections": [], "items": [],
+                "harnesses": [], "harness_names": {},
+                "present": [], "shown": [], "resolved_all": False, "sections": [], "items": [],
                 "rows": [],
                 "item_notes": [],
-                "global": {"source": None, "mode": "off", "chosen": False, "files": []}}
+                "global": {"source": None, "mode": "off", "chosen": False, "files": []},
+                "codex_skills": []}
     return answer
 
 
@@ -436,21 +445,31 @@ def _item(verb: str, body: Mapping[str, Any]) -> Any:
     return _start([verb, kind, name, *flags])
 
 
-def _toggle(verb: str, body: Mapping[str, Any]) -> Any:
-    from moxi_loadout import manifest
-
-    ident = body["id"]
-    try:
-        manifest.parse_id(ident)
-    except ValueError as exc:
-        raise lb.Refused(f"loadout: {exc}") from None
+def _one_section(body: Mapping[str, Any]) -> list[str]:
+    """The body's section as the verb's flags: `--user`, `--project=P` or none; a refusal
+    for both."""
     project = body.get("project")
     if body.get("user") and project is not None:
         raise lb.Refused("loadout: name the user section or a project section, not both")
     flags = ["--user"] if body.get("user") else []
     if project is not None:
         flags.append(_section(project))
-    return _start([verb, ident, *flags])
+    return flags
+
+
+def _ident(body: Mapping[str, Any]):
+    """The body's `id`, parsed, or a refusal."""
+    from moxi_loadout import manifest
+
+    try:
+        return manifest.parse_id(body["id"])
+    except ValueError as exc:
+        raise lb.Refused(f"loadout: {exc}") from None
+
+
+def _toggle(verb: str, body: Mapping[str, Any]) -> Any:
+    _ident(body)
+    return _start([verb, body["id"], *_one_section(body)])
 
 
 def add(call: Any) -> Any:
@@ -504,13 +523,17 @@ def replace(call: Any) -> Any:
         raise lb.Refused("loadout: name what to replace: a path or <kind>:<name>@<harness>")
     if _is_path(value) and not os.path.isabs(value):
         raise lb.Refused(f"loadout: --replace {value}: name a path absolutely")
-    project = body.get("project")
-    if body.get("user") and project is not None:
-        raise lb.Refused("loadout: name the user section or a project section, not both")
-    flags = ["--user"] if body.get("user") else []
-    if project is not None:
-        flags.append(_section(project))
-    return _start(["install", f"--replace={value}", "--accept-diff", *flags], key=_job(body))
+    return _start(["install", f"--replace={value}", "--accept-diff", *_one_section(body)],
+                  key=_job(body))
+
+
+def copy_back(call: Any) -> Any:
+    """`POST /api/copy-back`: `moxi loadout copy-back ID [--user | --project P]`, as the
+    job the body names."""
+    body = call.body
+    if _ident(body).harness == "*":
+        raise lb.Refused(f"loadout: copy-back {body['id']}: name one harness")
+    return _start(["copy-back", body["id"], *_one_section(body)], key=_job(body))
 
 
 def global_remove(call: Any) -> Any:
@@ -520,4 +543,5 @@ def global_remove(call: Any) -> Any:
 
 __all__ = ["status", "view", "listing", "global_preview", "source_dir", "replace_preview",
            "projects", "drift", "job", "add", "remove",
-           "enable", "disable", "global_mode", "install", "replace", "global_remove"]
+           "enable", "disable", "global_mode", "install", "replace", "copy_back",
+           "global_remove"]

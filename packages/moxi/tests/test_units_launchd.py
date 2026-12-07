@@ -18,8 +18,8 @@ import pytest
 
 import moxi.modules
 import moxi.paths
-from moxi import files, units
-from moxi.units import _backend, _launchd, _plan, _state
+from moxi import files, terminal, units
+from moxi.units import _backend, _launchd, _path, _plan, _state
 from moxi.units._backend import Backend, RenderError, Schedule, Socket, Spec, UnitRef
 from moxi.units._fence import Fence
 from moxi.units._launchd import LaunchdBackend
@@ -181,7 +181,65 @@ def spec(kind="daemon", *, module="demo", name="relay", command=("/opt/bin/moxi-
                 doc=kw.pop("doc", name), entry=entry or {}, **kw)
 
 
+@pytest.fixture
+def path_dirs(monkeypatch):
+    existing: set[str] = set()
+    monkeypatch.setattr(_path, "_is_dir", existing.__contains__)
+    monkeypatch.setattr(_path, "_is_venv_scripts", lambda entry: False)
+    return existing
+
+
+@pytest.fixture
+def path_anchor(fence, monkeypatch):
+    monkeypatch.setenv(moxi.paths.ANCHOR_HOME_ENV, str(fence.anchor_home))
+
+
 # -- rendering ------------------------------------------------------------------------------------
+
+
+def test_environment_variables_carry_path_after_moxi_home(  # noqa: MX3 -- pinned test name
+        mac, path_dirs, path_anchor, monkeypatch):
+    monkeypatch.setenv("MOXI_HOME", str(mac.tmp / "tagged"))
+    value = "/opt/a b/bin:/opt/50%/bin"
+    path_dirs.update(value.split(":"))
+    terminal.write({"PATH": value})
+    for name in ("moxi-demo-relay", "moxi-demo-snap"):
+        mac.script(name)
+    mac.module(DAEMONS=DAEMON, TIMERS=(
+        "{'snap': {'command': 'moxi-demo-snap', 'every': '5m', "
+        "'switch': 'snapshot.enabled'}}"))
+    changes = mac.plan()
+    for key in (("relay", "daemon"), ("snap", "timer")):
+        text = changes[key].text
+        start = text.index("<key>EnvironmentVariables</key>")
+        block = text[start:text.index("</dict>", start)]
+        assert [block.index(f"<key>{name}</key>") for name in (
+            "MOXI_LOG_FILE", "MOXI_HOME", "PATH")] == sorted(
+                block.index(f"<key>{name}</key>") for name in (
+                    "MOXI_LOG_FILE", "MOXI_HOME", "PATH"))
+        assert plistlib.loads(text.encode())["EnvironmentVariables"]["PATH"] == value
+    moxi.paths.terminal_record().unlink()
+    assert all("<key>PATH</key>" not in change.text for change in mac.plan().values())
+
+
+def test_a_plist_written_under_a_record_keeps_until_the_record_changes(
+        mac, path_dirs, path_anchor):
+    first = "/opt/a b/bin:/opt/50%/bin"
+    second = first + ":/opt/new"
+    path_dirs.update(second.split(":"))
+    mac.script("moxi-demo-relay")
+    mac.module(DAEMONS=DAEMON)
+    terminal.write({"PATH": first})
+    mac.apply(mac.plan().values())
+    assert mac.plan()[("relay", "daemon")].action == "keep"
+    terminal.write({"PATH": second})
+    assert mac.plan()[("relay", "daemon")].action == "change"
+    moxi.paths.terminal_record().unlink()
+    assert mac.plan()[("relay", "daemon")].action == "change"
+    mac.agents.joinpath("moxi.demo.relay.plist").unlink()
+    mac.apply(mac.plan().values())
+    terminal.write({"PATH": first})
+    assert mac.plan()[("relay", "daemon")].action == "change"
 
 GOLDEN_DAEMON = """\
 <?xml version="1.0" encoding="UTF-8"?>
@@ -434,9 +492,11 @@ def test_a_new_daemon_is_written_enabled_and_bootstrapped(mac):
     assert done.ok, done.lines
     plist = str(mac.agents / f"{RELAY}.plist")
     assert mac.ctl.calls == [("enable", f"{DOMAIN}/{RELAY}"), ("bootstrap", DOMAIN, plist)]
-    assert oct(os.stat(plist).st_mode & 0o777) == "0o644"
     logs = moxi.paths.Layout("demo").state_dir() / "logs"
-    assert logs.is_dir() and oct(logs.stat().st_mode & 0o777) == "0o700"
+    assert logs.is_dir()
+    if os.name == "posix":  # Windows keeps no mode bits
+        assert oct(os.stat(plist).st_mode & 0o777) == "0o644"
+        assert oct(logs.stat().st_mode & 0o777) == "0o700"
     assert mac.ctl.loaded[RELAY][0]
     assert mac.plan()[("relay", "daemon")].action == "keep"
 

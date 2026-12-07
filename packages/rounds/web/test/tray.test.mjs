@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
+
 import {
-  ACT_ID, BODY_MAX_BYTES, bodyOf, chipOf, correctionFound, DRAFT_TEXT_MAX, DRAFTS_MAX, draftOf, EACH, eachLeadWords,
-  isAnswerable, kindWords, leadsKnown, messageWords, mintId, overCap, postsOf, recipientWords, noLeadWords, readBackOf, receiptLines, RULE_LINE,
-  RULE_LINE_ALONE, sameRuling, sendable, sendWords, Tray, trayKey,
+  ACT_ID, BODY_MAX_BYTES, bodyOf, chipOf, correctionFound, correctableRuling, DRAFT_TEXT_MAX, DRAFTS_MAX, draftOf, EACH,
+  eachLeadWords, FIELD_MAX, isAnswerable, kindWords, leadsKnown, messageWords, mintId, overCap, postsOf, recipientWords,
+  noLeadWords, receiptLines, RULE_LINE,
+  RULE_LINE_ALONE, sameRuling, sendable, sendNowWords, sendWords, Tray, trayKey,
 } from "../src/tray.ts";
 
-const UTC = {
-  time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const TODAY = "2026-11-21";
 const AT = "2026-11-21T11:40:00Z";
 
@@ -37,7 +37,7 @@ test("an act id is 43 characters of the URL-safe alphabet", () => {
 });
 
 test("each kind's chip says who records it", () => {
-  for (const kind of ["pick", "accept", "reject", "read-back", "done", "park", "unpark"]) {
+  for (const kind of ["pick", "accept", "reject", "done", "park", "unpark"]) {
     assert.equal(chipOf(draft(kind), each), "page records it on Send");
   }
   assert.equal(chipOf(draft("words", { text: "the second" }), each), "atlas words and records it");
@@ -86,8 +86,9 @@ test("a project with no lead offers no send to a lead, before any send and once 
   // Before any send: the board reads no lead for the project.
   const board = { comms: true, to: EACH, leadOf: leadsKnown((holder) => (holder === "beta" ? null : undefined), [words]) };
   assert.equal(recipientWords(words, board), null);
-  assert.equal(chipOf(words, board), noLeadWords("beta"));
-  assert.deepEqual(sendable([words, pick], board), []);
+  assert.equal(chipOf(pick, board), noLeadWords("beta"));
+  assert.equal(chipOf(words, board), "page records it on Send");
+  assert.deepEqual(sendable([words, pick], board).map((one) => one.act), [words.act]);
   // The board can't tell, so the page names "the lead" until the server answers.
   const unknown = (holder) => undefined;
   assert.equal(recipientWords(words, { ...board, leadOf: leadsKnown(unknown, [words]) }), "the lead");
@@ -97,8 +98,8 @@ test("a project with no lead offers no send to a lead, before any send and once 
   const after = { comms: true, to: EACH, leadOf: leadsKnown(unknown, [kept, pick]) };
   assert.equal(recipientWords(kept, after), null);
   assert.equal(recipientWords(pick, after), null);
-  assert.equal(chipOf(kept, after), noLeadWords("beta"));
-  assert.deepEqual(sendable([kept, pick], after), []);
+  assert.equal(chipOf(pick, after), noLeadWords("beta"));
+  assert.deepEqual(sendable([kept, pick], after).map((one) => one.act), [kept.act]);
   assert.equal(eachLeadWords([kept, pick], after), "Each round's lead");
   // An agent picked takes them, and a lead the board reads later wins over the kept answer.
   assert.deepEqual(sendable([kept, pick], { ...after, to: "builder-1" }).map((one) => one.act), [kept.act, pick.act]);
@@ -116,6 +117,17 @@ test("Sent lists each message a send made, and comms' refusal of one", () => {
   assert.equal(messageWords({ to: "atlas", at: AT, id: null, delivery: null, refused: "offline: no daemon" },
                             { today: TODAY, clock: UTC }),
                "Message to atlas at 11:40 not sent: offline: no daemon");
+});
+
+test("a sent message follows the shared zone and each clock", () => {
+  for (const [clock, expected] of [["12-hour", "Message to atlas at 5:10 PM, comms m1"],
+                                   ["24-hour", "Message to atlas at 17:10, comms m1"]]) {
+    const text = messageWords(
+      { to: "atlas", at: AT, id: "m1", delivery: "live", refused: null },
+      { today: TODAY, clock: timesFor({ zone: "Asia/Kolkata", clock }) });
+    assert.equal(text, expected);
+    noRawTimes(text, clock);
+  }
 });
 
 test("a draft over the answers route's caps stays in the tray, and a Send goes in posts within them", () => {
@@ -141,24 +153,41 @@ test("a recorded draft not told says so, with Send again", () => {
   assert.equal(chipOf(one, { comms: false, to: EACH, leadOf }), "recorded, not told: Send again");
 });
 
-test("with no comms the page's kinds say the page records them and own words show the command", () => {
+test("with no comms the page records its kinds and an own-words answer, and a correction shows the command", () => {
   const alone = { comms: false, to: EACH, leadOf };
   assert.equal(chipOf(draft("park"), alone), "page records it");
   assert.equal(chipOf(draft("pick", { chose: "a" }, "kestrel/ledger"), alone), "page records it");
-  // The words stay out of the command, whatever they hold, so it reads the same in any shell.
   assert.equal(chipOf(draft("words", { text: 'say "b", costs $5 and `date`\nline two' }), alone),
-               "moxi rounds rule kestrel/billing-export Q1 --text TEXT --record PTR");
+               "page records it");
+  // The words stay out of the command, whatever they hold, so it reads the same in any shell.
   assert.equal(chipOf(draft("correct", { text: "no" }, "kestrel/billing-export", "C2"), alone),
-               "moxi rounds rule kestrel/billing-export --text TEXT --supersedes C2 --record PTR");
-  const mixed = [draft("words", { text: "x" }), draft("park"), draft("pick", { chose: "a" }, "kestrel/ledger")];
-  assert.equal(sendable(mixed, alone).length, 2);
-  assert.equal(sendWords(mixed, alone), "Record 2 answers");
+               "moxi rounds rule kestrel/billing-export --text TEXT --said SAID --supersedes C2 --record PTR");
+  const mixed = [draft("words", { text: "x" }), draft("park"),
+                 draft("pick", { chose: "a" }, "kestrel/ledger"), draft("correct", { text: "no" })];
+  assert.equal(sendable(mixed, alone).length, 3);
+  assert.equal(sendWords(mixed, alone), "Record 3 answers");
   assert.equal(sendWords(mixed, each), "Send");
 });
 
+test("an own-words answer is sent with no comms and with no lead", () => {
+  const words = draft("words", { text: "Yes, ship it." }, "beta", "P1");
+  const correct = draft("correct", { text: "no" }, "beta", "C1");
+  const alone = { comms: false, to: EACH, leadOf: () => null };
+  assert.deepEqual(sendable([words, correct], alone).map((one) => one.kind), ["words"]);
+  assert.equal(chipOf(words, alone), "page records it");
+  assert.equal(sendNowWords(words, alone), "Record now");
+  const board = { comms: true, to: EACH, leadOf: () => null };
+  assert.deepEqual(sendable([words, correct], board).map((one) => one.kind), ["words"]);
+  assert.equal(chipOf(words, board), "page records it on Send");
+  assert.equal(sendNowWords(words, board), "Record now");
+  assert.equal(sendNowWords(words, { ...board, leadOf: () => "atlas" }), "Send now to atlas");
+});
+
 test("the rule line names what the page records and what goes to the agent", () => {
-  assert.match(RULE_LINE, /^On Send the page records picks, decisions, read-backs, done jobs, parks and unparks at once\./);
+  assert.match(RULE_LINE, /^On Send the page records picks, decisions, done jobs, parks, unparks and questions an earlier ruling answers at once\./);
   assert.match(RULE_LINE, /Your own words and explain requests go to the agent to word and record\.$/);
+  assert.match(RULE_LINE_ALONE, /own words/);
+  assert.match(RULE_LINE_ALONE, /nobody told/);
   assert.match(RULE_LINE_ALONE, /command shown/);
 });
 
@@ -167,7 +196,7 @@ test("the body holds the drafts as lists of one length and the To choice", () =>
   const b = draft("words", { text: "  mine  " });
   assert.deepEqual(bodyOf([a, b], EACH), {
     act: [a.act, b.act], holder: [a.holder, b.holder], item: ["Q1", "Q1"], kind: ["pick", "words"],
-    chose: ["b", ""], text: ["", "mine"], tell: ["", ""], to: "each",
+    chose: ["b", ""], text: ["", "mine"], tell: ["", ""], ruling: ["", ""], to: "each",
   });
 });
 
@@ -293,8 +322,8 @@ test("a page-recorded act's receipt reads its record, its telling and what round
     "Pick b", "Recorded by this page at 11:40", "page:rounds/x@2026-11-21T11:40:00Z", "Told atlas at 11:40, comms m1",
     "Recorded as C4: Keep the old export", "B1 can start",
   ]);
-  assert.equal(receiptLines(pick, { today: TODAY, clock: UTC })[4].offer, "read-back");
-  assert.equal(readBackOf(pick), "C4");
+  assert.equal(receiptLines(pick, { today: TODAY, clock: UTC })[4].offer, "correct");
+  assert.equal(correctableRuling(pick), "C4");
   const done = { ...draft("done", { text: "ran it" }, "kestrel/billing-export", "B1.W1"), receipt: {
     act: "y", holder: "h", item: "B1.W1", kind: "done", state: "recorded-not-told", at: AT, done: "B1.W1",
     closed: true, not_told: "comms is down" } };
@@ -308,6 +337,18 @@ test("a page-recorded act's receipt reads its record, its telling and what round
                                               at: AT, left: 1 } };
   assert.deepEqual(receiptLines(park, { today: TODAY, clock: UTC }).slice(2).map((one) => one.text),
                    ["Q1 parked", "1 question left"]);
+});
+
+test("a page receipt keeps its record pointer whole", () => {
+  const pick = { ...draft("pick", { chose: "b" }), receipt: {
+    act: "x", holder: "kestrel/billing-export", item: "Q1", kind: "pick", state: "recorded",
+    record: "page:rounds/x@2026-11-21T11:40:00Z", at: AT } };
+  for (const clock of ["12-hour", "24-hour"]) {
+    const shown = receiptLines(pick, {
+      today: TODAY, clock: timesFor({ zone: "Asia/Kolkata", clock }),
+    });
+    assert.equal(shown[2].text, "page:rounds/x@2026-11-21T11:40:00Z");
+  }
 });
 
 test("a refused or kept draft's receipt says why, and the fix the lead can run", () => {
@@ -328,12 +369,23 @@ test("a sent own-words draft reads recorded once a ruling with the message's poi
   assert.deepEqual(lines(sent), ['"the second, but later"',
     "Sent to atlas at 11:40, comms m1. That message is the pointer.", "With atlas, not recorded yet",
     "moxi rounds rule h Q1 --text x --record comms:m1"]);
-  assert.equal(readBackOf(sent), null);
-  const ruled = { ...sent, found: { id: "C7", text: "b, after B1", record: "comms:m1", actor: "atlas", at: AT, shown: false } };
+  assert.equal(correctableRuling(sent), null);
+  const ruled = { ...sent, found: { id: "C7", text: "b, after B1", record: "comms:m1", actor: "atlas", at: AT } };
   assert.deepEqual(lines(ruled).slice(2), ["Recorded as C7: b, after B1", "by atlas"]);
-  assert.equal(readBackOf(ruled), "C7");
+  assert.equal(receiptLines(ruled, { today: TODAY, clock: UTC })[2].offer, "correct");
+  assert.equal(correctableRuling(ruled), "C7");
   const other = { ...sent, found: { ...ruled.found, record: "comms:m9" } };
   assert.deepEqual(lines(other).slice(2), ["Ruled as C7 from comms:m9, not from this message"]);
+  assert.equal(receiptLines(other, { today: TODAY, clock: UTC })[2].offer, "correct");
+  // The operator's words kept with it, and the question it answers, are said under it.
+  const worded = { ...sent, found: { ...ruled.found, said: "the second, but later",
+                                     answers: { id: "Q1", text: "Which one?", chose: "b", line: "the second" } } };
+  assert.deepEqual(lines(worded).slice(2), ["Recorded as C7: b, after B1", "Said: the second, but later",
+    "Answers Q1: Which one?", "Chose b: the second", "by atlas"]);
+  // The words keep their line breaks.
+  const broken = { ...sent, found: { ...ruled.found, said: "the second,\nbut later" } };
+  const said = receiptLines(broken, { today: TODAY, clock: UTC })[3];
+  assert.deepEqual(said, { text: "Said: the second,\nbut later", tone: "dim", keepsBreaks: true });
 });
 
 test("a sent correction reads recorded, by its actor, once the corrected ruling's record names what replaced it", () => {
@@ -342,38 +394,35 @@ test("a sent correction reads recorded, by its actor, once the corrected ruling'
     command: "moxi rounds rule kestrel/billing-export Q1 --supersedes C3 --record comms:m2",
     message: { to: "atlas", at: AT, id: "m2", delivery: "delivered" } } };
   const lines = (one) => receiptLines(one, { today: TODAY, clock: UTC }).map((line) => line.text);
-  const ruling = (more) => ({ id: "C5", text: "a, the first", record: "comms:m2", actor: "builder-1", at: AT,
-                              shown: false, ...more });
+  const ruling = (more) => ({ id: "C5", text: "a, the first", record: "comms:m2", actor: "builder-1", at: AT, ...more });
   const record = (replaced) => ({ what: "ruling", holder: "kestrel/billing-export", ruling: ruling({ id: "C3" }),
                                   replaced_by: replaced });
   // Nothing replaced it yet.
   assert.equal(correctionFound(sent, record(null)), null);
   assert.deepEqual(lines(sent).slice(2), ["With atlas, not recorded yet",
     "moxi rounds rule kestrel/billing-export Q1 --supersedes C3 --record comms:m2"]);
-  assert.equal(readBackOf(sent), null);
-  // Found whether or not it was read back already, with who recorded it.
-  for (const shown of [false, true]) {
-    const found = correctionFound(sent, record(ruling({ shown })));
-    assert.deepEqual(found, ruling({ shown }));
-    const ruled = { ...sent, found };
-    assert.deepEqual(lines(ruled).slice(2), ["Recorded as C5: a, the first", "by builder-1"]);
-    assert.equal(receiptLines(ruled, { today: TODAY, clock: UTC })[2].offer, "read-back");
-    assert.equal(readBackOf(ruled), "C5");
-  }
-  // Ruled from another pointer: said so, with the read-back.
+  assert.equal(correctableRuling(sent), null);
+  // Found with who recorded it, and offered to correct in turn.
+  const found = correctionFound(sent, record(ruling({})));
+  assert.deepEqual(found, ruling({}));
+  const ruled = { ...sent, found };
+  assert.deepEqual(lines(ruled).slice(2), ["Recorded as C5: a, the first", "by builder-1"]);
+  assert.equal(receiptLines(ruled, { today: TODAY, clock: UTC })[2].offer, "correct");
+  assert.equal(correctableRuling(ruled), "C5");
+  // Ruled from another pointer: said so, with the correction offered.
   const other = { ...sent, found: correctionFound(sent, record(ruling({ record: "comms:m9" }))) };
   assert.deepEqual(lines(other).slice(2), ["Ruled as C5 from comms:m9, not from this message"]);
-  assert.equal(receiptLines(other, { today: TODAY, clock: UTC })[2].offer, "read-back");
+  assert.equal(receiptLines(other, { today: TODAY, clock: UTC })[2].offer, "correct");
   // Only a correction reads it.
   assert.equal(correctionFound(draft("words"), record(ruling({}))), null);
 });
 
 test("a found ruling is the same only when every field is", () => {
-  const one = { id: "C5", text: "a", record: "comms:m2", actor: "builder-1", at: AT, shown: false };
+  const one = { id: "C5", text: "a", record: "comms:m2", actor: "builder-1", at: AT };
   assert.equal(sameRuling(one, { ...one }), true);
   assert.equal(sameRuling(null, null), true);
   assert.equal(sameRuling(null, one), false);
-  for (const change of [{ id: "C6" }, { actor: null }, { shown: true }, { record: "comms:m9" }]) {
+  for (const change of [{ id: "C6" }, { actor: null }, { at: null }, { record: "comms:m9" }]) {
     assert.equal(sameRuling(one, { ...one, ...change }), false, JSON.stringify(change));
   }
 });
@@ -389,4 +438,51 @@ test("each kind's words", () => {
   assert.equal(kindWords({ kind: "pick", chose: "b" }), "Pick b");
   assert.equal(kindWords({ kind: "correct" }), "Not what I said");
   assert.equal(kindWords({ kind: "unpark" }), "Unpark");
+});
+
+test("words a question was marked answered with read whom they went to, or that nobody was told", () => {
+  const base = { act: "w", holder: "kestrel/billing-export", item: "Q1", kind: "words", state: "recorded",
+                 record: "page:rounds/w@2026-11-21T11:40:00Z", at: AT, answered: "Q1" };
+  const told = { ...draft("words", { text: "yes" }), receipt: { ...base, to: "atlas" } };
+  assert.deepEqual(receiptLines(told, { today: TODAY, clock: UTC }).map((one) => one.text), [
+    "\"yes\"", "Q1 marked answered at 11:40", "page:rounds/w@2026-11-21T11:40:00Z", "Sent to atlas to word and record",
+  ]);
+  const nobody = { ...draft("words", { text: "yes" }), receipt: { ...base, to: null, nobody: "recorded; nobody to tell" } };
+  assert.equal(receiptLines(nobody, { today: TODAY, clock: UTC }).at(-1).text, "recorded; nobody to tell");
+});
+
+test("a question an earlier ruling answers is a page kind that carries the ruling", () => {
+  const closed = draft("answered-by", { ruling: " C2 " });
+  assert.equal(closed.ruling, "C2");
+  assert.equal(kindWords(closed), "Answered by C2");
+  assert.equal(chipOf(closed, each), "page records it on Send");
+  assert.equal(chipOf(closed, { ...each, comms: false }), "page records it");
+  assert.deepEqual(bodyOf([closed], EACH).ruling, ["C2"]);
+  assert.deepEqual(bodyOf([closed], EACH).kind, ["answered-by"]);
+  assert.match(overCap(draft("answered-by", { ruling: "C".repeat(FIELD_MAX + 1) })), /over 200 characters/);
+  const store = memory();
+  const tray = new Tray(store, trayKey("http://127.0.0.1:8800"));
+  tray.add(closed);
+  assert.deepEqual(new Tray(store, trayKey("http://127.0.0.1:8800")).drafts.map((one) => [one.kind, one.ruling]),
+                   [["answered-by", "C2"]]);
+});
+
+test("a draft kept before drafts carried a ruling reads back with none", () => {
+  const store = memory();
+  const key = trayKey("http://127.0.0.1:8800");
+  const { ruling, ...old } = draft("pick", { chose: "a" });
+  store.setItem(key, JSON.stringify({ drafts: [old], sent: [], messages: [] }));
+  assert.equal(new Tray(store, key).drafts[0].ruling, null);
+});
+
+test("a question closed by an earlier ruling reads the ruling it recorded, to read back", () => {
+  const closed = { ...draft("answered-by", { ruling: "C2" }), receipt: {
+    act: "x", holder: "kestrel/billing-export", item: "Q1", kind: "answered-by", state: "recorded",
+    record: "comms:41", at: AT, ruling: { id: "C5", text: "Answered by C2: Keep the old export" } } };
+  const lines = receiptLines(closed, { today: TODAY, clock: UTC });
+  assert.deepEqual(lines.map((one) => one.text), [
+    "Answered by C2", "Recorded by this page at 11:40", "comms:41", "Recorded as C5: Answered by C2: Keep the old export",
+  ]);
+  assert.equal(lines[3].offer, "correct");
+  assert.equal(correctableRuling(closed), "C5");
 });

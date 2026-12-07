@@ -122,8 +122,8 @@ def test_an_agent_goes_to_the_agents_dir_as_one_file(home, tmp_path):
     items = [Item(agent, "claude", "reviewer.md", kind="agent"),
              Item(agent, "codex", "reviewer.md", kind="agent")]
     place.apply(place.plan("loadout", items))
-    assert os.readlink(home / ".claude" / "agents" / "reviewer.md") == str(agent)
-    assert os.readlink(home / ".codex" / "agents" / "reviewer.md") == str(agent)
+    assert link_text(home / ".claude" / "agents" / "reviewer.md") == str(agent)
+    assert link_text(home / ".codex" / "agents" / "reviewer.md") == str(agent)
     entry = ledger()["loadout"]["placed"][str(home / ".claude" / "agents" / "reviewer.md")]
     assert entry["kind"] == "agent" and entry["harness"] == "claude"
 
@@ -146,7 +146,7 @@ def test_codex_home_moves_both_of_codexs_dirs(home, tmp_path, monkeypatch, skill
     items = [Item(agent, "codex", "reviewer.md", kind="agent"),
              Item(skill(), "codex", "comms-send")]
     place.apply(place.plan("loadout", items))
-    assert os.readlink(tmp_path / "cx" / "agents" / "reviewer.md") == str(agent)
+    assert link_text(tmp_path / "cx" / "agents" / "reviewer.md") == str(agent)
     assert is_link(tmp_path / "cx" / "skills" / "comms-send")
     assert not os.path.lexists(home / ".codex")
     assert not os.path.lexists(home / ".agents")
@@ -383,6 +383,41 @@ def test_wrong_calls_raise_and_nothing_else_does(skill):
         place.plan("comms", [Item(src, "claude", "x", kind="hook")])
     with pytest.raises(ValueError, match="form"):
         place.plan("comms", [Item(src, "claude", "x")], form="hardlink")
+
+
+def test_a_row_s_harness_table_keys_change_nothing_the_placer_does(home, tmp_path):
+    rows = [{"name": "claude", "skills": str(tmp_path / "cs"), "agents": ""},
+            {"name": "copilot", "skills": "~/.copilot/skills", "agents": ""}]
+    set_core("harnesses", rows)
+    before = place.harnesses()
+    set_core("harnesses", [
+        {**rows[0], "display_name": "CC", "programs": ["cc"], "own_dir_env": "ELSE",
+         "own_dir": "/else", "tool_marks": ["CC_RUN"]},
+        {**rows[1], "display_name": "Copilot CLI", "programs": ["copilot"],
+         "own_dir_env": "COPILOT_HOME", "own_dir": "~/.copilot"}])
+    assert place.harnesses() == before
+    assert before[0]["claude"].skills == tmp_path / "cs"
+    assert before[0]["claude"].agents == home / ".claude" / "agents"
+    assert before[0]["copilot"].skills == home / ".copilot" / "skills"
+
+
+def test_a_new_row_the_harness_table_skips_still_places(home):
+    set_core("harnesses", [{"name": "copilot", "skills": "~/.copilot/skills",
+                            "programs": ["bin/copilot"]}])
+    rows, skipped = place.harnesses()
+    assert rows["copilot"].skills == home / ".copilot" / "skills" and skipped == []
+    from moxi import harnesses
+
+    assert "copilot" not in harnesses.known()
+
+
+def test_the_built_in_skills_and_agents_come_from_the_harness_s_own_dir(home, tmp_path,
+                                                                 monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "~/cc")
+    monkeypatch.setenv("CODEX_HOME", "")
+    rows, _ = place.harnesses()
+    assert rows["claude"].skills == home / "cc" / "skills"
+    assert rows["codex"].agents == home / ".codex" / "agents"
 
 
 def test_bad_rows_are_skipped_with_a_line_and_their_items_refused(skill):
@@ -788,7 +823,8 @@ def test_git_s_must_be_a_number(skill):
 
 
 def _occupy(case, target, src, other):
-    """Put occupant `case` at `target`, `src` being the item's source."""
+    """Put occupant `case` at `target`, `src` being the item's source; a link points at
+    the folder `other`."""
     if case == "a link not the placer's":
         link_dir(target, other)
     elif case == "an unmarked folder":
@@ -834,7 +870,12 @@ def test_an_occupant_git_tracks_is_cause_tracked_with_the_same_reason(
     skills_dir.mkdir(parents=True)
     git("init", "-q", repo)
     target = skills_dir / "x"
-    _occupy(case, target, src, tmp_path)
+    # The link points at a folder outside the repo, not at one holding it: Git for Windows
+    # walks a junction as a folder, and through a loop it stops at the path length limit.
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "SKILL.md").write_text("someone else's\n")
+    _occupy(case, target, src, elsewhere)
     item = Item(src, "claude", "x", kind=kind, dest=target)
 
     step = one(place.plan("loadout", [item], form="copy"), "refuse")
@@ -932,14 +973,14 @@ def test_a_missing_source_is_refused_and_its_placement_left(home, skill, form):
     items = [Item(gone, "claude", "gone"), Item(kept, "claude", "kept")]
     place.apply(place.plan("comms", items, form=form))
     target = home / ".claude" / "skills" / "gone"
-    before = os.readlink(target) if form == "link" else (target / "SKILL.md").read_text()
+    before = link_text(target) if form == "link" else (target / "SKILL.md").read_text()
     shutil.rmtree(gone)
     steps = place.plan("comms", items, form=form)
     assert [(s.action, s.cause) for s in steps] == [("refuse", "source"), ("keep", None)]
     assert steps[0].reason == f"source missing: {gone}"
     said, say = lines()
     place.apply(steps, say=say)
-    after = os.readlink(target) if form == "link" else (target / "SKILL.md").read_text()
+    after = link_text(target) if form == "link" else (target / "SKILL.md").read_text()
     assert os.path.lexists(target) and after == before
     assert str(target) in ledger()["comms"]["placed"]
     assert {p.name: p.state for p in place.status("comms")} == {"gone": "stale",
@@ -1005,7 +1046,7 @@ def test_a_held_items_links_are_relative_and_survive_the_project_moving(tmp_path
     item = Item(src, "claude", "tidy", dest=dest, held=True, root=root)
     one(place.plan("loadout", [item]), "add")
     place.apply(place.plan("loadout", [item]))
-    assert os.readlink(dest) == os.path.join("..", "..", "skills", "tidy")
+    assert link_text(dest) == os.path.join("..", "..", "skills", "tidy")
     one(place.plan("loadout", [item]), "keep")
     moved = tmp_path / "elsewhere" / "proj"
     shutil.copytree(root, moved, symlinks=True)
@@ -1048,7 +1089,7 @@ def test_a_held_item_with_copy_places_copies_marked_held(project):
     need_symlinks()
     set_core("skills.form", "link")
     place.apply(place.plan("loadout", [item]))
-    assert os.readlink(dest) == os.path.join("..", "..", "skills", "tidy")
+    assert link_text(dest) == os.path.join("..", "..", "skills", "tidy")
 
 
 def test_held_refusals(tmp_path, project, skill):
@@ -1576,6 +1617,42 @@ def test_a_cross_device_move_copies_checks_and_removes(home, skill, monkeypatch,
     kept = next(displaced.glob("*/claude/comms-send"))
     assert (kept / "mine.txt").read_text() == "the user's\n"
     assert (kept / "deep" / "b.bin").read_bytes() == b"\0\1\2"
+
+
+def test_targets_lists_built_in_and_own_dir_sources(home, skill):
+    set_core("harnesses", [{"name": "claude", "skills": "", "agents": ""},
+                           {"name": "codex", "skills": "~/.own/skills", "agents": ""}])
+    src = skill()
+    place.apply(place.plan("comms", [Item(src, "claude", "comms-send")]),
+                say=lambda line: None)
+    place.apply(place.plan("turns", [Item(src, "codex", "comms-send")]),
+                say=lambda line: None)
+    found = {(t.owner, t.harness): t for t in place.targets()}
+    built = found[("comms", "claude")]
+    assert built.path == home / ".claude" / "skills" / "comms-send"
+    assert built.target_dir == home / ".claude" / "skills"
+    assert built.source == "built-in" and built.key is None
+    own = found[("turns", "codex")]
+    assert own.path == home / ".own" / "skills" / "comms-send"
+    assert own.target_dir == home / ".own" / "skills"
+    assert own.source == "setting" and own.key == "harnesses"
+
+
+def test_targets_with_an_empty_ledger_returns_none(home):
+    assert place.targets() == []
+
+
+def test_targets_changes_no_file_and_no_ledger_entry(home, skill):
+    src = skill()
+    place.apply(place.plan("comms", [Item(src, "claude", "comms-send")]),
+                say=lambda line: None)
+    ledger_path = moxi.paths.core().state_dir() / place.LEDGER
+    before = ledger_path.read_bytes()
+    target = home / ".claude" / "skills" / "comms-send"
+    text_before = link_text(target)
+    assert len(place.targets()) == 1
+    assert ledger_path.read_bytes() == before
+    assert link_text(target) == text_before
 
 
 def test_placed_targets_holds_every_owners_placements(home, skill):

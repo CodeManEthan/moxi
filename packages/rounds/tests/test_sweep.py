@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 import pytest
+from moxi import times as moxi_times
 from moxi import files
 
 from moxi_rounds import (batching, builds, checking, cli, commissioning, doctor, log, opening,
@@ -59,7 +60,7 @@ def made(repo, tmp_path, write_config):
                by="planner")
     commissioning.commission(ROUND, "B1", builder="coder", by="planner")
     event = commission(path)
-    tree = type(repo)(Path(event["worktree"]))
+    tree = type(repo)(placed(event, "worktree"))
     tree.commit("work.txt", "the work")
     return path, tree, event
 
@@ -77,6 +78,13 @@ def ended(made, later):
 def commission(path: Path) -> dict:
     state = states.fold(log.read_round(path))
     return checking.commission_of(state, builds.current(state, "B1"))
+
+
+def placed(event: dict, kind: str) -> Path:
+    """The place B1's commission `event` records for `kind`, read as rounds reads it: a
+    record holds a place under the home folder from `~` (on Windows rounds' own folders
+    are under it)."""
+    return Path(places.expand_home(event[kind]))
 
 
 def dry():
@@ -101,7 +109,7 @@ def test_the_dry_run_names_both_dirs_of_an_ended_build_and_changes_nothing(ended
     swept = dry()
 
     assert fates(swept) == {"worktree": ("would go", None), "scratch": ("would go", None)}
-    assert Path(event["worktree"]).is_dir() and Path(event["scratch"]).is_dir()
+    assert placed(event, "worktree").is_dir() and placed(event, "scratch").is_dir()
     assert not sweeping.log_file().exists() and not sweeping.lock_file().exists()
 
 
@@ -109,7 +117,7 @@ def test_an_open_build_is_never_a_candidate(made, later, write_config):
     write_config(ARMED)
     swept = sweeping.run(remove=True)
     assert swept.leftovers == () and swept.clear
-    assert Path(made[2]["worktree"]).is_dir() and Path(made[2]["scratch"]).is_dir()
+    assert placed(made[2], "worktree").is_dir() and placed(made[2], "scratch").is_dir()
 
 
 def test_an_open_build_recording_the_same_place_keeps_an_ended_ones_dir(ended,
@@ -135,16 +143,16 @@ def test_a_record_from_another_host_is_kept_and_named(ended, monkeypatch):
 def test_a_dir_no_record_names_is_never_a_candidate(ended, write_config):
     _path, _tree, event = ended
     write_config(ARMED)
-    stray = Path(event["worktree"]).parent / "not-recorded"
+    stray = placed(event, "worktree").parent / "not-recorded"
     stray.mkdir()
     (stray / ".rounds-build").write_text(
-        (Path(event["scratch"]) / ".rounds-build").read_text(encoding="utf-8"),
+        (placed(event, "scratch") / ".rounds-build").read_text(encoding="utf-8"),
         encoding="utf-8")
 
     swept = sweeping.run(remove=True)
 
-    assert {one.place for one in swept.leftovers} == {Path(event["worktree"]),
-                                                      Path(event["scratch"])}
+    assert {one.place for one in swept.leftovers} == {placed(event, "worktree"),
+                                                      placed(event, "scratch")}
     assert (stray / ".rounds-build").is_file()
 
 
@@ -152,7 +160,7 @@ def test_the_lander_s_queue_worktree_is_never_a_candidate(ended, repo, write_con
     _path, _tree, event = ended
     write_config(ARMED)
     place = batching.place_of(own.load(), "proj-a")
-    assert place.parent == Path(event["worktree"]).parent
+    assert place.parent == placed(event, "worktree").parent
     repo.git("worktree", "add", "--quiet", "--detach", str(place))
 
     swept = sweeping.run(remove=True)
@@ -164,7 +172,7 @@ def test_the_lander_s_queue_worktree_is_never_a_candidate(ended, repo, write_con
 
 def test_a_dir_already_gone_is_not_in_the_account(ended):
     _path, _tree, event = ended
-    removal.delete(Path(event["scratch"]))
+    removal.delete(placed(event, "scratch"))
     assert set(fates(dry())) == {"worktree"}
 
 
@@ -173,14 +181,14 @@ def test_a_dir_already_gone_is_not_in_the_account(ended):
 def test_an_unmarked_dir_is_named_and_never_removed(ended, write_config):
     _path, _tree, event = ended
     write_config(ARMED)
-    (Path(event["scratch"]) / ".rounds-build").unlink()
+    (placed(event, "scratch") / ".rounds-build").unlink()
 
     swept = sweeping.run(remove=True)
 
     [scratch] = [one for one in swept.leftovers if one.candidate.kind == "scratch"]
     assert (scratch.fate, scratch.kept.check) == ("kept", "A4")
     assert "unmarked" in scratch.line()
-    assert Path(event["scratch"]).is_dir()
+    assert placed(event, "scratch").is_dir()
 
 
 def test_a_worktree_holding_an_ignored_env_is_kept_and_its_paths_named(ended,
@@ -223,22 +231,25 @@ def test_a_log_that_cant_be_read_keeps_every_dir_and_is_named(ended, tmp_path,
 
     assert fates(swept) == {"worktree": ("kept", "C"), "scratch": ("kept", "C")}
     assert len(swept.unreadable) == 1 and "b-round" in swept.unreadable[0]
-    assert Path(event["worktree"]).is_dir() and Path(event["scratch"]).is_dir()
+    assert placed(event, "worktree").is_dir() and placed(event, "scratch").is_dir()
 
 
+# Each user prints its own pid: on Windows a venv's python.exe runs the interpreter as its
+# child, so the process using the folder is not the one `Popen` started.
 _USERS = {
     "working folder": ("import os, sys, time; os.chdir(sys.argv[1]); print('up', "
-                       "flush=True); time.sleep(60)", {}),
-    "open file": ("import sys, time; held = open(sys.argv[1] + '/held.txt', 'w'); "
-                  "print('up', flush=True); time.sleep(60)", {}),
-    "argument word": ("import time; print('up', flush=True); time.sleep(60)", {}),
-    "environment value": ("import time; print('up', flush=True); time.sleep(60)",
-                          {"PLACE_FOR_TEST": "{place}/bin"}),
+                       "os.getpid(), flush=True); time.sleep(60)", {}),
+    "open file": ("import os, sys, time; held = open(sys.argv[1] + '/held.txt', 'w'); "
+                  "print('up', os.getpid(), flush=True); time.sleep(60)", {}),
+    "argument word": ("import os, time; print('up', os.getpid(), flush=True); "
+                      "time.sleep(60)", {}),
+    "environment value": ("import os, time; print('up', os.getpid(), flush=True); "
+                          "time.sleep(60)", {"PLACE_FOR_TEST": "{place}/bin"}),
 }
 _LINUX_USERS = {
-    "mapped file": ("import mmap, sys, time; f = open(sys.argv[1] + '/mapped.bin', 'r+b'); "
-                    "m = mmap.mmap(f.fileno(), 0); f.close(); print('up', flush=True); "
-                    "time.sleep(60)", {}),
+    "mapped file": ("import mmap, os, sys, time; f = open(sys.argv[1] + '/mapped.bin', "
+                    "'r+b'); m = mmap.mmap(f.fileno(), 0); f.close(); print('up', "
+                    "os.getpid(), flush=True); time.sleep(60)", {}),
 }
 
 
@@ -246,7 +257,7 @@ _LINUX_USERS = {
                                              else {})])
 def test_a_process_using_the_dir_keeps_it(ended, use):
     _path, _tree, event = ended
-    place = Path(event["scratch"])
+    place = placed(event, "scratch")
     (place / "mapped.bin").write_bytes(b"\0" * 4096)
     code, more = {**_USERS, **_LINUX_USERS}[use]
     env = {**os.environ, **{key: value.format(place=place) for key, value in more.items()}}
@@ -255,18 +266,146 @@ def test_a_process_using_the_dir_keeps_it(ended, use):
         argv = argv[:3]
     process = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, text=True)
     try:
-        assert process.stdout.readline().strip() == "up"
+        said, own_pid = process.stdout.readline().split()
+        assert said == "up"
         [scratch] = [one for one in dry().leftovers if one.candidate.kind == "scratch"]
     finally:
         process.kill()
         process.communicate(timeout=30)
     assert (scratch.fate, scratch.kept.check) == ("kept", "D")
-    assert f"pid {process.pid}" in scratch.kept.work[0]
+    assert any(line.startswith(f"pid {own_pid} ") for line in scratch.kept.work)
+
+
+@pytest.fixture
+def file_holder(tmp_path):
+    """A process whose one tie to `<tmp>/place` is a file it holds open there: it reads
+    the path from stdin, so no argument word, environment value or working folder
+    names the place. Yields the place and the holder's own pid."""
+    place = tmp_path / "place"
+    place.mkdir()
+    code = ("import os, sys, time; held = open(sys.stdin.readline().strip(), 'w'); "
+            "print('up', os.getpid(), flush=True); time.sleep(60)")
+    process = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE,
+                               stdout=subprocess.PIPE, text=True)
+    try:
+        process.stdin.write(f"{place / 'held.txt'}\n")
+        process.stdin.flush()
+        said, own_pid = process.stdout.readline().split()
+        assert said == "up"
+        yield place, own_pid
+    finally:
+        process.kill()
+        process.communicate(timeout=30)
+
+
+def test_where_open_files_are_read_apart_a_child_reads_them_and_this_process_never(
+        file_holder, monkeypatch):
+    import psutil
+
+    place, own_pid = file_holder
+    read_here = []
+    monkeypatch.setattr(psutil.Process, "open_files",
+                        lambda self: read_here.append(self.pid) or [])
+    monkeypatch.setattr(sweeping, "_OPEN_FILES_APART", True)
+
+    users = sweeping._Processes(reads=(sweeping._open_files,)).using([place])
+
+    assert read_here == []
+    assert [one.split(" (")[0] for one in users] == [f"pid {own_pid}"]
+    assert users[0].endswith(str(place / "held.txt"))
+
+
+def test_an_open_files_read_apart_that_outlasts_its_time_counts_as_nothing(
+        file_holder, monkeypatch):
+    place, _own_pid = file_holder
+    monkeypatch.setattr(sweeping, "_OPEN_FILES_APART", True)
+    monkeypatch.setattr(sweeping, "_OPEN_FILES_READ", "import time; time.sleep(120)")
+    monkeypatch.setattr(sweeping, "OPEN_FILES_TIMEOUT_S", 2.0)
+    began = time.monotonic()
+
+    users = sweeping._Processes(reads=(sweeping._open_files,)).using([place])
+
+    assert users == []
+    assert time.monotonic() - began < 30
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="the child reads Windows' handle table, not psutil's open files")
+def test_a_process_whose_open_files_do_not_answer_costs_the_read_only_that_process(
+        file_holder, monkeypatch):
+    place, own_pid = file_holder
+    stuck = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        never = ("import psutil, threading\n"
+                 "real = psutil.Process.open_files\n"
+                 "def open_files(self):\n"
+                 f"    if self.pid == {stuck.pid}:\n"
+                 "        threading.Event().wait()\n"
+                 "    return real(self)\n"
+                 "psutil.Process.open_files = open_files\n")
+        monkeypatch.setattr(sweeping, "_OPEN_FILES_APART", True)
+        monkeypatch.setattr(sweeping, "_OPEN_FILES_READ", never + sweeping._OPEN_FILES_READ)
+        monkeypatch.setattr(sweeping, "OPEN_FILES_TIMEOUT_S", 20.0)
+        began = time.monotonic()
+
+        users = sweeping._Processes(reads=(sweeping._open_files,)).using([place])
+
+        assert time.monotonic() - began < 20
+        assert [one.split(" (")[0] for one in users] == [f"pid {own_pid}"]
+    finally:
+        stuck.kill()
+        stuck.communicate(timeout=30)
+
+
+# A folder watched as a watcher such as watchdog watches it on Windows: a synchronous
+# ReadDirectoryChangesW waits on the folder's handle, and the holder says it is up once a
+# name asked of that handle doesn't answer, so the watch is pending.
+WATCHER = r"""import ctypes, os, sys, threading
+from ctypes import wintypes as w
+kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+kernel.CreateFileW.restype = w.HANDLE
+handle = kernel.CreateFileW(sys.argv[1], 1, 7, None, 3, 0x02000000, None)
+buffer = ctypes.create_string_buffer(4096)
+got = w.DWORD()
+threading.Thread(target=lambda: kernel.ReadDirectoryChangesW(
+    w.HANDLE(handle), buffer, 4096, True, 1, ctypes.byref(got), None, None),
+    daemon=True).start()
+name = ctypes.create_unicode_buffer(32768)
+while True:
+    asked = threading.Thread(target=lambda: kernel.GetFinalPathNameByHandleW(
+        w.HANDLE(handle), name, 32768, 0), daemon=True)
+    asked.start()
+    asked.join(0.2)
+    if asked.is_alive():
+        break
+print("up", os.getpid(), flush=True)
+threading.Event().wait()
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a synchronous folder watch is Windows'")
+def test_a_watched_place_s_handle_costs_the_read_only_that_handle(file_holder):
+    place, own_pid = file_holder
+    (place / "watched").mkdir()
+    watcher = subprocess.Popen([sys.executable, "-c", WATCHER, str(place / "watched")],
+                               stdout=subprocess.PIPE, text=True)
+    try:
+        said, _watcher_pid = watcher.stdout.readline().split()
+        assert said == "up"
+        began = time.monotonic()
+
+        users = sweeping._Processes(reads=(sweeping._open_files,)).using([place])
+
+        assert time.monotonic() - began < sweeping.OPEN_FILES_TIMEOUT_S / 3
+        assert f"pid {own_pid}" in [one.split(" (")[0] for one in users]
+    finally:
+        watcher.kill()
+        watcher.communicate(timeout=30)
 
 
 def test_a_file_changed_within_the_grace_keeps_the_dir(ended):
     _path, _tree, event = ended
-    written = Path(event["scratch"]) / "out.log"
+    written = placed(event, "scratch") / "out.log"
     written.write_text("still being written\n", encoding="utf-8")
     soon = time.time() + 2.5 * 3600
     os.utime(written, (soon, soon))
@@ -279,7 +418,7 @@ def test_a_file_changed_within_the_grace_keeps_the_dir(ended):
 
 def test_a_marker_written_within_the_grace_keeps_the_dir(ended):
     _path, _tree, event = ended
-    marker = Path(event["scratch"]) / ".rounds-build"
+    marker = placed(event, "scratch") / ".rounds-build"
     data = json.loads(marker.read_text(encoding="utf-8"))
     data["at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 2.5 * 3600))
     marker.write_text(json.dumps(data) + "\n", encoding="utf-8")
@@ -287,6 +426,8 @@ def test_a_marker_written_within_the_grace_keeps_the_dir(ended):
     [scratch] = [one for one in dry().leftovers if one.candidate.kind == "scratch"]
 
     assert scratch.kept.check == "E" and "marker was written" in scratch.kept.why
+    assert moxi_times.moment(data["at"]) in scratch.kept.why
+    assert data["at"] not in scratch.kept.why
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the change time is POSIX's")
@@ -294,7 +435,7 @@ def test_a_modified_time_set_back_still_reads_by_the_change_time(made, monkeypat
     path, _tree, event = made
     log.append(path, "build.dropped", {"stage": "B1", "by": "lead", "record": POINTER},
                by="planner")
-    place = Path(event["scratch"])
+    place = placed(event, "scratch")
     marker = place / ".rounds-build"
     data = json.loads(marker.read_text(encoding="utf-8"))
     data["at"] = "2020-01-01T00:00:00Z"
@@ -320,14 +461,14 @@ def test_unarmed_remove_prints_the_dry_run_and_refuses_and_the_doctor_lists_the_
 
     said = capsys.readouterr()
     assert "dry run: sweep.armed is false" in said.out
-    assert f"would go {event['worktree']}" in said.out
-    assert f"would go {event['scratch']}" in said.out
+    assert f"would go {placed(event, 'worktree')}" in said.out
+    assert f"would go {placed(event, 'scratch')}" in said.out
     assert "sweep.armed is false" in said.err and "armed = true" in said.err
-    assert Path(event["worktree"]).is_dir() and Path(event["scratch"]).is_dir()
+    assert placed(event, "worktree").is_dir() and placed(event, "scratch").is_dir()
     row = next(row for row in doctor.rows() if row.name == "leftovers")
     assert row.state == "warn"
-    assert f"would go {event['worktree']}" in row.detail
-    assert f"would go {event['scratch']}" in row.detail
+    assert f"would go {placed(event, 'worktree')}" in row.detail
+    assert f"would go {placed(event, 'scratch')}" in row.detail
     assert "armed = true" in row.fix and sweeping.REMOVE in row.fix
 
 
@@ -344,7 +485,7 @@ def test_armed_a_worktree_goes_by_git_its_branch_stays_and_scratch_goes_through_
     swept = sweeping.run(remove=True)
 
     assert fates(swept) == {"worktree": ("removed", None), "scratch": ("removed", None)}
-    assert not os.path.lexists(event["worktree"]) and not os.path.lexists(event["scratch"])
+    assert not os.path.lexists(placed(event, "worktree")) and not os.path.lexists(placed(event, "scratch"))
     assert "work" in repo.git("branch", "--list", "work")
     assert repo.git("worktree", "list", "--porcelain").count("worktree ") == 1
     assert os.listdir(removal.trash_dir()) == []
@@ -368,7 +509,8 @@ def test_the_command_removes_and_prints_json(ended, write_config, capsys):
     found = json.loads(capsys.readouterr().out)
     assert (found["armed"], found["removing"]) == (True, True)
     assert {(one["kind"], one["fate"], one["place"]) for one in found["leftovers"]} == {
-        ("worktree", "removed", event["worktree"]), ("scratch", "removed", event["scratch"])}
+        ("worktree", "removed", str(placed(event, "worktree"))),
+        ("scratch", "removed", str(placed(event, "scratch")))}
 
 
 def test_a_rename_into_a_trash_on_another_disk_keeps_the_dir(ended, write_config,
@@ -383,7 +525,7 @@ def test_a_rename_into_a_trash_on_another_disk_keeps_the_dir(ended, write_config
     swept = sweeping.run(remove=True)
 
     assert fates(swept)["scratch"] == ("kept", "removal")
-    assert Path(event["scratch"]).is_dir()
+    assert placed(event, "scratch").is_dir()
 
 
 def test_a_trash_entry_a_stopped_run_left_is_deleted_by_the_next_and_others_are_left(
@@ -414,7 +556,7 @@ def test_a_second_run_while_one_holds_the_lock_stops(ended, holder, capsys):
 
     assert cli.main(["drop", "--leftovers"]) == 3
 
-    assert f"pid {held.pid}" in capsys.readouterr().err
+    assert f"pid {held.own_pid}" in capsys.readouterr().err
 
 
 def test_a_run_starts_no_removal_after_its_time_limit(ended, write_config, monkeypatch):
@@ -427,7 +569,7 @@ def test_a_run_starts_no_removal_after_its_time_limit(ended, write_config, monke
 
     assert swept.timed_out
     assert fates(swept) == {"worktree": ("left", None), "scratch": ("left", None)}
-    assert Path(event["worktree"]).is_dir() and Path(event["scratch"]).is_dir()
+    assert placed(event, "worktree").is_dir() and placed(event, "scratch").is_dir()
 
 
 def test_the_sweep_takes_no_round_and_no_pointer(capsys):

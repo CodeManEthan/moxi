@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 import time
 import types
@@ -66,15 +67,24 @@ def test_the_announcement_declares_the_doctor_budget_and_store():
     modules.reset()
     found = modules.load("turns", interface=2)
     assert found.state == modules.PRESENT, found.reason
+    assert module.INTERFACES == frozenset({2, 3, 4})
+    fork_found = modules.load("turns", interface=3)
+    assert fork_found.state == modules.PRESENT, fork_found.reason
+    shell_found = modules.load("turns", interface=4)
+    assert shell_found.state == modules.PRESENT, shell_found.reason
     assert module.DOCTOR == "moxi_turns.doctor:check"
     assert module.BUDGETS == {"hook_ms": 2.0}
     assert module.STORES["hook-times"]["path"] == hooktimes.FILE
     # The commands grant is stamped per launch and read by turns: declared in both.
     from moxi_turns.config import COMMANDS_ENV
+    from moxi_turns.fork_context import FORK_OF_ENV
 
     assert COMMANDS_ENV in found.session_env and COMMANDS_ENV in module.INTERNAL_ENV
+    assert FORK_OF_ENV in fork_found.session_env and FORK_OF_ENV in module.INTERNAL_ENV
     import moxi_turns
 
+    assert callable(shell_found.api.codex_command_lookup)
+    assert callable(shell_found.api.opencode_command_lookup)
     assert not hasattr(moxi_turns, "check") and "check" not in moxi_turns.__all__
     assert "Row" not in moxi_turns.__all__
 
@@ -109,15 +119,20 @@ def test_the_start_list_rows(turns_env, registry, tmp_path, monkeypatch):
                             f"'run:{unrunnable}']\n")
     rows = rows_by_name()
     assert rows["start list"].state == "ok"
-    assert rows["start list"].detail.startswith("asks comms; skipped ")
+    # Windows has no execute bit: there the plain file is a run entry it asks.
+    asks = "asks comms" if os.name == "posix" else f"asks comms, run:{unrunnable}"
+    assert rows["start list"].detail.startswith(f"{asks}; skipped ")
     assert "notes: not installed" in rows["start list"].detail
     off = rows["start list: other"]
     assert off.state == "warn" and off.fix == "add it to start.order"
     assert rows[f"start list: {missing}"].state == "warn"
     assert "does not exist" in rows[f"start list: {missing}"].detail
-    run_row = rows[f"start list: run:{unrunnable}"]
-    assert run_row.state == "warn"
-    assert run_row.detail == "this run entry adds nothing: is not executable"
+    if os.name == "posix":
+        run_row = rows[f"start list: run:{unrunnable}"]
+        assert run_row.state == "warn"
+        assert run_row.detail == "this run entry adds nothing: is not executable"
+    else:
+        assert f"start list: run:{unrunnable}" not in rows
 
 
 def test_the_listener_rows(turns_env, registry):
@@ -129,7 +144,7 @@ def test_the_listener_rows(turns_env, registry):
     assert rows["listener early"].state == "fail"
     assert "kept for a later turns" in rows["listener early"].detail
     assert rows["listener fine"].state == "ok"
-    assert rows["listener fine"].detail == "registered for ready, prompt"
+    assert rows["listener fine"].detail == "registered for prompt, ready"
     later = [r for r in doctor.check() if r.name == "listener later"]
     assert {r.state for r in later} == {"ok", "warn"}
 
@@ -220,6 +235,7 @@ def test_the_store_lives_in_turns_state(state_home):
     assert path.name == hooktimes.FILE and path.is_relative_to(state_home)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: Python has no AF_UNIX there, and the Codex host's sockets are Unix sockets")
 def test_the_codex_host_times_a_ping_from_its_stamp(monkeypatch, tmp_path):
     from moxi_turns.results import StopFacts
 
@@ -256,6 +272,7 @@ def test_the_codex_host_times_a_ping_from_its_stamp(monkeypatch, tmp_path):
     assert 250 <= got[0].ms < 5000
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_the_claude_leg_takes_hook_times_beside_its_handler(tmp_path):
     from claude_runner import post
 

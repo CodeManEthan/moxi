@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 
 import generated_kit as kit
+import pytest
 from test_queue_batch import (OTHER, ROUND, configure, events, fake,  # noqa: F401 -- fixtures
                               lander_pass, queue, ready, repo)
 
@@ -77,11 +78,16 @@ def test_a_failed_rebuild_ejects_for_the_conflict_and_leaves_nothing_for_the_nex
     candidate = queue().running().candidate
     assert "out/junk.gen" not in repo.git("ls-tree", "-r", "--name-only", candidate)
     place = batching.place_of(settings.load(), "proj-a")
-    assert kit.status(type(repo)(place)) == ""
+    assert kit.place_status(place) == ""
 
 
+@pytest.mark.parametrize("autocrlf", [False, True], ids=["as-configured", "autocrlf"])
 def test_a_rebuild_that_raises_ejects_the_member_in_the_same_pass(
-        repo, ready, configure, fake, lander_pass, tmp_path, monkeypatch):
+        repo, ready, configure, fake, lander_pass, tmp_path, monkeypatch, autocrlf):
+    if autocrlf:
+        # rounds' git converts line endings on checkout, as Git for Windows' own config
+        # sets it; the test's home holds the account config that git reads.
+        kit.product_git("config", "--global", "core.autocrlf", "true")
     with_generated_files(configure)
     first, second = branches(repo, "a", "b")
     ready(base=first, file=None)
@@ -99,7 +105,7 @@ def test_a_rebuild_that_raises_ejects_the_member_in_the_same_pass(
         "a file: [Errno 13] Permission denied: 'the tag file'")
     assert [one[:2] for one in queue().running().members] == [(ROUND, "B1")]
     place = batching.place_of(settings.load(), "proj-a")
-    assert kit.status(type(repo)(place)) == ""
+    assert kit.place_status(place) == ""
 
 
 def test_a_source_conflict_is_ejected_as_today_naming_merge_target(

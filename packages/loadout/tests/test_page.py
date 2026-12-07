@@ -23,9 +23,11 @@ from pathlib import Path
 
 import loadout_kit as kit
 import pytest
-from moxi_dev.testing import timed_slack
+from moxi_dev.testing import console_script, timed_slack, toml_string
+from test_displaced import spelled_mv
 
 from moxi import modules
+from moxi.paths import link_target
 from moxi_loadout import cli, homes, install, ledger, page, pagehandlers, pagejob
 
 TOKEN = "T" * 43
@@ -160,7 +162,7 @@ def test_the_page_declares_its_reads_and_acts_none_the_gateways():
         "/api/drift", "/api/job", "/api/replace-preview"}
     assert {p for p, r in routes.items() if r["kind"] == "act"} == {
         "/api/add", "/api/remove", "/api/enable", "/api/disable", "/api/global-mode",
-        "/api/install", "/api/replace", "/api/global-remove"}
+        "/api/install", "/api/replace", "/api/global-remove", "/api/copy-back"}
     assert not any(r.get("confirmed") for r in routes.values())
     assert not any(r["gateway"] or r["stream"] for r in routes.values())
 
@@ -177,8 +179,11 @@ def _marks(shape: dict, at: str = "") -> dict[str, str]:
     if shape["type"] == "list":
         found.update(_marks(items, at + "[]"))
     elif shape["type"] == "table":
-        for key, sub in items.items():
-            found.update(_marks(sub, f"{at}.{key}"))
+        if isinstance(items.get("type"), str):
+            found.update(_marks(items, f"{at}.*"))
+        else:
+            for key, sub in items.items():
+                found.update(_marks(sub, f"{at}.{key}"))
     return found
 
 
@@ -198,7 +203,9 @@ def test_every_value_that_can_hold_a_path_carries_a_mark():
         "/api/status kept[].copy", "/api/job outcome.kept[].target",
         "/api/job outcome.kept[].copy", "/api/replace-preview target",
         "/api/replace-preview kept_in", "/api/replace-preview skipped[].path",
-        "/api/status strays[].path", "/api/job outcome.strays[].path"}
+        "/api/status strays[].path", "/api/job outcome.strays[].path",
+        "/api/status codex_skills[].path", "/api/job outcome.codex_skills[].path",
+        "/api/view codex_skills[].path"}
     for said in ("/api/status problem", "/api/status rows[].reason", "/api/status rows[].name",
                  "/api/status rows[].scope", "/api/status lines[]", "/api/status notes[]",
                  "/api/list items[].source", "/api/list items[].scope",
@@ -217,9 +224,13 @@ def test_every_value_that_can_hold_a_path_carries_a_mark():
                  "/api/folder uncommitted[]", "/api/folder unlisted[].name",
                  "/api/status kept[].id", "/api/status kept[].back",
                  "/api/job outcome.kept[].id", "/api/job outcome.kept[].back",
-                 "/api/replace-preview problem", "/api/replace-preview diff"):
+                 "/api/replace-preview problem", "/api/replace-preview diff",
+                 "/api/status codex_skills[].description",
+                 "/api/job outcome.codex_skills[].description",
+                 "/api/view codex_skills[].description"):
         assert marks[said] == "redact", said
-    plain = {"/api/view harnesses[]", "/api/view present[]", "/api/view shown[]", "/api/view counts.ok", "/api/view sections[].where",
+    plain = {"/api/view harnesses[]", "/api/view harness_names.*",
+             "/api/view present[]", "/api/view shown[]", "/api/view counts.ok", "/api/view sections[].where",
              "/api/view items[].kind", "/api/view items[].name", "/api/view items[].harnesses[]",
              "/api/view items[].disabled[]", "/api/view rows[].kind",
              "/api/view rows[].harness", "/api/view rows[].state",
@@ -239,7 +250,9 @@ def test_every_value_that_can_hold_a_path_carries_a_mark():
              "/api/status kept[].how", "/api/job outcome.kept[].how",
              "/api/replace-preview case",
              "/api/replace-preview others", "/api/replace-preview label",
-             "/api/replace-preview lines", "/api/replace-preview skipped[].why"}
+             "/api/replace-preview lines", "/api/replace-preview skipped[].why",
+             "/api/status codex_skills[].name", "/api/job outcome.codex_skills[].name",
+             "/api/view codex_skills[].name"}
     assert not plain & set(marks)
 
 
@@ -320,7 +333,7 @@ def test_status_answers_what_status_json_prints(lo):
 def test_list_answers_the_items_list_json_prints_and_the_sections(lo, tmp_path):
     proj = tmp_path / "proj"
     proj.mkdir()
-    kit.manifest(lo, f'[user]\nskills = ["review"]\n[project."{proj}"]\nagents = []\n')
+    kit.manifest(lo, f'[user]\nskills = ["review"]\n[project.{toml_string(proj)}]\nagents = []\n')
     body = read("/api/list")
     assert body["problem"] is None
     assert body["items"] == printed(["list", "--json"])
@@ -371,15 +384,19 @@ def test_drift_counts_the_items_not_ok_and_notes_a_difference_without_counting_i
 
 def test_view_answers_from_the_one_plan_status_builds(lo, tmp_path, monkeypatch,
                                                      terminal_record):
-    from moxi import paths, place
+    from moxi import config, paths, place
 
     terminal_record()
+    config.set_value("moxi", "harnesses", [
+        {"name": "claude"}, {"name": "codex"}, {"name": "opencode"},
+        {"name": "grok"}, {"name": "copilot", "display_name": "Copilot CLI"},
+    ], by="test")
     proj = tmp_path / "proj"
     proj.mkdir()
     (lo / "global.md").write_text("Be kind.\n")
     kit.agent(lo / "agents" / "helper.md", "helper")
     kit.manifest(lo, '[global]\nmode = "managed"\n[user]\nskills = ["review"]\n'
-                     f'[project."{proj}"]\nagents = ["helper"]\n')
+                     f'[project.{toml_string(proj)}]\nagents = ["helper"]\n')
     built = []
     real = install._plan
 
@@ -389,6 +406,9 @@ def test_view_answers_from_the_one_plan_status_builds(lo, tmp_path, monkeypatch,
 
     monkeypatch.setattr(install, "_plan", counted)
     body = read("/api/view")
+    assert body["harness_names"] == {"claude": "Claude Code", "codex": "Codex",
+                                      "opencode": "OpenCode", "grok": "Grok Build",
+                                      "copilot": "Copilot CLI"}
     assert len(built) == 1
     assert body["problem"] is None
     status = read("/api/status")
@@ -399,7 +419,7 @@ def test_view_answers_from_the_one_plan_status_builds(lo, tmp_path, monkeypatch,
         k: status[k] for k in ("lines", "notes", "counts")}
     by = {(r["kind"], r["name"], r["harness"], r["scope"]): r for r in body["rows"]}
     assert {k: by[("skill", "review", "claude", "user")][k] for k in facts} == {
-        "form": "link", "edited": False, "covers": None, "prior": False,
+        "form": kit.DIR_FORM, "edited": False, "covers": None, "prior": False,
         "applies": "section", "ignores": False}
     assert body["resolved_all"] is True
     assert any(r["scope"] == str(proj) for r in body["rows"])
@@ -425,6 +445,18 @@ def test_view_answers_from_the_one_plan_status_builds(lo, tmp_path, monkeypatch,
     assert "claude" in body["harnesses"]
     assert body["home"] == str(paths.home())
     assert body["folder"] == str(lo)
+    assert body["codex_skills"] == status["codex_skills"] == []
+
+
+def test_view_and_status_give_the_skills_codex_brings_itself(lo):
+    from moxi_loadout import harness
+
+    skill_dir = harness.codex_home() / "skills" / ".system" / "atlas"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("---\nname: atlas\ndescription: Maps.\n---\n")
+    given = [{"name": "atlas", "path": str(skill_dir), "description": "Maps."}]
+    assert read("/api/view")["codex_skills"] == given
+    assert read("/api/status")["codex_skills"] == given
 
 
 def test_view_notes_a_difference_from_the_terminal_in_the_pages_words(
@@ -476,22 +508,19 @@ STALL_S = 15.0
 #: The land-check tests' bound, five times `STALL_S`: load alone doesn't fail it, and a
 #: git call that was never cut off does, since the stalled git sleeps twice as long.
 STALL_LOOSE_S = 5 * STALL_S
-POSIX_GIT = pytest.mark.skipif(os.name != "posix", reason="the stalled git is a shell script")
 
 
 def read_while_git_stalls(path: str, monkeypatch, tmp_path) -> tuple[dict, float]:
     """`path` read while git doesn't answer, and how long the read took."""
     stalled = tmp_path / "stalled-bin"
     stalled.mkdir()
-    (stalled / "git").write_text("#!/bin/sh\nexec sleep 150\n")
-    (stalled / "git").chmod(0o755)
+    console_script(stalled, "git", "import time\ntime.sleep(150)\n")
     monkeypatch.setenv("PATH", f"{stalled}{os.pathsep}{os.environ['PATH']}")
     start = time.monotonic()
     body = read(path)
     return body, time.monotonic() - start
 
 
-@POSIX_GIT
 def test_a_read_returns_while_git_stalls(lo, monkeypatch, tmp_path):
     body, took = read_while_git_stalls("/api/status", monkeypatch, tmp_path)
     assert took < STALL_LOOSE_S, took
@@ -499,7 +528,6 @@ def test_a_read_returns_while_git_stalls(lo, monkeypatch, tmp_path):
 
 
 @pytest.mark.timed
-@POSIX_GIT
 def test_a_read_returns_while_git_stalls_in_time(lo, monkeypatch, tmp_path, timed_reading):
     body, took = read_while_git_stalls("/api/status", monkeypatch, tmp_path)
     timed_reading(took, STALL_S, "s")
@@ -578,7 +606,6 @@ def _says_git_is_slow(body: dict) -> None:
     assert (body["uncommitted"], body["more"]) == (None, 0)
 
 
-@POSIX_GIT
 def test_source_dir_whose_git_stalls_says_so_and_names_no_files(site, tree, monkeypatch, tmp_path):
     body, took = read_while_git_stalls("/api/folder", monkeypatch, tmp_path)
     assert took < STALL_LOOSE_S, took
@@ -586,7 +613,6 @@ def test_source_dir_whose_git_stalls_says_so_and_names_no_files(site, tree, monk
 
 
 @pytest.mark.timed
-@POSIX_GIT
 def test_source_dir_whose_git_stalls_says_so_and_names_no_files_in_time(
         site, tree, monkeypatch, tmp_path, timed_reading):
     body, took = read_while_git_stalls("/api/folder", monkeypatch, tmp_path)
@@ -616,7 +642,7 @@ def test_source_dir_names_the_skills_and_agents_no_section_lists(site, lo, tmp_p
     kit.codex_agent(lo / "agents" / "loose.toml", "loose")
     kit.codex_agent(lo / "agents" / "coder.toml", "coder")
     (lo / "agents" / "readme.txt").write_text("not an agent\n")
-    kit.manifest(lo, f'[user]\nskills = ["review"]\n[project."{proj}"]\n'
+    kit.manifest(lo, f'[user]\nskills = ["review"]\n[project.{toml_string(proj)}]\n'
                      'skills = ["held"]\nagents = ["helper"]\n')
     assert read("/api/folder")["unlisted"] == [
         {"kind": "skill", "name": "spare", "source": str(lo / "skills" / "spare")},
@@ -823,8 +849,9 @@ def test_path_sections_name_the_project_their_root_is_in(site, lo, tmp_path, mon
     site.module("projects", API="'moxi_projects.api'", INTERFACES="frozenset({1, 2})",
                 files={"api.py": MAPPING_API})
     kit.manifest(lo, '[user]\nskills = ["review"]\n[project.alpha]\nskills = []\n'
-                     f'[project."{alpha}"]\nskills = []\n[project."{alpha / "web"}"]\n'
-                     f'skills = []\n[project."{other}"]\nskills = []\n')
+                     f'[project.{toml_string(alpha)}]\nskills = []\n'
+                     f'[project.{toml_string(alpha / "web")}]\n'
+                     f'skills = []\n[project.{toml_string(other)}]\nskills = []\n')
     want = [None, None, "alpha", "alpha", None]
     assert [s["project"] for s in read("/api/list")["sections"]] == want
     assert [s["project"] for s in read("/api/view")["sections"]] == want
@@ -836,7 +863,8 @@ def test_path_sections_map_to_no_project_with_an_older_projects(site, lo, tmp_pa
                                                                  monkeypatch):
     monkeypatch.setenv("FAKE_ALPHA_ROOT", str(tmp_path))
     site.module("projects", API="'moxi_projects.api'", files={"api.py": MAPPING_API})
-    kit.manifest(lo, f'[user]\nskills = ["review"]\n[project."{tmp_path}"]\nskills = []\n')
+    kit.manifest(lo, f'[user]\nskills = ["review"]\n[project.{toml_string(tmp_path)}]\n'
+                     'skills = []\n')
     assert [s["project"] for s in read("/api/list")["sections"]] == [None, None]
 
 
@@ -901,7 +929,7 @@ def test_view_and_drift_leave_out_a_harness_not_present_with_nothing_there(lo, m
     kit.manifest(lo, '[user]\nskills = ["review"]\n')
     assert install.install().code == 0
     body = read("/api/view")
-    assert (tmp_path / "no-codex" / "skills" / "review").is_symlink()
+    assert (tmp_path / "no-codex" / "skills" / "review").exists()
     assert "codex" in body["present"]
     assert "codex" in body["shown"]
 
@@ -957,6 +985,13 @@ def test_an_act_starts_its_verb_as_a_job_and_answers_202(lo, spawned, path, body
     ("/api/replace", {"replace": "skill:review@claude", "job": "K" * 32}, "32 hex"),
     ("/api/replace", {"replace": "skill:review@claude", "job": JOB.upper()}, "32 hex"),
     ("/api/global-remove", {"job": "x"}, "32 hex"),
+    ("/api/copy-back", {"id": "review", "job": JOB}, "is not <kind>:<name>@<harness>"),
+    ("/api/copy-back", {"id": "skill:review@*", "job": JOB}, "name one harness"),
+    ("/api/copy-back", {"id": "skill:review@claude", "user": True, "project": "alpha",
+                        "job": JOB}, "not both"),
+    ("/api/copy-back", {"id": "skill:review@claude", "project": "sub/dir", "job": JOB},
+     "by an absolute path"),
+    ("/api/copy-back", {"id": "skill:review@claude", "job": "K" * 32}, "32 hex"),
 ])
 def test_an_act_the_verb_would_misread_is_refused_before_anything_is_written(
         lo, spawned, path, body, says):
@@ -1019,6 +1054,10 @@ def test_a_job_whose_pid_cant_be_recorded_is_still_accepted(lo, spawned, monkeyp
     ("/api/replace", {"replace": "global:global@claude", "job": JOB},
      ["install", "--replace=global:global@claude", "--accept-diff"]),
     ("/api/global-remove", {"job": JOB}, ["global", "remove"]),
+    ("/api/copy-back", {"id": "skill:review@codex", "user": True, "job": JOB},
+     ["copy-back", "skill:review@codex", "--user"]),
+    ("/api/copy-back", {"id": "agent:helper@claude", "project": "alpha", "job": JOB},
+     ["copy-back", "agent:helper@claude", "--project=alpha"]),
 ])
 def test_a_named_act_runs_its_verb_and_nothing_else_as_the_job_it_names(
         lo, spawned, path, body, verb):
@@ -1030,6 +1069,7 @@ def test_a_named_act_runs_its_verb_and_nothing_else_as_the_job_it_names(
 @pytest.mark.parametrize("path, body", [
     ("/api/replace", {"replace": "skill:review@claude", "user": True}),
     ("/api/global-remove", {}),
+    ("/api/copy-back", {"id": "skill:review@claude", "user": True}),
 ])
 def test_a_named_act_needs_its_job(lo, spawned, path, body):
     status, _ = post(path, body)
@@ -1109,7 +1149,11 @@ def test_a_job_read_through_to_its_end_does_what_the_verb_does(
     assert (body["state"], body["exit"], body["argv"]) == ("done", 0, ["add", "skill", "lint"])
     assert "listed skill lint in user for every harness" in body["outcome"]["lines"]
     assert body["outcome"]["counts"] == {"ok": 2}     # lint for claude and codex
-    assert os.readlink(kit.claude() / "lint") == str(lo / "skills" / "lint")
+    if kit.DIR_FORM == "link":
+        assert link_target(kit.claude() / "lint") == str(lo / "skills" / "lint")
+    else:
+        assert (kit.claude() / "lint" / "SKILL.md").read_bytes() == \
+            (lo / "skills" / "lint" / "SKILL.md").read_bytes()
     assert 'skills = ["review", "lint"]' in (lo / "loadout.toml").read_text()
 
 
@@ -1126,7 +1170,7 @@ def test_a_job_names_what_its_run_kept_and_how_to_put_it_back(lo, spawned, termi
     [kept] = read("/api/job", f"job={job}")["outcome"]["kept"]
     assert (kept["target"], kept["how"], kept["id"]) == (str(target), "replaced",
                                                          "skill:review@claude")
-    assert kept["back"].endswith(f"mv {kept['copy']} {target}")
+    assert kept["back"].endswith(spelled_mv(kept["copy"], target))
     assert read("/api/status")["kept"] == []
 
 

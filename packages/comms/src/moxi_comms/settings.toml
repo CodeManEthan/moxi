@@ -50,6 +50,14 @@ read = "start"
 label = "Where credentials are looked for, in order"
 line = "env (MOXI_COMMS_SECRET_*), keychain, store."
 
+[credentials.keychain_home]
+type = "path"
+default = ""
+doc = "A moved comms home that may use the keychain: its state directory, as the doctor prints it. Empty: only the account's default home uses the keychain."
+read = "start"
+label = "Moved comms home that may use the keychain"
+line = "Its state directory, as the doctor prints it. Empty: only the account's default home."
+
 [credentials.store]
 type = "path"
 default = ""
@@ -82,6 +90,22 @@ doc = "Send-only identities by qualified name, each mapped to the words its refu
 read = "start"
 label = "Send-only identities"
 line = "Each qualified name, with the words its refusal uses."
+
+[policy.queue_owner]
+type = "string"
+default = ""
+doc = "The standing identity that owns queue notices; a bare name is global, name@scope names that scope, and empty sends no owner copy."
+read = "use"
+label = "Queue notice owner"
+line = "A qualified standing identity. Empty: no owner copy."
+
+[policy.heads_up_to]
+type = "string"
+default = ""
+doc = "The standing identity told when a module's alert to a named recipient waits unread: a teller's send whose recipient's session is cold, holds no session, or has no endpoint yet. It gets one line naming the recipient, the module and the alert's subject, never the alert. A bare name is global, name@scope names that scope; empty means the queue owner, and with neither set no heads-up is sent."
+read = "use"
+label = "Heads-up for an unread alert"
+line = "A qualified standing identity. Empty: the queue owner."
 
 [policy.directors]
 type = "list"
@@ -116,6 +140,15 @@ read = "use"
 env = "MOXI_COMMS_DELIVERY_EXPIRY"
 label = "Drop an undelivered message after"
 line = "When the send names no expiry: a whole number with s, m, h or d (30m, 6h, 3d), or never."
+
+[asks.person_answers]
+type = "enum"
+values = ["require", "off"]
+default = "require"
+doc = "Whether a message to a person that wants an answer (posture once, open or optional) must name its questions with --ask or --asks, while a module records questions: require refuses one that names none; off sends it as it is and refuses --ask."
+read = "use"
+label = "Messages to a person name their questions"
+line = "require: a message that wants an answer names its questions; off: it needn't, and --ask is refused."
 
 [mcp.enabled]
 type = "bool"

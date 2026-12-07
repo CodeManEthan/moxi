@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { setHarnessNames } from "../src/harness-names.ts";
 import { GONE, rowView } from "../src/list.ts";
+import { boxRoute } from "../../../launcher/web/src/address-model.ts";
 import {
-  COPY, COPY_ID, OPENED_MAX, OPENED_WAITING, openedStatus, openedView, READ_TRANSCRIPT, readAgain, saidText,
-  sessionLine, spanWords, subagentView,
+  boxResumeRoute, COPY, COPY_ID, OPENED_MAX, OPENED_WAITING, openedStatus, openedView, OPEN_PAGE, readAgain,
+  RESUME, RESUME_COMMAND, saidText, sessionLine, spanWords, subagentView,
 } from "../src/opened.ts";
+
+setHarnessNames({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode" });
 
 // -- fixtures -----------------------------------------------------------------------------------
 
@@ -61,9 +65,29 @@ test("an opened row shows the prompt, the reply, the subagents, the session line
     session: { label: "Session", lead: "claude · model-1", rest: "today 07:40 to 08:55" },
     cache: null,
     resume: { label: "Resume", command: `claude --resume ${ID}`, where: "run it in /work/proj-a", copy: COPY },
-    transcript: { text: READ_TRANSCRIPT, route: `claude/${ID}` },
+    transcript: { text: OPEN_PAGE, route: `claude/${ID}` },
+    box: null,
     copyId: { text: COPY_ID, id: ID },
   });
+});
+
+test("where launcher can resume it an opened row links Home's box to this session, and the command line stays", () => {
+  const view = openedView(row(), read(answer()), { today: TODAY, zone: UTC, resumable: true });
+  assert.equal(view.box.text, RESUME);
+  assert.equal(view.box.route, boxRoute("resume", ID));
+  assert.equal(view.box.route, boxResumeRoute(ID));
+  assert.equal(view.resume.command, `claude --resume ${ID}`);
+  // The command line's label reads apart from the link where both are drawn.
+  assert.equal(view.resume.label, RESUME_COMMAND);
+  assert.equal(RESUME_COMMAND, "Resume command");
+  assert.equal(draw(answer()).resume.label, RESUME);
+  const slash = "a/b c";
+  const encoded = openedView(row({ session: slash }), read(answer({ session: slash })),
+                             { today: TODAY, zone: UTC, resumable: true });
+  assert.equal(encoded.box.route, boxRoute("resume", slash));
+  const waiting = openedView(row(), { ...read(null), loading: true }, { today: TODAY, zone: UTC, resumable: true });
+  assert.equal(waiting.box.route, boxRoute("resume", ID));
+  assert.equal(draw(answer()).box, null);
 });
 
 test("each piece is absent when the answer does not carry its fact", () => {
@@ -111,7 +135,7 @@ test("a row with one line when closed shows what its answer carries", () => {
   assert.equal(view.reply.label, "Reply");
   assert.equal(view.session.lead, "claude · model-1");
   assert.equal(view.resume.command, `claude --resume ${ID}`);
-  assert.deepEqual(view.transcript, { text: READ_TRANSCRIPT, route: `claude/${ID}` });
+  assert.deepEqual(view.transcript, { text: OPEN_PAGE, route: `claude/${ID}` });
 });
 
 // -- messages -----------------------------------------------------------------------------------
@@ -194,7 +218,7 @@ test("an opened row waits, fails and is refused in words, with its foot there th
   const waiting = openedView(row(), { ...read(null), loading: true }, { today: TODAY, zone: UTC });
   assert.deepEqual(waiting.status, { state: "waiting", line: OPENED_WAITING });
   assert.equal(waiting.session, null);
-  assert.deepEqual(waiting.transcript, { text: READ_TRANSCRIPT, route: `claude/${ID}` });
+  assert.deepEqual(waiting.transcript, { text: OPEN_PAGE, route: `claude/${ID}` });
   assert.deepEqual(waiting.copyId, { text: COPY_ID, id: ID });
   assert.deepEqual(openedView(row(), null, { today: TODAY }).status, { state: "waiting", line: OPENED_WAITING });
 
@@ -237,4 +261,15 @@ test("an opened row is read again only when the list shows its session changed",
   // A row the list no longer shows, and a row never asked for.
   assert.equal(readAgain(feed, null), false);
   assert.equal(readAgain(null, listRow()), false);
+});
+
+test("an opened cowork or uploaded row shows no Resume command or box link", () => {
+  const cw = openedView(row({ heldIn: "cowork" }), read(answer({ held_in: "cowork", resume: null })),
+                        { today: TODAY, zone: UTC, resumable: true });
+  assert.equal(cw.resume, null);
+  assert.equal(cw.box, null);
+  const up = openedView(row({ heldIn: "uploaded" }), read(answer({ held_in: "uploaded" })),
+                        { today: TODAY, zone: UTC, resumable: true });
+  assert.equal(up.resume, null);
+  assert.equal(up.box, null);
 });

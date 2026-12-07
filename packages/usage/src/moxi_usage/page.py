@@ -16,9 +16,9 @@
     GET  /api/sessions  tokens and cost by session, dearest first or by `sort` and
                         `order`, those `q` finds when it is given: the `top` after
                         `skip`, how many there are and how many come after, each with its
-                        context and what names it
-    GET  /api/session   one session by agent and model (`session=ID`), with its context
-                        and what names it
+                        context, its restart-point marks and what names it
+    GET  /api/session   one session by agent and model (`session=ID`), with its context,
+                        its restart-point marks and what names it
     GET  /api/projects  tokens and cost by project, or by `cwd` where there is none; by
                         `cwd` alone with `by=folder`; with the account's `home` folder
     GET  /api/models    tokens and cost by model, with where each price came from
@@ -27,6 +27,8 @@
     GET  /api/requests  one row per request of a session's agent (`session=ID&agent=ID`)
     GET  /api/prices    the model table's rates: some models (`models=`) or a search (`q=`)
     GET  /api/status    the index: its lanes, held rows and last pass
+    GET  /api/skill-loads  each skill's loads in the last 30 days (`tz=ZONE`), and what
+                        the count did not read
     GET  /api/restart-point  one session's restart point, or one of its agents'
                         (`harness=&session=`, `agent=`): its 1x, 1.5x and 2x marks,
                         worked out live from its own calls in the index
@@ -34,6 +36,7 @@
     GET  /api/summary   Home's Usage row: the main plan windows of the harness read last,
                         and today's cost; the one route the gateway reaches
     POST /api/pass      start a pass over the index, unless one is running
+    POST /api/model-price  add one model's prices to usage's config
     GET  /api/events    the stream: topics `limits` and `index`
 
 Each read answers from `moxi_usage.api` and reads the index as it is: no read runs a
@@ -41,7 +44,8 @@ pass, so none waits on the index's lock, and `/api/prices` reads no index at all
 `/api/limits` makes no Codex pull, so no read waits on another module: the stream's
 poller pulls and publishes the `limits` topic. `/api/window` reads the readings store
 only when it exists, and creates, prunes and pulls nothing. `/api/restart-point` reads
-the index and the model table and writes nothing. The one act starts a pass.
+the index and the model table and writes nothing. One act starts a pass; the other adds
+one row to usage's config.
 
 A report route takes the filters `since` and `until`, each a date (`YYYY-MM-DD`, both days
 included) or a time (ISO 8601 with its offset, `since` included and `until` excluded, so
@@ -49,11 +53,11 @@ included) or a time (ISO 8601 with its offset, `since` included and `until` excl
 whose `cwd` it is, whatever project key they carry), `model` and `utc`; `project` and
 `folder` each take one key or several, one to a line, and keep the files any of them
 matches. Days are cut in
-the page server's local zone, or in UTC with `utc`. Each route declares exactly the query
+the zone the page server shows times in, or in UTC with `utc`. Each route declares exactly the query
 keys it reads.
 
 Every report's answer, `/api/status`, `/api/window` and `/api/limits` with its topic
-carry `today`, the page server's local date (`YYYY-MM-DD`), so the page words a time's
+carry `today`, the page server's date in the shown zone (`YYYY-MM-DD`), so the page words a time's
 day against the server's day and not the browser's.
 
 Where the API's answer holds a map with open keys, the route carries it as a list of
@@ -82,15 +86,17 @@ from __future__ import annotations
 
 from moxi import modules
 
+from . import harnesses
+
 _ui = modules.load("ui", interface=3)
 if not _ui.ok:
     raise ImportError(f"usage's page needs the ui module: {_ui.reason}")
 lb = _ui.api.loopback
 
 #: The harnesses a report can be cut to.
-HARNESSES = ("claude", "codex", "opencode")
+HARNESSES = harnesses.SESSIONS
 #: The harnesses that have plan windows.
-LIMIT_HARNESSES = ("claude", "codex")
+LIMIT_HARNESSES = harnesses.LIMITS
 #: The most periods `/api/periods` answers; it answers 13 unless asked.
 PERIODS_MAX = 53
 #: The most sessions `/api/window` lists under a window's total.
@@ -175,7 +181,7 @@ INDEX = lb.Out("table", items={"passed": _BOOL, "last_pass": _WHEN, "note": _MAY
 
 def _report(row: dict[str, lb.Out], *, total: dict[str, lb.Out] | None = None,
             **extra: lb.Out) -> dict[str, lb.Out]:
-    """A report's whole answer: the page server's local date, its range (epoch seconds,
+    """A report's whole answer: the page server's date in the shown zone, its range (epoch seconds,
     null for an open end), zone, filters as given, rows, total (`SUMS` unless the report
     adds to it), unpriced models and rules, and the index note."""
     return {
@@ -214,6 +220,14 @@ RESUME = lb.Out("table", items={"dollars": _MAYBE_FLOAT, "write": _TEXT, "model"
 CONTEXT = lb.Out("table", nullable=True, items={"tokens": _INT, "window": _MAYBE_INT,
                                                 "resume": RESUME})
 
+#: A session's own restart-point marks, worked out live from its main reader's calls in
+#: the index as `/api/restart-point` works them out: each mark it gives, `mark` (`1x`,
+#: `1.5x`, `2x`, in that order) and `tokens`, the context size it sits at. The list is
+#: empty when the session's calls or the model table give none, and `marks_reason` beside
+#: it says why; `marks_reason` is null when the marks are given, and for a row with no
+#: session id, which has none.
+MARKS = lb.Out("list", items=lb.Out("table", items={"mark": _TEXT, "tokens": _INT}))
+
 #: What names one session, wherever an answer names one. `harness` and `session_id` are
 #: the index's, for the page's addresses and requests; a session is shown by `name`,
 #: `folder` and `started`, never by its id.
@@ -238,9 +252,9 @@ SESSION_REF = {
 }
 
 #: One session: what names it, its main file's `cwd` and project, its models, its first
-#: and last request in range, and its context. `session_id` is null for a file with no
-#: session id: no route reads such a row by id, so it has no session view, a null
-#: `context` and a null `known`. `turns` is how many distinct turns its main file's
+#: and last request in range, its context and its marks. `session_id` is null for a file
+#: with no session id: no route reads such a row by id, so it has no session view, a null
+#: `context`, no marks and a null `known`. `turns` is how many distinct turns its main file's
 #: requests carry, whatever the range, 0 when none carries a turn id;
 #: `subagent_share` the part of its cost in range its subagents ran up, 0 to 1, 0 when
 #: its cost is 0 and null when its cost or its subagents' is not known.
@@ -254,6 +268,8 @@ SESSION_ROW = {
     "turns": _INT,
     "subagent_share": _MAYBE_FLOAT,
     "context": CONTEXT,
+    "marks": MARKS,
+    "marks_reason": _MAYBE_SAYS,
     **ROW_SUMS,
 }
 #: `rows` is `[skip, skip + top)` of the sessions in order; `count` is all of them (all
@@ -272,8 +288,9 @@ AGENT_ROW = {
     **ROW_SUMS,
 }
 #: `ref` is what names the session, null when no `harness` was asked for and the index
-#: holds no one harness's session of that id.
-SESSION = _report(AGENT_ROW, context=CONTEXT,
+#: holds no one harness's session of that id; then `marks` is empty and `marks_reason`
+#: null too.
+SESSION = _report(AGENT_ROW, context=CONTEXT, marks=MARKS, marks_reason=_MAYBE_SAYS,
                   ref=lb.Out("table", nullable=True, items=SESSION_REF))
 
 #: One project key, or for files with none, one `cwd`; by folder, one `cwd` and no key.
@@ -454,6 +471,8 @@ LANE = lb.Out("table", items={
 _FILE = {"lane": _TEXT, "path": lb.Out("string", mark="path"), "part": _TEXT}
 STATUS = {
     "today": _TEXT,
+    "harness_names": lb.Out("table", items={name: _TEXT for name in (
+        "claude", "codex", "opencode", "grok", "muse", "antigravity")}),
     "lanes": lb.Out("list", items=LANE),
     "total": lb.Out("table", items={
         "files": _INT,
@@ -505,7 +524,7 @@ WINDOW = lb.Out("table", items={
     "dollars": _named(_FLOAT),
     "unknown": _WORDS,
 })
-#: The windows, the page server's local date, and what the last Codex pull did when one
+#: The windows, the page server's date in the shown zone, and what the last Codex pull did when one
 #: was wanted: always null on `/api/limits`, which makes none.
 LIMITS = {
     "today": _TEXT,
@@ -690,6 +709,40 @@ RESTART_POINT = {"harness": _TEXT, "session": _TEXT, "model": _MAYBE,
                      "mark": _TEXT, "tokens": _MAYBE_INT, "reason": _MAYBE_SAYS})),
                  "reason": _MAYBE_SAYS}
 
+#: The skill loads of the last 30 days (`reports.skills_answer`), and `running`, whether
+#: a pass this server started runs now. `dir` is the folder the harness loaded the skill
+#: from, `\` as `/`, no trailing `/`, lower-cased after a drive letter, and carries the
+#: mark `path`; names, counts, times, session ids and the `missing` codes carry none.
+SKILL_LOAD_ROW = lb.Out("table", items={
+    "harness": _TEXT,
+    "name": _MAYBE,
+    "dir": _MAYBE_PATH,
+    "via": _TEXT,
+    "counts": lb.Out("list", items=_INT),
+    "loads": _INT,
+    "last_at": _WHEN,
+    "in": lb.Out("list", items=_INT),
+})
+SKILL_LOADS = {
+    "tz": _TEXT,
+    "days": _WORDS,
+    "rows": lb.Out("list", items=SKILL_LOAD_ROW),
+    "sessions": lb.Out("list", items=lb.Out("table", items={
+        "harness": _TEXT, "session": _TEXT})),
+    "complete": _BOOL,
+    "missing": lb.Out("list", items=lb.Out("table", items={
+        "code": _TEXT,
+        "harness": _MAYBE,
+        "count": _MAYBE_INT,
+        "date": _MAYBE,
+        "note": _MAYBE,
+        "name": _MAYBE,
+        "dir": _MAYBE_PATH,
+    })),
+    "last_pass": _WHEN,
+    "running": _BOOL,
+}
+
 #: The index topic: whether a pass started here runs now, the last pass, and its note.
 INDEX_TOPIC = {"running": _BOOL, "last_pass": _WHEN, "note": _MAYBE_SAYS}
 
@@ -697,6 +750,17 @@ INDEX_TOPIC = {"running": _BOOL, "last_pass": _WHEN, "note": _MAYBE_SAYS}
 _WINDOW_QUERY = {"harness": lb.Field("enum", values=LIMIT_HARNESSES),
                  "limit_id": lb.Field("string", max=512),
                  "minutes": lb.Field("int")}
+
+#: One exact model row's prices, as the shared form sends them. Input and output are
+#: required because a row that sets any price replaces every lower-layer price.
+MODEL_PRICE_BODY = {
+    "id": lb.Field("string", max=512),
+    "input": lb.Field("string", max=100),
+    "output": lb.Field("string", max=100),
+    "cache_read": lb.Field("string", required=False, max=100),
+    "cache_write_5m": lb.Field("string", required=False, max=100),
+    "cache_write_1h": lb.Field("string", required=False, max=100),
+}
 
 PAGE = lb.Page(
     routes=(
@@ -748,6 +812,9 @@ PAGE = lb.Page(
                         "q": lb.Field("string", required=False, max=200)},
                  returns=PRICES),
         lb.Route("/api/status", "read", "moxi_usage.pagehandlers:status", returns=STATUS),
+        lb.Route("/api/skill-loads", "read", "moxi_usage.pagehandlers:skill_loads",
+                 query={"tz": lb.Field("string", required=False, max=64)},
+                 returns=SKILL_LOADS),
         lb.Route("/api/restart-point", "read", "moxi_usage.pagehandlers:restart_point",
                  query={"harness": lb.Field("enum", values=HARNESSES),
                         "session": lb.Field("string", max=512),
@@ -758,6 +825,8 @@ PAGE = lb.Page(
                  returns=SUMMARY, gateway=True),
         lb.Route("/api/pass", "act", "moxi_usage.pagehandlers:start_pass",
                  returns={"started": _BOOL, "running": _BOOL}),
+        lb.Route("/api/model-price", "act", "moxi_usage.pagehandlers:model_price",
+                 body=MODEL_PRICE_BODY, returns={"model": _TEXT, "saved": _BOOL}),
         lb.Route("/api/events", "read", "moxi_usage.pagehandlers:events", stream=True,
                  topics={"limits": lb.Out("table", items=LIMITS),
                          "index": lb.Out("table", items=INDEX_TOPIC)}),
@@ -767,11 +836,12 @@ PAGE = lb.Page(
 
 __all__ = ["AGENT_ROW", "CONTEXT", "COST", "DAILY", "FILTERS", "FIND_MAX_CHARS",
            "FIND_MIN_CHARS", "GROUP", "HARNESSES", "INDEX",
-           "INDEX_TOPIC", "LANE", "LIMITS", "LIMIT_HARNESSES", "MODELS", "MODEL_ROW",
+           "INDEX_TOPIC", "LANE", "LIMITS", "LIMIT_HARNESSES", "MARKS", "MODELS", "MODEL_ROW",
+           "MODEL_PRICE_BODY",
            "OPENED_WINDOW", "OVERRIDE", "PACE", "PAGE", "PERIODS", "PERIODS_MAX",
            "PER_PERCENT", "READINGS",
            "PERIOD_ROW", "PRICES", "PROJECTS", "PROJECT_ROW", "PROVENANCE", "RATE",
            "REQUESTS", "REQUEST_ROW", "RESTART_POINT", "RESUME", "ROW_SUMS", "SAVING", "SESSION", "SESSIONS",
-           "SESSION_REF", "SESSION_ROW", "SESSION_SORTS",
+           "SESSION_REF", "SESSION_ROW", "SESSION_SORTS", "SKILL_LOADS", "SKILL_LOAD_ROW",
            "SPLIT", "SUMMARY", "STATUS", "SUMS", "TERM", "TERMS", "TERMS_ROW", "TOP_DEFAULT", "TOP_MAX",
            "USED_MAX", "WINDOW"]

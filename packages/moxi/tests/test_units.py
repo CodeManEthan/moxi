@@ -170,6 +170,24 @@ def test_a_run_time_timers_stop_needs_the_schema_that_reads_it(w, announces):
         assert decl.timers["tick"]["stop"] == "process" and not decl.rejected
 
 
+@pytest.mark.parametrize("announces", [3, 4])
+def test_a_run_time_daemons_slice_needs_the_schema_that_reads_it(w, announces):
+    w.module(ANNOUNCES=str(announces), units_from="""
+             def units():
+                 return {"daemons": {"web": {"command": "moxi-demo-web",
+                                             "slice": "moxi-sessions.slice"}}}
+             """)
+    decl = units.declarations("demo")
+    if announces == 3:
+        assert set(decl.daemons) == set()
+        assert decl.rejected[("daemon", "web")] == (
+            "UNITS_FROM (moxi_demo.runtime:units) has daemons['web'] slice = "
+            "'moxi-sessions.slice', a daemon key that comes with ANNOUNCES = 4; the module "
+            "announces 3")
+    else:
+        assert decl.daemons["web"]["slice"] == "moxi-sessions.slice" and not decl.rejected
+
+
 def test_switched_daemons_names_a_daemon_by_its_switch_or_its_login_key(w):
     w.module(ANNOUNCES="2", DAEMONS=(
         "{'relay': {'command': 'moxi-demo-relay', 'switch': 'relay.enabled'}, "
@@ -641,8 +659,9 @@ def test_a_switched_timer_waits_for_the_settle_step(w):
     assert change.action == "add" and change.digest == units.digest(
         {"command": "moxi-demo-snap", "every": "5m", "switch": "snapshot.enabled"})
     [done] = w.apply([change])
-    assert done.ok and done.lines == ("demo/snapshot is new; `moxi install demo` applies it "
-                                      "and asks about its switch",)
+    assert done.ok and done.lines == ("demo/snapshot is new; `moxi install demo "
+                                      "--units-only` writes it, and asks first when its "
+                                      "switch is on",)
     assert not change.paths[0].exists() and w.sup.calls == []
     _state.record("demo", "snapshot", change.digest)
     [done] = w.apply([change])
@@ -665,9 +684,24 @@ def test_a_changed_switched_timer_is_held_and_left_as_it_is(w):
     [change] = units.plan("demo")
     assert change.action == "change"
     [done] = w.apply([change])
-    assert done.lines == ("demo/snapshot changed; `moxi install demo` applies it and asks "
-                          "about its switch",)
+    assert done.lines == ("demo/snapshot changed; `moxi install demo --units-only` writes "
+                          "it, and asks first when its switch is on",)
     assert change.paths[1].read_text() == before
+
+
+def test_a_cleared_set_writes_only_the_timers_it_names_and_skips_the_rest_silently(w):
+    w.script("moxi-demo-snap")
+    w.script("moxi-demo-relay")
+    both = TIMER[:-1] + (", 'prune': {'command': 'moxi-demo-snap', 'every': '1h', "
+                         "'switch': 'relay.enabled'}}")
+    w.module(TIMERS=both, DAEMONS=DAEMON)
+    changes = w.plan()
+    done = w.apply(list(changes.values()), cleared={"demo/snapshot"})
+    assert all(d.ok for d in done) and not any("units-only" in line for line in w.lines)
+    assert all(p.exists() for p in changes[("snapshot", "timer")].paths)
+    assert not any(p.exists() for p in changes[("prune", "timer")].paths)
+    assert all(p.exists() for p in changes[("relay", "daemon")].paths)
+    assert _state.read() == {}
 
 
 def test_a_switchless_run_time_timer_is_written_by_any_apply(w, tmp_path):
@@ -759,7 +793,8 @@ def test_units_json_entries_hold_digest_and_time(w):
     assert _state.recorded("demo", "snapshot") == "abc"
     _state.forget("demo")
     assert _state.recorded("demo", "snapshot") is None
-    assert os.stat(_state.path()).st_mode & 0o777 == 0o600
+    if os.name == "posix":  # Windows keeps no mode bits
+        assert os.stat(_state.path()).st_mode & 0o777 == 0o600
 
 
 def test_the_fake_backend_is_not_part_of_the_installed_package():

@@ -24,15 +24,8 @@ The first line, always first, before the runner sends anything:
      "guards_ok": bool, "stand_in": ["<fact>", ...],
      "after_tool_wait_ms": n, "floors": {"<row id>": n, ...}}
 
-A guards-only endpoint (`--guards-only`, a session nobody attends) sends only
-
-    {"op": "hello", "leg": 5, "mod_sock": "<absolute path>", "endpoint_version": "…",
-     "pid": <endpoint pid>, "guards": [<entry>, ...], "guards_ok": bool,
-     "stand_in": ["<fact>", ...]}
-
-and then no other line; it answers `/ask/guard`, takes `/report` (a `session` report's id
-rides on the calls it judges, and nothing else changes) and `/hook-times`, and refuses
-every other path.
+A headless endpoint (`--headless`, a session nobody attends) speaks the same leg; its
+table never holds question mode.
 
 `prompt_wait_ms` is the session's prompt bound, decided at the endpoint's start: the
 longest of `listen_wait_ms` and the `prompt` rows' own waits for this session. The runner
@@ -133,20 +126,22 @@ Then, in any order:
         Every after-tool row's floor, sent each time one changes: at a `ready` (before
         its `/ask/context` answer) or after a call of the row's listener. It replaces the
         map the runner holds.
-    {"op": "fork", "delivery": id, "text": "…", "round_timeout_ms"?: n}
+    {"op": "fork", "delivery": id, "text": "…", "round_timeout_ms"?: n, "name"?: "…"}
         Start a fork of the main loop with `text` as its task (the `fork` request). The
         runner spawns it with `$.agent.spawn({subagentType: "fork", prompt: <warm-up>,
-        description: "subconscious"})`, where the warm-up is the runner's own one-line
-        task asking for one word and saying the task follows, so that the task runs as
-        the fork's first resumed round: Claude Code announces a resumed round's answer to
-        the main loop and not the first answer of a fork a plugin spawned. A spawn
-        answered `{deny}`, or one that throws or names no agent, reports `fork.lost`
-        `denied: …`. Else the runner holds the fork's agent id, reports `fork.started`,
-        and waits for the fork's first `turn.complete`, at most `WARM_UP_WAIT_MS`
-        (30 s); it reports nothing of the warm-up's answer. A warm-up that does not
-        complete in that time, or ends other than `answer`, reports `fork.lost`
-        `gone: …`. Then it sends `text` with `$.session.send({to: {agentId}, text})`; a
-        send that throws or is not delivered reports `fork.lost` `gone: …`. The round's
+        description: <name>})`, the line's `name` labelling the agent in the session's
+        agent list (the subagent type when the line has none). The warm-up is the
+        runner's own one-line task asking for one word and saying the task follows, so
+        that the task runs as the fork's first resumed round: Claude Code announces a
+        resumed round's answer to the main loop and not the first answer of a fork a
+        plugin spawned. A spawn answered `{deny}`, or one that throws or names no agent,
+        reports `fork.lost` `denied: …`. Else the runner holds the fork's agent id,
+        reports `fork.started`, and waits for the fork's first `turn.complete`, at most
+        `WARM_UP_WAIT_MS` (30 s); it reports nothing of the warm-up's answer. A warm-up
+        that does not complete in that time, or ends other than `answer`, reports
+        `fork.lost` `gone: …`. Then it sends `text` with
+        `$.session.send({to: {agentId}, text})`; a send that throws or is not delivered
+        reports `fork.lost` `gone: …`. The round's
         `turn.complete`, within `round_timeout_ms` (the asker's bound, a positive number;
         absent, `ROUND_WAIT_MS`, 120 s), reports `fork.done`; none in that time reports
         `fork.lost` `gone: …`.
@@ -163,6 +158,10 @@ Then, in any order:
         `round_timeout_ms` as on a `fork` line, `fork.done`; none in that time reports
         `fork.lost` `gone: …`.
 
+    {"op": "fork.cancel", "delivery": id, "agent_id": "…"}
+        Stop the fork because the invocation that asked for it ended. The runner calls
+        `TaskStop` for the agent id and releases the wait for its answer.
+
         The runner holds a fork's agent id from its spawn, and from a further round's
         line, until the fork's own `turn.complete` for that round; a /clear, a
         compaction or a resume lets go of nothing, and only the end of the process that
@@ -175,8 +174,11 @@ Then, in any order:
         the call step and the ask step, and the runner makes no after-tool ask for it. A call
         counts as the runner's own, judged by no guard, only when it carries no
         `agentId` at all; a call with an id the runner does not hold is judged and asked
-        after as any other. The runner leaves the engine's notice of a finished round as
-        the engine sends it.
+        after as any other. For a checked child fork, its `turn.complete` hook waits for
+        `fork.done` to return the endpoint's decision. The runner returns that hook, then
+        reports `fork.released`; only then may a retry start. It drops the engine notice
+        with the exact task id, including a late notice, so only endpoint placement
+        supplies report text.
 
 Requests (runner and gate to endpoint, `POST` on `mod.sock`)
 ------------------------------------------------------------
@@ -220,7 +222,13 @@ own count from 1 for this load, and `kind`:
                                                     the fork's task round completed:
                                                     `answer` is its final text, `reason`
                                                     and `is_aborted` the round's
-                                                    `turn.complete`'s
+                                                    `turn.complete`'s. For a checked fork
+                                                    the response is `{fork: {delivery,
+                                                    decision}}`; decision is `accepted`,
+                                                    `nothing-found`, `retry`, `failed` or
+                                                    `retired`
+    fork.released  {delivery}                       the checked round's completion hook
+                                                    returned; an arranged retry may start
     fork.lost      {delivery, reason}               the fork never answered its task:
                                                     `reason` starts `denied` (the spawn
                                                     was refused) or `gone`
@@ -232,10 +240,12 @@ own count from 1 for this load, and `kind`:
                                                     why}], complete}`, sent once the
                                                     stop is done
 
-Reports are keyed by their window's delivery: an end for a window that is not the open
-one is logged and changes nothing. A `fork.*` report names a delivery handed to the
-runner on a `fork` or `fork.continue` line; one naming any other delivery, or one already settled, is
-logged and changes nothing. The bound is a report, not a close: the endpoint fails
+The endpoint caches report responses by `seq`; a resend gets the same decision without
+checking or placing the answer twice. Reports are keyed by their window's delivery: an
+end for a window that is not the open one is logged and changes nothing. A `fork.*`
+report names a delivery handed to the runner on a `fork` or `fork.continue` line; one
+naming any other delivery, or one already settled, is logged and changes nothing. The
+bound is a report, not a close: the endpoint fails
 the open window by it only while its prompt is not admitted (entry, below).
 
 A report is applied once, in `seq` order. One whose `seq` the endpoint has already
@@ -263,15 +273,23 @@ read: the list is then not complete, which counts as busy. Answer `{"ok": true}`
 `classic.Stop`. Answer `{"ok": true, "reason": "<text>" | null}`: a reason holds the turn
 open (`block`), null lets it end. The endpoint answers within `stop_handler.wait_ms`.
 
-`/ask/context` — `{event: "ready" | "prompt", source, session_id}` at
+`/ask/context` — `{event: "ready" | "prompt", source, session_id, wait_ms}` at
 `classic.SessionStart` (`ready`) and `classic.UserPromptSubmit` (`prompt`). A `ready` also
 carries `transcript_path`, the file Claude writes the session's records to (the hook
-input's); a `prompt` carries `text`, the prompt as the hook got it, `origin`, its
+input's), and `late: true` when the runner makes it after its SessionStart passed (its
+context goes nowhere, so the endpoint keeps a reporting child's duty line for the next
+prompt's answer); a `prompt` carries `text`, the prompt as the hook got it, `origin`, its
 origin's kind as the runner's `prompt.submit` hook recorded it, or null when the runner
 can't tie the two, and `opens`, true when no main-loop turn was open in the runner as the
-hook ran. Answer `{"ok": true, "context": "<text>" | null}`, the event's
-`additionalContext`. The endpoint answers a `ready` within `listen.wait_ms`, a `prompt` within
-`prompt_wait_ms`.
+hook ran. The first ask also carries `abandon_ms`, the runner's outer bound. The endpoint
+runs the event once. While it is unfinished, it answers
+`{"ok": true, "ask": <id>, "pending": true}`; the runner polls with
+`{ask: <id>, wait_ms}`. If the runner abandons an ask after receiving its id, it sends
+`{ask: <id>, cancel: true}` and the endpoint answers `{cancelled: true | false}`. The
+final answer is `{"ok": true, "context": "<text>" | null}`, the event's
+`additionalContext`. One request waits no more than 20 seconds, below Claude Code's
+30-second mod HTTP limit. The whole ready wait stays inside `listen.wait_ms`, and the
+whole prompt wait inside `prompt_wait_ms`.
 
 `/ask/after-tool` — `{call: {tool, tool_use_id, agentId, is_error}, rows: [id, ...]}` after
 a tool call ran (`next(e)` resolved with a result or an error, not a deny), naming the
@@ -347,7 +365,7 @@ from . import hooktimes
 log = logging.getLogger("moxi.turns.claude")
 
 #: This leg's version.
-LEG = 5
+LEG = 6
 
 #: Whether the runner stops a `clear`'s shells after the clear. Claude Code may no longer
 #: find a task through `TaskStop` once `/clear` has run; until a live session shows it
@@ -361,12 +379,14 @@ NOT_STOPPED_AFTER_CLEAR = "not-stopped-after-clear"
 LINE_HELLO, LINE_FAILED = "hello", "failed"
 LINE_SUBMIT, LINE_APPEND, LINE_COMMAND, LINE_LIVE = "submit", "append", "command", "live"
 LINE_AGENTS, LINE_GUARDS, LINE_FLOORS = "agents", "guards", "floors"
-LINE_FORK, LINE_FORK_CONTINUE = "fork", "fork.continue"
+LINE_FORK, LINE_FORK_CONTINUE, LINE_FORK_CANCEL = "fork", "fork.continue", "fork.cancel"
+LINE_RECENT = "recent"
 
 #: The request paths on `mod.sock`.
 PATH_REPORT = "/report"
 PATH_LIVE = "/live"
 PATH_AGENTS = "/agents"
+PATH_RECENT = "/recent"
 PATH_STOP = "/ask/stop"
 PATH_CONTEXT = "/ask/context"
 PATH_GUARD = "/ask/guard"
@@ -375,18 +395,20 @@ PATH_USAGE = "/report/usage"
 PATH_GATE_ENTRY = "/gate/entry"
 PATH_GATE_COMMAND = "/gate/command"
 PATH_HOOK_TIMES = "/hook-times"
-PATHS = (PATH_REPORT, PATH_LIVE, PATH_AGENTS, PATH_STOP, PATH_CONTEXT, PATH_GUARD,
-         PATH_AFTER_TOOL, PATH_USAGE, PATH_GATE_ENTRY, PATH_GATE_COMMAND, PATH_HOOK_TIMES)
+PATHS = (PATH_REPORT, PATH_LIVE, PATH_AGENTS, PATH_RECENT, PATH_STOP, PATH_CONTEXT,
+         PATH_GUARD, PATH_AFTER_TOOL, PATH_USAGE, PATH_GATE_ENTRY, PATH_GATE_COMMAND,
+         PATH_HOOK_TIMES)
 
 #: The report kinds.
 R_SESSION, R_TURN_START, R_TURN_COMPLETE = "session", "turn.start", "turn.complete"
 R_SUBMIT_CLOSE, R_SUBMIT_BOUND = "submit.close", "submit.bound"
 R_APPEND_DONE, R_APPEND_FAILED, R_APPEND_HELD = "append.done", "append.failed", "append.held"
 R_COMMAND_DONE = "command.done"
-R_FORK_STARTED, R_FORK_DONE, R_FORK_LOST = "fork.started", "fork.done", "fork.lost"
+R_FORK_STARTED, R_FORK_DONE, R_FORK_RELEASED, R_FORK_LOST = (
+    "fork.started", "fork.done", "fork.released", "fork.lost")
 REPORTS = (R_SESSION, R_TURN_START, R_TURN_COMPLETE, R_SUBMIT_CLOSE, R_SUBMIT_BOUND,
            R_APPEND_DONE, R_APPEND_FAILED, R_APPEND_HELD, R_COMMAND_DONE, R_FORK_STARTED,
-           R_FORK_DONE, R_FORK_LOST)
+           R_FORK_DONE, R_FORK_RELEASED, R_FORK_LOST)
 
 #: A submit window's ends: the three of every submit, and a held steer's `carried`.
 END_RESOLVE, END_DROP, END_FAIL, END_CARRIED = "resolve", "drop", "fail", "carried"
@@ -555,12 +577,12 @@ def _handler_for(handle):
 
 
 __all__ = ["LEG", "STOP_AFTER_CLEAR", "NOT_STOPPED_AFTER_CLEAR", "LINE_HELLO", "LINE_FAILED", "LINE_SUBMIT", "LINE_APPEND", "LINE_COMMAND",
-           "LINE_LIVE", "LINE_AGENTS", "LINE_GUARDS", "LINE_FLOORS", "LINE_FORK", "LINE_FORK_CONTINUE", "PATH_REPORT",
-           "PATH_LIVE", "PATH_AGENTS", "PATH_STOP", "PATH_CONTEXT", "PATH_GUARD",
+           "LINE_LIVE", "LINE_AGENTS", "LINE_GUARDS", "LINE_FLOORS", "LINE_FORK", "LINE_FORK_CONTINUE", "LINE_FORK_CANCEL", "LINE_RECENT", "PATH_REPORT",
+           "PATH_LIVE", "PATH_AGENTS", "PATH_RECENT", "PATH_STOP", "PATH_CONTEXT", "PATH_GUARD",
            "PATH_AFTER_TOOL", "PATH_USAGE",
            "PATH_GATE_ENTRY", "PATH_GATE_COMMAND", "PATH_HOOK_TIMES", "PATHS", "R_SESSION",
            "R_TURN_START", "R_TURN_COMPLETE", "R_SUBMIT_CLOSE", "R_SUBMIT_BOUND", "R_APPEND_DONE",
            "R_APPEND_FAILED", "R_APPEND_HELD",
-           "R_COMMAND_DONE", "R_FORK_STARTED", "R_FORK_DONE", "R_FORK_LOST", "REPORTS", "END_RESOLVE", "END_DROP", "END_FAIL", "END_CARRIED", "ENDS",
+           "R_COMMAND_DONE", "R_FORK_STARTED", "R_FORK_DONE", "R_FORK_RELEASED", "R_FORK_LOST", "REPORTS", "END_RESOLVE", "END_DROP", "END_FAIL", "END_CARRIED", "ENDS",
            "GATE_CODES", "NONCE_LINE", "LATE", "MAX_BODY",
            "BadRequest", "LineWriter", "LegServer"]

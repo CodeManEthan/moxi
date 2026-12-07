@@ -5,15 +5,30 @@
 // Home places it in its spot and expects no report from it: a main piece is shown as it
 // is. The caret is in the box as soon as the piece is drawn.
 //
-// The line above the box reads `Project <key>`, `Folder <path>` or `Scratch a throwaway
-// folder`. When the piece connects it reads `/api/places` and works out once whether
-// projects is there (the page server takes a project, and the shell lists projects'
-// picker); the line opens on the newest place, or, on a Home that never launched, on the
-// one project, on `Project choose` with several, else on the home folder. Its menu takes a
-// typed folder path, lists the places (read again each time it opens), offers `Scratch`
-// where the form has the row, and, with projects, places projects' picker under them. A
-// launch names the one place the line names: Scratch sends `scratch` and neither a folder
-// nor a project, and a folder or a project sends `scratch` off.
+// The line above the box names the place by its kind: `Project <key>`, `Topic <key>`,
+// `Agent <key>` (a projects row, its word from the row's kind), `One-off inbox/<slug>` (a
+// kept inbox folder, or `inbox/new folder` for one notes makes at launch), `Folder <path>`
+// or `Scratch a throwaway folder`. When the piece connects it reads `/api/places` and works
+// out once whether projects is there (the page server takes a project, and its answer lists
+// the projects rows); the line opens on the newest place, or, on a Home that never launched,
+// on the one project, on `Project choose` with several, else on the home folder. Its menu
+// (`place-model.ts`), read again each time it opens, sorts the places into tabs by kind:
+// One-offs, Projects, Topics and Agents, the tab strip drawn only with more than one, and
+// opens on the tab of the place picked. Tab and Shift+Tab, or the left and right arrows on
+// an empty find field, change tabs; the up and down arrows move, `Enter` picks, and
+// `Shift+Enter` opens a running agent home's session. Typing searches the open tab, each tab
+// counting what matches, and a search with no match on it names the tabs that have one,
+// where `Enter` goes to the first. A typed folder path is offered on One-offs, and `Enter`
+// on another tab takes it too. An agent home
+// a launch running now holds by its key says `running` with `Open`, which goes where the
+// Seat palette's `Open` goes. On a narrow page the menu fills the screen, with its title and
+// `Close`. A launch names the one place the line names: Scratch sends `scratch` and nothing
+// else, a new inbox folder sends `inbox`, and a folder or a projects row sends `scratch` off.
+// A new inbox folder's slug is the date and the box's first three words, so a line under the
+// box, `Inbox notes makes inbox/<slug> at launch`, follows the box as it is typed in. An
+// agent home a launch running now holds keeps the button a launch, with a line under the box,
+// `Agent <key> running in slot 3 · Open`. A pick sets the place only: an agent home applies
+// no seat, and the `Seat preset` trigger shows what it showed before.
 //
 // The chip reads `/api/catalog` and `/api/form`: its face is the harness, the model and
 // the effort the form is filled with, until one is set in its menu. A read of either that
@@ -61,6 +76,19 @@
 // when the tab is shown again, and before a press when the last read is over five seconds
 // old.
 //
+// An address under Home opens the box in one state, and applies no preset unless it names
+// a seat's comms name. The piece reads
+// the path when it connects: `resume` is the box on that one past session, its text the
+// brief a press sends (empty until it is typed, which sends no first turn), and the button
+// resumes it where it ran, with no caret and nothing sent until the press; `name` fills
+// the comms name and launches, or, where the name is a seat's identity (`seatOfName`),
+// opens that seat with its preset and place, as a pick in the palette does; `project` puts
+// the line on that project. The piece brings
+// itself into view. A resume address reads that one session and skips the fill from the
+// last launch, so the box stays the brief. A line at the top of the box names the session
+// (`pastLine`), and the place, the harness and model chip and Options are shown off, since
+// the press sends only the session and the box's text.
+//
 // A press sends the whole form to `/api/preview` and, with its ticket, to `/api/launch`,
 // as the launcher's panel does, then reads the 202's status path until the launch's row
 // has started or failed. The button is off from the press to the first end; every end
@@ -72,10 +100,15 @@
 // where the button points to `/api/preview` and draws the whole answer under the box with
 // the launcher's panel's renderer (`preview.ts`): refusals, the command, the environment
 // stamps, the first turn, the rows not applied or left out, the warnings, and a terminal
-// launch's command to copy. While the answer holds a ticket and the request is still the one
-// previewed it ends in `Launch`, which launches with that ticket and leaves the lines a press
-// leaves; once the request changes, a line says so in its place. A press, another preview
-// or a launch takes the preview away.
+// launch's command to copy. The children the launch records are listed in the preview, each
+// one the applied preset or `[defaults]` attaches with `Leave out`, which leaves it out of
+// this launch alone (`child.NAME` in `leave_out`) and previews again. An attached child the
+// preview lists no settings for, as a refused preview lists none, is named under them with
+// `Leave out` too, and a child left out with `Put back`. Applying another preset puts every child back. While
+// the answer holds a ticket and the request is still the one previewed it ends in
+// `Launch`, which launches with that ticket and leaves the lines a press leaves; once the
+// request changes, a line says so in its place. A press, another preview or a launch takes
+// the preview away.
 //
 // A brief the applied preset or `[defaults]` writes inline, which `/api/form` withholds, is
 // named on a dim line under the box, `Seat planner's brief is not sent`, with `Send it too`.
@@ -104,6 +137,33 @@
 // Opening the sheet closes Options, and opening Options closes the sheet. The sheet
 // tells Home the same width the Options panel does. On a narrow page the sheet fills
 // the screen.
+//
+// While its harness (the one set in the sheet, else the preset's own) offers child forms
+// (the catalog sends a child block and the harness is not one only the person may start),
+// a seat or project sheet ends in a Children group:
+// the children `[defaults]` attaches, marked as such, then the preset's own, each with where
+// it comes from and `--leave-out child.NAME`, the command line's way to leave it out of one
+// launch. A local row has Overrides, which opens its override rows (the child's keys less
+// `from`, the report's, and the catalog rows its start mode takes), and Detach; a
+// `[defaults]` row has Override here. Attach child picks any other child. A child that
+// reports to its parent through comms gets a callout, the seat's Identity row drawn again
+// (the same value), and `launch will refuse` while the seat has none, or `identity set`.
+// The preset's rows and its attachments are saved in one write. A save's problems that no
+// row draws, a child's among them, sit at the top of the group in the page server's words.
+//
+// `Child presets` at the line's right end, while `/api/presets` lists a child and the
+// harness offers child forms, opens a palette of every child preset, shipped and the
+// user's: where it comes from, the shipped child a user table replaces, its `from` and
+// how many tables attach it, with `Edit` on the user's own, `Copy` (a new name) and `Edit`
+// (the user's table under the shipped name) on a shipped one, and `+ New child preset`.
+// Each opens the side sheet on the child's form, generated by the catalog for the harness
+// a launch with no preset takes: Name, then the child's keys, the report's and the catalog
+// rows its start mode takes, each saying where its value comes from (the table, its base,
+// or the default), with Clear where the table sets it. An enum row is a pick whose values
+// this launcher can't run yet are marked `not yet` and can't be picked; a hand-edited one
+// is shown, with the problem, and Save stays off. Save and Remove write through
+// `/api/child-preset` and `/api/child-preset-remove`; a refusal sits at the top of the
+// sheet, `preset-changed` with Reopen.
 //
 // `Options`, beside the chip, opens a panel at the window's right edge, drawn here and
 // fixed to the window, with the box and the button still in use beside it. The piece tells
@@ -192,82 +252,571 @@
 // or right to 16 px from the left one. A menu too wide for both keeps its left edge at
 // 16 px. On a narrow page the plus, the chip and the options word wrap onto more lines.
 
-import { css, html, LitElement, nothing } from "lit";
+import {
+  // keep-sorted start
+  LitElement,
+  css,
+  html,
+  nothing,
+  // keep-sorted end
+} from "lit";
 import type { TemplateResult } from "lit";
-import { api, components, installed, navigate, place, setAddress, subscribe } from "/m/ui/client.js";
-import type { ApiResult, FieldDescriptor, FormChange, FormValue } from "/m/ui/client.js";
+import {
+  // keep-sorted start
+  api,
+  installed,
+  navigate,
+  setAddress,
+  subscribe,
+  times,
+  // keep-sorted end
+} from "/m/ui/client.js";
+import {
+  // keep-sorted start
+  NOTHING_TO_RESUME,
+  PAST_LABEL,
+  boxAddress,
+  pastLine,
+  resumePlace,
+  resumeWords,
+  sessionRead,
+  // keep-sorted end
+} from "./address-model.ts";
+import type { BoxAddress } from "./address-model.ts";
+import type {
+  // keep-sorted start
+  ApiResult,
+  FieldDescriptor,
+  FormChange,
+  FormValue,
+  // keep-sorted end
+} from "/m/ui/client.js";
 
 import {
-  afterLaunch, ALLOWED, asksFirst, CHANGED, changedValue, changes, DEFAULTS, DENIED, drawnField, findRows, HIDDEN_FLAG,
-  isDanger, isToolsView, keptOptions, modeOf, NO_MATCH, NOT_IN_SET, offRows, optionsWord, OTHER_RULES, otherRules, PANEL_WIDTH_PX, panelFields,
-  panelGroups, pressTool, RESET, rowLabel, rulesWord, SIDE_EVENT, toolLines, toolLists, turnedOn, valueNow, withOption,
-  withoutRule, withTools,
+  // keep-sorted start
+  ALLOWED,
+  CHANGED,
+  DEFAULTS,
+  DENIED,
+  HIDDEN_FLAG,
+  NOT_IN_SET,
+  NOT_YET,
+  NO_MATCH,
+  OTHER_RULES,
+  PANEL_GROUPS,
+  PANEL_WIDTH_PX,
+  RESET,
+  SIDE_EVENT,
+  afterLaunch,
+  asksFirst,
+  changedValue,
+  changes,
+  childChoices,
+  childFieldsFor,
+  childOffered,
+  drawnField,
+  findRows,
+  isDanger,
+  isToolsView,
+  keptOptions,
+  modeOf,
+  offRows,
+  optionsWord,
+  otherRules,
+  panelFields,
+  panelGroups,
+  pressTool,
+  rowLabel,
+  rulesWord,
+  toolLines,
+  toolLists,
+  turnedOn,
+  valueNow,
+  withOption,
+  withTools,
+  withoutRule,
+  // keep-sorted end
 } from "./options-model.ts";
 import type {
-  Change, Mode, PanelField, PanelGroup, PanelRow, PanelSub, Pending, ToolLine, ToolLists, ToolRule, ToolWord, Word,
+  // keep-sorted start
+  Change,
+  Mode,
+  PanelField,
+  PanelGroup,
+  PanelRow,
+  PanelSub,
+  Pending,
+  ToolLine,
+  ToolLists,
+  ToolRule,
+  ToolWord,
+  Word,
+  // keep-sorted end
 } from "./options-model.ts";
 
 import {
-  BY_DEFAULT, CLEAR, filledAt, filledNote, filledRefusal, fillFace, fillIn, fillNote, fillOf, fillRows, fills, FROM_LAST, fromLast,
-  HARNESS_ROW, harnessStep, IDENTITY_ROWS, keptFill, keptForPick, lastFor, lastKey, lastWhen, parseLast, pickedHarnessFill,
-  refusalNote, withoutFill,
+  // keep-sorted start
+  BY_DEFAULT,
+  CLEAR,
+  FROM_LAST,
+  HARNESS_ROW,
+  IDENTITY_ROWS,
+  childLeaveOutFlag,
+  fillFace,
+  fillIn,
+  fillNote,
+  fillOf,
+  fillRows,
+  filledAt,
+  filledNote,
+  filledRefusal,
+  fills,
+  fromLast,
+  harnessStep,
+  keptFill,
+  keptForPick,
+  lastFor,
+  lastKey,
+  lastWhen,
+  leftChildren,
+  parseLast,
+  pickedHarnessFill,
+  presetChildren,
+  refusalNote,
+  toggleLeftOut,
+  withChildLeaveOuts,
+  withoutFill,
+  // keep-sorted end
 } from "./fill-model.ts";
-import type { Last, LastKey } from "./fill-model.ts";
+import type {
+  // keep-sorted start
+  Last,
+  LastKey,
+  // keep-sorted end
+} from "./fill-model.ts";
 import {
-  choiceKey, fieldsFor, filledFields, FOLLOW_FOR_MS, FOLLOW_MS, formPath, launchBodyForPreview, NO_PRESET, parseCatalog,
-  parseForm, parsePasts, parsePresets, parsePreview, same,
+  // keep-sorted start
+  FOLLOW_FOR_MS,
+  FOLLOW_MS,
+  NO_PRESET,
+  choiceKey,
+  fieldsFor,
+  filledFields,
+  fixedConflict,
+  fixedField,
+  fixedFormValue,
+  fixedOf,
+  formPath,
+  launchBodyForPreview,
+  parseCatalog,
+  parseForm,
+  parsePasts,
+  parsePresets,
+  parsePreview,
+  personOnly,
+  same,
+  // keep-sorted end
 } from "./panel.ts";
-import type { Catalog, Choice, Form, LaunchBody, Past, Preset, PresetProblem, Preview } from "./panel.ts";
+import type {
+  // keep-sorted start
+  Catalog,
+  ChildAttachment,
+  ChildFields,
+  ChildSummary,
+  Choice,
+  Form,
+  LaunchBody,
+  Past,
+  Preset,
+  PresetProblem,
+  PresetValue,
+  Preview,
+  PreviewChild,
+  // keep-sorted end
+} from "./panel.ts";
 import {
-  afterPick, CLOSE, fileProblems, found, HELD_OUTSIDE, lastQuery, moved, NAMES, namesShown, nameWords, namesLine, NEEDS_FIX,
-  NEXT, NO_HELD_PLACES, OPEN, PALETTES, paletteCount, paletteHeads, paletteRows, paletteSub, parseHeldPlaces, presetFace,
-  presetOff, presetPlace, rowAct, RUNNING, sameChoice, SEAT, seatLine,
+  // keep-sorted start
+  CLOSE,
+  HELD_OUTSIDE,
+  NAMES,
+  NEEDS_FIX,
+  NEXT,
+  NO_HELD_PLACES,
+  OPEN,
+  PALETTES,
+  RUNNING,
+  SEAT,
+  afterPick,
+  fileProblems,
+  found,
+  lastQuery,
+  moved,
+  nameWords,
+  namesLine,
+  namesShown,
+  paletteCount,
+  paletteHeads,
+  paletteRows,
+  paletteSub,
+  parseHeldPlaces,
+  presetFace,
+  presetOff,
+  presetPlace,
+  rowAct,
+  sameChoice,
+  seatLine,
+  seatOfName,
+  // keep-sorted end
 } from "./preset-model.ts";
-import type { HeldPlaces, Kind, PaletteRow } from "./preset-model.ts";
-import { hrefOf, openPlace, parseRunning } from "./running-model.ts";
-import type { Place as SessionPlace, RunningEntry } from "./running-model.ts";
+import type {
+  // keep-sorted start
+  HeldPlaces,
+  Kind,
+  PaletteRow,
+  // keep-sorted end
+} from "./preset-model.ts";
 import {
-  afterNoAnswer, aroundLaunches, buttonWords, chipFace, chipMenu, copied, dangerSentences, edited, followed, following,
-  formUnread, handoffAtCopy, handoffAtLaunch, handoffAtPreset, handoffOf, hasEffort, IDLE,
-  inFlight, launched, nextAgentName, notesOf,
-  LAUNCHES_LIST, launchRequest, NO_PLACE, notLaunched, openWhere, parseAgentNames, parsePlaces, parseTargets, pickValues,
-  placed, placeRows, PRESSED, previewed, relabelOf, runMenu,
-  placeTime, resumeSent, runOf, SCRATCH, SCRATCH_PICK, SCRATCH_SAYS, SLOTS_UNREAD, STARTING, stopped, takesScratch,
-  TARGETS_FRESH_MS, tilde, typedFolder, valueOf, whereFace,
+  // keep-sorted start
+  hrefOf,
+  openPlace,
+  parseRunning,
+  // keep-sorted end
+} from "./running-model.ts";
+import type {
+  // keep-sorted start
+  Place as SessionPlace,
+  RunningEntry,
+  // keep-sorted end
+} from "./running-model.ts";
+import {
+  // keep-sorted start
+  IDLE,
+  LAUNCHES_LIST,
+  NO_PLACE,
+  PRESSED,
+  RESUMING,
+  SLOTS_UNREAD,
+  STARTING,
+  TARGETS_FRESH_MS,
+  afterNoAnswer,
+  aroundLaunches,
+  buttonWords,
+  chipFace,
+  chipMenu,
+  copied,
+  dangerSentences,
+  edited,
+  followed,
+  following,
+  formUnread,
+  handoffAtCopy,
+  handoffAtLaunch,
+  handoffAtPreset,
+  handoffOf,
+  hasEffort,
+  inFlight,
+  launchRequest,
+  launched,
+  nextAgentName,
+  notLaunched,
+  notesOf,
+  openWhere,
+  parseAgentNames,
+  parsePlaces,
+  parseTargets,
+  pickValues,
+  placeTime,
+  placed,
+  previewed,
+  relabelOf,
+  resumeSent,
+  runMenu,
+  runOf,
+  stopped,
+  takesInbox,
+  takesScratch,
+  tilde,
+  typedFolder,
+  valueOf,
+  whereFace,
+  // keep-sorted end
 } from "./prompt-model.ts";
-import { addressOf as launchAddress } from "./launches-model.ts";
+import { go } from "./go.ts";
+import { addressOf as launchAddress } from "./launch-address.ts";
 import {
-  BRIEF_FILE_FIELD, BRIEF_FROM_FILE, CLEAR_FILE, CONTINUE_LAST, continueWords, HANDOFF_FILE_FIELD, HANDOFF_FROM_FILE,
-  lastSession, NONE_TO_CONTINUE, noneToContinue, PLUS_LABEL, resumeBody, SESSIONS_READ, takesBriefFile, takesHandoff,
+  // keep-sorted start
+  FIND_WORDS,
+  MENU_TITLE,
+  TAB_WORDS,
+  countWords,
+  emptyLine,
+  inboxSlug,
+  menuRows,
+  missLine,
+  nextTab,
+  placeLine,
+  slugDate,
+  tabCounts,
+  tabOfPick,
+  tabRows,
+  tabsShown,
+  // keep-sorted end
+} from "./place-model.ts";
+import type {
+  // keep-sorted start
+  MenuRow,
+  Miss,
+  Tab,
+  // keep-sorted end
+} from "./place-model.ts";
+import {
+  // keep-sorted start
+  BRIEF_FILE_FIELD,
+  BRIEF_FROM_FILE,
+  CLEAR_FILE,
+  CONTINUE_LAST,
+  HANDOFF_FILE_FIELD,
+  HANDOFF_FROM_FILE,
+  PLUS_LABEL,
+  SESSIONS_READ,
+  continueWords,
+  lastSession,
+  noneToContinue,
+  noneWords,
+  resumeBody,
+  takesBriefFile,
+  takesHandoff,
+  // keep-sorted end
 } from "./plus-model.ts";
-import type { AgentNames, ChipItem, Flight, Line, Pick, Place, PlaceRow, Run, RunRow, NameRelabel, Targets } from "./prompt-model.ts";
+import type {
+  // keep-sorted start
+  AgentNames,
+  ChipItem,
+  Flight,
+  Known,
+  Line,
+  NameRelabel,
+  Pick,
+  Place,
+  Places,
+  Run,
+  RunRow,
+  Targets,
+  // keep-sorted end
+} from "./prompt-model.ts";
 import {
-  againRun, CARD_FRESH_MS, cardAct, leftOutWords, OFF_DEFAULTS, OWN_DEFAULTS, parseRecent, parseRecents, placeWords,
-  postureWords, presetWords, ranWhere, recentBody, recentQuery, RUN_AGAIN, runsWith, sameDefault,
+  // keep-sorted start
+  CARD_FRESH_MS,
+  OFF_DEFAULTS,
+  OWN_DEFAULTS,
+  RUN_AGAIN,
+  againRun,
+  cardAct,
+  leftOutWords,
+  parseRecent,
+  parseRecents,
+  placeWords,
+  postureWords,
+  presetWords,
+  ranWhere,
+  recentBody,
+  recentQuery,
+  runsWith,
+  sameDefault,
+  // keep-sorted end
 } from "./recent-model.ts";
-import type { Recent, RecentAnswer, RecentRequest, Shows } from "./recent-model.ts";
+import type {
+  // keep-sorted start
+  Recent,
+  RecentAnswer,
+  RecentRequest,
+  Shows,
+  // keep-sorted end
+} from "./recent-model.ts";
 import {
-  ADD, addList, CANCEL, DATE_FORMATS, DATE_WORD, dateFormat, dateSample, draftOf, EVERY_PROJECT, KEEP_FOR, keepShown,
-  NAME_ROW, nameNote, nameQuery, parseName, PIECES_WORD, SAVE, saveBody, saveSaid, tokens, TYPED, USE_TEMPLATE, withDate,
-  withoutPiece, withPiece, WRITTEN,
+  // keep-sorted start
+  ADD,
+  CANCEL,
+  DATE_FORMATS,
+  DATE_WORD,
+  EVERY_PROJECT,
+  KEEP_FOR,
+  NAME_ROW,
+  PIECES_WORD,
+  SAVE,
+  TYPED,
+  USE_TEMPLATE,
+  WRITTEN,
+  addList,
+  dateFormat,
+  dateSample,
+  draftOf,
+  keepShown,
+  nameNote,
+  nameQuery,
+  parseName,
+  saveBody,
+  saveSaid,
+  tokens,
+  withDate,
+  withPiece,
+  withoutPiece,
+  // keep-sorted end
 } from "./name-model.ts";
-import type { Draft, NameContext, Named, Piece } from "./name-model.ts";
-import { copyView, PREVIEW_STYLES, previewView } from "./preview.ts";
-import { inlineBrief, PREVIEW_STALE, previewEntry, PREVIEWING, sendForAt, sentRows } from "./preview-model.ts";
+import type {
+  // keep-sorted start
+  Draft,
+  NameContext,
+  Named,
+  Piece,
+  // keep-sorted end
+} from "./name-model.ts";
+import {
+  // keep-sorted start
+  PREVIEW_STYLES,
+  copyView,
+  previewView,
+  // keep-sorted end
+} from "./preview.ts";
+import {
+  // keep-sorted start
+  PREVIEWING,
+  PREVIEW_STALE,
+  inlineBrief,
+  previewEntry,
+  sendForAt,
+  sentRows,
+  // keep-sorted end
+} from "./preview-model.ts";
 import type { InlineBrief } from "./preview-model.ts";
 import {
-  adoptForms, applyAnswer, askRemove, bannerText, canSave, CHANGED_CODE, clearRow, CREATE_PRESET, EDIT, editField, editName,
-  editsOnKey, FROM_PROJECT, INLINE_KEPT, MORE_NAMES, nameMark, NAMES_LABEL, namesPath, openNew, openSheet, overlayOwn,
-  parseSaved, parseSheetNames, presentFields, presetSave, problemText,
-  presetRemove, REMOVE, REMOVE_ASK, reopenSheet, REPLACE, replaceRow, REOPEN, SAVE_PRESET, setQuery, setStart,
-  sheetBlocks, sheetMatches, sheetNames, sheetSub,
-  sheetTitle, START_FROM, toggleOpen, YOUR_DEFAULTS,
+  // keep-sorted start
+  ATTACH,
+  CHANGED_CODE,
+  CHILDREN_GROUP,
+  CHILD_PALETTE,
+  COPY,
+  CREATE_CHILD,
+  CREATE_PRESET,
+  DETACH,
+  EDIT,
+  FROM_PROJECT,
+  INHERITED,
+  INLINE_KEPT,
+  LAUNCH_REFUSES,
+  MORE_NAMES,
+  NAMES_LABEL,
+  NEEDS_IDENTITY,
+  NEW_CHILD,
+  OVERRIDE,
+  OVERRIDES,
+  OVERRIDES_INHERITED,
+  REMOVE,
+  REMOVE_ASK,
+  REMOVE_CHILD_ASK,
+  REOPEN,
+  REPLACE,
+  SAVE_CHILD,
+  SAVE_PRESET,
+  SET_HERE,
+  SHADOWS,
+  START_FROM,
+  YOUR_DEFAULTS,
+  adoptForms,
+  applyAnswer,
+  applyChildAnswer,
+  askRemove,
+  attachChild,
+  attachChoices,
+  attachmentFields,
+  attachmentProblems,
+  attachmentRows,
+  bannerText,
+  canSave,
+  canSaveChild,
+  childCreating,
+  childLines,
+  childProblemLines,
+  childRemove,
+  childSave,
+  childSub,
+  childTitle,
+  clearAttachment,
+  clearChild,
+  clearRow,
+  detachChild,
+  editAttachment,
+  editChild,
+  editChildName,
+  editField,
+  editName,
+  editsOnKey,
+  identityLine,
+  identityNote,
+  nameMark,
+  namesPath,
+  openChild,
+  openNew,
+  openNewChild,
+  openSheet,
+  overlayOwn,
+  parseSaved,
+  parseSheetNames,
+  pickAttachment,
+  pickChild,
+  presentFields,
+  presetRemove,
+  presetSave,
+  problemText,
+  reopenSheet,
+  replaceRow,
+  setQuery,
+  setStart,
+  sheetBlocks,
+  sheetHarness,
+  sheetMatches,
+  sheetNames,
+  sheetSub,
+  sheetTitle,
+  toggleAttachment,
+  toggleOpen,
+  // keep-sorted end
 } from "./sheet-model.ts";
-import type { Saved, Sheet, SheetBlock, SheetLine, SheetNames, SheetSub } from "./sheet-model.ts";
+import type {
+  // keep-sorted start
+  AttachmentRow,
+  ChildLine,
+  ChildSheet,
+  Saved,
+  Sheet,
+  SheetBlock,
+  SheetLine,
+  SheetNames,
+  SheetSub,
+  // keep-sorted end
+} from "./sheet-model.ts";
 
 const TAG = "moxi-launcher-prompt";
+/** A child's act in the preview, the line under it once one is left out, and its undo. */
+const LEAVE_OUT = "Leave out";
+const LEFT_OUT_HERE = "left out of this launch, as";
+const PUT_BACK = "Put back";
+/** Beside a child the preset attaches that a refused preview lists no settings for. */
+const NOT_LISTED = "attached; to leave it out of this launch, as";
+/** The child palette's line under its title, and Attach child's unpicked choice. */
+const CHILD_PALETTE_SUB = "children a seat or project can start; open one to change it";
+const PICK_CHILD = "choose a child preset";
+const NAME_WORD = "Preset name";
+/** What the child sheet says where the harness offers no child form. */
+const NO_CHILD_FORM = "The harness a launch takes with no preset offers no child presets.";
+/** Beside a value this launcher can't run yet. */
+const NOT_YET_SAVE = "so the sheet can't save it; pick another value";
 /** The id of the card under a recent, which names the recent it is for. */
 const CARD_ID = "recent-card";
+/** The optional modules whose places the line's menu lists, each while the shell lists it
+ * and `/api/places` answers for it. */
+const PROJECTS = "projects";
+const NOTES = "notes";
 
 /** `/api/recent`'s answer for one recent, read with the button's default `run`, at `at` by the
  * page's clock. */
@@ -277,8 +826,6 @@ interface Card {
   run: Run;
   at: number;
 }
-/** The event projects' picker sends its host on a choice, with `{key}`. */
-const PICKED = "moxi-change";
 /** The least room an open menu leaves between itself and each edge of the page. */
 const MENU_EDGE_PX = 16;
 
@@ -302,7 +849,7 @@ const STYLES = css`
           outline: 0; background: none; color: var(--moxi-text); font: inherit; }
   .find::placeholder { color: var(--moxi-text-dim); opacity: 1; }
   .hint { margin: 0; padding: 7px 14px 0; color: var(--moxi-text-dim); }
-  .places, .others { display: grid; margin-top: 6px; }
+  .others { display: grid; margin-top: 6px; }
   .row { display: grid; grid-template-columns: 20px 1fr auto; align-items: baseline; width: 100%; padding: 7px 14px;
          border: 0; background: none; color: var(--moxi-text); font: inherit; text-align: left; }
   .row:hover { background: var(--moxi-bg-hover); }
@@ -318,15 +865,24 @@ const STYLES = css`
   .trig .anchor.open > .pre { text-decoration: underline; text-decoration-color: var(--moxi-border-strong);
                               text-underline-offset: 4px; }
   .menu.pal { width: 680px; padding: 0; }
-  .menu.pal.seat { left: auto; right: 0; }
+  .menu.pal.seat, .menu.pal.childpal { left: auto; right: 0; }
+  .where .trig.kids { margin-left: 18px; }
+  .pal.childpal .pr { grid-template-columns: 18px 160px 150px minmax(0, 1fr) 0 118px; cursor: default; }
+  .kidgroup .kid .kept .grow { flex: 1; }
+  .kidgroup .kid .kept button { color: var(--moxi-text-dim); }
+  .kidgroup .kid .kept b { font-weight: 600; }
+  .kidgroup .src code { font-family: var(--moxi-font-mono); font-size: 12px; }
+  .callout { margin: 6px 0 2px; padding: 6px 10px; border-left: 3px solid var(--moxi-warn); font-size: 13px; line-height: 18px; }
+  .callout p { margin: 0; }
+  .grp { margin: 12px 0 2px; color: var(--moxi-text-dim); font-size: 12px; }
   .pal .phd { display: flex; align-items: baseline; gap: 10px; padding: 12px 14px 0; }
   .pal .phd b { font-weight: 600; }
   .pal .phd .psub { color: var(--moxi-text-dim); font-size: 13px; }
   .pal .close { display: none; margin-left: auto; }
-  .pal .findrow { display: flex; align-items: center; gap: 12px; margin: 10px 14px 4px; padding-right: 10px;
+  .pal .findrow, .placem .findrow { display: flex; align-items: center; gap: 12px; margin: 10px 14px 4px; padding-right: 10px;
                   border: 1px solid var(--moxi-border-strong); border-radius: 7px; }
-  .pal .find { flex: 1 1 auto; min-width: 0; padding: 7px 10px; border: 0; font-size: 15px; }
-  .pal .count { color: var(--moxi-text-dim); font-size: 13px; white-space: nowrap; }
+  .pal .find, .placem .find { flex: 1 1 auto; min-width: 0; padding: 7px 10px; border: 0; font-size: 15px; }
+  .pal .count, .placem .count { color: var(--moxi-text-dim); font-size: 13px; white-space: nowrap; }
   .pal .list { max-height: 374px; overflow: auto; padding: 4px 0; }
   .pr, .colh { display: grid; grid-template-columns: 18px 140px 120px minmax(0, 1fr) var(--next-col, auto) 118px;
                align-items: baseline; column-gap: 0; padding: 0 14px; }
@@ -346,9 +902,31 @@ const STYLES = css`
   .pr .r .nx b { color: var(--moxi-text); font-weight: 400; }
   .pr .held { grid-column: 2 / -1; padding-bottom: 6px; color: var(--moxi-text-dim); font-size: 13px; line-height: 18px; }
   .changed .nw { white-space: nowrap; }
-  .pr .dot { display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%;
+  .pr .dot, .placem .prow .dot { display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%;
              background: var(--moxi-state-done); vertical-align: 1px; }
   .pr .acts { display: flex; justify-content: flex-end; gap: 14px; white-space: nowrap; }
+  .menu.placem { width: 680px; padding: 0; }
+  .menu.placem:not(.tabbed) { width: 520px; }
+  .placem .mh { display: none; }
+  .tabs { display: flex; gap: 22px; padding: 0 14px; border-bottom: 1px solid var(--moxi-border); }
+  .tabs button { margin-bottom: -1px; padding: 11px 0 9px; border: 0; border-bottom: 2px solid transparent; background: none;
+                 color: var(--moxi-text-dim); font: inherit; white-space: nowrap; }
+  .tabs button.on { border-bottom-color: var(--moxi-text); color: var(--moxi-text); }
+  .tabs button i { margin-left: 6px; color: var(--moxi-text-dim); font-style: normal; font-variant-numeric: tabular-nums; }
+  .tabs button.zero { opacity: .55; }
+  .placem .list { max-height: 374px; overflow: auto; padding: 4px 0; }
+  .placem .prow { display: grid; grid-template-columns: 18px minmax(0, 220px) minmax(0, 1fr) auto 56px; align-items: baseline;
+          min-height: 34px; padding: 0 14px; line-height: 34px; cursor: pointer; }
+  .placem .prow.act { background: var(--moxi-bg-hover); }
+  .placem .prow.wide .nm { grid-column: 2 / 4; }
+  .placem .prow.wide .d { display: none; }
+  .placem .prow .nm, .placem .prow .d { min-width: 0; padding-right: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .placem .prow .d, .placem .prow .r { color: var(--moxi-text-dim); }
+  .placem .prow .r { padding-right: 10px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .placem .prow .acts { display: flex; justify-content: flex-end; }
+  .placem .prow.act .tb { color: var(--moxi-text); }
+  .placem .empty { margin: 0; padding: 10px 14px; color: var(--moxi-text-dim); overflow-wrap: anywhere; }
+  .placem .empty .tb { color: var(--moxi-text); text-decoration: underline; text-underline-offset: 3px; }
   .tb { padding: 0; border: 0; background: none; color: var(--moxi-text-dim); font: inherit; text-decoration: none; }
   .pr.act .tb, .tb:hover { color: var(--moxi-text); }
   .pfoot { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: flex-end; gap: 6px 18px;
@@ -370,8 +948,6 @@ const STYLES = css`
   .hd { padding: 0 10px 0 34px; color: var(--moxi-text-dim); font-size: 13px; line-height: 24px; }
   .model .row { grid-template-columns: 20px 1fr; padding: 6px 10px 6px 14px; }
   .model .find { margin-top: 4px; border-top: 1px solid var(--moxi-border); border-bottom: 0; }
-  .all { margin: 0; padding: 7px 14px 4px 34px; color: var(--moxi-text-dim); }
-  .picker { max-height: 240px; padding: 0 14px 2px; overflow: auto; }
   .box { display: flex; flex-direction: column; justify-content: space-between; height: 150px;
          padding: 16px 16px 12px; border: 1px solid var(--moxi-border); border-radius: 12px; }
   textarea { flex: 1 1 auto; width: 100%; min-height: 0; margin: 0 0 8px; padding: 0; border: 0; outline: 0;
@@ -383,6 +959,11 @@ const STYLES = css`
   .go { padding: 9px 16px; border: 0; border-radius: 7px; background: var(--moxi-accent);
         color: var(--moxi-on-accent); font: 600 14px/1 var(--moxi-font-sans); }
   .go:disabled, .more:disabled { cursor: default; opacity: 0.6; }
+  .face:disabled, .pre:disabled, .chip:disabled, .opt:disabled { cursor: default; opacity: 0.5; }
+  .past { display: flex; flex: none; gap: 10px; margin: 0 0 8px; color: var(--moxi-text-dim); font-size: 13px;
+          line-height: 18px; }
+  .past .k { flex: none; white-space: nowrap; }
+  .past .f { min-width: 0; color: var(--moxi-text); overflow-wrap: anywhere; }
   .split { position: relative; display: inline-flex; flex: none; }
   .split .anchor { position: static; display: inline-flex; margin-left: 1px; }
   .split .go { border-radius: 7px 0 0 7px; white-space: nowrap; }
@@ -477,6 +1058,8 @@ const STYLES = css`
   .panel[data-sheet] .sfoot button:disabled, .panel[data-sheet] .sfoot button.wait {
     cursor: default; opacity: 0.5; }
   .startfrom { display: flex; flex-direction: column; gap: 4px; }
+  .startfrom.off { opacity: 0.6; }
+  .startfrom .off-line { color: var(--moxi-warn); font-size: 13px; line-height: 18px; }
   .startfrom select { width: 100%; padding: 6px 8px; border: 1px solid var(--moxi-border); border-radius: 6px;
                       background: var(--moxi-bg); color: var(--moxi-text); font: inherit; }
   .src { display: flex; justify-content: space-between; gap: 12px; margin-top: 2px; color: var(--moxi-text-dim);
@@ -599,6 +1182,25 @@ const STYLES = css`
     .pr .held { grid-column: 1 / -1; padding-bottom: 4px; }
     .pr .tb { color: var(--moxi-text); }
     .pfoot { padding: 12px 16px; }
+    .menu.placem, .menu.placem:not(.tabbed) { position: fixed; z-index: 6; inset: 0; display: flex; flex-direction: column;
+                width: auto; max-width: none; border: 0; border-radius: 0; }
+    .placem .mh { display: flex; align-items: baseline; gap: 10px; padding: 18px 16px 0; }
+    .placem .mh b { font-size: 16px; font-weight: 600; }
+    .placem .mh .close { margin-left: auto; color: var(--moxi-text); }
+    .placem .tabs { flex: none; gap: 18px; padding: 0 16px; overflow-x: auto; }
+    .placem .findrow { margin: 10px 16px 4px; }
+    .placem .count, .placem .pfoot { display: none; }
+    .placem .list { flex: 1 1 auto; max-height: none; padding: 6px 0; }
+    .placem .empty { padding: 10px 16px; }
+    .placem .prow { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "nm r" "d a"; row-gap: 2px; column-gap: 12px;
+            padding: 8px 16px; line-height: 20px; }
+    .placem .prow .tick { display: none; }
+    .placem .prow .nm, .placem .prow.wide .nm { grid-area: nm; }
+    .placem .prow[data-current="true"] .nm::after { content: " ✓"; }
+    .placem .prow .r { grid-area: r; padding-right: 0; font-size: 13px; text-align: right; }
+    .placem .prow .d { grid-area: d; padding-right: 0; font-size: 13px; white-space: normal; overflow-wrap: anywhere; }
+    .placem .prow .d:empty { display: none; }
+    .placem .prow .acts { grid-area: a; font-size: 14px; }
     .fr { grid-template-columns: 1fr auto; }
     .fr .d { grid-row: 2; grid-column: 1 / 3; }
     .again { position: relative; display: grid; grid-template-columns: auto 1fr; margin-top: 6px; }
@@ -628,7 +1230,7 @@ export class LauncherPrompt extends LitElement {
     pick: { state: true },
     places: { state: true },
     menu: { state: true },
-    typed: { state: true },
+    placeTab: { state: true },
     fields: { state: true },
     chosen: { state: true },
     older: { state: true },
@@ -666,6 +1268,10 @@ export class LauncherPrompt extends LitElement {
     copiedShown: { state: true },
     sendFor: { state: true },
     sheet: { state: true },
+    childSheet: { state: true },
+    childPresets: { state: true },
+    defaultChildren: { state: true },
+    leftOut: { state: true },
     sheetNamesRead: { state: true },
     agentNames: { state: true },
     heldPlaces: { state: true },
@@ -679,9 +1285,9 @@ export class LauncherPrompt extends LitElement {
   places: Place[] = [];
   /** The menu that is open: the line's (`where`), the chip's (`chip`), the button's
    * (`run`), or none. */
-  menu: "" | "where" | "chip" | "run" | "projects" | "seats" | "fill" | "name-add" | "name-date" | "plus" = "";
-  /** A typed folder path the menu did not take. */
-  typed = "";
+  menu: "" | "where" | "chip" | "run" | "projects" | "seats" | "children" | "fill" | "name-add" | "name-date" | "plus" = "";
+  /** The place menu's open tab. */
+  placeTab: Tab = "oneoff";
   /** The form's fields for the harness, filled from `/api/form`; empty until both are read. */
   fields: FieldDescriptor[] = [];
   /** The model and the effort set in the chip's menu, null for one emptied there. */
@@ -764,6 +1370,16 @@ export class LauncherPrompt extends LitElement {
   sendFor: string | null = null;
   /** The side sheet open on one preset; null while it is closed. */
   sheet: Sheet | null = null;
+  /** The side sheet open on one child preset; null while it is closed. */
+  childSheet: ChildSheet | null = null;
+  /** Every child preset `/api/presets` lists, shipped and the user's; empty until it answers. */
+  childPresets: ChildSummary[] = [];
+  /** The children `[defaults]` attaches to every launch, as `/api/presets` lists them. */
+  defaultChildren: ChildAttachment[] = [];
+  /** The children left out of this launch alone, by name; emptied when another preset is applied. */
+  leftOut: string[] = [];
+  /** The harness the child sheet's form is drawn for: the one a launch with no preset takes. */
+  #childHarness = "";
   /** The names `/api/agent-names` gave the open project preset's sheet; null for none. */
   sheetNamesRead: SheetNames | null = null;
   /** The project presets' name sequences and seat presets' held states from `/api/agent-names`. */
@@ -838,16 +1454,37 @@ export class LauncherPrompt extends LitElement {
   #formIn = false;
   /** The comms name the latest `/api/form` read was asked under; "" for none. */
   #identityAsked = "";
+  /** The address this piece was opened through; null on Home itself. Read once, when it connects. */
+  #address: BoxAddress | null = null;
+  /** The past session a resume address names, once that read has answered; null when it names none. */
+  #resume: Past | null = null;
+  /** Whether that read has answered since the last press. The resume button stays off until
+   * it has: a resume makes the session live, so what the last read said goes stale. */
+  #resumeRead = false;
+  /** The number of the session's read asked last, so an older answer is dropped. */
+  #resumeAsked = 0;
+  /** Whether a launch running now held the session at the last value of `running`; null
+   * before the first. */
+  #resumeRunning: boolean | null = null;
+  /** The name address's identity has been set, so an edit of it stands. */
+  #nameHeld = false;
+  /** Whether the presets have been read for a name address, so whether its name is a
+   * seat's is known; and whether it is, so the box opened on that seat. */
+  #nameChecked = false;
+  #nameSeat = false;
   /** Whether projects is there, worked out once when the piece connects. */
   #withProjects = false;
   /** The user's home folder as the page server names it, drawn as `~`. */
   #home = "";
-  /** Holds projects' picker, placed the first time the line's menu opens. */
-  #picker = document.createElement("div");
-  #pickerPlaced = false;
+  /** The projects rows and the kept inbox folders, as `/api/places` last listed them, and
+   * why either could not be read. */
+  #known: Known = { listed: null, inbox: null };
+  #unread = "";
   #opened = 0;
   /** Counts sheet reads and saves, so an answer for a sheet that has since closed is dropped. */
   #sheetAsked = 0;
+  /** Counts child sheet opens and saves, so an answer for a child sheet since closed is dropped. */
+  #childAsked = 0;
 
   #shown = (): void => {
     if (document.visibilityState !== "visible") return;
@@ -872,16 +1509,6 @@ export class LauncherPrompt extends LitElement {
     if (open !== null && !event.composedPath().includes(open)) this.menu = "";
   };
 
-  constructor() {
-    super();
-    this.#picker.className = "picker";
-    this.#picker.addEventListener(PICKED, (event) => {
-      event.stopPropagation();
-      const key = (event as CustomEvent).detail?.key;
-      if (typeof key === "string" && key !== "") this.#choose({ kind: "project", key });
-    });
-  }
-
   connectedCallback(): void {
     super.connectedCallback();
     document.addEventListener("pointerdown", this.#outside);
@@ -898,6 +1525,11 @@ export class LauncherPrompt extends LitElement {
     // Which seats run follows the launches running now.
     this.#stops.push(subscribe("launcher", "running", (data) => this.#takeRunning(data)));
     this.#lastQuery = undefined;
+    this.#address = boxAddress(location.pathname);
+    // A project address sets the place before the read returns, so the one opened on is
+    // that project, and no preset is applied. A name address leaves the place to the read,
+    // or to the seat it names.
+    if (this.#address?.state === "project") this.pick = { kind: "project", key: this.#address.id };
     void this.#open();
     void this.#readCatalog();
     void this.#readForm("");
@@ -928,9 +1560,10 @@ export class LauncherPrompt extends LitElement {
     this.#nameKey = null;
     this.#pressed += 1;
     this.#stopFollow();
-    if (this.panel || this.sheet !== null) {
+    if (this.panel || this.sheet !== null || this.childSheet !== null) {
       this.panel = false;
       this.sheet = null;
+      this.childSheet = null;
       this.#side(0);
     }
   }
@@ -948,10 +1581,12 @@ export class LauncherPrompt extends LitElement {
     if (!["fields", "targets", "picked", "options"].some((name) => changed.has(name))) return;
     const mode = this.#mode;
     if (mode === undefined || this.fields.length === 0) return;
-    const kept = keptOptions(this.options, this.fields as PanelField[], mode);
+    const fixedNames = new Set(this.#lockedFixed.map((item) => item.name));
+    const kept = keptOptions(this.options, this.fields as PanelField[], mode, fixedNames);
     if (Object.keys(kept).length !== Object.keys(this.options).length) this.options = kept;
     const held = this.pending?.name;
-    if (held !== undefined && !panelFields(this.fields as PanelField[], mode).some((field) => field.name === held)) {
+    if (held !== undefined && (!panelFields(this.fields as PanelField[], mode).some((field) => field.name === held)
+                               || fixedNames.has(held))) {
       this.pending = null;
     }
   }
@@ -959,9 +1594,9 @@ export class LauncherPrompt extends LitElement {
   protected updated(changed: Map<string, unknown>): void {
     if (this.menu !== "") this.#clampMenu();
     this.#launchPicked();
-    const side = (changed.has("panel") && changed.get("panel") !== undefined)
-      || (changed.has("sheet") && changed.get("sheet") !== undefined);
-    if (side) this.#side(this.panel || this.sheet !== null ? PANEL_WIDTH_PX : 0);
+    this.#holdName();
+    const side = ["panel", "sheet", "childSheet"].some((name) => changed.has(name) && changed.get(name) !== undefined);
+    if (side) this.#side(this.panel || this.sheet !== null || this.childSheet !== null ? PANEL_WIDTH_PX : 0);
     // The modes of a launch under a comms name are not those of one under none.
     if (this.#form !== null && this.fields.length > 0 && this.#identity !== this.#identityAsked) {
       void this.#readForm(this.harness);
@@ -991,11 +1626,32 @@ export class LauncherPrompt extends LitElement {
     return valueOf(this.fields, this.set, "identity");
   }
 
+  /** The launch target of the place the button launches in now; "" until targets are read. */
+  get #target(): string {
+    return this.targets === null ? "" : runOf(this.targets, this.picked).target;
+  }
+
   /** The command mode of the place the button launches in now, by the form's last read;
    * undefined until the places a launch may run in are read. */
   get #mode(): Mode {
     if (this.targets === null || this.#form === null) return undefined;
-    return modeOf(this.#form.modes, runOf(this.targets, this.picked).target);
+    return modeOf(this.#form.modes, this.#target);
+  }
+
+  /** The row values the harness's mode fixes for the launch target now. */
+  get #fixed(): PresetValue[] {
+    if (this.#form === null || this.#target === "") return [];
+    return fixedOf(this.#form.modes, this.#target);
+  }
+
+  /** The fixed values active for the launch target now, excluding any row where an applied
+   * preset sets another value. */
+  get #lockedFixed(): PresetValue[] {
+    const fields = this.fields as PanelField[];
+    return this.#fixed.filter((item) => {
+      const field = fields.find((row) => row.name === item.name);
+      return field !== undefined && !fixedConflict(field, this.#form, item);
+    });
   }
 
   /** Tells Home how wide the panel beside its column is now; 0 is no panel. */
@@ -1005,6 +1661,41 @@ export class LauncherPrompt extends LitElement {
 
   protected firstUpdated(): void {
     this.#box()?.focus();
+    this.#intoView();
+  }
+
+  /** Brings the box into view when an address opened it. */
+  #intoView(): void {
+    if (this.#address !== null) this.scrollIntoView({ block: "nearest" });
+  }
+
+  /** On a name address whose name is a seat's identity, opens that seat, with its preset
+   * and its place, as a pick of it in the palette does. Any other name stays a bare name. */
+  #openNamedSeat(): void {
+    if (this.#address?.state !== "name" || this.#nameChecked) return;
+    this.#nameChecked = true;
+    const seat = seatOfName(this.presets, this.#address.id);
+    if (seat !== null) {
+      this.#nameSeat = true;
+      const place = presetPlace(seat, this.#withProjects);
+      if (place !== null) this.pick = place;
+      this.#apply({ kind: "seat", name: seat.name });
+    }
+    this.requestUpdate();
+  }
+
+  /** Sets the name address's comms name once the form draws that row, and once only, so an
+   * edit of it stands; not before the presets say the name is no seat's, and not on a
+   * seat, whose preset gives the name. */
+  #holdName(): void {
+    if (this.#address?.state !== "name" || !this.#nameChecked || this.#nameSeat || this.#nameHeld
+        || this.fields.length === 0) return;
+    const fields = this.fields as PanelField[];
+    const field = fields.find((row) => row.name === "identity");
+    if (field === undefined) return;
+    this.#nameHeld = true;
+    this.#edited("identity");
+    this.options = withOption(this.options, field, this.#address.id, fields);
   }
 
   #box(): HTMLTextAreaElement | null {
@@ -1021,25 +1712,43 @@ export class LauncherPrompt extends LitElement {
     return this.#form?.harness ?? "";
   }
 
+  /** Whether the current harness may be started only by the person. */
+  get #personOnly(): boolean {
+    return personOnly(this.#catalog, this.harness);
+  }
+
   /** The rows this piece sets, over what `/api/form` fills: the brief, a brief file, a handoff, the place, the
    * model and the effort once the chip's menu set them, each value set in the panel, and
    * under those the values filled from the last launch. */
   get set(): Record<string, FormValue> {
-    return { ...this.#fill, ...this.options, ...this.chosen, brief: this.brief === "" ? null : this.brief,
-             ...(this.briefFile === "" ? {} : { brief_file: this.briefFile }),
-             ...(this.handoff === null ? {} : { handoff: this.handoff }),
-             ...(this.pick === null ? {} : pickValues(this.pick)) };
+    return { ...this.#fill, ...this.options, ...this.chosen,
+             ...(this.#personOnly ? {} : { brief: this.brief === "" ? null : this.brief }),
+             ...(this.#personOnly || this.briefFile === "" ? {} : { brief_file: this.briefFile }),
+             ...(this.#personOnly || this.handoff === null ? {} : { handoff: this.handoff }),
+             ...(this.pick === null ? {} : pickValues(this.pick, this.#slug)) };
   }
 
   /** The filled values a launch in the button's place takes now. */
   get #fill(): Record<string, FormValue> {
-    return fillIn(this.filled, this.fields as PanelField[], this.#mode);
+    const fixedNames = new Set(this.#lockedFixed.map((item) => item.name));
+    return fillIn(this.filled, this.fields as PanelField[], this.#mode, fixedNames);
   }
 
   /** Each panel row's value now: the one set in the panel, else the one filled, else the
    * form's fill. */
   get #values(): Record<string, FormValue> {
     return { ...this.#fill, ...this.options };
+  }
+
+  /** Each panel row's displayed value now, including values fixed by the launch target. */
+  get #panelValues(): Record<string, FormValue> {
+    const out: Record<string, FormValue> = { ...this.#values };
+    const fields = this.fields as PanelField[];
+    for (const item of this.#lockedFixed) {
+      const field = fields.find((row) => row.name === item.name);
+      if (field !== undefined) out[item.name] = fixedFormValue(field, item);
+    }
+    return out;
   }
 
   async #readCatalog(): Promise<void> {
@@ -1098,13 +1807,21 @@ export class LauncherPrompt extends LitElement {
     this.#form = form;
     this.#formChoice = choice;
     this.#base = base;
+    if (personOnly(this.#catalog, form.harness)) {
+      this.filled = {};
+      this.brief = "";
+      this.briefFile = "";
+      this.handoff = null;
+      this.sendFor = null;
+      this.recents = [];
+    }
     this.#refill();
     // A row the other harness has no place for in the panel is no longer set.
     if (other && this.fields.length > 0) {
       this.options = keptOptions(this.options, this.fields);
       this.pending = null;
     }
-    if (other && picked && this.last !== null && this.fields.length > 0) {
+    if (other && picked && !this.#personOnly && this.last !== null && this.fields.length > 0) {
       this.filled = pickedHarnessFill(lastFor(this.last, choice.kind), this.fields as PanelField[], form, this.#held());
     }
   }
@@ -1132,6 +1849,15 @@ export class LauncherPrompt extends LitElement {
   #readLast(query: string | null): void {
     const asked = (this.#lastAsked += 1);
     this.#lastQuery = query;
+    // A resume address's box is the brief, so nothing fills from the last launch.
+    if (this.#address?.state === "resume") {
+      this.filled = {};
+      this.last = null;
+      this.#waiting = null;
+      this.#fillHarness = "";
+      this.#lastRead = true;
+      return;
+    }
     // A harness the last key's launch gave goes with it: the layers' is read again.
     if (Object.hasOwn(this.filled, HARNESS_ROW)) void this.#readForm("");
     this.filled = {};
@@ -1183,7 +1909,9 @@ export class LauncherPrompt extends LitElement {
 
   /** The rows the user set here, which nothing fills over. */
   #held(): Set<string> {
-    return new Set([...Object.keys(this.options), ...Object.keys(this.chosen), this.pending?.name ?? ""]);
+    const held = new Set([...Object.keys(this.options), ...Object.keys(this.chosen), this.pending?.name ?? ""]);
+    if (this.#address?.state === "name" && !this.#nameSeat) held.add("identity");
+    return held;
   }
 
   /** The last launch waiting fills nothing; its comms identities stay for a harness picked
@@ -1223,6 +1951,8 @@ export class LauncherPrompt extends LitElement {
     this.#presetsRead = true;
     this.presets = read.presets;
     this.problems = read.problems;
+    this.childPresets = read.children ?? [];
+    this.defaultChildren = read.defaultChildren ?? [];
   }
 
   /** Reads the launches running now; only the latest read's answer is taken. */
@@ -1278,6 +2008,19 @@ export class LauncherPrompt extends LitElement {
       void this.#readAgentNames();
       this.#sheetNamesPath = null;
     }
+    this.#runningChanged();
+  }
+
+  /** On a resume address, reads the session again when a launch running now starts or
+   * stops holding it, since that is when it may become one launcher can't resume, or can
+   * again. */
+  #runningChanged(): void {
+    if (this.#address?.state !== "resume" || !this.#resumeRead) return;
+    const id = this.#address.id;
+    const held = this.running.some((entry) => entry.session_id === id);
+    const before = this.#resumeRunning;
+    this.#resumeRunning = held;
+    if (before !== null && before !== held) void this.#readResume();
   }
 
   /** The listed preset `choice` names, if any. */
@@ -1293,6 +2036,7 @@ export class LauncherPrompt extends LitElement {
     const wasProject = this.preset.kind === "project";
     this.preset = choice;
     this.relabel = null;
+    this.leftOut = [];
     this.chosen = {};
     this.handoff = handoffAtPreset(this.handoff);
     this.pending = null;
@@ -1308,18 +2052,62 @@ export class LauncherPrompt extends LitElement {
   /** Reads the places and sets the line, once for each time the piece is connected. */
   async #open(): Promise<void> {
     const mine = (this.#opened += 1);
-    const picker = components("projects").some((item) => item.name === "picker");
-    const [where] = await Promise.all([openWhere(api, picker), this.#readPresets(), this.#readRunning(),
+    const [where] = await Promise.all([openWhere(api, installed(PROJECTS)), this.#readPresets(), this.#readRunning(),
                                        this.#readAgentNames()]);
     if (mine !== this.#opened) return;
     this.#withProjects = where.withProjects;
+    this.#openNamedSeat();
     this.#home = where.home;
     this.#actor = where.actor;
     this.places = where.places;
-    // A place the user picked while the read was under way stands. The one opened on applies
-    // no preset, as a place picked applies none.
+    if (where.read !== null) this.#take(where.read);
+    // A resume address sets its own place once that one session is read, and applies no
+    // preset. A place the user picked while the read was under way stands, as does a
+    // project address's place, set before this read. The one opened on applies no preset,
+    // as a place picked applies none.
+    if (this.#address?.state === "resume") {
+      await this.#takeResume(mine);
+      return;
+    }
     if (this.pick !== null) return;
     this.pick = where.pick;
+  }
+
+  /** Reads the one past session a resume address names and puts the line on its place.
+   * The button stays off until the read answers, and off when the session is not there
+   * or cannot be resumed. Nothing is sent until the button is pressed. */
+  async #takeResume(mine: number): Promise<void> {
+    const past = await this.#readResume();
+    if (mine !== this.#opened || past === undefined) return;
+    if (past !== null) this.pick = resumePlace(past, this.#withProjects);
+    void this.updateComplete.then(() => this.#intoView());
+  }
+
+  /** Reads the one past session a resume address names, keeps what it says, and returns it;
+   * undefined when a later read was asked meanwhile. The place stays where it is. */
+  async #readResume(): Promise<Past | null | undefined> {
+    const id = this.#address?.state === "resume" ? this.#address.id : "";
+    const asked = (this.#resumeAsked += 1);
+    this.#resumeRead = false;
+    const answer = await api("launcher", sessionRead(id));
+    if (asked !== this.#resumeAsked) return undefined;
+    const read = answer.status === 200 ? parsePasts(answer.data) : null;
+    const found = read !== null && read.state === "up" ? read.sessions[0] ?? null : null;
+    const past = found !== null && found.session_id === id ? found : null;
+    this.#resume = past;
+    this.#resumeRead = true;
+    this.#resumeRunning = this.running.some((entry) => entry.session_id === id);
+    this.requestUpdate();
+    return past;
+  }
+
+  /** A press of the resume address's button: the session is resumed, and the button stays
+   * off until the session is read again once the resume has ended, as the session is then
+   * live or another launch's. */
+  async #pressResume(past: Past): Promise<void> {
+    this.#resumeRead = false;
+    await this.#continue(past);
+    if (!following(this.flight)) void this.#readResume();
   }
 
   #toggleChip(): void {
@@ -1338,6 +2126,16 @@ export class LauncherPrompt extends LitElement {
   #setHarness(value: string): void {
     this.#launchOnce = null;
     this.older = false;
+    if (personOnly(this.#catalog, value)) {
+      this.preset = NO_PRESET;
+      this.filled = {};
+      this.brief = "";
+      this.briefFile = "";
+      this.handoff = null;
+      this.sendFor = null;
+      this.recents = [];
+      this.menu = "";
+    }
     if (value !== this.harness) void this.#readForm(value, false, true);
   }
 
@@ -1353,16 +2151,17 @@ export class LauncherPrompt extends LitElement {
     if (name !== "") this.#setChip("model", name);
   }
 
+  /** Opens the place menu on the tab of the place picked, with an empty find field that has
+   * the caret, and reads the places and the launches running now again; or closes it. */
   #toggleWhere(): void {
     this.menu = this.menu === "where" ? "" : "where";
     if (this.menu !== "where") return;
-    this.typed = "";
-    if (this.#withProjects && !this.#pickerPlaced) {
-      this.#pickerPlaced = true;
-      void place(this.#picker, "projects", "picker");
-    }
+    this.finding = "";
+    this.placeTab = tabOfPick(this.pick ?? { kind: "choose" }, this.#known.listed, this.#tabs());
+    this.active = Math.max(0, this.#tabRows().findIndex((row) => row.current));
     void this.#readPlaces();
-    void this.updateComplete.then(() => this.renderRoot.querySelector<HTMLInputElement>(".find")?.focus());
+    void this.#readRunning();
+    void this.updateComplete.then(() => this.renderRoot.querySelector<HTMLInputElement>(".placem .find")?.focus());
   }
 
   async #readPlaces(): Promise<void> {
@@ -1372,6 +2171,37 @@ export class LauncherPrompt extends LitElement {
     if (read === null || mine !== this.#opened) return;
     this.places = read.places;
     if (read.actor !== "") this.#actor = read.actor;
+    this.#take(read);
+  }
+
+  /** Keeps what a places read lists of the projects rows and the inbox, each while the
+   * shell lists its module too. */
+  #take(read: Places): void {
+    this.#known = { listed: this.#withProjects ? read.listed : null, inbox: installed(NOTES) ? read.inbox : null };
+    this.#unread = read.unread;
+    this.requestUpdate();
+  }
+
+  /** The tabs the place menu draws. */
+  #tabs(): Tab[] {
+    return tabsShown(this.#known.listed, this.#known.inbox);
+  }
+
+  /** The slug a new inbox folder takes now, from the box's text. */
+  get #slug(): string {
+    return inboxSlug(this.brief, slugDate(times, Date.now() / 1000), (this.#known.inbox ?? []).map((one) => one.slug));
+  }
+
+  /** Every row of the place menu, before a search. */
+  #menuRows(): MenuRow[] {
+    return menuRows({ places: this.places, listed: this.#known.listed, inbox: this.#known.inbox, running: this.running,
+                      scratch: takesScratch(this.fields), newInbox: takesInbox(this.fields), slug: this.#slug,
+                      home: this.#home }, this.pick ?? { kind: "choose" }, times, Date.now() / 1000);
+  }
+
+  /** The rows the open tab shows for what is typed. */
+  #tabRows(rows: readonly MenuRow[] = this.#menuRows()): MenuRow[] {
+    return tabRows(rows, this.placeTab, this.finding, this.pick ?? { kind: "choose" }, this.#home);
   }
 
   /** Takes a pick, with the preset it applies, closes the menu and puts the caret back in
@@ -1390,6 +2220,7 @@ export class LauncherPrompt extends LitElement {
    * the launches running now are read again. A palette takes the side sheet's place. */
   #togglePalette(kind: Kind): void {
     if (this.sheet !== null) this.#closeSheet(false);
+    this.childSheet = null;
     const menu = kind === "project" ? "projects" : "seats";
     this.menu = this.menu === menu ? "" : menu;
     if (this.menu !== menu) return;
@@ -1414,18 +2245,56 @@ export class LauncherPrompt extends LitElement {
     void this.updateComplete.then(() => this.#box()?.focus());
   }
 
-  #typedKey(event: KeyboardEvent): void {
+  /** Moves to another tab of the place menu, its first row active. */
+  #toTab(tab: Tab): void {
+    this.placeTab = tab;
+    this.active = 0;
+    void this.updateComplete.then(() => this.renderRoot.querySelector<HTMLInputElement>(".placem .find")?.focus());
+  }
+
+  /** The keys in the place menu's find field: Tab and Shift+Tab, or the left and right
+   * arrows on an empty field, change tabs; the up and down arrows move the active row;
+   * `Enter` picks it, or goes to the first tab with a match when the open one has none;
+   * `Shift+Enter` opens a running agent home's session. */
+  #placeKey(event: KeyboardEvent, rows: readonly MenuRow[], miss: Miss | null): void {
+    const shown = this.#tabs();
+    if (event.key === "Tab" && shown.length > 1) {
+      event.preventDefault();
+      this.#toTab(nextTab(this.placeTab, shown, event.shiftKey ? -1 : 1));
+      return;
+    }
+    if ((event.key === "ArrowLeft" || event.key === "ArrowRight") && this.finding === "" && shown.length > 1) {
+      event.preventDefault();
+      this.#toTab(nextTab(this.placeTab, shown, event.key === "ArrowLeft" ? -1 : 1));
+      return;
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      this.active = moved(Math.min(this.active, rows.length - 1), event.key === "ArrowDown" ? 1 : -1, rows.length);
+      void this.updateComplete.then(() => this.renderRoot.querySelector(".placem .prow.act")?.scrollIntoView({ block: "nearest" }));
+      return;
+    }
     if (event.key !== "Enter") return;
     event.preventDefault();
-    const field = event.target as HTMLInputElement;
-    const path = typedFolder(field.value);
-    if (path === null) this.typed = field.value.trim();
-    else this.#choose({ kind: "folder", path });
+    const row = rows[Math.min(this.active, rows.length - 1)];
+    if (row === undefined) {
+      // A folder path typed on another tab is taken at once, as One-offs would take it.
+      const path = typedFolder(this.finding);
+      if (path !== null) this.#choose({ kind: "folder", path });
+      else if (miss !== null && miss.others.length > 0) this.#toTab(miss.others[0].tab);
+      return;
+    }
+    if (event.shiftKey && row.holder !== null) this.#openHolder(null, row.holder);
+    else if (!event.shiftKey) this.#choose(row.pick);
   }
 
   #keys(event: KeyboardEvent): void {
-    if (event.key !== "Escape" || (this.menu === "" && !this.panel && this.sheet === null)) return;
+    if (event.key !== "Escape" || (this.menu === "" && !this.panel && this.sheet === null && this.childSheet === null)) return;
     event.stopPropagation();
+    if (this.childSheet !== null) {
+      this.#closeChildSheet();
+      return;
+    }
     if (this.sheet !== null) {
       this.#closeSheet();
       return;
@@ -1440,14 +2309,17 @@ export class LauncherPrompt extends LitElement {
   }
 
   render() {
-    return html`<div class="piece" @keydown=${this.#keys}>
+    return html`<div class="piece" data-box=${this.#address === null ? nothing : this.#address.state} @keydown=${this.#keys}>
       ${this.pick === null ? nothing : this.#where(this.pick)}
       <div class="box">
-        <textarea aria-label="What should the agent do?" placeholder="What should the agent do?"
+        ${this.#pastLine()}
+        ${this.#personOnly ? nothing : html`<textarea aria-label="What should the agent do?" placeholder="What should the agent do?"
           .value=${this.brief} ?disabled=${this.briefFile !== ""}
-          @input=${(event: Event) => this.#edit((event.target as HTMLTextAreaElement).value)}></textarea>
+          @input=${(event: Event) => this.#edit((event.target as HTMLTextAreaElement).value)}></textarea>`}
         <div class="boxrow"><div class="left">${this.#plus()}${this.#chip()}${this.#optionsWord()}</div>${this.#button()}</div>
       </div>
+      ${this.#resumeNote()}
+      ${this.#placeLine()}
       ${this.#namesLine()}
       ${this.#seatLine()}
       ${this.#fileLine()}
@@ -1460,17 +2332,18 @@ export class LauncherPrompt extends LitElement {
       ${this.#recentLine()}
       ${this.panel ? this.#panel() : nothing}
       ${this.sheet ? this.#sheet() : nothing}
+      ${this.childSheet ? this.#childSheetView() : nothing}
     </div>`;
   }
 
   #where(pick: Pick) {
-    const face = whereFace(pick, this.#home);
+    const face = whereFace(pick, this.#home, this.#known);
     const open = this.menu === "where";
     return html`<div class="where" data-word=${face.word}><span class="k">${face.word}</span><span
       class=${open ? "anchor open" : "anchor"}><button type="button" class="face" aria-haspopup="true"
-        aria-expanded=${open ? "true" : "false"} @click=${this.#toggleWhere}>${this.#folder(face.dim, face.name)}<span
+        aria-expanded=${open ? "true" : "false"} ?disabled=${this.#onPast} @click=${this.#toggleWhere}>${this.#folder(face.dim, face.name)}<span
         class="v" aria-hidden="true">▾</span></button>${open ? this.#whereMenu(pick) : nothing}</span>${
-        this.#trigger("project")}${this.#fillItem()}<span class="grow"></span>${this.#trigger("seat")}</div>`;
+        this.#trigger("project")}${this.#fillItem()}<span class="grow"></span>${this.#trigger("seat")}${this.#childTrigger()}</div>`;
   }
 
   /** comms' refusal of the filled identity and the note of a live namesake in a project scope,
@@ -1491,13 +2364,14 @@ export class LauncherPrompt extends LitElement {
 
   /** When the launch the fill came from was made, as the page says it. */
   get #lastWhen(): string {
-    return this.last === null ? "" : lastWhen(this.#fillAt ?? "", new Date());
+    return this.last === null ? "" : lastWhen(this.#fillAt ?? "", times, Date.now() / 1000);
   }
 
   /** `· From last launch <label>` on the line, once a value is filled, or `· Default <label>`
    * for the default filled with no launch, and its list while it is open: each value with
    * `Clear`, then where the values came from. */
   #fillItem() {
+    if (this.#personOnly) return nothing;
     const rows = fillRows(this.#fill, this.fields as PanelField[], this.#home);
     const face = fillFace(rows);
     if (face === null || this.last === null) return nothing;
@@ -1518,6 +2392,7 @@ export class LauncherPrompt extends LitElement {
    * palette while it is open; nothing while no preset of its kind is listed or applied and
    * the presets file has no problem of its own to show. */
   #trigger(kind: Kind) {
+    if (this.#personOnly) return nothing;
     if (this.preset.kind !== kind && !this.presets.some((preset) => preset.kind === kind)
         && fileProblems(this.problems).length === 0) return nothing;
     const words = PALETTES[kind];
@@ -1526,7 +2401,7 @@ export class LauncherPrompt extends LitElement {
     return html`${kind === "project" ? html`<span class="sep" aria-hidden="true">·</span>` : nothing}<span
       class=${kind === "seat" ? "trig seat" : "trig"} data-item=${`${kind}-preset`}><span class="k">${words.trigger}</span><span
       class=${open ? "anchor open" : "anchor"}><button type="button" class="pre" aria-haspopup="dialog"
-        aria-expanded=${open ? "true" : "false"} aria-label=${`${words.trigger} ${face.name}`}
+        aria-expanded=${open ? "true" : "false"} aria-label=${`${words.trigger} ${face.name}`} ?disabled=${this.#onPast}
         @click=${() => this.#togglePalette(kind)}>${face.dim ? html`<span class="p">${face.name}</span>` : face.name}<span
         class="v" aria-hidden="true">▾</span></button>${open ? this.#palette(kind) : nothing}</span></span>`;
   }
@@ -1681,7 +2556,7 @@ export class LauncherPrompt extends LitElement {
     if (event !== null && (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
     event?.preventDefault();
     this.menu = "";
-    navigate(where.module, where.route);
+    go(where, { navigate, setAddress });
   }
 
   #closePalette = (): void => {
@@ -1699,6 +2574,7 @@ export class LauncherPrompt extends LitElement {
       this.draft = null;
       this.nameSaid = "";
     }
+    this.childSheet = null;
     this.sheet = openNew(kind);
     this.#focusSheet();
     void this.#loadSheet();
@@ -1715,6 +2591,7 @@ export class LauncherPrompt extends LitElement {
       this.draft = null;
       this.nameSaid = "";
     }
+    this.childSheet = null;
     this.sheet = openSheet(preset);
     this.#focusSheet();
     void this.#loadSheet();
@@ -1759,34 +2636,78 @@ export class LauncherPrompt extends LitElement {
     })}</span></div>`;
   }
 
+  /** The line under the box for the place picked: a new inbox folder's slug, following the
+   * box, or an agent home a launch runs under now, with `Open`; absent for any other. */
+  #placeLine() {
+    const line = this.pick === null ? null : placeLine(this.pick, this.#known.listed, this.running, this.#slug);
+    if (line === null) return nothing;
+    const holder = line.holder;
+    return html`<div class="changed" data-line="place"><span><span class="k">${line.word}</span>${
+      line.name === "" ? nothing : html`<b>${line.name}</b> · `}${line.said}${holder === null ? nothing : html` · <a
+        href=${hrefOf(this.#openPlace(holder))} data-act="open"
+        @click=${(event: MouseEvent) => this.#openHolder(event, holder)}>${OPEN}</a>`}</span></div>`;
+  }
+
   #folder(dim: string, name: string) {
     return html`${dim === "" ? nothing : html`<span class="p">${dim}</span>`}${name}`;
   }
 
+  /** The place menu: the tab strip (with more than one tab), the find field with the open
+   * tab's count, the tab's rows, or the line a search with no match there draws, and the
+   * keys. */
   #whereMenu(pick: Pick) {
-    const rows = placeRows(this.places, this.#withProjects, pick, this.#home, new Date());
-    return html`<div class="menu" data-menu="where">
-      <input class="find" type="text" aria-label="Type a folder path" placeholder="Type a folder path"
-        autocomplete="off" spellcheck="false" @keydown=${this.#typedKey}>
-      ${this.typed === "" ? nothing
-        : html`<p class="hint" role="status">Give an absolute path, or one starting with ~</p>`}
-      <div class="places">${rows.map((row) => this.#placeRow(row))}</div>
-      ${takesScratch(this.fields) ? html`<div class="others">${this.#scratchRow(pick.kind === "scratch")}</div>` : nothing}
-      ${this.#withProjects ? html`<p class="all">All projects</p>${this.#picker}` : nothing}
+    const all = this.#menuRows();
+    const shown = this.#tabs();
+    const tab = shown.includes(this.placeTab) ? this.placeTab : "oneoff";
+    const rows = tabRows(all, tab, this.finding, pick, this.#home);
+    const counts = tabCounts(all, shown, this.finding, pick, this.#home);
+    const total = tabRows(all, tab, "", pick, this.#home).length;
+    const miss = missLine(tab, counts, shown, this.finding);
+    const active = Math.min(this.active, rows.length - 1);
+    const searching = this.finding.trim() !== "";
+    const empty = emptyLine(tab, rows.length, this.finding, this.#unread);
+    return html`<div class=${shown.length > 1 ? "menu placem tabbed" : "menu placem"} data-menu="where" role="dialog"
+        aria-label=${MENU_TITLE}>
+      <div class="mh"><b>${MENU_TITLE}</b><button type="button" class="tb close" @click=${this.#closePalette}>${CLOSE}</button></div>
+      ${shown.length > 1 ? html`<div class="tabs" role="tablist">${shown.map((one) => html`<button type="button"
+        role="tab" data-tab=${one} aria-selected=${one === tab ? "true" : "false"}
+        class=${[one === tab ? "on" : "", searching && counts[one] === 0 ? "zero" : ""].join(" ").trim()}
+        @click=${() => this.#toTab(one)}>${TAB_WORDS[one]}<i>${counts[one]}</i></button>`)}</div>` : nothing}
+      <div class="findrow"><input class="find" type="text" role="combobox" aria-expanded="true" aria-controls="place-list"
+          aria-activedescendant=${active < 0 ? nothing : `place-${active}`} aria-label=${FIND_WORDS[tab]}
+          placeholder=${FIND_WORDS[tab]} autocomplete="off" spellcheck="false" .value=${this.finding}
+          @input=${(event: Event) => { this.finding = (event.target as HTMLInputElement).value; this.active = 0; }}
+          @keydown=${(event: KeyboardEvent) => this.#placeKey(event, rows, miss)}><span class="count" data-count>${
+          countWords(tab, rows.length, total, this.finding)}</span></div>
+      <div class="list" id="place-list" role="listbox" aria-label=${TAB_WORDS[tab]}>${
+        rows.map((row, at) => this.#placeRow(row, at, at === active))}${
+        miss === null ? nothing : html`<p class="empty" data-miss>${miss.said}${miss.others.map((other, at) => html`${
+          at === 0 ? " " : " · "}<button type="button" class="tb" data-tab=${other.tab}
+          @click=${() => this.#toTab(other.tab)}>${other.count} in ${TAB_WORDS[other.tab]}</button>`)}</p>`}${
+        empty === undefined ? nothing : html`<p class="empty" data-empty>${empty}</p>`}${
+        this.#unread === "" ? nothing : html`<p class="empty" data-unread>${this.#unread}</p>`}</div>
+      <div class="pfoot"><span class="keys"><span><kbd>↑↓</kbd>move</span><span><kbd>↵</kbd>pick</span>${
+        tab === "agent" ? html`<span><kbd>shift ↵</kbd>open a running agent</span>` : nothing}${
+        shown.length > 1 ? html`<span><kbd>tab</kbd>next kind</span>` : nothing}<span><kbd>esc</kbd>close</span></span></div>
     </div>`;
   }
 
-  #placeRow(row: PlaceRow) {
-    return html`<button type="button" class="row" data-current=${row.current ? "true" : "false"}
-      @click=${() => this.#choose(row.pick)}><span aria-hidden="true">${row.current ? "✓" : ""}</span><span
-      class="name">${this.#folder(row.dim, row.name)}</span><span class="t">${row.time}</span></button>`;
-  }
-
-  /** The menu's `Scratch` row: a throwaway folder as the launch's one place. */
-  #scratchRow(current: boolean) {
-    return html`<button type="button" class="row" data-place="scratch" data-current=${current ? "true" : "false"}
-      @click=${() => this.#choose(SCRATCH_PICK)}><span aria-hidden="true">${current ? "✓" : ""}</span><span
-      class="name">${SCRATCH}</span><span class="t">${SCRATCH_SAYS}</span></button>`;
+  /** One row of the place menu: the tick on the place picked, what it is, where, and when it
+   * was last launched in (or changed); an agent home a launch holds says `running`, with
+   * `Open`. A row with nothing to say where gives its name that room at desk width. */
+  #placeRow(row: MenuRow, at: number, active: boolean) {
+    const holder = row.holder;
+    const classes = row.detail === "" ? "prow wide" : "prow";
+    return html`<div class=${active ? `${classes} act` : classes} id=${`place-${at}`} role="option"
+        aria-selected=${row.current ? "true" : "false"} data-place=${row.id} data-current=${row.current ? "true" : "false"}
+        data-running=${holder === null ? "false" : "true"}
+        @pointermove=${() => { if (this.active !== at) this.active = at; }} @click=${() => this.#choose(row.pick)}><span
+        class="tick" aria-hidden="true">${row.current ? "✓" : ""}</span><span class="nm">${this.#folder(row.dim, row.name)}</span><span
+        class="d">${row.detail}</span><span class="r">${holder === null ? row.time
+          : html`<span class="run"><span class="dot" aria-hidden="true"></span>${RUNNING}</span>`}</span><span
+        class="acts">${holder === null ? nothing
+          : html`<a class="tb" data-act="open" href=${hrefOf(this.#openPlace(holder))} aria-label=${`Open ${row.name}`}
+              @click=${(event: MouseEvent) => { event.stopPropagation(); this.#openHolder(event, holder); }}>${OPEN}</a>`}</span></div>`;
   }
 
   #chip() {
@@ -1797,7 +2718,7 @@ export class LauncherPrompt extends LitElement {
     const open = this.menu === "chip";
     return html`<span class=${open ? "anchor open" : "anchor"}><button type="button" class="chip"
       aria-haspopup="true" aria-expanded=${open ? "true" : "false"} aria-label="Harness and model"
-      @click=${this.#toggleChip}>${chipFace(this.harness, model, effort)}<span class="v"
+      ?disabled=${this.#onPast} @click=${this.#toggleChip}>${chipFace(this.harness, model, effort)}<span class="v"
       aria-hidden="true">▾</span></button>${open ? this.#chipMenu(model, effort ?? "") : nothing}</span>`;
   }
 
@@ -1827,7 +2748,7 @@ export class LauncherPrompt extends LitElement {
 
   /** The dim `+` at the left of the chip, and its menu while it is open. */
   #plus() {
-    if (this.fields.length === 0) return nothing;
+    if (this.fields.length === 0 || this.#personOnly) return nothing;
     const open = this.menu === "plus";
     return html`<span class=${open ? "anchor open" : "anchor"}><button type="button" class="plus" aria-haspopup="true"
       aria-expanded=${open ? "true" : "false"} aria-label=${PLUS_LABEL} @click=${this.#togglePlus}>+</button>${
@@ -1863,7 +2784,7 @@ export class LauncherPrompt extends LitElement {
         data-current=${handoff === null ? "false" : "true"} @click=${() => this.#openFileField("handoff")}><span
         aria-hidden="true">${handoff === null ? "" : "✓"}</span><span class="name">${HANDOFF_FROM_FILE}</span></button>`}
       ${noneToContinue(this.pick) ? html`<div class="row none" data-plus="continue" aria-disabled="true"><span
-        aria-hidden="true"></span><span class="name">${CONTINUE_LAST}<span class="d">${NONE_TO_CONTINUE}</span></span></div>`
+        aria-hidden="true"></span><span class="name">${CONTINUE_LAST}<span class="d">${noneWords(this.pick)}</span></span></div>`
         : last === null ? nothing : html`<button type="button" class="row" data-plus="continue"
         @click=${() => void this.#continue(last)}><span aria-hidden="true"></span><span class="name">${CONTINUE_LAST}<span
         class="d">${continueWords(last)}</span></span></button>`}
@@ -1983,6 +2904,7 @@ export class LauncherPrompt extends LitElement {
     if (this.panel) this.#closePanel();
     else {
       this.#closeSheet(false);
+      this.childSheet = null;
       this.panel = true;
       this.menu = "";
     }
@@ -2047,7 +2969,7 @@ export class LauncherPrompt extends LitElement {
     if (this.fields.length === 0) return nothing;
     const count = this.#changes.length;
     return html`<button type="button" class=${count > 0 ? "opt on" : "opt"} aria-expanded=${this.panel ? "true" : "false"}
-      @click=${this.#togglePanel}>${optionsWord(count)}</button>`;
+      ?disabled=${this.#onPast} @click=${this.#togglePanel}>${optionsWord(count)}</button>`;
   }
 
   /** The line under the box that names each changed row, with `Reset`; absent with none. */
@@ -2086,12 +3008,12 @@ export class LauncherPrompt extends LitElement {
       <input class="pfind" type="text" aria-label="Find an option" placeholder="Find an option" autocomplete="off"
         spellcheck="false" .value=${this.query}
         @input=${(event: Event) => { this.query = (event.target as HTMLInputElement).value; }}>
-      ${finding ? this.#found(fields) : panelGroups(fields, this.#values, this.#mode).map((group) => this.#group(group))}
+      ${finding ? this.#found(fields) : panelGroups(fields, this.#panelValues, this.#mode).map((group) => this.#group(group))}
     </aside>`;
   }
 
   #found(fields: PanelField[]) {
-    const rows = findRows(fields, this.query, this.#values, this.#mode);
+    const rows = findRows(fields, this.query, this.#panelValues, this.#mode);
     if (rows.length === 0) return html`<p class="none" role="status">${NO_MATCH}</p>`;
     return html`<div class="found">${rows.map((row) => this.#optionRow(row, row.where))}</div>`;
   }
@@ -2171,11 +3093,13 @@ export class LauncherPrompt extends LitElement {
   #optionRow(row: PanelRow, where = "") {
     if (row.name === NAME_ROW) return this.#nameRow(row, where);
     const field = row.field;
+    const fixed = this.#fixed.find((item) => item.name === row.name);
+    const shown = fixed !== undefined ? fixedField(field, this.#form, fixed, this.#target) : field;
     const held = this.pending?.name === row.name ? this.pending.value : null;
     return html`<div class=${row.danger ? "prow dg" : "prow"} data-row=${row.name}>
       ${where === "" && !row.hidden ? nothing : html`<div class="at"><span>${where}</span>${
         row.hidden ? html`<span data-mark="hidden">${HIDDEN_FLAG}</span>` : nothing}</div>`}
-      <moxi-ui-form mode="each" .fields=${[drawnField(field, held ?? valueNow(field, this.#values))]}
+      <moxi-ui-form mode="each" .fields=${[drawnField(shown, held ?? valueNow(field, this.#panelValues))]}
         @moxi-change=${(event: CustomEvent<FormChange>) => this.#optionChanged(field, event)}></moxi-ui-form>
       ${held === null ? this.#fromLast(row) : nothing}
       ${this.#ask(row, held)}
@@ -2329,7 +3253,7 @@ export class LauncherPrompt extends LitElement {
       if (sheet.form !== null && sheet.name.trim() === "") this.#focusSheetName();
       return;
     }
-    const body = presetSave(sheet);
+    const body = presetSave(sheet, this.#sheetChildFields(sheet));
     if (body === null) return;
     const named = sheet.named;
     const kind = sheet.kind;
@@ -2358,7 +3282,15 @@ export class LauncherPrompt extends LitElement {
         void this.#readForm("");
       }
     }
-    void this.updateComplete.then(() => this.#box()?.focus());
+    this.#refocusBox();
+  }
+
+  /** After a sheet's save or remove and its presets reread, gives the box focus back unless
+   * a menu, panel or sheet opened while the read was pending; that one keeps its focus. */
+  #refocusBox(): void {
+    void this.updateComplete.then(() => {
+      if (this.menu === "" && !this.panel && this.sheet === null && this.childSheet === null) this.#box()?.focus();
+    });
   }
 
   /** The first press asks. The next press takes the preset out through
@@ -2393,7 +3325,7 @@ export class LauncherPrompt extends LitElement {
     this.#closeSheet(false);
     await this.#readPresets();
     if (applied) this.#apply(NO_PRESET);
-    void this.updateComplete.then(() => this.#box()?.focus());
+    this.#refocusBox();
   }
 
   /** Reads the preset again after `preset-changed` and lets go of the unsaved edits. */
@@ -2430,7 +3362,7 @@ export class LauncherPrompt extends LitElement {
         @input=${(event: Event) => { if (this.sheet) this.sheet = setQuery(this.sheet, (event.target as HTMLInputElement).value); }}>
       ${banner === null ? nothing : html`<p class="pbanner" role="status" data-banner=${sheet.refusal?.code ?? ""}>${banner}${
         sheet.refusal?.code === CHANGED_CODE ? html`<button type="button" @click=${() => void this.#reopenSheet()}>${REOPEN}</button>` : nothing}</p>`}
-      <div class="sheetbody">${finding ? this.#sheetFound(sheet) : blocks}</div>
+      <div class="sheetbody">${finding ? this.#sheetFound(sheet) : html`${blocks}${this.#childrenGroup(sheet)}`}</div>
       <div class="sfoot">${sheet.creating ? nothing : html`<button type="button" data-act="remove"
         ?disabled=${sheet.saving} @click=${() => void this.#removeSheet()}>${REMOVE}</button>`}${
         sheet.asking ? html`<span class="askrm" role="status">${REMOVE_ASK}</span>` : nothing}<span class="grow"></span><button
@@ -2545,6 +3477,344 @@ export class LauncherPrompt extends LitElement {
         line.sourceText ?? ""}</span>${clear}</div>`}
       ${said}
     </div>`;
+  }
+
+  // --- child presets ---------------------------------------------------------------------------
+
+  /** The child fields the open preset sheet's harness offers; null where it offers none. */
+  #sheetChildFields(sheet: Sheet): ChildFields | null {
+    return childFieldsFor(this.#catalog, sheetHarness(sheet));
+  }
+
+  /** The Children group of a seat or project sheet, while its harness offers child forms:
+   * the problems a refused save met that no row draws, each attachment, `[defaults]`'s
+   * first, then Attach child. */
+  #childrenGroup(sheet: Sheet) {
+    const child = this.#sheetChildFields(sheet);
+    if (child === null) return nothing;
+    const rows = attachmentRows(sheet, this.defaultChildren, this.childPresets, child);
+    const choices = attachChoices(sheet, this.childPresets);
+    return html`<section class="kidgroup" data-group="children" aria-label=${CHILDREN_GROUP}>
+      <div class="cat"><span><b>${CHILDREN_GROUP}</b></span></div>
+      ${attachmentProblems(sheet).map((line) => html`<p class="sprob" data-problem="children">${line}</p>`)}
+      ${rows.map((row) => this.#attachmentRow(sheet, row, child))}
+      ${choices.length === 0 ? nothing : html`<div class="prow"><label class="startfrom"><span>${ATTACH}</span><select
+        aria-label=${ATTACH} @change=${(event: Event) => this.#attach(event.target as HTMLSelectElement)}><option value=""
+        selected>${PICK_CHILD}</option>${choices.map((name) => html`<option value=${name}>${name}</option>`)}</select></label></div>`}
+    </section>`;
+  }
+
+  #attach(select: HTMLSelectElement): void {
+    const name = select.value;
+    select.value = "";
+    if (name !== "" && this.sheet !== null) this.sheet = attachChild(this.sheet, name);
+  }
+
+  /** One attachment: its name, where the child comes from and which layer attaches it, its
+   * acts, the `--leave-out` that takes it out of one launch, and, for a child that reports
+   * to its parent through comms, the callout with the seat's own Identity row. */
+  #attachmentRow(sheet: Sheet, row: AttachmentRow, child: ChildFields) {
+    const layer = row.layer === "defaults" ? INHERITED : row.overridden ? OVERRIDES_INHERITED : "";
+    const note = identityNote(sheet, row, this.sheetNamesRead);
+    const identity = row.needsIdentity ? identityLine(sheet) : null;
+    const edit = (change: (now: Sheet) => Sheet) => () => { if (this.sheet !== null) this.sheet = change(this.sheet); };
+    const acts = row.layer === "local"
+      ? html`<button type="button" data-act="overrides" aria-expanded=${row.open ? "true" : "false"}
+          aria-label=${`${OVERRIDES} ${row.name}`} @click=${edit((now) => toggleAttachment(now, row.name))}>${OVERRIDES}</button><button
+          type="button" data-act="detach" aria-label=${`${DETACH} ${row.name}`}
+          @click=${edit((now) => detachChild(now, row.name))}>${DETACH}</button>`
+      : row.overridden ? nothing
+      : html`<button type="button" data-act="override" aria-label=${`${OVERRIDE} ${row.name}`}
+          @click=${edit((now) => attachChild(now, row.name))}>${OVERRIDE}</button>`;
+    return html`<div class="prow kid" data-child=${row.name} data-layer=${row.layer}>
+      <div class="kept"><b>${row.name}</b>${row.origin === "" ? nothing : html`<span class="k">${row.origin}</span>`}${
+        layer === "" ? nothing : html`<span class="k" data-mark="layer">${layer}</span>`}<span class="grow"></span>${acts}</div>
+      <div class="src"><code data-leave-out>${row.leaveOut}</code></div>
+      ${row.needsIdentity ? html`<div class="callout" data-callout="identity"><p>${row.name} ${NEEDS_IDENTITY}.</p>${
+        identity === null ? nothing : this.#sheetLine(identity)}${note === null ? nothing : html`<p
+        class=${note === LAUNCH_REFUSES ? "sprob" : "k"} data-identity-note>${note}</p>`}</div>` : nothing}
+      ${row.open ? this.#overrides(row, child) : nothing}
+    </div>`;
+  }
+
+  /** A local attachment's override rows: the child's keys less `from`, the report's, and
+   * the catalog rows its start mode takes, each with Clear while the attachment sets it. */
+  #overrides(row: AttachmentRow, child: ChildFields) {
+    const name = row.name;
+    return html`<div class="subopen" data-overrides=${name}>${groupedRows(attachmentFields(row, this.childPresets, child),
+      (field) => {
+        const value = row.values[field.name] ?? null;
+        const control = field.type === "enum"
+          ? this.#childSelect(field, value, null, (picked) => {
+            if (this.sheet !== null) this.sheet = pickAttachment(this.sheet, name, field, picked);
+          })
+          : html`<moxi-ui-form mode="each" .fields=${[drawnField(field, value)]}
+              @moxi-change=${(event: CustomEvent<FormChange>) => {
+                event.stopPropagation();
+                if (this.sheet !== null) this.sheet = editAttachment(this.sheet, name, field, event.detail);
+              }}></moxi-ui-form>`;
+        return html`<div class="prow" data-row=${field.name}>${control}${isSet(value) ? html`<div class="src"><span>${
+          SET_HERE}</span><button type="button" aria-label=${`${CLEAR} ${rowLabel(field)}`}
+          @click=${() => { if (this.sheet !== null) this.sheet = clearAttachment(this.sheet, name, field.name); }}>${
+          CLEAR}</button></div>` : nothing}</div>`;
+      })}</div>`;
+  }
+
+  /** An enum row of a child form as a pick of its values, unset first: the shell's form can't
+   * draw a value it can't take, so a value this launcher can't run yet is shown and can't be
+   * picked. `fallback` is what unset takes. A row shown off (a key a fork leaves unused) is
+   * drawn as the shell's form draws an off field: dimmed, its pick disabled, its note under it. */
+  #childSelect(field: PanelField, value: FormValue, fallback: string | null, pick: (value: string) => void) {
+    const shown = typeof value === "string" ? value : "";
+    const choices = childChoices(field, fallback ?? (typeof field.default === "string" ? field.default : null));
+    const label = rowLabel(field);
+    const off = field.needs_absent === true;
+    return html`<label class=${off ? "startfrom off" : "startfrom"} data-pick=${field.name}><span>${label}</span><select
+      aria-label=${label} ?disabled=${off}
+      @change=${(event: Event) => pick((event.target as HTMLSelectElement).value)}>${choices.map((choice) => html`<option
+      value=${choice.value} ?disabled=${choice.disabled} ?selected=${choice.value === shown}>${choice.label}</option>`)}</select>${
+      off && field.note ? html`<span class="off-line" data-off-note=${field.name}>${field.note}</span>` : nothing}</label>`;
+  }
+
+  /** `Child presets` at the line's right end, while `/api/presets` lists a child and the
+   * harness offers child forms, and its palette while it is open. */
+  #childTrigger() {
+    if (this.#personOnly || this.childPresets.length === 0 || !childOffered(this.#catalog, this.harness)) return nothing;
+    const open = this.menu === "children";
+    return html`<span class="trig kids" data-item="child-presets"><span class=${open ? "anchor open" : "anchor"}><button
+      type="button" class="pre" aria-haspopup="dialog" aria-expanded=${open ? "true" : "false"} ?disabled=${this.#onPast}
+      @click=${() => this.#toggleChildPalette()}>${CHILD_PALETTE}<span class="v" aria-hidden="true">▾</span></button>${
+      open ? this.#childPalette() : nothing}</span></span>`;
+  }
+
+  /** Opens the child palette, closing any other menu and either sheet, or closes it. */
+  #toggleChildPalette(): void {
+    if (this.sheet !== null) this.#closeSheet(false);
+    this.childSheet = null;
+    this.menu = this.menu === "children" ? "" : "children";
+    if (this.menu !== "children") return;
+    void this.#readPresets();
+    void this.updateComplete.then(() => this.renderRoot.querySelector<HTMLElement>(".childpal button")?.focus());
+  }
+
+  /** Every child preset with where it comes from, the shipped one a user table replaces, its
+   * base and how many tables attach it: `Edit` on the user's own, `Copy` and `Edit` on a
+   * shipped one, then `+ New`. */
+  #childPalette() {
+    return html`<div class="menu pal childpal" data-menu="children" role="dialog" aria-label=${CHILD_PALETTE}>
+      <div class="phd"><b>${CHILD_PALETTE}</b><span class="psub">${CHILD_PALETTE_SUB}</span><button type="button" class="close"
+        @click=${this.#closePalette}>${CLOSE}</button></div>
+      <div class="list" role="list" aria-label=${CHILD_PALETTE}>${this.childPresets.map((summary) => {
+        const words = [summary.shadows === null ? "" : `${SHADOWS} ${summary.shadows}`,
+                       summary.from === null ? "" : `from ${summary.from}`,
+                       summary.attachments === 0 ? "" : `attached to ${summary.attachments}`].filter((word) => word !== "");
+        const conflict = summary.origin.startsWith("conflict");
+        const act = (word: string, mode: "copy" | "edit" | null) => html`<button type="button" class="tb"
+          data-act=${word.toLowerCase()} aria-label=${`${word} ${summary.name}`}
+          @click=${(event: Event) => { event.stopPropagation(); this.#openChildSheet(openChild(summary, mode)); }}>${word}</button>`;
+        return html`<div class="pr" role="listitem" data-child=${summary.name} data-user=${summary.user ? "true" : "false"}><span
+          class="tick" aria-hidden="true"></span><span class="nm">${summary.name}</span><span class="pj">${summary.origin}</span><span
+          class="d">${words.join(" · ")}</span><span class="r"></span><span class="acts">${conflict ? nothing
+          : summary.user ? act(EDIT, null) : html`${act(COPY, "copy")}${act(EDIT, "edit")}`}</span></div>`;
+      })}</div>
+      <div class="pfoot"><button type="button" class="anew" data-act="new"
+        @click=${() => this.#openChildSheet(openNewChild())}>+ ${NEW_CHILD}</button></div>
+    </div>`;
+  }
+
+  /** The child fields the child sheet draws: the generated block of the harness a launch with
+   * no preset takes, the context a child no table attaches is checked in. */
+  get #childFields(): ChildFields | null {
+    return childFieldsFor(this.#catalog, this.#childHarness || this.harness);
+  }
+
+  /** Opens the side sheet on one child preset, in place of Options, a palette and the preset
+   * sheet, and reads which harness a launch with no preset takes. */
+  #openChildSheet(sheet: ChildSheet): void {
+    this.menu = "";
+    if (this.panel) {
+      this.panel = false;
+      this.query = "";
+      this.draft = null;
+      this.nameSaid = "";
+    }
+    if (this.sheet !== null) this.#closeSheet(false);
+    this.#childAsked += 1;
+    this.childSheet = sheet;
+    void this.#readChildHarness();
+    void this.updateComplete.then(() => this.renderRoot.querySelector<HTMLElement>("[data-sheet='child']")?.focus());
+  }
+
+  async #readChildHarness(): Promise<void> {
+    const answer = await api("launcher", formPath(NO_PRESET, ""));
+    const form = answer.status === 200 ? parseForm(answer.data) : null;
+    if (form !== null && form.state !== "error" && form.harness !== this.#childHarness) {
+      this.#childHarness = form.harness;
+      this.requestUpdate();
+    }
+  }
+
+  #closeChildSheet(focus = true): void {
+    if (this.childSheet === null) return;
+    this.#childAsked += 1;
+    this.childSheet = null;
+    if (focus) void this.updateComplete.then(() => this.#box()?.focus());
+  }
+
+  /** The problems `/api/presets` reports for the child the sheet opened on, then the last
+   * save's refusal and problems, each once, in the page server's words. */
+  #childProblems(sheet: ChildSheet): string[] {
+    const lines = childProblemLines(sheet);
+    if (sheet.named === "" || sheet.held === null) return lines;
+    for (const problem of this.problems) {
+      if (problem.child !== sheet.named) continue;
+      const line = refusalNote(problem);
+      if (!lines.includes(line)) lines.push(line);
+    }
+    return lines;
+  }
+
+  #childSheetView() {
+    const sheet = this.childSheet;
+    if (sheet === null) return nothing;
+    const child = this.#childFields;
+    const lines = child === null ? [] : childLines(sheet, this.childPresets, child);
+    const problems = this.#childProblems(sheet);
+    const naming = sheet.mode === "new" || sheet.mode === "copy";
+    const able = child !== null && canSaveChild(sheet, this.childPresets, child);
+    return html`<aside class="panel" data-sheet="child" tabindex="-1" aria-label=${childTitle(sheet)}>
+      <div class="ph"><b>${childTitle(sheet)}</b><button type="button" class="close"
+        @click=${() => this.#closeChildSheet()}>${CLOSE}</button></div>
+      <p class="ssub">${childSub(sheet)}</p>
+      ${problems.length === 0 ? nothing : html`<div class="pbanner" role="status" data-banner=${sheet.refusal?.code ?? ""}>${
+        problems.map((line) => html`<p class="sprob" data-problem="child">${line}</p>`)}${sheet.refusal?.code === CHANGED_CODE
+        ? html`<button type="button" @click=${() => void this.#reopenChild()}>${REOPEN}</button>` : nothing}</div>`}
+      <div class="sheetbody"><div class="loose">${naming
+        ? html`<div class="prow" data-row="preset-name"><moxi-ui-form mode="each" .fields=${[childNameField(sheet.name)]}
+            @moxi-change=${(event: CustomEvent<FormChange>) => {
+              event.stopPropagation();
+              if (this.childSheet !== null) this.childSheet = editChildName(this.childSheet, String(event.detail.value ?? ""));
+            }}></moxi-ui-form></div>`
+        : html`<div class="prow" data-row="preset-name"><div class="kept"><span class="k">${NAME_WORD}</span> <b>${sheet.name}</b></div></div>`}${
+        child === null ? html`<p class="none" role="status">${NO_CHILD_FORM}</p>`
+        : groupedRows(lines.map((line) => line.field), (_field, at) => this.#childLine(lines[at]))}</div></div>
+      <div class="sfoot">${sheet.held === null ? nothing : html`<button type="button" data-act="remove"
+        ?disabled=${sheet.saving} @click=${() => void this.#removeChild()}>${REMOVE}</button>`}${
+        sheet.asking ? html`<span class="askrm" role="status">${REMOVE_CHILD_ASK}</span>` : nothing}<span class="grow"></span><button
+        type="button" @click=${() => this.#closeChildSheet()}>${CANCEL}</button><button type="button" data-act="save"
+        class=${able ? "" : "wait"} ?disabled=${child === null || sheet.saving}
+        @click=${() => void this.#saveChild()}>${childCreating(sheet) ? CREATE_CHILD : SAVE_CHILD}</button></div>
+    </aside>`;
+  }
+
+  /** One row of the child sheet: an enum row, or `from`, as a pick; any other row by the
+   * shell's form renderer. Under it where the value comes from, with Clear where the table
+   * sets it, and a value this launcher can't run yet says so. */
+  #childLine(line: ChildLine) {
+    const field = line.field;
+    const edit = (change: (now: ChildSheet) => ChildSheet) => {
+      if (this.childSheet !== null) this.childSheet = change(this.childSheet);
+    };
+    const own = line.source === "table" ? line.value : null;
+    const fallback = line.source === "table" ? null : typeof line.value === "string" ? line.value : null;
+    const control = field.name === "from"
+      ? this.#childSelect({ ...field, values: this.#fromChoices() }, own, null, (picked) => edit((now) => pickChild(now, field, picked)))
+      : field.type === "enum"
+      ? this.#childSelect(field, own, fallback, (picked) => edit((now) => pickChild(now, field, picked)))
+      : html`<moxi-ui-form mode="each" .fields=${[drawnField(field, line.value)]}
+          @moxi-change=${(event: CustomEvent<FormChange>) => {
+            event.stopPropagation();
+            edit((now) => editChild(now, field, event.detail, line.value));
+          }}></moxi-ui-form>`;
+    const source = line.sourceText ?? (line.source === "table" ? SET_HERE : "");
+    return html`<div class="prow" data-row=${line.name} data-source-of=${line.source}>${control}${source === "" && !line.clear
+      ? nothing : html`<div class="src" data-source=${line.name}><span>${source}</span>${line.clear ? html`<button type="button"
+        aria-label=${`${CLEAR} ${line.label}`} @click=${() => edit((now) => clearChild(now, line.name))}>${CLEAR}</button>`
+        : nothing}</div>`}${line.notYet ? html`<p class="sprob" data-not-yet=${line.name}>${String(line.value)}: ${NOT_YET}, ${
+        NOT_YET_SAVE}</p>` : nothing}</div>`;
+  }
+
+  /** The children `from` may name: every other child a launch can name. */
+  #fromChoices(): string[] {
+    const named = this.childSheet?.named ?? "";
+    return this.childPresets.filter((item) => item.name !== named && !item.origin.startsWith("conflict"))
+      .map((item) => item.name);
+  }
+
+  /** The Name field's text, read from its control so a press that leaves the field sees what
+   * was typed; null when the control is not drawn. */
+  #typedChildName(): string | null {
+    const form = this.renderRoot.querySelector("[data-sheet='child'] [data-row='preset-name'] moxi-ui-form");
+    const input = form?.shadowRoot?.querySelector("input");
+    return input === null || input === undefined ? null : input.value;
+  }
+
+  /** Writes the child sheet through `/api/child-preset`. An accepted save closes it and reads
+   * the presets again; a refusal stays at the top of the sheet. */
+  async #saveChild(): Promise<void> {
+    let sheet = this.childSheet;
+    const child = this.#childFields;
+    if (sheet === null || child === null) return;
+    const typed = this.#typedChildName();
+    if (typed !== null && typed !== sheet.name) {
+      sheet = editChildName(sheet, typed);
+      this.childSheet = sheet;
+    }
+    const body = childSave(sheet, this.childPresets, child);
+    if (body === null) return;
+    const asked = this.#childAsked;
+    this.childSheet = { ...sheet, saving: true };
+    const answer = await api("launcher", "api/child-preset", body);
+    if (asked !== this.#childAsked || this.childSheet === null) return;
+    const next = applyChildAnswer(this.childSheet, savedOf(answer, "the child preset was not saved"));
+    if (next !== null) {
+      this.childSheet = next;
+      return;
+    }
+    this.#closeChildSheet(false);
+    await this.#readPresets();
+    this.#refocusBox();
+  }
+
+  /** The first press asks; the next takes the user's table out through
+   * `/api/child-preset-remove`, which shows the shipped child of the same name again. */
+  async #removeChild(): Promise<void> {
+    const sheet = this.childSheet;
+    const keys = this.#catalog?.childKeys ?? null;
+    if (sheet === null || keys === null || sheet.saving) return;
+    if (!sheet.asking) {
+      this.childSheet = { ...sheet, asking: true };
+      return;
+    }
+    const body = childRemove(sheet, keys);
+    if (body === null) return;
+    const asked = this.#childAsked;
+    this.childSheet = { ...sheet, saving: true, asking: false };
+    const answer = await api("launcher", "api/child-preset-remove", body);
+    if (asked !== this.#childAsked || this.childSheet === null) return;
+    const next = applyChildAnswer(this.childSheet, savedOf(answer, "the child preset was not removed"));
+    if (next !== null) {
+      this.childSheet = next;
+      return;
+    }
+    this.#closeChildSheet(false);
+    await this.#readPresets();
+    this.#refocusBox();
+  }
+
+  /** Reads the presets again after `preset-changed` and opens the child as it is now. */
+  async #reopenChild(): Promise<void> {
+    const sheet = this.childSheet;
+    if (sheet === null) return;
+    const asked = this.#childAsked;
+    await this.#readPresets();
+    if (asked !== this.#childAsked || this.childSheet === null) return;
+    const summary = this.childPresets.find((item) => item.name === sheet.named && item.user);
+    if (summary === undefined) {
+      this.#closeChildSheet();
+      return;
+    }
+    this.childSheet = openChild(summary);
   }
 
   // --- the session name ------------------------------------------------------------------------
@@ -2673,7 +3943,7 @@ export class LauncherPrompt extends LitElement {
     const adds = addList(this.fields, draft.template);
     const refused = named?.refused ?? null;
     const savable = !this.saving && named !== null && named.save !== null && refused === null;
-    const now = new Date();
+    const now = Date.now() / 1000;
     return html`<div class="tpl" data-editor>
       <div class="tl"><span class="k">${PIECES_WORD}</span><span class="toks">${tokens(draft.template).map((token, at) =>
         html`<button type="button" class="tok" aria-label=${`Take out ${token.piece}`}
@@ -2682,9 +3952,9 @@ export class LauncherPrompt extends LitElement {
           html`<button type="button" class="row" data-piece=${piece} @click=${() => this.#pickName(withPiece(draft.template,
             piece))}><span class="name">${piece}</span></button>`)}`)}</span></div>
       ${date === null ? nothing : html`<div class="tl"><span class="k">${DATE_WORD}</span><span>${this.#nameMenu("name-date",
-        html`${dateSample(date, now)}`, `${DATE_WORD} ${dateSample(date, now)}`, html`${DATE_FORMATS.map((format) =>
+        html`${dateSample(date, times, now)}`, `${DATE_WORD} ${dateSample(date, times, now)}`, html`${DATE_FORMATS.map((format) =>
           html`<button type="button" class="row" data-format=${format} @click=${() => this.#pickName(withDate(draft.template,
-            format))}><span class="name">${dateSample(format, now)}</span><span class="t">${format}</span></button>`)}`)}</span></div>`}
+            format))}><span class="name">${dateSample(format, times, now)}</span><span class="t">${format}</span></button>`)}`)}</span></div>`}
       <div class="tl"><span class="k">${WRITTEN}</span><input class="written" type="text" aria-label="The template as written"
         autocomplete="off" spellcheck="false" .value=${draft.template}
         @input=${(event: Event) => this.#editTemplate((event.target as HTMLInputElement).value)}></div>
@@ -2720,7 +3990,7 @@ export class LauncherPrompt extends LitElement {
    * read's answer is kept, and one that fails leaves the list as it was. */
   #readRecents(query: string | null): void {
     const asked = (this.#recentsAsked += 1);
-    if (query === null) {
+    if (query === null || this.#personOnly) {
       this.recents = [];
       return;
     }
@@ -2793,26 +4063,26 @@ export class LauncherPrompt extends LitElement {
 
   /** `Run again` and the recents under the box; absent with none. */
   #recentLine() {
-    if (this.recents.length === 0) return nothing;
-    const now = new Date();
+    if (this.#personOnly || this.recents.length === 0) return nothing;
+    const now = Date.now() / 1000;
     return html`<div class="again" data-recents><span class="k">${RUN_AGAIN}</span> <span class="items">${
       this.recents.map((recent) => this.#recent(recent, now))}</span></div>`;
   }
 
-  #recent(recent: Recent, now: Date) {
+  #recent(recent: Recent, now: number) {
     const on = this.pointed === recent.id;
     const card = on && this.card !== null && this.card.id === recent.id ? this.card : null;
     return html`<span class="rec" data-recent=${recent.id} @mouseenter=${() => this.#point(recent)}
       @mouseleave=${() => this.#unpoint(recent)}><button type="button" class=${on ? "on" : ""}
         aria-describedby=${card === null ? nothing : CARD_ID} @focus=${() => this.#point(recent)}
         @blur=${() => this.#unpoint(recent)} @click=${() => void this.#runAgain(recent)}><b>${recent.head}</b><span
-        class="t">${placeTime(recent.at, now)}</span></button>${card === null ? nothing : this.#card(recent, card)}</span>`;
+        class="t">${placeTime(recent.at, times, now)}</span></button>${card === null ? nothing : this.#card(recent, card)}</span>`;
   }
 
   /** The card under a recent: what a click runs and where, then what the click does. A recent
    * that can't run again shows its head and when, and why. */
   #card(recent: Recent, card: Card) {
-    const when = lastWhen(recent.at, new Date());
+    const when = lastWhen(recent.at, times, Date.now() / 1000);
     const act = cardAct(card.answer, card.run, recent, this.targets);
     const answer = card.answer;
     const top = answer.refused === null ? this.#cardRuns(recent, answer.request, answer.shows, when)
@@ -3019,7 +4289,7 @@ export class LauncherPrompt extends LitElement {
     const status = this.flight.status;
     if (status === null || !following(this.flight)) return;
     const answer = await api("launcher", status.path);
-    if (mine === this.#pressed) this.#landed(followed(this.flight, answer));
+    if (mine === this.#pressed) this.#landed(followed(this.flight, answer, times));
   }
 
   /** Takes the followed launch's or resume's next state. One that started empties the box,
@@ -3030,7 +4300,11 @@ export class LauncherPrompt extends LitElement {
   #landed(next: Flight): void {
     if (next === this.flight) return;
     this.flight = next;
-    if (!following(next)) this.#stopFollow();
+    if (!following(next)) {
+      this.#stopFollow();
+      // A resume address's session is read again once its resume has ended.
+      if (this.#address?.state === "resume") void this.#readResume();
+    }
     if (!next.started) return;
     if (this.#sent !== null && this.brief === this.#sent) this.brief = "";
     if (this.#sentFile !== null && this.briefFile === this.#sentFile) this.briefFile = "";
@@ -3060,9 +4334,35 @@ export class LauncherPrompt extends LitElement {
     }
   }
 
+  /** Whether a resume address opened the box. Its press sends only the session and the
+   * box's text, so the place, the chip and Options are shown off. */
+  get #onPast(): boolean {
+    return this.#address?.state === "resume";
+  }
+
+  /** The line in the box that names the session a resume address is on: what launcher's
+   * entry says of it once read, its id until then or without one. */
+  #pastLine() {
+    if (this.#address?.state !== "resume") return nothing;
+    const text = pastLine(this.#address.id, this.#resume, { projects: this.#withProjects, home: this.#home, times, now: Date.now() / 1000 });
+    return html`<p class="past" data-line="past"><span class="k">${PAST_LABEL}</span><span class="f">${text}</span></p>`;
+  }
+
+  /** The line under the box while a resume address has nothing it can resume. */
+  #resumeNote() {
+    if (this.#address?.state !== "resume" || !this.#resumeRead) return nothing;
+    const past = this.#resume;
+    if (past === null) return html`<p class="nref" data-line="resume">${NOTHING_TO_RESUME}</p>`;
+    if (past.resumable) return nothing;
+    const why = [past.why, past.hint].filter((part) => part).join(". ");
+    return why === "" ? nothing : html`<p class="nref" data-line="resume">${why}</p>`;
+  }
+
   /** The split button at the right of the box's last line: the act, and a caret that opens
-   * where it runs. Until the listing is read it says `Launch` and is off. */
+   * where it runs. Until the listing is read it says `Launch` and is off. On a resume
+   * address it resumes that session and has no caret: the resume runs where the session ran. */
   #button() {
+    if (this.#address?.state === "resume") return this.#resumeButton();
     const busy = inFlight(this.flight);
     const run = this.targets === null ? null : runOf(this.targets, this.picked);
     const open = this.menu === "run" && this.targets !== null && run !== null;
@@ -3077,8 +4377,20 @@ export class LauncherPrompt extends LitElement {
         open ? this.#runMenu(this.targets as Targets, run as Run) : nothing}</span></span>`;
   }
 
+  /** The resume address's button. Off until that session is read and can be resumed, and
+   * nothing is sent until it is pressed. */
+  #resumeButton() {
+    const past = this.#resume;
+    const busy = inFlight(this.flight);
+    const words = past === null ? "Resume" : resumeWords(past.target, past.slot);
+    const able = this.#resumeRead && past !== null && past.resumable && !busy;
+    return html`<span class="split"><button type="button" class="go" data-act="resume"
+      ?disabled=${!able} @click=${() => { if (past !== null) void this.#pressResume(past); }}>${
+      busy ? RESUMING : words}</button></span>`;
+  }
+
   #runMenu(targets: Targets, run: Run) {
-    const menu = runMenu(targets, run);
+    const menu = runMenu(targets, run, times);
     return html`<div class="menu run" data-menu="run">
       ${menu.slots.map((row) => this.#runRow(row))}
       ${menu.slots.length > 0 ? html`<hr>` : nothing}
@@ -3107,8 +4419,23 @@ export class LauncherPrompt extends LitElement {
   /** The request the button would send for `run`, the brief kept as the line under the box
    * says. */
   #request(run: Run): LaunchBody {
-    return launchRequest(this.fields, this.#form, this.set, run, this.baseFields, this.#formChoice,
-                         Object.keys(this.#fill), sentRows(this.#inline));
+    const body = launchRequest(this.fields, this.#form, this.set, run, this.baseFields, this.#formChoice,
+                               Object.keys(this.#fill), sentRows(this.#inline));
+    if (this.leftOut.length > 0) body.leave_out = withChildLeaveOuts(body.leave_out, this.leftOut, this.#attached);
+    return body;
+  }
+
+  /** The children the applied preset starts by its saved tables: `[defaults]`'s, then its own. */
+  get #attached(): string[] {
+    return presetChildren({ state: "up", detail: null, presets: this.presets, problems: [],
+                            defaultChildren: this.defaultChildren }, this.preset);
+  }
+
+  /** `Leave out` beside a child in the preview, or `Put back` under it: the child is left
+   * out of this launch alone, or put back, and the request is previewed again. */
+  #leaveOutChild(name: string, run: Run): void {
+    this.leftOut = toggleLeftOut(this.leftOut, name);
+    void this.#preview(run);
   }
 
   /** `Preview` in the button's menu: the request the button would send to `run`, previewed,
@@ -3178,10 +4505,22 @@ export class LauncherPrompt extends LitElement {
     }
     const stale = this.targets === null || JSON.stringify(this.#request(runOf(this.targets, this.picked)))
       !== JSON.stringify(shown.body);
+    const left = leftChildren(this.leftOut, this.#attached);
+    const listed = new Set((shown.preview.children ?? []).map((child) => child.name));
+    const unlisted = this.#attached.filter((name) => !listed.has(name) && !left.includes(name));
     return html`<div class="shown">${previewView(shown.preview, {
       stale: stale ? PREVIEW_STALE : null, launching: inFlight(this.flight), onLaunch: () => void this.#launchShown(),
       copy: (command) => copyView(command, "preview", this.copiedShown, () => void this.#copyShown(command)),
-    })}</div>`;
+      childAct: (child: PreviewChild) => this.#attached.includes(child.name) ? html`<button type="button" data-act="leave-out"
+        aria-label=${`${LEAVE_OUT} ${child.name}`} @click=${() => this.#leaveOutChild(child.name, shown.run)}>${LEAVE_OUT}</button>`
+        : nothing,
+      childFoot: left.length + unlisted.length === 0 ? nothing : html`${unlisted.map((name) => html`<p class="dim"
+        data-unlisted-child=${name}>${name}: ${NOT_LISTED} <code>${childLeaveOutFlag(name)}</code> <button type="button"
+        data-act="leave-out" aria-label=${`${LEAVE_OUT} ${name}`} @click=${() => this.#leaveOutChild(name, shown.run)}>${
+        LEAVE_OUT}</button></p>`)}${left.map((name) => html`<p class="dim" data-left-child=${name}>${name}: ${
+        LEFT_OUT_HERE} <code>${childLeaveOutFlag(name)}</code> <button type="button" data-act="put-back"
+        aria-label=${`${PUT_BACK} ${name}`} @click=${() => this.#leaveOutChild(name, shown.run)}>${PUT_BACK}</button></p>`)}`,
+    }, times)}</div>`;
   }
 
   /** The brief the applied preset or `[defaults]` writes inline, as the line under the box
@@ -3201,9 +4540,7 @@ export class LauncherPrompt extends LitElement {
   }
 
   /** A line's text, with Home's Launches list a link to the launch's row where the line
-   * names it. A click writes the row's address in place of Home's own, which the shell
-   * takes as the same page, and tells the list with a `hashchange`, which a written
-   * address does not send. */
+   * names it, followed in place (`go`). */
   #words(line: Line) {
     const around = aroundLaunches(line);
     if (around === null || !line.request) return line.text;
@@ -3211,8 +4548,7 @@ export class LauncherPrompt extends LitElement {
     return html`${around[0]}<a href=${address} @click=${(event: MouseEvent) => {
       if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
-      setAddress("ui", address);
-      dispatchEvent(new HashChangeEvent("hashchange"));
+      go({ module: "ui", route: address }, { navigate, setAddress });
     }}>${LAUNCHES_LIST}</a>${around[1]}`;
   }
 
@@ -3227,6 +4563,41 @@ export class LauncherPrompt extends LitElement {
         line.command === undefined ? nothing : html`<code data-line="command">${line.command}</code>`}`)}${
       this.targets?.unread === true ? html`<p class="dim" data-line="slots-unread">${SLOTS_UNREAD}</p>` : nothing}</div>`;
   }
+}
+
+/** A save's or a removal's answer; a refusal of its own when the page server sent none. */
+function savedOf(answer: ApiResult, problem: string): Saved {
+  const saved = answer.status === 200 ? parseSaved(answer.data) : null;
+  return saved ?? { refused: { code: "no-answer", row: null, problem, hint: "try again" }, rows: [], changed: false,
+                    preset: null, problems: [] };
+}
+
+/** Whether a row of a child's form sets anything. */
+function isSet(value: FormValue | undefined): boolean {
+  if (value === undefined || value === null) return false;
+  return Array.isArray(value) ? value.length > 0 : value !== "";
+}
+
+/** The child sheet's Name field, holding `name`. */
+function childNameField(name: string): FieldDescriptor {
+  return drawnField({ name: "preset-name", type: "string", label: NAME_WORD }, name);
+}
+
+/** A child form's rows drawn by `draw`, each run of one group under its title, the catalog
+ * group's title where the panel names it. */
+function groupedRows(fields: readonly PanelField[], draw: (field: PanelField, at: number) => unknown): unknown[] {
+  const out: unknown[] = [];
+  let group: string | null = null;
+  fields.forEach((field, at) => {
+    const now = field.group ?? "";
+    if (now !== "" && now !== group) {
+      const title = PANEL_GROUPS.find((shape) => shape.key === now)?.title ?? now;
+      out.push(html`<p class="grp" data-heading=${now}>${title}</p>`);
+    }
+    group = now;
+    out.push(draw(field, at));
+  });
+  return out;
 }
 
 /** Why a read of the launch form gave nothing to draw. */

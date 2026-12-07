@@ -122,10 +122,10 @@ def _open_pipe(address: str) -> _pipe.Pipe | None:
 def _check_server(pipe: _pipe.Pipe, address: str) -> None:
     """Raise `IpcError` unless the process serving `pipe` runs as this user, when
     `address` is one `moxi.ipc.address` made. Any other pipe name is left unchecked."""
-    from . import _pipe_parts, _users
+    from . import _pipe_parts_any, _users
 
     try:
-        _pipe_parts(address)
+        _pipe_parts_any(address)
     except ValueError:
         return
     try:

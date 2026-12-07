@@ -24,6 +24,7 @@ from conftest import POSIX_ONLY, change, commit, git
 
 from moxi_repo import cli, gitconf
 from moxi_repo import projects as link
+from moxi_repo.run import quote_arg
 
 
 class Projects:
@@ -318,7 +319,7 @@ def test_remove_through_a_linked_worktree_reaches_the_indexed_repo(demo, project
     # project key; remove names the live repo and leaves it alone.
     shutil.rmtree(worktree)
     monkeypatch.chdir(scratch)
-    fix = f"moxi repo git-hooks remove {alpha}"
+    fix = f"moxi repo git-hooks remove {quote_arg(alpha)}"
     for arg in ("alpha-feature", "feature"):
         code, out, err = run(capsys, "git-hooks", "remove", arg)
         assert code == 1, err
@@ -359,13 +360,14 @@ def _help(capsys, *argv: str) -> str:
 def projects_rows() -> list:
     from moxi_repo import checks
 
-    return [(r.state, r.detail, r.fix) for r in checks.rows() if r.name == "projects"]
+    return [(r.state, r.detail, r.fix, r.needs) for r in checks.rows()
+            if r.name == "projects"]
 
 
 @POSIX_ONLY
 def test_the_doctor_says_project_keys_are_on(demo, projects):
-    [(state, detail, fix)] = projects_rows()
-    assert state == "ok" and fix is None
+    [(state, detail, fix, needs)] = projects_rows()
+    assert state == "ok" and fix is None and needs is None
     assert detail == "project keys work in place of PATH (projects offers interface 1)"
 
 
@@ -406,8 +408,8 @@ def test_with_projects_absent_paths_work_and_help_names_the_install(
     assert code == 0 and str(alpha) in out
     assert err == ("repo: projects isn't installed, so --projects adds nothing; run: moxi "
                    "install projects\n")
-    [(state, detail, fix)] = projects_rows()
-    assert (state, fix) == ("off", "moxi install projects")
+    [(state, detail, fix, needs)] = projects_rows()
+    assert (state, fix, needs) == ("off", "moxi install projects", "projects")
     assert detail.startswith("project keys are off: ") and "projects" in detail[21:]
 
 
@@ -451,8 +453,9 @@ def test_a_projects_that_cant_serve_interface_1_is_off(demo, site, capsys, monke
     assert code == 2 and "no git work tree at alpha" in err
     help_text = " ".join(_help(capsys, "git-hooks", "list").split())
     assert "With projects installed (moxi install projects)" in help_text
-    [(state, detail, fix)] = projects_rows()
+    [(state, detail, fix, needs)] = projects_rows()
     assert state == "off" and fix == "moxi install projects"
+    assert needs is None  # installed, only broken: nothing to offer
     assert detail.startswith("project keys are off: ") and "projects" in detail[21:]
 
 

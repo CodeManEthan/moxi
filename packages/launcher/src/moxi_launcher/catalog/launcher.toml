@@ -4,7 +4,7 @@
 [harness]
 type = "enum"
 default = "claude"
-values = ["claude", "codex", "grok"]
+values = ["claude", "codex", "grok", "muse", "antigravity", "opencode"]
 doc = "The harness the launch starts."
 fork = "copy"
 group = "model"
@@ -35,6 +35,36 @@ fork = "copy"
 group = "config"
 label = "Scratch folder"
 carry = false
+
+[inbox]
+type = "string"
+default = ""
+requires = "notes"
+doc = "Start in notes' inbox folder of this slug, a new one-off, made at launch."
+fork = "copy"
+label = "Inbox folder"
+carry = false
+
+[profile_dir]
+type = "path"
+default = ""
+condition = "profile-dir"
+doc = "The selected harness's private profile directory."
+fork = "copy"
+group = "config"
+sub = "Roots"
+label = "Harness profile folder"
+
+[usage_state_home]
+type = "path"
+default = ""
+requires = "usage"
+condition = "usage-state-home"
+doc = "The state root for usage's index, readings, marks and stop state."
+fork = "copy"
+group = "config"
+sub = "Roots"
+label = "Usage state root"
 
 [identity]
 type = "string"
@@ -122,6 +152,15 @@ group = "seat"
 label = "Handoff file as first turn"
 carry = false
 
+[handoff_to]
+type = "path"
+default = ""
+doc = "The file the session writes its hand-off to before it stops."
+fork = "drop"
+group = "seat"
+label = "Write hand-off to"
+carry = false
+
 [posture]
 type = "string"
 default = ""
@@ -159,6 +198,58 @@ fork = "copy"
 group = "config"
 sub = "Pass-through"
 label = "Extra harness flags"
+
+[tool_limit]
+type = "enum"
+default = "none"
+values = ["none", "read-only", "listed"]
+requires = "turns"
+doc = "What the session may do: none (no limit), read-only (read and search only), or listed (tool_limit_list). On Claude Code it composes the permission mode dontAsk with the allowed tools the list admits, and turns' tool-list guard refuses every call the list does not admit. Not yet on Codex."
+fork = "copy"
+group = "access"
+sub = "Tool limit"
+label = "Tool limit"
+
+[tool_limit_list]
+type = "list"
+default = []
+repeatable = true
+requires = "turns"
+doc = "With tool_limit listed, what the session may do, each entry one of read, search, edit (inside the session's folder) or command:<words> (a command starting with these words)."
+fork = "copy"
+group = "access"
+sub = "Tool limit"
+label = "Tool list"
+
+[skills]
+type = "list"
+default = []
+repeatable = true
+doc = "The skills the session keeps, by name; every other skill installed is switched off for this launch, a skill installed later too. On Claude Code, bundled keeps its bundled skills, and a plugin's skills stay listed. Claude Code and Codex only. Unset keeps every skill."
+fork = "copy"
+group = "tools"
+sub = "Skills"
+label = "Skills kept"
+
+[run_limit_s]
+type = "int"
+default = 0
+requires = "turns"
+doc = "How many seconds one turn may run before turns refuses further tool calls; 0 means no time limit."
+fork = "copy"
+group = "lifecycle"
+sub = "Run limit"
+label = "Run limit (seconds)"
+
+[run_limit_calls]
+type = "int"
+default = 0
+requires = "turns"
+doc = "How many admitted tool calls one turn may make before turns refuses further tool calls; refused calls do not count, and with run_limit_s 0 this does not bound a child that keeps making refused calls; 0 means no call limit."
+fork = "copy"
+group = "lifecycle"
+sub = "Run limit"
+label = "Run limit (calls)"
 
 [name]
 type = "string"
@@ -208,7 +299,7 @@ default = "off"
 values = ["off", "clear", "compact"]
 requires = ["turns", "cache"]
 condition = "cache-timer"
-doc = "Clear the session once idle after its prompt cache has expired, or compact it shortly before, once per idle stretch, while it is idle and its cache still warm."
+doc = "Clear the session once idle after its prompt cache has expired, or compact it shortly before, once per idle stretch, while it is idle and its cache still warm. Compact needs compaction.enabled."
 fork = "drop"
 group = "lifecycle"
 sub = "Cache"
@@ -218,7 +309,7 @@ label = "Recycle on cache expiry"
 type = "enum"
 default = "off"
 values = ["off", "relaunch"]
-retired_values = { compact = "compact at the context limit is gone; set recycle_at_limit off or relaunch, and recycle_on_expiry = compact to compact before the cache expires" }
+retired_values = { compact = "compact at the context limit is gone; set recycle_at_limit off or relaunch, and recycle_on_expiry = clear to clear the session once its cache expires (compact there needs compaction.enabled)" }
 requires = ["turns", "usage"]
 doc = "Let the session relaunch itself with its handoff once its context passes warn_at; off, the default, leaves it out."
 fork = "drop"
@@ -239,8 +330,8 @@ retired = "the launcher no longer compacts at a context mark; remove limit_at (t
 [stop_at]
 type = "string"
 default = ""
-requires = ["usage", "turns", "slots"]
-doc = "The context mark past which the session may only wrap up (commit, write its handoff, use comms, relaunch itself): a multiple <k>x past warn_at, such as 2.5x; only on a launch that relaunches itself and warns at a mark. Unset, no stop."
+requires = ["usage", "turns"]
+doc = "The context mark past which the session may only wrap up (commit, write its handoff, use comms, relaunch itself): a multiple <k>x past warn_at, such as 2.5x; only on a launch that relaunches itself and warns at a mark. A queued run's stop is the queue's own, whose way out is the queue's next run. Unset, no stop."
 fork = "drop"
 group = "lifecycle"
 sub = "Context"
@@ -269,30 +360,7 @@ sub = "Role"
 label = "Fleet lead"
 
 [subconscious]
-type = "enum"
-default = "off"
-values = ["off", "automatic", "on-demand"]
-requires = ["turns", "memory"]
-doc = "memory's subconscious: a second agent that recalls past sessions and notes for the main agent, at each prompt (automatic) or when the agent asks (on-demand). Each recall spends tokens."
-fork = "drop"
-group = "lifecycle"
-sub = "Memory"
-label = "Subconscious"
+retired = "memory's subconscious is now its child preset; remove subconscious and turn on child.subconscious (--child subconscious, or a child.subconscious table in the preset)"
 
 [subconscious_route]
-type = "enum"
-default = "subagent"
-values = ["subagent", "slot"]
-requires = ["turns", "memory"]
-doc = "How the subconscious runs: a fork inside the session (subagent), or a forked session in a slot you can watch (slot). The slot route needs comms and a comms name for the session. On Codex only slot runs a recall, and that fork does not read the session's prompt cache; with subagent the subconscious is off there. Where no route can run, memory's log and doctor say why."
-fork = "drop"
-group = "lifecycle"
-sub = "Memory"
-label = "Subconscious route"
-
-[subconscious_route.when.slot]
-requires = ["slots", "comms"]
-condition = "slots-here"
-applies_with = "subconscious"
-refused = "the subconscious in a slot needs slots and comms"
-hint = "use --subconscious-route subagent, or launch where tmux slots run"
+retired = "memory's subconscious is now its child preset, which runs as a session in a slot or headless; remove subconscious_route and set route on child.subconscious"

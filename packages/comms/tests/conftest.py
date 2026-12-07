@@ -84,6 +84,17 @@ def write_config(env, text: str) -> Path:
     return path
 
 
+def same_history_lines(text: str, out: str) -> bool:
+    """The MCP text and verb lines agree apart from their different time forms."""
+    def drop(line: str) -> str:
+        fields = line.split("  ", 2)
+        return (f"{fields[0]}  <stamp>  {fields[2]}"
+                if len(fields) == 3 and fields[0].isdigit() else line)
+
+    return [drop(line) for line in text.splitlines()] == [
+        drop(line) for line in out.splitlines()]
+
+
 #: The mark of a test of the token store's POSIX modes (0600 files in 0700 directories).
 POSIX_MODES = pytest.mark.skipif(
     sys.platform == "win32",
@@ -94,6 +105,23 @@ POSIX_MODES = pytest.mark.skipif(
 #: sets only the read-only flag), so a test that also checks other things skips only its
 #: mode-bit assertion there and runs the rest.
 CHECKS_MODE_BITS = sys.platform != "win32"
+
+#: The mark of a test that runs a wrapper's launch or an adapter's watch of its harness.
+#: The Claude and Codex wrappers fork their adapter (`os.fork`) and watch the harness
+#: through a pidfd, so neither launches on Windows.
+LAUNCHES = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows: the wrappers fork their adapter and watch the harness through a "
+           "pidfd (os.fork, pidfd_open, select.poll), which Windows lacks, so no launch "
+           "runs there")
+
+#: The mark of a test that makes a Unix socket of its own (a 0.2 daemon or holder, a
+#: stale socket file). Python has no `AF_UNIX` on Windows, where comms' sockets are
+#: named pipes.
+UNIX_SOCKETS = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows: Python has no AF_UNIX there, and comms' sockets there are named "
+           "pipes, which leave no file")
 
 
 @pytest.fixture
@@ -263,6 +291,19 @@ def only_comms_additions(monkeypatch) -> None:
         return [e for e in found if e.name == "comms"]
 
     monkeypatch.setattr(modules, "extensions", extensions)
+
+
+@pytest.fixture(autouse=True)
+def no_asks_provider(monkeypatch) -> None:
+    """No module answers `moxi.comms.asks` in this test unless it plugs one in.
+
+    The workspace installs every module together, so a module that keeps questions would
+    otherwise gate every message to a person that wants an answer, and teach its line in
+    every context block. A test that wants a provider patches `asks._entries` itself."""
+    from moxi_comms import asks
+
+    monkeypatch.setattr(asks, "_entries", list)
+    monkeypatch.setattr(asks, "_found", [])
 
 
 @pytest.fixture(autouse=True)
@@ -621,6 +662,24 @@ def threads_end():
     join_threads(before)
 
 
+@pytest.fixture(autouse=True)
+def no_daemon_outlives_its_test(env):
+    """No comms daemon still serves the test's own address when the test comes down.
+
+    It is up around every test, inside the `env` roots and outside the rig, as
+    `threads_end` is: a daemon the test started, in this process or a child, has been
+    told to stop by then. One that still holds its address fails the test it belongs to,
+    so a leak shows where it is made, not as a collision in a later test. The address is
+    read before the test, from the roots `env` gives it."""
+    from moxi import ipc
+
+    address = str(daemon_socket())
+    yield
+    assert ipc.sweep(address) != "live", (
+        f"a comms daemon still serves {address} after the test; stop it in the test's "
+        "teardown")
+
+
 @pytest.fixture
 def rig(backend, threads_end):
     clock = FakeClock()
@@ -732,6 +791,38 @@ def no_cold_at(text: str) -> str:
     other bytes compares this; `tests/test_verb_held.py` pins the token itself."""
     head, sep, rest = text.partition("\n")
     return COLD_AT_RE.sub("", head, count=1) + sep + rest
+
+
+#: What `unreadable` holds until the test ends: (path, mode) on POSIX, the locking handle on
+#: Windows.
+_UNREADABLE: list = []
+
+
+def unreadable(path: Path) -> None:
+    """Make the file `path` one this process can't read, until the test ends: mode 0 on
+    POSIX; on Windows, where a mode never refuses its owner a read, a lock over the whole
+    file that another handle holds, so every read through any other handle fails."""
+    if sys.platform != "win32":
+        _UNREADABLE.append((path, path.stat().st_mode))
+        path.chmod(0)
+        return
+    import msvcrt
+
+    fh = open(path, "r+b")  # noqa: SIM115 -- held open until the test ends
+    _UNREADABLE.append(fh)
+    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, max(path.stat().st_size, 1))
+
+
+@pytest.fixture(autouse=True)
+def _readable_again():
+    """Let go of what `unreadable` made unreadable."""
+    yield
+    while _UNREADABLE:
+        held = _UNREADABLE.pop()
+        if isinstance(held, tuple):
+            held[0].chmod(held[1])
+        else:
+            held.close()  # closing the handle drops its lock
 
 
 def write_transcript(session_id: str, age: float | None = 0, *, root: Path | None = None,

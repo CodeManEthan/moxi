@@ -1,25 +1,46 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { dayWord, folderWords, harnessWords, isDay, lifetimeWords, newestDay, sessionName, spanWords,
+import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
+
+import { folderWords, harnessWords, isDay, lifetimeWords, newestDay, sessionName, setHarnessWords, spanWords,
          whenWord } from "../src/words.ts";
 
-// A clock in UTC, so the words are the same in any zone and locale.
-const iso = (at) => new Date(at * 1000).toISOString();
-const UTC = { time: (at) => iso(at).slice(11, 16), seconds: (at) => iso(at).slice(11, 19), day: (at) => iso(at).slice(0, 10) };
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const at = (text) => Date.parse(`${text}Z`) / 1000;
 const TODAY = "2026-11-10";
 
+test("harness names are raw until page data supplies them", () => {
+  assert.equal(harnessWords("claude"), "claude");
+  setHarnessWords({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode" });
+});
+
 test("a day against today, each side of it", () => {
-  assert.equal(dayWord("2026-11-10", TODAY), "today");
-  assert.equal(dayWord("2026-11-09", TODAY), "yesterday");
-  assert.equal(dayWord("2026-11-11", TODAY), "tomorrow");
-  assert.equal(dayWord("2026-11-04", TODAY), "Wed");
-  assert.equal(dayWord("2026-11-16", TODAY), "Mon");
-  assert.equal(dayWord("2026-11-03", TODAY), "Nov 3");
-  assert.equal(dayWord("2026-12-01", TODAY), "Dec 1");
-  assert.equal(dayWord("2026-01-01", "2026-12-31"), "Jan 1");
-  assert.equal(dayWord("2026-12-31", "2027-01-01"), "yesterday");
+  const noon = (day) => at(`${day}T12:00:00`);
+  assert.equal(whenWord(noon("2026-11-10"), TODAY, UTC), "12:00");
+  assert.equal(whenWord(noon("2026-11-09"), TODAY, UTC), "yesterday 12:00");
+  assert.equal(whenWord(noon("2026-11-11"), TODAY, UTC), "tomorrow 12:00");
+  assert.equal(whenWord(noon("2026-11-04"), TODAY, UTC), "Wed 12:00");
+  assert.equal(whenWord(noon("2026-11-16"), TODAY, UTC), "Mon 12:00");
+  assert.equal(whenWord(noon("2026-11-03"), TODAY, UTC), "Nov 3 12:00");
+  assert.equal(whenWord(noon("2026-12-01"), TODAY, UTC), "Dec 1 12:00");
+  assert.equal(whenWord(noon("2026-12-31"), "2027-01-01", UTC), "yesterday 12:00");
+  assert.equal(whenWord(noon("2025-11-03"), TODAY, UTC), "2025-11-03 12:00");
+});
+
+test("today is the server's date in a zone where noon UTC is already the next day", () => {
+  // At UTC+14, 2026-11-10T12:00Z is Nov 11; the words still count from Nov 10 there.
+  const line = timesFor({ zone: "Pacific/Kiritimati", clock: "24-hour" });
+  assert.equal(whenWord(at("2026-11-09T22:00:00"), TODAY, line), "12:00");
+  assert.equal(whenWord(at("2026-11-10T12:00:00"), TODAY, line), "tomorrow 02:00");
+  assert.equal(whenWord(at("2026-11-09T08:00:00"), TODAY, line), "yesterday 22:00");
+});
+
+test("a time follows a shown zone and clock opposite to the process", () => {
+  const kolkata = timesFor({ zone: "Asia/Kolkata", clock: "12-hour" });
+  const text = whenWord(Date.parse("2026-11-10T14:03:09Z") / 1000, TODAY, kolkata, { exact: true });
+  assert.equal(text, "7:33:09 PM");
+  noRawTimes(text, "12-hour");
 });
 
 test("a time each side of midnight", () => {
@@ -92,11 +113,40 @@ test("a session's name: typed, folder and start, and each null part", () => {
 });
 
 test("harness words and a folder under home", () => {
+  setHarnessWords({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode",
+                    grok: "Grok Build", copilot: "Copilot CLI" });
   assert.equal(harnessWords("claude"), "Claude Code");
+  assert.equal(harnessWords("codex"), "Codex");
   assert.equal(harnessWords("opencode"), "OpenCode");
+  assert.equal(harnessWords("grok"), "Grok Build");
+  assert.equal(harnessWords("copilot"), "Copilot CLI");
+  assert.equal(harnessWords("unlisted"), "unlisted");
   assert.equal(harnessWords("toString"), "toString");
   assert.equal(folderWords("/home/alice/code/proj-a", "/home/alice"), "~/code/proj-a");
   assert.equal(folderWords("/home/alice", "/home/alice/"), "~");
   assert.equal(folderWords("/home/alicex/proj-a", "/home/alice"), "/home/alicex/proj-a");
   assert.equal(folderWords("/srv/proj-a", null), "/srv/proj-a");
+});
+
+test("a Windows folder is drawn with forward slashes and its home matched without case", () => {
+  assert.equal(folderWords("C:\\Users\\Alice\\code\\proj-a", "C:\\Users\\Alice"), "~/code/proj-a");
+  assert.equal(folderWords("c:\\users\\alice\\code", "C:\\Users\\Alice\\"), "~/code");
+  assert.equal(folderWords("C:\\Users\\Alice", "c:/users/alice"), "~");
+  assert.equal(folderWords("C:\\Users\\Alicex\\proj-a", "C:\\Users\\Alice"), "C:/Users/Alicex/proj-a");
+  assert.equal(folderWords("D:\\work\\proj-a", "C:\\Users\\Alice"), "D:/work/proj-a");
+  assert.equal(folderWords("C:/mixed\\seps/proj-a", null), "C:/mixed/seps/proj-a");
+  assert.equal(folderWords("\\\\server\\share\\proj-a", "C:\\Users\\Alice"), "//server/share/proj-a");
+  assert.equal(folderWords("\\\\Server\\Home\\alice\\x", "\\\\server\\home\\alice"), "~/x");
+});
+
+test("a POSIX folder keeps its case and any backslash in its name", () => {
+  assert.equal(folderWords("/home/Alice/proj", "/home/alice"), "/home/Alice/proj");
+  assert.equal(folderWords("/home/alice/a\\b", "/home/alice"), "~/a\\b");
+  assert.equal(folderWords("/home/alice/x", "C:\\Users\\alice"), "/home/alice/x");
+});
+
+test("a typed name's where is a Windows folder's last segment", () => {
+  const named = sessionName({ harness: "claude", name: "fix", folder: "C:\\work\\proj-a\\", started: null },
+                            TODAY, UTC);
+  assert.equal(named.where, "proj-a");
 });

@@ -1,0 +1,51 @@
+# Changelog
+
+## Unreleased
+
+The first version.
+
+- The module: the record of your machines, the `machines` table of machines' config file
+  (`moxi config machines path`), with its schema.
+- The record's loader: each `[machines.<name>]` table holds `os`, `reach` (`ssh` or
+  `none`), `host`, `ssh`, `connect_timeout_s`, `moxi`, `shell`, `path_form` (Windows
+  only) and `roles`, with their defaults filled in. `moxi config machines check`, and
+  every write, refuses a bad value naming its key and the fix: a name outside the core's
+  portable-name rule or past 64 characters, two names equal ignoring case, an unknown
+  key, an ssh key on a machine with `reach = "none"`, and each bad value.
+- `moxi_machines.api`, interface 1: `Machine`, `machines()`, `machine(name)` (ignoring
+  case), `ssh_argv(machine, command, options=())`, `unreached(machine, stderr=, error=)`,
+  `client_found(machine)`, `check(machine)` and `RecordError`.
+- `moxi machines list [--role ROLE]`, `show NAME`, `add NAME`, `set NAME` and `remove
+  NAME`, each with `--json`. The writes go through `moxi.config`, one history line each.
+  `add` asks a machine reached by ssh for its system and shell unless `--no-check`, and
+  without `--os` refuses one that doesn't answer; `set --reach none` drops the ssh keys.
+- `moxi machines check [NAME]...`: asks each machine reached by ssh, at most 8 at once,
+  for its shell, its system and Moxi there, in sessions with `BatchMode=yes` ended at
+  `connect_timeout_s` plus 15 s. It fails a machine that doesn't answer or answers with
+  another system or shell than the record's, gives a fix of its own for no ssh client,
+  a refused key and a host key never accepted, and writes nothing.
+- The start line: with turns installed and `machines` on its `start.order`, every
+  session's start reads one paragraph (this machine's system, which checks go to a test
+  machine over ssh, that only a step needing the person is "user required", and that a
+  check waits for a machine only when it doesn't answer), then one line per machine, at
+  most 12. It reads the record and asks no machine; with none recorded it adds nothing.
+  `moxi machines list --start-line` prints the same text, for a worker's brief; the api
+  gains `start_line()`.
+- `SETUP`: the first install of machines in a home adds `machines` to a turns
+  `start.order` you set (after `memory`, or at the end), once, printing one line; later
+  installs and upgrades leave the list alone. A marker in machines' state directory (the
+  `start-list` store) says the step has run. With turns' config not reading, the list is
+  left alone and the next install tries again.
+- `moxi doctor machines`: a `record` row naming the machines, an `ssh client` row warning
+  for a machine whose ssh client isn't found here, and a `start line` row warning, with
+  `moxi config set turns start.order --add machines`, when turns is installed and
+  machines isn't on its start list. No row reaches a machine.
+- The watch: a five-minute timer, `moxi-machines-watch`, behind `watch.enabled` (off by
+  default), asks every machine reached by ssh that holds a role of `watch.roles`
+  (default `["test"]`) whether it answers. After `watch.notice_after_failures` passes in
+  a row (default 2, 1 to 20) it tells comms' queue owner once per drop, with the check's
+  own reason and fix, and once more when the machine answers again. It keeps
+  `STATE/machines/watch.json` (the `watch` store, rebuildable) and tells under the
+  reserved send-only name `machines`. `moxi machines watch [--dry-run] [--json]` runs
+  one pass by hand. comms is a new optional extra (`comms`, moxi-comms 0.3.2 or newer);
+  without it the watch keeps its record and prints what it would tell.

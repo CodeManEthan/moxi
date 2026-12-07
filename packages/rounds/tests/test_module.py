@@ -6,17 +6,19 @@ import tomllib
 from pathlib import Path
 
 import pytest
-from moxi import cli, modules
+from moxi import cli, config, modules
+from moxi.units import switch_problem
 
 import moxi_rounds.api
-from moxi_rounds import module, paths, sweeping
+from moxi_rounds import ci_times, module, notices, paths, sweeping, trial
 
 
 def test_the_module_loads_at_interface_one_with_its_read_api():
-    found = modules.load("rounds", interface=1)
-    assert found.state == modules.PRESENT, found.reason
-    assert found.api is moxi_rounds.api
-    assert modules.load("rounds", interface=2).state != modules.PRESENT
+    for iface in (1, 2):
+        found = modules.load("rounds", interface=iface)
+        assert found.state == modules.PRESENT, found.reason
+        assert found.api is moxi_rounds.api
+    assert modules.load("rounds", interface=3).state != modules.PRESENT
 
 
 def test_the_announcement_names_the_command_the_settings_and_their_check():
@@ -27,16 +29,20 @@ def test_the_announcement_names_the_command_the_settings_and_their_check():
     assert found.summary and "\n" not in found.summary
 
 
-def test_the_optional_modules_are_ui_notes_turns_comms_repo_and_the_connectors_three():
+def test_the_optional_modules_are_ui_notes_turns_comms_repo_machines_and_the_connectors():
     found = modules.load("rounds")
-    assert sorted(dict(found.optional)) == ["comms", "connector", "notes", "repo",
-                                            "secrets", "sessions", "turns", "ui"]
+    assert sorted(dict(found.optional)) == ["comms", "connector", "launcher", "machines",
+                                            "notes", "repo", "secrets", "sessions", "turns",
+                                            "ui"]
+    assert "--lane is refused" in dict(found.optional)["machines"]
     assert dict(found.optional)["ui"] == (
         "The rounds page in the browser UI shell: every open round as a line of its "
         "steps.")
+    assert "request-id stamp" in dict(found.optional)["launcher"]
     assert dict(found.optional)["notes"] == (
         "Gives the default notes folder of a project that names none, for a relative "
-        "rounds folder.")
+        "rounds folder, and the notes root the chat's open_questions gives a question's "
+        "file references from, so read_note opens them.")
     assert dict(found.optional)["turns"] == (
         "Runs the leftover sweep at a session's start, when sweep.at_start is on, and the "
         "watched-paths guard, when watched_paths_guard.enabled is on.")
@@ -50,9 +56,13 @@ def test_the_announcement_declares_no_variable_of_its_own():
     assert dict(found.internal_env) == {} and dict(found.session_env) == {}
 
 
-def test_the_stores_are_the_index_which_can_be_rebuilt_and_the_sweeps_log():
+def test_the_stores_are_ci_times_the_index_the_sweeps_log_the_notice_log_and_the_trials():
     found = modules.load("rounds")
-    assert set(found.stores) == {"index", "sweeps"}
+    assert set(found.stores) == {"ci_times", "index", "sweeps", "notices", "trials"}
+    times = found.stores["ci_times"]
+    assert (times["root"], times["path"], times["kind"]) == ("cache", ci_times.CACHE_DIR,
+                                                             "dir")
+    assert times["rebuildable"] is True and times["lazy"] is True
     index = found.stores["index"]
     assert (index["root"], index["path"], index["kind"]) == ("data", "index.db", "sqlite")
     assert index["rebuildable"] is True and index["lazy"] is True
@@ -62,6 +72,32 @@ def test_the_stores_are_the_index_which_can_be_rebuilt_and_the_sweeps_log():
                                                                 "jsonl")
     assert sweeps["rebuildable"] is False and sweeps["retention"] != "keep"
     assert sweeps["path"] == sweeping.LOG_FILE
+    stalled = found.stores["notices"]
+    assert (stalled["root"], stalled["path"], stalled["kind"]) == (
+        "state", notices.RECORD, "jsonl")
+    assert stalled["rebuildable"] is False and stalled["retention"] == "keep"
+    trials = found.stores["trials"]
+    assert (trials["root"], trials["path"], trials["kind"]) == ("cache", "trial.jsonl",
+                                                                "jsonl")
+    assert trials["rebuildable"] is True and trials["retention"] != "keep"
+    assert trials["path"] == trial.TRIAL_FILE
+
+
+def test_the_notice_timer_runs_every_fifteen_minutes_behind_its_shipped_switch():
+    found = modules.load("rounds")
+    assert found.timers["notices"] == {
+        "command": "moxi-rounds-notices", "args": (), "every": "15m",
+        "switch": "notices.timer",
+        "doc": "retry queue notices and tell the owner about stalled rounds"}
+
+
+def test_every_timer_switch_passes_the_core_switch_check():
+    # A switch the core refuses reads off and fails doctor, so each one is held here.
+    found = modules.load("rounds")
+    schema = config.schema_for(found)
+    assert found.timers
+    for name, timer in found.timers.items():
+        assert switch_problem(schema, timer["switch"]) is None, name
 
 
 def test_the_package_declares_psutil_itself():

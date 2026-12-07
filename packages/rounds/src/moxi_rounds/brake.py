@@ -176,13 +176,13 @@ def asked(state: states.State, *, name: str = "ROUND") -> Asked | None:
     if (stands.word != versions.NONE and since is not None
             and versions.text_unchanged_since(state, since)):
         return Asked(RECHECK, stands,
-                     f"v{since} was sent back and the design's text was not changed "
+                     f"v{since} was sent back and the design's text was not changed "  # noqa: MX7 -- since is a version
                      "since: a re-check reads what changed", tier=tier, since=since,
                      # Freezing the same text again would only ask this again.
                      instead=(f"change {versions.DESIGN_FILE} to answer what the "
                               "pass found", fold))
     return Asked(RECHECK, stands,
-                 f"the design changed since v{since}, the last version a pass read",
+                 f"the design changed since v{since}, the last version a pass read",  # noqa: MX7 -- since is a version
                  tier=tier, version=current.n, since=since)
 
 
@@ -330,8 +330,8 @@ def decide(name: str, thread: str, decision: str, *, record: str | None, by: str
                  if versions.lead_decided(view.state) else "")
         have = ("no verdict of the design is recorded"
                 if not versions.design_verdicts(view.state) else
-                f"none has{since}" if not run else
-                f"one has{since}, for v{run[0].design}")
+                f"none has{since}" if not run else  # noqa: MX7 -- since is words
+                f"one has{since}, for v{run[0].design}")  # noqa: MX7 -- since is words
         return Unmet(f"a thread is decided only after {SENT_BACK_IN_A_ROW} verdicts in "
                      "a row each sent the design back, counted from the lead's last "
                      "decision and only where the verdict gave the design its "

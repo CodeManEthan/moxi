@@ -1,7 +1,16 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## Unreleased
 
+- Status-line detection takes Claude Code's home-variable name from the core harness
+  table when it sanitizes the test script's environment. The sandboxed environment is
+  unchanged.
+
+
+- `moxi statusline status` shows when the saved line was kept in the core's time
+  settings, `time.zone` and `time.clock` (`2026-11-08 7:12 PM`), not as the stored UTC
+  stamp. `--json` and the stored file keep the stamp. Needs `moxi>=0.1.13`.
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - The `effort` field falls back to the `CLAUDE_EFFORT` environment variable, trimmed,
   when Claude Code's input names no effort or a blank one. The input still wins when it
   names one.
@@ -28,6 +37,28 @@ The first version.
   with marked test input, in a throwaway folder and home, to see which pieces it shows;
   then offer to switch to Moxi's line set up to show the same, or to keep yours and print
   the commands that add Moxi's pieces to it, each with its measured cost.
+- The test run and `pieces`' measurements run a command as Claude Code runs a status
+  line: `sh -c` on Linux and macOS; on Windows Git Bash (the file
+  `CLAUDE_CODE_GIT_BASH_PATH` names when it exists and is named `bash.exe`, `sh.exe`,
+  `bash` or `sh`, else Git for Windows' `bin\bash.exe` found from `git` on `PATH`), else
+  `powershell.exe -NoProfile -NonInteractive -Command`, flags Claude Code's docs don't
+  name. Under PowerShell `pieces` measures nothing and says its commands need Git Bash.
+  The test run ends what the line left running once it exits on every system, through
+  the core's `run(..., end_tree=True)`.
+- The test run puts your own home in for a `~` or `$HOME` in the command quoted by the
+  shell's rules where it sits (bare, in double quotes or in single quotes), so a home with
+  a space or a quote in its name stays one word. Under PowerShell, whose own `$HOME` is
+  your home, a `~` becomes `$HOME`.
+- Moxi's line is written for the shell Claude Code runs it with: on Windows, under Git
+  Bash with forward slashes and bash's quoting, since bash drops the backslashes of a bare
+  Windows path and the line didn't run; under PowerShell as `& '<path>'`. The form written
+  before still counts as Moxi's line, so the next switch rewrites it. `pieces`' commands
+  use the Git Bash form. The doctor's `command` row warns when the line's form is for the
+  other shell, as after Git for Windows is installed or removed, which breaks the line
+  with no sign.
+- On Windows the test run moves only `HOME`: `USERPROFILE`, `APPDATA` and `LOCALAPPDATA`
+  stay your own, so a script that finds its home through them writes into your real
+  profile during the run. The README and the module doc say so.
 - `moxi statusline status [--json]`.
 - `moxi statusline pieces` prints those commands, cache's timer first, with each one's
   measured time.

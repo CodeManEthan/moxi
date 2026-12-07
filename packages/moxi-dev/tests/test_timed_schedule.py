@@ -8,7 +8,6 @@ user's own manager, units or cache.
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import re
@@ -20,7 +19,11 @@ from pathlib import Path
 import pytest
 
 from moxi_dev import schedule, tick, timed
+from moxi_dev.testing import need_symlinks
 from test_check import git
+
+#: The timer is Linux only (`moxi_dev.schedule`), and its run lock is held with flock.
+fcntl = pytest.importorskip("fcntl", reason="Windows has no flock; the timer is Linux only")
 
 FAKE = f"""#!{sys.executable}
 import json, os, sys
@@ -91,6 +94,7 @@ def fakes(tmp_path):
     script = bin_dir / "fake"
     script.write_text(FAKE)
     script.chmod(0o755)
+    need_symlinks()
     for name in PROGRAMS:
         (bin_dir / name).symlink_to(script)
     (bin_dir / "git").symlink_to(shutil.which("git"))
@@ -208,7 +212,8 @@ def test_schedule_on_a_clone_makes_the_worktree_and_writes_the_timer_and_service
     assert argv[3:] == [python, str(where / "tick.py"), "host-a", "3.12.99"]
     assert (where / "tick.py").read_bytes() == Path(tick.__file__).read_bytes()
     sync = [row for row in fakes.calls("uv") if row["args"][:1] == ["sync"]]
-    assert [(row["args"], row["cwd"]) for row in sync] == [(["sync", "--locked"], str(tree))]
+    assert [(row["args"], row["cwd"]) for row in sync] == [
+        (["sync", "--locked", "--python", python], str(tree))]
     verified = [row["args"][-1] for row in fakes.calls("systemd-analyze")]
     assert sorted(verified) == sorted(str(units_dir(env) / name)
                                       for name in (schedule.TIMER, schedule.SERVICE))
@@ -410,6 +415,74 @@ def test_a_failed_verify_on_schedule_again_puts_the_units_back(clone, env, fakes
     assert fakes.calls("systemctl") == []
 
 
+def write_machines(text: str) -> None:
+    """Write `text` as the machines record of this test's Moxi home."""
+    from moxi import paths
+
+    path = paths.Layout("machines").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+RECORD = ('[machines.host-b]\nreach = "none"\nos = "windows"\n'
+          '[machines.box-c]\nhost = "box-c"\nos = "linux"\n')
+
+
+@pytest.mark.parametrize("name", ["host-b", "HOST-B", "box-c"])
+def test_take_naming_a_recorded_machine_is_accepted_whatever_its_reach(
+        clone, env, fakes, tmp_path, name):
+    write_machines(RECORD)
+    results = tmp_path / "results"
+    results.mkdir()
+    assert do_schedule(clone, env, "--take", f"{name}={results}") == 0
+
+
+def test_take_naming_a_machine_the_record_lacks_exits_2_and_writes_nothing(
+        clone, env, fakes, tmp_path, capsys):
+    write_machines(RECORD)
+    results = tmp_path / "results"
+    results.mkdir()
+    assert do_schedule(clone, env, "--take", f"host-x={results}") == 2
+    assert capsys.readouterr().err.strip() == (
+        "moxi-dev timed schedule: --take host-x: the machines record has no machine "
+        "host-x (its machines: host-b, box-c); fix: moxi machines add host-x --reach none "
+        "--os <its system>, or take one of those")
+    assert unit_files(env) == [] and not run_dir(clone, env).exists()
+    assert fakes.calls("uv") == []
+
+
+def test_take_with_the_record_unreadable_exits_2_with_its_reason(
+        clone, env, fakes, tmp_path, capsys):
+    write_machines('[machines.host-b]\nos = "plan9"\n')
+    results = tmp_path / "results"
+    results.mkdir()
+    assert do_schedule(clone, env, "--take", f"host-b={results}") == 2
+    assert "--take: the machines record can't be read: " in capsys.readouterr().err
+    assert unit_files(env) == []
+
+
+@pytest.mark.parametrize("absent", ["empty record", "machines not installed"])
+def test_take_checks_no_name_with_machines_absent_or_the_record_empty(
+        clone, env, fakes, tmp_path, monkeypatch, absent):
+    from moxi import modules
+
+    if absent == "empty record":
+        write_machines("")
+    else:
+        write_machines(RECORD)
+        real = modules.load
+        monkeypatch.setattr(modules, "load", lambda name, **kw: (
+            real("no-such-module", **kw) if name == "machines" else real(name, **kw)))
+    results = tmp_path / "results"
+    results.mkdir()
+    assert do_schedule(clone, env, "--take", f"host-x={results}") == 0
+
+
+def test_machine_is_not_checked_against_the_record(clone, env, fakes):
+    write_machines(RECORD)
+    assert do_schedule(clone, env, machine="here-box") == 0
+
+
 @pytest.mark.parametrize("held, says", [("Linger=no\n", True), ("Linger=yes\n", False)])
 def test_linger_off_prints_its_line_and_goes_on(clone, env, fakes, capsys, held, says):
     fakes.answer("loginctl", {"stdout": held})
@@ -418,20 +491,16 @@ def test_linger_off_prints_its_line_and_goes_on(clone, env, fakes, capsys, held,
     assert fakes.calls("loginctl")[0]["args"] == ["show-user", "tester", "--property=Linger"]
 
 
-@pytest.mark.parametrize("system, says", [
-    ("darwin", "on macOS run `moxi-dev timed` by hand"),
-    ("win32", "a Windows machine's scheduled run"),
-])
 @pytest.mark.parametrize("verb", ["schedule", "unschedule"])
-def test_macos_and_windows_refuse(clone, env, fakes, monkeypatch, capsys, system, says, verb):
-    monkeypatch.setattr(schedule, "_system", lambda: system)
+def test_macos_refuses(clone, env, fakes, monkeypatch, capsys, verb):
+    monkeypatch.setattr(schedule, "_system", lambda: "darwin")
     if verb == "schedule":
         code = do_schedule(clone, env)
     else:
         code = schedule.unschedule_main([], env=env, start=clone)
     assert code == 2
     err = capsys.readouterr().err
-    assert "the timer is Linux only" in err and says in err
+    assert "on macOS run `moxi-dev timed` by hand" in err
     assert fakes.calls() == [] and unit_files(env) == []
 
 
@@ -592,3 +661,652 @@ def test_unschedule_leaves_units_another_source_wrote(clone, synced, env, tmp_pa
     assert schedule.unschedule_main([], env=env, start=clone) == 0
     assert "nothing is scheduled from" in capsys.readouterr().out
     assert unit_files(env) == [schedule.SERVICE, schedule.TIMER]
+
+
+# --- schedule and unschedule on Windows -------------------------------------------------
+
+from types import SimpleNamespace
+
+CORE_WIN_PY = Path(__file__).resolve().parents[2] / "moxi" / "src" / "moxi" / "_win.py"
+TASK = "\\moxi-dev-timed-S-1-5-21-9"
+
+
+class FakeTasks:
+    def __init__(self):
+        self.registered = []
+        self.removed = []
+        self.earlier_mark = None
+        self.error = None
+        self.remove_result = True
+
+    def register(self, key, command, *, at, mark, cwd, limit_minutes):
+        self.registered.append({"key": key, "command": list(command), "at": list(at),
+                                "mark": mark, "cwd": cwd,
+                                "limit_minutes": limit_minutes})
+        if self.error is not None:
+            raise self.error
+        return SimpleNamespace(task=TASK, earlier_mark=self.earlier_mark)
+
+    def remove(self, key, *, mark):
+        self.removed.append({"key": key, "mark": mark})
+        return self.remove_result
+
+
+@pytest.fixture
+def windows(monkeypatch, tmp_path, fakes, env):
+    tasks = FakeTasks()
+    local = tmp_path / "LocalAppData"
+    local.mkdir()
+    (fakes.bin_dir / "pythonw.exe").write_text("")
+    monkeypatch.setattr(schedule, "_system", lambda: "win32")
+    monkeypatch.setattr(schedule, "_local_app_data", lambda: local)
+    monkeypatch.setattr(schedule, "register_task", tasks.register)
+    monkeypatch.setattr(schedule, "remove_task", tasks.remove)
+    monkeypatch.setattr(schedule, "read_winlogon", lambda: ("1", "tester"))
+    win_env = {**env, "USERNAME": "tester"}
+    return tasks, local, win_env
+
+
+def no_schtasks(fakes):
+    return all(row["prog"] != "schtasks" and "schtasks" not in row["args"]
+               for row in fakes.calls())
+
+
+def test_windows_schedule_registers_one_task_and_writes_the_tick_files(
+        clone, windows, fakes, capsys):
+    tasks, local, env = windows
+    assert do_schedule(clone, env) == 0
+    out = capsys.readouterr().out
+    where = run_dir(clone, env)
+    assert where.parent == local / "moxi-dev" / "timed"
+    pythonw = str(fakes.bin_dir / "pythonw.exe")
+    assert tasks.registered == [{
+        "key": "moxi-dev-timed",
+        "command": [pythonw, "-I", str(where / "tick.py")],
+        "at": [(8, 0), (9, 0), (10, 0), (11, 0)],
+        "mark": f"moxi-dev timed: {where}", "cwd": str(where), "limit_minutes": 40}]
+    assert (where / "tick.py").read_bytes() == Path(tick.__file__).read_bytes()
+    assert (where / "tick_win.py").read_bytes() == CORE_WIN_PY.read_bytes()
+    assert tick.read_settings(where).machine == "host-a"
+    sync = [row for row in fakes.calls("uv") if row["args"][:1] == ["sync"]]
+    assert [(row["args"], row["cwd"]) for row in sync] == [
+        (["sync", "--locked", "--link-mode", "copy", "--python",
+          str(fakes.bin_dir / "python3.12")], str(where / "tree"))]
+    assert f"schtasks /run /tn {TASK}" in out
+    assert str(where / "tick.log") in out
+    assert f"schtasks /query /tn {TASK} /v /fo list" in out
+    assert schedule.SIGNIN_LINE not in out
+    assert no_schtasks(fakes)
+
+
+def test_windows_schedule_without_pythonw_exits_2_before_any_registration(
+        clone, windows, fakes, capsys):
+    tasks, local, env = windows
+    (fakes.bin_dir / "pythonw.exe").unlink()
+    assert do_schedule(clone, env) == 2
+    assert "pythonw.exe is missing" in capsys.readouterr().err
+    assert tasks.registered == [] and not run_dir(clone, env).exists()
+
+
+def test_windows_schedule_says_the_signin_line_unless_signed_in_automatically(
+        clone, windows, monkeypatch, capsys):
+    tasks, local, env = windows
+    monkeypatch.setattr(schedule, "read_winlogon", lambda: ("0", None))
+    assert do_schedule(clone, env) == 0
+    assert schedule.SIGNIN_LINE in capsys.readouterr().out
+
+
+def test_windows_schedule_says_when_it_took_the_task_over(clone, windows, capsys):
+    tasks, local, env = windows
+    other = local / "moxi-dev" / "timed" / "0123456789ab"
+    tasks.earlier_mark = f"moxi-dev timed: {other}"
+    assert do_schedule(clone, env) == 0
+    assert f"the task ran from {other}" in capsys.readouterr().out
+
+
+def test_windows_schedule_puts_back_a_run_dir_it_made_when_registration_raises(
+        clone, windows, capsys):
+    tasks, local, env = windows
+    tasks.error = OSError("schtasks: access refused")
+    assert do_schedule(clone, env) == 2
+    assert "schtasks: access refused" in capsys.readouterr().err
+    where = run_dir(clone, env)
+    assert not where.exists() and not (where / "tick.py").exists()
+
+
+def test_windows_schedule_with_stamp_stamps_at_ticks_only(clone, windows, capsys):
+    tasks, local, env = windows
+    assert do_schedule(clone, env, "--stamp") == 0
+    out = capsys.readouterr().out
+    assert schedule.STAMP_TICKS_LINE in out
+    assert tick.read_settings(run_dir(clone, env)).writes_stamp
+
+
+def test_windows_unschedule_removes_the_task_by_its_mark_and_the_run_dir(
+        clone, windows, fakes, capsys):
+    tasks, local, env = windows
+    assert do_schedule(clone, env) == 0
+    where = run_dir(clone, env)
+    capsys.readouterr()
+    fakes.clear()
+    assert schedule.unschedule_main([], env=env, start=clone) == 0
+    assert tasks.removed == [{"key": "moxi-dev-timed",
+                              "mark": f"moxi-dev timed: {where}"}]
+    assert not where.exists()
+    assert no_schtasks(fakes)
+
+
+def test_windows_unschedule_keeps_another_owners_task(clone, windows, capsys):
+    tasks, local, env = windows
+    assert do_schedule(clone, env) == 0
+    where = run_dir(clone, env)
+    tasks.remove_result = False
+    capsys.readouterr()
+    assert schedule.unschedule_main([], env=env, start=clone) == 0
+    out = capsys.readouterr().out
+    assert tasks.removed[0]["mark"] == f"moxi-dev timed: {where}"
+    assert "the task is another source's and stays" in out
+    assert not where.exists()
+
+
+def test_windows_unschedule_with_the_run_lock_held_exits_2(clone, windows, capsys):
+    tasks, local, env = windows
+    assert do_schedule(clone, env) == 0
+    fd = hold_run_lock(clone, env, has_git=True)
+    try:
+        assert schedule.unschedule_main([], env=env, start=clone) == 2
+    finally:
+        os.close(fd)
+    assert "a timed run is measuring here" in capsys.readouterr().err
+    assert tasks.removed == [] and run_dir(clone, env).exists()
+
+
+class FakeMsvcrt:
+    """`msvcrt`'s byte-range lock, standing in: records lock and unlock calls on byte 0."""
+
+    LK_NBLCK, LK_UNLCK = 2, 0
+
+    def __init__(self, events):
+        self.events = events
+        self.fds = set()
+
+    def locking(self, fd, mode, nbytes):
+        offset = os.lseek(fd, 0, os.SEEK_CUR)
+        kind = "lock" if mode == self.LK_NBLCK else "unlock"
+        self.events.append((kind, nbytes, offset))
+        if mode == self.LK_NBLCK:
+            self.fds.add(fd)
+
+
+def test_windows_unschedule_on_a_synced_source_releases_the_lock_before_removing_the_run_dir(
+        synced, windows, fakes, tmp_path, monkeypatch, capsys):
+    tasks, local, env = windows
+    assert do_schedule(synced, env, "--record-dir", str(tmp_path / "results")) == 0
+    where = run_dir(synced, env)
+    events = []
+    fake = FakeMsvcrt(events)
+    monkeypatch.setattr(timed, "fcntl", None)
+    monkeypatch.setattr(timed, "msvcrt", fake)
+    real_close = os.close
+    real_rmtree = shutil.rmtree
+
+    def close_spy(fd):
+        if fd in fake.fds:
+            fake.fds.remove(fd)
+            events.append(("close",))
+        real_close(fd)
+
+    def rmtree_spy(path, *args, **kw):
+        if Path(path) == where:
+            events.append(("rmtree",))
+        return real_rmtree(path, *args, **kw)
+
+    monkeypatch.setattr(schedule.os, "close", close_spy)
+    monkeypatch.setattr(schedule.shutil, "rmtree", rmtree_spy)
+    capsys.readouterr()
+    fakes.clear()
+    assert schedule.unschedule_main([], env=env, start=synced) == 0
+    assert events == [("lock", 1, 0), ("unlock", 1, 0), ("close",), ("rmtree",)]
+    assert tasks.removed == [{"key": "moxi-dev-timed",
+                              "mark": f"moxi-dev timed: {where}"}]
+    assert not where.exists()
+    assert (synced / "a.txt").exists()
+    assert f"removed the task and {where}" in capsys.readouterr().out
+    assert no_schtasks(fakes)
+
+
+def test_windows_schedule_again_unlocks_the_msvcrt_byte_before_closing_the_lock(
+        clone, windows, monkeypatch):
+    tasks, local, env = windows
+    assert do_schedule(clone, env) == 0
+    events = []
+    fake = FakeMsvcrt(events)
+    monkeypatch.setattr(timed, "fcntl", None)
+    monkeypatch.setattr(timed, "msvcrt", fake)
+    real_close = os.close
+
+    def close_spy(fd):
+        if fd in fake.fds:
+            fake.fds.remove(fd)
+            events.append(("close",))
+        real_close(fd)
+
+    monkeypatch.setattr(schedule.os, "close", close_spy)
+    assert do_schedule(clone, env, "--slack", "2") == 0
+    assert events == [("lock", 1, 0), ("unlock", 1, 0), ("close",)]
+
+
+# --- the core call's refusals, and no pytest in a real run --------------------------------
+
+def _refusals():
+    from moxi.units._fence import SupervisorRefused
+    return [OSError("schtasks: access refused"),
+            NotImplementedError("Task Scheduler is Windows only"),
+            SupervisorRefused("a real supervisor call under pytest")]
+
+
+@pytest.mark.parametrize("error", _refusals(), ids=lambda exc: type(exc).__name__)
+def test_windows_core_call_refusals_exit_2_with_their_text(clone, windows, capsys,
+                                                            monkeypatch, error):
+    tasks, local, env = windows
+    tasks.error = error
+    assert do_schedule(clone, env) == 2
+    assert str(error) in capsys.readouterr().err
+    where = run_dir(clone, env)
+    assert not where.exists() and not (where / "tick.py").exists()
+    assert str(where) not in git(clone, "worktree", "list")
+
+    def refuse(key, *, mark):
+        raise error
+
+    monkeypatch.setattr(schedule, "remove_task", refuse)
+    assert schedule.unschedule_main([], env=env, start=clone) == 2
+    assert str(error) in capsys.readouterr().err
+
+
+def test_windows_core_call_value_error_still_raises_after_the_clean_up(clone, windows):
+    tasks, local, env = windows
+    tasks.error = ValueError("a bad trigger")
+    with pytest.raises(ValueError, match="a bad trigger"):
+        do_schedule(clone, env)
+    assert not run_dir(clone, env).exists()
+
+
+DRIVER = """
+import json, sys
+from pathlib import Path
+from types import SimpleNamespace
+import moxi.paths
+from moxi.units import _fence
+from moxi_dev import schedule
+bin_dir, local, clone, out, env = sys.argv[1:4] + [sys.argv[4], json.loads(sys.argv[5])]
+seen = []
+
+def at_call(verb):
+    real = moxi.paths.running_under_pytest
+    moxi.paths.running_under_pytest = lambda *a, **k: None
+    try:
+        seen.append({"verb": verb, "pytest": "pytest" in sys.modules,
+                     "fenced": _fence.under_pytest()})
+    finally:
+        moxi.paths.running_under_pytest = real
+
+def register(key, command, **kw):
+    at_call("register")
+    return SimpleNamespace(task="\\\\moxi-dev-timed-S-1", earlier_mark=None)
+
+def remove(key, *, mark):
+    at_call("remove")
+    return True
+
+schedule._system = lambda: "win32"
+schedule._local_app_data = lambda: Path(local)
+schedule.read_winlogon = lambda: ("1", "tester")
+schedule.register_task = register
+schedule.remove_task = remove
+codes = [schedule.schedule_main(["--machine", "host-a"], env=env, start=Path(clone)),
+         schedule.unschedule_main([], env=env, start=Path(clone))]
+Path(out).write_text(json.dumps({"codes": codes, "seen": seen}))
+"""
+
+
+def test_schedule_and_unschedule_reach_the_core_call_with_no_pytest_loaded(
+        clone, windows, fakes, tmp_path):
+    tasks, local, env = windows
+    out = tmp_path / "driver.json"
+    done = subprocess.run([sys.executable, "-c", DRIVER, str(fakes.bin_dir), str(local),
+                           str(clone), str(out), json.dumps(env)],
+                          capture_output=True, text=True, timeout=120, check=False)
+    assert done.returncode == 0, done.stderr
+    result = json.loads(out.read_text())
+    assert result["codes"] == [0, 0], done.stderr
+    assert result["seen"] == [{"verb": "register", "pytest": False, "fenced": False},
+                              {"verb": "remove", "pytest": False, "fenced": False}]
+
+
+# --- leftovers ------------------------------------------------------------------------------
+
+GIT_LOG = """#!{python}
+import json, os, sys
+from pathlib import Path
+with open(Path(__file__).parent / "calls.jsonl", "a") as fh:
+    fh.write(json.dumps({{"prog": "git", "args": sys.argv[1:], "cwd": os.getcwd()}}) + "\\n")
+os.execv({real!r}, [{real!r}, *sys.argv[1:]])
+"""
+
+
+@pytest.fixture
+def git_log(fakes):
+    """git on PATH as a wrapper that logs each call's argv and runs the real git."""
+    wrapper = fakes.bin_dir / "git"
+    real = os.path.realpath(wrapper)
+    wrapper.unlink()
+    wrapper.write_text(GIT_LOG.format(python=sys.executable, real=real))
+    wrapper.chmod(0o755)
+    return fakes
+
+
+def no_force(fakes):
+    return all("--force" not in row["args"] and "-f" not in row["args"]
+               for row in fakes.calls("git"))
+
+
+def listed_count(clone, tree):
+    return git(clone, "worktree", "list", "--porcelain").splitlines().count(
+        f"worktree {tree}")
+
+
+def add_tree(clone, tree):
+    git(clone, "worktree", "add", "--detach", str(tree), "main")
+    (tree / ".venv").mkdir()
+    (tree / ".venv" / "junk").write_text("junk\n")
+
+
+def make_leftover(kind, clone, synced, env):
+    """A leftover of `kind` (no `schedule.json`) and the source it belongs to."""
+    source = synced if kind == "copy" else clone
+    where = run_dir(source, env)
+    tree = where / "tree"
+    if kind == "copy":
+        (tree / ".venv").mkdir(parents=True)
+        (tree / ".venv" / "junk").write_text("junk\n")
+        (tree / "a.txt").write_text("alpha\n")
+        return source
+    add_tree(clone, tree)
+    if kind == "unlisted":
+        common = Path(git(clone, "rev-parse", "--path-format=absolute",
+                          "--git-common-dir").strip())
+        shutil.rmtree(common / "worktrees" / "tree")
+        assert listed_count(clone, tree) == 0 and tree.exists()
+    elif kind == "no .git file":
+        (tree / ".git").unlink()
+    elif kind == "run dir gone":
+        shutil.rmtree(where)
+    if kind != "unlisted":
+        assert listed_count(clone, tree) == 1
+    return source
+
+
+KINDS = ["listed", "unlisted", "no .git file", "run dir gone", "copy"]
+
+
+@pytest.fixture(params=["linux", "windows"])
+def system_env(request, env):
+    if request.param == "windows":
+        return request.getfixturevalue("windows")[2]
+    return env
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_schedule_removes_every_kind_of_leftover_and_makes_the_run_dir(
+        clone, synced, git_log, system_env, tmp_path, kind):
+    env = system_env
+    source = make_leftover(kind, clone, synced, env)
+    where = run_dir(source, env)
+    extra = ("--record-dir", str(tmp_path / "results")) if kind == "copy" else ()
+    git_log.clear()
+    assert do_schedule(source, env, *extra) == 0
+    tree = where / "tree"
+    assert not (tree / ".venv" / "junk").exists()
+    assert (where / tick.SCHEDULE_JSON).exists()
+    assert (tree / "a.txt").read_text() == "alpha\n"
+    sync = [row for row in git_log.calls("uv") if row["args"][:1] == ["sync"]]
+    copies = ["--link-mode", "copy"] if schedule._is_windows() else []
+    assert [row["args"] for row in sync] == [
+        ["sync", "--locked", *copies, "--python", str(git_log.bin_dir / "python3.12")]]
+    if kind != "copy":
+        assert listed_count(clone, tree) == 1
+    assert no_force(git_log)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_unschedule_removes_every_kind_of_leftover(
+        request, clone, synced, git_log, system_env, capsys, kind):
+    env = system_env
+    source = make_leftover(kind, clone, synced, env)
+    where = run_dir(source, env)
+    tree = where / "tree"
+    git_log.clear()
+    capsys.readouterr()
+    assert schedule.unschedule_main([], env=env, start=source) == 0
+    assert not where.exists()
+    windows = "windows" in request.fixturenames
+    if kind == "run dir gone" and not windows:
+        assert "nothing is scheduled from" in capsys.readouterr().out
+        assert listed_count(clone, tree) == 1
+    elif kind != "copy":
+        assert listed_count(clone, tree) == 0
+    assert no_force(git_log)
+
+
+def test_a_read_only_tree_dir_does_not_stop_a_removal(clone, synced, env, tmp_path):
+    source = make_leftover("listed", clone, synced, env)
+    held = run_dir(source, env) / "tree" / "held"
+    held.mkdir()
+    (held / "file").write_text("x\n")
+    held.chmod(0o555)
+    try:
+        assert do_schedule(source, env) == 0
+    finally:
+        if held.exists():
+            held.chmod(0o755)
+    assert not held.exists()
+    other = tmp_path / "other"
+    (other / "ro").mkdir(parents=True)
+    (other / "ro" / "file").write_text("x\n")
+    (other / "ro").chmod(0o555)
+    stayed = []
+    from moxi_dev import temp
+    temp._remove_tree(other, stayed=stayed)
+    assert stayed == [] and not other.exists()
+
+
+def test_remove_tree_moves_a_refused_path_into_the_trash_unless_its_rename_is_refused(
+        tmp_path, refuse, refuse_rename):
+    from moxi_dev import temp
+    tree, trash = tmp_path / "tree", tmp_path / "trash"
+    (tree / "sub").mkdir(parents=True)
+    (tree / "sub" / "held.pyd").write_bytes(b"image")
+    (tree / "other").write_text("x\n")
+    refuse("held.pyd")
+    stayed = []
+    temp._remove_tree(tree, stayed=stayed, trash=trash)
+    assert stayed == [] and not tree.exists()
+    [moved] = trash.iterdir()
+    assert is_trash_name(moved.name) and moved.read_bytes() == b"image"
+    (tree / "sub").mkdir(parents=True)
+    (tree / "sub" / "held.pyd").write_bytes(b"image")
+    refuse_rename("held.pyd")
+    temp._remove_tree(tree, stayed=stayed, trash=trash)
+    assert [(path, type(exc)) for path, exc in stayed][:1] == [
+        (tree / "sub" / "held.pyd", PermissionError)]
+    assert (tree / "sub" / "held.pyd").exists() and len(list(trash.iterdir())) == 1
+
+
+def _refused(held, path):
+    name = held["name"]
+    return name(Path(path).name) if callable(name) else name == Path(path).name
+
+
+@pytest.fixture
+def refuse(monkeypatch):
+    """`refuse(name)`: every `os.unlink` of a file named `name` (or whose name `name`,
+    a callable, says yes to) raises PermissionError, the read-only step's second try
+    included; `refuse(None)` lifts it."""
+    real = os.unlink
+    held = {"name": None}
+
+    def unlink(path, *args, **kw):
+        if held["name"] is not None and _refused(held, path):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path, *args, **kw)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    return lambda name: held.update(name=name)
+
+
+@pytest.fixture
+def refuse_rename(monkeypatch):
+    """`refuse_rename(name)`: every `os.rename` of a file named `name` raises
+    PermissionError; `refuse_rename(None)` lifts it."""
+    real = os.rename
+    held = {"name": None}
+
+    def rename(src, dst, *args, **kw):
+        if held["name"] is not None and _refused(held, src):
+            raise PermissionError(13, "Access is denied", str(src))
+        return real(src, dst, *args, **kw)
+
+    monkeypatch.setattr(os, "rename", rename)
+    return lambda name: held.update(name=name)
+
+
+def trashed(env):
+    """The names the trash beside the run directories holds; None when there is none."""
+    trash = schedule.timed_root(env) / schedule.TRASH
+    return sorted(path.name for path in trash.iterdir()) if trash.exists() else None
+
+
+def is_trash_name(name):
+    return re.fullmatch(r"[0-9a-f]{16}", name) is not None
+
+
+def test_a_removal_that_leaves_a_file_says_so_and_the_next_finishes_it(
+        clone, env, fakes, refuse, capsys):
+    where = run_dir(clone, env)
+    tree = where / "tree"
+    fakes.answer("uv", {"sync": {"exit": 1, "stderr": "error: lock out of date\n"}})
+    refuse("a.txt")
+    assert do_schedule(clone, env) == 2
+    err = capsys.readouterr().err
+    assert "lock out of date" in err
+    assert (f"{where} could not be removed: {tree / 'a.txt'}: Permission denied; run "
+            f"schedule again once nothing holds it, or remove it") in err
+    assert not (where / tick.SCHEDULE_JSON).exists()
+    assert tree.exists() and listed_count(clone, tree) == 1
+    assert trashed(env) is None
+    refuse(None)
+    fakes.answer("uv", {"sync": {"exit": 0}})
+    assert do_schedule(clone, env) == 0
+    assert listed_count(clone, tree) == 1
+
+
+@pytest.mark.parametrize("system", ["linux", "windows"])
+def test_unschedule_removes_schedule_json_first(request, clone, env, refuse, refuse_rename,
+                                                capsys, system):
+    if system == "windows":
+        env = request.getfixturevalue("windows")[2]
+    assert do_schedule(clone, env) == 0
+    where = run_dir(clone, env)
+    refuse("a.txt")
+    refuse_rename("a.txt")      # on Windows, a refused path whose rename is refused too
+    capsys.readouterr()
+    assert schedule.unschedule_main([], env=env, start=clone) == 2
+    err = capsys.readouterr().err
+    assert f"{where / 'tree' / 'a.txt'}: Permission denied" in err
+    assert ("removed the task; " if system == "windows" else
+            f"removed {schedule.TIMER}, {schedule.SERVICE}; ") in err
+    assert not (where / tick.SCHEDULE_JSON).exists()
+    assert trashed(env) in (None, [])
+    refuse(None)
+    assert do_schedule(clone, env) == 0
+    assert (where / tick.SCHEDULE_JSON).exists()
+
+
+def test_on_windows_a_refused_path_goes_to_the_trash_and_a_later_call_empties_it(
+        clone, windows, refuse, capsys):
+    tasks, local, env = windows
+    assert do_schedule(clone, env) == 0
+    where = run_dir(clone, env)
+    refuse("a.txt")
+    capsys.readouterr()
+    assert schedule.unschedule_main([], env=env, start=clone) == 0
+    assert f"removed the task and {where}" in capsys.readouterr().out
+    assert not where.exists()
+    names = trashed(env)
+    assert len(names) == 1 and is_trash_name(names[0])
+    trash = where.parent / schedule.TRASH
+    assert (trash / names[0]).read_text() == "alpha\n"
+    # Still refused: the next schedule leaves it and goes on.
+    refuse(is_trash_name)
+    assert do_schedule(clone, env) == 0
+    assert trashed(env) == names
+    # The hold ends: the next call empties the trash.
+    refuse(None)
+    assert schedule.unschedule_main([], env=env, start=clone) == 0
+    assert trashed(env) is None and not where.exists()
+
+
+def test_on_linux_a_refused_path_stays_and_nothing_goes_to_the_trash(clone, env, refuse,
+                                                                     capsys):
+    assert do_schedule(clone, env) == 0
+    where = run_dir(clone, env)
+    refuse("a.txt")
+    capsys.readouterr()
+    assert schedule.unschedule_main([], env=env, start=clone) == 2
+    assert f"{where / 'tree' / 'a.txt'}: Permission denied" in capsys.readouterr().err
+    assert trashed(env) is None
+
+
+@pytest.mark.parametrize("verb", ["schedule", "unschedule"])
+def test_schedule_and_unschedule_empty_a_trash_on_every_system(clone, verb, system_env):
+    env = system_env
+    trash = schedule.timed_root(env) / schedule.TRASH
+    (trash / "0123456789abcdef" / "deep").mkdir(parents=True)
+    (trash / "0123456789abcdef" / "deep" / "x.pyd").write_bytes(b"x")
+    (trash / "fedcba9876543210").write_bytes(b"y")
+    if verb == "schedule":
+        assert do_schedule(clone, env) == 0
+    else:
+        assert schedule.unschedule_main([], env=env, start=clone) == 0
+    assert not trash.exists()
+
+
+def test_emptying_the_trash_never_fails(monkeypatch, windows):
+    tasks, local, env = windows
+    trash = schedule.timed_root(env) / schedule.TRASH
+    trash.mkdir(parents=True)
+
+    def refused(*args, **kw):
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(schedule.temp, "_remove_tree", refused)
+    schedule.empty_trash(env)
+
+    def no_known_place():
+        raise OSError("no profile loaded")
+
+    monkeypatch.setattr(schedule, "_local_app_data", no_known_place)
+    schedule.empty_trash(env)
+
+
+def test_a_schedule_json_that_refuses_removal_stops_the_removal(clone, env, refuse,
+                                                                capsys):
+    assert do_schedule(clone, env) == 0
+    where = run_dir(clone, env)
+    refuse(tick.SCHEDULE_JSON)
+    capsys.readouterr()
+    assert schedule.unschedule_main([], env=env, start=clone) == 2
+    assert (f"{where} could not be removed: {where / tick.SCHEDULE_JSON}: Permission "
+            f"denied") in capsys.readouterr().err
+    assert (where / "tree" / "a.txt").exists() and (where / tick.SCHEDULE_JSON).exists()

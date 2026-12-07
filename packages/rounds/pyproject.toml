@@ -12,6 +12,8 @@ classifiers = [
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.12",
@@ -32,26 +34,37 @@ turns = ["moxi-turns>=0.2.8,<0.3"]
 # comms: with it, the merge queue's lander sends its news to builders, leads and the
 # project's director.
 comms = ["moxi-comms>=0.3,<0.4"]
+# repo: with it, rounds reads commit proof before a check runs, and a merge rounds
+# rebuilds carries the Commit-Check line repo's api.rules gives for its staged tree
+# where the commit-proof piece is registered. It also rebuilds the generated files of
+# the lander's candidate (moxi rounds merge-target) with that proof line in place.
+repo = ["moxi-repo>=0.1.3,<0.2"]
+# machines: with it, a project's check may go to a lane, a machine of the machines record
+# reached over ssh; machines builds the session and reads why one failed. rounds reaches
+# it only through moxi.modules.load("machines", interface=1).
+machines = ["moxi-machines>=0.1,<0.2"]
 # ui: with it, the rounds page shows in the browser UI shell.
 ui = ["moxi-ui>=0.2.9,<0.3"]
-# repo: with it, a merge rounds rebuilds the generated files of (the lander's candidate,
-# moxi rounds merge-target) carries the Commit-Check line repo's api.rules gives for
-# its staged tree, in a repo where the commit-proof piece is registered.
-repo = ["moxi-repo>=0.1.3,<0.2"]
-# connector: with it, the connector's startup tool shows a new chat in the Claude apps
-# what waits on the user's answer, from rounds' provider `moxi_rounds.connector`, which
-# only the host loads, at the host's interface 2; python-stdnum is the personal-data
-# set's, which the chat redaction needs. It brings rounds' own `secrets` and `sessions`
-# extras, so `--with connector` alone gives a section that redacts and cuts paths.
+# connector: with it, rounds serves `open_questions`, and the connector's startup tool
+# shows a new chat in the Claude apps what waits on the user's answer, from rounds'
+# provider `moxi_rounds.connector`, which only the host loads, at the host's interface 2;
+# python-stdnum is the personal-data set's, which the chat redaction needs. It brings
+# rounds' own `secrets` and `sessions` extras, so `--with connector` alone gives a tool
+# and section that redact and cut paths.
 # rounds reaches the host only through moxi.modules.load("connector", interface=2).
 connector = ["moxi-connector>=0.1.1,<0.2", "python-stdnum>=2.2",
              "moxi-rounds[secrets,sessions]"]
 # secrets: the chat redaction every line of the startup section goes through, with its
 # personal-data set; without it the section is off.
 secrets = ["moxi-secrets[personal-data]>=0.1,<0.2"]
-# sessions: `cut_local`, which cuts each local path in a question's text to its last
-# segment before it reaches a chat; without it the startup section is off.
+# sessions: with it, the agent of a claim or a commission is settled from the session's
+# own records, and `cut_local` cuts each local path in a question's text before it
+# reaches a chat; without it the startup section is off.
 sessions = ["moxi-sessions>=0.2.10,<0.3"]
+# launcher: with it, claims read the launcher's request-id stamp constant from launcher
+# interface 1 so a claim records which launch started the session; rounds never calls
+# the launcher.
+launcher = ["moxi-launcher>=0.1,<0.2"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"
@@ -70,6 +83,11 @@ rounds = "moxi_rounds.projects_link"
 [project.entry-points."moxi.turns.listeners"]
 rounds = "moxi_rounds.listeners"
 
+# comms hands this the questions a send names, and a person's reply, before and after
+# the post; rounds records them. comms never imports rounds.
+[project.entry-points."moxi.comms.asks"]
+rounds = "moxi_rounds.asks:PROVIDER"
+
 # The watched-paths guard, run by turns before a covered write while its switch is on.
 [project.entry-points."moxi.turns.guards"]
 rounds = "moxi_rounds.guards"
@@ -77,6 +95,10 @@ rounds = "moxi_rounds.guards"
 # The questions section of the connector's startup tool (the `connector` extra).
 [project.entry-points."moxi.connector.providers"]
 rounds = "moxi_rounds.connector:PROVIDER"
+
+# One pass of the rounds notice timer: no watcher and no lander start.
+[project.scripts]
+moxi-rounds-notices = "moxi_rounds.notice_timer:main"
 
 [dependency-groups]
 # moxi-ui's pytest plugin runs rounds' page in a real shell; its testing extra brings

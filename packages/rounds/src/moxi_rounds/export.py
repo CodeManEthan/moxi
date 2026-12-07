@@ -9,17 +9,21 @@ state. It writes nothing to a log or to the index, and nothing reads an export b
 **An entry** is one question at the depth it has: its id and the round or project that
 holds it, the sentence, where it came from, what it holds up, its state as it reads now,
 who asked it and when; then, each only when the question has it, what a parked one waits
-for, the options it offers now, and the record it was moved from with what it held up
-there, and the newest answer prepared for it (`prepared`), with every field, who
-recorded it and when, and whether it is `current`. A bare question is written out
-bare. The markdown says who prepared it and what it recommends, then each option's costs and
+for, the options it offers now, its references (`see`), and the record it was moved
+from with what it held up there, and the newest answer prepared for it (`prepared`), with every field, who
+recorded it and when, and whether it is `current`. An open question carries `since`,
+the rulings made since it was asked that might answer it (`since.of_question`), and a
+question the operator answered or replied to its mark (`answered`, `replied`). A bare
+question is written out bare, but for `since`. The markdown says who prepared it and what it recommends, then each option's costs and
 what it forecloses, or that it was prepared for other options.
 
 **A round's export** has two views, each a filter on the one kind of record, and with
 no view it holds both, the docket first:
 
 - **The docket**: every question of the round that reads as open, whatever else is
-  set, and after them the parked ones, which are not put to the operator.
+  set, and after them the parked ones, which are not put to the operator. An open
+  question marked answered is put to the operator no longer: the markdown lists it
+  apart, as an agent's to word (`Export.answered`).
 - **The ratification**: the decisions not yet ruled of the builds that are finished
   when the export is computed, each the operator's by the one rule
   (`decisions.not_put`). It names those builds under `covers`. What it puts to the
@@ -55,9 +59,6 @@ entry of its own. `waiting` gives
 those rows, and is the one function anything that lists what waits in a project takes
 its question rows from.
 
-Each export ends with the project's list of rulings not yet shown to the operator,
-headed with the time it runs through. That list is no entry and takes no answer.
-
 **A later kind of row** (a decision, say) joins in two places: its kind in the index's
 `ITEMS`, and here in `ENTRIES` the function that makes an entry from the index's item.
 **A later field of an entry** is added to the body the index keeps for the item, to
@@ -74,7 +75,8 @@ from pathlib import Path
 
 from moxi import files
 
-from . import decisions, folders, index, log, questions, report_block, shown
+from . import (answering, decisions, folders, index, log, questions, report_block,
+               since)
 from . import settings as own
 from . import state as states
 from .errors import (BadArgument, NoLog, NoRound, Refused, RoundsError, SharedFolder,
@@ -151,6 +153,27 @@ class Entry:
     #: For a decision in a project's rows: why it is not put to the operator
     #: (`decisions.not_put`), or None when it is.
     not_put: str | None = None
+    #: For an open question: the rulings made since it was asked that might answer
+    #: it, `{"count", "newest"}` as `since.of_question` gives them; None otherwise.
+    since: Mapping | None = None
+    #: The mark that the operator answered it, to be worded by an agent, and the newest
+    #: reply of the operator's that may answer it, not yet paired, each as
+    #: `questions.mark_data` gives it, or None.
+    answered: Mapping | None = None
+    replied: Mapping | None = None
+    #: The records whose messages put this question to the operator.
+    put: tuple[str, ...] = ()
+    #: Its references, pointers to what bears on it, in the order they were given.
+    see: tuple[str, ...] = ()
+    #: The question's place in its own log, oldest first. It orders a ruling recorded
+    #: in the same second, and is not part of the data a program reads.
+    order: int | None = None
+
+    @property
+    def is_answered(self) -> bool:
+        """Whether it is an open question marked answered: agents' work, no longer the
+        operator's."""
+        return self.answered is not None and not self.decision
 
     @property
     def decision(self) -> bool:
@@ -188,6 +211,16 @@ class Entry:
             data["group"] = self.group
         if self.not_put is not None:
             data["not_put"] = self.not_put
+        if self.since is not None:
+            data["since"] = dict(self.since)
+        if self.answered is not None:
+            data["answered"] = dict(self.answered)
+        if self.replied is not None:
+            data["replied"] = dict(self.replied)
+        if self.put:
+            data["put"] = list(self.put)
+        if self.see:
+            data["see"] = list(self.see)
         return data
 
 
@@ -214,8 +247,8 @@ class Rows:
 class Export:
     """One export: `name` is the round or the project it is of, `round` the round's name
     or None for a project's, `view` the view of a round's export, None for both views
-    and for a project's, `computed` the second it was computed in, and `read_back` the
-    project's list of rulings not yet shown. `unreadable` says, a line each, which
+    and for a project's, and `computed` the second it was computed in. `unreadable`
+    says, a line each, which
     logs could not be read. For a round that has ended, `ended` says how (`how`, `by`,
     `record`, `at`) and `left` holds its questions that wait for a new round, which
     are no entries. An export that holds the ratification gives the project's `ratify`
@@ -230,7 +263,6 @@ class Export:
     view: str | None
     computed: str
     entries: tuple[Entry, ...]
-    read_back: shown.ReadBack
     unreadable: tuple[str, ...] = ()
     ended: Mapping | None = None
     left: tuple[Entry, ...] = ()
@@ -251,8 +283,17 @@ class Export:
 
     @property
     def open(self) -> tuple[Entry, ...]:
+        """The open questions put to the operator: those not marked answered."""
         return tuple(entry for entry in self.entries
-                     if entry.state == questions.OPEN and not entry.decision)
+                     if entry.state == questions.OPEN and not entry.decision
+                     and not entry.is_answered)
+
+    @property
+    def answered(self) -> tuple[Entry, ...]:
+        """The open questions marked answered: an agent's to word, not put to the
+        operator."""
+        return tuple(entry for entry in self.entries
+                     if entry.state == questions.OPEN and entry.is_answered)
 
     @property
     def parked(self) -> tuple[Entry, ...]:
@@ -269,7 +310,6 @@ class Export:
 
     def data(self) -> dict:
         """The export as data: what `as_markdown` writes, for a program to read."""
-        back = self.read_back
         return {"of": self.name, "project": self.project, "round": self.round,
                 "view": self.view, "computed": self.computed,
                 "entries": [entry.data() for entry in self.entries],
@@ -279,18 +319,7 @@ class Export:
                 "not_ratified": self.not_ratified,
                 "ended": None if self.ended is None else dict(self.ended),
                 "left": [entry.data() for entry in self.left],
-                "unreadable": list(self.unreadable),
-                "read_back": read_back_data(back)}
-
-
-def read_back_data(back: shown.ReadBack) -> dict:
-    """A project's list of rulings not yet shown, as data: the time it runs through
-    and its rows, oldest first."""
-    return {"through": back.through,
-            "rows": [{"holder": row.holder, "id": row.id, "text": row.text,
-                      "rules": row.rules, "record": row.record,
-                      "supersedes": row.supersedes, "revokes": row.revokes,
-                      "at": row.at} for row in back.rows]}
+                "unreadable": list(self.unreadable)}
 
 
 # -- the rows ----------------------------------------------------------------------------
@@ -306,7 +335,10 @@ def _question(holder: str, item: index.Item, on_closed: Callable[[str], bool]) -
         options=tuple(Option(one["key"], one["text"])
                       for one in body.get("options", ())),
         moved_from=body.get("moved_from"), held=_blocks(body.get("held")),
-        prepared=body.get("prepared"))
+        prepared=body.get("prepared"), answered=body.get("answered"),
+        replied=body.get("replied"), put=tuple(body.get("put") or ()),
+        see=tuple(one for one in body.get("see") or () if isinstance(one, str)),
+        order=body.get("order") if isinstance(body.get("order"), int) else None)
 
 
 def _decision(holder: str, item: index.Item, on_closed: Callable[[str], bool]) -> Entry:
@@ -387,7 +419,9 @@ def waiting(home: folders.Home, *, settings=None, env=None) -> Rows:
     if listed.unreadable is not None:
         raise listed.unreadable
     entries, unreadable = _entries(listed, on_closed), []
-    for summary in index.rounds(home.project, home.rounds_dir, env=env):
+    found = index.rounds(home.project, home.rounds_dir, env=env)
+    ruled = _Ruled(listed, [summary for summary in found if summary.unreadable is None])
+    for summary in found:
         if summary.unreadable is not None:
             unreadable.append(summary.unreadable)
         elif summary.status == states.OPEN:
@@ -405,7 +439,37 @@ def waiting(home: folders.Home, *, settings=None, env=None) -> Rows:
                     if entry.weight != report_block.MAJOR and entry.not_put is not None:
                         continue
                 entries.append(entry)
-    return Rows(_ordered(entries), tuple(unreadable))
+    return Rows(_ordered([ruled.on(entry) for entry in entries]), tuple(unreadable))
+
+
+class _Ruled:
+    """The rulings an open question shows as made since it was asked, read from the
+    index: those of the project's own log, given as `listed`, and of each of its
+    rounds in `summaries`."""
+
+    def __init__(self, listed: index.Summary | None,
+                 summaries: list[index.Summary]) -> None:
+        self.project = ([] if listed is None or listed.unreadable is not None
+                        else since.from_items(listed.name, listed.of(index.STANDING)))
+        self.by_round = {summary.name: since.from_items(summary.name,
+                                                        summary.of(index.STANDING))
+                         for summary in summaries}
+
+    def on(self, entry: Entry) -> Entry:
+        """`entry` with what was ruled since it was asked, when it is an open
+        question."""
+        if entry.decision or entry.state != questions.OPEN:
+            return entry
+        if "/" in entry.holder:
+            made = since.of_question(entry.holder, entry.id, entry.at,
+                                     own=self.by_round.get(entry.holder, ()),
+                                     project=self.project, asked_order=entry.order)
+        else:
+            made = since.of_question(
+                entry.holder, entry.id, entry.at, own=self.project,
+                rounds=[one for ruled in self.by_round.values() for one in ruled],
+                asked_order=entry.order)
+        return replace(entry, since=made)
 
 
 def of_round(home: folders.Home, slug: str, *, view: str | None = None, settings=None,
@@ -424,7 +488,8 @@ def of_round(home: folders.Home, slug: str, *, view: str | None = None, settings
     if summary.unreadable is not None:
         raise summary.unreadable
     settings = own.load() if settings is None else settings
-    found = _entries(summary, _closed(settings))
+    ruled = _Ruled(_project_summary(home, env), [summary])
+    found = [ruled.on(entry) for entry in _entries(summary, _closed(settings))]
     asked = [entry for entry in found if not entry.decision]
     rows = Rows(_ordered(asked) if view != RATIFY else (), ended=summary.ended,
                 left=tuple(entry for entry in asked if entry.state == questions.LEFT
@@ -436,6 +501,15 @@ def of_round(home: folders.Home, slug: str, *, view: str | None = None, settings
         own.round_setting(settings, home.project, "ratify"))
     return replace(rows, entries=rows.entries + put, covers=covers, later=later,
                    not_ratified=_unratified(summary))
+
+
+def _project_summary(home: folders.Home, env) -> index.Summary | None:
+    """The project's own log as the index answers for it, or None when it can't be
+    read: a round's questions then show only the round's own rulings as made since."""
+    try:
+        return index.read(home.project, home.rounds_dir, env=env)
+    except RoundsError:
+        return None
 
 
 def _landed(summary: index.Summary) -> tuple[tuple[str, ...], set[str]]:
@@ -489,8 +563,7 @@ def questions_of(name: str, *, view: str | None = None, settings=None,
       project's export has no view.
     - `settings`: rounds' settings as `settings.load()` gives them, read now when left
       out.
-    - `now`: the second the export is computed in, as a log writes a time; a ruling
-      recorded in it is left off the list of rulings not yet shown.
+    - `now`: the second the export is computed in, as a log writes a time.
 
     Raises `BadName` or `BadArgument` for a name or a view that can't be used,
     `UnknownProject` or `NoFolder` for a project with no rounds folder, `NoRound` for
@@ -516,15 +589,12 @@ def questions_of(name: str, *, view: str | None = None, settings=None,
     now = log.stamp() if now is None else now
     rows = (waiting(home, settings=settings) if slug is None
             else of_round(home, slug, view=view, settings=settings))
-    back = shown.unshown(home.project, settings=settings, now=now)
-    # One line for a log, whichever of the two readings could not read it.
-    unreadable = tuple(dict.fromkeys(
-        error.reason for error in (*rows.unreadable, *back.unreadable)))
+    unreadable = tuple(dict.fromkeys(error.reason for error in rows.unreadable))
     return Export(name=home.project if slug is None else f"{home.project}/{slug}",
                   project=home.project,
                   round=None if slug is None else f"{home.project}/{slug}",
                   view=view, computed=now,
-                  entries=rows.entries, read_back=back, unreadable=unreadable,
+                  entries=rows.entries, unreadable=unreadable,
                   ended=rows.ended, left=rows.left,
                   ratify=(own.round_setting(settings, home.project, "ratify")
                           if slug is not None and view != DOCKET else None),
@@ -543,21 +613,23 @@ def as_markdown(export: Export) -> str:
     """The export as plain markdown, ending in a line break: the open questions, the
     parked ones under their own heading, then a round's ratification, those of a
     round that has ended under their own heading, the logs that could not be read
-    when there are any, and last the rulings not yet shown."""
-    opened, parked = export.open, export.parked
+    when there are any."""
+    opened, parked, answered = export.open, export.parked, export.answered
     what = f"{export.view}, computed" if export.view else "computed"
     counts = []
     if export.has_docket:
         counts += [f"{len(opened)} open", f"{len(parked)} parked"]
+        if answered:
+            counts.append(f"{len(answered)} answered, to word")
     if export.has_ratification:
         counts.append(f"{len(export.decisions)} to ratify")
     lines = [f"# Questions of {export.name}", "",
              f"{what} {export.computed}: {', '.join(counts)}", ""]
     if export.ended is not None:
         ended = export.ended
-        how = f"{ended.get('how')} at {ended.get('at')}"
+        how = f"{ended.get('how')} at {ended.get('at')}"  # noqa: MX7 -- a stamp in a generated record file, kept UTC ISO, ruled
         if ended.get("how") != states.CLOSED:
-            how = (f"{ended.get('how')} by {ended.get('by')} at {ended.get('at')}, "
+            how = (f"{ended.get('how')} by {ended.get('by')} at {ended.get('at')}, "  # noqa: MX7 -- a stamp in a generated record file, kept UTC ISO, ruled
                    f"record {ended.get('record')}")
         lines += [f"This round has ended: {how}. Nothing of it is put to the "
                   "operator.", ""]
@@ -566,6 +638,12 @@ def as_markdown(export: Export) -> str:
         lines += _group(opened, "No question is open.")
         lines += ["## Parked: not put to the operator", ""]
         lines += _group(parked, "No question is parked.")
+        if answered:
+            lines += ["## Answered: an agent's to word, not put to the operator", "",
+                      "The operator answered each of these; the agent told words the "
+                      "answer and records it with rule, or takes the mark back with "
+                      "mark --reopen when the answer missed it.", ""]
+            lines += _group(answered, "")
     if export.has_ratification:
         lines += _ratification_lines(export)
     if export.round is None:
@@ -581,7 +659,6 @@ def as_markdown(export: Export) -> str:
         lines += ["## Logs that can't be read", "",
                   "What these hold is not in this export.", ""]
         lines += [f"- {reason}" for reason in export.unreadable] + [""]
-    lines += _read_back_lines(export)
     return "\n".join(lines) + "\n"
 
 
@@ -643,14 +720,16 @@ def _group(entries: tuple[Entry, ...], none: str) -> list[str]:
 def _entry_lines(entry: Entry) -> list[str]:
     lines = [f"### {entry.holder} {entry.id}: {entry.text}", "",
              f"- from: {entry.origin}",
+             *(["- see:", *(f"  - {pointer}" for pointer in entry.see)]
+               if entry.see else []),
              f"- blocks: {questions.said(entry.blocks)}",
              f"- state: {questions.called(entry.state)}"
              + ("" if entry.left_as is None
                 else f" (reads as {entry.left_as}, and the round has ended)"),
              f"- by: {questions.asker(entry.by, entry.builder)}",
-             f"- at: {entry.at}"]
+             f"- at: {entry.at}"]  # noqa: MX7 -- a stamp in a generated record file, kept UTC ISO, ruled
     if entry.until is not None:
-        lines.append(f"- until: {entry.until}")
+        lines.append(f"- until: {entry.until}")  # noqa: MX7 -- a stamp in a generated record file, kept UTC ISO, ruled
     if entry.moved_from is not None:
         was = ("" if entry.held is None
                else f", where it held up {questions.said(entry.held)}")
@@ -666,29 +745,30 @@ def _entry_lines(entry: Entry) -> list[str]:
         lines.append(f"- {said[0]}")
         lines += [f"  - {line.strip()}" if line.startswith(" ") else f"  - {line}"
                   for line in said[1:]]
+    lines += [f"- {line}" for line in mark_lines(entry)]
+    return lines
+
+def mark_lines(entry: Entry) -> list[str]:
+    """What an open question's marks and the rulings made since it was asked add under
+    it, a line each: the answered mark, the reply not yet paired, the rulings."""
+    lines = []
+    if entry.answered is not None:
+        told = entry.answered.get("told")
+        said = answering.TO_WORD if told else answering.NOBODY_TOLD
+        lines.append(f"{said} ({entry.answered.get('record')})"
+                     + (f"   told: {told}" if told else ""))
+    elif entry.replied is not None:
+        lines.append(replied_line(entry.replied))
+    ruled = since.line(entry.since)
+    if ruled is not None:
+        lines.append(ruled)
     return lines
 
 
-def _read_back_lines(export: Export) -> list[str]:
-    back = export.read_back
-    lines = ["## Rulings not yet shown to the operator", ""]
-    if not back.rows:
-        return [*lines, f"none, of the rulings of {export.project} that could be read",
-                ""]
-    lines += [back.heading, "",
-              "This list is read, not answered, and is none of the questions above. "
-              "Once the operator has read it:", "",
-              f"    moxi rounds rule {export.project} {shown.READBACK}{back.through} "
-              "--record PTR", ""]
-    for row in back.rows:
-        line = f"- {row.holder} {row.id}: {row.rules if row.text is None else row.text}"
-        line += f" (record: {row.record}"
-        if row.supersedes is not None:
-            line += f"; replaces {row.supersedes}"
-        if row.revokes is not None:
-            line += f"; takes back {row.revokes}"
-        lines.append(line + ")")
-    return [*lines, ""]
+def replied_line(mark: Mapping) -> str:
+    """The line under a question the operator replied to, not yet paired."""
+    return f"you replied ({mark.get('record')}); not yet paired"
+
 
 
 def write(export: Export, export_dir: Path | str, *, settings=None) -> tuple[Path, Path]:
@@ -739,6 +819,7 @@ def _kept_there(export_dir: Path, settings) -> str | None:
 
 
 __all__ = ["DOCKET", "RATIFY", "VIEWS", "MAJORS", "MAJORS_AND_MINORS", "OFF", "MINORS",
-           "MARKDOWN_FILE", "JSON_FILE", "Option", "Entry", "Rows",
-           "Export", "ENTRIES", "read_back_data", "of_log", "waiting", "of_round",
+           "MARKDOWN_FILE", "JSON_FILE", "Option", "Entry", "Rows", "mark_lines",
+           "replied_line",
+           "Export", "ENTRIES", "of_log", "waiting", "of_round",
            "questions_of", "as_json", "as_markdown", "write"]

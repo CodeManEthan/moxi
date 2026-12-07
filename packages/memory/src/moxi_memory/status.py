@@ -78,6 +78,8 @@ class Status:
       started.
     - `roots`: per harness, each folder's record as the last run left it
       (`moxi_memory.roots.Root.to_json`), `in_config` as sessions' config is now.
+    - `imported_from`: the export folder `moxi memory import` built the generation from,
+      or None for one built from transcripts.
 
     Times are seconds since the epoch.
     """
@@ -104,6 +106,7 @@ class Status:
     kept: int | None = None
     rebuilt: float | None = None
     roots: dict[str, list[dict[str, object]]] = field(default_factory=dict)
+    imported_from: str | None = None
 
     def to_json(self) -> dict[str, object]:
         """The status as plain JSON values. `rebuilding` is written `rebuild_started_at`,
@@ -185,17 +188,17 @@ def against_config(records):
     out = {}
     for harness, recs in records.items():
         try:
-            live = str(api.root(harness))
-            archive_dirs = api.archive_dirs(harness)
+            known_roots = api.roots(harness)
         except Exception:  # noqa: BLE001 - config that can't be read: as recorded
             out[harness] = list(recs)
             continue
-        named = {live, *archive_dirs}
+        named = {str(hr.path) for hr in known_roots}
         for rec in recs:
             rec.in_config = rec.path in named
         known = {r.path for r in recs}
-        out[harness] = list(recs) + [roots.Root(p, is_archive=True)
-                                     for p in archive_dirs if p not in known]
+        out[harness] = list(recs) + [roots.Root(str(hr.path), held_in=hr.held_in)
+                                     for hr in known_roots
+                                     if hr.held_in == "archive" and str(hr.path) not in known]
     return out
 
 
@@ -287,6 +290,7 @@ def status(env: Mapping[str, str] | None = None, *, with_backlog: bool = True) -
             out.first_read = meta.get("first_read") == "1"
             out.filling = filling(conn)
             out.tokenizer = meta.get("tokenizer")
+            out.imported_from = meta.get("imported_from") or None
             out.keeps_delivered = meta.get(index.DELIVERED_KEY) == "1"
             out.dropped = _number(meta.get("dropped"), int)
             out.kept = _number(meta.get("kept"), int)

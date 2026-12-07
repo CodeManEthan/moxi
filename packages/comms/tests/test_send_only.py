@@ -197,7 +197,7 @@ def test_renew_replaces_the_hash_and_the_old_token_in_every_step(chain, store):
     from test_secrets import FakeKeychain
 
     keychain = FakeKeychain()
-    both = secrets.build(["keychain", "store"], store=store, keychain=keychain)
+    both = secrets.build(["keychain", "store"], env={}, store=store, keychain=keychain)
     reserved.register("ticker", chain=chain)            # into the store
     old = token(store)
     keychain.set_password(secrets.KEYCHAIN_SERVICE,
@@ -218,7 +218,7 @@ def test_renew_names_a_step_it_couldnt_reach(chain, store):
 
     reserved.register("ticker", chain=chain)
     result = reserved.renew_program("ticker", chain=secrets.build(
-        ["keychain", "store"], store=store, keychain=Unusable()))
+        ["keychain", "store"], env={}, store=store, keychain=Unusable()))
     assert ("ticker: the keychain step couldn't be reached from here; a copy of the old "
             "token there stays, and is refused") in result.lines
 
@@ -374,11 +374,13 @@ def test_a_held_lock_is_a_try_again_and_a_failed_write_an_error(monkeypatch, cap
 # --------------------------------------------------------------------------- inside a session
 
 class _Blind(ProcView):
-    """A view of /proc that can't read this process's parent: a walk from here can't
-    tell whether it is inside a session."""
+    """The system's process view, except that it can't read this process's parent: a
+    walk from here can't tell whether it is inside a session."""
+
+    seen = membership.DEFAULT_PROC
 
     def stat(self, pid):
-        return None if pid == os.getppid() else super().stat(pid)
+        return None if pid == os.getppid() else self.seen.stat(pid)
 
 
 @pytest.fixture(params=["inside", "unplaced"])

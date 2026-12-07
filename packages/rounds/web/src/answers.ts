@@ -24,7 +24,7 @@
 
 import { css, html, LitElement, nothing } from "lit";
 import type { TemplateResult } from "lit";
-import { api, gateway, installed, subscribe } from "/m/ui/client.js";
+import { api, gateway, installed, subscribe, times } from "/m/ui/client.js";
 
 import { Feed, parseBoard } from "./feed.ts";
 import type { Board, Entry } from "./feed.ts";
@@ -130,10 +130,10 @@ export class RoundsAnswers extends LitElement {
 
   #host(value: Board): TrayHost {
     return {
-      tray: this.#tray, reach: this.#reach(value), today: value.today, sending: this.#sending, editing: this.#editing,
+      tray: this.#tray, reach: this.#reach(value), today: value.today, times, sending: this.#sending, editing: this.#editing,
       edit: (act) => { this.#editing = act; this.requestUpdate(); },
       send: (drafts) => void this.#send(drafts),
-      readBack: () => nothing,
+      correction: () => nothing,
       redraw: () => this.requestUpdate(),
     };
   }

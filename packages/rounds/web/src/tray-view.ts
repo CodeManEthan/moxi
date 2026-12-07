@@ -5,8 +5,9 @@
 
 import { css, html, nothing } from "lit";
 import type { TemplateResult } from "lit";
+import type { Times } from "/m/ui/client.js";
 
-import { chipOf, isPageKind, kindWords, overCap, receiptLines, recipientWords } from "./tray.ts";
+import { chipOf, goesOnSend, kindWords, overCap, receiptLines, sendNowWords } from "./tray.ts";
 import type { Draft, Reach, ReceiptLine, Tray } from "./tray.ts";
 
 /** What a row needs of its host. */
@@ -15,6 +16,8 @@ export interface TrayHost {
   reach: Reach;
   /** The board's day, for the receipts' times. */
   today: string;
+  /** The shared time forms, following the shell's settings. */
+  times: Times;
   /** Whether a send is under way, so no other starts. */
   sending: boolean;
   /** The act whose words are open to edit; null for none. */
@@ -23,8 +26,8 @@ export interface TrayHost {
   edit(act: string | null): void;
   /** Posts these drafts and takes their receipts. */
   send(drafts: readonly Draft[]): void;
-  /** A recorded answer's read-back acts; nothing where the host offers none. */
-  readBack(draft: Draft): TemplateResult | typeof nothing;
+  /** The correction a recorded answer's ruling offers; nothing where the host offers none. */
+  correction(draft: Draft): TemplateResult | typeof nothing;
   /** Draws the host again. */
   redraw(): void;
 }
@@ -34,6 +37,7 @@ export const TRAY_STYLES = css`
   .trow { border-top: 1px solid var(--moxi-border); padding-top: 8px; display: flex; flex-direction: column; gap: 3px; }
   .trow .top { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
   .chipline { color: var(--moxi-text-dim); overflow-wrap: anywhere; }
+  .keeps { white-space: pre-line; }
   .receipt { flex-basis: 100%; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
   .acts { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; flex-basis: 100%; }
   .well { font-family: var(--moxi-font-mono); font-size: 12px; background: var(--moxi-bg-sunken);
@@ -58,9 +62,8 @@ export function trayRow(draft: Draft, host: TrayHost): TemplateResult {
   const { tray, reach } = host;
   const notTold = draft.receipt?.state === "recorded-not-told";
   const editing = host.editing === draft.act;
-  const to = recipientWords(draft, reach);
   const over = overCap(draft);
-  const sendsAlone = over === null && (reach.comms ? to !== null : isPageKind(draft.kind));
+  const sendsAlone = over === null && goesOnSend(draft, reach);
   return html`<div class="trow" data-act=${draft.act}>
     <div class="top"><span class="strong">${draft.holder} ${draft.item}</span><span>${kindWords(draft)}</span>
       ${draft.text && !editing ? html`<span>"${draft.text}"</span>` : nothing}</div>
@@ -76,7 +79,7 @@ export function trayRow(draft: Draft, host: TrayHost): TemplateResult {
         @click=${() => host.edit(editing ? null : draft.act)}>Edit</button>` : nothing}
       ${notTold ? html`<button type="button" class="btn" ?disabled=${host.sending} @click=${() => host.send([draft])}>
         Send again</button>` : sendsAlone ? html`<button type="button" class="linkish" ?disabled=${host.sending}
-        @click=${() => host.send([draft])}>${reach.comms ? `Send now to ${to}` : "Record now"}</button>`
+        @click=${() => host.send([draft])}>${sendNowWords(draft, reach)}</button>`
         : nothing}
       ${notTold ? nothing : html`<button type="button" class="linkish" @click=${() => { tray.remove(draft.act); host.redraw(); }}>
         Remove</button>`}
@@ -91,12 +94,12 @@ export function sentRow(draft: Draft, host: TrayHost): TemplateResult {
     ${receiptView(draft, host)}</div>`;
 }
 
-/** A receipt's lines, with what they offer: Send again, and the host's read-back. */
+/** A receipt's lines, with what they offer: Send again, and the host's correction. */
 export function receiptView(draft: Draft, host: TrayHost): TemplateResult {
-  const lines = receiptLines(draft, { today: host.today });
-  const line = (one: ReceiptLine) => html`<div class="${one.mono ? "mono well" : ""} ${one.tone ? `t-${one.tone}` : ""}">
-    ${one.text}</div>${one.offer === "send-again" ? html`<div class="acts"><button type="button" class="btn"
+  const lines = receiptLines(draft, { today: host.today, clock: host.times });
+  const line = (one: ReceiptLine) => html`<div class="${one.mono ? "mono well" : ""} ${one.tone ? `t-${one.tone}` : ""} ${one.keepsBreaks ? "keeps" : ""}"
+    >${one.text}</div>${one.offer === "send-again" ? html`<div class="acts"><button type="button" class="btn"
       ?disabled=${host.sending} @click=${() => host.send([draft])}>Send again</button></div>` : nothing}
-    ${one.offer === "read-back" ? host.readBack(draft) : nothing}`;
+    ${one.offer === "correct" ? host.correction(draft) : nothing}`;
   return html`<div class="receipt">${lines.map(line)}</div>`;
 }

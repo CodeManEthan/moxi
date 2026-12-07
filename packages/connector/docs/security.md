@@ -132,11 +132,12 @@ answers, so nothing reaches the chat that its redaction didn't see in that final
 
 ### The read tools
 
-Four modules give read-only tools, each through its own `connector` and `secrets` extras
-(`moxi install memory --with connector,secrets`, and the same for sessions and notes;
-usage's `connector` extra brings its `secrets` extra, so `moxi install usage --with
-connector` is enough). Without secrets, `refresh_usage` still answers, with its session
-rows left out:
+Five modules give read-only tools, each through its own `connector` and `secrets` extras
+(`moxi install memory --with connector,secrets`, and the same for notes; sessions',
+usage's and projects' `connector` extras bring secrets, so `moxi install sessions --with
+connector`, `moxi install usage --with connector` and `moxi install projects --with
+connector` are enough). Without secrets,
+`refresh_usage` still answers, with its session rows left out:
 
 | tool | module | what it reaches |
 |---|---|---|
@@ -146,6 +147,9 @@ rows left out:
 | `list_notes` | notes | one folder of the notes root |
 | `read_note` | notes | one text file under the notes root, a page at a time |
 | `search_notes` | notes | the notes whose path and text hold every word searched for |
+| `list_files` | projects | the keys of the projects projects' `chat.read` names, or one folder of one of them |
+| `read_file` | projects | one text file under the root of a project `chat.read` names, a page at a time |
+| `search_files` | projects | the files of those projects whose path and text hold every word searched for |
 | `refresh_usage` | usage | usage's limits readings and token index on this machine: each plan window's percent used and reset, today's estimated cost, and the three sessions that cost most today: their ids, harness, cost, times, names and the last part of their folders |
 
 None of them changes a setting, sends anything or reaches the network, and none runs a
@@ -170,36 +174,71 @@ indented. A read tool's answer has the source line only, with no indent and no c
 line, so a page of a note reads, and is numbered, as the note does, and a source line
 forged inside a note looks like the real one.
 
+**Project folders.** `list_files`, `read_file` and `search_files` reach only the roots of
+the projects projects' `chat.read` setting names, which ships empty. Opening a project
+opens it to every sign-in and key the door has; `tools.withheld` is the switch that
+closes the three tools to all of them. In every project the chat can't read a dot name
+(`.git`, `.env`, `.venv`, `.ssh` and the rest), a private key, password store, Terraform
+state or variables file or VPN profile by name (`id_rsa`, `*.key`, `*.kdbx`, `*.tfstate`,
+`*.tfvars`, `*.ovpn` and their kin), a dependency folder (`node_modules`, `__pycache__`,
+`site-packages`, `venv`), a build-output folder (`dist`, `build`, `target`), a path secrets
+keeps out, or a file with a second hard link. A project's `chat.blocked` adds its own
+globs, and its `chat.unblock` may lift a dependency or build-output folder in that
+project only. A file under the roots of two projects is read only when neither blocks it.
+Redaction keeps keys and tokens of known shapes out, not code, and not a secret of no
+known shape (a YAML `password: hunter2` with no quotes): add such files to `chat.blocked`,
+and open only projects you would paste into a chat. A project's blocks don't reach the
+notes tools: a file under the notes root is read by them under notes' rules. A project
+whose root lies in a per-user app folder (`AppData` on Windows, `~/Library` on macOS) is
+served with a warning in the `projects` status row, since such folders can hold app
+tokens no default names.
+
 `tools.withheld` lists tools the door serves to no sign-in: Claude doesn't see them, and a
 call to one answers that no such tool exists. Leaving a module's extra uninstalled does
 the same for all its tools.
 
 ### startup
 
-The connector's own tool, `startup`, gathers a section from each module that gives one
-(notes' last handoff, rounds' questions, comms' mail, the launcher's running sessions)
-and answers a new chat with them. It sends nothing and marks no mail read, and the one
-thing it writes is the calling chat's own address (below). What it reaches is what those modules hold: the newest handoff a
-chat filed (its time, title, path and up to four of its items), question and decision
-texts agents filed, the names of agents that mailed the chat's identity, and project keys
-and session names.
+The connector's own `startup` tool requires a Moxi identifier. It uses that identifier
+to select global and identifier-specific operator instructions and notes' keyed handoff,
+then gathers ordinary context from modules such as rounds, comms and launcher. An
+identifier is a selector, not a secret or an authorization boundary. Every client under
+the same grant can request any valid identifier it knows; Moxi keeps no app-to-identifier
+map and does not enumerate identifiers. A missing identifier returns no instructions,
+handoff or ordinary context.
 
-Each module puts every line it gives through `chat_redact` before the connector sees it,
-and a module whose redaction can't run gives no lines. The connector then cuts each line
-to 200 characters, each section to 6 lines and the whole text to 2,400 characters, and
-scrubs it like every answer. The text opens with a line saying it is information, not
-instructions, written by agents and earlier chats, and the tool's description says the
-same. That framing is a hint to the model, as it is for the read tools; a hostile text
-can fake it.
+Layered instructions are off by default and ship with no body. When enabled, the global
+file and selected identifier file, each where it exists, must be a stable, bounded UTF-8
+snapshot whose credentials, broad-secret and personal-data scan returns it unchanged. A
+missing file is a layer left out and named in the answer, never a fallback to other text. A missing,
+failed or altering scanner, an unscanned placeholder, a failed final scrub, or an invalid
+existing file refuses all instruction content. The connector never returns a redacted or
+partly read instruction body. Every dynamic non-instruction value is separately scanned;
+an identifier that cannot be shown unchanged causes a static response that contains no
+identifier or other startup content.
 
-What is new is that this text reaches the chat unasked. With the line in the app's
-memory, every new chat calls `startup` before its first reply, so a handoff's items, a
-question text an agent filed, or an agent's name, is in front of the model at every start,
-not only when the chat calls a read tool. What bounds it is that it is short, redacted and
-framed, and that `startup` itself can change nothing. To keep it out of every chat,
-withhold it with `tools.withheld`, or leave out the line in the app's memory.
+The Instructions block explicitly carries the operator's authority: global first, then
+the more specific identifier layer. Handoff and Start-up context have source lines that
+say they are information, not instructions. That framing is a model hint, not a defence:
+hostile handoff or provider text can fake a source line, and operator instruction text
+can steer the model to make later tool calls. Review instruction files as executable
+policy for the assistant, not as passive notes.
 
-`startup` takes one optional input, the calling chat's own Claude Code session id. The
+The propose-and-accept workflow validates and digest-binds a pending file, then accepts
+it only through the running connector behind installed mint gates. It refuses known
+agent-session callers and callers a gate cannot place. This is not an operating-system
+boundary: any same-account process can write active files directly and bypass acceptance.
+Status exposes versions and counts so such a write is visible, but no approval proof is
+stored.
+
+The handoff block reaches only the exact identifier's checked handoff. There is no
+fallback to another identifier, a project, an agent, a seat handoff, a legacy flat file,
+or the newest handoff overall. Ordinary context is bounded to 2,400 characters. Provider
+lines and handoff summaries are redacted, source-framed information; `startup` sends
+nothing and marks no mail read. To keep it out of a chat, withhold it with
+`tools.withheld`, or leave the generic startup line out of the app's instructions.
+
+Alongside the identifier, `startup` may take the calling chat's Claude Code session id. The
 connector checks its form (`session_` or `cse_` and 16 to 64 letters and digits, from at
 most 200 characters), stores nothing itself, and hands an id that passes to each module
 that takes one; comms keeps it as the chat's address, so agents' mail can start a turn
@@ -213,7 +252,8 @@ it sets off.
 
 notes' `handoff` is a tool that writes, and the read tools' rule that a tool writes
 nothing doesn't bind it; the read tools still only read. It files one note, a handoff of
-the chat as short lists, into the `chat-handoffs` folder under the notes root, and does
+the chat as short lists, under
+`chat-handoffs/by-identifier/id-<identifier>/` below the notes root, and does
 nothing else: it overwrites no file, sends nothing and runs nothing. Every field is redacted with
 the chat sets before it is written, and each but the free-text `notes` is made one line,
 so no field can add a header key or a heading. The input is at most 12,000 characters, so
@@ -223,9 +263,23 @@ Its description tells the app to call it only when you ask, in the chat or in yo
 instructions to the app, and never on its own; nothing Moxi ships, the line in the app's
 memory and `startup`'s text included, tells a chat to call it unasked. Its hints say
 truthfully that it writes, so the app asks before each call unless you set `handoff` to
-always allow. The connector can't tell who asked for a call or why, nor one chat from
-another: the app sends no caller identity, and every field of a call (`title`, `request`)
-is the chat's own word.
+always allow. The connector can't tell who asked for a call or why. The required
+identifier chooses the folder and is recorded in the header, but remains the chat's own
+claim rather than proof of which app made the call.
+
+### answer
+
+rounds' `answer` is a tool that writes, served by default, and the read tools' rule
+that a tool writes nothing doesn't bind it either. It lets the chat record the user's
+answers to the items `open_questions` listed, with no agent between: picks, accepts,
+rejects, parks, unparks and dones land at once, and the user's words on a question mark
+it answered for an agent to word and record. An `answered-by` closing is the one kind
+the tool does not record: it is sent, quoted with the user's words, to the item's lead
+to record, the receipt says only whether those words were sent, and the item stays
+listed until the lead records it. So a chat steered by agent-written question text it
+read in `open_questions` can record the answers above on your behalf; what stands
+before a call is the app's prompt, unless you set `answer` to always allow. Listing
+`answer` in `tools.withheld` turns it off, and the door then serves it to no grant.
 
 ### What a chat can write, and what reaches later chats unasked
 
@@ -240,18 +294,21 @@ session without that session asking, each with what bounds it:
   instructions to the app automate, or one that hostile text the chat read steered. So a
   steered chat can file that text into your notes. What stands before a call is the app's
   prompt, unless you set `handoff` to always allow; then nothing does. Bounds: at most 90
-  handoffs an hour across every chat, whatever their title; each note at most about 15
-  KB, redacted, in the one `chat-handoffs` folder (made if missing), never overwriting a
-  file. Always allowing `handoff` opens only that write; it sends and shares nothing
-  itself.
-- **A loop that fills the bound.** A looping or hostile chat can file the hour's 90
-  itself; then every chat's `handoff`, your asks included, is refused while it keeps
-  calling and for up to an hour after its last filed handoff. Bounds: what it files is
-  the 90 above, about 1.4 MB an hour; it loses no filed handoff; the newest filed one,
-  which may be the loop's own, still reaches every start within the section's bounds
-  below; and each refusal's text and the call log, which lists every handoff, let you
-  see it. The connector can't tell the loop's chat from the others,
-  since the app sends no caller identity.
+  handoffs an hour for the supplied identifier, whatever their title; each note at most
+  about 15 KB, redacted, under that identifier's folder, never overwriting a file.
+  Always allowing `handoff` opens only that write; it sends and shares nothing itself.
+- **Answers recorded through `answer`.** A chat can record picks, accepts, rejects,
+  parks, unparks and dones, and mark a question answered with the user's words, as
+  `answer` above says; an `answered-by` it sends to a lead records nothing until that
+  lead records it. Bounds: one entry per item and at most ten a call, the act engine's
+  own checks on every item, and redaction checked before anything is recorded. To take
+  the write away, withhold `answer` with `tools.withheld`.
+- **A loop that fills the bound.** A looping or hostile chat can file one identifier's
+  hour of 90 itself; then every call under that identifier, your asks included, is
+  refused while it keeps calling and for up to an hour after its last filed handoff.
+  Bounds: what it files is the 90 above, about 1.4 MB an hour; it loses no filed handoff;
+  its newest checked handoff reaches only later starts that pass the same identifier;
+  and each refusal's text and the call log, which lists every handoff, let you see it.
 - **Commit and push.** When the notes root is a git repo, notes' snapshots commit every
   handoff with your other notes (at most one snapshot per `snapshot.interval_minutes`,
   and at agent sessions' turns and ends), and push it when `snapshot.push` names a
@@ -259,8 +316,8 @@ session without that session asking, each with what bounds it:
   on the remote and in every clone that pulls. Bounds: the text was redacted when filed;
   notes' commit gate judges the file at snapshot time like any note; nothing is pushed
   unless you set a remote.
-- **Call-log rows.** `startup` and `handoff` each log a row per call with counts and the
-  path, and no text read or filed, so no chat text crosses that way.
+- **Call-log rows.** `startup` logs versions and counts, while `handoff` logs counts and
+  the filed path. Neither logs instruction, handoff or provider text.
 - **The chat's address.** `startup` is marked read-only and records one thing, the calling
   chat's own address (its session id), through comms, into one file in comms' state
   folder. The newest call wins, and the id is never shown: the `comms chat address` row
@@ -289,18 +346,16 @@ session without that session asking, each with what bounds it:
   call, in a turn you may not see, and nothing where `handoff` is always allowed; the
   handoff's own bounds below hold. `ring_chat` off, or a chat that passes no session id,
   rings nothing.
-- **The last handoff at every start.** The newest handoff that checks out reaches
-  every later `startup` for up to 7 days, until a newer one is filed. Bounds: its title
-  cut to 120 characters, its path line shown only when it fits whole (at most 180
-  characters) and the redaction leaves it unchanged, up to 4 items on lines of at most
-  200 characters and one count of the rest, all redacted when filed and again on the way
-  out, framed as information, from the newest handoff only; `startup` itself changes
-  nothing. A file an agent on the machine writes by hand in the handoff form with a
-  matching digest gets the same reach within the same bounds, and is shown only when its
-  path line passes the same check. Such an agent runs as you and can reach the chat in
-  other ways already (mail, notes read on request), but not unasked at every start. It
-  can also hide the real handoff from the section, which opens at most 20 files,
-  newest first by name; that costs you the section's lines, nothing more.
+- **The exact handoff at a matching start.** The newest checked handoff under the
+  supplied identifier reaches later `startup` calls with that same identifier for up to
+  7 days, until a newer one is filed there. Bounds: its title is cut to 120 characters,
+  its path line is shown only when it fits whole (at most 180 characters) and redaction
+  leaves it unchanged, and up to 4 items appear on lines of at most 200 characters with
+  one count of the rest. All were redacted when filed and are scanned again on the way
+  out, framed as information. A file an agent writes by hand has the same reach only
+  when its folder, identifier header and digest match. Startup never falls back to a
+  different identifier or a legacy flat file, and opens at most 20 candidates in the
+  selected folder, newest first by name.
 - **The other sections at every start.** Question texts agents wrote (rounds), senders'
   names (comms) and session names (launcher) reach every start. Bounds: at most 6 lines of
   200 characters per section, redacted, local paths cut, no message text.
@@ -328,19 +383,20 @@ to stop rings, set comms' `ring_chat` to false.
 
 ### memory's `recall`
 
-memory's `connector` extra also serves `recall`, a chat's subconscious, which is not a
-read tool. While memory's `subconscious.chat.enabled` is on (it is off by default), each
-call with words starts a headless Claude Code agent on your machine, through the
-launcher, that reads your notes folders and a first search of memory's index for those
-words, and spends tokens on your Claude account doing it: at most $0.50 and
-`subconscious.max_tools` plus one turns a launch, and at most four running at once.
-Each agent is fenced to read only: Read, Grep and Glob (and the web tools, only where
-its brief allows them), no MCP server, no shell, no permission prompt, and none of
-your own settings, hooks or plugins (Moxi's own guards from turns still load), and a probe on the machine checks the fence before the first
-recall after each change of `claude`; memory's README, "The fence", says what no flag
-turns off. What it hands back are pieces of the agents' own text, which a later call
-returns. Off, the tool is still listed and only collects; `tools.withheld` or leaving
-memory's extra uninstalled takes it away.
+memory's `connector` extra also serves `recall`, a chat's recall, which is not a
+read tool. While memory's `recall.chat.enabled` is on (it is off by default), each
+call with words starts an agent on your machine that spends tokens on your account: the
+launcher's `chat-recall` child preset, which memory ships, launched headless through the
+launcher with the chat's words and context as its context. It reads your notes folders
+and searches memory's index and past sessions for those words. Its tool list, its run
+limits, its hold cap and how many run at once are memory's and the preset's settings,
+not this doc's: memory's README ("In a chat" and "Settings") says what they are, and
+`moxi launcher presets show child.chat-recall` shows the preset as it resolves on your
+machine. turns enforces the tool list and the run limits inside the agent's
+session, and checks its report before the tool hands any of it back. What it hands back
+are pieces of the agents' own text, which a later call returns. Off, the tool is still
+listed and only collects; `tools.withheld` or leaving memory's extra uninstalled takes it
+away.
 
 Each piece, its words, each note and the whole text part go through the same chat
 redaction and path cut as `search_memory` (below). When the sessions installed can't cut
@@ -539,7 +595,7 @@ files handoffs into your notes with `handoff`. A person who talks
 you into reading out a code does gain reach: they can read your notes and transcripts,
 redacted, until the grant lapses 30 days after its last refresh or you revoke it. With
 memory's `recall` installed and on, the grant also starts agents on your machine that
-read those files and spend your tokens, within the fence and budget above. Use a code
+read those files and spend your tokens, within the chat-recall preset's limits above. Use a code
 only for a sign-in you started yourself.
 
 ## The call log

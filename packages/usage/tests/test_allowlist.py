@@ -8,14 +8,28 @@ git call reaches it only through the work root. `make handoff` is the one comman
 the user added.
 """
 
+import ntpath
 import os
+import re
+import sys
+import posixpath
 
 import pytest
+from moxi_dev.testing import need_symlinks
 
-from moxi_usage.allowlist import allowed, patch_files
+from moxi_usage.allowlist import _under, allowed, patch_files
 
 COMMANDS = (("make", "handoff"), ("moxi", "repo", "rules"),
             ("make", "trailers", "<key>"))
+
+
+#: Windows makes a path whole, `..` collapsed, before it follows a link in it, so a write
+#: to `<link>/../x` lands at `x` beside the link, not past the link's target: written
+#: through Windows' own file calls (Node's, as Claude Code's Write and Edit, and Python's
+#: open) or added with `git add -- <link>/..`, it lands inside the root there. Every
+#: reading of where it lands is inside, so the reader's allow is the rule's answer.
+#: Elsewhere `..` follows the link and lands outside.
+DOTS_BEFORE_LINKS = sys.platform == "win32"
 
 
 def build_tree(t):
@@ -39,7 +53,9 @@ def build_tree(t):
     open(p["REPORT"], "w").close()
     open(os.path.join(p["ELSE"], "outside.md"), "w").close()
     # A link under the work root that leads outside it, and a .md link under the hand-off
-    # root that leads outside it.
+    # root that leads outside it. The tests that use the tree skip from here on where this
+    # account may not make a link.
+    need_symlinks()
     os.symlink(p["ELSE"], os.path.join(p["WORK"], "link-out"))
     os.symlink(os.path.join(p["ELSE"], "outside.md"), os.path.join(p["NOTES"], "link.md"))
     # Under the hand-off root: a .md name leading to source, and a plain name leading to a
@@ -69,6 +85,14 @@ def build_tree(t):
     return p
 
 
+def _slashed(command: str, root: str) -> str:
+    """`command` with each path under the tree's `root` spelled with `/`, as a Bash command
+    on Windows writes one: the reader refuses a backslash outside quotes by design, and on
+    Linux and macOS this changes nothing."""
+    return re.sub(re.escape(root) + r"[^\s'\"]*",
+                  lambda m: m.group(0).replace("\\", "/"), command)
+
+
 def table(p):
     """Every case as (label, passed, reason)."""
     current_dir, repo, work, notes = p["CWD"], p["REPO"], p["WORK"], p["NOTES"]
@@ -78,6 +102,8 @@ def table(p):
     results = []
 
     def ask(name, inp, cwd, work_roots, handoff_roots, commands=COMMANDS):
+        if name == "Bash" and isinstance(inp, dict) and isinstance(inp.get("command"), str):
+            inp = {**inp, "command": _slashed(inp["command"], p["T"])}
         return allowed(name, inp, cwd, handoff_roots=handoff_roots, work_roots=work_roots,
                        commands=commands, home=p["HOME"])
 
@@ -362,14 +388,15 @@ def table(p):
         expect_bash("add -- through an in-dir link, .. lexically inside <dir> [%s]" % shape, fmt % "L/../x", want=True)
         expect_bash("add -- an in-dir link [%s]" % shape, fmt % "L/x", want=True)
     expect_bash("add -- a link in the repository leading above it", "git -C %s add -- up/x" % repo, want=False)
-    expect_bash("add -- a link leading above the repository, then ..", "git -C %s add -- up/.." % repo, want=False)
+    expect_bash("add -- a link leading above the repository, then .. (inside on Windows)",
+                "git -C %s add -- up/.." % repo, want=DOTS_BEFORE_LINKS)
     expect_bash("add -- a link leading above the repository, cd shape", "cd %s && git add -- up/x" % repo, want=False)
     for name in ("Write", "Edit"):
         expect_tool("a link from outside the hand-off root into it", name, {"file_path": e + "/notelink/r.md"}, want=False)
         expect_tool("a link inside the hand-off root, then .. (stays inside)", name,
                     {"file_path": notes + "/dlink/../x.md"}, want=True)
-        expect_tool("a link out of the hand-off root, then .. (lexically inside)", name,
-                    {"file_path": notes + "/uplink/../outside.md"}, want=False)
+        expect_tool("a link out of the hand-off root, then .. (lexically inside; inside on Windows)",
+                    name, {"file_path": notes + "/uplink/../outside.md"}, want=DOTS_BEFORE_LINKS)
     expect_tool("bounded read through a link from outside into the root", "Read",
                 {"file_path": e + "/notelink/build-report.md", "limit": 50}, want=False)
 
@@ -451,8 +478,8 @@ def table(p):
     expect_patch("a .md link under the root leading outside", patch(update(notes + "/link.md", *change)), want=False)
     expect_patch("a directory link under the root leading outside",
                  patch(add(notes + "/uplink/new.md", "x")), want=False)
-    expect_patch("a link out of the root, then .. (lexically inside)",
-                 patch(add(notes + "/uplink/../outside.md", "x")), want=False)
+    expect_patch("a link out of the root, then .. (lexically inside; inside on Windows)",
+                 patch(add(notes + "/uplink/../outside.md", "x")), want=DOTS_BEFORE_LINKS)
     expect_patch("a link from outside into the root", patch(add(e + "/notelink/r.md", "x")), want=False)
     expect_patch("a .md name leading to source", patch(update(notes + "/src.md", *change)), want=False)
     expect_patch("a sibling with the root as name prefix", patch(add(notes + "2/r.md", "x")), want=False)
@@ -537,6 +564,7 @@ def test_the_allowlist_table(tmp_path):
 def test_the_process_home_expands_a_leading_tilde_when_none_is_given(tmp_path, monkeypatch):
     p = build_tree(tmp_path)
     monkeypatch.setenv("HOME", p["HOME"])
+    monkeypatch.setenv("USERPROFILE", p["HOME"])    # Windows' home
     command = {"command": "git -C ~/tmp/builds/branch status --short"}
     assert allowed("Bash", command, p["CWD"], work_roots=[p["WORK"]]) == (True, "")
 
@@ -552,12 +580,58 @@ def test_a_patch_path_loses_only_unicode_white_space_at_its_ends():
     assert patch_files(text) == ["notes/a.conf", "notes/2025\\u"]
 
 
+def test_git_bashs_drive_form_names_the_drive_path_on_windows_only(monkeypatch):
+    from moxi_usage import allowlist
+
+    monkeypatch.setattr(allowlist, "_WINDOWS", True)
+    assert allowlist._drive_form("/c/Users/x/repo") == "C:/Users/x/repo"
+    assert allowlist._drive_form("/d") == "D:/"
+    for kept in ("/tmp/x", "/cc/x", "C:/Users/x", "relative/c/x", "c/x"):
+        assert allowlist._drive_form(kept) == kept
+    monkeypatch.setattr(allowlist, "_WINDOWS", False)
+    assert allowlist._drive_form("/c/Users/x/repo") == "/c/Users/x/repo"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Git Bash's /c/... form is Windows'")
+def test_a_hand_off_through_git_bash_may_spell_its_paths_in_the_drive_form(tmp_path):
+    """Past the ceiling an agent on Windows commits its hand-off through Git Bash, which
+    spells `C:\\Users\\...` as `/c/Users/...`; the path rule reads that form as the drive
+    path it is, and a path outside the roots is still refused in it."""
+    cwd, work = tmp_path / "agent", tmp_path / "work"
+    repo = work / "repo"
+    (repo / "notes").mkdir(parents=True)
+    cwd.mkdir()
+
+    def msys(path):
+        drive, rest = os.path.splitdrive(str(path))
+        return "/" + drive[0].lower() + rest.replace("\\", "/")
+
+    def bash(command):
+        return allowed("Bash", {"command": command, "description": "x"}, str(cwd),
+                       handoff_roots=[str(repo)], work_roots=[str(work)], commands=COMMANDS,
+                       home=str(tmp_path / "home"))
+
+    assert bash(f"cd {msys(repo)} && git status --short") == (True, "")
+    assert bash(f"git -C {msys(repo)} add -- {msys(repo / 'notes' / 'h.md')}") == (True, "")
+    ok, reason = bash(f"cd {msys(tmp_path)} && git status --short")
+    assert not ok and "outside the working directory and every work root" in reason
+    relaunch = ("moxi launcher relaunch --self --handoff "
+                + msys(repo / "notes" / "h.md"))
+    assert allowed("Bash", {"command": relaunch}, str(cwd), handoff_roots=[str(repo)],
+                   work_roots=[str(work)], commands=(RELAUNCH,),
+                   home=str(tmp_path / "home")) == (True, "")
+    outside = "moxi launcher relaunch --self --handoff " + msys(tmp_path / "h.md")
+    assert not allowed("Bash", {"command": outside}, str(cwd), handoff_roots=[str(repo)],
+                       work_roots=[str(work)], commands=(RELAUNCH,),
+                       home=str(tmp_path / "home"))[0]
+
+
 #: A command whose last word is a hand-off file's path.
 RELAUNCH = ("moxi", "launcher", "relaunch", "--self", "--handoff", "<handoff>")
 
 
 def relaunch(p, command, *, cwd=None, roots=None):
-    return allowed("Bash", {"command": command}, cwd or p["CWD"],
+    return allowed("Bash", {"command": _slashed(command, p["T"])}, cwd or p["CWD"],
                    handoff_roots=[p["NOTES"]] if roots is None else roots,
                    work_roots=[p["WORK"]], commands=(RELAUNCH,), home=p["HOME"])
 
@@ -593,12 +667,12 @@ def test_the_handoff_word_refuses_any_other_path(tmp_path, path):
 def test_a_relative_handoff_word_is_read_from_where_cd_moves(tmp_path):
     p = build_tree(tmp_path)
     notes_dir = os.path.dirname(p["REPORT"])
+    relative = os.path.relpath(p["REPORT"], p["REPO"]).replace("\\", "/")
     inside = relaunch(p, f"cd {p['REPO']} && moxi launcher relaunch --self --handoff "
-                         f"{os.path.relpath(p['REPORT'], p['REPO'])}")
+                         f"{relative}")
     assert inside == (True, "")
     # From the cwd the same relative path leads elsewhere.
-    ok, _reason = relaunch(p, "moxi launcher relaunch --self --handoff "
-                              f"{os.path.relpath(p['REPORT'], p['REPO'])}")
+    ok, _reason = relaunch(p, f"moxi launcher relaunch --self --handoff {relative}")
     assert not ok
     assert relaunch(p, "moxi launcher relaunch --self --handoff build-report.md",
                     cwd=notes_dir) == (True, "")
@@ -616,3 +690,69 @@ def test_the_handoff_word_needs_a_root_and_stands_for_one_word(tmp_path):
     other = allowed("Bash", {"command": f"make trailers {p['REPORT']}"}, p["CWD"],
                     handoff_roots=[p["NOTES"]], commands=COMMANDS, home=p["HOME"])
     assert not other[0]
+
+
+#: A capped test command whose paths follow its words.
+TESTS = ("timeout", "-k", "30", "170", "pytest", "-q", "<work-paths>")
+#: A command with words after its paths.
+LINT = ("ruff", "check", "<work-paths>", "--quiet")
+
+
+def run(p, command, *, cwd=None, commands=(TESTS, LINT)):
+    return allowed("Bash", {"command": command}, cwd or p["CWD"], handoff_roots=[p["NOTES"]],
+                   work_roots=[p["WORK"]], commands=commands, home=p["HOME"])
+
+
+@pytest.mark.parametrize("command", [
+    "timeout -k 30 170 pytest -q tests",
+    "timeout -k 30 170 pytest -q tests/test_a.py tests/test_b.py::test_x sub",
+    "timeout -k 30 170 pytest -q '{CWD}/sub'",
+    "timeout -k 30 170 pytest -q ./sub/../sub",
+    "cd '{REPO}' && timeout -k 30 170 pytest -q a/b",
+    "ruff check sub tests --quiet",
+])
+def test_the_work_paths_word_takes_paths_under_where_the_command_runs(tmp_path, command):
+    p = build_tree(tmp_path)
+    assert run(p, command.format(**p)) == (True, "")
+
+
+@pytest.mark.parametrize("command", [
+    "timeout -k 30 170 pytest -q",                       # no path
+    "timeout -k 30 170 pytest -q '{ELSE}'",               # outside the worktree
+    "timeout -k 30 170 pytest -q ../other",               # `..` out of it
+    "timeout -k 30 170 pytest -q '{WORK}/link-out'",      # a link that leads out
+    "timeout -k 30 170 pytest -q --basetemp=/tmp/x tests",  # an option among the paths
+    "timeout -k 30 170 pytest -q tests -x",               # an option after them
+    "timeout 170 pytest -q tests",                        # a word fewer
+    "pytest -q tests",                                    # without its timeout words
+    "ruff check sub",                                     # its last word missing
+    "ruff check --quiet",                                 # no path before it
+    "cd '{REPO}' && timeout -k 30 170 pytest -q '{CWD}'",  # the cwd, outside where cd moved
+])
+def test_the_work_paths_word_refuses_any_other_path_or_word(tmp_path, command):
+    p = build_tree(tmp_path)
+    ok, reason = run(p, command.format(**p))
+    assert not ok and reason
+
+
+def test_a_listed_command_with_two_work_paths_words_matches_nothing(tmp_path):
+    p = build_tree(tmp_path)
+    twice = ("cp", "<work-paths>", "<work-paths>")
+    assert not run(p, "cp a b", commands=(twice,))[0]
+
+
+@pytest.mark.parametrize("flavour, path, root, under", [
+    (posixpath, "/home/you/notes/a.md", "/home/you/notes", True),
+    (posixpath, "/home/you/notes2/a.md", "/home/you/notes", False),
+    (posixpath, "/home/you/Notes/a.md", "/home/you/notes", False),
+    (posixpath, "/a.md", "/", True),
+    (ntpath, r"C:\Users\you\notes\a.md", r"C:\Users\you\notes", True),
+    (ntpath, r"C:\Users\you\notes\sub\a.md", "C:\\Users\\you\\notes\\", True),
+    (ntpath, r"c:\users\YOU\Notes\a.md", r"C:\Users\you\notes", True),
+    (ntpath, "C:/Users/you/notes/a.md", r"C:\Users\you\notes", True),
+    (ntpath, r"C:\a.md", "C:\\", True),
+    (ntpath, r"C:\Users\you\notes2\a.md", r"C:\Users\you\notes", False),
+    (ntpath, r"D:\Users\you\notes\a.md", r"C:\Users\you\notes", False),
+])
+def test_a_path_is_under_a_root_by_its_own_oss_separator(flavour, path, root, under):
+    assert _under(path, root, flavour=flavour) is under

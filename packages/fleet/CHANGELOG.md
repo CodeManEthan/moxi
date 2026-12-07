@@ -1,7 +1,8 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## Unreleased
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 The first version.
 
 - The fleet lead's start row, registered with turns: a session whose environment carries

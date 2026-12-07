@@ -14,7 +14,7 @@ newest first by name. With none, the read returns None and the section shows not
 
 **Its lines**, at most 6:
 
-1. `Filed Nov 25, 21:40 UTC: <title>.`, the title cut to 120 characters, and when the
+1. `Filed <the filed moment as `moxi.times` shows it>: <title>.`, the title cut to 120 characters, and when the
    lists hold more than are shown, `Also 3 more open and 2 more follow-ups.` on the same
    line: at most 188 characters, so the connector's cut never takes it.
 2. `read_note path: <path>.`, the path alone, at most 197 characters, never cut or
@@ -31,6 +31,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from typing import Any
+
+from moxi import times
 
 from . import chathandoffs, pathrules
 from .pathrules import RedactionOff, Refused
@@ -52,13 +54,9 @@ WHY_REDACTION = "secrets can't be checked"
 WHY_ROOT = "the notes folder can't be read"
 WHY_PLACE = "the chat-handoffs folder is outside the notes folder or kept out of the chat"
 
-_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov",
-           "Dec")
-
-
 def when(at: datetime) -> str:
-    """`at` as `Nov 25, 21:40 UTC`, in English whatever the locale."""
-    return f"{_MONTHS[at.month - 1]} {at.day}, {at:%H:%M} UTC"
+    """`at` as `moxi.times` shows a moment, in the settings' zone and clock."""
+    return times.moment(at.timestamp())
 
 
 def cut(text: str, limit: int) -> str:
@@ -87,7 +85,7 @@ def lines(found: chathandoffs.Handoff, path_line: str) -> tuple[list[str], dict[
     open_shown = min(len(open_items), ITEMS_SHOWN)
     follow_ups_shown = len(shown) - open_shown
     title = cut(chathandoffs.title(found.body) or NO_TITLE, TITLE_CHARS)
-    first = (f"Filed {when(found.filed)}: {title}."
+    first = (f"Filed {times.moment(found.filed.timestamp())}: {title}."
              + more(len(open_items) - open_shown, len(follow_ups) - follow_ups_shown))
     out = [first, path_line] + [cut(item, LINE_CHARS) for item in shown]
     return out, {"open": len(open_items), "follow_ups": len(follow_ups)}
@@ -109,7 +107,8 @@ def newest(where: chathandoffs.Place, now: datetime
     return None
 
 
-def read(reading: Any, check_redaction, *, now: datetime | None = None):
+def read(reading: Any, check_redaction, identifier: str, *, api,
+         now: datetime | None = None):
     """The section's reading, built with the connector's `Reading` (`reading`):
     `check_redaction()` answers None when every chat set runs. None when no handoff
     checks out."""
@@ -117,7 +116,7 @@ def read(reading: Any, check_redaction, *, now: datetime | None = None):
         return reading(state="off", why=WHY_REDACTION)
     try:
         root_dir = pathrules.notes_root()
-        where = chathandoffs.place(root_dir)
+        where = chathandoffs.place(root_dir, identifier, api=api)
         picked = newest(where, now or datetime.now(UTC))
         if picked is None:
             return None

@@ -10,7 +10,7 @@ import pytest
 from moxi_notes import gates, judge
 
 from gate_kit import (allow_line, break_private_names, index_tree, notes_repo,
-                      private_names, sh, staged, token, tree, write)
+                      private_names, sh, signed_commit, staged, token, tree, write)
 from notes_kit import configure, git_env
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32",
@@ -311,7 +311,7 @@ def failing_git(event: str, command: str, **kw):
 
     class Failing(HookContext):
         def git(self, *args, **more):
-            if args[:1] == (command,):
+            if [a for a in args if not a.startswith("-")][:1] == [command]:
                 return subprocess.CompletedProcess(["git", *args], 128, b"",
                                                    "fatal: could not read")
             return super().git(*args, **more)
@@ -449,3 +449,181 @@ def test_a_git_read_that_fails_refuses_the_push(pushing, monkeypatch, command):
     assert out.kind == "refuse", out
     assert out.lines[0].startswith("the commits to push could not be read")
     assert f"git {command} exited 128: fatal: could not read" in out.lines[0]
+
+
+# -- what the push gate reads: the objects sent, the identities alone ----------------------
+
+def clean_twin(root: Path, sha: str) -> str:
+    """A commit like `sha` with `plan.md` clean, on the same parent."""
+    blob = sh(root, "hash-object", "-w", "--stdin", stdin_data="fine\n").stdout.strip()
+    sh(root, "read-tree", sha)
+    sh(root, "update-index", "--cacheinfo", f"100644,{blob},plan.md")
+    tree_id = sh(root, "write-tree").stdout.strip()
+    sh(root, "read-tree", "HEAD")
+    return sh(root, "commit-tree", tree_id, "-p", f"{sha}^", "-m", "twin").stdout.strip()
+
+
+def test_a_commit_with_a_replacement_ref_is_judged_as_the_push_sends_it(pushing):
+    root, remote = pushing
+    add_commit(root, "plan.md", secret())
+    sha = sh(root, "rev-parse", "HEAD").stdout.strip()
+    sh(root, "replace", sha, clean_twin(root, sha))
+    assert sh(root, "show", "HEAD:plan.md").stdout == "fine\n"
+    done = push(root, "origin", "main")
+    assert done.returncode != 0 and "  plan.md:1 credentials/github-pat" in done.stderr
+
+
+def test_a_blob_with_a_replacement_ref_is_judged_as_the_push_sends_it(pushing):
+    root, remote = pushing
+    add_commit(root, "plan.md", secret())
+    blob = sh(root, "rev-parse", "HEAD:plan.md").stdout.strip()
+    clean = sh(root, "hash-object", "-w", "--stdin", stdin_data="fine\n").stdout.strip()
+    sh(root, "replace", blob, clean)
+    assert sh(root, "cat-file", "blob", blob).stdout == "fine\n"
+    done = push(root, "origin", "main")
+    assert done.returncode != 0 and "  plan.md:1 credentials/github-pat" in done.stderr
+
+
+def test_a_signature_check_git_log_prints_is_not_judged_as_the_identity(pushing,
+                                                                          tmp_path):
+    root, _ = pushing
+    private_names("quillon")
+    signed_commit(root, tmp_path, "quillon@example.invalid")
+    done = push(root, "origin", "main")
+    assert done.returncode == 0, done.stderr
+
+
+def test_identities_are_read_in_the_encoding_git_log_prints_in(tmp_path):
+    from moxi_notes import blobs
+    from notes_kit import repo
+
+    root = repo(tmp_path / "plain")
+
+    def run(*args, **kw):
+        from moxi_repo.api import git
+
+        return git(root, *args, **kw)
+
+    assert blobs.log_encoding(run) == "UTF-8"
+    sh(root, "config", "i18n.commitEncoding", "ISO-8859-1")
+    assert blobs.log_encoding(run) == "ISO-8859-1"
+    sh(root, "config", "i18n.logOutputEncoding", "UTF-16")
+    assert blobs.log_encoding(run) == "UTF-16"
+
+
+# -- the push gate's scan of messages and new file names (credentials only) ----------------
+
+C31_FIX = ("an author or committer's allowance takes the path @author, a message's "
+           "@message and a new file name's @path), then push again")
+
+
+def add_named(root: Path, name: str, text: str) -> None:
+    """Commit `name` with a message that doesn't hold it."""
+    write(root, name, text)
+    sh(root, "add", "-A")
+    sh(root, "commit", "-q", "-m", "a named file")
+
+
+def head_of(root: Path) -> str:
+    return sh(root, "rev-parse", "HEAD").stdout.strip()[:12]
+
+
+def private_file(root: Path, *lines: str) -> None:
+    common = Path(sh(root, "rev-parse", "--path-format=absolute",
+                     "--git-common-dir").stdout.strip())
+    (common / judge.PRIVATE).write_text("".join(lines), encoding="utf-8")
+
+
+def test_a_credential_in_a_message_is_refused_and_never_printed(pushing):
+    root, _ = pushing
+    add_commit(root, "clean.md", "fine\n")
+    sh(root, "commit", "-q", "--amend", "-m", f"clean\n\nthe key is {token()}\n")
+    done = push(root, "origin", "main")
+    assert done.returncode != 0
+    assert "the push would carry a secret (1 finding); nothing was pushed" in done.stderr
+    assert f"  message line 3 of {head_of(root)}: credentials/github-pat" in done.stderr
+    assert C31_FIX in done.stderr
+    assert token() not in done.stderr
+
+
+def test_a_private_name_in_a_message_or_a_new_name_is_pushed(pushing):
+    root, _ = pushing
+    private_names("quillon")
+    add_commit(root, "quillon.md", "fine\n")
+    sh(root, "commit", "-q", "--amend", "-m", "notes from Quillon")
+    done = push(root, "origin", "main")
+    assert done.returncode == 0, done.stderr
+
+
+def test_a_credential_in_a_new_name_is_refused_and_the_name_never_printed(pushing):
+    root, _ = pushing
+    add_commit(root, "a.md", "fine\n")
+    write(root, "a.md", "changed\n")
+    write(root, f"{token()}.md", "fine\n")
+    sh(root, "add", "-A")
+    sh(root, "commit", "-q", "-m", "named")
+    done = push(root, "origin", "main")
+    assert done.returncode != 0
+    assert "(1 finding)" in done.stderr
+    assert f"  path 1 of {head_of(root)}: credentials/github-pat" in done.stderr
+    assert token() not in done.stderr
+
+
+def test_a_named_file_whose_content_holds_a_credential_is_named_by_its_number(pushing):
+    root, _ = pushing
+    add_named(root, f"{token()}.md", "intro\n" + secret(2))
+    done = push(root, "origin", "main")
+    assert done.returncode != 0
+    sha = head_of(root)
+    assert "(2 findings)" in done.stderr
+    assert f"  path 1 of {sha}:2 credentials/github-pat" in done.stderr
+    assert f"  path 1 of {sha}: credentials/github-pat" in done.stderr
+    assert token() not in done.stderr and token(2) not in done.stderr
+
+
+def test_a_name_new_in_one_commit_and_changed_in_a_later_takes_the_first_ones_number(
+        pushing):
+    root, _ = pushing
+    name = f"{token()}.md"
+    add_commit(root, "z.md", "fine\n")
+    write(root, "b.md", "fine\n")
+    write(root, name, "fine\n")
+    sh(root, "add", "-A")
+    sh(root, "commit", "-q", "-m", "adds it")
+    adder = head_of(root)
+    add_named(root, name, "intro\n" + secret(2))
+    done = push(root, "origin", "main")
+    assert done.returncode != 0
+    assert "(2 findings)" in done.stderr
+    assert f"  path 2 of {adder}:2 credentials/github-pat" in done.stderr
+    assert f"  path 2 of {adder}: credentials/github-pat" in done.stderr
+    assert token() not in done.stderr
+
+
+def test_a_merge_that_drops_a_new_name_leaves_a_gap_in_the_numbers(pushing):
+    root, _ = pushing
+    sh(root, "switch", "-q", "-c", "side")
+    add_commit(root, "a.md", "from side\n")
+    sh(root, "switch", "-q", "main")
+    add_commit(root, "main.md", "main\n")
+    sh(root, "merge", "-q", "--no-commit", "side")
+    write(root, f"z{token()}.md", "fine\n")
+    sh(root, "add", "-A")
+    sh(root, "commit", "-q", "--no-verify", "--no-edit")
+    done = push(root, "origin", "main")
+    assert done.returncode != 0
+    assert f"  path 2 of {head_of(root)}: credentials/github-pat" in done.stderr
+    assert "  path 1 of" not in done.stderr
+
+
+@pytest.mark.parametrize("where", ["@message", "@path"])
+def test_a_message_or_path_allowance_lets_its_hit_through(pushing, where):
+    root, _ = pushing
+    private_file(root, allow_line(where, "credentials/github-pat"))
+    if where == "@message":
+        add_commit(root, "clean.md", "fine\n")
+        sh(root, "commit", "-q", "--amend", "-m", f"the key is {token()}")
+    else:
+        add_named(root, f"{token()}.md", "fine\n")
+    done = push(root, "origin", "main")
+    assert done.returncode == 0, done.stderr

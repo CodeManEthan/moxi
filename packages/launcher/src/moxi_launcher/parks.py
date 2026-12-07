@@ -23,8 +23,8 @@ set to the entry's launch; a refusal closes the entry `dropped` and names the se
 the launcher places a session in a slot, and at the start of each whole-run holder. A
 crashed slot with no open entry is a candidate when its last launch is a launcher slot
 launch, not failed, with a session id, whose session is not live and that no later launch
-holds (or whose liveness can't be read), that is no recall's slot fork
-(`fork.recall_fork`), and that a relaunch repair running the discovery does not bring
+holds (or whose liveness can't be read), that is no child session's launch
+(`fork.child_launch`), and that a relaunch repair running the discovery does not bring
 back itself. A candidate is reserved (an open-ended hold
 `park-<id>`, `expect` set to its launch), given a `crash` entry, then settled, since the
 reservation now keeps it. A crashed slot with nothing to restore is settled with the
@@ -347,9 +347,10 @@ def _session_of(conn: sqlite3.Connection, slot: Any,
         return "settle", f"launch {row.request_id} failed", row, None, None
     from . import fork  # at use: fork reaches relaunch, which reaches parks through job
 
-    if fork.recall_fork(row):
-        return ("settle", f"launch {row.request_id} was a recall's fork, which nothing "
-                "brings back", row, None, None)
+    if fork.child_launch(row):
+        of = f"a child of session {row.child_of}" if row.child_of else "a caller's child"
+        return ("settle", f"launch {row.request_id} was {of}, which nothing brings back",
+                row, None, None)
     known = store.session_ids(conn, row.request_id)
     newest = known[-1][0] if known else row.session_id
     if not newest:
@@ -375,6 +376,10 @@ def discover(conn: sqlite3.Connection, api: Any, *, by: str, write: bool = True,
     tmux server answering (nothing reads crashed), it finds nothing. `chain` is the launch
     chain a relaunch repair brings back: a crashed slot whose last launch is of that chain
     is settled, not reserved, since the repair itself brings its session back."""
+    if write:
+        from . import firing
+
+        firing.end_orphaned_children(conn)
     if api is None:
         return []
     listing = listing if listing is not None else api.list_slots()

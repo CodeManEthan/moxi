@@ -49,16 +49,15 @@ MOVE = "move:"
 PARK = "park:"
 NARROW = "narrow:"
 WITHDRAW = "withdraw:"
-#: What starts the item of a read-back, the operator's word of having read the list of
-#: rulings not yet shown to the operator; the time the list was read through follows.
-READBACK = "readback="
-
 #: What starts the item of a skip, the ruling that a step is not done; the step's name
 #: follows, and for a step of one stage the stage's id.
 SKIP = "skip:"
 #: What starts the item of a skip of one finish action for one stage; the stage's id
 #: follows, then `=` and the action's id.
 SKIP_ACTION = "skip-action:"
+#: What starts the item of a ruling that lets one stage's check run without the
+#: pre-check's gate; the stage's id follows.
+SKIP_PRECHECK = "skip-precheck:"
 #: What starts the item of a ruling that moves the round to another flow; the flow's
 #: name follows.
 FLOW = "flow:"
@@ -149,7 +148,7 @@ def _move_it_back(ruling: states.Ruling, state: states.State, name: str) -> Unme
 def _rule_it_again(ruling: states.Ruling, state: states.State, name: str) -> Unmet:
     first = find(state, ruling.revokes or "")
     item = "ITEM" if first is None else first.rules
-    said = "" if first is not None and first.text is None else " --text TEXT"
+    said = "" if first is not None and first.text is None else " --text TEXT --said SAID"
     return Unmet(
         f"{ruling.id} took {ruling.revokes} back, and a taking back is not itself "
         f"taken back: what {ruling.revokes} ruled is ruled again",
@@ -188,15 +187,6 @@ def _mark_it_after(ruling: states.Ruling, state: states.State, name: str) -> Unm
         f"moxi rounds mark {name} {stage} --after {waited}")
 
 
-def _read_back_again(ruling: states.Ruling, state: states.State, name: str) -> Unmet:
-    return Unmet(
-        f"{ruling.id} is the operator's word of having read the list of rulings through "
-        f"{(ruling.rules or '')[len(READBACK):]}, and a read-back is neither taken "
-        "back nor replaced: each one is a ruling of its own, and the newest covers "
-        "every one before it",
-        f"moxi rounds rule {name} {READBACK}TIME --record PTR")
-
-
 #: Every kind of ruling that is corrected, or refused with its way back. The first
 #: whose `item` knows a ruling's item is the ruling's kind.
 KINDS: tuple[Kind, ...] = (
@@ -210,13 +200,13 @@ KINDS: tuple[Kind, ...] = (
     Kind("a withdrawal", _starts(WITHDRAW), undo=_names_its_question),
     Kind("a move", _starts(MOVE), instead=_move_it_back, again=False),
     Kind("a taking back", _starts(REVOKE), instead=_rule_it_again, again=False),
-    Kind("a read-back", _starts(READBACK, upto="="), instead=_read_back_again,
-         again=False),
     # Readers take the skips that stand, so one taken back leaves its step due again
     # with nothing more said.
     Kind("a skip", _starts(SKIP), undo=lambda ruling: {}),
     # The same for a finish action: one taken back is run again by the next finish.
     Kind("a skip of a finish action", _starts(SKIP_ACTION), undo=lambda ruling: {}),
+    # The same for the pre-check's gate: one taken back applies the gate again.
+    Kind("a skip of the pre-check", _starts(SKIP_PRECHECK), undo=lambda ruling: {}),
     Kind("a change of flow", _starts(FLOW), instead=_move_it_again, again=False),
     Kind("a stage taken out of the plan", _starts(UNSTAGE), instead=_declare_it_again,
          again=False),
@@ -405,8 +395,8 @@ def _said(rules: str | None) -> str:
     return "stands on its own" if rules is None else f"rules {rules}"
 
 
-__all__ = ["REVOKE", "MOVE", "PARK", "NARROW", "WITHDRAW", "READBACK", "SKIP",
-           "SKIP_ACTION", "FLOW", "CREDIT", "UNSTAGE", "UNAFTER",
+__all__ = ["REVOKE", "MOVE", "PARK", "NARROW", "WITHDRAW", "SKIP",
+           "SKIP_ACTION", "SKIP_PRECHECK", "FLOW", "CREDIT", "UNSTAGE", "UNAFTER",
            "ALONE", "ID", "Kind",
            "KINDS", "kind_of", "item_of", "stands", "live", "find", "newest_replacing",
            "standing", "put_by",

@@ -120,11 +120,15 @@ import _thread
 import os
 
 #: The launcher's stamps: the notice's mark, the crossing's, the stop's (a multiple
-#: `<k>x`), and the handoff folder the stop holds a stopped session's notes to.
+#: `<k>x`), and the stop mode's hand-off destination.
 WARN_AT_ENV = "MOXI_USAGE_WARN_AT"
 CROSSING_AT_ENV = "MOXI_USAGE_CROSSING_AT"
 STOP_AT_ENV = "MOXI_USAGE_STOP_AT"
+STOP_HANDOFF_ENV = "MOXI_USAGE_STOP_HANDOFF"
 STOP_HANDOFFS_ENV = "MOXI_USAGE_STOP_HANDOFFS"
+STOP_WAY_OUT_ENV = "MOXI_USAGE_STOP_WAY_OUT"
+#: The public `STOP_WAY_OUT_ENV` value for a stop whose next run belongs to the queue.
+QUEUE_STOP_WAY_OUT = "queue"
 #: The selectable marks (`moxi_usage.thresholds.MARKS`, repeated so the off path imports
 #: nothing), and the absence of one.
 MARKS = ("1x", "1.5x", "2x")
@@ -158,6 +162,8 @@ COMMIT_MARGIN_S = 0.05
 #: The most characters of waiting lines a session keeps (each line's own, and one for
 #: each line break between them); the oldest are dropped first.
 WAITING_CHARS = 4000
+#: The share of a session's context window no mark may pass.
+WINDOW_SHARE = 0.9
 #: The logger a problem goes to.
 LOGGER = "moxi.usage"
 
@@ -249,7 +255,7 @@ class _Reader:
     publishes for the floor, under the session's lock."""
 
     __slots__ = ("agent_id", "source", "purposes", "lock", "cursor", "fold", "open_ids",
-                 "at", "caught_up", "settled", "floors")
+                 "at", "context_window", "provider", "caught_up", "settled", "floors")
 
     def __init__(self, agent_id: str | None):
         from .thresholds import Fold
@@ -262,6 +268,8 @@ class _Reader:
         self.fold = Fold()
         self.open_ids: set[str] = set()
         self.at: float | None = None
+        self.context_window: int | None = None
+        self.provider: str | None = None
         self.caught_up = False
         self.settled = False
         self.floors: dict[str, int | None] = {}
@@ -390,7 +398,9 @@ def state_dir(env=None):
 
 def state_file(harness: str, session_id: str, env=None):
     """The file of one session's fired purposes, or None when the id can't name a file."""
-    if harness not in ("claude", "codex", "opencode") or not safe_id(session_id):
+    from .harnesses import SESSIONS
+
+    if harness not in SESSIONS or not safe_id(session_id):
         return None
     return state_dir(env) / f"{harness}-{session_id}.json"
 
@@ -575,12 +585,15 @@ def _read(reader: _Reader, source, *, opencode: bool) -> bool:
     first = reader.cursor is None or batch.reset
     if batch.reset:
         reader.fold, reader.open_ids, reader.at = Fold(), set(), None
+        reader.context_window = reader.provider = None
     own_chain_only = reader.agent_id is None
     folded = 0
     for record in batch.records:
         if own_chain_only and record.sidechain is True:
             continue
         if record.synthetic is True:
+            continue
+        if carried_request(record):
             continue
         key = record.request_id
         final = record.final is not False
@@ -592,6 +605,13 @@ def _read(reader: _Reader, source, *, opencode: bool) -> bool:
         if call is None or (call.cache_read is None and not final):
             continue
         reader.fold.add(call)
+        context_window = getattr(record, "context_window", None)
+        if (_number(context_window) and not isinstance(context_window, bool)
+                and context_window > 0):
+            reader.context_window = int(context_window)
+        provider = getattr(record, "provider", None)
+        if isinstance(provider, str) and provider:
+            reader.provider = provider
         folded += 1
         if _number(record.time):
             reader.at = float(record.time)
@@ -603,8 +623,46 @@ def _read(reader: _Reader, source, *, opencode: bool) -> bool:
     return not batch.complete or (first and folded > 1)
 
 
+def carried_request(record) -> bool:
+    """Whether sessions mapped `record` from copied parent history in a Claude fork."""
+    from collections.abc import Mapping
+
+    extra = getattr(record, "extra", None)
+    return (getattr(record, "harness", None) == "claude" and isinstance(extra, Mapping)
+            and isinstance(extra.get("forkedFrom"), Mapping))
+
+
 def _number(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def bound_thresholds(point, *, hard_mark: str | None, reported_window: int | None,
+                     provider: str | None = None, env=None) -> int | None:
+    """Cap `point`'s marks at 90% of its context window and return that bound.
+
+    The harness-reported window wins over the model table. If the point has no restart
+    point, only `hard_mark` takes the bound; the other marks stay unavailable.
+    """
+    from moxi_sessions.api import UNKNOWN
+
+    from .models import context_window
+
+    window = context_window(point.model, reported_window, provider=provider, env=env)
+    if (window is UNKNOWN or isinstance(window, bool)
+            or not isinstance(window, (int, float)) or window <= 0):
+        return None
+    bound = int(window * WINDOW_SHARE)
+    for mark_name, found in point.marks.items():
+        if found.tokens is None:
+            if mark_name == hard_mark:
+                found.tokens = bound
+                found.exact = float(bound)
+                found.reason = None
+            continue
+        if found.tokens > bound:
+            found.tokens = bound
+            found.exact = float(bound)
+    return bound
 
 
 # --- the listener -----------------------------------------------------------------------
@@ -733,6 +791,9 @@ def _step(session: _Session, reader: _Reader, event, wanted: dict[str, str],
     state = reader.fold
     marks = sorted({*wanted.values(), *([stop] if stop else [])})
     found = thresholds.point(state, marks=marks) if state.calls else None
+    if found is not None:
+        bound_thresholds(found, hard_mark=stop, reported_window=reader.context_window,
+                         provider=reader.provider, env=_env(event))
     if found is not None and not catching:
         tokens = state.last_context
         shown = found.model or thresholds.base_model(state.model) or state.model
@@ -785,7 +846,8 @@ def _stop(session: _Session, mark: str, tokens: int, model: str | None, when: fl
         return None
     try:
         made = stop.latch(session.harness, session.session_id, mark=mark, tokens=tokens,
-                          threshold=limit, model=model, at=when)
+                          threshold=limit, model=model, at=when,
+                          purpose=stop.way_out(env))
     except Exception:  # noqa: BLE001 - no latch: the next reading past the mark tries again
         _fail("stop", "the stop latch could not be written; the stop has not fired")
         return None
@@ -970,11 +1032,48 @@ def _warn(message: str) -> None:
     logging.getLogger(LOGGER).warning(message)
 
 
-__all__ = ["WARN_AT_ENV", "CROSSING_AT_ENV", "STOP_AT_ENV", "STOP_HANDOFFS_ENV", "MARKS",
-           "OFF", "NOTICE", "CROSSING", "STOP", "PURPOSES", "GROUP", "STATE_DIR", "SCHEMA",
-           "NEVER", "MAIN_READER", "READ_MAX_MIB", "CYCLE_READY_SOURCES", "Crossing",
-           "selected", "stop_selected",
-           "on_tool", "observe", "floor", "gone", "handlers",
-           "handler_wait", "run_handlers", "notice_line", "thousands", "agent_label", "safe_id",
-           "state_dir", "state_file", "read_record", "reset", "COMMIT_MARGIN_S",
-           "WAITING_CHARS", "waiting_cut", "cut_line", "in_time"]
+__all__ = [
+    "COMMIT_MARGIN_S",
+    "CROSSING",
+    "CROSSING_AT_ENV",
+    "CYCLE_READY_SOURCES",
+    "Crossing",
+    "GROUP",
+    "MAIN_READER",
+    "MARKS",
+    "NEVER",
+    "NOTICE",
+    "OFF",
+    "PURPOSES",
+    "QUEUE_STOP_WAY_OUT",
+    "READ_MAX_MIB",
+    "SCHEMA",
+    "STATE_DIR",
+    "STOP",
+    "STOP_AT_ENV",
+    "STOP_HANDOFF_ENV",
+    "STOP_HANDOFFS_ENV",
+    "STOP_WAY_OUT_ENV",
+    "WAITING_CHARS",
+    "WARN_AT_ENV",
+    "agent_label",
+    "cut_line",
+    "floor",
+    "gone",
+    "handler_wait",
+    "handlers",
+    "in_time",
+    "notice_line",
+    "observe",
+    "on_tool",
+    "read_record",
+    "reset",
+    "run_handlers",
+    "safe_id",
+    "selected",
+    "state_dir",
+    "state_file",
+    "stop_selected",
+    "thousands",
+    "waiting_cut",
+]

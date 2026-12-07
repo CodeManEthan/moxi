@@ -15,12 +15,14 @@ Roots, by system:
   the system temp directory on Windows. `ram` runs as `disk` and says that this system
   has no RAM filesystem.
 
-Who chooses (`choose`), in this order, the first that holds deciding: a `--basetemp`
-given to the run leaves it to pytest; a set `MOXI_TEST_TEMP` decides, over any
+Who chooses (`choose`), in this order, the first that holds deciding: a safe
+`--basetemp` given to the run leaves it to pytest; a set `MOXI_TEST_TEMP` decides, over any
 `PYTEST_DEBUG_TEMPROOT`; a `PYTEST_DEBUG_TEMPROOT` naming another root than the
 default's is honoured; else the default, `disk`. Only a top-level run chooses
 (`top_level`): a run inside a fenced test, in process or as a child carrying the fence's
-`MOXI_TEST_FENCED` mark, is nested and leaves everything to the outer run.
+`MOXI_TEST_FENCED` mark, is nested and leaves everything to the outer run. The run's own
+environment carries the mark too, so a run a fixture of wider scope starts as a child is
+nested as well.
 
 A check keeps its temp on disk whatever is set (`for_check`).
 
@@ -33,6 +35,11 @@ record, owned by this user, once every record holding the path is free and the
 directory's own mtime is over `SWEEP_MIN_AGE_S` old; then the record. A free record
 whose path is gone goes too. A path with no record, or beside a record that doesn't
 parse as the kit's, is never removed.
+
+With `MOXI_TEST_SWEEP_KILLED=on`, the same sweep also removes numbered pytest basetemps
+whose `.lock` names a process that no longer runs and whose first two levels have not
+changed for an hour. It keeps pytest's newest three, `pytest-current`'s target and every
+folder with no readable `.lock`. Unset or any value but `on` leaves them all to pytest.
 
 The places read (the roots, the system temp directory, the `/proc` and cgroup files,
 `statvfs`) are one `Places`; `use_places` puts another in their stead for a test.
@@ -58,10 +65,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import psutil
+
 #: The setting: `disk` or `ram`; unset or empty is `disk`.
 TEMP_ENV = "MOXI_TEST_TEMP"
-#: The fence's mark in every fenced test's environment: the test's short directory. A
-#: run whose environment carries it is nested in a test.
+#: Let the sweep remove pytest basetemps left by killed runs. Unset is off.
+SWEEP_KILLED_ENV = "MOXI_TEST_SWEEP_KILLED"
+#: The fence's mark in every fenced test's environment, the test's short directory, and
+#: in the run's environment, the run's short directory. A run whose environment carries
+#: it is nested in a test or in the run.
 FENCED_ENV = "MOXI_TEST_FENCED"
 #: pytest's own variable for its temp root.
 TEMPROOT_ENV = "PYTEST_DEBUG_TEMPROOT"
@@ -79,6 +91,8 @@ TEMP_PER_WORKER_MIB = 144
 RAM_SPARE_MIB = 2048
 #: How old a directory's own mtime must be before a sweep removes it.
 SWEEP_MIN_AGE_S = 60
+#: How long a killed pytest basetemp and its first two levels must be unchanged.
+KILLED_MIN_AGE_S = 60 * 60
 #: How long a run waits for the lock of a basetemp record another process left.
 TAKE_OVER_WAIT_S = 5.0
 #: How long removing a record on Windows tries again while another handle holds it open.
@@ -195,7 +209,47 @@ def _writable_dir(path: str) -> bool:
 
 
 def _same_path(one: str, other: str) -> bool:
-    return os.path.realpath(one) == os.path.realpath(other)
+    if os.path.exists(one) and os.path.exists(other):
+        try:
+            return os.path.samefile(one, other)
+        except OSError:
+            pass
+    return _path_identity(one) == _path_identity(other)
+
+
+def _normalized_path(path: str) -> str:
+    """`path` made absolute with symlinks resolved and Windows case normalized."""
+    return os.path.normcase(os.path.realpath(path))
+
+
+def _path_identity(path: str) -> tuple[int, int, tuple[str, ...]] | tuple[str]:
+    """The existing ancestor's identity and the path below it, if any."""
+    current = os.path.realpath(path)
+    remaining: list[str] = []
+    while not os.path.exists(current):
+        parent, name = os.path.split(current)
+        if parent == current:
+            return (_normalized_path(path),)
+        remaining.append(os.path.normcase(name))
+        current = parent
+    try:
+        found = os.stat(current)
+    except OSError:
+        return (_normalized_path(path),)
+    return found.st_dev, found.st_ino, tuple(reversed(remaining))
+
+
+def _contains_path(parent: str, child: str) -> bool:
+    """Whether `parent` is `child` or one of its ancestors, by identity."""
+    parent = os.path.realpath(parent)
+    current = os.path.realpath(child)
+    while True:
+        if _same_path(parent, current):
+            return True
+        ancestor = os.path.dirname(current)
+        if ancestor == current:
+            return False
+        current = ancestor
 
 
 # --- room for a ram run ------------------------------------------------------------------
@@ -380,9 +434,51 @@ def _default_disk(where: Places) -> tuple[str, str, str | None]:
     return where.system_temp, where.system_temp, why
 
 
+def disk_short_root(where: Places | None = None) -> str:
+    """The short-directory root of a disk run in `where`."""
+    _root, short, _why = _default_disk(where or places())
+    return short
+
+
 def _is_default_root(value: str, where: Places) -> bool:
     usual = where.disk_root if where.is_linux else where.system_temp
     return _same_path(value, usual)
+
+
+def shared_temp_roots(env: Mapping[str, str], where: Places) -> list[str]:
+    """Shared roots an explicit basetemp must not remove.
+
+    These are the system temp directory, pytest's configured root, and the roots
+    `Places` names when they exist on this system.
+    """
+    roots = [where.system_temp]
+    configured = env.get(TEMPROOT_ENV) or None
+    if configured:
+        roots.append(configured)
+    for root in (where.disk_root, where.ram_root, where.macos_short_root):
+        if os.path.isdir(root):
+            roots.append(root)
+    return _distinct(roots)
+
+
+def _check_basetemp(basetemp: str, env: Mapping[str, str], where: Places) -> None:
+    """Refuse an explicit basetemp that could clear shared pytest temp."""
+    alternative = ("leave --basetemp off, or give it a fresh directory belonging only "
+                   "to this run")
+    roots = shared_temp_roots(env, where)
+    for root in roots:
+        if _same_path(basetemp, root):
+            raise TempError(f"--basetemp {basetemp} is the shared temp root {root}; "
+                            f"{alternative}")
+        if _contains_path(basetemp, root):
+            raise TempError(f"--basetemp {basetemp} contains the shared temp root {root}; "
+                            f"{alternative}")
+    for parent in basetemp_parents(where, env.get(TEMPROOT_ENV) or None,
+                                   all_shared=True):
+        if _same_path(basetemp, parent):
+            root = os.path.dirname(parent)
+            raise TempError(f"--basetemp {basetemp} is pytest's shared container under "
+                            f"{root}; {alternative}")
 
 
 def choose(env: Mapping[str, str], *, basetemp: str | None = None, workers: int = 1,
@@ -395,6 +491,7 @@ def choose(env: Mapping[str, str], *, basetemp: str | None = None, workers: int 
     root, short, why = _default_disk(where)
     can_ram = where.is_linux
     if basetemp is not None:
+        _check_basetemp(str(basetemp), env, where)
         if asked == RAM and can_ram and _ram_serves(where) is None:
             short = where.ram_root
         return Choice(mode=DISK, root=None, short_root=short, is_in_memory=False,
@@ -870,6 +967,164 @@ def _sweep_dir(parent: Path, shape: re.Pattern[str], now: float, swept: Swept, *
             _sweep_one(parent / name, now, swept, has_workers=has_workers)
 
 
+def _pid_runs(pid: int) -> bool:
+    """Whether `pid` names a running process. A process we cannot inspect is live."""
+    if pid <= 0:
+        return True
+    try:
+        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+    except (psutil.NoSuchProcess, psutil.ZombieProcess):
+        return False
+    except psutil.Error:
+        return True
+
+
+def _lock_pid(path: Path) -> int | None:
+    """The positive process id in pytest's regular `.lock`, or `None`."""
+    lock = path / ".lock"
+    try:
+        stats = os.lstat(lock)
+        if not stat.S_ISREG(stats.st_mode) or not _mine(stats):
+            return None
+        raw = lock.read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError):
+        return None
+    return int(raw) if raw.isdigit() and int(raw) > 0 else None
+
+
+def _unchanged_for(path: Path, now: float, age_s: float) -> bool:
+    """Whether `path` and its first two levels have not changed for `age_s`."""
+    pending = [(path, 0)]
+    while pending:
+        current, depth = pending.pop()
+        try:
+            stats = os.lstat(current)
+        except OSError:
+            return False
+        if now - stats.st_mtime <= age_s:
+            return False
+        if depth == 2 or not stat.S_ISDIR(stats.st_mode):
+            continue
+        try:
+            with os.scandir(current) as entries:
+                pending.extend((Path(entry.path), depth + 1) for entry in entries)
+        except OSError:
+            return False
+    return True
+
+
+def _numbered_basetemps(parent: Path) -> list[Path]:
+    """This user's real numbered pytest basetemps directly under `parent`."""
+    try:
+        names = os.listdir(parent)
+    except OSError:
+        return []
+    found = []
+    for name in names:
+        if BASETEMP_NAME.fullmatch(name) is None:
+            continue
+        path = parent / name
+        try:
+            stats = os.lstat(path)
+        except OSError:
+            continue
+        if stat.S_ISDIR(stats.st_mode) and _mine(stats):
+            found.append(path)
+    return sorted(found, key=lambda path: int(path.name.removeprefix("pytest-")))
+
+
+def _current_basetemp(parent: Path) -> Path | None:
+    """The path named by pytest's `pytest-current` link, without requiring it to exist."""
+    link = parent / "pytest-current"
+    try:
+        if not link.is_symlink():
+            return None
+        target = os.readlink(link)
+    except OSError:
+        return None
+    return Path(os.path.realpath(parent / target))
+
+
+def _remove_tree(path: Path, *, stayed: list[tuple[Path, OSError]] | None = None,
+                 trash: Path | None = None) -> None:
+    """Remove `path` and everything under it. A call that refuses with `PermissionError`
+    (Windows' read-only flag, or a directory without write on Linux) gets owner read and
+    write added to the path and to its parents up to `path`, and is then tried once more.
+    With `trash` given, a path whose second try still refuses with `PermissionError` (on
+    Windows, a link to an image a process has loaded) is renamed into `trash`, a directory
+    made when first needed on the same volume, under a fresh name, and counts as removed.
+    With `stayed` given, each path that still refuses (its rename refused too), or that
+    refuses with any other error but a missing file, goes into it with its error, deepest
+    first; without it, nothing that stays is reported."""
+    start = Path(path)
+
+    def move_aside(name: str) -> bool:
+        if trash is None:
+            return False
+        try:
+            os.makedirs(trash, exist_ok=True)
+            os.rename(name, os.path.join(trash, os.urandom(8).hex()))
+        except FileNotFoundError:
+            return not os.path.lexists(name)
+        except OSError:
+            return False
+        return True
+
+    def note(name: str, exc: BaseException) -> None:
+        if stayed is not None and isinstance(exc, OSError):
+            stayed.append((Path(name), exc))
+
+    def retry(function: Callable[..., Any], name: str, exc: BaseException) -> None:
+        if isinstance(exc, FileNotFoundError):
+            return
+        if not isinstance(exc, PermissionError) \
+                or function not in (os.rmdir, os.remove, os.unlink):
+            note(name, exc)
+            return
+
+        current = Path(name)
+        for parent in current.parents:
+            try:
+                mode = os.stat(parent).st_mode
+                os.chmod(parent, mode | stat.S_IRUSR | stat.S_IWUSR)
+            except OSError:
+                pass
+            if parent == start:
+                break
+        try:
+            mode = os.stat(current).st_mode
+            os.chmod(current, mode | stat.S_IRUSR | stat.S_IWUSR)
+            function(name)
+        except FileNotFoundError:
+            pass
+        except PermissionError as retry_exc:
+            if not move_aside(name):
+                note(name, retry_exc)
+        except OSError as retry_exc:
+            note(name, retry_exc)
+
+    shutil.rmtree(path, onexc=retry)
+
+
+def _sweep_killed_basetemps(parent: Path, now: float, swept: Swept) -> None:
+    """Remove stale numbered basetemps whose pytest process no longer runs."""
+    paths = _numbered_basetemps(parent)
+    current = _current_basetemp(parent)
+    kept = set(paths[-3:])
+    for path in paths:
+        if path in kept or (current is not None
+                            and _same_path(str(path), str(current))):
+            continue
+        pid = _lock_pid(path)
+        if pid is None or _pid_runs(pid) or not _unchanged_for(path, now, KILLED_MIN_AGE_S):
+            continue
+        size = _disk_usage(path)
+        _remove_tree(path)
+        if not os.path.lexists(path):
+            swept.count += 1
+            swept.size += size
+
+
 def short_roots(where: Places) -> list[str]:
     """The short roots a sweep looks in on this system."""
     if where.is_linux:
@@ -881,15 +1136,24 @@ def short_roots(where: Places) -> list[str]:
     return _distinct(found)
 
 
-def basetemp_parents(where: Places, own_root: str | None = None) -> list[str]:
-    """The `pytest-of-<user>` directories a sweep looks in for memory basetemps: under
-    `/dev/shm` (Linux), under the system temp directory when that is in memory, and
-    under `own_root`, the sweeping run's own root when it is in memory."""
-    roots = [where.ram_root] if where.is_linux else []
-    if in_memory(where.system_temp, where):
-        roots.append(where.system_temp)
-    if own_root and in_memory(own_root, where):
-        roots.append(own_root)
+def basetemp_parents(where: Places, own_root: str | None = None, *,
+                     all_shared: bool = False) -> list[str]:
+    """The `pytest-of-<user>` directories a sweep looks in for memory basetemps.
+
+    They are under `/dev/shm` on Linux, the system temp directory when it is in
+    memory, and `own_root` when it is in memory. With `all_shared`, return the
+    containers under every shared temp root instead, including `own_root`.
+    """
+    if all_shared:
+        roots = shared_temp_roots({}, where)
+        if own_root:
+            roots.append(own_root)
+    else:
+        roots = [where.ram_root] if where.is_linux else []
+        if in_memory(where.system_temp, where):
+            roots.append(where.system_temp)
+        if own_root and in_memory(own_root, where):
+            roots.append(own_root)
     user = _user()
     return _distinct([os.path.join(root, f"pytest-of-{user}") for root in roots])
 
@@ -925,6 +1189,9 @@ def sweep(where: Places | None = None, *, own_root: str | None = None,
         _sweep_dir(Path(root), PROCESS_DIR_NAME, moment, swept, has_workers=False)
     for parent in basetemp_parents(where, own_root):
         _sweep_dir(Path(parent), BASETEMP_NAME, moment, swept, has_workers=True)
+    if os.environ.get(SWEEP_KILLED_ENV) == "on":
+        for parent in basetemp_parents(where, own_root, all_shared=True):
+            _sweep_killed_basetemps(Path(parent), moment, swept)
     return swept
 
 

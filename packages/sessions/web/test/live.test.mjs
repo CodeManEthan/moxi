@@ -153,7 +153,9 @@ test("the words and rules are turns' own, where its source sits beside sessions'
   for (const name of Object.keys(ours)) assert.equal(ours[name], turns[name], name);
   for (const key of Object.keys(LABELS)) assert.equal(LABELS[key], turns.LABELS[key], key);
   for (const status of [0, 200, 502]) assert.equal(liveRead({ status, data: null }).failure, turns.failureWhy(status));
-  const utc = { time: clock, seconds: clock, day: (epoch) => new Date(epoch * 1000).toISOString().slice(0, 10) };
+  const { timesFor } = await import(new URL("../../../ui/web/src/times.ts", import.meta.url).href);
+  const utc = timesFor({ zone: "UTC", clock: "24-hour" });
+  const noon = Date.parse("2026-11-08T12:00:00Z") / 1000;
   const raws = [
     session("a"), session("b", { facts: facts({ turn_open: false }), ended_at: at("18:52") }),
     session("c", { facts: facts({ turn_open: false, turn_number: 0 }) }), session("d", { facts: null, agents: null }),
@@ -172,7 +174,7 @@ test("the words and rules are turns' own, where its source sits beside sessions'
     assert.deepEqual(busyWords(mine), turns.newsOf(theirs).map((news) => news.text).filter((text) => text !== DRAFT_NOT_SENT),
                      mine.key);
     assert.equal(liveRow(mine).words?.startsWith("working") ?? false, turns.stateOf(theirs) === "working", mine.key);
-    assert.equal(nowLine(mine, clock), turns.nowLine(theirs, "2026-11-08", utc), mine.key);
+    assert.equal(nowLine(mine, clock), turns.nowLine(theirs, noon, utc), mine.key);
     assert.deepEqual(agentsLines(mine), turns.agentsLines(theirs), mine.key);
     assert.equal(promptBoxLine(mine), turns.promptBoxLine(theirs), mine.key);
   });
@@ -188,7 +190,7 @@ const iso = (hhmm) => `${TODAY}T${hhmm}:00Z`;
 const entry = (request, fields = {}) => ({
   request_id: request, harness: "claude", session_id: `s-${request}`, name: `${request}-Nov-08-2026 12:45`, identity: null,
   where: { target: "slot", slot: "3", project_key: "atlas-api", folder: "atlas-api" }, started_at: iso("12:45"),
-  cache: { state: "warm", until: iso("19:52"), estimated: false }, waits: null, covered: false, coverable: null,
+  cache: { state: "warm", until: iso("19:52"), estimated: false }, waits: null, covered: false,
   activity: { at: iso("18:52"), by: "agent", text: "Steps 1 and 2 match the plan." }, ...fields,
 });
 const up = (sessions) => runningRead({ status: 200, data: { state: "up", detail: null, count: sessions.length, sessions } });
@@ -219,8 +221,8 @@ test("a running row leads line two with turns' words, its trouble on the third l
 });
 
 test("after launcher's heavy lead turns' words come second, without the subagents it already counts", () => {
-  const waiting = entry("w", { waits: { kind: "subagents", count: 2 }, coverable: { cap: 3 } });
-  const directed = entry("v", { waits: { kind: "agents", count: 1 }, coverable: { cap: 3 } });
+  const waiting = entry("w", { waits: { kind: "subagents", count: 2 } });
+  const directed = entry("v", { waits: { kind: "agents", count: 1 } });
   const busy = (id) => session(`k-${id}`, { session_id: `s-${id}`, facts: facts({ turn_open: false }), agents: {
     complete: true, entries: [agent("x", "subagent"), agent("y", "subagent"), agent("z", "shell")] } });
   const rows = rowsOf(turnsUp([busy("w"), busy("v")]), [waiting, directed]);
@@ -231,8 +233,8 @@ test("after launcher's heavy lead turns' words come second, without the subagent
 });
 
 test("after waiting on n subagents, a busy teammate is not counted again either", () => {
-  const waiting = (request, count) => entry(request, { waits: { kind: "subagents", count }, coverable: { cap: 3 } });
-  const directed = (request) => entry(request, { waits: { kind: "agents", count: 1 }, coverable: { cap: 3 } });
+  const waiting = (request, count) => entry(request, { waits: { kind: "subagents", count } });
+  const directed = (request) => entry(request, { waits: { kind: "agents", count: 1 } });
   const busy = (id, ...kinds) => session(`k-${id}`, { session_id: `s-${id}`, facts: facts({ turn_open: false }), agents: {
     complete: true, entries: kinds.map((kind, index) => agent(`${id}${index}`, kind)) } });
   const rows = rowsOf(turnsUp([busy("both", "subagent", "teammate"), busy("sub", "subagent"), busy("mate", "teammate"),

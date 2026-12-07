@@ -1,6 +1,6 @@
 """What a module gives the connector to serve its tools, its section of `startup` and its
 part in that tool's session hand-off, and what the connector gives each call: the
-connector's interfaces 1, 2 and 3, the one part of it a provider reaches.
+connector's interfaces 1 to 5, the one part of it a provider reaches.
 
 A provider that has the connector only through an extra reaches this module through
 `moxi.modules.load("connector", interface=N).api`, the way any module reaches an optional
@@ -11,6 +11,13 @@ gives a section loads interface 2 or later; when only interface 1 is offered, it
 its `Provider` without `section` and serves its tools as before. A provider that takes the
 chat's session id or gives a note loads interface 3, and without it builds its `Provider`
 without them. A provider built against interface 1 or 2 works unchanged.
+Interface 4 adds keyed sections and the identifier contract shared by connector calls
+and providers:
+`IDENTIFIER_PATTERN`, `IDENTIFIER_MAX_CHARS`, `check_identifier` and
+`identifier_component`. Interface 5 adds `filekit` (`moxi_connector.filekit`), the one
+copy of the path rules, the safe read, the walk and the word search a provider that lets
+the chat read files uses. The provider passes it secrets' `chat_redact` and
+`is_secret_path` unchanged, so it imports nothing of secrets or of any provider.
 
 A module offers a provider as an entry of the group `moxi.connector.providers`, named by
 the module and pointing at a `Provider` in its package:
@@ -23,8 +30,8 @@ The connector refuses an entry whose name is not the declaring distribution's mo
 The seam runs both ways. The connector imports nothing of any provider; it loads the entry
 and nothing else. A provider imports nothing of the connector but this module. No code,
 token, grant, grants file or origin crosses to a provider: per call it gets a `Ctx`, and
-nothing more. This module is standard library only, so importing it costs a provider
-nothing of the connector's HTTP or MCP code.
+nothing more. This module and `filekit` are standard library only at import, so importing
+them costs a provider nothing of the connector's HTTP or MCP code.
 
 A provider gives:
 
@@ -51,7 +58,8 @@ A provider gives:
 - `note`, optional (interface 3): one line of fixed text `startup` shows above its
   sections.
 
-`startup` takes an optional `session`, the calling chat's own Claude Code session id. The
+`startup` requires `identifier` and takes an optional `session`, the calling chat's own
+Claude Code session id. The
 connector checks its form, and hands an id that passes, never one that fails, to the
 `on_chat_session` of every started provider that declares one, each in a thread of its own
 started with the call's section reads. It waits for each at most 1 second and never past
@@ -73,10 +81,10 @@ A section is declared up front. Its `kind` (`[a-z][a-z0-9-]*`, at most 32 charac
 no data) are known when the provider loads, so the connector places, names and labels the
 section before any read returns, and whether or not one succeeds. A kind or title out of
 bounds is refused when the provider loads: its status row says so, and it gives no
-section. `read` is a plain function of no arguments that returns a `Reading`, or None
-for nothing to show. The connector runs it in a thread of its own, so it calls nothing of
-the event loop, and runs at most one read of a section at a time: every `startup` call
-that wants the section while a read runs waits on that read.
+section. An unkeyed `read` is a plain function of no arguments; a `keyed=True`
+`last-handoff` read takes the already validated identifier. Both return a `Reading`, or
+None for nothing to show. The connector runs reads in threads, joins only an identical
+module/kind/identifier key, and bounds all live reads in aggregate.
 
 A `Reading` holds only what the data says: `lines`, `counts` (short names to whole
 numbers), `state` (`ok`, or `off` with `why`, one line of fixed text of at most 120
@@ -89,17 +97,18 @@ answer. The connector shows neither `counts` nor `why`. A line is one line of at
 200 characters, and a reading at most 6 lines: the connector cuts a longer line to 200
 characters and drops lines past the sixth.
 
-`SECTION_KINDS` is the order `startup` shows kinds in: `last-handoff` first, since it is
-where a new session picks up the conversation the user left, and it is never dropped for
-length; then what waits on the user, the most urgent first. A kind not in it comes after
+`SECTION_KINDS` is the order `startup` reads kinds in. The keyed `last-handoff` is framed
+in its own Handoff block; ordinary kinds follow in Start-up context, with what waits on
+the user most urgent first. A kind not in the tuple comes after
 them, and two providers of one kind both show, in module-name order.
 A kind more than one module may give keeps one shape, written here, so a module that
 later gives the kind finds the contract in the module it loads anyway:
 
 - `questions`: what waits on the user's answer. Title `Questions and decisions for you`.
   `counts` `questions`, `decisions` and `unreadable` (how many records of them couldn't
-  be read, so the list may be short), and `waits` and `not_shown` where the section
-  counts them. Lines: the counts (`28 questions and 7 decisions wait on you.`, or `No
+  be read, so the list may be short), and `waits`, `misfiled`, where the section counts
+  waits: how many of them are marked as agents' own work. Lines: the counts (`28
+  questions and 7 decisions wait on you.`, or `No
   questions or decisions wait on you in <module>.`); then, where shown, one line of other
   waiting items; the questions by where they belong, most first (`Questions: acp 18,
   cloud 4.`); the decisions the same way; a line when records couldn't be read; then
@@ -157,6 +166,8 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
+from . import filekit
+
 #: The extension group providers are declared in.
 GROUP = "moxi.connector.providers"
 #: The levels a status row may carry.
@@ -182,6 +193,9 @@ TITLE_MAX_CHARS = 60
 WHY_MAX_CHARS = 120
 #: A provider's note's longest length (interface 3).
 NOTE_MAX_CHARS = 160
+#: Interface 4's exact identifier form and longest length.
+IDENTIFIER_PATTERN = r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?"
+IDENTIFIER_MAX_CHARS = 64
 #: A reading's states.
 READING_STATES = ("ok", "off")
 
@@ -288,12 +302,15 @@ class Reading:
 @dataclass(frozen=True)
 class Section:
     """A provider's part of `startup`, declared when the provider is built: its `kind`,
-    its fixed `title`, and `read`, a plain function of no arguments returning a `Reading`
-    or None. The connector checks the kind and title when the provider loads."""
+    its fixed `title`, and `read`, a plain function returning a `Reading` or None. A
+    `keyed` interface-4 section takes the already validated startup identifier; an
+    unkeyed section takes no arguments. The connector checks the declaration when the
+    provider loads."""
 
     kind: str
     title: str
-    read: Callable[[], Reading | None]
+    read: Callable[..., Reading | None]
+    keyed: bool = False
 
 
 async def _nothing(*_args: Any) -> None:
@@ -321,6 +338,23 @@ class Provider:
     note: str | None = None
 
 
+def check_identifier(value: object) -> str | None:
+    """`value` unchanged when it is an interface-4 identifier, else None.
+
+    Identifiers are exact lowercase ASCII selectors. They are never normalized.
+    """
+    if (not isinstance(value, str) or len(value) > IDENTIFIER_MAX_CHARS
+            or re.fullmatch(IDENTIFIER_PATTERN, value, flags=re.ASCII) is None):
+        return None
+    return value
+
+
+def identifier_component(identifier: object) -> str | None:
+    """The portable filename stem for `identifier`, or None when it is invalid."""
+    checked = check_identifier(identifier)
+    return None if checked is None else f"id-{checked}"
+
+
 def section_problem(section: object) -> str | None:
     """Why the connector refuses a declared section, or None when it takes it: a kind
     out of `KIND_PATTERN` or longer than `KIND_MAX_CHARS`, a title that isn't one line of
@@ -338,6 +372,10 @@ def section_problem(section: object) -> str | None:
         return f"its title isn't one line of at most {TITLE_MAX_CHARS} characters"
     if not callable(section.read):
         return "its read can't be called"
+    if type(section.keyed) is not bool:
+        return "its keyed flag isn't true or false"
+    if section.keyed and section.kind != "last-handoff":
+        return "only the last-handoff section can be keyed"
     return None
 
 
@@ -523,9 +561,10 @@ def _settle(answered: asyncio.Future, outcome: tuple[bool, Any]) -> None:
         answered.set_result(outcome)
 
 
-__all__ = ["BUSY", "Ctx", "FORBIDDEN", "GROUP", "Gate", "HOST_FIELDS", "KIND_MAX_CHARS",
+__all__ = ["BUSY", "Ctx", "FORBIDDEN", "GROUP", "Gate", "HOST_FIELDS",
+           "IDENTIFIER_MAX_CHARS", "IDENTIFIER_PATTERN", "KIND_MAX_CHARS",
            "KIND_PATTERN", "LEVELS", "LIMIT_AT_ONCE", "LIMIT_CALL_S", "LIMIT_WAIT_S",
            "Limit", "NOTE_MAX_CHARS", "Provider", "READING_STATES", "Reading", "Result",
            "SECTION_KINDS", "Section", "StatusRow", "TIMEOUT", "TITLE_MAX_CHARS",
-           "TOOL_FAILED", "Tool", "WHY_MAX_CHARS", "note_problem", "refused_field",
-           "section_problem"]
+           "TOOL_FAILED", "Tool", "WHY_MAX_CHARS", "check_identifier", "filekit",
+           "identifier_component", "note_problem", "refused_field", "section_problem"]

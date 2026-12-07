@@ -1,13 +1,19 @@
 """The run queue's store: queued jobs and their events, two tables of the launch log.
 
 `queue_jobs` holds one row per job: its id, who added it, its work, its harnesses (the
-list comma-joined in the job's order, or `any`), chain,
+list comma-joined in the job's order, `any`, or `command` for a command job), chain,
 notify name and folder, its state, the brief text copied at add, the rest of its settings
 as JSON (`settings`), and its runs (`runs`, one mapping per run, oldest first: the run's
-number, the request id minted for it before its launch, its rotation entry, its hand-off
-file, the branch and HEAD it started on, its waiter and its end). `seq` orders the jobs
-as they were added. A job id is held by at most one job not yet ended; an ended job's id
-may be taken again.
+number, the request id minted for it before its launch, its rotation entry, the branch
+and HEAD it started on, its waiter and its end; its hand-off file is not stored, it is
+`queue/<job id>/<run number>.md` beside the launch log). `seq` orders the jobs
+as they were added. The `urgent` settings key, set at add, puts a job ahead of every job
+in its group that has none; the `first_rank` settings key puts a job before those in
+added order. Within the continuing and waiting groups, `walk_order` sorts the urgent jobs
+first, and within the urgent jobs and within the rest, ranked jobs by rank and then the
+rest by `seq`. Only `write_first_ranks` writes or removes that key. `update` keeps the
+stored value through every other settings write. A job id is held by at most one job not
+yet ended, compared without case; an ended job's id may be taken again.
 
 A job's states: `waiting`, `held` (by hand), `launching` (its request id stored, its
 launch not yet known to have started), `running`, `continuing` (waiting again to go on),
@@ -21,9 +27,22 @@ Its `told` holds, as JSON, how it was told: the teller's key and its state as la
 (`trying`, `sent`, `incomplete`, `nobody`), or `not-sent` with why. A notice not yet told
 has none. A send the teller ended without a post is its own `notice-refused` event.
 
+`queue_bases` is the fork-base registry: one row per base build, keyed by rotation entry,
+work and the repository's canonical Git common directory, with the generation it was
+built for (the configured ref's commit, the inputs' digest and the resolved rows'
+digest), the cause of the build (`first`, `expiry`, `generation`, `retry`), its state
+(`building` until its base job ends, then `ready` or `failed`, with why; a ready build
+later `expired`, or a building one `displaced`, also when no entry accepts its waiting
+base job any more), and its base job, launch and session.
+`queue_base_demand` keeps, per key, that a job sent fresh asked for a base (`Demand`).
+`add_base` adds a base job and its registry row and clears the key's demand in one
+transaction; `displace` ends a building base for an ordinary job in one.
+
 Every write is one transaction. `sweep` deletes ended jobs and their events older than
-`queue.keep_days`; a job bound by another's `after` reads, once swept, as the end it was
-swept with, kept on the binding.
+`queue.keep_days` only after every notice obligation is resolved, and base builds that
+ended before then, except those of a generation whose builds failed `LATCH_FAILURES`
+times in a row, so a latched generation stays latched; a job bound by another's `after`
+reads, once swept, as the end it was swept with, kept on the binding.
 """
 
 from __future__ import annotations
@@ -37,6 +56,7 @@ from typing import Any
 
 from moxi import exit as codes
 from moxi import store as core_store
+from moxi import times
 
 from . import store
 
@@ -49,6 +69,15 @@ ENDED = ("done", "failed", "removed")
 HOLDING = ("launching", "running", "continuing")
 #: The states of a job the pick walks.
 PICKABLE = ("waiting", "continuing")
+#: The settings key holding the rank `queue first` gives a job: an int, a lower one walked
+#: first; absent for a job in added order. Only `write_first_ranks` sets or removes it.
+FIRST_RANK = "first_rank"
+#: The settings key that marks a job urgent (`queue add --urgent`): true, or absent.
+URGENT = "urgent"
+
+#: A base build's states and the failures in a row that latch its generation.
+BASE_STATES = ("building", "ready", "failed", "expired", "displaced")
+LATCH_FAILURES = 3
 
 _COLUMNS = ("seq", "job_id", "created_at", "actor", "work", "harness", "chain", "notify",
             "cwd", "state", "reason", "brief", "settings_json", "runs_json", "entry",
@@ -67,6 +96,18 @@ class IdInUse(core_store.StoreError):
         self.job_id = job_id
         self.problem = f"job {job_id} is queued and not yet ended"
         self.hint = "give another --id"
+
+
+class FirstRefused(core_store.StoreError):
+    """A request to change jobs' walk order that writes nothing."""
+
+    def __init__(self, code: str, problem: str, hint: str, *,
+                 exit_code: int = codes.REFUSED) -> None:
+        self.code = code
+        self.problem = problem
+        self.hint = hint
+        self.exit_code = exit_code
+        super().__init__(f"{problem}; {hint}")
 
 
 @dataclass(frozen=True)
@@ -98,6 +139,15 @@ class Job:
         return self.state in ENDED
 
     @property
+    def urgent(self) -> bool:
+        return self.settings.get(URGENT) is True
+
+    @property
+    def first_rank(self) -> int | None:
+        rank = self.settings.get(FIRST_RANK)
+        return rank if isinstance(rank, int) and not isinstance(rank, bool) else None
+
+    @property
     def harnesses(self) -> list[str] | None:
         """The harnesses the job may run on, in its order; None for `any`. Read from its
         settings, else from the `harness` column (the list comma-joined, or `any`)."""
@@ -107,6 +157,20 @@ class Job:
         text = held if isinstance(held, str) and held else self.harness
         names = [n.strip() for n in str(text or "").split(",") if n.strip()]
         return None if names in ([], ["any"]) else names
+
+    @property
+    def is_command(self) -> bool:
+        """Whether this is a command job, including one written by this version and read
+        by a later one from its store column."""
+        return self.harness == "command" and isinstance(self.settings.get("argv"), list)
+
+    @property
+    def command(self) -> list[str]:
+        """The command job's argv, or an empty list for an agent job or malformed row."""
+        held = self.settings.get("argv")
+        if not self.is_command or not all(isinstance(word, str) for word in held):
+            return []
+        return list(held)
 
     @property
     def last_run(self) -> Mapping[str, Any] | None:
@@ -162,7 +226,138 @@ _EVENT_SELECT = ("SELECT id, at, job_seq, job_id, kind, detail_json, once_key, t
                  "step_key FROM queue_events")
 
 
+@dataclass(frozen=True)
+class Base:
+    """One `queue_bases` row: one base build."""
+
+    id: int
+    entry: str
+    work: str
+    common_dir: str
+    generation: str
+    oid: str
+    inputs_digest: str
+    rows_digest: str
+    cause: str
+    state: str
+    why: str | None
+    job_seq: int | None
+    job_id: str | None
+    request_id: str | None
+    session_id: str | None
+    started_at: str
+    ended_at: str | None
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        return (self.entry, self.work, self.common_dir)
+
+    def as_json(self) -> dict[str, Any]:
+        return dict(self.__dict__)
+
+
+_BASE_COLUMNS = ("id", "entry", "work", "common_dir", "generation", "oid", "inputs_digest",
+                 "rows_digest", "cause", "state", "why", "job_seq", "job_id", "request_id",
+                 "session_id", "started_at", "ended_at")
+_BASE_SELECT = "SELECT " + ", ".join(_BASE_COLUMNS) + " FROM queue_bases"
+
+
+def _base(values: Sequence[Any] | None) -> Base | None:
+    return None if values is None else Base(*values)
+
+
+@dataclass(frozen=True)
+class Demand:
+    """One `queue_base_demand` row: a job sent fresh asked for a base of `key`."""
+
+    entry: str
+    work: str
+    common_dir: str
+    cause: str
+    job_id: str | None
+    notify: str | None
+    at: str
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        return (self.entry, self.work, self.common_dir)
+
+
+_DEMAND_SELECT = ("SELECT entry, work, common_dir, cause, job_id, notify, at "
+                  "FROM queue_base_demand")
+
+
 # -- reading ----------------------------------------------------------------------------
+
+
+def bases(conn: sqlite3.Connection, key: tuple[str, str, str]) -> list[Base]:
+    """The base builds of `key` (entry, work, common directory), newest first."""
+    return [_base(v) for v in conn.execute(
+        _BASE_SELECT + " WHERE entry = ? AND work = ? AND common_dir = ? ORDER BY id DESC",
+        key)]
+
+
+def building(conn: sqlite3.Connection) -> list[Base]:
+    """Every base build whose base job has not been read as ended, oldest first."""
+    return [_base(v) for v in conn.execute(
+        _BASE_SELECT + " WHERE state = 'building' ORDER BY id")]
+
+
+def get_base(conn: sqlite3.Connection, base_id: int) -> Base | None:
+    return _base(conn.execute(_BASE_SELECT + " WHERE id = ?", (base_id,)).fetchone())
+
+
+def fork_requests(conn: sqlite3.Connection, base_id: int) -> list[str]:
+    """The launch request ids of every queue run that forked base build `base_id` (its
+    `fork_base` names the build), oldest job and run first."""
+    return [str(v) for (v,) in conn.execute(
+        "SELECT json_extract(r.value, '$.request_id') FROM queue_jobs j, "
+        "json_each(j.runs_json) r WHERE j.runs_json LIKE '%\"fork_base\"%' "
+        "AND json_extract(r.value, '$.fork_base.base') = ? ORDER BY j.seq, r.key",
+        (base_id,)) if v]
+
+
+def demands(conn: sqlite3.Connection) -> list[Demand]:
+    """Every key a base is asked for, oldest ask first."""
+    return [Demand(*v) for v in conn.execute(_DEMAND_SELECT + " ORDER BY at, entry, work, "
+                                             "common_dir")]
+
+
+def demand(conn: sqlite3.Connection, key: tuple[str, str, str], cause: str, *,
+           job: Job | None = None, at: str | None = None) -> None:
+    """Record that a base of `key` is asked for, for `cause`, by `job`: one row per key,
+    keeping the first ask's job, notify name and time, and the latest cause."""
+    with store._writing(conn):
+        _demand(conn, key, cause, job.job_id if job else None, job.notify if job else None,
+                at or store.now())
+
+
+def _demand(conn: sqlite3.Connection, key: tuple[str, str, str], cause: str,
+            job_id: str | None, notify: str | None, at: str) -> None:
+    conn.execute("INSERT INTO queue_base_demand (entry, work, common_dir, cause, job_id, "
+                 "notify, at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (entry, work, "
+                 "common_dir) DO UPDATE SET cause = excluded.cause",
+                 (*key, cause, job_id, notify, at))
+
+
+def drop_demand(conn: sqlite3.Connection, key: tuple[str, str, str]) -> None:
+    with store._writing(conn):
+        conn.execute("DELETE FROM queue_base_demand WHERE entry = ? AND work = ? "
+                     "AND common_dir = ?", key)
+
+
+def failures_in_a_row(found: Sequence[Base], generation: str) -> list[Base]:
+    """The failed builds of `generation` counted back from the newest of `found` (newest
+    first) until a build that did not fail; builds of other generations, and displaced
+    builds, which never ended, are skipped."""
+    out: list[Base] = []
+    for base in found:
+        if base.generation != generation or base.state == "displaced":
+            continue
+        if base.state != "failed":
+            break
+        out.append(base)
+    return out
 
 
 def get(conn: sqlite3.Connection, seq: int) -> Job | None:
@@ -195,6 +390,26 @@ def jobs(conn: sqlite3.Connection, states: Iterable[str] | None = None) -> list[
     marks = ", ".join("?" * len(states))
     return [_job(v) for v in conn.execute(
         _SELECT + f" WHERE state IN ({marks}) ORDER BY seq", states)]
+
+
+def walk_key(job: Job) -> tuple[bool, bool, int, int]:
+    """A job's order within its continuing or waiting group: urgent jobs first, then
+    within each, ranked jobs by rank, then the rest, each by `seq`."""
+    rank = job.first_rank
+    return (not job.urgent, rank is None, rank if rank is not None else 0, job.seq)
+
+
+def walk_order(jobs: Iterable[Job]) -> list[Job]:
+    """The jobs the pick walks: continuations, then waiting jobs, each urgent first, then
+    by rank and added order."""
+    found = list(jobs)
+    return (sorted((job for job in found if job.state == "continuing"), key=walk_key)
+            + sorted((job for job in found if job.state == "waiting"), key=walk_key))
+
+
+def positions(jobs: Iterable[Job]) -> dict[int, int]:
+    """Each walked job's sequence number mapped to its one-based position."""
+    return {job.seq: n for n, job in enumerate(walk_order(jobs), start=1)}
 
 
 def events(conn: sqlite3.Connection, seq: int) -> list[QueueEvent]:
@@ -289,17 +504,25 @@ def add(conn: sqlite3.Connection, *, job_id: str, by: str, work: str, harness: s
         chain: str, notify: str | None, cwd: str, brief: str,
         settings: Mapping[str, Any], at: str | None = None) -> Job:
     """Add a waiting job and its `added` event. Raises `IdInUse` when a job not yet ended
-    holds `job_id`, and `store.TooLarge` for a brief past the store's cap."""
+    holds `job_id` in any case (its hand-off folder is named by its id, and Windows and
+    macOS name folders without case), and `store.TooLarge` for a brief past the store's
+    cap."""
     store._check_size("brief", brief)
     when = at or store.now()
+    kept_settings = {k: v for k, v in settings.items() if k != FIRST_RANK}
     try:
         with store._writing(conn):
+            held = conn.execute(
+                "SELECT job_id FROM queue_jobs WHERE state NOT IN ('done','failed','removed') "
+                "AND lower(job_id) = lower(?) LIMIT 1", (job_id,)).fetchone()
+            if held is not None:
+                raise IdInUse(held[0])
             cursor = conn.execute(
                 "INSERT INTO queue_jobs (job_id, created_at, actor, work, harness, chain, "
                 "notify, cwd, state, brief, settings_json, runs_json, updated_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, '[]', ?)",
                 (job_id, when, by, work, harness, chain, notify, cwd, brief,
-                 _encode(dict(settings)), when))
+                 _encode(kept_settings), when))
             job = get(conn, int(cursor.lastrowid))
             _add_event(conn, job, NewEvent("added", {"by": by, "work": work,
                                                      "harness": harness}), when)
@@ -308,6 +531,121 @@ def add(conn: sqlite3.Connection, *, job_id: str, by: str, work: str, harness: s
             raise IdInUse(job_id) from None
         raise
     return job
+
+
+def add_base(conn: sqlite3.Connection, *, key: tuple[str, str, str], generation: str,
+             oid: str, inputs_digest: str, rows_digest: str, cause: str, job_id: str,
+             harness: str, cwd: str, brief: str, settings: Mapping[str, Any],
+             notify: str | None = None, at: str | None = None) -> tuple[Job, Base]:
+    """Add a base build of `key` and its base job, waiting, and clear the key's demand,
+    in one transaction. The job's settings get `base`, naming the build and its entry;
+    its notify name is `notify`, the name of the job that asked for it. Raises `IdInUse`
+    as `add` does."""
+    store._check_size("brief", brief)
+    when = at or store.now()
+    entry, work, common_dir = key
+    with store._writing(conn):
+        held = conn.execute(
+            "SELECT job_id FROM queue_jobs WHERE state NOT IN ('done','failed','removed') "
+            "AND lower(job_id) = lower(?) LIMIT 1", (job_id,)).fetchone()
+        if held is not None:
+            raise IdInUse(held[0])
+        cursor = conn.execute(
+            "INSERT INTO queue_bases (entry, work, common_dir, generation, oid, "
+            "inputs_digest, rows_digest, cause, state, job_id, started_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'building', ?, ?)",
+            (entry, work, common_dir, generation, oid, inputs_digest, rows_digest, cause,
+             job_id, when))
+        base_id = int(cursor.lastrowid)
+        made = {"id": base_id, "entry": entry}
+        kept = {**{k: v for k, v in settings.items() if k != FIRST_RANK}, "base": made}
+        cursor = conn.execute(
+            "INSERT INTO queue_jobs (job_id, created_at, actor, work, harness, chain, "
+            "notify, cwd, state, brief, settings_json, runs_json, updated_at) "
+            "VALUES (?, ?, 'queue', ?, ?, ?, ?, ?, 'waiting', ?, ?, '[]', ?)",
+            (job_id, when, work, harness, job_id, notify, cwd, brief, _encode(kept), when))
+        conn.execute("DELETE FROM queue_base_demand WHERE entry = ? AND work = ? "
+                     "AND common_dir = ?", key)
+        job = get(conn, int(cursor.lastrowid))
+        conn.execute("UPDATE queue_bases SET job_seq = ? WHERE id = ?", (job.seq, base_id))
+        _add_event(conn, job, NewEvent("added", {"by": "queue", "work": work,
+                                                 "harness": harness, "base": base_id,
+                                                 "cause": cause}), when)
+        return job, get_base(conn, base_id)
+
+
+def end_base(conn: sqlite3.Connection, base_id: int, state: str, *,
+             why: str | None = None, request_id: str | None = None,
+             session_id: str | None = None, at: str | None = None) -> Base | None:
+    """Record that base build `base_id` ended `ready`, `failed` or `expired`, once: None
+    while it is no longer `building`."""
+    if state not in ("ready", "failed", "expired"):
+        raise ValueError(f"a base build ends ready, failed or expired, not {state!r}")
+    with store._writing(conn):
+        cursor = conn.execute(
+            "UPDATE queue_bases SET state = ?, why = ?, request_id = ?, session_id = ?, "
+            "ended_at = ? WHERE id = ? AND state = 'building'",
+            (state, why, request_id, session_id, at or store.now(), base_id))
+        return get_base(conn, base_id) if cursor.rowcount == 1 else None
+
+
+def expire_base(conn: sqlite3.Connection, base_id: int, *, why: str,
+                at: str | None = None) -> Base | None:
+    """Record that ready build `base_id` is no longer eligible, and why: None while it is
+    no longer `ready`. Its `ended_at` stays when its build ended."""
+    with store._writing(conn):
+        cursor = conn.execute("UPDATE queue_bases SET state = 'expired', why = ? "
+                              "WHERE id = ? AND state = 'ready'", (why, base_id))
+        return get_base(conn, base_id) if cursor.rowcount == 1 else None
+
+
+def displace(conn: sqlite3.Connection, base: Base, job: Job, *, why: str,
+             events: Iterable[NewEvent] = (), at: str | None = None) -> Job | None:
+    """In one transaction: build `base` `displaced` with `why`, its base job `job`
+    `removed` (reason `displaced`), so it holds no lane or place from now, `events` added
+    to it, and the base asked for again for the build's cause. None, with nothing
+    changed, when the build is no longer `building` or its job no longer `launching` or
+    `running`."""
+    when = at or store.now()
+    with store._writing(conn):
+        found = get(conn, job.seq)
+        if found is None or found.state not in ("launching", "running"):
+            return None
+        cursor = conn.execute(
+            "UPDATE queue_bases SET state = 'displaced', why = ?, ended_at = ? "
+            "WHERE id = ? AND state = 'building'", (why, when, base.id))
+        if cursor.rowcount != 1:
+            return None
+        conn.execute("UPDATE queue_jobs SET state = 'removed', reason = 'displaced', "
+                     "ended_at = ?, updated_at = ? WHERE seq = ?", (when, when, job.seq))
+        new = get(conn, job.seq)
+        for event in events:
+            _add_event(conn, new, event, when)
+        _demand(conn, base.key, base.cause, found.job_id, found.notify, when)
+        return new
+
+
+def end_unaccepted(conn: sqlite3.Connection, base: Base | None, job: Job, *, why: str,
+                   events: Iterable[NewEvent] = (), at: str | None = None) -> Job | None:
+    """In one transaction: base job `job`, which no entry accepts, `removed` with reason
+    `why` and `events` added, and its build `base` (when given and still `building`)
+    `displaced` with `why`, so it is no failed build and asks for nothing. None, with
+    nothing changed, when the job is no longer `waiting` or `launching`."""
+    when = at or store.now()
+    with store._writing(conn):
+        found = get(conn, job.seq)
+        if found is None or found.state not in ("waiting", "launching"):
+            return None
+        if base is not None:
+            conn.execute("UPDATE queue_bases SET state = 'displaced', why = ?, "
+                         "ended_at = ? WHERE id = ? AND state = 'building'",
+                         (why, when, base.id))
+        conn.execute("UPDATE queue_jobs SET state = 'removed', reason = ?, ended_at = ?, "
+                     "updated_at = ? WHERE seq = ?", (why, when, when, job.seq))
+        new = get(conn, job.seq)
+        for event in events:
+            _add_event(conn, new, event, when)
+        return new
 
 
 def ids_like(conn: sqlite3.Connection, stem: str) -> set[str]:
@@ -323,7 +661,8 @@ def update(conn: sqlite3.Connection, seq: int, *, expect: Iterable[str] | None =
     """Change one job and add `events`, in one transaction. With `expect`, only while the
     job's state is one of those; returns None and changes nothing otherwise. `changes`
     names columns (`settings` and `runs` as values, written as JSON); a change of `state`
-    to an end state sets `ended_at`."""
+    to an end state sets `ended_at`. A settings change cannot set or remove `first_rank`:
+    it always keeps the value on the row read in this transaction."""
     when = at or store.now()
     with store._writing(conn):
         job = get(conn, seq)
@@ -332,7 +671,12 @@ def update(conn: sqlite3.Connection, seq: int, *, expect: Iterable[str] | None =
         cols: dict[str, Any] = {}
         for name, value in changes.items():
             if name in ("settings", "runs"):
-                cols[f"{name}_json"] = _encode(value if name == "runs" else dict(value))
+                if name == "settings":
+                    settings = {k: v for k, v in dict(value).items() if k != FIRST_RANK}
+                    if FIRST_RANK in job.settings:
+                        settings[FIRST_RANK] = job.settings[FIRST_RANK]
+                    value = settings
+                cols[f"{name}_json"] = _encode(value)
             elif name in _COLUMNS and name not in ("seq", "job_id", "created_at"):
                 cols[name] = value
             else:
@@ -346,6 +690,88 @@ def update(conn: sqlite3.Connection, seq: int, *, expect: Iterable[str] | None =
         for event in events:
             _add_event(conn, new, event, when)
         return new
+
+
+@dataclass(frozen=True)
+class Ranked:
+    """One job `write_first_ranks` was named."""
+
+    job: Job
+    rank: int | None
+    position: int | None
+    walked: int
+    changed: bool
+
+
+def write_first_ranks(conn: sqlite3.Connection, job_ids: Sequence[str], *,
+                      clear: bool = False, at: str | None = None) -> list[Ranked]:
+    """Move jobs ahead of their walk group in the order named, or clear their ranks.
+    Validate, write settings and add events in one transaction."""
+    with store._writing(conn):
+        when = at or store.now()
+        seen: set[str] = set()
+        for job_id in job_ids:
+            if job_id in seen:
+                raise FirstRefused(
+                    "named-twice", f"job {job_id} is named twice",
+                    "name each job once, in the order you want them",
+                    exit_code=codes.USAGE)
+            seen.add(job_id)
+
+        named: list[Job] = []
+        for job_id in job_ids:
+            job = find(conn, job_id)
+            if job is None:
+                raise FirstRefused("no-job", f"no queued job has the id {job_id}",
+                                   "moxi launcher queue list shows them")
+            if job.ended:
+                raise FirstRefused(
+                    "ended", f"job {job_id} has already ended ({job.state})",
+                    "the order is only for jobs not yet ended")
+            if not clear and job.state in ("launching", "running"):
+                raise FirstRefused(
+                    "not-waiting", f"job {job_id} is {job.state}: its run has started",
+                    "the order is only for jobs that wait; "
+                    f"moxi launcher queue show {job_id}")
+            named.append(job)
+
+        old_ranks = {job.seq: job.first_rank for job in named}
+        written: dict[int, int | None] = {}
+        if clear:
+            for job in named:
+                if job.first_rank is None:
+                    continue
+                settings = {k: v for k, v in job.settings.items() if k != FIRST_RANK}
+                conn.execute("UPDATE queue_jobs SET settings_json = ? WHERE seq = ?",
+                             (_encode(settings), job.seq))
+                written[job.seq] = job.first_rank
+        else:
+            low = min((job.first_rank for job in jobs(conn)
+                       if job.first_rank is not None), default=0)
+            for k, job in enumerate(named):
+                rank = low - len(named) + k
+                conn.execute("UPDATE queue_jobs SET settings_json = ? WHERE seq = ?",
+                             (_encode({**job.settings, FIRST_RANK: rank}), job.seq))
+                written[job.seq] = rank
+
+        walk = positions(jobs(conn, PICKABLE))
+        walked = len(walk)
+        for job in named:
+            if job.seq not in written:
+                continue
+            rank = written[job.seq]
+            detail = {"rank": rank, "position": walk.get(job.seq), "walked": walked}
+            kind = "first-cleared" if clear else "moved-first"
+            _add_event(conn, get(conn, job.seq), NewEvent(kind, detail), when)
+
+        out: list[Ranked] = []
+        for job in named:
+            new = get(conn, job.seq)
+            assert new is not None
+            out.append(Ranked(new, old_ranks[job.seq] if clear else written[job.seq],
+                              walk.get(job.seq), walked,
+                              not clear or job.seq in written))
+        return out
 
 
 def mark_last_run(conn: sqlite3.Connection, seq: int, *, expect: Iterable[str],
@@ -384,15 +810,25 @@ def set_told(conn: sqlite3.Connection, event_id: int, told: Mapping[str, Any]) -
 
 def sweep(conn: sqlite3.Connection, keep_days: float, *, at: str | None = None,
           limit: int = store.PRUNE_LIMIT) -> dict[str, int]:
-    """Delete ended jobs, and their events, that ended more than `keep_days` ago, and
-    events of no job older than that; say how many of each went. A job waiting on a swept
+    """Delete ended jobs, and their events, that ended more than `keep_days` ago, events
+    of no job older than that, and base builds that ended before then and whose
+    generation is not latched; say how many of each went (`queue_bases` only when one
+    did). A job waiting on a swept
     one through `after` keeps the swept job's end on its binding."""
     moment = store.parse_time(at) if at else datetime.now(timezone.utc)
     cutoff = store.stamp(moment - timedelta(days=keep_days))
     with store._writing(conn):
-        old = conn.execute(
+        candidates = conn.execute(
             "SELECT seq, state FROM queue_jobs WHERE state IN ('done','failed','removed') "
-            "AND ended_at < ? ORDER BY ended_at LIMIT ?", (cutoff, limit)).fetchall()
+            "AND ended_at < ? ORDER BY ended_at", (cutoff,)).fetchall()
+        old = []
+        for seq, state in candidates:
+            notices = [_event(values) for values in conn.execute(
+                _EVENT_SELECT + " WHERE job_seq = ? AND kind = 'notice'", (seq,))]
+            if all(notice_resolved(notice) for notice in notices):
+                old.append((seq, state))
+            if len(old) >= limit:
+                break
         ends = dict(old)
         if ends:
             for job in [_job(v) for v in conn.execute(
@@ -414,6 +850,26 @@ def sweep(conn: sqlite3.Connection, keep_days: float, *, at: str | None = None,
         gone["queue_events"] += conn.execute(
             "DELETE FROM queue_events WHERE id IN (SELECT id FROM queue_events "
             "WHERE job_seq IS NULL AND at < ? LIMIT ?)", (cutoff, limit)).rowcount
+        old_bases = [_base(v) for v in conn.execute(
+            _BASE_SELECT + " WHERE state != 'building' AND ended_at < ? ORDER BY id "
+            "LIMIT ?", (cutoff, limit))]
+        latched: dict[tuple[tuple[str, str, str], str], bool] = {}
+        doomed = []
+        for base in old_bases:
+            mark = (base.key, base.generation)
+            if mark not in latched:
+                found = [_base(v) for v in conn.execute(
+                    _BASE_SELECT + " WHERE entry = ? AND work = ? AND common_dir = ? "
+                    "ORDER BY id DESC", base.key)]
+                latched[mark] = len(failures_in_a_row(found, base.generation)) \
+                    >= LATCH_FAILURES
+            if not latched[mark]:
+                doomed.append(base.id)
+        if doomed:
+            conn.execute(f"DELETE FROM queue_bases WHERE id IN ({', '.join('?' * len(doomed))})",
+                         doomed)
+        if doomed:
+            gone["queue_bases"] = len(doomed)
     return gone
 
 
@@ -429,11 +885,79 @@ def event_line(event: QueueEvent) -> str:
         to = detail.get("to")
         names = ", ".join(to) if isinstance(to, list) else (to or "-")
         state = (event.told or {}).get("state") or "not yet told"
-        sent = f"  to {names or '-'}, {state}"
-    return f"{event.at[:19]}Z  {job}  {event.kind}  {words}{sent}".rstrip()
+        owner = (event.told or {}).get("owner") or {}
+        owner_words = (f"; owner {owner.get('name') or '-'} "
+                       f"{owner.get('state') or 'not-sent'}" if owner else "")
+        copies = (event.told or {}).get("copies") or []
+        copy_words = ("; copies " + ", ".join(
+            f"{one.get('name') or '-'} {one.get('state') or 'not-sent'}"
+            for one in copies) if copies else "")
+        sent = f"  to {names or '-'}, {state}{owner_words}{copy_words}"
+    return f"{times.moment(event.at, show_seconds=True)}  {job}  {event.kind}  {words}{sent}".rstrip()
 
 
-__all__ = ["ENDED", "HOLDING", "PICKABLE", "STATES", "IdInUse", "Job", "NewEvent",
-           "QueueEvent", "add", "add_event", "event_line", "events", "events_log", "find",
-           "get", "get_event", "has_once", "ids_like", "jobs", "last_event", "last_once",
-           "mark_last_run", "of_request", "set_told", "sweep", "trying", "untold", "update"]
+def notice_resolved(event: QueueEvent) -> bool:
+    """Whether a notice reached the configured owner, or, when it had none, at least
+    one intended named recipient. Older `sent` records predate the explicit flag."""
+    told = event.told or {}
+    resolved = told.get("resolved")
+    return resolved if isinstance(resolved, bool) else told.get("state") == "sent"
+
+
+__all__ = [
+    # keep-sorted start
+    "BASE_STATES",
+    "Base",
+    "Demand",
+    "ENDED",
+    "FIRST_RANK",
+    "FirstRefused",
+    "HOLDING",
+    "IdInUse",
+    "Job",
+    "LATCH_FAILURES",
+    "NewEvent",
+    "PICKABLE",
+    "QueueEvent",
+    "Ranked",
+    "STATES",
+    "add",
+    "add_base",
+    "add_event",
+    "bases",
+    "building",
+    "demand",
+    "demands",
+    "displace",
+    "drop_demand",
+    "end_base",
+    "end_unaccepted",
+    "event_line",
+    "events",
+    "events_log",
+    "expire_base",
+    "failures_in_a_row",
+    "find",
+    "fork_requests",
+    "get",
+    "get_base",
+    "get_event",
+    "has_once",
+    "ids_like",
+    "jobs",
+    "last_event",
+    "last_once",
+    "mark_last_run",
+    "notice_resolved",
+    "of_request",
+    "positions",
+    "set_told",
+    "sweep",
+    "trying",
+    "untold",
+    "update",
+    "walk_key",
+    "walk_order",
+    "write_first_ranks",
+    # keep-sorted end
+]

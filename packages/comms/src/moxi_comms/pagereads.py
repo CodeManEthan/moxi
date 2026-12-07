@@ -110,8 +110,10 @@ def _log_once(err: BaseException, what: str) -> None:
 
 
 def _today() -> dt.date:
-    """The page server's local date."""
-    return dt.date.today()
+    """Today in the shown zone."""
+    from moxi import times
+
+    return dt.date.fromisoformat(times.day(time.time()))
 
 
 # --- opening -----------------------------------------------------------------------------
@@ -229,19 +231,28 @@ def _limit(raw: int | None, default: int) -> int:
 
 def stamp(epoch: float) -> str:
     """Epoch seconds in the record's time spelling."""
-    return time.strftime(STAMP, time.gmtime(epoch))
+    return time.strftime(STAMP, time.gmtime(epoch))  # noqa: MX7 -- a stored UTC stamp
 
 
 def day_bounds(day: dt.date) -> tuple[str, str]:
-    """The record's spellings of the start of `day` and of the next day, local time."""
-    start = dt.datetime.combine(day, dt.time()).timestamp()
-    end = dt.datetime.combine(day + dt.timedelta(days=1), dt.time()).timestamp()
+    """The record's spellings of the start of `day` and of the next day, in the shown zone."""
+    from moxi import times
+
+    zone = times.zone()
+    if zone is None:
+        start = dt.datetime.combine(day, dt.time()).timestamp()
+        end = dt.datetime.combine(day + dt.timedelta(days=1), dt.time()).timestamp()
+    else:
+        start = dt.datetime.combine(day, dt.time(), tzinfo=zone).timestamp()
+        end = dt.datetime.combine(day + dt.timedelta(days=1), dt.time(), tzinfo=zone).timestamp()
     return stamp(start), stamp(end)
 
 
 def local_day(epoch: float) -> str:
-    """The local date of an epoch second, `YYYY-MM-DD`."""
-    return dt.datetime.fromtimestamp(epoch).date().isoformat()
+    """The date of an epoch second in the shown zone, `YYYY-MM-DD`."""
+    from moxi import times
+
+    return times.day(epoch)
 
 
 # --- messages ----------------------------------------------------------------------------
@@ -839,9 +850,20 @@ def senders(call: Any) -> dict[str, Any]:
     return answer(empty, read)
 
 
+# --- /api/notices -------------------------------------------------------------------------
+
+
+def notices(call: Any) -> dict[str, Any]:
+    """`GET /api/notices`: unresolved expiry obligations newest first, from the same
+    durable list as `moxi comms notices`. A failure is a 200 with `state` `error`."""
+    from . import expiry_notices
+
+    return answer({"notices": []}, lambda: {"notices": expiry_notices.rows()})
+
+
 __all__ = ["BAD_QUERY", "DAY_PAGE", "LIMIT", "MESSAGE_ID_MAX", "NO_CURSOR", "QUEUE_CAP", "READ_ERROR",
            "THREAD_LIMIT", "THREAD_PAGE", "Authored", "Read", "Store", "answer", "authored",
            "book_rows", "books", "day_bounds", "earlier", "is_message_id", "local_day", "mail_state",
-           "messages", "name_of", "senders",
+           "messages", "name_of", "notices", "senders",
            "opened", "query_id", "queue", "readable", "sent_entry", "shaped", "stamp",
            "thread"]

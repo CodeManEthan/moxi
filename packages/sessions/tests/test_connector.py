@@ -53,9 +53,43 @@ def test_the_entry_is_named_for_the_module_and_loads_the_provider():
     assert isinstance(entries[0].load(), api.Provider)
 
 
+def test_the_connector_extra_alone_brings_secrets_and_its_chat_sets():
+    import re
+
+    def parsed(text):
+        # One Requires-Dist line: a name, maybe [extras], specifiers, and then
+        # "; extra == '<name>'" when an extra brings it. Any other marker fails the test,
+        # so a line this reading can't judge is never skipped by mistake.
+        spec, _, marker = text.partition(";")
+        name, extras = re.match(r"\s*([A-Za-z0-9._-]+)\s*(?:\[([^\]]*)\])?", spec).groups()
+        extras = {e.strip() for e in (extras or "").split(",") if e.strip()}
+        if not marker.strip():
+            return name, extras, None
+        found = re.fullmatch(r"""\s*extra\s*==\s*(['"])([^'"]+)\1\s*""", marker)
+        assert found, f"a marker this test does not read: {marker!r}"
+        return name, extras, found.group(2)
+
+    def brought(extra, seen=frozenset()):
+        out = {}
+        for text in metadata.requires("moxi-sessions") or []:
+            name, extras, of = parsed(text)
+            if of != extra:
+                continue
+            if name == "moxi-sessions":
+                for inner in extras - seen:
+                    out.update(brought(inner, seen | {extra}))
+            else:
+                out[name] = extras
+        return out
+
+    got = brought("connector")
+    assert "moxi-connector" in got
+    assert "personal-data" in got.get("moxi-secrets", set())
+
+
 def test_the_package_imports_nothing_of_the_host():
     for path in PACKAGE.glob("*.py"):
-        tree = ast.parse(path.read_text())
+        tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             names = ([a.name for a in node.names] if isinstance(node, ast.Import)
                      else [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
@@ -68,7 +102,7 @@ def test_nothing_else_in_sessions_imports_the_provider():
     for path in src.glob("*.py"):
         assert "connector" not in {
             (node.module or "").split(".")[0]
-            for node in ast.walk(ast.parse(path.read_text()))
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
             if isinstance(node, ast.ImportFrom) and node.level}, path.name
 
 
@@ -200,7 +234,7 @@ def test_a_row_carries_its_kind_times_redacted_name_and_last_path_part(clock):
     assert first["changed"].endswith("+05:30")
     assert first["changed_shown"] == moxi_times.moment(ROW["changed"])
     assert second["started"] is None
-    assert set(first) == {"session", "harness", "kind", "started", "changed", "name",
+    assert set(first) == {"session", "harness", "held_in", "kind", "started", "changed", "name",
                           "changed_shown", "folder"}
     assert result.structured["source"].startswith("From your session list")
     assert result.structured["unscanned"] == 0

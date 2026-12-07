@@ -30,6 +30,7 @@ on first use.
 from __future__ import annotations
 
 import sys
+from collections.abc import Mapping
 
 from .. import names
 from ._wire import (Agreed, AlreadyServing, Hello, IpcError, NotRpc, NotServing, RpcError,
@@ -44,29 +45,32 @@ _LAZY = {
     "Server": "_server",
     "Connection": "_server",
     "sweep": "_sweep",
+    "lock_path": "_sweep",
     "Peer": "_server",
     "connect": "_client",
     "Client": "_client",
 }
 
 
-def address(module: str, name: str) -> str:
+def address(module: str, name: str, env: Mapping[str, str] | None = None) -> str:
     """The address of module `module`'s endpoint `name`.
 
-    Linux and macOS: `moxi.paths.socket_path(module, name)`, a socket in the module's
+    Linux and macOS: `moxi.paths.socket_path(module, name, env)`, a socket in the module's
     runtime directory (or a short hashed path when that is too long). Windows:
-    `\\\\.\\pipe\\moxi-<module>-<name>-<u>`, `u` the first 8 hex digits of the SHA-256
-    of the user's SID, since every user on the machine shares the pipe namespace.
+    `\\\\.\\pipe\\moxi-<module>-<name>-<u>-<r>`, `u` the first 8 hex digits of the
+    SHA-256 of the user's SID and `r` the first 8 hex digits of the SHA-256 of the
+    resolved, case-normalized runtime directory. Every user and home on the machine
+    shares the pipe namespace.
     """
     if not _WINDOWS:
         from .. import paths
 
-        return paths.socket_path(module, name)
+        return paths.socket_path(module, name, env)
     if not names.is_module_name(module):
         raise ValueError(f"{module!r} is not a Moxi module name")
     if not name or name in (".", "..") or any(c in name for c in "/\\\0"):
         raise ValueError(f"{name!r} is not an endpoint name")
-    return f"{_PIPE_PREFIX}{module}-{name}-{_user_hash()}"
+    return f"{_PIPE_PREFIX}{module}-{name}-{_user_hash()}-{_runtime_hash(module, env)}"
 
 
 def _user_hash() -> str:
@@ -77,15 +81,61 @@ def _user_hash() -> str:
     return hashlib.sha256(_win.user_sid().encode()).hexdigest()[:8]
 
 
-def _pipe_parts(address: str) -> tuple[str, str]:
-    """The module and endpoint name of a pipe address `address(module, name)` made.
+def _runtime_hash(module: str, env: Mapping[str, str] | None = None) -> str:
+    """The hash a Windows pipe name uses for `module`'s runtime directory."""
+    import hashlib
+    import os
+
+    from .. import paths
+
+    runtime_dir = paths._layout(module).runtime_dir(env)
+    resolved = os.path.normcase(os.path.realpath(runtime_dir))
+    return hashlib.sha256(os.fsencode(resolved)).hexdigest()[:8]
+
+
+def _pipe_parts(address: str) -> tuple[str, str, str]:
+    """The module, endpoint name and runtime hash of a pipe `address` made.
     Raises `ValueError` for any other string."""
+    module, name, runtime = _pipe_parts_any(address)
+    if runtime is None:
+        raise ValueError(f"{address!r} is in the old form of a moxi.ipc pipe address")
+    return module, name, runtime
+
+
+def _pipe_parts_any(address: str) -> tuple[str, str, str | None]:
+    """The module, endpoint name and optional runtime hash of a pipe `address` made.
+    The runtime is `None` for the old address form. Raises `ValueError` for any other
+    string."""
     rest = address[len(_PIPE_PREFIX):] if address.startswith(_PIPE_PREFIX) else ""
     module, _, tail = rest.partition("-")
-    name, _, user = tail.rpartition("-")
-    if (not names.is_module_name(module) or not name or len(user) != 8
-            or any(c not in "0123456789abcdef" for c in user)):
-        raise ValueError(f"{address!r} is not a moxi.ipc pipe address")
+    name_user, _, runtime = tail.rpartition("-")
+    name, _, user = name_user.rpartition("-")
+    if (names.is_module_name(module) and _valid_endpoint_name(name)
+            and _valid_pipe_hash(user) and _valid_pipe_hash(runtime)):
+        return module, name, runtime
+    old_name, _, old_user = tail.rpartition("-")
+    if (names.is_module_name(module) and _valid_endpoint_name(old_name)
+            and _valid_pipe_hash(old_user)):
+        return module, old_name, None
+    raise ValueError(f"{address!r} is not a moxi.ipc pipe address")
+
+
+def _valid_pipe_hash(value: str) -> bool:
+    return len(value) == 8 and all(c in "0123456789abcdef" for c in value)
+
+
+def _valid_endpoint_name(value: str) -> bool:
+    return (bool(value) and value not in (".", "..")
+            and not any(c in value for c in "/\\\0"))
+
+
+def _local_pipe_parts(address: str) -> tuple[str, str]:
+    """The module and name of `address`, when it belongs to this process's runtime."""
+    module, name, address_runtime = _pipe_parts(address)
+    process_runtime = _runtime_hash(module)
+    if address_runtime != process_runtime:
+        raise ValueError(f"pipe address runtime hash {address_runtime} does not match "
+                         f"this process's runtime hash {process_runtime}")
     return module, name
 
 
@@ -102,6 +152,6 @@ def __dir__() -> list[str]:
     return sorted(set(globals()) | set(_LAZY))
 
 
-__all__ = ["address", "serve", "sweep", "connect", "Server", "Connection", "Client",
-           "Hello", "Agreed", "hello", "Peer", "IpcError", "RpcError", "NotRpc",
-           "NotServing", "AlreadyServing", "Timeout"]
+__all__ = ["address", "serve", "sweep", "lock_path", "connect", "Server", "Connection",
+           "Client", "Hello", "Agreed", "hello", "Peer", "IpcError", "RpcError",
+           "NotRpc", "NotServing", "AlreadyServing", "Timeout"]

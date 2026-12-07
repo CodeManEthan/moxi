@@ -5,8 +5,9 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
 
 - `moxi-dev check` runs the checks a change must pass before it merges: the lock, the
   tag, comment-reference, naming and Ruff checks, the renames step (about 45 s here; see
-  below), the release step (see below), the contract's import rules (import-linter and
-  deptry) and the tests of the packages the change touches, each package's run ending
+  below), the release, pronoun, machine-text and shown-time steps (see below), the
+  contract's import rules (import-linter and deptry) and the tests of the packages the
+  change touches, each package's run ending
   at a bound (see "The bound on each package's run" below). A root file touches the
   packages whose tests read it, and one no table lists touches every package; no
   dependent is added. `--with-dependents` picks as CI does: the touched packages, every
@@ -17,8 +18,12 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
   `touches` mark names changed; `--full` runs every package and every tier but `live`,
   and stops at no static or lint failure; `--finding L<n>` runs only the tests marked
   with that finding (see "The tag check" below); `--static` runs only the
-  whole-tree static steps (see "The code checks" below); `--pick` prints the packages
-  the change picks and runs nothing (see below). It runs no `timed` test, in any
+  whole-tree static steps (see "The code checks" below); `--only lint` runs only the
+  packages' import rules (see "The code checks" below); `--pick` prints the packages
+  the change picks and runs nothing (see below); `--package NAME` checks exactly the
+  named packages and `--leave-out NAME` every package but them; with
+  `--with-dependents`, `--package NAME` runs one package from that wider pick (see
+  below). It runs no `timed` test, in any
   form: it holds each one back and its last line counts them as `timed held <n>`;
   `moxi-dev timed` runs them. A finding whose tests are all timed counts as found, with
   a line that says so. Its last line also gives the tests' seconds, the slowest 5 %'s
@@ -27,11 +32,23 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
   its own (see "The memory cap" below), and its last line says what memory it held.
 - `moxi-dev cap [--] CMD [ARG...]` runs one command in the same kind of memory-capped
   scope.
-- `moxi_dev.testing` is the test kit every package loads from its root `conftest.py`:
-  the fence around each test, the run-level clear (see "A test run inside an agent's
-  session" below), the tier markers, the durations each run writes, where a run keeps
-  its temp files (see below) and the helpers tests share (`Seam` for a seam with two
-  implementations among them).
+- `moxi-dev precheck show`, `run` and `settings` expose a check as short, stateless
+  parts. `show --parts -` judges only the JSON parts handed on standard input; `run`
+  runs one owed part in the check's memory scope and prints its result; `settings`
+  prints the exact workers, memory figures, lock, the suites' interpreter, tiers, sync
+  and pytest settings that identify a compatible run. With a caller's list of line
+  passes, `show` and `run` leave out what stands on them (see "Skipping what a line check
+  already passed"). The command keeps no pass record. Its logs,
+  run lock and detached-part result are under `.moxi-dev/run/precheck/` in the worktree.
+- `moxi_dev.testing` is the test kit pytest loads automatically when moxi-dev is
+  installed: the fence around each test, the run-level clear (see "A test run inside an
+  agent's session" below), the tier markers, the durations each run writes, where a run
+  keeps its temp files (see below) and the helpers tests share (`Seam` for a seam with
+  two implementations among them). Each package still names the plugin in its root
+  `conftest.py`, which is the path when plugin autoload is disabled. The arming fixture
+  keeps its own environment patcher, so undoing a test's patches restores the fenced
+  values. Outside the function-scoped fence, the core refuses writes into real Moxi
+  config and state while the pytest run is active.
 - `moxi_dev.contract` holds the module contract check each package's
   `tests/test_contract.py` runs. `moxi-dev contract [--staged] [PATH]` runs it from a
   shell over any module's directory, inside the repository or not; `--staged` judges
@@ -51,6 +68,75 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
 uv sync
 uv run moxi-dev check
 ```
+
+## Pre-check parts
+
+`moxi-dev precheck show [--base REV] [--parts -] [--passed LIST] [--json]` divides the touched check
+into one part for each whole-tree static step, stamps and web comparison, lint, and one
+or more test shards for each touched package. With no parts on standard input every
+part is owed. A handed part counts only at the current commit under the current merge
+base. A later object for the same part supersedes an earlier one.
+
+`moxi-dev precheck run [--base REV] [--parts -] [--passed LIST] [--bound-s S] [--json]
+PART` runs
+`next`, a part id such as `static:ruff` or `tests:rounds:2/4`, or `wait` for a detached
+part. Test shards partition pytest node ids by a stable SHA-256 residue. A cut shard
+that held two or more tests splits in two. A cut static, stamp or lint part, a cut shard
+of one test, and a shard cut before its tests were counted run detached on their next
+try, under the check's suite bound; a test that outlasts that bound fails there and is
+never split again. A shard a split leaves with no test counts as covered. Only one part
+runs in a worktree. A failed or cut part prints the last 40 log lines and the full log
+path. `wait` prints the detached part's result once it has ended, and refuses it when
+the tip or the tree moved while it ran.
+
+When `MOXI_ROUNDS_PRECHECK_RUN` is set, `run` echoes its value in the JSON result and
+keeps it through a detached run; otherwise `run` is null. The value is information from
+the caller, not a pass credential. The caller decides whether to record the result.
+
+The check itself clears every test-selection variable inherited from its caller and
+runs each suite whole. Pre-check test parts set `MOXI_TEST_SHARD=k/n` themselves, beside
+the same tiers, changed paths, browser plan, worker count, timed-test hold and suite
+bound the check uses.
+
+## Skipping what a line check already passed
+
+A caller that records the checks it runs (Moxi's rounds module) can hand a check the
+passing ones in `MOXI_ROUNDS_PASSED`: entries `<commit>:<merge-base>:<clean|hand>`,
+newest first, joined by commas. `moxi-dev check` reads the list only from that variable
+and has no flag for it; it ignores it under `--full`, `--finding`, `--package`,
+`--static`, `--only` and `--pick`, and no suite inherits it. `precheck show` and `run`
+take the same list as `--passed LIST`, refused when the variable is set, and print it in
+every command they name. Neither command writes a pass record.
+
+A picked package stands on the first entry whose check picked it (read under that
+entry's own merge-base) and that meets one of these:
+
+- the entry is the tip itself under the tip's merge-base: the package is skipped whole;
+- the entry is an earlier commit of the branch, the package's src makes no listing call
+  (below), and since then nothing changed under the package, under a member of its set,
+  or at a root file (any path outside every workspace member's folder);
+- or the same, but across merges of the target the caller read as `clean`: the branch's
+  own commits since change none of those, and the dependents pick of what the merges
+  brought (`moxi-dev check --pick --with-dependents`'s rule) names neither the package
+  nor a member of its set.
+
+A package's set is read from the members' `pyproject.toml` files alone: its own
+dependencies, every extra and its own dependency groups, moxi-dev, and each member that
+registers an entry point into a group the package owns (a group `moxi.<x>` or
+`moxi.<x>.<rest>` belongs to the member whose `moxi.modules` entry is `<x>`); from
+those, dependencies and extras, transitively. A listing call is `moxi.modules.scan()`,
+`installed()`, or `importlib.metadata.entry_points()` or `distributions()`, found with
+`ast`; `moxi.modules.extensions(group)` is not one. A test file lists when it makes one,
+when a `conftest.py` above it in the package does, or when a test module it or such a
+conftest imports (or names in `pytest_plugins`) does.
+
+A package standing on an earlier commit gets no lint, and its suite runs only its test
+files that list, named on pytest's command line with the suite's own options, or nothing
+when it has none; the pre-check owes that run as the part `tests:<package>:listing:k/n`.
+One standing at the tip owes and runs nothing. The check prints a line for each package
+that stands and adds `skipped <package>@<commit>` (or `skipped none`) after the
+packages in its summary. On a worktree with changes nothing stands. The lock, the
+static steps, the stamps and the sync run whatever stands.
 
 ## The code checks
 
@@ -86,12 +172,14 @@ to `<what>_dir`, database connections to `conn` or `<what>_conn`, open files to 
 connections, or stored `actor` fields as parameters.
 
 Ruff runs from the repository root as `ruff check --no-cache .`. The root
-`pyproject.toml` selects N, A and FBT, ignores N818, excludes the core's vendored code,
-and declares MX as an external code so MX marks are valid. Ruff reports PEP 8 naming,
-builtin shadowing and boolean traps in the same check summary as the other steps.
+`pyproject.toml` selects N, A, FBT and F821, ignores N818, excludes the core's vendored
+code, and declares MX as an external code so MX marks are valid. Ruff reports PEP 8
+naming, builtin shadowing, boolean traps and undefined names in the same check summary as
+the other steps. F821 catches a name a merge left without its import: fix it with the
+import, and mark a line only where the name is defined in a way Ruff can't see.
 
 A valid MX mark with a reason suppresses that naming rule on its line. The naming step
-refuses a bare `# noqa` and an MX, N, A or FBT mark without ` -- <why>`; put a parameter
+refuses a bare `# noqa` and an MX, N, A, FBT or F821 mark without ` -- <why>`; put a parameter
 exception on its function definition line and a settings exception on the key's table
 line.
 
@@ -160,28 +248,91 @@ never a private name: text that is public on purpose goes in secrets'
 `private_names.allowed`, which publishing's commit check reads too. The step refuses a
 mark with no reason and a mark on a line with nothing for it to let stand.
 
+The shown-time step reads shipped Python and TypeScript sources under `packages/`,
+apart from tests, vendored code, declarations and the two shared formatter sources. It
+refuses local-zone reads, platform date formatting, display directives, stamp cuts and
+time-like values interpolated into text. A source line passes when it calls the shared
+formatter, carries `noqa: MX7 -- <why>`, or has an identical
+`<path>: <stripped source line>` row in its package's `times-pending.txt`.
+
+Pending rows form a multiset, so duplicate source lines need duplicate rows. Editing or
+removing a source line makes the old row stale, and a scoped check refuses growth from
+the merge base. A full or static check validates the current rows without comparing a
+base. Each problem names the path, line, shape and fix.
+
 `moxi-dev check --static` runs the tag, comment-reference, naming, Ruff, renames,
-release, pronoun and machine-text steps alone, over the whole repository, with the lines, summary line and exit
-codes they give in a full check, and nothing else: no lock check, no package picking, no
+release, pronoun, machine-text and shown-time steps alone, over the whole repository,
+with the lines, summary line and exit codes they give in a full check, and nothing else:
+no lock check, no package picking, no
 stamps, web compare, sync, lint or tests, and nothing that needs the network. It takes
 about 80 to 140 s on this repository, the renames step about 60 s of it, so it suits a
 gate run before a push.
 
-`moxi-dev check --pick [--with-dependents] [--base REV]` reads the workspace and the
-changed paths as the check does, picks the packages the same way the check with the same
-flags does (the touched packages, or with `--with-dependents` those and their
-dependents), prints one line, the JSON object
-`{"packages": [...]}` with the picked packages' folders under `packages/` in the
+`moxi-dev check --pick [--with-dependents] [--base REV] [--ignore PATH]` reads the
+workspace and the changed paths as the check does, picks the packages the same way the
+check with the same flags does (the touched packages, or with `--with-dependents` those
+and their dependents), prints one line, the JSON object `{"packages": [...]}` with the picked packages' folders under `packages/` in the
 workspace's order, and runs no step. It exits 0, or 2 with the reason on stderr and
 nothing on stdout when the workspace or the base can't be read. The repository's
 `queue.yml` workflow reads it, with `--with-dependents`, to check a merge queue's
 candidate: its browser jobs run only for the picked packages.
 
+`--ignore PATH`, which may be given more than once, goes with `--pick` alone and is a
+usage error with any other mode. Each changed path equal to a PATH, as git names it from
+the root (no glob, no folder prefix), is dropped before the touch and dependents rules
+run, so a bookkeeping file such as `uv.lock` or `.residue-allow` stops picking every
+package. The JSON then gains `"ignored"`, the changed paths it dropped, sorted (`[]` when
+no PATH was among them). Without `--ignore` the line is exactly as above, so CI's pick
+is unchanged.
+
+`moxi-dev check --package NAME` checks exactly the packages named, and `--leave-out
+NAME` every package the check would otherwise take but them; each is given once for
+each package, by its folder under `packages/` or its distribution name, as `moxi-dev
+timed --package` takes it. `--package` adds no dependent and replaces the pick (or,
+with `--full`, every package); `--leave-out` takes the named out of the pick, or out of
+every package with `--full`. The changed paths still choose the `touches` tests, and
+`--full` still runs every tier but `live`. The lock and the whole-tree static steps run
+whatever the selection, and the summary's `packages:` names the packages checked. A
+name that names no workspace package stops the check with exit 2 before any step. The
+two refuse each other, `--static`, `--only` and `--pick`.
+
+With exactly one `--package`, `--test-file FILE` runs only that test file of its suite
+and `--leave-out-test-file FILE` every file but that one, each given once for each
+file, by its name in the package's `tests` folder (`test_finish.py`). The two refuse
+each other, and a FILE that names no test file there stops the check with exit 2 before
+any step. Two runs that give one list to each run the whole suite between them, and a
+test file added later runs in the leave-out one. A run of part of a suite keeps no
+durations record.
+
+The repository's `ci.yml` splits both Windows and macOS this way, so each job finishes
+inside its limit. Its shared `other` matrix checks fixed package groups with `--package`.
+`rounds-windows` and `rounds-macos` check rounds in legs: every leg before `rest` names
+its `--test-file`s, and `rest` gives their union as `--leave-out-test-file`s.
+
+The merge queue uses the narrower `--with-dependents --package NAME` form. It first
+picks as `--with-dependents` does and keeps only the named packages, by their folders
+under `packages/` as `--pick` prints them. It runs only the package steps: the
+environment sync, the named packages' import rules, their tests and the durations. The
+lock, static steps, build stamps and web compare run in the queue's separate static job.
+A name the wider pick does not hold stops the check with exit 2. This form goes with
+`--base` and `--finding`; it is a usage error with `--full`, `--static`, `--only` or
+`--pick`.
+
 Run one step without the lock, release, package, lint or test steps with
 `moxi-dev check --only refs [PATH...]`, `moxi-dev check --only names [PATH...]`,
 `moxi-dev check --only ruff [PATH...]`, `moxi-dev check --only renames [PATH...]`,
-`moxi-dev check --only pronouns [PATH...]` or `moxi-dev check --only machine [PATH...]`.
+`moxi-dev check --only pronouns [PATH...]`, `moxi-dev check --only machine [PATH...]`
+or `moxi-dev check --only times [PATH...]`.
 Each step still reads the whole tree, but paths limit the findings it prints.
+
+`moxi-dev check --only lint [PATH...]` runs the import rules (import-linter and deptry)
+alone, as the check's lint step runs them: it syncs the check's environment as the
+check does, then lints the packages the paths are in, or every package when none is
+given, printing each tool's findings. Its last line names the packages, the sync and the
+lint; it exits 1 when the sync or a package's lint failed, and 2 when a path is in no
+package. Run it before you hand a change in, beside `moxi-dev check --static` and
+`moxi-dev stamp`: a full check reaches the lint only after the static steps, the stamps
+and the sync.
 
 `moxi-dev rename [--table PATH] [--dry-run] [--main REF] [ROOT]` reads tab-separated
 rows of `<package> TAB <path> TAB <scope> TAB <kind> TAB <old> TAB <new>` from
@@ -294,6 +445,38 @@ names `--with-dependents`, since a test in a dependent package may carry it. A
 finding's name is let through inside the mark's arguments and refused everywhere else,
 like any other id.
 
+## The keep-sorted check
+
+A list that changes add to, and whose order carries no meaning, can be marked so that two
+changes adding to it meet only when their entries sort into the same gap: one entry per
+line, in sorted order, between a `keep-sorted start` and a `keep-sorted end` comment.
+CONTRIBUTING.md, "Lists that changes add to", gives the rules. `moxi_dev.keep_sorted`
+holds them:
+
+- `scan(package_dir)` reads every marked block in the package's `.py` and `.ts` files,
+  and refuses one out of order, a duplicate, two items in one entry, a missing trailing
+  comma where the other entries have one, a blank or less-indented line, and a block
+  left open, ended without a start or started inside another. It also refuses a heading
+  in the package's `README.md` that starts with a number, outside code fences, which it
+  reads with `release.prose_lines`, as the release step reads links.
+- `unguarded(repo_root)` names each package under `packages/` that holds a marked block
+  and no `tests/test_keep_sorted.py`.
+- `check(package_dir)` is both.
+
+A package opts in with its own `tests/test_keep_sorted.py`, of the same shape as its
+contract test:
+
+```python
+from moxi_dev import keep_sorted
+
+def test_marked_lists_stay_sorted():
+    assert [str(hit) for hit in keep_sorted.check(ROOT)] == []
+```
+
+It is not a step of `moxi-dev check`: it runs with the package's own tests. Files are the
+ones git lists, read as UTF-8 with universal newlines, and each hit names its file from
+the repository's root with `/`.
+
 ## The release step
 
 Every package here is published to PyPI from this tree, so `moxi-dev check` checks what
@@ -305,10 +488,30 @@ publishing needs on every package, whatever the change touched:
 - every requirement one package places on another, in its dependencies or any extra,
   admits the other's version as it stands in the tree;
 - each package declares `readme`, `license`, `requires-python`, `keywords`,
-  `classifiers` and `[project.urls]`, has a `CHANGELOG.md` whose first version heading
-  is its version and which its source distribution's `only-include`, when it sets one,
-  lists, and its README links to nothing by a relative path (PyPI shows the README,
-  where such a link leads nowhere; a link to a heading of the same page is fine);
+  `classifiers` and `[project.urls]`. A package that does not support Linux, macOS and
+  Windows keeps only its supported operating-system classifiers and declares
+  `[tool.moxi-dev.operating-system-classifier-exception]` with a one-line `reason` and
+  a `pointer` to the URL, round or issue that ends the exception. `unowned` records a
+  pointer that still needs routing. The check prints every package with an exception.
+  Each package also has a `CHANGELOG.md` which its source distribution's
+  `only-include`, when it sets one, lists, and its README links to nothing by a
+  relative path (PyPI shows the README, where such a link leads nowhere; a link to a
+  heading of the same page is fine);
+- the `CHANGELOG.md` has one `## Unreleased` heading, above every version heading,
+  where a build writes its lines; the first version heading after it is dated
+  (`## 0.1.4 (2026-11-08)`), and the headings below that are history. The package's
+  version is the newest dated version, or an undated one above it, which the next
+  release takes. A version heading between `## Unreleased` and the newest dated one, a
+  second `## Unreleased`, one below a version heading, and a version below the newest
+  dated one each fail, with the fix. A `CHANGELOG.md` with no `## Unreleased` is still
+  read the old way for now: its first version heading must be the package's version, and
+  a build adds no version heading to match;
+- where the check reads changed paths (a scoped check, `--base REV` or the default
+  `main`), a change may not alter a package's version or raise its floor on another
+  package, in its dependencies or any extra. The fork point (`git merge-base`) is
+  compared with the work tree. The release sets both (`moxi publishing bump`), and its
+  commit, which dates the version in the CHANGELOG, passes. A new requirement, a lowered
+  floor, a changed ceiling and a new package are no raise;
 - a README link to a file in the repository, `<Repository URL>/blob/<ref>/<path>`,
   names the package's own release tag at its current version as the ref
   (`moxi-comms-v0.3.0`), so the page the index shows for a version links to that
@@ -322,8 +525,10 @@ the catalogue line is the one thing left to add by hand.
 
 A module with a web page commits the files `npm run build` makes beside its sources, with
 `build-stamp.txt`, a hash of the build's inputs. `moxi-dev stamp` recomputes that hash in
-Python, with no Node, and fails a page whose sources changed without a rebuild; `moxi-dev
-check` runs it on the packages a change picks, then, where Node and the root's
+Python, with no Node, and fails a page whose sources changed without a rebuild. A page's
+`build-stamp.txt` picks no package in the touched pick; with `--with-dependents` it picks
+that page's package, and `--full` picks every package. `moxi-dev check` checks every page's
+stamp, whatever the pick, then, where Node and the root's
 `node_modules` are present, `npm run check`, which compares the built files byte for byte
 with a fresh build, so a hand-edited built file fails too. As a pre-commit hook it reads the index and
 checks only the pages the commit touches, so a commit that touches no page is never
@@ -342,17 +547,31 @@ A test run started in an agent's session sees what a run in CI sees, in two part
 wider scope, collection and the processes they start see the run's own. So when a run
 starts, before collection, any fixture or any xdist worker, the test kit removes from its
 own environment what a harness or a Moxi module stamps into an agent's session: every
-name starting `CLAUDE`, `CODEX_` or `OPENCODE`, the harness names outside those prefixes
-(`AI_AGENT`, `GIT_EDITOR`, `COREPACK_ENABLE_AUTO_PIN`,
-`NoDefaultCurrentDirectoryInExePath`), and every `MOXI_` name but the kit's own
-`MOXI_TEST_` names, the start mark `MOXI_STARTED_BY`, the locators (`MOXI_HOME`, a
-`MOXI_<NAME>_HOME` or `MOXI_<NAME>_RUNTIME_DIR`) and the run's inputs. A run's input is a
+name starting `CLAUDE`, `CODEX_`, `OPENCODE`, `GROK_` or `MUSE_`, Claude Code's names
+outside those prefixes, and every `MOXI_` name but the kit's own `MOXI_TEST_` names, the
+start mark `MOXI_STARTED_BY`, the locators (`MOXI_HOME`, a `MOXI_<NAME>_HOME` or
+`MOXI_<NAME>_RUNTIME_DIR`) and the run's inputs. If the environment has a non-empty
+`GROK_AGENT`, `GROK_SESSION_ID`, `MUSE_SESSION_ID` or `MUSE_THREAD_ID`, the clear also
+removes the generic names Grok and Muse set outside their prefixes. Without one of those
+markers, it leaves the generic names alone. A run's input is a
 name the command starting the run sets for a pytest plugin of the run: the plugin lists
 it in a module-level tuple, `RUN_INPUT_ENV`, and the kit keeps every name a plugin loaded
 by then lists. The contract check refuses a `MOXI_` read in a module's plugin file
 (a `src/` file that defines a top-level `pytest_*` function) that its `RUN_INPUT_ENV`
 doesn't name. On Windows names match without case. A variable a test or fixture sets
 later is left alone.
+
+The names outside the prefixes:
+
+| harness | sets | clear rule |
+|---|---|---|
+| Claude Code | `AI_AGENT`; on its tool commands `GIT_EDITOR`, `COREPACK_ENABLE_AUTO_PIN`, `NoDefaultCurrentDirectoryInExePath` | every run (`AGENT_ENV_NAMES`) |
+| Grok | on its shell commands `PAGER`, `GIT_PAGER`, `GH_PAGER`, `MANPAGER`, `SYSTEMD_PAGER`, `AWS_PAGER`, `GIT_EDITOR`, `NO_COLOR`, `FORCE_COLOR`, `CLICOLOR`, `CLICOLOR_FORCE`, `GIT_TERMINAL_PROMPT`, `GIT_SEQUENCE_EDITOR`, `CARGO_TERM_PROGRESS_WHEN`, `CARGO_TERM_PROGRESS_WIDTH`, `NPM_CONFIG_PROGRESS`, `PIP_PROGRESS_BAR` | `GIT_EDITOR` on every run; the rest when a Grok or Muse marker is non-empty (`MARKED_HARNESS_ENV`) |
+| Muse | on its shell commands `TRACEPARENT`, `TRACESTATE` | when a Grok or Muse marker is non-empty (`MARKED_HARNESS_ENV`) |
+
+Grok also sets `TERM`, `GPG_TTY`, `GRADLE_OPTS` and `MAVEN_OPTS` on its shell commands.
+The clear leaves those four alone: the first two describe the terminal, and the build
+options may hold your own settings and credentials.
 
 **The run's name.** The core's agent test (`moxi.terminal.agent`) also walks up the
 process tree for a harness. So right after the clear, the run's controlling process sets
@@ -394,6 +613,21 @@ Each run sweeps, at its start, what earlier runs that were killed left behind: o
 directories this kit made, beside its own owner record, once no process holds that
 record's lock and the directory is over a minute old. It never touches anything else.
 
+Set `MOXI_TEST_SWEEP_KILLED=on` to also remove numbered pytest basetemps left by killed
+runs. The sweep removes one only when its `.lock` names a process that no longer runs and
+nothing in the folder's first two levels has changed for an hour. It keeps pytest's
+newest three, `pytest-current`'s target and every folder without a readable `.lock`.
+Unset, this extra removal is off and pytest's own retention stands.
+
+When a run uses moxi-ui's `ui_browser`, only that fixture's setup points Playwright's
+driver and browser at the run's owned `mx-*` directory; the process environment and
+`tempfile` cache are restored before another fixture or test runs. A `ram` run gives the
+browser a second owned directory on disk. The directory goes when the run ends, or at
+the next run's sweep after a killed run. Under `moxi remote run` without --system-temp,
+`mx-*` directories never hold the browser temp: an existing temp path
+inside a folder with a regular `moxi-work.marker` stays where it is, for that folder's
+removal to take.
+
 ## Timed tests
 
 A test marked `timed` asserts a wall-clock budget, which a busy machine breaks whatever
@@ -418,8 +652,8 @@ stayed under the line, 2.0 CPUs by default (`--idle-line`). The run waits for th
 most `--wait-s` seconds in all (300 by default), spent once across every package. Each
 test ends `passed`, `failed`, `skipped`, or `not measured` (the machine was busy during
 it, whatever it read), which is neither a pass nor a failure. On macOS the gauge is the
-one-minute load average; on Windows there is none yet, and a timed test there is not
-measured.
+one-minute load average; on Windows it is `systimes`, the busy rise of `GetSystemTimes`
+less the CPU time of the session's own Job Object.
 
 The last line is the summary:
 `moxi-dev timed: commit <sha> on <machine> | passed <n>, failed <n>, skipped <n>, not
@@ -489,26 +723,38 @@ empty, and exit 2 when its results folder is gone.
 
 ### The scheduled run
 
-`moxi-dev timed schedule` runs the timed tests every morning on Linux, as systemd user
-units. Run it once on each machine that measures, from the tree it should measure (the
-source), which is a uv workspace root:
+`moxi-dev timed schedule` runs the timed tests every morning: on Linux as systemd user
+units, and on Windows as one Task Scheduler task per account. Run it once on each machine
+that measures, from the tree it should measure (the source), which is a uv workspace root:
 
 ```sh
 uv run --locked moxi-dev timed schedule --machine NAME [--slack F] [--idle-line CPUS]
     [--record-dir DIR] [--stamp] [--take NAME=DIR]...
 ```
 
-On macOS it refuses, since the timer is Linux only (run `moxi-dev timed` by hand there),
-and on Windows too. On a git clone the run tree is a worktree of it, made with `git
-worktree add --detach` (a run tree removed by hand is made again, its stale entry in the
-clone removed first), and the record goes to the clone's git directory unless
-`--record-dir` says otherwise. On a tree with no git (a synced copy, below) the run tree
-is a verified copy, `--record-dir` is required and `--stamp` refused. The run directory,
-`<user cache>/moxi-dev/timed/<12 hex of the source's path>` (`~/.cache` unless
-`XDG_CACHE_HOME` says otherwise), holds the run tree (`tree/`), the machine's settings
-(`schedule.json`) and the tick script (`tick.py`). `--slack` is the machine's set factor,
-1 by default, which every scheduled run passes as `MOXI_TEST_TIMED_SLACK`; `--idle-line`
-is passed to each run.
+On macOS it refuses (run `moxi-dev timed` by hand there). On a git clone the run tree is
+a worktree of it, made with `git worktree add --detach` (a run tree removed by hand is
+made again, its stale entry in the clone removed first), and the record goes to the
+clone's git directory unless `--record-dir` says otherwise. On a tree with no git (a
+synced copy, below) the run tree is a verified copy, `--record-dir` is required and
+`--stamp` refused. The run directory, `<user cache>/moxi-dev/timed/<12 hex of the source's
+path>` (`~/.cache` unless `XDG_CACHE_HOME` says otherwise; on Windows `<LocalAppData>`
+in place of the user cache), holds the run tree (`tree/`), the machine's settings
+(`schedule.json`) and the tick script (`tick.py`, with `tick_win.py` beside it on
+Windows). `--slack` is the machine's set factor, 1 by default, which every scheduled run
+passes as `MOXI_TEST_TIMED_SLACK`; `--idle-line` is passed to each run.
+
+On Windows `schedule` registers the task `\moxi-dev-timed-<account SID>` through the
+core's task call, at normal priority, firing at 08:00, 09:00, 10:00 and 11:00 local time
+and stopped after 40 minutes; it runs `pythonw.exe -I <run dir>/tick.py`, so no window
+opens, and the tick's lines go to `<run dir>/tick.log`. The task fires only while the
+account is signed in; `schedule` says so when automatic sign-in is not set for it. With
+`--stamp` the stamp is written at each tick only. On Windows the tick holds the run lock
+for the whole tick and the run proves it with a token, since a Windows byte-range lock
+belongs to the process that took it. When the interpreter the task names is gone, the
+tick never runs: read the task's last result with `schtasks /query /tn <task> /v /fo
+list`, then run `schedule` again. A one-tick test is `schtasks /run /tn <task>`, then the
+tick's lines in `tick.log`.
 
 It writes `moxi-dev-timed.timer`, which fires at 08:00, 09:00, 10:00 and 11:00 local time
 and never runs a missed tick later, and `moxi-dev-timed.service`, which runs one tick (at
@@ -519,11 +765,19 @@ a uv upgrade has removed that interpreter, the service prints `moxi-dev timed ti
 the stamp (below) each time main moves.
 
 Before the timer starts, `schedule` checks, in order, and exits 2 with no unit left when a
-check fails: the source is a uv workspace root and its clone's top level; uv, Python 3.12
+check fails: each `--take NAME` is a machine of the machines record (below); the source is a uv workspace root and its clone's top level; uv, Python 3.12
 and, on a clone, git resolve to absolute paths; with `--stamp`, main's reflog exists, and
 each `--take` folder exists; linger is on, or it says the timer fires only while you are
 logged in (`loginctl enable-linger` keeps it firing) and goes on; the run tree can be made
-and `uv sync --locked` in it succeeds; each unit passes `systemd-analyze --user verify`.
+and `uv sync --locked --python <python>` in it succeeds, `<python>` being the Python 3.12
+it found, so the run tree's `.venv` is never on uv's own default (a `.venv` built earlier
+on another Python is rebuilt once on that one); each unit passes `systemd-analyze --user
+verify`. `schedule` writes `schedule.json` last and every removal removes it first, so a
+run directory without it is one a `schedule` didn't finish: the next `schedule` (or
+`unschedule`) removes it, the clone's entry for its tree included, and makes it again.
+A removal that leaves something names the first path that stayed and exits 2; run
+`schedule` again once nothing holds it. When `schedule` stops at "not a valid Python
+environment" in a run directory it had already made, run `unschedule`, then `schedule`.
 Its last lines name a one-tick test: `systemctl --user start --no-block
 moxi-dev-timed.service`, which returns at once, then, once `systemctl --user is-active
 moxi-dev-timed.service` no longer prints `activating`, `journalctl --user -u
@@ -548,12 +802,13 @@ can't stop the next tick from bringing in its fix; what measures is the commit's
 3. Tree: on a clone, `git checkout --quiet --force --detach main` in the run tree; on a
    tree with no git, the verified copy. A copy that doesn't verify ends the tick `not
    measured: tree not settled: <cause>`, which is no failure.
-4. Run: `moxi-dev timed --scheduled --machine <name>` in the run tree, with the settings'
+4. Run: `moxi-dev timed --scheduled --machine <name>` in the run tree, through `uv run
+   --locked --python <python>` on the Python 3.12 `schedule` found, with the settings'
    `--record-dir` and `--idle-line`, the machine's factor, and the lock's descriptor in
    `MOXI_TEST_TIMED_LOCK_FD`. Its output, the summary line included, goes to the unit's
    journal. It is cut at 35 minutes.
-5. Take: for each `--take NAME=DIR`, `moxi-dev timed take DIR/NAME --machine NAME`,
-   whatever the run did.
+5. Take: for each `--take NAME=DIR`, `moxi-dev timed take DIR/NAME --machine NAME`, on
+   the same Python, whatever the run did.
 6. The tick file, then the exit: 2 when the lock, the stamp, the checkout, the copy or a
    take failed, or the run exited 2 or couldn't start; 3 for a tree not settled; 1 for a
    run cut at its bound; otherwise the run's own exit.
@@ -598,17 +853,46 @@ A test host needs no clone and no git directory. A clone's working tree is synce
   host's results arrive in, and each of its ticks runs `moxi-dev timed take DIR/NAME
   --machine NAME` after its own run, so the host's runs and tick files join this clone's
   record, which `show` reads. `moxi-dev timed take` does the same by hand.
+- The host's name and the machines record. With machines installed (moxi-dev's
+  `machines` extra) and a record that holds a machine, `schedule --take NAME` refuses a
+  `NAME` the record lacks, so a host is named as the record names it; record it with
+  `moxi machines add NAME --reach none --os <its system>`, since its results arrive by
+  file sync and Moxi doesn't reach it over ssh (any `reach` passes). A record that can't
+  be read refuses the same way. With machines absent or the record empty nothing is
+  checked. moxi-dev reads no role, and `--machine` (the machine `schedule` runs on),
+  `timed take`, `timed show` and the tick check no name.
 
 For example, with the host's results folder `~/moxi-timed` arriving on the clone's machine
-as `~/moxi-timed-host-a`, on the clone's machine and then on the host:
+as `~/moxi-timed-host-a`, on the clone's machine (the first line only when machines is
+installed and its record holds a machine) and then on the host:
 
 ```sh
+moxi machines add host-a --reach none --os linux
 uv run --locked moxi-dev timed schedule --machine alpha --stamp --take host-a=~/moxi-timed-host-a
-uv run --locked moxi-dev timed schedule --machine host-a --record-dir ~/moxi-timed
+uv run --python 3.12 --locked moxi-dev timed schedule --machine host-a --record-dir ~/moxi-timed
 ```
 
 The host needs uv with its Python 3.12, git on its PATH (some timed tests build temporary
-repositories), and linger, so its timer fires while no one is logged in.
+repositories), and linger on Linux, so its timer fires while no one is logged in; a
+Windows host is set up the same way, with automatic sign-in in place of linger. On a test
+host, start `schedule` with `uv run --python 3.12 --locked`: without `--python`, uv builds
+the synced tree's own `.venv` on the newest Python it has, where a locked package may have
+no wheel, before any moxi-dev code runs. On the clone's machine `uv run --locked` is
+enough, since there it uses the clone's own environment as it is, and `--python` would
+rebuild it.
+
+## The check's workers
+
+`moxi-dev check` runs each picked package's tests in a pytest session of its own, spread
+over `-n N` workers: N is the CPUs the check may run on, at most `MOXI_TEST_WORKERS` when
+that is set, and never less than one. The session hands its tests out by pytest-xdist's
+work stealing (`--dist worksteal`). Each worker starts with an even, contiguous share of
+the tests, and one that runs out takes half of what the busiest worker has left. Slow
+tests that sit in neighbouring files, such as a package's browser tests, are spread over
+every worker instead of queued on the one or two that drew them while the rest wait.
+A package whose browser tests run takes at most 6 workers when its declarations name
+Playwright or `moxi-ui[testing]`, since each of its workers keeps a Chromium of its own
+until it exits. A package found only by a `browser` marker keeps all N.
 
 ## The memory cap
 
@@ -663,14 +947,25 @@ macOS, its job on Windows), and the check prints
 package and goes on with the rest. The summary line gives that package as
 `<package> fail <seconds>s ended at its bound`.
 
+A check whose only failures are packages ended at their bound exits 75 (EX_TEMPFAIL,
+"try again later"), not 1: the machine, not the change, failed it, so a caller such as a
+merge queue checking a merged tree can run it again later instead of refusing the
+change. When anything else failed too (a test in another package, a static step, the
+lock, an import rule) the check exits 1, as for any failure, and a check ended for
+memory exits 1 as before. CI reads every exit but 0 as a failure, so nothing changes
+there. The modes that run no suite keep their codes: `--pick`, `--static` and `--only`
+never exit 75.
+
 Ten seconds before the bound (at most half of it), each process of the run still going
 (under xdist the controller and every worker) writes all its threads' stacks, as
 `faulthandler` prints them, to `.moxi-dev/run/<package>.stacks/<worker>-<pid>.txt` under
-the root, and the line names that folder. A failed or errored test earlier in the
-process doesn't stop it (pytest's faulthandler plugin cancels the timer then, and the
-kit arms it again); a test running under pytest's `faulthandler_timeout` holds the timer
-while it runs. A run that ends in time leaves no such folder, and the next check
-removes it. The test kit does the writing, so it works in any package that loads
+the root, and the line names that folder. A thread of the kit's own writes them holding
+the GIL, so the dump can't crash a process whose threads are running Python at that
+moment (faulthandler's own timer reads the frames without the GIL, which segfaults on
+CPython 3.12); a failed or errored test earlier in the process doesn't stop it, and a
+process stuck in C code that never lets go of the GIL writes nothing. A run that ends in
+time leaves no such folder, and the next check removes it. The test kit does the writing,
+so it works in any package that loads
 `moxi_dev.testing`: `MOXI_TEST_STACKS=<dir>` and `MOXI_TEST_STACKS_AT=<seconds since the
 epoch>` arm it in a run started by hand too.
 
@@ -693,11 +988,11 @@ where the watch can't run.
 
 ## Browser tests
 
-A package whose tests drive a browser (its declarations name Playwright, or
-`moxi-ui[testing]`) runs them in `moxi-dev check` in the same session as its other tests,
-when Playwright's Chromium starts there. Install Chromium once with
-`uv run playwright install chromium`. When it can't start, the check prints why and leaves
-those tests out, even the ones `--full` or a changed path would put back, and the summary
-line says so.
+A package with a `browser` marker in its tests, or whose declarations name Playwright or
+`moxi-ui[testing]`, runs those tests in `moxi-dev check` in the same session as its other
+tests when Playwright's Chromium starts there. Install Chromium once with
+`uv run playwright install chromium`. When it can't start, the check prints why and
+leaves those tests out, even the ones `--full` or a changed path would put back, and the
+summary line says so.
 
 MIT licensed; see `LICENSE`.

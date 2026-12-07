@@ -6,6 +6,10 @@
 // the newest page of the launch log. Each carries what its route answers.
 
 import type { ApiResult } from "/m/ui/client.js";
+import { parseQueueData } from "./queue-model.ts";
+import type { QueueEntry, QueueJob, QueueJobs } from "./queue-model.ts";
+
+export type { QueueEntry, QueueJob, QueueJobs };
 
 /** A refusal as the launcher words it. */
 export interface Refusal {
@@ -173,6 +177,11 @@ export function parseLaunches(data: unknown): Launches | null {
   const { launches } = read.fields;
   if (!Array.isArray(launches)) return null;
   return { state: "up", detail: null, launches: launches.filter(isLaunch) };
+}
+
+/** The value of `/api/queue` or the `queue` topic, or null when it is malformed. */
+export function parseQueue(data: unknown): QueueJobs | null {
+  return parseQueueData(data);
 }
 
 /**

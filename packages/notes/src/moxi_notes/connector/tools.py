@@ -27,8 +27,9 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from collections.abc import Callable, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 from moxi import times
@@ -80,11 +81,12 @@ DESCRIPTIONS = {
         "and line numbers count the text as shown. " + UNTRUSTED),
     "search_notes": (
         "Find the user's notes by words in their path or text. Each word must match a "
-        "whole word, case ignored, and a note matches only when every word does. Notes "
-        "whose path holds a word come first, then the newest. Each hit gives its path "
-        "for read_note and the first line holding a word, with secrets replaced by "
-        "[REDACTED:...]. line null means the hit matched by its path. cut true means "
-        "the search stopped at its time limit and there may be more. " + UNTRUSTED),
+        "whole word, case and Latin accents ignored, and a note matches only when every "
+        "word does. Notes whose path holds a word come first, then the newest. Each hit "
+        "gives its path for read_note and the first line holding a word, with secrets "
+        "replaced by [REDACTED:...]. line null means the hit matched by its path. cut "
+        "true means the search stopped at its time limit and there may be more. "
+        + UNTRUSTED),
 }
 
 _STR = {"type": "string"}
@@ -159,10 +161,20 @@ def iso_time(epoch: Any) -> str | None:
     try:
         at = datetime.fromtimestamp(epoch, UTC)
         shown_zone = times.zone()
-        return (at.astimezone() if shown_zone is None else at.astimezone(shown_zone)) \
+        return (_local(at) if shown_zone is None else at.astimezone(shown_zone)) \
             .isoformat(timespec="seconds")
     except (OverflowError, OSError, ValueError):
         return None
+
+
+def _local(at: datetime) -> datetime:
+    """`at` in the system's own zone. Where the system can't read the time as local
+    (Windows refuses one that falls before the epoch in its own zone), the zone's offset
+    now stands in for the offset then."""
+    try:
+        return at.astimezone()  # noqa: MX7 -- the system zone, where no time settings name one
+    except (OSError, OverflowError, ValueError):
+        return at.astimezone(timezone(timedelta(seconds=time.localtime().tm_gmtoff)))  # noqa: MX7 -- the system zone's offset now
 
 
 def shown_time(epoch: Any) -> str | None:
@@ -258,7 +270,7 @@ class Tools:
         try:
             return work()
         except Refused as exc:
-            return self.refused(exc.code, exc.text)
+            return self.refused(exc.code, pathrules.text_of(exc))
         except RedactionOff:
             self.check_redaction()
             return self.refused("redaction-off", REDACTION_OFF)
@@ -268,8 +280,8 @@ class Tools:
         return self.guarded(lambda: self._list(args, fields))
 
     def _list(self, args: Mapping[str, Any], fields: dict) -> Any:
-        root_dir = pathrules.notes_root()
-        rel, resolved = pathrules.judge_dir(root_dir, args.get("folder") or "")
+        rules = pathrules.rules(pathrules.notes_root())
+        rel, resolved = rules.judge_dir(args.get("folder") or "")
         try:
             with os.scandir(resolved) as found:
                 items = list(found)
@@ -277,7 +289,7 @@ class Tools:
             raise Refused("not-found") from None
         shown, hidden, unscanned = [], 0, 0
         for item in items:
-            got, could_not_scan = pathrules.entry(root_dir, rel, item)
+            got, could_not_scan = rules.entry(rel, item)
             if got is None:
                 hidden += 1
                 unscanned += int(could_not_scan)
@@ -365,9 +377,9 @@ class Tools:
         fields.update(hits=len(found.hits), files_read=found.files_read,
                       confirmed=found.confirmed, unscanned=found.unscanned, cut=found.cut)
         value = {
-            "hits": [{"path": rel, "modified": iso_time(mtime),
-                      "modified_shown": shown_time(mtime), "line": line}
-                     for rel, mtime, line in found.hits],
+            "hits": [{"path": hit.rel, "modified": iso_time(hit.mtime),
+                      "modified_shown": shown_time(hit.mtime), "line": hit.line}
+                     for hit in found.hits],
             "files_read": found.files_read, "cut": found.cut, "source": SOURCE,
             "unscanned": found.unscanned}
         return self.result(render_search_notes(value), value)

@@ -1,7 +1,40 @@
 # Changelog
 
-## 0.1.2 (unreleased)
+## Unreleased
 
+- Every pane slots makes can run in a memory-capped job scope of its own, off as shipped.
+  Two new settings, `memory.pane_swap_mib` and `memory.pane_max_mib` (MiB, both 0): with
+  the swap figure above 0, `start`, `respawn` and `run_job` write the launch under
+  `systemd-run --user --scope` in `moxi-sessions.slice` (unit `moxi-pane-*.scope`,
+  MemorySwapMax the swap figure, MemoryMax the max figure where it is above 0,
+  `OOMPolicy=continue`), so past its MemoryMax the kernel ends the pane's largest process.
+  The pane's pid is still the command's own. A cap that is on and can't be made (macOS,
+  Linux without a systemd user manager) refuses the launch with the new `PaneCapError`, a
+  `SlotsError`, before any pane is made; so does the core's `memory_cap.required` with the
+  pane figures at 0 and no cap above the server's panes, or with no max figure.
+- A new console script, `moxi-slots-shell`, is the server's `default-command`, so a pane
+  tmux makes with no command (a slot's shell window, `moxi-jobs`' shell, a window made by a
+  key binding) runs under the same cap. It runs the `default-command` your own tmux config
+  set (kept as `@moxi_user_command`), else your shell as a login shell, and plainly while
+  the figures are 0. Where its cap can't be made it prints why in the pane and starts
+  nothing. It reads only the pane figures, `tmux` and the core's `memory_cap.required`,
+  so another key a config file gets wrong leaves the shell starting. `moxi doctor slots` checks the option with the others. `create` returns once
+  each new slot's home pane is past this start (at most 2 s).
+- The server's unit runs in `moxi-sessions.slice` (announcement schema 4), where tmux also
+  puts each pane it makes.
+
+- `Slot.home_runs_shell` is public and appears in `moxi slots list --json` and `show
+  --json`; it says whether the slot's one home pane runs its starting shell or has died.
+  An unnamed start now skips a free or ended slot whose home pane runs another program.
+  Named starts are unchanged.
+- When a run ends, its slot switches to its shell window instead of leaving the dead
+  run window selected.
+
+- The times slots shows follow the core's time settings (`time.zone`, `time.clock`)
+  through `moxi.times`: `list`'s and `show`'s hold, last launch, end and creation, and a
+  hold's "until" in refusals and launch notices, to the second. The registry and
+  `--json` keep epoch seconds. slots requires `moxi>=0.1.12`.
+- The package metadata records why its operating-system support remains Linux-only.
 - A new setting, `max_slots` (1 to 999, default 999), caps how many slots there may be.
   Under the module lock, a start with `create=True` that finds no slot to take,
   `create`, and `attach_argv` for a number that isn't a slot refuse `no-free-slot` when
@@ -15,7 +48,6 @@
   number for the launch, false when it took a registered slot (made again when it was
   missing) and for every `respawn`. `to_json()` carries it.
 
-## 0.1.1 (unreleased)
 
 - The registry moves to version 2 at the first change this version makes (a hold, a
   start, a create). An older slots refuses a version 2 registry, so restart every
@@ -31,8 +63,9 @@
   and with no server answering nothing is. `moxi slots list` and `show` print it in the
   state, as `missing, crashed`. slots itself never acts on it. `settle(slot, why)` ends
   a slot's crashed reading by recording why in place of an end, and refuses an occupied
-  slot. The reading needs Linux's boot id (`/proc/sys/kernel/random/boot_id`): on macOS
-  no slot reads crashed.
+  slot. The reading needs the boot's id: `/proc/sys/kernel/random/boot_id` on Linux,
+  `sysctl kern.bootsessionuuid` on macOS, where with no journal of an earlier boot's end
+  only a run with no end recorded reads crashed.
 
 - Each run records how it ended. Every `start` and `respawn` writes a fresh run token
   (`Last.run`) and the tmux server's id (`Last.server`, `<boot id>:<tmux pid>`) into the

@@ -5,7 +5,8 @@
 (`moxi_dev.tick`). The record dir is `<git common dir>/moxi-dev/timed` in a clone, or
 the one `--record-dir` names. Each machine writes only its own directory. A commit file
 is written as the durations record writes its own: read, merged and written under the
-lock on `.lock` beside it (`moxi_dev.durations`), part file then replace.
+lock on `.lock` beside it (`moxi_dev.durations`), part file then replace
+(`moxi.files.replace`, tried again for up to 1 s on Windows when refused).
 
 A commit file holds `format`, `commit`, `machine`; `runs`, one entry per run (its start
 time in UTC, the machine's system, CPU model and CPU count, Python's version, the gauge,
@@ -57,6 +58,8 @@ from pathlib import Path
 from collections.abc import Mapping
 from typing import Any
 
+from moxi import files, paths
+
 from . import durations
 
 FORMAT = 1
@@ -77,7 +80,9 @@ class RecordError(Exception):
 
 
 def default_machine() -> str:
-    """The short host name: `platform.node()` up to its first dot."""
+    """The short host name: `platform.node()` up to its first dot, filled through
+    `moxi.paths.uname`, which makes no WMI query on Windows."""
+    paths.uname()
     return platform.node().split(".", 1)[0] or "unknown"
 
 
@@ -182,7 +187,7 @@ def _write(path: Path, data: Mapping[str, Any]) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(json.dumps(data, indent=1, sort_keys=True) + "\n")
-        os.replace(part, path)
+        files.replace(part, path)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(part)

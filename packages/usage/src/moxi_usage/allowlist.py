@@ -19,12 +19,15 @@ Allowed:
 * `Bash` running one of git's wrap-up forms (status, diff, add, commit and a few reads,
   `GIT_FORMS`), as `git [-C <dir>] <form>` or `cd <dir> && git <form>`;
 * `Bash` running a command whose words are, whole, one of `commands`, the word lists
-  the user adds (`ceiling.allow_commands`), bare or after `cd <dir> &&`. A listed word
+  the user adds (`ceiling.allow_commands`, `stop.allow_commands`), bare or after
+  `cd <dir> &&`. A listed word
   `<handoff>` stands for a path that passes the hand-off file rule below (a `.md` file
   under one of `handoff_roots`, a relative one read from the directory the command runs
-  in); any other listed word written `<...>`, such as `<key>`, stands for one name word
-  there (`NAME_WORD`); every other word must match as written, and a command with a word
-  more or a word fewer is refused.
+  in); `<work-paths>` stands for one or more paths, each passing the path rule under
+  the directory the command runs in and none starting with `-` (at most one such word a
+  command; a listed command with two matches nothing); any other listed word written
+  `<...>`, such as `<key>`, stands for one name word there (`NAME_WORD`); every other
+  word must match as written, and a command with a word more or a word fewer is refused.
 
 Claude's `Bash` and Codex's shell tool, which Codex's hooks also name `Bash`, both carry
 the shell text in `command`. The directory a command runs in is `<dir>` when named, else
@@ -56,7 +59,9 @@ inside its root both as the shell or git reads it (as typed, joined to its base,
 `..` taken off lexically) and fully resolved (the real path of the path as typed and of
 that lexical form). If any reading falls outside, the call is refused. `cd` and git's
 pathspecs read `..` lexically, while `git -C` and the file tools follow links, so a path
-must pass both readings.
+must pass both readings. On Windows a `<dir>`, an `add --` path or a `<handoff>` word's
+path in Git Bash's drive form (`/c/Users/...`) is read as the drive path it names
+(`C:/Users/...`), as Git Bash and the programs it starts read it; a backslash outside quotes is still refused by the lexer.
 
 **The lexer.** The shell text is read by turns' shell reader (`read_shell`), and `lex`
 refuses every control operator but the one `&&` after `cd <dir>`, every redirection, `$`
@@ -70,6 +75,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 
 #: The suffix a hand-off file must have.
@@ -82,6 +88,9 @@ READ_LIMIT_MAX = 200
 NAME_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 #: The word of an allowed command that stands for a hand-off file's path.
 HANDOFF_WORD = "<handoff>"
+#: The word of an allowed command that stands for one or more paths under the directory
+#: the command runs in.
+WORK_PATHS_WORD = "<work-paths>"
 
 #: git's wrap-up forms, as the words after `git` (and after `-C <dir>`). `add -- <path>...`
 #: and `commit -m <text> [-m <text>]...` take arguments and are matched apart.
@@ -167,13 +176,33 @@ def allowed(tool: object, tool_input: object, cwd: object, *,
 
 # --- paths ------------------------------------------------------------------------------
 
+_WINDOWS = sys.platform == "win32"
+#: Git Bash's spelling of a drive path: `/c` or `/c/rest`.
+_MSYS_DRIVE = re.compile(r"/([A-Za-z])(/.*)?", re.DOTALL)
+
+
 def _real(path: str) -> str:
     return os.path.realpath(path)
 
 
-def _under(path: str, root: str) -> bool:
-    """True when `path` is `root` or lies under it."""
-    return path == root or path.startswith(root.rstrip("/") + "/")
+def _drive_form(path: str) -> str:
+    """On Windows, a path a Bash command gives in Git Bash's drive form (`/c/Users/you`) as
+    the drive path it names (`C:/Users/you`), as Git Bash and the programs it starts read
+    it; any other path, and every path elsewhere, as it is."""
+    found = _MSYS_DRIVE.fullmatch(path) if _WINDOWS else None
+    if found is None:
+        return path
+    return f"{found.group(1).upper()}:{found.group(2) or '/'}"
+
+
+def _under(path: str, root: str, *, flavour=os.path) -> bool:
+    """True when `path` is `root` or lies under it, compared as `flavour` (the running
+    OS's path module) compares paths: by its own separator, and on Windows without case."""
+    path, root = flavour.normcase(path), flavour.normcase(root)
+    if path == root:
+        return True
+    seps = flavour.sep + (flavour.altsep or "")
+    return path.startswith(root.rstrip(seps) + flavour.sep)
 
 
 def _abs_roots(roots: object) -> list[str]:
@@ -402,6 +431,7 @@ def _resolve_dir(d: str, cwd: str, work_roots: object, *, logical: bool,
         raise Refused("empty directory")
     if d.startswith("-"):
         raise Refused("a directory may not start with '-'")
+    d = _drive_form(d)
     got = _inside(d, cwd if base is None else base, [cwd] + _abs_roots(work_roots))
     if got is None:
         raise Refused("the repository directory is outside the working directory and "
@@ -435,7 +465,7 @@ def _git_form(args: list[str], repo: str) -> None:
                 raise Refused("git add: empty path")
             if p.startswith(":"):
                 raise Refused("git add: pathspec magic is not allowed")
-            if _inside(p, repo, [repo]) is None:
+            if _inside(_drive_form(p), repo, [repo]) is None:
                 raise Refused("git add: a path outside the repository directory")
         return
     if t[:1] == ("commit",) and len(t) >= 3 and len(t) % 2 == 1:
@@ -459,12 +489,28 @@ def _commands(commands: object) -> list[tuple[str, ...]]:
 
 
 def _is_command(words: Sequence[str], listed: Sequence[str], *,
-                is_handoff: Callable[[str], bool] = lambda word: False) -> bool:
+                is_handoff: Callable[[str], bool] = lambda word: False,
+                is_work_path: Callable[[str], bool] = lambda word: False) -> bool:
     """`words` are the allowed command `listed`, word for word: `<handoff>` matching a
-    word `is_handoff` accepts, any other `<...>` word any one name word."""
+    word `is_handoff` accepts, `<work-paths>` one or more words `is_work_path` accepts,
+    any other `<...>` word any one name word."""
+    spans = [k for k, want in enumerate(listed) if want == WORK_PATHS_WORD]
+    if len(spans) > 1:
+        return False
+    if spans:
+        k = spans[0]
+        tail = len(listed) - k - 1
+        if len(words) < len(listed):
+            return False
+        middle = words[k:len(words) - tail]
+        if not all(is_work_path(word) for word in middle):
+            return False
+        words = [*words[:k], WORK_PATHS_WORD, *words[len(words) - tail:]]
     if len(words) != len(listed):
         return False
     for word, want in zip(words, listed):
+        if want == WORK_PATHS_WORD:
+            continue
         if want == HANDOFF_WORD:
             if not is_handoff(word):
                 return False
@@ -509,13 +555,17 @@ def _bash(command: object, cwd: object, work_roots: object, commands: object,
 
     def is_handoff(word: str) -> bool:
         try:
-            _handoff_file(word, runs_in, handoff_roots)
+            _handoff_file(_drive_form(word), runs_in, handoff_roots)
         except Refused:
             return False
         return True
 
+    def is_work_path(word: str) -> bool:
+        return (bool(word) and not word.startswith("-")
+                and _inside(word, runs_in, [runs_in]) is not None)
+
     for listed in _commands(commands):
-        if _is_command(rest, listed, is_handoff=is_handoff):
+        if _is_command(rest, listed, is_handoff=is_handoff, is_work_path=is_work_path):
             return
     if rest[0] != "git":
         raise Refused(f"{rest[0]} is not a wrap-up command")
@@ -535,4 +585,5 @@ def _bash(command: object, cwd: object, work_roots: object, commands: object,
 
 
 __all__ = ["allowed", "lex", "patch_files", "Refused", "AND", "GIT_FORMS",
-           "HANDOFF_SUFFIX", "HANDOFF_WORD", "NAME_WORD", "READ_LIMIT_MAX"]
+           "HANDOFF_SUFFIX", "HANDOFF_WORD", "NAME_WORD", "READ_LIMIT_MAX",
+           "WORK_PATHS_WORD"]

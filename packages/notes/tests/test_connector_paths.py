@@ -5,9 +5,12 @@ opening only files a read would read."""
 from __future__ import annotations
 
 import os
+from types import SimpleNamespace
 
 import pytest
-from connector_kit import HOST, make_root, token, write
+from connector_kit import FIFOS, HOST, make_fifo, make_root, token, write
+from moxi import files
+from moxi_dev.testing import need_symlinks
 
 if not HOST.ok:
     pytest.skip(f"the connector module is not installed: {HOST.reason}",
@@ -41,11 +44,16 @@ def test_a_path_that_isnt_plainly_relative_is_bad_path(root, rel):
     assert refusal(root, rel) == "bad-path"
 
 
-@pytest.mark.parametrize("rel", [".git/config", ".secrets-allow", "a/.env", "x.pem",
-                                 "keys/credentials", "a/./b.md"])
-def test_dot_parts_and_secret_paths_are_blocked(root, rel):
+# Windows reads a part ending in a dot as another name, so rule 1 refuses `.` there first.
+DOT_PART = "bad-path" if os.name == "nt" else "blocked"
+
+
+@pytest.mark.parametrize(("rel", "code"), [
+    (".git/config", "blocked"), (".secrets-allow", "blocked"), ("a/.env", "blocked"),
+    ("x.pem", "blocked"), ("keys/credentials", "blocked"), ("a/./b.md", DOT_PART)])
+def test_dot_parts_and_secret_paths_are_blocked(root, rel, code):
     write(root, rel.replace("/./", "/"), "alpha\n")
-    assert refusal(root, rel) == "blocked"
+    assert refusal(root, rel) == code
 
 
 def test_a_name_the_chat_redaction_would_change_is_blocked(root):
@@ -55,12 +63,24 @@ def test_a_name_the_chat_redaction_would_change_is_blocked(root):
 
 
 def test_a_plain_note_is_read_and_empty_parts_drop(root):
-    write(root, "topics/a.md", "alpha\n")
+    write(root, "topics/a.md", b"alpha\n")
     judged = pathrules.judge_file(str(root), "topics//a.md/", cap_bytes=CAP)
     assert judged.rel == "topics/a.md"
     assert pathrules.read_judged(judged.resolved, judged.st, cap_bytes=CAP) == b"alpha\n"
 
 
+def test_a_plain_note_is_read_when_optional_open_flags_are_absent(root, monkeypatch):
+    write(root, "a.md", b"alpha\n")
+    judged = pathrules.judge_file(str(root), "a.md", cap_bytes=CAP)
+    portable_os = SimpleNamespace(O_RDONLY=os.O_RDONLY, open=os.open, fstat=os.fstat,
+                                  read=os.read, close=os.close)
+    monkeypatch.setattr(files, "os", portable_os)
+    assert pathrules.read_judged(judged.resolved, judged.st, cap_bytes=CAP) == b"alpha\n"
+
+
+
+
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_link_out_of_the_root_is_outside_root(root, tmp_path):
     outside = tmp_path / "elsewhere.md"
     outside.write_text("beta\n")
@@ -70,6 +90,7 @@ def test_a_link_out_of_the_root_is_outside_root(root, tmp_path):
     assert refusal(root, "up/elsewhere.md") == "outside-root"
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_link_in_the_root_to_a_dot_dir_is_blocked_on_its_resolved_spelling(root):
     write(root, ".private/a.md", "alpha\n")
     os.symlink(root / ".private", root / "open")
@@ -78,6 +99,7 @@ def test_a_link_in_the_root_to_a_dot_dir_is_blocked_on_its_resolved_spelling(roo
     assert refusal(root, "plain.md") == "blocked"
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_link_inside_the_root_to_a_plain_note_is_followed(root):
     write(root, "real/a.md", "alpha\n")
     os.symlink(root / "real", root / "alias")
@@ -90,6 +112,7 @@ def test_a_file_with_a_second_hard_link_is_blocked(root, tmp_path):
     assert refusal(root, "a.md") == "blocked"
 
 
+@FIFOS
 def test_a_fifo_is_not_a_file_and_the_read_doesnt_hang(root):
     os.mkfifo(root / "pipe.md")
     assert refusal(root, "pipe.md") == "not-a-file"
@@ -134,6 +157,7 @@ def test_a_file_swapped_between_the_check_and_the_open_is_changed(root):
     assert caught.value.code == "changed"
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_file_swapped_for_a_link_between_the_check_and_the_open_is_changed(root, tmp_path):
     write(root, "a.md", "alpha\n")
     judged = pathrules.judge_file(str(root), "a.md", cap_bytes=CAP)
@@ -164,6 +188,7 @@ def test_a_dir_is_judged_by_rules_one_to_three(root, tmp_path):
         with pytest.raises(Refused) as caught:
             pathrules.judge_dir(str(root), rel)
         assert caught.value.code == code, rel
+    need_symlinks()
     os.symlink(tmp_path, root / "up")
     with pytest.raises(Refused) as caught:
         pathrules.judge_dir(str(root), "up")
@@ -175,6 +200,7 @@ def test_no_refusal_text_names_the_path():
         assert "{" not in text.replace("{cap_mib}", "")
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_the_walk_opens_only_files_a_read_would_read(root, tmp_path):
     for rel in ("a.md", "sub/b.md", ".git/config", "sub/.env", "node_modules/x.md",
                 "__pycache__/y.md", "x_history", "credentials", "a.pem", "auth.json",
@@ -184,6 +210,47 @@ def test_the_walk_opens_only_files_a_read_would_read(root, tmp_path):
     os.link(root / "linked.md", tmp_path / "second")
     os.symlink(root / "a.md", root / "via-link.md")
     os.symlink(root / "sub", root / "sub-link")
-    os.mkfifo(root / "pipe.md")
+    make_fifo(root / "pipe.md")
     found = [w.rel for w in pathrules.walk(str(root), cap_bytes=1 << 20)]
     assert found == ["a.md", "sub/b.md"]
+
+
+def test_the_walk_uses_file_metadata_windows_reports_reliably(root, monkeypatch):
+    write(root, "a.md", b"alpha\n")
+    real_scandir = os.scandir
+
+    class WindowsEntry:
+        def __init__(self, item):
+            self._item = item
+            self.name = item.name
+            self.path = item.path
+
+        def is_symlink(self):
+            return self._item.is_symlink()
+
+        def is_dir(self, *, follow_symlinks=True):
+            return self._item.is_dir(follow_symlinks=follow_symlinks)
+
+        def stat(self, *, follow_symlinks=True):
+            st = self._item.stat(follow_symlinks=follow_symlinks)
+            return SimpleNamespace(st_mode=st.st_mode, st_ino=0, st_nlink=0,
+                                   st_size=st.st_size, st_mtime=st.st_mtime)
+
+    class WindowsScandir:
+        def __init__(self, path):
+            self._found = real_scandir(path)
+
+        def __enter__(self):
+            return (WindowsEntry(item) for item in self._found.__enter__())
+
+        def __exit__(self, *args):
+            return self._found.__exit__(*args)
+
+    portable_os = SimpleNamespace(O_RDONLY=os.O_RDONLY, close=os.close, fstat=os.fstat,
+                                  open=os.open, read=os.read, scandir=WindowsScandir,
+                                  stat=os.stat, path=os.path)
+    monkeypatch.setattr(pathrules.KIT, "os", portable_os)
+    walked = list(pathrules.walk(str(root), cap_bytes=1 << 20))
+    assert [item.rel for item in walked] == ["a.md"]
+    assert pathrules.read_judged(walked[0].path, walked[0].st,
+                                 cap_bytes=1 << 20) == b"alpha\n"

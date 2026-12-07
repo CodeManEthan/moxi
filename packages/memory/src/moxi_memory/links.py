@@ -1,4 +1,4 @@
-"""memory's optional links, comms, the launcher and notes, each reached through
+"""memory's optional links, comms, the launcher, notes and repo, each reached through
 `moxi.modules.load` at the moment it is needed.
 
 A link is in one of three states:
@@ -7,7 +7,9 @@ A link is in one of three states:
   API module.
 - `NONE`: the module is not installed, or is installed without that interface. memory
   runs as it does without it: no identities without comms, no launch kinds without the
-  launcher, and a recall that reads past sessions only without notes.
+  launcher, no fork's own turns in an export without a launcher that says where each
+  fork began, a recall that reads past sessions only without notes, and an export that
+  writes its files and leaves the commit and push to the user without repo.
 - `FAILING`: the module is installed and offers the interface, but loading it failed.
   A caller treats it as a link it can't ask this time, not as a missing one.
 
@@ -29,22 +31,21 @@ NO_INTERFACE = "doesn't offer interface"
 #: The comms interface memory speaks: `caller_identity`.
 COMMS = "comms"
 COMMS_INTERFACE = 2
-#: The comms interface memory's recall sender speaks: scoped senders (`send_scoped`,
-#: `scoped_state`, `scoped_sender`) and `owner`.
-COMMS_SCOPED_INTERFACE = 3
 #: The launcher interface memory speaks: `launch_kind` and `launch_kinds`.
 LAUNCHER = "launcher"
 LAUNCHER_INTERFACE = 1
-#: The launcher interface the slot route speaks: `fork`, `exit_session`, `running` and
-#: `slots_here`.
-LAUNCHER_FORK_INTERFACE = 3
-#: The launcher interface the chat recall's headless route speaks: `launch`, `preview`,
-#: `prepare`, `child_env`, `settable_rows`, `continue_headless`, `run_log`,
-#: `end_headless`, `running` and a launch's `stamps`.
-LAUNCHER_HEADLESS_INTERFACE = 4
+#: The launcher interface a chat recall speaks: `launch_child`, which launches the
+#: chat-recall child preset for the recall tool, and `wait_report`, its checked report.
+LAUNCHER_CHILD_INTERFACE = 5
+#: The launcher interface an export speaks: `fork_points`, where each fork began, so a
+#: fork's own turns are exported without the turns it copied.
+LAUNCHER_FORK_INTERFACE = 6
 #: The notes interface memory speaks: `notes_dir`, `root` and `NOTES_DIR_ENV`.
 NOTES = "notes"
 NOTES_INTERFACE = 1
+#: The repo interface memory's export speaks: the committer (`Spec`, `commit`).
+REPO = "repo"
+REPO_INTERFACE = 1
 
 
 class Link(NamedTuple):
@@ -87,26 +88,25 @@ def comms() -> Link:
     return load(COMMS, COMMS_INTERFACE)
 
 
-def comms_scoped() -> Link:
-    """The link to comms with scoped senders, for a recall's way back by comms."""
-    return load(COMMS, COMMS_SCOPED_INTERFACE)
-
-
 def launcher() -> Link:
     """The link to the launcher, for a session's launch kind."""
     return load(LAUNCHER, LAUNCHER_INTERFACE)
 
 
+def launcher_child() -> Link:
+    """The link to the launcher that launches a child preset for a caller and reads its
+    report back, for a chat recall."""
+    return load(LAUNCHER, LAUNCHER_CHILD_INTERFACE)
+
+
 def launcher_forks() -> Link:
-    """The link to the launcher that forks a session and exits one, for the slot route
-    and a slot fork's discard."""
+    """The link to the launcher that says where each fork began, for an export."""
     return load(LAUNCHER, LAUNCHER_FORK_INTERFACE)
 
 
-def launcher_headless() -> Link:
-    """The link to the launcher that runs, continues and ends a headless launch, for a
-    chat recall."""
-    return load(LAUNCHER, LAUNCHER_HEADLESS_INTERFACE)
+def repo() -> Link:
+    """The link to repo, for the commit and push of an export."""
+    return load(REPO, REPO_INTERFACE)
 
 
 def notes() -> Link:
@@ -114,8 +114,29 @@ def notes() -> Link:
     return load(NOTES, NOTES_INTERFACE)
 
 
-__all__ = ["READY", "NONE", "FAILING", "NO_INTERFACE", "COMMS", "COMMS_INTERFACE",
-           "COMMS_SCOPED_INTERFACE", "LAUNCHER", "LAUNCHER_INTERFACE",
-           "LAUNCHER_FORK_INTERFACE", "LAUNCHER_HEADLESS_INTERFACE", "NOTES", "NOTES_INTERFACE", "Link", "load", "comms",
-           "comms_scoped", "launcher", "launcher_forks", "launcher_headless",
-           "notes"]
+__all__ = [
+    # keep-sorted start
+    "COMMS",
+    "COMMS_INTERFACE",
+    "FAILING",
+    "LAUNCHER",
+    "LAUNCHER_CHILD_INTERFACE",
+    "LAUNCHER_FORK_INTERFACE",
+    "LAUNCHER_INTERFACE",
+    "Link",
+    "NONE",
+    "NOTES",
+    "NOTES_INTERFACE",
+    "NO_INTERFACE",
+    "READY",
+    "REPO",
+    "REPO_INTERFACE",
+    "comms",
+    "launcher",
+    "launcher_child",
+    "launcher_forks",
+    "load",
+    "notes",
+    "repo",
+    # keep-sorted end
+]

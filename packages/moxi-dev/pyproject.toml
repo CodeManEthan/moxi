@@ -1,6 +1,6 @@
 [project]
 name = "moxi-dev"
-version = "0.1.1"
+version = "0.1.2"
 description = "Moxi's contributor tools: the moxi-dev command, which checks a change and starts a new package."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -12,6 +12,8 @@ classifiers = [
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.12",
@@ -23,12 +25,23 @@ classifiers = [
 # reads the requirements and versions the release step compares. moxi-publishing owns
 # the release tag scheme and the CHANGELOG heading reader the release step uses.
 # moxi-secrets reads the contributor's private-names list for the machine-text step.
-dependencies = ["moxi>=0.1.12,<0.2", "psutil>=5.9", "pytest", "pytest-xdist", "pytest-timeout", "import-linter", "deptry",
+# moxi-machines is an extra, not a dependency: timed schedule checks a --take host's name
+# against its record when it is there, and the timed runs work without it.
+dependencies = ["moxi>=0.1.13,<0.2", "psutil>=5.9", "pytest", "pytest-xdist>=3.2", "pytest-timeout", "import-linter", "deptry",
                 "packaging", "ruff>=0.17,<0.18", "moxi-publishing>=0.1,<0.2",
                 "moxi-secrets>=0.1,<0.2"]
 
+[project.optional-dependencies]
+# machines: with it, timed schedule --take checks each host's name against the machines
+# record, so a timed host is named as the record names it. Without it no name is
+# checked; moxi-dev reaches it only through moxi.modules.load("machines", interface=1).
+machines = ["moxi-machines>=0.1,<0.2"]
+
 [project.scripts]
 moxi-dev = "moxi_dev.cli:main"
+
+[project.entry-points.pytest11]
+"moxi_dev.testing" = "moxi_dev.testing"
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"
@@ -36,7 +49,8 @@ Repository = "https://github.com/CodeManEthan/moxi"
 Issues = "https://github.com/CodeManEthan/moxi/issues"
 
 [dependency-groups]
-dev = ["pytest"]
+# The copied fence fixture imports the launcher and memory packages.
+dev = ["pytest", "moxi-launcher", "moxi-memory"]
 
 [build-system]
 requires = ["hatchling>=1.27"]
@@ -59,4 +73,5 @@ only-include = ["CHANGELOG.md", "LICENSE", "README.md", "conftest.py", "renames.
 # `pytest -m <tier>` (a live test also needs MOXI_TEST_LIVE=1).
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+norecursedirs = ["tests/fixtures"]
 addopts = "-m 'not browser and not slow and not build and not live'"

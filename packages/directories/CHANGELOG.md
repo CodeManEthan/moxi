@@ -1,0 +1,42 @@
+# Changelog
+
+## 0.1.0 (unreleased)
+
+- Named directory kinds for every project, such as media: found for each session, named in its start context and backed up by a command you set.
+- The kinds table, `kinds.toml`, declared as a core config table: `moxi config directories`
+  shows each kind's settings as `kinds.<kind>.<setting>` and `moxi config set` writes
+  them, each checked by its rule. A set refuses the kind name `notes`, a root that is or
+  holds the home folder or nests with another kind's root or notes' root, `versioning =
+  "git"`, and a backup command beside `backed_up_elsewhere` (either order). Setting
+  `backed_up_elsewhere` clears the kind's `backup.<kind>` doctor record.
+- Media ships enabled, with its root at `~/media`, no cap, no backup command and
+  `backed_up_elsewhere` off.
+- The lookup: `kind_dir(name, path)` and `kind_dirs(path)` give a session's folder of each
+  kind by the rules project, excluded, inside, computed and none, from one read of
+  projects, with no git process; a symlinked home, a linked worktree and Windows
+  spellings give one folder per project.
+- A turns start row: one line per enabled kind with a start line and a folder, with
+  `[over its size cap]` from the size a pass last measured. turns' default start list
+  holds `directories` after `notes`.
+- The backup pass, `moxi-directories-backup [KIND] [--settle]`: a wait lock and a run
+  lock per kind, a settle minute for a pass a session event started, a walk of the root
+  that follows no symlink or Windows junction as its fingerprint (with the change time
+  on Linux and macOS) holding at most 24 hours, the command run with no shell and
+  `{root}` and `{name}` replaced as plain text, the taken state with its root and
+  command, retries after `backup_retry_minutes`, and a timeout. A root that is the root
+  last backed up but lacks the marker file the pass wrote there (`.moxi-directories-root`)
+  is refused, so a sync command never runs against the empty folder an unmounted disk
+  leaves. The settings are read again before each run and before any record.
+- The trigger on turns' `turn` and `gone` events, behind `backup.session_end` (on), and
+  the core timer `backup` every 15 minutes, behind `backup.timer` (off).
+- `moxi directories list`, `show` and `backup`, each with `--json`; `backup` exits 75
+  when a run is already going.
+- Backup times shown by `list` and doctor follow `time.zone` and `time.clock`.
+- The API, interface 1: `kind_settings()`, `kind_dir(name, path)` and `kind_dirs(path)`.
+- Doctor rows: `kinds`, and per kind `root`, `backup` (ok only when a walk matches the
+  last backup with the same root and command, or naming `backed_up_elsewhere`),
+  `outside root`, `size`, `names` (a warning for names that are not valid Unicode) and
+  `export`, and `backup timer`. Each root is walked at most once, and doctor takes no
+  lock.
+- Backup times go through `moxi.times`, so directories needs moxi 0.1.12 or later; the
+  release raises the floor.

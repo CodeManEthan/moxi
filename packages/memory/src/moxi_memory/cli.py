@@ -5,9 +5,8 @@
     moxi memory ingest [--all]
     moxi memory reindex [--relabel]
     moxi memory status [--json]
-    moxi memory subconscious list [--session ID] [--json]
-    moxi memory subconscious recall TOPIC [--json]
-    moxi memory subconscious discard RECALL_ID
+    moxi memory export [--root DIR] [--to DIR] [--no-push]
+    moxi memory import DIR
 
 `search` prints each hit (harness, session id, time, project, row kind, then a snippet),
 the hits holding every word first and, where hits holding only some of the words fill the
@@ -34,7 +33,14 @@ is a version rebuild (`moxi_memory.ingest`), and `reindex` says first what it ke
 what still leaves. `--relabel` derives each session's project label again where its
 folder still exists.
 
-`subconscious` holds the subconscious's verbs (`moxi_memory.recall_cli`).
+`export` writes one project's past sessions, redacted again, to the project's export
+folder (`moxi_memory.export`), then commits and pushes it through repo's committer
+when repo is installed (`--no-push` writes the files only): every line it prints, then
+exit 0, or 1 when it was refused or its commit or push failed.
+
+`import` builds the index from an export folder instead of from transcripts and turns
+ingest off (`moxi_memory.importer`): its line, then exit 0, or 1 when it was refused.
+While the index came from an export, `ingest` and `reindex` say so and exit 1.
 
 `status` prints the index's rows, reads and backlog, whether the first full read has
 finished, whether a rebuild is running, a request waiting, the session table's counts
@@ -51,7 +57,6 @@ import re
 import sys
 import time
 from collections.abc import Sequence
-from datetime import datetime
 
 from moxi import exit as codes
 from moxi import times
@@ -69,29 +74,32 @@ READ_DEFAULT_HARNESS = "claude"
 
 _RELATIVE = re.compile(r"(\d+(?:\.\d+)?)\s*([smhdw])")
 _UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 7 * 86400}
+#: What `--since` reads beside a time, for its refusal.
+OTHER_FORMS = "an age (7d, 12h), a day (2026-11-06, Nov 5, today) or epoch seconds"
 
 
 def parse_since(text: str, *, now: float | None = None) -> float:
-    """`--since`'s TIME as seconds since the epoch: an age (`30m`, `12h`, `7d`, `2w`),
-    ISO 8601 (no zone is local time), or seconds since the epoch. A bare whole number of
-    four digits or fewer is refused: it reads like a year, which as epoch seconds would
-    be a moment in 1970 and keep every row."""
+    """`--since`'s TIME as seconds since the epoch: an age (`30m`, `12h`, `7d`, `2w`), or
+    else a time or a day as `moxi.times` reads one back (`read_local`, then `read_day`):
+    what Moxi prints in either clock (`2026-11-06 7:12 PM`, `Nov 4 19:12`, `today 4:27
+    PM`), a day (`2026-11-06`, `Nov 5`, `today`) from its start, ISO 8601 (no zone is
+    the time setting's zone) or seconds since the epoch. A bare whole number of four
+    digits or fewer is refused: it reads like a year, which as epoch seconds would be a
+    moment in 1970 and keep every row."""
     value = text.strip()
-    now = time.time() if now is None else now
     if m := _RELATIVE.fullmatch(value):
-        return now - float(m.group(1)) * _UNITS[m.group(2)]
+        return (time.time() if now is None else now) - float(m.group(1)) * _UNITS[m.group(2)]
     if value.isdigit() and len(value) <= 4:
         raise ValueError(f"{text!r} is not a time: for a year give ISO 8601 "
                          f"({value}-01-01); epoch seconds are ten digits today")
     try:
-        if value.replace(".", "", 1).isdigit():
-            return float(value)
-        moment = datetime.fromisoformat(value)
-        return (moment.timestamp() if moment.tzinfo is not None
-                else times.read_local(value, now=now))
+        return times.read_local(value, now=now)
+    except (ValueError, OverflowError, OSError) as exc:
+        refused = exc
+    try:
+        return times.read_local(f"{times.read_day(value, now=now)} 00:00", now=now)
     except (ValueError, OverflowError, OSError):
-        raise ValueError(f"{text!r} is not a time: give an age (7d, 12h), ISO 8601 "
-                         "(2026-11-06 or 2026-11-06T14:03:22Z) or epoch seconds") from None
+        raise ValueError(f"{refused}; or {OTHER_FORMS}") from None
 
 
 def read_line(hit) -> str:
@@ -132,7 +140,7 @@ def incomplete(result) -> list[str]:
     if result.rebuilding is not None:
         since = (show(result.rebuilding) if result.rebuilding
                  else "a moment ago")
-        lines.append(f"rebuild running since {since}; sessions since then are not in "
+        lines.append(f"rebuild running since {since}; sessions since then are not in "  # noqa: MX7 -- since is clock.show
                      "these results")
     if result.unread:
         n = len(result.unread)
@@ -150,7 +158,7 @@ def _missing_message(exc, rebuilding: float | None) -> str:
             else f"the index can't be read ({exc})")
     if rebuilding is not None:
         since = show(rebuilding) if rebuilding else "a moment ago"
-        return (f"{what}; a rebuild is running since {since}. "
+        return (f"{what}; a rebuild is running since {since}. "  # noqa: MX7 -- since is clock.show
                 f"See `{WATCH}` for how far it is.")
     return (f"{what}. See `{WATCH}`. `moxi memory reindex` starts a detached rebuild; "
             "this search can't wait for it.")
@@ -181,7 +189,8 @@ def _search(args, out, prog: str) -> int:
     if args.json:
         print(json.dumps({
             "tokens": list(result.tokens), "rows": result.rows,
-            "hits": [{"harness": h.harness, "session_id": h.session_id,
+            "hits": [{"harness": h.harness, "held_in": h.held_in,
+                      "session_id": h.session_id,
                       "agent_id": h.agent_id, "time": h.time,
                       "at": None if h.time is None else searching.stamp(h.time),
                       "project": h.project, "kind": h.kind, "writer": h.writer,
@@ -204,7 +213,10 @@ def _search(args, out, prog: str) -> int:
         if n > 1 and not hit.every_word and result.hits[n - 2].every_word:
             print(f"fewer than {args.limit} hits had every word; the rest have any word",
                   file=out)
-        print(f"{n}. {hit.harness}  {hit.session_id}  {show(hit.time)}  "
+        harness_label = (f"{hit.harness} {hit.held_in}"
+                         if hit.held_in in ("cowork", "uploaded")
+                         else hit.harness)
+        print(f"{n}. {harness_label}  {hit.session_id}  {show(hit.time)}  "
               f"{hit.project or '-'}  {_kind(hit)}", file=out)
         print(f"   {hit.snippet}", file=out)
     if first is not None:
@@ -225,7 +237,7 @@ def _asked(what: str, go, out) -> None:
     print(f"asked for {what} in the background (process {pid})", file=out)
     if running is not None:
         at = f"at {show(running)}" if running else "a moment ago"
-        print(f"it is queued behind the rebuild that started {at}, and runs when that "
+        print(f"it is queued behind the rebuild that started {at}, and runs when that "  # noqa: MX7 -- at is clock.show
               "rebuild ends", file=out)
     else:
         print("it runs now, or, if an ingest holds memory's writer lock, as soon as that "
@@ -233,9 +245,24 @@ def _asked(what: str, go, out) -> None:
     print(f"watch it with: {WATCH}", file=out)
 
 
+def _imported_line(out) -> bool:
+    """Print why ingest is off and return True when the index came from an export."""
+    from . import importer, settings
+
+    source = importer.imported_from(settings.read())
+    if source is None:
+        return False
+    print(f"the index came from the export in {source}, so memory reads no transcripts "
+          f"here; unset config {importer.FROM_KEY} (moxi config unset memory "
+          f"{importer.FROM_KEY}) to index them again", file=out)
+    return True
+
+
 def _ingest(args, out, prog: str) -> int:
     from . import start
 
+    if _imported_line(out):
+        return codes.ERROR
     if args.all:
         _asked("a read of every source from its start", start.start_all, out)
     else:
@@ -246,6 +273,8 @@ def _ingest(args, out, prog: str) -> int:
 def _reindex(args, out, prog: str) -> int:
     from . import start
 
+    if _imported_line(out):
+        return codes.ERROR
     behind = _redact_behind()
     if behind is not None:
         stored, now = behind
@@ -320,6 +349,9 @@ def _status(args, out, prog: str) -> int:
         print(f"index: can't be read ({s.reason})", file=out)
     else:
         print(f"index: generation {s.generation}, tokenizer {s.tokenizer}", file=out)
+        if s.imported_from:
+            print(f"imported: built from the export in {s.imported_from}; memory reads "
+                  "no transcripts here while config import.from is set", file=out)
         tiers = s.rows
         print(f"rows: tier 1 {_counts(tiers.get('1', {}))}; tier 2 (tool results) "
               f"{_counts(tiers.get('2', {}))}; subagents {_counts(tiers.get('subagents', {}))}",
@@ -353,7 +385,7 @@ def _status(args, out, prog: str) -> int:
     else:
         since = show(s.rebuilding) if s.rebuilding else "a moment ago"
         pid = f" (process {s.rebuild_pid})" if s.rebuild_pid else ""
-        print(f"rebuild: running since {since}{pid}", file=out)
+        print(f"rebuild: running since {since}{pid}", file=out)  # noqa: MX7 -- since is clock.show
     if s.waiting is None:
         print("request waiting: none", file=out)
     else:
@@ -395,14 +427,26 @@ def _status(args, out, prog: str) -> int:
     return codes.OK if s.index == stat.OK else codes.ERROR
 
 
-def _subconscious(args, out, prog: str) -> int:
-    from . import recall_cli
+def _export(args, out, prog: str) -> int:
+    from . import export
 
-    return recall_cli.run(args, out, prog)
+    done = export.export(args.root, to=args.to, push=not args.no_push)
+    for line in done.lines:
+        print(line, file=out)
+    return done.code
+
+
+def _import(args, out, prog: str) -> int:
+    from . import importer
+
+    done = importer.import_export(args.export_dir)
+    for line in done.lines:
+        print(line, file=out)
+    return done.code
 
 
 _VERBS = {"search": _search, "ingest": _ingest, "reindex": _reindex, "status": _status,
-          "subconscious": _subconscious}
+          "export": _export, "import": _import}
 
 
 def _parser(prog: str) -> argparse.ArgumentParser:
@@ -421,8 +465,10 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p.add_argument("words", metavar="WORDS", help="what to search for")
     p.add_argument("--project", metavar="P", help="only sessions of project label P")
     p.add_argument("--since", metavar="TIME",
-                   help="only rows at or after TIME: an age (7d, 12h), ISO 8601, or "
-                        "epoch seconds")
+                   help="only rows at or after TIME: an age (7d, 12h), a time as Moxi "
+                        "shows one (2026-11-06 7:12 PM, Nov 4 19:12, today 4:27 PM), a "
+                        "day (2026-11-06, Nov 5, today), ISO 8601 (no zone is the time "
+                        "setting's zone) or epoch seconds")
     p.add_argument("--harness", choices=HARNESSES, help="only this harness's sessions")
     p.add_argument("--results", action="store_true",
                    help="search the ends of tool results too")
@@ -432,7 +478,7 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p.add_argument("--scratch", action="store_true",
                    help="search sessions launched as scratch too")
     p.add_argument("--forks", action="store_true",
-                   help="search sessions launched as forks of another session too")
+                   help="search sessions launched as forks or as child presets too")
     p.add_argument("--limit", type=_positive, default=10, metavar="N",
                    help="how many hits (default 10)")
     p.add_argument("--json", action="store_true", help="print one JSON object")
@@ -459,9 +505,26 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                                      "table's counts.")
     p.add_argument("--json", action="store_true", help="print one JSON object")
 
-    from . import recall_cli
+    p = verbs.add_parser("export", help="write one project's past sessions to its export "
+                                        "folder",
+                         description="Write the past sessions whose working folder was "
+                                     "inside the project's root, each text redacted again "
+                                     "with config export.sets, to the project's export "
+                                     "folder: a git clone of a private repo kept for it.")
+    p.add_argument("--root", metavar="DIR",
+                   help="the project's root folder (default: the top of the git work tree "
+                        "this runs in)")
+    p.add_argument("--to", metavar="DIR",
+                   help="the export folder (default: the root's in config export.dirs)")
+    p.add_argument("--no-push", action="store_true",
+                   help="write the files only; commit and push nothing")
 
-    recall_cli.add_parser(verbs)
+    p = verbs.add_parser("import", help="build the index from a project's export",
+                         description="Build the index from an export folder (one "
+                                     "moxi memory export wrote) instead of from "
+                                     "transcripts, switch to it, and turn ingest off "
+                                     "while config import.from names the folder.")
+    p.add_argument("export_dir", metavar="DIR", help="the export folder")
     return parser
 
 
