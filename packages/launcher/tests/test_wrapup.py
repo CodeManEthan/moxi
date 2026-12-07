@@ -443,7 +443,8 @@ def test_keep_open_is_taken_at_add_and_read_by_the_watch(tmp_path):
         conn.close()
 
 
-def test_a_watch_that_fails_never_raises_into_its_waiter(tmp_path):
+def test_a_settings_read_that_raises_is_said_as_unread_and_never_raises_into_its_waiter(
+        tmp_path):
     job = running(tmp_path, rule="")
     conn = store.connect()
     try:
@@ -453,7 +454,25 @@ def test_a_watch_that_fails_never_raises_into_its_waiter(tmp_path):
         watch = wrapup.Watch(conn, job.request_id, lock=tick.lock_path(), slot=False,
                              keep_open=False, settings=broken)
         watch(store.get(conn, job.request_id))
-        assert "settings unreadable" in watch.lines[-1]
+        assert watch.lines == ["switch unread, left as it was: RuntimeError: settings unreadable"]
+    finally:
+        conn.close()
+
+
+def test_a_watch_that_fails_never_raises_into_its_waiter(tmp_path):
+    job = running(tmp_path, rule="")
+    first_sent(job)
+    conn = store.connect()
+    try:
+        def broken(rid):
+            raise RuntimeError("exit went wrong")
+
+        watch = wrapup.Watch(conn, job.request_id, lock=tick.lock_path(), slot=True,
+                             keep_open=False, turns=Turns(),
+                             settings=lambda: {"queue.enabled": True},
+                             exit_session=broken, clock=Clock())
+        watch(store.get(conn, job.request_id))
+        assert watch.lines == ["watch: RuntimeError: exit went wrong"]
     finally:
         conn.close()
 
