@@ -215,6 +215,31 @@ test("emptying a text the preset holds clears it, and setting one place row clea
   assert.equal(presetSave(both).values.project, "atlas");
 });
 
+test("an empty list the preset holds stays when another row is saved, and emptying a list clears it", () => {
+  const listed = [...FIELDS, field("skills", { type: "list", group: "config", label: "Skills" })];
+  // /api/presets spells `skills = []` with no value and no items.
+  const open = (skills) => {
+    const held = preset("seat", "planner", { harness: "claude", model: "opus", skills: skills.length > 0 ? skills : null });
+    const filled = form([row("harness", "claude", "preset"), row("model", "opus", "preset"),
+      row("skills", skills.length > 0 ? skills : null, "preset")]);
+    const base = form([row("harness", "claude", "shipped"), row("model", null, "shipped"), row("skills", [], "shipped")]);
+    return adoptForms(openSheet(held), presentFields(listed, filled, { kind: "seat", name: "planner" }), filled, base, false);
+  };
+  let sheet = open([]);
+  sheet = editField(sheet, sheet.fields.find((item) => item.name === "model"), { name: "model", value: "sonnet" });
+  let body = presetSave(sheet);
+  assert.equal(body.values.model, "sonnet");
+  assert.equal(body.values.skills, undefined);
+  assert.equal(body.cleared.includes("skills"), false);
+  assert.equal(body.was.skills, "");
+  assert.ok(body.was_rows.includes("skills"));
+  sheet = open(["review"]);
+  sheet = editField(sheet, sheet.fields.find((item) => item.name === "skills"), { name: "skills", remove: "review" });
+  body = presetSave(sheet);
+  assert.equal(body.values.skills, undefined);
+  assert.ok(body.cleared.includes("skills"));
+});
+
 test("replace keeps the inline text until a value is set, and clear takes it out", () => {
   let sheet = seatSheet();
   assert.equal(isWithheld(sheet, "brief"), true);

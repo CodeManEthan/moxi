@@ -14,7 +14,8 @@
   `runs.keep_days`, and `uninstall --purge` removes the folder. Every plain harness
   refuses the row, and `presets check` refuses it in a seat or project preset of a plain
   harness and warns of a `[defaults]` `skills`, which every launch of one is refused for,
-  at `[defaults]` and at each of its seat or project presets that doesn't set `skills = []`.
+  at `[defaults]` and at each of its seat or project presets that doesn't set `skills = []`
+  (written with `presets set` or in the file; a page save of another row keeps it).
 - The scope-leave guard, `launcher.scope-leave`: a turns guard on Claude Code's `Bash`
   and `PowerShell` and Codex's `Bash` that refuses an agent's `systemd-run --user`
   outside a `moxi-*.slice`, `systemctl --user start` of a unit not Moxi's, and `ssh` to

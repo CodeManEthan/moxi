@@ -94,6 +94,8 @@ launcher's state for `runs.keep_days` after the last launch that passed one, as 
 are. Every other harness refuses the row, and `presets check` refuses it in that harness's
 presets and warns of a `[defaults]` `skills`, which every launch of it is refused for, at
 `[defaults]` and at each of its seat or project presets that doesn't set `skills = []`.
+The page can't set an empty list: write it with `moxi launcher presets set seat NAME
+skills=[]` or in the file. A page save of another row keeps it.
 
 `--profile-dir DIR` sets the selected harness's published profile variable in the
 launch only. A harness that publishes none refuses the row. `--usage-state-home DIR`

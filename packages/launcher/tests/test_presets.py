@@ -355,7 +355,10 @@ def test_a_defaults_skills_warns_of_each_plain_harness_it_refuses():
         assert line.problem.startswith(
             f"every {name} launch is refused unless its seat or project preset sets "
             f"skills = []: {harness} launches take no skills")
-        assert f"set skills = [] on each {harness} seat or project preset" in line.hint
+        assert line.hint.endswith(
+            f"set skills = [] on each {harness} seat or project preset with moxi launcher "
+            "presets set KIND NAME skills=[] or in the file (the page can't set an empty "
+            "list)")
 
 
 @pytest.mark.parametrize("kind", ["seat", "project"])
@@ -370,7 +373,9 @@ def test_a_plain_preset_that_takes_skills_from_defaults_is_warned_at_its_table(k
     assert found[0].problem.startswith(
         f"a launch of this {kind} preset that sets no skills of its own is refused, as "
         "it takes skills from [defaults]: grok launches take no skills")
-    assert found[0].hint == "set skills = [] here, or take skills out of [defaults]"
+    assert found[0].hint == (
+        f"set skills = [] here with moxi launcher presets set {kind} g skills=[] or in "
+        "the file (the page can't set an empty list), or take skills out of [defaults]")
     [saved] = [p for p in presets.check_preset(
         presets.read(write(text)).get(kind, "g"),
         defaults={"skills": ["commit"]}, available=NONE)]
