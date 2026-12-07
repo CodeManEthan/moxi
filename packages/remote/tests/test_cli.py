@@ -77,3 +77,19 @@ def test_env_name_is_portable(capsys):
     assert cli.main(["run", "box", "--no-tree", "--env", "not-a-name=x",
                      "--", "true"]) == 2
     assert "KEY=VALUE" in capsys.readouterr().err
+
+
+def test_sweep_roles_defaults_to_test_and_takes_role_words(tmp_path):
+    assert settings.sweep_roles() == ("test",)
+    write("remote", '[sweep]\nroles = ["lane", "test", "lane"]\n')
+    assert settings.sweep_roles() == ("lane", "test")
+    settings.check_text('[sweep]\nroles = []\n')
+    for bad in ('["Test"]', '["a b"]', '"test"'):
+        with pytest.raises(Exception) as found:
+            settings.check_text(f"[sweep]\nroles = {bad}\n")
+        assert "sweep.roles" in str(found.value)
+
+
+def test_sweep_takes_no_command_words(capsys):
+    assert cli.main(["sweep", "box", "--", "true"]) == 2
+    assert "takes no command" in capsys.readouterr().err
