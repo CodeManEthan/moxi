@@ -34,7 +34,9 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
   parts. `show --parts -` judges only the JSON parts handed on standard input; `run`
   runs one owed part in the check's memory scope and prints its result; `settings`
   prints the exact workers, memory figures, lock, the suites' interpreter, tiers, sync
-  and pytest settings that identify a compatible run. The command keeps no pass record. Its logs,
+  and pytest settings that identify a compatible run. With a caller's list of line
+  passes, `show` and `run` leave out what stands on them (see "Skipping what a line check
+  already passed"). The command keeps no pass record. Its logs,
   run lock and detached-part result are under `.moxi-dev/run/precheck/` in the worktree.
 - `moxi_dev.testing` is the test kit pytest loads automatically when moxi-dev is
   installed: the fence around each test, the run-level clear (see "A test run inside an
@@ -67,13 +69,14 @@ uv run moxi-dev check
 
 ## Pre-check parts
 
-`moxi-dev precheck show [--base REV] [--parts -] [--json]` divides the touched check
+`moxi-dev precheck show [--base REV] [--parts -] [--passed LIST] [--json]` divides the touched check
 into one part for each whole-tree static step, stamps and web comparison, lint, and one
 or more test shards for each touched package. With no parts on standard input every
 part is owed. A handed part counts only at the current commit under the current merge
 base. A later object for the same part supersedes an earlier one.
 
-`moxi-dev precheck run [--base REV] [--parts -] [--bound-s S] [--json] PART` runs
+`moxi-dev precheck run [--base REV] [--parts -] [--passed LIST] [--bound-s S] [--json]
+PART` runs
 `next`, a part id such as `static:ruff` or `tests:rounds:2/4`, or `wait` for a detached
 part. Test shards partition pytest node ids by a stable SHA-256 residue. A cut shard
 that held two or more tests splits in two. A cut static, stamp or lint part, a cut shard
@@ -92,6 +95,46 @@ The check itself clears every test-selection variable inherited from its caller 
 runs each suite whole. Pre-check test parts set `MOXI_TEST_SHARD=k/n` themselves, beside
 the same tiers, changed paths, browser plan, worker count, timed-test hold and suite
 bound the check uses.
+
+## Skipping what a line check already passed
+
+A caller that records the checks it runs (Moxi's rounds module) can hand a check the
+passing ones in `MOXI_ROUNDS_PASSED`: entries `<commit>:<merge-base>:<clean|hand>`,
+newest first, joined by commas. `moxi-dev check` reads the list only from that variable
+and has no flag for it; it ignores it under `--full`, `--finding`, `--package`,
+`--static`, `--only` and `--pick`, and no suite inherits it. `precheck show` and `run`
+take the same list as `--passed LIST`, refused when the variable is set, and print it in
+every command they name. Neither command writes a pass record.
+
+A picked package stands on the first entry whose check picked it (read under that
+entry's own merge-base) and that meets one of these:
+
+- the entry is the tip itself under the tip's merge-base: the package is skipped whole;
+- the entry is an earlier commit of the branch, the package's src makes no listing call
+  (below), and since then nothing changed under the package, under a member of its set,
+  or at a root file (any path outside every workspace member's folder);
+- or the same, but across merges of the target the caller read as `clean`: the branch's
+  own commits since change none of those, and the dependents pick of what the merges
+  brought (`moxi-dev check --pick --with-dependents`'s rule) names neither the package
+  nor a member of its set.
+
+A package's set is read from the members' `pyproject.toml` files alone: its own
+dependencies, every extra and its own dependency groups, moxi-dev, and each member that
+registers an entry point into a group the package owns (a group `moxi.<x>` or
+`moxi.<x>.<rest>` belongs to the member whose `moxi.modules` entry is `<x>`); from
+those, dependencies and extras, transitively. A listing call is `moxi.modules.scan()`,
+`installed()`, or `importlib.metadata.entry_points()` or `distributions()`, found with
+`ast`; `moxi.modules.extensions(group)` is not one. A test file lists when it makes one,
+when a `conftest.py` above it in the package does, or when a test module it or such a
+conftest imports (or names in `pytest_plugins`) does.
+
+A package standing on an earlier commit gets no lint, and its suite runs only its test
+files that list, named on pytest's command line with the suite's own options, or nothing
+when it has none; the pre-check owes that run as the part `tests:<package>:listing:k/n`.
+One standing at the tip owes and runs nothing. The check prints a line for each package
+that stands and adds `skipped <package>@<commit>` (or `skipped none`) after the
+packages in its summary. On a worktree with changes nothing stands. The lock, the
+static steps, the stamps and the sync run whatever stands.
 
 ## The code checks
 

@@ -211,17 +211,18 @@ def _identities(run, push: str | None) -> list[str]:
     """Each distinct author and committer, `name <email>`, of the commits a push of every
     local branch would carry: those not on `push`'s remote-tracking refs, or every one
     when no push remote is set."""
+    from moxi_repo.api import identity
+
     from . import blobs
 
-    args = ["log", "--branches", "-z", "--format=%an <%ae>%x00%cn <%ce>"]
-    if push:
-        args += ["--not", f"--remotes={push}"]
-    out = blobs.run(run, *args)
+    revisions = ("--branches", "--not", f"--remotes={push}") if push else ("--branches",)
     seen = []
-    for raw in out.split(b"\0"):
-        text = raw.decode("utf-8", "surrogateescape").strip("\n")
-        if text and text not in seen:
-            seen.append(text)
+    for batch in blobs.added(run, revisions=revisions, want=("headers",),
+                             to=blobs.log_encoding(run)):
+        for who in ("author", "committer"):
+            text = identity(batch, who)
+            if text and text not in seen:
+                seen.append(text)
     return seen
 
 
