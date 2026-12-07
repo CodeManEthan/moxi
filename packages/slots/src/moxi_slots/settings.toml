@@ -33,6 +33,14 @@ read = "use"
 label = "WezTerm"
 line = "The WezTerm binary on native Windows. moxi install slots writes a bare name's full path here; a full path you set is kept."
 
+[wezterm_mux_server]
+type = "string"
+default = ""
+doc = "The wezterm-mux-server.exe beside the WezTerm binary on native Windows, recorded by `moxi install slots`; the slots server starts only this path. Empty uses the one beside the recorded WezTerm binary. Ignored on Linux, macOS and WSL2."
+read = "start"
+label = "WezTerm mux server"
+line = "Recorded by moxi install slots: the wezterm-mux-server.exe beside the WezTerm binary, on native Windows."
+
 [windows_shell]
 type = "path"
 default = ""

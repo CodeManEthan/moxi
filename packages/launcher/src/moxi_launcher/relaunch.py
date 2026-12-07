@@ -1075,7 +1075,7 @@ def offered(found: target.Target, slots_api: Any | None = None) -> Any:
     if not support.ok:
         raise Refused("no-slots", f"relaunch needs slots, which does not run here: "
                                   f"{support.why or 'slots says so'}",
-                      "relaunch runs on Linux, macOS and WSL2, so the launcher can't "
+                      "relaunch runs only where slots runs, so the launcher can't "
                       f"relaunch this session here: {OWNER} rather than waking it")
     row = found.row
     if row.target != "slot" or not row.slot:

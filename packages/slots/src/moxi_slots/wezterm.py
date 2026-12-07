@@ -51,10 +51,24 @@ CONPTY_MIN_BUILD = 17763
 #: CLI subcommands probed at setup and by doctor.
 REQUIRED_SUBCOMMANDS = ("list", "list-clients", "spawn", "activate-pane", "get-text",
                         "send-text", "set-tab-title", "kill-pane")
+#: The flags slots passes, by subcommand, probed in each one's `--help` at setup and by
+#: doctor. The flags `cli_argv` passes to `cli` itself are probed in `cli --help`.
+REQUIRED_FLAGS: dict[str, tuple[str, ...]] = {
+    "list": ("--format",),
+    "list-clients": ("--format",),
+    "spawn": ("--new-window", "--workspace", "--cwd", "--pane-id"),
+    "activate-pane": ("--pane-id",),
+    "get-text": ("--pane-id", "--escapes"),
+    "send-text": ("--pane-id", "--no-paste"),
+    "set-tab-title": ("--pane-id",),
+    "kill-pane": ("--pane-id",),
+}
 #: Seconds an ordinary WezTerm CLI call gets.
 CLI_TIMEOUT_S = 5.0
 #: Seconds a ping / health probe gets.
 PING_TIMEOUT_S = 2.0
+#: Seconds the doctor gives each run worker's ping; all of them share `PING_TIMEOUT_S`.
+WORKER_PING_TIMEOUT_S = 0.5
 #: Per-call timeout for a watcher home move so up to three tries fit within five seconds.
 MOVE_CALL_TIMEOUT_S = 1.5
 #: Seconds a launch placed in a slot (its token written, no child, no outcome, no end)
@@ -96,6 +110,8 @@ class CliResult:
     code: int
     out: str
     err: str
+    #: The call got no answer within its timeout (`code` is then -1).
+    timed_out: bool = False
 
     @property
     def ok(self) -> bool:
@@ -393,6 +409,12 @@ def cli_argv(wezterm_exe: str, server_conf: str, args: Sequence[str]) -> list[st
     return [wezterm_exe, "--config-file", server_conf, "cli", "--no-auto-start", *args]
 
 
+def cli_flags() -> list[str]:
+    """The flags `cli_argv` passes to `cli` itself, after `cli`."""
+    argv = cli_argv("wezterm", "server.lua", [])
+    return argv[argv.index("cli") + 1:]
+
+
 def _run(argv: list[str], timeout_s: float, env: Mapping[str, str],
          stdin_data: str | bytes | None = None) -> subprocess.CompletedProcess:
     """The one place a WezTerm subprocess starts."""
@@ -420,7 +442,8 @@ def cli(*args: str, timeout_s: float = CLI_TIMEOUT_S,
     Every WezTerm CLI call in slots (adapter, watcher, slot creation, job worker tab
     removal, setup feature probe, doctor) goes through this function. With `check`
     False it never raises for the call itself: a call that gets no answer within
-    `timeout_s` or cannot be run returns a result with code -1 and the reason in `err`.
+    `timeout_s` or cannot be run returns a result with code -1 and the reason in `err`,
+    `timed_out` telling the two apart.
     """
     exe = settings.wezterm_path() if wezterm_exe is None else wezterm_exe
     sock = reserved_socket() if socket_path is None else socket_path
@@ -433,7 +456,7 @@ def cli(*args: str, timeout_s: float = CLI_TIMEOUT_S,
         words = (f"wezterm cli {args[0] if args else ''} got no answer on {sock} "
                  f"within {timeout_s:g} s")
         if not check:
-            return CliResult(tuple(args), -1, "", words)
+            return CliResult(tuple(args), -1, "", words, timed_out=True)
         raise TryAgain(words) from None
     except OSError as exc:
         words = (f"wezterm could not be run ({exe}: {exc}); run "
@@ -475,19 +498,58 @@ def version(path: str, *, timeout_s: float = CLI_TIMEOUT_S) -> Version:
     return judge_version(_text(done.stdout))
 
 
+@dataclass(frozen=True)
+class Features:
+    """What the feature probe found. `missing` names each required subcommand absent
+    from `cli --help`, and each `<subcommand> <flag>` (`cli <flag>` for `cli` itself)
+    absent from that subcommand's own `--help`. `unread` says why a `--help` could not
+    be read, None when every one was: `retry` when it got no answer in time,
+    `runnable` False when WezTerm could not be run at all."""
+
+    missing: tuple[str, ...] = ()
+    unread: str | None = None
+    retry: bool = False
+    runnable: bool = True
+
+    @property
+    def ok(self) -> bool:
+        return not self.missing and self.unread is None
+
+
+def _has_word(text: str, word: str) -> bool:
+    return re.search(rf"(?m)(?<![\w-]){re.escape(word)}(?![\w-])", text) is not None
+
+
 def probe_features(*, wezterm_exe: str | None = None, server_conf: str | None = None,
-                   socket_path: str | None = None) -> tuple[bool, list[str]]:
-    """Probe the required `wezterm cli` subcommands through `cli()`. Returns
-    `(all_present, missing_subcommands)`."""
-    result = cli("--help", timeout_s=CLI_TIMEOUT_S, check=False,
-                 wezterm_exe=wezterm_exe, server_conf=server_conf,
-                 socket_path=socket_path)
-    if not result.ok:
-        return False, list(REQUIRED_SUBCOMMANDS)
-    haystack = result.out + "\n" + result.err
-    missing = [sub for sub in REQUIRED_SUBCOMMANDS
-               if not re.search(rf"(?m)\b{re.escape(sub)}\b", haystack)]
-    return not missing, missing
+                   socket_path: str | None = None) -> Features:
+    """Probe through `cli()` that `cli --help` lists every `REQUIRED_SUBCOMMANDS` and
+    the flags `cli_argv` passes after `cli`, then that each subcommand's `--help` names
+    the flags `REQUIRED_FLAGS` gives it: one call each, each with `CLI_TIMEOUT_S`,
+    stopping at a missing subcommand or flag in `cli --help` and at the first call that
+    gets no answer or cannot be run."""
+    missing: list[str] = []
+    for sub, flags in (("", cli_flags()), *REQUIRED_FLAGS.items()):
+        args = (sub, "--help") if sub else ("--help",)
+        result = cli(*args, timeout_s=CLI_TIMEOUT_S, check=False,
+                     wezterm_exe=wezterm_exe, server_conf=server_conf,
+                     socket_path=socket_path)
+        if result.code == -1:
+            if result.timed_out:
+                return Features(tuple(missing), result.err, retry=True)
+            return Features(tuple(missing), result.err, runnable=False)
+        if not result.ok:
+            said = (result.err.strip() or result.out.strip()).splitlines()
+            return Features(tuple(missing),
+                            f"wezterm cli {' '.join(args)} exited {result.code}: "
+                            f"{said[0] if said else 'no message'}")
+        haystack = result.out + "\n" + result.err
+        if not sub:
+            missing += [s for s in REQUIRED_SUBCOMMANDS if not _has_word(haystack, s)]
+        missing += [f"{sub or 'cli'} {flag}" for flag in flags
+                    if not _has_word(haystack, flag)]
+        if not sub and missing:
+            return Features(tuple(missing))
+    return Features(tuple(missing))
 
 
 def home_hash() -> str:
@@ -600,22 +662,24 @@ def _shell_basename(shell_path: str) -> str:
 
 
 def _home_pane_runs_shell(pane: WezPane, shell_path: str) -> bool:
-    """Whether the home pane's reported title matches the configured home shell (or is
-    empty, before the shell sets a title)."""
+    """Whether the home pane's reported title says the configured home shell is at its
+    prompt.
+
+    WezTerm reports the title the shell set or, until it sets one, the file name of the
+    newest process in the pane ("cmd.exe" at the prompt, "PING.EXE" while PowerShell runs
+    ping). cmd.exe sets its own path as its title, and "<that title> - <command line>"
+    while a command runs, so for cmd a title with a " - " part reads as busy.
+    """
     title = pane.title.strip().lower()
-    if not title:
-        return True
     base = _shell_basename(shell_path)
-    title_base = os.path.basename(title.replace("\\", "/"))
-    if title_base.endswith(".exe"):
-        title_base = title_base[:-4]
-    if title_base == base or base in title:
+    if base == "cmd":
+        if " - " in title:
+            return False
+        title = title.removeprefix("administrator: ")
+        return title == "command prompt" or _shell_basename(title) == "cmd"
+    if _shell_basename(title) == base or base in title:
         return True
-    if base in ("powershell", "pwsh") and "powershell" in title:
-        return True
-    if base == "cmd" and ("cmd" in title or "command prompt" in title):
-        return True
-    return False
+    return base in ("powershell", "pwsh") and "powershell" in title
 
 
 def _client_workspace(client: WezClient, pane_workspace: Mapping[str, str]) -> str:
@@ -850,12 +914,17 @@ def resolve_wezterm(value: str, env: Mapping[str, str] | None = None) -> tuple[s
 
 
 def setup_wezterm() -> int:
-    """`SETUP` on native Windows: record WezTerm's absolute path, check version, sibling
-    mux server, CLI features and socket length, and write the generated Lua configs."""
+    """`SETUP` on native Windows: check WezTerm's version, its sibling mux server, the
+    socket length and the CLI features, then record the absolute paths of `wezterm.exe`
+    and `wezterm-mux-server.exe` and write the generated Lua configs. A refusal records
+    and writes nothing. A `windows_shell` that is not an absolute path to an executable
+    file is warned about, not refused."""
     from moxi import config, exit as codes
 
     try:
-        value = settings.current()["wezterm"]
+        current = settings.current()
+        value = current["wezterm"]
+        recorded_mux = current[settings.MUX_SERVER_KEY]
     except config.ConfigError as exc:
         print(f"{places.MODULE}: {exc}")
         return codes.ERROR
@@ -878,17 +947,33 @@ def setup_wezterm() -> int:
     except SocketTooLong as exc:
         print(f"{places.MODULE}: {exc}")
         return codes.REFUSED
-    server_conf, gui_conf = ensure_configs()
-    ok, missing = probe_features(wezterm_exe=path, server_conf=str(server_conf),
-                                 socket_path=socket_path)
-    if not ok:
-        print(f"{places.MODULE}: {path} cli is missing required subcommand(s): "
-              f"{', '.join(missing)}; {INSTALL_INSTRUCTIONS}")
+    features = probe_features(wezterm_exe=path,
+                              server_conf=str(places.wezterm_server_conf()),
+                              socket_path=socket_path)
+    if features.retry:
+        print(f"{places.MODULE}: {features.unread}; try `{settings.REINSTALL}` again")
+        return codes.TEMPFAIL
+    if not features.runnable:
+        print(f"{places.MODULE}: {features.unread}")
+        return codes.ERROR
+    if features.unread is not None:
+        print(f"{places.MODULE}: {features.unread}; {INSTALL_INSTRUCTIONS}")
+        return codes.REFUSED
+    if features.missing:
+        print(f"{places.MODULE}: {path} cli is missing required subcommand(s) or "
+              f"flag(s): {', '.join(features.missing)}; {INSTALL_INSTRUCTIONS}")
         return codes.REFUSED
     if path != value:
         config.set_value(places.MODULE, "wezterm", path, by=settings.SETUP_BY)
+    if mux != recorded_mux:
+        config.set_value(places.MODULE, settings.MUX_SERVER_KEY, mux, by=settings.SETUP_BY)
+    server_conf, gui_conf = ensure_configs()
     print(f"{places.MODULE}: wezterm is {path} ({found.text}, {how}); "
           f"mux server {mux}; configs {server_conf}, {gui_conf}")
+    shell_problem = settings.windows_shell_problem()
+    if shell_problem is not None:
+        print(f"{places.MODULE}: warning: {shell_problem}, so every slot's home tab "
+              f"fails to start; {settings.WINDOWS_SHELL_FIX}")
     return codes.OK
 
 
@@ -995,41 +1080,63 @@ def doctor_rows_wezterm() -> Iterator[Row]:
                     sock = reserved_socket()
                 except SocketTooLong:
                     sock = str(places.wezterm_socket())
-                ok, missing = probe_features(wezterm_exe=exe,
-                                             server_conf=str(places.wezterm_server_conf()),
-                                             socket_path=sock)
-                if not ok:
+                features = probe_features(wezterm_exe=exe,
+                                          server_conf=str(places.wezterm_server_conf()),
+                                          socket_path=sock)
+                if features.retry:
+                    yield _row("wezterm", "warn",
+                               f"{exe} ({found.text}); its CLI features were not "
+                               f"checked: {features.unread}; try again")
+                elif features.unread is not None:
+                    yield _row("wezterm", "fail", f"{exe} ({found.text}): {features.unread}",
+                               settings.REINSTALL)
+                elif features.missing:
                     yield _row("wezterm", "fail",
-                               f"{exe} ({found.text}) is missing CLI subcommands: "
-                               f"{', '.join(missing)}", settings.REINSTALL)
+                               f"{exe} ({found.text}) is missing CLI subcommand(s) or "
+                               f"flag(s): {', '.join(features.missing)}", settings.REINSTALL)
                 else:
                     yield _row("wezterm", "ok",
                                f"{exe} ({found.text}, required CLI features present)")
 
-    # 2. mux server sibling path
+    # 2. recorded mux server path
     if exe is None:
         yield _row("mux server", "off", "not checked: wezterm is not set up")
     else:
-        mux = settings.sibling_mux_server(exe)
-        if mux is None:
-            yield _row("mux server", "fail",
-                       f"wezterm-mux-server.exe not found beside {exe}",
-                       settings.REINSTALL)
+        try:
+            mux = settings.mux_server_path()
+        except settings.NotSetUp as exc:
+            yield _row("mux server", "fail", str(exc), settings.REINSTALL)
         else:
             yield _row("mux server", "ok", mux)
 
     # 3. max_slots
     yield from doctor.max_slots_rows()
 
-    # 4. server mode & process identity
+    # 4. server mode, supervisor unit state & process identity
     mode_row = doctor.server_mode_row()
+    mode_state, mode_fix = mode_row.state, mode_row.fix
+    parts = [mode_row.detail]
+    if server.supervised():
+        unit = server.unit_state()
+        if unit is None:
+            mode_state = "warn"
+            parts.append("its unit's state could not be read")
+        elif unit.state == "active":
+            parts.append("its unit is active")
+        else:
+            parts.append(f"its unit is {unit.state}"
+                         + (f" (its log: {unit.log})" if unit.log else ""))
+            if unit.state == "missing" and server.editable():
+                parts.append(f"an editable install writes no unit, so start "
+                             f"`{server.SCRIPT}` by hand")
+            else:
+                mode_state = "warn"
+                if unit.state == "missing":
+                    mode_fix = settings.REINSTALL
     info = watcher_ping(PING_TIMEOUT_S)
     if info is not None:
-        detail = (f"{mode_row.detail}; mux pid {info.get('pid')}, "
-                  f"server {info.get('server_id')}")
-        yield _row("server mode", mode_row.state, detail, mode_row.fix)
-    else:
-        yield mode_row
+        parts.append(f"mux pid {info.get('pid')}, server {info.get('server_id')}")
+    yield _row("server mode", mode_state, "; ".join(parts), mode_fix)
 
     # 5. reserved socket & length + private runtime dir
     raw_sock = str(places.wezterm_socket())
@@ -1044,14 +1151,20 @@ def doctor_rows_wezterm() -> Iterator[Row]:
             yield _row("socket", "ok",
                        f"{raw_sock} ({byte_len}/{paths.SOCKET_MAX} bytes; runtime "
                        "directory is made private when the server starts)")
+        elif not files.is_private(runtime):
+            yield _row("socket", "fail",
+                       f"the runtime directory {runtime} is not private to you, so "
+                       f"another account may reach {raw_sock}",
+                       f"stop the slots server, remove {runtime}, and start the server "
+                       "again: it makes the directory private")
         else:
             yield _row("socket", "ok",
                        f"{raw_sock} ({byte_len}/{paths.SOCKET_MAX} bytes, private "
                        f"runtime directory {runtime})")
 
-    # 6. core IPC endpoints (watcher + workers)
+    # 6. core IPC endpoints (watcher + workers, each worker pinged)
     watcher_addr = ipc.address(places.MODULE, WATCHER_ENDPOINT)
-    worker_eps: list[str] = []
+    worker_eps: list[tuple[int, str]] = []
     try:
         reg_ipc = registry.read()
     except RegistryError:
@@ -1061,13 +1174,26 @@ def doctor_rows_wezterm() -> Iterator[Row]:
         for num, row in sorted(reg_ipc.rows.items()):
             be = row.backend
             if be is not None and be.server == sid and be.worker_endpoint:
-                worker_eps.append(f"slot {num}: {ipc.address(places.MODULE, be.worker_endpoint)}")
-    workers_note = (f"; {len(worker_eps)} worker endpoint(s)"
-                    if worker_eps else "; no registered worker endpoints")
-    if info is not None:
-        yield _row("ipc", "ok", f"watcher answering at {watcher_addr}{workers_note}")
-    else:
+                worker_eps.append((num, be.worker_endpoint))
+    if info is None:
+        workers_note = (f"; {len(worker_eps)} worker endpoint(s)"
+                        if worker_eps else "; no registered worker endpoints")
         yield _row("ipc", "off", f"watcher not answering at {watcher_addr}{workers_note}")
+    elif not worker_eps:
+        yield _row("ipc", "ok",
+                   f"watcher answering at {watcher_addr}; no registered worker endpoints")
+    else:
+        silent = _silent_workers(worker_eps)
+        if silent:
+            yield _row("ipc", "warn",
+                       f"watcher answering at {watcher_addr}; {len(worker_eps)} worker "
+                       f"endpoint(s), not answering: {', '.join(silent)}",
+                       "the next launch or respawn in that slot makes a fresh run worker "
+                       "tab")
+        else:
+            yield _row("ipc", "ok",
+                       f"watcher answering at {watcher_addr}; {len(worker_eps)} worker "
+                       "endpoint(s), each answering")
 
     # 7. generated configs & user config lookup
     s_conf = places.wezterm_server_conf()
@@ -1084,8 +1210,14 @@ def doctor_rows_wezterm() -> Iterator[Row]:
         yield _row("configs", "ok", f"{s_conf}, {g_conf}; {user_note}")
 
     # 8. resolved home shell
-    shell, source = settings.resolved_windows_shell()
-    yield _row("shell", "ok", f"{shell} (from {source})")
+    shell_problem = settings.windows_shell_problem()
+    if shell_problem is not None:
+        yield _row("shell", "fail",
+                   f"{shell_problem}, so every slot's home tab fails to start",
+                   settings.WINDOWS_SHELL_FIX)
+    else:
+        shell, source = settings.resolved_windows_shell()
+        yield _row("shell", "ok", f"{shell} (from {source})")
 
     # 9. run worker script + stale workers
     try:
@@ -1163,6 +1295,28 @@ def doctor_rows_wezterm() -> Iterator[Row]:
     yield from run_end_doctor_rows()
 
 
+def _silent_workers(endpoints: Sequence[tuple[int, str]]) -> list[str]:
+    """Each `(slot, endpoint)` whose run worker does not answer a ping, as `slot N
+    (address)`. Each ping gets `WORKER_PING_TIMEOUT_S`, and all of them together
+    `PING_TIMEOUT_S`; one not reached in that time is named as not pinged."""
+    from moxi import ipc
+
+    from . import worker
+
+    deadline = time.monotonic() + PING_TIMEOUT_S
+    silent: list[str] = []
+    for num, endpoint in endpoints:
+        addr = ipc.address(places.MODULE, endpoint)
+        left_s = deadline - time.monotonic()
+        if left_s <= 0:
+            silent.append(f"slot {num} ({addr}, not pinged in {PING_TIMEOUT_S:g} s)")
+            continue
+        pong = worker._worker_ping(endpoint, timeout_s=min(WORKER_PING_TIMEOUT_S, left_s))
+        if not (pong and pong.get("ok")):
+            silent.append(f"slot {num} ({addr})")
+    return silent
+
+
 def run_end_doctor_rows() -> list[Row]:
     """Doctor row for run-end write failures and failed home moves in `hooks.log`."""
     from . import doctor
@@ -1196,6 +1350,22 @@ def run_end_doctor_rows() -> list[Row]:
 
 
 # -- backend adapter ---------------------------------------------------------------------
+
+def _remove_made(ws: str, pane_id: str) -> None:
+    """Kill what a failed slot creation made in workspace `ws`: pane `pane_id` when the
+    spawn named it, else every pane in `ws`. Its own failures are swallowed, so the
+    creation's error is the one raised."""
+    try:
+        if pane_id:
+            cli("kill-pane", "--pane-id", pane_id, check=False)
+            return
+        listed = parse_panes(cli("list", "--format", "json", check=False).out)
+        for pane in listed:
+            if pane.workspace == ws:
+                cli("kill-pane", "--pane-id", pane.pane_id, check=False)
+    except Exception:
+        pass
+
 
 class WezTermBackend:
     """The WezTerm standalone mux backend for native Windows."""
@@ -1236,6 +1406,9 @@ class WezTermBackend:
                          parse_clients(clients_res.out), srv, now=now)
 
     def create_slot(self, number: int, reg: Registry) -> None:
+        """Make slot `number`'s window with its home tab. When a step fails, the panes
+        it made in the workspace are killed before the error is raised, so no half-made
+        window is left for the next create to add a second home beside."""
         srv = live_server()
         if srv is None or srv.server_id is None:
             raise TryAgain("no slots WezTerm server answers; start `moxi-slots-server`")
@@ -1244,15 +1417,22 @@ class WezTermBackend:
             home_dir = str(paths.home())
         except LookupError:
             home_dir = os.path.expanduser("~")
-        spawned = cli("spawn", "--new-window", "--workspace", ws, "--cwd", home_dir)
-        pane_id = spawned.out.strip().splitlines()[-1].strip() if spawned.out.strip() else ""
-        if not pane_id:
-            raise TmuxError(f"wezterm cli spawn gave no pane id for {ws}")
-        cli("set-tab-title", "--pane-id", pane_id, HOME_TITLE)
-        listed = parse_panes(cli("list", "--format", "json").out)
-        pane = next((p for p in listed if p.pane_id == pane_id), None)
-        if pane is None:
-            raise TmuxError(f"created pane {pane_id} for {ws} did not appear in cli list")
+        pane_id = ""
+        try:
+            spawned = cli("spawn", "--new-window", "--workspace", ws, "--cwd", home_dir)
+            pane_id = (spawned.out.strip().splitlines()[-1].strip()
+                       if spawned.out.strip() else "")
+            if not pane_id:
+                raise TmuxError(f"wezterm cli spawn gave no pane id for {ws}")
+            cli("set-tab-title", "--pane-id", pane_id, HOME_TITLE)
+            listed = parse_panes(cli("list", "--format", "json").out)
+            pane = next((p for p in listed if p.pane_id == pane_id), None)
+            if pane is None:
+                raise TmuxError(f"created pane {pane_id} for {ws} did not appear in cli "
+                                "list")
+        except BaseException:
+            _remove_made(ws, pane_id)
+            raise
         row = reg.rows[number]
         row.backend = BackendRow(
             kind="wezterm",
@@ -1302,17 +1482,19 @@ class WezTermBackend:
             status_trusted=status_trusted)
 
     def move_home(self, number: int, reg: Registry) -> bool:
+        """Activate slot `number`'s recorded home pane, once confirmed in a fresh `cli
+        list`: in the slot's workspace, on a tab titled `HOME_TITLE`. With no recorded
+        home pane, or none confirmed, there is no home and nobody is moved."""
         ws = workspace_name(number)
         row = reg.rows.get(number)
         hint_pane = row.backend.home_pane_id if row and row.backend else None
+        if not hint_pane:
+            return False
         listed = parse_panes(cli("list", "--format", "json",
                                  timeout_s=MOVE_CALL_TIMEOUT_S).out)
         home = next((p for p in listed
-                     if p.workspace == ws and p.tab_title == HOME_TITLE
-                     and (hint_pane is None or p.pane_id == hint_pane)), None)
-        if home is None:
-            home = next((p for p in listed
-                         if p.workspace == ws and p.tab_title == HOME_TITLE), None)
+                     if p.pane_id == hint_pane and p.workspace == ws
+                     and p.tab_title == HOME_TITLE), None)
         if home is None:
             return False
         res = cli("activate-pane", "--pane-id", home.pane_id,
@@ -1366,13 +1548,14 @@ class WezTermBackend:
 
 
 __all__ = ["DOMAIN", "HOME_TITLE", "WORKSPACE_PREFIX", "JOBS_WORKSPACE", "FLOOR",
-           "FLOOR_TEXT", "CONPTY_MIN_BUILD", "REQUIRED_SUBCOMMANDS", "CLI_TIMEOUT_S",
-           "PING_TIMEOUT_S", "MOVE_CALL_TIMEOUT_S", "LAUNCH_IN_FLIGHT_S", "WATCHER_ENDPOINT", "RUN_SCRIPT",
+           "FLOOR_TEXT", "CONPTY_MIN_BUILD", "REQUIRED_SUBCOMMANDS", "REQUIRED_FLAGS",
+           "CLI_TIMEOUT_S", "PING_TIMEOUT_S", "WORKER_PING_TIMEOUT_S",
+           "MOVE_CALL_TIMEOUT_S", "LAUNCH_IN_FLIGHT_S", "WATCHER_ENDPOINT", "RUN_SCRIPT",
            "INSTALL_INSTRUCTIONS", "SocketTooLong", "CliResult", "Version", "WezPane",
            "WezClient", "workspace_name", "workspace_number", "reserved_socket",
            "server_config_lua", "gui_config_lua", "find_user_config", "ensure_configs",
-           "cli_env", "cli_argv", "no_server", "cli", "judge_version", "version",
-           "probe_features", "home_hash", "attach_class", "attach_argv_for",
+           "cli_env", "cli_argv", "cli_flags", "no_server", "cli", "judge_version", "version",
+           "Features", "probe_features", "home_hash", "attach_class", "attach_argv_for",
            "attach_env_for", "parse_panes", "parse_clients", "reconcile",
            "read_server_info", "watcher_ping", "live_server", "resolve_wezterm",
            "setup_wezterm", "windows_build_number", "windows_system_row",

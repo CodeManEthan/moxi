@@ -10,7 +10,8 @@ sessions as one system.
 
 ## The contract
 
-- A slot is workspace `slot-<n>`, `n` from 1 to 999, with an optional name.
+- A slot is a numbered workspace, `n` from 1 to 999, with an optional name: tmux session
+  `slot-<n>`, or WezTerm workspace `moxi-slot-<n>` on native Windows.
 - Its home window or tab (`moxi-home` on Windows, the starting shell window on tmux)
   runs a persistent shell of its own. A launch runs in one run window or tab, and when
   that run ends the slot returns to its home shell instead of leaving you on the dead run
@@ -74,11 +75,12 @@ All systems require Python 3.12 or later and [uv](https://docs.astral.sh/uv/).
 - Native Windows is distinct from WSL2 (Linux) and Git Bash (not a supported shell for
   native-Windows WezTerm slots); run native-Windows commands from PowerShell, Command
   Prompt or WezTerm.
-- Requires ConPTY-capable Windows (Windows 10 build 18309 or later) and a recorded stable
+- Requires ConPTY-capable Windows (Windows 10 build 17763 or later) and a recorded stable
   WezTerm release (`wezterm.exe` with its sibling `wezterm-mux-server.exe`), version
-  `20240203-110809-5046fc22` or later. `moxi install slots` records the absolute path and
-  never downloads an executable; when WezTerm is absent it refuses with concrete winget,
-  Scoop and portable zip instructions.
+  `20240203-110809-5046fc22` or later. `moxi install slots` records the absolute paths of
+  both, after checking that the `wezterm cli` subcommands and flags slots uses are there,
+  and never downloads an executable; when WezTerm is absent it refuses with concrete
+  winget, Scoop and portable zip instructions.
 - `moxi-slots-server` wraps one reserved `wezterm-mux-server.exe` listening on a private
   Unix socket under slots' short runtime directory, using generated server and GUI Lua
   configs. Every `wezterm cli` call targets only that reserved socket with
@@ -190,6 +192,7 @@ had in 10 s, or the server isn't answering yet.
 | `tmux_conf` | empty | a tmux config file for the slots server on tmux. Empty reads your usual one |
 | `max_slots` | 999 | the most slots there may be, from 1 to 999. A value below 1 is read as 1 and one above 999 as 999, and `moxi doctor slots` warns of it |
 | `wezterm` | `wezterm` | the WezTerm binary on native Windows. `moxi install slots` writes the absolute path it found here; an absolute path you set is kept. Ignored on Linux, macOS and WSL2 |
+| `wezterm_mux_server` | empty | the `wezterm-mux-server.exe` beside the WezTerm binary on native Windows, recorded by `moxi install slots`; the slots server starts only this path. Ignored on Linux, macOS and WSL2 |
 | `windows_shell` | empty | optional absolute executable path for the home shell on native Windows. Empty uses `COMSPEC`, then `cmd.exe`. Ignored on Linux, macOS and WSL2 |
 | `memory.pane_swap_mib` | 0 | in MiB. Above 0, every pane slots makes runs in a job scope of its own (`moxi-pane-*.scope` in `moxi-sessions.slice`) with this MemorySwapMax; Linux with a systemd user manager only, and elsewhere a launch is refused, saying why. 0 runs panes as before |
 | `memory.pane_max_mib` | 0 | in MiB, that scope's MemoryMax: past it the kernel ends the pane's largest process. 0 sets none |

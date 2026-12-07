@@ -58,6 +58,12 @@ def test_native_windows_needs_setup_then_is_supported(monkeypatch, fence):
     mux.write_text("#!/bin/sh\n")
     mux.chmod(0o755)
     record("wezterm", str(wez))
+    # With no mux server recorded, the one beside the WezTerm binary is used.
+    assert api.supported() == api.Support(ok=True, why="")
+    record("wezterm_mux_server", str(bin_dir / "gone.exe"))
+    got = api.supported()
+    assert not got.ok and "moxi install slots" in got.why
+    record("wezterm_mux_server", str(mux))
     assert api.supported() == api.Support(ok=True, why="")
 
 

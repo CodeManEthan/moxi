@@ -205,8 +205,6 @@ def create(numbers: Iterable[int] | None = None, *, count: int = 1,
                 row = reg.rows.get(number)
                 if row is None:
                     reg.rows[number] = Row(time.time())
-                else:
-                    row.created = time.time()
                 try:
                     active.create_slot(number, reg)
                 except BaseException:
@@ -214,6 +212,7 @@ def create(numbers: Iterable[int] | None = None, *, count: int = 1,
                         reg.rows.pop(number, None)
                     raise
                 made.append(number)
+                reg.rows[number].created = time.time()
             if name is not None:
                 reg.rows[made[0]].name = name
         finally:

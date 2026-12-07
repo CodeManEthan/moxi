@@ -26,7 +26,7 @@
 - A private multiplexer backend protocol separates slots' contract from tmux. Linux,
   WSL2 and macOS continue on the tmux backend; native Windows uses a recorded stable
   WezTerm release (`wezterm.exe` and sibling `wezterm-mux-server.exe`, version
-  `20240203-110809-5046fc22` or later, on ConPTY-capable Windows 10 build 18309+)
+  `20240203-110809-5046fc22` or later, on ConPTY-capable Windows 10 build 17763+)
   wrapped by `moxi-slots-server` on a reserved private Unix socket, with `moxi-slots-run`
   hosting each launch and job over private per-user IPC.
 - Registry version 3 adds optional per-slot backend identity and Windows job records so
@@ -39,9 +39,9 @@
   `pane_use`). `REASONS` gains `batch-argv`: on native Windows, a launch whose resolved
   program is a `.cmd` or `.bat` script and whose arguments contain a batch special
   character is refused before anything starts.
-- New settings `wezterm` (recorded by `moxi install slots` on native Windows) and
-  `windows_shell` (optional absolute path for the Windows home shell; defaults to
-  `COMSPEC`, then `cmd.exe`), both ignored on Linux, macOS and WSL2.
+- New settings `wezterm` and `wezterm_mux_server` (both recorded by `moxi install slots`
+  on native Windows) and `windows_shell` (optional absolute path for the Windows home
+  shell; defaults to `COMSPEC`, then `cmd.exe`), all ignored on Linux, macOS and WSL2.
 - On native Windows, `moxi install slots` refuses with concrete winget, Scoop and
   portable zip instructions when WezTerm is absent and does not download executables.
   `moxi doctor slots` checks the Windows build, WezTerm version and CLI features, sibling

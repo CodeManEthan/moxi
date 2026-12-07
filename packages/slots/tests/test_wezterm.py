@@ -12,12 +12,13 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from moxi import files, ipc, paths, proc
 from moxi.doctor import Row
-from moxi_slots import (backend, doctor, health, places, registry, settings, setup as slots_setup,
-                        support, trampoline, watcher, wezterm)
+from moxi_slots import (backend, doctor, health, places, registry, server, settings,
+                        setup as slots_setup, support, trampoline, watcher, wezterm, worker)
 from moxi_slots.errors import TmuxError, TryAgain
 from moxi_slots.model import ENDED, FREE, MISSING, OCCUPIED, Last, RunEnd
 from moxi_slots.panes import ServerNow
@@ -38,11 +39,30 @@ def _make_fake_wezterm(bin_dir: Path, *, with_mux: bool = True) -> tuple[Path, P
     return exe, mux
 
 
-def _help_output(*, omit: str | None = None) -> str:
+def _help_output(argv=(), *, omit: str | None = None) -> str:
+    """`--help` text for the `wezterm cli` argv given: `cli --help` lists the required
+    subcommands and `--no-auto-start`, a subcommand's own lists its required flags;
+    `omit` leaves out one subcommand or flag."""
+    argv = list(argv)
+    after = argv[argv.index("--no-auto-start") + 1:] if "--no-auto-start" in argv else []
+    sub = after[0] if after and after[0] != "--help" else ""
+    if sub:
+        flags = [f for f in wezterm.REQUIRED_FLAGS[sub] if f != omit]
+        return f"Usage: wezterm cli {sub} [OPTIONS]\nOptions:\n" + "\n".join(
+            f"      {f} <VALUE>  an option" for f in flags)
     subs = [s for s in wezterm.REQUIRED_SUBCOMMANDS if s != omit]
+    flags = [f for f in wezterm.cli_flags() if f != omit]
     return "Usage: wezterm cli [OPTIONS] <COMMAND>\nCommands:\n" + "\n".join(
         f"  {s}  subcommand" for s in subs
-    )
+    ) + "\nOptions:\n" + "\n".join(f"      {f}  an option" for f in flags)
+
+
+def _help_run(*, omit: str | None = None):
+    """A fake `wezterm._run` answering every `--help` as `_help_output` does."""
+    def run(argv, timeout_s, env, stdin_data=None):
+        return subprocess.CompletedProcess(argv, 0, _help_output(argv, omit=omit).encode(),
+                                           b"")
+    return run
 
 
 def _by_name(rows: list[Row]) -> dict[str, Row]:
@@ -257,24 +277,73 @@ def test_cli_maps_timeout_and_no_server_to_try_again(fence, monkeypatch):
         wezterm.cli("list")
 
 
-def test_no_other_slots_module_builds_a_wezterm_cli_argv():
+_CLI_WORDS = ("cli", "--no-auto-start", "--prefer-mux")
+
+
+def _wezterm_cli_builders(source: str, filename: str) -> list[str]:
+    """Each place in `source` that builds a `wezterm cli` argv: a list or tuple holding
+    `cli`, `--no-auto-start` or `--prefer-mux` as a string, or the string `wezterm` or
+    `wezterm.exe`; or an `append`, `extend` or `insert` call passing one of those. The
+    body of `cli_argv` in wezterm.py, the one builder, and the names in an `__all__` are
+    left out."""
+    tree = ast.parse(source, filename=filename)
+    skipped: set[int] = set()
+    for node in ast.walk(tree):
+        exempt = (isinstance(node, ast.FunctionDef) and node.name == "cli_argv"
+                  and os.path.basename(filename) == "wezterm.py")
+        named_all = (isinstance(node, ast.Assign)
+                     and any(isinstance(t, ast.Name) and t.id == "__all__"
+                             for t in node.targets))
+        if exempt or named_all:
+            skipped.update(id(inner) for inner in ast.walk(node))
+
+    def says_wezterm(items) -> bool:
+        words = [item.value for item in items
+                 if isinstance(item, ast.Constant) and isinstance(item.value, str)]
+        return any(w in _CLI_WORDS or w.lower() in ("wezterm", "wezterm.exe")
+                   for w in words)
+
+    found: list[str] = []
+    for node in ast.walk(tree):
+        if id(node) in skipped:
+            continue
+        if isinstance(node, (ast.List, ast.Tuple)) and says_wezterm(node.elts):
+            found.append(f"{os.path.basename(filename)}:{node.lineno}")
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+              and node.func.attr in ("append", "extend", "insert")
+              and says_wezterm(node.args)):
+            found.append(f"{os.path.basename(filename)}:{node.lineno}")
+    return found
+
+
+def test_no_other_slots_code_builds_a_wezterm_cli_argv():
     """Every `wezterm cli` argv in slots comes only from `wezterm.cli_argv`."""
     src_dir = Path(wezterm.__file__).resolve().parent
     offenders: list[str] = []
-    for path in sorted(src_dir.glob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for node in ast.walk(tree):
-            if not isinstance(node, (ast.List, ast.Tuple)):
-                continue
-            strings = [elt.value for elt in node.elts
-                       if isinstance(elt, ast.Constant) and isinstance(elt.value, str)]
-            if "cli" in strings and any("wezterm" in s.lower() or s == "--no-auto-start"
-                                        or s == "--prefer-mux" for s in strings):
-                if path.name != "wezterm.py":
-                    offenders.append(f"{path.name}:{node.lineno}")
-            if any(s in ("wezterm", "wezterm.exe") for s in strings) and path.name != "wezterm.py":
-                offenders.append(f"{path.name}:{node.lineno}")
+    for path in sorted(src_dir.rglob("*.py")):
+        offenders += _wezterm_cli_builders(path.read_text(encoding="utf-8"), str(path))
     assert offenders == []
+
+
+@pytest.mark.parametrize("filename, source", [
+    ("worker.py", 'argv = [settings.wezterm_path(), "cli", "list"]\n'),
+    ("worker.py", 'argv = (exe, "--config-file", conf, "cli", "spawn")\n'),
+    ("worker.py", 'argv = [exe] + ["--no-auto-start", "list"]\n'),
+    ("worker.py", 'argv = [exe]\nargv.append("cli")\n'),
+    ("worker.py", 'argv = ["wezterm", "start"]\n'),
+    ("wezterm.py", 'def snapshot():\n    return [settings.wezterm_path(), "cli", "list"]\n'),
+])
+def test_the_builder_scan_catches_a_second_builder(filename, source):
+    assert _wezterm_cli_builders(source, filename) != []
+
+
+def test_the_builder_scan_leaves_out_cli_argv_and_all():
+    source = (
+        'def cli_argv(exe, conf, args):\n'
+        '    return [exe, "--config-file", conf, "cli", "--no-auto-start", *args]\n'
+        '__all__ = ["cli", "cli_argv"]\n')
+    assert _wezterm_cli_builders(source, "wezterm.py") == []
+    assert _wezterm_cli_builders(source, "worker.py") != []
 
 
 # -- attach argv & env -------------------------------------------------------------------
@@ -371,22 +440,101 @@ def test_setup_wezterm_happy_path_and_refusals(fence, monkeypatch, capsys):
     # Good version, missing CLI subcommand is refused.
     monkeypatch.setattr(wezterm, "version",
                         lambda p, **kw: wezterm.Version(f"wezterm {wezterm.FLOOR_TEXT}", ok=True))
-    monkeypatch.setattr(wezterm, "_run",
-                        lambda argv, t, env, stdin_data=None: subprocess.CompletedProcess(
-                            argv, 0, _help_output(omit="activate-pane").encode(), b""))
+    monkeypatch.setattr(wezterm, "_run", _help_run(omit="activate-pane"))
     assert slots_setup.setup() == 3
     assert "activate-pane" in capsys.readouterr().out
 
-    # Good version & all features -> records path and writes generated configs.
-    monkeypatch.setattr(wezterm, "_run",
-                        lambda argv, t, env, stdin_data=None: subprocess.CompletedProcess(
-                            argv, 0, _help_output().encode(), b""))
+    # Good version & all features -> records both paths and writes generated configs.
+    monkeypatch.setattr(wezterm, "_run", _help_run())
     assert slots_setup.setup() == 0
     out = capsys.readouterr().out
     assert os.path.normcase(str(exe)) in os.path.normcase(out)
     assert os.path.normcase(settings.current()["wezterm"]) == os.path.normcase(str(exe))
+    assert (os.path.normcase(settings.current()["wezterm_mux_server"])
+            == os.path.normcase(str(wbin / "wezterm-mux-server.exe")))
+    assert settings.mux_server_path() == settings.current()["wezterm_mux_server"]
     assert places.wezterm_server_conf().is_file()
     assert places.wezterm_gui_conf().is_file()
+
+    # An install that recorded only the WezTerm binary still finds the mux server beside it.
+    from moxi import config
+    config.unset(places.MODULE, "wezterm_mux_server", by=settings.SETUP_BY)
+    assert settings.current()["wezterm_mux_server"] == ""
+    assert (os.path.normcase(settings.mux_server_path())
+            == os.path.normcase(str(wbin / "wezterm-mux-server.exe")))
+
+
+def _setup_ready(fence, monkeypatch):
+    """WezTerm with its mux server on PATH at a good version, on native Windows."""
+    monkeypatch.setattr(support, "system", lambda *a: support.WINDOWS)
+    wbin = fence.short / "wbin"
+    _make_fake_wezterm(wbin, with_mux=True)
+    monkeypatch.setenv("PATH", str(wbin))
+    monkeypatch.setattr(wezterm, "version",
+                        lambda p, **kw: wezterm.Version(f"wezterm {wezterm.FLOOR_TEXT}", ok=True))
+
+
+def test_setup_wezterm_refusal_writes_no_config_and_records_nothing(fence, monkeypatch, capsys):
+    _setup_ready(fence, monkeypatch)
+    monkeypatch.setattr(wezterm, "_run", _help_run(omit="spawn"))
+    assert slots_setup.setup() == 3
+    assert "spawn" in capsys.readouterr().out
+    assert not places.wezterm_server_conf().exists()
+    assert not places.wezterm_gui_conf().exists()
+    assert settings.current()["wezterm"] == "wezterm"
+    assert settings.current()["wezterm_mux_server"] == ""
+
+
+@pytest.mark.parametrize("flag", ["--no-auto-start", "--format", "--new-window", "--workspace",
+                                  "--pane-id", "--no-paste", "--escapes"])
+def test_setup_wezterm_refuses_a_cli_missing_a_flag_slots_passes(fence, monkeypatch, capsys,
+                                                                  flag):
+    _setup_ready(fence, monkeypatch)
+    seen: list[list[str]] = []
+    run = _help_run(omit=flag)
+
+    def counting(argv, timeout_s, env, stdin_data=None):
+        seen.append(list(argv))
+        assert timeout_s == wezterm.CLI_TIMEOUT_S
+        return run(argv, timeout_s, env, stdin_data)
+
+    monkeypatch.setattr(wezterm, "_run", counting)
+    assert slots_setup.setup() == 3
+    out = capsys.readouterr().out
+    assert flag in out and "missing required" in out
+    assert all(argv[-1] == "--help" for argv in seen)
+    assert len(seen) <= 1 + len(wezterm.REQUIRED_SUBCOMMANDS)
+
+
+def test_setup_wezterm_says_try_again_or_could_not_run_for_an_unanswered_probe(
+        fence, monkeypatch, capsys):
+    _setup_ready(fence, monkeypatch)
+
+    def timeout_run(argv, timeout_s, env, stdin_data=None):
+        raise subprocess.TimeoutExpired(argv, timeout_s)
+
+    monkeypatch.setattr(wezterm, "_run", timeout_run)
+    assert slots_setup.setup() == 75
+    out = capsys.readouterr().out
+    assert "try" in out and "again" in out and "missing" not in out
+    assert not places.wezterm_server_conf().exists()
+
+    def oserror_run(argv, timeout_s, env, stdin_data=None):
+        raise PermissionError("access is denied")
+
+    monkeypatch.setattr(wezterm, "_run", oserror_run)
+    assert slots_setup.setup() == 1
+    out = capsys.readouterr().out
+    assert "could not be run" in out and "missing" not in out
+
+
+def test_setup_wezterm_warns_on_a_windows_shell_that_is_not_found(fence, monkeypatch, capsys):
+    _setup_ready(fence, monkeypatch)
+    monkeypatch.setattr(wezterm, "_run", _help_run())
+    record("windows_shell", str(fence.short / "no" / "pwsh.exe"))
+    assert slots_setup.setup() == 0
+    out = capsys.readouterr().out
+    assert "warning" in out and "not found" in out and "windows_shell" in out
 
 
 def test_setup_wezterm_refuses_socket_too_long(fence, monkeypatch, capsys):
@@ -466,6 +614,45 @@ def test_reconcile_ignores_default_workspace_and_checks_server_identity():
     assert {d.kind for d in listing.drift} == {"no-session", "no-row"}
 
 
+@pytest.mark.parametrize(("shell", "title", "at_prompt"), [
+    # cmd.exe: WezTerm's process-name title before cmd sets one, then cmd's own path.
+    ("C:\\WINDOWS\\system32\\cmd.exe", "cmd.exe", True),
+    ("C:\\WINDOWS\\system32\\cmd.exe", "C:\\WINDOWS\\system32\\cmd.exe", True),
+    ("cmd.exe", "C:\\WINDOWS\\system32\\cmd.exe", True),
+    ("C:\\WINDOWS\\system32\\cmd.exe", "Administrator: C:\\WINDOWS\\system32\\cmd.exe", True),
+    # cmd.exe while a command runs: "<its title> - <command line>".
+    ("C:\\WINDOWS\\system32\\cmd.exe", "C:\\Windows\\system32\\cmd.exe - python x.py", False),
+    ("C:\\WINDOWS\\system32\\cmd.exe",
+     "C:\\WINDOWS\\system32\\cmd.exe - C:\\WINDOWS\\system32\\cmd.exe", False),
+    ("cmd.exe", "my own title - ping  -n 5 127.0.0.1", False),
+    ("cmd.exe", "my own title", False),
+    ("cmd.exe", "", False),
+    # PowerShell sets no title: WezTerm names the newest process in the pane.
+    ("powershell.exe", "powershell.exe", True),
+    ("powershell.exe", "PING.EXE", False),
+])
+def test_reconcile_reads_home_shell_from_title(shell, title, at_prompt):
+    srv = ServerNow(pid=100, start_time=1000.0, server_id="boot1:100@1000000")
+    reg = Registry(rows={
+        1: SlotRow(created=100.0,
+                   backend=BackendRow(kind="wezterm", server=srv.server_id,
+                                      window_id="1", home_tab_id="1", home_pane_id="1")),
+    })
+    panes = [
+        wezterm.WezPane("1", "1", "1", "moxi-slot-1", wezterm.HOME_TITLE, title, 80, 24),
+        wezterm.WezPane("2", "2", "2", "moxi-slot-2", wezterm.HOME_TITLE, title, 80, 24),
+    ]
+    listing = wezterm.reconcile(reg, panes, [], srv, shell=shell)
+
+    s1 = listing.find(1)
+    assert s1 is not None and s1.state == FREE
+    assert s1.home_runs_shell is at_prompt
+    assert s1.idle is at_prompt
+    (s2,) = listing.unregistered
+    assert s2.home_runs_shell is at_prompt
+    assert s2.idle is at_prompt
+
+
 # -- server wrapper & IPC watcher ping ---------------------------------------------------
 
 def test_watcher_mux_argv_and_env():
@@ -536,8 +723,9 @@ def test_health_wezterm_states(fence, monkeypatch):
     # Not set up -> fail.
     assert health.check().state == "fail"
 
-    exe, _ = _make_fake_wezterm(fence.short / "wbin")
+    exe, mux = _make_fake_wezterm(fence.short / "wbin")
     record("wezterm", str(exe))
+    record("wezterm_mux_server", str(mux))
 
     # No server answering -> fail.
     monkeypatch.setattr(wezterm, "watcher_ping", lambda timeout_s=2.0: None)
@@ -568,9 +756,21 @@ def test_health_wezterm_states(fence, monkeypatch):
 def test_doctor_rows_wezterm_covers_every_windows_check(fence, monkeypatch):
     monkeypatch.setattr(support, "system", lambda *a: support.WINDOWS)
     monkeypatch.setattr(wezterm, "windows_build_number", lambda: 19045)
-    exe, _ = _make_fake_wezterm(fence.short / "wbin")
+    exe, mux = _make_fake_wezterm(fence.short / "wbin")
     record("wezterm", str(exe))
+    record("wezterm_mux_server", str(mux))
     wezterm.ensure_configs(shell="cmd.exe", default_cwd="/home/you")
+    places.runtime_dir(create=True)
+    monkeypatch.setattr(server, "supervised", lambda: True)
+    monkeypatch.setattr(server, "unit_state",
+                        lambda: SimpleNamespace(state="active", log=None, pid=100))
+    pinged: list[tuple[str, float]] = []
+
+    def fake_ping(endpoint, *, timeout_s=1.0):
+        pinged.append((endpoint, timeout_s))
+        return {"ok": True}
+
+    monkeypatch.setattr(worker, "_worker_ping", fake_ping)
 
     sid = "b1:200@10000"
     monkeypatch.setattr(wezterm, "version",
@@ -590,7 +790,7 @@ def test_doctor_rows_wezterm_covers_every_windows_check(fence, monkeypatch):
 
     def fake_run(argv, timeout_s, env, stdin_data=None):
         if "--help" in argv:
-            return subprocess.CompletedProcess(argv, 0, _help_output().encode(), b"")
+            return subprocess.CompletedProcess(argv, 0, _help_output(argv).encode(), b"")
         if "list-clients" in argv:
             return subprocess.CompletedProcess(argv, 0, b"[]", b"")
         if "list" in argv:
@@ -622,8 +822,11 @@ def test_doctor_rows_wezterm_covers_every_windows_check(fence, monkeypatch):
     assert rows["wezterm"].state == "ok"
     assert rows["mux server"].state == "ok"
     assert "server mode" in rows and "mux pid 200" in rows["server mode"].detail
+    assert "its unit is active" in rows["server mode"].detail
     assert rows["socket"].state == "ok"
     assert rows["ipc"].state == "ok" and "1 worker endpoint" in rows["ipc"].detail
+    assert [ep for ep, _ in pinged] == ["run-1"]
+    assert all(0 < timeout_s <= wezterm.WORKER_PING_TIMEOUT_S for _, timeout_s in pinged)
     assert rows["configs"].state == "ok"
     assert rows["shell"].state == "ok"
     assert rows["run worker"].state == "warn" and "slot 1" in rows["run worker"].detail
@@ -634,3 +837,220 @@ def test_doctor_rows_wezterm_covers_every_windows_check(fence, monkeypatch):
     # Below ConPTY build fails system row.
     monkeypatch.setattr(wezterm, "windows_build_number", lambda: 17134)
     assert wezterm.windows_system_row().state == "fail"
+
+
+def _doctor_world(fence, monkeypatch, *, run=None, info=True):
+    """A set-up native Windows home for the doctor: WezTerm and its mux server recorded,
+    configs written, a private runtime directory, a supervised server whose unit is
+    active, and slot 1 with run worker endpoint `run-1`."""
+    monkeypatch.setattr(support, "system", lambda *a: support.WINDOWS)
+    monkeypatch.setattr(wezterm, "windows_build_number", lambda: 19045)
+    exe, mux = _make_fake_wezterm(fence.short / "wbin")
+    record("wezterm", str(exe))
+    record("wezterm_mux_server", str(mux))
+    wezterm.ensure_configs(shell="cmd.exe", default_cwd="/home/you")
+    places.runtime_dir(create=True)
+    sid = "b1:200@10000"
+    monkeypatch.setattr(wezterm, "version",
+                        lambda p, **kw: wezterm.Version(f"wezterm {wezterm.FLOOR_TEXT}", ok=True))
+    monkeypatch.setattr(wezterm, "watcher_ping", lambda timeout_s=2.0: {
+        "pid": 200, "wrapper_pid": 100, "started": 10.0,
+        "server_id": sid, "mux_alive": True} if info else None)
+    monkeypatch.setattr(wezterm, "_proc_alive", lambda ref: True)
+    monkeypatch.setattr(paths, "script", lambda name: fence.short / name)
+    monkeypatch.setattr(doctor, "server_mode_row",
+                        lambda: Row(places.MODULE, "server mode", "ok",
+                                    "supervised by Task Scheduler"))
+    monkeypatch.setattr(server, "supervised", lambda: True)
+    monkeypatch.setattr(server, "unit_state",
+                        lambda: SimpleNamespace(state="active", log=None, pid=100))
+    monkeypatch.setattr(worker, "_worker_ping", lambda endpoint, *, timeout_s=1.0: {"ok": True})
+
+    def fake_run(argv, timeout_s, env, stdin_data=None):
+        if "--help" in argv:
+            return subprocess.CompletedProcess(argv, 0, _help_output(argv).encode(), b"")
+        return subprocess.CompletedProcess(argv, 0, b"[]", b"")
+
+    monkeypatch.setattr(wezterm, "_run", fake_run if run is None else run)
+    registry.write(Registry(rows={
+        1: SlotRow(created=10.0,
+                   backend=BackendRow(kind="wezterm", server=sid, window_id="1",
+                                      home_tab_id="1", home_pane_id="1",
+                                      worker_endpoint="run-1",
+                                      worker_proc=ProcRef(555, 10.0))),
+    }))
+
+
+def _doctor() -> dict[str, Row]:
+    return _by_name(list(wezterm.doctor_rows_wezterm()))
+
+
+def test_doctor_wezterm_row_says_try_again_or_could_not_run_for_an_unanswered_probe(
+        fence, monkeypatch):
+    def timeout_run(argv, timeout_s, env, stdin_data=None):
+        raise subprocess.TimeoutExpired(argv, timeout_s)
+
+    _doctor_world(fence, monkeypatch, run=timeout_run, info=False)
+    row = _doctor()["wezterm"]
+    assert row.state == "warn" and "try again" in row.detail and "missing" not in row.detail
+
+    def oserror_run(argv, timeout_s, env, stdin_data=None):
+        raise PermissionError("access is denied")
+
+    monkeypatch.setattr(wezterm, "_run", oserror_run)
+    row = _doctor()["wezterm"]
+    assert row.state == "fail" and "could not be run" in row.detail
+    assert "missing" not in row.detail
+
+    monkeypatch.setattr(wezterm, "_run", _help_run(omit="--no-paste"))
+    row = _doctor()["wezterm"]
+    assert row.state == "fail" and "send-text --no-paste" in row.detail
+
+
+def test_doctor_mux_server_row_reads_the_recorded_path(fence, monkeypatch):
+    _doctor_world(fence, monkeypatch)
+    assert _doctor()["mux server"].state == "ok"
+    record("wezterm_mux_server", str(fence.short / "gone" / "wezterm-mux-server.exe"))
+    row = _doctor()["mux server"]
+    assert row.state == "fail" and "not an executable" in row.detail
+
+
+def test_doctor_shell_row_says_a_windows_shell_is_not_found(fence, monkeypatch):
+    _doctor_world(fence, monkeypatch)
+    assert _doctor()["shell"].state == "ok"
+    missing = fence.short / "no" / "pwsh.exe"
+    record("windows_shell", str(missing))
+    row = _doctor()["shell"]
+    assert row.state == "fail" and "not found" in row.detail and str(missing) in row.detail
+    assert "windows_shell" in row.fix
+
+
+def test_doctor_server_mode_row_reads_the_supervisors_unit_state(fence, monkeypatch):
+    _doctor_world(fence, monkeypatch)
+    row = _doctor()["server mode"]
+    assert row.state == "ok" and "its unit is active" in row.detail
+    monkeypatch.setattr(server, "unit_state",
+                        lambda: SimpleNamespace(state="failed", log="C:/x/server.log", pid=None))
+    row = _doctor()["server mode"]
+    assert row.state == "warn" and "its unit is failed" in row.detail
+    assert "C:/x/server.log" in row.detail
+    monkeypatch.setattr(server, "unit_state", lambda: None)
+    assert _doctor()["server mode"].state == "warn"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes make the directory shared")
+def test_doctor_socket_row_fails_when_the_runtime_dir_is_not_private(fence, monkeypatch):
+    _doctor_world(fence, monkeypatch)
+    assert _doctor()["socket"].state == "ok"
+    places.runtime_dir().chmod(0o755)
+    row = _doctor()["socket"]
+    assert row.state == "fail" and "not private" in row.detail
+
+
+def test_doctor_ipc_row_pings_each_worker_within_a_bound(fence, monkeypatch):
+    _doctor_world(fence, monkeypatch)
+    monkeypatch.setattr(worker, "_worker_ping", lambda endpoint, *, timeout_s=1.0: None)
+    row = _doctor()["ipc"]
+    assert row.state == "warn" and "not answering: slot 1" in row.detail
+
+    monkeypatch.setattr(wezterm, "PING_TIMEOUT_S", 0.0)
+    monkeypatch.setattr(worker, "_worker_ping",
+                        lambda endpoint, *, timeout_s=1.0: pytest.fail("pinged past the bound"))
+    row = _doctor()["ipc"]
+    assert row.state == "warn" and "not pinged" in row.detail
+
+
+def _fake_mux(monkeypatch, fence, answers):
+    """Record WezTerm, make the live server answer, and send each `wezterm cli` call to
+    `answers(args)`, which returns `(code, out, err)`. Returns every call's args."""
+    exe, mux = _make_fake_wezterm(fence.short / "wbin")
+    record("wezterm", str(exe))
+    record("wezterm_mux_server", str(mux))
+    monkeypatch.setattr(wezterm, "live_server",
+                        lambda timeout_s=2.0: ServerNow(pid=200, start_time=10.0,
+                                                        server_id="b1:200@10000"))
+    calls: list[list[str]] = []
+
+    def fake_run(argv, timeout_s, env, stdin_data=None):
+        args = list(argv[argv.index("--no-auto-start") + 1:])
+        calls.append(args)
+        code, out, err = answers(args)
+        return subprocess.CompletedProcess(argv, code, out.encode(), err.encode())
+
+    monkeypatch.setattr(wezterm, "_run", fake_run)
+    return calls
+
+
+@pytest.mark.parametrize("fails", ["set-tab-title", "list"])
+def test_create_slot_removes_the_window_it_made_when_a_later_step_fails(
+        fence, monkeypatch, fails):
+    def answers(args):
+        if args[0] == "spawn":
+            return 0, "7\n", ""
+        if args[0] == fails:
+            return 1, "", "boom"
+        if args[0] == "list":
+            return 0, "[]", ""
+        return 0, "", ""
+
+    calls = _fake_mux(monkeypatch, fence, answers)
+    reg = Registry(rows={3: SlotRow(created=1.0)})
+    with pytest.raises(TmuxError):
+        wezterm.WezTermBackend().create_slot(3, reg)
+    assert ["kill-pane", "--pane-id", "7"] in calls
+    assert reg.rows[3].backend is None
+
+
+def test_create_slot_removes_its_workspace_panes_when_spawn_names_none(fence, monkeypatch):
+    panes = json.dumps([
+        {"window_id": 4, "tab_id": 4, "pane_id": 8, "workspace": "moxi-slot-3",
+         "tab_title": "", "title": "cmd.exe", "size": {"cols": 80, "rows": 24}},
+        {"window_id": 1, "tab_id": 1, "pane_id": 2, "workspace": "moxi-slot-1",
+         "tab_title": "moxi-home", "title": "cmd.exe", "size": {"cols": 80, "rows": 24}},
+    ])
+
+    def answers(args):
+        if args[0] == "spawn":
+            return 0, "", ""
+        if args[0] == "list":
+            return 0, panes, ""
+        return 0, "", ""
+
+    calls = _fake_mux(monkeypatch, fence, answers)
+    with pytest.raises(TmuxError):
+        wezterm.WezTermBackend().create_slot(3, Registry(rows={3: SlotRow(created=1.0)}))
+    kills = [args for args in calls if args[0] == "kill-pane"]
+    assert kills == [["kill-pane", "--pane-id", "8"]]
+
+
+def test_move_home_moves_only_to_the_confirmed_recorded_home_pane(fence, monkeypatch):
+    panes = json.dumps([
+        {"window_id": 1, "tab_id": 1, "pane_id": 1, "workspace": "moxi-slot-1",
+         "tab_title": "moxi-home", "title": "cmd.exe", "size": {"cols": 80, "rows": 24}},
+        {"window_id": 1, "tab_id": 2, "pane_id": 9, "workspace": "moxi-slot-1",
+         "tab_title": "moxi-home", "title": "cmd.exe", "size": {"cols": 80, "rows": 24}},
+    ])
+
+    def answers(args):
+        return (0, panes, "") if args[0] == "list" else (0, "", "")
+
+    calls = _fake_mux(monkeypatch, fence, answers)
+    backend_ = wezterm.WezTermBackend()
+
+    def reg_with(home_pane_id):
+        return Registry(rows={1: SlotRow(created=1.0, backend=BackendRow(
+            kind="wezterm", server="b1:200@10000", window_id="1", home_tab_id="1",
+            home_pane_id=home_pane_id))})
+
+    assert backend_.move_home(1, reg_with("1"))
+    assert calls[-1] == ["activate-pane", "--pane-id", "1"]
+
+    # The recorded home pane is gone: a tab the person titled moxi-home takes no move.
+    calls.clear()
+    assert not backend_.move_home(1, reg_with("5"))
+    assert not any(args[0] == "activate-pane" for args in calls)
+
+    # No recorded home pane: no home, nobody moved.
+    calls.clear()
+    assert not backend_.move_home(1, Registry(rows={1: SlotRow(created=1.0)}))
+    assert not any(args[0] == "activate-pane" for args in calls)

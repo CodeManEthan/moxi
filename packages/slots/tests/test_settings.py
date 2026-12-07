@@ -23,7 +23,8 @@ def test_show_json_gives_every_key_a_label_and_a_line(capsys):
     keys = show_json(capsys)
     assert {name: key["label"] for name, key in keys.items()} == {
         "tmux": "tmux", "tmux_conf": "tmux config file", "max_slots": "Most slots",
-        "wezterm": "WezTerm", "windows_shell": "Windows home shell",
+        "wezterm": "WezTerm", "wezterm_mux_server": "WezTerm mux server",
+        "windows_shell": "Windows home shell",
         "memory.pane_max_mib": "A pane's cap", "memory.pane_swap_mib": "A pane's swap cap"}
     assert all(key["line"] for key in keys.values())
     for name, key in keys.items():

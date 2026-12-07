@@ -58,7 +58,8 @@ either way (the ready wait decides), or `failed` with slots' exec line. A slot t
 `check` ends the row `failed` with slots' reason, naming the holder (exit 3); slots' lock
 held too long ends it `try-again` (exit 75); any other slots error (its registry
 unreadable, slots failing) ends it `spawn-failed` with slots' words (exit 1). Nothing
-retries. Native Windows, and an install without slots, are refused with a hint naming the
+retries. A system where slots' `supported()` says it can't run (not set up, or not a
+system slots runs on), and an install without slots, are refused with a hint naming the
 other two targets.
 
 **How a slot launch ends.** A Claude slot launch with `startup.trust_dialog` on first marks
