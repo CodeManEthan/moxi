@@ -19,7 +19,9 @@ takes an `unstage` back.
 adds to the list (`wait`), and a stage added must be a recorded one and must not wait,
 directly or through others, for the stage it is added to. Only the operator takes one
 off (`unafter:B<n>=B<m>`), or a design verdict that applies what a block left out,
-in its own event. `waits_for` gives the ones not finished yet.
+in its own event. `waits_for` gives the ones not finished yet. A stage's `needs`, the
+builds of other rounds it waits for, are `needs`' own; the same ruling takes one off
+(`unafter:B<n>=<project>/<slug>:B<m>`).
 
 **One stage to a repo** in a round whose flow does not verify its design: a design
 that would add a second stage in a repo is refused there, since the second could never
@@ -38,7 +40,7 @@ import dataclasses
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
-from . import design_block, ending, flows, folders, questions, write
+from . import design_block, ending, flows, folders, needs, questions, write
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, NoLog, NoRound, Problem, Unmet
@@ -290,15 +292,19 @@ def parse_unstage(item: str) -> str | None:
 
 
 def parse_unafter(item: str) -> tuple[str, str] | None:
-    """The stage the item `item` is of and the stage it waits for no longer; None for
-    an item that is no such ruling. Raises `BadArgument` for one that can't be read."""
+    """The stage the item `item` is of and what it waits for no longer: a stage of the
+    round, `B<m>`, or a build of another round it needs, `<project>/<slug>:B<m>`; None
+    for an item that is no such ruling. Raises `BadArgument` for one that can't be
+    read."""
     if not item.startswith(UNAFTER):
         return None
     stage_id, _equals, waited = item[len(UNAFTER):].partition("=")
-    if not _ID.fullmatch(stage_id) or not _ID.fullmatch(waited):
+    if not _ID.fullmatch(stage_id) or not (_ID.fullmatch(waited)
+                                           or needs.is_need(waited)):
         raise BadArgument(f"{item!r} does not say which wait is taken off",
-                          f"say {UNAFTER}B<n>=B<m>: the stage, and the one stage it "
-                          "waits for no longer")
+                          f"say {UNAFTER}B<n>=B<m>, or {UNAFTER}B<n>=<project>/<slug>:"
+                          "B<m>: the stage, and the one stage or build of another "
+                          "round it waits for no longer")
     return stage_id, waited
 
 
@@ -321,9 +327,10 @@ def unafter_gates(stage_id: str, waited: str, *, name: str) -> list[write.Gate]:
             return Unmet(f"{stage_id} is not a stage of {name}: "
                          f"{questions.stages_said(view.state)}",
                          f"moxi rounds show {name}")
-        if waited in stage.after:
+        if waited in stage.after or waited in stage.needs:
             return None
-        has = (f"it waits for {', '.join(stage.after)}" if stage.after
+        waits_on = (*stage.after, *stage.needs)
+        has = (f"it waits for {', '.join(waits_on)}" if waits_on
                else "it waits for no stage")
         return Unmet(f"{stage_id} does not wait for {waited}: {has}",
                      f"moxi rounds show {name}")
