@@ -1709,23 +1709,24 @@ def git_at(work_dir: str) -> dict[str, str]:
 def uncommitted(work_dir: str) -> tuple[int, list[str]] | None:
     """How many paths `work_dir`'s git worktree holds changed or untracked, and the first
     five, as `git --no-optional-locks status --porcelain` lists them; None outside a git
-    worktree or when git fails."""
+    worktree or when git fails. Git prints the paths as raw bytes, read as UTF-8 with
+    any byte that isn't replaced, so no path name can make the read fail."""
     try:
         found = subprocess.run(
             ["git", "--no-optional-locks", "-C", work_dir, "status", "--porcelain", "-z"],
-            capture_output=True, text=True, timeout=GIT_WAIT_S, check=False)
+            capture_output=True, timeout=GIT_WAIT_S, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
     if found.returncode != 0:
         return None
     paths: list[str] = []
-    fields = iter(found.stdout.split("\0"))
+    fields = iter(found.stdout.decode("utf-8", "replace").split("\0"))
     for entry in fields:
         if len(entry) < 4:
             continue
         paths.append(entry[3:])
-        if entry[0] in "RC":
-            next(fields, None)  # a rename's or copy's source path
+        if "R" in entry[:2] or "C" in entry[:2]:
+            next(fields, None)  # a rename's or copy's source path, from either column
     return len(paths), paths[:5]
 
 

@@ -4,6 +4,8 @@ queue-job stamp it reads, and the notice of what a done job left uncommitted."""
 from __future__ import annotations
 
 import importlib
+import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,7 +13,7 @@ import pytest
 from moxi import modules
 from moxi.paths import Layout
 
-from moxi_launcher import queue_foreground, rotation, tick
+from moxi_launcher import compose, queue, queue_foreground, rotation, tick
 from moxi_launcher.compose import common
 from test_queue_marks import (brief, commit, git, quiet, run_tick, started,  # noqa: F401
                               usage, write_handoff)
@@ -136,6 +138,14 @@ def test_the_stamp_goes_on_a_queued_runs_session_and_on_no_other():
         values)
 
 
+def test_a_requests_job_id_reaches_the_sessions_context():
+    stamped = compose._stamped(SimpleNamespace(queue_job="j7"))
+    assert stamped is not None and stamped["queue_job"] == "j7"
+    made = common.Context(request_id="r", **stamped)
+    assert made.options({})[queue_foreground.QUEUE_JOB_ENV] == "j7"
+    assert compose._stamped(SimpleNamespace(queue_job=None)) is None
+
+
 def test_a_launch_from_inside_a_queue_session_scrubs_the_stamp():
     caller = {"PATH": "/usr/bin", queue_foreground.QUEUE_JOB_ENV: "j7"}
     assert queue_foreground.QUEUE_JOB_ENV in modules.session_env()
@@ -194,6 +204,29 @@ def test_a_job_whose_worktree_was_dirty_at_launch_is_not_read(usage, brief, tmp_
     assert uncommitted_notices(comms) == []
 
 
+def test_the_baseline_is_read_before_the_pre_merge(usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    work = tmp_path / "work" / "j"
+    work.mkdir(parents=True)
+    git(work, "init", "-q", "-b", "main")
+    git(work, "config", "user.name", "t")
+    git(work, "config", "user.email", "t@example.invalid")
+    commit(work, "start")
+    git(work, "checkout", "-q", "-b", "topic")
+    (work / "topic.txt").write_text("topic\n")
+    git(work, "add", "topic.txt")
+    commit(work, "topic")
+    git(work, "checkout", "-q", "main")
+    queue.add(queue.Asked(brief_file=str(brief), cwd=str(work), job_id="j", notify="lead",
+                          pre_merge=("topic",), caller_cwd=str(tmp_path)))
+    run_tick(usage)
+    job = find("j")
+    assert job.state == "running", (job.state, job.reason)
+    assert tick._git(str(work), "rev-parse", "MERGE_HEAD"), "the merge is left staged"
+    assert tick.uncommitted(str(work)) == (1, ["topic.txt"])
+    assert job.runs[0]["dirty_at_start"] == 0, "read before the merge made the folder dirty"
+
+
 def test_a_two_run_job_is_read_against_its_first_runs_baseline(usage, brief, tmp_path):
     job = started(usage, brief, tmp_path, git_dir=True)
     work = Path(job.cwd)
@@ -250,3 +283,38 @@ def test_the_status_reader_counts_renames_once_and_fails_outside_git(tmp_path):
     git(work, "mv", "a.txt", "b.txt")
     (work / " spaced.txt").write_text("s\n")
     assert tick.uncommitted(str(work)) == (2, ["b.txt", " spaced.txt"])
+
+
+def test_the_status_reader_counts_a_worktree_rename_once(tmp_path):
+    work = tmp_path / "w"
+    work.mkdir()
+    git(work, "init", "-q", "-b", "main")
+    (work / "a.txt").write_text("a\n")
+    git(work, "add", "a.txt")
+    git(work, "commit", "-q", "-m", "a")
+    (work / "a.txt").rename(work / "b.txt")
+    git(work, "add", "-N", "b.txt")
+    assert tick.uncommitted(str(work)) == (1, ["b.txt"])
+
+
+def test_the_status_reader_reads_paths_that_are_not_ascii(tmp_path):
+    work = tmp_path / "w"
+    work.mkdir()
+    git(work, "init", "-q", "-b", "main")
+    commit(work, "start")
+    (work / "\u00c1.txt").write_text("x\n", encoding="utf-8")
+    (work / "\u4e2d\u6587.txt").write_text("x\n", encoding="utf-8")
+    assert tick.uncommitted(str(work)) == (2, ["\u00c1.txt", "\u4e2d\u6587.txt"])
+
+
+@pytest.mark.skipif(sys.platform in ("win32", "darwin"),
+                    reason="a file name that is not UTF-8 needs a byte file system")
+def test_the_status_reader_reads_a_path_that_is_not_utf8(tmp_path):
+    work = tmp_path / "w"
+    work.mkdir()
+    git(work, "init", "-q", "-b", "main")
+    commit(work, "start")
+    with open(os.path.join(os.fsencode(work), b"\xff.txt"), "wb") as made:
+        made.write(b"x\n")
+    assert tick.worktree_baseline(str(work)) == {"dirty_at_start": 1}
+    assert tick.uncommitted(str(work)) == (1, ["\ufffd.txt"])
