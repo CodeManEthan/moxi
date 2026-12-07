@@ -252,15 +252,22 @@ stamps, web compare, sync, lint or tests, and nothing that needs the network. It
 about 80 to 140 s on this repository, the renames step about 60 s of it, so it suits a
 gate run before a push.
 
-`moxi-dev check --pick [--with-dependents] [--base REV]` reads the workspace and the
-changed paths as the check does, picks the packages the same way the check with the same
-flags does (the touched packages, or with `--with-dependents` those and their
-dependents), prints one line, the JSON object
-`{"packages": [...]}` with the picked packages' folders under `packages/` in the
+`moxi-dev check --pick [--with-dependents] [--base REV] [--ignore PATH]` reads the
+workspace and the changed paths as the check does, picks the packages the same way the
+check with the same flags does (the touched packages, or with `--with-dependents` those
+and their dependents), prints one line, the JSON object `{"packages": [...]}` with the picked packages' folders under `packages/` in the
 workspace's order, and runs no step. It exits 0, or 2 with the reason on stderr and
 nothing on stdout when the workspace or the base can't be read. The repository's
 `queue.yml` workflow reads it, with `--with-dependents`, to check a merge queue's
 candidate: its browser jobs run only for the picked packages.
+
+`--ignore PATH`, which may be given more than once, goes with `--pick` alone and is a
+usage error with any other mode. Each changed path equal to a PATH, as git names it from
+the root (no glob, no folder prefix), is dropped before the touch and dependents rules
+run, so a bookkeeping file such as `uv.lock` or `.residue-allow` stops picking every
+package. The JSON then gains `"ignored"`, the changed paths it dropped, sorted (`[]` when
+no PATH was among them). Without `--ignore` the line is exactly as above, so CI's pick
+is unchanged.
 
 `moxi-dev check --package NAME`, which may be given more than once, picks as the check
 does and then keeps only the named packages, by their folders under `packages/` as

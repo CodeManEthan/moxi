@@ -5,8 +5,8 @@ Run from the repository's root as
 [--finding L<n>] [--package NAME]`, or as `uv run --locked moxi-dev check --static` for
 step 2 alone, as `uv run --locked moxi-dev check --only STEP [PATH...]` for one step
 alone, or
-as `uv run --locked moxi-dev check --pick [--with-dependents] [--base REV]` to print
-what step 3 picks (see the end).
+as `uv run --locked moxi-dev check --pick [--with-dependents] [--base REV]
+[--ignore PATH]` to print what step 3 picks (see the end).
 It first reads the worker count and the memory figures, and runs the check under a memory
 cap of its own (`moxi_dev.scope`): the `moxi-dev` the caller started stays outside
 the scope and watches it, and the steps below run in the scope, as `python -m moxi_dev
@@ -245,6 +245,12 @@ prints one line, the JSON object `{"packages": [...]}` with the picked packages'
 under `packages/` in the workspace's order, and runs no step: a workflow reads it to run
 only the picked packages' jobs. It exits 0, or 2 with the reason on stderr and nothing
 on stdout when the workspace or the base can't be read.
+
+`--ignore PATH`, which may be given more than once, goes with `--pick` alone (with any
+other mode it is a usage error). Each changed path equal to a PATH, as git names it from
+the root, is dropped before the touch and dependents rules run, so it picks nothing,
+and the JSON gains `"ignored"`: the changed paths dropped, sorted (`[]` when no PATH was
+among them). Without `--ignore` the pick and its line are as above.
 
 `--package NAME`, which may be given more than once, runs one picked package's steps:
 a workflow that runs each picked package in a job of its own passes it, with the same
@@ -1577,6 +1583,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--pick", action="store_true",
                         help="print the packages the change picks, as one JSON line, and "
                              "run nothing")
+    parser.add_argument("--ignore", metavar="PATH", action="append", default=[],
+                        help="with --pick, leave this changed path out of the pick, as "
+                             "git names it from the root; may be given more than once")
     parser.add_argument("--only", choices=("refs", "names", "ruff", "renames", "pronouns",
                                            "machine", "lint"),
                         help="run only this whole-tree code check, or with lint only the "
@@ -1589,16 +1598,25 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def print_pick(root: Path, base: str, *, with_dependents: bool = False) -> int:
+def print_pick(root: Path, base: str, *, with_dependents: bool = False,
+               ignore: Sequence[str] = ()) -> int:
     """Print the packages the changes since HEAD left `base` pick, as `--pick` does:
-    the touched ones, or with `with_dependents` the check's wider pick."""
+    the touched ones, or with `with_dependents` the check's wider pick. A changed path
+    equal to one in `ignore` is left out before picking, and with `ignore` given the line
+    names the paths it left out as `ignored`."""
     try:
-        chosen = pick(load_workspace(root), changed_paths(root, base),
-                      with_dependents=with_dependents)
+        members = load_workspace(root)
+        changed = changed_paths(root, base)
     except CheckError as exc:
         print(f"moxi-dev check: {exc}", file=sys.stderr, flush=True)
         return 2
-    print(json.dumps({"packages": [package.dir for package in chosen]}), flush=True)
+    left_out = set(ignore)
+    chosen = pick(members, [path for path in changed if path not in left_out],
+                  with_dependents=with_dependents)
+    shown: dict[str, list[str]] = {"packages": [package.dir for package in chosen]}
+    if ignore:
+        shown["ignored"] = [path for path in changed if path in left_out]
+    print(json.dumps(shown), flush=True)
     return 0
 
 
@@ -1704,6 +1722,8 @@ def main(argv: list[str]) -> int:
                         "--static")
     if args.package and (args.static or args.only or args.pick):
         _parser().error("--package cannot be combined with --static, --only or --pick")
+    if args.ignore and not args.pick:
+        _parser().error("--ignore goes only with --pick")
     if args.static or args.only:
         try:
             capped = _static_outer(argv)
@@ -1725,7 +1745,7 @@ def main(argv: list[str]) -> int:
         return only(root, args.only, args.paths)
     if args.pick:
         return print_pick(root, args.base or "main",
-                          with_dependents=args.with_dependents)
+                          with_dependents=args.with_dependents, ignore=args.ignore)
     if args.static:
         # The static steps start no test, so they run in place, with no scope.
         result = check(root, static=True)

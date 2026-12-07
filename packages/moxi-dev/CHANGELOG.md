@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `moxi-dev check --pick` takes `--ignore PATH`, which may be given more than once: each
+  changed path equal to a PATH is left out before the packages are picked, and the JSON
+  line gains `"ignored"`, the changed paths it left out. `--ignore` without `--pick` is a
+  usage error. Without it the pick and its line are unchanged.
 - `moxi-dev check` skips a picked package that stands on a passing line check its caller
   hands it in `MOXI_ROUNDS_PASSED`: at that check's own tip the package is skipped
   whole; at an earlier commit of the branch, when nothing under the package, the members

@@ -238,6 +238,64 @@ def test_pick_with_no_merge_base_exits_2_printing_nothing(repo, monkeypatch, cap
     assert out == "" and "no merge base of no-such-rev" in err
 
 
+def _pick_line(capsys, *args) -> dict:
+    assert check.main(["--pick", *args]) == 0
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1
+    return json.loads(out)
+
+
+@pytest.mark.parametrize("wide", [[], ["--with-dependents"]])
+def test_ignored_paths_are_dropped_before_the_touch_and_dependents_rules(
+        repo, monkeypatch, capsys, wide):
+    commit_file(repo, "packages/turns/x.py")
+    commit_file(repo, "uv.lock")
+    commit_file(repo, ".residue-allow")
+    runs = Runs()
+    monkeypatch.setattr(check, "_run", runs)
+    monkeypatch.chdir(repo)
+    before = _pick_line(capsys, *wide)
+    assert before == {"packages": list(LAYOUT) if wide else ["turns", "moxi-dev"]}
+    after = _pick_line(capsys, *wide, "--ignore", "uv.lock", "--ignore", ".residue-allow")
+    assert after == {"packages": ["turns", "comms"] if wide else ["turns"],
+                     "ignored": [".residue-allow", "uv.lock"]}
+    assert runs.calls == []
+
+
+def test_ignore_takes_exact_paths_and_names_only_the_changed_ones(repo, monkeypatch,
+                                                                  capsys):
+    commit_file(repo, "packages/turns/x.py")
+    commit_file(repo, "packages/cache/CHANGELOG.md")
+    monkeypatch.chdir(repo)
+    shown = _pick_line(capsys, "--with-dependents", "--ignore", "packages/turns",
+                       "--ignore", "./packages/cache/CHANGELOG.md", "--ignore", "LICENSE")
+    assert shown == {"packages": ["turns", "cache", "comms"], "ignored": []}
+    shown = _pick_line(capsys, "--with-dependents",
+                       "--ignore", "packages/cache/CHANGELOG.md")
+    assert shown == {"packages": ["turns", "comms"],
+                     "ignored": ["packages/cache/CHANGELOG.md"]}
+
+
+def test_ignoring_every_changed_path_picks_nothing(repo, monkeypatch, capsys):
+    commit_file(repo, "uv.lock")
+    monkeypatch.chdir(repo)
+    assert _pick_line(capsys, "--with-dependents", "--ignore", "uv.lock") == {
+        "packages": [], "ignored": ["uv.lock"]}
+
+
+@pytest.mark.parametrize("args", [[], ["--full"], ["--static"], ["--only", "refs"],
+                                  ["--package", "turns"], ["--finding", "L1"]])
+def test_ignore_without_pick_is_a_usage_error(repo, monkeypatch, capsys, args):
+    runs = Runs()
+    monkeypatch.setattr(check, "_run", runs)
+    monkeypatch.chdir(repo)
+    with pytest.raises(SystemExit) as stop:
+        check.main(["--ignore", "uv.lock", *args])
+    assert stop.value.code == 2
+    assert "--ignore" in capsys.readouterr().err
+    assert runs.calls == []
+
+
 @pytest.mark.parametrize("args", [["--full"], ["--finding", "L1"], ["--static"],
                                   ["--only", "refs"]])
 def test_pick_takes_no_other_mode(repo, monkeypatch, args):
