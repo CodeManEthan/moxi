@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Every brief `moxi rounds brief` writes carries a foreground line: run every command in
+  the foreground and wait for its result, give a long run a longer timeout or split it,
+  and never end the turn while a shell runs, since the session ends with the turn. A
+  build, fix or merge brief adds "Commit what this brief has you commit before you
+  report."; a check brief, which commits nothing, carries the line alone.
 - `ci.reach`'s command takes a word `{ignore}`, which becomes `--ignore PATH` for each
   bookkeeping path of the member the lander ranks, or nothing when there is none; the
   config check refuses it inside a longer word. A member that only bumped versions in
