@@ -17,7 +17,8 @@
   key binding) runs under the same cap. It runs the `default-command` your own tmux config
   set (kept as `@moxi_user_command`), else your shell as a login shell, and plainly while
   the figures are 0. Where its cap can't be made it prints why in the pane and starts
-  nothing. `moxi doctor slots` checks the option with the others. `create` returns once
+  nothing. It reads only the pane figures, `tmux` and the core's `memory_cap.required`,
+  so another key a config file gets wrong leaves the shell starting. `moxi doctor slots` checks the option with the others. `create` returns once
   each new slot's home pane is past this start (at most 2 s).
 - The server's unit runs in `moxi-sessions.slice` (announcement schema 4), where tmux also
   puts each pane it makes.

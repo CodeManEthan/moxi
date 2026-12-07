@@ -57,17 +57,73 @@ PROG = SCRIPT
 
 # -- the cap ---------------------------------------------------------------------------
 
-def pane_cap(env: Mapping[str, str] | None = None):
-    """The pane's `moxi.proc.Cap` from slots' settings now, or None while
-    `memory.pane_swap_mib` is 0. `env` places the config file (None: this process's).
-    Raises `PaneCapError` on a figure below 0 or a config file that can't be read."""
+def _read(module: str, schema, keys: Sequence[str], env: Mapping[str, str] | None,
+          config_file: Path) -> dict:
+    """The values of `keys` (each a string, int or bool key with no environment override)
+    in `module`'s config file `config_file`, against `schema`. A key outside `keys` that
+    the file gets wrong is left to that module's own reader to name: `keys` are then read
+    from the file alone. Raises `moxi.config.ConfigError` when the file can't be read or
+    one of `keys` (or a table holding one) is wrong."""
+    import tomllib
+
     from moxi.config import ConfigError, load
-    from moxi.proc import Cap
+
+    try:
+        settings = load(module, schema, env=env)
+    except ConfigError as exc:
+        if exc.key is None or any(key == exc.key or key.startswith(f"{exc.key}.")
+                                  for key in keys):
+            raise
+    else:
+        return {key: settings[key] for key in keys}
+    try:
+        with open(config_file, "rb") as fh:
+            data = tomllib.load(fh)
+    except FileNotFoundError:
+        data = {}
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise ConfigError(config_file, None, f"cannot be read ({exc})",
+                          "make the file a readable TOML file") from None
+    kinds = {"bool": (bool, "a bool"), "int": (int, "an int"), "string": (str, "a string")}
+    out = {}
+    for key in keys:
+        declared = schema.keys[key]
+        value = data
+        for part in key.split("."):
+            value = value.get(part, _UNSET) if isinstance(value, dict) else _UNSET
+        if value is _UNSET:
+            out[key] = declared.default
+            continue
+        kind, name = kinds[declared.type]
+        if not isinstance(value, kind) or (kind is int and isinstance(value, bool)):
+            raise ConfigError(config_file, key, f"is not {name}", f"set it to {name}")
+        out[key] = value
+    return out
+
+
+_UNSET = object()
+
+
+def _slots_read(keys: Sequence[str], env: Mapping[str, str] | None) -> dict:
+    """`_read` of slots' own config."""
+    from moxi.paths import Layout
 
     from .settings import schema
 
+    return _read(MODULE, schema(), keys, env, Layout(MODULE).config_file(env))
+
+
+def pane_cap(env: Mapping[str, str] | None = None):
+    """The pane's `moxi.proc.Cap` from slots' settings now, or None while
+    `memory.pane_swap_mib` is 0. `env` places the config file (None: this process's).
+    Only the two pane figures are read: another key the file gets wrong is the doctor's
+    to name. Raises `PaneCapError` on a figure below 0, or a figure or config file that
+    can't be read."""
+    from moxi.config import ConfigError
+    from moxi.proc import Cap
+
     try:
-        settings = load(MODULE, schema(), env=env)
+        settings = _slots_read((MAX_KEY, SWAP_KEY), env)
     except ConfigError as exc:
         raise PaneCapError(f"slots' config can't be read, so its pane cap isn't known: "
                            f"{exc}") from None
@@ -85,11 +141,14 @@ def pane_cap(env: Mapping[str, str] | None = None):
 
 
 def _required(env: Mapping[str, str] | None) -> bool:
-    from moxi.config import ConfigError
-    from moxi.proc import cap_policy
+    """The core's `memory_cap.required`, read alone: another key the core's file gets
+    wrong is the core doctor's to name."""
+    from moxi.config import ConfigError, Schema
+    from moxi.paths import core
 
     try:
-        return cap_policy(env).required
+        return _read("moxi", Schema.from_resource("moxi", "settings.toml"), (REQUIRED_KEY,),
+                     env, core().config_file(env))[REQUIRED_KEY]
     except ConfigError as exc:
         raise PaneCapError(f"the core's memory cap settings can't be read: {exc}") from None
 
@@ -212,15 +271,14 @@ def user_command(read_env: Mapping[str, str], pane_env: Mapping[str, str]) -> st
     """The user's own `default-command`, which `server.conf` kept as `@moxi_user_command`
     on the server this pane is on (`TMUX`); empty when none was set, it can't be read, or
     it is slots' own."""
-    from moxi.config import ConfigError, load
+    from moxi.config import ConfigError
 
     from . import tmux
     from .errors import SlotsError
-    from .settings import schema
 
     socket = pane_env.get("TMUX", "").split(",")[0]
     try:
-        path = load(MODULE, schema(), env=read_env)["tmux"]
+        path = _slots_read(("tmux",), read_env)["tmux"]
     except ConfigError:
         return ""
     if not (socket and os.path.isabs(path)):

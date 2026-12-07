@@ -88,6 +88,40 @@ def test_a_figure_below_0_is_refused_naming_the_key():
         shell.pane_cap()
 
 
+def write_config(layout: paths.Layout, text: str) -> None:
+    """`text` before what `layout`'s config file holds: a key the reader refuses, which
+    `config.set_value` would never write."""
+    file = layout.config_file()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text + (file.read_text() if file.exists() else ""))
+
+
+def test_a_bad_key_the_pane_doesnt_read_leaves_its_figures_read():
+    figures(4608, 2560)
+    write_config(paths.Layout(places.MODULE), 'max_slots = "many"\n')
+    assert shell.pane_cap() == proc.Cap(4608, 2560, group="sessions", kind="job",
+                                        name="pane", waiter=False)
+
+
+def test_a_bad_core_key_the_pane_doesnt_read_leaves_required_read():
+    write_config(paths.core(), "[memory_cap]\nrequired = true\nstatic_max_mib = -1\n"
+                               "tests_max_mib = 'x'\n")
+    assert shell.pane_argv(["claude"], {}, above=lambda: "/app.slice") == ["claude"]
+    with pytest.raises(PaneCapError, match="memory_cap.required"):
+        shell.pane_argv(["claude"], {}, above=lambda: None)
+
+
+def test_a_bad_pane_figure_or_required_key_is_still_refused():
+    write_config(paths.Layout(places.MODULE), "[memory]\npane_swap_mib = 'lots'\n")
+    with pytest.raises(PaneCapError, match="pane_swap_mib"):
+        shell.pane_cap()
+    paths.Layout(places.MODULE).config_file().unlink()
+    write_config(paths.core(), "[memory_cap]\nrequired = 'yes'\n")
+    with pytest.raises(PaneCapError, match="the core's memory cap settings can't be "
+                                           "read: .*memory_cap.required"):
+        shell.pane_argv(["claude"], {}, above=never)
+
+
 # -- the argv under each backend -------------------------------------------------------
 
 def test_a_scope_plan_gives_systemd_runs_argv_by_its_path(plans, systemd_run):
@@ -275,6 +309,13 @@ def test_the_shell_runs_the_users_shell_as_a_login_shell_with_the_figures_at_0(e
     assert execs == [["/bin/zsh", "-l"]]
 
 
+def test_a_bad_key_the_pane_doesnt_read_still_starts_the_shell(execs):
+    write_config(paths.Layout(places.MODULE), 'max_slots = "many"\n')
+    write_config(paths.core(), "[memory_cap]\nstatic_max_mib = -1\n")
+    assert shell.main([]) == 127
+    assert execs == [["/bin/zsh", "-l"]]
+
+
 def test_the_shell_runs_the_users_default_command_through_their_shell(execs,
                                                                       monkeypatch):
     monkeypatch.setattr(shell, "user_command", lambda read_env, pane_env: "exec fish -i")
@@ -331,6 +372,51 @@ def test_the_users_command_is_read_from_the_server_and_never_slots_own(server):
     tmux.call("set-option", "-g", shell.USER_COMMAND, "exec /env/bin/moxi-slots-shell HOME=/h")
     assert shell.user_command(os.environ, pane_env) == ""
     assert shell.user_command(os.environ, {}) == ""
+
+
+def test_the_users_command_is_read_past_a_bad_key_it_doesnt_need(server):
+    tmux.call("set-option", "-g", shell.USER_COMMAND, "exec fish -i")
+    write_config(paths.Layout(places.MODULE), 'max_slots = "many"\n')
+    assert shell.user_command(os.environ, {"TMUX": f"{server.socket},1,0"}) == (
+        "exec fish -i")
+
+
+# -- create waits for its home panes ---------------------------------------------------
+
+def home_pane(command: str, *, session: str = "slot-1", dead: bool = False) -> panes.Pane:
+    return panes.Pane(session=session, session_id="$1", attached=0, window_id="@1",
+                      window_index=0, home=True, run=False, pane_id="%1", pane_index=0,
+                      dead=dead, dead_status=None, pid=100, shell="/bin/zsh",
+                      command=command)
+
+
+@pytest.mark.parametrize(("command", "starting"), [
+    ("python3.12", True), ("Python", True), ("-Python", True), ("systemd-run", True),
+    ("zsh", False), ("sleep", False)])
+def test_a_home_pane_is_starting_while_python_or_systemd_run_holds_it_in_any_case(
+        command, starting):
+    assert slots._starting(home_pane(command)) is starting
+    assert slots._starting(home_pane(command, dead=True)) is False
+
+
+def test_await_shells_returns_once_each_home_pane_is_past_its_start(monkeypatch):
+    reads = iter([
+        [home_pane("Python"), home_pane("python3", session="slot-2")],
+        [home_pane("systemd-run"), home_pane("zsh", session="slot-2")],
+        [home_pane("zsh"), home_pane("Python", session="slot-3")]])
+    seen = []
+    monkeypatch.setattr(panes, "read", lambda: seen.append(1) or next(reads))
+    monkeypatch.setattr(slots.time, "sleep", lambda s: None)
+    slots.await_shells([1, 2], wait=60.0)
+    assert len(seen) == 3
+
+
+def test_await_shells_gives_up_at_its_wait(monkeypatch):
+    seen = []
+    monkeypatch.setattr(panes, "read", lambda: seen.append(1) or [home_pane("Python")])
+    monkeypatch.setattr(slots.time, "sleep", lambda s: None)
+    slots.await_shells([1], wait=0.0)
+    assert len(seen) == 1
 
 
 def test_a_new_slots_home_pane_runs_the_default_command_its_users_config_set(tmux_path,

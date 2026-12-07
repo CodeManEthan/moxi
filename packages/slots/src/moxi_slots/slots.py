@@ -133,8 +133,9 @@ SHELL_WAIT = 2.0
 
 def _starting(pane: panes.Pane) -> bool:
     """Whether a live pane's foreground program is still one of its start's steps
-    (Python running `moxi-slots-shell` or the binder, or `systemd-run`)."""
-    name = pane.command.lstrip("-")
+    (Python running `moxi-slots-shell` or the binder, or `systemd-run`), in any case:
+    on macOS a framework build's Python reads `Python`."""
+    name = pane.command.lstrip("-").lower()
     return not pane.dead and (name == "systemd-run" or name.startswith("python"))
 
 
