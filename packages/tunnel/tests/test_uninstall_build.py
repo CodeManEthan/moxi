@@ -33,6 +33,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from moxi_dev.testing import need_symlinks
 
 from fake_tailscale import HOST, FakeTailscale
 
@@ -114,6 +115,7 @@ class Box:
         (self.fakebin / "systemctl").chmod(0o755)
         uvbin = base / "uvbin"
         uvbin.mkdir()
+        need_symlinks()
         (uvbin / "uv").symlink_to(UV)
         self.env = {
             "HOME": str(self.home),

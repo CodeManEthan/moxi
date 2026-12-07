@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import shlex
 import threading
+import time
 import types
 from pathlib import Path
 
@@ -17,7 +18,8 @@ from moxi_dev.testing import PROC_WAIT_S, wait_for
 from test_check import PY, ROUND, build, folded, ran, repo  # noqa: F401 -- fixtures
 from test_lane_send import Lane
 
-from moxi_rounds import board, builds, check_line, checking, serving, showing, write
+from moxi_rounds import (board, builds, check_line, checking, places, sending, serving,
+                         showing, write)
 from moxi_rounds import settings as own
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, Refused
@@ -41,6 +43,10 @@ sys.exit(int(os.environ.get("CHECK_EXIT", "0")))
 
 UNREACHABLE = [PY, "-c", "import sys; sys.stderr.write('no route to host\\n'); "
                "sys.exit(255)"]
+#: The same, ending only after a check's line poll has passed, as an ssh on a loaded
+#: machine may.
+SLOW_UNREACHABLE = [PY, "-c", "import sys, time; sys.stderr.write('no route to host\\n'); "
+                    "sys.stderr.flush(); time.sleep(1.0); sys.exit(255)"]
 
 
 class Lanes:
@@ -74,7 +80,8 @@ class Lanes:
             f"{check} }}\n{project}\n{lane_table}")
 
     def out(self, event: dict) -> dict:
-        return json.loads(Path(event["output"]).read_text().strip().splitlines()[-1])
+        return json.loads(Path(places.expand_home(event["output"])).read_text()
+                          .strip().splitlines()[-1])
 
 
 @pytest.fixture
@@ -82,8 +89,64 @@ def lanes(write_config, tmp_path, fenced):
     return Lanes(write_config, tmp_path)
 
 
+#: The line a check says once it waits in line here, and the one a lane relays once the
+#: check waits in that lane's line.
+WAITING_HERE = "waiting for the machine's check lock"
+WAITING_THERE = "lane far: waiting for the machine's check lock"
+
+
+def free_when(held, waiting: str, said: list[str] | None = None):
+    """A `say` for `checking.check` that keeps each line in `said` and lets `held`'s
+    lock go once a line starting with `waiting` comes: the lock is freed at the step the
+    row waits for, however long the steps before it take."""
+    said = [] if said is None else said
+
+    def say(line: str) -> None:
+        said.append(line)
+        if line.startswith(waiting) and not held.stdin.closed:
+            held.stdin.close()
+    return say
+
+
+@pytest.fixture(params=[0.0, 3.0], ids=["lane-step-now", "lane-step-slow"])
+def lane_step_s(request, monkeypatch):
+    """How long a send to a lane takes before it starts: a slow step stands in for a
+    lane that is slow to start, as one on Windows is."""
+    if request.param:
+        real = sending.send
+
+        def slow(*args, **kwargs):
+            time.sleep(request.param)
+            return real(*args, **kwargs)
+        monkeypatch.setattr(sending, "send", slow)
+    return request.param
+
+
 def free_later(held, after_s: float = 2.0) -> None:
     threading.Timer(after_s, held.stdin.close).start()
+
+
+def free_once_tried(held, said: list[str], lane: str = "far",
+                    after_s: float = PROC_WAIT_S):
+    """A `say` for `checking.check` that keeps each line in `said` and lets `held`'s
+    lock go once the lane `lane` has been tried (its first `lane <lane>:` line, whatever
+    its words), or after `after_s` at the latest: a lane slow to answer is still tried
+    before the place here frees, and a line in other words fails the row rather than
+    hanging it."""
+    def free() -> None:
+        if not held.stdin.closed:
+            held.stdin.close()
+
+    timer = threading.Timer(after_s, free)
+    timer.daemon = True
+    timer.start()
+
+    def say(line: str) -> None:
+        said.append(line)
+        if line.startswith(f"lane {lane}:"):
+            timer.cancel()
+            free()
+    return say
 
 
 def release_after_line(held, said: list[str], marker: str):
@@ -129,7 +192,8 @@ def test_with_this_machine_busy_the_check_goes_to_a_free_lane(build, lanes, hold
     assert (event["workers"], event["argv"][-1]) == (2, "2")
     # The record holds the lane's words filled with this machine's root and the lane's
     # workers; the far side ran them with its own tree's.
-    assert event["argv"] == [*lanes.words, "lane", str(repo.root), tree.rev(), "2"]
+    assert event["argv"] == [*[places.contract_home(word) for word in lanes.words],
+                             "lane", str(repo.root), tree.rev(), "2"]
     found = lanes.out(event)
     assert found["words"][:2] == ["lane", found["cwd"]]
     assert Path(found["cwd"]).parent == lanes.lane.trees
@@ -149,7 +213,8 @@ def test_a_run_sent_to_a_lane_holds_no_place_here(build, lanes):
     assert check_line.holder(checking.lock_file()) is None
 
 
-def test_a_busy_lane_is_passed_over_and_the_check_waits_here(build, lanes, holder):
+def test_a_busy_lane_is_passed_over_and_the_check_waits_here(build, lanes, holder,
+                                                             lane_step_s):
     path, _tree, _made = build
     lanes.configure()
     held = holder(checking.lock_file())
@@ -165,18 +230,20 @@ def test_a_busy_lane_is_passed_over_and_the_check_waits_here(build, lanes, holde
     assert any(line.startswith("waiting for the machine's check lock") for line in said)
 
 
-def test_a_lane_that_can_t_be_reached_is_passed_over_with_a_line(build, lanes, holder):
+@pytest.mark.parametrize("ssh", [UNREACHABLE, SLOW_UNREACHABLE], ids=["quick", "slow"])
+def test_a_lane_that_can_t_be_reached_is_passed_over_with_a_line(build, lanes, holder,
+                                                                 ssh):
     path, _tree, _made = build
-    lanes.configure(ssh=UNREACHABLE)
+    lanes.configure(ssh=ssh)
     held = holder(checking.lock_file())
     said: list[str] = []
-    say = release_after_line(held, said, "ssh could not reach far-test")
+    say = free_once_tried(held, said)
 
     done = checking.check(ROUND, "B1", by="coder", say=say)
 
     assert done.passed and done.lane is None
     assert any("ssh could not reach far-test" in line and "no route to host" in line
-               for line in said)
+               for line in said), said
 
 
 def test_with_no_wait_and_nothing_free_the_check_is_refused_with_nothing_sent(
@@ -219,26 +286,25 @@ def test_urgent_keeps_the_check_here_and_asks_no_lane(build, lanes, holder):
     path, _tree, _made = build
     lanes.configure()
     held = holder(checking.lock_file())
-    free_later(held)
 
-    done = checking.check(ROUND, "B1", by="coder", urgent=True)
+    done = checking.check(ROUND, "B1", by="coder", urgent=True,
+                          say=free_when(held, WAITING_HERE))
 
     assert done.passed and done.lane is None and ran(path)[0]["check_lock"] == 1
     assert lanes.lane.relayed() == []
 
 
-def test_lane_sends_the_check_there_waiting_in_its_line(build, lanes, holder):
+def test_lane_sends_the_check_there_waiting_in_its_line(build, lanes, holder,
+                                                        lane_step_s):
     path, _tree, _made = build
     lanes.configure()
     far = holder(lanes.lane.lock)
     said: list[str] = []
-    say = release_after_line(far, said, "lane far: waiting for the machine's check lock")
-
-    done = checking.check(ROUND, "B1", by="coder", lane="far", say=say)
+    done = checking.check(ROUND, "B1", by="coder", lane="far",
+                          say=free_when(far, WAITING_THERE, said))
 
     assert done.passed and ran(path)[0]["lane"] == "far"
-    assert any(line.startswith("lane far: waiting for the machine's check lock")
-               for line in said)
+    assert any(line.startswith(WAITING_THERE) for line in said)
 
 
 def test_lane_with_no_wait_is_refused_while_that_lane_is_busy(build, lanes, holder):
@@ -415,7 +481,8 @@ def test_a_queue_project_s_scoped_check_goes_with_its_base_filled(build, lanes, 
 
     event = ran(path)[0]
     assert done.passed and event["lane"] == "far"
-    assert event["argv"] == [*lanes.words, "scoped", repo.rev("main")]
+    assert event["argv"] == [*[places.contract_home(word) for word in lanes.words],
+                             "scoped", repo.rev("main")]
     assert lanes.out(event)["words"] == ["scoped", repo.rev("main")]
 
 

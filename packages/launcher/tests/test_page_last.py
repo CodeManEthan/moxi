@@ -19,11 +19,13 @@ import pytest
 from moxi import modules
 from test_page import get, post, write_presets
 
+import launcher_starts as starts
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
 from moxi_launcher import (api, catalog, first, job, page, pagehandlers, presets, slots, store,
                            targets)
 from moxi_launcher.api import ReplayRequest
+from moxi_dev.testing import toml_string
 
 BRIEF = "Read the design and start the build."
 #: The first turn the seat `scout` gives.
@@ -70,8 +72,8 @@ def harness(tmp_path, monkeypatch) -> Harness:
 
 @pytest.fixture(autouse=True)
 def no_exec(monkeypatch):
-    """exec stood in for, so a terminal launch returns and its row stays."""
-    monkeypatch.setattr(targets, "_execve", lambda command, argv, env: None)
+    """The terminal's start stood in for, so a terminal launch returns and its row stays."""
+    starts.stand_in(monkeypatch, starts.ignored)
     here = os.getcwd()
     yield
     os.chdir(here)
@@ -130,13 +132,13 @@ brief = "{SCOUT_BRIEF}"
 
 [seat.pilot]
 harness = "claude"
-brief_file = "{brief_file}"
+brief_file = {toml_string(brief_file)}
 
 [project.proj-a]
 project = "proj-a"
 model = "opus"
 effort = "medium"
-add_dir = ["{added}"]
+add_dir = [{toml_string(added)}]
 """)
     return SimpleNamespace(root=roots["proj-a"], other=roots["proj-b"], work=work,
                            added=added, brief_file=brief_file, elsewhere=tmp_path,

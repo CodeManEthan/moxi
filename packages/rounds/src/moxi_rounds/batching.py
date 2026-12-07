@@ -201,11 +201,26 @@ run read is recorded `green` or `red` with the landings it covers, which with sp
 reads can be several; the owner of a spell is the lead of the earliest covered landing
 with a lead, a likely owner, told every covered landing and its lead.
 
-**Several batches** may run as a stack, up to the project's `batches_at_once`, or as
-source groups from an ended batch. A pass advances each oldest first, and a batch lands
-only when no older one still runs. A waiting member is stacked eagerly when the newest
-batch has been pushed and has no red, cancelled or absent reading. Source groups do not
-count against the cap and run alone: nothing stacks while one runs or remains unbuilt.
+**Several batches** may run as a stack, up to the project's `batches_at_once`, as
+source groups from an ended batch, or as one batch beside a hunt. A pass advances them
+in the landing order (`queue_file.Trees.order`), and a batch lands only when no batch
+ahead of it in that order still runs. With no beside batch that order is oldest first.
+A waiting member is stacked eagerly when the newest batch has been pushed and has no
+red, cancelled or absent reading. Source groups do not count against the cap and run
+alone: nothing stacks while one runs or remains unbuilt.
+
+**Beside a hunt** (`build_beside`). A tree of batches that holds one ended `halved`
+and still has one running is a hunt (`queue_file.Trees`). In a pass
+that built no source group, when exactly one hunt runs, every running batch belongs to
+it, and `take` gives members, those members are built as one ordinary batch on the
+target's head, recorded `beside`. It does not count against `batches_at_once`, and no
+second one starts while it, or any batch of its tree, runs without a halving, nor while
+two hunts run. A group the pause keeps back does not stop it, so a paused queue still
+lands an urgent member beside a hunt. Every tree whose root is not a beside batch comes
+first in the landing order, then each beside tree by its root's number: a hunt's
+batches never wait on a beside tree, and a beside batch lands only when no batch of an
+older tree runs, carried onto what landed meanwhile or rebuilt when it can't be.
+A hold released into a hunt is built as that hunt's own group, with no cap.
 A source group whose target moved, or that lost a member at the re-read, ends naming
 its remaining members as one group, which the next pass rebuilds on the target's head.
 Role-less halves of an old split keep that regroup rule. A `half`, `each-alone` or
@@ -287,7 +302,7 @@ PAUSED_WHY = "paused"
 RED_WHY = "red"
 SPLIT_WHY = "split"
 DIAGNOSING_WHY = "diagnosing"
-HALVED_WHY = "halved"
+HALVED_WHY = queue_file.HALVED
 CONFIRM_WHY = "confirm"
 HELD_WHY = "held"
 #: Roles of source groups created by the red path. `each-alone` is read only: the red
@@ -513,9 +528,10 @@ class _Pass:
         return escalated
 
     def batches(self, queue: queue_file.Queue) -> None:
-        """Advance each running batch, cascade a batch whose lower batch did not land,
-        build each waiting group, and stack or take waiting members."""
-        running = queue.running_batches()
+        """Advance each running batch in the landing order, cascade a batch whose lower
+        batch did not land, build each waiting group, and build a beside batch, stack or
+        take waiting members."""
+        running = queue.trees().landing_order()
         for batch in running:
             now = queue_file.read(self.repo, self.env)
             found = now.batch(batch.id)
@@ -538,6 +554,8 @@ class _Pass:
         now = queue_file.read(self.repo, self.env)
         still_running = now.running_batches()
         if still_running:
+            if self.build_beside(now):
+                return
             if not groups:
                 self.stack(now, still_running)
             return
@@ -546,6 +564,19 @@ class _Pass:
         members = take(now)
         if members:
             self.build(now, members)
+
+    def build_beside(self, queue: queue_file.Queue) -> bool:
+        """Build one batch beside a hunt, on the target's head, when exactly one hunt
+        runs, every running batch belongs to it, and `take` gives members; whether one
+        was built. The caller has built no source group this pass, so every group still
+        unbuilt is one the pause keeps back."""
+        if not queue.trees().beside_open():
+            return False
+        members = take(queue)
+        if not members:
+            return False
+        self.build(queue, members, beside=True)
+        return True
 
     def holds(self) -> None:
         """Apply member and later-comparison exits to every presence hold."""
@@ -674,9 +705,11 @@ class _Pass:
     def build(self, queue: queue_file.Queue, members: list[queue_file.Member], *,
               source: tuple[str, int] | None = None, base: str | None = None,
               target: str | None = None, on: str | None = None,
-              role: str | None = None, group_id: str | None = None) -> None:
+              role: str | None = None, group_id: str | None = None,
+              beside: bool = False) -> None:
         """Build a batch of `members` on the target's head, or on `base` when stacked
-        on batch `on`; `source` names an ended batch's group."""
+        on batch `on`; `source` names an ended batch's group, and `beside` marks a batch
+        built beside a hunt."""
         git = QueueGit(self.root)
         wanted_target = target
         ready: list[tuple[queue_file.Member, builds.Build]] = []
@@ -753,7 +786,8 @@ class _Pass:
             **({} if group_id is None else {"group_id": group_id}),
             **({} if role not in (CONFIRMATION, EACH_ALONE, HALF, REST, SUSPECT)
                 else {"comparison": main}),
-            **({} if on is None else {"on": on})}, self.env)
+            **({} if on is None else {"on": on}),
+            **({"beside": True} if beside else {})}, self.env)
         for member, _build in merged:
             paths = rebuilt.get(member.line)
             self.mirror(member.name, member.stage, queue_log.BATCHED,
@@ -1053,9 +1087,11 @@ class _Pass:
         return self.clock() < due
 
     def behind(self, batch: queue_file.Batch) -> bool:
-        """Whether an older batch still runs, so this one may not land yet."""
-        return any(one.n < batch.n
-                   for one in queue_file.read(self.repo, self.env).running_batches())
+        """Whether a batch ahead of this one in the landing order still runs, so this one
+        may not land yet: with no beside batch in the file, an older batch."""
+        trees = queue_file.read(self.repo, self.env).trees()
+        place = trees.order(batch)
+        return any(trees.order(one) < place for one in trees.running)
 
     def target_of(self, batch: queue_file.Batch) -> str | None:
         for name, stage, _tip in batch.members:

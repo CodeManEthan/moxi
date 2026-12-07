@@ -5,9 +5,10 @@ be, with the right mode and size. These look at what rounds needs and keeps:
 
 - git: `fail` when there is no git on PATH, when it won't say its version, or when it
   is older than `GIT_FLOOR`; `warn` when it is older than `trial.GIT_NEEDED` while a
-  project sets `drift_merge = "on_conflict"`, naming each such project: the trial merge
-  that setting reads is never read there, so each re-check owed for drift merges the
-  target as before.
+  queue project sets `drift_merge = "on_conflict"` or lists bookkeeping files, naming
+  each such project: the trial merge the drift gate reads there is never read, so each
+  re-check owed for drift merges the target as before, and so does each meeting of
+  bookkeeping files.
 - rounds folders: `warn` for each project whose rounds folder can't be worked out, with
   the setting or the command that gives it one. A project nobody opens a round in is
   no fault, so this is not a failure; every verb that names such a project refuses.
@@ -71,6 +72,9 @@ be, with the right mode and size. These look at what rounds needs and keeps:
   the last lines it wrote to stderr), the session not carrying binary stdin or its end,
   no git there, a preflight line. It never fails: a lane that is down costs only its
   own checks.
+- bookkeeping: `warn` for each project that still sets the legacy `drift_ignore`, which
+  is read as more globs of its `bookkeeping.paths` (`bookkeeping.legacy_notes`), with
+  the fix, moving its globs there; no row where none does.
 - private files: for each project whose `private_files` lists any, `warn` naming each
   entry that is missing at the project's root, is not a file, is tracked at the root's
   `HEAD`, or that git at the root does not read as ignored, each with its fix, as
@@ -133,6 +137,7 @@ def rows() -> Iterator[Row]:
     yield from _locks()
     yield _check_lock()
     yield from _lanes()
+    yield from _legacy()
     yield from _private_files()
     yield from _leftovers()
 
@@ -642,6 +647,27 @@ def _far_words(far: str, found: dict) -> str:
             f"{lock.get('waiting', 0)} waiting")
 
 
+# -- the legacy drift_ignore ----------------------------------------------------------------
+
+def _legacy() -> Iterator[Row]:
+    from . import bookkeeping
+    from . import settings as own
+
+    try:
+        settings = own.load()
+    except config.ConfigError:
+        return
+    for repo in sorted(settings["projects"]):
+        globs = bookkeeping.legacy(settings, repo)
+        if globs:
+            yield Row(MODULE, f"bookkeeping {repo}", "warn",
+                      f"[projects.{repo}] sets {bookkeeping.LEGACY_KEY} "
+                      f"({', '.join(globs)}), which is read as more globs of "
+                      f"{bookkeeping.KEY}.paths",
+                      f"move its globs to {bookkeeping.KEY}.paths and remove "
+                      f"{bookkeeping.LEGACY_KEY}")
+
+
 # -- private files -------------------------------------------------------------------------
 
 def _private_files() -> Iterator[Row]:
@@ -757,26 +783,35 @@ def _git() -> Row:
     trial_projects = _trial_projects()
     if trial_projects and version[:2] < trial.GIT_NEEDED:
         return Row(MODULE, "git", "warn",
-                   f"{said}, which is older than {trial.needed()}: drift_merge = "
-                   f"\"on_conflict\" in {', '.join(trial_projects)} needs that git for "
-                   "its trial merge, and with none read each drift re-check merges the "
-                   "target as before",
+                   f"{said}, which is older than {trial.needed()}: the drift gate of "
+                   f"{', '.join(trial_projects)} needs that git for its trial merge, and "
+                   "with none read each drift re-check, and each meeting of bookkeeping "
+                   "files, merges the target as before",
                    f"install git {trial.needed()} or later, and put it first on PATH")
     return Row(MODULE, "git", "ok", f"{said}, which is {_floor()} or later")
 
 
 def _trial_projects() -> list[str]:
-    """The projects whose `drift_merge` is `"on_conflict"`, sorted; none where the
-    settings can't be read (their own row says why)."""
+    """The projects whose drift gate reads a trial merge, sorted: those whose
+    `drift_merge` is `"on_conflict"`, and the queue projects that list bookkeeping files;
+    none where the settings can't be read (their own row says why)."""
+    from . import bookkeeping
     from . import settings as own
 
     try:
         settings = own.load()
     except config.ConfigError:
         return []
+
+    def reads_trial(repo: str, table: dict) -> bool:
+        if table.get("drift_merge") == own.DRIFT_MERGE_ON_CONFLICT:
+            return True
+        listed = bookkeeping.table(settings, repo)
+        return (own.build_setting(settings, repo, "land") == own.LAND_QUEUE
+                and bool(listed["paths"] or listed["version_only"]))
+
     return sorted(repo for repo, table in settings["projects"].items()
-                  if isinstance(table, dict)
-                  and table.get("drift_merge") == own.DRIFT_MERGE_ON_CONFLICT)
+                  if isinstance(table, dict) and reads_trial(repo, table))
 
 
 # -- the rounds folders ----------------------------------------------------------------------

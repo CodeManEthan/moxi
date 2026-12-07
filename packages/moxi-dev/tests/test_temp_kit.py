@@ -195,7 +195,7 @@ def top_level_run(pytester: pytest.Pytester, machine: FakeMachine,
 
 #: Tests the child runs: one passes and one fails, each writing in its tmp_path; then
 #: the third looks at what is left of them while the run still goes, and at the short
-#: process dir its own short directory sits in.
+#: process dir its own short directory sits in, inside the run's short directory.
 CHILD_TESTS = '''
 import os, re
 from pathlib import Path
@@ -215,7 +215,7 @@ def test_c_looks(tmp_path, fence):
     failed = list(Path(parent.parent).rglob("test_b_fails0"))
     if in_memory:
         assert not passed and failed
-    process_dir = Path(fence.short).parent
+    process_dir = Path(fence.short).parent.parent
     assert re.fullmatch(r"mx-[a-z0-9_]{6}", process_dir.name), process_dir
     assert (process_dir.parent / (process_dir.name + ".mx-owner")).is_file()
     print("PROCESS_DIR", process_dir)
@@ -241,8 +241,6 @@ from moxi_dev import temp as moxi_temp
 PRIMARY = PRIMARY_NAME
 EXPECT_MOVE = EXPECTED_MOVE
 NAMES = ("TMPDIR", "TEMP", "TMP")
-START_ENV = {name: os.environ.get(name) for name in NAMES}
-START_TEMPFILE = tempfile.gettempdir()
 
 def snapshot():
     code = ("import json, os; names = ('TMPDIR', 'TEMP', 'TMP'); "
@@ -260,17 +258,22 @@ def fresh_system_temp():
         tempfile.tempdir = saved
 
 @pytest.fixture(scope="session")
-def ui_browser():
+def run_start():
+    return {"env": {name: os.environ.get(name) for name in NAMES},
+            "tempfile": tempfile.gettempdir()}
+
+@pytest.fixture(scope="session")
+def ui_browser(run_start):
     seen = snapshot()
     Path(seen[PRIMARY], "browser-left").write_text("left")
     yield seen
 
 @pytest.fixture(scope="session")
-def another_fixture(ui_browser):
+def another_fixture(ui_browser, run_start):
     return {"child": snapshot(), "process": {name: os.environ.get(name) for name in NAMES},
             "system_temp": fresh_system_temp(), "tempfile": tempfile.gettempdir()}
 
-def test_only_the_browser_fixture_moves(ui_browser, another_fixture, fence):
+def test_only_the_browser_fixture_moves(ui_browser, another_fixture, run_start, fence):
     browser_dir = Path(ui_browser[PRIMARY])
     print("BROWSER_DIR", browser_dir)
     if EXPECT_MOVE:
@@ -278,11 +281,11 @@ def test_only_the_browser_fixture_moves(ui_browser, another_fixture, fence):
         assert another_fixture["tempfile"] != str(browser_dir)
     else:
         assert another_fixture["tempfile"] == str(browser_dir)
-    assert another_fixture["child"] == START_ENV
-    assert another_fixture["process"] == START_ENV
+    assert another_fixture["child"] == run_start["env"]
+    assert another_fixture["process"] == run_start["env"]
     assert snapshot() == {name: os.environ.get(name) for name in NAMES}
-    assert another_fixture["tempfile"] == START_TEMPFILE
-    assert another_fixture["system_temp"] == START_TEMPFILE
+    assert another_fixture["tempfile"] == run_start["tempfile"]
+    assert another_fixture["system_temp"] == run_start["tempfile"]
 '''
 
 
@@ -337,6 +340,7 @@ def test_a_marked_work_temp_keeps_the_browser_inside_it(pytester, machine, top_l
     if os.name == "nt":
         monkeypatch.setenv("TMP", str(given))
         monkeypatch.setenv("TMPDIR", str(given))
+    assert os.environ.get(primary) == str(given)
     _browser_fixture_tests(pytester, moved=False)
 
     result = top_level_run(setting="ram")
@@ -565,9 +569,11 @@ def test_a_real_browsers_killed_driver_leaves_temp_only_in_the_owned_place(
     else:
         browser_root = machine.disk
     monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", BROWSERS)
-    monkeypatch.setenv(primary, str(browser_root if marked else machine.system))
+    given = browser_root if marked else machine.system
+    monkeypatch.setenv(primary, str(given))
     if os.name == "nt":
-        monkeypatch.setenv("TMP", str(browser_root if marked else machine.system))
+        monkeypatch.setenv("TMP", str(given))
+        monkeypatch.setenv("TMPDIR", str(given))
     monkeypatch.setenv("BROWSER_ROOT", str(browser_root))
     pytester.makeconftest(machine.conftest() + BROWSER_PATH_HOOK)
     pytester.makepyfile(test_browser=REAL_BROWSER_TEST)
@@ -685,8 +691,12 @@ def ui_browser():
     return os.environ.get(PRIMARY)
 
 def test_short_dirs_go_in_the_outer_tests(fence, ui_browser):
-    assert ui_browser == OUTER_TEMP
-    assert os.path.samefile(Path(fence.short).parent, Path(OUTER))
+    # An in-process run uses the outer test's short directory. A subprocess adds its
+    # own run directory beneath it. Compare filesystem identity for resolved aliases.
+    browser_dir = Path(ui_browser)
+    assert os.path.samefile(browser_dir if DEPTH == 0 else browser_dir.parent,
+                            Path(OUTER_TEMP))
+    assert os.path.samefile(Path(fence.short).parents[DEPTH], Path(OUTER))
     with testing.short_dir() as where:
         assert os.path.samefile(where.parent, Path(fence.short))
 '''
@@ -702,7 +712,9 @@ def test_a_nested_run_chooses_records_and_sweeps_nothing(pytester, machine, monk
     primary = "TEMP" if os.name == "nt" else "TMPDIR"
     body = NESTED_TESTS.replace("PRIMARY_NAME", repr(primary))
     body = body.replace("OUTER_TEMP", repr(os.environ.get(primary)))
-    pytester.makepyfile(test_nested=body.replace("OUTER", repr(str(fence.short))))
+    body = body.replace("OUTER", repr(str(fence.short)))
+    pytester.makepyfile(test_nested=body.replace(
+        "DEPTH", "0" if how == "in_process" else "1"))
     monkeypatch.setenv(TEMP_ENV, "ram")
     run = pytester.runpytest if how == "in_process" else pytester.runpytest_subprocess
     result = run("-p", "no:cacheprovider")
@@ -724,7 +736,7 @@ def test_shows_its_dirs(tmp_path, fence):
     parent = tmp_path.parent
     base = parent.parent if parent.name.startswith("popen-gw") else parent
     print("BASETEMP", base, flush=True)
-    print("PROCESS_DIR", Path(fence.short).parent, flush=True)
+    print("PROCESS_DIR", Path(fence.short).parent.parent, flush=True)
     if os.environ.get("LIVE_HANG"):
         time.sleep(600)
 '''

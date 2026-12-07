@@ -188,5 +188,11 @@ def test_the_command_form_quotes_every_word_and_names_no_address():
 
 @pytest.mark.parametrize("char", sorted(codex_hooks.UNSAFE_CHARS) + ["\n"])
 def test_the_command_form_refuses_a_word_no_shell_reads_alike(char):
+    ping = f"/opt/a{char}b/ping"
+    if char == "\\" and sys.platform == "win32":
+        # On Windows a backslash in the ping's path is a separator, written as /.
+        assert codex_hooks.hook_command(ping, codex_hooks.EVENTS[0], "h", 1).startswith(
+            '"/opt/a/b/ping" ')
+        return
     with pytest.raises(codex_hooks.CommandFormError):
-        codex_hooks.hook_command(f"/opt/a{char}b/ping", codex_hooks.EVENTS[0], "h", 1)
+        codex_hooks.hook_command(ping, codex_hooks.EVENTS[0], "h", 1)

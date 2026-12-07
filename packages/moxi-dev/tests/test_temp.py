@@ -21,7 +21,7 @@ import pytest
 
 from moxi_dev import temp
 from moxi_dev.temp import DISK, FENCED_ENV, RAM, TEMP_ENV, TEMPROOT_ENV, Places
-from moxi_dev.testing import wait_for
+from moxi_dev.testing import need_symlinks, wait_for
 
 POSIX = os.name == "posix"
 MIB = 1024 * 1024
@@ -776,6 +776,7 @@ def test_the_sweep_never_removes_what_is_not_provably_the_kits(machine, tmp_path
     temp.record_of(a_file).write_text('{"kit": "moxi-dev"}')
     kept.append(a_file)
     if POSIX:
+        need_symlinks()
         target = tmp_path / "target"
         target.mkdir()
         link = machine.disk / "mx-link00"

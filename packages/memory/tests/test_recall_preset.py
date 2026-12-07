@@ -2,6 +2,7 @@
 
 import json
 import re
+import sys
 import tomllib
 from importlib import resources
 from pathlib import Path
@@ -14,6 +15,8 @@ from moxi_memory import index, recall_brief, references
 
 children = pytest.importorskip("moxi_launcher.children")
 check_child, shipped = children.check_child, children.shipped
+INDEX = pytest.mark.skipif(sys.platform == "win32",
+                           reason="memory's index uses fcntl and runs on POSIX only")
 
 
 def test_the_pattern_finds_a_bracketed_session_id():
@@ -33,6 +36,7 @@ def test_an_index_with_no_generation_holds_no_session():
     assert references.SESSION.resolve("", "/work") is False
 
 
+@INDEX
 def test_the_index_holds_a_main_session_a_subagent_a_tail_and_a_source():
     with index.writer() as writer:
         conn = writer.connect()
@@ -78,6 +82,7 @@ def test_the_brief_example_is_not_itself_a_reference():
     assert "[session <id>]" in text
 
 
+@INDEX
 def test_the_briefs_report_form_matches_turns_public_contract(tmp_path):
     notes = tmp_path / "notes"
     notes.mkdir()

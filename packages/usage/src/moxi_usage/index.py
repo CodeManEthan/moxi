@@ -738,7 +738,7 @@ def _file_lane(run: _Pass, lane: Lane, listing: Any) -> None:
                 and not run.rebuild):
             change = {name: value for name, value in (
                 ("rank", lane.rank), ("excluded", excluded), ("held", None),
-                ("dev", entry.dev), ("ino", entry.ino),
+                ("dev", _stored(entry.dev)), ("ino", _stored(entry.ino)),
                 ("source_root", lane.source_root),
                 ("usage_account_id", lane.usage_account_id)) if row[name] != value}
             if change:
@@ -796,15 +796,24 @@ def _reusable(lane: Lane, row: dict, entry: Any, excluded: str | None,
                              or row["loads_read"] < loads_version):
         return False
     names = ("size", "mtime_ns") if lane.archive else ("dev", "ino", "size", "mtime_ns")
-    return all(row[name] == getattr(entry, name) for name in names)
+    return all(row[name] == _stored(getattr(entry, name)) for name in names)
+
+
+def _stored(value):
+    """A file key as the index's INTEGER column holds it. On Windows a file's `st_ino` is
+    its 64-bit file id, which can pass SQLite's signed range: such a number is kept as the
+    signed number of the same 64 bits. Anything else is itself."""
+    if isinstance(value, int) and value >= 1 << 63:
+        return value - (1 << 64)
+    return value
 
 
 def _entry_fields(lane: Lane, entry: Any) -> dict[str, Any]:
     source = entry.source
     return {"harness": lane.harness, "rank": lane.rank, "kind": _kind(entry),
             "session_id": source.session_id, "agent_id": source.agent_id,
-            "size": entry.size, "mtime_ns": entry.mtime_ns, "dev": entry.dev,
-            "ino": entry.ino, "source_root": lane.source_root,
+            "size": entry.size, "mtime_ns": entry.mtime_ns, "dev": _stored(entry.dev),
+            "ino": _stored(entry.ino), "source_root": lane.source_root,
             "usage_account_id": lane.usage_account_id}
 
 

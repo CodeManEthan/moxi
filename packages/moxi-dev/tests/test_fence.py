@@ -67,7 +67,8 @@ def test_the_env_is_what_the_fence_says(fence, tmp_path):
     expected = set(testing.HARNESS_HOMES) | {"XDG_RUNTIME_DIR", "TMPDIR",
                                               testing.ANCHOR_HOME_ENV,
                                               testing.FENCED_ENV} | {
-        f"MOXI_{m.upper()}_HOME" for m in modules}
+        f"MOXI_{m.upper()}_HOME" for m in modules} | {*testing.CHILD_ENV,
+                                                      testing.BROWSERS_ENV}
     kept = set(testing.KEPT_ENV)
     if testing.WINDOWS:
         expected |= set(testing.WINDOWS_HOMES) | {"HOMEDRIVE", "HOMEPATH", "TEMP", "TMP"}
@@ -83,6 +84,12 @@ def test_the_env_is_what_the_fence_says(fence, tmp_path):
         assert Path(os.environ[key]).is_relative_to(tmp_path)
     assert os.environ["XDG_RUNTIME_DIR"] == str(fence.runtime)
     assert os.environ["TMPDIR"] == str(fence.short) == tempfile.gettempdir()
+    # The run's child keys and browsers folder, carried as the run set them.
+    assert {key: os.environ[key] for key in testing._RUN.carried} == testing._RUN.carried
+    assert os.environ[testing.UV_PYTHON_ENV] == sys.executable
+    assert os.environ[testing.NO_BYTE_CODE_ENV] == "1"
+    # The test's short directory is in the run's.
+    assert fence.short.parent == Path(testing._RUN.short)
     # The mark a run started from this test reads as nested in it.
     assert os.environ[testing.FENCED_ENV] == str(fence.short)
     assert fence.runtime.is_dir()
@@ -357,8 +364,7 @@ def test_a_copied_test_dir_without_a_conftest_is_fenced_or_refused(
     with mock.patch.dict(os.environ, env, clear=True):
         fenced = pytester.runpytest_subprocess("-p", "no:cacheprovider",
                                                "--basetemp", str(pytester.path / "fenced"))
-    fenced.assert_outcomes(passed=1, errors=1)
-    assert "UnfencedTest" in fenced.stdout.str()
+    fenced.assert_outcomes(passed=2)
     assert _tree_bytes(stand_in) == before
 
     without_plugin = {**env, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
@@ -399,13 +405,14 @@ def pytest_configure_node(node):
 def writes_in_a_wider_fixture(request):
     handed = os.environ[paths.REAL_PLACES_ENV]
     assert handed == request.config.workerinput["controller_places"]
-    assert "CLAUDE_CONFIG_DIR" not in os.environ
     assert {str(Path(env["CLAUDE_CONFIG_DIR"]).resolve())!r} in {{
         place["path"] for place in json.loads(handed)}}
-    for target in (Path({str(launcher)!r}), Path({str(claude)!r})):
-        with pytest.raises(paths.UnfencedTest) as caught:
-            files.atomic_write(target, "changed\\n")
-        assert caught.value.path.startswith({str(stand_in)!r})
+    targets = (paths.Layout("launcher").config_file(),
+               Path(os.environ["CLAUDE_CONFIG_DIR"]) / "sentinel")
+    roots = (Path(os.environ["HOME"]), Path(os.environ["MOXI_TEST_FENCED"]))
+    for target in targets:
+        files.atomic_write(target, "changed\\n")
+        assert any(target.resolve().is_relative_to(root.resolve()) for root in roots)
 ''')
     probe = "def test_the_worker_runs(worker_id):\n    assert worker_id != 'master'\n"
     pytester.makepyfile(test_worker_one=probe, test_worker_two=probe)
@@ -502,7 +509,7 @@ def test_on_windows_the_fence_moves_the_user_s_dirs_and_keeps_the_system_s(
         "WINDIR": "C:\\Windows", "COMSPEC": "C:\\Windows\\system32\\cmd.exe",
         "PATHEXT": ".COM;.EXE;.BAT;.CMD", "OS": "Windows_NT",
         "PROCESSOR_ARCHITECTURE": "AMD64", "NUMBER_OF_PROCESSORS": "4", "USERNAME": "ann",
-        "HOME": "D:\\t\\home", "XDG_CONFIG_HOME": "D:\\t\\home\\.config",
+        "PROGRAMDATA": "C:\\ProgramData", "HOME": "D:\\t\\home", "XDG_CONFIG_HOME": "D:\\t\\home\\.config",
         "XDG_DATA_HOME": "D:\\t\\home\\.local\\share",
         "XDG_STATE_HOME": "D:\\t\\home\\.local\\state",
         "XDG_CACHE_HOME": "D:\\t\\home\\.cache", "CLAUDE_CONFIG_DIR": "D:\\t\\home\\.claude",
@@ -608,100 +615,15 @@ def test_terminal_record_writes_the_recorded_names_under_the_tests_anchor(
 
 # --- uv in a child ---------------------------------------------------------------------
 
-def test_uv_finds_its_dirs_as_uv_does():
-    dirs, join = testing._uv_dirs, os.path.join     # joined by this system's separator
-    assert dirs({}, "/h", is_windows=False) == {
-        "UV_CACHE_DIR": join("/h", ".cache", "uv"),
-        "UV_PYTHON_INSTALL_DIR": join("/h", ".local", "share", "uv", "python")}
-    assert dirs({"XDG_CACHE_HOME": "/c", "XDG_DATA_HOME": "/d"}, "/h", is_windows=False) == {
-        "UV_CACHE_DIR": join("/c", "uv"), "UV_PYTHON_INSTALL_DIR": join("/d", "uv", "python")}
-    assert dirs({"UV_CACHE_DIR": "/uc", "UV_PYTHON_INSTALL_DIR": "/up", "XDG_CACHE_HOME": "/c",
-                 "XDG_DATA_HOME": "/d"}, "/h", is_windows=False) == {
-        "UV_CACHE_DIR": "/uc", "UV_PYTHON_INSTALL_DIR": "/up"}
-    # An empty value is unset, as uv reads it.
-    assert dirs({"UV_CACHE_DIR": "", "XDG_DATA_HOME": ""}, "/h", is_windows=False) == \
-        dirs({}, "/h", is_windows=False)
+def test_uv_env_is_the_fenced_env_with_the_child_keys(fence, uv_env):
+    def but_the_phase(env):
+        return {k: v for k, v in env.items() if k != "PYTEST_CURRENT_TEST"}
 
-
-def test_on_windows_uv_finds_its_dirs_as_uv_does(monkeypatch, tmp_path):
-    local, roaming, home = tmp_path / "L", tmp_path / "R", tmp_path / "H"
-    older = tmp_path / "R2"
-    (older / "uv").mkdir(parents=True)
-    (older / "uv" / "data").write_text("")
-    # Made before the platform is patched: the fence judges this test's own writes by it.
-    monkeypatch.setattr(testing, "WINDOWS", True)
-    env = {"LOCALAPPDATA": str(local), "APPDATA": str(roaming)}
-    assert testing._uv_dirs(env, str(home)) == {
-        "UV_CACHE_DIR": str(local / "uv" / "cache"),
-        "UV_PYTHON_INSTALL_DIR": str(roaming / "uv" / "python")}
-    # Without the two folders' variables, the folders under the home.
-    assert testing._uv_dirs({}, str(home)) == {
-        "UV_CACHE_DIR": str(home / "AppData" / "Local" / "uv" / "cache"),
-        "UV_PYTHON_INSTALL_DIR": str(home / "AppData" / "Roaming" / "uv" / "python")}
-    # uv goes on using its older data folder where it is there, even as a file.
-    assert testing._uv_dirs({"APPDATA": str(older)}, str(home))[
-        "UV_PYTHON_INSTALL_DIR"] == str(older / "uv" / "data" / "python")
-    assert testing._uv_dirs({**env, "UV_PYTHON_INSTALL_DIR": "P"}, str(home))[
-        "UV_PYTHON_INSTALL_DIR"] == "P"
-    # Off Windows the same environment gives the XDG places, whatever is in APPDATA.
-    monkeypatch.setattr(testing, "WINDOWS", False)
-    assert testing._uv_dirs(env, str(home)) == {
-        "UV_CACHE_DIR": str(home / ".cache" / "uv"),
-        "UV_PYTHON_INSTALL_DIR": str(home / ".local" / "share" / "uv" / "python")}
-
-
-def test_uv_env_carries_the_real_uv_and_leaves_this_process_fenced(fence, uv_env):
-    real = testing._SESSION["uv"]
-    assert {k: uv_env[k] for k in real} == real
-    assert not Path(real["UV_CACHE_DIR"]).is_relative_to(fence.home)
-    assert not Path(real["UV_PYTHON_INSTALL_DIR"]).is_relative_to(fence.home)
-    assert uv_env["UV_PYTHON_DOWNLOADS"] == "never"
+    assert but_the_phase(uv_env) == but_the_phase(os.environ)
+    assert {key: uv_env[key] for key in testing.CHILD_ENV} == testing._RUN.child
     assert uv_env["HOME"] == str(fence.home)
-    added = {*real, "UV_PYTHON_DOWNLOADS", "PYTEST_CURRENT_TEST"}
-    assert {k: v for k, v in uv_env.items() if k not in added} == \
-        {k: v for k, v in os.environ.items() if k not in added}
-    for key in (*real, "UV_PYTHON_DOWNLOADS"):
-        assert key not in os.environ
-
-
-@pytest.mark.skipif(shutil.which("uv") is None, reason="needs uv")
-def test_uv_reads_the_real_cache_only_through_uv_env(fence, uv_env):
-    def cache_dir(env):
-        return subprocess.run(["uv", "cache", "dir"], env=env, capture_output=True,
-                              text=True, check=True, timeout=60).stdout.strip()
-
-    assert cache_dir(uv_env) == uv_env["UV_CACHE_DIR"]
-    own = ("AppData", "Local", "uv", "cache") if testing.WINDOWS else (".cache", "uv")
-    assert Path(cache_dir(dict(os.environ))) == fence.home.joinpath(*own)
-
-
-UV_PROBE = '''
-import os
-
-CACHE, DATA, DATA_VAR = {cache!r}, {data!r}, {data_var!r}
-
-
-def test_uv_env_is_read_at_the_start(uv_env):
-    assert uv_env["UV_CACHE_DIR"] == CACHE
-    assert uv_env["UV_PYTHON_INSTALL_DIR"] == os.path.join(DATA, "uv", "python")
-    assert "UV_CACHE_DIR" not in os.environ
-    assert os.environ[DATA_VAR] != DATA
-'''
-
-
-def test_uv_env_reads_uv_before_the_fence_empties_the_env(pytester, monkeypatch,
-                                                                    tmp_path):
-    cache, data = str(tmp_path / "cache"), str(tmp_path / "data")
-    # The variable uv takes its Pythons' folder from: APPDATA on Windows.
-    data_var = "APPDATA" if testing.WINDOWS else "XDG_DATA_HOME"
-    monkeypatch.setenv("UV_CACHE_DIR", cache)
-    monkeypatch.setenv(data_var, data)
-    monkeypatch.delenv("UV_PYTHON_INSTALL_DIR", raising=False)
-    pytester.makeconftest('pytest_plugins = ["moxi_dev.testing"]\n')
-    pytester.makepyfile(test_uv_probe=UV_PROBE.format(cache=cache, data=data,
-                                                      data_var=data_var))
-    result = pytester.runpytest_subprocess("-p", "no:cacheprovider")
-    result.assert_outcomes(passed=1)
+    for key in testing.UV_DIRS_ENV:
+        assert testing._in_roots(uv_env[key]), key
 
 
 # --- writes ----------------------------------------------------------------------------
@@ -805,6 +727,7 @@ def test_reading_outside_the_tmp_is_not_a_write():
 
 
 @POSIX
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_link_out_of_the_tmp_is_outside(tmp_path):
     os.symlink(real_home(), tmp_path / "out")
     refused(lambda: (tmp_path / "out" / stray().name).write_text("x"))
@@ -1025,8 +948,8 @@ def test_temp_files_land_in_the_test_s_short_dir(fence):
     with testing.short_dir() as where:
         assert where.parent.resolve() == fence.short.resolve()
         if hasattr(socket, "AF_UNIX"):          # a Unix socket's bound; Windows has none
-            # /var/tmp/mx-<6>/<1>/mx-<8>/sock: the test's short dir is in its
-            # process's short process dir.
+            # /var/tmp/mx-<6>/<1>/<1>/mx-<8>/sock: the test's short dir is in the
+            # run's, which is in its process's short process dir.
             assert len(str(where / "sock")) < 44
 
 
@@ -1067,7 +990,7 @@ MACOS_SUN_PATH = 104
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Unix socket paths")
-def test_on_macos_a_fenced_test_s_sockets_are_as_short_as_without_process_dirs(fence):
+def test_on_macos_a_fenced_test_s_sockets_fit_under_the_process_and_run_dirs(fence):
     darwin = temp.Places(platform="darwin", system_temp="/var/folders/q2/abc/T")
     assert darwin.macos_short_root == "/tmp"
     # The kit's macOS branch, on a stand-in for /tmp the fence lets this test write.
@@ -1078,12 +1001,13 @@ def test_on_macos_a_fenced_test_s_sockets_are_as_short_as_without_process_dirs(f
     assert choice.short_root == str(stand_in)
     process = temp.make_process_dir(choice.short_root)
     try:
-        short = testing._make_test_short_dir(str(process.path))
-        on_macos = PurePosixPath(MACOS_TMP, process.path.name, short.name)
+        run = testing._make_test_short_dir(str(process.path))
+        short = testing._make_test_short_dir(str(run))
+        on_macos = PurePosixPath(MACOS_TMP, process.path.name, run.name, short.name)
     finally:
         process.release()
     straight = PurePosixPath(MACOS_TMP, "mx-" + "x" * 8)    # one made straight in /tmp
-    assert len(str(on_macos)) == len(str(straight)) == 24
+    assert len(str(on_macos)) == len(str(straight)) + 2 == 26
 
     # Each module's runtime dir, as moxi.paths builds it from the fenced environment.
     modules = sorted({"comms", *testing._modules()})
@@ -1279,6 +1203,10 @@ KEPT = {kept!r}
 REPORT = {report!r}
 #: The harness homes the per-test fence points into the test's tmp.
 HOMES = {homes!r}
+#: The kept homes the run's fence points under its own roots, with the values given.
+MOVED = {moved!r}
+#: Module locators whose real values no run or test receives.
+LOCATORS = {locators!r}
 #: Every way a test builds a Python child's environment, with whether it copies this one.
 COPYING = {{"copied": True, "pythonpath": True, "isolated": True, "path": False,
            "path-and-name": False}}
@@ -1319,12 +1247,17 @@ def module_children():
 
 def test_the_run_and_its_children_hold_no_session_variable_and_ask_as_in_ci(
         run_env, module_children):
-    assert not set(run_env) & set(CLEARED), sorted(set(run_env) & set(CLEARED))
-    assert set(KEPT) <= set(run_env), sorted(set(KEPT) - set(run_env))
+    # The run points a harness's homes under its own, as a test's fence does under the
+    # test's: a session's value is gone from every scope.
+    fenced = set(CLEARED) - set(HOMES)
+    assert not set(run_env) & fenced, sorted(set(run_env) & fenced)
+    for name in set(CLEARED) & set(HOMES) & set(run_env):
+        assert os.path.commonpath([run_env[name], run_env["HOME"]]) == run_env["HOME"], name
+    assert set(KEPT) - set(MOVED) <= set(run_env), sorted(set(KEPT) - set(run_env))
+    assert not [name for name, given in MOVED.items() if run_env.get(name) == given]
     assert run_env[terminal.TEST_RUN_PID_ENV] == str(os.getpid())
     assert AT_COLLECTION is None
-    fenced = set(CLEARED) - set(HOMES)
-    for (seen, own, kept), cleared in ((module_children, set(CLEARED)), (children(), fenced)):
+    for (seen, own, kept), cleared in ((module_children, fenced), (children(), fenced)):
         assert own is None
         for kind, copies in COPYING.items():
             names = set(seen[kind]["names"])
@@ -1332,6 +1265,11 @@ def test_the_run_and_its_children_hold_no_session_variable_and_ask_as_in_ci(
             if copies:
                 assert kept <= names, (kind, sorted(kept - names))
             assert seen[kind]["agent"] == ("claude" if kind == "path" else None), kind
+
+
+def test_no_real_module_locator_reaches_a_session_fixture_or_test(run_env):
+    assert not set(run_env) & set(LOCATORS), sorted(set(run_env) & set(LOCATORS))
+    assert not set(os.environ) & set(LOCATORS), sorted(set(os.environ) & set(LOCATORS))
 """
 
 INPUT_PLUGIN = """\
@@ -1373,7 +1311,14 @@ def test_a_run_clears_the_session_for_every_scope_and_child_and_keeps_its_inputs
     kept = {"MOXI_TEST_WORKERS": "2", "MOXI_STARTED_BY": "moxi-dev",
             "MOXI_HOME": str(tmp_path / "m"), "MOXI_COMMS_HOME": str(tmp_path / "c"),
             "MOXI_X_INPUT": "given", "MOXI_RUN_TAG": "check-7"}
-    for name, value in {**SESSION_SOURCE, **kept}.items():
+    real_dir = tmp_path / "real"
+    real_dir.mkdir()
+    locators = {"MOXI_COMMS_STATE_HOME": str(real_dir / "state"),
+                "MOXI_COMMS_RUNTIME_DIR": str(real_dir / "run"),
+                "MOXI_FOO_BAR_HOME": str(real_dir / "foo-bar")}
+    for path in locators.values():
+        Path(path).mkdir()
+    for name, value in {**SESSION_SOURCE, **kept, **locators}.items():
         if name != "NoDefaultCurrentDirectoryInExePath" or not testing.WINDOWS:
             monkeypatch.setenv(name, value)
     monkeypatch.setenv(testing.RUN_PID_ENV, "1")         # inherited, and named over
@@ -1382,9 +1327,11 @@ def test_a_run_clears_the_session_for_every_scope_and_child_and_keeps_its_inputs
     pytester.makepyfile(xinput=INPUT_PLUGIN)
     pytester.makepyfile(test_probe=RUN_PROBE.format(
         cleared=cleared, kept=sorted(kept), report=CHILD_REPORT,
-        homes=sorted(testing.HARNESS_HOMES)))
+        homes=sorted(testing.HARNESS_HOMES),
+        moved={name: kept[name] for name in ("MOXI_HOME", "MOXI_COMMS_HOME")},
+        locators=sorted(locators)))
     done = under_claude(pytester.path, "-p", "xinput", "-s")
-    passed(done, 1)
+    passed(done, 2)
     assert "at collection: given None" in done.stdout
 
 

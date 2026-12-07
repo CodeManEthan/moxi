@@ -25,7 +25,7 @@ import pytest
 import fake_codex
 from conftest import write_config
 from moxi import paths as core_paths
-from moxi_dev.testing import PROC_WAIT_S
+from moxi_dev.testing import PROC_WAIT_S, toml_string
 from moxi_turns import codex, codex_appserver, codex_hooks, codex_shell, codex_user
 from moxi_turns import codex_protocol, codex_ws, guards_ping, harness_setup
 from moxi_turns.codex_user import CONFIG_FILE, HOOKS_FILE
@@ -74,7 +74,7 @@ def user_group(command: str, matcher: str = "Bash") -> dict:
 
 def entry_line(path: Path, index: int, hash_value: str, **extra) -> str:
     fields = "".join(f"{k} = {json.dumps(v)}\n" for k, v in extra.items())
-    return (f'[hooks.state."{codex_user.trust_key(path, index)}"]\n'
+    return (f'[hooks.state.{toml_string(codex_user.trust_key(path, index))}]\n'
             f"trusted_hash = {json.dumps(hash_value)}\n{fields}\n")
 
 
@@ -681,7 +681,8 @@ def test_the_row_fails_when_codex_lists_the_hook_disabled(stub_codex, here_ping)
     key = codex_user.trust_key(config_dir() / HOOKS_FILE, 0)
     text = (config_dir() / CONFIG_FILE).read_text()
     (config_dir() / CONFIG_FILE).write_text(text.replace(
-        f'[hooks.state."{key}"]\n', f'[hooks.state."{key}"]\nenabled = false\n'))
+        f'[hooks.state.{toml_string(key)}]\n',
+        f'[hooks.state.{toml_string(key)}]\nenabled = false\n'))
     row = doctor_row()
     assert row.state == "fail" and "disabled" in row.detail, row
     assert "moxi install turns turns it back on" in row.detail
@@ -698,7 +699,8 @@ def test_install_turns_its_own_disabled_hook_back_on_and_no_users(stub_codex, he
     users, ours = (codex_user.trust_key(config_dir() / HOOKS_FILE, i) for i in (0, 1))
     text = (config_dir() / CONFIG_FILE).read_text()
     (config_dir() / CONFIG_FILE).write_text(text.replace(
-        f'[hooks.state."{ours}"]\n', f'[hooks.state."{ours}"]\nenabled = false\n'))
+        f'[hooks.state.{toml_string(ours)}]\n',
+        f'[hooks.state.{toml_string(ours)}]\nenabled = false\n'))
     assert codex_user.files_status()[1] == codex_user.DISABLED
     assert "wrote" in codex_user.place(ping=here_ping)
     assert "enabled" not in state()[ours]

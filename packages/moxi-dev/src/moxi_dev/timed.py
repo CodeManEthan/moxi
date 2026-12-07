@@ -87,7 +87,7 @@ from pathlib import Path
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from moxi import config, proc
+from moxi import config, paths, proc
 
 from . import check, scope, temp, timed_record
 from .durations import fcntl, msvcrt
@@ -300,6 +300,7 @@ def _cpu_model() -> str:
         for line in Path("/proc/cpuinfo").read_text(encoding="utf-8").splitlines():
             if line.startswith("model name"):
                 return line.split(":", 1)[1].strip()
+    paths.uname()  # fills platform without a WMI query on Windows
     return platform.processor() or "unknown"
 
 
@@ -483,7 +484,7 @@ class _Run:
             return
         first = next((gate.get("first_sample") for gate in gates
                       if gate.get("first_sample") is not None), None)
-        entry = {"started": started, "system": platform.system(), "cpu_model": _cpu_model(),
+        entry = {"started": started, "system": paths.uname().system, "cpu_model": _cpu_model(),
                  "cpus": os.cpu_count(), "python": _venv_python_version(venv),
                  "gauge": result.gauge, "line": opts.line, "first_sample": first,
                  "waited_s": round(result.waited_s, 3),
@@ -499,7 +500,10 @@ class _Run:
                   file=sys.stderr, flush=True)
 
     def choose(self, packages: Sequence[check.Package]) -> list[check.Package]:
-        return chosen_packages(packages, self.opts.packages)
+        try:
+            return check.chosen_packages(packages, self.opts.packages)
+        except check.CheckError as exc:
+            raise TimedError(str(exc)) from exc
 
     def sessions(self, chosen: Sequence[check.Package], venv: Path,
                  base: Mapping[str, str]) -> dict[str, tuple[int, dict | None, dict | None]]:
@@ -556,22 +560,6 @@ class _Run:
             return child.wait()
         finally:
             job.close()
-
-
-def chosen_packages(packages: Sequence[check.Package], names: Sequence[str]
-                    ) -> list[check.Package]:
-    """The workspace packages `names` names, each by its directory under `packages/` or
-    its distribution name, in workspace order; every package when `names` is empty.
-    Raises `TimedError` naming each name that names none."""
-    if not names:
-        return list(packages)
-    known = {name: package for package in packages
-             for name in (package.dir, package.dist)}
-    unknown = [name for name in names if name not in known]
-    if unknown:
-        raise TimedError(f"--package names no workspace package: {', '.join(unknown)}")
-    wanted = {known[name].dist for name in names}
-    return [package for package in packages if package.dist in wanted]
 
 
 def _read_json(path: Path) -> dict:

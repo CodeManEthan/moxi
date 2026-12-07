@@ -64,18 +64,18 @@ def run():
     if how == "exit":
         return 4
     if how == "signal":
-        os.kill(os.getpid(), signal_number())
+        stop()
         return None
     if how == "catch":
         from moxi._settle import Interrupted
         try:
-            os.kill(os.getpid(), signal_number())
+            stop()
         except Interrupted:
             return None
 
-def signal_number():
+def stop():
     import signal
-    return signal.SIGTERM
+    signal.raise_signal(getattr(signal, "SIGBREAK", signal.SIGTERM))
 """
 
 
@@ -164,8 +164,9 @@ def settle(w, capsys, monkeypatch, *, setup="ok", replace=False):
 
 
 SERVICE = "moxi-demo-relay.service"
-POSIX = pytest.mark.skipif(sys.platform == "win32",
-                           reason="symbolic links need a privilege on Windows")
+#: The stop signal a test raises besides SIGINT: SIGTERM, or on Windows, which handles no
+#: SIGTERM here, SIGBREAK (`moxi._settle.signals`).
+TERM = getattr(signal, "SIGBREAK", signal.SIGTERM)
 
 
 # -- the move ----------------------------------------------------------------------------------
@@ -287,7 +288,9 @@ def home_rows(module="demo"):
 
 
 def linked_legacy(w, *, relative=False, label="oldbox"):
-    """The old state folder as a link to data kept elsewhere."""
+    """The old state folder as a link to data kept elsewhere: the test is skipped from
+    here on where this account may not make one."""
+    need_symlinks()
     elsewhere = w.tmp / "disk" / "demo-state"
     elsewhere.mkdir(parents=True)
     (elsewhere / "data.txt").write_text("live")
@@ -297,7 +300,6 @@ def linked_legacy(w, *, relative=False, label="oldbox"):
     return link, elsewhere
 
 
-@POSIX
 def test_an_absolute_legacy_link_is_read_named_and_moved_as_the_link(w):
     w.installed(DAEMONS=ONE)
     link, elsewhere = linked_legacy(w)
@@ -315,7 +317,6 @@ def test_an_absolute_legacy_link_is_read_named_and_moved_as_the_link(w):
     assert "home state" not in home_rows()
 
 
-@POSIX
 def test_a_relative_legacy_link_refuses_the_move_before_any_stop(w):
     w.installed(DAEMONS=ONE)
     link, elsewhere = linked_legacy(w, relative=True)
@@ -334,7 +335,6 @@ def test_a_relative_legacy_link_refuses_the_move_before_any_stop(w):
     assert row.fix == home.link_fix("demo", link, new)
 
 
-@POSIX
 def test_with_two_labels_whose_first_is_a_link_all_three_take_the_first(w, monkeypatch):
     monkeypatch.setattr(moxi.paths, "_host_name", lambda: "thishost")
     w.installed(DAEMONS=ONE)
@@ -351,7 +351,6 @@ def test_with_two_labels_whose_first_is_a_link_all_three_take_the_first(w, monke
     assert (second / "other.txt").exists()
 
 
-@POSIX
 def test_a_relative_legacy_link_lets_the_rest_of_the_install_run_and_exits_1(
         w, capsys, monkeypatch):
     w.installed(DAEMONS=ONE)
@@ -1076,7 +1075,7 @@ def test_a_signal_inside_a_held_span_lets_the_move_finish(w, capsys, monkeypatch
 
     def runner(cmd, **kw):
         if cmd[2:5] == ["stop", "--", SERVICE]:
-            os.kill(os.getpid(), signal.SIGINT)
+            signal.raise_signal(signal.SIGINT)
         return w.sup(cmd, **kw)
     monkeypatch.setattr(w.backend, "runner", runner)
     code, out = settle(w, capsys, monkeypatch)
@@ -1093,7 +1092,7 @@ def test_a_signal_after_the_steps_flag_is_cleared_cannot_skip_the_restart(
     w.legacy()
     _settle.install_handlers()
     monkeypatch.setattr(_settle, "_after_steps",
-                        lambda: os.kill(os.getpid(), signal.SIGTERM))
+                        lambda: signal.raise_signal(TERM))
     code, out = settle(w, capsys, monkeypatch)
     assert code == _settle.INTERRUPTED, out
     assert w.calls("start") == [("start", SERVICE)]
@@ -1106,8 +1105,8 @@ def test_signals_during_the_restart_only_set_the_request(w, capsys, monkeypatch)
     real = units.resume
 
     def resume(stopped, **kw):
-        os.kill(os.getpid(), signal.SIGINT)
-        os.kill(os.getpid(), signal.SIGINT)
+        signal.raise_signal(signal.SIGINT)
+        signal.raise_signal(signal.SIGINT)
         return real(stopped, **kw)
     monkeypatch.setattr(units, "resume", resume)
     code, out = settle(w, capsys, monkeypatch)
@@ -1119,10 +1118,15 @@ def test_signals_during_the_restart_only_set_the_request(w, capsys, monkeypatch)
 def test_a_signal_ignored_at_start_stays_ignored(monkeypatch):
     saved = {s: signal.getsignal(s) for s in _settle.signals()}
     try:
-        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        # A `nohup` start's SIGHUP; Windows has none, so SIGBREAK stands in there.
+        if hasattr(signal, "SIGHUP"):
+            ignored, handled = signal.SIGHUP, signal.SIGTERM
+        else:
+            ignored, handled = signal.SIGBREAK, signal.SIGINT
+        signal.signal(ignored, signal.SIG_IGN)
         _settle.install_handlers()
-        assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN
-        assert signal.getsignal(signal.SIGTERM) == _settle._on_signal
+        assert signal.getsignal(ignored) == signal.SIG_IGN
+        assert signal.getsignal(handled) == _settle._on_signal
     finally:
         for signum, handler in saved.items():
             signal.signal(signum, handler)
@@ -1255,12 +1259,12 @@ def on_install(module, found):
         raise SystemExit(2)
     if how == "signal":
         import signal
-        os.kill(os.getpid(), signal.SIGTERM)
+        signal.raise_signal(getattr(signal, "SIGBREAK", signal.SIGTERM))
     if how == "catch":
         import signal
         from moxi._settle import Interrupted
         try:
-            os.kill(os.getpid(), signal.SIGTERM)
+            signal.raise_signal(getattr(signal, "SIGBREAK", signal.SIGTERM))
         except Interrupted:
             _note("caught", module)
 
@@ -1613,7 +1617,7 @@ def test_ctrl_c_at_a_question_writes_neither_setting_nor_record(w, capsys, monke
     _settle.install_handlers()
 
     def ctrl_c(question):
-        os.kill(os.getpid(), signal.SIGINT)
+        signal.raise_signal(signal.SIGINT)
         return "y"
     monkeypatch.setattr(sys, "stdin", Tty())
     monkeypatch.setattr("builtins.input", ctrl_c)
@@ -1635,7 +1639,7 @@ def test_a_question_s_setting_and_record_are_one_held_span(w, capsys, monkeypatc
 
     def set_then_signal(*a, **k):
         done = real(*a, **k)
-        os.kill(os.getpid(), signal.SIGTERM)
+        signal.raise_signal(TERM)
         return done
     monkeypatch.setattr(config, "set_value", set_then_signal)
     code, out = settle(w, capsys, monkeypatch)
@@ -1847,8 +1851,6 @@ def test_after_a_failed_setup_a_refused_move_or_an_exception_no_later_step_runs(
 @pytest.mark.parametrize("path", ["unit", "link"])
 def test_a_refused_unit_or_a_relative_legacy_link_still_runs_the_later_steps(
         ear, capsys, monkeypatch, path):
-    if path == "link" and sys.platform == "win32":
-        pytest.skip("symbolic links need a privilege on Windows")
     if path == "unit":
         moxi.paths.script("moxi-demo-relay").unlink()   # the plan refuses it
         qmodule(ear, {"guard.push": "Guard pushes to main"}, DAEMONS=ONE)
@@ -2288,7 +2290,7 @@ def test_a_reinstall_keeps_placements_the_module_did_not_make_from_its_package(
         assert "removed skill comms-send" not in out and "proj-skill" not in out
         assert {k: owned(sk)["placed"][k] for k in keep} == before
         assert link_text(sk.claude("comms-send")) == str(other)
-        assert os.readlink(dest) == os.path.relpath(held, dest.parent)
+        assert link_text(dest) == os.path.relpath(held, dest.parent)
         sk.module()
     assert {str(p.path) for p in place.status("demo")} == keep
 
@@ -2530,7 +2532,7 @@ def test_the_placer_s_apply_is_a_held_span(sk, capsys, monkeypatch):
     real = sk.place.apply
 
     def apply(steps, **k):
-        os.kill(os.getpid(), signal.SIGTERM)
+        signal.raise_signal(TERM)
         return real(steps, **k)
     monkeypatch.setattr(sk.place, "apply", apply)
     monkeypatch.setattr(_settle, "_ask_questions", lambda step: pytest.fail("asked"))

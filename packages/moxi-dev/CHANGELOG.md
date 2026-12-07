@@ -2,6 +2,66 @@
 
 ## Unreleased
 
+- A child environment keeps a temp folder it was given even when the test run itself is
+  inside a marked remote-work folder; on Windows its case spelling is kept without a
+  second copy of the same environment variable.
+- On Windows every pytest process of a run refuses `platform`'s WMI query, and
+  `moxi-dev timed` reads the host, system and processor through `moxi.paths.uname`.
+  xdist's workers
+  read `platform.platform()` as they start and the junit report reads `platform.node()`;
+  CPython 3.12's query, given up after a fraction of a second where WMI is slow, leaves a
+  thread that later closes a handle it reads from a gone stack frame, so a worker died
+  with an access violation or "Bad file descriptor" seconds later.
+- On Windows, `moxi-dev check --only ruff` names a file with `/`, as its other steps
+  do, and a `PATH` given to `--only` selects files whichever separator it is written
+  with; before, Ruff's `\` paths matched no selection, so a selected run found nothing.
+- The module contract's write-site check reads `getattr(os, "O_NAME", <constant>)` in an
+  `os.open` flags value as the flag `O_NAME`, so a read that adds a flag only some
+  systems have (`O_NOFOLLOW`, `O_BINARY`) is a read, not an unlisted write.
+- `moxi-dev check --package NAME` checks exactly the named packages, with no dependent
+  added, and `--leave-out NAME` every package the check would otherwise take but the
+  named ones; each is given once per package, by its folder or distribution name. The
+  lock and the whole-tree static steps still run, and the summary's `packages:` names
+  what was checked. A name that names no workspace package stops the check with exit 2
+  before any step. The two refuse each other, `--static`, `--only` and `--pick`, and
+  `--package` with `--with-dependents` instead keeps the named package from that wider
+  pick and runs only its package steps, as the merge queue does.
+- `moxi-dev check --package NAME --test-file FILE` runs only the named test files of
+  that one package's suite, and `--leave-out-test-file FILE` every file but those, each
+  given once per file by its name in the package's `tests` folder; two runs, one with
+  each list, run the whole suite between them. A name that names no test file there
+  stops the check with exit 2, the two refuse each other, and each needs exactly one
+  `--package`. A run of part of a suite keeps no durations record.
+- `console_script` on Windows writes `name.exe`, a copy of the launcher uv writes for a
+  console script, in place of a `.cmd` file. Its source gets the arguments exactly as
+  the program that started it passed them (cmd.exe cut one at a newline and read `&`,
+  `|`, `^`, `%`, `<` and `>`), a start by bare name finds it, and `os.getpid()` in it
+  is the pid of the process that was started, not the Python child the launcher runs.
+  `__file__` in it is the stand-in's own path, as on POSIX, so it finds files kept
+  beside it.
+- On Windows the test fence keeps `PROGRAMDATA`, the machine's shared settings folder,
+  as it keeps `SYSTEMROOT`: Windows' own OpenSSH (`ssh-keygen`, and git's SSH signing
+  through it) exited 255 without it.
+- `toml_string(value)` gives a path, or any text, as a TOML basic string that reads back
+  as it is. A test writes a path into a TOML file through it, so a Windows path's
+  backslashes don't read as escapes.
+- The test fence holds every process the tests start, from a fixture of any scope, to
+  the run's own folders. When the test loop starts, the kit puts a run's environment in
+  place (its homes in the run's temp root, its runtime and temp directory in one
+  run-level short directory that holds every short directory of the run), so a
+  module- or session-scoped fixture and its children no longer see the real homes. Every
+  child gets uv's folders under the run's roots, one uv cache per run that its xdist
+  workers share (tests that install third-party packages download into it), the
+  suite's own Python with downloads off, and byte code off. A seam over
+  `subprocess.Popen` adds what a child's own environment lacks, refuses one that points
+  a home, temp directory or uv folder outside the run, and gives an isolated Python child
+  a byte-code folder in the run. `uv_env` is now the fenced environment with these keys,
+  not uv's real cache, and `started_env()` gives the environment pytest started with.
+  The run's environment keeps the `MOXI_` names the run-level clear keeps that are no
+  home (the kit's own, the start mark, the run's tag, the core's descriptors and the
+  run's inputs); a home the clear keeps is the fence's to point. A pytest run in-process
+  inside a run's loop (pytester's) no longer clears the harness homes the outer fence
+  points, so the outer run's environment is as it was when the inner run ends.
 - `moxi-dev check --pick` takes `--ignore PATH`, which may be given more than once: each
   changed path equal to a PATH is left out before the packages are picked, and the JSON
   line gains `"ignored"`, the changed paths it left out. `--ignore` without `--pick` is a

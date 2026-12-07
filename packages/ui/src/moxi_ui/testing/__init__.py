@@ -28,7 +28,9 @@ A module whose `ui` is an optional extra uses these fixtures by name and never i
     setting or variable reaches these.
 `ui_shells` (module scope)
     `ui_shells(**options)` starts one more test shell with those options; each is stopped
-    when the test module ends. It also takes `home`, the directory the shell keeps its
+    when the test module ends. A shell a test or a function-scoped fixture starts reads
+    the test's `MOXI_ANCHOR_HOME`; one a fixture of wider scope starts has its anchor
+    under its own home. It also takes `home`, the directory the shell keeps its
     files in (a new one under pytest's temp root unless given): a test whose own sockets go
     under the shell's runtime root gives a short one, since pytest's root can make a
     socket's path too long. A test that gives `home` removes it after stopping the shell.
@@ -92,6 +94,28 @@ A module whose `ui` is an optional extra uses these fixtures by name and never i
     the layout at 1280, 1440, 1920 and 390 CSS px, with the shell's band of pages hidden,
     shown, hidden again and shown again; a deliberate overlay covering content is no cut
     (see `moxi_ui.testing.browser.check_clipped`).
+`ui_render`
+    `render(page, *, module, route="")`: a render test's look at `module`'s page at
+    `route`, named `<module>` or `<module>:<route>`, in a test marked `render` (a test
+    that takes it unmarked fails). `page` is a page a `ui_contexts` context opened, over
+    the data the test seeded. Without `--ui-shots` it runs the clipped-text check on it
+    (`check_clipped`) and returns what that read. With `--ui-shots DIR` it shoots the
+    page instead, unless `--ui-shot-pages` names others, when the test is skipped. For
+    each of `--ui-shot-widths` (390, 1280, 1440 and 1920 unless given) it opens a context
+    on the page's shell at device pixel ratio 1, its viewport `shot_height` high (844
+    below 768 px, 900 below 1920, else 1080), with the page's clock fixed (`Date`) at the
+    second the call began, before the page loads; opens the page through `navigate()`;
+    and shoots it with the shell's band shown, hidden and shown again, each top down in at
+    most 3 viewport-high tiles. For each of `--ui-shot-dark-widths` (1280 unless given;
+    empty for none) it does the same in a context with the dark colour scheme, band shown
+    and hidden. A shot equal to one already taken is kept once, as `same_as`. It reads the
+    clipped-text check at each shot (`read_clipped`) and keeps what it finds rather than
+    failing. The PNGs, named from `shot_stem`, and the page's record, `<stem>.json`
+    (`page`, `stem`, `module`, `route`, `data` (`fixture`), `test`, `clock_at`, `shots`
+    and `clipped`, as `index.json` holds a page), go into a folder under pytest's temp
+    root, and into `DIR` once the test's teardown is over, outside its fence, the record
+    last; a page whose record `DIR` already holds fails the test or its teardown. Returns
+    the record.
 `ui_press`
     `press(locator, *, wait_ms=WAIT_MS, **click_args)`: clicks `locator` once it is
     visible and no read that decides its page's layout is out, which `client.js` marks
@@ -137,10 +161,13 @@ sign-in, reused by every call while the shell honours it), and
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
+import shutil
 import sys
 import threading
+import time
 import warnings
 import weakref
 from collections.abc import Callable, Iterator
@@ -164,6 +191,14 @@ CALL_S = 60.0
 #: server. A test that reads Home opens `/m/ui/` itself.
 LANDING_PATH = "/m/ui/blank"
 
+#: The widths, in CSS px, `ui_render` shoots a page at unless `--ui-shot-widths` names
+#: others.
+SHOT_WIDTHS = (390, 1280, 1440, 1920)
+#: The widths it also shoots a page at in the dark colour scheme, unless
+#: `--ui-shot-dark-widths` names others.
+DARK_WIDTHS = (1280,)
+
+
 class BoundWarning(UserWarning):
     """One of the fixtures' calls to Playwright ran past `CALL_S`: the fixture ended the
     browser's processes, and the call then returned, so nothing failed."""
@@ -175,6 +210,17 @@ _SYNC_API = "playwright.sync_api"
 _REPORTS = pytest.StashKey[dict[str, Any]]()
 #: The `--ui-traces` directory this run was given, made when the run started.
 _TRACES_DIR = pytest.StashKey[Path]()
+#: The `--ui-shots` directory this run was given, made when the run started.
+_SHOTS_DIR = pytest.StashKey[Path]()
+#: The run's `--ui-shot-pages`, `--ui-shot-widths` and `--ui-shot-dark-widths`, read.
+_SHOT_PAGES = pytest.StashKey[frozenset[str]]()
+_SHOT_WIDTHS = pytest.StashKey[tuple[int, ...]]()
+_DARK_WIDTHS = pytest.StashKey[tuple[int, ...]]()
+#: The folders under pytest's temp root a test's `ui_render` calls shot into, each with
+#: the page's stem, to move into the `--ui-shots` directory after its teardown.
+_STAGED = pytest.StashKey[list[tuple[Path, str]]]()
+#: The shell each `ui_contexts` context was opened on.
+_SHELL_OF: weakref.WeakKeyDictionary[Any, Any] = weakref.WeakKeyDictionary()
 #: The processes `ui_browser` started, while it holds a browser.
 _DRIVER = pytest.StashKey["_Driver"]()
 #: Each test shell's stored sign-in: the browser state (cookie and key) one sign-in left.
@@ -194,6 +240,19 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     group.addoption("--ui-traces", default=None, metavar="DIR",
                     help="where a failed browser test's Playwright trace goes (default "
                          "<pytest's temp root>/ui-traces)")
+    group.addoption("--ui-shots", default=None, metavar="DIR",
+                    help="where ui_render puts the shots of each render test's page; "
+                         "with it a render test shoots its page rather than checking it")
+    group.addoption("--ui-shot-pages", default="", metavar="LIST",
+                    help="the pages to shoot, comma-joined, each <module> or "
+                         "<module>:<route>; a render test of another page is skipped "
+                         "(default every render test's page)")
+    group.addoption("--ui-shot-widths", default=",".join(map(str, SHOT_WIDTHS)),
+                    metavar="LIST", help="the widths to shoot at, in CSS px, comma-joined "
+                                         "(default %(default)s)")
+    group.addoption("--ui-shot-dark-widths", default=",".join(map(str, DARK_WIDTHS)),
+                    metavar="LIST", help="the widths also shot in the dark colour scheme, "
+                                         "comma-joined; empty for none (default %(default)s)")
 
 
 class _ExpectWaits:
@@ -236,12 +295,34 @@ class _ExpectWaitsLoader:
 _EXPECT_WAITS = _ExpectWaits()
 
 
+def _widths(config: pytest.Config, option: str) -> tuple[int, ...]:
+    """The widths a comma-joined option gives, each a whole number of CSS px above 0."""
+    given = [part.strip() for part in config.getoption(option).split(",") if part.strip()]
+    if not all(part.isdigit() and int(part) > 0 for part in given):
+        raise pytest.UsageError(f"{option} takes widths in CSS px, comma-joined, each a "
+                                f"whole number above 0: {config.getoption(option)!r}")
+    return tuple(int(part) for part in given)
+
+
 def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line("markers", "render: a render test, whose page ui_render checks, "
+                                       "or shoots with --ui-shots")
     given = config.getoption("--ui-traces")
     if given:
         traces_dir = config.invocation_params.dir / given
         traces_dir.mkdir(parents=True, exist_ok=True)
         config.stash[_TRACES_DIR] = traces_dir
+    shots = config.getoption("--ui-shots")
+    if shots:
+        shots_dir = config.invocation_params.dir / shots
+        shots_dir.mkdir(parents=True, exist_ok=True)
+        config.stash[_SHOTS_DIR] = shots_dir
+    config.stash[_SHOT_PAGES] = frozenset(
+        part.strip() for part in config.getoption("--ui-shot-pages").split(",") if part.strip())
+    config.stash[_SHOT_WIDTHS] = _widths(config, "--ui-shot-widths")
+    if not config.stash[_SHOT_WIDTHS]:
+        raise pytest.UsageError("--ui-shot-widths names no width")
+    config.stash[_DARK_WIDTHS] = _widths(config, "--ui-shot-dark-widths")
     sync_api = sys.modules.get(_SYNC_API)
     if sync_api is not None:
         sync_api.expect.set_options(timeout=WAIT_MS)
@@ -280,7 +361,33 @@ def pytest_runtest_call(item: pytest.Item) -> Iterator[None]:
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> Iterator[None]:
-    return (yield from _without_playwright_loop(item))
+    returned = yield from _without_playwright_loop(item)
+    # The test's fixtures are torn down, its fence among them, so the shots can leave
+    # pytest's temp root.
+    staged = item.stash.get(_STAGED, [])
+    if staged:
+        _publish(item.config.stash[_SHOTS_DIR], staged)
+    return returned
+
+
+def _publish(shots_dir: Path, staged: list[tuple[Path, str]]) -> None:
+    """Move each staged page's shots into `shots_dir`, then write its record there; raise
+    `AssertionError` for a page whose record `shots_dir` already holds, moving none of
+    its files."""
+    from moxi.files import atomic_write
+
+    taken = []
+    for stage_dir, stem in staged:
+        record = stage_dir / f"{stem}.json"
+        if (shots_dir / record.name).exists():
+            taken.append(stem)
+            continue
+        for shot in sorted(stage_dir.glob("*.png")):
+            shutil.move(shot, shots_dir / shot.name)
+        atomic_write(shots_dir / record.name, record.read_bytes())
+    if taken:
+        raise AssertionError("another render test already shot "
+                             + ", ".join(taken) + f" into {shots_dir}")
 
 
 @pytest.fixture(scope="module")
@@ -288,6 +395,24 @@ def ui_shell_options() -> dict[str, Any]:
     """The `ui_shell`'s options: `site`, `child_args` and `leave_out` (see the module
     doc). Override it to give them."""
     return {}
+
+
+#: The scopes of the fixtures being set up in this process now, innermost last.
+_SETTING_UP: list[str] = []
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_fixture_setup(fixturedef: Any, request: pytest.FixtureRequest) -> Iterator[Any]:
+    _SETTING_UP.append(fixturedef.scope)
+    try:
+        return (yield)
+    finally:
+        _SETTING_UP.pop()
+
+
+def _in_wider_fixture() -> bool:
+    """Whether the innermost fixture being set up now has a scope wider than a test's."""
+    return bool(_SETTING_UP) and _SETTING_UP[-1] != "function"
 
 
 @pytest.fixture(scope="module")
@@ -299,6 +424,7 @@ def ui_shells(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Callable[...
 
     def start(**options: Any) -> TestShell:
         home = options.pop("home", None)
+        options.setdefault("anchor_at_home", _in_wider_fixture())
         shell = TestShell(tmp_path_factory.mktemp("ui-shell") if home is None else home,
                           **options)
         started.append(shell)
@@ -449,6 +575,7 @@ def ui_contexts(ui_browser: Any, request: pytest.FixtureRequest,
         context = driver.call("opening a context", ui_browser.new_context, base_url=shell.url,
                               **context_args)
         context.set_default_timeout(WAIT_MS)
+        _SHELL_OF[context] = shell
         driver.call("starting a trace", context.tracing.start, screenshots=True, snapshots=True)
         opened.append(context)
         if sign_in:
@@ -618,3 +745,74 @@ def ui_clip_check() -> Callable[..., Any]:
     from .browser import check_clipped
 
     return check_clipped
+
+
+@pytest.fixture
+def ui_render(request: pytest.FixtureRequest,
+              tmp_path_factory: pytest.TempPathFactory) -> Callable[..., Any]:
+    """A render test's look at a page: the clipped-text check, or its shots with
+    `--ui-shots` (see the module doc)."""
+    from .browser import check_clipped
+
+    config = request.config
+
+    def render(page: Any, *, module: str, route: str = "") -> Any:
+        if request.node.get_closest_marker("render") is None:
+            raise AssertionError("a test that takes ui_render is marked render "
+                                 "(pytest.mark.render), so a shot run finds it")
+        shots_dir = config.stash.get(_SHOTS_DIR, None)
+        if shots_dir is None:
+            return check_clipped(page, module=module, route=route)
+        name = f"{module}:{route}" if route else module
+        pages = config.stash[_SHOT_PAGES]
+        if pages and name not in pages:
+            pytest.skip(f"{name} is not among --ui-shot-pages")
+        shell = _SHELL_OF.get(page.context)
+        if shell is None:
+            raise AssertionError("ui_render takes a page a ui_contexts context opened")
+        return _shoot(request, tmp_path_factory, shell, shots_dir, name, module, route)
+
+    return render
+
+
+def _shoot(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory,
+           shell: Any, shots_dir: Path, name: str, module: str, route: str) -> dict[str, Any]:
+    """`ui_render`'s shots of the page `name` on `shell`, staged under pytest's temp root
+    for `pytest_runtest_teardown` to move into `shots_dir`; returns its record."""
+    from moxi.files import atomic_write
+
+    from .browser import _open_page, settled, shoot_page, shot_height, shot_stem
+
+    stem = shot_stem(name)
+    staged = request.node.stash.setdefault(_STAGED, [])
+    if (shots_dir / f"{stem}.json").exists() or any(s == stem for _, s in staged):
+        raise AssertionError(f"another render test already shot {name} into {shots_dir}")
+    stage_dir = tmp_path_factory.mktemp("ui-shots")
+    open_context = request.getfixturevalue("ui_contexts")
+    clock_at = int(time.time())
+    kept: dict[str, str] = {}
+    shots: list[dict[str, Any]] = []
+    clipped: list[dict[str, Any]] = []
+    config = request.config
+    runs = [(width, "light") for width in config.stash[_SHOT_WIDTHS]]
+    runs += [(width, "dark") for width in config.stash[_DARK_WIDTHS]]
+    for width, theme in runs:
+        context = open_context(shell, viewport={"width": width, "height": shot_height(width)},
+                               device_scale_factor=1, color_scheme=theme)
+        context.clock.set_fixed_time(clock_at)
+        page = context.pages[0]
+        # The landing page loads again, so the fixed clock holds from the document's start.
+        _open_settled(page, LANDING_PATH)
+        _open_page(page, module, route)
+        settled(page)
+        taken, found = shoot_page(page, stem=stem, theme=theme, shots_dir=stage_dir,
+                                  kept=kept, again=theme == "light")
+        shots += taken
+        clipped += found
+    record = {"page": name, "stem": stem, "module": module, "route": route,
+              "data": "fixture", "test": request.node.nodeid,
+              "clock_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock_at)),
+              "shots": shots, "clipped": clipped}
+    atomic_write(stage_dir / f"{stem}.json", json.dumps(record, indent=1) + "\n")
+    staged.append((stage_dir, stem))
+    return record

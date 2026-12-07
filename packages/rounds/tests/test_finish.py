@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import stat
@@ -29,7 +30,10 @@ ROUND = "proj-a/a-round"
 CHECK = shlex.join([sys.executable, "-c", "print('the check passed')"])
 POINTER = "comms:1234567"
 LOCK = "refs/rounds/finishing/main"
-
+# A process that uses its working folder until its stdin closes, printing its own pid
+# first: on Windows a venv's python.exe runs the interpreter as its child, and the child
+# is the one using the folder.
+USES_ITS_DIR = "import os, sys; print(os.getpid(), flush=True); sys.stdin.read()"
 
 @pytest.fixture
 def repo(git_repo, tmp_path):
@@ -66,8 +70,7 @@ def verify(path: Path, head: str) -> None:
     verdicts.record(ROUND, report, by="critic")
 
 
-@pytest.fixture
-def ready(repo, configure, tmp_path, capsys):
+def _make_ready(repo, configure, tmp_path, capsys):
     """The round in `fix` with B1 on `work`, one commit of work, checked and verified at
     its tip: every gate holds. Returns `(log, worktree repo)`."""
     opening.open_round(ROUND, description="a placeholder round", by="planner",
@@ -85,6 +88,19 @@ def ready(repo, configure, tmp_path, capsys):
     return path, tree
 
 
+@pytest.fixture
+def ready(repo, configure, tmp_path, capsys):
+    return _make_ready(repo, configure, tmp_path, capsys)
+
+
+@pytest.fixture
+def ready_with_history_home(repo, configure, tmp_path, capsys, monkeypatch):
+    worktree_parent = places.worktree_dir(own.load()) / "proj-a"
+    monkeypatch.setenv("HOME", str(worktree_parent))
+    monkeypatch.setenv("USERPROFILE", str(worktree_parent))
+    return _make_ready(repo, configure, tmp_path, capsys)
+
+
 def events(path: Path) -> list[dict]:
     return log.read_round(path)
 
@@ -100,6 +116,12 @@ def lock_ref(repo) -> str | None:
 
 def build_of(path: Path) -> builds.Build:
     return builds.current(states.fold(events(path)), "B1")
+
+
+def placed(event: dict, key: str) -> Path:
+    """The place `event` records under `key`, read as rounds reads it: a record holds a
+    place under the home folder from `~` (on Windows rounds' own folders are under it)."""
+    return Path(places.expand_home(event[key]))
 
 
 # -- a finish ------------------------------------------------------------------------------
@@ -509,7 +531,7 @@ def test_a_refusal_after_a_dead_holder_was_cleared_names_the_clearing(ready, rep
 def test_the_cleanup_removes_both_dirs_and_deletes_the_merged_branch(ready, repo):
     path, tree = ready
     made = checking.commission_of(states.fold(events(path)), build_of(path))
-    worktree, scratch = Path(made["worktree"]), Path(made["scratch"])
+    worktree, scratch = placed(made, "worktree"), placed(made, "scratch")
 
     done = finishing.finish(ROUND, "B1", by="coder")
 
@@ -523,11 +545,12 @@ def test_a_process_in_the_builds_scratch_refuses_the_finish_with_nothing_written
         ready, repo):
     # Core refused to land a build while a live process used its scratch folder.
     path, _tree = ready
-    scratch = Path(checking.commission_of(states.fold(events(path)),
-                                          build_of(path))["scratch"])
+    scratch = placed(checking.commission_of(states.fold(events(path)), build_of(path)),
+                 "scratch")
     before = events(path)
-    proc = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"],
-                            cwd=scratch, stdin=subprocess.PIPE)
+    proc = subprocess.Popen([sys.executable, "-c", USES_ITS_DIR], cwd=scratch,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    own_pid = int(proc.stdout.readline())
     try:
         with pytest.raises(Refused) as caught:
             finishing.finish(ROUND, "B1", by="coder")
@@ -535,8 +558,8 @@ def test_a_process_in_the_builds_scratch_refuses_the_finish_with_nothing_written
         proc.communicate(timeout=30)
 
     [unmet] = caught.value.unmet
-    assert unmet.reason.startswith(
-        f"B1's scratch folder {scratch} is in use by pid {proc.pid} (")
+    assert re.match(rf"B1's scratch folder {re.escape(str(scratch))} is in use by pid "
+                    rf"({proc.pid}|{own_pid}) \(", unmet.reason)
     assert unmet.fix == ("end that process or leave the folder, then: moxi rounds "
                          f"finish {ROUND} B1")
     assert events(path) == before and lock_ref(repo) is None
@@ -549,14 +572,15 @@ def test_a_scratch_that_came_into_use_after_the_gate_stays_for_the_sweep(
     # sweep and said so; the worktree and the branch went as before.
     path, _tree = ready
     made = checking.commission_of(states.fold(events(path)), build_of(path))
-    worktree, scratch = Path(made["worktree"]), Path(made["scratch"])
+    worktree, scratch = placed(made, "worktree"), placed(made, "scratch")
     gate, started = sweeping.scratch_gate, []
 
     def gate_then_use(*args, **kwargs):
         found = gate(*args, **kwargs)
-        started.append(subprocess.Popen(
-            [sys.executable, "-c", "import sys; sys.stdin.read()"], cwd=scratch,
-            stdin=subprocess.PIPE))
+        proc = subprocess.Popen([sys.executable, "-c", USES_ITS_DIR], cwd=scratch,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        proc.own_pid = int(proc.stdout.readline())
+        started.append(proc)
         return found
 
     monkeypatch.setattr(sweeping, "scratch_gate", gate_then_use)
@@ -572,7 +596,8 @@ def test_a_scratch_that_came_into_use_after_the_gate_stays_for_the_sweep(
     [line] = [one for one in capsys.readouterr().out.splitlines()
               if one.startswith(f"kept {scratch}:")]
     assert line.startswith(f"kept {scratch}: D: a running process came to use it after "
-                           f"the scratch gate (pid {proc.pid} (")
+                           "the scratch gate (pid ")
+    assert re.search(rf"pid ({proc.pid}|{proc.own_pid}) \(", line)
 
 
 def test_the_cleanup_writes_the_scratch_dirs_trash_entry_to_the_sweeps_log(ready):
@@ -603,7 +628,7 @@ def test_a_trash_entry_a_stopped_finish_left_is_deleted_by_the_next_armed_sweep(
         with pytest.raises(_Stopped):
             finishing.finish(ROUND, "B1", by="coder")
     entry = removal.trash_dir() / made["build"]
-    assert entry.is_dir() and not Path(made["scratch"]).exists()
+    assert entry.is_dir() and not placed(made, "scratch").exists()
     assert len(of_type(path, "finish.done")) == 1
 
     configure("\n[sweep]\narmed = true")
@@ -636,9 +661,9 @@ def test_the_command_says_what_the_cleanup_removed_and_kept(ready, repo, capsys)
     assert main(["finish", ROUND, "B1", "--as", "coder"]) == 0
     lines = capsys.readouterr().out.splitlines()
 
-    assert f"removed {made['scratch']}" in lines
+    assert f"removed {placed(made, 'scratch')}" in lines
     (kept,) = [line for line in lines if line.startswith("kept ")]
-    assert kept.startswith(f"kept {made['worktree']}: B3: ") and "(.env)" in kept
+    assert kept.startswith(f"kept {placed(made, 'worktree')}: B3: ") and "(.env)" in kept
     assert (tree.root / ".env").is_file()
     assert [line for line in lines if line.startswith("branch: ")] == [
         "branch: kept: its worktree was kept, and git deletes no branch a worktree has "
@@ -681,7 +706,7 @@ def test_a_finish_that_keeps_an_uncommitted_file_records_it_and_still_finishes(
     assert found[0]["why"].startswith("B3: ") and "(generated/)" in found[0]["why"]
     assert found[1]["why"] == ("its worktree was kept, and git deletes no branch a "
                                "worktree has checked out")
-    assert Path(made["worktree"]).is_dir()
+    assert Path(places.expand_home(made["worktree"])).is_dir()
 
 
 def test_a_finish_that_keeps_nothing_records_nothing_kept(ready, repo):
@@ -716,7 +741,8 @@ def test_show_lists_what_a_finish_kept_a_merge_checkout_included(
     lines = [line.strip() for line in capsys.readouterr().out.splitlines()]
     kept = [line for line in lines if line.startswith("kept ")]
     assert [line.split(": ")[0] for line in kept] == [
-        f"kept merge checkout {place}", f"kept worktree {made['worktree']}",
+        f"kept merge checkout {place}",
+        f"kept worktree {places.expand_home(made['worktree'])}",
         "kept branch work"]
     assert kept[0].endswith("B3: it holds work that is not committed (?? left.txt) "
                             f"(line {action['n']})")
@@ -724,18 +750,22 @@ def test_show_lists_what_a_finish_kept_a_merge_checkout_included(
     assert main(["show", ROUND, "--json"]) == 0
     (build,) = json.loads(capsys.readouterr().out)["builds"]
     assert [(one["what"], one["where"]) for one in build["kept"]] == [
-        ("checkout", str(place)), ("worktree", made["worktree"]), ("branch", "work")]
+        ("checkout", str(place)), ("worktree", places.expand_home(made["worktree"])),
+        ("branch", "work")]
 
 
 def test_show_s_history_gives_a_kept_worktree_as_the_place_it_names_here(
-        ready, repo, monkeypatch, capsys):
+        ready_with_history_home, repo, monkeypatch, capsys):
+    ready = ready_with_history_home
     path, tree = ready
     ignored_file_in(repo, tree)
     # The worktree is under the home folder, so its record holds it from `~`.
     monkeypatch.setenv("HOME", str(tree.root.parent))
     monkeypatch.setenv("USERPROFILE", str(tree.root.parent))
     finishing.finish(ROUND, "B1", by="coder")
-    (worktree, branch) = of_type(path, "finish.kept")
+    kept = of_type(path, "finish.kept")
+    (worktree,) = [one for one in kept if one["what"] == "worktree"]
+    (branch,) = [one for one in kept if one["what"] == "branch"]
     assert worktree["where"] == "~" + os.sep + tree.root.name
     capsys.readouterr()
 
@@ -894,6 +924,6 @@ def dead_pid() -> int:
 
 def _blob(repo, text: str) -> str:
     done = subprocess.run(["git", "-C", str(repo.root), "hash-object", "-w", "--stdin"],
-                          input=text, capture_output=True, text=True, env=repo.env(),
-                          check=True)
+                          input=text, capture_output=True, text=True, encoding="utf-8",
+                          env=repo.env(), check=True)
     return done.stdout.strip()
