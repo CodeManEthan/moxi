@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `ci.reach`'s command takes a word `{ignore}`, which becomes `--ignore PATH` for each
+  bookkeeping path of the member the lander ranks, or nothing when there is none; the
+  config check refuses it inside a longer word. A member that only bumped versions in
+  a `version_only` lockfile no longer reaches, and is no longer named for, every
+  failure. A reach that exits non-zero with paths passed runs once more without them.
+  Each member's evidence record names its `ignored` paths, and a recorded rank is
+  reused only while those equal the paths the member would be handed now.
 - A project's new `bookkeeping` table names its bookkeeping files: `paths` (globs, such
   as package CHANGELOG and README files), `version_only` (lockfiles that count as
   bookkeeping on a side whose diff changes only `version = "..."` lines) and
