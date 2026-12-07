@@ -28,7 +28,9 @@ var wt=globalThis,yt=wt.ShadowRoot&&(wt.ShadyCSS===void 0||wt.ShadyCSS.nativeSha
       ${xt(l.cells,l.text)}${l.more?d`<span class="dim">+${l.more}</span>`:p}</span></div>
       ${u?n.filter(c=>c.fold===l.fold).map(r):p}`})}</div>`}var ys=j`
   /* The board's rail cells are 5 px narrower than a rail's own, so the full flow's twelve columns fit
-     a desk-width page; its widest column label, commission, still clears its neighbours. */
+     a desk-width page. A label wider than its cell, commission, stays centred over it and spills
+     evenly onto both neighbours (text-align would push the whole spill to the right), so it
+     clears both. */
   .board { overflow-x: auto; --board-line: 38px; --moxi-rail-cell: 51px; }
   .inner { min-width: min-content; display: grid;
            grid-template-columns: minmax(min-content, max-content) minmax(min-content, max-content) max-content
@@ -44,7 +46,7 @@ var wt=globalThis,yt=wt.ShadowRoot&&(wt.ShadyCSS===void 0||wt.ShadyCSS.nativeSha
   .labels { position: sticky; top: 0; z-index: 2; background: var(--moxi-bg); font-size: 11px;
             color: var(--moxi-text-dim); border-bottom: 1px solid var(--moxi-border); height: 26px; }
   .labels .cols { display: flex; }
-  .labels .col { width: var(--moxi-rail-cell); text-align: center; flex: none; white-space: nowrap; }
+  .labels .col { width: var(--moxi-rail-cell); display: flex; justify-content: center; flex: none; white-space: nowrap; }
   /* A cell's parts wrap onto a second row, each whole, when its column is narrower than
      its text: the project under the round's name, the branch under the stage id. */
   .stagecell { box-sizing: border-box; padding: 0 4px; display: flex; flex-wrap: wrap; gap: 0 6px;
