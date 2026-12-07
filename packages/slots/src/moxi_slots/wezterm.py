@@ -474,6 +474,16 @@ def cli(*args: str, timeout_s: float = CLI_TIMEOUT_S,
                     f"{err or 'no message'}")
 
 
+def _raise_unanswered(result: CliResult) -> None:
+    """Raise for a `check=False` call that got no answer in time (`TryAgain`) or could
+    not be run (`TmuxError`); a call that ran, whatever its exit, passes."""
+    if result.code != -1:
+        return
+    if result.timed_out:
+        raise TryAgain(result.err)
+    raise TmuxError(result.err)
+
+
 def judge_version(text: str) -> Version:
     """Judge `wezterm --version` output against the `FLOOR` release."""
     cleaned = text.strip()
@@ -1443,14 +1453,22 @@ class WezTermBackend:
         )
 
     def kill_slot(self, number: int, reg: Registry) -> None:
+        """Close every pane of slot `number`'s workspace. With no mux server answering
+        there is none to close, and a pane already gone is passed over. A list or
+        kill-pane call that gets no answer in time raises `TryAgain`, and one wezterm
+        can't run raises `TmuxError`, so the caller keeps the slot's row while its panes
+        may still live."""
         ws = workspace_name(number)
-        try:
-            listed = parse_panes(cli("list", "--format", "json").out)
-        except TryAgain:
-            return
-        for pane in listed:
+        found = cli("list", "--format", "json", check=False)
+        _raise_unanswered(found)
+        if not found.ok:
+            if no_server(found.err):
+                return
+            raise TmuxError(f"wezterm cli list failed (exit {found.code}): "
+                            f"{found.err.strip() or 'no message'}")
+        for pane in parse_panes(found.out):
             if pane.workspace == ws:
-                cli("kill-pane", "--pane-id", pane.pane_id, check=False)
+                _raise_unanswered(cli("kill-pane", "--pane-id", pane.pane_id, check=False))
 
     def attach_argv(self, number: int, reg: Registry) -> list[str]:
         ensure_configs()

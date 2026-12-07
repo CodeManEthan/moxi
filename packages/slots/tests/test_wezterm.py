@@ -1023,6 +1023,68 @@ def test_create_slot_removes_its_workspace_panes_when_spawn_names_none(fence, mo
     assert kills == [["kill-pane", "--pane-id", "8"]]
 
 
+@pytest.mark.parametrize(("fails", "how", "error"), [
+    ("kill-pane", "timeout", TryAgain), ("kill-pane", "unrunnable", TmuxError),
+    ("list", "timeout", TryAgain), ("list", "unrunnable", TmuxError)])
+def test_remove_keeps_a_slot_whose_panes_were_not_closed(fence, monkeypatch, fails, how,
+                                                         error):
+    from moxi_slots import slots
+
+    panes = json.dumps([
+        {"window_id": 1, "tab_id": 1, "pane_id": 1, "workspace": "moxi-slot-1",
+         "tab_title": "moxi-home", "title": "cmd.exe", "size": {"cols": 80, "rows": 24}},
+    ])
+    listed = {"n": 0}
+
+    def answers(args):
+        if args[0] == "list":
+            listed["n"] += 1
+            # The first list is remove's own read of the slots; the next is kill_slot's.
+            if fails == "list" and listed["n"] > 1:
+                raise (subprocess.TimeoutExpired(args, 1.0) if how == "timeout"
+                       else OSError("no such file"))
+            return 0, panes, ""
+        if args[0] == fails:
+            raise (subprocess.TimeoutExpired(args, 1.0) if how == "timeout"
+                   else OSError("no such file"))
+        return 0, "[]" if args[0] == "list-clients" else "", ""
+
+    _fake_mux(monkeypatch, fence, answers)
+    monkeypatch.setattr(support, "system", lambda *a: support.WINDOWS)
+    monkeypatch.setattr(backend, "_wezterm_instance", None)
+    registry.write(Registry(rows={1: SlotRow(created=1.0, backend=BackendRow(
+        kind="wezterm", server="b1:200@10000", window_id="1", home_tab_id="1",
+        home_pane_id="1"))}))
+    with pytest.raises(error):
+        slots.remove([1])
+    assert 1 in registry.read().rows
+
+
+def test_remove_drops_a_slot_when_no_server_answers_or_its_pane_is_gone(fence,
+                                                                       monkeypatch):
+    panes = json.dumps([
+        {"window_id": 1, "tab_id": 1, "pane_id": 1, "workspace": "moxi-slot-1",
+         "tab_title": "moxi-home", "title": "cmd.exe", "size": {"cols": 80, "rows": 24}},
+    ])
+    gone = {"server": False}
+
+    def answers(args):
+        if args[0] == "list":
+            return (1, "", "failed to connect to Socket") if gone["server"] else (0, panes, "")
+        if args[0] == "kill-pane":
+            return 1, "", "pane 1 not found"
+        return 0, "", ""
+
+    calls = _fake_mux(monkeypatch, fence, answers)
+    be = wezterm.WezTermBackend()
+    be.kill_slot(1, Registry())
+    assert ["kill-pane", "--pane-id", "1"] in calls
+    gone["server"] = True
+    calls.clear()
+    be.kill_slot(1, Registry())
+    assert not any(args[0] == "kill-pane" for args in calls)
+
+
 def test_move_home_moves_only_to_the_confirmed_recorded_home_pane(fence, monkeypatch):
     panes = json.dumps([
         {"window_id": 1, "tab_id": 1, "pane_id": 1, "workspace": "moxi-slot-1",
