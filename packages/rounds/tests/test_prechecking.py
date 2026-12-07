@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shlex
 import sys
 import textwrap
 from pathlib import Path
@@ -20,7 +21,15 @@ from moxi_rounds.errors import Refused
 from test_project_settings import project, refusal
 
 ROUND = "proj-a/a-round"
-PY = sys.executable
+
+
+def sh(path) -> str:
+    """`path` as a configured command line spells it: rounds splits those lines with POSIX
+    quoting on every system, which on Windows takes a backslash as an escape."""
+    return shlex.quote(Path(path).as_posix())
+
+
+PY = sh(sys.executable)
 
 PART = textwrap.dedent("""
     import json, os, sys
@@ -87,9 +96,9 @@ class Kit:
 
     def configure(self, *, extra: str = "", run_words: str | None = None,
                   timeout_s: int | None = None) -> None:
-        run = run_words or (f"{PY} {self.root / 'part.py'} {self.part_plan} --base {{base}} "
-                            "--round {round} {part}")
-        reading = f"{PY} {self.root / 'settings.py'} {self.settings_file}"
+        run = run_words or (f"{PY} {sh(self.root / 'part.py')} {sh(self.part_plan)} "
+                            "--base {base} --round {round} {part}")
+        reading = f"{PY} {sh(self.root / 'settings.py')} {sh(self.settings_file)}"
         fields = [f"command = {json.dumps(PY + ' -c pass')}",
                   f"precheck = {json.dumps(PY + ' -c pass')}",
                   f"precheck_run = {json.dumps(run)}", f"settings = {json.dumps(reading)}"]
