@@ -8,7 +8,6 @@
   blobs; intersects merge additions across parents, numbering each new path among the
   first diff's new files so one a merge drops leaves a gap; leaves a gitlink (a submodule's
   commit) out of the changed blobs; and ignores replacement refs,
-  first diff's new files so one a merge drops leaves a gap; and ignores replacement refs,
   renames, text conversions and external diff drivers. Headers and messages keep their
   stored bytes with surrogate escapes, and each batch says whether Git converts the whole
   commit from its declared encoding, as Git itself answers. `identity(batch, header)` gives
