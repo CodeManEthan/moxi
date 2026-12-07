@@ -210,7 +210,7 @@ def test_a_real_tick_ends_its_run_and_the_runs_grandchild_at_the_bound(tmp_path,
     settings = tick.Settings(run_dir, {
         "format": tick.SCHEDULE_FORMAT, "machine": "host-a", "source": str(tmp_path),
         "has_git": False, "record_dir": str(tmp_path / "rec"), "uv": sys.executable,
-        "git": None})
+        "git": None, "python": sys.executable})
     pids = tmp_path / "pids.json"
     monkeypatch.setattr(tick, "RUN_BOUND_S", 5.0)
     monkeypatch.setattr(tick.Tick, "run_cmd",
