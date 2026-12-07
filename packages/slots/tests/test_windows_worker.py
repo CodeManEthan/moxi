@@ -865,6 +865,45 @@ def test_concurrent_starts_never_place_two_launches_in_one_slot(fence, tmp_path,
     assert registry.read().rows[1].last.run == launches[0]
 
 
+def test_a_start_whose_worker_waits_for_the_watcher_past_the_plain_bound_still_starts(
+        fence, tmp_path, monkeypatch):
+    # The worker's wait for the watcher to take the run (which settles the previous run's
+    # home move first) runs longer than the plain launch bound, and inside its own bound.
+    monkeypatch.setattr(worker, "LAUNCH_BOUND_S", 0.3)
+    monkeypatch.setattr(worker, "REGISTER_RUN_S", 3.0)
+    places.runtime_dir(create=True)
+    sid = "b1:962@100000"
+    be = _one_slot_world(monkeypatch, sid, worker_proc=_live_ref())
+    registered = threading.Event()
+
+    def watcher_call(method, params):
+        if method == "register_run":
+            time.sleep(0.8)
+            registered.set()
+        return {"ok": True}
+
+    rw = worker.RunWorker(endpoint="ep-live", server_id=sid, slot=1, pane_id="20",
+                          pane_env={}, watcher_call_fn=watcher_call)
+    _t, stop_rw, errors = _start_async_thread(lambda ev: rw.serve(stop_event=ev))
+    try:
+        _wait_ipc("ep-live")
+        # The child outlives the caller's record of it: the module lock is not shared
+        # between threads of one process, so its end record waits until then.
+        placed = be.start_run(1, [sys.executable, "-c", "import time; time.sleep(1.0)"],
+                              env={"PATH": os.environ.get("PATH", "")}, cwd=str(tmp_path),
+                              label="next", meta=None, hold=None, create=False,
+                              status_trusted=True)
+        assert registered.is_set()
+        assert placed.exec == STARTED
+        row = registry.read().rows[1]
+        assert row.backend is not None and row.backend.child_proc is not None
+    finally:
+        stop_rw()
+        for thread in rw._wait_threads:
+            thread.join(5.0)
+    assert errors == []
+
+
 def test_reconcile_reads_a_launch_being_placed_as_occupied_until_its_bound():
     sid = "b1:961@100000"
     panes = wezterm.parse_panes(json.dumps([

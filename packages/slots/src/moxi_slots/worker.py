@@ -37,7 +37,9 @@ BATCH_ENDINGS = (".cmd", ".bat")
 #: Characters whose `cmd.exe` meaning breaks batch argv preservation, equal to
 #: `moxi_launcher.tick.BATCH_ARGV_SPECIAL`.
 BATCH_ARGV_SPECIAL = frozenset('&|<>^%!"()\r\n')
-#: Seconds `start_run` / `respawn_run` / `run_job` wait for a worker launch verdict.
+#: Seconds `start_run` / `respawn_run` / `run_job` wait for a worker launch verdict. A
+#: slot's launch waits `REGISTER_RUN_S` more: its worker first waits that long for the
+#: watcher to take the run.
 LAUNCH_BOUND_S = 5.0
 #: Seconds waited for a newly spawned worker tab to register its IPC endpoint.
 WORKER_READY_S = 10.0
@@ -735,7 +737,7 @@ def _place_wezterm(claim: _Claim, *, argv: list[str], env: dict[str, str], cwd: 
             "env": env,
             "cwd": cwd,
             "label": label,
-        }, timeout_s=LAUNCH_BOUND_S)
+        }, timeout_s=REGISTER_RUN_S + LAUNCH_BOUND_S)
     except (ipc.IpcError, OSError, TmuxError):
         outcome, line, child = _settle_unanswered(claim)
     else:
