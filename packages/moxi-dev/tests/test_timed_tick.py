@@ -51,12 +51,16 @@ def source(tmp_path):
     return root
 
 
+#: The Python `schedule.json` records in these tests.
+PYTHON = "/nonexistent/python3.12"
+
+
 def schedule_json(run_dir, source, **kw):
     run_dir.mkdir(parents=True, exist_ok=True)
     data = {"format": tick.SCHEDULE_FORMAT, "machine": "host-a", "source": str(source),
             "has_git": True, "record_dir": None, "slack": 1.0, "idle_line": None,
             "takes": {}, "writes_stamp": False, "uv": "/nonexistent/uv", "git": "git",
-            "python": "/nonexistent/python3.12", "python_version": "3.12.0", **kw}
+            "python": PYTHON, "python_version": "3.12.0", **kw}
     (run_dir / tick.SCHEDULE_JSON).write_text(json.dumps(data))
     return run_dir
 
@@ -638,10 +642,11 @@ if step.get("ignore_int"):
     signal.signal(signal.SIGINT, signal.SIG_IGN)
 time.sleep(step.get("sleep_s", 0))
 code = step.get("exit", 0)
+end = "\r\n" if step.get("crlf") else "\n"
 if kind == "run":
-    print("measuring")
+    print("measuring", end=end)
     print(f"moxi-dev timed: commit 0123456789ab on host-a | passed 1, failed 0, "
-          f"skipped 0, not measured 0 | total 1.0 s | exit {{code}}")
+          f"skipped 0, not measured 0 | total 1.0 s | exit {{code}}", end=end)
 sys.exit(code)
 '''
 
@@ -730,8 +735,8 @@ def test_a_clone_tick_checks_out_main_and_runs_with_the_factor_and_the_descripto
     assert clone_run.tick() == 0
     assert git(clone_run.tree, "rev-parse", "HEAD").strip() == main
     [call] = clone_run.uv.calls()
-    assert call["argv"] == ["run", "--locked", "moxi-dev", "timed", "--scheduled",
-                            "--machine", "host-a", "--idle-line", "1.5"]
+    assert call["argv"] == ["run", "--locked", "--python", PYTHON, "moxi-dev", "timed",
+                            "--scheduled", "--machine", "host-a", "--idle-line", "1.5"]
     assert Path(call["cwd"]) == clone_run.tree
     assert call["slack"] == "3.1" and call["fd_on_lock"] and call["held_by_tick"]
     path, data = clone_run.only_tick()
@@ -1080,8 +1085,8 @@ def test_a_take_runs_after_the_run_whatever_it_did_and_one_that_fails_exits_2(
     assert clone_run.tick() == 1
     assert [call["kind"] for call in clone_run.uv.calls()] == ["run", "take"]
     take = clone_run.uv.calls("take")[0]
-    assert take["argv"] == ["run", "--locked", "moxi-dev", "timed", "take",
-                            str(results / "host-b"), "--machine", "host-b"]
+    assert take["argv"] == ["run", "--locked", "--python", PYTHON, "moxi-dev", "timed",
+                            "take", str(results / "host-b"), "--machine", "host-b"]
     assert Path(take["cwd"]) == clone_run.tree and take["fd"] is None
     clone_run.uv.plan(run={"exit": 0}, take={"exit": 2})
     time.sleep(1.1)                         # the next tick file's name is the next second
@@ -1104,10 +1109,40 @@ def test_a_hand_tick_runs_unscheduled_at_its_factor_and_writes_no_tick_file(
     clone_run.settings(writes_stamp=True, slack=3.1, takes={"host-b": str(tmp_path / "r")})
     assert clone_run.tick("--hand", "--slack", "2") == 0
     [call] = clone_run.uv.calls()
-    assert call["argv"] == ["run", "--locked", "moxi-dev", "timed", "--machine", "host-a"]
+    assert call["argv"] == ["run", "--locked", "--python", PYTHON, "moxi-dev", "timed",
+                            "--machine", "host-a"]
     assert call["slack"] == "2" and call["fd_on_lock"]
     assert clone_run.tick_files() == []
     assert not (clone_run.source / tick.STAMP_NAME).exists()
+
+
+@pytest.mark.parametrize("by_hand", [False, True])
+def test_the_runs_command_names_the_recorded_python_and_puts_scheduled_after_timed(
+        clone_run, tmp_path, by_hand):
+    clone_run.settings(record_dir=str(tmp_path / "records"), idle_line=1.5)
+    run = tick.Tick(tick.read_settings(clone_run.dir), by_hand=by_hand, slack=1.0)
+    scheduled = [] if by_hand else ["--scheduled"]
+    assert run.run_cmd() == [
+        str(clone_run.uv.path), "run", "--locked", "--python", PYTHON, "moxi-dev", "timed",
+        *scheduled, "--machine", "host-a", "--record-dir", str(tmp_path / "records"),
+        "--idle-line", "1.5"]
+
+
+def test_a_run_whose_lines_end_in_crlf_leaves_no_cr_in_the_tick(clone_run, monkeypatch,
+                                                                 capsys):
+    clone_run.uv.plan(run={"crlf": True})
+    assert clone_run.tick() == 0
+    _, data = clone_run.only_tick()
+    assert data["summary"] == ("moxi-dev timed: commit 0123456789ab on host-a | passed 1, "
+                               "failed 0, skipped 0, not measured 0 | total 1.0 s | exit 0")
+    out = capsys.readouterr().out
+    assert "measuring\n" in out and "\r" not in out
+    monkeypatch.setattr(sys, "stdout", None)
+    time.sleep(1.1)                         # the next tick file's name is the next second
+    assert clone_run.tick() == 0
+    log = (clone_run.dir / tick.TICK_LOG).read_bytes()
+    assert b"measuring\n" in log and b"exit 0\n" in log and b"\r" not in log
+    assert "\r" not in json.loads(clone_run.tick_files()[-1].read_text())["summary"]
 
 
 def test_a_synced_tick_runs_on_the_verified_copy_and_files_its_tick_in_the_results(
@@ -1234,7 +1269,7 @@ def test_the_win_py_rule_lets_private_dir_import_from_moxi():
 
 #: `tick.py`'s digest at this `TICK_VERSION`. A change to `tick.py` raises `TICK_VERSION`
 #: and pins its new digest here, since every machine's copy is as old as its schedule.
-TICK_DIGEST = (3, "51dbe4129b55f396b9648583c8dc2df4e8f7b1756886669d17d3e07228b097bf")
+TICK_DIGEST = (4, "17faf26d7502711e9926a313c37155d2ce9ba400ee1d81074daa3a6c0cb44986")
 
 
 def test_tick_py_is_pinned_beside_its_version():
