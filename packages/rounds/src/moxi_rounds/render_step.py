@@ -14,7 +14,7 @@ open), or (2) a commit since `A`, the last render verdict, changes a path the re
 
 `A` is the newer by log line of the head the newest render verdict read
 (`drift.newest_verdict` of the step `render`) and the tip of the newest empty set: a
-`render.ran` of the build with `at = "tip"`, exit 0, no page, no missing page and no
+`render.ran` of the build with `shot_at = "tip"`, exit 0, no page, no missing page and no
 problem, recorded while no render finding was open. With neither it is the build's base.
 The commits since `A` are those of `git rev-list --first-parent A..T`, each read by the
 paths it changes against its first parent, so a merge of the target into the branch is
@@ -39,8 +39,10 @@ from .gitreads import Git
 RENDER = "render"
 #: The event a run of the render command records.
 RAN = "render.ran"
-#: Where a set was shot: the build's tip, or the base its pre-existing defects are
-#: read against.
+#: The field of a `render.ran` that says where its set was shot (`at` is the log's own
+#: time of the line): the build's tip, or the base its pre-existing defects are read
+#: against.
+SHOT_AT = "shot_at"
 AT_TIP = "tip"
 AT_BASE = "base"
 
@@ -103,7 +105,7 @@ def runs(state: states.State, build: builds.Build) -> tuple[dict, ...]:
 def is_empty_set(event: Mapping) -> bool:
     """Whether the `render.ran` `event` is an empty set at the tip: exit 0, a valid
     index that lists no page and no missing page."""
-    return (event.get("at") == AT_TIP and event.get("exit_code") == 0
+    return (event.get(SHOT_AT) == AT_TIP and event.get("exit_code") == 0
             and event.get("pages") == 0 and not event.get("missing")
             and not event.get("problems") and bool(event.get("tip")))
 
@@ -209,7 +211,7 @@ def logged(state: states.State, build: builds.Build) -> Owed:
         return Owed(owed=True, why=f"{_plural(len(opened), 'render finding')} open: "
                     f"{', '.join(opened)}", open=opened, command=True)
     shot = [event for event in runs(state, build)
-            if event.get("at") == AT_TIP and event.get("pages")]
+            if event.get(SHOT_AT) == AT_TIP and event.get("pages")]
     verdict = drift.newest_verdict(state, build, RENDER)
     if shot and (verdict is None or verdict.n is None or shot[-1]["n"] > verdict.n):
         tip = str(shot[-1].get("tip"))[:12]
@@ -225,6 +227,7 @@ __all__ = [
     "Owed",
     "RAN",
     "RENDER",
+    "SHOT_AT",
     "is_empty_set",
     "last_verdict",
     "logged",
