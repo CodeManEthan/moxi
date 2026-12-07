@@ -261,6 +261,11 @@ def test_move_home_once_retries_within_bound_and_handles_missing_home(fence, mon
         return wezterm.CliResult(args, 0, "", "")
 
     monkeypatch.setattr(wezterm, "cli", fake_cli)
+    # With no recorded home pane, a tab titled like the home tab takes no move.
+    ok, err = watcher.move_home_once(1, sleep=lambda _s: None)
+    assert ok and err is None and attempts["n"] == 0
+    registry.write(Registry(rows={1: SlotRow(created=1.0, backend=BackendRow(
+        kind="wezterm", server="b:1@1", home_pane_id="11"))}))
     ok, err = watcher.move_home_once(1, sleep=lambda _s: None)
     assert ok and err is None
     assert attempts["n"] == 3

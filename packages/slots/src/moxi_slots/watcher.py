@@ -117,14 +117,10 @@ def move_home_once(slot: int, *, server_id: str | None = None,
         try:
             listed = wezterm.parse_panes(
                 wezterm.cli("list", "--format", "json", timeout_s=call_timeout_s).out)
-            home = None
-            if hint_pane is not None:
-                home = next((p for p in listed
-                             if p.workspace == ws and p.tab_title == wezterm.HOME_TITLE
-                             and p.pane_id == hint_pane), None)
-            if home is None:
-                home = next((p for p in listed
-                             if p.workspace == ws and p.tab_title == wezterm.HOME_TITLE), None)
+            # Only the recorded home pane takes the move; with none, nobody is moved.
+            home = next((p for p in listed
+                         if p.workspace == ws and p.tab_title == wezterm.HOME_TITLE
+                         and p.pane_id == hint_pane), None) if hint_pane else None
             if home is None:
                 return True, None
             left_after = deadline - clock()
