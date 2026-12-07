@@ -206,9 +206,7 @@ def test_want_headers_runs_no_patch_and_want_files_runs_no_patch(repo):
     )
     assert paths.paths == ((1, "note.md"),)
     assert any("--raw" in command for command in path_commands)
-    assert not any(
-        command[1] == "log" or "--text" in command for command in path_commands
-    )
+    assert not any("-p" in command or "--text" in command for command in path_commands)
 
 
 def test_removed_lines_typechanges_empty_files_and_renames_are_not_hidden(repo):
@@ -357,6 +355,51 @@ def test_paths_without_lines_keep_full_blob_ids_and_whole_repo_paths(repo):
     ]
     full = len(oid(repo))
     assert {len(blob) for batch in names for _, blob in batch.files} == {full}
+
+
+def test_names_alone_read_every_first_parent_diff_in_one_log(repo):
+    commits = [oid(repo)]
+    for n in range(4):
+        commits.append(
+            commit(repo, f"c{n}", {f"n{n}.md": b"new\n", "README.md": b"%d\n" % n})
+        )
+    raw_git(repo, "commit", "-q", "--allow-empty", "-m", "empty", check=True)
+    commits.append(oid(repo))
+    # A name holding a newline and starting with a colon, made without the work tree.
+    blob = (
+        raw_git(repo, "hash-object", "-w", "--stdin", stdin_data=b"odd\n", check=True)
+        .stdout.decode("ascii")
+        .strip()
+    )
+    listing = raw_git(repo, "ls-tree", "-z", "HEAD", check=True).stdout
+    listing += b"100644 blob " + blob.encode("ascii") + b"\t:odd\nname\0"
+    tree = raw_git(repo, "mktree", "-z", stdin_data=listing, check=True).stdout
+    tree_id = tree.decode("ascii").strip()
+    odd = (
+        raw_git(repo, "commit-tree", tree_id, "-p", "HEAD", "-m", "odd", check=True)
+        .stdout.decode("ascii")
+        .strip()
+    )
+    raw_git(repo, "update-ref", "HEAD", odd, check=True)
+    commits.append(odd)
+    branch(repo, "side", commits[1])
+    side = commit(repo, "side", {"s-side.md": b"s\n"})
+    branch(repo, "main", odd)
+    raw_git(repo, "merge", "-q", "--no-ff", side, "-m", "merge", check=True)
+    commits.append(oid(repo))
+
+    commands: list[tuple[str, ...]] = []
+    names = added.read_added(reader(repo, commands), commits=commits, want=("paths",))
+    whole = added.read_added(reader(repo), commits=commits, want=("lines", "paths"))
+    assert [batch.paths for batch in names] == [batch.paths for batch in whole]
+    assert names[2].paths == ((1, "n1.md"),)
+    assert names[5].paths == ()
+    assert names[6].paths == ((1, ":odd\nname"),)
+    assert names[7].paths == ()
+    # One log read for every first parent, and one diff for the merge's second parent.
+    raw_reads = [command for command in commands if "--raw" in command]
+    assert [command[1] for command in raw_reads] == ["log", "diff"]
+    assert "--stdin" in raw_reads[0]
 
 
 def test_root_and_index_paths_without_lines_follow_the_patch_order(tmp_path):
@@ -721,6 +764,7 @@ def test_empty_commits_and_no_change_merges_have_empty_patches(repo):
         ({"revisions": ("HEAD",), "want": ()}, "rev-list"),
         ({"commits": ("a" * 40,), "want": ("headers",)}, "cat-file"),
         ({"commits": ("a" * 40,), "want": ("lines",)}, "log"),
+        ({"commits": ("a" * 40,), "want": ("paths",)}, "log"),
         ({"commits": ("a" * 40,), "want": ("files",)}, "diff-tree"),
         ({"index": True, "want": ("lines",)}, "rev-parse"),
     ],
