@@ -788,8 +788,7 @@ class _Session:
         try:
             return stack.enter_context(check_line.slot(
                 lock_path, fields, memory_mib=request.memory_mib, workers=request.workers,
-                root=tree,
-                limits=self.limits, wait=request.wait, say=self.wait_line))
+                root=tree, limits=self.limits, wait=request.wait, say=self.wait_line))
         except check_line.NotFree as exc:
             if exc.timed_out:
                 raise self.refuse(exc.words, fix_line(host_name())) from None

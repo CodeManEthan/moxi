@@ -89,10 +89,10 @@ class FakeCi:
         return queue_ci.Said(0, "")
 
     def check(self, place, argv, values, *, timeout_s, memory_mib=None, workers=None,
-              wait_s=None):
+              alone=False, wait_s=None):
         self.checks.append({"argv": list(argv), "values": dict(values),
                             "timeout_s": timeout_s, "memory_mib": memory_mib,
-                            "workers": workers, "wait_s": wait_s})
+                            "workers": workers, "alone": alone, "wait_s": wait_s})
         if self.check_refusal is not None:
             raise check_line.NotFree(self.check_refusal, timed_out=True)
         code = self.check_codes.get(values["tip"], self.check_code)
