@@ -175,8 +175,8 @@ def required_cap(env: Mapping[str, str] | None = None) -> bool:
 
 def admit(need: int | None, *, env: Mapping[str, str] | None = None):
     """The memory gate's answer for a queue launch that needs `need` MiB, now, without
-    waiting for its lock (`moxi.memgate.admit`). A cap figure the core refuses, which a
-    gate that is off (`memory_gate.reserve_mib` 0) never reads, leaves that gate
+    waiting for its lock (`moxi.memgate.admit`). A cap or gate figure the core refuses,
+    which a gate that is off (`memory_gate.reserve_mib` 0) never reads, leaves that gate
     admitting. `moxi.config.ConfigError` otherwise when the settings can't be read."""
     from moxi import memgate
     from moxi.config import ConfigError
@@ -184,7 +184,7 @@ def admit(need: int | None, *, env: Mapping[str, str] | None = None):
     try:
         return memgate.admit(need, wait_s=0, env=env)
     except ConfigError as exc:
-        if not _other_cap_figure(exc):
+        if not (_other_cap_figure(exc) or _other_gate_figure(exc)):
             raise
         reserve = _core_settings(env)["memory_gate.reserve_mib"]
         if isinstance(reserve, bool) or not isinstance(reserve, int) or reserve != 0:
@@ -197,6 +197,12 @@ def _other_cap_figure(exc) -> bool:
     """Whether `exc` refuses a `memory_cap.*` figure other than `memory_cap.required`."""
     key = getattr(exc, "key", None) or ""
     return key.startswith("memory_cap.") and key != "memory_cap.required"
+
+
+def _other_gate_figure(exc) -> bool:
+    """Whether `exc` refuses a `memory_gate.*` figure other than `memory_gate.reserve_mib`."""
+    key = getattr(exc, "key", None) or ""
+    return key.startswith("memory_gate.") and key != "memory_gate.reserve_mib"
 
 
 def _core_settings(env: Mapping[str, str] | None):

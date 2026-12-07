@@ -20,8 +20,8 @@
   while it holds; each tick ends the Moxi scopes whose waiter is gone, and a lost run is
   launched again only once its job scope is gone (`scope-lives`). A capped start waits
   for its scope outside the launch log's write lock. Every new setting ships 0, and the
-  gate ships off, so nothing changes until a config turns them on; a bad core cap figure
-  no job scope reads stops no launch while the gate is off.
+  gate ships off, so nothing changes until a config turns them on; a bad core cap or gate
+  figure no job scope reads stops no launch while the gate is off.
 
 - The scope-leave guard, `launcher.scope-leave`: a turns guard on Claude Code's `Bash`
   and `PowerShell` and Codex's `Bash` that refuses an agent's `systemd-run --user`

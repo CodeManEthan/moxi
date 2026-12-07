@@ -127,6 +127,24 @@ def test_a_gate_that_is_on_still_refuses_a_bad_cap_figure():
         jobcap.admit(0)
 
 
+@pytest.mark.parametrize("key", ["memory_gate.job_need_mib",
+                                 "memory_gate.psi_some_avg60_max"])
+def test_an_off_gate_admits_whatever_gate_figure_it_never_reads_is_bad(key):
+    config.set_value("moxi", key, -1, by="test")
+    assert jobcap.admit(0).reason == "off"
+    config.set_value("moxi", "memory_gate.reserve_mib", 100, by="test")
+    with pytest.raises(config.ConfigError) as refused:
+        jobcap.admit(0)
+    assert refused.value.key == key
+
+
+def test_a_bad_reserve_figure_is_still_refused():
+    config.set_value("moxi", "memory_gate.reserve_mib", -1, by="test")
+    with pytest.raises(config.ConfigError) as refused:
+        jobcap.admit(0)
+    assert refused.value.key == "memory_gate.reserve_mib"
+
+
 # -- the waiter --------------------------------------------------------------------------
 
 @pytest.fixture
@@ -495,12 +513,25 @@ def test_a_reaper_that_fails_never_stops_the_tick(tmp_path, queue_on, monkeypatc
     assert job("c1").state in ("launching", "running", "done")
 
 
-def test_an_off_gate_admits_a_launch_whatever_cap_figure_is_bad(tmp_path, queue_on):
-    config.set_value("moxi", "memory_cap.static_max_mib", -1, by="test")
+@pytest.mark.parametrize("key", ["memory_cap.static_max_mib", "memory_gate.job_need_mib",
+                                 "memory_gate.psi_some_avg60_max"])
+def test_an_off_gate_admits_a_launch_whatever_figure_it_never_reads_is_bad(tmp_path,
+                                                                           queue_on, key):
+    config.set_value("moxi", key, -1, by="test")
     add_command(tmp_path, "c1")
     done = tick.tick(room_api=None, teller=None)
     assert not any("memory gate" in line for line in done.lines), done.lines
     assert job("c1").state in ("launching", "running", "done")
+
+
+def test_an_on_gate_holds_a_launch_on_a_bad_need_figure(tmp_path, queue_on):
+    config.set_value("moxi", "memory_gate.job_need_mib", -1, by="test")
+    config.set_value("moxi", "memory_gate.reserve_mib", 100, by="test")
+    add_command(tmp_path, "c1")
+    done = tick.tick(room_api=None, teller=None)
+    held = job("c1")
+    assert held.state == "waiting", done.lines
+    assert held.reason.startswith("memory-gate unread")
 
 
 @pytest.fixture

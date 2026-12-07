@@ -962,11 +962,12 @@ class _Tick:
     def _admit(self, job: queue_store.Job) -> Any:
         """The memory gate's admission of a launch of `job` now (`moxi.memgate.admit`),
         or None when the gate holds it: its reason is kept as the job's wait and the
-        tick says why. A gate that can't read its settings or the memory holds it."""
+        tick says why. A gate that can't read its settings or the memory holds it; a
+        need figure below 0 is read as 0 here, and a gate that is on refuses it."""
         from moxi import proc
 
         try:
-            gate_need = proc.cap_policy(self.env).job_need_mib
+            gate_need = max(0, proc.cap_policy(self.env).job_need_mib)
         except ConfigError:
             gate_need = 0
         need = jobcap.need_mib(job, settings=self.settings, gate_need=gate_need)
