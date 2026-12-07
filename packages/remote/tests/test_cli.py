@@ -59,7 +59,7 @@ def test_remote_tables_match_the_canonical_machine_name_ignoring_case(tmp_path):
     text, _ = machine_text(tmp_path)
     write("machines", text)
     work_dir = tmp_path / "chosen" / "moxi-work"
-    write("remote", f"[machines.BOX]\nwork_dir = {str(work_dir)!r}\n"
+    write("remote", f"[machines.BOX]\nwork_dir = {json.dumps(str(work_dir))}\n"
                     "[sweep]\nage_hours = 7\n")
     machine = __import__("moxi_machines.api", fromlist=["machine"]).machine("box")
     found = settings.read(machine)
@@ -77,3 +77,19 @@ def test_env_name_is_portable(capsys):
     assert cli.main(["run", "box", "--no-tree", "--env", "not-a-name=x",
                      "--", "true"]) == 2
     assert "KEY=VALUE" in capsys.readouterr().err
+
+
+def test_sweep_roles_defaults_to_test_and_takes_role_words(tmp_path):
+    assert settings.sweep_roles() == ("test",)
+    write("remote", '[sweep]\nroles = ["lane", "test", "lane"]\n')
+    assert settings.sweep_roles() == ("lane", "test")
+    settings.check_text('[sweep]\nroles = []\n')
+    for bad in ('["Test"]', '["a b"]', '"test"'):
+        with pytest.raises(Exception) as found:
+            settings.check_text(f"[sweep]\nroles = {bad}\n")
+        assert "sweep.roles" in str(found.value)
+
+
+def test_sweep_takes_no_command_words(capsys):
+    assert cli.main(["sweep", "box", "--", "true"]) == 2
+    assert "takes no command" in capsys.readouterr().err

@@ -389,7 +389,8 @@ def record_setup(module: str, version: str | None) -> None:
     """Record that `module`'s `SETUP` ran (or that it declares none) at `version`."""
     import time
 
-    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    at = time.strftime(  # noqa: MX7 -- a stored UTC stamp
+        "%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     _change_setup(lambda data: data.__setitem__(module, {"version": version, "at": at}))
 
 
@@ -492,7 +493,7 @@ def settle(module: str, *, replace: bool = False, accept_diff: bool = False,
         started, problems = _restart(step)
         _state.phase = STEPS
     if _state.request is not None:
-        say(f"{module}: interrupted; started again {started} of the {len(step.stopped)} "
+        say(f"{module}: interrupted; started again {started} of the {len(step.stopped)} "  # noqa: MX7 -- started is a count
             f"units the move stopped", err=True)
         return INTERRUPTED
     code = 1 if step.failed or problems or not step.moved else 0
@@ -788,7 +789,7 @@ def _describe(change) -> str:
         days = entry.get("days")
         if days:
             when += " on " + ", ".join(days)
-    return f"{doc}, {when}"
+    return f"{doc}, {when}"  # noqa: MX7 -- when is shared-formatter output
 
 
 def _take_out(stopped: list, applied) -> None:

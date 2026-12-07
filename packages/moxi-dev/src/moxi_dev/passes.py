@@ -219,11 +219,11 @@ class Standing:
                     f"{tip[:12]}, under the same settings passed it")
         count = len(self.members)
         if self.how == "paths":
-            return (f"{self.package} stands: the check rounds recorded at {at} covered it, "
+            return (f"{self.package} stands: the check rounds recorded at {at} covered it, "  # noqa: MX7 -- a commit id
                     f"and neither {self.package}, its declared moxi dependencies ({count} "
                     f"package{'' if count == 1 else 's'}) nor any root file changed since")
         reached = ", ".join(self.main) or "nothing"
-        return (f"{self.package} stands: the check rounds recorded at {at} covered it; the "
+        return (f"{self.package} stands: the check rounds recorded at {at} covered it; the "  # noqa: MX7 -- a commit id
                 f"build's own commits since changed nothing in its set, and main's merged "
                 f"change reaches none of it ({reached})")
 
@@ -370,7 +370,7 @@ class _Reader:
     def own_commits(self, tip: str, since: str, base: str) -> list[str]:
         """The paths the build's own commits since `since` change, each non-merge commit
         read against its parent."""
-        commits = check._git(self.root, "rev-list", "--no-merges", tip, f"^{since}",
+        commits = check._git(self.root, "rev-list", "--no-merges", tip, f"^{since}",  # noqa: MX7 -- since is a commit id
                              f"^{base}").split()
         paths: list[str] = []
         for commit in commits:

@@ -42,7 +42,7 @@ export function said(run: RunLine): string {
 export function headline(entry: SessionState, times: Times): string {
   if (entry.unreadable !== null) return `the state could not be read: ${entry.unreadable}`;
   if (!entry.red) return "ok";
-  const since = entry.since ? ` since ${when(entry.since, times)}` : "";
+  const since = entry.since ? ` since ${when(entry.since, times)}` : ""; // noqa: MX7 -- when calls times.moment
   return `${entry.word ?? "failed"}${since}${entry.why ? `: ${entry.why}` : ""}`;
 }
 
@@ -62,8 +62,8 @@ export function stateLines(entry: SessionState, times: Times): string[] {
   if (recycle !== null) {
     let line = `recycle: on expiry ${recycle.on_expiry}, at limit ${recycle.at_limit}`;
     if (recycle.mark) line += ` (${recycle.mark})`;
-    if (recycle.last !== null) line += `; last: ${recycle.last.kind} ${said(recycle.last)} at ${when(recycle.last.updated_at, times)}`;
-    if (recycle.told_at) line += `; told to recycle itself at ${when(recycle.told_at, times)}`;
+    if (recycle.last !== null) line += `; last: ${recycle.last.kind} ${said(recycle.last)} at ${when(recycle.last.updated_at, times)}`; // noqa: MX7 -- when calls times.moment
+    if (recycle.told_at) line += `; told to recycle itself at ${when(recycle.told_at, times)}`; // noqa: MX7 -- when calls times.moment
     lines.push(line);
   }
   const warm = entry.keep_warm;
@@ -72,7 +72,7 @@ export function stateLines(entry: SessionState, times: Times): string[] {
     if (warm.on) {
       line += `; holds: ${warm.holds.join(", ") || "none"}`;
       if (warm.nudges) line += `; nudges in a row: ${warm.nudges}`;
-      if (warm.last !== null) line += `; last: ${said(warm.last)} at ${when(warm.last.updated_at, times)}`;
+      if (warm.last !== null) line += `; last: ${said(warm.last)} at ${when(warm.last.updated_at, times)}`; // noqa: MX7 -- when calls times.moment
     }
     lines.push(line);
   }

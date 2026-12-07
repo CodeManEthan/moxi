@@ -753,7 +753,7 @@ def _write(row, written: Written, *, rows, places, inline, windows, fold_case) -
 
 
 def _now() -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())  # noqa: MX7 -- a stored UTC stamp
 
 
 # -- steps 6 and 7 ----------------------------------------------------------------------

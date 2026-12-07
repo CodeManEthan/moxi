@@ -827,7 +827,7 @@ class Handle:
         if found is None or abs(found.started - handle.started) >= _START_TOLERANCE:
             handle.close()
             raise ProcessLookupError(
-                f"process {pid} did not start at {handle.started}")
+                f"process {pid} did not start at {handle.started}")  # noqa: MX7 -- a process identity value
         return handle
 
     def _check_open(self) -> None:
