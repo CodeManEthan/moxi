@@ -60,7 +60,7 @@ from datetime import datetime
 from moxi import store, times
 
 from . import (builds, checking, decisions, export, folders, index, leads, log,
-               open_builds, questions, steps, waits)
+               notices, open_builds, questions, steps, waits)
 from . import numbers as counted
 from . import settings as own
 from . import state as states
@@ -164,6 +164,8 @@ class Round:
     #: Its lead, as `leads.of` gives it: `{"name", "from"}`, or None with neither its
     #: own nor its project's.
     lead: Mapping | None = None
+    #: Each round obligation whose unchanged threshold was reached.
+    stalls: tuple[Mapping, ...] = ()
 
     def data(self) -> dict:
         if self.unreadable is not None:
@@ -175,6 +177,7 @@ class Round:
                 "step": None if self.step is None else dict(self.step),
                 "counts": dict(self.counts),
                 "standing": self.standing,
+                "stalls": [dict(one) for one in self.stalls],
                 "ended": None if self.ended is None else dict(self.ended)}
 
 
@@ -242,6 +245,7 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
                     summary.name, summary.project, str(summary.log_dir),
                     status=summary.status, flow=summary.flow, ended=summary.ended,
                     lead=leads.chosen(summary.lead, one.home.lead),
+                    stalls=tuple(notices.stalled_rows(summary.name)),
                     step=_step(summary, one, opened, seen=seen.get(summary.name),
                                on_closed=on_closed),
                     standing=next((item.body.get("standing")
@@ -274,7 +278,8 @@ def rounds_as_text(listing: Rounds) -> str:
                    f"record {one.ended.get('record')}")
         design = "" if one.standing is None else f"   design: {one.standing}"
         step = "" if one.ended is not None else f"   step {steps.said(one.step)}"
-        lines.append(f"{one.name}   {how}   flow {one.flow}{step}{design}   {counts}")
+        stalled = "" if not one.stalls else f"   stalled: {len(one.stalls)}"
+        lines.append(f"{one.name}   {how}   flow {one.flow}{step}{design}{stalled}   {counts}")
     if not listing.rounds:
         kind = "has ended" if listing.ended else "is open"
         where = "" if listing.project is None else f" of {listing.project}"

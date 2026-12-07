@@ -3,7 +3,8 @@ stand-in that drops ssh's options and host and relays the session to a real `mox
 rounds serve --probe` with a state and cache folder of its own, as another machine
 would have. The stand-in can spoil the session the way a bad ssh would: change a byte
 of what it passes, or never pass on stdin's end. And the check lock row's holder and
-waiter name the machine a run came from."""
+waiter name the machine a run came from. A lane whose machine the machines record lacks or
+doesn't reach gets a warn row with its fix, and with machines absent one `lanes` row warns."""
 
 from __future__ import annotations
 
@@ -18,6 +19,8 @@ import pytest
 from moxi.doctor import Row
 
 from moxi_rounds import check_line, checking, doctor, frames, paths, serving
+
+from lane_record import MachinesRecord
 
 PY = sys.executable
 
@@ -78,7 +81,8 @@ def stand_in(code: int, said: str) -> list[str]:
 
 
 class Far:
-    """The lane `far`, through the stand-in, its far side's folders under `home`."""
+    """The lane `far`, through the stand-in, its far side's folders under `home`: the
+    machine `far` of the test's machines record, which the project `proj-a` names."""
 
     def __init__(self, write_config, tmp_path: Path):
         self.write_config = write_config
@@ -93,14 +97,16 @@ class Far:
         return [PY, "-c", RELAY, str(self.home), mode, str(self.relay_log)]
 
     def configure(self, *, ssh: list[str] | None = None, mode: str = "plain",
-                  preflight: list[str] | None = None, moxi: str = "") -> None:
-        lane_table = "" if preflight is None else (
-            f"\n[projects.proj-a.lanes.far]\npreflight = {json.dumps(preflight)}\n")
-        moxi_line = f"moxi = {json.dumps(moxi)}\n" if moxi else ""
+                  preflight: list[str] | None = None, moxi: str = "",
+                  recorded: bool = True) -> None:
+        preflight_line = ("" if preflight is None
+                          else f"preflight = {json.dumps(preflight)}\n")
+        if recorded:
+            MachinesRecord().add("far", host="far-test", ssh=ssh or self.ssh(mode),
+                                 **({"moxi": moxi} if moxi else {}))
         self.write_config(
-            f"[lanes.far]\nhost = \"far-test\"\n{moxi_line}"
-            f"ssh = {json.dumps(ssh or self.ssh(mode))}\n"
-            f"[projects.proj-a]\ncheck = {{ command = \"run the check\" }}\n{lane_table}")
+            f"[projects.proj-a]\ncheck = {{ command = \"run the check\" }}\n"
+            f"[projects.proj-a.lanes.far]\n{preflight_line}")
 
     def relayed(self) -> list[dict]:
         if not self.relay_log.exists():
@@ -178,8 +184,9 @@ def test_no_ssh_client_here_is_a_warn_naming_it(far):
     row = lane_row()
 
     assert row.state == "warn"
-    assert row.detail.startswith("no ssh client on PATH: 'no-such-ssh-client-anywhere'")
-    assert row.fix == "install OpenSSH's client, or set ssh in [lanes.far]"
+    assert row.detail.startswith("no ssh client here: 'no-such-ssh-client-anywhere'")
+    assert row.fix.endswith("or moxi machines set far --ssh <the client's path>")
+    assert far.relayed() == []
 
 
 def test_a_host_not_reached_is_a_warn_with_ssh_s_words(far):
@@ -190,7 +197,8 @@ def test_a_host_not_reached_is_a_warn_with_ssh_s_words(far):
     assert row.state == "warn"
     assert row.detail == ("lane far: ssh could not reach far-test: ssh: connect to host "
                           "far-test port 22: timed out")
-    assert "works here with no prompt" in row.fix
+    assert row.fix == ("check that ssh far-test works here with no prompt, or moxi "
+                       "machines set far --host <host>")
 
 
 def test_serve_missing_there_is_a_warn_with_the_fix(far):
@@ -200,7 +208,8 @@ def test_serve_missing_there_is_a_warn_with_the_fix(far):
 
     assert row.state == "warn"
     assert row.detail.startswith("lane far: moxi rounds serve is missing on far-test")
-    assert row.fix == serving.fix_line("far-test")
+    assert row.fix == ("install Moxi on far-test, or moxi machines set far --moxi <the "
+                       "command that runs it there>")
 
 
 def test_serve_failing_to_start_there_gives_its_last_stderr_lines(far):
@@ -235,6 +244,8 @@ def test_a_session_that_changes_a_byte_is_a_warn(far):
     assert row.detail.startswith("the ssh session here does not carry binary stdin or its "
                                  "end: the 256 bytes the far side read differ from those "
                                  "sent; ")
+    assert row.fix == ("use an ssh client and server for far-test that pass stdin as it "
+                       "is and pass on its end, or moxi machines set far --ssh <words>")
 
 
 def test_a_session_that_does_not_pass_on_stdin_s_end_is_a_warn(far):
@@ -269,6 +280,47 @@ def test_a_failing_preflight_line_is_a_warn_naming_the_project_and_line(far):
                                  f"{serving.host_name()}: the preflight line {failing!r} "
                                  "exited 3; its output ended: node is missing")
     assert row.fix.endswith("[projects.proj-a.lanes.far]'s preflight")
+
+
+# -- a lane whose machine can't be used ------------------------------------------------------
+
+def test_a_lane_whose_machine_the_record_lacks_is_a_warn_with_the_fix(far):
+    far.configure(recorded=False)
+
+    row = lane_row()
+
+    assert (row.state, row.detail, row.fix) == (
+        "warn", "the machines record has no machine far", "moxi machines add far")
+    assert far.relayed() == []
+
+
+def test_a_lane_on_a_machine_not_reached_is_a_warn_with_the_fix(far):
+    far.configure(recorded=False)
+    MachinesRecord().add("far", reach="none", os="windows")
+
+    row = lane_row()
+
+    assert row.state == "warn" and "reach none" in row.detail
+    assert row.fix == "moxi machines set far --reach ssh --host <host>"
+
+
+def test_with_machines_absent_one_lanes_row_warns(far, machines_absent):
+    far.configure(recorded=False)
+
+    [row] = list(doctor._lanes())
+
+    assert (row.name, row.state, row.fix) == ("lanes", "warn", "moxi install machines")
+    assert row.detail == "machines isn't installed, so no lane is used (the projects name far)"
+
+
+def test_a_lane_on_a_machine_with_no_role_is_probed_and_no_row_reads_roles(far):
+    far.configure()
+    assert MachinesRecord().machine("far").roles == ()
+
+    rows = list(doctor._lanes())
+
+    assert [row.state for row in rows] == ["ok"]
+    assert not any("role" in f"{row.name} {row.detail} {row.fix}" for row in rows)
 
 
 # -- the check lock row here ---------------------------------------------------------------

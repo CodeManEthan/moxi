@@ -19,23 +19,34 @@ DEFAULTS = {
     "defaults.flow": "full",
     "defaults.dir": "rounds",
     "defaults.ratify": "majors",
+    "defaults.render.enabled": True,
+    "defaults.render.paths": ["*.html", "*.css", "*.scss", "*.tsx", "*.jsx", "*.vue",
+                              "*.svelte"],
+    "defaults.render.widths": [390, 1280, 1440, 1920],
+    "defaults.render.dark_widths": [1280],
+    "defaults.render.pages": [],
+    "defaults.render.max_pages": 6,
+    "defaults.render.timeout_s": 900,
     "defaults.trace": False,
     "defaults.check_on": "merged",
     "defaults.director": "",
     "defaults.idle_days": 14,
     "defaults.dormant_days": 30,
     "defaults.slice_minutes": 45,
+    "defaults.stall_notice_minutes": 60,
     "defaults.sitting_at": 10,
     "defaults.stage_files": 0,
     "defaults.stage_packages": 0,
     "defaults.disposable": [".venv", "__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache",
                             ".mypy_cache", "node_modules", "*.egg-info"],
     "defaults.batches_at_once": 1,
+    "defaults.ci_server_error_minutes": 15,
     "defaults.brief": [],
     "defaults.role_brief": {},
     "sweep.armed": False,
     "sweep.at_start": False,
     "sweep.grace_hours": 2,
+    "notices.timer": True,
     "check_lock.at_once": 1,
     "check_lock.need_mib": 0,
     "check_lock.stall_notice_minutes": 120,
@@ -53,17 +64,23 @@ DEFAULTS = {
 TYPES = {
     "flows": "table", "tiers": "list", "models": "table", "worktree_dir": "path",
     "defaults.flow": "string", "defaults.dir": "string", "defaults.ratify": "enum",
+    "defaults.render.enabled": "bool", "defaults.render.paths": "list",
+    "defaults.render.widths": "list", "defaults.render.dark_widths": "list",
+    "defaults.render.pages": "list", "defaults.render.max_pages": "int",
+    "defaults.render.timeout_s": "int",
     "defaults.trace": "bool", "defaults.check_on": "enum", "defaults.director": "string",
     "defaults.idle_days": "int",
     "defaults.dormant_days": "int", "defaults.slice_minutes": "int",
+    "defaults.stall_notice_minutes": "int",
     "defaults.sitting_at": "int",
     "defaults.stage_files": "int",
     "defaults.stage_packages": "int",
     "defaults.disposable": "list",
-    "defaults.batches_at_once": "int", "defaults.brief": "list",
+    "defaults.batches_at_once": "int", "defaults.ci_server_error_minutes": "int",
+    "defaults.brief": "list",
     "defaults.role_brief": "table",
     "sweep.armed": "bool",
-    "sweep.at_start": "bool", "sweep.grace_hours": "int",
+    "sweep.at_start": "bool", "sweep.grace_hours": "int", "notices.timer": "bool",
     "check_lock.at_once": "int", "check_lock.need_mib": "int",
     "check_lock.stall_notice_minutes": "int",
     "check_lock.reserve_growth": "bool",
@@ -154,6 +171,7 @@ def test_moxi_config_prints_one_line_per_key(config_file):
                  "defaults.idle_days = 14    [default]",
                  "defaults.dormant_days = 30    [default]",
                  "defaults.slice_minutes = 45    [default]",
+                 "defaults.stall_notice_minutes = 60    [default]",
                  "defaults.sitting_at = 10    [default]",
                  "defaults.stage_files = 0    [default]",
                  "defaults.stage_packages = 0    [default]"):
@@ -182,9 +200,11 @@ def test_moxi_config_shows_each_key_with_a_label_and_the_words_of_each_enum_valu
     assert all(row["label"] for row in rows.values())
     assert {name: row["unit"] for name, row in rows.items() if row["unit"]} == {
         "defaults.idle_days": "days", "defaults.dormant_days": "days",
-        "defaults.slice_minutes": "minutes", "defaults.sitting_at": "open questions",
+        "defaults.slice_minutes": "minutes", "defaults.stall_notice_minutes": "minutes",
+        "defaults.sitting_at": "open questions",
         "defaults.stage_files": "files",
         "defaults.stage_packages": "packages",
+        "defaults.render.max_pages": "pages", "defaults.render.timeout_s": "seconds",
         "sweep.grace_hours": "hours", "check_lock.need_mib": "MiB",
         "check_lock.reserve_mib": "MiB", "check_lock.growth_mib": "MiB",
         "check_lock.stall_notice_minutes": "minutes"}
@@ -350,3 +370,112 @@ def test_a_table_the_schema_takes_is_still_held_to_the_modules_check(
     assert "key 'projects.proj-b.refused'" in capsys.readouterr().err
     with pytest.raises(config.ConfigError):
         settings.load()
+
+
+# -- the render settings -----------------------------------------------------------------
+
+#: What a project reads with no render table and no `[defaults.render]`.
+SHIPPED_RENDER = {
+    "enabled": True,
+    "paths": ["*.html", "*.css", "*.scss", "*.tsx", "*.jsx", "*.vue", "*.svelte"],
+    "widths": [390, 1280, 1440, 1920], "dark_widths": [1280], "pages": [],
+    "max_pages": 6, "timeout_s": 900, "brief": []}
+
+
+def test_an_empty_config_gives_a_project_the_shipped_render_settings_and_no_command():
+    read = settings.load()
+    assert settings.render_settings(read, "proj-a") == SHIPPED_RENDER
+    assert settings.has_render_command(read, "proj-a") is False
+
+
+def test_a_projects_render_table_wins_key_by_key_over_defaults(write_config):
+    write_config("""\
+        [defaults.render]
+        widths = [390, 1280]
+        max_pages = 3
+
+        [projects.Proj-A.render]
+        max_pages = 0
+        dark_widths = []
+        pages = ["rounds", "rounds:proj-a/search"]
+        brief = ["Look at the band first."]
+    """)
+    read = settings.load()
+    assert settings.render_settings(read, "proj-a") == {
+        **SHIPPED_RENDER, "widths": [390, 1280], "max_pages": 0, "dark_widths": [],
+        "pages": ["rounds", "rounds:proj-a/search"],
+        "brief": ["Look at the band first."]}
+    assert settings.render_settings(read, "proj-b") == {
+        **SHIPPED_RENDER, "widths": [390, 1280], "max_pages": 3}
+
+
+def test_the_render_settings_are_a_copy(write_config):
+    write_config("[projects.proj-a.render]\npages = [\"rounds\"]\n")
+    read = settings.load()
+    settings.render_settings(read, "proj-a")["pages"].append("other")
+    settings.render_settings(read, "proj-b")["widths"].append(1)
+    assert settings.render_settings(read, "proj-a")["pages"] == ["rounds"]
+    assert settings.render_settings(read, "proj-b")["widths"] == SHIPPED_RENDER["widths"]
+
+
+@pytest.mark.parametrize("text, key, words", [
+    ("[projects.proj-a.render]\ncommand = [\"./shoot\"]\n", "projects.proj-a.render.command",
+     "is not a key of a project's render table"),
+    ("[projects.proj-a.render]\nsize = 1\n", "projects.proj-a.render.size",
+     "is not a key of a project's render table"),
+    ("[defaults.render]\nbrief = []\n", "defaults.render.brief",
+     "is not a setting of this module"),
+    ("[projects.proj-a]\nrender = 3\n", "projects.proj-a.render", "not a table"),
+    ("[defaults.render]\nwidths = []\n", "defaults.render.widths", "is empty"),
+    ("[projects.proj-a.render]\nwidths = [0]\n", "projects.proj-a.render.widths",
+     "holds 0, below 1"),
+    ("[projects.proj-a.render]\nwidths = [390, 390]\n", "projects.proj-a.render.widths",
+     "holds 390 twice"),
+    ("[projects.proj-a.render]\nwidths = [true]\n", "projects.proj-a.render.widths",
+     "not a list of whole numbers"),
+    ("[defaults.render]\ndark_widths = [-1]\n", "defaults.render.dark_widths",
+     "below 1"),
+    ("[projects.proj-a.render]\npages = [\"a b\"]\n", "projects.proj-a.render.pages",
+     "is not <module> or <module>:<route>"),
+    ("[defaults.render]\npages = [\"rounds:\"]\n", "defaults.render.pages",
+     "is not <module> or <module>:<route>"),
+    ("[projects.proj-a.render]\npages = [\"rounds\", \"rounds\"]\n",
+     "projects.proj-a.render.pages", "names rounds twice"),
+    ("[projects.proj-a.render]\nmax_pages = -1\n", "projects.proj-a.render.max_pages",
+     "below 0"),
+    ("[projects.proj-a.render]\nmax_pages = \"6\"\n", "projects.proj-a.render.max_pages",
+     "not an int"),
+    ("[defaults.render]\ntimeout_s = 0\n", "defaults.render.timeout_s", "below 1"),
+    ("[projects.proj-a.render]\npaths = [\"/web/*.css\"]\n", "projects.proj-a.render.paths",
+     "not relative to the repo's root"),
+    ("[defaults.render]\npaths = [\"**\"]\n", "defaults.render.paths",
+     "matches every path"),
+    ("[projects.proj-a.render]\nenabled = \"yes\"\n", "projects.proj-a.render.enabled",
+     "not a boolean"),
+    ("[projects.proj-a.render]\nbrief = [1]\n", "projects.proj-a.render.brief",
+     "not a list of strings"),
+])
+def test_the_check_refuses_a_render_value_it_cannot_read(text, key, words):
+    with pytest.raises(config.ConfigError) as caught:
+        settings.check_text(text)
+    assert caught.value.key == key
+    assert words in caught.value.problem, caught.value.problem
+    assert caught.value.fix
+
+
+def test_an_unknown_project_key_is_refused_with_render_among_the_keys_it_takes():
+    with pytest.raises(config.ConfigError) as caught:
+        settings.check_text("[projects.proj-a]\nshots = 1\n")
+    assert "render" in caught.value.fix
+
+
+@pytest.mark.parametrize("page", ["rounds", "rounds:proj-a/search", "my-app.v2:settings",
+                                  "0:x"])
+def test_a_page_is_a_module_and_an_optional_route(page):
+    assert settings.page_problem(page) is None
+
+
+@pytest.mark.parametrize("page", ["", ":route", "a b", "rounds:", "rounds:a b",
+                                  "-rounds", "rounds:a\tb", 3, None])
+def test_a_page_of_another_form_is_refused(page):
+    assert settings.page_problem(page)

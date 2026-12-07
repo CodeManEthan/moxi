@@ -12,7 +12,9 @@ whether a range holds a commit that is not a merge, and the paths two commits di
 in. It writes nothing.
 
 git runs with the caller's environment less every `GIT_` variable, so a variable meant
-for another repo or another git never steers what is read here.
+for another repo or another git never steers what is read here. `git_env` gives that
+environment, less `PASSED_ENV` too, and every command rounds runs gets its environment
+from it: a list of passing checks a caller's shell holds reaches none of them.
 
 A commit id given to a method comes from a log, where anyone may have typed it, so only a
 full hex id is passed to git as a commit; anything else is a commit git does not have.
@@ -33,6 +35,10 @@ from .errors import RoundsError
 
 #: How long one git read gets to answer.
 GIT_TIMEOUT_S = 60.0
+#: The variable that hands a check the passing checks rounds recorded for its build.
+#: Only rounds sets it, on the commands of the call that made the list, so `git_env`
+#: drops any value the caller held.
+PASSED_ENV = "MOXI_ROUNDS_PASSED"
 
 # A full commit id: SHA-1, or SHA-256 in a repo that uses it.
 _ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
@@ -48,9 +54,10 @@ class GitError(RoundsError):
 
 
 def git_env() -> dict[str, str]:
-    """The environment git runs in: this process's, less every `GIT_` variable."""
+    """The environment git, and every command rounds runs, runs in: this process's, less
+    every `GIT_` variable and `PASSED_ENV`."""
     return {name: value for name, value in os.environ.items()
-            if not name.startswith("GIT_")}
+            if not name.startswith("GIT_") and name != PASSED_ENV}
 
 
 def is_id(value: object) -> bool:
@@ -235,4 +242,4 @@ class Git:
         return bool(self._lines("rev-list", "--no-merges", "-n", "1", f"{start}..{end}"))
 
 
-__all__ = ["GIT_TIMEOUT_S", "GitError", "Git", "git_env", "is_id"]
+__all__ = ["GIT_TIMEOUT_S", "PASSED_ENV", "GitError", "Git", "git_env", "is_id"]

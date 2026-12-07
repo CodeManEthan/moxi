@@ -227,15 +227,32 @@ def test_landed_is_worse_only_while_a_member_waits():
 # -- the watcher -------------------------------------------------------------------------
 
 class Comms:
-    """A stand-in for comms' API: every send reaches its name."""
+    """A stand-in for the shared teller API: every send reaches its name."""
 
     def __init__(self):
         self.sent = []
+        self.queue_owner_name = "owner"
 
-    def send_as(self, module, sender, to, text):
-        self.sent.append((to, text))
-        recipient = SimpleNamespace(delivery="live")
-        return SimpleNamespace(outcome="sent", recipients=[recipient], message_id=1)
+    def queue_owner(self):
+        return self.queue_owner_name
+
+    def tell(self, module, sender, key, to, text, *, to_queue_owner=False, fields=None,
+             why_nobody="", **_options):
+        names = list(dict.fromkeys([
+            *([self.queue_owner_name] if to_queue_owner and self.queue_owner_name else []),
+            *(to or []),
+        ]))
+        held_fields = dict(fields or {})
+        self.sent.append(SimpleNamespace(
+            to=names, text=text, key=tuple(key), fields=held_fields,
+            why_nobody=why_nobody))
+        sends = tuple(SimpleNamespace(
+            to=(name,), state="sent",
+            tries=(SimpleNamespace(outcome="sent", why="", message_id="m-1"),),
+            deliveries={name: "live"}, message_id="m-1", why="")
+            for name in names)
+        return SimpleNamespace(key=tuple(key), text=text, fields=held_fields, sends=sends,
+                               state="told", why="")
 
 
 @pytest.fixture
@@ -285,9 +302,15 @@ def test_the_director_is_told_once_a_day_of_each_metric_worse_now(watched):
     watcher = throughput.Watcher(REPO, comms=comms, clock=NOW.timestamp)
     watcher.check(NOW)
     watcher.check(NOW)
-    assert [one["metrics"] for one in told()] == [["check-to-land"]]
-    (to, text), = comms.sent
-    assert to == ["boss"]
+    source = f"throughput:proj-a:{NOW:%Y-%m-%d}:check-to-land:boss"
+    assert [(one["key"], one["owner"], one["source_key"], one["metrics"])
+            for one in told()] == [
+                (f"{source}:owner", True, source, ["check-to-land"]),
+                (f"{source}:boss", False, source, ["check-to-land"]),
+            ]
+    (sent,) = comms.sent
+    assert sent.to == ["owner", "boss"]
+    text = sent.text
     assert text.startswith("For the director of proj-a: build throughput worsened in the "
                            f"24 hours to {NOW:%Y-%m-%d %H:%M} UTC, against the 7 days "
                            "before.")
@@ -296,7 +319,7 @@ def test_the_director_is_told_once_a_day_of_each_metric_worse_now(watched):
     assert ruling.startswith("S7 ") and ruling.endswith(' "Build throughput is tracked"')
     assert f"Standing rulings recorded in the 48 hours before, newest first: {ruling}" in text
     assert "Every figure and the full lists: moxi rounds throughput --repo proj-a" in text
-    assert told()[0]["key"] == f"throughput:proj-a:{NOW:%Y-%m-%d}:check-to-land:boss"
+    assert sent.fields["source_key"] == source
 
 
 def test_a_metric_worse_later_the_same_day_is_told_alone(watched):
@@ -308,16 +331,23 @@ def test_a_metric_worse_later_the_same_day_is_told_alone(watched):
     reds += [event for index in range(5) for event in batch(f"now{index}", 3, "red")]
     watched(reds)
     throughput.Watcher(REPO, comms=comms).check(NOW)
-    assert [one["metrics"] for one in told()] == [["check-to-land"], ["red-rate"]]
-    assert "- red rate: 100 % (5 of 5: unknown 5), against 0 %" in comms.sent[1][1]
+    assert {one["source_key"]: one["metrics"] for one in told()} == {
+        f"throughput:proj-a:{NOW:%Y-%m-%d}:check-to-land:boss": ["check-to-land"],
+        f"throughput:proj-a:{NOW:%Y-%m-%d}:red-rate:boss": ["red-rate"],
+    }
+    assert "- red rate: 100 % (5 of 5: unknown 5), against 0 %" in comms.sent[1].text
 
 
-def test_a_project_with_no_director_records_nobody(watched, configure):
+def test_a_project_with_no_director_tells_the_owner(watched, configure):
     configure()
     slow_week(watched)
-    throughput.Watcher(REPO, comms=Comms()).check(NOW)
+    comms = Comms()
+    throughput.Watcher(REPO, comms=comms).check(NOW)
     (record,) = told()
-    assert record["delivery"] == "nobody" and record["why"] == "no director set"
+    assert record["delivery"] == "live" and record["owner"] is True
+    assert record["key"] == f"{record['source_key']}:owner"
+    assert comms.sent[0].to == ["owner"]
+    assert comms.sent[0].why_nobody == "no director set"
 
 
 def test_the_watcher_checks_on_its_first_call_and_then_once_an_hour(monkeypatch):
@@ -425,8 +455,13 @@ def test_the_director_hears_a_rounds_effects_once_seven_days_after_it_landed(
     comms = Comms()
     throughput.Watcher(REPO, comms=comms).check(NOW)
     throughput.Watcher(REPO, comms=comms).check(NOW)
-    (record,) = [one for one in told() if str(one["key"]).startswith("expect:")]
-    assert record["key"] == f"expect:{ROUND}:{ci_times.iso(at)}:boss"
+    source = f"expect:{ROUND}:{ci_times.iso(at)}:boss"
+    records = [one for one in told() if one.get("source_key") == source]
+    assert [(one["key"], one["owner"]) for one in records] == [
+        (f"{source}:owner", True), (f"{source}:boss", False)]
+    sent = [one for one in comms.sent if one.fields.get("source_key") == source]
+    assert len(sent) == 1 and sent[0].to == ["owner", "boss"]
+    record = records[0]
     assert ("- proj-a/a-round: red-rate expected down: 50 % (10 judged) before, 0 % (5) "
             "after: down, better, as expected") in record["text"]
 
