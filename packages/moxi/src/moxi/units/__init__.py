@@ -31,6 +31,8 @@ file it did not mark unless told to move it aside (`replace=True`).
                                    what the supervisor says (`UnitState` per unit)
     starts(found)                  what starts each socket daemon now: login or connection
     switched_timers(module, key)   the timers a setting is the switch of
+    write_fix(module, replace=, shared=)
+                                   the command that writes the module's units alone
     timer_turned_on(module, key, op, value)
                                    whether `moxi config set`/`unset` would turn one on
     last_runs(module, timer, n=1)  the gate's newest run lines of a timer
@@ -70,8 +72,9 @@ own only the names it gives itself, so an untagged unit is the default home's an
 home never names one to stop or remove. Nothing outside this package builds a unit name.
 
 A timer behind a switch whose declaration changed is written only by `moxi install`,
-which resets the switch first; any other `apply` leaves it as it is with one line
-(see `moxi.units._apply`).
+which resets the switch first, or by `moxi install <module> --units-only`, which writes a
+timer that will run only when the person at the keyboard says yes; any other `apply`
+leaves it as it is with one line (see `moxi.units._apply`).
 """
 
 from __future__ import annotations
@@ -259,6 +262,24 @@ def timer_turned_on(module: str, key: str, op: str, value=None, *, text: bool = 
     return any(bool(after[switch]) and not bool(now[switch]) for switch in switches)
 
 
+#: The `moxi install` flag that writes an installed module's units alone; every line that
+#: names the command takes it from `write_fix`.
+UNITS_ONLY = "--units-only"
+
+
+def write_fix(module: str, *, replace: bool = False, shared: str | None = None) -> str:
+    """The command that writes `module`'s units alone (`moxi install <module>
+    --units-only`), with `--replace` when `replace`: the remedy for a unit the plan would
+    add, change or remove. With `shared`, a switch key other units of the module also
+    use, it is the three commands that turn that key off, write the units, and turn it
+    on again."""
+    fix = f"moxi install {module} {UNITS_ONLY}" + (" --replace" if replace else "")
+    if shared is None:
+        return fix
+    return (f"moxi config set {module} {shared} false, then: {fix}, then: "
+            f"moxi config set {module} {shared} true")
+
+
 def apply_switch(module: str, key: str, *, runner=None,
                  say: Callable[[str], object] = print) -> list[Applied]:
     """After `moxi config set` or `unset` of `key`: plan and apply the daemons whose switch
@@ -287,4 +308,4 @@ __all__ = [
     "enable", "has_session", "unit_env", "home_tag", "ids", "last_runs", "path_source", "plan", "recorded_path",
     "register_task", "remove", "remove_task", "restart", "search_path",
     "resume", "start", "start_in_session", "starts", "status", "stop", "switch_problem", "switched_daemons",
-    "switched_timers", "timer_turned_on", "unwrap", "wrap", "wraps"]
+    "switched_timers", "timer_turned_on", "unwrap", "wrap", "wraps", "write_fix"]
