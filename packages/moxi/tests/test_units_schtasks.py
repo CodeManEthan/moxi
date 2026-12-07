@@ -572,6 +572,8 @@ def test_a_failed_delete_leaves_the_task_and_its_xml(w):
     [done] = w.apply(w.plan().values())
     assert not done.ok and change.paths[0].exists()
     assert any("ERROR: Access is denied." in line for line in done.lines)
+    assert done.lines[-1] == ("the task is left in place; fix the cause and run "
+                              "`moxi install demo --units-only`")
 
 
 def test_a_failed_create_prints_the_command_its_text_and_a_remedy(w):

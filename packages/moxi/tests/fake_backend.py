@@ -33,6 +33,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from moxi.units import write_fix
 from moxi.units._backend import (
     ApplyIO, ReadError, Rendered, Spec, UnitRef, enabled_by_socket, listen_address,
     socket_name, socket_place, socket_state)
@@ -378,7 +379,7 @@ class FakeBackend:
                 ran = fence.run("disable", "--now", unit)
                 if not ran.ok:
                     io.fail(change, ran, "the unit is left in place; fix the cause and run "
-                                         f"`moxi install {change.module}` again")
+                                         f"`{write_fix(change.module)}`")
         for change in writes:
             for path in change.dropped:
                 ran = fence.run("disable", "--now", path.name)
