@@ -563,6 +563,9 @@ def test_a_check_the_machine_ended_leaves_the_batch_and_the_third_refuses(
 
     (carried,) = carry_events()
     assert carried["carried"] is False
+    # Each pass merges again, so the third merge's hash differs from the first's once
+    # the passes cross a second of the clock.
+    commit = carried["commit"]
     assert carried["why"] == (f"the check at {commit[:12]} ended for the machine 3 times: "
                               f"the check at {commit[:12]} {reason}")
     assert queue().batch(batch.id).why == batching.MOVED_WHY
