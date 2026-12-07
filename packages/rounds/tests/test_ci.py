@@ -49,7 +49,65 @@ def test_run_packages_generalises_reach_without_changing_its_result(tmp_path):
     declared = ci.Declared(workflows=(), local=None, local_timeout_s=None, remote=None,
                            status=(), ids=(), status_timeout_s=1, reach=words,
                            reach_timeout_s=timeout_s)
-    assert ci.run_reach(declared, cwd=tmp_path, base="base-sha") == (["a", "b"], None)
+    assert ci.run_reach(declared, cwd=tmp_path, base="base-sha") == ci.Reach(
+        ["a", "b"], None, ())
+
+
+#: A reach command that prints its own words as its packages; with `refuse` first, it
+#: exits 2 when handed `--ignore`, as a command from before `--ignore` does.
+ARGV_REACH = ("import json, sys; args = sys.argv[1:]\n"
+              "if args[:1] == ['refuse'] and '--ignore' in args: sys.exit(2)\n"
+              "print(json.dumps({'packages': args}))")
+
+
+def reach_declared(*words: str) -> ci.Declared:
+    return ci.Declared(workflows=(), local=None, local_timeout_s=None, remote=None,
+                       status=(), ids=(), status_timeout_s=1,
+                       reach=(PY, "-c", ARGV_REACH, *words), reach_timeout_s=30)
+
+
+def test_the_ignore_word_becomes_one_option_per_path_or_nothing():
+    words = ("pick", "--base", "{base}", "{ignore}", "--json")
+    assert ci.ignore_words(words, ["b.md", "a.md"]) == (
+        "pick", "--base", "{base}", "--ignore", "b.md", "--ignore", "a.md", "--json")
+    assert ci.ignore_words(words, []) == ("pick", "--base", "{base}", "--json")
+
+
+def test_a_reach_is_handed_its_ignored_paths_sorted_and_records_them(tmp_path):
+    declared = reach_declared("--base", "{base}", "{ignore}")
+    reached = ci.run_reach(declared, cwd=tmp_path, base="m",
+                           ignore=["uv.lock", "README.md", "uv.lock"])
+    assert reached == ci.Reach(["--base", "m", "--ignore", "README.md", "--ignore",
+                                "uv.lock"], None, ("README.md", "uv.lock"))
+    assert ci.run_reach(declared, cwd=tmp_path, base="m") == ci.Reach(
+        ["--base", "m"], None, ())
+
+
+def test_a_reach_with_no_ignore_word_is_handed_no_paths(tmp_path):
+    declared = reach_declared("--base", "{base}")
+    assert ci.reach_ignores(declared, ["uv.lock"]) == ()
+    assert ci.run_reach(declared, cwd=tmp_path, base="m", ignore=["uv.lock"]) == ci.Reach(
+        ["--base", "m"], None, ())
+
+
+def test_a_reach_that_exits_non_zero_with_paths_runs_once_more_without_them(tmp_path):
+    declared = reach_declared("refuse", "{ignore}")
+    assert ci.run_reach(declared, cwd=tmp_path, base="m", ignore=["uv.lock"]) == ci.Reach(
+        ["refuse"], None, ())
+
+
+def test_a_reach_that_fails_with_no_paths_passed_is_not_run_again(tmp_path):
+    marks = tmp_path / "runs"
+    script = ("import sys; open(sys.argv[1], 'a').write('x'); sys.exit(3)")
+    declared = ci.Declared(workflows=(), local=None, local_timeout_s=None, remote=None,
+                           status=(), ids=(), status_timeout_s=1,
+                           reach=(PY, "-c", script, str(marks), "{ignore}"),
+                           reach_timeout_s=30)
+    assert ci.run_reach(declared, cwd=tmp_path, base="m") == ci.Reach(None, "exited 3", ())
+    assert marks.read_text() == "x"
+    assert ci.run_reach(declared, cwd=tmp_path, base="m", ignore=["a"]) == ci.Reach(
+        None, "exited 3", ())
+    assert marks.read_text() == "xxx"
 
 
 @pytest.mark.parametrize(("workers", "local", "local_workers"), [
