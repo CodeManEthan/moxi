@@ -894,6 +894,23 @@ def check_cap_policy(env=None):
                        checks=read["memory_cap.checks"])
 
 
+_core_schema: list = []
+
+
+def core_pressure_max(env=None) -> float:
+    """The core memory gate's pressure figure, `memory_gate.psi_some_avg60_max` in the
+    core's config, as the file gives it now: above it no run starts beside others while
+    the check lock's places follow memory (`check_line.Limits.pressure_max`); 0, or
+    below, reads no pressure. The file is parsed again only when it changed. Raises
+    `ConfigError` when it can't be read."""
+    from moxi import config
+
+    if not _core_schema:
+        _core_schema.append(Schema.from_resource("moxi", "settings.toml"))
+    figure = config.load("moxi", _core_schema[0], env=env)["memory_gate.psi_some_avg60_max"]
+    return max(0.0, float(figure))
+
+
 def _check_lanes(file, value) -> None:
     """Each `[lanes.<name>]`: a table of `LANE_KEYS`, `shared_lock` a path. One that
     still holds a machine's detail (`MOVED_LANE_KEYS`) is refused with `move_fix`."""
@@ -1956,6 +1973,7 @@ __all__ = [
     "check",
     "check_cap_policy",
     "check_text",
+    "core_pressure_max",
     "fill_figures",
     "fill_memory",
     "finish_actions",
