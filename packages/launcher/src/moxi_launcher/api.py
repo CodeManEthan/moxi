@@ -474,6 +474,10 @@ class LaunchRequest:
     #: then the queue's stop, whose way out is the queue's next run, so it needs no slot
     #: and no `recycle_at_limit = relaunch`. None for every other launch.
     queue_stop: str | None = None
+    #: A headless queued run's job id, set only by the queue on every such run, marked or
+    #: not: its session is stamped with it (`queue_foreground.QUEUE_JOB_ENV`). None for
+    #: every other launch.
+    queue_job: str | None = None
     #: A fresh child launch's mark (`ChildMark`): its row records it, its stamps go on
     #: the launch, and its kind reads `child`. None for a launch no child firing made.
     child: ChildMark | None = None
@@ -1608,7 +1612,7 @@ def _with_ids(request, harness: str):
                                    session_id=session_id)
     names = ("seat", "project_preset", "typed", "extra", "off_posture", "left_out",
              "filled", "cwd", "actor", "stamps", "children", "reuse", "append_flags",
-             "stable_prefix", "context_handoff", "queue_stop", "child")
+             "stable_prefix", "context_handoff", "queue_stop", "queue_job", "child")
     given = {name: getattr(request, name, None) for name in names}
     request_id = getattr(request, "request_id", None) or str(uuid.uuid4())
     session_id = getattr(request, "session_id", None)

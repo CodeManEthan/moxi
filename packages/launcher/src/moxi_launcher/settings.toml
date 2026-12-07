@@ -418,6 +418,17 @@ label = "Tell this agent about queued jobs"
 line = "A comms name, for a job added with no --notify."
 group = "Queue"
 
+[foreground_guard.enabled]
+type = "bool"
+default = true
+doc = "Run the queue-foreground guard in each headless queue session: refuse a background Bash or PowerShell call, every Monitor, and an Agent or Task call unless run_in_background is false, since the session ends when its turn ends and that work dies with it. Each refusal says what to do instead. Read at each session's start."
+read = "use"
+needs = "turns"
+label = "Queue foreground guard"
+line = "Refuses a queue session's background shell, Monitor or background subagent, which would die when its turn ends."
+group = "Queue"
+hurts = { when = "off", says = "turns this guard off", confirm = "From each queue session's next start, a queued worker may start a shell, Monitor or subagent in the background and lose it when its turn ends." }
+
 [watch.enabled]
 type = "bool"
 default = false

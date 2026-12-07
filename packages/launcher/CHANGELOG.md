@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Every headless queue run, marked or not, is stamped with its job id,
+  `MOXI_LAUNCHER_QUEUE_JOB`, through the launch request's new `queue_job` field; a slot
+  run is not. The stamp is a session stamp, so a launch from inside a queue session
+  drops it.
+- The queue-foreground guard, `launcher.queue-foreground`: in a stamped session it
+  refuses Claude Code's `Bash` or `PowerShell` with `run_in_background` true, every
+  `Monitor`, and `Agent` or `Task` unless `run_in_background` is false, each refusal
+  saying what to do instead, since the session ends with its turn and background work
+  dies with it. The new setting `foreground_guard.enabled` (on by default) turns it off
+  from each session's next start.
+- A job's first run records how many paths its git folder held uncommitted, before any
+  `--pre-merge`; when its folder was clean then, each run's end records the paths
+  uncommitted, and a job that ends `done` with any tells its notify name once, naming
+  the count, the folder and the first five paths. It changes no state.
 - The prompt piece's import lists with more than one name (`web/src/prompt.ts`) hold one
   name per line in sorted order, between `keep-sorted` marks, with the import statements
   in the order they were; `tests/test_keep_sorted.py` checks them. The built `prompt.js`

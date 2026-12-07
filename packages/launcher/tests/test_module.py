@@ -70,6 +70,7 @@ def test_its_doctor_target_answers_with_rows(found, monkeypatch):
 
 def test_session_env_names_the_exact_stamps_not_the_prefix(found):
     assert set(found.session_env) == {"MOXI_LAUNCHER_REQUEST", "MOXI_LAUNCHER_RELAUNCH",
+                                     "MOXI_LAUNCHER_QUEUE_JOB",
                                      "MOXI_LAUNCHER_KEEP_WARM",
                                      "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY",
                                      "MOXI_USAGE_ACCOUNT",

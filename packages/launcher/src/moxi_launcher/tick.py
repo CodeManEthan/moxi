@@ -135,7 +135,11 @@ unbounded-run gap. A marked run's stop is the queue's: usage is given the run's 
 hand-off file, and the run's way out is the queue's next run, never a self relaunch.
 Each agent run in a git repository records the HEAD it ended on and its commits
 (`run_commits`); a job that first settles `done` with other than one commit across its
-runs tells its notify name once, and the count changes nothing else.
+runs tells its notify name once, and the count changes nothing else. A job's first run
+reads how many paths its folder holds uncommitted (`worktree_baseline`, before any
+pre-merge), which its later runs carry; where that was 0, each run's end records what is
+uncommitted (`uncommitted`), and a job that ends `done` with any tells its notify name
+once. Every headless run carries its job id (`queue_job`).
 
 Each retry writes an event with the attempt, error and delay. Every rate-limited attempt
 also writes the lane's backoff, including the final attempt after the job exhausts its
@@ -1291,6 +1295,8 @@ class _Tick:
                 # Its place known only now, from the folder its preset resolved to.
                 self._waits(job, [f"folder-busy {busy}"])
                 return None
+            baseline = (worktree_baseline(cwd) if not runs
+                        else _carried(runs[0], "dirty_at_start"))
             if not runs and (refs := job.settings.get("pre_merge")):
                 failed = pre_merge(cwd, [str(ref) for ref in refs])
                 if failed is not None:
@@ -1303,7 +1309,7 @@ class _Tick:
                          "bound_from": bound_from,
                          **({"usage_account": selected.id,
                              "usage_started_at": time.time()} if selected else {}),
-                         **git_at(cwd), **_reuse_marks(planned, fresh_why),
+                         **git_at(cwd), **baseline, **_reuse_marks(planned, fresh_why),
                          **mark_choice(job, item).as_run()})
             stored = queue_store.update(
                 self.conn, job.seq, expect=queue_store.PICKABLE, state="launching",
@@ -1445,7 +1451,8 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     own preset; the declaration on the first run only. A marked run (`mark_choice`) is
     typed `warn_at` 1x and `stop_at` 1.5x over any preset, told the slice words
     (`CONTEXT_HANDOFF`), and its stop is the queue's (`queue_stop`, its hand-off file);
-    an unmarked one carries none of them."""
+    an unmarked one carries none of them. Every headless run, marked or not, carries its
+    job id (`queue_job`), which stamps its session for the queue-foreground guard."""
     from . import api
     from .compose import plain
 
@@ -1490,6 +1497,7 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         stable_prefix=stable_prefix,
         context_handoff=CONTEXT_HANDOFF if marked else None,
         queue_stop=str(typed["handoff_to"]) if marked else None,
+        queue_job=job.job_id if typed["target"] == "headless" else None,
         stamps=({selected.stamp: selected.id} if selected is not None else {}))
 
 
@@ -1696,6 +1704,40 @@ def git_at(work_dir: str) -> dict[str, str]:
     branch = _git(work_dir, "rev-parse", "--abbrev-ref", "HEAD")
     head = _git(work_dir, "rev-parse", "HEAD")
     return {"branch": branch, "head": head} if branch and head else {}
+
+
+def uncommitted(work_dir: str) -> tuple[int, list[str]] | None:
+    """How many paths `work_dir`'s git worktree holds changed or untracked, and the first
+    five, as `git --no-optional-locks status --porcelain` lists them; None outside a git
+    worktree or when git fails."""
+    try:
+        found = subprocess.run(
+            ["git", "--no-optional-locks", "-C", work_dir, "status", "--porcelain", "-z"],
+            capture_output=True, text=True, timeout=GIT_WAIT_S, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if found.returncode != 0:
+        return None
+    paths: list[str] = []
+    fields = iter(found.stdout.split("\0"))
+    for entry in fields:
+        if len(entry) < 4:
+            continue
+        paths.append(entry[3:])
+        if entry[0] in "RC":
+            next(fields, None)  # a rename's or copy's source path
+    return len(paths), paths[:5]
+
+
+def worktree_baseline(work_dir: str) -> dict[str, int]:
+    """A job's baseline, read at its first run before anything is merged: how many paths
+    its folder held uncommitted (`dirty_at_start`), or nothing outside a git worktree."""
+    found = uncommitted(work_dir)
+    return {"dirty_at_start": found[0]} if found is not None else {}
+
+
+def _carried(first: Mapping[str, Any], key: str) -> dict[str, Any]:
+    return {key: first[key]} if key in first else {}
 
 
 def pre_merge(work_dir: str, refs: Sequence[str], *,
@@ -2024,6 +2066,12 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         tell, behind = f"failed ({word}).", True
     if run and not job.is_command and not moved:
         run.update(run_commits(run))
+    if run and not job.is_command and run.get("dirty_at_start") == 0 and run.get("cwd"):
+        # Only a job whose folder was clean at its first run is read: what is uncommitted
+        # now is then what the job left, or what another session changed there meanwhile.
+        left_now = uncommitted(str(run["cwd"]))
+        if left_now is not None:
+            run["uncommitted"] = {"count": left_now[0], "first": left_now[1]}
     if job.settings.get("base") and state == "continuing":
         # A base job never continues: its build failed.
         tell, behind = (f"failed (base-not-done: a base never continues, and its run "
@@ -2079,6 +2127,15 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                 conn, job, f"queue: {job.chain}: {job.job_id} ended done with "
                            f"{len(made)} commits, where one is expected{oids}.",
                 f"commits:{job.seq}")
+    left_paths = run.get("uncommitted") or {}
+    if state == "done" and not job.is_command and left_paths.get("count"):
+        events += notices(
+            conn, job, f"queue: {job.chain}: {job.job_id} ended done with "
+                       f"{left_paths['count']} uncommitted paths in {run['cwd']} (first: "
+                       f"{', '.join(left_paths.get('first') or ())}). Its next job reads "
+                       "the branch without them: commit them or drop them before that "
+                       "job runs.",
+            f"uncommitted:{job.seq}")
     if tell:
         if job.is_command:
             shown = queue.command_line(job.command[:3])
@@ -3043,4 +3100,5 @@ __all__ = ["CLAUDE_STABLE_PREFIX_FLAG", "CONTEXT_HANDOFF", "CONTEXT_HANDOFFS",
            "run_commits",
            "settle", "stamp_path", "write_stamp",
            "listed_slot", "pane_now", "slot_server_answers", "start_slot_waiter", "state_dir", "sweep_handoffs", "tell_notices", "teller_api", "teller_key",
-           "tick", "waiter_alive", "wall_clock_cutoffs", "wrap_marks_note"]
+           "tick", "uncommitted", "waiter_alive", "wall_clock_cutoffs",
+           "worktree_baseline", "wrap_marks_note"]

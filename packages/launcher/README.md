@@ -1878,6 +1878,44 @@ commit made before a hand-off is not counted again by the next run. `queue show`
 settles `done` with none or more than one, its notify name is told once, with the count
 and the ids. The count is only reported; it never refuses, holds or changes a job.
 
+What a job leaves uncommitted is read the same way. At a job's first run, before any
+`--pre-merge`, the queue reads `git --no-optional-locks status --porcelain` in the run's
+folder and records the count as the job's baseline (`dirty_at_start`), which every later
+run of the job carries; a command job and a folder outside git record none. At the end
+of each run of a job whose baseline is 0, it reads the status again and records
+`uncommitted`, the count of changed and untracked paths and the first five. When the job
+ends `done` with that count above zero, its notify name is told once: `queue: <chain>:
+<job> ended done with N uncommitted paths in <folder> (first: ...)`, since its next job
+reads the branch without them. The count is what is uncommitted at the end that was
+clean at the job's start, which may include edits another session made in the same
+checkout meanwhile. A job whose folder was dirty at its start is not read again; any
+other end, and a status read that fails, sends nothing. The notice never changes the
+job's state and holds nothing.
+
+A headless queue run's session ends when its turn ends, and every shell, Monitor or
+subagent it still runs dies with it. Every headless run, marked or not, of any harness,
+is stamped with its job id, `MOXI_LAUNCHER_QUEUE_JOB`; a run in a slot is not. The
+stamp is one of the launcher's session stamps, so a launch made from inside a queue
+session drops it, and no session the launcher starts outside the queue has it. In a
+stamped session the queue-foreground guard, `launcher.queue-foreground`, a turns guard
+on Claude Code's `Bash`, `PowerShell`, `Monitor`, `Agent` and `Task` (main loop and
+subagents), refuses a `Bash` or `PowerShell` call with `run_in_background` true, every
+`Monitor`, and an `Agent` or `Task` call unless `run_in_background` is false, since
+Claude Code runs a subagent in the background when the field is left out. Each refusal
+says what to do instead: run the command in the foreground with a longer timeout or in
+shorter runs; poll a moved command's output file in a foreground loop; start the
+subagent with `run_in_background` false. It assumes a Claude Code whose subagent tool
+takes `run_in_background` (2.1.337 does); on one without the field, every subagent call
+in a queue session is refused. The guard runs where the session's environment holds the
+stamp and the setting `foreground_guard.enabled` (on by default) isn't false, read at
+each session's start; its judge also requires the stamp in the call's environment, so
+naming it on turns' `guards.run` turns it on nowhere else. A break lets the call run.
+Codex's shell call has no background flag, so Codex runs are not guarded. Other ways to
+start work a headless run loses are not guarded either: Claude Code's `Workflow` tool, a
+`Skill` that runs in a background subagent, an `Agent` with `isolation: "remote"`, and a
+shell's own `&`, `nohup` or `setsid`; the worktree notice above catches what they leave
+uncommitted.
+
 Before a queued Claude launch adds `--exclude-dynamic-system-prompt-sections`, the
 launcher reads that installed `claude` executable's `--help`. It caches the answer per
 tick process for that binary, but only from a read that exits 0 with output. If the read
@@ -2859,6 +2897,8 @@ Set with `moxi config set launcher <key> <value>`:
   launch").
 - `scope_guard.enabled` (off): whether the scope-leave guard runs (see "The scope-leave
   guard").
+- `foreground_guard.enabled` (on): whether the queue-foreground guard runs in headless
+  queue sessions (see "The run queue").
 - `name.template` (`<date>-<time>-<project>-<agent>`) and `name.templates` (empty):
   the template a launch's session name is made from, and a project's own by project key
   (see "The session's name").
