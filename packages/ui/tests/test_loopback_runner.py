@@ -678,6 +678,36 @@ def test_a_counted_request_open_across_the_idle_look_holds_the_decision(spawn):
     assert code == 0 and t - ended >= 0.5 - 0.1
 
 
+def test_the_idle_run_starts_once_uvicorn_serves_not_while_it_starts():
+    import asyncio
+    import logging
+    from types import SimpleNamespace
+
+    from moxi_ui.loopback.server import Activity
+
+    idle_s = 0.2
+    # Its watchdog logs and ends the process at the exit deadline: here it does neither.
+    silent = logging.Logger("idle-row", logging.CRITICAL + 1)
+    stop = serve._Stop(silent, end=lambda code: None)
+    stop.server = SimpleNamespace(started=False)
+    activity = Activity()
+
+    async def run():
+        idle = asyncio.create_task(serve._idle(activity, idle_s, stop))
+        # A start that takes three idle runs, as importing uvicorn can on a loaded machine.
+        await asyncio.sleep(idle_s * 3)
+        assert not stop.decided(), "the time uvicorn took to start counted as idle"
+        stop.server.started = True
+        serving = time.monotonic()
+        await asyncio.wait_for(idle, 5)
+        return serving
+
+    serving = asyncio.run(run())
+    assert stop.decided() and stop.why == f"idle for {idle_s:g} s"
+    # A loop's timer may fire up to its clock's step early (about 16 ms on Windows).
+    assert stop.decided_at - serving >= idle_s - 0.02
+
+
 # --- where it runs, and what it imports -------------------------------------------------
 
 
@@ -751,6 +781,7 @@ def test_a_page_it_cannot_serve_exits_3_and_writes_nothing(spawn, module, words)
 
 
 @posix
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_runtime_dir_that_is_a_symlink_exits_3(spawn, tmp_path):
     runtime = Layout(MODULE).runtime_dir()
     runtime.parent.mkdir(parents=True, exist_ok=True)

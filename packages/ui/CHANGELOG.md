@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+- A page server's idle time now counts from when uvicorn has started serving, not from
+  before it imports uvicorn. A start that took longer than the page's `idle_s`, as one
+  that compiles uvicorn on a loaded machine can with a short test `--idle-s`, stopped
+  the server as idle before it read the request that started it.
+- The loopback server fills `platform` before uvicorn starts through the core's
+  `moxi.paths.uname`, the same WMI-free read, in place of its own copy of it.
+- For module authors: `moxi_ui.testing`'s phone bridge ends a connection on `cut` and
+  `stop` on Windows too. A shutdown there doesn't end a read another thread is waiting
+  in, so a connection whose browser side stayed open was never ended; its pumps now
+  also look every 50 ms whether their sockets were ended.
+- On Windows, a loopback connection whose own deadline ran out while the server was
+  still to prove itself could raise "no answer to /api/prove within 1.0 s" rather than
+  `TimeoutError`, since a timer there can fire a clock step before its time. The bound
+  that applied is now read from the bounds themselves, on every system.
+- On Windows, two sign-ins at the same moment could both spend one sign-in ticket or one
+  phone pairing code, since Windows lets two holders of a file each delete it. A ticket's
+  spend now takes turns with every other spend in the shell, on every system.
+- For module authors: a test shell that a module- or session-scoped fixture starts through
+  `ui_shells` (the `ui_shell` fixture among them) keeps the core's record of the
+  terminal's environment under its own home, as it did before moxi-dev's test kit gave
+  wider fixtures the run's environment; one a test starts still reads the test's.
+  `TestShell` and `shell_env` take `anchor_at_home` for the same choice.
+- For module authors, `ui_render(page, module=..., route=...)` is a render test's look at
+  a page, in a test marked `render`: the clipped-text check in every run, and with
+  `--ui-shots DIR` the page's shots for an agent to judge, at the widths of
+  `--ui-shot-widths` and, in the dark colour scheme, `--ui-shot-dark-widths`, with the
+  band shown, hidden and shown again, in up to three tiles, and a record per page,
+  `<stem>.json`, holding its shots and what the clipped-text check found at each.
+  `--ui-shot-pages` picks the pages. `read_clipped` returns what the clipped-text check
+  finds without raising; `check_clipped` raises on it as before, and untoggled it names
+  its read by the band's state as the page has it.
 - The contract check (`ui_component_check`) no longer counts against a component a fetch
   another module's script in the page started while it was placed, such as comms' Home
   row reading `/m/comms/api/mail` every 30 s, which failed cache's check now and then.

@@ -750,7 +750,7 @@ def test_polling_session_close_only_closes_the_lifeline():
     assert calls == ["close"]
 
 
-def test_polling_session_diagnoses_an_ended_lane_without_waiting_five_seconds():
+def test_polling_session_diagnoses_an_ended_lane_after_a_short_exit_wait():
     class Popen:
         waits = []
 
@@ -760,6 +760,9 @@ def test_polling_session_diagnoses_an_ended_lane_without_waiting_five_seconds():
 
     class Session:
         popen = Popen()
+
+        def close_stdin(self):
+            pass
 
         def next(self, _deadline):
             return None
@@ -777,7 +780,7 @@ def test_polling_session_diagnoses_an_ended_lane_without_waiting_five_seconds():
     with pytest.raises(sending.Unreachable, match="failed to start"):
         poll.read(100.0)
 
-    assert poll.session.popen.waits == [0.0]
+    assert poll.session.popen.waits == [sending._EXIT_WAIT_S]
 
 
 def test_missing_refs_ends_lost_at_the_try_answer_deadline(tmp_path):

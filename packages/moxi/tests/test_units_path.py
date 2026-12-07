@@ -274,7 +274,7 @@ def test_env_d_parser_matches_pinned_generator_outputs(tmp_path, files, expected
     env_d_dir.mkdir()
     paths_by_name = {name: env_d_dir / name for name in files}
     for name, text in files.items():
-        paths_by_name[name].write_text(text)
+        paths_by_name[name].write_bytes(text.encode("utf-8"))
 
     parsed = _systemd._parse_env_d(
         {paths_by_name[name]: text for name, text in files.items()},
@@ -431,7 +431,7 @@ def test_env_d_lines_that_do_not_count(tmp_path, line):
 def test_env_d_reads_logical_assignments_like_the_generator(tmp_path, text):
     env_d_dir = tmp_path / "environment.d"
     env_d_dir.mkdir()
-    (env_d_dir / "50-a.conf").write_text(text)
+    (env_d_dir / "50-a.conf").write_bytes(text.encode("utf-8"))
     assert systemd(tmp_path).path_source() is None
 
 

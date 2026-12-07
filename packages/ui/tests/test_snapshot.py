@@ -361,6 +361,8 @@ def test_a_held_lock_with_no_file_is_starting_never_another_program(site, monkey
 
 
 def test_a_free_lock_ignores_a_left_runtime_file_and_a_listening_socket_is_not_connected(site, monkeypatch):
+    # systemd's rows: on Windows an unknown task read goes on to the connect (no socket).
+    monkeypatch.setattr(health, "_platform", lambda: "linux")
     write_runtime("ui", transport="tcp", address="127.0.0.1", port=1, version="0")
     seen = _no_connect(monkeypatch)
     _units(monkeypatch, [SimpleNamespace(module="ui", name="shell", kind="socket",
@@ -490,11 +492,35 @@ def test_the_announcement_declares_the_shell_its_page_and_components():
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the logon task is planned on Windows")
-def test_on_windows_the_shell_is_planned_as_a_logon_task_with_no_socket():
-    from moxi import units
+def test_on_windows_the_shell_is_planned_as_a_logon_task_with_no_socket(monkeypatch):
+    import importlib.metadata
 
+    from moxi import units
+    from moxi.paths import HOME_ENV
+
+    # Units are written only from an installed release, and the suite runs ui from its
+    # source under the fence's module homes: the module's own locators are unset and its
+    # distribution reads as installed, so a plan is made. Nothing is applied.
+    for name in Layout("ui").locators():
+        if name != HOME_ENV:
+            monkeypatch.delenv(name, raising=False)
+    real = importlib.metadata.distribution
+
+    class Installed:
+        def __init__(self, found):
+            self.found = found
+
+        def __getattr__(self, name):
+            return getattr(self.found, name)
+
+        def read_text(self, filename):
+            return None if filename == "direct_url.json" else self.found.read_text(filename)
+
+    monkeypatch.setattr(importlib.metadata, "distribution",
+                        lambda name: Installed(real(name)))
     changes = units.plan("ui")
-    assert [c.kind for c in changes] == ["daemon"]
+    assert [(c.kind, c.action) for c in changes] == [("daemon", "add")], changes[0].reason
+    assert "<LogonTrigger>" in changes[0].text
     assert "moxi-ui-shell" in changes[0].text and "--restart" in changes[0].text
 
 

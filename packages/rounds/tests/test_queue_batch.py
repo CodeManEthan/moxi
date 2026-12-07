@@ -1383,6 +1383,153 @@ def test_a_timed_out_job_ranks_nobody_and_halves_the_batch(
     assert any("no failure names a member: halving into 1 and 1" in line for line in said)
 
 
+#: A reach command: logs its argv, then names `pkgs/<unit>` for each changed path under
+#: it and every unit for `uv.lock`, less each path given as `--ignore`; with `refuse` it
+#: exits 2 when given `--ignore`, as a command from before `--ignore` does.
+RANK_REACH_PY = """
+import json, subprocess, sys
+log, refuse, args = sys.argv[1], sys.argv[2] == "refuse", sys.argv[3:]
+open(log, "a", encoding="utf-8").write(json.dumps(args) + "\\n")
+if refuse and "--ignore" in args:
+    sys.exit(2)
+base = args[args.index("--base") + 1]
+ignored = {args[i + 1] for i, one in enumerate(args) if one == "--ignore"}
+paths = subprocess.run(["git", "diff", "--name-only", base, "HEAD"], capture_output=True,
+                       text=True, check=True).stdout.split()
+units = []
+for path in paths:
+    if path in ignored:
+        continue
+    if path == "uv.lock":
+        units += ["alpha", "beta"]
+    elif path.startswith("pkgs/"):
+        units.append(path.split("/")[1])
+print(json.dumps({"packages": sorted(set(units))}))
+"""
+
+LOCK_AT = 'version = 1\n\n[[package]]\nname = "alpha"\nversion = "{}"\n'
+
+
+def ranked_with_reach(repo, ready, fake, lander_pass, configure, tmp_path, *,
+                      table: str = 'bookkeeping = { version_only = ["uv.lock"] }',
+                      refuse: bool = False):
+    """Two members ranked on a failure in a file neither changes: ROUND changes
+    `pkgs/alpha/code.py`, OTHER only the version line of `uv.lock`. The reach command
+    takes `{ignore}`. The parent batch, ended, and the reach's log."""
+    log_file = tmp_path / "rank-reach.log"
+    script = tmp_path / "rank_reach.py"
+    script.write_text(RANK_REACH_PY, encoding="utf-8")
+    command = shlex.join([sys.executable, str(script), str(log_file),
+                          "refuse" if refuse else "answer", "--base", "{base}",
+                          "{ignore}"])
+    configure('ci = { workflows = ["ci.yml"], local = "none", '
+              f'reach = {{ command = {json.dumps(command)} }} }}\n{table}')
+    repo.commit("pkgs/alpha/test_a.py", "def test_one(): pass\n")
+    repo.commit("uv.lock", LOCK_AT.format("0.1.0"))
+    ready(file="pkgs/alpha/code.py")
+    ready(OTHER, branch="other", file="uv.lock", text=LOCK_AT.format("0.2.0"))
+    fake.word = ci.RED
+    fake.failed = [{"job": "scoped", "test": "pkgs/alpha/test_a.py::test_one"}]
+    fake.workflows = ({"path": ".github/workflows/ci.yml", "picked": ["alpha", "beta"]},)
+    lander_pass(0.0)
+    parent = queue().running()
+    lander_pass(0.0)
+    lander_pass(batching.ABSENT_S)
+    return queue().batch(parent.id), log_file
+
+
+def reach_runs(log_file: Path) -> list[list[str]]:
+    return [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
+
+
+def evidence_of(batch) -> dict:
+    return [one for one in batch.runs if one["kind"] == batching.EVIDENCE][-1]["evidence"]
+
+
+def test_a_member_that_only_bumps_a_version_is_not_named_by_its_reach(
+        repo, ready, fake, lander_pass, configure, tmp_path):
+    ended, log_file = ranked_with_reach(repo, ready, fake, lander_pass, configure,
+                                        tmp_path)
+    evidence = evidence_of(ended)
+    assert (evidence["rank"], evidence["suspect"]) == ("unique", [ROUND, "B1"])
+    by_key = {tuple(one["key"]): one for one in evidence["members"]}
+    assert by_key[(ROUND, "B1")]["ignored"] == []
+    assert by_key[(ROUND, "B1")]["reach"] == ["alpha"]
+    assert by_key[(OTHER, "B1")]["ignored"] == ["uv.lock"]
+    assert by_key[(OTHER, "B1")]["reach"] == []
+    # `{ignore}` expands per member, and is removed where there is nothing to pass.
+    runs = reach_runs(log_file)
+    assert [one[2:] for one in runs] == [[], ["--ignore", "uv.lock"]]
+    assert ended.why == batching.DIAGNOSING_WHY
+
+
+def test_without_the_list_the_version_bump_reaches_every_unit_and_both_are_named(
+        repo, ready, fake, lander_pass, configure, tmp_path):
+    ended, log_file = ranked_with_reach(repo, ready, fake, lander_pass, configure,
+                                        tmp_path, table="")
+    assert evidence_of(ended)["rank"] == "several"
+    assert all(len(one) == 2 for one in reach_runs(log_file))
+
+
+def test_a_reach_that_refuses_the_paths_runs_again_without_them(
+        repo, ready, fake, lander_pass, configure, tmp_path):
+    ended, log_file = ranked_with_reach(repo, ready, fake, lander_pass, configure,
+                                        tmp_path, refuse=True)
+    evidence = evidence_of(ended)
+    other = next(one for one in evidence["members"] if one["key"] == [OTHER, "B1"])
+    assert (other["ignored"], other["reach"], other["reach_error"]) == (
+        [], ["alpha", "beta"], None)
+    assert [one[2:] for one in reach_runs(log_file)] == [[], ["--ignore", "uv.lock"], []]
+    assert evidence["rank"] == "several"
+
+
+def rank_again(ended, fake) -> dict:
+    lander = batching._Pass("proj-a", settings=settings_now(), candidate_ci=fake,
+                            env=None, comms=None, say=lambda _line: None,
+                            clock=lambda: batching.ABSENT_S)
+    members = [queue().member(name, stage) for name, stage, _tip in ended.members]
+    return lander.rank(queue().batch(ended.id), members, list(fake.failed))
+
+
+def settings_now():
+    from moxi_rounds import settings
+
+    return settings.load()
+
+
+def test_a_recorded_reach_is_reused_only_while_its_ignored_paths_are_today_s(
+        repo, ready, fake, lander_pass, configure, tmp_path, write_config):
+    ended, log_file = ranked_with_reach(repo, ready, fake, lander_pass, configure,
+                                        tmp_path)
+    first = evidence_of(ended)
+    assert rank_again(ended, fake) == first
+    assert len(reach_runs(log_file)) == 2
+
+    # The list changes: only the member whose paths to pass changed is reached again.
+    configure('ci = { workflows = ["ci.yml"], local = "none", reach = { command = '
+              + json.dumps(shlex.join([sys.executable, str(tmp_path / "rank_reach.py"),
+                                       str(log_file), "answer", "--base", "{base}",
+                                       "{ignore}"])) + " } }")
+    again = rank_again(ended, fake)
+    assert [one[2:] for one in reach_runs(log_file)[2:]] == [[]]
+    assert again["rank"] == "several" and evidence_of(queue().batch(ended.id)) == again
+
+
+def test_a_recorded_reach_with_no_ignored_is_reached_again_once(
+        repo, ready, fake, lander_pass, configure, tmp_path):
+    ended, log_file = ranked_with_reach(repo, ready, fake, lander_pass, configure,
+                                        tmp_path)
+    old = evidence_of(ended)
+    for one in old["members"]:
+        del one["ignored"]
+    queue_file.append("proj-a", {"event": queue_file.RUN, "batch": ended.id,
+                                 "kind": batching.EVIDENCE, "evidence": old})
+    assert rank_again(ended, fake)["rank"] == "unique"
+    assert len(reach_runs(log_file)) == 4
+    rank_again(ended, fake)
+    assert len(reach_runs(log_file)) == 4
+
+
 def test_three_members_are_split_uniquely_at_most_twice(
         repo, ready, fake, lander_pass):
     third = "proj-a/c-round"
@@ -1774,3 +1921,499 @@ def test_a_local_failure_main_has_too_lands_and_the_gate_accepts_it(
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
     assert events(tmp_path, ROUND, ci.READ)[-1]["excused"] == [LOCAL_FAILED]
     assert events(tmp_path, ROUND, finishing.DONE)
+
+
+# -- beside a hunt ------------------------------------------------------------------------
+
+STEP_S = batching.ABSENT_S
+
+
+def join_round(ready, index: int, *, urgent: bool = False) -> str:
+    """Round `proj-a/r<index>-round` ready and joined, urgent when asked, its B1 writing
+    `m<index>.txt`; its name."""
+    name = f"proj-a/r{index}-round"
+    ready(name, branch=f"b{index}", file=f"m{index}.txt", joins=not urgent)
+    if urgent:
+        joining.join(name, "B1", by="coder", urgent=True)
+    return name
+
+
+def beside_ids() -> list[str]:
+    return [one.id for one in queue().batches if one.beside]
+
+
+def built_event(batch_id: str) -> dict:
+    return next(one for one in queue().events if one.get("event") == queue_file.BATCH
+                and one.get("state") == queue_file.BUILT and one.get("id") == batch_id)
+
+
+def running_in(root_id: str) -> list[queue_file.Batch]:
+    """The running batches of the tree whose root is `root_id`."""
+    trees = queue().trees()
+    return [one for one in trees.running if trees.root(one).id == root_id]
+
+
+def state_of(name: str) -> str:
+    return queue().member(name, "B1").state
+
+
+def batch_of(name: str) -> queue_file.Batch | None:
+    member = queue().member(name, "B1")
+    return None if member.batch is None else queue().batch(member.batch)
+
+
+def run_until(lander_pass, now: float, done, *, most: int = 10) -> float:
+    """Passes, the clock moving `STEP_S` each, until `done()` holds; the clock after."""
+    for _turn in range(most):
+        if done():
+            return now
+        lander_pass(now)
+        now += STEP_S
+    assert done()
+    return now
+
+
+def beside_hunt(repo, ready, fake, lander_pass, *, members: int = 1):
+    """A hunt (a batch of four halved) and a batch of `members` new rounds built beside
+    it: the hunt's root id, its halves, the beside batch, and the clock after."""
+    parent, _names, halves, _said = halve_four(repo, ready, fake, lander_pass, [IN_SCOPED])
+    for index in range(5, 5 + members):
+        join_round(ready, index)
+    lander_pass(2 * STEP_S)
+    (beside,) = beside_ids()
+    return parent, halves, queue().batch(beside), 3 * STEP_S
+
+
+def two_hunts(repo, ready, fake, lander_pass):
+    """A hunt, and a batch of two built beside it that went red and was halved: the
+    first root's id, its halves, the beside batch, its halves, and the clock after."""
+    parent, halves, beside, now = beside_hunt(repo, ready, fake, lander_pass, members=2)
+    fake.words[str(beside.candidate)] = ci.RED
+    now = run_until(lander_pass, now, lambda: queue().batch(beside.id).ended)
+    assert queue().batch(beside.id).why == batching.HALVED_WHY
+    beside_halves = [one for one in queue().running_batches()
+                     if one.source and one.source[0] == beside.id]
+    assert len(beside_halves) == 2
+    return parent, halves, beside, beside_halves, now
+
+
+def test_the_trees_read_roots_through_source_and_on_and_hunts_by_root():
+    def built(n: int, **fields) -> dict:
+        return {"event": queue_file.BATCH, "state": queue_file.BUILT, "id": f"b-{n}",
+                "n": n, "main": "m", "branch": f"queue-b-{n}", "members": [], **fields}
+
+    def ended(n: int, why: str) -> dict:
+        return {"event": queue_file.BATCH, "state": queue_file.ENDED, "id": f"b-{n}",
+                "why": why}
+
+    found = queue_file.fold("proj-a", [
+        built(1), built(2, on="b-1"), ended(1, batching.DIAGNOSING_WHY),
+        ended(2, "the batch below, b-1, ended: diagnosing"),
+        built(3, source=["b-1", 0], role=batching.REST),
+        built(4, source=["b-1", 1], role=batching.SUSPECT),
+        built(5, beside=True), ended(3, batching.HALVED_WHY),
+        built(6, source=["b-3", 0], role=batching.HALF),
+        built(7, source=["b-3", 1], role=batching.HALF)])
+    trees = found.trees()
+    by_id = {one.id: one for one in found.batches}
+    assert [trees.root(by_id[f"b-{n}"]).id for n in range(1, 8)] == [
+        "b-1", "b-1", "b-1", "b-1", "b-5", "b-1", "b-1"]
+    assert [one.beside for one in found.batches] == [False] * 4 + [True, False, False]
+    # The suspect's own chain holds no halving; its root's tree does.
+    assert trees.hunting(by_id["b-4"]) and not trees.hunting(by_id["b-5"])
+    assert [one.id for one in trees.hunts()] == ["b-1"]
+    assert [one.id for one in trees.landing_order()] == ["b-4", "b-6", "b-7", "b-5"]
+    assert trees.beside_holder().id == "b-5" and not trees.beside_open()
+    plain = queue_file.fold("proj-a", [built(1), built(2, on="b-1"), built(3)])
+    assert [one.id for one in plain.trees().landing_order()] == ["b-1", "b-2", "b-3"]
+    assert plain.trees().hunts() == []
+
+
+def test_one_batch_is_built_beside_a_hunt_on_the_targets_head_and_no_second(
+        repo, ready, fake, lander_pass):
+    head = repo.rev("main")
+    _parent, halves, beside, now = beside_hunt(repo, ready, fake, lander_pass)
+    built = built_event(beside.id)
+    assert built["beside"] is True and "on" not in built and "source" not in built
+    assert beside.main == head and beside.role is None
+    assert [one[0] for one in beside.members] == ["proj-a/r5-round"]
+    assert {one.id for one in queue().running_batches()} == {
+        halves[0].id, halves[1].id, beside.id}
+    sixth = join_round(ready, 6)
+    lander_pass(now)
+    assert beside_ids() == [beside.id]
+    assert state_of(sixth) == queue_file.QUEUED
+
+
+def test_while_a_half_waits_to_be_built_no_batch_is_built_beside(
+        repo, ready, fake, lander_pass):
+    ready_many(ready, 4)
+    fake.word, fake.failed = ci.RED, [IN_SCOPED]
+    fake.words[repo.rev("main")] = ci.GREEN
+    lander_pass(0.0)
+    lander_pass(0.0)
+    fifth = join_round(ready, 5)
+    lander_pass(STEP_S)
+    fake.word = ci.PENDING
+    assert any(one.why == batching.HALVED_WHY for one in queue().batches)
+    assert len(queue().running_batches()) == 2 and beside_ids() == []
+    assert state_of(fifth) == queue_file.QUEUED
+    lander_pass(2 * STEP_S)
+    assert batch_of(fifth).beside
+
+
+def test_while_paused_a_half_the_pause_keeps_back_leaves_an_urgent_member_a_beside_batch(
+        repo, ready, fake, lander_pass):
+    _parent, _names, (first, second), _said = halve_four(repo, ready, fake, lander_pass,
+                                                         [IN_SCOPED])
+    fake.words[str(first.candidate)] = queue_ci.CANCELLED
+    lander_pass(2 * STEP_S)
+    lander_pass(2 * STEP_S + 1)
+    assert queue().batch(first.id).why == batching.PAUSED_WHY and queue().paused
+    assert not queue().batch(second.id).ended
+    plain = join_round(ready, 5)
+    lander_pass(3 * STEP_S)
+    assert beside_ids() == [] and state_of(plain) == queue_file.QUEUED
+    urgent = join_round(ready, 6, urgent=True)
+    lander_pass(4 * STEP_S)
+    assert batch_of(urgent).beside
+    assert [one[0] for one in batch_of(urgent).members] == [urgent]
+    assert state_of(plain) == queue_file.QUEUED
+    assert [source for source, _members in queue().regrouped()] == [(first.id, 0)]
+
+
+def test_no_batch_starts_beside_while_two_hunts_run_and_one_does_once_one_ends(
+        repo, ready, fake, lander_pass):
+    parent, _halves, beside, _beside_halves, now = two_hunts(repo, ready, fake,
+                                                             lander_pass)
+    seventh = join_round(ready, 7)
+    lander_pass(now)
+    now += STEP_S
+    assert [one.id for one in queue().trees().hunts()] == [parent, beside.id]
+    assert state_of(seventh) == queue_file.QUEUED
+    said = queue_view.lines(queue(), lander_runs=False)
+    assert (f"beside: 2 hunts running ({parent}, {beside.id}); members wait until one "
+            "ends") in said
+    for _turn in range(8):
+        if not running_in(parent):
+            break
+        assert state_of(seventh) == queue_file.QUEUED
+        for one in running_in(parent):
+            fake.words[str(one.candidate)] = ci.GREEN
+        lander_pass(now)
+        now += STEP_S
+    assert not running_in(parent)
+    if state_of(seventh) == queue_file.QUEUED:
+        lander_pass(now)
+    assert batch_of(seventh).beside
+    assert not any(line.startswith("beside:")
+                   for line in queue_view.lines(queue(), lander_runs=False))
+
+
+def test_a_second_hunts_green_half_waits_for_the_first_hunt_which_never_waits_for_it(
+        repo, ready, fake, lander_pass):
+    _parent, (first, second), _beside, beside_halves, now = two_hunts(
+        repo, ready, fake, lander_pass)
+    assert beside_halves[0].n > second.n
+    fake.words[str(beside_halves[0].candidate)] = ci.GREEN
+    fake.words[str(first.candidate)] = ci.GREEN
+    lander_pass(now)
+    assert queue().batch(first.id).why == batching.LANDED_WHY
+    assert not queue().batch(beside_halves[0].id).ended
+    fake.words[str(second.candidate)] = ci.RED
+    for _turn in range(10):
+        if queue().batch(second.id).ended:
+            break
+        assert not queue().batch(beside_halves[0].id).ended
+        now += STEP_S
+        lander_pass(now)
+    assert queue().batch(second.id).why == batching.HALVED_WHY
+    assert len([one for one in queue().running_batches()
+                if one.source and one.source[0] == second.id]) == 2
+
+
+def test_a_beside_tree_ranked_unique_holds_the_beside_place_until_its_groups_end(
+        repo, ready, fake, lander_pass):
+    _parent, _halves, beside, now = beside_hunt(repo, ready, fake, lander_pass, members=2)
+    fake.words[str(beside.candidate)] = ci.RED
+    fake.failed_at[str(beside.candidate)] = [{"job": "scoped", "test": "m5.txt::test_one"}]
+    now = run_until(lander_pass, now, lambda: queue().batch(beside.id).ended)
+    assert queue().batch(beside.id).why == batching.DIAGNOSING_WHY
+    seventh = join_round(ready, 7)
+    lander_pass(now)
+    now += STEP_S
+    assert state_of(seventh) == queue_file.QUEUED and beside_ids() == [beside.id]
+    assert (f"beside: batch {beside.id}'s tree holds the beside place; members wait "
+            "until it ends") in queue_view.lines(queue(), lander_runs=False)
+    for name in ("proj-a/r5-round", "proj-a/r6-round"):
+        joining.leave(name, "B1", by="coder")
+    run_until(lander_pass, now, lambda: state_of(seventh) != queue_file.QUEUED, most=2)
+    assert not running_in(beside.id)
+    assert batch_of(seventh).beside
+
+
+def test_with_no_hunt_running_source_groups_take_no_batch_beside(
+        repo, ready, fake, lander_pass):
+    ready()
+    ready(OTHER, branch="other", file="other.txt")
+    fake.word = ci.RED
+    fake.failed = [{"job": "scoped", "test": "work.txt::test_one"}]
+    lander_pass(0.0)
+    lander_pass(0.0)
+    lander_pass(STEP_S)
+    assert {one.role for one in queue().running_batches()} == {batching.REST,
+                                                                batching.SUSPECT}
+    fake.word = ci.PENDING
+    third = join_round(ready, 3)
+    lander_pass(2 * STEP_S)
+    assert state_of(third) == queue_file.QUEUED and beside_ids() == []
+    assert not any(line.startswith("beside:")
+                   for line in queue_view.lines(queue(), lander_runs=False))
+
+
+def test_an_each_alone_or_a_confirmation_tree_leaves_no_beside_place():
+    def built(n: int, **fields) -> dict:
+        return {"event": queue_file.BATCH, "state": queue_file.BUILT, "id": f"b-{n}",
+                "n": n, "main": "m", "branch": f"queue-b-{n}", "members": [], **fields}
+
+    each_alone = queue_file.fold("proj-a", [
+        built(1), {"event": queue_file.BATCH, "state": queue_file.ENDED, "id": "b-1",
+                   "why": "each-alone"},
+        built(2, source=["b-1", 0], role=batching.EACH_ALONE)])
+    confirmation = queue_file.fold("proj-a", [
+        built(1), {"event": queue_file.BATCH, "state": queue_file.ENDED, "id": "b-1",
+                   "why": batching.CONFIRM_WHY},
+        built(2, source=["b-1", 0], role=batching.CONFIRMATION)])
+    for found in (each_alone, confirmation):
+        trees = found.trees()
+        assert trees.hunts() == [] and trees.beside_holder().id == "b-1"
+        assert not trees.beside_open()
+
+
+def test_a_suspect_whose_roots_rest_was_halved_belongs_to_the_hunt(
+        repo, ready, fake, lander_pass):
+    names = ready_many(ready, 3)
+    fake.word = ci.RED
+    fake.failed = [{"job": "scoped", "test": "m1.txt::test_one"}]
+    fake.words[repo.rev("main")] = ci.GREEN
+    lander_pass(0.0)
+    root = queue().running()
+    lander_pass(0.0)
+    lander_pass(STEP_S)
+    fake.word = ci.PENDING
+    rest = next(one for one in queue().running_batches() if one.role == batching.REST)
+    suspect = next(one for one in queue().running_batches()
+                   if one.role == batching.SUSPECT)
+    fake.words[str(rest.candidate)] = ci.RED
+    fake.failed_at[str(rest.candidate)] = [IN_SCOPED]
+    now = run_until(lander_pass, 2 * STEP_S, lambda: queue().batch(rest.id).ended)
+    assert queue().batch(rest.id).why == batching.HALVED_WHY
+    for name in names[1:]:
+        joining.leave(name, "B1", by="coder")
+    fourth = join_round(ready, 4)
+    now = run_until(lander_pass, now, lambda: state_of(fourth) != queue_file.QUEUED,
+                    most=2)
+    assert running_in(root.id) == [queue().batch(suspect.id)]
+    assert queue().trees().hunting(suspect) and batch_of(fourth).beside
+    fake.words[str(suspect.candidate)] = ci.RED
+    fake.failed_at[str(suspect.candidate)] = [IN_SCOPED]
+    run_until(lander_pass, now, lambda: queue().batch(suspect.id).ended)
+    (confirmation,) = running_in(root.id)
+    assert confirmation.role == batching.CONFIRMATION
+    assert queue().trees().hunting(confirmation)
+    assert [one.id for one in queue().trees().hunts()] == [root.id]
+
+
+def test_a_hunt_half_built_after_a_beside_batch_lands_while_the_beside_batch_waits(
+        repo, ready, fake, lander_pass):
+    _parent, (first, second), beside, now = beside_hunt(repo, ready, fake, lander_pass)
+    fifth = "proj-a/r5-round"
+    fake.words[str(first.candidate)] = ci.GREEN
+    fake.words[str(beside.candidate)] = ci.GREEN
+    lander_pass(now)
+    assert queue().batch(first.id).why == batching.LANDED_WHY
+    assert not queue().batch(beside.id).ended
+    fake.words[str(beside.candidate)] = ci.PENDING
+    fake.words[str(second.candidate)] = ci.RED
+    now = run_until(lander_pass, now + STEP_S, lambda: queue().batch(second.id).ended)
+    assert queue().batch(second.id).why == batching.HALVED_WHY
+    one, two = (one for one in queue().running_batches() if one.role == batching.HALF)
+    assert one.n > beside.n and two.n > beside.n
+    fake.words[str(beside.candidate)] = ci.GREEN
+    fake.words[str(one.candidate)] = ci.GREEN
+    lander_pass(now)
+    assert queue().batch(one.id).why == batching.LANDED_WHY
+    assert not queue().batch(beside.id).ended and state_of(fifth) == queue_file.IN_BATCH
+    joining.leave(two.members[0][0], "B1", by="coder")
+    lander_pass(now + STEP_S)
+    landed = queue().batch(beside.id)
+    assert landed.why == batching.LANDED_WHY and state_of(fifth) == queue_file.LANDED
+    (carry,) = [run for run in landed.runs if run.get("kind") == batching.CARRY]
+    assert carry["carried"] is True and carry["onto"] == one.candidate
+    assert not any(one.why == batching.MOVED_WHY for one in queue().batches)
+
+
+def test_a_beside_batch_lands_in_the_pass_the_hunts_last_batch_ends_and_the_hunt_builds_on_it(
+        repo, ready, fake, lander_pass):
+    _parent, _names, (first, second), _said = halve_four(repo, ready, fake, lander_pass,
+                                                         [IN_SCOPED])
+    fake.words[str(first.candidate)] = ci.GREEN
+    lander_pass(2 * STEP_S)
+    assert queue().batch(first.id).why == batching.LANDED_WHY
+    join_round(ready, 5)
+    lander_pass(3 * STEP_S)
+    (beside_id,) = beside_ids()
+    beside = queue().batch(beside_id)
+    assert beside.main == repo.rev("main")
+    fake.words[str(second.candidate)] = ci.ABSENT
+    lander_pass(4 * STEP_S)
+    assert queue().batch(second.id).why == batching.ABSENT_WHY
+    (restarted,) = running_in(_parent)
+    assert restarted.group_id == second.group_id and restarted.n > beside.n
+    fake.words[str(beside.candidate)] = ci.GREEN
+    lander_pass(5 * STEP_S)
+    assert not queue().batch(beside.id).ended
+    fake.words[str(restarted.candidate)] = ci.RED
+    run_until(lander_pass, 6 * STEP_S, lambda: queue().batch(restarted.id).ended)
+    assert queue().batch(restarted.id).why == batching.HALVED_WHY
+    landed = queue().batch(beside.id)
+    assert landed.why == batching.LANDED_WHY
+    assert not any(one.get("kind") == batching.CARRY for one in landed.runs)
+    assert repo.rev("main") == beside.candidate
+    halves = running_in(_parent)
+    assert len(halves) == 2 and {one.main for one in halves} == {beside.candidate}
+    assert not any(one.why == batching.MOVED_WHY for one in queue().batches)
+
+
+@pytest.mark.parametrize("holds", [1, pytest.param(2, marks=pytest.mark.xfail(
+    strict=True, reason="the run that releases one hold reads as seen for a second hold "
+    "at the same comparison head, which stays held"))])
+def test_a_released_hold_counts_as_a_hunt_and_lands_without_waiting_for_beside_trees(
+        repo, ready, fake, lander_pass, holds):
+    head = repo.rev("main")
+    names = [join_round(ready, 1), join_round(ready, 2)]
+    fake.word, fake.failed = ci.RED, [IN_SCOPED]
+    fake.words[head] = ci.RED
+    fake.failed_at[head] = [{"job": "setup", "test": None}]
+    lander_pass(0.0)
+    root = queue().running()
+    fake.word = ci.PENDING
+    fake.words[str(root.candidate)] = ci.RED
+    now = run_until(lander_pass, 0.0, lambda: queue().batch(root.id).ended)
+    assert queue().batch(root.id).why == batching.HALVED_WHY
+    first, second = running_in(root.id)
+
+    join_round(ready, 3)
+    join_round(ready, 4)
+    lander_pass(now)
+    now += STEP_S
+    (beside_id,) = beside_ids()
+    fake.words[str(queue().batch(beside_id).candidate)] = ci.RED
+    now = run_until(lander_pass, now, lambda: queue().batch(beside_id).ended)
+    assert queue().batch(beside_id).why == batching.HALVED_WHY
+
+    fake.words[str(first.candidate)] = ci.RED
+    fake.words[str(second.candidate)] = ci.RED if holds == 2 else ci.GREEN
+    now = run_until(lander_pass, now, lambda: not running_in(root.id))
+    assert len(queue().held()) == holds
+    assert [one.id for one in queue().trees().hunts()] == [beside_id]
+
+    join_round(ready, 5)
+    join_round(ready, 6)
+    lander_pass(now)
+    now += STEP_S
+    (_first_beside, second_beside) = beside_ids()
+    assert batch_of("proj-a/r5-round").id == second_beside
+
+    fake.failed_at[head] = [IN_LINUX]
+    fake.full_run_ids[head] = "999"
+    lander_pass(now)
+    now += STEP_S
+    released = [one for one in queue().running_batches() if one.role == "released"]
+    assert len(released) == holds
+    assert {queue().trees().root(one).id for one in released} == {root.id}
+    assert [one.id for one in queue().trees().hunts()] == [root.id, beside_id]
+
+    fake.words[str(queue().batch(second_beside).candidate)] = ci.RED
+    fake.failed_at[str(queue().batch(second_beside).candidate)] = [
+        {"job": "scoped", "test": "tests/test_b.py::test_two"}]
+    now = run_until(lander_pass, now, lambda: queue().batch(second_beside).ended)
+    assert queue().batch(second_beside).why == batching.HALVED_WHY
+    assert [one.id for one in queue().trees().hunts()] == [root.id, beside_id,
+                                                          second_beside]
+    seventh = join_round(ready, 7)
+    lander_pass(now)
+    now += STEP_S
+    assert state_of(seventh) == queue_file.QUEUED and len(beside_ids()) == 2
+    for one in released:
+        fake.words[str(one.candidate)] = ci.GREEN
+    lander_pass(now)
+    assert all(queue().batch(one.id).why == batching.LANDED_WHY for one in released)
+    assert all(state_of(name) == queue_file.LANDED for name in names[:holds])
+    assert running_in(beside_id) and running_in(second_beside)
+
+
+def test_two_holds_at_two_heads_released_in_one_pass_count_as_one_hunt_and_land_first(
+        repo, ready, fake, lander_pass):
+    first_head = repo.rev("main")
+    setup = [{"job": "setup", "test": None}]
+    names = [join_round(ready, 1), join_round(ready, 2), join_round(ready, 3)]
+    fake.word, fake.failed = ci.RED, [IN_SCOPED]
+    fake.words[first_head] = ci.RED
+    fake.failed_at[first_head] = setup
+    lander_pass(0.0)
+    root = queue().running()
+    fake.word = ci.PENDING
+    fake.words[str(root.candidate)] = ci.RED
+    now = run_until(lander_pass, 0.0, lambda: queue().batch(root.id).ended)
+    assert queue().batch(root.id).why == batching.HALVED_WHY
+    (alone,) = [one for one in running_in(root.id) if len(one.members) == 1]
+    (pair,) = [one for one in running_in(root.id) if len(one.members) == 2]
+    join_round(ready, 4)
+    lander_pass(now)
+    now += STEP_S
+    (beside,) = beside_ids()
+
+    fake.words[str(alone.candidate)] = ci.RED
+    now = run_until(lander_pass, now, lambda: queue().batch(alone.id).ended)
+    assert queue().batch(alone.id).why == batching.HELD_WHY
+    repo.commit("hand.txt", "a hand commit on main")
+    second_head = repo.rev("main")
+    fake.words[second_head] = ci.RED
+    fake.failed_at[second_head] = setup
+    fake.words[str(pair.candidate)] = ci.RED
+    now = run_until(lander_pass, now, lambda: queue().batch(pair.id).ended)
+    assert queue().batch(pair.id).why == batching.HALVED_WHY
+    held_half, landing_half = running_in(root.id)
+    assert {held_half.main, landing_half.main} == {second_head}
+    fake.words[str(held_half.candidate)] = ci.RED
+    fake.words[str(landing_half.candidate)] = ci.GREEN
+    now = run_until(lander_pass, now, lambda: not running_in(root.id))
+    assert queue().batch(held_half.id).why == batching.HELD_WHY
+    assert queue().batch(landing_half.id).why == batching.LANDED_WHY
+    holds = [one["comparison"] for one in queue().events
+             if one.get("event") == queue_file.HOLD]
+    assert sorted(holds) == sorted([first_head, second_head])
+    assert queue().trees().hunts() == [] and not queue().batch(beside).ended
+
+    for head in (first_head, second_head):
+        fake.failed_at[head] = [IN_LINUX]
+        fake.full_run_ids[head] = "999"
+    lander_pass(now)
+    now += STEP_S
+    released = [one for one in queue().running_batches() if one.role == "released"]
+    assert len(released) == 2
+    assert {queue().trees().root(one).id for one in released} == {root.id}
+    assert [one.id for one in queue().trees().hunts()] == [root.id]
+    assert len(queue().running_batches()) == 3
+
+    fake.words[str(queue().batch(beside).candidate)] = ci.GREEN
+    for one in released:
+        fake.words[str(one.candidate)] = ci.GREEN
+    lander_pass(now)
+    assert [queue().batch(one.id).why for one in released] == [batching.LANDED_WHY] * 2
+    assert {state_of(name) for name in names} == {queue_file.LANDED}
+    ended = [one["id"] for one in queue().events if one.get("event") == queue_file.BATCH
+             and one.get("state") == queue_file.ENDED and one.get("why") == batching.LANDED_WHY]
+    assert queue().batch(beside).n < min(one.n for one in released)
+    assert ended[-3:] == [*(one.id for one in released), beside]

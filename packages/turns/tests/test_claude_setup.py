@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,7 @@ import pytest
 import moxi_turns as turns
 from conftest import write_config
 from moxi import paths
-from moxi_dev.testing import PROC_WAIT_S
+from moxi_dev.testing import PROC_WAIT_S, toml_string
 from moxi_turns import claude_setup
 
 @pytest.fixture
@@ -32,6 +33,14 @@ def _log(state: Path) -> list[str]:
     except OSError:
         return []
 
+
+#: The mark of a reach that asks `claude`: it runs the plugin list only where it can kill
+#: the command's whole process group at the bound, so on Windows the reach reads None.
+ASKS_CLAUDE = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows: no POSIX process groups (os.killpg), so the reach never runs claude "
+           "there and reads None, which test_the_reach_is_none_without_posix_process_groups "
+           "covers")
 
 @pytest.fixture
 def placed(turns_env, claude_root):
@@ -92,9 +101,10 @@ def test_endpoint_json_names_this_env_script(placed):
 
 
 def test_the_config_key_wins_and_must_be_absolute(turns_env, placed):
-    write_config(turns_env, '[claude]\nendpoint = "/opt/elsewhere/moxi-turns-endpoint"\n')
+    elsewhere = os.path.abspath("/opt/elsewhere/moxi-turns-endpoint")
+    write_config(turns_env, f'[claude]\nendpoint = {toml_string(elsewhere)}\n')
     claude_setup.write_endpoint_file()
-    assert claude_setup.read_endpoint_file()["command"] == "/opt/elsewhere/moxi-turns-endpoint"
+    assert claude_setup.read_endpoint_file()["command"] == elsewhere
     write_config(turns_env, '[claude]\nendpoint = "relative/endpoint"\n')
     with pytest.raises(claude_setup.SetupError):
         claude_setup.write_endpoint_file()
@@ -122,7 +132,8 @@ def test_two_setups_at_once_both_write_and_leave_no_temp_file(placed):
     assert set(written) == {runner / "endpoint.json"}
     assert claude_setup.read_endpoint_file()["command"] == str(paths.script("moxi-turns-endpoint"))
     assert [p.name for p in runner.iterdir() if "endpoint" in p.name] == ["endpoint.json"]
-    assert (runner / "endpoint.json").stat().st_mode & 0o777 == 0o644
+    if os.name != "nt":                 # mode bits are POSIX's
+        assert (runner / "endpoint.json").stat().st_mode & 0o777 == 0o644
     assert _temps(placed) == []
     assert _status() == [(placed, "ok")]
 
@@ -138,6 +149,25 @@ def test_a_failed_write_leaves_no_temp_file(placed, monkeypatch):
     assert _temps(placed) == []
 
 
+def test_the_write_goes_through_the_cores_retrying_replace(placed, monkeypatch):
+    """The core's replace is the one that waits out a replace Windows refuses for a
+    moment (another write of the same file at once)."""
+    from moxi import files
+
+    moves = []
+    real = files.replace
+
+    def spy(src, dst):
+        moves.append(Path(dst).name)
+        real(src, dst)
+
+    monkeypatch.setattr(files, "replace", spy)
+    claude_setup.write_endpoint_file()
+    assert moves == ["endpoint.json"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a read-only folder is made by mode bits, "
+                    "which Windows doesn't read")
 def test_a_read_only_runner_dir_is_a_setup_error(placed):
     runner = placed / "moxi-turns"
     runner.chmod(0o555)
@@ -486,7 +516,8 @@ def test_rows_name_the_plugins_endpoint_json_and_the_version(turns_env, placed,
     assert rows["claude code"].state == "ok"
     claude_setup.write_endpoint_file()
     assert _rows()["claude endpoint.json"].state == "ok"
-    write_config(turns_env, '[claude]\nendpoint = "/opt/moved/moxi-turns-endpoint"\n')
+    moved = os.path.abspath("/opt/moved/moxi-turns-endpoint")
+    write_config(turns_env, f'[claude]\nendpoint = {toml_string(moved)}\n')
     assert _rows()["claude endpoint.json"].state == "warn"      # names a command no longer given
     os.environ["FAKE_CLAUDE_VERSION"] = "9.9.9"
     row = _rows()["claude code"]
@@ -645,6 +676,7 @@ def _name_in_endpoint_file(placed: Path, command: str) -> None:
     (placed / "moxi-turns" / "endpoint.json").write_text(json.dumps({"command": command}))
 
 
+@ASKS_CLAUDE
 def test_the_reach_is_start_with_the_runner_and_a_current_endpoint_json(placed, fake_claude):
     _runner_listed(fake_claude, enabled=True)
     claude_setup.write_endpoint_file()
@@ -655,6 +687,7 @@ def test_the_reach_is_start_with_the_runner_and_a_current_endpoint_json(placed, 
     assert claude_setup.reach() == "start"
 
 
+@ASKS_CLAUDE
 def test_the_reach_is_setup_when_the_install_would_fix_it(placed, fake_claude):
     claude_setup.write_endpoint_file()
     _runner_listed(fake_claude, scope="project")
@@ -692,6 +725,7 @@ exit 0
 """
 
 
+@ASKS_CLAUDE
 def test_the_reach_is_none_past_its_bound_and_kills_a_child_holding_the_pipes(
         placed, fake_claude):
     import time
@@ -741,7 +775,7 @@ def test_the_reach_is_none_when_endpoint_json_names_another_executable(placed, f
 def test_the_reach_is_none_without_posix_process_groups(placed, fake_claude, monkeypatch):
     _runner_listed(fake_claude)
     claude_setup.write_endpoint_file()
-    monkeypatch.delattr(os, "killpg")
+    monkeypatch.delattr(os, "killpg", raising=False)            # none on Windows
     assert claude_setup.reach() is None
     assert "plugin list --json" not in _log(fake_claude)
 
@@ -755,6 +789,7 @@ def _tree(*roots: Path) -> dict:
     return out
 
 
+@ASKS_CLAUDE
 def test_the_reach_writes_nothing(turns_env, placed, fake_claude, claude_root):
     from moxi.paths import Layout
 

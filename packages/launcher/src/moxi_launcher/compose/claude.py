@@ -50,6 +50,16 @@ over them (the user's file is read, never changed), and the run file's `--settin
 the place of the user's, so the argv holds one. A terminal or headless launch, or one in
 another mode, carries no bypass key.
 
+**Skills kept** (`skills`, `moxi_launcher.skills`). A launch with a `skills` row passes
+one settings file, `<state>/skills/<sha-256>.json`, named by the SHA-256 of its bytes: the
+per-run settings above with `skillOverrides` switching off by name every skill the session
+would see that the row does not keep, merged into the launch's own `skillOverrides`. It
+takes the place of the run file, so every session of a role with the same installed
+skills passes the same bytes. Unless the row keeps `bundled`, the file holds
+`disableBundledSkills: true` and the launch stamps `CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1`.
+A plugin's skills stay listed, which one warning line says. The launch records the digest
+as `skills_hash`.
+
 **Settings.** A launch gives its settings once: a `settings` row together with a passed-on
 `--settings` is refused in every target, since Claude reads only one. A `settings` row
 naming a file has its `~` expanded, which Claude does not do; inline JSON passes as written.
@@ -70,9 +80,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from .. import catalog, run_limit, tool_limit
+from .. import catalog, run_limit, skills, tool_limit
 from . import common
-from .common import Composition, Context, NoBrief, NotYet, PromptFile
+from .common import Composition, Context, NoBrief, NotYet, PromptFile, SettingsFile
 
 HARNESS = "claude"
 DISABLE_AUTO_COMPACT_ENV = "DISABLE_AUTO_COMPACT"
@@ -186,7 +196,19 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if mode_ == "interactive" and common.skip_key_owed(HARNESS, values):
         managed_settings[common.SKIP_BYPASS_WARNING] = True
     settings_file = None
-    if managed_settings:
+    keep = skills.kept_names(values)
+    skills_hash = None
+    if keep:
+        listing = ctx.skills or ()
+        text = skills.text_of(skills.claude_settings(ctx.user_settings, managed_settings,
+                                                     listing, keep))
+        settings_file = SettingsFile(skills.settings_path(ctx.skills_dir, text), text)
+        skills_hash = skills.digest(text)
+        extra = common.without_settings(extra)
+        left = skills.plugin_left(listing, keep)
+        if left is not None:
+            warnings.append(left)
+    elif managed_settings:
         settings_file = common.settings_file(ctx.runs_dir, ctx.request_id,
                                              ctx.user_settings, managed_settings)
         extra = common.without_settings(extra)
@@ -230,9 +252,13 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                         options=ctx.options(values))
     if not ctx.compaction_enabled:
         env[DISABLE_AUTO_COMPACT_ENV] = "1"
+    if keep and skills.BUNDLED not in keep:
+        env[skills.BUNDLED_ENV] = "1"
     env.update(tool_limit.stamps(HARNESS, values, cwd))
     env.update(run_limit.stamps(values))
     recorded = common.recorded(HARNESS, asked, mode_, fit.not_applied)
+    if skills_hash is not None:
+        recorded[skills.DIGEST] = skills_hash
     common.check_sizes(argv, values=recorded, brief=ctx.brief, env=env, prompt=prompt,
                        is_windows=ctx.windows)
     return Composition(harness=HARNESS, mode=mode_,
@@ -241,7 +267,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                        brief=ctx.brief, prompt_file=prompt_file,
                        settings_file=settings_file, not_applied=fit.not_applied,
                        warnings=tuple(warnings),
-                       compaction_controlled=not ctx.compaction_enabled)
+                       compaction_controlled=not ctx.compaction_enabled,
+                       skills_hash=skills_hash)
 
 
 __all__ = [

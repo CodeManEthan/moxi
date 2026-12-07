@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- On Windows the index could hold no live file: a file's `st_dev` and `st_ino` there (the
+  volume serial and 64-bit file id) can pass SQLite's signed range, and the pass stopped
+  with "Python int too large to convert to SQLite INTEGER". Such a number is kept as the
+  signed number of the same 64 bits, so reuse compares it as before.
+- On Windows the worker ceiling's path rule let no hand-off through: a path under a
+  hand-off or work root was tested with `/` only. It reads paths by this system's rules
+  (on Windows `\` divides and case doesn't count). A directory, a `git add --` path or
+  a listed command's `<handoff>` path in a Bash command may be written in Git Bash's
+  drive form (`/c/Users/...`), which is read as the drive path it names; it was resolved
+  as a folder `c` on the current drive and refused, so an agent on Git Bash was refused
+  its own hand-off commit.
 - The stop has a commit switch: a marked launch stamped `MOXI_USAGE_STOP_AT_COMMIT=1`
   latches at its first commit after its warn mark. The guard reads the worktree's `HEAD`
   before each call and compares it with the read before the first call of the request

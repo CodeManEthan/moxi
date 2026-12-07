@@ -82,6 +82,7 @@ def test_the_spec_is_saved_only_when_it_differs(notes):
     assert saved_spec(notes, "notes/snapshot").min_interval_s == 300
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_root_spelled_through_a_link_is_the_same_spec(notes):
     spec.ensure_saved(spec.build())
     link = home() / "notes-link"

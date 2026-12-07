@@ -242,7 +242,7 @@ def test_an_unreadable_file_is_unknown(tmp_path, monkeypatch):
 
 
 def test_a_stamp_in_the_future_is_unknown(tmp_path):
-    write_transcript(SESS_A, -6, root=tmp_path)
+    write_transcript(SESS_A, -60, root=tmp_path)
     got = read(SESS_A, tmp_path)
     assert (got.kind, got.code) == ("unknown", "future-stamp")
     assert "stamped in the future" in got.reason

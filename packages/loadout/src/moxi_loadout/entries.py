@@ -16,8 +16,10 @@ Every run plans every entry the manifest lists, whatever the scope; a scope appl
 A refused harness file, a missing CLI or a global text that can't be read leaves its
 entries as they stand, and only a dropped or disabled item plans a remove. Per entry:
 
-- **Recorded**: found equal to what was written: `ok`, or updated in place when the
-  manifest now wants something else; removed when the item is dropped or disabled.
+- **Recorded**: found equal to what was written (a global block or Codex's rules file
+  in CRLF line endings too): `ok`, or updated in place when the manifest now wants
+  something else; removed when the item is dropped or disabled. A block written into a
+  file whose every line ends in CRLF is written in CRLF.
   Found different: `modified`, left and reported; `--replace` rewrites it (or removes it
   when the item is gone). Not found: handled as unrecorded.
 - **Unrecorded**: absent: added. Equal to what loadout would write: `ok`, recorded as
@@ -465,13 +467,37 @@ def _get(doc, kind: str, key: list):
     return node
 
 
+#: The kinds whose text differs from what loadout wrote by line endings alone and is still
+#: loadout's: Windows editors and git's autocrlf turn LF into CRLF without the user
+#: changing the text.
+_LINE_TEXT_KINDS = ("global-block", "rules")
+
+
+def _holds(kind: str, found, written) -> bool:
+    """Whether what a file holds is what loadout wrote. A global block or Codex's rules
+    file that differs only in line endings is the same (`_LINE_TEXT_KINDS`)."""
+    if kind in _LINE_TEXT_KINDS and isinstance(found, str) and isinstance(written, str):
+        return found.replace("\r\n", "\n") == written.replace("\r\n", "\n")
+    return found == written
+
+
+def _newline(text: str) -> str:
+    """CRLF when every line of `text` ends so (a file a Windows editor or git's autocrlf
+    saved), else LF."""
+    breaks = text.count("\n")
+    return "\r\n" if breaks and text.count("\r\n") == breaks else "\n"
+
+
 def _set(doc, kind: str, key: list, value) -> None:
     if kind == "global-block":
+        # The block takes the file's line endings, so a file saved in CRLF stays so.
+        nl = _newline(doc.data)
+        value = value.replace("\r\n", "\n").replace("\n", nl)
         found = _block(doc.data)
         if found is None:
-            sep = "" if not doc.data or doc.data.endswith("\n\n") else (
-                "\n" if doc.data.endswith("\n") else "\n\n")
-            doc.data = doc.data + sep + value + "\n"
+            sep = "" if not doc.data or doc.data.endswith(nl * 2) else (
+                nl if doc.data.endswith(nl) else nl * 2)
+            doc.data = doc.data + sep + value + nl
         else:
             doc.data = doc.data[:found[0]] + value + doc.data[found[1]:]
         return
@@ -489,10 +515,13 @@ def _delete(doc, kind: str, key: list) -> None:
         found = _block(doc.data)
         if found is not None:
             start, end = found
-            if doc.data[end:end + 1] == "\n":
-                end += 1
-            doc.data = doc.data[:start].rstrip("\n") + (
-                "\n" if doc.data[:start].strip() else "") + doc.data[end:]
+            nl = _newline(doc.data)
+            if doc.data.startswith(nl, end):
+                end += len(nl)
+            head = doc.data[:start]
+            while head.endswith(nl):
+                head = head[:-len(nl)]
+            doc.data = head + (nl if head.strip() else "") + doc.data[end:]
         return
     if kind == "rules":
         doc.data = ""
@@ -771,7 +800,7 @@ def _one(e: Entry, rec, doc, records, *, claimed: bool) -> Action:
         return Action(e, rec, "add")
     found = _get(doc, e.kind, e.key)
     if rec is not None and found is not _MISSING:
-        if found == rec.get("written"):
+        if _holds(e.kind, found, rec.get("written")):
             old = rec.get("sent") if e.kind == "mcp" else rec.get("written")
             return Action(e, rec, "ok" if old == value else "update",
                           prior=rec.get("prior", False),
@@ -783,7 +812,7 @@ def _one(e: Entry, rec, doc, records, *, claimed: bool) -> Action:
                       "rewrites it")
     if found is _MISSING:
         return Action(e, rec, "add")
-    equal = _plain(found) == _plain(value) if e.kind == "mcp" else found == value
+    equal = _plain(found) == _plain(value) if e.kind == "mcp" else _holds(e.kind, found, value)
     if equal:
         return Action(e, rec, "ok", prior=_shared_prior(records, e))
     if claimed:
@@ -824,8 +853,9 @@ def _gone(r: dict, doc, records: list, used: set, *, claimed: bool, want=()) -> 
     found = _get(doc, kind, key)
     if found is _MISSING:
         return Action(None, r, "end")
-    if found == written or claimed:
-        return Action(None, r, "remove", over=found != written)
+    same = _holds(kind, found, written)
+    if same or claimed:
+        return Action(None, r, "remove", over=not same)
     how = " permissions:NAME@codex, NAME any permissions item," if kind == "rules" else ""
     return Action(None, r, "modified", f"edited since loadout wrote it; --replace{how} "
                   "removes it")

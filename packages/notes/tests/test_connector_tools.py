@@ -7,12 +7,15 @@ from __future__ import annotations
 import ast
 import asyncio
 import os
+import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from connector_kit import API, HOST, call, make_root, stripe, token, write
+from connector_kit import (API, FIFOS, HOST, call, make_fifo, make_root, stripe, token,
+                           write)
 from moxi import times as moxi_times
-from moxi_dev.testing import time_settings
+from moxi_dev.testing import need_symlinks, time_settings
 
 if not HOST.ok:
     pytest.skip(f"the connector module is not installed: {HOST.reason}",
@@ -98,6 +101,7 @@ def test_list_gives_dirs_by_name_then_files_newest_first(root, tools):
     assert logged == {"entries": 5, "hidden": 0, "unscanned": 0, "refusal": None}
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_list_hides_what_a_read_would_refuse_and_counts_it(root, tools, tmp_path):
     write(root, "topics/a.md", "alpha\n")
     for rel in (".git/config", ".env", "x.pem", "credentials", f"n-{token()}.md",
@@ -108,14 +112,14 @@ def test_list_hides_what_a_read_would_refuse_and_counts_it(root, tools, tmp_path
     os.symlink(tmp_path / "out.md", root / "topics" / "away.md")
     os.symlink(root / "topics" / ".git", root / "topics" / "to-dot")
     os.symlink(root / "topics" / "a.md", root / "topics" / "alias.md")
-    os.mkfifo(root / "topics" / "pipe")
+    hidden = 8 + make_fifo(root / "topics" / "pipe")
     result, logged = call(tools["list_notes"], {"folder": "topics/"})
     names = [e["name"] for e in result.structured["entries"]]
     assert sorted(names) == ["a.md", "alias.md"]
-    assert result.structured["hidden"] == 9
+    assert result.structured["hidden"] == hidden
     assert result.structured["folder"] == "topics"
-    assert "9 hidden" in result.text and token() not in result.text
-    assert logged == {"entries": 2, "hidden": 9, "unscanned": 0, "refusal": None}
+    assert f"{hidden} hidden" in result.text and token() not in result.text
+    assert logged == {"entries": 2, "hidden": hidden, "unscanned": 0, "refusal": None}
 
 
 def test_list_pages_200_at_a_time(root, tools):
@@ -140,6 +144,20 @@ def test_list_refuses_a_dir_the_rules_refuse(root, tools, rel_dir, code):
     result, logged = call(tools["list_notes"], {"folder": rel_dir})
     assert result.is_error and result.refusal == code
     assert logged == {"refusal": code}
+
+
+def test_a_time_the_system_cant_read_as_local_takes_the_zones_offset_now():
+    # Windows refuses a local time that falls before the epoch in its own zone.
+    class Refusing(datetime):
+        def astimezone(self, tz=None):
+            if tz is None:
+                raise OSError(22, "Invalid argument")
+            return super().astimezone(tz)
+
+    at = Refusing.fromtimestamp(3_000, UTC)
+    offset = timedelta(seconds=time.localtime().tm_gmtoff)
+    got = tools_mod._local(at)
+    assert got == at and got.utcoffset() == offset
 
 
 # -- read_note ------------------------------------------------------------------------------
@@ -221,7 +239,7 @@ def test_a_placeholder_already_in_the_note_isnt_counted(root, tools):
     ("a\x00.md", "bad-path"), ("a\\b.md", "bad-path"), ("", "bad-path"),
     (".git/config", "blocked"), (".secrets-allow", "blocked"), ("a/.env", "blocked"),
     ("x.pem", "blocked"), ("away.md", "outside-root"), ("to-dot/config", "blocked"),
-    ("linked.md", "blocked"), ("pipe.md", "not-a-file"), ("topics", "not-a-file"),
+    ("linked.md", "blocked"), pytest.param("pipe.md", "not-a-file", marks=FIFOS), ("topics", "not-a-file"),
     ("image.png", "not-text"), ("paper.pdf", "not-text"), ("big.md", "too-large"),
     ("missing.md", "not-found")])
 def test_read_refuses_each_path_the_rules_refuse(root, tools, tmp_path, rel, code):
@@ -233,9 +251,11 @@ def test_read_refuses_each_path_the_rules_refuse(root, tools, tmp_path, rel, cod
     write(root, "big.md", b"a" * (3 << 20))
     os.link(root / "linked.md", tmp_path / "second")
     (tmp_path / "out.md").write_text("beta\n")
-    os.symlink(tmp_path / "out.md", root / "away.md")
-    os.symlink(root / ".git", root / "to-dot")
-    os.mkfifo(root / "pipe.md")
+    if rel in ("away.md", "to-dot/config"):     # the two paths read through a link
+        need_symlinks()
+        os.symlink(tmp_path / "out.md", root / "away.md")
+        os.symlink(root / ".git", root / "to-dot")
+    make_fifo(root / "pipe.md")
     result, logged = call(tools["read_note"], {"path": rel})
     assert result.is_error and result.refusal == code
     assert result.structured == {"refusal": code, "message": result.text}

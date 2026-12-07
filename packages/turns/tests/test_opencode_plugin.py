@@ -523,6 +523,8 @@ needs_opencode = pytest.mark.skipif(REAL_OPENCODE is None, reason="no OpenCode o
 # A fresh fenced home makes OpenCode install its matching plugin runtime before it can
 # report the resolved config. On a loaded CI runner that bootstrap can take over 90 s.
 RESOLVE_CONFIG_TIMEOUT_S = 240
+#: The environment the run started with, read before any test's fence moves the homes:
+#: it names the real OpenCode's own config folder, where a matching install may wait.
 REAL_OPENCODE_ENV = dict(os.environ)
 
 
@@ -534,24 +536,17 @@ def opencode_install_seed(tmp_path_factory):
     npm_cache.mkdir()
     if REAL_OPENCODE is None:
         return None, npm_cache
+    # The child runs in the fenced environment: the fence refuses one whose homes are
+    # the real ones. The real config folder is found here by OpenCode's own rule instead.
     version_done = subprocess.run(
         [REAL_OPENCODE, "--version"], capture_output=True, text=True, timeout=60,
-        env=REAL_OPENCODE_ENV, stdin=subprocess.DEVNULL,
+        env=dict(os.environ), stdin=subprocess.DEVNULL,
     )
     found = re.search(r"(\d+\.\d+\.\d+)", version_done.stdout)
     if version_done.returncode != 0 or found is None:
         return None, npm_cache
     version = found.group(1)
-    paths_done = subprocess.run(
-        [REAL_OPENCODE, "debug", "paths"], capture_output=True, text=True, timeout=60,
-        env=REAL_OPENCODE_ENV, stdin=subprocess.DEVNULL,
-    )
-    candidates = []
-    if paths_done.returncode == 0:
-        for line in paths_done.stdout.splitlines():
-            key, _, value = line.partition(" ")
-            if key == "config" and value.strip():
-                candidates.append(Path(value.strip()))
+    candidates = [opencode_plugin.plugin_dir(REAL_OPENCODE_ENV).parent]
     executable = Path(REAL_OPENCODE).resolve()
     candidates.extend(executable.parents)
     for candidate in dict.fromkeys(candidates):

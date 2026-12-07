@@ -8,6 +8,8 @@ from pathlib import Path
 
 import loadout_kit as kit
 import pytest
+from moxi.paths import link_target
+from moxi_dev.testing import toml_string
 
 from moxi_loadout import harness_row, install, ledger, planner
 from moxi_loadout.planner import Resolution, Scope
@@ -39,14 +41,14 @@ def test_install_places_skills_and_agents_for_each_harness(lo):
     assert set(states(before).values()) == {"missing"}
     out = install.install()
     assert out.code == 0, out.text()
-    assert os.readlink(kit.claude() / "review") == str(lo / "skills" / "review")
-    assert os.readlink(kit.codex_skills() / "review") == str(lo / "skills" / "review")
-    assert os.readlink(kit.claude("agents") / "helper.md") == str(lo / "agents" / "helper.md")
+    assert kit.placed(kit.claude() / "review", lo / "skills" / "review")
+    assert kit.placed(kit.codex_skills() / "review", lo / "skills" / "review")
+    assert kit.placed(kit.claude("agents") / "helper.md", lo / "agents" / "helper.md")
     # The Codex agent is generated, and goes to the Codex home's agents folder.
     toml = kit.codex_agents() / "helper.toml"
     from moxi_loadout import stores
 
-    assert toml.is_symlink()
+    assert kit.placed(toml)
     assert os.path.realpath(toml).startswith(os.path.realpath(stores.generated_dir()))
     assert 'name = "helper"' in toml.read_text()
     after = install.status()
@@ -63,7 +65,7 @@ def test_harness_list_and_disabled_choose_the_harnesses(lo):
                      '[skill.review]\nharnesses = ["claude"]\n')
     out = install.install()
     assert out.code == 0
-    assert (kit.claude() / "review").is_symlink()
+    assert kit.placed(kit.claude() / "review")
     assert not os.path.lexists(kit.codex_skills() / "review")
     assert not os.path.lexists(kit.codex_agents() / "helper.toml")
     assert states(out)[("agent", "helper", "codex", "user")] == "off"
@@ -73,7 +75,7 @@ def test_a_codex_toml_agent_goes_to_codex_alone_as_it_is(lo, tmp_path):
     source = kit.codex_agent(lo / "agents" / "coder.toml", "coder")
     root = project(tmp_path)
     kit.manifest(lo, '[user]\nagents = ["helper", "coder"]\n'
-                     f'[project."{root}"]\nagents = ["coder"]\n')
+                     f'[project.{toml_string(root)}]\nagents = ["coder"]\n')
     out = install.install()
     assert out.code == 0, out.text()
     for placed in (kit.codex_agents() / "coder.toml", root / ".codex" / "agents" / "coder.toml"):
@@ -123,7 +125,7 @@ def test_a_codex_toml_agent_takes_the_manifests_extra_codex_keys(lo, tmp_path):
     source.write_bytes(text.encode("utf-8"))
     root = project(tmp_path)
     kit.manifest(lo, '[user]\nagents = ["coder"]\n'
-                     f'[project."{root}"]\nagents = ["coder"]\n'
+                     f'[project.{toml_string(root)}]\nagents = ["coder"]\n'
                      '[agent.coder.codex]\nmodel = "o4"\nsandbox_mode = "read-only"\n'
                      'mcp_servers = { web = { url = "https://example.invalid/mcp" } }\n')
     out = install.install()
@@ -144,7 +146,7 @@ def test_a_projects_own_codex_toml_agent_is_held_where_it_is(lo, tmp_path):
     root = project(tmp_path)
     own = kit.codex_agent(root / ".codex" / "agents" / "coder.toml", "coder")
     text = own.read_bytes()
-    kit.manifest(lo, f'[project."{root}"]\nagents = ["coder"]\n'
+    kit.manifest(lo, f'[project.{toml_string(root)}]\nagents = ["coder"]\n'
                      '[agent.coder.codex]\nmodel = "o4"\n')
     out = install.install()
     assert out.code == 0, out.text()
@@ -165,7 +167,7 @@ def test_a_projects_own_agent_in_both_forms_is_a_clash(lo, tmp_path):
     root = project(tmp_path)
     kit.agent(root / ".claude" / "agents" / "lead.md", "lead")
     kit.codex_agent(root / ".codex" / "agents" / "lead.toml", "lead")
-    kit.manifest(lo, f'[project."{root}"]\nagents = ["lead"]\n')
+    kit.manifest(lo, f'[project.{toml_string(root)}]\nagents = ["lead"]\n')
     out = install.status()
     for harness in ("claude", "codex"):
         assert states(out)[("agent", "lead", harness, os.fspath(root))] == "bad-source"
@@ -191,15 +193,15 @@ def test_a_toml_agent_in_both_forms_or_misnamed_is_a_bad_source(lo):
 def test_install_user_leaves_project_placements_as_they_are(lo, tmp_path):
     root = project(tmp_path)
     kit.skill(lo / "skills", "deploy")
-    kit.manifest(lo, f'[user]\nskills = ["review"]\n[project."{root}"]\nskills = ["deploy"]\n')
+    kit.manifest(lo, f'[user]\nskills = ["review"]\n[project.{toml_string(root)}]\nskills = ["deploy"]\n')
     out = install.install(Scope(user=True))
     assert out.code == 0
-    assert (kit.claude() / "review").is_symlink()
+    assert kit.placed(kit.claude() / "review")
     assert not os.path.lexists(root / ".claude" / "skills" / "deploy")
     out = install.install(Scope(projects=(str(root),)))
     assert out.code == 0
-    assert (root / ".claude" / "skills" / "deploy").is_symlink()
-    assert (root / ".codex" / "skills" / "deploy").is_symlink()
+    assert kit.placed(root / ".claude" / "skills" / "deploy")
+    assert kit.placed(root / ".codex" / "skills" / "deploy")
 
 
 def test_codex_skills_leave_the_old_agents_dirs_at_the_next_install(lo, tmp_path):
@@ -211,7 +213,8 @@ def test_codex_skills_leave_the_old_agents_dirs_at_the_next_install(lo, tmp_path
     home = Path(os.environ["HOME"])
     root = project(tmp_path)
     kit.skill(lo / "skills", "deploy")
-    kit.manifest(lo, f'[user]\nskills = ["review"]\n[project."{root}"]\nskills = ["deploy"]\n')
+    kit.manifest(lo, f'[user]\nskills = ["review"]\n[project.{toml_string(root)}]\n'
+                     'skills = ["deploy"]\n')
     config.set_value("moxi", "harnesses", [
         {"name": "claude", "skills": "", "agents": ""},
         {"name": "codex", "skills": "~/.agents/skills", "agents": ""}], by="test")
@@ -219,14 +222,14 @@ def test_codex_skills_leave_the_old_agents_dirs_at_the_next_install(lo, tmp_path
                      {"codex": {"skills": ".agents/skills"}}, by="test")
     assert install.install().code == 0
     old_user, old_project = home / ".agents" / "skills", root / ".agents" / "skills"
-    assert (old_user / "review").is_symlink() and (old_project / "deploy").is_symlink()
+    assert kit.placed(old_user / "review") and kit.placed(old_project / "deploy")
     theirs = kit.skill(old_user, "theirs")
     config.unset("moxi", "harnesses", by="test")
     config.unset("loadout", PROJECT_DIRS, by="test")
     out = install.install()
     assert out.code == 0, out.text()
-    assert os.readlink(kit.codex_skills() / "review") == str(lo / "skills" / "review")
-    assert (root / ".codex" / "skills" / "deploy").is_symlink()
+    assert kit.placed(kit.codex_skills() / "review", lo / "skills" / "review")
+    assert kit.placed(root / ".codex" / "skills" / "deploy")
     assert not os.path.lexists(old_user / "review")
     assert not os.path.lexists(old_project / "deploy")
     assert (theirs / "SKILL.md").is_file()
@@ -257,7 +260,7 @@ def test_codex_skills_moved_by_hand_before_the_install_are_taken_over(lo):
     assert out.code == 0, out.text()
     assert sorted(os.listdir(old)) == []
     for name in ("review", "deploy"):
-        assert os.readlink(kit.codex_skills() / name) == str(lo / "skills" / name)
+        assert kit.placed(kit.codex_skills() / name, lo / "skills" / name)
         assert kit.owner_of(kit.codex_skills() / name) == "loadout"
     targets = {Path(t) for t in kit.core_ledger()["loadout"]["placed"]}
     assert not any(".agents" in t.parts for t in targets)
@@ -269,11 +272,11 @@ def test_a_codex_project_dir_set_by_hand_is_kept(lo, tmp_path):
     from moxi import config
 
     root = project(tmp_path)
-    kit.manifest(lo, f'[project."{root}"]\nskills = ["review"]\n')
+    kit.manifest(lo, f'[project.{toml_string(root)}]\nskills = ["review"]\n')
     config.set_value("loadout", PROJECT_DIRS,
                      {"codex": {"skills": ".agents/skills"}}, by="test")
     assert install.install().code == 0
-    assert (root / ".agents" / "skills" / "review").is_symlink()
+    assert kit.placed(root / ".agents" / "skills" / "review")
     assert not os.path.lexists(root / ".codex")
     assert set(states(install.status()).values()) == {"ok"}
 
@@ -283,7 +286,7 @@ def test_one_items_scope_applies_only_its_steps(lo):
     kit.manifest(lo, '[user]\nskills = ["review", "other"]\n')
     out = install.install(Scope(item=("skill", "review")))
     assert out.code == 0
-    assert (kit.claude() / "review").is_symlink()
+    assert kit.placed(kit.claude() / "review")
     assert not os.path.lexists(kit.claude() / "other")
 
 
@@ -293,16 +296,16 @@ def test_a_dropped_item_is_removed_and_a_remove_outside_the_scope_waits(lo, tmp_
     install.install()
     kit.manifest(lo, '[user]\nskills = ["review"]\n')
     root = project(tmp_path)
-    kit.manifest(lo, f'[user]\nskills = ["review"]\n[project."{root}"]\n')
+    kit.manifest(lo, f'[user]\nskills = ["review"]\n[project.{toml_string(root)}]\n')
     assert install.install(Scope(projects=(str(root),))).code == 0
-    assert (kit.claude() / "other").is_symlink()
+    assert kit.placed(kit.claude() / "other")
     status = install.status()
     assert any(r.state == "stale" and r.name == "other" for r in status.rows)
     assert any(r.name == "other" and r.reason == "no longer wanted; install removes it"
                for r in status.rows)
     assert install.install().code == 0
     assert not os.path.lexists(kit.claude() / "other")
-    assert (kit.claude() / "review").is_symlink()
+    assert kit.placed(kit.claude() / "review")
     assert {r["item"] for r in ledger.read()["placed"].values()} == {"review"}
 
 
@@ -312,7 +315,7 @@ def test_a_disabled_harness_removes_only_that_placement(lo):
     kit.manifest(lo, '[user]\nskills = ["review"]\ndisabled = ["skill:review@codex"]\n')
     assert install.install().code == 0
     assert not os.path.lexists(kit.codex_skills() / "review")
-    assert (kit.claude() / "review").is_symlink()
+    assert kit.placed(kit.claude() / "review")
 
 
 @pytest.mark.parametrize("break_it", ["delete", "clash", "name"])
@@ -321,13 +324,13 @@ def test_a_bad_source_is_carried_with_its_placement_kept(lo, tmp_path, break_it)
 
     root = project(tmp_path)
     kit.skill(lo / "skills", "deploy")
-    kit.manifest(lo, f'[user]\nskills = ["review"]\n[project."{root}"]\nskills = ["deploy"]\n')
+    kit.manifest(lo, f'[user]\nskills = ["review"]\n[project.{toml_string(root)}]\nskills = ["deploy"]\n')
     assert install.install().code == 0
     if break_it == "delete":
         shutil.rmtree(lo / "skills" / "review")
         broken = ("skill", "review", "claude", "user")
     elif break_it == "clash":
-        os.unlink(root / ".claude" / "skills" / "deploy")
+        kit.unplace(root / ".claude" / "skills" / "deploy")
         kit.skill(root / ".claude" / "skills", "deploy")
         broken = ("skill", "deploy", "claude", str(root))
     else:
@@ -344,13 +347,13 @@ def test_a_held_item_is_kept_in_place_and_linked_relatively(lo, tmp_path):
     root = project(tmp_path)
     held = kit.skill(root / ".claude" / "skills", "own")
     kit.agent(root / ".claude" / "agents" / "lead.md", "lead")
-    kit.manifest(lo, f'[project."{root}"]\nskills = ["own"]\nagents = ["lead"]\n')
+    kit.manifest(lo, f'[project.{toml_string(root)}]\nskills = ["own"]\nagents = ["lead"]\n')
     out = install.install()
     assert out.code == 0, out.text()
     assert held.is_dir() and not held.is_symlink()
     link = root / ".codex" / "skills" / "own"
-    assert os.readlink(link) == os.path.join("..", "..", ".claude", "skills", "own")
-    assert (root / ".codex" / "agents" / "lead.toml").is_symlink()
+    assert link_target(link) == os.path.join("..", "..", ".claude", "skills", "own")
+    assert kit.placed(root / ".codex" / "agents" / "lead.toml")
     assert set(states(install.status()).values()) == {"ok"}
 
 
@@ -359,7 +362,7 @@ def test_a_project_item_from_the_loadout_dir_is_not_the_projects_own(lo, tmp_pat
 
     config.set_value("moxi", "skills.form", "copy", by="test")
     root = project(tmp_path)
-    kit.manifest(lo, f'[project."{root}"]\nskills = ["review"]\nagents = ["helper"]\n')
+    kit.manifest(lo, f'[project.{toml_string(root)}]\nskills = ["review"]\nagents = ["helper"]\n')
     assert install.install().code == 0
     copied = root / ".claude" / "skills" / "review"
     assert copied.is_dir() and not copied.is_symlink()
@@ -375,7 +378,7 @@ def test_a_project_item_from_the_loadout_dir_is_not_the_projects_own(lo, tmp_pat
 
 def test_a_hook_listed_in_a_project_section_is_refused_with_a_line(lo, tmp_path):
     root = project(tmp_path)
-    kit.manifest(lo, f'[project."{root}"]\nhooks = ["guard"]\npermissions = ["reads"]\n'
+    kit.manifest(lo, f'[project.{toml_string(root)}]\nhooks = ["guard"]\npermissions = ["reads"]\n'
                      'mcp = ["docs"]\n'
                      '[hook.guard]\nevent = "PreToolUse"\ncommand = "true"\n'
                      '[permissions.reads]\nallow = [{ shell = ["git", "status"] }]\n'
@@ -388,11 +391,11 @@ def test_a_hook_listed_in_a_project_section_is_refused_with_a_line(lo, tmp_path)
 
 def test_two_project_sections_place_one_name_each(lo, tmp_path):
     a, b = project(tmp_path, "a"), project(tmp_path, "b")
-    kit.manifest(lo, f'[project."{a}"]\nskills = ["review"]\n'
-                     f'[project."{b}"]\nskills = ["review"]\n')
+    kit.manifest(lo, f'[project.{toml_string(a)}]\nskills = ["review"]\n'
+                     f'[project.{toml_string(b)}]\nskills = ["review"]\n')
     assert install.install().code == 0
-    assert (a / ".claude" / "skills" / "review").is_symlink()
-    assert (b / ".claude" / "skills" / "review").is_symlink()
+    assert kit.placed(a / ".claude" / "skills" / "review")
+    assert kit.placed(b / ".claude" / "skills" / "review")
 
 
 def test_an_occupant_is_blocked_until_replace_moves_it_aside(lo):
@@ -409,7 +412,7 @@ def test_an_occupant_is_blocked_until_replace_moves_it_aside(lo):
     assert any("pass --accept-diff to replace it" in line for line in refused.lines)
     assert install.install(replace=["skill:review@claude"], accept_diff=True).code == 0
     assert not any(r.replaceable for r in install.status().rows)
-    assert (kit.claude() / "review").is_symlink()
+    assert kit.placed(kit.claude() / "review")
     # A --replace that names nothing refused is refused.
     out = install.install(replace=["skill:nothing@claude"])
     assert out.code == 3 and any("nothing of loadout's" in line for line in out.lines)
@@ -482,14 +485,14 @@ def test_a_key_section_refused_carries_its_items(lo, tmp_path, site):
     kit.manifest(lo, '[project.app]\nskills = ["review"]\n')
     assert install.install(resolver=lambda key: Resolution(str(root))).code == 0
     target = root / ".claude" / "skills" / "review"
-    assert target.is_symlink()
+    assert kit.placed(target)
     for code in (3, 75):
         refused = install.install(resolver=lambda key: Resolution(None, "no", code))
         assert refused.code == code
-        assert target.is_symlink()
+        assert kit.placed(target)
     # Without projects, a key section is refused and nothing is removed.
     absent = install.install()
-    assert absent.code == 3 and target.is_symlink()
+    assert absent.code == 3 and kit.placed(target)
     assert any("moxi install projects" in line for line in absent.text())
     # Outside the scope, the refusal is a line, not a code.
     kit.manifest(lo, '[user]\nskills = ["review"]\n[project.app]\nskills = ["review"]\n')
@@ -519,7 +522,40 @@ def test_a_moved_loadout_dir_updates_its_links(lo, tmp_path):
     shutil.move(lo, moved)
     kit.configure(moved)
     assert install.install().code == 0
-    assert os.readlink(kit.claude() / "review") == str(moved / "skills" / "review")
+    assert kit.placed(kit.claude() / "review", moved / "skills" / "review")
+
+
+def _windows_long_form(monkeypatch, link: Path, target: Path) -> None:
+    """`link` reads as a link to `target` in the form Windows reads one back, `\\\\?\\C:\\...`
+    (a plain file stands in for it, so the row runs where the account can't make one)."""
+    monkeypatch.setattr(os.path, "islink",
+                        lambda p: os.path.normcase(os.fspath(p)) == os.path.normcase(str(link)))
+    monkeypatch.setattr(os, "readlink", lambda p: "\\\\?\\" + str(target))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the long form is how Windows reads a link back")
+def test_a_link_into_the_moved_tree_reads_as_moved_in_windows_long_form(tmp_path,
+                                                                        monkeypatch):
+    from types import SimpleNamespace
+
+    old = tmp_path / "loadout"
+    link = tmp_path / "links" / "review"
+    link.parent.mkdir()
+    link.write_text("")
+    _windows_long_form(monkeypatch, link, old / "skills" / "review")
+    step = SimpleNamespace(target=link, occupant=link)
+    assert install._moved(step, {str(link)}, old)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the long form is how Windows reads a link back")
+def test_a_link_in_windows_long_form_chains_to_the_path_it_was_made_from(tmp_path,
+                                                                        monkeypatch):
+    target = tmp_path / "global.md"
+    target.write_text("x")
+    link = tmp_path / "CLAUDE.md"
+    link.write_text("")
+    _windows_long_form(monkeypatch, link, target)
+    assert planner._chain(link) == [str(target)]
 
 
 def test_entries_written_before_an_interrupt_are_recorded(lo, monkeypatch):
