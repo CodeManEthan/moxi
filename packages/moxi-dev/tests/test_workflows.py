@@ -126,13 +126,32 @@ def test_the_scoped_matrix_runs_one_job_per_picked_package_and_skips_when_none()
         assert (REPO / "packages" / name / "pyproject.toml").is_file(), name
 
 
+def needs_of(job: str) -> list[str]:
+    """The jobs a job's `needs:` names, written as one name, a flow list or a block list."""
+    found = re.search(r"^    needs:(.*)\n((?:      - .*\n?)*)", job, re.MULTILINE)
+    if found is None:
+        return []
+    inline = found.group(1).strip()
+    if inline:
+        return [name.strip() for name in inline.strip("[]").split(",") if name.strip()]
+    return re.findall(r"^      - (\S+)", found.group(2), re.MULTILINE)
+
+
+def test_needs_of_reads_each_form_of_needs():
+    assert needs_of("    runs-on: ubuntu-latest") == []
+    assert needs_of("    needs: pick\n    runs-on: ubuntu-latest") == ["pick"]
+    assert needs_of("    needs: [pick, scoped-first]\n") == ["pick", "scoped-first"]
+    assert needs_of("    needs:\n      - pick\n      - scoped-first\n    if: x") \
+        == ["pick", "scoped-first"]
+
+
 def test_no_scoped_job_waits_for_another_and_a_failed_pick_skips_them():
     found = jobs("queue.yml")
     scoped = [key for key in found if key.startswith("scoped")]
     assert sorted(scoped) == ["scoped", "scoped-tree"]
     for key in scoped:
-        needs = re.findall(r"^    needs: (.*)$", found[key], re.MULTILINE)
-        assert all("scoped" not in line for line in needs), (key, needs)
+        # Every scoped job starts once the pick ends (or at once): none needs another.
+        assert set(needs_of(found[key])) <= {"pick"}, (key, needs_of(found[key]))
         # Without always() or !cancelled() the job runs only when its needs passed.
         assert "always()" not in found[key] and "cancelled()" not in found[key], key
 
