@@ -662,7 +662,9 @@ def _preset_problems(preset: Preset, defaults: Mapping[str, object], base_harnes
     """One preset's problems over `defaults` as checked: its keys, then, when none of
     them is an error, the rules between rows and the checks that read more than the
     file, each run whatever the other finds. `left_out` names the retired rows of
-    `[defaults]` (`_value_rules`)."""
+    `[defaults]` (`_value_rules`). A `REFUSED_UNCARRIED` row the preset leaves unset and
+    takes from `[defaults]`, which its plain harness can't carry, is warned of here
+    (`_inherited_uncarried`)."""
     if fence.person_only(preset.harness):
         try:
             fence.refuse_person_only(preset.harness)
@@ -671,8 +673,9 @@ def _preset_problems(preset: Preset, defaults: Mapping[str, object], base_harnes
     values, problems = _check_preset(preset, base_harness, avail)
     if any(p.level == ERROR for p in problems):
         return problems
-    return (problems + _value_rules(preset, values, defaults, base_harness, avail,
-                                    left_out=left_out)
+    return (problems + _inherited_uncarried(preset, values, defaults, base_harness)
+            + _value_rules(preset, values, defaults, base_harness, avail,
+                           left_out=left_out)
             + _check_deep(preset, values, defaults, base_harness, avail, env))
 
 
@@ -780,7 +783,9 @@ def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
     `recycle_at_limit`. The handoff folder's item needs the launch's folder, so the launch
     tells it. A harness that is not offered the key (its catalog's `links` leave the row
     out) meets nothing. One met on every harness offered the key says "a launch with no
-    preset"; one met on some names the harness."""
+    preset"; one met on some names the harness. A `REFUSED_UNCARRIED` row's line names
+    every launch of the harness whose seat or project preset doesn't set the row, since
+    those are refused too (each such preset is also warned of at its own table)."""
     from . import selfrecycle
 
     met: dict[tuple, list[str]] = {}
@@ -797,7 +802,7 @@ def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
                          "defaults", key, launch_defaults.get(key), harness)) is not None]
         if uncarried:
             found = uncarried[0]
-            met.setdefault((found.key, "refused", found.problem, found.hint, found.code),
+            met.setdefault((found.key, "uncarried", found.problem, found.hint, found.code),
                            []).append(harness)
             continue
         bare = Preset("project", "", MappingProxyType({"harness": harness}))
@@ -824,7 +829,12 @@ def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
         name = harness_table.display_name(harnesses[0])
         who = ("a launch with no preset" if len(harnesses) == len(takers)
                else f"{_article(name)} {name} launch with no preset")
-        if outcome == "refused":
+        if outcome == "uncarried":
+            words = (f"every {name} launch is refused unless its seat or project preset "
+                     f"sets {key} = []: {problem}")
+            hint = (f"take {key} out of [defaults], or set {key} = [] on each "
+                    f"{harnesses[0]} seat or project preset")
+        elif outcome == "refused":
             words = f"{who} is refused: {problem}"
         elif outcome == "left-out":
             words = f"{who} leaves {key} out: {problem}"
@@ -928,6 +938,28 @@ def _not_carried_problem(where: str, key: str, value: object,
     except plain.NotCarried as exc:
         return Problem.of(where, key, exc)
     return None
+
+
+def _inherited_uncarried(preset: Preset, values: Mapping[str, object],
+                         defaults: Mapping[str, object], base_harness: str) -> list[Problem]:
+    """Warnings at the preset for each `REFUSED_UNCARRIED` row it leaves unset whose
+    `[defaults]` value its plain harness can't carry, so every launch of it that sets no
+    value of its own is refused at compose. A preset that sets the row, `[]` included,
+    meets nothing."""
+    harness = preset.harness if preset.harness in catalog.HARNESSES else base_harness
+    out = []
+    for key in REFUSED_UNCARRIED:
+        if key in values:
+            continue
+        found = _not_carried_problem(preset.where, key, defaults.get(key), harness)
+        if found is not None:
+            out.append(replace(
+                found, level=WARNING,
+                problem=f"a launch of this {preset.kind} preset that sets no {key} of its "
+                        f"own is refused, as it takes {key} from [defaults]: "
+                        f"{found.problem}",
+                hint=f"set {key} = [] here, or take {key} out of [defaults]"))
+    return out
 
 
 def _contextual_default_problem(defaults: Mapping[str, object],

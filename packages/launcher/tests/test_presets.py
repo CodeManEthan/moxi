@@ -344,16 +344,38 @@ def test_a_plain_preset_keeping_skills_is_refused_at_check(harness):
 
 
 def test_a_defaults_skills_warns_of_each_plain_harness_it_refuses():
-    found = problems('[defaults]\nskills = ["commit"]\n[seat.g]\nharness = "grok"\n'
-                     '[seat.c]\nharness = "claude"\n')
+    found = problems('[defaults]\nskills = ["commit"]\n[seat.c]\nharness = "claude"\n')
     assert {(p.where, p.key, p.code, p.level) for p in found} == {
         ("defaults", "skills", "not-carried", presets.WARNING)}
     plain_ones = [h for h in catalog.HARNESSES if catalog.plain(h)]
     assert len(found) == len(plain_ones)
     for harness in plain_ones:
         name = harness_table.display_name(harness)
-        assert any(f"{name} launch with no preset is refused: {harness} launches take "
-                   "no skills" in p.problem for p in found)
+        [line] = [p for p in found if f"every {name} launch " in p.problem]
+        assert line.problem.startswith(
+            f"every {name} launch is refused unless its seat or project preset sets "
+            f"skills = []: {harness} launches take no skills")
+        assert f"set skills = [] on each {harness} seat or project preset" in line.hint
+
+
+@pytest.mark.parametrize("kind", ["seat", "project"])
+def test_a_plain_preset_that_takes_skills_from_defaults_is_warned_at_its_table(kind):
+    text = ('[defaults]\nskills = ["commit"]\n'
+            f'[{kind}.g]\nharness = "grok"\n'
+            f'[{kind}.kept]\nharness = "grok"\nskills = []\n'
+            f'[{kind}.c]\nharness = "claude"\n')
+    found = [p for p in problems(text) if p.where != "defaults"]
+    assert [(p.where, p.key, p.code, p.level) for p in found] == [
+        (f"{kind}.g", "skills", "not-carried", presets.WARNING)]
+    assert found[0].problem.startswith(
+        f"a launch of this {kind} preset that sets no skills of its own is refused, as "
+        "it takes skills from [defaults]: grok launches take no skills")
+    assert found[0].hint == "set skills = [] here, or take skills out of [defaults]"
+    [saved] = [p for p in presets.check_preset(
+        presets.read(write(text)).get(kind, "g"),
+        defaults={"skills": ["commit"]}, available=NONE)]
+    assert (saved.where, saved.code, saved.level) == (
+        f"{kind}.g", "not-carried", presets.WARNING)
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex"])

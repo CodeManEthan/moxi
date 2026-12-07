@@ -92,7 +92,8 @@ with the same installed skills gets the same file, so `preview` shows the hash (
 kept: <sha>`) and the launch records it as `skills_hash`. The files are kept in the
 launcher's state for `runs.keep_days` after the last launch that passed one, as run files
 are. Every other harness refuses the row, and `presets check` refuses it in that harness's
-presets and warns of a `[defaults]` `skills`, which every launch of it is refused for.
+presets and warns of a `[defaults]` `skills`, which every launch of it is refused for, at
+`[defaults]` and at each of its seat or project presets that doesn't set `skills = []`.
 
 `--profile-dir DIR` sets the selected harness's published profile variable in the
 launch only. A harness that publishes none refuses the row. `--usage-state-home DIR`
