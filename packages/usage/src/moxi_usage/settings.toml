@@ -195,7 +195,7 @@ unit = "tokens"
 [ceiling.scopes]
 type = "list"
 default = []
-doc = "First-prompt worker-ceiling scopes, each a [[ceiling.scopes]] row with a distinct name, a match regular expression searched from each line's start, warn_at and stop_at as <k>x restart-point multiples, and allow_commands. A named root capture is a hand-off folder only when it names an existing absolute folder."
+doc = "First-prompt worker-ceiling scopes, each a [[ceiling.scopes]] row with a distinct name, a match regular expression searched from each line's start, warn_at and stop_at as <k>x restart-point multiples, allow_commands, and stop_at_commit (true latches the agent at its first commit after warn_at; default false). A named root capture is a hand-off folder only when it names an existing absolute folder."
 read = "use"
 label = "First-prompt worker-ceiling scopes"
 line = "A matching agent takes the row's live marks; every other agent keeps the token rule."
