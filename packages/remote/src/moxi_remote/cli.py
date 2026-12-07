@@ -81,8 +81,9 @@ def _sweep(prog: str, names: list[str], *, dry_run: bool) -> int:
     if not machines:
         print(f"{prog} sweep: no machine reached by ssh holds a role of sweep.roles",
               file=sys.stderr)
-        print("  fix: name the machines, or give one a role: moxi machines set NAME --role test",
-              file=sys.stderr)
+        print("  fix: name the machines, or add test to one's roles: --role replaces the list, "
+              "so read them with moxi machines show NAME, then moxi machines set NAME "
+              "--role ROLE for each one it holds and --role test", file=sys.stderr)
         return codes.OK
     results = []
     for machine in machines:

@@ -119,7 +119,12 @@ def test_a_bare_sweep_reaches_the_machines_holding_a_role_of_sweep_roles(tmp_pat
     write("remote", remote_table(work_dirs, "roles = []\n"))
     assert sweep.targets([]) == []
     assert cli.main(["sweep"]) == 0
-    assert "no machine reached by ssh holds a role of sweep.roles" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "no machine reached by ssh holds a role of sweep.roles" in err
+    # machines' --role replaces the list, so the fix keeps the roles a machine holds.
+    fix = err.split("fix: ", 1)[1]
+    assert "moxi machines show NAME" in fix
+    assert "--role ROLE for each one it holds and --role test" in fix
 
 
 def test_named_machines_are_swept_whatever_their_roles(tmp_path):
