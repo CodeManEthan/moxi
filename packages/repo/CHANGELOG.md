@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.3 (unreleased)
+## Unreleased
 
 - Interface 3 adds `moxi_repo.api.read_added`, the one policy-free reader of what commits
   or the index add. It accepts revision arguments, exact commits, pre-push updates or the

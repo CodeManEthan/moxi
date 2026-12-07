@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.5 (unreleased)
+## Unreleased
 
 - The scope-leave guard, `launcher.scope-leave`: a turns guard on Claude Code's `Bash`
   and `PowerShell` and Codex's `Bash` that refuses an agent's `systemd-run --user`
@@ -242,7 +242,6 @@
   `MOXI_MEMORY_SUBCONSCIOUS` or `MOXI_MEMORY_SUBCONSCIOUS_ROUTE`, and the `memory` extra
   is gone, since nothing of the launcher needs memory now.
 
-## 0.1.4 (unreleased)
 
 - Every queue terminal, failure, hold, stall and chain notice now goes to comms'
   configured queue owner while retaining a de-duplicated named copy. Queue add accepts
