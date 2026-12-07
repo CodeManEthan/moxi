@@ -128,13 +128,17 @@ def test_the_scoped_matrix_runs_one_job_per_picked_package_and_skips_when_none()
 
 def needs_of(job: str) -> list[str]:
     """The jobs a job's `needs:` names, written as one name, a flow list or a block list."""
-    found = re.search(r"^    needs:(.*)\n((?:      - .*\n?)*)", job, re.MULTILINE)
+    found = re.search(r"^    needs:(.*)$", job, re.MULTILINE)
     if found is None:
         return []
     inline = found.group(1).strip()
+    if inline.startswith("["):
+        # A flow list may run over several lines: read up to its closing bracket.
+        inline = job[found.start(1):].split("[", 1)[1].split("]", 1)[0]
     if inline:
-        return [name.strip() for name in inline.strip("[]").split(",") if name.strip()]
-    return re.findall(r"^      - (\S+)", found.group(2), re.MULTILINE)
+        return [name.strip() for name in inline.split(",") if name.strip()]
+    block = re.match(r"(?:\n      - .*)*", job[found.end():]).group(0)
+    return re.findall(r"^      - (\S+)", block, re.MULTILINE)
 
 
 def test_needs_of_reads_each_form_of_needs():
@@ -143,6 +147,11 @@ def test_needs_of_reads_each_form_of_needs():
     assert needs_of("    needs: [pick, scoped-first]\n") == ["pick", "scoped-first"]
     assert needs_of("    needs:\n      - pick\n      - scoped-first\n    if: x") \
         == ["pick", "scoped-first"]
+    # A job's last line has no newline after it.
+    assert needs_of("    runs-on: x\n    needs: scoped") == ["scoped"]
+    assert needs_of("    runs-on: x\n    needs: [pick, scoped]") == ["pick", "scoped"]
+    assert needs_of("    runs-on: x\n    needs:\n      - pick\n      - scoped") == ["pick", "scoped"]
+    assert needs_of("    needs: [\n      pick,\n      scoped]\n    if: x") == ["pick", "scoped"]
 
 
 def test_no_scoped_job_waits_for_another_and_a_failed_pick_skips_them():
