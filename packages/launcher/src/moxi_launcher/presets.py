@@ -2637,7 +2637,8 @@ def resolve(request, *, presets: Presets | None = None,
     from `[defaults]`; typed or set by the preset, the pair is refused
     (`catalog.ScratchRecycle`). Then `_settle_recycle`: a relaunch set for a launch that
     can't act on it is warned of; and `_settle_stop`: a `stop_at` on a launch that can't
-    relaunch itself is refused, or left out when it came from `[defaults]`. Reads
+    relaunch itself is refused, or left out when it came from `[defaults]`, unless it is
+    a queued run's own stop (the request's `queue_stop`). Reads
     projects when a place needs it. Raises a
     `catalog.Refused`: `UnknownPreset`, `BadPreset`, `OffPosture`, `PostureBrief`,
     `NotYet`, `NeedsProjects`, `UnknownProject`, `ProjectsUnreadable`, `ProjectsBusy`, or the
@@ -2670,7 +2671,8 @@ def resolve(request, *, presets: Presets | None = None,
     if _no_default_mark(harness, preset, scratch=scratch, source=sources.get(WARN_AT)):
         values[WARN_AT] = ""
     warnings += _settle_recycle(harness, values, sources, cwd=cwd, available=avail)
-    warnings += _settle_stop(harness, values, sources, cwd=cwd, available=avail)
+    warnings += _settle_stop(harness, values, sources, cwd=cwd, available=avail,
+                             queue_stop=bool(getattr(request, "queue_stop", None)))
 
     _check_posture_rows(harness, values, sources, laid.defaults, off_posture)
     catalog.refuse_values(harness, values, chosen=chosen, available=avail)
@@ -2857,21 +2859,25 @@ STOP_NO_WAY_OUT = ("stop_at needs a launch that can relaunch itself, its one way
 
 
 def _settle_stop(harness: str, values: dict, sources: dict, *, cwd: str | None,
-                 available: Callable[[str], bool]) -> list[str]:
+                 available: Callable[[str], bool], queue_stop: bool = False) -> list[str]:
     """Settle `stop_at` before the values are checked, and return the warnings. A stop
     leaves a session only wrap-up, the self relaunch last, so it is taken only where the
     session can relaunch itself (`selfrecycle.missing`, armed). Chosen for the launch (a
     flag, the page or its preset), a `stop_at` is checked by `catalog.refuse_stop_mark`
     first, then refused (`catalog.StopMark`) where the launch can't relaunch itself. One
     from `[defaults]`, which serves every launch, is left out of such a launch, with a
-    warning; `catalog.refuse_values` checks the rest."""
+    warning; `catalog.refuse_values` checks the rest. A queued run's stop (`queue_stop`,
+    the request's `queue_stop` set) leaves by the queue's next run, so only
+    `catalog.refuse_stop_mark` checks it."""
     from . import selfrecycle
 
     if not catalog.is_set(values.get(STOP_AT)):
         return []
     from_defaults = sources.get(STOP_AT) == DEFAULTS
-    if not from_defaults:
+    if not from_defaults or queue_stop:
         catalog.refuse_stop_mark(values)
+    if queue_stop:
+        return []
     target = values.get("target")
     found = selfrecycle.missing(
         harness=harness, target=str(target or ""), in_slot=target == "slot", cwd=cwd,

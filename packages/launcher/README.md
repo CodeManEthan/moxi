@@ -1324,7 +1324,7 @@ launcher never clears or compacts a session at a context limit.
   recorded with `compact` shows `compact (no longer acts)`, and its relaunch, resume or
   fork runs `off`, with a warning; a recorded `limit_at` is dropped.
 
-**Stop.** `--stop-at <k>x` (needs usage, turns and slots), unset unless set, is a hard
+**Stop.** `--stop-at <k>x` (needs usage and turns), unset unless set, is a hard
 stop past the relaunch line: once the session's context passes it, usage holds the
 session to wrap-up (git, its handoff, comms, `moxi launcher relaunch --self`) and
 refuses every other tool call with what to do next (usage's README, "The stop"). The
@@ -1342,7 +1342,9 @@ the preset can't relaunch itself (`recycle_at_limit` not `relaunch`, a Codex pre
 scratch folder); only the handoff folder, which needs the launch's folder, waits for the
 launch. It leaves a `[defaults]` `stop_at` out where it can show a launch can't relaunch
 itself, as that launch does. The launch stamps the mark as `MOXI_USAGE_STOP_AT` and its handoff folder as
-`MOXI_USAGE_STOP_HANDOFFS`. A fork drops it.
+`MOXI_USAGE_STOP_HANDOFFS`. A fork drops it. A queued run's stop is the queue's own and
+leaves by the queue's next run, not a self relaunch (see "The queue"): only the queue
+asks for it, and no flag, preset or page can.
 
 **Keep-warm.** `--keep-warm on` (needs turns and cache) nudges a session shortly before
 its prompt cache would expire while it waits on work it handed out. It is off unless a
@@ -1830,13 +1832,51 @@ completed turn, while an ordinary nonzero exit fails. Three unasked hand-offs in
 fail `hand-off-loop`. A continuation is a fresh launch with the original brief, the last
 run's hand-off when it wrote one, a new destination, and no declaration.
 
-Every queued Claude run asks usage for its `2x` context warning. When that warning
-arrives, the run is told to finish a safe unit, write `state: left`, and return. The tick
-counts the hand-off as verified only when usage interface 8 reports that the warning
-fired between the launch row's start and end. `queue.context_handoffs` (1 to 20, default
-3) caps verified context hand-offs across the job; the hand-off that reaches the cap
-fails the job `context-handoff-loop`. An unverified `state: left` keeps the existing
-three-in-a-row `hand-off-loop` behavior.
+Every queued Claude run, and every run of a `--work build` job on any harness, is meant
+to get two context marks from usage: a notice at `1x` of the run's own restart point and
+the queue stop at `1.5x`. The queue picks them from the entry's harness and the job's
+work alone, never from words in the brief, and types them over any preset, so a preset
+can't move them. A run gets them only where every part of the path is installed: usage
+with interface 9, turns with interface 2, a harness catalog that offers `warn_at` and
+`stop_at`, and usage reading that harness's sessions. Otherwise the same run launches on
+the same entry with neither mark, and records what was missing as `marks_missing`
+(`usage is not installed`, `turns lacks interface 2`, `grok's catalog offers no warn_at`,
+`usage reads no <harness> sessions`). `queue show` prints it as a known unbounded-run gap;
+it never holds, refuses or moves the job. Today a Grok build runs unmarked this way, as
+does any Claude run on an install without usage or turns. A Codex run whose work is not
+`build` is not meant to get marks.
+
+A marked run's first turn says: when the 1x notice arrives, finish the current unit and
+commit it; for a build slice the unit is the whole slice, so if it can't be finished
+before the 1.5x stop, commit nothing; write `state: done` when the work is finished, or
+`state: left` with done, left and where when the stop ends the run with work left. Its
+stop is the queue's: the launch stamps the mark (`MOXI_USAGE_STOP_AT`), the way out
+`queue` (`MOXI_USAGE_STOP_WAY_OUT`) and the run's own hand-off file
+(`MOXI_USAGE_STOP_HANDOFF`), and needs no slot and no `recycle_at_limit = relaunch`. What
+the stopped run is told and may still do is usage's (usage's README, "The stop").
+
+The tick reads which marks fired through usage interface 9, under the launch row's own
+environment, counting a mark only when it fired between the row's start and the run's
+end. A finished run is `done` whether or not its notice fired, and spends nothing. Only
+the stop makes a run continue on its own: with no hand-off written, a run whose stop
+fired continues (`context-stop`), and a `state: left` after either mark fired continues
+as `left`. Each such continuation records `context_handoff` (`notice_at`, `stop_at`) and
+spends one of `queue.context_handoffs` (1 to 20, default 3), a total across the job that
+other outcomes in between don't reset; the one that reaches it fails the job
+`context-handoff-loop`. A `state: done` hand-off is `done` whatever fired. Off-branch,
+removal, a turn's failure or rate limit, a lost run, the wall-clock bound and `blocked`
+settle as before the marks are read. An unverified `state: left` keeps the
+three-in-a-row `hand-off-loop` behavior. The next run is a fresh session, or a fresh fork
+of its clean fork base, with the last hand-off when one was written, and gets its own
+marks from its own restart point; a stopped session is never resumed. A fork base whose
+run would continue fails `base-not-done`, as before.
+
+In a git repository each run records the HEAD it ended on and its commits: the
+first-parent line from the HEAD it started on, so a merge it made counts once and a
+commit made before a hand-off is not counted again by the next run. `queue show` prints
+`commits: N` with the short ids. One job is meant to make one commit: when a job first
+settles `done` with none or more than one, its notify name is told once, with the count
+and the ids. The count is only reported; it never refuses, holds or changes a job.
 
 Before a queued Claude launch adds `--exclude-dynamic-system-prompt-sections`, the
 launcher reads that installed `claude` executable's `--help`. It caches the answer per
@@ -1954,8 +1994,15 @@ waits `full`.
 
 A base is eligible while its session resolves, the ref still names the commit it read,
 its brief and inputs are unchanged (SHA-256 over the brief and each input's path and
-bytes), its resolved rows are unchanged, and cache reads its session `warm` under the base
-launch's own Claude config directory. A `warm` reading is eligible at any age; `cold`,
+bytes), its resolved rows are unchanged, and cache reads it `warm`. A fork's first request reads
+the base's whole prompt from the provider's cache, and that read keeps the prompt cached
+for the next fork, so a base stays warm while its forks run. Cache therefore reads the
+base session and each of its live forks, each under its own launch's Claude config
+directory, and the newest request among them decides. A live fork is a queue run that
+forked this build and whose session still resolves, running or ended. A fork cache can't
+read a clock for is passed over; with no clock at all, the base's own reading decides.
+A warm fork never keeps a base whose commit, inputs or rows changed: those checks come
+first. A `warm` reading is eligible at any age; `cold`,
 `unknown`, `fresh`, `no-cache`, a reading that fails or has no clock all count as cold,
 and no age stands in for a reading. A changed commit, inputs or rows starts a new
 generation; a cold reading is expiry. Neither is a failure. A build that cache can't read
@@ -1987,6 +2034,10 @@ fork writes about 125.1k cache tokens against about 180k for a fresh check, and 
 build about 100k. A later paired run of six checks, each once fresh and once forked,
 cost about half of fresh under usage points' weights; six is only the size of that
 measurement, where the saving became noticeable, and nothing counts jobs or forks.
+That forks keep a base warm was measured too: a second fork, made after cache read the
+base's own transcript cold but within the lifetime of a first fork's request, read
+99.997% of the base's 73,326-token prompt from cache; the same timing with no first fork
+read 17.4%.
 
 Before a job's first run, repeated `--pre-merge REF` values are passed in order to one
 `git merge --no-ff --no-commit` in its folder. A conflict is left for the run to resolve;
@@ -2666,7 +2717,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | cache | the `keep_warm` and `recycle_on_expiry` rows, and a director's relaunch refused while the session's cache is warm; each running session's cache on Home's Sessions row; the doctor row `keep-warm.timer` | neither row is offered; no session reads as kept warm |
 | projects | `project` keys, a project's agent listing, a directory's project key; with ui, the launcher's facts on the Projects page; the Projects, Topics and Agents tabs of Home's place menu | `cwd` paths and scratch launches only; the place menu is One-offs' list alone |
 | notes | the `notes_dir` row, and notes' handoff folder; a launch notes gives no notes directory has none; the `inbox` row, a launch in a new inbox one-off, with `+ New inbox folder` and the kept inbox folders in Home's place menu, and its Topics tab | the launcher's own handoff folder; no `inbox` row, inbox folders or Topics tab |
-| usage | the `warn_at`, `recycle_at_limit` and `stop_at` rows | the rows are not offered |
+| usage | the `warn_at`, `recycle_at_limit` and `stop_at` rows; a queued run's 1x notice and 1.5x queue stop | the rows are not offered; queued runs run unmarked, the gap shown |
 | ui | Home's box, Sessions row and Launches list, the sessions and queue blocks on the modules view, and its state views on other pages | the command line only |
 | sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page | the row shows when each session was launched; `Open` goes to the launch's row in Home's Launches list, and `All sessions` to turns' Live sessions, or without turns to Home's Launches list |
 | connector | the `work` section of the connector's `startup` tool in the Claude apps; it brings the `secrets` extra (see "In the Claude apps") | no section |

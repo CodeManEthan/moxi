@@ -185,7 +185,8 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
                render_pages: Sequence[str] = (), record: str | None = None,
                existing: bool = False, settings=None, wait_s: float = write.WAIT_S,
                at: str | None = None, env=None,
-               caller_: acts.Caller | None = None) -> Commissioned:
+               caller_: acts.Caller | None = None,
+               self_start: bool = False) -> Commissioned:
     """Commission the stage `stage_id` of the round `name`, `<project>/<slug>`; or, with
     no stage, declare one as it is commissioned.
 
@@ -201,6 +202,8 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
     - `caller_`: stands in for the session turns finds above this command
       (`acts.caller`). Where it finds one, the event records it as `started_in`, with a
       new act id.
+    - `self_start`: the self-start commissions it, which the event records, so that a
+      later pass can finish a start that was cut off.
 
     Raises `BadArgument` for a builder with no name, for a stage given with a repo,
     branch, slices or render pages, for no stage without both a repo and a branch, for
@@ -303,6 +306,8 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
         started = claiming.started_in(caller_, act) if act is not None else None
         if started is not None:
             fields["started_in"] = started
+        if self_start:
+            fields["self_start"] = True
         return [*entries, write.Entry("build.commissioned", fields)]
 
     written = write.record(
