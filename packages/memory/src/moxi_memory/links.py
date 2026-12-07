@@ -114,8 +114,29 @@ def notes() -> Link:
     return load(NOTES, NOTES_INTERFACE)
 
 
-__all__ = ["READY", "NONE", "FAILING", "NO_INTERFACE", "COMMS", "COMMS_INTERFACE",
-           "LAUNCHER", "LAUNCHER_INTERFACE", "LAUNCHER_CHILD_INTERFACE",
-           "LAUNCHER_FORK_INTERFACE", "NOTES", "NOTES_INTERFACE", "REPO", "REPO_INTERFACE",
-           "Link", "load", "comms", "launcher", "launcher_child", "launcher_forks", "notes",
-           "repo"]
+__all__ = [
+    # keep-sorted start
+    "COMMS",
+    "COMMS_INTERFACE",
+    "FAILING",
+    "LAUNCHER",
+    "LAUNCHER_CHILD_INTERFACE",
+    "LAUNCHER_FORK_INTERFACE",
+    "LAUNCHER_INTERFACE",
+    "Link",
+    "NONE",
+    "NOTES",
+    "NOTES_INTERFACE",
+    "NO_INTERFACE",
+    "READY",
+    "REPO",
+    "REPO_INTERFACE",
+    "comms",
+    "launcher",
+    "launcher_child",
+    "launcher_forks",
+    "load",
+    "notes",
+    "repo",
+    # keep-sorted end
+]

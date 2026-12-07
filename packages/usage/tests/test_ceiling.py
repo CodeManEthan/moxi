@@ -182,8 +182,9 @@ def test_marks_reads_only_ceiling_on_when_turns_is_absent(monkeypatch):
 
 # --- first-prompt scopes ---------------------------------------------------------------
 
-def scope_config(*, default=False, window=None):
+def scope_config(*, default=False, window=None, at_commit=None):
     fixed = f"warn_tokens = 500000\nhard_tokens = 600000\n" if default else ""
+    switch = "" if at_commit is None else f"stop_at_commit = {str(at_commit).lower()}\n"
     model = "" if window is None else f'''\n[[model]]
 id = "{MODEL}"
 window = {window}
@@ -196,7 +197,7 @@ match = "Brief for round .+, stage N4, role (?:build|fix); round folder (?P<root
 warn_at = "1x"
 stop_at = "1.5x"
 allow_commands = [["make", "handoff"]]
-{model}'''
+{switch}{model}'''
 
 
 def scoped(root, *, prompt=None):
@@ -287,6 +288,86 @@ def test_a_scope_does_not_latch_when_a_below_mark_compaction_precedes_a_request(
     assert not list(ceiling.marker_dir(SESSION, AGENT).glob("hard-*"))
 
 
+def git(work, *args):
+    import subprocess
+
+    done = subprocess.run(["git", "-C", str(work), "-c", "user.name=t", "-c",
+                           "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+                           *args], capture_output=True, text=True, check=True)
+    return done.stdout.strip()
+
+
+@pytest.fixture()
+def worktree(tmp_path, monkeypatch):
+    """A git repository with one commit, read with no user or system git config."""
+    empty = tmp_path / "gitconfig"
+    empty.write_text("", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    work = tmp_path / "work"
+    work.mkdir()
+    git(work, "init", "-q")
+    git(work, "commit", "-q", "--allow-empty", "-m", "start")
+    return str(work.resolve())
+
+
+def scoped_call(a, call_id, tokens, cwd):
+    """The agent's request of `tokens` making the call `call_id`, and that call."""
+    made = a.child.request(usage_block=usage(input_tokens=tokens - 10, cache_read=10,
+                                             cache_write=0), model=MODEL)
+    made.tool_use("Bash", {"command": "git status"}, call_id=call_id)
+    a.t.write()
+    return SimpleNamespace(harness="claude", session_id=SESSION, agent_id=AGENT,
+                           tool="Grep", tool_use_id=call_id, input={"pattern": "x"},
+                           cwd=cwd, record_path=str(a.t.path), env={}, prompts=())
+
+
+@pytest.mark.parametrize("at_commit", [True, False, None])
+def test_a_scope_with_the_commit_switch_latches_at_its_first_commit_past_warn(
+        tmp_path, worktree, at_commit):
+    root = tmp_path / "round"
+    root.mkdir()
+    write_config(scope_config(at_commit=at_commit))
+    a = scoped(root)
+    crossing = scope_at("1x")
+    first = ceiling.judge(scoped_call(a, "toolu_x", crossing, worktree))
+    assert isinstance(first, turns.Allow)                 # the warning, once
+    git(worktree, "commit", "-q", "--allow-empty", "-m", "slice")
+    second = ceiling.judge(scoped_call(a, "toolu_y", crossing + 100, worktree))
+    if at_commit:
+        assert isinstance(second, turns.Deny)
+        assert list(ceiling.marker_dir(SESSION, AGENT).glob("hard-*"))
+        assert ceiling.judge(a.call("Write", {"file_path": str(root / "build-report.md"),
+                                               "content": "state: done"})) is None
+    else:
+        assert not isinstance(second, turns.Deny)
+        assert not list(ceiling.marker_dir(SESSION, AGENT).glob("hard-*"))
+
+
+def test_a_scope_with_the_switch_and_no_commit_latches_nothing(tmp_path, worktree):
+    root = tmp_path / "round"
+    root.mkdir()
+    write_config(scope_config(at_commit=True))
+    a = scoped(root)
+    crossing = scope_at("1x")
+    assert isinstance(ceiling.judge(scoped_call(a, "toolu_x", crossing, worktree)),
+                      turns.Allow)
+    for call_id, tokens in (("toolu_y", crossing + 100), ("toolu_z", crossing + 200)):
+        got = ceiling.judge(scoped_call(a, call_id, tokens, worktree))
+        assert not isinstance(got, turns.Deny)
+    assert not list(ceiling.marker_dir(SESSION, AGENT).glob("hard-*"))
+
+
+def test_an_unmatched_agent_reads_no_head_under_a_switched_scope(tmp_path, monkeypatch):
+    from moxi_usage import stop
+
+    write_config(scope_config(default=True, at_commit=True))
+    quoted = f"Someone quoted Brief for round x, stage N4, role build; round folder {tmp_path}"
+    a = scoped(tmp_path, prompt=quoted)
+    monkeypatch.setattr(stop, "read_head", lambda cwd: pytest.fail("HEAD was read"))
+    assert ceiling.judge(scoped_call(a, "toolu_x", 50_000, str(tmp_path))) is None
+
+
 def test_a_codex_child_skips_carried_history_and_keeps_the_default_rule(tmp_path):
     write_config(scope_config(default=True))
     parent = "0190c000-0000-7000-8000-0000000004c3"
@@ -353,6 +434,8 @@ def test_a_nested_codex_child_takes_its_history_start_from_line_one_only(tmp_pat
      "stop_at"),
     ('name = "build"\nmatch = "Brief"\nwarn_at = "1x"\nstop_at = "1.5x"\nextra = 1',
      "unknown keys"),
+    ('name = "build"\nmatch = "Brief"\nwarn_at = "1x"\nstop_at = "1.5x"\n'
+     'stop_at_commit = "yes"', "stop_at_commit"),
 ])
 def test_a_bad_scope_is_refused(row, said):
     with pytest.raises(ConfigError, match=said):

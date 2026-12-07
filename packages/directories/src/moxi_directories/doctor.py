@@ -40,8 +40,9 @@ trigger move on with no pass to follow it.
 from __future__ import annotations
 
 import os
-import time
 from collections.abc import Iterator
+
+from moxi import times
 
 from moxi.doctor import Row
 
@@ -111,7 +112,7 @@ def _kind_rows(kind) -> Iterator[Row]:
 def _when(at) -> str:
     if not isinstance(at, (int, float)) or isinstance(at, bool):
         return "an unknown time"
-    return time.strftime("%Y-%m-%d %H:%M", time.localtime(at))
+    return times.moment(at)
 
 
 def _root_row(kind) -> Row:
@@ -164,15 +165,15 @@ def _backup_row(kind, walk_once) -> Row:
                    "has worked", fix)
     at = _when(taken.get("at"))
     if taken.get("root") != str(kind.root):
-        return Row(MODULE, name, "warn", f"the root is now {kind.root}; the backup at {at} "
+        return Row(MODULE, name, "warn", f"the root is now {kind.root}; the backup at {at} "  # noqa: MX7 -- at is times.moment
                    f"took {taken.get('root')}, so the new root is not backed up yet", fix)
     if taken.get("command") != list(kind.backup):
         return Row(MODULE, name, "warn", f"the backup command changed after the backup at "
-                   f"{at}, and the new command has not run yet", fix)
+                   f"{at}, and the new command has not run yet", fix)  # noqa: MX7 -- at is times.moment
     if found is None or found.fingerprint != taken.get("fingerprint"):
-        return Row(MODULE, name, "warn", f"changes since the backup at {at} are not backed "
+        return Row(MODULE, name, "warn", f"changes since the backup at {at} are not backed "  # noqa: MX7 -- at is times.moment
                    "up yet", fix)
-    return Row(MODULE, name, "ok", f"backed up at {at}, and nothing has changed since")
+    return Row(MODULE, name, "ok", f"backed up at {at}, and nothing has changed since")  # noqa: MX7 -- at is times.moment
 
 
 def _outside_row(kind) -> Row | None:

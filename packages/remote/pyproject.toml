@@ -25,6 +25,11 @@ dependencies = [
     "moxi-machines>=0.1.0,<0.2",
 ]
 
+[project.optional-dependencies]
+# The start line every session reads while remote is on turns' start list. remote reaches
+# turns only through the moxi.turns.listeners group.
+turns = ["moxi-turns>=0.2.10,<0.3"]
+
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"
 Repository = "https://github.com/CodeManEthan/moxi"
@@ -34,8 +39,12 @@ Issues = "https://github.com/CodeManEthan/moxi/issues"
 [project.entry-points."moxi.modules"]
 remote = "moxi_remote.module"
 
+# The start line's row, read by turns' endpoint (standard library only).
+[project.entry-points."moxi.turns.listeners"]
+remote = "moxi_remote.listeners"
+
 [dependency-groups]
-dev = ["pytest", "moxi-dev"]
+dev = ["pytest", "moxi-dev", "moxi-turns"]
 
 [build-system]
 requires = ["hatchling>=1.27"]

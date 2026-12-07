@@ -334,7 +334,7 @@ def _skill_part(message: tuple, message_data: Mapping[str, Any],
         agent_id=context["agent_id"], at={"table": "part", "id": prow[0]},
         time=_seconds(prow[3]), turn_id=context["turn_id"], raw_kind="part/tool",
         name=name, dir=skill_dir, via=VIA_SKILL,
-        id=f"{call_id}:{created}", copy=False, ok=ok, final=final)
+        id=f"{call_id}:{created}", copy=False, ok=ok, final=final)  # noqa: MX7 -- an id, not shown
 
 
 def _injected(role: str, data: dict, synthetic: list[bool]) -> Any:
