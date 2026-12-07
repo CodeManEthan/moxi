@@ -524,6 +524,90 @@ def test_the_last_core_figure_stands_while_the_core_config_cant_be_read(monkeypa
     assert (found.pressure_max, found.problem) == (10.0, None)
 
 
+def test_no_run_starts_beside_others_before_a_core_figure_is_read(monkeypatch):
+    figures = {"check_lock.need_mib": 14336, "check_lock.by_memory": True}
+    read = {"figure": config.ConfigError("moxi.toml", None, "is not valid TOML", "fix it")}
+
+    def core(env=None) -> float:
+        found = read["figure"]
+        if isinstance(found, BaseException):
+            raise found
+        return found
+
+    monkeypatch.setattr(settings, "core_pressure_max", core)
+    limits = checking.LockLimits(figures)
+    first = limits()
+    assert (first.pressure_max, first.problem) == (0.0, None)
+    assert first.pressure_problem == str(read["figure"])
+
+    held = [place(1, expect_mib=1024)]
+    found = by_memory(held, room, pressure_max=first.pressure_max, pressure=never,
+                      pressure_unread=first.pressure_problem)
+    assert (found.k, found.reason, found.pressure_max) == (None, "pressure", None)
+    assert check_line.pressure_words(found) == (
+        "its limit, the core's memory_gate.psi_some_avg60_max, can't be read "
+        f"({read['figure']})")
+    alone = check_line.decide(7168, [], [1], at_once=1, need_mib=14336, available=never,
+                              by_memory=True, pressure_unread=first.pressure_problem)
+    assert (alone.k, alone.reason) == (1, "alone")
+
+    read["figure"] = 10.0
+    assert (limits().pressure_max, limits().pressure_problem) == (10.0, None)
+    read["figure"] = config.ConfigError("moxi.toml", None, "is not valid TOML", "fix it")
+    assert (limits().pressure_max, limits().pressure_problem) == (10.0, None)
+
+    off = checking.LockLimits({"check_lock.need_mib": 14336})()
+    assert (off.pressure_max, off.pressure_problem) == (0.0, None)
+
+
+def test_a_core_config_that_cant_be_read_holds_a_run_beside_others(fenced):
+    from moxi import paths
+
+    core_file = paths.core().config_file()
+    core_file.parent.mkdir(parents=True, exist_ok=True)
+    core_file.write_text("[memory_gate\n", encoding="utf-8")
+    found = checking.with_pressure(check_line.Limits(at_once=1, need_mib=14336,
+                                                     by_memory=True))
+    assert found.pressure_max == 0.0 and found.pressure_problem
+    assert checking.with_pressure(check_line.Limits(at_once=1, need_mib=14336,
+                                                    by_memory=True),
+                                  last=7.5).pressure_max == 7.5
+
+
+def test_a_wait_for_the_core_figure_has_its_line(fenced, holder, monkeypatch):
+    monkeypatch.setattr(check_line, "LINE_POLL_S", 0.01)
+    monkeypatch.setattr(check_line, "pressure_now", lambda: 1.0)
+    other = hold_place(holder, 1, expect_mib=1024, use_mib=1024)
+    figures = Figures(at_once=1, need_mib=4096, by_memory=True,
+                      pressure_problem="moxi.toml: is not valid TOML")
+    said: list[str] = []
+    taken: list = []
+    failed: list = []
+
+    def run():
+        try:
+            with check_line.slot(lock(), fields(), memory_mib=7168, limits=figures,
+                                 say=said.append, available=lambda: 12288) as got:
+                taken.append(got)
+        except BaseException as exc:  # noqa: BLE001 -- handed to the test to read
+            failed.append(exc)
+
+    waiter = threading.Thread(target=run, daemon=True)
+    waiter.start()
+    try:
+        figures.polls(3, failed)
+        assert not taken
+        figures.set(pressure_problem=None, pressure_max=10.0)
+        waiter.join(PROC_WAIT_S)
+    finally:
+        other.stdin.close()
+    assert not failed and taken
+    assert said[0] == ("check lock 2 is free; waiting for memory pressure: its limit, the "
+                       "core's memory_gate.psi_some_avg60_max, can't be read (moxi.toml: is "
+                       "not valid TOML); read every 0.01 s")
+    assert said[1].endswith("; memory pressure 1.0, at most 10.0)")
+
+
 def test_a_wait_for_pressure_has_its_line_and_got_names_the_reading(
         fenced, holder, monkeypatch):
     monkeypatch.setattr(check_line, "LINE_POLL_S", 0.01)

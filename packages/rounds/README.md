@@ -2521,7 +2521,10 @@ rounds has no key of its own for it), a run beside others waits while the gate's
 reading (some avg60) is above it, `check lock 2 is free; waiting for memory pressure:
 14.0 over 10.0`. Where the gate reads no pressure (macOS, Windows, or a Linux kernel with
 no pressure file) that limit passes; a reading that fails holds the run, as it holds the
-gate's launches. The core's figure is read again at each poll with the rest. The memory
+gate's launches. The core's figure is read again at each poll with the rest; while the
+core's config can't be read the figure read last stands, and before one is read no run
+starts beside others, as the gate refuses its launches then: `waiting for memory
+pressure: its limit, the core's memory_gate.psi_some_avg60_max, can't be read (...)`. The memory
 and the pressure are read once per poll, before any limit is tested, and the first that
 fails, memory, workers, then pressure, names the wait. Once a check
 holds a place nothing acts on it: memory that runs short shows as no new check started
@@ -2529,7 +2532,8 @@ beside it. A run started beside others records how many places were held then
 (`places_held`) in its `check.ran`. Turning `by_memory` off while more runs hold places
 than `at_once` starts nothing beside them until fewer do. The doctor's row says when
 places follow memory, with the pressure reading against the core's figure, or that the
-gate reads none there, or that no pressure limit is read while the figure is 0. Turn
+gate reads none there, or that no pressure limit is read while the figure is 0, or that
+the core's config can't be read, so no run that has read no figure starts beside others. Turn
 `by_memory` on only once the core's pressure figure is set: pressure is the one reading
 that sees the whole machine under strain, whatever its cause.
 

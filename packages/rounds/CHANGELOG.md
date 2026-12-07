@@ -9,7 +9,9 @@
   line says `waiting for memory pressure: 14.0 over 10.0`, the line where a run got in
   and a `--no-wait` refusal give the reading, and the doctor's check lock row gives the
   reading against the figure, says the gate reads none there, or says no pressure limit
-  is read while the figure is 0.
+  is read while the figure is 0. While the core's config can't be read the figure read
+  last stands; before one is read a run beside others waits, as the core gate refuses
+  its launches then, and its line says the limit can't be read.
 - The notice timer's switch, `notices.timer`, is off by default, as the core asks of
   every timer switch; at `true` it failed `moxi doctor` and the core read it as off. The
   15-minute pass that retries notices and finds stalled rounds runs once you set

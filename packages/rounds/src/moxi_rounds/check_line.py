@@ -67,7 +67,10 @@ figure above 0 (the core's `memory_gate.psi_some_avg60_max`, which the caller re
 `Limits.pressure_max`; rounds has no key of its own), a run starts beside others only
 while the gate's pressure reading (`pressure_now`, `moxi.memgate.pressure`, some avg60) is
 at or under it. Where the gate reads none (off Linux, or a kernel with no pressure file)
-the limit passes; a reading that fails holds the run, as it holds the gate's launches.
+the limit passes; a reading that fails holds the run, as it holds the gate's launches,
+and so does a figure the caller couldn't read with none read before
+(`Limits.pressure_problem`), as the gate refuses its launches while the core's config
+can't be read.
 Each reading (the memory, then the pressure) is taken once per poll, before any limit is
 tested, and the first limit that fails, memory, workers, then pressure, names the wait.
 
@@ -801,7 +804,9 @@ class Limits:
     and the memory pressure above which no run starts beside others while places follow
     memory (`pressure_max`, the core's `memory_gate.psi_some_avg60_max` as the caller
     read it, not a rounds setting; 0 reads no pressure). `problem` is set while the
-    settings can't be read: the figures are then the last good ones."""
+    settings can't be read: the figures are then the last good ones. `pressure_problem`
+    is why the core's config can't be read while no figure read from it before stands:
+    while places follow memory no run then starts beside others."""
 
     at_once: int
     need_mib: int
@@ -815,6 +820,7 @@ class Limits:
     workers_max: int = 0
     pressure_max: float = 0.0
     problem: str | None = None
+    pressure_problem: str | None = None
 
     @property
     def follows_memory(self) -> bool:
@@ -1245,8 +1251,9 @@ class Decision:
     (`workers`), those of the held places together (`workers_held`) and the budget
     (`workers_max`); and when a pressure limit is read, its figure (`pressure_max`), the
     reading (`pressure`, None where the gate reads none) or why it failed
-    (`pressure_problem`). `reason` is `pressure` while the reading is above the figure or
-    can't be read."""
+    (`pressure_problem`; with no `pressure_max`, why the figure can't be read). `reason`
+    is `pressure` while the reading is above the figure, or it or the figure can't be
+    read."""
 
     k: int | None
     reason: str
@@ -1277,7 +1284,8 @@ def decide(own_mib: int | None, held: list[Held], free: list[int], *, at_once: i
            reserve_growth: bool = False, own_need: Need | None = None,
            by_memory: bool = False, workers_max: int = 0, own_workers: int | None = None,
            cpus: Callable[[], int] | None = None, pressure_max: float = 0.0,
-           pressure: Callable[[], float | None] | None = None) -> Decision:
+           pressure: Callable[[], float | None] | None = None,
+           pressure_unread: str | None = None) -> Decision:
     """Whether the first in line takes a place now, from the places `held` and `free`
     (the free ones from 1 to `at_once`, or every free one read with `by_memory`). Alone
     it takes the first, reading nothing. Beside others, fewer than `at_once` held (any
@@ -1296,7 +1304,9 @@ def decide(own_mib: int | None, held: list[Held], free: list[int], *, at_once: i
       counts as every logical CPU (`cpus()`, `cpu_count` when None), read only then.
     - pressure: with `by_memory`, `need_mib` above 0 and `pressure_max` above 0, the
       memory pressure (`pressure()`, `pressure_now` when None) is at most `pressure_max`;
-      a reading of None passes, and one that raises OSError or ValueError holds."""
+      a reading of None passes, and one that raises OSError or ValueError holds. With
+      `by_memory` and `need_mib` above 0, a figure that can't be read (`pressure_unread`,
+      why) holds too, the reading not taken."""
     held_t = tuple(held)
     if not held:
         return Decision(1, "alone", own_need=own_need)
@@ -1308,7 +1318,8 @@ def decide(own_mib: int | None, held: list[Held], free: list[int], *, at_once: i
     if any(one.memory_mib is None for one in held):
         return Decision(None, "unknown", held_t, own_need=own_need)
     found = available()
-    read_pressure = by_memory and pressure_max > 0
+    unread = pressure_unread if by_memory else None
+    read_pressure = by_memory and pressure_max > 0 and unread is None
     pressure_found, pressure_problem = None, None
     if read_pressure:
         try:
@@ -1332,12 +1343,14 @@ def decide(own_mib: int | None, held: list[Held], free: list[int], *, at_once: i
     if read_pressure:
         figures.update(pressure=pressure_found, pressure_max=pressure_max,
                        pressure_problem=pressure_problem)
+    elif unread is not None:
+        figures.update(pressure_problem=unread)
     if found - (kept or 0) < need:
         return Decision(None, "memory", **figures)
     if workers_max > 0 and figures["workers"] + figures["workers_held"] > workers_max:
         return Decision(None, "workers", **figures)
-    if read_pressure and (pressure_problem is not None or (
-            pressure_found is not None and pressure_found > pressure_max)):
+    if unread is not None or (read_pressure and (pressure_problem is not None or (
+            pressure_found is not None and pressure_found > pressure_max))):
         return Decision(None, "pressure", **figures)
     return Decision(min(free), "beside", **figures)
 
@@ -1422,7 +1435,8 @@ def _try(lock_path: Path, stack: ExitStack, *, own_mib: int | None, record: Mapp
                           by_memory=limits.by_memory, workers_max=limits.workers_max,
                           own_workers=(workers if isinstance(workers, int)
                                        and not isinstance(workers, bool) else None),
-                          pressure_max=limits.pressure_max)
+                          pressure_max=limits.pressure_max,
+                          pressure_unread=limits.pressure_problem)
         if decision.k is not None:
             stack.enter_context(free.pop(decision.k).pop_all())
     return decision
@@ -1563,7 +1577,11 @@ def workers_words(decision: Decision, *, whose: str = "yours") -> str:
 
 def pressure_words(decision: Decision) -> str:
     """The memory pressure reading against its figure, in words: `14.0 over 10.0`, `9.0,
-    at most 10.0`, that the core gate reads none here, or that it can't be read."""
+    at most 10.0`, that the core gate reads none here, or that it or its figure (the
+    core's config, when no figure is given) can't be read."""
+    if decision.pressure_problem is not None and decision.pressure_max is None:
+        return (f"its limit, the core's memory_gate.psi_some_avg60_max, can't be read "
+                f"({decision.pressure_problem})")
     if decision.pressure_problem is not None:
         return f"it can't be read ({decision.pressure_problem})"
     if decision.pressure is None:

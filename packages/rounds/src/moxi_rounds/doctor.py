@@ -267,6 +267,7 @@ def _check_lock() -> Row:
             limits = replace(limits, pressure_max=own.core_pressure_max())
         except config.ConfigError as exc:
             pressure_problem = str(exc)
+            limits = replace(limits, pressure_problem=pressure_problem)
     at_once = limits.at_once
     path = checking.lock_file()
     now_s = time.time()
@@ -405,7 +406,7 @@ def _pressure_words(limits, problem: str | None) -> str:
 
     if problem is not None:
         return (f"the memory pressure limit is not read: the core's config can't be read "
-                f"({problem})")
+                f"({problem}), so a run that has read no figure starts beside no others")
     if limits.pressure_max <= 0:
         return f"no memory pressure limit is read ({_PRESSURE_KEY} is 0)"
     figure = f"{limits.pressure_max:.1f}"
@@ -447,7 +448,8 @@ def _waiting_words(path, line, held, limits) -> str:
                                  by_memory=limits.by_memory,
                                  workers_max=limits.workers_max,
                                  own_workers=_whole(line[0].fields.get("workers")),
-                                 pressure_max=limits.pressure_max)
+                                 pressure_max=limits.pressure_max,
+                                 pressure_unread=limits.pressure_problem)
     if decision.reason == "memory":
         return f"the first in line waits for memory: {check_line.memory_words(decision)}"
     if decision.reason == "workers":

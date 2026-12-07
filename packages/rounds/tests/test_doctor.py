@@ -478,6 +478,30 @@ def test_the_doctor_gives_the_pressure_against_the_core_figure(
         f"and the room for the running checks to grow is always kept; {words}")
 
 
+def test_the_doctor_says_the_core_config_cant_be_read_and_the_first_waits(
+        write_config, holder, monkeypatch):
+    from moxi import paths
+
+    write_config("[check_lock]\nneed_mib = 2048\nby_memory = true\n")
+    core_file = paths.core().config_file()
+    core_file.parent.mkdir(parents=True, exist_ok=True)
+    core_file.write_text("[memory_gate\n", encoding="utf-8")
+    held = hold(holder, 1, memory_mib=1024)
+    wait_in_line("proj-a/w", "B1", memory_mib=1024)
+    monkeypatch.setattr(check_line, "available_mib", lambda: 8192)
+    monkeypatch.setattr(check_line, "pressure_now", never_read)
+
+    row = by_name()["check lock"]
+    held.stdin.close()
+
+    assert row.state == "ok"
+    assert "; the memory pressure limit is not read: the core's config can't be read (" \
+        in row.detail
+    assert ("), so a run that has read no figure starts beside no others; the first in line "
+            "waits for memory pressure: its limit, the core's "
+            "memory_gate.psi_some_avg60_max, can't be read (") in row.detail
+
+
 def test_the_doctor_reads_no_pressure_with_by_memory_off(write_config, monkeypatch):
     write_config("[check_lock]\nat_once = 2\nneed_mib = 4096\n")
     config.set_value("moxi", "memory_gate.psi_some_avg60_max", 10.0, by="test")
