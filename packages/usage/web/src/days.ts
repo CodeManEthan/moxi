@@ -32,7 +32,7 @@ export function isDay(day: unknown): day is string {
 /** `day` moved by `n` days; null when `day` is not a day, since no day can be said. */
 export function addDays(day: string, n: number): string | null {
   const at = stamp(day) + n * DAY_MS;
-  return Number.isNaN(at) ? null : new Date(at).toISOString().slice(0, 10);
+  return Number.isNaN(at) ? null : new Date(at).toISOString().slice(0, 10); // noqa: MX7 -- day-key arithmetic
 }
 
 /** How many days `day` is after `from`; negative when it is before. */

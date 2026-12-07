@@ -92,7 +92,7 @@ def _utc(t: float) -> _dt.datetime:
 
 def day(t: float) -> str:
     """The UTC date of `t`, the name of its day file without `.jsonl`."""
-    return _utc(t).strftime("%Y-%m-%d")
+    return _utc(t).strftime("%Y-%m-%d")  # noqa: MX7 -- the day file's name
 
 
 def calls_dir(env: Mapping[str, str] | None = None) -> Path:
