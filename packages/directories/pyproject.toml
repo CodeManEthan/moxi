@@ -20,7 +20,7 @@ classifiers = [
     "Topic :: Software Development",
 ]
 # turns calls the start line and the backup trigger.
-dependencies = ["moxi>=0.1.12,<0.2", "moxi-turns>=0.2,<0.3"]
+dependencies = ["moxi>=0.1.11,<0.2", "moxi-turns>=0.2,<0.3"]
 
 [project.optional-dependencies]
 # A project's root as each kind's anchor. directories reaches projects only through

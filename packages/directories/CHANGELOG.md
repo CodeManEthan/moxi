@@ -38,3 +38,5 @@
   `outside root`, `size`, `names` (a warning for names that are not valid Unicode) and
   `export`, and `backup timer`. Each root is walked at most once, and doctor takes no
   lock.
+- Backup times go through `moxi.times`, so directories needs moxi 0.1.12 or later; the
+  release raises the floor.
