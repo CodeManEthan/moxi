@@ -5,6 +5,8 @@
 - On Windows the engine's platform facts (for the `re2` wheel) are read through
   `moxi.paths.uname`, which makes no WMI query: CPython 3.12's query, given up under
   load, left a thread that later closed a handle the process held or crashed it.
+  secrets needs moxi 0.1.11 or later for `moxi.paths.uname`; the release raises the
+  floor.
 - The doctor's `personal-data` row, `off` while the `personal-data` extra is not
   installed, now says so in a field of its own: `moxi doctor --json` writes
   `"needs": "secrets[personal-data]"` on it. Its words are unchanged. secrets needs
