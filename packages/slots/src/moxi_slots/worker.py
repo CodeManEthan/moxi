@@ -40,6 +40,9 @@ BATCH_ARGV_SPECIAL = frozenset('&|<>^%!"()\r\n')
 LAUNCH_BOUND_S = 5.0
 #: Seconds waited for a newly spawned worker tab to register its IPC endpoint.
 WORKER_READY_S = 10.0
+#: Seconds a run worker waits for the watcher to take its run, which first settles the
+#: slot's previous run end (its home move included).
+REGISTER_RUN_S = watcher.SETTLE_WAIT_S + 2.0
 #: ANSI/control sequences sent through `wezterm cli send-text --no-paste` for `answer.KEYS`.
 KEY_SEQUENCES = {"Enter": "\r", "Up": "\x1b[A", "Down": "\x1b[B"}
 
@@ -154,7 +157,10 @@ class RunWorker:
         self.pane_id = pane_id or os.environ.get("WEZTERM_PANE") or None
         self.pane_env = dict(os.environ if pane_env is None else pane_env)
         self._watcher_call = (
-            (lambda m, p: _watcher_call(m, p)) if watcher_call_fn is None else watcher_call_fn
+            (lambda m, p: _watcher_call(
+                m, p, timeout_s=REGISTER_RUN_S if m == "register_run"
+                else wezterm.CLI_TIMEOUT_S))
+            if watcher_call_fn is None else watcher_call_fn
         )
         self._spawn = (
             (lambda argv, cwd, env: proc.spawn(argv, lifeline="watch", cwd=cwd, env=env))
@@ -178,6 +184,12 @@ class RunWorker:
     def child_running(self) -> bool:
         with self._lock:
             return self._active_child is not None and self._active_child.poll() is None
+
+    def busy(self) -> bool:
+        """Whether a child of this worker runs or a launch is still being handled."""
+        with self._lock:
+            return self._launching > 0 or (self._active_child is not None
+                                           and self._active_child.poll() is None)
 
     def register_with_watcher(self) -> bool:
         if self.slot is None:
@@ -310,7 +322,9 @@ class RunWorker:
         lock, only while `token` is still the open run of this worker's slot or job.
 
         Returns `(child, started)`, or None when the caller has since withdrawn or
-        replaced the launch. A spawn error propagates with nothing recorded."""
+        replaced the launch. A spawn error propagates with nothing recorded. Once the
+        child is started it is kept even when its record cannot be written: the caller
+        records it from the answer."""
         with registry.locked():
             reg = registry.read()
             row = jrec = None
@@ -336,7 +350,12 @@ class RunWorker:
                 row.backend.exec_line = "exec"
             elif jrec is not None:
                 jrec.child_proc = ref
-            registry.write(reg)
+            try:
+                registry.write(reg)
+            except Exception as exc:  # noqa: BLE001 -- the child runs; the caller records it
+                if self.slot is not None:
+                    watcher.log_hook_failure(self.slot, token, "write",
+                                             f"{type(exc).__name__}: {exc}")
         return child, started
 
     def _handle_launch_sync(self, data: dict) -> dict[str, object]:
@@ -356,9 +375,16 @@ class RunWorker:
                 return {"status": "refused", "reason": "batch-argv", "words": why}
 
         # Register the run token with the watcher before starting (or failing lookup),
-        # so the watcher settles any prior run first.
+        # so the watcher settles any prior run first. A run the watcher did not take is
+        # never started: nothing would see its end or move a person home after it.
         if self.slot is not None:
-            self._watcher_call("register_run", {"slot": self.slot, "token": token})
+            taken = self._watcher_call("register_run", {
+                "slot": self.slot, "token": token, "endpoint": self.endpoint})
+            if not (taken and taken.get("ok")):
+                why = (taken or {}).get("why") or "it gave no answer"
+                self._end_unstarted(token, "unregistered")
+                return {"status": "failed",
+                        "line": f"failed: the slots server did not take the run: {why}"}
 
         if resolved is None:
             self._end_unstarted(token, "lookup-failed")
@@ -404,7 +430,7 @@ class RunWorker:
                 "slot": self.slot,
                 "job": self.job_name,
                 "pane_id": self.pane_id,
-                "busy": self.child_running(),
+                "busy": self.busy(),
             }
         if method == "launch":
             with self._lock:

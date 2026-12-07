@@ -45,6 +45,9 @@ MOVE_RETRY_WINDOW_S = 5.0
 MOVE_RETRY_BACKOFF_S = 0.25
 #: Cap on remembered moved run tokens per slot to keep memory bounded.
 MOVED_TOKENS_MAX = 256
+#: Seconds `register_run` waits for the previous run's home move to finish: one move's
+#: retry window and a margin.
+SETTLE_WAIT_S = MOVE_RETRY_WINDOW_S + 1.0
 
 
 def server_env(env: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -155,8 +158,11 @@ class SlotWatch:
     child_proc: ProcRef | None = None
     moved_tokens: list[str] = field(default_factory=list)
     untrusted_tokens: list[str] = field(default_factory=list)
+    retired_tokens: list[str] = field(default_factory=list)
     worker_event: asyncio.Event = field(default_factory=asyncio.Event)
     ended_event: asyncio.Event = field(default_factory=asyncio.Event)
+    #: Per run token being settled, set once its home move has finished (or given up).
+    settling: dict[str, asyncio.Event] = field(default_factory=dict)
 
     def has_moved(self, token: str) -> bool:
         return token in self.moved_tokens
@@ -166,6 +172,12 @@ class SlotWatch:
             self.moved_tokens.append(token)
             if len(self.moved_tokens) > MOVED_TOKENS_MAX:
                 del self.moved_tokens[:-MOVED_TOKENS_MAX]
+
+    def retire(self, token: str) -> None:
+        if token not in self.retired_tokens:
+            self.retired_tokens.append(token)
+            if len(self.retired_tokens) > MOVED_TOKENS_MAX:
+                del self.retired_tokens[:-MOVED_TOKENS_MAX]
 
     def has_untrusted(self, token: str) -> bool:
         return token in self.untrusted_tokens
@@ -221,11 +233,17 @@ class WatcherState:
             "mux_alive": self.mux_alive(),
         }
 
-    async def _write_untrusted_only(self, slot: int, token: str) -> None:
+    def _start_untrusted_write(self, slot: int, token: str) -> None:
+        """Start the untrusted end write for `(slot, token)` at most once; nothing waits
+        for it but the watcher's own shutdown."""
         watch = self.slot_watch(slot)
         if watch.has_untrusted(token):
             return
         watch.mark_untrusted(token)
+        self._track(asyncio.create_task(self._write_untrusted(slot, token),
+                                        name=f"moxi-slots-write-{slot}"))
+
+    async def _write_untrusted(self, slot: int, token: str) -> None:
         try:
             await asyncio.to_thread(self._write_untrusted_fn, slot, token)
         except Exception as exc:  # noqa: BLE001 -- write failure logged for doctor
@@ -241,32 +259,38 @@ class WatcherState:
         watch = self.slot_watch(slot)
         if watch.has_moved(token):
             if write_untrusted:
-                await self._write_untrusted_only(slot, token)
+                self._start_untrusted_write(slot, token)
             return False
         watch.mark_moved(token)
+        done = watch.settling[token] = asyncio.Event()
         watch.ended_event.set()
 
+        # The write runs beside the move: neither waits for the other.
         if write_untrusted:
-            await self._write_untrusted_only(slot, token)
-
+            self._start_untrusted_write(slot, token)
         try:
             ok, err = await asyncio.to_thread(self._move_home_fn, slot, token)
         except Exception as exc:  # noqa: BLE001 -- move failure is logged for doctor
             ok, err = False, f"{type(exc).__name__}: {exc}"
+        finally:
+            done.set()
+            watch.settling.pop(token, None)
         if not ok and err:
             self._log_failure_fn(slot, token, "move", err)
         return True
+
+    def _track(self, task: asyncio.Task) -> None:
+        self._pending_tasks.add(task)
+        task.add_done_callback(self._pending_tasks.discard)
 
     def _schedule_end(self, slot: int, token: str, *, write_untrusted: bool) -> None:
         watch = self.slot_watch(slot)
         if watch.has_moved(token) and (not write_untrusted or watch.has_untrusted(token)):
             return
-        task = asyncio.create_task(
+        self._track(asyncio.create_task(
             self._settle_end(slot, token, write_untrusted=write_untrusted),
             name=f"moxi-slots-end-{slot}",
-        )
-        self._pending_tasks.add(task)
-        task.add_done_callback(self._pending_tasks.discard)
+        ))
 
     async def check_processes(self) -> None:
         """One pass checking whether any tracked worker or child has exited.
@@ -290,7 +314,7 @@ class WatcherState:
                 self._schedule_end(watch.slot, token, write_untrusted=False)
 
     async def wait_pending(self) -> None:
-        if self._pending_tasks:
+        while self._pending_tasks:
             await asyncio.gather(*list(self._pending_tasks), return_exceptions=True)
 
     async def handle(self, conn: ipc.Connection, method: str, params: object) -> object:
@@ -340,15 +364,33 @@ class WatcherState:
         token = data.get("token")
         if not isinstance(token, str) or not token:
             raise ipc.RpcError(-32602, "token must be a non-empty string")
+        endpoint = data.get("endpoint")
         watch = self.slot_watch(slot)
+        # Only the slot's registered worker places a run, and a run once ended or replaced
+        # never becomes current again.
+        if endpoint is not None and endpoint != watch.worker_endpoint:
+            return {"ok": False, "why": "not the slot's registered run worker"}
+        if token != watch.current_token and (watch.has_moved(token)
+                                             or token in watch.retired_tokens):
+            return {"ok": False, "why": "this run has already ended"}
         # Settle the previous run before accepting the next one so its end never moves a
-        # person off the new run.
+        # person off the new run: its home move has finished, not only begun.
         prev = watch.current_token
-        if prev is not None and prev != token and not watch.has_moved(prev):
-            worker_dead = watch.worker_proc is None or not self._alive_fn(watch.worker_proc)
-            child_dead = watch.child_proc is None or not self._alive_fn(watch.child_proc)
-            if worker_dead or child_dead:
-                await self._settle_end(slot, prev, write_untrusted=worker_dead)
+        if prev is not None and prev != token:
+            if not watch.has_moved(prev):
+                worker_dead = (watch.worker_proc is None
+                               or not self._alive_fn(watch.worker_proc))
+                child_dead = (watch.child_proc is None
+                              or not self._alive_fn(watch.child_proc))
+                if worker_dead or child_dead:
+                    await self._settle_end(slot, prev, write_untrusted=worker_dead)
+            moving = watch.settling.get(prev)
+            if moving is not None:
+                try:
+                    await asyncio.wait_for(moving.wait(), timeout=SETTLE_WAIT_S)
+                except TimeoutError:
+                    pass
+            watch.retire(prev)
         watch.current_token = token
         watch.child_proc = None
         watch.ended_event = asyncio.Event()
@@ -374,6 +416,11 @@ class WatcherState:
         token = data.get("token")
         if not isinstance(token, str) or not token:
             raise ipc.RpcError(-32602, "token must be a non-empty string")
+        watch = self.slot_watch(slot)
+        if token != watch.current_token:
+            # A run that is not the slot's current one moves nobody: its end was settled
+            # when the next run was accepted, or it never started.
+            return {"ok": True, "moved": False}
         moved = await self._settle_end(slot, token, write_untrusted=False)
         return {"ok": True, "moved": moved}
 
@@ -633,6 +680,6 @@ def ensure(*, wait_s: float = server.START_WAIT) -> int:
 
 
 __all__ = ["MUX_POLL_S", "MONITOR_POLL_S", "MOVE_RETRY_MAX", "MOVE_RETRY_WINDOW_S",
-           "MOVE_RETRY_BACKOFF_S", "MOVED_TOKENS_MAX", "server_env", "mux_argv",
+           "MOVE_RETRY_BACKOFF_S", "MOVED_TOKENS_MAX", "SETTLE_WAIT_S", "server_env", "mux_argv",
            "log_hook_failure", "move_home_once", "SlotWatch", "WatcherState",
            "serve_mux", "main", "ensure"]

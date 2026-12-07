@@ -1039,3 +1039,226 @@ def test_job_worker_answers_a_refused_or_quick_launch_before_it_stops(fence, tmp
                 for thread in jw._wait_threads:
                     thread.join(5.0)
             assert errors == []
+
+
+# -- the watcher settles a run's end before it takes the next run ------------------------
+
+def _watcher_state(moves: list, *, move_fn=None, write_fn=None, alive=None):
+    alive = {} if alive is None else alive
+    return watcher.WatcherState(
+        mux_proc=None, mux_pid=50, mux_started=100.0, server_id="b:50@100000",
+        alive_fn=lambda ref: ref is not None and alive.get(ref.pid, False),
+        move_home_fn=move_fn or (lambda s, tok: (moves.append((s, tok)) or (True, None))),
+        write_untrusted_fn=write_fn or (lambda s, tok: True),
+        log_failure_fn=lambda s, tok, kind, err: None,
+    )
+
+
+def test_next_run_waits_for_the_previous_runs_home_move_to_finish(fence):
+    moving = threading.Event()
+    release = threading.Event()
+    moves: list[tuple[int, str]] = []
+
+    def slow_move(slot, tok):
+        moving.set()
+        assert release.wait(5.0)
+        moves.append((slot, tok))
+        return True, None
+
+    alive = {101: True, 201: True}
+    state = _watcher_state(moves, move_fn=slow_move, alive=alive)
+
+    async def scenario():
+        await state.handle(None, "register_worker", {"slot": 1, "endpoint": "ep1",
+                                                     "pane_id": "10", "pid": 101,
+                                                     "started": 1.0})
+        await state.handle(None, "register_run", {"slot": 1, "token": "a", "endpoint": "ep1"})
+        await state.handle(None, "register_child", {"slot": 1, "token": "a", "pid": 201,
+                                                    "started": 2.0})
+        alive[201] = False
+        await state.check_processes()
+        assert await asyncio.to_thread(moving.wait, 5.0)
+        nxt = asyncio.create_task(state.handle(None, "register_run",
+                                               {"slot": 1, "token": "b", "endpoint": "ep1"}))
+        await asyncio.sleep(0.2)
+        # The move of run a is still on its way: run b is not taken yet.
+        assert not nxt.done()
+        assert state.slot_watch(1).current_token == "a"
+        release.set()
+        assert (await asyncio.wait_for(nxt, 5.0))["ok"] is True
+        assert moves == [(1, "a")]
+        assert state.slot_watch(1).current_token == "b"
+        await state.wait_pending()
+
+    asyncio.run(scenario())
+
+
+def test_home_move_does_not_wait_for_the_untrusted_end_write(fence):
+    writing = threading.Event()
+    release = threading.Event()
+    moves: list[tuple[int, str]] = []
+
+    def slow_write(slot, tok):
+        writing.set()
+        assert release.wait(5.0)
+        return True
+
+    state = _watcher_state(moves, write_fn=slow_write, alive={})
+
+    async def scenario():
+        await state.handle(None, "register_worker", {"slot": 1, "endpoint": "ep1",
+                                                     "pane_id": "10", "pid": 101,
+                                                     "started": 1.0})
+        await state.handle(None, "register_run", {"slot": 1, "token": "a", "endpoint": "ep1"})
+        await state.check_processes()  # the worker is dead: write and move
+        deadline = time.monotonic() + 2.0
+        while not moves and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        assert moves == [(1, "a")]
+        assert writing.is_set() and not release.is_set()
+        release.set()
+        await state.wait_pending()
+
+    asyncio.run(scenario())
+
+
+def test_a_run_that_is_not_current_moves_nobody_and_never_becomes_current(fence):
+    moves: list[tuple[int, str]] = []
+    alive = {101: True, 102: True, 201: True}
+    state = _watcher_state(moves, alive=alive)
+
+    async def scenario():
+        await state.handle(None, "register_worker", {"slot": 1, "endpoint": "ep1",
+                                                     "pane_id": "10", "pid": 101,
+                                                     "started": 1.0})
+        # A run worker that is not the slot's registered one places nothing.
+        refused = await state.handle(None, "register_run",
+                                     {"slot": 1, "token": "stale", "endpoint": "ep-old"})
+        assert refused["ok"] is False
+        await state.handle(None, "register_run", {"slot": 1, "token": "b", "endpoint": "ep1"})
+        await state.handle(None, "register_child", {"slot": 1, "token": "b", "pid": 201,
+                                                    "started": 2.0})
+        # A late end report of another run moves nobody off run b.
+        ans = await state.handle(None, "report_end", {"slot": 1, "token": "stale"})
+        assert ans["moved"] is False and moves == []
+        assert state.slot_watch(1).child_proc is not None
+        # Run b ends; a late register of it never makes it current again.
+        await state.handle(None, "report_end", {"slot": 1, "token": "b"})
+        await state.handle(None, "register_run", {"slot": 1, "token": "c", "endpoint": "ep1"})
+        again = await state.handle(None, "register_run",
+                                   {"slot": 1, "token": "b", "endpoint": "ep1"})
+        assert again["ok"] is False and state.slot_watch(1).current_token == "c"
+        await state.wait_pending()
+
+    asyncio.run(scenario())
+    assert moves == [(1, "b")]
+
+
+# -- the run worker starts a child only for a run the watcher took -----------------------
+
+def _launch_row(sid: str) -> Registry:
+    return Registry(rows={1: SlotRow(
+        created=1.0, last=Last(at=1.0, label="x", run="tok", server=sid),
+        backend=BackendRow(kind="wezterm", server=sid, run_pane_id="20", worker_token="tok"),
+    )})
+
+
+def _launch_payload(sid: str, tmp_path) -> dict:
+    return {"slot": 1, "server": sid, "token": "tok", "argv": [sys.executable],
+            "env": {"PATH": os.environ.get("PATH", "")}, "cwd": str(tmp_path)}
+
+
+def test_worker_starts_no_child_when_the_watcher_does_not_take_the_run(fence, tmp_path):
+    places.runtime_dir(create=True)
+    sid = "b1:967@100000"
+    spawned: list[list[str]] = []
+    calls: list[str] = []
+
+    def watcher_call(method, params):
+        calls.append(method)
+        return None if method == "register_run" else {"ok": True}
+
+    rw = worker.RunWorker(endpoint="run-1-unreg", server_id=sid, slot=1, pane_id="20",
+                          pane_env={}, watcher_call_fn=watcher_call,
+                          spawn_fn=lambda argv, cwd, env: spawned.append(argv))
+    registry.write(_launch_row(sid))
+    ans = rw._handle_launch_sync(_launch_payload(sid, tmp_path))
+    assert ans["status"] == "failed" and "did not take the run" in ans["line"]
+    assert spawned == []
+    assert registry.read().rows[1].last.ended is not None
+
+
+def test_worker_keeps_a_started_child_whose_record_could_not_be_written(
+        fence, tmp_path, monkeypatch):
+    places.runtime_dir(create=True)
+    sid = "b1:968@100000"
+    order: list[str] = []
+
+    def watcher_call(method, params):
+        order.append(method)
+        return {"ok": True}
+
+    def fake_spawn(argv, cwd, env):
+        order.append("spawn")
+        return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.3)"])
+
+    rw = worker.RunWorker(endpoint="run-1-write", server_id=sid, slot=1, pane_id="20",
+                          pane_env={}, watcher_call_fn=watcher_call, spawn_fn=fake_spawn)
+    registry.write(_launch_row(sid))
+    real_write = registry.write
+    failed = {"n": 0}
+
+    def failing_once(reg, path=None):
+        if not failed["n"]:
+            failed["n"] += 1
+            raise OSError("disk full")
+        return real_write(reg, path)
+
+    monkeypatch.setattr(registry, "write", failing_once)
+    ans = rw._handle_launch_sync(_launch_payload(sid, tmp_path))
+    assert ans["status"] == "started"
+    assert order[:3] == ["register_run", "spawn", "register_child"]
+    for thread in rw._wait_threads:
+        thread.join(5.0)
+
+
+def test_worker_pings_busy_while_a_launch_is_being_handled(fence, tmp_path):
+    places.runtime_dir(create=True)
+    sid = "b1:969@100000"
+    in_register = threading.Event()
+    release = threading.Event()
+
+    def watcher_call(method, params):
+        if method == "register_run":
+            in_register.set()
+            assert release.wait(5.0)
+            return {"ok": False, "why": "test"}
+        return {"ok": True}
+
+    endpoint = "run-1-busy"
+    rw = worker.RunWorker(endpoint=endpoint, server_id=sid, slot=1, pane_id="20",
+                          pane_env={}, watcher_call_fn=watcher_call)
+    registry.write(_launch_row(sid))
+    _t, stop_rw, errors = _start_async_thread(lambda ev: rw.serve(stop_event=ev))
+    answers: list[dict] = []
+    try:
+        _wait_ipc(endpoint)
+        addr = ipc.address(places.MODULE, endpoint)
+
+        def launch():
+            with ipc.connect(addr, timeout_s=2.0) as client:
+                answers.append(client.call("launch", _launch_payload(sid, tmp_path),
+                                           timeout_s=5.0))
+
+        thread = threading.Thread(target=launch, daemon=True)
+        thread.start()
+        assert in_register.wait(5.0)
+        assert worker._worker_ping(endpoint)["busy"] is True
+        release.set()
+        thread.join(5.0)
+        assert answers and answers[0]["status"] == "failed"
+        assert worker._worker_ping(endpoint)["busy"] is False
+    finally:
+        release.set()
+        stop_rw()
+    assert errors == []
