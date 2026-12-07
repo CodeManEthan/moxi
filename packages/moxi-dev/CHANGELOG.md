@@ -6,6 +6,10 @@
   changed path equal to a PATH is left out before the packages are picked, and the JSON
   line gains `"ignored"`, the changed paths it left out. `--ignore` without `--pick` is a
   usage error. Without it the pick and its line are unchanged.
+- `moxi-dev check` exits 75 (EX_TEMPFAIL) when the only failures are packages whose test
+  run it ended at their bound, the `ended at its bound` packages of its summary line, so
+  a caller can tell the machine's failure from the change's. A check where anything else
+  failed too still exits 1, and the modes that run no check keep their codes.
 - `moxi-dev check` skips a picked package that stands on a passing line check its caller
   hands it in `MOXI_ROUNDS_PASSED`: at that check's own tip the package is skipped
   whole; at an earlier commit of the branch, when nothing under the package, the members

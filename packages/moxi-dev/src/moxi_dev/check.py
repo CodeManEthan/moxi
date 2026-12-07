@@ -132,7 +132,8 @@ it there, before any step runs. Then, in order:
    `MOXI_TEST_SUITE_BOUND_S` sets another number of seconds. At the bound the check ends
    the run and every process under it (`moxi.proc.run`: its process group on Linux and
    macOS, its job on Windows), prints a line naming the package and the bound, and fails
-   that package; the other packages still run. `STACKS_LEAD_S` (10 s) before the bound,
+   that package; the other packages still run. A check whose only failures are such
+   packages exits 75 (`BOUND_EXIT`), not 1. `STACKS_LEAD_S` (10 s) before the bound,
    each process of the run still going writes every thread's stack to a file of its own
    in `.moxi-dev/run/<package>.stacks/` (the test kit's `MOXI_TEST_STACKS`), and the
    line names that folder. A run that ends in time leaves no such folder.
@@ -213,8 +214,11 @@ no tests`; the steps it skipped read `not run` in the summary, `timed not run` a
 suites run` among them. `--full` stops at neither: a failed static step or lint still
 lets every suite run.
 
-The exit code is 0 only when every step passed, 1 when one failed or the check was ended
-for memory, and 2 when the check could not start or a step could not be run (not in a
+The exit code is 0 only when every step passed; 75 (`BOUND_EXIT`, EX_TEMPFAIL) when the
+only failures are packages whose test run the check ended at their bound, those the
+summary line gives as `ended at its bound`, which says the machine, not the tree, failed
+the check; 1 when anything else failed, with or without such a package, or the check was
+ended for memory; and 2 when the check could not start or a step could not be run (not in a
 workspace, a member with no readable `pyproject.toml` or no project name, no merge base, a
 bad `MOXI_TEST_WORKERS`, `MOXI_TEST_MEMORY_HIGH_MIB`, `MOXI_TEST_MEMORY_MAX_MIB`,
 `MOXI_TEST_TEMP` or `--finding`, a memory scope that could not be made where one was
@@ -331,6 +335,9 @@ DIST_ARGS: tuple[str, ...] = ("--dist", "worksteal")
 #: with its workers; this many keeps a check's held memory where it was before the
 #: workers stole work.
 BROWSER_WORKERS = 6
+#: The check's exit code when the only failures are packages whose test run it ended at
+#: their bound: EX_TEMPFAIL, "try again later", which `os` gives only on Unix.
+BOUND_EXIT = 75
 #: How long before a run's bound its processes write their stacks (the kit's
 #: `MOXI_TEST_STACKS_AT`); at most half the bound.
 STACKS_LEAD_S = 10.0
@@ -1020,7 +1027,10 @@ def check(root: Path, *, full: bool = False, base: str | None = None,
                            changed=changed, findings=findings, base=base or "main",
                            with_dependents=with_dependents, probe=probe, suite_bound_s=bound_s,
                            sweep=lambda: _swept(sweep), standing=standing, listing=listed)
-            result.code = 0 if steps.all(chosen, whole_tree=not packages) else 1
+            if steps.all(chosen, whole_tree=not packages):
+                result.code = 0
+            else:
+                result.code = BOUND_EXIT if steps.is_bound_only else 1
         except CheckError as exc:
             print(f"moxi-dev check: {exc}", file=sys.stderr, flush=True)
             result.code = 2
@@ -1107,13 +1117,18 @@ class _Steps:
     #: The test files that list installed modules of each package standing on a pass at
     #: an earlier commit: its suite runs those files alone.
     listing: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    #: Whether the check failed only for packages whose test run it ended at their bound
+    #: (`cut`): set by `all` once the suites have run, False otherwise.
+    is_bound_only: bool = False
 
     def all(self, chosen: Sequence[Package], *, whole_tree: bool = True) -> bool:
         """The lock, the tags, the stamps, the sync, the lint and the suites, recorded in
         the result; True when all passed. Outside `--full` a failed static step stops the
         check before the stamps, and a failed lint before the suites; a step it never
         reaches reads `not run`. Without `whole_tree` (`--package`) the lock, the static
-        steps, the stamps and the web compare are left out and read `not run`."""
+        steps, the stamps and the web compare are left out and read `not run`. Once the
+        suites have run it sets `is_bound_only`: every failure was a package's run ended
+        at its bound."""
         root, run, result = self.root, self.run, self.result
         full = self.changed is None
         env = _base_env(self.check_env)
@@ -1152,7 +1167,12 @@ class _Steps:
             return False
         running = [package for package in chosen
                    if package.dir not in self.standing or package.dir in self.listing]
-        return self.suites(running, venv, suite_env) and ok
+        passed = self.suites(running, venv, suite_env)
+        failed = {name for name, suite_ok, _ in result.suites if suite_ok is False}
+        # Under --full a failed static step or lint lets the suites run with ok False.
+        self.is_bound_only = (ok and not passed and bool(result.cut)
+                              and failed <= set(result.cut))
+        return passed and ok
 
     def sync(self) -> tuple[Path, dict[str, str]] | None:
         """Sync the check's own environment, `ENV_DIR` under the root, with every package,

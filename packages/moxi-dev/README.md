@@ -893,6 +893,15 @@ macOS, its job on Windows), and the check prints
 package and goes on with the rest. The summary line gives that package as
 `<package> fail <seconds>s ended at its bound`.
 
+A check whose only failures are packages ended at their bound exits 75 (EX_TEMPFAIL,
+"try again later"), not 1: the machine, not the change, failed it, so a caller such as a
+merge queue checking a merged tree can run it again later instead of refusing the
+change. When anything else failed too (a test in another package, a static step, the
+lock, an import rule) the check exits 1, as for any failure, and a check ended for
+memory exits 1 as before. CI reads every exit but 0 as a failure, so nothing changes
+there. The modes that run no suite keep their codes: `--pick`, `--static` and `--only`
+never exit 75.
+
 Ten seconds before the bound (at most half of it), each process of the run still going
 (under xdist the controller and every worker) writes all its threads' stacks, as
 `faulthandler` prints them, to `.moxi-dev/run/<package>.stacks/<worker>-<pid>.txt` under
