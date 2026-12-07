@@ -62,6 +62,14 @@
   run's inputs); a home the clear keeps is the fence's to point. A pytest run in-process
   inside a run's loop (pytester's) no longer clears the harness homes the outer fence
   points, so the outer run's environment is as it was when the inner run ends.
+- `moxi-dev check --pick` takes `--ignore PATH`, which may be given more than once: each
+  changed path equal to a PATH is left out before the packages are picked, and the JSON
+  line gains `"ignored"`, the changed paths it left out. `--ignore` without `--pick` is a
+  usage error. Without it the pick and its line are unchanged.
+- `moxi-dev check` exits 75 (EX_TEMPFAIL) when the only failures are packages whose test
+  run it ended at their bound, the `ended at its bound` packages of its summary line, so
+  a caller can tell the machine's failure from the change's. A check where anything else
+  failed too still exits 1, and the modes that run no check keep their codes.
 - `moxi-dev check` gains a final static shown-time step. It scans shipped Python and
   TypeScript sources for local-zone reads, platform date formatting, display
   directives, stamp cuts and time-like values put into text. A deliberate exception

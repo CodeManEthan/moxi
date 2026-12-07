@@ -268,15 +268,22 @@ stamps, web compare, sync, lint or tests, and nothing that needs the network. It
 about 80 to 140 s on this repository, the renames step about 60 s of it, so it suits a
 gate run before a push.
 
-`moxi-dev check --pick [--with-dependents] [--base REV]` reads the workspace and the
-changed paths as the check does, picks the packages the same way the check with the same
-flags does (the touched packages, or with `--with-dependents` those and their
-dependents), prints one line, the JSON object
-`{"packages": [...]}` with the picked packages' folders under `packages/` in the
+`moxi-dev check --pick [--with-dependents] [--base REV] [--ignore PATH]` reads the
+workspace and the changed paths as the check does, picks the packages the same way the
+check with the same flags does (the touched packages, or with `--with-dependents` those
+and their dependents), prints one line, the JSON object `{"packages": [...]}` with the picked packages' folders under `packages/` in the
 workspace's order, and runs no step. It exits 0, or 2 with the reason on stderr and
 nothing on stdout when the workspace or the base can't be read. The repository's
 `queue.yml` workflow reads it, with `--with-dependents`, to check a merge queue's
 candidate: its browser jobs run only for the picked packages.
+
+`--ignore PATH`, which may be given more than once, goes with `--pick` alone and is a
+usage error with any other mode. Each changed path equal to a PATH, as git names it from
+the root (no glob, no folder prefix), is dropped before the touch and dependents rules
+run, so a bookkeeping file such as `uv.lock` or `.residue-allow` stops picking every
+package. The JSON then gains `"ignored"`, the changed paths it dropped, sorted (`[]` when
+no PATH was among them). Without `--ignore` the line is exactly as above, so CI's pick
+is unchanged.
 
 `moxi-dev check --package NAME` checks exactly the packages named, and `--leave-out
 NAME` every package the check would otherwise take but them; each is given once for
@@ -923,6 +930,15 @@ macOS, its job on Windows), and the check prints
 `moxi-dev check: <package>: its tests ran past their <bound> s bound, ...`, fails that
 package and goes on with the rest. The summary line gives that package as
 `<package> fail <seconds>s ended at its bound`.
+
+A check whose only failures are packages ended at their bound exits 75 (EX_TEMPFAIL,
+"try again later"), not 1: the machine, not the change, failed it, so a caller such as a
+merge queue checking a merged tree can run it again later instead of refusing the
+change. When anything else failed too (a test in another package, a static step, the
+lock, an import rule) the check exits 1, as for any failure, and a check ended for
+memory exits 1 as before. CI reads every exit but 0 as a failure, so nothing changes
+there. The modes that run no suite keep their codes: `--pick`, `--static` and `--only`
+never exit 75.
 
 Ten seconds before the bound (at most half of it), each process of the run still going
 (under xdist the controller and every worker) writes all its threads' stacks, as
