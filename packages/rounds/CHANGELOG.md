@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- A project's new `bookkeeping` table names its bookkeeping files: `paths` (globs, such
+  as package CHANGELOG and README files), `version_only` (lockfiles that count as
+  bookkeeping on a side whose diff changes only `version = "..."` lines) and
+  `checked_lockfiles` (lockfiles the project's check enforces). Every key defaults to
+  empty; a project with no table reads as before. The config check refuses another key,
+  an empty or match-everything entry and a lockfile name rounds does not know.
+- The lander carries a green batch onto a moved target with no `reach`: each side's
+  bookkeeping files and checked lockfiles leave the count, and the carry is refused only
+  when main's change holds a shared path or both sides change a path in common, so two
+  changes to different files of one package are carried. A merge whose every conflict is
+  a generated file is rebuilt, as the candidate's build does. The merge is then checked
+  by the repo's scoped check (`{base}` the batch's base), or by `ci.local` alone when its
+  tree is one CI read green and nothing was rebuilt; the check waits at most 15 minutes
+  for a place in the check line. A check the machine ended (no place in time, memory,
+  the time limit, a signal or exit 75) is recorded as a `carry wait` run and the batch is
+  carried again at the next pass, twice at most. A `carry` run now records `ignored`,
+  `rebuilt` and `check`, and the landing notice and a red spell's notice name the check
+  that passed. `reach` is read only to rank a red batch's members.
+
 - A project's `check`, its `ci.local` and its lane tables may declare `workers`, how many
   test workers one run uses (a whole number of at least 1). It fills a new `{workers}`
   placeholder in that table's command lines, as `memory_mib` fills `{memory_mib}`, and the

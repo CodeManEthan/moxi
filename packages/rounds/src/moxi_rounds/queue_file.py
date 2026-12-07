@@ -25,12 +25,19 @@ The kinds:
 - `run`: what the lander read of a batch's CI run or did to it, or, with `head` and no
   batch, of the target's full run at `head`: a read, a rerun, `ci.local` there, a push
   of the head to the target's `ci` ref, and giving the head up after two pushes showed
-  no run. A batch's run may also be its `reach` (the packages the project's reach
-  command named at its candidate, in `reach`, and `commit`, that candidate) or a `carry`
-  (one attempt to land the batch on a moved target: `onto`, `base`, `commit`,
-  `carried`, `why` when it was not, `reach` for the reaches that ran, main's
-  `paths`, the `shared` and `meeting` paths, and, where `ci.local` ran at the
-  merge, that run's argv, exit code, duration, output and the check lock's place).
+  no run. A batch's run may also be a `carry`: one attempt to land the batch on a moved
+  target, with `onto`, `base`, `commit` (the merge), `carried`, `why` when it was not,
+  main's `paths`, the `shared` and `meeting` paths, `ignored` (`batch` and `main`, the
+  paths of each side that left the count as bookkeeping or a checked lockfile),
+  `rebuilt` (the generated paths the merge rebuilt, by `<round> <stage>`) and `check`,
+  the check of the merge: its `kind` (`check`, `local` or `none`), `same_tree` (the
+  green commit whose tree the merge's is, or None), and for a run its `argv`,
+  `exit_code`, `ended`, `duration_s`, `output` and the check lock's place. A
+  `carry wait` is a carry whose check the machine ended (the check line was not free in
+  time, memory, the time limit, a signal or exit 75), so the next pass carries the
+  batch again: `onto`, `commit`, `reason` and `check`. A `reach` run, and a carry's
+  `reach` and flat `ci.local` fields, are found only in records from before the carry
+  took its check from the scoped check; they are read as before.
 - `landed`, `ejected`: a member's end in a batch, with its `landing` or `reason`. A
   carried landing names `carried`: the head it was carried onto, the merge, and the
   candidate whose run was read.
