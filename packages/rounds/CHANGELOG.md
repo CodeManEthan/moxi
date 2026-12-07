@@ -39,11 +39,6 @@
   process of this machine has its pid, or when the process that has it started after the
   lock was taken (`moxi.proc.identity`). On Windows it never cleared one, and on POSIX a
   pid given to another process since kept the lock.
-- With the core setting `memory_cap.checks` on, each admitted local check and
-  lander's `ci.local` run starts in a run scope whose MemoryMax is its `memory_mib`,
-  in the checks group and bound to the process holding its check-line place. Cap
-  planning failures and a required check with no `memory_mib` refuse before taking a
-  place. `check.ran` records `cap_mib` and an end by memory.
 - A project's new `bookkeeping` table names its bookkeeping files: `paths` (globs, such
   as package CHANGELOG and README files), `version_only` (lockfiles that count as
   bookkeeping on a side whose diff changes only `version = "..."` lines) and
