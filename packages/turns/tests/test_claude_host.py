@@ -215,6 +215,30 @@ def test_the_rate_limit_windows_map_to_usage_entries():
     assert claude_host.rate_limits(None) == []
 
 
+@pytest.mark.parametrize("info, refused", [
+    ({"status": "allowed", "rateLimitType": "seven_day", "overageStatus": "rejected"},
+     None),
+    ({"status": "allowed_warning", "rateLimitType": "five_hour"}, None),
+    ({"status": "rejected", "rateLimitType": "five_hour"}, "rate limit rejected (five_hour)"),
+    ({"status": "rejected"}, "rate limit rejected"),
+    ({"rateLimitType": "five_hour"}, None),
+    (None, None),
+])
+def test_only_a_rate_limit_event_that_refuses_names_a_limit(info, refused):
+    assert claude_host.refused_limit(info) == refused
+
+
+def test_a_result_error_names_the_refused_limit_the_status_and_the_text():
+    line = {"type": "result", "subtype": "success", "is_error": True,
+            "api_error_status": 429, "result": "API Error: Request rejected (429)"}
+    assert claude_host.result_error(line, "rate limit rejected (five_hour)") == (
+        "rate limit rejected (five_hour): API status 429: API Error: Request rejected (429)")
+    assert claude_host.result_error({"subtype": "error_max_turns", "is_error": True,
+                                     "errors": []}) == "error_max_turns"
+    assert claude_host.result_error({"subtype": "error_during_execution",
+                                     "errors": ["boom", ""]}) == "boom"
+
+
 # -- the runs ------------------------------------------------------------------------------
 
 class Hosted:
@@ -718,6 +742,8 @@ class _Calls:
 
     def __init__(self):
         self.calls: list[tuple] = []
+        #: Each call's keyword arguments, in the order of `calls`.
+        self.keywords: list[dict] = []
 
     def is_waiting(self, delivery_id):
         return True
@@ -728,6 +754,7 @@ class _Calls:
     def __getattr__(self, name):
         def record(*args, **kwargs):
             self.calls.append((name, *args))
+            self.keywords.append(kwargs)
         return record
 
     def named(self, name):
@@ -1308,3 +1335,85 @@ def test_the_hosts_end_clears_the_runs_endpoint_once_it_exits_and_not_before(
         assert "left to the next find" in caplog.text
     else:
         assert not endpoint_dir.exists()
+
+
+# The shape of a headless run whose one Bash call a guard refused: the error
+# tool_result, the file the session wrote, and its end_turn result.
+GUARD_REFUSED = [
+    {"type": "assistant", "message": {"role": "assistant", "stop_reason": None, "content": [
+        {"type": "tool_use", "id": "toolu_1", "name": "Bash",
+         "input": {"command": "systemd-run --user --scope -- sleep 1"}}]},
+     "parent_tool_use_id": None},
+    {"type": "rate_limit_event", "rate_limit_info": {
+        "status": "allowed", "resetsAt": 1797051600, "rateLimitType": "seven_day",
+        "overageStatus": "rejected", "overageDisabledReason": "out_of_credits",
+        "isUsingOverage": False, "unifiedWindows": {"seven_day": {
+            "utilization": 0.37, "resetsAt": 1797051600, "status": "allowed"}}}},
+    {"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "toolu_1", "is_error": True,
+         "content": "<tool_use_error>This call runs systemd-run --user outside a Moxi "
+                    "slice, so it did not run</tool_use_error>"}]},
+     "parent_tool_use_id": None},
+    {"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "toolu_2",
+         "content": "File created successfully at: /home/you/proof/result.md"}]},
+     "parent_tool_use_id": None},
+    {"type": "assistant", "message": {"role": "assistant", "stop_reason": None, "content": [
+        {"type": "text", "text": "refused"}]}, "parent_tool_use_id": None},
+]
+
+# The shape of a headless run that ran one plain echo: its only limit line is Claude
+# Code's informational notice, status `allowed`.
+PLAIN_ECHO = [
+    {"type": "assistant", "message": {"role": "assistant", "stop_reason": None, "content": [
+        {"type": "tool_use", "id": "toolu_1", "name": "Bash",
+         "input": {"command": "echo host-probe-ok > /home/you/proof/plain.txt"}}]},
+     "parent_tool_use_id": None},
+    {"type": "rate_limit_event", "rate_limit_info": {
+        "status": "allowed", "resetsAt": 1797051600, "rateLimitType": "seven_day",
+        "overageStatus": "rejected", "overageDisabledReason": "out_of_credits",
+        "isUsingOverage": False, "unifiedWindows": {"seven_day": {
+            "utilization": 0.38, "resetsAt": 1797051600, "status": "allowed"}}}},
+    {"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "toolu_1", "is_error": False,
+         "content": "(Bash completed with no output)"}]},
+     "parent_tool_use_id": None},
+    {"type": "assistant", "message": {"role": "assistant", "stop_reason": None, "content": [
+        {"type": "text", "text": "host-probe-ok"}]}, "parent_tool_use_id": None},
+]
+
+
+def _ended_result(msg, result="done"):
+    return {"type": "result", "subtype": "success", "is_error": False,
+            "stop_reason": "end_turn", "terminal_reason": "completed", "num_turns": 4,
+            "result": result, "user_message_uuids": [msg.uuid],
+            "permission_denials": [], "api_error_status": None}
+
+
+@pytest.mark.parametrize("lines", [GUARD_REFUSED, PLAIN_ECHO], ids=["guard", "echo"])
+def test_a_turn_that_ends_its_turn_answers_whatever_its_tools_returned(stream, lines):
+    """A refused tool call and an allowed limit notice are the session's business: the
+    turn's outcome is its end_turn result's, with no error."""
+    harness, run, ep, written, clock = stream
+    msg = _write(harness, run, "brief")
+    for line in (_life(msg), INIT, *lines, _ended_result(msg)):
+        harness._on_line(run, line)
+    ended = ep.named("turn_ended")
+    assert [e[:2] for e in ended] == [("r1t1", "answer")]
+    keywords = ep.keywords[[c[0] for c in ep.calls].index("turn_ended")]
+    assert keywords["error"] is None
+    assert run.refused_limit is None
+
+
+def test_a_refused_limit_names_itself_in_the_turns_error(stream):
+    harness, run, ep, written, clock = stream
+    msg = _write(harness, run, "brief")
+    refused = {"type": "rate_limit_event", "rate_limit_info": {
+        "status": "rejected", "rateLimitType": "five_hour", "resetsAt": 1797051600}}
+    result = {"type": "result", "subtype": "success", "is_error": True,
+              "result": "You've hit your limit", "user_message_uuids": [msg.uuid]}
+    for line in (_life(msg), INIT, refused, result):
+        harness._on_line(run, line)
+    assert [e[:2] for e in ep.named("turn_ended")] == [("r1t1", "error")]
+    keywords = ep.keywords[[c[0] for c in ep.calls].index("turn_ended")]
+    assert keywords["error"] == "rate limit rejected (five_hour): You've hit your limit"
