@@ -393,9 +393,21 @@ class Terminal(Target):
         return command
 
     def start(self, launch: Launch) -> Started:
+        made, refused = _session_cap(launch)
+        if refused is not None:
+            return refused
         if WINDOWS:
-            return self._start_child(launch)
+            return self._start_child(launch, made)
         rid = launch.request_id
+        command, argv = launch.command, list(launch.argv)
+        if made is not None:
+            # It execs into its scope: no waiter, so nothing binds it but its own root.
+            try:
+                argv = proc.capped_argv(made, [launch.command, *launch.argv[1:]])
+            except OSError as exc:
+                return fail(launch.conn, rid, SPAWN_FAILED,
+                            f"{launch.argv[0]} was not started: {exc}")
+            command = shutil.which(argv[0], path=launch.env.get("PATH")) or argv[0]
         pid = os.getpid()
         _on_started(launch.conn, rid, pid)
         if launch.first_owed or _wrapped(launch.composition):
@@ -407,7 +419,7 @@ class Terminal(Target):
         sys.stderr.flush()
         try:
             os.chdir(launch.cwd)
-            _execve(launch.command, list(launch.argv), terminal.marked(launch.env))
+            _execve(command, argv, terminal.marked(launch.env))
         except OSError as exc:
             os.chdir(here)
             return fail(launch.conn, rid, SPAWN_FAILED,
@@ -415,11 +427,17 @@ class Terminal(Target):
         # Only a stand-in for exec returns.
         return Started("started", exits.OK, pid=pid)
 
-    def _start_child(self, launch: Launch) -> Started:
+    def _start_child(self, launch: Launch, made=None) -> Started:
         rid = launch.request_id
         try:
-            child = _popen([launch.command, *launch.argv[1:]],
-                           env=terminal.marked(launch.env), cwd=launch.cwd)
+            if made is None:
+                child = _popen([launch.command, *launch.argv[1:]],
+                               env=terminal.marked(launch.env), cwd=launch.cwd)
+            else:
+                # Its job, which this process holds, keeps this terminal as a plain
+                # child has it.
+                child = _spawn([launch.command, *launch.argv[1:]], lifeline="watch",
+                               env=terminal.marked(launch.env), cwd=launch.cwd, cap=made)
         except OSError as exc:
             return fail(launch.conn, rid, SPAWN_FAILED,
                            f"{launch.argv[0]} could not be started: {exc}")
@@ -497,6 +515,25 @@ class Headless(Target):
         return Started("started", exits.OK, pid=pid,
                        line=f"launch {rid} started headless, pid {pid}; its output goes "
                             f"to {output}")
+
+
+def _session_cap(launch: Launch) -> tuple[Any, Started | None]:
+    """The job scope a terminal launch starts in (`jobcap.plan`, at `memory.session_*`,
+    with no waiter), kept on its row; or the `failed` start its refusal ends the row
+    with. `(None, None)`: it starts as today."""
+    from . import jobcap
+
+    try:
+        made = jobcap.plan(jobcap.SESSION, launch.request_id, waiter=False,
+                           env=launch.deliverer_env)
+    except (jobcap.Refused, ConfigError) as exc:
+        words = exc.words if isinstance(exc, jobcap.Refused) else str(exc)
+        return None, fail(launch.conn, launch.request_id, SPAWN_FAILED,
+                          f"{launch.argv[0]} was not started: {words}")
+    if made is not None:
+        store.add_values(launch.conn, launch.request_id,
+                         **{jobcap.CAP: jobcap.described(made)})
+    return made, None
 
 
 def _under_waiter(launch: Launch, argv: list[str], output: Path) -> int | None:
