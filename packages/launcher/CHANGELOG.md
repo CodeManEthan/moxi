@@ -20,8 +20,9 @@
   while it holds; each tick ends the Moxi scopes whose waiter is gone, and a lost run is
   launched again only once its job scope is gone (`scope-lives`). A capped start waits
   for its scope outside the launch log's write lock. Every new setting ships 0, and the
-  gate ships off, so nothing changes until a config turns them on; a bad core cap or gate
-  figure no job scope reads stops no launch while the gate is off.
+  gate ships off, so nothing changes until a config turns them on; a core cap or gate
+  figure no job scope reads, below 0 or of the wrong type, stops no launch while the gate
+  is off.
 
 - A headless wrapper launch with no adapter record reads its run log's last Claude Code
   `result`: a `success` that is not `is_error` is a completed brief. A tool call's

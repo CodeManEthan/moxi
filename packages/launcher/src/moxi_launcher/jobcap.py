@@ -159,25 +159,27 @@ def plan(kind: str, request_id: str, *, settings: Mapping[str, Any] | None = Non
 
 
 def required_cap(env: Mapping[str, str] | None = None) -> bool:
-    """Whether the core's `memory_cap.required` is on. A cap figure the core refuses that
-    no job scope reads, such as `memory_cap.static_max_mib` below 0, leaves this reading
-    `required` alone; the doctor names the figure. `moxi.config.ConfigError` when the file
-    or `required` itself can't be read."""
+    """Whether the core's `memory_cap.required` is on. A cap or gate figure the core
+    refuses that no job scope reads, such as `memory_cap.static_max_mib` below 0 or
+    `memory_gate.job_need_mib` of the wrong type, leaves this reading `required` alone;
+    the doctor names the figure. `moxi.config.ConfigError` when the file or `required`
+    itself can't be read."""
     from moxi.config import ConfigError
 
     try:
         return proc.cap_policy(env).required
     except ConfigError as exc:
-        if not _other_cap_figure(exc):
+        if not (_other_cap_figure(exc) or _gate_figure(exc)):
             raise
-    return _core_settings(env)["memory_cap.required"] is True
+        return _core_value("memory_cap.required", exc, env)
 
 
 def admit(need: int | None, *, env: Mapping[str, str] | None = None):
     """The memory gate's answer for a queue launch that needs `need` MiB, now, without
     waiting for its lock (`moxi.memgate.admit`). A cap or gate figure the core refuses,
-    which a gate that is off (`memory_gate.reserve_mib` 0) never reads, leaves that gate
-    admitting. `moxi.config.ConfigError` otherwise when the settings can't be read."""
+    below 0 or of the wrong type, which a gate that is off (`memory_gate.reserve_mib` 0)
+    never reads, leaves that gate admitting. `moxi.config.ConfigError` otherwise when the
+    settings can't be read."""
     from moxi import memgate
     from moxi.config import ConfigError
 
@@ -186,8 +188,7 @@ def admit(need: int | None, *, env: Mapping[str, str] | None = None):
     except ConfigError as exc:
         if not (_other_cap_figure(exc) or _other_gate_figure(exc)):
             raise
-        reserve = _core_settings(env)["memory_gate.reserve_mib"]
-        if isinstance(reserve, bool) or not isinstance(reserve, int) or reserve != 0:
+        if _core_value("memory_gate.reserve_mib", exc, env) != 0:
             raise
     return memgate.Admission(admitted=True, reason="off",
                              words="memory gate off (memory_gate.reserve_mib 0)")
@@ -199,17 +200,48 @@ def _other_cap_figure(exc) -> bool:
     return key.startswith("memory_cap.") and key != "memory_cap.required"
 
 
+def _gate_figure(exc) -> bool:
+    """Whether `exc` refuses a `memory_gate.*` figure."""
+    return (getattr(exc, "key", None) or "").startswith("memory_gate.")
+
+
 def _other_gate_figure(exc) -> bool:
     """Whether `exc` refuses a `memory_gate.*` figure other than `memory_gate.reserve_mib`."""
     key = getattr(exc, "key", None) or ""
     return key.startswith("memory_gate.") and key != "memory_gate.reserve_mib"
 
 
-def _core_settings(env: Mapping[str, str] | None):
-    """The core's settings as its file gives them, its figures not checked."""
-    from moxi.config import Schema, load
+def _core_value(name: str, exc: Exception, env: Mapping[str, str] | None):
+    """Core setting `name` (a bool or an int with no environment override) as the core's
+    file gives it, or its default when the file leaves it out. Only `name` is read from
+    the file's TOML, so no other figure there, whatever its type or value, can refuse it.
+    `exc` again when the file can't be read; `moxi.config.ConfigError` naming `name` when
+    it is not of its type."""
+    import tomllib
 
-    return load("moxi", Schema.from_resource("moxi", "settings.toml"), env=env)
+    from moxi import paths
+    from moxi.config import ConfigError, Schema
+
+    key = Schema.from_resource("moxi", "settings.toml").keys[name]
+    path = paths.core().config_file(env)
+    try:
+        with open(path, "rb") as fh:
+            data = tomllib.load(fh)
+    except FileNotFoundError:
+        data = {}
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        raise exc from None
+    group, leaf = name.split(".")
+    table = data.get(group, {})
+    if not isinstance(table, dict):
+        raise exc
+    value = table.get(leaf, key.default)
+    if key.type == "bool":
+        if not isinstance(value, bool):
+            raise ConfigError(path, name, f"is {value!r}, not a bool", "set it to a bool")
+    elif isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigError(path, name, f"is {value!r}, not an int", "set it to an int")
+    return value
 
 
 def described(made) -> dict[str, object]:

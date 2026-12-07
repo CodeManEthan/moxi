@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from moxi import config, memgate, proc
+from moxi import config, memgate, paths, proc
 
 from moxi_launcher import jobcap, queue, queue_store, store, targets, tick, waiter
 
@@ -143,6 +143,57 @@ def test_a_bad_reserve_figure_is_still_refused():
     with pytest.raises(config.ConfigError) as refused:
         jobcap.admit(0)
     assert refused.value.key == "memory_gate.reserve_mib"
+
+
+def hand_written(*lines: str) -> None:
+    """The core's config file written by hand, as `moxi config set` refuses to write it."""
+    path = paths.core().config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+
+
+WRONG_TYPES = ['memory_gate.job_need_mib = "abc"', "memory_gate.job_need_mib = true",
+               "memory_gate.job_need_mib = 1.5", 'memory_gate.psi_some_avg60_max = "x"',
+               'memory_cap.static_max_mib = "x"']
+
+
+@pytest.mark.parametrize("line", WRONG_TYPES)
+def test_an_off_gate_admits_and_launches_plan_past_a_figure_of_the_wrong_type(line):
+    hand_written(line)
+    assert jobcap.admit(512).reason == "off"
+    assert jobcap.admit(None).reason == "off"
+    assert jobcap.plan(jobcap.SESSION, "r1", settings=OFF) is None
+    assert jobcap.required_cap() is False
+
+
+@pytest.mark.parametrize("line", WRONG_TYPES)
+def test_a_figure_of_the_wrong_type_leaves_required_and_an_on_gate_read(line):
+    hand_written(line, "memory_cap.required = true", "memory_gate.reserve_mib = 100")
+    assert jobcap.required_cap() is True
+    with pytest.raises(config.ConfigError) as refused:
+        jobcap.admit(0)
+    assert refused.value.key == line.split(" ")[0]
+
+
+@pytest.mark.parametrize(("lines", "key"), [
+    (['memory_cap.static_max_mib = "x"', 'memory_gate.reserve_mib = "y"'],
+     "memory_gate.reserve_mib"),
+    (['memory_gate.job_need_mib = "x"', "memory_gate.reserve_mib = 1.5"],
+     "memory_gate.reserve_mib"),
+])
+def test_a_reserve_figure_of_the_wrong_type_is_still_refused(lines, key):
+    hand_written(*lines)
+    assert jobcap.plan(jobcap.SESSION, "r1", settings=OFF) is None
+    with pytest.raises(config.ConfigError) as refused:
+        jobcap.admit(0)
+    assert refused.value.key == key
+
+
+def test_a_required_of_the_wrong_type_is_still_refused():
+    hand_written('memory_cap.static_max_mib = "x"', 'memory_cap.required = "yes"')
+    with pytest.raises(config.ConfigError) as refused:
+        jobcap.required_cap()
+    assert refused.value.key == "memory_cap.required"
 
 
 # -- the waiter --------------------------------------------------------------------------
@@ -521,6 +572,15 @@ def test_an_off_gate_admits_a_launch_whatever_figure_it_never_reads_is_bad(tmp_p
     add_command(tmp_path, "c1")
     done = tick.tick(room_api=None, teller=None)
     assert not any("memory gate" in line for line in done.lines), done.lines
+    assert job("c1").state in ("launching", "running", "done")
+
+
+@pytest.mark.parametrize("line", WRONG_TYPES)
+def test_an_off_gate_launches_past_a_figure_of_the_wrong_type(tmp_path, queue_on, line):
+    hand_written(line)
+    add_command(tmp_path, "c1")
+    done = tick.tick(room_api=None, teller=None)
+    assert not any("memory gate" in said for said in done.lines), done.lines
     assert job("c1").state in ("launching", "running", "done")
 
 
