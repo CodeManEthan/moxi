@@ -366,6 +366,24 @@ def test_internal_env_and_its_prefixes_cover_reads(repo):
     assert repo.findings() == []
 
 
+def test_a_constant_imported_from_another_module_of_the_repo_is_read(repo):
+    repo.src("names.py", 'KEY = "MOXI_ALPHA_MODE"\nTABLE = ("MOXI_ALPHA_MODE",)\n')
+    repo.src("core.py", """\
+        import os
+        from .names import KEY
+        from moxi_alpha.names import KEY as OTHER
+        from .names import TABLE
+        def f():
+            os.environ.get(KEY)
+            os.environ.get(OTHER)
+            os.environ.get(TABLE[0])
+        """)
+    found = repo.findings("5")
+    assert [f.split(":")[1] for f in found] == ["6", "7", "8"]
+    assert "reads MOXI_ALPHA_MODE" in found[0] and "reads MOXI_ALPHA_MODE" in found[1]
+    assert "neither a literal nor a module-level string constant" in found[2]
+
+
 def test_a_computed_key_is_refused_and_a_constant_is_read(repo):
     repo.src("core.py", """\
         import os as o

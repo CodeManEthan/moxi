@@ -1078,8 +1078,8 @@ def _remove_tree(path: Path, *, stayed: list[tuple[Path, OSError]] | None = None
             function(name)
         except FileNotFoundError:
             pass
-        except OSError as again:
-            note(name, again)
+        except OSError as retry_exc:
+            note(name, retry_exc)
 
     shutil.rmtree(path, onexc=retry)
 

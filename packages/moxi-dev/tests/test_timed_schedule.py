@@ -1090,7 +1090,7 @@ def test_unschedule_removes_every_kind_of_leftover(
     assert no_force(git_log)
 
 
-def test_a_read_only_directory_does_not_stop_a_removal(clone, synced, env, tmp_path):
+def test_a_read_only_tree_dir_does_not_stop_a_removal(clone, synced, env, tmp_path):
     source = make_leftover("listed", clone, synced, env)
     held = run_dir(source, env) / "tree" / "held"
     held.mkdir()

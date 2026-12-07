@@ -532,6 +532,25 @@ def _string_constants(tree: ast.Module) -> dict[str, str]:
     return found
 
 
+def _imported_constants(source: _Source, by_module: Mapping[str, _Source]) -> dict[str, str]:
+    """The names `source` imports at its top from another module of the repo that binds
+    them to a module-level string constant there, with their values."""
+    found: dict[str, str] = {}
+    for node in source.tree.body:
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        imp = _Import(node.lineno, node.module or "", tuple(a.name for a in node.names),
+                      node.level, at_import=True)
+        other = by_module.get(source.absolute(imp) or "")
+        if other is None:
+            continue
+        consts = _string_constants(other.tree)
+        for alias in node.names:
+            if alias.name in consts:
+                found[alias.asname or alias.name] = consts[alias.name]
+    return found
+
+
 def _harness_table_names(tree: ast.Module) -> set[str]:
     """Names bound to `moxi.harnesses` in one source file."""
     found = set()
@@ -1010,13 +1029,16 @@ class _Repo:
         prefixes = tuple(k for k in internal if k.endswith("_"))
         if self.dev:
             prefixes += (TEST_PREFIX_ENV,)
+        by_module = {source.module: source for source in self.sources.values()
+                     if source.module}
         for source in self.sources.values():
             if not source.in_src:
                 continue
             if self.core and source.module in CORE_ENV_READERS:
                 continue
             names_ = _OsNames(source.tree)
-            consts = _string_constants(source.tree)
+            consts = {**_imported_constants(source, by_module),
+                      **_string_constants(source.tree)}
             inputs = _run_inputs(source.tree, consts)
             for line, key in names_.env_reads():
                 literal, prefix = _key_text(key, consts)
