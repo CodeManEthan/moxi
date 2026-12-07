@@ -1004,6 +1004,7 @@ PROJECT_CHECK_KEYS = (
     "precheck_timeout_s",
     "scoped",
     "settings",
+    "skip_passed",
     "timeout_s",
 )
 #: The keys of a project's check table that turn the pre-check and its gate on, which
@@ -1015,8 +1016,9 @@ def _check_project_check(file, where, value) -> None:
     """The project's own check: a check (`_check_check`) that may also name `scoped`, a
     scoped check's `pick`, and the pre-check's command lines, `precheck`, `precheck_run`
     and `settings`, which come together, with `precheck_from`, the commit of the repo
-    the pre-check applies from, and `precheck_timeout_s`, the limit on the gate's and
-    the settings command, which need them."""
+    the pre-check applies from, `precheck_timeout_s`, the limit on the gate's and
+    the settings command, and `skip_passed`, a bool that hands a check the build's line
+    passes, which need them."""
     _check_check(file, where, value, keys=PROJECT_CHECK_KEYS)
     if "pick" in value:
         _check_reach(file, f"{where}.pick", value["pick"], name="pick",
@@ -1040,6 +1042,17 @@ def _check_project_check(file, where, value) -> None:
         if not named:
             raise ConfigError(file, f"{where}.precheck_timeout_s",
                               "sets a limit for a pre-check the table doesn't run",
+                              "name precheck, precheck_run and settings too, or remove "
+                              "it")
+    if "skip_passed" in value:
+        if not isinstance(value["skip_passed"], bool):
+            raise ConfigError(file, f"{where}.skip_passed",
+                              f"is {flows.kind_of(value['skip_passed'])}, not true or false",
+                              "write skip_passed = true, or remove it")
+        if not named:
+            raise ConfigError(file, f"{where}.skip_passed",
+                              "hands on passes recorded under the settings fingerprint, "
+                              "which the table doesn't read",
                               "name precheck, precheck_run and settings too, or remove "
                               "it")
     if "precheck_from" in value:

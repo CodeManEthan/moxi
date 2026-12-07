@@ -113,6 +113,15 @@
   one stage's check past it. With no `precheck` key nothing changes.
 - No command rounds runs inherits `MOXI_ROUNDS_PASSED`: `gitreads.git_env`, the
   environment of every command rounds runs, drops it beside every `GIT_` variable.
+- `check.skip_passed = true` (it needs `precheck`, `precheck_run` and `settings`)
+  hands a build's line passes on: each run of the repo's check here records the
+  settings it read and their fingerprint, and the gate's command, the part's command
+  and the check run here get, in `MOXI_ROUNDS_PASSED`, the build's passing checks run
+  here under the same fingerprint, newest first, the tip's own included, joined with
+  `,`, each `<commit>:<merge-base>:clean` or `:hand`: `clean` when every merge since
+  is a merge of the target a trial merge remakes with the same tree. The run's record
+  keeps the list (`passed`). A run on a lane gets none. Off by default; with it off
+  nothing changes.
 - `moxi rounds precheck ROUND B<n> [--part ID | --wait]` runs one part of a build's
   pre-check through the command a project's check table names in `precheck_run`,
   and records its result in the round's log as `precheck.ran` (or a detached part

@@ -208,14 +208,20 @@ TYPES = _types(
     # written where git gave it. Where the repo names the pre-check's gate, a run of
     # its check says how the gate let it run (`precheck`): the gate's argv, the tip, the
     # settings fingerprint and how many parts were handed; or that the gate doesn't
-    # apply to the build, or that the operator's skip stands.
+    # apply to the build, or that the operator's skip stands. Where the repo's check
+    # turns `skip_passed` on, a run here names the settings it read (`settings`, None
+    # when they couldn't be read), their `fingerprint`, and the build's line passes it
+    # was handed (`passed`).
     EventType("check.ran",
               ("stage", "step", "commit", "merge_base", "argv", "exit_code", "duration_s",
                "output", "pick", "pick_folder", "pushed", "candidate", "batch",
                "check_lock", "available_mib",
                "need_mib", "estimate_mib", "reserved_mib", "lane", "lane_host",
                "lane_check_lock",
-               "first_commit_at", "precheck")),
+               "first_commit_at", "precheck",
+               "fingerprint",
+               "passed",
+               "settings")),
     # CI was read for a build: the commit, its merge-base with the target, the argvs
     # that ran, each workflow by path with the id it read as, its reading and its
     # run's url, and for one read by its jobs each job's reading and url (with the
