@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The prompt piece's import lists with more than one name (`web/src/prompt.ts`) hold one
+  name per line in sorted order, between `keep-sorted` marks, with the import statements
+  in the order they were; `tests/test_keep_sorted.py` checks them. The built `prompt.js`
+  is the same byte for byte.
 - The scope-leave guard, `launcher.scope-leave`: a turns guard on Claude Code's `Bash`
   and `PowerShell` and Codex's `Bash` that refuses an agent's `systemd-run --user`
   outside a `moxi-*.slice`, `systemctl --user start` of a unit not Moxi's, and `ssh` to
