@@ -127,8 +127,8 @@ def test_turns_declares_each_host_with_its_main():
         assert scripts.get(name) == target, name
 
 
-def test_the_installed_environment_holds_the_claude_host():
-    """The environment these tests run in was installed from the declaration, so the
+def test_this_install_holds_the_claude_host():
+    """The install these tests run in was made from the declaration, so the
     host comms execs is there to find."""
     found = {e.name: e.value for e in entry_points(group="console_scripts")}
     assert found.get(claude_host.PROG) == HOSTS[claude_host.PROG]
