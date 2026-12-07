@@ -19,8 +19,8 @@ The runner, `python -P -m moxi_ui.loopback.serve <module> [--tcp] [--idle-s SECO
    `ready <server_id>` and a LF (on Windows too) on stdout, and from then on sends stdout
    to stderr.
 4. It serves `guard(prove(app(...)))` until it decides to stop: when the counted work
-   has been idle for the page's `idle_s` (or `--idle-s`), when stdin, its lifeline, closes,
-   or on SIGTERM, SIGINT or SIGBREAK.
+   has been idle for the page's `idle_s` (or `--idle-s`), counted from when uvicorn has
+   started serving, when stdin, its lifeline, closes, or on SIGTERM, SIGINT or SIGBREAK.
 
 The stop is bounded and nothing a client sends stretches it. From the decision, a proof
 is answered 503 and the listener is closed. The only request still taken is the next one
@@ -613,8 +613,14 @@ def _protocol_class(stop: _Stop) -> type:
 
 
 async def _idle(activity: Any, idle_s: float, stop: _Stop) -> None:
-    """Decide to stop once the counted work has been idle for `idle_s` seconds."""
+    """Decide to stop once the counted work has been idle for `idle_s` seconds, counted
+    from when uvicorn has started serving (`stop.server.started`): the server's own start,
+    importing uvicorn and opening its listener, is no idle time, since a request sent
+    meanwhile waits unread on the socket."""
     look = min(_IDLE_LOOK, idle_s / 10)
+    while not stop.decided() and not getattr(stop.server, "started", False):
+        await asyncio.sleep(look)
+    activity.restart()
     while not stop.decided():
         quiet = activity.quiet()
         if quiet is not None and quiet >= idle_s:
@@ -795,7 +801,6 @@ def _start(args: Any, stop: _Stop, log: logging.Logger) -> int:
         should_exit = asyncio.Event()
         stop.activity = inner.activity
         stop.attach(loop, should_exit)
-        inner.activity.restart()
         idle = loop.create_task(_idle(inner.activity, idle_s, stop))
         code = codes.OK
         try:

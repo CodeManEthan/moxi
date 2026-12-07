@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A page server's idle time now counts from when uvicorn has started serving, not from
+  before it imports uvicorn. A start that took longer than the page's `idle_s`, as one
+  that compiles uvicorn on a loaded machine can with a short test `--idle-s`, stopped
+  the server as idle before it read the request that started it.
 - The loopback server fills `platform` before uvicorn starts through the core's
   `moxi.paths.uname`, the same WMI-free read, in place of its own copy of it.
 - For module authors: `moxi_ui.testing`'s phone bridge ends a connection on `cut` and
