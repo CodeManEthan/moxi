@@ -57,6 +57,9 @@ CLI_TIMEOUT_S = 5.0
 PING_TIMEOUT_S = 2.0
 #: Per-call timeout for a watcher home move so up to three tries fit within five seconds.
 MOVE_CALL_TIMEOUT_S = 1.5
+#: Seconds a launch placed in a slot (its token written, no child, no outcome, no end)
+#: reads occupied, so no second launch takes the slot while the first is placed.
+LAUNCH_IN_FLIGHT_S = 60.0
 #: Core IPC endpoint name for the server wrapper's watcher.
 WATCHER_ENDPOINT = "server"
 #: Console script for the Windows run and job worker.
@@ -415,7 +418,9 @@ def cli(*args: str, timeout_s: float = CLI_TIMEOUT_S,
     """Run one `wezterm cli` call through the single CLI rule.
 
     Every WezTerm CLI call in slots (adapter, watcher, slot creation, job worker tab
-    removal, setup feature probe, doctor) goes through this function.
+    removal, setup feature probe, doctor) goes through this function. With `check`
+    False it never raises for the call itself: a call that gets no answer within
+    `timeout_s` or cannot be run returns a result with code -1 and the reason in `err`.
     """
     exe = settings.wezterm_path() if wezterm_exe is None else wezterm_exe
     sock = reserved_socket() if socket_path is None else socket_path
@@ -425,11 +430,17 @@ def cli(*args: str, timeout_s: float = CLI_TIMEOUT_S,
     try:
         done = _run(argv, timeout_s, env, stdin_data=stdin_data)
     except subprocess.TimeoutExpired:
-        raise TryAgain(f"wezterm cli {args[0] if args else ''} got no answer on {sock} "
-                       f"within {timeout_s:g} s") from None
+        words = (f"wezterm cli {args[0] if args else ''} got no answer on {sock} "
+                 f"within {timeout_s:g} s")
+        if not check:
+            return CliResult(tuple(args), -1, "", words)
+        raise TryAgain(words) from None
     except OSError as exc:
-        raise TmuxError(f"wezterm could not be run ({exe}: {exc}); run "
-                        f"`{settings.REINSTALL}` to look it up again") from None
+        words = (f"wezterm could not be run ({exe}: {exc}); run "
+                 f"`{settings.REINSTALL}` to look it up again")
+        if not check:
+            return CliResult(tuple(args), -1, "", words)
+        raise TmuxError(words) from None
     result = CliResult(tuple(args), done.returncode, _text(done.stdout), _text(done.stderr))
     if not check or result.ok:
         return result
@@ -711,7 +722,11 @@ def reconcile(reg: Registry, wez_panes: Sequence[WezPane],
             worker_live = alive_fn(be.worker_proc)
             child_live = (last.ended is None and worker_live
                           and alive_fn(be.child_proc))
-            state = OCCUPIED if child_live else ENDED
+            # A launch still being placed (no child, no outcome, no end) holds the slot.
+            in_flight = (last.ended is None and be.child_proc is None
+                         and be.exec_outcome is None
+                         and now - last.at < LAUNCH_IN_FLIGHT_S)
+            state = OCCUPIED if child_live or in_flight else ENDED
 
         dead_status = (last.ended.status
                        if (state == ENDED and last is not None and last.ended is not None
@@ -1352,7 +1367,7 @@ class WezTermBackend:
 
 __all__ = ["DOMAIN", "HOME_TITLE", "WORKSPACE_PREFIX", "JOBS_WORKSPACE", "FLOOR",
            "FLOOR_TEXT", "CONPTY_MIN_BUILD", "REQUIRED_SUBCOMMANDS", "CLI_TIMEOUT_S",
-           "PING_TIMEOUT_S", "MOVE_CALL_TIMEOUT_S", "WATCHER_ENDPOINT", "RUN_SCRIPT",
+           "PING_TIMEOUT_S", "MOVE_CALL_TIMEOUT_S", "LAUNCH_IN_FLIGHT_S", "WATCHER_ENDPOINT", "RUN_SCRIPT",
            "INSTALL_INSTRUCTIONS", "SocketTooLong", "CliResult", "Version", "WezPane",
            "WezClient", "workspace_name", "workspace_number", "reserved_socket",
            "server_config_lua", "gui_config_lua", "find_user_config", "ensure_configs",

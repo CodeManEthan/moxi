@@ -743,12 +743,299 @@ def test_start_run_batch_argv_rolls_back_and_timeout_is_unconfirmed(fence, tmp_p
                           label="lbl", meta=None, hold=None, create=False, status_trusted=True)
     assert placed.exec == UNCONFIRMED
     assert placed.pane_id == "20"
+    # The unanswered launch is closed, untrusted, so the worker never starts it later.
+    closed = registry.read().rows[1]
+    assert closed.last is not None and closed.last.ended is not None
+    assert closed.last.status_trusted is False
+    assert closed.backend is not None and closed.backend.exec_outcome == UNCONFIRMED
 
     # wait_ended reads trusted dead_status from the registry.
     reg_now = registry.read()
-    tok = reg_now.rows[1].last.run
-    assert tok is not None
+    tok = "tok-trusted"
+    reg_now.rows[1].last = Last(at=time.time(), label="lbl", run=tok, server=sid)
+    registry.write(reg_now)
     runs.write_ended(1, tok, 0, None, time.time())
     ended = worker.wait_ended(1, pane_id="20", timeout_s=1.0)
     assert ended.ended is True and ended.dead_status == 0 and ended.gone is False
 
+
+
+# -- placing a launch: one slot, one launch ----------------------------------------------
+
+def _one_slot_world(monkeypatch, sid: str, *, worker_proc: ProcRef | None,
+                    calls: list[tuple[str, ...]] | None = None) -> wezterm.WezTermBackend:
+    """Slot 1 with a home tab (pane 10) and a run tab (pane 20) on server `sid`."""
+    monkeypatch.setattr(support, "system", lambda *a: support.WINDOWS)
+    monkeypatch.setattr(wezterm, "live_server", lambda timeout_s=2.0: ServerNow(1, 100.0, sid))
+    monkeypatch.setattr(watcher, "ensure", lambda wait_s=5.0: 1)
+    panes_json = json.dumps([
+        {"window_id": 1, "tab_id": 1, "pane_id": 10, "workspace": "moxi-slot-1",
+         "tab_title": wezterm.HOME_TITLE, "title": "cmd.exe", "size": {"cols": 80, "rows": 24}},
+        {"window_id": 1, "tab_id": 2, "pane_id": 20, "workspace": "moxi-slot-1",
+         "tab_title": "", "title": "moxi-slots-run", "size": {"cols": 80, "rows": 24}},
+    ])
+
+    def fake_cli(*args, timeout_s=5.0, check=True, **kw):
+        if calls is not None:
+            calls.append(tuple(args))
+        if args[0] == "list":
+            return wezterm.CliResult(args, 0, panes_json, "")
+        if args[0] == "list-clients":
+            return wezterm.CliResult(args, 0, "[]", "")
+        return wezterm.CliResult(args, 0, "", "")
+
+    monkeypatch.setattr(wezterm, "cli", fake_cli)
+    registry.write(Registry(rows={
+        1: SlotRow(
+            created=10.0,
+            backend=BackendRow(kind="wezterm", server=sid, window_id="1",
+                               home_tab_id="1", home_pane_id="10",
+                               run_tab_id="2", run_pane_id="20",
+                               worker_endpoint="ep-live", worker_proc=worker_proc),
+        ),
+    }))
+    return wezterm.WezTermBackend()
+
+
+def _live_ref() -> ProcRef:
+    ident = proc.identity(os.getpid())
+    assert ident is not None
+    return ProcRef(ident.pid, ident.started)
+
+
+def test_concurrent_starts_never_place_two_launches_in_one_slot(fence, tmp_path, monkeypatch):
+    sid = "b1:960@100000"
+    be = _one_slot_world(monkeypatch, sid, worker_proc=_live_ref())
+    monkeypatch.setattr(worker, "_worker_ping",
+                        lambda ep, timeout_s=1.0: {"ok": True, "busy": False})
+    in_launch = threading.Event()
+    release = threading.Event()
+    launches: list[str] = []
+
+    def slow_launch(ep, m, p, timeout_s=5.0):
+        launches.append(p["token"])
+        in_launch.set()
+        assert release.wait(5.0)
+        return {"status": "started", "pid": os.getpid(), "started": _live_ref().started,
+                "line": "exec"}
+
+    monkeypatch.setattr(worker, "_worker_call", slow_launch)
+    results: list[object] = []
+
+    def first():
+        try:
+            results.append(be.start_run(None, ["prog.exe"], env={"PATH": ""},
+                                        cwd=str(tmp_path), label="one", meta=None,
+                                        hold=None, create=False, status_trusted=True))
+        except BaseException as exc:  # noqa: BLE001 -- handed to the test thread
+            results.append(exc)
+
+    thread = threading.Thread(target=first, daemon=True)
+    thread.start()
+    try:
+        assert in_launch.wait(5.0)
+        # While the first launch is being placed, the slot reads occupied.
+        assert be.snapshot(registry.read()).find(1).state == "occupied"
+        with pytest.raises(Refused) as raised:
+            be.start_run(None, ["prog.exe"], env={"PATH": ""}, cwd=str(tmp_path),
+                         label="two", meta=None, hold=None, create=False,
+                         status_trusted=True)
+        assert raised.value.reason == "no-free-slot"
+        with pytest.raises(Refused) as named:
+            be.start_run(1, ["prog.exe"], env={"PATH": ""}, cwd=str(tmp_path),
+                         label="three", meta=None, hold=None, create=False,
+                         status_trusted=True)
+        assert named.value.reason == "occupied"
+    finally:
+        release.set()
+        thread.join(5.0)
+    assert len(launches) == 1
+    assert results and getattr(results[0], "exec", None) == STARTED
+    assert registry.read().rows[1].last.run == launches[0]
+
+
+def test_reconcile_reads_a_launch_being_placed_as_occupied_until_its_bound():
+    sid = "b1:961@100000"
+    panes = wezterm.parse_panes(json.dumps([
+        {"window_id": 1, "tab_id": 1, "pane_id": 10, "workspace": "moxi-slot-1",
+         "tab_title": wezterm.HOME_TITLE, "title": "cmd.exe", "size": {"cols": 80, "rows": 24}},
+    ]))
+
+    def listing(at: float, **be_fields) -> str:
+        reg = Registry(rows={1: SlotRow(
+            created=1.0,
+            last=Last(at=at, label="x", run="tok", server=sid),
+            backend=BackendRow(kind="wezterm", server=sid, home_pane_id="10",
+                               run_pane_id="20", worker_proc=ProcRef(5, 1.0), **be_fields),
+        )})
+        return wezterm.reconcile(reg, panes, [], ServerNow(1, 1.0, sid), now=1000.0,
+                                 shell="cmd.exe", alive_fn=lambda ref: ref is not None).find(1).state
+
+    assert listing(990.0) == "occupied"
+    assert listing(1000.0 - wezterm.LAUNCH_IN_FLIGHT_S - 1) == "ended"
+    assert listing(990.0, exec_outcome=FAILED) == "ended"
+
+
+def test_worker_starts_no_child_for_a_withdrawn_launch_and_records_its_child(fence, tmp_path):
+    places.runtime_dir(create=True)
+    sid = "b1:962@100000"
+    spawned: list[list[str]] = []
+
+    def fake_spawn(argv, cwd, env):
+        spawned.append(list(argv))
+        return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.3)"])
+
+    rw = worker.RunWorker(endpoint="run-1-commit", server_id=sid, slot=1, pane_id="20",
+                          pane_env={}, watcher_call_fn=lambda m, p: {"ok": True},
+                          spawn_fn=fake_spawn)
+
+    def row(ended: RunEnd | None) -> Registry:
+        return Registry(rows={1: SlotRow(
+            created=1.0, last=Last(at=1.0, label="x", run="tok", server=sid, ended=ended),
+            backend=BackendRow(kind="wezterm", server=sid, run_pane_id="20",
+                               worker_token="tok"),
+        )})
+
+    payload = {"slot": 1, "server": sid, "token": "tok", "argv": [sys.executable],
+               "env": {"PATH": os.environ.get("PATH", "")}, "cwd": str(tmp_path)}
+    registry.write(row(RunEnd(2.0, None, None)))
+    ans = rw._handle_launch_sync(dict(payload))
+    assert ans["status"] == "failed" and "withdrawn" in ans["line"]
+    assert spawned == []
+
+    registry.write(row(None))
+    ans = rw._handle_launch_sync(dict(payload))
+    assert ans["status"] == "started"
+    be_after = registry.read().rows[1].backend
+    assert be_after is not None and be_after.child_proc is not None
+    assert be_after.child_proc.pid == ans["pid"] and be_after.exec_outcome == STARTED
+    for thread in rw._wait_threads:
+        thread.join(5.0)
+
+
+def test_unanswered_launch_whose_child_the_worker_recorded_reads_started(
+        fence, tmp_path, monkeypatch):
+    sid = "b1:963@100000"
+    be = _one_slot_world(monkeypatch, sid, worker_proc=_live_ref())
+    monkeypatch.setattr(worker, "_worker_ping",
+                        lambda ep, timeout_s=1.0: {"ok": True, "busy": False})
+    child = _live_ref()
+
+    def recorded_then_lost(ep, m, p, timeout_s=5.0):
+        # The worker recorded its child, then its answer was lost.
+        reg = registry.read()
+        reg.rows[1].backend.child_proc = child
+        reg.rows[1].backend.exec_outcome = STARTED
+        reg.rows[1].backend.exec_line = "exec"
+        registry.write(reg)
+        raise ipc.Timeout("no answer")
+
+    monkeypatch.setattr(worker, "_worker_call", recorded_then_lost)
+    placed = be.start_run(1, ["prog.exe"], env={"PATH": ""}, cwd=str(tmp_path), label="l",
+                          meta=None, hold=None, create=False, status_trusted=True)
+    assert placed.exec == STARTED
+    assert be.snapshot(registry.read()).find(1).state == "occupied"
+
+    # A lost answer of any other kind (the connection refused or broken) is unconfirmed.
+    def broken(ep, m, p, timeout_s=5.0):
+        raise ipc.IpcError("the connection broke")
+
+    registry.write(Registry(rows={1: SlotRow(
+        created=10.0,
+        backend=BackendRow(kind="wezterm", server=sid, home_pane_id="10", run_tab_id="2",
+                           run_pane_id="20", worker_endpoint="ep-live",
+                           worker_proc=_live_ref()),
+    )}))
+    monkeypatch.setattr(worker, "_worker_call", broken)
+    placed = be.start_run(1, ["prog.exe"], env={"PATH": ""}, cwd=str(tmp_path), label="l",
+                          meta=None, hold=None, create=False, status_trusted=True)
+    assert placed.exec == UNCONFIRMED
+    assert be.snapshot(registry.read()).find(1).state == "ended"
+
+
+def test_respawn_never_ends_a_worker_that_still_runs_a_child(fence, tmp_path, monkeypatch):
+    sid = "b1:964@100000"
+    calls: list[tuple[str, ...]] = []
+    be = _one_slot_world(monkeypatch, sid, worker_proc=_live_ref(), calls=calls)
+    reg = registry.read()
+    reg.rows[1].last = Last(at=1.0, label="old", run="tok-old", server=sid,
+                            ended=RunEnd(2.0, 0, None))
+    registry.write(reg)
+    monkeypatch.setattr(worker, "_worker_ping",
+                        lambda ep, timeout_s=1.0: {"ok": True, "busy": True})
+    monkeypatch.setattr(worker, "_worker_call", lambda *a, **k: pytest.fail("no launch"))
+    with pytest.raises(Refused) as raised:
+        be.respawn_run(1, ["prog.exe"], env={"PATH": ""}, cwd=str(tmp_path), label="new",
+                       meta=None, hold=None, status_trusted=True)
+    assert raised.value.reason == "live-pane"
+    assert not any(c[0] in ("spawn", "kill-pane") for c in calls)
+    assert registry.read().rows[1].last.run == "tok-old"
+
+
+def test_a_stalled_cli_after_the_run_started_keeps_the_started_verdict(
+        fence, tmp_path, monkeypatch):
+    sid = "b1:965@100000"
+    be = _one_slot_world(monkeypatch, sid, worker_proc=_live_ref())
+    monkeypatch.setattr(worker, "_worker_ping",
+                        lambda ep, timeout_s=1.0: {"ok": True, "busy": False})
+    monkeypatch.setattr(worker, "_worker_call", lambda ep, m, p, timeout_s=5.0: {
+        "status": "started", "pid": os.getpid(), "started": _live_ref().started})
+    real_cli = wezterm.cli
+
+    def stalled(*args, **kw):
+        if args[0] in ("set-tab-title", "activate-pane", "kill-pane"):
+            raise TryAgain("wezterm cli got no answer")
+        return real_cli(*args, **kw)
+
+    monkeypatch.setattr(wezterm, "cli", stalled)
+    placed = be.start_run(1, ["prog.exe"], env={"PATH": ""}, cwd=str(tmp_path), label="l",
+                          meta=None, hold=None, create=False, status_trusted=True)
+    assert placed.exec == STARTED and placed.pane_id == "20"
+
+
+def test_cli_without_check_returns_a_timeout_instead_of_raising(fence, monkeypatch):
+    def hang(argv, timeout_s, env, stdin_data=None):
+        raise subprocess.TimeoutExpired(argv, timeout_s)
+
+    monkeypatch.setattr(wezterm, "_run", hang)
+    result = wezterm.cli("activate-pane", "--pane-id", "1", check=False,
+                         wezterm_exe="wezterm.exe", server_conf="s.lua", socket_path="sock")
+    assert not result.ok and result.code == -1 and "no answer" in result.err
+    with pytest.raises(TryAgain):
+        wezterm.cli("activate-pane", "--pane-id", "1",
+                    wezterm_exe="wezterm.exe", server_conf="s.lua", socket_path="sock")
+
+
+def test_job_worker_answers_a_refused_or_quick_launch_before_it_stops(fence, tmp_path):
+    places.runtime_dir(create=True)
+    sid = "b1:966@100000"
+    batch = tmp_path / "bad.cmd"
+    batch.write_text("#!/bin/sh\n", encoding="utf-8")
+    batch.chmod(0o755)
+    for round_no in range(5):
+        for kind in ("refused", "quick"):
+            endpoint = f"job-stop-{kind}-{round_no}"
+            token = f"jtok-{kind}-{round_no}"
+            jw = worker.RunWorker(endpoint=endpoint, server_id=sid, job_name="j",
+                                  pane_id="44", pane_env={}, kill_pane_fn=lambda pid: None)
+            with registry.locked():
+                registry.write(Registry(jobs={"j": JobRecord(
+                    kind="wezterm", server=sid, pane_id="44", worker_endpoint=endpoint,
+                    worker_token=token)}))
+            _t, stop_jw, errors = _start_async_thread(lambda ev, jw=jw: jw.serve(stop_event=ev))
+            try:
+                _wait_ipc(endpoint)
+                argv = ([str(batch), "a&b"] if kind == "refused"
+                        else [sys.executable, "-c", "pass"])
+                with ipc.connect(ipc.address(places.MODULE, endpoint), timeout_s=2.0) as client:
+                    ans = client.call("launch", {
+                        "job": "j", "server": sid, "token": token, "argv": argv,
+                        "env": {"PATH": str(tmp_path) + os.pathsep + os.environ.get("PATH", "")},
+                        "cwd": str(tmp_path),
+                    }, timeout_s=5.0)
+                assert ans["status"] == ("refused" if kind == "refused" else "started")
+            finally:
+                stop_jw()
+                for thread in jw._wait_threads:
+                    thread.join(5.0)
+            assert errors == []

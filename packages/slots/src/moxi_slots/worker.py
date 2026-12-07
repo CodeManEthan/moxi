@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import dataclasses
 import os
 import secrets
 import subprocess
@@ -20,14 +21,13 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
 
 from moxi import aio, exit as codes, ipc, log, paths, proc
 
 from . import answer, launch, places, registry, runs, settings, slots, trampoline, watcher, wezterm
 from .errors import Refused, RegistryError, TmuxError, TryAgain, UsageError
-from .model import (ENDED, FAILED, FREE, MISSING, STARTED, UNCONFIRMED, Ended, Job, Last,
-                    PaneUse, Placed, RunEnd)
+from .model import (ENDED, FAILED, FREE, MISSING, STARTED, UNCONFIRMED, Ended, Hold, Job,
+                    Last, PaneUse, Placed, RunEnd)
 from .registry import BackendRow, JobRecord, ProcRef, Row as SlotRow
 
 #: Windows batch file endings run through `cmd.exe`, equal to
@@ -169,6 +169,8 @@ class RunWorker:
         self._stop_event: asyncio.Event | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._wait_threads: list[threading.Thread] = []
+        self._launching = 0
+        self._stop_pending = False
 
     def is_job(self) -> bool:
         return self.job_name is not None
@@ -192,6 +194,12 @@ class RunWorker:
         return bool(ans and ans.get("ok"))
 
     def _signal_stop(self) -> None:
+        """Stop serving; while a launch is being answered, stop once its answer is
+        queued, so the caller always gets it."""
+        with self._lock:
+            if self._launching:
+                self._stop_pending = True
+                return
         if self._loop is not None and self._stop_event is not None:
             try:
                 self._loop.call_soon_threadsafe(self._stop_event.set)
@@ -284,6 +292,53 @@ class RunWorker:
                 pass
         self._signal_stop()
 
+    def _end_unstarted(self, token: str, reason: str) -> None:
+        """End run `token`, which started no child: the slot's end write and watcher
+        report, or a job's record removal and worker stop."""
+        if self.slot is not None:
+            self._record_slot_end(token, None)
+            self._watcher_call("report_end", {
+                "slot": self.slot, "token": token, "reason": reason,
+            })
+        else:
+            self._finish_job_record(token)
+            self._signal_stop()
+
+    def _commit_child(self, token: str, child_argv: list[str], cwd: str,
+                      child_env: dict[str, str]) -> tuple[subprocess.Popen, float] | None:
+        """Spawn the child and record it in the registry under one hold of the module
+        lock, only while `token` is still the open run of this worker's slot or job.
+
+        Returns `(child, started)`, or None when the caller has since withdrawn or
+        replaced the launch. A spawn error propagates with nothing recorded."""
+        with registry.locked():
+            reg = registry.read()
+            row = jrec = None
+            if self.slot is not None:
+                row = reg.rows.get(self.slot)
+                if (row is None or row.backend is None or row.last is None
+                        or row.last.run != token or row.last.ended is not None):
+                    return None
+            else:
+                assert self.job_name is not None
+                jrec = reg.jobs.get(self.job_name)
+                if jrec is None or jrec.worker_token != token:
+                    return None
+            child = self._spawn(child_argv, cwd, child_env)
+            with self._lock:
+                self._active_child = child
+            ident = proc.identity(child.pid)
+            started = ident.started if ident is not None else time.time()
+            ref = ProcRef(child.pid, started)
+            if row is not None and row.backend is not None:
+                row.backend.child_proc = ref
+                row.backend.exec_outcome = STARTED
+                row.backend.exec_line = "exec"
+            elif jrec is not None:
+                jrec.child_proc = ref
+            registry.write(reg)
+        return child, started
+
     def _handle_launch_sync(self, data: dict) -> dict[str, object]:
         token, argv, launch_env, cwd = self._verify_request(data)
         with self._lock:
@@ -306,37 +361,21 @@ class RunWorker:
             self._watcher_call("register_run", {"slot": self.slot, "token": token})
 
         if resolved is None:
-            line = f"failed: command not found: {argv[0]}"
-            if self.slot is not None:
-                self._record_slot_end(token, None)
-                self._watcher_call("report_end", {
-                    "slot": self.slot, "token": token, "reason": "lookup-failed",
-                })
-            else:
-                self._finish_job_record(token)
-                self._signal_stop()
-            return {"status": "failed", "line": line}
+            self._end_unstarted(token, "lookup-failed")
+            return {"status": "failed", "line": f"failed: command not found: {argv[0]}"}
 
         flush_console_input()
         child_env = trampoline.windows_child_env(launch_env, self.pane_env)
         try:
-            child = self._spawn([resolved, *argv[1:]], cwd, child_env)
-        except OSError as exc:
-            line = f"failed: {exc}"
-            if self.slot is not None:
-                self._record_slot_end(token, None)
-                self._watcher_call("report_end", {
-                    "slot": self.slot, "token": token, "reason": "spawn-failed",
-                })
-            else:
-                self._finish_job_record(token)
-                self._signal_stop()
-            return {"status": "failed", "line": line}
-
-        with self._lock:
-            self._active_child = child
-        ident = proc.identity(child.pid)
-        started = ident.started if ident is not None else time.time()
+            committed = self._commit_child(token, [resolved, *argv[1:]], cwd, child_env)
+        except Exception as exc:  # noqa: BLE001 -- any spawn failure ends the run as failed
+            self._end_unstarted(token, "spawn-failed")
+            return {"status": "failed", "line": f"failed: {exc}"}
+        if committed is None:
+            self._end_unstarted(token, "withdrawn")
+            return {"status": "failed",
+                    "line": "failed: the launch was withdrawn before it started"}
+        child, started = committed
 
         if self.slot is not None:
             self._watcher_call("register_child", {
@@ -368,7 +407,20 @@ class RunWorker:
                 "busy": self.child_running(),
             }
         if method == "launch":
-            return await asyncio.to_thread(self._handle_launch_sync, data)
+            with self._lock:
+                self._launching += 1
+            try:
+                return await asyncio.to_thread(self._handle_launch_sync, data)
+            finally:
+                with self._lock:
+                    self._launching -= 1
+                    stop_now = self._stop_pending and not self._launching
+                    if stop_now:
+                        self._stop_pending = False
+                # The answer is queued as this handler returns, before the server's
+                # stop wait wakes and closes it.
+                if stop_now and self._stop_event is not None:
+                    self._stop_event.set()
         if method == "stop":
             self._signal_stop()
             return {"ok": True}
@@ -429,7 +481,7 @@ def main(argv: list[str] | None = None) -> int:
 
 # -- backend runtime calls (start, respawn, wait, jobs, answers, pane_use) ---------------
 
-@dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True)
 class _SpawnedWorker:
     tab_id: str
     pane_id: str
@@ -482,69 +534,162 @@ def _find_home_pane(number: int, be: BackendRow | None) -> str:
     return found.pane_id
 
 
-def _worker_is_usable(be: BackendRow | None, server_id: str) -> bool:
+def _worker_is_usable(be: BackendRow | None, server_id: str, number: int,
+                      occupied: str) -> bool:
+    """Whether slot `number`'s recorded run worker takes the next launch; refuses with
+    `occupied` when it answers that a child of its own still runs."""
     if (be is None or be.server != server_id or not be.worker_endpoint
             or not be.run_pane_id or not _proc_alive(be.worker_proc)):
         return False
     pong = _worker_ping(be.worker_endpoint, timeout_s=1.0)
-    return bool(pong and pong.get("ok") and not pong.get("busy"))
+    if pong and pong.get("ok") and pong.get("busy"):
+        raise Refused(occupied, f"slot {number}'s run worker still runs a child; wait for "
+                                "it to end, or pick another slot")
+    return bool(pong and pong.get("ok"))
 
 
-def _place_wezterm(backend_obj: wezterm.WezTermBackend, number: int, *,
-                   argv: list[str], env: dict[str, str], cwd: str, label: str,
-                   meta: dict | None, hold: str | None, status_trusted: bool,
-                   made_new: bool, respawn_only: bool) -> Placed:
-    del backend_obj
-    srv = wezterm.live_server()
-    if srv is None or srv.server_id is None:
-        raise TryAgain("no slots WezTerm server answers; start `moxi-slots-server`")
-    server_id = srv.server_id
+def _cli_quiet(*args: str) -> None:
+    """A WezTerm CLI call whose failure or timeout changes no verdict."""
+    try:
+        wezterm.cli(*args, check=False)
+    except (TryAgain, TmuxError, settings.NotSetUp):
+        pass
 
-    # Check if we need a fresh run-worker tab before updating the row's launch token.
-    reg_pre = registry.read()
-    row_pre = reg_pre.rows[number]
-    be_pre = row_pre.backend
-    reuse = _worker_is_usable(be_pre, server_id)
-    old_run_pane: str | None = None
-    spawned_worker: _SpawnedWorker | None = None
-    if not reuse:
-        if be_pre is not None and be_pre.server == server_id and be_pre.run_pane_id:
-            old_run_pane = be_pre.run_pane_id
-        home_pane_id = _find_home_pane(number, be_pre)
-        spawned_worker = _spawn_slot_worker(number, home_pane_id, server_id)
 
-    token = runs.new_token()
+@dataclasses.dataclass(frozen=True)
+class _Claim:
+    """A launch's hold on slot `number`: its token, written under the module lock, and
+    the row as it was, to put back when the launch is refused or never placed."""
+
+    number: int
+    token: str
+    server_id: str
+    prev_last: Last | None
+    prev_hold: Hold | None
+    prev_backend: BackendRow
+
+
+def _claim_locked(reg: registry.Registry, number: int, server_id: str, *, label: str,
+                  meta: dict | None, hold: str | None, status_trusted: bool) -> _Claim:
+    """Write a new run token into slot `number`'s row in `reg` (the caller holds the
+    lock and writes `reg`). The slot then reads occupied until the launch is decided."""
+    row = reg.rows.get(number)
+    if row is None or row.backend is None or row.backend.server != server_id:
+        raise Refused("missing", f"slot {number} has no live workspace; `moxi slots create "
+                                 f"{number}` makes it again")
+    claim = _Claim(number, runs.new_token(), server_id, row.last, row.hold,
+                   dataclasses.replace(row.backend))
+    be = row.backend
+    be.worker_token = claim.token
+    be.child_proc = None
+    be.exec_outcome = None
+    be.exec_line = None
+    row.last = Last(time.time(), label, meta, run=claim.token, server=server_id,
+                    status_trusted=status_trusted)
+    if hold is not None and row.hold is not None and row.hold.holder == hold:
+        row.hold = None
+    return claim
+
+
+def _release_claim(claim: _Claim) -> None:
+    """Put slot `claim.number`'s row back as it was, while `claim` is still its run."""
     with registry.locked():
         reg = registry.read()
-        row = reg.rows.get(number)
-        if row is None or row.backend is None or row.backend.server != server_id:
-            raise Refused("missing", f"slot {number} has no live workspace")
-        prev_last = row.last
-        prev_hold = row.hold
-        if respawn_only and (row.last is None or row.last.server != server_id):
-            raise Refused("missing", f"slot {number} has no run pane to reuse; `start` places "
-                                     "a launch there")
-        be = row.backend
-        if spawned_worker is not None:
-            be.run_tab_id = spawned_worker.tab_id
-            be.run_pane_id = spawned_worker.pane_id
-            be.worker_endpoint = spawned_worker.endpoint
-            be.worker_proc = spawned_worker.worker_proc
-        assert be.worker_endpoint is not None and be.run_pane_id is not None
-        endpoint = be.worker_endpoint
-        run_pane_id = be.run_pane_id
-        run_tab_id = be.run_tab_id or run_pane_id
-        be.worker_token = token
-        be.child_proc = None
-        be.exec_outcome = None
-        be.exec_line = None
-        row.last = Last(time.time(), label, meta, run=token, server=server_id,
-                        status_trusted=status_trusted)
-        if hold is not None and row.hold is not None and row.hold.holder == hold:
-            row.hold = None
-        registry.write(reg)
+        row = reg.rows.get(claim.number)
+        if row is not None and row.last is not None and row.last.run == claim.token:
+            row.last = claim.prev_last
+            row.hold = claim.prev_hold
+            row.backend = claim.prev_backend
+            registry.write(reg)
 
-    # Send launch to the worker outside the module lock.
+
+def _settle_unanswered(claim: _Claim) -> tuple[str, str, ProcRef | None]:
+    """Decide a launch whose worker gave no answer: `(outcome, line, child)`.
+
+    Under the module lock the worker either recorded its child (started) or ended the
+    run (failed); otherwise the run is ended here, untrusted, and the worker, which
+    starts a child only while the run is open, never starts it (unconfirmed)."""
+    try:
+        with registry.locked():
+            reg = registry.read()
+            row = reg.rows.get(claim.number)
+            if (row is None or row.backend is None or row.last is None
+                    or row.last.run != claim.token):
+                return UNCONFIRMED, "unconfirmed", None
+            be = row.backend
+            if be.child_proc is not None:
+                return STARTED, be.exec_line or "exec", be.child_proc
+            if row.last.ended is None:
+                row.last = runs._with_ended(row.last, RunEnd(time.time(), None, None),
+                                            trust=False)
+                be.exec_outcome = UNCONFIRMED
+                be.exec_line = "unconfirmed"
+                registry.write(reg)
+                return UNCONFIRMED, "unconfirmed", None
+            be.exec_outcome = be.exec_outcome or FAILED
+            be.exec_line = be.exec_line or "failed"
+            registry.write(reg)
+            return FAILED, be.exec_line, None
+    except TryAgain:
+        return UNCONFIRMED, "unconfirmed", None
+
+
+def _record_outcome(claim: _Claim, outcome: str, line: str,
+                    child: ProcRef | None) -> None:
+    with registry.locked():
+        reg = registry.read()
+        row = reg.rows.get(claim.number)
+        if (row is not None and row.last is not None and row.last.run == claim.token
+                and row.backend is not None):
+            if child is not None:
+                row.backend.child_proc = child
+            row.backend.exec_outcome = outcome
+            row.backend.exec_line = line
+            registry.write(reg)
+
+
+def _place_wezterm(claim: _Claim, *, argv: list[str], env: dict[str, str], cwd: str,
+                   label: str, made_new: bool, occupied: str) -> Placed:
+    """Place `claim`'s launch: reuse the slot's idle run worker or open a fresh run tab,
+    send the launch, and record its verdict. The old run tab is removed only once the
+    new one holds the run; a refused or unplaced launch removes the new tab instead."""
+    number, token, server_id = claim.number, claim.token, claim.server_id
+    be_pre = claim.prev_backend
+    spawned: _SpawnedWorker | None = None
+    old_run_pane: str | None = None
+    try:
+        if _worker_is_usable(be_pre, server_id, number, occupied):
+            assert be_pre.worker_endpoint is not None and be_pre.run_pane_id is not None
+            endpoint = be_pre.worker_endpoint
+            run_pane_id = be_pre.run_pane_id
+            run_tab_id = be_pre.run_tab_id or run_pane_id
+        else:
+            if be_pre.server == server_id and be_pre.run_pane_id:
+                old_run_pane = be_pre.run_pane_id
+            home_pane_id = _find_home_pane(number, be_pre)
+            spawned = _spawn_slot_worker(number, home_pane_id, server_id)
+            with registry.locked():
+                reg = registry.read()
+                row = reg.rows.get(number)
+                if (row is None or row.backend is None or row.last is None
+                        or row.last.run != token):
+                    raise Refused("missing", f"slot {number} was removed while its launch "
+                                             "was placed")
+                be = row.backend
+                be.run_tab_id = spawned.tab_id
+                be.run_pane_id = spawned.pane_id
+                be.worker_endpoint = spawned.endpoint
+                be.worker_proc = spawned.worker_proc
+                registry.write(reg)
+            endpoint = spawned.endpoint
+            run_pane_id = spawned.pane_id
+            run_tab_id = spawned.tab_id
+    except BaseException:
+        if spawned is not None:
+            _cli_quiet("kill-pane", "--pane-id", spawned.pane_id)
+        _release_claim(claim)
+        raise
+
     try:
         ans = _worker_call(endpoint, "launch", {
             "slot": number,
@@ -555,58 +700,29 @@ def _place_wezterm(backend_obj: wezterm.WezTermBackend, number: int, *,
             "cwd": cwd,
             "label": label,
         }, timeout_s=LAUNCH_BOUND_S)
-    except ipc.Timeout:
-        return Placed(number, run_pane_id, run_tab_id, UNCONFIRMED, "unconfirmed",
-                      None, made_new=made_new)
-    except (ipc.IpcError, OSError, TmuxError) as exc:
-        return Placed(number, run_pane_id, run_tab_id, FAILED, f"failed: {exc}",
-                      None, made_new=made_new)
+    except (ipc.IpcError, OSError, TmuxError):
+        outcome, line, child = _settle_unanswered(claim)
+    else:
+        status = ans.get("status")
+        if status == "refused":
+            if spawned is not None:
+                _cli_quiet("kill-pane", "--pane-id", spawned.pane_id)
+            _release_claim(claim)
+            raise Refused(str(ans.get("reason") or "batch-argv"),
+                          str(ans.get("words") or "launch refused"))
+        if status == "started":
+            outcome, line = STARTED, str(ans.get("line") or "exec")
+            child = ProcRef(int(ans["pid"]), float(ans["started"]))
+        else:
+            outcome, line, child = FAILED, str(ans.get("line") or "failed"), None
+        _record_outcome(claim, outcome, line, child)
 
-    status = ans.get("status")
-    if status == "refused":
-        reason = str(ans.get("reason") or "batch-argv")
-        words = str(ans.get("words") or "launch refused")
-        with registry.locked():
-            reg = registry.read()
-            row = reg.rows.get(number)
-            if row is not None and row.last is not None and row.last.run == token:
-                row.last = prev_last
-                row.hold = prev_hold
-                if row.backend is not None:
-                    row.backend.worker_token = prev_last.run if prev_last else None
-                registry.write(reg)
-        raise Refused(reason, words)
-
-    if status == "started":
-        child_ref = ProcRef(int(ans["pid"]), float(ans["started"]))
-        with registry.locked():
-            reg = registry.read()
-            row = reg.rows.get(number)
-            if (row is not None and row.last is not None and row.last.run == token
-                    and row.backend is not None):
-                row.backend.child_proc = child_ref
-                row.backend.exec_outcome = STARTED
-                row.backend.exec_line = str(ans.get("line") or "exec")
-                registry.write(reg)
-        wezterm.cli("set-tab-title", "--pane-id", run_pane_id, label, check=False)
-        wezterm.cli("activate-pane", "--pane-id", run_pane_id, check=False)
-        if old_run_pane and old_run_pane != run_pane_id:
-            wezterm.cli("kill-pane", "--pane-id", old_run_pane, check=False)
-        return Placed(number, run_pane_id, run_tab_id, STARTED,
-                      str(ans.get("line") or "exec"), None, made_new=made_new)
-
-    line = str(ans.get("line") or "failed")
-    with registry.locked():
-        reg = registry.read()
-        row = reg.rows.get(number)
-        if (row is not None and row.last is not None and row.last.run == token
-                and row.backend is not None):
-            row.backend.exec_outcome = FAILED
-            row.backend.exec_line = line
-            registry.write(reg)
+    if outcome == STARTED:
+        _cli_quiet("set-tab-title", "--pane-id", run_pane_id, label)
+        _cli_quiet("activate-pane", "--pane-id", run_pane_id)
     if old_run_pane and old_run_pane != run_pane_id:
-        wezterm.cli("kill-pane", "--pane-id", old_run_pane, check=False)
-    return Placed(number, run_pane_id, run_tab_id, FAILED, line, None, made_new=made_new)
+        _cli_quiet("kill-pane", "--pane-id", old_run_pane)
+    return Placed(number, run_pane_id, run_tab_id, outcome, line, None, made_new=made_new)
 
 
 def start_run(backend_obj: wezterm.WezTermBackend, slot: int | str | None,
@@ -614,6 +730,7 @@ def start_run(backend_obj: wezterm.WezTermBackend, slot: int | str | None,
               meta: dict | None, hold: str | None, create: bool,
               status_trusted: bool) -> Placed:
     backend_obj.ensure()
+    server_id = _live_server_id()
     made_new = False
     with registry.locked():
         reg = registry.read()
@@ -625,7 +742,6 @@ def start_run(backend_obj: wezterm.WezTermBackend, slot: int | str | None,
                 number = found.number
                 backend_obj.create_slot(number, reg)
                 reg.rows[number].created = time.time()
-                registry.write(reg)
             elif found is not None:
                 number = found.number
             elif create:
@@ -641,7 +757,6 @@ def start_run(backend_obj: wezterm.WezTermBackend, slot: int | str | None,
                 except BaseException:
                     reg.rows.pop(number, None)
                     raise
-                registry.write(reg)
                 made_new = True
             else:
                 raise Refused("no-free-slot",
@@ -651,16 +766,19 @@ def start_run(backend_obj: wezterm.WezTermBackend, slot: int | str | None,
             number = slots.resolve(slot, reg)
             found = launch._registered(listing.find(number), number, reg)
             launch._taken(found, number, hold, occupied="occupied")
+        claim = _claim_locked(reg, number, server_id, label=label, meta=meta, hold=hold,
+                              status_trusted=status_trusted)
+        registry.write(reg)
 
-    return _place_wezterm(
-        backend_obj, number, argv=argv, env=env, cwd=cwd, label=label, meta=meta,
-        hold=hold, status_trusted=status_trusted, made_new=made_new, respawn_only=False)
+    return _place_wezterm(claim, argv=argv, env=env, cwd=cwd, label=label,
+                          made_new=made_new, occupied="occupied")
 
 
 def respawn_run(backend_obj: wezterm.WezTermBackend, slot: int | str,
                 argv: list[str], *, env: dict[str, str], cwd: str, label: str,
                 meta: dict | None, hold: str | None, status_trusted: bool) -> Placed:
     backend_obj.ensure()
+    server_id = _live_server_id()
     with registry.locked():
         reg = registry.read()
         listing = backend_obj.snapshot(reg)
@@ -670,9 +788,18 @@ def respawn_run(backend_obj: wezterm.WezTermBackend, slot: int | str,
         if found.state != ENDED:
             raise Refused("missing", f"slot {number} has no run pane to reuse; `start` "
                                      "places a launch there")
-    return _place_wezterm(
-        backend_obj, number, argv=argv, env=env, cwd=cwd, label=label, meta=meta,
-        hold=hold, status_trusted=status_trusted, made_new=False, respawn_only=True)
+        claim = _claim_locked(reg, number, server_id, label=label, meta=meta, hold=hold,
+                              status_trusted=status_trusted)
+        registry.write(reg)
+    return _place_wezterm(claim, argv=argv, env=env, cwd=cwd, label=label,
+                          made_new=False, occupied="live-pane")
+
+
+def _live_server_id() -> str:
+    srv = wezterm.live_server()
+    if srv is None or srv.server_id is None:
+        raise TryAgain("no slots WezTerm server answers; start `moxi-slots-server`")
+    return srv.server_id
 
 
 def wait_ended(number: int, *, pane_id: str, timeout_s: float) -> Ended:
