@@ -136,7 +136,7 @@ def owed(state: states.State, build: builds.Build, git: Git, *, head: str | None
     command = own.has_render_command(settings, build.repo)
     out = out_of_scope(render)
     if render is None or not render.get("enabled"):
-        return Owed(False, str(out), command=command)
+        return Owed(owed=False, why=str(out), command=command)
     globs = tuple(str(one) for one in render.get("paths") or ())
     changed: dict[str, frozenset[str] | None] = {}
 
@@ -157,24 +157,24 @@ def owed(state: states.State, build: builds.Build, git: Git, *, head: str | None
                                 for path in changed[commit] or ()
                                 if drift.is_shared(path, globs)}))
     if out is not None:
-        return Owed(False, out, command=command, touches=touches)
+        return Owed(owed=False, why=out, command=command, touches=touches)
     last = last_verdict(state, build)
     since = build.base if last is None else last[1]
     opened = open_findings(state, build)
     said = [] if not opened else [
         f"{_plural(len(opened), 'render finding')} open: {', '.join(opened)}"]
 
-    def answer(owed_: bool, commits: tuple[str, ...] = ()) -> Owed:
-        return Owed(owed_, "; ".join(said), since=since, commits=commits, open=opened,
-                    command=command, touches=touches)
+    def answer(*, owed_: bool, commits: tuple[str, ...] = ()) -> Owed:
+        return Owed(owed=owed_, why="; ".join(said), since=since, commits=commits,
+                    open=opened, command=command, touches=touches)
 
     if head is None:
         said.append(f"{build.stage} has no tip to read")
-        return answer(True)
+        return answer(owed_=True)
     if since != head and not _readable(git, since, head):
         said.append(f"{since[:12]} is not on {build.stage}'s line to {head[:12]}, so the "
                     "commits since the last render verdict can't be read")
-        return answer(True)
+        return answer(owed_=True)
     commits = () if since == head else tuple(git.between(since, head, first_parent=True))
     stage = stages.find(state, build.stage)
     pages = tuple(stage.render_pages) if stage is not None else ()
@@ -187,7 +187,7 @@ def owed(state: states.State, build: builds.Build, git: Git, *, head: str | None
         said.append(f"the last render verdict read {head[:12]}" if since == head
                     else f"no commit since {since[:12]} changes a path render.paths "
                     "matches")
-    return answer(bool(owing or opened), owing)
+    return answer(owed_=bool(owing or opened), commits=owing)
 
 
 def _readable(git: Git, since: str, head: str) -> bool:
@@ -203,19 +203,19 @@ def logged(state: states.State, build: builds.Build) -> Owed:
     so the row waits on nothing the log can't say."""
     out = out_of_scope(recorded(state, build))
     if out is not None:
-        return Owed(False, out, command=True)
+        return Owed(owed=False, why=out, command=True)
     opened = open_findings(state, build)
     if opened:
-        return Owed(True, f"{_plural(len(opened), 'render finding')} open: "
-                          f"{', '.join(opened)}", open=opened, command=True)
+        return Owed(owed=True, why=f"{_plural(len(opened), 'render finding')} open: "
+                    f"{', '.join(opened)}", open=opened, command=True)
     shot = [event for event in runs(state, build)
             if event.get("at") == AT_TIP and event.get("pages")]
     verdict = drift.newest_verdict(state, build, RENDER)
     if shot and (verdict is None or verdict.n is None or shot[-1]["n"] > verdict.n):
-        return Owed(True, f"the set at {str(shot[-1].get('tip'))[:12]} waits for its "
-                          "judge", command=True)
-    return Owed(False, "no set waits for its judge and no render finding is open",
-                command=True)
+        tip = str(shot[-1].get("tip"))[:12]
+        return Owed(owed=True, why=f"the set at {tip} waits for its judge", command=True)
+    return Owed(owed=False, command=True,
+                why="no set waits for its judge and no render finding is open")
 
 
 __all__ = [

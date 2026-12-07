@@ -55,8 +55,9 @@ from collections.abc import Iterable, Mapping
 
 from moxi import times
 
-from . import (brake, builds, checking, corrections, decisions, findings, model_tiers,
-               pointers, render_step, report_block, stepping, steps, versions)
+from . import (brake, builds, checking, corrections, decisions, findings, flows,
+               model_tiers, pointers, render_step, report_block, stepping, steps,
+               versions)
 from . import state as states
 
 #: The flags a report may be recorded with that the numbers count.
