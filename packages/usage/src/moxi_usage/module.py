@@ -18,7 +18,8 @@
 #: and `stop_state`, whether a run has passed its stop mark. Interface 12 is 11 plus the
 #: passive job-observation protocol and launcher account contract: `begin_job`,
 #: `finish_job`, `JobStart`, `JobResult`, `account_home`, `state_home`, `AccountHome`,
-#: `ACCOUNT_ENV`, and `usage_account` on `limits` and `room`. A caller that needs a name
+#: `ACCOUNT_ENV`, and `usage_account` on `limits` and `room`. Interface 13 is 12 plus
+#: `STOP_AT_COMMIT_ENV`, the commit switch's stamp. A caller that needs a name
 #: asks for the interface that adds it or a later one; one written against 1 still loads.
 INTERFACES = frozenset({
     1,
@@ -33,6 +34,7 @@ INTERFACES = frozenset({
     10,
     11,
     12,
+    13,
 })
 API = "moxi_usage.api"
 CLI = "moxi_usage.cli:main"
@@ -63,6 +65,8 @@ INTERNAL_ENV = {
     "MOXI_USAGE_CROSSING_AT": "launcher stamp: the mark whose crossing goes to crossing "
                               "handlers",
     "MOXI_USAGE_STOP_AT": "launcher stamp: the launch's stop mark, a multiple <k>x",
+    "MOXI_USAGE_STOP_AT_COMMIT": "launcher stamp: 1 latches the stop at the first commit "
+                                 "after the stop mark",
     "MOXI_USAGE_STOP_HANDOFF": "launcher stamp: a queue run's exact hand-off file",
     "MOXI_USAGE_STOP_HANDOFFS": "launcher stamp: the handoff folder a stopped session may "
                                 "still write in",
@@ -78,6 +82,8 @@ SESSION_ENV = {
     "MOXI_USAGE_CROSSING_AT": "launcher stamp: the mark whose crossing goes to crossing "
                               "handlers",
     "MOXI_USAGE_STOP_AT": "launcher stamp: the launch's stop mark, a multiple <k>x",
+    "MOXI_USAGE_STOP_AT_COMMIT": "launcher stamp: 1 latches the stop at the first commit "
+                                 "after the stop mark",
     "MOXI_USAGE_STOP_HANDOFF": "launcher stamp: a queue run's exact hand-off file",
     "MOXI_USAGE_STOP_HANDOFFS": "launcher stamp: the handoff folder a stopped session may "
                                 "still write in",
