@@ -102,7 +102,6 @@ sees the same thing on both harnesses, directive standing for the roster's decla
 
 from __future__ import annotations
 
-import json
 import logging
 import threading
 import time
@@ -548,33 +547,6 @@ class CodexAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
     def _headless_look(self) -> bool:
         identity = self._headless_identity()
         return bool(identity) and bool(self.notify_activity(identity, "look"))
-
-    def _record_turn_result(self, outcome: str, error: str | None = None, *,
-                            phase: str, brief_completed: bool) -> None:
-        """Write the launcher's turn record, keeping its first error, when this adapter
-        belongs to one."""
-        from moxi import files, modules
-
-        found = modules.load("launcher", interface=4)
-        if found.state != "present" or found.api is None:
-            return
-        path = found.api.turn_result_path()
-        if path is None:
-            return
-        try:
-            previous = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            previous = None
-        if isinstance(previous, dict) and previous.get("outcome") in (
-                "aborted", "error", "refusal"):
-            return
-        record = {"outcome": outcome, "error": error, "turn": phase,
-                  "brief_completed": brief_completed}
-        try:
-            files.atomic_write(path, json.dumps(record, sort_keys=True) + "\n", mode=0o600)
-        except OSError as exc:
-            self.log.warning("the turn result for %s could not be written: %s",
-                             self.agent.qualified, exc)
 
     def _headless_daemon(self):
         return self._daemon

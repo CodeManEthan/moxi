@@ -155,7 +155,9 @@ from moxi.config import ConfigError
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
+    # keep-sorted start
     from . import store
+    # keep-sorted end
 
 #: The tables `log --table` lists besides the launches.
 TABLES = ("runs", "exits", "holds", "declarations", "queue")
@@ -1344,35 +1346,37 @@ def _run_on(name: str, request_id: str | None, words: Sequence[str], prog: str) 
 
 
 VERBS: dict[str, Callable[[argparse.Namespace, str], int]] = {
-    "run": _run,
-    "preview": _preview,
-    "declare": _declare,
-    "log": _log,
-    "presets": _presets,
+    # keep-sorted start
     "catalog": _catalog,
-    "handoff": _handoff,
-    "handoffs": _handoffs,
-    "deliver": _deliver,
-    "fire": _fire,
     "child": _child,
+    "clear-expired": _clear_expired,
+    "declare": _declare,
+    "deliver": _deliver,
     "end-child": _end_child,
-    "wait": _wait,
-    "relaunch": _relaunch,
     "exit-session": _exit_session,
     "exits": _exits,
-    "sessions": _sessions,
-    "resume": _resume,
+    "fire": _fire,
     "fork": _fork,
-    "park": _park,
-    "restore": _restore,
-    "unpark": _unpark,
-    "clear-expired": _clear_expired,
+    "handoff": _handoff,
+    "handoffs": _handoffs,
     "keep-warm": _keep_warm,
-    "watch": _watch,
-    "show": _state,
+    "log": _log,
+    "park": _park,
+    "presets": _presets,
+    "preview": _preview,
     "queue": _queue,
-    "signins": _signins,
+    "relaunch": _relaunch,
+    "restore": _restore,
+    "resume": _resume,
+    "run": _run,
     "serve": _serve,
+    "sessions": _sessions,
+    "show": _state,
+    "signins": _signins,
+    "unpark": _unpark,
+    "wait": _wait,
+    "watch": _watch,
+    # keep-sorted end
 }
 
 

@@ -601,7 +601,7 @@ class Bases:
                 f"{now.table.builds_per_day}; its jobs start fresh until "
                 f"{times.moment(store.stamp(frees), show_seconds=True)}, when the oldest build leaves the window.")
         tick._add_notices(self.conn, job, text,  # noqa: SLF001 -- the tick's own notices
-                          f"base-budget:{':'.join(now.key)}:{oldest.started_at}")
+                          f"base-budget:{':'.join(now.key)}:{oldest.started_at}")  # noqa: MX7 -- a notice key
 
     # -- ended builds -----------------------------------------------------------------------
 

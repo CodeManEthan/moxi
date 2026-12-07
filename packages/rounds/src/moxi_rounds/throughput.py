@@ -102,7 +102,7 @@ def _when(text) -> datetime:
 
 
 def _shown(at: datetime) -> str:
-    return at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M")
+    return at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M")  # noqa: MX7 -- throughput windows are UTC
 
 
 def _median(values: Sequence[float]) -> float | None:
@@ -585,7 +585,7 @@ def landings_on(records: Records, settings, lo: datetime, hi: datetime) -> tuple
 def _clock_of(at: datetime, now: datetime) -> str:
     """A time in the tie window: its hour and minute, with the day when it is not today."""
     at, now = at.astimezone(timezone.utc), now.astimezone(timezone.utc)
-    return at.strftime("%H:%M") if at.date() == now.date() else at.strftime("%m-%d %H:%M")
+    return at.strftime("%H:%M") if at.date() == now.date() else at.strftime("%m-%d %H:%M")  # noqa: MX7 -- throughput windows are UTC
 
 
 def ruling_words(one: Ruling, now: datetime) -> str:
@@ -802,7 +802,7 @@ class Watcher:
         queue = queue_file.read(self.repo, self.env)
         metrics = [one for one in comparison.worse if one not in told_today(queue, now)]
         if metrics:
-            day = now.strftime("%Y-%m-%d")
+            day = now.strftime("%Y-%m-%d")  # noqa: MX7 -- a UTC message key
             key = f"{ABOUT}:{self.repo}:{day}:{'+'.join(metrics)}:{to}"
             self.teller.tell(to, ABOUT, key,
                              message(records, comparison, metrics, tie(records, settings)),
@@ -922,8 +922,8 @@ def as_text(found: Report) -> list[str]:
     rows = [["day", "landed", "check-to-land", "red/judged",
              "causes " + "/".join(CAUSES), "runner wait", "run length"]]
     for lo, one in found.days:
-        rows.append([lo.strftime("%Y-%m-%d"), "no queue record"] if one is None
-                    else [lo.strftime("%Y-%m-%d"), *_cells(one)])
+        rows.append([lo.strftime("%Y-%m-%d"), "no queue record"] if one is None  # noqa: MX7 -- throughput rows are UTC days
+                    else [lo.strftime("%Y-%m-%d"), *_cells(one)])  # noqa: MX7 -- throughput rows are UTC days
     rows.append(["7 days to now", *_cells(found.seven, per_day=True)])
     rows.append(["7 days before", *_cells(found.seven_before, per_day=True)])
     lines = [f"{found.repo}: throughput, UTC days, medians with counts", *_table(rows)]
@@ -974,7 +974,7 @@ def as_json(found: Report) -> dict:
     window["check_to_land_s"] = comparison.window.check_to_land_s
     window["waiting"] = len(comparison.window.waiting_s)
     out = {"repo": found.repo,
-           "days": [{"day": lo.strftime("%Y-%m-%d"), "queue_record": one is not None,
+           "days": [{"day": lo.strftime("%Y-%m-%d"), "queue_record": one is not None,  # noqa: MX7 -- structured UTC day
                      **(figures_json(one) if one is not None else {})}
                     for lo, one in found.days],
            "seven_days": figures_json(found.seven),

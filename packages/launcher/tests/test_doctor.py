@@ -12,8 +12,16 @@ import pytest
 from moxi import config, paths, place, terminal, units
 from moxi.doctor import Row
 
-from moxi_launcher import (catalog, doctor, joiner, live, presets, rotation, store,
-                           usage_client)
+# keep-sorted start
+from moxi_launcher import catalog
+from moxi_launcher import doctor
+from moxi_launcher import joiner
+from moxi_launcher import live
+from moxi_launcher import presets
+from moxi_launcher import rotation
+from moxi_launcher import store
+from moxi_launcher import usage_client
+# keep-sorted end
 
 from test_catalog import FakeHarness, expected_flags, help_text, matching
 from test_keepwarm import SID, launched

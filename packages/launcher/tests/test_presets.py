@@ -16,10 +16,13 @@ from moxi import modules
 from moxi.config import ConfigError
 from moxi.paths import Layout
 
-from moxi_launcher import catalog, presets
+# keep-sorted start
+from moxi_launcher import catalog
+from moxi_launcher import presets
 from moxi_launcher.catalog import NeedsModule
 from moxi_launcher.compose import common
 from moxi_launcher.presets import Request
+# keep-sorted end
 
 
 def write(text: str, file: Path | None = None) -> Path:

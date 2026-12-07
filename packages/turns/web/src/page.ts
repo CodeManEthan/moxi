@@ -353,7 +353,7 @@ export class TurnsPage extends LitElement {
         @moxi-row-toggle=${toggle}>
       ${acts ? html`<button type="button" slot="acts-one" class="do" data-action="open"
         aria-expanded=${open ? "true" : "false"} @click=${toggle}>${open ? CLOSE : OPEN}</button>` : nothing}
-      ${open ? this.#opened(session, home, now) : nothing}
+      ${open ? this.#opened(session, home, now) /* noqa: MX7 -- now passed on */ : nothing}
     </moxi-ui-row>`;
   }
 
