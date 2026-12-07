@@ -46,7 +46,7 @@ from typing import Any
 from moxi import exit as codes
 from moxi import times
 
-from . import keepwarm, live, relaunch, selfrecycle, slots, store, target
+from . import jobcap, keepwarm, live, relaunch, selfrecycle, slots, store, target
 from .recycle import LOOK, cache_read
 
 #: The outcomes, beside `blocked`, after which a launch needs a look.
@@ -360,8 +360,9 @@ def show(session_id: str | None = None, *, pid: int | None = None, turns: Any | 
     named, or with none, of the session this process runs in (found through turns). A
     launch with no session id is named by request id. Either is found as an act finds it,
     so a live session's current id resolves before its launch has learned it. Exits 0
-    with the state, adding `process:` and JSON `end` when its process ended; raises a
-    refusal for an id no launch holds."""
+    with the state, adding `process:` and JSON `end` when its process ended, and
+    `memory:` with JSON `cap` and `peak_mib` when it ran under a job scope (`jobcap`);
+    raises a refusal for an id no launch holds."""
     env = dict(os.environ if caller_env is None else caller_env)
     with relaunch._store(conn) as c:
         if session_id is None:
@@ -375,9 +376,13 @@ def show(session_id: str | None = None, *, pid: int | None = None, turns: Any | 
                 raise target.NotLaunched()
         got = of_launch(c, row, slots_api=slots_api, cache=cache, caller_env=env)
         end = live.end_words(c, row)
-        lines = got.lines() + ((f"process: {end}",) if end else ())
+        memory = jobcap.words(row)
+        lines = (got.lines() + ((f"process: {end}",) if end else ())
+                 + ((f"memory: {memory}",) if memory else ()))
     return relaunch.Result(codes.OK, lines,
                            data={**got.as_json(), "end": end,
+                                 "cap": dict(jobcap.cap_of(row) or {}) or None,
+                                 "peak_mib": jobcap.peak_of(row),
                                  "outcome": got.word or "ok"})
 
 

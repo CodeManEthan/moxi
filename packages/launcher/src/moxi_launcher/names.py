@@ -204,7 +204,7 @@ def chosen(settings: Mapping[str, Any], project_key: str | None = None) -> Chose
 def now() -> datetime:
     """The time a launch made now is named with, in the shown zone."""
     zone = times.zone()
-    return datetime.now(zone) if zone is not None else datetime.now().astimezone()
+    return datetime.now(zone) if zone is not None else datetime.now().astimezone()  # noqa: MX7 -- the setting names the machine zone
 
 
 def taken(conn: sqlite3.Connection) -> frozenset[str]:

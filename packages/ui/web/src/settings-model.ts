@@ -185,7 +185,7 @@ export const INSTALL_LINE = "Asked once when the module is installed. One not an
 /** The question as the page asks it: as `moxi install` asks it, first letter raised. */
 export function questionWords(install: Install): string {
   const text = install.question.trim();
-  return `${text.charAt(0).toUpperCase()}${text.slice(1)}?`;
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}?`; // noqa: MX7 -- charAt reads a character position
 }
 
 /** The line under an unanswered choice: its value now, and what the page suggests. */

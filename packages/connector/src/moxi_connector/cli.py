@@ -228,7 +228,8 @@ def _print_instruction_status(rows, out: TextIO) -> None:
                 print(f"{prefix} error {value['error']}", file=out)
             elif isinstance(value, dict):
                 print(f"{prefix} version {value.get('version')}; modified "
-                      f"{value.get('modified')}; {value.get('chars')} chars", file=out)
+                      f"{times.moment(value.get('modified'))}; {value.get('chars')} chars",
+                      file=out)
 
 
 def _serves_startup(answer: dict[str, Any]) -> bool:
@@ -459,7 +460,8 @@ def _instructions_propose(args, out: TextIO) -> int:
     _instruction_event("instructions-proposed", identifier, version=snapshot.version,
                        chars=snapshot.chars, outcome="pending")
     print(f"Pending {_target_name(identifier)} instructions: {snapshot.version}", file=out)
-    print(f"modified {snapshot.modified.isoformat()}, {snapshot.chars} characters", file=out)
+    print(f"modified {times.moment(snapshot.modified.timestamp())}, "
+          f"{snapshot.chars} characters", file=out)
     return codes.OK
 
 

@@ -665,7 +665,8 @@ def launch_child(job: Job, brief: str, *, turns: Any = None, comms: Any = None,
              if report.get("to") == "parent" else None)
     try:
         stamps = _duty(turns, job, grant)
-        rows = {**dict(settings.get("rows") or {}), **children.tool_rows(settings)}
+        rows = {**dict(settings.get("rows") or {}),
+                **children.tool_rows(settings, parent_row.values)}
         mark = api.ChildMark(
             of=job.parent, name=job.name, lifetime=str(settings.get("lifetime") or ""),
             session_name=children.session_name(

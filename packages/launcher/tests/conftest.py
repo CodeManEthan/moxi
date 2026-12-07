@@ -65,6 +65,15 @@ NAMED_AT = datetime(2026, 11, 8, 12, 45)
 
 
 @pytest.fixture(autouse=True)
+def no_reaper(monkeypatch):
+    """Each queue tick ends the Moxi scopes whose waiter is gone (`moxi.proc.reap`): a
+    test's tick never ends this machine's own. A test of the reaper puts its own in."""
+    from moxi import proc
+
+    monkeypatch.setattr(proc, "reap", lambda: [])
+
+
+@pytest.fixture(autouse=True)
 def one_naming_time(monkeypatch):
     """A launch's name holds the minute it was made in, so a test's launches are all
     named at one time: a preview and the launch it previews can't fall in two minutes."""
