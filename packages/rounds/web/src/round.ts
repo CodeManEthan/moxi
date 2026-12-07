@@ -21,7 +21,7 @@ import { api, duration, navigate, subscribe, times } from "/m/ui/client.js";
 
 import { Feed, parseBoard, readRecord } from "./feed.ts";
 import type { Board, RecordRead, Round } from "./feed.ts";
-import { attributes, labelsRow, LINE_STYLES, phraseView, roundLines } from "./lines.ts";
+import { attributes, BoardFit, labelsRow, LINE_STYLES, phraseView, roundLines } from "./lines.ts";
 import type { LineHost } from "./lines.ts";
 import {
   addressRoute, CANT_READ, markKey, parseMarkKey, PHONE_PX, READING, recordQuery, sheetMarks,
@@ -89,6 +89,7 @@ export class RoundsRound extends LitElement {
   #shown = new Set<string>();
   #phone = false;
   #media: MediaQueryList | null = null;
+  #fit = new BoardFit();
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -117,6 +118,11 @@ export class RoundsRound extends LitElement {
     this.#stop = null;
     this.#media?.removeEventListener("change", this.#onMedia);
     document.removeEventListener("visibilitychange", this.#onVisible);
+    this.#fit.stop();
+  }
+
+  protected updated(): void {
+    this.#fit.watch((this.renderRoot as ShadowRoot).querySelector<HTMLElement>(".board"));
   }
 
   #onMedia = (): void => {

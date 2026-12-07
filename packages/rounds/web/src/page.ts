@@ -45,7 +45,7 @@ import { api, duration, installed, navigate, setAddress, subscribe, times } from
 import type { PopoverClose, PopoverElement } from "/m/ui/client.js";
 
 import { failureWhy, Feed, parseBoard, readRecord } from "./feed.ts";
-import { attributes, labelsRow, LINE_STYLES, phraseView, roundLines, smallRail } from "./lines.ts";
+import { attributes, BoardFit, labelsRow, LINE_STYLES, phraseView, roundLines, smallRail } from "./lines.ts";
 import type { LineHost } from "./lines.ts";
 import type { Board, Cell, Line, Recent, RecordRead, RecordValue, Round } from "./feed.ts";
 import {
@@ -326,6 +326,7 @@ export class RoundsPage extends LitElement {
   /** Watches the board and its name column, to keep `--board-room` up to date. */
   #room: ResizeObserver | null = null;
   #roomOf: Element | null = null;
+  #fit = new BoardFit();
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -364,6 +365,7 @@ export class RoundsPage extends LitElement {
     this.#room?.disconnect();
     this.#room = null;
     this.#roomOf = null;
+    this.#fit.stop();
   }
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
@@ -376,6 +378,7 @@ export class RoundsPage extends LitElement {
 
   protected updated(): void {
     this.#place();
+    this.#fit.watch((this.renderRoot as ShadowRoot).querySelector<HTMLElement>(".board"));
     this.#watchRoom();
   }
 

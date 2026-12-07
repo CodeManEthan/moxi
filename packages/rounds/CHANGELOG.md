@@ -231,7 +231,8 @@
 - The board fits a desk-width page with a busy operator's rounds: its name, stage and
   where-it-is columns share the width, and when they don't all fit a round's project
   wraps under its name, a branch under its stage id and where it is between its codes,
-  each whole, the line growing to hold them. Before, the columns took their longest
+  each whole, the line growing to hold them. Only on a board too narrow for its grid with
+  every branch whole does a branch break after its hyphens. Before, the columns took their longest
   entry's width, and the board ran past the page's right edge, its where-it-is codes and
   ages out of sight but for a letter or two.
 - The page's browser tests read a board shaped as a busy operator's with ui's

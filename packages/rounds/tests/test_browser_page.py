@@ -11,8 +11,9 @@ word; the card staying open with its build when the strip moves; the folds of a
 many-stage round; a stage's name beside its line's rail, never on it; a long name and
 branch whole on two lines, with no ellipsis on the board, strip or phone; the full
 flow's board whole at desk width; a busy operator's board with no text or control cut off
-at desk and phone widths, the band of pages hidden and shown; the busy board's columns
-leaving room at desk width for fonts wider than this machine's; an unreadable round's
+at desk and phone widths, the band of pages hidden and shown; the busy board's branches
+whole in their 38 px lines at desk widths, and wrapped after their hyphens on a board too
+narrow for them, a wider font loaded after the draw included; an unreadable round's
 reason inside the board when it scrolls; a current step's ▼ clear of the line above; each round in one box; a round's
 card and the key; where-it-is codes with their words, and the key's list of them; an
 round card's newest rulings, each with the operator's words and what it answers; an
@@ -609,30 +610,127 @@ def test_a_busy_board_cuts_off_no_text_at_any_width(ui_shells, install_options, 
     assert panel.evaluate(ELLIPSES) == []
 
 
-#: The busy board's shown width, its grid's least width, and its columns at that width.
+#: The busy board's shown width, its grid's least width with every branch whole, and
+#: whether the board lets its branches wrap.
 GRID_ROOM = """(page) => {
   const board = page.shadowRoot.querySelector(".board");
   const inner = board.querySelector(".inner");
+  const squeezed = board.classList.contains("squeezed");
+  board.classList.remove("squeezed");
   inner.style.width = "min-content";
   const least = inner.getBoundingClientRect().width;
-  const columns = getComputedStyle(inner).gridTemplateColumns;
   inner.style.width = "";
-  return { shown: board.clientWidth, least, columns };
+  board.classList.toggle("squeezed", squeezed);
+  return { shown: board.clientWidth, least, squeezed };
 }"""
 
 
-def test_a_busy_boards_columns_fit_a_desk_page_with_room_to_spare(ui_shells, install_options,
-                                                                  ui_contexts):
-    # Another machine's fonts set the board's text wider than this one's, by about 21 px
-    # on the busy board, so at the narrowest desk width the clip check walks the grid's
-    # least width leaves room for that.
+def test_a_busy_boards_columns_fit_a_desk_page_with_every_branch_whole(ui_shells, install_options,
+                                                                       ui_contexts):
+    # At the narrowest desk width the clip check walks, the busy board holds its grid with
+    # every branch whole, so it lets none wrap.
     own = ui_shells(**install_options)
     seed_busy_board(own)
     page = ui_contexts(own, viewport={"width": 1280, "height": 900}).pages[0]
     panel = open_panel(page)
     expect(panel.locator(".box")).to_have_count(len(BUSY_BOARD))
     room = panel.evaluate(GRID_ROOM)
-    assert room["shown"] - room["least"] >= 24, room
+    assert room["least"] <= room["shown"], room
+    assert not room["squeezed"], room
+
+
+#: Each stage cell's branch: its text, its height, and whether it is drawn on two lines;
+#: and each board line's height, its stage cell's and its where-it-is cell's.
+STAGE_ROWS = """(page) => {
+  const board = page.shadowRoot.querySelector(".board");
+  const height = (one) => one.getBoundingClientRect().height;
+  return {
+    branches: [...board.querySelectorAll(".line .stagecell .branch")].map((branch) => ({
+      text: branch.textContent.trim(), height: height(branch), two: branch.querySelector(".two") !== null })),
+    lines: [...board.querySelectorAll(".line")].map((line) => ({
+      line: height(line), stage: height(line.querySelector(".stagecell")),
+      phrase: height(line.querySelector(".phrase")) })),
+  };
+}"""
+
+
+def test_a_busy_boards_branches_stay_whole_in_their_lines_at_desk_widths(ui_shells,
+                                                                        install_options,
+                                                                        ui_contexts):
+    # A branch of 40 characters or fewer is one row at every desk width, and every stage
+    # cell fits its line's 38 px: a line is taller only where its where-it-is codes wrap.
+    own = ui_shells(**install_options)
+    seed_busy_board(own)
+    page = ui_contexts(own, viewport={"width": 1280, "height": 900}).pages[0]
+    panel = open_panel(page)
+    expect(panel.locator(".box")).to_have_count(len(BUSY_BOARD))
+    for width in (1280, 1200, 1440, 1920):
+        page.set_viewport_size({"width": width, "height": 900})
+        expect(panel.locator(".board")).not_to_have_class(re.compile(r"\bsqueezed\b"))
+        rows = panel.evaluate(STAGE_ROWS)
+        shown = [one for one in rows["branches"] if one["text"]]
+        assert shown, rows
+        assert all(len(one["text"]) <= 40 and not one["two"] for one in shown), rows
+        assert [one for one in shown if one["height"] > 20] == [], (width, rows)
+        assert [one for one in rows["lines"] if one["stage"] > 38
+                or one["line"] > max(38, one["phrase"]) + 0.5] == [], (width, rows)
+
+
+def test_a_busy_board_too_narrow_for_its_whole_branches_wraps_them_and_still_fits(
+        ui_shells, install_options, ui_contexts):
+    # Below desk width the board can't hold its grid with every branch whole, so a branch
+    # wraps after its hyphens and the board fits, its age inside it, with no sideways scroll.
+    own = ui_shells(**install_options)
+    seed_busy_board(own)
+    page = ui_contexts(own, viewport={"width": 1100, "height": 900}).pages[0]
+    panel = open_panel(page)
+    expect(panel.locator(".box")).to_have_count(len(BUSY_BOARD))
+    board = panel.locator(".board")
+    expect(board).to_have_class(re.compile(r"\bsqueezed\b"))
+    room = panel.evaluate(GRID_ROOM)
+    assert room["least"] > room["shown"], room
+    assert board.evaluate("(board) => board.scrollWidth - board.clientWidth") <= 0
+    shown = board.bounding_box()
+    for age in panel.locator(".line .age").all():
+        box = age.bounding_box()
+        assert box["x"] + box["width"] <= shown["x"] + shown["width"] + 0.5, box
+    # Back at desk width, the branches are whole again.
+    page.set_viewport_size({"width": 1280, "height": 900})
+    expect(board).not_to_have_class(re.compile(r"\bsqueezed\b"))
+
+
+#: Adds a face of the shell's own fonts drawn at 130% of their size, sets the page's text
+#: in it, and loads it. A face from `local()` still loads, so the page's fonts finish
+#: loading after the board is drawn, and the board's width stays the same.
+WIDER_FONT = """() => {
+  const face = new FontFace("Moxi Wider",
+    'local("Adwaita Sans"), local("DejaVu Sans"), local("Arial"), local("Helvetica"), local("Segoe UI")',
+    { sizeAdjust: "130%" });
+  document.fonts.add(face);
+  document.documentElement.style.setProperty("--moxi-font-sans", '"Moxi Wider", sans-serif');
+  return face.load().then(() => face.status);
+}"""
+
+
+def test_a_busy_board_fits_again_when_a_wider_font_loads_after_it_is_drawn(ui_shells,
+                                                                           install_options,
+                                                                           ui_contexts):
+    # The board's width doesn't change when its font does, so the board looks again when
+    # the page's fonts finish loading: too narrow now for every branch whole, it lets them
+    # wrap.
+    own = ui_shells(**install_options)
+    seed_busy_board(own)
+    page = ui_contexts(own, viewport={"width": 1280, "height": 900}).pages[0]
+    panel = open_panel(page)
+    expect(panel.locator(".box")).to_have_count(len(BUSY_BOARD))
+    board = panel.locator(".board")
+    expect(board).not_to_have_class(re.compile(r"\bsqueezed\b"))
+    shown = board.evaluate("(board) => board.clientWidth")
+    page.evaluate(WIDER_FONT)
+    expect(board).to_have_class(re.compile(r"\bsqueezed\b"))
+    assert board.evaluate("(board) => board.clientWidth") == shown
+    room = panel.evaluate(GRID_ROOM)
+    assert room["least"] > room["shown"], room
 
 
 #: Each board line's top and bottom, its ▼ boxes and its step words' boxes, through each
@@ -1247,3 +1345,4 @@ def test_live_work_and_session_links_follow_the_installed_modules(install, insta
         expect(phone_box.locator("moxi-ui-mark[moving], moxi-ui-mark[stalled]")).to_have_count(0)
         phone_box.locator(".sheetbtn").click()
         expect(small.locator(".sheet")).to_be_visible()
+
