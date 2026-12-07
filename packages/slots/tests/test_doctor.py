@@ -7,10 +7,10 @@ import time
 
 import pytest
 
-from moxi import files, units
+from moxi import files, paths, units
 from moxi.doctor import Row
 from moxi.units import UnitState
-from moxi_slots import doctor, health, places, runs, server, support, tmux
+from moxi_slots import doctor, health, places, runs, server, shell, support, tmux
 
 from slots_kit import record, write_tool
 
@@ -115,21 +115,35 @@ def test_no_linger_row_without_systemd(monkeypatch):
 
 def test_the_options_row_reads_the_live_values(fake_tmux, monkeypatch):
     record("tmux", str(fake_tmux()))
+    shell_command = shell.command(str(paths.script(shell.SCRIPT)), {})
     calls = []
 
     def call(*args, timeout):
         calls.append(args)
-        return tmux.Result(args, 0, "off\non\noff\n", "")
+        return tmux.Result(args, 0, f"off\non\n{shell_command}\noff\n", "")
 
     monkeypatch.setattr(tmux, "call", call)
     row = doctor.options_row()
     assert row.state == "warn" and "exit-unattached is on, not off" in row.detail
+    assert "default-command" not in row.detail
     assert calls[0] == ("show-options", "-s", "-v", "exit-empty", ";", "show-options", "-s",
                         "-v", "exit-unattached", ";", "show-options", "-g", "-v",
+                        "default-command", ";", "show-options", "-g", "-v",
                         "destroy-unattached")
-    monkeypatch.setattr(tmux, "call", lambda *a, timeout: tmux.Result(a, 0, "off\n" * 3,
-                                                                      ""))
+    monkeypatch.setattr(tmux, "call", lambda *a, timeout: tmux.Result(
+        a, 0, f"off\noff\n{shell_command} MOXI_HOME=/m\noff\n", ""))
     assert doctor.options_row().state == "ok"
+
+
+def test_the_options_row_warns_of_a_default_command_that_is_not_slots_shell(fake_tmux,
+                                                                           monkeypatch):
+    record("tmux", str(fake_tmux()))
+    monkeypatch.setattr(tmux, "call", lambda *a, timeout: tmux.Result(
+        a, 0, "off\noff\nexec zsh\noff\n", ""))
+    row = doctor.options_row()
+    assert row.state == "warn"
+    assert "default-command is exec zsh, not moxi-slots-shell" in row.detail
+    assert "outside its memory cap" in row.detail
 
 
 def test_the_socket_row_fails_on_an_open_runtime_dir():

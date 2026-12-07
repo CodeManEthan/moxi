@@ -476,3 +476,56 @@ def test_a_retry_result_reconciles_the_visible_stall(monkeypatch):
 
     assert {one["delivery"] for one in notices.stalled_rows(
         "proj-a/work")[0]["delivery"]} == {"live"}
+
+
+def test_the_stall_tell_passes_the_heads_up_subject_for_its_lead(monkeypatch):
+    install_round(monkeypatch, lambda: [group("B2")])
+    comms = FakeComms()
+    notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 0)
+    notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 3600)
+
+    (call,) = comms.calls
+    assert call[3] == ("lead-a", "owner-a")
+    assert call[5]["heads_up"] == "proj-a/work B2 check ready, not started"
+    assert call[5]["to_queue_owner"] is True
+
+
+def test_a_comms_without_the_heads_up_is_told_with_none(monkeypatch):
+    install_round(monkeypatch, lambda: [group()])
+    comms = FakeComms()
+    notice_timer.scan(settings=settings(), comms=comms, interface=5, clock=lambda: 0)
+    notice_timer.scan(settings=settings(), comms=comms, interface=5, clock=lambda: 3600)
+
+    (call,) = comms.calls
+    assert "heads_up" not in call[5]
+
+
+def test_a_stall_with_no_lead_passes_no_heads_up(monkeypatch):
+    install_round(monkeypatch, lambda: [group()])
+    monkeypatch.setattr(notice_timer, "_lead", lambda *_args: None)
+    comms = FakeComms()
+    notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 0)
+    notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 3600)
+
+    (call,) = comms.calls
+    assert call[3] == ("owner-a",) and "heads_up" not in call[5]
+
+
+def test_a_whole_round_step_s_subject_names_no_stage():
+    assert notice_timer.subject(("proj-a/work", "whole", "ratify")) == (
+        "proj-a/work ratify ready, not started")
+    assert notice_timer.subject(("proj-a/work", "B1", "commission")) == (
+        "proj-a/work B1 commission ready, not started")
+
+
+def test_each_pass_retries_the_landed_lines(monkeypatch):
+    install_round(monkeypatch, lambda: [])
+    comms = FakeComms()
+    asked = []
+    retry = comms.retry_told
+    monkeypatch.setattr(comms, "retry_told", lambda module, *, prefix: (
+        asked.append(tuple(prefix)), retry(module, prefix=prefix))[1])
+
+    notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 0)
+
+    assert ("landed",) in asked

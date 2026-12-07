@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.2 (unreleased)
+## Unreleased
 
 - Layer one uses bare `moxi comms` only when the agent shell positively resolves this
   install. A different or unavailable lookup gets this install's absolute command in

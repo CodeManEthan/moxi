@@ -3890,7 +3890,7 @@ rounds	packages/rounds/src/moxi_rounds/asking.py	written = write.record(write.Wh
 rounds	packages/rounds/src/moxi_rounds/asking.py	written = write.record(write.Where(home.project, home.folder, slug), actor=by,	use	home.folder	home.rounds_dir
 rounds	packages/rounds/src/moxi_rounds/asking.py	written = write.record(write.Where(home.project, home.folder, slug), by=by,	use	home.folder	home.rounds_dir
 rounds	packages/rounds/src/moxi_rounds/batching.py	"members": [{"round": one.name, "stage": one.stage, "tip": one.tip}	keep	round	round
-rounds	packages/rounds/src/moxi_rounds/batching.py	recorded = {(one.get("round"), one.get("stage"), one.get("tip"))	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/batching.py	recorded = {(one.get("round"), one.get("stage"), one.get("tip")):	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/batching.py	_builder, lead = self.people(str(one["round"]), str(one["stage"]))	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/batching.py	f"{one['round']} {one['stage']} at {str(one['landing'])[:12]} (lead "	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/batching.py	f"{said} It covers your landing of {one['round']} "	keep	round	round
