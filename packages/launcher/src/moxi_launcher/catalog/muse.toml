@@ -168,12 +168,16 @@ links = ["slots", "projects"]
 # environment.
 env_remove = ["META_API_KEY"]
 
+# Muse has no off switch for its automatic compaction: its soft threshold must stay below
+# 1 and its hard threshold at most 1 (defaults 0.75 and 0.9). With compaction.enabled off,
+# every launch moves both to the context window's edge.
 [catalog.modes.interactive]
 words = "muse"
 args = []
 targets = ["terminal", "slot"]
 target_values = { slot = { trust_cwd = true } }
 prompt = "argv"
+compaction_off = { args = ["-c", "context_compaction.soft_threshold=0.99", "-c", "context_compaction.hard_threshold=1.0"] }
 
 [catalog.modes.exec]
 words = "muse exec"
@@ -181,6 +185,7 @@ args = ["exec"]
 targets = ["headless"]
 prompt = "file"
 prompt_flag = "--prompt-file"
+compaction_off = { args = ["-c", "context_compaction.soft_threshold=0.99", "-c", "context_compaction.hard_threshold=1.0"] }
 
 [catalog.help.muse]
 command = ["muse", "--help"]

@@ -107,7 +107,7 @@ unit = "days"
 [compaction.enabled]
 type = "bool"
 default = false
-doc = "Let launched harnesses compact context by their own defaults. Off, the default, disables Claude's automatic and idle compaction; Claude refuses a request at the window instead. Codex has no true off, so the launcher raises it to the model's full cached window and lets it compact only when the next request would cross that edge."
+doc = "Let launched harnesses compact context by their own defaults. Off, the default, disables Claude's automatic and idle compaction; Claude refuses a request at the window instead. Codex has no true off, so the launcher raises it to the model's full cached window and lets it compact only when the next request would cross that edge. Muse has no true off either: its compaction thresholds move to the window's edge."
 read = "use"
 label = "Automatic context compaction"
 line = "Off, each launch disables compaction where its harness has a per-run control; a launch without one goes ahead with a warning."
