@@ -75,8 +75,14 @@ _SLICE_ROOT = "moxi"
 # The waiter `capped_argv` binds a scope or watch to: this process. Tests replace it.
 _own_pid = os.getpid
 _NAME = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
-#: How a scope with a waiter is described: the reaper reads the waiter back from it.
+#: How a scope's Description starts: `moxi cap; ` and its fields, joined by `; `.
+CAP_WORDS = "moxi cap; "
+#: How a scope with a waiter and no other field is described: the reaper reads the
+#: waiter back from it.
 WAITER_WORDS = "moxi cap; waiter "
+#: The field a scope's Description carries when its starter ends its run at a line below
+#: its MemoryHigh (`Cap.line`).
+LINE_FIELD = "line"
 
 
 class CapError(OSError):
@@ -94,7 +100,10 @@ class Cap:
     max, and set only where the user manager reports the figures it throttles on. `group`
     is one of `GROUPS`, `kind` one of `KINDS`, and `name` the middle of the unit's name,
     the kind's own name when not given. With `waiter`, given by keyword, the scope is
-    bound to the process that starts it and ends with it.
+    bound to the process that starts it and ends with it. With `line`, given by keyword
+    and only on a run cap with a `high_mib`, its starter declares that it ends the run at
+    a line below that MemoryHigh, so the memory gate counts the scope's room up to its
+    MemoryHigh, not its MemoryMax (`moxi.memgate`).
     """
 
     max_mib: int | None
@@ -104,6 +113,7 @@ class Cap:
     kind: str = "run"
     name: str | None = None
     waiter: bool = field(default=True, kw_only=True)
+    line: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
         if self.kind not in KINDS:
@@ -132,6 +142,36 @@ class Cap:
             if self.high_mib >= self.max_mib:
                 raise ValueError(f"a cap's high_mib ({self.high_mib}) is below its "
                                  f"max_mib ({self.max_mib})")
+        if self.line and (self.kind != "run" or self.high_mib is None):
+            raise ValueError("only a run cap with a high_mib declares a line")
+
+
+@dataclass(frozen=True)
+class Described:
+    """A Moxi scope's Description, read by `described`: the waiter its last field names
+    (`waiter`, the `<pid>:<ticks>` as written, which may be malformed; None when it names
+    none), and whether it declares a line (`line`)."""
+
+    waiter: str | None
+    line: bool
+
+
+def described(words: str) -> Described | None:
+    """A scope's Description read by its fields, or None when it doesn't start with
+    `moxi cap; ` (`CAP_WORDS`), so is not one `capped_argv` wrote.
+
+    The fields follow `moxi cap; `, joined by `; `. A last field `waiter <pid>:<ticks>`
+    names the waiter; a `line` field (`LINE_FIELD`) declares the line; any other field,
+    `no waiter` among them, is ignored. `capped_argv` writes the waiter field, when there
+    is one, last, and any other field before it, so a Description that starts with
+    `moxi cap; waiter ` (`WAITER_WORDS`) has no other field."""
+    if not words.startswith(CAP_WORDS):
+        return None
+    fields = [part.strip() for part in words[len(CAP_WORDS):].split(";")]
+    waiter = None
+    if fields[-1] == "waiter" or fields[-1].startswith("waiter "):
+        waiter = fields.pop()[len("waiter"):].strip()
+    return Described(waiter=waiter, line=LINE_FIELD in fields)
 
 
 def _unit_kind(unit: str) -> str:
@@ -363,8 +403,9 @@ def capped_argv(plan: CapPlan, argv: Sequence[str | os.PathLike], *,
     if cap.waiter and ticks is None:
         raise CapError("this process's start time can't be read, so no scope can be "
                        "bound to it")
-    description = (f"{WAITER_WORDS}{waiter_pid}:{ticks}" if cap.waiter
-                   else "moxi cap; no waiter")
+    fields = [LINE_FIELD] if cap.line and host.line_figures else []
+    fields.append(f"waiter {waiter_pid}:{ticks}" if cap.waiter else "no waiter")
+    description = CAP_WORDS + "; ".join(fields)
     out = ["systemd-run", "--user", "--scope", "--quiet"]
     if host.expands:
         out.append("--expand-environment=no")

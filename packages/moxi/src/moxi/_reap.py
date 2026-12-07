@@ -1,12 +1,17 @@
 """The reaper: ends every Moxi scope whose waiter is gone.
 
-A scope `moxi.proc` starts with a waiter is described `moxi cap; waiter <pid>:<ticks>`,
-the waiter's pid and kernel start time (`moxi._bind.start_ticks`). Its binder ends it when
-the waiter ends; the reaper is behind the binder, for a scope whose binder was killed
-too. `orphans()` lists the user manager's live `moxi-*.scope` units whose waiter is gone or
-has another start time, and `reap()` ends each: `systemctl --user kill
---signal=SIGKILL`, then `stop`, logging the unit and its use. A scope without that
-description is not one Moxi bound, and is left alone. `reap()` also clears
+A scope `moxi.proc` starts is described `moxi cap; ` and its fields, joined by `; `. A
+scope with a waiter has the field `waiter <pid>:<ticks>` last, the waiter's pid and
+kernel start time (`moxi._bind.start_ticks`): `moxi cap; waiter <pid>:<ticks>`, or
+`moxi cap; line; waiter <pid>:<ticks>` for a scope whose starter declares a line
+(`moxi._cap.Cap`). The reaper reads a Description through `moxi._cap.described`, the
+parser the memory gate uses too. Its binder ends a scope when the waiter ends; the
+reaper is behind the binder, for a scope whose binder was killed too. `orphans()` lists
+the user manager's live `moxi-*.scope` units whose waiter field names a waiter that is
+gone, has another start time, or is malformed, and `reap()` ends each: `systemctl
+--user kill --signal=SIGKILL`, then `stop`, logging the unit and its use. A scope with
+no waiter field (`moxi cap; no waiter`, or a Description that doesn't start with
+`moxi cap; `) is not one Moxi bound, and is left alone. `reap()` also clears
 (`reset-failed`) each failed `moxi-*.scope` whose waiter is gone, such as a run its cap
 ended, which no one reads after its waiter. Off Linux, or with no user manager, there is
 nothing to list.
@@ -60,11 +65,12 @@ def _orphans(system: _cap.System, states: tuple[str, ...]) -> list[Reaped]:
     found = []
     for block in said.split("\n\n"):
         shown = dict(line.partition("=")[::2] for line in block.splitlines() if line)
-        unit, words = shown.get("Id", ""), shown.get("Description", "")
-        if (not unit.startswith("moxi-") or not words.startswith(_cap.WAITER_WORDS)
+        unit = shown.get("Id", "")
+        read = _cap.described(shown.get("Description", ""))
+        if (not unit.startswith("moxi-") or read is None or read.waiter is None
                 or shown.get("ActiveState") not in states):
             continue
-        waiter = words[len(_cap.WAITER_WORDS):].strip()
+        waiter = read.waiter
         pid, _, ticks = waiter.partition(":")
         if pid.isdigit() and ticks.isdigit() and _bind.start_ticks(int(pid)) == ticks:
             continue
