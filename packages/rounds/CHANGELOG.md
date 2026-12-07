@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The notice timer's switch, `notices.timer`, is off by default, as the core asks of
+  every timer switch; at `true` it failed `moxi doctor` and the core read it as off. The
+  15-minute pass that retries notices and finds stalled rounds runs once you set
+  `notices.timer = true` in rounds' config.
 - A project's `check`, its `ci.local` and its lane tables may declare `workers`, how many
   test workers one run uses (a whole number of at least 1). It fills a new `{workers}`
   placeholder in that table's command lines, as `memory_mib` fills `{memory_mib}`, and the

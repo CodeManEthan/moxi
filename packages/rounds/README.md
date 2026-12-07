@@ -1541,13 +1541,14 @@ are handed to the first configured owner once, with their full source details. T
 is not acknowledged automatically. `--drop-undelivered` is that explicit resolution: it
 appends a dropped row for every listed source without deleting history.
 
-The shipped 15-minute rounds notice timer also watches the read-only result of `moxi
+The 15-minute rounds notice timer also watches the read-only result of `moxi
 rounds next`. Each round or stage obligation has its own semantic clock. After
 `defaults.stall_notice_minutes` (60 by default, project-overridable from 10 through
 1440), the owner and current round lead receive one notice for that unchanged revision.
 Durable operator work is exempt. Open stalls appear in `moxi rounds list`, `moxi rounds
-next --json` and the Rounds page even when comms is unavailable. Set `notices.timer =
-false` to disable the scheduled pass.
+next --json` and the Rounds page even when comms is unavailable. The timer is off until
+`notices.timer = true` is set in rounds' config. While it is off, a failed notice waits
+for a later lander to retry it, and no stall is found, listed or told.
 
 ### Throughput
 
