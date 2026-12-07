@@ -13,7 +13,10 @@ directory up whose `pyproject.toml` declares the uv workspace, the commit is the
 `.moxi-dev/timed/commit.json`, which only a tick writes once the tree verified against its
 stamp, and the record needs `--record-dir`; with no `commit.json` or no `--record-dir` the
 run exits 2 before measuring. With `memory_cap.tests` true, the measuring verb first
-restarts as one bound core run cap in `tests`, at one worker's figures. On Windows each
+restarts as one bound core run cap in `tests`, at one worker's figures, and the caller
+watches it as moxi-dev's scope outer does (`moxi_dev.scope`, The end of a runaway): a
+runaway held at or above 95 % of its MemoryHigh is ended at that line, said with
+`moxi-dev timed: ended for memory`, and exits 1. On Windows each
 session's existing Job Object carries the same memory limit and its completion-port
 watch. A cap that cannot start exits 2 and measures nothing. The setting ships false;
 with `memory_cap.required`, an off test cap or `MOXI_TEST_MEMORY_MAX_MIB=none` is refused.
@@ -651,10 +654,10 @@ def _timed_outer(argv: Sequence[str]) -> int | None:
                                    f"(memory_cap.required); {scope.MEMORY_MAX_ENV}=none "
                                    "is not allowed")
         return None
+    plan = proc.cap_plan(scope.core_cap(found, name="run", held=held), os.environ)
     child = proc.spawn([sys.executable, "-m", "moxi_dev", "timed", *argv],
-                       lifeline="watch", env=os.environ, cwd=Path.cwd(),
-                       cap=scope.core_cap(found, name="run", held=held))
+                       lifeline="watch", env=os.environ, cwd=Path.cwd(), cap=plan)
     if isinstance(child, int):
         raise RuntimeError("a non-detached capped start returned no child")
-    code = child.wait()
+    code = scope.follow(child, plan, found, kind="timed")
     return 128 - code if code < 0 else code

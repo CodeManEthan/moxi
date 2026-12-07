@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The pytest plugin's capped re-run and `moxi-dev timed` end a runaway at the line, as
+  moxi-dev's own scope outer does: when the run's unreclaimable memory sits at or above
+  95 % of its MemoryHigh for 5 one-second samples while the `high` count rises, the
+  scope is killed, `moxi-dev test: ended for memory` (or `moxi-dev timed:`) says why
+  first, and the run exits 1. Before, such a run was only throttled at its MemoryHigh and
+  could stall there, a little short of its MemoryMax, until it was stopped by hand. Runs
+  with no MemoryHigh, or no systemd unit (a watch, a Windows Job Object), have no line,
+  as before.
+
 - A child environment keeps a temp folder it was given even when the test run itself is
   inside a marked remote-work folder; on Windows its case spelling is kept without a
   second copy of the same environment variable.

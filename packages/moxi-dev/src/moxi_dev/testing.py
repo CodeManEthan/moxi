@@ -14,8 +14,11 @@ started as pytest itself (`python -m pytest` or a pytest console script, read fr
 `sys.orig_argv`) re-runs; a program that calls `pytest.main` in-process runs it in place,
 uncapped, and its header says it was not re-run. A run already under a run cap, an xdist
 worker and a nested or fenced run never re-run; a job cap alone is not a run cap. The
-child keeps the same directory, environment and terminal, including `MOXI_TEST_TEMP`. A
-cap that cannot start returns exit 2 and runs no test. The setting ships false. With
+child keeps the same directory, environment and terminal, including `MOXI_TEST_TEMP`.
+While it runs, the controller watches its scope as moxi-dev's own scope outer does
+(`moxi_dev.scope`, The end of a runaway): a runaway held at or above 95 % of its
+MemoryHigh is ended at that line, said with `moxi-dev test: ended for memory`, and the
+run exits 1. A cap that cannot start returns exit 2 and runs no test. The setting ships false. With
 `memory_cap.required`, a top-level run with the test cap off, or with
 `MOXI_TEST_MEMORY_MAX_MIB=none`, is refused. A core config that can't be read counts as
 every setting off, and says so. Under any run cap, the controller's header names that
@@ -2264,9 +2267,9 @@ def pytest_cmdline_main(config: pytest.Config) -> int | None:
             "program, so it was not re-run under its cap")
         return None
     try:
+        plan = proc.cap_plan(scope.core_cap(found, name="test", held=held), os.environ)
         child = proc.spawn([sys.executable, *sys.orig_argv[1:]], lifeline="watch",
-                           env=os.environ,
-                           cwd=Path.cwd(), cap=scope.core_cap(found, name="test", held=held))
+                           env=os.environ, cwd=Path.cwd(), cap=plan)
     except (OSError, ValueError) as exc:
         print(f"moxi-dev memory: {exc}", file=sys.stderr, flush=True)
         return 2
@@ -2274,7 +2277,7 @@ def pytest_cmdline_main(config: pytest.Config) -> int | None:
         print("moxi-dev memory: the capped pytest start returned no child",
               file=sys.stderr, flush=True)
         return 2
-    code = child.wait()
+    code = scope.follow(child, plan, found, kind="test")
     return 128 - code if code < 0 else code
 
 
