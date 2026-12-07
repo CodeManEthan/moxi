@@ -10,7 +10,7 @@ card and its stage's tabs; a strip card's step, or the step that failed, with no
 word; the card staying open with its build when the strip moves; the folds of a
 many-stage round; a stage's name beside its line's rail, never on it; a long name and
 branch whole on two lines, with no ellipsis on the board, strip or phone; the full
-flow's board whole at desk width; a busy operator's board with no text or control cut off
+flow's board whole at desk width, its column labels clear of each other; a busy operator's board with no text or control cut off
 at desk and phone widths, the band of pages hidden and shown; the busy board's branches
 whole in their 38 px lines at desk widths, and wrapped after their hyphens on a board too
 narrow for them, a wider font loaded after the draw included; an unreadable round's
@@ -498,6 +498,19 @@ FULL_FLOW = {
 }
 
 
+#: The room between each two neighbouring column labels' text, left to right.
+LABEL_GAPS = """(page) => {
+  const texts = [...page.shadowRoot.querySelectorAll(".board .labels .col")].map((col) => {
+    const range = document.createRange();
+    range.selectNodeContents(col);
+    const box = range.getBoundingClientRect();
+    return { text: col.textContent.trim(), left: box.left, right: box.right };
+  });
+  return texts.slice(1).map((one, i) => ({
+    between: `${texts[i].text} ${one.text}`, gap: one.left - texts[i].right }));
+}"""
+
+
 def test_the_full_flow_fits_a_desk_width_page(ui_shells, install_options, times_page):
     # A shell of its own, holding only full-flow rounds.
     own = ui_shells(**install_options)
@@ -522,6 +535,9 @@ def test_the_full_flow_fits_a_desk_width_page(ui_shells, install_options, times_
     panel = open_panel(page)
     expect(panel.locator(".box")).to_have_count(len(FULL_FLOW))
     expect(panel.locator(".labels .col")).to_have_count(12)
+    # Every column label clears its neighbours, commission's spill over its cell included.
+    gaps = panel.evaluate(LABEL_GAPS)
+    assert [one for one in gaps if one["gap"] < 0] == [], gaps
     board = panel.locator(".board")
     # The whole board shows with no scroll: every line's codes and age inside it.
     assert board.evaluate("(one) => one.scrollWidth <= one.clientWidth"), board.evaluate(

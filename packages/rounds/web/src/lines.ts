@@ -237,12 +237,13 @@ export class BoardFit {
  * part, its longest entries then wrapping inside their lines. The board scrolls sideways
  * only when even that is wider than it. */
 export const LINE_STYLES = css`
-  /* The board's rail cells are 6 px narrower than a rail's own, so the full flow's twelve columns fit
+  /* The board's rail cells are 8 px narrower than a rail's own, so the full flow's twelve columns fit
      a desk-width page and a busy board holds every branch whole there, on fonts a little wider than
-     the shell's own. A label wider than its cell, commission, stays centred over it and spills
-     evenly onto both neighbours (text-align would push the whole spill to the right), so it
-     clears both. */
-  .board { overflow-x: auto; --board-line: 38px; --moxi-rail-cell: 50px; }
+     the shell's own (DejaVu Sans for Adwaita Sans). The column labels are 10 px, a size under the
+     rest of the labels row, so they clear each other in those cells. A label wider than its cell,
+     commission, stays centred over it and spills evenly onto both neighbours (text-align would push
+     the whole spill to the right), so it clears both. */
+  .board { overflow-x: auto; --board-line: 38px; --moxi-rail-cell: 48px; }
   .inner { min-width: min-content; display: grid;
            grid-template-columns: minmax(min-content, max-content) minmax(min-content, max-content) max-content
                                   minmax(min-content, max-content) minmax(max-content, 1fr); }
@@ -257,7 +258,7 @@ export const LINE_STYLES = css`
   .labels { position: sticky; top: 0; z-index: 2; background: var(--moxi-bg); font-size: 11px;
             color: var(--moxi-text-dim); border-bottom: 1px solid var(--moxi-border); height: 26px; }
   .labels .cols { display: flex; }
-  .labels .col { width: var(--moxi-rail-cell); display: flex; justify-content: center; flex: none; white-space: nowrap; }
+  .labels .col { width: var(--moxi-rail-cell); font-size: 10px; display: flex; justify-content: center; flex: none; white-space: nowrap; }
   /* A cell's parts wrap onto a second row, each whole, when its column is narrower than
      its text: the project under the round's name, the branch under the stage id. A branch
      stays whole while the board holds its grid with every branch whole. On a board too
