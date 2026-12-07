@@ -392,7 +392,10 @@ and the stages a stage waits for, the ones the block's list gained since the ver
 before. A hold on every stage counts as the stages that block declares. So a stage the
 operator's ruling took off (`narrow:`, `unafter:`) stays off while the block lists it
 as it did before, whatever else of the entry changed; `fold` prints a `kept off:` line
-for each, with the ruling. `mark` holds it again, with `--blocks` or `--after`.
+for each, with the ruling. `mark` holds it again, with `--blocks` or `--after`. A need
+the operator's `unafter:` ruling took off stays off whatever the version before listed,
+until `mark --needs` adds it again. `fold` prints an `added:` line for each need a block
+adds.
 
 `next`, `commission` and the check read whether `design.md` still holds the current
 version's digest. When it does not, they say `design.md changed since v<N> was frozen`,

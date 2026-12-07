@@ -636,6 +636,64 @@ def test_a_need_the_operator_took_off_stays_off_when_a_later_block_still_lists_i
     assert "a need kept off is held again by mark --needs" in out
 
 
+def fold_with(own_dir: Path, **rows) -> None:
+    """Fold the design of the round at `own_dir`, written again with `rows`."""
+    (own_dir / "design.md").write_text(
+        "# A design\n\n```toml rounds\n" + stage_rows(**rows) + "\n```\n",
+        encoding="utf-8")
+    assert main(["fold", ROUND, "--as", "scout"]) == 0
+
+
+def test_a_need_marked_then_taken_off_stays_off_when_a_block_first_lists_it(
+        planned, capsys):
+    own_dir = planned()
+    assert main(["mark", ROUND, "B2", "--needs", f"{OTHER}:B1", "--as", LEAD]) == 0
+    unneeded = ruling.rule(ROUND, item=f"unafter:B2={OTHER}:B1", record=PTR,
+                           by="planner")
+    capsys.readouterr()
+
+    fold_with(own_dir, b2_needs=(f"{OTHER}:B1",))
+
+    assert folded(own_dir).stages[1].needs == ()
+    out = capsys.readouterr().out
+    assert f"kept off: B2 still does not need {OTHER}:B1: {unneeded.id} took it off" in out
+    assert "added: B2 now needs" not in out
+
+
+def test_a_need_taken_off_stays_off_when_a_block_leaves_it_out_and_lists_it_again(
+        planned, capsys):
+    own_dir = planned(b2_needs=(f"{OTHER}:B1",))
+    unneeded = ruling.rule(ROUND, item=f"unafter:B2={OTHER}:B1", record=PTR,
+                           by="planner")
+    fold_with(own_dir, b2_needs=())
+    capsys.readouterr()
+
+    fold_with(own_dir, b2_needs=(f"{OTHER}:B1",))
+
+    assert folded(own_dir).stages[1].needs == ()
+    assert (f"kept off: B2 still does not need {OTHER}:B1: {unneeded.id} took it off"
+            in capsys.readouterr().out)
+
+
+def test_a_need_marked_again_after_the_ruling_is_no_longer_ruled_off(planned):
+    own_dir = planned(b2_needs=(f"{OTHER}:B1",))
+    ruling.rule(ROUND, item=f"unafter:B2={OTHER}:B1", record=PTR, by="planner")
+    assert freezing._ruled_off(folded(own_dir), "B2", f"{OTHER}:B1") is not None
+
+    needs.add(ROUND, "B2", f"{OTHER}:B1", by=LEAD)
+
+    assert freezing._ruled_off(folded(own_dir), "B2", f"{OTHER}:B1") is None
+
+
+def test_fold_says_each_need_a_block_adds(planned, capsys):
+    own_dir = planned(b2_needs=(f"{OTHER}:B1",))
+    capsys.readouterr()
+
+    fold_with(own_dir, b2_needs=(f"{OTHER}:B1", f"{OTHER}:B2"))
+
+    assert f"added: B2 now needs {OTHER}:B2 too" in capsys.readouterr().out
+
+
 def test_a_need_reads_from_the_other_rounds_log(planned, tmp_path):
     planned()
     opening.open_round(OTHER, description="another round", by="planner", flow="fix")

@@ -1489,6 +1489,8 @@ def _frozen(plan) -> list[str]:
              if added.get(key)]
     lines += [f"added: {stage} now waits for {', '.join(more)} too"
               for stage, more in added.get("after", {}).items()]
+    lines += [f"added: {stage} now needs {', '.join(more)} too"
+              for stage, more in added.get("needs", {}).items()]
     lines += [f"added: {question} now holds up "
               f"{blocks if isinstance(blocks, str) else ', '.join(blocks)}"
               for question, blocks in added.get("blocks", {}).items()]

@@ -5,7 +5,8 @@
 - A stage may wait for builds of other rounds: `needs` in its `[[stage]]`, or `mark ROUND
   B<n> --needs <project>/<slug>:B<m>`. `commission` waits and refuses
   (`needs-unfinished`) until each is finished; `unafter:B<n>=<project>/<slug>:B<m>`
-  takes one off.
+  takes one off, and a later `fold` keeps it off until `mark --needs` adds it again.
+  `fold` prints an `added:` line for each need a block adds.
 - With the new `defaults.start_when_ready` on (off as shipped), rounds commissions a stage
   by itself once what it waits for has finished, at each finish and each notice timer
   pass, and tells the round's lead; a stage whose lead gave a brief body ahead (`mark
