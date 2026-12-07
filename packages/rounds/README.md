@@ -1409,7 +1409,26 @@ confirmation groups, a released hold, and each-alone groups and role-less join-o
 halves recorded by an older lander) run beside other
 batches, do not count against `batches_at_once`, and run alone. Nothing stacks while a
 source group runs or an unbuilt one remains. Stacking is eager, so the first member to
-join while one slot is open may run as a one-member batch.
+join while one slot is open may run as a one-member batch. While the queue is paused, a
+group with no urgent member is not built, and it keeps no urgent member waiting.
+
+**Beside a hunt.** A red batch that is halved starts a hunt: its first batch's tree (the
+batches its groups, and their groups, were built from) runs until the failing build is
+found. Members that join meanwhile need not wait for it. In a pass that built no source
+group, when exactly one hunt runs and every running batch belongs to it, the lander
+builds the waiting members (urgent ones only while paused) as one batch beside it, on
+the target's head, and records it `beside`. It does not count against
+`batches_at_once`. No second one starts while it, or a group of its tree with no
+halving, runs, nor while two hunts run; a beside batch that is itself halved is a
+second hunt. A held member released into a hunt is built at once as that hunt's own
+group, so two hunts plus one for each such release can run at a time.
+
+Batches land in one order, and a pass advances them in it: every batch of a tree whose
+first batch was not built beside comes first, oldest first, then each beside tree in
+the order it was built. So a hunt's batches never wait for a beside batch. A beside
+batch lands only when no batch of an older tree still runs: if the hunt landed something
+since it was built, it is carried onto the new head, or, when it can't be, ends and its
+members are taken again. With no beside batch the order is oldest first.
 
 **A scoped candidate.** A repo can check its candidates with a workflow of their own
 that runs only what the members change; the target's full run is then pushed only when
@@ -1594,7 +1613,9 @@ that landing did not go to. The notice timer retries one comms couldn't take. Wi
 runs, a pause and its reason, each running batch and its CI reading (a run still
 running is named; a stacked batch says `on` and the lower batch's id; a batch carried
 and not yet landed says `carrying onto` the head), the stack's count against
-`batches_at_once` when members wait at the cap,
+`batches_at_once` when members wait at the cap, a `beside:` line when members wait
+because two hunts run (naming their first batches) or because a tree with no halving
+holds the place beside a hunt,
 the members still in the queue in the order they are taken, the active flake list, the
 target's last full run (with the ref of the candidate whose run it was, where it was
 one; it is only as new as the last run something needed, and a red spell's line says how

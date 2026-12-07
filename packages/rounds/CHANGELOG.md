@@ -46,6 +46,12 @@
   process of this machine has its pid, or when the process that has it started after the
   lock was taken (`moxi.proc.identity`). On Windows it never cleared one, and on POSIX a
   pid given to another process since kept the lock.
+- The lander builds one batch beside a hunt (a red batch being halved), so members
+  that join while it runs keep landing: only while exactly one hunt runs and nothing
+  else does, never while two run. Its `built` event records `beside`. Batches now land
+  in an order that puts every beside tree after the others, so a hunt never waits for a
+  beside batch; with no beside batch it is batch-number order. `moxi rounds queue` says
+  `beside:` when members wait at that cap.
 - The notice timer's switch, `notices.timer`, is off by default, as the core asks of
   every timer switch; at `true` it failed `moxi doctor` and the core read it as off. The
   15-minute pass that retries notices and finds stalled rounds runs once you set

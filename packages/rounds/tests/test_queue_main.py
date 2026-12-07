@@ -15,8 +15,8 @@ from __future__ import annotations
 
 import pytest
 from test_queue_batch import (  # noqa: F401 -- fixtures
-    IN_LINUX, IN_SCOPED, OTHER, ROUND, configure, fake, queue, read_through_queue_ci, ready,
-    repo)
+    IN_LINUX, IN_SCOPED, OTHER, ROUND, STEP_S, beside_ids, configure, fake, halve_four,
+    join_round, queue, read_through_queue_ci, ready, repo, running_in)
 from test_queue_telling import (  # noqa: F401 -- fixtures
     comms, config_text, lander_pass, no_lander_process, told)
 
@@ -830,3 +830,37 @@ def test_a_red_run_after_red_tells_the_owner_only_when_its_failures_differ(
     lander_pass(4 * batching.ABSENT_S)
     lander_pass(5 * batching.ABSENT_S)
     assert "differ from the run before" in comms.to("lead-a")[-1]
+
+
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside"])
+def test_a_hunts_red_path_keeps_its_passes_while_a_red_beside_batch_waits_on_its_comparison(
+        repo, ready, fake, lander_pass, beside):
+    parent, _names, (first, second), _said = halve_four(repo, ready, fake, lander_pass,
+                                                        [IN_SCOPED])
+    fake.words[str(first.candidate)] = ci.GREEN
+    fake.full_word = ci.PENDING
+    lander_pass(2 * STEP_S)
+    if beside:
+        join_round(ready, 5)
+    lander_pass(3 * STEP_S)
+    if beside:
+        (beside_id,) = beside_ids()
+        fake.words[str(queue().batch(beside_id).candidate)] = ci.RED
+    fake.words[str(second.candidate)] = ci.RED
+    seen: dict[str, int] = {}
+    for turn in range(1, 9):
+        lander_pass((3 + turn) * STEP_S)
+        if queue().batch(second.id).ended:
+            seen.setdefault("halved", turn)
+        for one in running_in(parent):
+            fake.words.setdefault(str(one.candidate), ci.GREEN)
+        if any(one.why == batching.LANDED_WHY and one.source
+               and one.source[0] == second.id for one in queue().batches):
+            seen.setdefault("landed", turn)
+    assert queue().batch(second.id).why == batching.HALVED_WHY
+    assert seen == {"halved": 2, "landed": 3}
+    if beside:
+        assert not queue().batch(beside_id).ended
+        assert queue().waiting_on["batch"] == beside_id
+        assert any(one.get("kind") == batching.RERUN
+                   for one in queue().batch(beside_id).runs)
