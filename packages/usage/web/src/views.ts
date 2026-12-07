@@ -81,8 +81,8 @@ export function fmtMoment(at: number | null | undefined, clock: Clock): string {
 /** `day` (`YYYY-MM-DD`) moved by `n` days. */
 export function shiftDay(day: string, n: number): string {
   const d = new Date(`${day}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + n);
-  return d.toISOString().slice(0, 10);
+  d.setUTCDate(d.getUTCDate() + n); // noqa: MX7 -- day-key arithmetic
+  return d.toISOString().slice(0, 10); // noqa: MX7 -- day-key arithmetic
 }
 
 function withQuery(path: string, keys: [string, string][]): string {

@@ -18,6 +18,10 @@ export interface Cell {
   step_state: string | null;
   by: string | null;
   who: string | null;
+  /** When the step last became due and when it last became settled, ISO; null, or left
+   * out, where rounds can't name it. */
+  from_at?: string | null;
+  done_at?: string | null;
 }
 
 /** Where a build was started. `agent` is null for the main loop and while `known` is

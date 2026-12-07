@@ -9,6 +9,20 @@
   failure. A reach that exits non-zero with paths passed runs once more without them.
   Each member's evidence record names its `ignored` paths, and a recorded rank is
   reused only while those equal the paths the member would be handed now.
+- The notice timer's switch, `notices.timer`, is off by default, as the core asks of
+  every timer switch; at `true` it failed `moxi doctor` and the core read it as off. The
+  15-minute pass that retries notices and finds stalled rounds runs once you set
+  `notices.timer = true` in rounds' config.
+- The page shows each step's times: an owed step's marker shows how long its line has
+  been on it, every marker's name and title says when its step was done and how long it
+  took or how long it has been due, a step's record gains `Times`, a strip card reads
+  `check 14m`, and a build's line gives how long since its commission. Every length on
+  the page, a check run's included, is worded by the shell's shared `duration` form.
+- A check sent to a lane sends what the run is with its request: its pick, the pick's
+  folder and its test workers. The lane puts them on its ticket and holder record, so
+  its own `check_lock` settings admit the run by its estimate and its workers, and its
+  samples teach that machine's own package peaks. A lane or a sender of older Moxi works
+  as before, the run admitted by the repo's figure.
 - A project's new `bookkeeping` table names its bookkeeping files: `paths` (globs, such
   as package CHANGELOG and README files), `version_only` (lockfiles that count as
   bookkeeping on a side whose diff changes only `version = "..."` lines) and
@@ -252,7 +266,8 @@
 - The board fits a desk-width page with a busy operator's rounds: its name, stage and
   where-it-is columns share the width, and when they don't all fit a round's project
   wraps under its name, a branch under its stage id and where it is between its codes,
-  each whole, the line growing to hold them. Before, the columns took their longest
+  each whole, the line growing to hold them. Only on a board too narrow for its grid with
+  every branch whole does a branch break after its hyphens. Before, the columns took their longest
   entry's width, and the board ran past the page's right edge, its where-it-is codes and
   ages out of sight but for a letter or two.
 - The page's browser tests read a board shaped as a busy operator's with ui's

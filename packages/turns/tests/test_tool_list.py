@@ -105,6 +105,18 @@ def test_the_report_command_takes_an_apostrophe_in_one_safe_double_quoted_argume
     assert denied(call("Bash", {"command": command}, entries=entries)) is None
 
 
+def test_a_copied_list_with_the_report_form_admits_the_report_command():
+    copied = ["read", "command:git status"]
+    command = 'moxi turns report "Found: the fork\'s result"'
+    assert denied(call("Bash", {"command": command}, entries=copied)) == \
+        shell_refusal(copied)
+    entries = [*copied, "command:moxi turns report"]
+    assert denied(call("Bash", {"command": command}, entries=entries)) is None
+    assert denied(call("Bash", {"command": "git status"}, entries=entries)) is None
+    assert denied(call("Bash", {"command": "git push"}, entries=entries)) == \
+        shell_refusal(entries)
+
+
 @pytest.mark.parametrize("command", [
     'moxi turns report "$(touch x)"',
     'moxi turns report "`touch x`"',

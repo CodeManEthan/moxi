@@ -320,7 +320,8 @@ def print_preview(found: Preview, *, action: str, common_dir, out: TextIO,
               "allowance keeps it", file=out)
     if found.home_files:
         print(HOME_HINT.format(count=found.home_files), file=out)
-    lines = allowance_lines(found, today or datetime.date.today().isoformat())
+    lines = allowance_lines(
+        found, today or datetime.date.today().isoformat())  # noqa: MX7 -- a date written to a file
     if not judge.private_place_ok(common_dir):
         print(f"notes: the notes repo's git dir {common_dir} is not a folder named .git, "
               "so secrets reads no private allowlist for it: no private allowance can "

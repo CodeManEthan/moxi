@@ -31,9 +31,12 @@
   the core timer `backup` every 15 minutes, behind `backup.timer` (off).
 - `moxi directories list`, `show` and `backup`, each with `--json`; `backup` exits 75
   when a run is already going.
+- Backup times shown by `list` and doctor follow `time.zone` and `time.clock`.
 - The API, interface 1: `kind_settings()`, `kind_dir(name, path)` and `kind_dirs(path)`.
 - Doctor rows: `kinds`, and per kind `root`, `backup` (ok only when a walk matches the
   last backup with the same root and command, or naming `backed_up_elsewhere`),
   `outside root`, `size`, `names` (a warning for names that are not valid Unicode) and
   `export`, and `backup timer`. Each root is walked at most once, and doctor takes no
   lock.
+- Backup times go through `moxi.times`, so directories needs moxi 0.1.12 or later; the
+  release raises the floor.
