@@ -1994,8 +1994,15 @@ waits `full`.
 
 A base is eligible while its session resolves, the ref still names the commit it read,
 its brief and inputs are unchanged (SHA-256 over the brief and each input's path and
-bytes), its resolved rows are unchanged, and cache reads its session `warm` under the base
-launch's own Claude config directory. A `warm` reading is eligible at any age; `cold`,
+bytes), its resolved rows are unchanged, and cache reads it `warm`. A fork's first request reads
+the base's whole prompt from the provider's cache, and that read keeps the prompt cached
+for the next fork, so a base stays warm while its forks run. Cache therefore reads the
+base session and each of its live forks, each under its own launch's Claude config
+directory, and the newest request among them decides. A live fork is a queue run that
+forked this build and whose session still resolves, running or ended. A fork cache can't
+read a clock for is passed over; with no clock at all, the base's own reading decides.
+A warm fork never keeps a base whose commit, inputs or rows changed: those checks come
+first. A `warm` reading is eligible at any age; `cold`,
 `unknown`, `fresh`, `no-cache`, a reading that fails or has no clock all count as cold,
 and no age stands in for a reading. A changed commit, inputs or rows starts a new
 generation; a cold reading is expiry. Neither is a failure. A build that cache can't read
@@ -2027,6 +2034,10 @@ fork writes about 125.1k cache tokens against about 180k for a fresh check, and 
 build about 100k. A later paired run of six checks, each once fresh and once forked,
 cost about half of fresh under usage points' weights; six is only the size of that
 measurement, where the saving became noticeable, and nothing counts jobs or forks.
+That forks keep a base warm was measured too: a second fork, made after cache read the
+base's own transcript cold but within the lifetime of a first fork's request, read
+99.997% of the base's 73,326-token prompt from cache; the same timing with no first fork
+read 17.4%.
 
 Before a job's first run, repeated `--pre-merge REF` values are passed in order to one
 `git merge --no-ff --no-commit` in its folder. A conflict is left for the run to resolve;

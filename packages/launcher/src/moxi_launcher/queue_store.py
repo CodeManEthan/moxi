@@ -307,6 +307,16 @@ def get_base(conn: sqlite3.Connection, base_id: int) -> Base | None:
     return _base(conn.execute(_BASE_SELECT + " WHERE id = ?", (base_id,)).fetchone())
 
 
+def fork_requests(conn: sqlite3.Connection, base_id: int) -> list[str]:
+    """The launch request ids of every queue run that forked base build `base_id` (its
+    `fork_base` names the build), oldest job and run first."""
+    return [str(v) for (v,) in conn.execute(
+        "SELECT json_extract(r.value, '$.request_id') FROM queue_jobs j, "
+        "json_each(j.runs_json) r WHERE j.runs_json LIKE '%\"fork_base\"%' "
+        "AND json_extract(r.value, '$.fork_base.base') = ? ORDER BY j.seq, r.key",
+        (base_id,)) if v]
+
+
 def demands(conn: sqlite3.Connection) -> list[Demand]:
     """Every key a base is asked for, oldest ask first."""
     return [Demand(*v) for v in conn.execute(_DEMAND_SELECT + " ORDER BY at, entry, work, "
@@ -899,7 +909,8 @@ __all__ = ["BASE_STATES", "ENDED", "FIRST_RANK", "HOLDING", "LATCH_FAILURES", "P
            "QueueEvent", "Ranked", "add", "add_base", "add_event", "bases", "building",
            "demand", "demands", "displace", "drop_demand", "end_base", "end_unaccepted",
            "event_line",
-           "events", "events_log", "expire_base", "failures_in_a_row", "find", "get",
+           "events", "events_log", "expire_base", "failures_in_a_row", "find",
+           "fork_requests", "get",
            "get_base", "get_event", "has_once", "ids_like", "jobs", "last_event",
            "last_once", "mark_last_run", "notice_resolved", "of_request", "positions",
            "set_told", "sweep", "trying", "untold", "update", "walk_key", "walk_order",
