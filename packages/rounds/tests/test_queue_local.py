@@ -170,14 +170,14 @@ def test_a_local_run_that_must_run_alone_says_so_and_names_its_place_as_its_root
 
 
 def test_a_local_run_that_must_run_alone_waits_until_no_place_is_held(
-        fenced, holder, tmp_path, monkeypatch):
+        fenced, holder, tmp_path, monkeypatch, before_wait_s):
     held = hold(holder, 1, memory_mib=100)
     monkeypatch.setattr(check_line, "available_mib", lambda: 1_000_000)
     said: list[str] = []
-    threading.Timer(1.0, held.stdin.close).start()
+    say = free_when(held, "check lock 2 of 2 is free", said)
 
     done = local_ci(tmp_path, "pass", memory_mib=100, alone=True, at_once=2,
-                    say=said.append).local(tmp_path, VALUES)
+                    say=say).local(tmp_path, VALUES)
 
     assert done.held["check_lock"] == 1
     assert said[0] == ("check lock 2 of 2 is free; waiting: this check runs alone, so it "
