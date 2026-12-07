@@ -6,6 +6,28 @@
   name per line in sorted order, between `keep-sorted` marks, with the import statements
   in the order they were; `tests/test_keep_sorted.py` checks them. The built `prompt.js`
   is the same byte for byte.
+- Job scopes and the memory gate. With `memory.job_swap_mib` above 0, each queued run's
+  harness starts in a job scope of its own (`moxi-job-*.scope` in `moxi-jobs.slice`),
+  bound to its waiter, at `memory.job_max_mib` and `memory.job_swap_mib`; with
+  `memory.session_swap_mib` above 0, each other headless or terminal launch does the same
+  at `memory.session_*` in `moxi-sessions.slice`. Past its MemoryMax the kernel ends the
+  scope's largest process, usually a test the agent runs (`OOMPolicy=continue`). A cap
+  that is on and can't be made, a machine with no job-scope backend (macOS, Linux
+  without a user manager, WSL2), and, with the core's `memory_cap.required` on, a launch
+  with no cap or a job scope with no MemoryMax, end the row `failed`, `spawn-failed`,
+  saying why. The row keeps the cap and the queue's tick keeps the scope's highest use
+  (`peak_mib`); `moxi launcher show` prints both as `memory:`. An `ended` event counts the
+  kernel's kills in the scope (`oom_kills`) and names an end by the cap
+  (`cause = "memory"`; on Windows, when the job's memory limit ended the job); a lost
+  run whose scope ended with its waiter reads `cause = "waiter-gone"`. Each queue launch,
+  a launch made again included, asks the core's memory gate first and waits `memory-gate`
+  while it holds; each tick ends the Moxi scopes whose waiter is gone, and a lost run is
+  launched again only once its job scope is gone (`scope-lives`). A capped start waits
+  for its scope outside the launch log's write lock. Every new setting ships 0, and the
+  gate ships off, so nothing changes until a config turns them on; a core cap or gate
+  figure no job scope reads, below 0 or of the wrong type, stops no launch while the gate
+  is off.
+
 - A headless wrapper launch with no adapter record reads its run log's last Claude Code
   `result`: a `success` that is not `is_error` is a completed brief. A tool call's
   result in the log (an `is_error` tool_result) is no longer read as the harness's
