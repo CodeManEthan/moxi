@@ -30,6 +30,7 @@ DEFAULTS = {
     "defaults.trace": False,
     "defaults.check_on": "merged",
     "defaults.director": "",
+    "defaults.landed_to": [],
     "defaults.idle_days": 14,
     "defaults.dormant_days": 30,
     "defaults.slice_minutes": 45,
@@ -37,6 +38,7 @@ DEFAULTS = {
     "defaults.sitting_at": 10,
     "defaults.stage_files": 0,
     "defaults.stage_packages": 0,
+    "defaults.start_when_ready": False,
     "defaults.disposable": [".venv", "__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache",
                             ".mypy_cache", "node_modules", "*.egg-info"],
     "defaults.batches_at_once": 1,
@@ -46,7 +48,7 @@ DEFAULTS = {
     "sweep.armed": False,
     "sweep.at_start": False,
     "sweep.grace_hours": 2,
-    "notices.timer": True,
+    "notices.timer": False,
     "check_lock.at_once": 1,
     "check_lock.need_mib": 0,
     "check_lock.stall_notice_minutes": 120,
@@ -56,6 +58,8 @@ DEFAULTS = {
     "check_lock.growth_mib": 0,
     "check_lock.peak_runs": 20,
     "check_lock.peak_min_runs": 5,
+    "check_lock.by_memory": False,
+    "check_lock.workers_max": 0,
     "lanes": {},
     "watched_paths_guard.enabled": False,
     "projects": {},
@@ -69,12 +73,14 @@ TYPES = {
     "defaults.render.pages": "list", "defaults.render.max_pages": "int",
     "defaults.render.timeout_s": "int",
     "defaults.trace": "bool", "defaults.check_on": "enum", "defaults.director": "string",
+    "defaults.landed_to": "list",
     "defaults.idle_days": "int",
     "defaults.dormant_days": "int", "defaults.slice_minutes": "int",
     "defaults.stall_notice_minutes": "int",
     "defaults.sitting_at": "int",
     "defaults.stage_files": "int",
     "defaults.stage_packages": "int",
+    "defaults.start_when_ready": "bool",
     "defaults.disposable": "list",
     "defaults.batches_at_once": "int", "defaults.ci_server_error_minutes": "int",
     "defaults.brief": "list",
@@ -87,6 +93,7 @@ TYPES = {
     "check_lock.by_package": "bool", "check_lock.reserve_mib": "int",
     "check_lock.growth_mib": "int", "check_lock.peak_runs": "int",
     "check_lock.peak_min_runs": "int",
+    "check_lock.by_memory": "bool", "check_lock.workers_max": "int",
     "lanes": "table", "watched_paths_guard.enabled": "bool", "projects": "table",
 }
 
@@ -168,6 +175,7 @@ def test_moxi_config_prints_one_line_per_key(config_file):
                  "defaults.trace = false    [default]",
                  'defaults.check_on = "merged"    [default]',
                  'defaults.director = ""    [default]',
+                 "defaults.landed_to = []    [default]",
                  "defaults.idle_days = 14    [default]",
                  "defaults.dormant_days = 30    [default]",
                  "defaults.slice_minutes = 45    [default]",
@@ -207,7 +215,8 @@ def test_moxi_config_shows_each_key_with_a_label_and_the_words_of_each_enum_valu
         "defaults.render.max_pages": "pages", "defaults.render.timeout_s": "seconds",
         "sweep.grace_hours": "hours", "check_lock.need_mib": "MiB",
         "check_lock.reserve_mib": "MiB", "check_lock.growth_mib": "MiB",
-        "check_lock.stall_notice_minutes": "minutes"}
+        "check_lock.stall_notice_minutes": "minutes",
+        "check_lock.workers_max": "test workers"}
     assert [(choice["value"], choice["words"]) for choice in
             rows["defaults.ratify"]["choices"]] == [
         ("majors", "the major ones"), ("majors+minors", "major and minor"), ("off", "none")]

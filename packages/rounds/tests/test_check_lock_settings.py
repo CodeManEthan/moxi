@@ -1,7 +1,8 @@
 """The check lock's settings: `check_lock.at_once`, `check_lock.need_mib`,
 `check_lock.reserve_growth`, `check_lock.by_package`, its two headroom figures
-(`reserve_mib`, `growth_mib`) and its peak figures (`peak_runs`, `peak_min_runs`), read
-again by a waiting run (`checking.LockLimits`), and
+(`reserve_mib`, `growth_mib`), its peak figures (`peak_runs`, `peak_min_runs`),
+`check_lock.by_memory` and `check_lock.workers_max`, read again by a waiting run
+(`checking.LockLimits`), and
 `memory_mib` in a project's `check` and in its `ci.local`, which fills `{memory_mib}` in
 that table's own command lines."""
 
@@ -283,6 +284,50 @@ def test_the_estimate_keys_refuse_what_cant_be_read(text, key, problem):
     error = refusal(f"[check_lock]\n{text}\n")
     assert error.key == key
     assert problem is None or problem in error.problem
+
+
+def test_by_memory_and_workers_max_read_their_defaults_and_as_set(write_config):
+    write_config("")
+    found = checking.lock_limits(settings.load())
+    assert (found.by_memory, found.workers_max) == (False, 0)
+    assert (found.follows_memory, found.fixed_places) == (False, 1)
+
+    write_config("[check_lock]\nneed_mib = 4096\nby_memory = true\nworkers_max = 16\n")
+    found = checking.lock_limits(settings.load())
+    assert (found.by_memory, found.workers_max) == (True, 16)
+    assert (found.follows_memory, found.fixed_places) == (True, None)
+
+    write_config("[check_lock]\nat_once = 2\nby_memory = true\n")
+    found = checking.lock_limits(settings.load())
+    assert (found.follows_memory, found.fixed_places) == (False, 2)
+
+
+@pytest.mark.parametrize("text, key, problem", [
+    ("workers_max = -1", "check_lock.workers_max", "at least 0"),
+    ("workers_max = true", "check_lock.workers_max", None),
+    ("workers_max = 1.5", "check_lock.workers_max", None),
+    ('by_memory = "yes"', "check_lock.by_memory", None),
+])
+def test_by_memory_and_workers_max_refuse_what_cant_be_read(text, key, problem):
+    error = refusal(f"[check_lock]\n{text}\n")
+    assert error.key == key
+    assert problem is None or problem in error.problem
+
+
+def test_by_memory_and_workers_max_are_read_again_at_each_poll(write_config):
+    write_config("[check_lock]\nat_once = 2\nneed_mib = 14336\n")
+    limits = checking.LockLimits(settings.load())
+    assert limits() == check_line.Limits(at_once=2, need_mib=14336)
+
+    rewrite(write_config, "[check_lock]\nat_once = 2\nneed_mib = 14336\nby_memory = true\n"
+            "workers_max = 16\n")
+    assert limits() == check_line.Limits(at_once=2, need_mib=14336, by_memory=True,
+                                         workers_max=16)
+
+    rewrite(write_config, "[check_lock]\nat_once = 2\nneed_mib = 14336\nworkers_max = -2\n")
+    found = limits()
+    assert (found.by_memory, found.workers_max) == (True, 16)
+    assert "check_lock.workers_max" in found.problem
 
 
 def test_the_estimate_keys_are_read_again_at_each_poll(write_config):

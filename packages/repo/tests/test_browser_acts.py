@@ -19,6 +19,8 @@ from playwright.sync_api import expect
 pytestmark = kit.MARKS
 
 ADD = ("repo", "git-hooks", "add")
+# The page's read of the repos, as a route pattern.
+REPOS = "**/m/repo/api/repos"
 
 
 @pytest.fixture(scope="module")
@@ -77,7 +79,18 @@ def test_an_add_whose_repo_changed_under_its_confirm_shows_the_new_plan_first(wo
     expect(confirm.locator("[data-line=writes]").first).to_contain_text("zz-early, new · first, new")
     kit.moxi(world.shell, *ADD, str(world.atlas), "demo/first")
     before = kit.git(world.shell, world.atlas, "config", "--list", "--local").stdout
-    confirm.locator("[data-action=go]").click()
+    # The answer waits for the repos read after it: the new `first` line moves the confirm
+    # before the new button shows, never under a press of it. The read is held here to
+    # see the button still off and no answer drawn while it is out.
+    held = []
+    world.page.route(REPOS, lambda route: held.append(route))
+    with world.page.expect_request(REPOS):
+        confirm.locator("[data-action=go]").click()
+    expect(confirm.locator("[data-action=go]")).to_be_disabled()
+    expect(confirm.locator("[data-line=answer]")).to_have_count(0)
+    assert len(held) == 1
+    held[0].continue_()
+    world.page.unroute(REPOS)
     expect(confirm.locator("[data-line=answer]")).to_have_text("This changed since you looked:")
     expect(confirm.locator("[data-line=writes]").first).to_contain_text("zz-early, new")
     expect(confirm.locator("[data-line=writes]").first).not_to_contain_text("first, new")

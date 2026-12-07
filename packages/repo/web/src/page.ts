@@ -26,8 +26,8 @@
 // the last value dim with no acts; the listing's error, its detail in the verdict's
 // place; a 404, nothing drawn.
 //
-// It reads `/api/repos` when it opens, when its tab is shown again, and every 60 seconds
-// while shown.
+// It reads `/api/repos` when it opens, when its tab is shown again, every 60 seconds while
+// shown, and when an act answers, before it draws the answer.
 
 import { css, html, LitElement, noChange, nothing } from "lit";
 import { Directive, directive, PartType } from "lit/directive.js";
@@ -541,7 +541,9 @@ export class RepoPage extends LitElement {
   }
 
   /** Sends the act with the digest of the plan its confirm drew, and the pieces that plan
-   * writes, and draws the answer. */
+   * writes, and draws the answer. An answer that reads the repos again waits for that read,
+   * so what the act changed above the confirm moves it before the answer and any new
+   * button show, not while the user presses that button. */
   async #send(acting: Acting): Promise<void> {
     const plan = acting.plan;
     if (plan === null || plan.digest === null || acting.sending) return;
@@ -554,7 +556,7 @@ export class RepoPage extends LitElement {
     const view = answer === null ? transportView(result.status) : answerView(answer, {
       home: value?.home ?? null, command: refreshCommand(value?.repos.find((repo) => repo.root === acting.root)),
     });
-    if (view.reread) void this.#feed?.refresh();
+    if (view.reread) await this.#feed?.refresh();
     if (this.#acting !== acting) return;
     acting.sending = false;
     acting.outcome = answer?.outcome ?? "unread";
@@ -869,7 +871,7 @@ export class RepoPage extends LitElement {
   }
 
   #todayLine(row: RowView, line: TodayLine) {
-    const key = `today:${row.key}\n${line.record.kind}\n${line.record.at}\n${line.record.piece ?? line.record.spec}`;
+    const key = `today:${row.key}\n${line.record.kind}\n${line.record.at}\n${line.record.piece ?? line.record.spec}`; // noqa: MX7 -- a key
     const shown = this.#recordsShown.has(key);
     return html`<div data-line="today"><div class="line"><span><span class="tm d">${line.time}</span>${line.what}</span>
         <button type="button" class="act" data-action="show-record" aria-expanded=${shown ? "true" : "false"}
@@ -1010,7 +1012,7 @@ export class RepoPage extends LitElement {
     if (acting.failed !== null) return html`<p class="sm" data-line="plan-failed">${acting.failed}</p>`;
     if (view === null) return html`<p class="sm d" data-line="reading">${READING}</p>`;
     if (view.refusal !== null) return html`<p class="sm" data-line="refusal">${view.refusal}</p>`;
-    const key = `${acting.at}\n${acting.act}`;
+    const key = `${acting.at}\n${acting.act}`; // noqa: MX7 -- a key
     const chain = view.chain.map((one, at) => html`<div class="cr" data-line="chain"><span class="k">${
       view.then.length === 0 && at === 0 ? THEN : ""}</span><span class="f">${one.text}<span class="cmd"><code>${
       one.line}</code>${this.#copyButton(`chain:${key}\n${at}`, one.line)}</span></span></div>`);
@@ -1026,7 +1028,7 @@ export class RepoPage extends LitElement {
   #answer(acting: Acting) {
     const view = acting.answer;
     if (view === null) return nothing;
-    const key = `${acting.at}\n${acting.act}`;
+    const key = `${acting.at}\n${acting.act}`; // noqa: MX7 -- a key
     return html`<div class="ans" data-part="answer" data-outcome=${acting.outcome ?? ""}>
       ${view.head !== null ? html`<p class=${view.heavy ? "h" : ""} data-line="answer">${view.head}</p>` : nothing}
       ${view.lines.map((line) => html`<p class=${view.dim ? "d" : ""} data-line="said">${line}</p>`)}

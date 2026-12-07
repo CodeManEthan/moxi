@@ -2,11 +2,16 @@
 
 ## Unreleased
 
+- The Git hooks page draws an act's answer once it has read the repos again after it.
+  It drew the answer first, so the read landing a moment later could move the confirm
+  under a press of its new button: after `This changed since you looked:`, a press of
+  `Add <piece>` could miss and send nothing.
 - Interface 3 adds `moxi_repo.api.read_added`, the one policy-free reader of what commits
   or the index add. It accepts revision arguments, exact commits, pre-push updates or the
   index; reads only the requested headers, message, added lines, new paths and changed
   blobs; intersects merge additions across parents, numbering each new path among the
-  first diff's new files so one a merge drops leaves a gap; and ignores replacement refs,
+  first diff's new files so one a merge drops leaves a gap; leaves a gitlink (a submodule's
+  commit) out of the changed blobs; and ignores replacement refs,
   renames, text conversions and external diff drivers. Headers and messages keep their
   stored bytes with surrogate escapes, and each batch says whether Git converts the whole
   commit from its declared encoding, as Git itself answers. `identity(batch, header)` gives

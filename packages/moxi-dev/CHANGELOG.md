@@ -10,6 +10,11 @@
   run it ended at their bound, the `ended at its bound` packages of its summary line, so
   a caller can tell the machine's failure from the change's. A check where anything else
   failed too still exits 1, and the modes that run no check keep their codes.
+- `moxi-dev check` gains a final static shown-time step. It scans shipped Python and
+  TypeScript sources for local-zone reads, platform date formatting, display
+  directives, stamp cuts and time-like values put into text. A deliberate exception
+  carries `MX7`; packages record existing conversion work as exact multiset rows in
+  `times-pending.txt`, whose stale rows and growth a scoped check refuse.
 - `moxi-dev check` skips a picked package that stands on a passing line check its caller
   hands it in `MOXI_ROUNDS_PASSED`: at that check's own tip the package is skipped
   whole; at an earlier commit of the branch, when nothing under the package, the members
@@ -121,6 +126,8 @@
 - `moxi-dev timed show` names a machine's newest tick and each result's run in the
   core's time settings (`time.zone`, `time.clock`) through `moxi.times`; the records
   and `--json` keep their UTC stamps.
+- The tick's `TICK_VERSION` is 4: run `moxi-dev timed schedule` again on each machine
+  to copy the new tick in.
 - The test kit derives built-in harness home variables, relative default folders and tool
   marks from the core harness table. `GROK_HOME` now points under each test's fenced home,
   and the run-level clear removes every built-in row's home variable and mark in addition

@@ -48,9 +48,16 @@ and asks for it again. No count of waiting jobs decides.
 
 **Eligibility** (`Bases.eligible`): the build is `ready` and its session still resolves;
 the ref still names its commit; the inputs' digest and the resolved rows' digest are
-unchanged; and cache reads the session `warm` through `recycle.cache_read` under the base
-launch's own roots. `warm` is eligible at any age; `cold`, `unknown`, `fresh`, `no-cache`,
-a reading that raises or has no clock all count as cold. Without cache, or with its
+unchanged; and cache reads it `warm` (`Bases.warmth`). Cache reads the base session and
+each of its live forks through `recycle.cache_read`, each under its own launch row's
+roots; a live fork is a queue run that forked this build, whose launch row has the base
+session as `fork_of` and whose session still resolves, running or ended. The reading
+with the smallest age, the newest request, decides (`newest`): a fork's request reads
+the base's whole prompt from cache, which keeps that prompt cached for the next fork. A
+fork whose reading counts no clock is passed over; with no clock at all, the base's own
+reading decides. A base out of date is never kept by a warm fork: those checks come
+first. `warm` is eligible at any age; `cold`, `unknown`, `fresh`, `no-cache`, a reading
+that raises or has no clock all count as cold. Without cache, or with its
 interface unloadable, no base is built or forked (`reuse_unavailable`). A changed commit,
 inputs or rows is a new generation; a reading other than `warm` is expiry, which is no
 failure, except when a build ends: a base that cache can't read `warm` then is a failed
@@ -204,24 +211,48 @@ def reuse_unavailable() -> str | None:
     return None
 
 
-def cache_kind(row: store.LaunchRow, session_id: str,
-               env: Mapping[str, str] | None) -> str | None:
-    """Cache's reading of a base session under its launch's roots: its kind (`warm`,
-    `cold` ...), `load-failed` for an installed cache that can't be loaded, or None
-    without cache."""
+@dataclass(frozen=True)
+class Reading:
+    """Cache's reading of one session: its kind (`warm`, `cold` ..., `load-failed` for an
+    installed cache that can't be loaded) and, when it read a clock, the seconds since the
+    session's newest request (`age_s`)."""
+
+    kind: str
+    age_s: float | None = None
+
+    @property
+    def has_clock(self) -> bool:
+        """Whether the reading counted a clock: `warm` or `cold` with an age."""
+        return self.kind in ("warm", "cold") and self.age_s is not None
+
+
+def cache_clock(row: store.LaunchRow, session_id: str,
+                env: Mapping[str, str] | None) -> Reading | None:
+    """Cache's reading of `session_id` under its launch `row`'s roots, or None without
+    cache."""
     from . import recycle
 
     if not modules.available("cache"):
         return None
     found = modules.load("cache", interface=CACHE_INTERFACE)
     if not found.ok or found.api is None:
-        return "load-failed"
+        return Reading("load-failed")
     try:
         clock = recycle.cache_read(found.api, row, session_id,
                                    dict(os.environ if env is None else env))
     except Exception:  # noqa: BLE001 -- a failed reading is no warmth
-        return "unknown"
-    return str(getattr(clock, "kind", None) or "unknown")
+        return Reading("unknown")
+    age = getattr(clock, "age_s", None)
+    return Reading(str(getattr(clock, "kind", None) or "unknown"),
+                   float(age) if isinstance(age, (int, float)) else None)
+
+
+def newest(base: Reading | None, forks: Sequence[Reading | None]) -> Reading | None:
+    """The reading that decides a base's warmth: of the base's and its live forks'
+    readings that counted a clock, the one with the smallest age, which read the newest
+    request; the base's own reading when none did."""
+    clocks = [r for r in (base, *forks) if r is not None and r.has_clock]
+    return min(clocks, key=lambda r: r.age_s) if clocks else base
 
 
 # -- one tick's decisions --------------------------------------------------------------------
@@ -276,6 +307,7 @@ class Bases:
         self._tables: dict[tuple[str, rotation.ForkBase], Table | str] = {}
         self._views: dict[tuple[int, str], _View | None] = {}
         self._unavailable: str | None | bool = False
+        self._warmth: dict[int, Reading | None] = {}
 
     # -- readings -------------------------------------------------------------------------
 
@@ -416,10 +448,34 @@ class Bases:
             return "its brief or inputs changed", True
         if base.rows_digest != now.rows_digest:
             return "its resolved rows changed", True
-        kind = cache_kind(row, base.session_id, self.env)
-        if kind != "warm":
-            return (f"cache reads it {kind}" if kind else "cache can't read it"), False
+        found = self.warmth(base, row)
+        if found is None or found.kind != "warm":
+            return (f"cache reads it {found.kind}" if found else "cache can't read it"), False
         return None
+
+    def warmth(self, base: queue_store.Base, row: store.LaunchRow) -> Reading | None:
+        """The reading that decides whether build `base` (launched as `row`) is warm, read
+        once a tick: the newest clock of the base session and its live forks (`newest`),
+        each read under its own launch row's roots. A live fork is a queue run that forked
+        this build and whose launch row has the base session as `fork_of` and its own
+        session still resolving, running or ended; a fork whose reading counts no clock
+        is passed over."""
+        if base.id not in self._warmth:
+            own = cache_clock(row, str(base.session_id), self.env)
+            forks = [cache_clock(fork, str(fork.session_id), self.env)
+                     for fork in self.live_forks(base)]
+            self._warmth[base.id] = newest(own, forks)
+        return self._warmth[base.id]
+
+    def live_forks(self, base: queue_store.Base) -> list[store.LaunchRow]:
+        """The launch rows of build `base`'s live forks, oldest first."""
+        out = []
+        for request_id in dict.fromkeys(queue_store.fork_requests(self.conn, base.id)):
+            fork = store.get(self.conn, request_id)
+            if fork is not None and fork.session_id and fork.fork_of == base.session_id \
+                    and store.resolve(self.conn, fork.session_id) is not None:
+                out.append(fork)
+        return out
 
     # -- the decision ---------------------------------------------------------------------
 
@@ -545,7 +601,7 @@ class Bases:
                 f"{now.table.builds_per_day}; its jobs start fresh until "
                 f"{times.moment(store.stamp(frees), show_seconds=True)}, when the oldest build leaves the window.")
         tick._add_notices(self.conn, job, text,  # noqa: SLF001 -- the tick's own notices
-                          f"base-budget:{':'.join(now.key)}:{oldest.started_at}")
+                          f"base-budget:{':'.join(now.key)}:{oldest.started_at}")  # noqa: MX7 -- a notice key
 
     # -- ended builds -----------------------------------------------------------------------
 
@@ -788,7 +844,7 @@ def gate(runs: Sequence[GateRun], *, generations: Sequence[str] = ()) -> dict[st
 
 __all__ = ["BUDGET_WINDOW_S", "CACHE_INTERFACE", "FAILURE_WAITS_S", "GATE_SHARE", "GATE_WEIGHTS",
            "GIT_WAIT_S", "TURNS_INTERFACE", "USAGE_ACCOUNT_ROW", "USAGE_INTERFACE", "Bases",
-           "Decision", "GateRun", "Table", "base_brief", "base_settings", "cache_kind",
-           "canonical", "cause_of", "common_dir", "compared_rows", "fresh_words", "gate",
-           "generation_of", "inputs_digest", "reuse_off", "reuse_unavailable", "rows_digest",
-           "same_dir", "weighted_cost"]
+           "Decision", "GateRun", "Reading", "Table", "base_brief", "base_settings",
+           "cache_clock", "canonical", "cause_of", "common_dir", "compared_rows",
+           "fresh_words", "gate", "generation_of", "inputs_digest", "newest", "reuse_off",
+           "reuse_unavailable", "rows_digest", "same_dir", "weighted_cost"]

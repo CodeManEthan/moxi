@@ -14,10 +14,11 @@ sign-in, and the tools other modules provide through the group
 #: `SECTION_KINDS`). Interface 3 is interface 2 plus the calling chat's session id handed
 #: to a provider and a provider's note above the sections (`Provider.on_chat_session`,
 #: `Provider.note`, `NOTE_MAX_CHARS`). Interface 4 adds keyed sections, the shared
-#: identifier validator and portable filename mapping. A provider that has the connector only through an
+#: identifier validator and portable filename mapping. Interface 5 adds `filekit`, the
+#: path rules, safe read, walk and word search of the chat's file tools. A provider that has the connector only through an
 #: extra reaches it through `moxi.modules.load("connector", interface=N).api`, and never
 #: imports it at its own import time.
-INTERFACES = frozenset({1, 2, 3, 4})
+INTERFACES = frozenset({1, 2, 3, 4, 5})
 API = "moxi_connector.provider"
 #: `moxi connector`: on, off, status, check, log, code, grants and revoke.
 CLI = "moxi_connector.cli:main"

@@ -9,6 +9,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from moxi_dev.testing import time_settings
 from test_queue_batch import (  # noqa: F401 -- fixtures
     FULL, IN_LINUX, IN_SCOPED, OTHER, ROUND, SCOPED, FakeCi, configure, fake, queue, ready,
     repo)
@@ -16,6 +17,8 @@ from test_queue_batch import (  # noqa: F401 -- fixtures
 from moxi_rounds import (batching, ci, joining, lander, leads, module, queue_file, queue_view,
                          telling)
 from moxi_rounds.cli import main
+
+AT = "2026-11-08T19:12:30Z"
 
 
 class FakeComms:
@@ -525,6 +528,168 @@ def test_a_member_ejected_for_a_conflict_is_told_when_its_blocker_lands(
     assert len(told("blocker")) == len(blocked)
 
 
+# -- a landing under a queue owner, and the Landed line ---------------------------------
+
+def landed_lines(comms, name: str) -> list[str]:
+    return [text for text in comms.to(name) if text.startswith("Landed: ")]
+
+
+def test_with_a_queue_owner_a_landing_tells_the_owner_and_not_the_lead(
+        repo, ready, lander_pass, comms):
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    comms.queue_owner_name = "owner-a"
+    comms.states["coder"] = "free"
+    lander_pass()
+    lander_pass()
+
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert comms.to("lead-a") == []
+    assert len(comms.to("owner-a")) == 1
+    assert "landed in proj-a's queue" in comms.to("owner-a")[0]
+    assert [one["to"] for one in told("landed")] == ["owner-a"]
+
+
+def test_with_a_queue_owner_the_live_builder_is_still_told_of_its_landing(
+        repo, ready, lander_pass, comms):
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    comms.queue_owner_name = "owner-a"
+    lander_pass()
+    lander_pass()
+
+    assert comms.to("lead-a") == []
+    assert len(comms.to("coder")) == 1 and len(comms.to("owner-a")) == 1
+
+
+def test_with_a_queue_owner_an_ejection_still_tells_the_lead(
+        repo, ready, lander_pass, comms):
+    ready(file="same.txt", text="the first\n")
+    ready(OTHER, branch="other", file="same.txt", text="the second\n")
+    leads.mark(ROUND, "lead-a", by="planner")
+    leads.mark(OTHER, "lead-b", by="planner")
+    comms.queue_owner_name = "owner-a"
+    lander_pass()
+
+    assert queue().member(OTHER, "B1").state == queue_file.EJECTED
+    assert any("ejected from proj-a's queue" in text for text in comms.to("lead-b"))
+    lander_pass()
+    assert comms.to("lead-a") == []
+
+
+def test_with_no_queue_owner_a_landing_tells_the_lead_as_before(
+        repo, ready, lander_pass, comms):
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    comms.states["coder"] = "free"
+    lander_pass()
+    lander_pass()
+
+    assert len(comms.to("lead-a")) == 1
+    assert "landed in proj-a's queue" in comms.to("lead-a")[0]
+
+
+def test_a_landing_sends_the_landed_line_with_its_batch_to_names_not_told_of_it(
+        repo, ready, lander_pass, comms, write_config):
+    write_config(config_text(
+        defaults='landed_to = ["owner-a", "claude-app", "lead-a", "coder"]'))
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    comms.queue_owner_name = "owner-a"
+    lander_pass()
+    lander_pass()
+
+    member = queue().member(ROUND, "B1")
+    batch = queue().batches[-1].id
+    landing = next(one for one in queue().events
+                   if one.get("event") == queue_file.LANDED)["landing"]
+    line = f"Landed: {ROUND} B1 is on main ({landing[:12]}, batch {batch})."
+    assert landed_lines(comms, "claude-app") == [line]
+    assert landed_lines(comms, "lead-a") == [line]
+    # The owner and the live builder were told of the landing by the lander already.
+    assert landed_lines(comms, "owner-a") == [] and landed_lines(comms, "coder") == []
+    assert ("landed", ROUND, "B1", member.tip) in comms.told
+    lander_pass()
+    assert landed_lines(comms, "claude-app") == [line]
+
+
+def test_with_no_queue_owner_the_lead_told_of_a_landing_gets_no_landed_line(
+        repo, ready, lander_pass, comms, write_config):
+    write_config(config_text(defaults='landed_to = ["claude-app", "lead-a"]'))
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    comms.states["coder"] = "free"
+    lander_pass()
+    lander_pass()
+
+    assert len(landed_lines(comms, "claude-app")) == 1
+    assert landed_lines(comms, "lead-a") == []
+    assert len(comms.to("lead-a")) == 1
+
+
+def test_with_landed_to_empty_a_landing_sends_no_landed_line(
+        repo, ready, lander_pass, comms):
+    ready()
+    lander_pass()
+    lander_pass()
+
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert not any(text.startswith("Landed: ")
+                   for _module, _name, _to, text in comms.sent)
+    assert not any(key[0] == "landed" for key in comms.told)
+
+
+def test_a_project_s_landed_to_wins_over_the_defaults(
+        repo, ready, lander_pass, comms, write_config):
+    write_config(config_text(defaults='landed_to = ["all-a"]',
+                             table='landed_to = ["proj-only"]'))
+    ready()
+    lander_pass()
+    lander_pass()
+
+    assert len(landed_lines(comms, "proj-only")) == 1
+    assert landed_lines(comms, "all-a") == []
+
+
+class _Died(BaseException):
+    """The lander process ending between a member's recorded end and its Landed line."""
+
+
+def test_a_lander_that_died_before_the_landed_line_sends_it_when_the_landing_resumes(
+        repo, ready, lander_pass, comms, write_config, monkeypatch):
+    write_config(config_text(defaults='landed_to = ["owner-a", "claude-app", "lead-a"]'))
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    comms.queue_owner_name = "owner-a"
+    lander_pass()
+    sends = batching._Pass.tell_landed
+
+    def dies(*_args, **_kwargs):
+        raise _Died
+
+    monkeypatch.setattr(batching._Pass, "tell_landed", dies)
+    with pytest.raises(_Died):
+        lander_pass()
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert not queue().batches[-1].ended
+    assert landed_lines(comms, "claude-app") == []
+
+    monkeypatch.setattr(batching._Pass, "tell_landed", sends)
+    lander_pass()
+
+    batch = queue().batches[-1]
+    landing = next(one for one in queue().events
+                   if one.get("event") == queue_file.LANDED)["landing"]
+    line = f"Landed: {ROUND} B1 is on main ({landing[:12]}, batch {batch.id})."
+    assert batch.ended
+    assert landed_lines(comms, "claude-app") == [line]
+    assert landed_lines(comms, "lead-a") == [line]
+    # The owner was sent the notice of the landing before the lander died.
+    assert landed_lines(comms, "owner-a") == []
+    assert len(comms.to("owner-a")) == 1
+    lander_pass()
+    assert landed_lines(comms, "claude-app") == [line]
+
 
 #: What a notice about an urgent member adds.
 STAYS = ("It stays urgent: its next finish joins the queue urgent, with or without "
@@ -974,22 +1139,26 @@ def test_unresolved_rows_collect_every_repo_with_source_lines(repo):
 
 def test_legacy_failure_is_handed_to_the_first_owner_once_and_stays_unresolved(
         repo, comms):
-    queue_file.append("proj-a", told_event(
+    old = told_event(
         "old:lead", "old-lead", telling.REFUSED, text="the full old notice",
-        why="never-bound: old-lead"))
+        why="never-bound: old-lead")
+    old["at"] = AT
+    queue_file.append("proj-a", old)
     # A successful copy and an unrelated later success do not hide the source.
     queue_file.append("proj-a", told_event("old:builder", "builder", "live",
                                            text="the full old notice"))
     queue_file.append("proj-a", told_event("new:lead", "new-lead", "live",
                                            member=(ROUND, "B2")))
     comms.queue_owner_name = "owner-a"
+    time_settings("Asia/Kolkata", "12-hour")
 
     assert telling.handover("proj-a", comms=comms) == 1
     assert telling.handover("proj-a", comms=comms) == 1
     assert len(comms.to("owner-a")) == 1
     notice = comms.to("owner-a")[0]
     assert all(words in notice for words in (
-        "queue line 1", "old-lead", "delivery refused", "the full old notice",
+        "queue line 1", "2026-11-09 12:42 AM", "old-lead", "delivery refused",
+        "the full old notice",
         "moxi rounds queue --repo proj-a"))
     assert [one["key"] for one in telling.unresolved(queue_file.read("proj-a"))] == [
         "old:lead"]

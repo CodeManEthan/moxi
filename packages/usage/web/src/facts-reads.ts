@@ -61,7 +61,7 @@ export class FactsReads {
   #closed = false;
 
   constructor(read: (path: string) => Promise<ApiResult>, onReport: (detail: Report | null) => void,
-              { repeat = repeatTimer, wait, today = () => new Date().toISOString().slice(0, 10) }:
+              { repeat = repeatTimer, wait, today = () => new Date().toISOString().slice(0, 10) }: // noqa: MX7 -- a fallback; the page passes times.day
               { repeat?: Repeat; wait?: (ms: number) => Promise<void>; today?: () => string } = {}) {
     this.#read = read;
     this.#onReport = onReport;

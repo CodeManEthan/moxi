@@ -313,6 +313,9 @@ def history_of(event: dict, *, here: bool = False) -> str | None:
         more = event.get("after")
         if isinstance(more, list) and more:
             of += f", also after {', '.join(map(str, more))}"
+        needed = event.get("needs")
+        if isinstance(needed, list) and needed:
+            of += f", also needs {', '.join(map(str, needed))}"
     if event.get("type") == "design.frozen":
         of = f"v{event.get('version')}"
     if event.get("type") == "thread.decided":
@@ -607,11 +610,12 @@ def _drift(found: Shown, build: builds.Build, status: builds.Status | None) -> d
     return None if read is None else read.data()
 
 
-def drift_line(stage: str, one: dict) -> str:
-    """A build's drift in words, or what kept it from being read."""
+def drift_line(stage: str, one: dict, *, format_times: bool = False) -> str:
+    """A build's drift in words, or what kept it from being read; its trial's time stays
+    UTC ISO unless format_times."""
     if "problem" in one:
         return f"drift not read: {one['problem']['reason']}"
-    return drift.line(stage, one)
+    return drift.line(stage, one, format_times=format_times)
 
 
 def build_verdict(state: states.State, build: builds.Build) -> dict | None:
@@ -760,7 +764,7 @@ def _build_lines(listed: list) -> list[str]:
             lines.append(f"    {build_verdict_line(one['verdict'])}")
             lines.append(f"      report: {one['verdict']['report']}")
         if one.get("drift") is not None:
-            lines.append(f"    {drift_line(one['stage'], one['drift'])}")
+            lines.append(f"    {drift_line(one['stage'], one['drift'], format_times=True)}")
         if one.get("queue") is not None:
             urgent = (f" (marked urgent by {one['urgent_by']})"
                       if one.get("urgent_by") else "")
@@ -809,7 +813,7 @@ def step_claim_line(one: Mapping, *, format_times: bool = False) -> str:
     """One round-step claim in words; its time stays UTC ISO unless format_times."""
     launch = f", launch {one['launch']}" if one.get("launch") else ""
     at = times.moment(one["at"]) if format_times else one["at"]
-    return f"{one['step']} ({one['role']}): {agent_words(one)}, claimed at {at}{launch}"
+    return f"{one['step']} ({one['role']}): {agent_words(one)}, claimed at {at}{launch}"  # noqa: MX7 -- at is formatted or retained record text
 
 
 def drop_lines(one: dict) -> list[str]:

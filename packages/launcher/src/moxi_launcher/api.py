@@ -211,17 +211,38 @@ from moxi import modules as moxi_modules
 from moxi import store as core_store
 from moxi import terminal
 
-from . import (caller, catalog, compose, fence, first, handoffs, identity, live, names, parks,
-               presets, recycle, slots, store, targets, waiter)
+# keep-sorted start
+from . import caller
+from . import catalog
+from . import compose
+from . import fence
+from . import first
+from . import handoffs
+from . import identity
+from . import live
+from . import names
+from . import parks
+from . import presets
+from . import recycle
 from . import signin as signin_mod
-from .compose import Composition, common
-from .compose.common import KEEP_WARM_ENV, RECYCLE_ON_EXPIRY_ENV
+from . import slots
+from . import store
+from . import targets
+from . import waiter
+from .compose import Composition
+from .compose import common
+from .compose.common import KEEP_WARM_ENV
+from .compose.common import RECYCLE_ON_EXPIRY_ENV
 from .first import TURNS_ENV
-from .listeners import RELAUNCH_ENV, REQUEST_ENV
+from .listeners import RELAUNCH_ENV
+from .listeners import REQUEST_ENV
 from .slots import SLOTS_ENV
+# keep-sorted end
 
 if TYPE_CHECKING:
+    # keep-sorted start
     from . import keepwarm
+    # keep-sorted end
 
 log = logging.getLogger("moxi.launcher.api")
 
@@ -449,6 +470,10 @@ class LaunchRequest:
     stable_prefix: bool | None = None
     #: Extra queue-owned words after the hand-off destination instruction.
     context_handoff: str | None = None
+    #: A queued run's exact hand-off file, set only by the queue: the run's `stop_at` is
+    #: then the queue's stop, whose way out is the queue's next run, so it needs no slot
+    #: and no `recycle_at_limit = relaunch`. None for every other launch.
+    queue_stop: str | None = None
     #: A fresh child launch's mark (`ChildMark`): its row records it, its stamps go on
     #: the launch, and its kind reads `child`. None for a launch no child firing made.
     child: ChildMark | None = None
@@ -936,7 +961,7 @@ def _resolve(request, env: Mapping[str, str] | None = None):
 
 _REUSE_JOB_ROWS = frozenset({
     "brief", "brief_file", "handoff", "handoff_to", "posture", "cwd", "warn_at",
-    "max_budget_usd", "name",
+    "stop_at", "max_budget_usd", "name",
 })
 _REUSE_OWN_ROWS = frozenset({
     "target", "slot", "session_id", "resume", "append_system_prompt_file", "plugin_dir",
@@ -1232,7 +1257,7 @@ def _fork_name(request: ReplayRequest) -> tuple[str | None, str | None]:
     local, at, domain = str(row.identity).partition("@")
     tag = "".join(c for c in str(request.request_id or "").lower()
                   if c.isascii() and c.isalnum())[:8] or uuid.uuid4().hex[:8]
-    return f"{local}-{FORK_WORD}-{tag}{at}{domain}", row.scope or None
+    return f"{local}-{FORK_WORD}-{tag}{at}{domain}", row.scope or None  # noqa: MX7 -- at is the identity's @ separator
 
 
 def _forked(request: ReplayRequest) -> Replayed:
@@ -1583,7 +1608,7 @@ def _with_ids(request, harness: str):
                                    session_id=session_id)
     names = ("seat", "project_preset", "typed", "extra", "off_posture", "left_out",
              "filled", "cwd", "actor", "stamps", "children", "reuse", "append_flags",
-             "stable_prefix", "context_handoff", "child")
+             "stable_prefix", "context_handoff", "queue_stop", "child")
     given = {name: getattr(request, name, None) for name in names}
     request_id = getattr(request, "request_id", None) or str(uuid.uuid4())
     session_id = getattr(request, "session_id", None)

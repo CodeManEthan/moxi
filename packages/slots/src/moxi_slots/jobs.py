@@ -2,9 +2,9 @@
 
 `run_job(name, argv, env=, cwd=)` runs a command in a window of its own in session
 `moxi-jobs` (made when absent, with a home shell so it outlives its jobs, and
-`destroy-unattached off`), under the module lock and through the same trampoline and exec
-verdict as `start`. The window is marked `@moxi_job=<name>` and has `remain-on-exit off`,
-so it goes when the job ends. A name a live job has is refused `job-running`. The job's
+`destroy-unattached off`), under the module lock and through the same trampoline, exec
+verdict and pane cap (`shell.launch_argv`) as `start`. The window is marked
+`@moxi_job=<name>` and has `remain-on-exit off`, so it goes when the job ends. A name a live job has is refused `job-running`. The job's
 record (what it is for, how it ended) is its caller's.
 
 `job(name)` says whether a job runs; `jobs()` lists them.
@@ -17,7 +17,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from os import PathLike
 
-from . import launchfile, registry, server, tmux
+from . import launchfile, registry, server, shell, tmux
 from .errors import Refused, TmuxError
 from .launch import tmux_text
 from .model import HOME_MARK, Job, check_job_name
@@ -92,11 +92,12 @@ def run_job(name: str, argv: Sequence[str], *, env: Mapping[str, str],
             cwd: str | PathLike) -> Job:
     """Run `argv` with exactly `env` (and the pane's terminal names) in `cwd`, as job
     `name`, detached from the caller; return once it has started, or has not
-    (`Job.exec`, as `start`'s). Refuses `job-running` when a live job has the name."""
+    (`Job.exec`, as `start`'s). Refuses `job-running` when a live job has the name;
+    raises `PaneCapError` when the pane cap can't be made, before any window is."""
     check_job_name(name)
     argv, env, cwd = launchfile.check(argv, env, cwd)
     script = launchfile.trampoline()
-    server.ensure()
+    argv = shell.launch_argv(argv, env, cwd, server_pid=server.ensure())
     with registry.locked():
         launchfile.sweep()
         windows = _read()

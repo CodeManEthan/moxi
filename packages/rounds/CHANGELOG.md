@@ -2,12 +2,75 @@
 
 ## Unreleased
 
+- The notice timer's switch, `notices.timer`, is off by default, as the core asks of
+  every timer switch; at `true` it failed `moxi doctor` and the core read it as off. The
+  15-minute pass that retries notices and finds stalled rounds runs once you set
+  `notices.timer = true` in rounds' config.
+- The page shows each step's times: an owed step's marker shows how long its line has
+  been on it, every marker's name and title says when its step was done and how long it
+  took or how long it has been due, a step's record gains `Times`, a strip card reads
+  `check 14m`, and a build's line gives how long since its commission. Every length on
+  the page, a check run's included, is worded by the shell's shared `duration` form.
+- A check sent to a lane sends what the run is with its request: its pick, the pick's
+  folder and its test workers. The lane puts them on its ticket and holder record, so
+  its own `check_lock` settings admit the run by its estimate and its workers, and its
+  samples teach that machine's own package peaks. A lane or a sender of older Moxi works
+  as before, the run admitted by the repo's figure.
+- A project's new `bookkeeping` table names its bookkeeping files: `paths` (globs, such
+  as package CHANGELOG and README files), `version_only` (lockfiles that count as
+  bookkeeping on a side whose diff changes only `version = "..."` lines) and
+  `checked_lockfiles` (lockfiles the project's check enforces). Every key defaults to
+  empty; a project with no table reads as before. The config check refuses another key,
+  an empty or match-everything entry and a lockfile name rounds does not know.
+- The lander carries a green batch onto a moved target with no `reach`: each side's
+  bookkeeping files and checked lockfiles leave the count, and the carry is refused only
+  when main's change holds a shared path or both sides change a path in common, so two
+  changes to different files of one package are carried. A merge whose every conflict is
+  a generated file is rebuilt, as the candidate's build does. The merge is then checked
+  by the repo's scoped check (`{base}` the batch's base), or by `ci.local` alone when its
+  tree is one CI read green and nothing was rebuilt; the check waits at most 15 minutes
+  for a place in the check line. A check the machine ended (no place in time, memory,
+  the time limit, a signal or exit 75) is recorded as a `carry wait` run and the batch is
+  carried again at the next pass, twice at most. A `carry` run now records `ignored`,
+  `rebuilt` and `check`, and the landing notice and a red spell's notice name the check
+  that passed. `reach` is read only to rank a red batch's members.
+
+- A stage may wait for builds of other rounds: `needs` in its `[[stage]]`, or `mark ROUND
+  B<n> --needs <project>/<slug>:B<m>`. `commission` waits and refuses
+  (`needs-unfinished`) until each is finished; `unafter:B<n>=<project>/<slug>:B<m>`
+  takes one off, and a later `fold` keeps it off until `mark --needs` adds it again.
+  `fold` prints an `added:` line for each need a block adds.
+- With the new `defaults.start_when_ready` on (off as shipped), rounds commissions a stage
+  by itself once what it waits for has finished, at each finish and each notice timer
+  pass, and tells the round's lead; a stage whose lead gave a brief body ahead (`mark
+  --start-queued --brief FILE`) is also queued. `mark --start-builder` names its builder
+  and `--start-clear` takes both back.
+- `check_lock.by_memory` (off by default, read with `need_mib` above 0) lets memory decide
+  how many checks run at once: `at_once` is not read, and a run beside others takes the
+  lowest free place of any number while every running check's expected peak and its own
+  need fit the memory there is, the room for growth always kept. `check_lock.workers_max`
+  (0, no budget, by default) holds a run beside others while its `workers` and those of
+  every running check would pass it, a run that declares none counting as every logical
+  CPU; it is read with `at_once` above 1 as well as with `by_memory`. The waiting lines
+  name each limit, the line where a run got in names the workers in use, a run started
+  beside others records `places_held` in its `check.ran`, and the doctor's row says when
+  places follow memory, that no memory pressure limit is read then, and the workers in
+  use against the budget.
+- The Landed line: `defaults.landed_to` (a project's `landed_to` replacing it) lists
+  comms names told `Landed: <round> <stage> is on <target> (<commit>, batch <id>).` once
+  per finish that puts a build on its target, by a plain `moxi rounds finish` and by the
+  lander alike; the lander leaves out each name its own notice of the landing reached.
+  Shipped empty.
+- While a queue owner is set, the lander no longer tells a round's lead of a landing:
+  the owner and the Landed line carry it. Ejections and leaves still go to the lead, and
+  with no owner set the lead is told of a landing as before.
+- The round-stall notice passes its subject as comms' heads-up where comms offers it, so
+  a lead whose copy is held cold gets one heads-up sent to comms' heads-up name.
 - A project's `check`, its `ci.local` and its lane tables may declare `workers`, how many
   test workers one run uses (a whole number of at least 1). It fills a new `{workers}`
   placeholder in that table's command lines, as `memory_mib` fills `{memory_mib}`, and the
-  run's ticket, holder record and `check.ran` name it, a lander's `ci.local` run's too. It
-  is read whatever the `check_lock` settings say and admits nothing: no project declares
-  it until you set it.
+  run's ticket, holder record and `check.ran` name it, a lander's `ci.local` run's too,
+  whatever the `check_lock` settings say: no project declares it until you set it.
 - A queue project's optional `ci.retest` table lets the lander judge a red batch by
   running its named pytest failures twice at main's head and once at the candidate when
   they pass there. Main failures excuse the batch; candidate-only failures continue
@@ -149,6 +212,15 @@
   one stage's check past it. With no `precheck` key nothing changes.
 - No command rounds runs inherits `MOXI_ROUNDS_PASSED`: `gitreads.git_env`, the
   environment of every command rounds runs, drops it beside every `GIT_` variable.
+- `check.skip_passed = true` (it needs `precheck`, `precheck_run` and `settings`)
+  hands a build's line passes on: each run of the repo's check here records the
+  settings it read and their fingerprint, and the gate's command, the part's command
+  and the check run here get, in `MOXI_ROUNDS_PASSED`, the build's passing checks run
+  here under the same fingerprint, newest first, the tip's own included, joined with
+  `,`, each `<commit>:<merge-base>:clean` or `:hand`: `clean` when every merge since
+  is a merge of the target a trial merge remakes with the same tree. The run's record
+  keeps the list (`passed`). A run on a lane gets none. Off by default; with it off
+  nothing changes.
 - `moxi rounds precheck ROUND B<n> [--part ID | --wait]` runs one part of a build's
   pre-check through the command a project's check table names in `precheck_run`,
   and records its result in the round's log as `precheck.ran` (or a detached part
@@ -187,7 +259,8 @@
 - The board fits a desk-width page with a busy operator's rounds: its name, stage and
   where-it-is columns share the width, and when they don't all fit a round's project
   wraps under its name, a branch under its stage id and where it is between its codes,
-  each whole, the line growing to hold them. Before, the columns took their longest
+  each whole, the line growing to hold them. Only on a board too narrow for its grid with
+  every branch whole does a branch break after its hyphens. Before, the columns took their longest
   entry's width, and the board ran past the page's right edge, its where-it-is codes and
   ages out of sight but for a letter or two.
 - The page's browser tests read a board shaped as a busy operator's with ui's

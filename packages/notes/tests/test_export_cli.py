@@ -6,7 +6,8 @@ import json
 
 import pytest
 
-from moxi_notes import export
+from moxi_dev.testing import assert_no_raw_times, time_settings
+from moxi_notes import export, export_state
 
 from export_kit import origin_and_clone, set_row, world
 from gate_kit import sh, token
@@ -86,6 +87,24 @@ def test_list_shows_each_row(tmp_path):
     assert rows[0]["remote"] == "https://git.example.org/n.git"
     assert rows[0]["url"] == "https://git.example.org/n.git"
     assert "pw" not in out
+
+
+#: 2026-11-08 19:12:30 UTC: the next day, 00:42, in Asia/Kolkata.
+MADE = "2026-11-08T19:12:30Z"
+
+
+@pytest.mark.parametrize("clock, at", [("12-hour", "2026-11-09 12:42 AM"),
+                                       ("24-hour", "2026-11-09 00:42")])
+def test_list_shows_when_a_row_was_exported_in_the_setting(tmp_path, clock, at):
+    time_settings("Asia/Kolkata", clock)
+    _, _, clone = world(tmp_path)
+    export_state.update("api", made=MADE)
+    code, out, err = moxi_cmd("notes", "export", "list")
+    assert code == 0, err
+    assert f"  exported {at}  " in out
+    assert_no_raw_times(out.replace(str(clone), ""), clock)
+    code, out, _ = moxi_cmd("notes", "export", "list", "--json")
+    assert code == 0 and json.loads(out)[0]["made"] == MADE
 
 
 def test_list_takes_no_names(tmp_path):
