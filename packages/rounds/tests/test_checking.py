@@ -558,7 +558,8 @@ def test_a_run_sent_to_a_lane_records_no_settings_and_no_list(build, gate, repo,
     def on_lane(found, lane, **_given):
         output = made.scratch / "check-1.log"
         output.write_text("ran far\n", encoding="utf-8")
-        return 0, 1.0, output, checking._OnLane(lane, "far-test", 1, tuple(found.argv))
+        return (0, 1.0, output, checking._OnLane(lane, "far-test", 1, tuple(found.argv)),
+                {})
     monkeypatch.setattr(checking, "_on_lane", on_lane)
 
     checking.check(ROUND, "B1", by="coder", lane="far")
@@ -567,6 +568,34 @@ def test_a_run_sent_to_a_lane_records_no_settings_and_no_list(build, gate, repo,
     assert event["lane"] == "far"
     assert not {"fingerprint", "settings", checking.PASSED} & set(event)
     assert gate.calls()[-1]["passed_env"] == f"{tree.rev()}:{repo.rev('main')}:clean"
+
+
+@pytest.mark.parametrize("how", ["free", "urgent", "in-line"])
+def test_a_run_kept_here_in_a_project_that_names_lanes_is_handed_the_list(
+        build, gate, repo, monkeypatch, machines_record, how):
+    path, tree, _made = build
+    machines_record.add("far", host="far-test")
+    gate.configure(extra=SKIP, after=LANE, command=SHOW)
+    listed = [f"{tree.rev()}:{repo.rev('main')}:clean"]
+    line_pass(path, commit=tree.rev(), merge_base=repo.rev("main"))
+    monkeypatch.setattr(checking, "_on_lane", _never("a lane"))
+    if how == "in-line":
+        # No place is free at the first ask, so the run waits in the coordinated line
+        # and takes its place there.
+        free = checking._check_lock
+
+        def busy(held, found, **given):
+            if given.get("now"):
+                raise check_line.NotFree("a place is held", reason="busy")
+            return free(held, found, **given)
+        monkeypatch.setattr(checking, "_check_lock", busy)
+
+    done = checking.check(ROUND, "B1", by="coder", urgent=how == "urgent")
+
+    event = ran(path)[-1]
+    assert "lane" not in event
+    assert event[checking.PASSED] == listed and event["fingerprint"] == fingerprint()
+    assert handed(done) == ",".join(listed)
 
 
 def test_a_failed_settings_read_where_the_gate_does_not_apply_hands_an_empty_list(
