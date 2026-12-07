@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- New `moxi install <module> --units-only [--replace]`: writes an installed module's
+  units alone, in a settle child under the core lock, skipping the catalogue gate and the
+  index, with no home move, `SETUP`, `setup.json` write, skills, questions or listeners.
+  It restarts a daemon only when its own unit text changes, and says when the units are
+  current. A timer whose switch reads off is written and recorded by anyone; one whose
+  switch reads on, or that has no switch, is written only when the person at the
+  keyboard says yes, and is otherwise held with one line naming the command (exit 3). A
+  kept timer with no `units.json` entry has its entry written. Any other option with it
+  is refused (exit 2), and so is a module not installed here (exit 3).
+- `moxi.units.write_fix(module, replace=False, shared=None)` builds that command, or with
+  `shared` the three commands that turn a shared switch off, write the units and turn it
+  on again. `apply` takes `cleared`, the timers `--units-only` cleared: a timer `add` or
+  `change` it doesn't name is left as it is, silently.
+- The held lines of a switched timer (`is new`, `changed`, and a shared switch reading on)
+  name `moxi install <module> --units-only` in place of `moxi install <module>`.
+- The full install's question about a new timer's switch is asked only when someone is at
+  the keyboard (`moxi._settle.keyboard`): an agent holding a terminal is not asked, and
+  the timer is installed off.
 - `paths`'s `__all__` is kept one per line in sorted order, between `keep-sorted` marks;
   `tests/test_keep_sorted.py` checks it. Nothing it does changes.
 - New public module `moxi.archives`: archive folders a module reads after its live

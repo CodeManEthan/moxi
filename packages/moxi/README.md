@@ -58,7 +58,20 @@ commands:
   runs an installed module's setup again and records the version it ran at, installing
   nothing and reaching no index, so it works for a module that isn't on PyPI or was
   installed by other means. It is the doctor's fix when a module's setup last ran at
-  another version. A module's install questions (its `QUESTIONS`, switches it asks about
+  another version. `moxi install <module> --units-only` writes an installed module's
+  daemons and timers alone, installing nothing and reaching no index, with no setup,
+  skills or questions: the fix for a unit that is missing, changed or no longer declared.
+  It restarts a daemon only when its own unit changed, so a second run with nothing to
+  change writes nothing and says the units are current; it takes `--replace` and no
+  other option. Writing a timer that will run turns it on, which is for the person at
+  the keyboard: a timer whose switch reads off is written (off) by anyone, while one
+  whose switch reads on, or that has no switch, is asked about `[Y/n]` at the keyboard
+  (a no leaves a switched timer written off, and a switchless one unwritten). With no
+  one at the keyboard, or inside an agent's session, such a timer is left unwritten with
+  one line naming the command to run in your own terminal, and a timer whose switch
+  other units share waits while that switch reads on. It exits 1 when a unit failed,
+  else 3 when it left a timer for the person, else 0. The full install asks about a new
+  timer's switch only of the person at the keyboard too. A module's install questions (its `QUESTIONS`, switches it asks about
   once per machine) are asked `[y/N]`, or `[Y/n]` where the module's `QUESTIONS_YES`
   suggests yes. With no one at the keyboard (no terminal on standard input, or a run
   inside an agent's session) nothing is asked, written or recorded: each key keeps its

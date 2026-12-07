@@ -4,6 +4,7 @@
                           [--from SPEC]... [--third-party] [--replace [--accept-diff]]
                           [--skills | --no-skills] [--skills-form auto|link|copy]
     moxi install <module> --setup-only
+    moxi install <module> --units-only [--replace]
 
 0. The catalogue (`moxi.catalogue`): a name it lists installs its first-party
    distribution. Any other name is refused with the nearest listed names, unless a
@@ -50,6 +51,16 @@ doctor's fix for a setup that last ran at another version (`moxi._settle.setup_c
 A module not installed here is refused (exit 3), and so is any other option given with it
 (exit 2). A module that declares no `SETUP` is said, and nothing is recorded. A `SETUP` that
 fails leaves the record as it was, and the exit is 1.
+
+`--units-only` installs nothing and reaches no index either: of step 3 it runs only the
+module's units (`python -m moxi._settle MODULE --units-only`), under the same hold of the
+core lock, with no home move, `SETUP`, `setup.json` write, skills, questions or listeners.
+It writes a timer that will run only when the person at the keyboard says yes, holds it
+with one line otherwise, and restarts a daemon only when its own unit text changes
+(`moxi._settle.units_only`). It is the fix for a unit the plan would add, change or
+remove (`moxi.units.write_fix`). It takes `--replace` and no other option (exit 2); a
+module not installed here is refused (exit 3). It exits 1 when a unit failed, else 3 when
+it held a timer for the person, else 0.
 """
 
 from __future__ import annotations
@@ -570,6 +581,16 @@ def run_settle(python: str, module: str, *, replace: bool = False,
                                                 install_skills=install_skills))
 
 
+def run_units(python: str, module: str, *, replace: bool = False):
+    """Run module `module`'s unit step alone in a fresh process under this install's hold
+    of the core lock (`--units-only`), and wait for it however long it takes. Returns its
+    `moxi._settle.Outcome`."""
+    from . import _settle
+
+    return _settle.run_child(_settle.child_argv(python, module, replace=replace,
+                                                units_only=True))
+
+
 def run_setup(python: str, module: str):
     """Run module `module`'s `SETUP` alone, and its record, in a fresh process under this
     install's hold of the core lock (`--setup-only`), and wait for it however long it
@@ -623,6 +644,11 @@ def _parser(prog: str):
                         help="run the installed module's setup again and record it, "
                              "installing nothing and reaching no index; takes no other "
                              "option")
+    parser.add_argument("--units-only", dest="units_only", action="store_true",
+                        help="write the installed module's units alone, installing "
+                             "nothing and reaching no index; a timer that will run is "
+                             "written only when you say yes at the keyboard; takes no "
+                             "option but --replace")
     return parser
 
 
@@ -632,7 +658,8 @@ _OTHERS = (("with_", [], "--with"), ("without", [], "--without"), ("all", False,
            ("none", False, "--none"), ("from_", [], "--from"),
            ("third_party", False, "--third-party"), ("replace", False, "--replace"),
            ("accept_diff", False, "--accept-diff"),
-           ("skills", None, "--skills"), ("skills_form", None, "--skills-form"))
+           ("skills", None, "--skills"), ("skills_form", None, "--skills-form"),
+           ("units_only", False, "--units-only"))
 
 
 def _options_given(args) -> list[str]:
@@ -663,6 +690,12 @@ def main(argv: list[str] | None = None, prog: str = "moxi install") -> int:
         if given:
             parser.error(f"{SETUP_ONLY} runs the module's setup alone and takes no other "
                          f"option; drop {', '.join(given)}")
+    elif args.units_only:
+        given = [flag for flag in _options_given(args)
+                 if flag not in ("--units-only", "--replace")]
+        if given:
+            parser.error(f"--units-only writes the module's units alone and takes no "
+                         f"option but --replace; drop {', '.join(given)}")
     try:
         return Installer(args).run()
     except InstallError as exc:
@@ -683,6 +716,7 @@ class Installer:
         self.skills = getattr(args, "skills", None)
         self.skills_form = getattr(args, "skills_form", None)
         self.setup_only = bool(getattr(args, "setup_only", False))
+        self.units_only = bool(getattr(args, "units_only", False))
         #: The module's catalogue entry, when the catalogue lists it.
         self.listed = None
         self.setup_failed: list[str] = []
@@ -705,6 +739,8 @@ class Installer:
                                f"{names.reserved_why(module)}")
         if self.setup_only:
             return self._setup_only(module)
+        if self.units_only:
+            return self._units_only(module)
         both = sorted(set(self.yes) & set(self.no))
         if both:
             raise InstallError(f"--with and --without both name {', '.join(both)}")
@@ -804,6 +840,31 @@ class Installer:
             raise InstallError(f"interrupted in {module}'s setup. Run "
                                f"`{setup_command(module)}` again to finish.")
         return 0 if outcome.code == 0 else 1
+
+    # --units-only ------------------------------------------------------------------
+    def _units_only(self, module: str) -> int:
+        """The module's unit step alone, in a child under the core lock; no environment
+        check, catalogue, index or install. 0, 1 when a unit failed, 3 when a timer
+        waits for the person at the keyboard."""
+        from . import modules, paths, units
+        from ._settle import guard_streams
+        from .cli import install_hint
+
+        found = modules.load(module)
+        if found.state == modules.ABSENT:
+            raise InstallError(f"{module} is not installed here, so it has no units to "
+                               f"write; {install_hint(module)}", exit_code=REFUSED)
+        if found.state != modules.PRESENT:
+            raise InstallError(f"{module} is {found.state}, so its units can't be written"
+                               + (f": {found.reason}" if found.reason else ""))
+        with _core_lock():
+            guard_streams()
+            outcome = run_units(str(paths.python()), module, replace=self.replace)
+        if outcome.interrupted:
+            raise InstallError(f"interrupted in {module}'s units. Run "
+                               f"`{units.write_fix(module, replace=self.replace)}` again "
+                               f"to finish.")
+        return outcome.code if outcome.code in (0, REFUSED) else 1
 
     # step 0 ----------------------------------------------------------------------
     def _catalogue_gate(self, module: str) -> None:
