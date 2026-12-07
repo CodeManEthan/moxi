@@ -8213,6 +8213,7 @@ slots	packages/slots/tests/test_windows_worker.py	loop.call_soon_threadsafe(stop
 slots	packages/slots/tests/test_windows_worker.py	moving.set()	keep	set	set
 slots	packages/slots/tests/test_windows_worker.py	pinged.set()	keep	set	set
 slots	packages/slots/tests/test_windows_worker.py	ready.set()	keep	set	set
+slots	packages/slots/tests/test_windows_worker.py	registered.set()	keep	set	set
 slots	packages/slots/tests/test_windows_worker.py	release.set()	keep	set	set
 slots	packages/slots/tests/test_windows_worker.py	writing.set()	keep	set	set
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	create=True))	keep	create	create
