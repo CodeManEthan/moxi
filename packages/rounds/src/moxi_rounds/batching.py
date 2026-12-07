@@ -281,7 +281,7 @@ GAVE_UP = "gave up"
 #: the machine's check lock the run held and the test workers it declared
 #: (`checking.lock_fields`).
 LOCK_FIELDS = ("check_lock", "available_mib", "need_mib", "estimate_mib",
-               "reserved_mib", "cap_mib", "cap_end", "workers")
+               "reserved_mib", "places_held", "cap_mib", "cap_end", "workers")
 #: Why a head is given up with no push: the `ci` setting names no ref to push it to.
 NO_REF_WHY = "no ref"
 #: Why a pushed head is given up quietly: its push showed no run and nothing still

@@ -128,13 +128,18 @@ naming the holders, the number waiting and, when memory is short, the reading an
 need, with nothing run or recorded. A run that waits past
 `check_lock.stall_notice_minutes` tells its round's lead once (`check_wait`). The record
 of a run names its place (`check_lock`), the test workers its table declares (`workers`,
-read whatever the `check_lock` figures say, and admitting nothing), its estimate
-(`estimate_mib`) when its need was
-its own by its pick, and, for one started beside others, the reading and the need it met,
-and the room it kept for growth (`reserved_mib`) when it reserved it. A wait that a tip
+recorded whatever the `check_lock` figures say), its estimate (`estimate_mib`) when its
+need was its own by its pick, and, for one started beside others, the reading and the
+need it met, how many places were held then (`places_held`), and the room it kept for
+growth (`reserved_mib`) when it reserved it. With `check_lock.by_memory` (and `need_mib`
+above 0) no number of places is fixed: a run starts beside any number of others while
+every held check's expected peak and its own need fit the memory there is, the room for
+growth always kept. With `check_lock.workers_max` above 0, at `at_once` or by memory, the
+test workers of the runs holding places and its own come to at most that, a run that
+declares none counting as every logical CPU. A wait that a tip
 moved during is caught by step 3. A waiting run reads the `check_lock` figures
 (`at_once`, `need_mib`, `reserve_growth`, `by_package`, `reserve_mib`, `growth_mib`,
-`peak_runs` and `peak_min_runs`) again at every poll (`LockLimits`, which loads rounds' settings
+`peak_runs`, `peak_min_runs`, `by_memory` and `workers_max`) again at every poll (`LockLimits`, which loads rounds' settings
 only when the file has changed), so an edit reaches runs already waiting; while the
 file can't be read, it keeps the figures read last and says so once. A run's own
 `memory_mib` is read once, when it starts.
@@ -792,8 +797,8 @@ _LOCK_DEFAULTS = {field.name: field.default for field in dataclasses.fields(chec
 
 def lock_setting(settings, key: str) -> int | bool:
     """The machine's `check_lock.<key>` as the settings give it: `at_once`, `need_mib`,
-    `reserve_mib`, `growth_mib`, `peak_runs` or `peak_min_runs`, a whole number, or
-    `reserve_growth` or `by_package`, a bool; each its default where the settings hold
+    `reserve_mib`, `growth_mib`, `peak_runs`, `peak_min_runs` or `workers_max`, a whole
+    number, or `reserve_growth`, `by_package` or `by_memory`, a bool; each its default where the settings hold
     no such key."""
     default = _LOCK_DEFAULTS[key]
     if isinstance(default, bool):
@@ -868,10 +873,11 @@ class LockLimits:
 
 def lock_fields(taken: check_line.Taken) -> dict:
     """What a run's record says of the check lock's place it held: `check_lock`, the
-    test workers it declared (`workers`) when it declared them, its estimate (`estimate_mib`) when its need was its own by its pick, and for a run
-    started beside others the `available_mib` and `need_mib` read when it took it, with
-    the room it kept for the running checks to grow (`reserved_mib`) when it reserved
-    it."""
+    test workers it declared (`workers`) when it declared them, its estimate
+    (`estimate_mib`) when its need was its own by its pick, and for a run started beside
+    others the `available_mib` and `need_mib` read when it took it and how many places
+    were held then (`places_held`), with the room it kept for the running checks to grow
+    (`reserved_mib`) when it reserved it."""
     found: dict = {"check_lock": taken.k}
     if taken.workers is not None:
         found["workers"] = taken.workers
@@ -879,7 +885,8 @@ def lock_fields(taken: check_line.Taken) -> dict:
         found["estimate_mib"] = taken.decision.own_need.estimate_mib
     if taken.beside:
         found.update(available_mib=taken.decision.available_mib,
-                     need_mib=taken.decision.need_mib)
+                     need_mib=taken.decision.need_mib,
+                     places_held=len(taken.decision.held))
         if taken.decision.reserved_mib is not None:
             found["reserved_mib"] = taken.decision.reserved_mib
     return found
@@ -1251,7 +1258,7 @@ def _local_coordinated(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
             available=held.available or check_line.available_mib))
     except check_line.NotFree as exc:
         on_wait((exc.reason or exc.words, limits.at_once, limits.need_mib,
-                 limits.reserve_growth), exc.words)
+                 limits.reserve_growth, limits.by_memory, limits.workers_max), exc.words)
         return None
     close()
     on_taken(taken)

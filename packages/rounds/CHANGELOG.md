@@ -2,12 +2,22 @@
 
 ## 0.1.6 (unreleased)
 
+- `check_lock.by_memory` (off by default, read with `need_mib` above 0) lets memory decide
+  how many checks run at once: `at_once` is not read, and a run beside others takes the
+  lowest free place of any number while every running check's expected peak and its own
+  need fit the memory there is, the room for growth always kept. `check_lock.workers_max`
+  (0, no budget, by default) holds a run beside others while its `workers` and those of
+  every running check would pass it, a run that declares none counting as every logical
+  CPU; it is read with `at_once` above 1 as well as with `by_memory`. The waiting lines
+  name each limit, the line where a run got in names the workers in use, a run started
+  beside others records `places_held` in its `check.ran`, and the doctor's row says when
+  places follow memory, that no memory pressure limit is read then, and the workers in
+  use against the budget.
 - A project's `check`, its `ci.local` and its lane tables may declare `workers`, how many
   test workers one run uses (a whole number of at least 1). It fills a new `{workers}`
   placeholder in that table's command lines, as `memory_mib` fills `{memory_mib}`, and the
-  run's ticket, holder record and `check.ran` name it, a lander's `ci.local` run's too. It
-  is read whatever the `check_lock` settings say and admits nothing: no project declares
-  it until you set it.
+  run's ticket, holder record and `check.ran` name it, a lander's `ci.local` run's too,
+  whatever the `check_lock` settings say: no project declares it until you set it.
 - A queue project's optional `ci.retest` table lets the lander judge a red batch by
   running its named pytest failures twice at main's head and once at the candidate when
   they pass there. Main failures excuse the batch; candidate-only failures continue
