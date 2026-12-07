@@ -2095,7 +2095,8 @@ its own name). A key may be a matrix pattern, `*` standing for any text
 it matches, in the table's order. A build's check and the target's full run are read by the
 workflows not so marked, and at least one must not be. `local` is required: the command, or `"none"` written out where CI does all of it.
 Its words take the build placeholders above. When the lander runs `ci.local`, it also
-fills `{base}` with the candidate's base, or with the new head for a carried candidate.
+fills `{base}` with the candidate's base, the target's head its batch was built on, also
+when it runs at a carried candidate's merge.
 A build's own `ci.local` run leaves `{base}` as written.
 `reach`, left out by default, is the command that names the packages a change reaches,
 which the lander reads to rank the members of a red batch (see The merge queue). It is `{ command, timeout_s }`, shaped as `local` is: `command` is one string,

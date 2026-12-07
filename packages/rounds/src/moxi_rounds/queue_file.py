@@ -30,7 +30,7 @@ The kinds:
   main's `paths`, the `shared` and `meeting` paths, `ignored` (`batch` and `main`, the
   paths of each side that left the count as bookkeeping or a checked lockfile),
   `rebuilt` (the generated paths the merge rebuilt, by `<round> <stage>`) and `check`,
-  the check of the merge: its `kind` (`check`, `local` or `none`), `same_tree` (the
+  the check of the merge: its `kind` (`scoped`, `local` or `none`), `same_tree` (the
   green commit whose tree the merge's is, or None), and for a run its `argv`,
   `exit_code`, `ended`, `duration_s`, `output` and the check lock's place. A
   `carry wait` is a carry whose check the machine ended (the check line was not free in
