@@ -59,6 +59,9 @@ def test_the_page_server_stops_when_idle_with_its_poller_running_and_starts_agai
     status, data = session.get(page_kit.CLOCKS)
     assert status == 200 and sessions(data) == ["a1", "a2", "a3"]
     again = shell.wait_server("cache", "running")
-    assert again["pid"] != pid and again["starts"] == row["starts"] + 1, again
+    # More than one start is allowed: on a loaded machine the request can reach the new
+    # server after IDLE_S has passed since it started serving. That server then stops as
+    # idle, and the shell sends the request to the next one it starts.
+    assert again["pid"] != pid and again["starts"] > row["starts"], again
     with session.stream(EVENTS) as events:
         assert sessions(events.event()[1]) == ["a1", "a2", "a3"]
