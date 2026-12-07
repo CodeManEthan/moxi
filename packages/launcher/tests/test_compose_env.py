@@ -53,7 +53,8 @@ def test_the_launchers_own_stamps_are_named_exactly_so_its_configuration_stays()
                                      "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY",
                                      "MOXI_USAGE_ACCOUNT",
                                      "MOXI_USAGE_CROSSING_AT", "MOXI_USAGE_WARN_AT",
-                                     "MOXI_USAGE_STOP_AT", "MOXI_USAGE_STOP_HANDOFFS"}
+                                     "MOXI_USAGE_STOP_AT", "MOXI_USAGE_STOP_HANDOFF",
+                                     "MOXI_USAGE_STOP_HANDOFFS", "MOXI_USAGE_STOP_WAY_OUT"}
     assert not any(name.endswith("_") for name in found.session_env)
     kept = common.scrub(CALLER, modules.session_env(), is_windows=False)
     assert "MOXI_LAUNCHER_REQUEST" not in kept and "MOXI_LAUNCHER_RELAUNCH" not in kept

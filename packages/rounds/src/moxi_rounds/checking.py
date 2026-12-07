@@ -98,6 +98,22 @@ anything else, and a `tip` that is not the build's, refuses as unread; a command
 its limit refuses as that. A refusal records nothing. A command step of the user's own
 (`--step`) runs no gate.
 
+**The passing runs it hands on.** Where the check table also sets `skip_passed`, a run of
+the repo's check hands the gate's command and a run here the build's line passes that
+still count, in `gitreads.PASSED_ENV`, so the check may skip what they cover
+(`hand`). Step 1 reads, under the lock, every `check.ran` of the stage's current build
+under the step `check` that passed here (no `lane`) with a merge-base and a fingerprint
+(`passing_runs`). With the lock released, the settings the gate read (read now where no
+gate runs) give the call's fingerprint; the runs under it are kept, newest first, the
+tip's own included, each once as `<commit>:<merge-base>:<merges>` (`pass_list`), joined
+with `,`. `<merges>` is `clean` when the run is at the tip or every merge commit since
+it that isn't on the target is a merge of the target whose tree is the one a trial
+merge of its two parents gives (`merges_since`, `trial.kept` read first, else
+`trial.run`), and `hand` otherwise. A settings read that fails where no gate runs hands
+an empty list. The local run's record keeps the call's `fingerprint`, its `settings`
+and the list (`passed`); a run on a lane, and the local part of a check by CI, get no
+list and record none of them.
+
 **The check lock.** At most `check_lock.at_once` runs at a time on this machine (one by
 default), across every repo and round, so builds of parallel rounds don't run whole test
 suites side by side past what memory holds: each run, the local part of a check by CI and
@@ -128,13 +144,18 @@ naming the holders, the number waiting and, when memory is short, the reading an
 need, with nothing run or recorded. A run that waits past
 `check_lock.stall_notice_minutes` tells its round's lead once (`check_wait`). The record
 of a run names its place (`check_lock`), the test workers its table declares (`workers`,
-read whatever the `check_lock` figures say, and admitting nothing), its estimate
-(`estimate_mib`) when its need was
-its own by its pick, and, for one started beside others, the reading and the need it met,
-and the room it kept for growth (`reserved_mib`) when it reserved it. A wait that a tip
+recorded whatever the `check_lock` figures say), its estimate (`estimate_mib`) when its
+need was its own by its pick, and, for one started beside others, the reading and the
+need it met, how many places were held then (`places_held`), and the room it kept for
+growth (`reserved_mib`) when it reserved it. With `check_lock.by_memory` (and `need_mib`
+above 0) no number of places is fixed: a run starts beside any number of others while
+every held check's expected peak and its own need fit the memory there is, the room for
+growth always kept. With `check_lock.workers_max` above 0, at `at_once` or by memory, the
+test workers of the runs holding places and its own come to at most that, a run that
+declares none counting as every logical CPU. A wait that a tip
 moved during is caught by step 3. A waiting run reads the `check_lock` figures
 (`at_once`, `need_mib`, `reserve_growth`, `by_package`, `reserve_mib`, `growth_mib`,
-`peak_runs` and `peak_min_runs`) again at every poll (`LockLimits`, which loads rounds' settings
+`peak_runs`, `peak_min_runs`, `by_memory` and `workers_max`) again at every poll (`LockLimits`, which loads rounds' settings
 only when the file has changed), so an edit reaches runs already waiting; while the
 file can't be read, it keeps the figures read last and says so once. A run's own
 `memory_mib` is read once, when it starts.
@@ -206,6 +227,14 @@ LOCK_FILE = "check.lock"
 PRECHECK_TIMEOUT_S = 120.0
 #: The field of a run's record that says how the pre-check's gate let it run.
 PRECHECK = "precheck"
+#: The field of a local run's record that holds the passing runs it was handed.
+PASSED = "passed"
+#: How the merges since a passing run read: each one a merge of the target that a
+#: trial merge remakes, or not.
+CLEAN = "clean"
+HAND = "hand"
+#: What joins the entries of the list a command is handed.
+PASSED_SEP = ","
 
 _OUTPUT_NAME = re.compile(r"check-([0-9]+)\.log")
 _PLACEHOLDER = re.compile(r"\{(" + "|".join(PLACEHOLDERS) + r")\}")
@@ -745,6 +774,49 @@ class _Look:
     pick: list[str] | None = None
     pick_dir: str | None = None
     gate: _Gate | None = None
+    passing: _Passing | None = None
+    handed: Handed | None = None
+
+
+@dataclass(frozen=True)
+class _Passing:
+    """What a run that hands on the build's line passes reads under the round's lock:
+    the candidate `runs` (`passing_runs`), the settings command's words
+    (`settings_words`) and limit (`timeout_s`), and the repo's `key` and `root`, where
+    the merges since each run are read."""
+
+    runs: tuple[dict, ...]
+    settings_words: tuple[str, ...]
+    timeout_s: float
+    key: str
+    root: Path
+
+
+@dataclass(frozen=True)
+class Handed:
+    """The line passes one call hands its commands: the call's settings `fingerprint`
+    and `settings` (both None when they couldn't be read) and the `entries`, each
+    `<commit>:<merge-base>:<merges>`, newest first."""
+
+    fingerprint: str | None
+    settings: dict | None
+    entries: tuple[str, ...] = ()
+
+    @property
+    def value(self) -> str:
+        """The list as `gitreads.PASSED_ENV` holds it: the entries joined with
+        `PASSED_SEP`, empty for none."""
+        return PASSED_SEP.join(self.entries)
+
+    def env(self) -> dict[str, str]:
+        """The environment of a command handed the list: `gitreads.git_env()`'s, with
+        the list in `gitreads.PASSED_ENV`."""
+        return {**gitreads.git_env(), gitreads.PASSED_ENV: self.value}
+
+    def fields(self) -> dict:
+        """What a local run's record keeps of it."""
+        return {"fingerprint": self.fingerprint, "settings": self.settings,
+                PASSED: list(self.entries)}
 
 
 @dataclass(frozen=True)
@@ -792,8 +864,8 @@ _LOCK_DEFAULTS = {field.name: field.default for field in dataclasses.fields(chec
 
 def lock_setting(settings, key: str) -> int | bool:
     """The machine's `check_lock.<key>` as the settings give it: `at_once`, `need_mib`,
-    `reserve_mib`, `growth_mib`, `peak_runs` or `peak_min_runs`, a whole number, or
-    `reserve_growth` or `by_package`, a bool; each its default where the settings hold
+    `reserve_mib`, `growth_mib`, `peak_runs`, `peak_min_runs` or `workers_max`, a whole
+    number, or `reserve_growth`, `by_package` or `by_memory`, a bool; each its default where the settings hold
     no such key."""
     default = _LOCK_DEFAULTS[key]
     if isinstance(default, bool):
@@ -868,10 +940,11 @@ class LockLimits:
 
 def lock_fields(taken: check_line.Taken) -> dict:
     """What a run's record says of the check lock's place it held: `check_lock`, the
-    test workers it declared (`workers`) when it declared them, its estimate (`estimate_mib`) when its need was its own by its pick, and for a run
-    started beside others the `available_mib` and `need_mib` read when it took it, with
-    the room it kept for the running checks to grow (`reserved_mib`) when it reserved
-    it."""
+    test workers it declared (`workers`) when it declared them, its estimate
+    (`estimate_mib`) when its need was its own by its pick, and for a run started beside
+    others the `available_mib` and `need_mib` read when it took it and how many places
+    were held then (`places_held`), with the room it kept for the running checks to grow
+    (`reserved_mib`) when it reserved it."""
     found: dict = {"check_lock": taken.k}
     if taken.workers is not None:
         found["workers"] = taken.workers
@@ -879,7 +952,8 @@ def lock_fields(taken: check_line.Taken) -> dict:
         found["estimate_mib"] = taken.decision.own_need.estimate_mib
     if taken.beside:
         found.update(available_mib=taken.decision.available_mib,
-                     need_mib=taken.decision.need_mib)
+                     need_mib=taken.decision.need_mib,
+                     places_held=len(taken.decision.held))
         if taken.decision.reserved_mib is not None:
             found["reserved_mib"] = taken.decision.reserved_mib
     return found
@@ -1035,9 +1109,11 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
         nonlocal pick_read, picked
         found = look(view)
         if step is None:
-            field = _gate(found, name=name, stage=stage)
+            field = _gate(found, name=name, stage=stage, env=env)
             if field is not None:
                 gated.append(field)
+            _hand(found, None, env=env)
+            first[0].handed = found.handed
             if not pick_read:
                 picked = _read_pick(found, settings=settings, say=say)
                 pick_read = True
@@ -1052,7 +1128,8 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
             return _choose(found, fix, held=held, keep=keep, settings=settings,
                            lane=lane)
         return _run(found, found.argv, found.timeout_s, fix, held=held,
-                    memory_mib=found.memory_mib, workers=found.workers, keep=keep)
+                    memory_mib=found.memory_mib, workers=found.workers, keep=keep,
+                    env=_run_env(found))
 
     def event(view, result):
         before = first[0]
@@ -1065,6 +1142,7 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
         code, duration_s, output, taken, cap = result
         on_lane = isinstance(taken, _OnLane)
         argv = taken.argv if on_lane else before.argv
+        handed = {} if on_lane or before.handed is None else before.handed.fields()
         ran_argv.append(argv)
         return write.Entry(RAN, {
             "stage": stage, "step": run_as, "commit": before.tip,
@@ -1074,7 +1152,7 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
             **_pick_fields(before),
             **(_lane_fields(taken, settings, before) if on_lane else lock_fields(taken)),
             **cap,
-            **_first_at(before), **gate})
+            **_first_at(before), **gate, **handed})
 
     def gate_and_keep(view):
         found = look(view)
@@ -1163,13 +1241,15 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
 
 def _run(found: _Look, argv: Sequence[str], timeout_s: float | None,
          fix: str, *, held: _Held, memory_mib: int | None = None,
-         workers: int | None = None, keep: ExitStack | None = None) -> tuple:
+         workers: int | None = None, keep: ExitStack | None = None,
+         env: Mapping[str, str] | None = None) -> tuple:
     """Run `argv` in the build's worktree, holding a place of the machine's check lock,
     its output to a new file in the scratch folder: its exit code (None when ended at
     `timeout_s`), duration, output file and the place it held (`check_line.Taken`). The
     place is taken (`_check_lock`) and the run made under it (`run_held`), with no time
     between them. With `keep`, the place is held in that stack, let go when the caller
-    closes it, not when the run ends."""
+    closes it, not when the run ends. `env` is the command's environment, `run_held`'s
+    own when None."""
     try:
         plan = check_cap(memory_mib, env=held.env)
     except OSError as exc:
@@ -1180,7 +1260,7 @@ def _run(found: _Look, argv: Sequence[str], timeout_s: float | None,
             _check_lock(held, found, memory_mib=memory_mib, workers=workers))
         output = _output_file(found.scratch)
         code, duration_s = run_held(taken, argv, cwd=found.worktree, output=output,
-                                    timeout_s=timeout_s, fix=fix, cap=plan)
+                                    timeout_s=timeout_s, fix=fix, cap=plan, env=env)
         return code, duration_s, output, taken, cap_fields(plan, code, output)
 
 
@@ -1212,7 +1292,8 @@ def _choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack, settings,
     else:
         output = _output_file(found.scratch)
         code, duration_s = run_held(taken, found.argv, cwd=found.worktree, output=output,
-                                    timeout_s=found.timeout_s, fix=fix, cap=plan)
+                                    timeout_s=found.timeout_s, fix=fix, cap=plan,
+                                    env=_run_env(found))
         return code, duration_s, output, taken, cap_fields(plan, code, output)
     return _coordinated_choose(found, fix, held=held, keep=keep, settings=settings,
                                initial_why=why, one_cycle=not held.wait)
@@ -1251,13 +1332,14 @@ def _local_coordinated(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
             available=held.available or check_line.available_mib))
     except check_line.NotFree as exc:
         on_wait((exc.reason or exc.words, limits.at_once, limits.need_mib,
-                 limits.reserve_growth), exc.words)
+                 limits.reserve_growth, limits.by_memory, limits.workers_max), exc.words)
         return None
     close()
     on_taken(taken)
     output = output or _output_file(found.scratch)
     code, duration_s = run_held(taken, found.argv, cwd=found.worktree, output=output,
-                                timeout_s=found.timeout_s, fix=fix, cap=plan)
+                                timeout_s=found.timeout_s, fix=fix, cap=plan,
+                                env=_run_env(found))
     return code, duration_s, output, taken, cap_fields(plan, code, output)
 
 
@@ -1611,23 +1693,25 @@ def _lane_request(found: _Look, lane: str, *, settings, wait: bool, poll: bool,
 
 
 def run_held(taken: check_line.Taken, argv: Sequence[str], *, cwd: Path, output: Path,
-             timeout_s: float | None, fix: str = "", cap=None) -> tuple[int | None, float]:
+             timeout_s: float | None, fix: str = "", cap=None,
+             env: Mapping[str, str] | None = None) -> tuple[int | None, float]:
     """Run `argv` in `cwd` under the place `taken` already held, its output to `output`:
     its exit code (None when ended at `timeout_s`) and duration, which counts the run
     only. The place's holder record names the output file, working directory and the
     command's first process once it starts, and holds its memory as sampled
     (`check_line.sampling`),
     whose peak is remembered for its repo and step; the command runs with the place's
-    tag, with the caller's environment as `gitreads.git_env` gives it, and everything it
-    started is ended before this returns, however it ends: SIGINT first, then SIGKILL
-    `GRACE_S` later (read at the call). `cap`, when given, is the memory-cap plan made
-    before the place was taken. Raises `RoundsError` with `fix` when the command can't
-    be started."""
+    tag, with `env`, else the caller's environment as `gitreads.git_env` gives it, and
+    everything it started is ended before this returns, however it ends: SIGINT first,
+    then SIGKILL `GRACE_S` later (read at the call). `cap`, when given, is the memory-cap
+    plan made before the place was taken. Raises `RoundsError` with `fix` when the
+    command can't be started."""
     check_line.update_holder(taken.path, output=str(output), cwd=str(cwd))
     started = time.monotonic()
     try:
         with check_line.sampling(taken.path, peak_runs=taken.limits.peak_runs):
-            done = proc.run(list(argv), timeout_s=timeout_s, env=gitreads.git_env(),
+            done = proc.run(list(argv), timeout_s=timeout_s,
+                            env=gitreads.git_env() if env is None else dict(env),
                             cwd=cwd, output=output, first_signal="SIGINT",
                             grace_s=GRACE_S, tag=taken.tag,
                             on_start=functools.partial(check_line.name_first, taken.path),
@@ -1990,6 +2074,7 @@ def _look(view, *, name: str, stage: str, step: str | None, settings, again: str
         table = own.build_setting(settings, build.repo, "check")
         found.memory_mib, found.workers = own.memory_mib(table), own.workers(table)
         _gate_look(found, state, settings, root=root, name=name, stage=stage)
+        _passing_look(found, state, settings, root=root)
     if step is None and queued(settings, build.repo):
         _queue_look(found, full=full, name=name, stage=stage)
         return found
@@ -2180,9 +2265,10 @@ def _gate_look(found: _Look, state: states.State, settings, *, root, name: str,
                                      merge_base=found.merge_base)))
 
 
-def _gate(found: _Look, *, name: str, stage: str) -> dict | None:
+def _gate(found: _Look, *, name: str, stage: str, env=None) -> dict | None:
     """Run the pre-check's gate of a run of the repo's check (`found.gate`): read the
-    settings, hand the gate's command the parts recorded under their fingerprint, and
+    settings, hand the gate's command the parts recorded under their fingerprint (and,
+    where the run hands on its line passes, the list `_hand` makes from that read), and
     read its answer. The record's `precheck` field, None where the repo names no gate.
     Raises `Refused` when the settings can't be read or the gate does not say the tip
     passed."""
@@ -2195,11 +2281,12 @@ def _gate(found: _Look, *, name: str, stage: str) -> dict | None:
         return dict(gate.field)
     read = prechecking.read_settings(gate.settings_words, cwd=found.worktree,
                                      timeout_s=gate.timeout_s)
+    _hand(found, read, env=env)
     handing = [one for one in gate.parts if one.get("fingerprint") == read.fingerprint]
     repo = found.build.repo
     try:
         done = proc.run(list(gate.words), timeout_s=gate.timeout_s,
-                        env=gitreads.git_env(), cwd=found.worktree,
+                        env=_run_env(found), cwd=found.worktree,
                         stdin_data=prechecking.stdin_of(
                             prechecking.handed(handing)).encode("utf-8"))
     except subprocess.TimeoutExpired:
@@ -2259,6 +2346,147 @@ def _said(said: bytes | str | None) -> str:
     return said or ""
 
 
+# -- the passing runs it hands on ----------------------------------------------------------
+
+def skip_passed(settings, repo: str) -> bool:
+    """Whether `repo`'s check table turns `skip_passed` on: its runs then record the
+    settings fingerprint and are handed the build's line passes under it."""
+    table = own.build_setting(settings, repo, "check")
+    return isinstance(table, Mapping) and table.get("skip_passed") is True
+
+
+def passing_runs(state: states.State, stage: str) -> list[dict]:
+    """The `check.ran` events of the stage's current build that may be handed on: under
+    the step `check`, passed, run on this machine (no `lane`), with a merge-base and a
+    fingerprint recorded; newest first."""
+    return [event for event in reversed(runs(state, stage, CHECK))
+            if event.get("exit_code") == 0 and not event.get("lane")
+            and gitreads.is_id(event.get("commit"))
+            and gitreads.is_id(event.get("merge_base"))
+            and isinstance(event.get("fingerprint"), str)]
+
+
+def merges_since(root: str | os.PathLike, key: str, since: str, tip: str, base: str, *,
+                 env=None) -> str:
+    """How the merges between the passing run at `since` and `tip`, in the repo `key` at
+    `root`, read, `base` being the merge-base of `tip` and the target: `CLEAN` when
+    `since` is `tip`, or when every merge commit reachable from `tip` and from neither
+    `since` nor `base` has two parents, the second `base` or an ancestor of it (a merge
+    of the target), and the tree a trial merge of its two parents gives (the kept row
+    `trial.kept` reads first, else `trial.run`); `HAND` for any other merge, and when
+    git or the trial reads nothing."""
+    from . import trial
+
+    if since == tip:
+        return CLEAN
+    git = Git(root)
+    try:
+        merges = _merges(git, since, tip, base)
+        for commit, parents in merges:
+            if len(parents) != 2 or not git.is_ancestor(parents[1], base):
+                return HAND
+            made = git.tree(commit)
+            try:
+                answer = trial.kept(key, parents[0], parents[1], env=env)
+            except OSError:
+                answer = None
+            if answer is None:
+                answer = trial.run(root, parents[0], parents[1])
+            if answer.get("exit") != 0 or answer.get("tree") != made:
+                return HAND
+    except GitError:
+        return HAND
+    return CLEAN
+
+
+def _merges(git: Git, since: str, tip: str, base: str) -> list[tuple[str, tuple[str, ...]]]:
+    """Each merge commit reachable from `tip` and from neither `since` nor `base`, with
+    its parents, the first first."""
+    argv = ["git", "-C", str(git.root), "rev-list", "--merges", "--parents", tip,
+            f"^{since}", f"^{base}"]
+    try:
+        done = proc.run(argv, timeout_s=gitreads.GIT_TIMEOUT_S, env=gitreads.git_env(),
+                        stdin_data="")
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise GitError(argv, f"could not run: {exc}") from None
+    if done.returncode != 0:
+        raise GitError(argv, f"exited {done.returncode}")
+    found = []
+    for line in _said(done.stdout).splitlines():
+        words = line.split()
+        if words:
+            found.append((words[0], tuple(words[1:])))
+    return found
+
+
+def pass_list(passing: Sequence[Mapping], fingerprint: str, *, root: str | os.PathLike,
+              key: str, tip: str, base: str, env=None) -> tuple[str, ...]:
+    """The entries handed on for the runs `passing` (`passing_runs`, newest first)
+    recorded under `fingerprint`: each `<commit>:<merge-base>:<merges>`, `<merges>` read
+    from the run's commit to `tip` (`merges_since`), in the order given, each once."""
+    entries: list[str] = []
+    for run in passing:
+        if run.get("fingerprint") != fingerprint:
+            continue
+        commit, merge_base = run["commit"], run["merge_base"]
+        merges = merges_since(root, key, commit, tip, base, env=env)
+        entry = f"{commit}:{merge_base}:{merges}"
+        if entry not in entries:
+            entries.append(entry)
+    return tuple(entries)
+
+
+def hand(passing: Sequence[Mapping], read, *, root: str | os.PathLike, key: str,
+         tip: str, base: str, env=None) -> Handed:
+    """What one call hands on: the settings `read` (a `prechecking.Settings`, or None
+    when they couldn't be read, which hands an empty list) and the list
+    `pass_list` makes of `passing` under their fingerprint."""
+    if read is None:
+        return Handed(None, None, ())
+    return Handed(read.fingerprint, dict(read.settings),
+                  pass_list(passing, read.fingerprint, root=root, key=key, tip=tip,
+                            base=base, env=env))
+
+
+def _passing_look(found: _Look, state: states.State, settings, *, root) -> None:
+    """Read, under the round's lock, the runs a run of the repo's check may hand on,
+    where the repo's check table turns `skip_passed` on."""
+    build = found.build
+    if (found.tip is None or found.merge_base is None
+            or not skip_passed(settings, build.repo)):
+        return
+    table = own.build_setting(settings, build.repo, "check")
+    found.passing = _Passing(
+        runs=tuple(passing_runs(state, build.stage)),
+        settings_words=tuple(shlex.split(table["settings"])),
+        timeout_s=float(table.get("precheck_timeout_s") or PRECHECK_TIMEOUT_S),
+        key=build.repo, root=Path(root))
+
+
+def _hand(found: _Look, read, *, env=None) -> None:
+    """Make the list a run hands on (`found.handed`), once, from the settings `read`,
+    else read now; a read that fails then hands an empty list."""
+    from . import prechecking
+
+    passing = found.passing
+    if passing is None or found.handed is not None:
+        return
+    if read is None:
+        try:
+            read = prechecking.read_settings(passing.settings_words, cwd=found.worktree,
+                                             timeout_s=passing.timeout_s)
+        except Refused:
+            read = None
+    found.handed = hand(passing.runs, read, root=passing.root, key=passing.key,
+                        tip=found.tip, base=found.merge_base, env=env)
+
+
+def _run_env(found: _Look) -> dict[str, str]:
+    """The environment of the gate's command and of a run here: with the list where
+    the run hands one on, else `gitreads.git_env()`'s."""
+    return gitreads.git_env() if found.handed is None else found.handed.env()
+
+
 def _lanes_look(found: _Look, settings, *, lane: str | None, urgent: bool,
                 again: str, say=None, said: set[str] | None = None) -> None:
     """The lanes a run of the repo's check asks (`found.lanes`), in the order the
@@ -2308,7 +2536,9 @@ def _lanes_look(found: _Look, settings, *, lane: str | None, urgent: bool,
 
 
 __all__ = ["CHECK", "RAN", "PLACEHOLDERS", "WITH_WORK", "OUTPUT", "DEFAULT_TIMEOUT_S",
-           "GRACE_S", "LOCK_FILE", "PRECHECK_TIMEOUT_S", "PRECHECK", "lock_file",
+           "GRACE_S", "LOCK_FILE", "PRECHECK_TIMEOUT_S", "PRECHECK", "PASSED", "CLEAN",
+           "HAND", "PASSED_SEP", "Handed", "skip_passed", "passing_runs", "merges_since",
+           "pass_list", "hand", "lock_file",
            "lock_setting", "lock_limits", "LockLimits",
            "lock_fields", "fill",
            "declared",

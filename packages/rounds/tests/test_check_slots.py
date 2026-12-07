@@ -589,6 +589,32 @@ def test_turning_by_package_on_admits_a_waiting_run_by_its_estimate(fenced, hold
         other.stdin.close()
 
 
+def test_turning_by_memory_on_opens_a_place_beside_every_held_one(fenced, holder,
+                                                                  monkeypatch):
+    monkeypatch.setattr(check_line, "LINE_POLL_S", 0.01)
+    others = [hold(holder, k, memory_mib=7168) for k in (1, 2)]
+    reader = Reader(at_once=2, need_mib=3072)
+    waiter = Waiter(reader)
+    try:
+        waiter.polls(5)
+        assert waiter.taken is None and waiter.failed is None
+        assert waiter.said[0].startswith("waiting for the check lock: 2 of 2 held (")
+
+        reader.set(by_memory=True)
+        wait_for(lambda: waiter.taken or waiter.failed, PROC_WAIT_S, what="the place")
+        assert waiter.failed is None
+        assert (waiter.taken.k, waiter.taken.decision.reason) == (3, "beside")
+        assert waiter.taken.decision.reserved_mib == 2 * 3072
+        assert checking.lock_fields(waiter.taken)["places_held"] == 2
+        assert " s, beside proj-a/other B1, proj-a/other B1 (11.7G available, 6.0G kept " \
+            "for growth, 3.0G needed)" in waiter.said[-1]
+        assert waiter.said[-1].startswith("got check lock 3 after ")
+    finally:
+        waiter.end()
+        for other in others:
+            other.stdin.close()
+
+
 def test_a_raised_at_once_opens_a_place_to_a_waiting_run(fenced, holder, monkeypatch):
     monkeypatch.setattr(check_line, "LINE_POLL_S", 0.01)
     other = hold(holder, 1, memory_mib=7168)
