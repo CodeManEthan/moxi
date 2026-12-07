@@ -1644,8 +1644,16 @@ def test_a_pane_cap_refuses_every_wezterm_launch_before_any_tab_or_token(
             place()
         assert calls == [] and registry.read() == before, name
 
-    # With the pane cap off, a launch's argv is left as it is.
+    # With the pane cap off and a cap required, no cap holds the pane, so every launch
+    # is refused the same way.
     record("memory.pane_swap_mib", 0)
     config.set_value("moxi", "memory_cap.required", value=True, by="test")
+    for name, place in launches.items():
+        with pytest.raises(PaneCapError, match=r"requires a memory cap .* no cap above"):
+            place()
+        assert calls == [] and registry.read() == before, name
+
+    # With the pane cap off and none required, a launch's argv is left as it is.
+    config.set_value("moxi", "memory_cap.required", value=False, by="test")
     argv = [sys.executable, "-c", "pass"]
     assert worker._pane_argv(argv, {"PATH": os.environ.get("PATH", "")}, os.getcwd()) == argv

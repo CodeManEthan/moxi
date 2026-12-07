@@ -762,10 +762,11 @@ def _place_wezterm(claim: _Claim, *, argv: list[str], env: dict[str, str], cwd: 
 
 
 def _pane_argv(argv: list[str], env: dict[str, str], cwd: str) -> list[str]:
-    """`shell.pane_argv` for a launch in a WezTerm tab while slots' pane cap is on. A
-    command not found is left alone: the worker says so. Raises `PaneCapError` while the
-    pane cap is on, since none is made here."""
-    if resolve_command(argv[0], cwd, env) is None or shell.pane_cap() is None:
+    """`shell.pane_argv` for a launch in a WezTerm tab, where no cap holds above the pane.
+    A command not found is left alone: the worker says so. Raises `PaneCapError` while
+    the pane cap is on, since none is made here, and while the core's
+    `memory_cap.required` is on with the pane cap off."""
+    if resolve_command(argv[0], cwd, env) is None:
         return list(argv)
     return shell.pane_argv(argv, env, above=lambda: None)
 
