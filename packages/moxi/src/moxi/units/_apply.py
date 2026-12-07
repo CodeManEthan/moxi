@@ -148,7 +148,7 @@ def fence(impl, runner=None) -> Fence:
 
 
 def _io(impl, runner, say, *, replace: bool) -> ApplyIO:
-    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())  # noqa: MX7 -- a backup file name
     io = ApplyIO(fence(impl, runner), say=say, replace=replace,
                  on_displaced=lambda path: _displaced(stamp, path))
     io.encoding = impl.encoding

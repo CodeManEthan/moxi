@@ -1006,8 +1006,8 @@ def marks_words(run: Mapping[str, Any]) -> str | None:
     known gap that left it unmarked; None for a run no marks were meant for."""
     marks = run.get("marks")
     if isinstance(marks, Mapping):
-        return (f"marks: notice at {marks.get('warn_at')}, queue stop at "
-                f"{marks.get('stop_at')}")
+        return (f"marks: notice at {marks.get('warn_at')}, queue stop at "  # noqa: MX7 -- a context mark, not a time
+                f"{marks.get('stop_at')}")  # noqa: MX7 -- a context mark, not a time
     if run.get("marks_missing"):
         return f"marks: none, a known unbounded-run gap: {run['marks_missing']}"
     return None

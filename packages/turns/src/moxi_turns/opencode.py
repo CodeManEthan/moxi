@@ -837,8 +837,11 @@ class OpenCodeHarness(Harness):
         except Exception:  # noqa: BLE001 - the rows' faults are the endpoint's to log
             log.exception("the after-tool rows could not be asked")
             return
-        if text and not self._after_dropped:
-            self._after_dropped = True
+        if not text:
+            return
+        with self._lock:
+            first, self._after_dropped = not self._after_dropped, True
+        if first:
             log.info("the after-tool rows' text (%d characters) was dropped: the OpenCode "
                      "host has no channel for it; later drops are not logged", len(text))
 

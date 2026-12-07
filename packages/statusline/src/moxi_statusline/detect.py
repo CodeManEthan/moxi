@@ -149,7 +149,7 @@ class Found:
         self.row = row
 
     def __repr__(self) -> str:
-        return f"Found({self.piece!r}, at={self.at}, row={self.row})"
+        return f"Found({self.piece!r}, at={self.at}, row={self.row})"  # noqa: MX7 -- a repr
 
 
 class Detection:
@@ -196,7 +196,7 @@ def clock_numbers(start: float, resets: float) -> tuple[set[int], set[int], set[
     hm: set[str] = set()
     seconds = [*range(int(start), int(start + SPAN) + 1), int(resets)]
     for second in seconds:
-        for when in (time.localtime(second), time.gmtime(second)):
+        for when in (time.localtime(second), time.gmtime(second)):  # noqa: MX7 -- lists the clock numbers the user's own line could print
             twelve = when.tm_hour % 12 or 12
             two |= {when.tm_year % 100, when.tm_mon, when.tm_mday, when.tm_hour, twelve,
                     when.tm_min, when.tm_sec}
