@@ -424,7 +424,8 @@ def test_a_run_beside_another_records_its_place_the_reading_and_the_need(
     assert checking.check(ROUND, "B1", by="coder").passed
 
     [event] = ran(path)
-    assert (event["check_lock"], event["available_mib"], event["need_mib"]) == (2, 5000, 200)
+    assert (event["check_lock"], event["available_mib"], event["need_mib"],
+            event["places_held"]) == (2, 5000, 200, 1)
     assert "reserved_mib" not in event
 
 
@@ -445,6 +446,27 @@ def test_a_run_beside_another_while_reserving_records_reserved_mib(
     [event] = ran(path)
     assert (event["check_lock"], event["available_mib"], event["need_mib"],
             event["reserved_mib"]) == (2, 9000, 4096, 4000)
+
+
+def test_a_run_beside_two_by_memory_records_places_held(build, write_config, holder,
+                                                         monkeypatch, tmp_path):
+    path, _tree, _made = build
+    lock_config(write_config, tmp_path, PASS, "need_mib = 4096\nby_memory = true")
+    monkeypatch.setattr(check_line, "available_mib", lambda: 9000)
+    others = [hold(holder, k, memory_mib=7168) for k in (1, 2)]
+    for k in (1, 2):
+        place = check_line.slot_path(checking.lock_file(), k)
+        record = check_line.read_holder(place)
+        check_line.holder_file(place).write_text(
+            json.dumps({**record, "expect_mib": 3000, "use_mib": 2000}), encoding="utf-8")
+
+    assert checking.check(ROUND, "B1", by="coder").passed
+    for other in others:
+        other.stdin.close()
+
+    [event] = ran(path)
+    assert (event["check_lock"], event["available_mib"], event["need_mib"],
+            event["reserved_mib"], event["places_held"]) == (3, 9000, 4096, 2000, 2)
 
 
 def lock_config(write_config, tmp_path, code: str, lock_lines: str):

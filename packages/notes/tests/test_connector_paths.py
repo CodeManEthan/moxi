@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from connector_kit import HOST, make_root, token, write
+from moxi import files
 
 if not HOST.ok:
     pytest.skip(f"the connector module is not installed: {HOST.reason}",
@@ -42,11 +43,16 @@ def test_a_path_that_isnt_plainly_relative_is_bad_path(root, rel):
     assert refusal(root, rel) == "bad-path"
 
 
-@pytest.mark.parametrize("rel", [".git/config", ".secrets-allow", "a/.env", "x.pem",
-                                 "keys/credentials", "a/./b.md"])
-def test_dot_parts_and_secret_paths_are_blocked(root, rel):
+# Windows reads a part ending in a dot as another name, so rule 1 refuses `.` there first.
+DOT_PART = "bad-path" if os.name == "nt" else "blocked"
+
+
+@pytest.mark.parametrize(("rel", "code"), [
+    (".git/config", "blocked"), (".secrets-allow", "blocked"), ("a/.env", "blocked"),
+    ("x.pem", "blocked"), ("keys/credentials", "blocked"), ("a/./b.md", DOT_PART)])
+def test_dot_parts_and_secret_paths_are_blocked(root, rel, code):
     write(root, rel.replace("/./", "/"), "alpha\n")
-    assert refusal(root, rel) == "blocked"
+    assert refusal(root, rel) == code
 
 
 def test_a_name_the_chat_redaction_would_change_is_blocked(root):
@@ -67,7 +73,7 @@ def test_a_plain_note_is_read_when_optional_open_flags_are_absent(root, monkeypa
     judged = pathrules.judge_file(str(root), "a.md", cap_bytes=CAP)
     portable_os = SimpleNamespace(O_RDONLY=os.O_RDONLY, open=os.open, fstat=os.fstat,
                                   read=os.read, close=os.close)
-    monkeypatch.setattr(pathrules.files, "os", portable_os)
+    monkeypatch.setattr(files, "os", portable_os)
     assert pathrules.read_judged(judged.resolved, judged.st, cap_bytes=CAP) == b"alpha\n"
 
 
@@ -234,8 +240,8 @@ def test_the_walk_uses_file_metadata_windows_reports_reliably(root, monkeypatch)
 
     portable_os = SimpleNamespace(O_RDONLY=os.O_RDONLY, close=os.close, fstat=os.fstat,
                                   open=os.open, read=os.read, scandir=WindowsScandir,
-                                  stat=os.stat)
-    monkeypatch.setattr(pathrules, "os", portable_os)
+                                  stat=os.stat, path=os.path)
+    monkeypatch.setattr(pathrules.KIT, "os", portable_os)
     walked = list(pathrules.walk(str(root), cap_bytes=1 << 20))
     assert [item.rel for item in walked] == ["a.md"]
     assert pathrules.read_judged(walked[0].path, walked[0].st,

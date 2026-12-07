@@ -36,6 +36,10 @@
     moxi rounds mark ROUND --flow NAME [--as NAME]
     moxi rounds mark ROUND --lead NAME [--as NAME]
     moxi rounds mark ROUND B<n> --after LIST [--as NAME]
+    moxi rounds mark ROUND B<n> --needs LIST [--as NAME]
+    moxi rounds mark ROUND B<n> [--start-builder NAME]
+                     [--start-queued --brief FILE [--harness H[,H...]]] [--as NAME]
+    moxi rounds mark ROUND B<n> --start-clear [--as NAME]
     moxi rounds mark ROUND B<n> --brief FILE [--as NAME]
     moxi rounds mark ROUND B<n>.L<k> --fixed --commit SHA [--commit SHA]...
                      --no-behaviour-change [--as NAME]
@@ -80,8 +84,14 @@ the operator's, `flow:NAME`, and a change of flow is corrected by another.
 A stage is out of the plan by the item `unstage:B<n>`, while it has no open or finished
 build; it does not come back, and the same work planned again takes a new id.
 `mark ROUND B<n> --after LIST` makes a stage wait for more stages, which anyone may do,
-and the item `unafter:B<n>=B<m>` takes one off. Neither of those two rulings is taken
-back. `mark ROUND B<n> --brief FILE` sizes a worker's brief before the worker gets it:
+and the item `unafter:B<n>=B<m>` takes one off. `mark ROUND B<n> --needs LIST` makes
+it wait for builds of other rounds, each `<project>/<slug>:B<m>`, and the item
+`unafter:B<n>=<project>/<slug>:B<m>` takes one off. Neither of those two rulings is taken
+back. Where `start_when_ready` is on, rounds commissions a stage by itself once what it
+waits for has finished, and tells the round's lead: `mark ROUND B<n> --start-builder
+NAME` names the builder it gets (else the round's lead), `--start-queued --brief FILE`
+gives the body of its builder's brief, so it is also queued, and `--start-clear` takes
+both back. `mark ROUND B<n> --brief FILE` sizes a worker's brief before the worker gets it:
 its data block names the stage and one slice the stage declares, given no more than
 the project's `slice_minutes`, or one verification (`verify = "build"`, `"design"` or
 `"retro"`), or, for a stage that declares no slices and so is one, neither; a pass is
@@ -512,7 +522,9 @@ def _declare_rule(verbs) -> None:
             "gate, and flow:NAME moves the round to another flow. credit:B<n> credits to "
             "a build what its target gained by a fast-forward. unstage:B<n> takes a "
             "stage out of the plan, and "
-            "unafter:B<n>=B<m> takes one stage off what another waits for. "
+            "unafter:B<n>=B<m> takes one stage off what another waits for, and "
+            "unafter:B<n>=<project>/<slug>:B<m> one build of another round off what it "
+            "needs. "
             "B<n>.M<k>=accept or B<n>.M<k>=reject rules a decision a build's report "
             "declared; a rejected one is a waiting item until its fix is marked done. "
             "The ruling is printed as it was recorded, to show the operator. With "
@@ -542,7 +554,9 @@ def _declare_rule(verbs) -> None:
                              "was fast-forwarded with no reading; "
                              "unstage:B<n>, a stage with no open or finished build "
                              "that leaves the plan for good; unafter:B<n>=B<m>, a "
-                             "stage B<n> that waits for B<m> no longer")
+                             "stage B<n> that waits for B<m> no longer, or "
+                             "unafter:B<n>=<project>/<slug>:B<m>, one that needs "
+                             "that build no longer")
     parser.add_argument("--record", metavar="PTR",
                         help="a pointer to where the operator said it, one token: "
                              "comms:<digits>, <session>@<UTC time>, an https:// URL, "
@@ -921,6 +935,11 @@ def _declare_mark(verbs) -> None:
                            "be a stage of the round, and none may wait for B<n>; "
                            "only the operator takes one off (rule "
                            "unafter:B<n>=B<m>)")
+    form.add_argument("--needs", metavar="LIST",
+                      help="the builds of other rounds the stage B<n> waits for from "
+                           "now on, as moxi/x:B1,moxi/y:B2, beside the ones it needs "
+                           "already; only the operator takes one off (rule "
+                           "unafter:B<n>=<project>/<slug>:B<m>)")
     form.add_argument("--step", metavar="STEP",
                       help="set or clear who works a step of the round or of an open "
                            "build, with --worker NAME|none or --queued --brief FILE "
@@ -990,6 +1009,17 @@ def _declare_mark(verbs) -> None:
                         help="size a worker's brief for the stage B<n> before the "
                              "worker gets it, or with --step ... --queued the brief "
                              "file the queue runs for the step")
+    parser.add_argument("--start-builder", metavar="NAME",
+                        help="the builder the self-start commissions the stage B<n> "
+                             "for, in place of the round's lead")
+    parser.add_argument("--start-queued", action="store_true",
+                        help="the self-start also queues the stage B<n>, with the "
+                             "builder's brief written as its commission block followed "
+                             "by --brief FILE, sized now; takes an optional --harness "
+                             "H[,H...]")
+    parser.add_argument("--start-clear", action="store_true",
+                        help="take back what --start-builder and --start-queued gave "
+                             "for the stage B<n>")
     parser.add_argument("--worker", metavar="NAME|none",
                         help="with --step, the worker named for the step, or none to "
                              "withdraw a non-build step's worker record")
@@ -1030,6 +1060,8 @@ def _mark(args, out) -> int:
 
     if args.step is not None:
         return _mark_step(args, out)
+    if args.start_builder is not None or args.start_queued or args.start_clear:
+        return _mark_start(args, out)
     if args.worker is not None or args.queued or args.harness is not None:
         raise BadArgument("--worker, --queued and --harness go with --step",
                           f"{args.prog} mark ROUND [B<n>] --step STEP "
@@ -1037,6 +1069,7 @@ def _mark(args, out) -> int:
     other = any((args.blocks is not None, args.reopen, args.put, args.after is not None,
                  args.fixed, args.done, args.misfiled, args.accept, args.reject,
                  args.major, args.flow is not None, args.lead is not None, args.close,
+                 args.needs is not None,
                  args.accept_risk, args.resync, args.reread, args.restamp))
     if not other and args.brief is None:
         raise BadArgument("nothing says what mark to make",
@@ -1073,6 +1106,8 @@ def _mark(args, out) -> int:
         return _mark_thread(args, out)
     if args.after is not None:
         return _mark_after(args, out)
+    if args.needs is not None:
+        return _mark_needs(args, out)
     if args.brief is not None:
         return _mark_brief(args, out)
     if args.put:
@@ -1281,6 +1316,58 @@ def _mark_after(args, out) -> int:
     return codes.OK
 
 
+def _mark_needs(args, out) -> int:
+    """`mark --needs`: make a stage wait for builds of other rounds, which anyone may
+    do."""
+    from . import needs
+
+    if args.record is not None:
+        raise BadArgument("--record is a pointer to the operator's word, and a need "
+                          "added to a stage is anyone's and carries none",
+                          "leave --record out")
+    marked = needs.add(args.target, args.id, args.needs, by=_actor(args))
+    print(f"{marked.stage.id}   needs: {', '.join(marked.stage.needs)}   added: "
+          f"{', '.join(marked.added)}", file=out)
+    _warn_of(marked.failed, args.prog, args.verb)
+    return codes.OK
+
+
+def _mark_start(args, out) -> int:
+    """`mark B<n> --start-builder NAME | --start-queued --brief FILE | --start-clear`:
+    what the self-start of a stage uses."""
+    from . import starting
+
+    other = any((args.blocks is not None, args.reopen, args.put, args.after is not None,
+                 args.needs is not None, args.fixed, args.done, args.misfiled,
+                 args.accept, args.reject, args.major, args.flow is not None,
+                 args.lead is not None, args.close, args.accept_risk, args.resync,
+                 args.reread, args.restamp, args.worker is not None, args.queued,
+                 args.record is not None, bool(args.commit), args.no_behaviour_change))
+    if other:
+        raise BadArgument("--start-builder, --start-queued and --start-clear are a mark "
+                          "of their own, with --brief and --harness alone",
+                          f"{args.prog} mark ROUND B<n> --start-builder NAME, or "
+                          "--start-queued --brief FILE")
+    if args.id is None:
+        raise BadArgument("nothing says which stage", "name the stage, B<n>")
+    done = starting.set_start(args.target, args.id, builder=args.start_builder,
+                              queued=args.start_queued, brief=args.brief,
+                              harness=args.harness, clear=args.start_clear,
+                              by=_actor(args))
+    now = done.given
+    if now is None:
+        print(f"{done.name} {done.stage}   self-start: the round's lead, not queued",
+              file=out)
+    else:
+        queued = (f"queued, body {now.brief}   sha256: {str(now.brief_sha256)[:12]}"
+                  + (f"   harness: {now.harness}" if now.harness else "")
+                  if now.is_queued else "not queued")
+        print(f"{done.name} {done.stage}   self-start: builder "
+              f"{now.builder or 'the round lead'}, {queued}", file=out)
+    _warn_of(done.failed, args.prog, args.verb)
+    return codes.OK
+
+
 def _mark_brief(args, out) -> int:
     """`mark B<n> --brief FILE`: size a worker's brief before the worker gets it."""
     from . import sizing
@@ -1393,8 +1480,8 @@ def _fold(args, out) -> int:
 def _frozen(plan) -> list[str]:
     """What a freezing prints of what it did to the record: what it added, what waits,
     and what of the block it left as the record has it."""
+    from . import freezing, versions
     from . import state as states
-    from . import versions
 
     added = plan.added
     lines = [f"added: {what} {', '.join(added[key])}"
@@ -1402,6 +1489,8 @@ def _frozen(plan) -> list[str]:
              if added.get(key)]
     lines += [f"added: {stage} now waits for {', '.join(more)} too"
               for stage, more in added.get("after", {}).items()]
+    lines += [f"added: {stage} now needs {', '.join(more)} too"
+              for stage, more in added.get("needs", {}).items()]
     lines += [f"added: {question} now holds up "
               f"{blocks if isinstance(blocks, str) else ', '.join(blocks)}"
               for question, blocks in added.get("blocks", {}).items()]
@@ -1424,14 +1513,16 @@ def _frozen(plan) -> list[str]:
     lines += [f"kept: {question} keeps the sentence on record, which is not the "
               "block's" for question in plan.reworded]
     for one in plan.kept_off:
-        does = ("does not hold up" if one.what == states.BLOCKS
-                else "does not wait for")
+        does = {states.BLOCKS: "does not hold up",
+                freezing.NEEDS: "does not need"}.get(one.what, "does not wait for")
         why = (f"{one.ruling} took it off" if one.ruling is not None
                else "the block listed it before this edit")
         lines.append(f"kept off: {one.id} still {does} {one.stage}: {why}")
     if plan.kept_off:
         lines.append("what is kept off is held again by mark, with --blocks for a "
                      "question and --after for a stage")
+    if any(one.what == freezing.NEEDS for one in plan.kept_off):
+        lines.append("a need kept off is held again by mark --needs")
     return lines
 
 
@@ -2049,6 +2140,8 @@ def _finish(args, out) -> int:
     if done.landed_unsent is not None:
         print(f"{args.prog} finish: warning: {done.landed_unsent}; the finish stands",
               file=sys.stderr)
+    for one in done.started:
+        print(f"self-start: {one.line}", file=out)
     if done.unrecorded is not None:
         print(f"{args.prog} finish: warning: {done.unrecorded}; the finish stands",
               file=sys.stderr)

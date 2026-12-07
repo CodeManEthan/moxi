@@ -91,10 +91,16 @@ def write_workspace(root: Path, layout: dict) -> None:
 
 @pytest.fixture
 def repo(tmp_path):
-    """A workspace of LAYOUT's shape, committed on main, with `work` checked out."""
+    """A workspace of LAYOUT's shape, committed on main, with `work` checked out.
+
+    The repo's own config turns git's auto-maintenance and auto-gc off, so no commit
+    starts background git work that writes under `.git` while a test compares the tree.
+    """
     root = tmp_path / "r"
     root.mkdir()
     git(root, "init", "-q", "-b", "main")
+    git(root, "config", "maintenance.auto", "false")
+    git(root, "config", "gc.auto", "0")
     write_workspace(root, LAYOUT)
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "start")
@@ -158,6 +164,11 @@ class Runs:
 
 
 # --- picking ---------------------------------------------------------------------------
+
+def test_the_repo_fixture_turns_git_s_background_work_off(repo):
+    assert git(repo, "config", "--local", "--get", "maintenance.auto") == "false\n"
+    assert git(repo, "config", "--local", "--get", "gc.auto") == "0\n"
+
 
 def test_a_sessions_change_picks_sessions_cache_and_comms(repo):
     commit_file(repo, "packages/sessions/src/moxi_sessions/x.py")
