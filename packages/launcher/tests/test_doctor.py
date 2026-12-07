@@ -433,12 +433,13 @@ def test_a_cache_without_asking_warns_to_upgrade_it_and_offers_no_restart(log):
     assert row.fix is None
 
 
-def test_a_system_that_cannot_read_an_env_is_off(log):
+def test_a_cache_that_answers_null_is_older_and_warns_to_upgrade_it(log):
     api = cache(expected=None, records=[record(SID, keyed=False)])
     row = keep_warm(api)
-    assert row.state == "off" and row.fix is None
-    assert "environment can't be read" in row.detail
-    assert api.asked == [{"MOXI_LAUNCHER_REQUEST": "doctor"}]
+    assert row.state == "warn" and row.fix is None
+    assert "older than the launcher's subscriptions" in row.detail
+    assert "upgrade moxi-cache" in row.detail
+    assert api.asked == [{}]
 
 
 def test_cache_refusing_the_subscription_warns_and_points_at_its_timers(log):
@@ -504,6 +505,6 @@ def test_every_warning_says_what_a_launch_with_keep_warm_loses_and_names_no_butt
             keep_warm(cache(records=[record(OTHER, keyed=False)])),
             keep_warm(cache(records=[record(SID, asks=[]), record(THIRD, asks=[])]))]
     for row in rows:
-        assert row.state in ("warn", "off")
+        assert row.state == "warn"
         assert "launched with keep-warm" in row.detail
         assert "Keep warm" not in row.detail and "offered" not in row.detail

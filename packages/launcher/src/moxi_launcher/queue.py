@@ -363,10 +363,9 @@ def _ahead(conn, job: queue_store.Job) -> int:
     others = queue_store.jobs(conn, ("waiting", "held", "continuing"))
     if not job.urgent:
         return sum(1 for other in others if other.seq < job.seq)
-    walked = queue_store.walked_by_seq(others)
     return sum(1 for other in others if other.seq != job.seq and (
         (other.settings.get("held_from") or other.state) == "continuing"
-        or queue_store.walk_key(other, walked) < queue_store.walk_key(job, walked)))
+        or queue_store.walk_key(other) < queue_store.walk_key(job)))
 
 
 def _again(conn, job_id: str) -> queue_store.Job:
@@ -1164,6 +1163,12 @@ def end_run(conn, job: queue_store.Job, *, env: Mapping[str, str] | None = None)
     row = store.get(conn, request_id)
     if row is None:
         return "its launch is not recorded"
+    return end_launch(row, env=env)
+
+
+def end_launch(row: store.LaunchRow, *, env: Mapping[str, str] | None = None) -> str:
+    """End launch `row`'s run, and say how: a slot by the launcher's exit, a headless run
+    by the tree ender."""
     from . import api
 
     if row.target == "slot" and row.session_id:
@@ -1197,7 +1202,7 @@ def end_tree(row: store.LaunchRow) -> str:
 
 __all__ = ["BOUND_KEYS", "COMMAND_TAKES_NO", "DEVICE_NAMES", "KILL_GRACE_S", "NOT_COPIED", "ONE_PER", "TYPED_ROWS", "Asked",
            "HANDOFF_LINE_CHARS", "QueueRefused", "Said",
-           "add", "bound_words", "check_row", "command_line", "end_run", "end_tree",
+           "add", "bound_words", "check_row", "command_line", "end_launch", "end_run", "end_tree",
            "entries_taking",
            "entry_words",
            "harness_column", "harness_list",

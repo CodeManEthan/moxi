@@ -203,6 +203,17 @@ def test_the_dry_run_prints_the_host_line_and_starts_nothing(tmp_path, capsys,
         codex_wrapper.sessions_dir().iterdir())
 
 
+def test_a_dry_run_with_no_own_moxi_uses_bare_comms_and_says_why(
+        tmp_path, capsys, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(codex_wrapper, "own_script", lambda _find=None: None)
+    assert codex_wrapper.main(["--name", NAME, "--dry-run"]) == moxi_exit.OK
+    captured = capsys.readouterr()
+    assert "  comms      moxi comms (this environment has no moxi script)" in captured.out
+    assert ("this environment has no `moxi` script; layer one names a bare "
+            "`moxi comms`, which the agent's PATH decides") in captured.err
+
+
 def test_the_verb_is_listed_in_help(capsys):
     with pytest.raises(SystemExit):
         cli.main(["--help"])

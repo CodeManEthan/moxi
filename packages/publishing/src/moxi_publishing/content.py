@@ -1,11 +1,11 @@
 """The content piece, `publishing/content`, and `moxi publishing scan`: the text a clean or
 public repo holds.
 
-The piece runs on pre-commit, fail closed, order 50. It scans what the commit adds: one
-`git diff --cached` pass with every attribute, diff driver, text conversion and colour
-turned off, and renames off, so a moved file is read whole and no attribute hides a file.
-Each added line is a `(path, line, text)` triple, and each new path's name one more
-triple at `@path`. The triples go through secrets' `credentials` and `private-names` sets
+The piece runs on pre-commit, fail closed, order 50. It scans what the commit adds, as
+repo's shared reader (`moxi_repo.api.read_added`) reads the index: with every attribute,
+diff driver, text conversion and colour turned off, and renames off, so a moved file is
+read whole and no attribute hides a file. Each added line is a `(path, line, text)`
+triple, and each new path's name one more triple at `@path`. The triples go through secrets' `credentials` and `private-names` sets
 and then the provenance rules that apply to files. Any hit refuses the commit, named
 `path:line: set/rule`; a provenance hit is shown with its line, a secrets hit never is.
 
@@ -25,12 +25,13 @@ by the provenance rules, since it spells the texts it lets stand.
 `scan_tree` is `moxi publishing scan`: every file of a commit's tree, read as git stores
 it, and every path name, judged the same way with the allowlists of that tree.
 
-Standard library only at import; secrets and the rules load when a scan runs.
+`FileChange` and `parse_patch` are repo's patch reader's, still importable from here.
+
+Standard library only at import; repo's reader, secrets and the rules load when a scan
+runs.
 """
 
 from __future__ import annotations
-
-import re
 
 #: The piece's declaration, read through the entry point `publishing.content`.
 CONTENT = {
@@ -55,118 +56,59 @@ NAME_PATH = "@path"
 #: How much of a line a provenance refusal shows.
 SHOWN_CHARS = 100
 
-#: What makes a diff read every byte as git stores it, whatever the repo's config or
-#: attributes say, with prefixes and paths the parser below expects.
-DIFF_FLAGS = ("--unified=0", "--no-renames", "--text", "--no-textconv", "--no-ext-diff",
-              "--no-color", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/", "-z")
-
 #: git's option that makes a read ignore `refs/replace/*`. A push sends the objects
 #: themselves, so every read here sees those, not a local stand-in.
 NO_REPLACE = "--no-replace-objects"
 
-_HUNK = re.compile(rb"@@ -[0-9]+(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@")
-_ESCAPES = {ord("a"): 7, ord("b"): 8, ord("t"): 9, ord("n"): 10, ord("v"): 11,
-            ord("f"): 12, ord("r"): 13, ord('"'): 34, ord("\\"): 92}
+#: The names repo's reader owns, which this module still answers for.
+_REPO_NAMES = ("FileChange", "parse_patch")
 
 
 class ScanError(Exception):
     """A read the scan needs failed: a git call, or text git wrote that isn't a patch."""
 
 
-# -- reading a patch ------------------------------------------------------------------------
+def __getattr__(name: str):
+    if name in _REPO_NAMES:
+        from moxi_repo import api
 
-class FileChange:
-    """One file of a patch: `path` (as git stores it, decoded as UTF-8 with other bytes
-    kept as surrogates), `new` (the file is created), `lines` ((new-side line number,
-    text) for each added line)."""
-
-    __slots__ = ("path", "new", "lines")
-
-    def __init__(self, path: str, *, new: bool = False):
-        self.path, self.new, self.lines = path, new, []
+        return getattr(api, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-def _unquote(data: bytes) -> tuple[bytes, int]:
-    """Git's C-quoted name at the start of `data`: the name's bytes, and where the
-    closing quote ends."""
-    out = bytearray()
-    i = 1
-    while i < len(data):
-        c = data[i]
-        if c == 34:
-            return bytes(out), i + 1
-        if c == 92:
-            nxt = data[i + 1]
-            if 48 <= nxt <= 55:
-                out.append(int(data[i + 1:i + 4], 8))
-                i += 4
-                continue
-            out.append(_ESCAPES[nxt])
-            i += 2
-            continue
-        out.append(c)
-        i += 1
-    raise ScanError("a quoted path in git's diff has no closing quote")
+# -- reading what is added ------------------------------------------------------------------
+
+def _command(args) -> str:
+    """How a failed read names its git command: `diff --cached` for the index's diff."""
+    if args[0] == "diff" and "--cached" in args:
+        return "diff --cached"
+    return args[0]
 
 
-def _diff_path(rest: bytes) -> str:
-    """The path of a `diff --git a/P b/P` line, from what follows `diff --git `. Renames
-    and copies are off, so both sides name the same path; that is how an unquoted name
-    with spaces splits."""
-    if rest.startswith(b'"'):
-        name, _ = _unquote(rest)
-        if not name.startswith(b"a/"):
-            raise ScanError("git's diff names a path without its a/ prefix")
-        path = name[2:]
-    else:
-        size, odd = divmod(len(rest) - 5, 2)
-        path = rest[2:2 + size]
-        if odd or rest != b"a/" + path + b" b/" + path:
-            raise ScanError("git's diff names two different paths for one file")
-    return path.decode("utf-8", "surrogateescape")
+def added(git, **source):
+    """repo's `read_added` with `source` (its source and `want`), through
+    `git(*args, stdin_data=)`, which runs git in the repo with bytes on stdout and
+    replacement refs off. A failed read raises `ScanError` worded `git <command> failed:
+    <git's first line>`."""
+    from moxi_repo.api import ReadError, read_added
 
+    last = []
 
-def parse_patch(data: bytes) -> list[FileChange]:
-    """The files of a `git diff` or `git log -p` patch made with `DIFF_FLAGS`' unified=0,
-    each with the lines it adds. Lines outside a file's patch are passed over."""
-    files: list[FileChange] = []
-    current: FileChange | None = None
-    lines = data.split(b"\n")
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        i += 1
-        if line.startswith(b"diff --git "):
-            current = FileChange(_diff_path(line[len(b"diff --git "):]))
-            files.append(current)
-            continue
-        if current is None:
-            continue
-        if line.startswith(b"new file mode "):
-            current.new = True
-            continue
-        hunk = _HUNK.match(line)
-        if hunk is None:
-            continue
-        old = 1 if hunk.group(1) is None else int(hunk.group(1))
-        number = int(hunk.group(2))
-        new = 1 if hunk.group(3) is None else int(hunk.group(3))
-        # The counts say how many lines follow, so a line whose text looks like a header
-        # is still read as text.
-        while (old or new) and i < len(lines):
-            body = lines[i]
-            i += 1
-            if body.startswith(b"\\"):
-                continue
-            if body.startswith(b"-"):
-                old -= 1
-            elif body.startswith(b"+"):
-                current.lines.append((number, body[1:].decode("utf-8", "surrogateescape")))
-                number += 1
-                new -= 1
-            else:
-                old, new, number = old - 1, new - 1, number + 1
-    return files
+    def run(*args, stdin_data=None, binary=True):
+        if args[:1] == (NO_REPLACE,):
+            args = args[1:]  # `git` puts it there already
+        done = git(*args, stdin_data=stdin_data)
+        last[:] = [(args, done)]
+        return done
+
+    try:
+        return read_added(run, **source)
+    except ReadError as exc:
+        if last and last[0][1].returncode != 0:
+            args, done = last[0]
+            raise ScanError(f"git {_command(args)} failed: "
+                            f"{_first_line(done.stderr)}") from None
+        raise ScanError(str(exc)) from None
 
 
 # -- the allowlists -------------------------------------------------------------------------
@@ -355,30 +297,17 @@ def _first_line(text) -> str:
 
 def staged(git, git_dir: str | None) -> tuple[list[tuple[str, int, str]], list[str]]:
     """What the commit being made adds: its added lines as triples and its new path
-    names. In a merge, only what is added against every parent."""
+    names, read from the index against HEAD. In a merge, only what is added against
+    every parent, each `MERGE_HEAD` line one more base."""
     import os
 
-    def changes(*against: str) -> list[FileChange]:
-        done = git("diff", "--cached", *DIFF_FLAGS, *against, "--")
-        if done.returncode != 0:
-            raise ScanError(f"git diff --cached failed: {_first_line(done.stderr)}")
-        return parse_patch(done.stdout)
-
-    first = changes()
     others: list[str] = []
     merge_head = os.path.join(git_dir or "", "MERGE_HEAD")
     if git_dir and os.path.exists(merge_head):
         with open(merge_head, encoding="ascii") as fh:
             others = [line.strip() for line in fh if line.strip()]
-    lines = [(f.path, n, text) for f in first for n, text in f.lines]
-    names = [f.path for f in first if f.new]
-    for parent in others:
-        against = changes(parent)
-        added = {(f.path, n) for f in against for n, _ in f.lines}
-        new = {f.path for f in against if f.new}
-        lines = [t for t in lines if (t[0], t[1]) in added]
-        names = [name for name in names if name in new]
-    return lines, names
+    [batch] = added(git, index=True, bases=others, want=("lines", "paths"))
+    return list(batch.lines), [name for _, name in batch.paths]
 
 
 def _next_step() -> str:
@@ -473,7 +402,25 @@ def tree_refusals(git, rev: str, *, ci: bool = False) -> list[str]:
                  allow=allow, residue=pairs)
 
 
-__all__ = ["CONTENT", "PIECE_ID", "SETS", "CI_SETS", "NAME_PATH", "DIFF_FLAGS",
-           "NO_REPLACE", "FileChange", "ScanError", "parse_patch", "residue_allowed",
-           "read_objects", "read_blobs", "allowlists", "masked", "judge", "staged",
-           "pre_commit", "scan_tree", "tree_refusals"]
+__all__ = [
+    "CI_SETS",
+    "CONTENT",
+    "FileChange",
+    "NAME_PATH",
+    "NO_REPLACE",
+    "PIECE_ID",
+    "SETS",
+    "ScanError",
+    "added",
+    "allowlists",
+    "judge",
+    "masked",
+    "parse_patch",
+    "pre_commit",
+    "read_blobs",
+    "read_objects",
+    "residue_allowed",
+    "scan_tree",
+    "staged",
+    "tree_refusals",
+]
