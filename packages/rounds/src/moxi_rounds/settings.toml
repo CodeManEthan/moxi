@@ -293,8 +293,8 @@ unit = "hours"
 
 [notices.timer]
 type = "bool"
-default = true
-doc = "Run the 15-minute pass that retries lander notices and detects stalled round obligations."
+default = false
+doc = "Run the 15-minute pass that retries lander notices and detects stalled round obligations. Off until set to true in rounds' config."
 read = "use"
 label = "Round notice timer"
 line = "Retries queue notices and tells the queue owner about stalled rounds."

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The notice timer's switch, `notices.timer`, is off by default, as the core asks of
+  every timer switch; at `true` it failed `moxi doctor` and the core read it as off. The
+  15-minute pass that retries notices and finds stalled rounds runs once you set
+  `notices.timer = true` in rounds' config.
 - A project's new `bookkeeping` table names its bookkeeping files: `paths` (globs, such
   as package CHANGELOG and README files), `version_only` (lockfiles that count as
   bookkeeping on a side whose diff changes only `version = "..."` lines) and
