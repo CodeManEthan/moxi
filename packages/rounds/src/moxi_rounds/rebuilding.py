@@ -1,11 +1,12 @@
 """Rebuilding a project's generated files in a merge that stopped on them.
 
 A project names its generated files in `generated_files` (`settings.generated_files`):
-`paths`, globs matched as `drift_ignore`'s are (a glob with a `/` against the whole path,
-`*` crossing `/`; one with none against the last part); `commands`, the command lines
-that remake them; and `timeout_s`, how long the commands may run in all. Two merges use
-the rebuild here: the lander's candidate build (`batching`) and `moxi rounds merge-target`
-in a build's worktree (`merging`). No other merge rounds makes rebuilds.
+`paths`, globs matched as `drift.is_shared` matches them (a glob with a `/` against the
+whole path, `*` crossing `/`; one with none against the last part); `commands`, the
+command lines that remake them; and `timeout_s`, how long the commands may run in all.
+Three merges use the rebuild here: the lander's candidate build and its carry of a moved
+batch onto the new head (`batching`), and `moxi rounds merge-target` in a build's
+worktree (`merging`). No other merge rounds makes rebuilds.
 
 `rebuild(place, generated_files, message)` runs in a checkout where a merge is under way
 (`MERGE_HEAD` set), in this order:

@@ -47,8 +47,10 @@ may give the words the check runs there (`command`, `scoped`), its time limit,
 words, with the project's words beside them (`lane_notes`): the two copies can drift; and
 a note for each project lane whose machine can't be used, or one when machines isn't
 installed (`machine_notes`): the record is another module's, so what it lacks is never a
-refusal here. It prints them for `moxi config` (check, set and unset), not for the doctor, which
-runs the same check for its settings row and gives rows, not notes (`_under_doctor`).
+refusal here; and a warning for each project that still sets the legacy `drift_ignore`
+(`bookkeeping.legacy_notes`), which is read, never refused. It prints them for `moxi
+config` (check, set and unset), not for the doctor, which runs the same check for its
+settings row and gives rows, not notes (`_under_doctor`).
 
 A project's table is `[projects.<key>]`, and its name finds the project the way the
 projects list finds one: ignoring case. So `project_table` gives the same table for
@@ -105,7 +107,10 @@ def check_text(text: str) -> None:
     _check_required_memory(checked)
     if _under_doctor():
         return
-    for line in (*lane_notes(checked), *machine_notes(checked)):
+    from . import bookkeeping
+
+    for line in (*lane_notes(checked), *machine_notes(checked),
+                 *bookkeeping.legacy_notes(checked)):
         print(line, file=sys.stderr)
 
 
@@ -636,7 +641,7 @@ def _check_project_render(file, where, value) -> None:
 
 
 def _check_render_paths(file, where, value) -> None:
-    _check_drift_ignore(file, where, value, every="so every commit would change a page")
+    _check_globs(file, where, value, every="so every commit would change a page")
 
 
 def _check_widths(file, where, value, *, empty_ok: bool) -> None:
@@ -1114,13 +1119,14 @@ def _check_strings(file, where, value) -> None:
                           "give each item as a string")
 
 
-def _check_drift_ignore(file, where, value, *,
+def _check_globs(file, where, value, *,
                         every: str = "so the drift gate would read none") -> None:
-    """Refuse a `drift_ignore` value that is not a list of path globs relative to the
-    repo's root, written with `/`: an entry that is empty, holds a backslash, starts with
-    `/` or `./`, or has no character besides `/` outside `*`, `?` and bracket
-    expressions, which would match every path (`every` says what that would do).
-    `generated_files.paths` is held to the same rules."""
+    """Refuse a value that is not a list of path globs relative to the repo's root,
+    written with `/`: an entry that is empty, holds a backslash, starts with `/` or `./`,
+    or has no character besides `/` outside `*`, `?` and bracket expressions, which would
+    match every path (`every` says what that would do). The legacy `drift_ignore`,
+    `bookkeeping.paths`, `generated_files.paths` and a render table's paths are held to
+    these rules."""
     _check_strings(file, where, value)
     for entry in value:
         if not entry:
@@ -1140,7 +1146,7 @@ def _check_drift_ignore(file, where, value, *,
 
 def _check_generated_files(file, where, value) -> None:
     """Refuse a `generated_files` value that is not a table of `paths`, a non-empty list
-    of path globs held to `drift_ignore`'s rules, `commands`, a non-empty list of
+    of path globs held to `_check_globs`'s rules, `commands`, a non-empty list of
     command lines that each split into a command, and an optional `timeout_s`."""
     example = ('generated_files = { paths = ["build/*"], commands = ["make build"], '
                "timeout_s = 300 }")
@@ -1159,7 +1165,7 @@ def _check_generated_files(file, where, value) -> None:
             raise ConfigError(file, f"{where}.{key}",
                               "is missing" if found is None else "is not a non-empty list",
                               f"give {what} as a list with at least one item: {example}")
-    _check_drift_ignore(file, f"{where}.paths", value["paths"],
+    _check_globs(file, f"{where}.paths", value["paths"],
                         every="so every conflict would read as generated")
     for command in value["commands"]:
         if not isinstance(command, str) or not command.strip():
@@ -1173,7 +1179,7 @@ def _check_generated_files(file, where, value) -> None:
 
 def _check_bookkeeping(file, where, value) -> None:
     """Refuse a `bookkeeping` value that is not a table of `paths`, a list of path globs
-    held to `drift_ignore`'s rules, `version_only`, a list of repo-relative paths held to
+    held to `_check_globs`'s rules, `version_only`, a list of repo-relative paths held to
     the same rules, and `checked_lockfiles`, a list of names of `drift.LOCKFILES`; each
     key may be left out."""
     from . import bookkeeping, drift
@@ -1190,7 +1196,7 @@ def _check_bookkeeping(file, where, value) -> None:
                               + ", ".join(f"`{key}`" for key in bookkeeping.KEYS))
     for key in ("paths", "version_only"):
         if key in value:
-            _check_drift_ignore(file, f"{where}.{key}", value[key],
+            _check_globs(file, f"{where}.{key}", value[key],
                                 every="so every change would read as bookkeeping")
     if "checked_lockfiles" in value:
         found = value["checked_lockfiles"]
@@ -1871,7 +1877,7 @@ _ACTION_KEYS = {MERGE: ("do", "id"), PUSH: ("do", "id", "remote"),
 _PROJECT_CHECKS = {
     "into": lambda file, where, value: _check_string(file, where, value, "a branch's name"),
     "land": _check_land, "check": _check_project_check, "ci": _check_ci, "finish": _check_finish,
-    "shared_paths": _check_strings, "drift_ignore": _check_drift_ignore,
+    "shared_paths": _check_strings, "drift_ignore": _check_globs,
     "drift_merge": _check_drift_merge,
     "keep_branch": _check_bool,
     "lock_ref": lambda file, where, value: _check_string(file, where, value, "a git ref"),

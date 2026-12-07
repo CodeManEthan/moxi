@@ -20,6 +20,15 @@
   carried again at the next pass, twice at most. A `carry` run now records `ignored`,
   `rebuilt` and `check`, and the landing notice and a red spell's notice name the check
   that passed. `reach` is read only to rank a red batch's members.
+- The drift gate reads the `bookkeeping` table: its files, and a `version_only` path on a
+  side whose diff changes only version lines, leave the count of meeting and shared
+  paths, generated files still left out beside them. In a queue project, whatever its
+  `drift_merge`, a meeting of bookkeeping files alone is read by the trial merge: clean
+  or generated-only owes nothing, any other conflict or a trial not read owes the
+  re-check. `show --json` gives the drift's `bookkeeping_meeting`.
+- `drift_ignore` is a legacy key: its globs are read as more `bookkeeping.paths`, in
+  every gate. `moxi config rounds check` and `moxi doctor rounds` warn about it, with the
+  fix of moving its globs to `bookkeeping.paths`; nothing refuses it.
 
 - A stage may wait for builds of other rounds: `needs` in its `[[stage]]`, or `mark ROUND
   B<n> --needs <project>/<slug>:B<m>`. `commission` waits and refuses
