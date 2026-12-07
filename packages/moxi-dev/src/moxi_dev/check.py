@@ -5,8 +5,8 @@ Run from the repository's root as
 [--finding L<n>] [--package NAME]`, or as `uv run --locked moxi-dev check --static` for
 step 2 alone, as `uv run --locked moxi-dev check --only STEP [PATH...]` for one step
 alone, or
-as `uv run --locked moxi-dev check --pick [--with-dependents] [--base REV]` to print
-what step 3 picks (see the end).
+as `uv run --locked moxi-dev check --pick [--with-dependents] [--base REV]
+[--ignore PATH]` to print what step 3 picks (see the end).
 It first reads the worker count and the memory figures, and runs the check under a memory
 cap of its own (`moxi_dev.scope`): the `moxi-dev` the caller started stays outside
 the scope and watches it, and the steps below run in the scope, as `python -m moxi_dev
@@ -61,6 +61,9 @@ it there, before any step runs. Then, in order:
    text, no name from the running contributor's own private-names list (secrets'), and
    no package-manager command. Each hit is printed as `path:line: machine text: ...`,
    with the fix; the private name itself is never printed.
+   Then the shown-time step (`moxi_dev.times`): every shipped Python and TypeScript
+   source formats a moment through the core or ui formatter, or carries an `MX7`
+   reason or a matching pending row.
 3. Pick the packages. The changed paths are the commits since the branch left `main`
    (`git merge-base main HEAD`, or `--base REV` in place of `main`) plus the working
    tree's staged, unstaged and untracked files. The check runs the packages the change
@@ -132,10 +135,11 @@ it there, before any step runs. Then, in order:
    `MOXI_TEST_SUITE_BOUND_S` sets another number of seconds. At the bound the check ends
    the run and every process under it (`moxi.proc.run`: its process group on Linux and
    macOS, its job on Windows), prints a line naming the package and the bound, and fails
-   that package; the other packages still run. `STACKS_LEAD_S` (10 s) before the bound,
-   each process of the run still going writes every thread's stack to a file of its own
-   in `.moxi-dev/run/<package>.stacks/` (the test kit's `MOXI_TEST_STACKS`), and the
-   line names that folder. A run that ends in time leaves no such folder.
+   that package; the other packages still run. A check whose only failures are such
+   packages exits 75 (`moxi.exit.TEMPFAIL`), not 1. `STACKS_LEAD_S` (10 s) before the
+   bound, each process of the run still going writes every thread's stack to a file of
+   its own in `.moxi-dev/run/<package>.stacks/` (the test kit's `MOXI_TEST_STACKS`), and
+   the line names that folder. A run that ends in time leaves no such folder.
 
    A check ended by SIGINT, SIGTERM or SIGHUP (Ctrl-Break on Windows) ends the run under
    way with its tree before it exits, with 128 plus the signal's number for the others
@@ -184,7 +188,8 @@ it there, before any step runs. Then, in order:
 9. Print one summary line, the last line of the output: the commit, the packages (with a
    list, then `skipped <package>@<commit>` for each package that stood, or `skipped
    none`), the lock, tag, reference, name, Ruff, renames, release, pronoun, machine-text,
-   stamp, web, sync and lint results, each package's tests and seconds (and `without its browser tests` where
+   shown-time, stamp, web, sync and lint results, each package's tests and seconds (and
+   `without its browser tests` where
    Chromium couldn't start), `timed held <n>` with the number of timed tests the suites
    held back (`timed none` when they held none, `timed not run` when the suites never
    ran), the tests' own seconds with the slowest 5 %'s share of them and the delta
@@ -203,7 +208,8 @@ it there, before any step runs. Then, in order:
    prints the scope's memory state at once and ends the check by that signal, with no
    summary.
 
-The tags, references, names, Ruff, renames, release, pronoun and machine-text steps all
+The tags, references, names, Ruff, renames, release, pronoun, machine-text and shown-time
+steps all
 run even when one before them failed, as do each package's lint and each package's
 tests, so one run shows every failure of its kind. Outside `--full`, when a static step
 failed the check stops there, printing `moxi-dev check: a static step failed, so the
@@ -213,8 +219,11 @@ no tests`; the steps it skipped read `not run` in the summary, `timed not run` a
 suites run` among them. `--full` stops at neither: a failed static step or lint still
 lets every suite run.
 
-The exit code is 0 only when every step passed, 1 when one failed or the check was ended
-for memory, and 2 when the check could not start or a step could not be run (not in a
+The exit code is 0 only when every step passed; 75 (`moxi.exit.TEMPFAIL`) when the
+only failures are packages whose test run the check ended at their bound, those the
+summary line gives as `ended at its bound`, which says the machine, not the tree, failed
+the check; 1 when anything else failed, with or without such a package, or the check was
+ended for memory; and 2 when the check could not start or a step could not be run (not in a
 workspace, a member with no readable `pyproject.toml` or no project name, no merge base, a
 bad `MOXI_TEST_WORKERS`, `MOXI_TEST_MEMORY_HIGH_MIB`, `MOXI_TEST_MEMORY_MAX_MIB`,
 `MOXI_TEST_TEMP` or `--finding`, a memory scope that could not be made where one was
@@ -222,7 +231,8 @@ expected, `uv` not on PATH, a private-names list secrets can't read). The summar
 printed in every case but a caller's signal.
 
 `--static` reads the workspace and runs step 2 alone, over the whole repository: the
-tag, comment-reference, naming, Ruff, renames, release, pronoun and machine-text steps,
+tag, comment-reference, naming, Ruff, renames, release, pronoun, machine-text and shown-time
+steps,
 with the same printed lines, the same summary line (every other step `not run`,
 `packages: none`, `temp not run`, `memory not run`) and the same exit codes. It reads no
 changed paths and no worker count, makes no memory scope and runs no lock check, so no
@@ -245,6 +255,12 @@ prints one line, the JSON object `{"packages": [...]}` with the picked packages'
 under `packages/` in the workspace's order, and runs no step: a workflow reads it to run
 only the picked packages' jobs. It exits 0, or 2 with the reason on stderr and nothing
 on stdout when the workspace or the base can't be read.
+
+`--ignore PATH`, which may be given more than once, goes with `--pick` alone (with any
+other mode it is a usage error). Each changed path equal to a PATH, as git names it from
+the root, is dropped before the touch and dependents rules run, so it picks nothing,
+and the JSON gains `"ignored"`: the changed paths dropped, sorted (`[]` when no PATH was
+among them). Without `--ignore` the pick and its line are as above.
 
 `--package NAME`, which may be given more than once, runs one picked package's steps:
 a workflow that runs each picked package in a job of its own passes it, with the same
@@ -281,10 +297,11 @@ from pathlib import Path
 from typing import Callable, Iterator, Mapping, Protocol, Sequence
 
 from moxi import config, proc
+from moxi import exit as codes
 from moxi.paths import REAL_PLACES_ENV, publish_real_places
 
 from . import (durations, lint, machine_text, naming, passes, pronouns, refs, release,
-               rename, ruff_check, scope, stamp, tags, temp)
+               rename, ruff_check, scope, stamp, tags, temp, times)
 from .kit_names import (CHANGED_ENV, DURATIONS_ENV, FINDING_ENV, FINDING_NAME,
                         LEAVE_OUT_ENV, PARENT_PID_ENV, SELECTION_ENV, STACKS_AT_ENV,
                         STACKS_ENV, TIERS_ENV, TIMED_ENV)
@@ -688,6 +705,7 @@ STATIC_STEPS = (
     "release",
     "pronouns",
     "machine",
+    "times",
 )
 
 
@@ -793,6 +811,7 @@ class Result:
     release: str = "not run"
     pronouns: str = "not run"
     machine: str = "not run"
+    shown_times: str = "not run"
     stamps: str = "not run"
     web: str = "not run"
     sync: str = "not run"
@@ -883,7 +902,8 @@ class Result:
                 f"lock {self.lock} | tags {self.tags} | refs {self.refs} | "
                 f"names {self.names} | ruff {self.ruff} | renames {self.renames} | "
                 f"release {self.release} | pronouns {self.pronouns} | "
-                f"machine {self.machine} | stamps {self.stamps} | "
+                f"machine {self.machine} | times {self.shown_times} | "
+                f"stamps {self.stamps} | "
                 f"web {self.web} | sync {self.sync} | "
                 f"lint {self.lint_text()} | {suites} | timed {timed} | {self.timing()} | "
                 f"{self.temp_text()} | memory {self.memory} | "
@@ -1014,7 +1034,12 @@ def check(root: Path, *, full: bool = False, base: str | None = None,
                            changed=changed, findings=findings, base=base or "main",
                            with_dependents=with_dependents, probe=probe, suite_bound_s=bound_s,
                            sweep=lambda: _swept(sweep), standing=standing, listing=listed)
-            result.code = 0 if steps.all(chosen, whole_tree=not packages) else 1
+            if steps.all(chosen, whole_tree=not packages):
+                result.code = 0
+            else:
+                # When the only failures are runs ended at their bound, the machine
+                # failed, not the tree: moxi's "try again later".
+                result.code = codes.TEMPFAIL if steps.is_bound_only else 1
         except CheckError as exc:
             print(f"moxi-dev check: {exc}", file=sys.stderr, flush=True)
             result.code = 2
@@ -1101,13 +1126,18 @@ class _Steps:
     #: The test files that list installed modules of each package standing on a pass at
     #: an earlier commit: its suite runs those files alone.
     listing: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    #: Whether the check failed only for packages whose test run it ended at their bound
+    #: (`cut`): set by `all` once the suites have run, False otherwise.
+    is_bound_only: bool = False
 
     def all(self, chosen: Sequence[Package], *, whole_tree: bool = True) -> bool:
         """The lock, the tags, the stamps, the sync, the lint and the suites, recorded in
         the result; True when all passed. Outside `--full` a failed static step stops the
         check before the stamps, and a failed lint before the suites; a step it never
         reaches reads `not run`. Without `whole_tree` (`--package`) the lock, the static
-        steps, the stamps and the web compare are left out and read `not run`."""
+        steps, the stamps and the web compare are left out and read `not run`. Once the
+        suites have run it sets `is_bound_only`: every failure was a package's run ended
+        at its bound."""
         root, run, result = self.root, self.run, self.result
         full = self.changed is None
         env = _base_env(self.check_env)
@@ -1146,7 +1176,12 @@ class _Steps:
             return False
         running = [package for package in chosen
                    if package.dir not in self.standing or package.dir in self.listing]
-        return self.suites(running, venv, suite_env) and ok
+        passed = self.suites(running, venv, suite_env)
+        failed = {name for name, suite_ok, _ in result.suites if suite_ok is False}
+        # Under --full a failed static step or lint lets the suites run with ok False.
+        self.is_bound_only = (ok and not passed and bool(result.cut)
+                              and failed <= set(result.cut))
+        return passed and ok
 
     def sync(self) -> tuple[Path, dict[str, str]] | None:
         """Sync the check's own environment, `ENV_DIR` under the root, with every package,
@@ -1157,8 +1192,8 @@ class _Steps:
         return synced
 
     def static(self) -> bool:
-        """The tag, comment-reference, naming, Ruff, renames, release, pronoun and
-        machine-text steps over the whole tree, each run even when one before it failed;
+        """The tag, comment-reference, naming, Ruff, renames, release, pronoun,
+        machine-text and shown-time steps over the whole tree, each run after a failure;
         True when all passed."""
         ok = True
         for name in STATIC_STEPS:
@@ -1176,6 +1211,7 @@ class _Steps:
             "renames": self.renames,
             "ruff": self.ruff,
             "tags": self.tags,
+            "times": self.times,
         }
         if name not in methods:
             raise CheckError(f"unknown static step {name!r}")
@@ -1406,6 +1442,17 @@ class _Steps:
         self.result.machine = "fail" if hits else "pass"
         return not hits
 
+    def times(self) -> bool:
+        try:
+            base = self.base if self.changed is not None else None
+            hits = times.scan(self.root, base) if base is not None else times.scan(self.root)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise CheckError(f"the shown-time step could not read the tree ({exc})") from exc
+        for hit in hits:
+            print(f"moxi-dev check: {hit}", flush=True)
+        self.result.shown_times = "fail" if hits else "pass"
+        return not hits
+
     def references(self) -> bool:
         try:
             hits = refs.scan(self.root)
@@ -1543,7 +1590,7 @@ def _parser() -> argparse.ArgumentParser:
         prog="moxi-dev check",
         description="Run the checks a change must pass before it merges: the lock, the "
                     "tag, comment-reference, naming and Ruff checks, the renames step, "
-                    "the release step, the pronoun step and the machine-text step, "
+                    "the release, pronoun, machine-text and shown-time steps, "
                     "then the import rules and the tests "
                     "of every package the change touches, in an environment of the "
                     "check's own. In the touched pick, a page's build stamp picks "
@@ -1572,13 +1619,16 @@ def _parser() -> argparse.ArgumentParser:
                              "more than once")
     parser.add_argument("--static", action="store_true",
                         help="run only the tag, comment-reference, naming, Ruff, renames, "
-                             "release, pronoun and machine-text steps, over the whole "
+                             "release, pronoun, machine-text and shown-time steps, over the whole "
                              "repository")
     parser.add_argument("--pick", action="store_true",
                         help="print the packages the change picks, as one JSON line, and "
                              "run nothing")
+    parser.add_argument("--ignore", metavar="PATH", action="append", default=[],
+                        help="with --pick, leave this changed path out of the pick, as "
+                             "git names it from the root; may be given more than once")
     parser.add_argument("--only", choices=("refs", "names", "ruff", "renames", "pronouns",
-                                           "machine", "lint"),
+                                           "machine", "times", "lint"),
                         help="run only this whole-tree code check, or with lint only the "
                              "packages' import rules (import-linter and deptry), after "
                              "syncing the check's environment")
@@ -1589,16 +1639,25 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def print_pick(root: Path, base: str, *, with_dependents: bool = False) -> int:
+def print_pick(root: Path, base: str, *, with_dependents: bool = False,
+               ignore: Sequence[str] = ()) -> int:
     """Print the packages the changes since HEAD left `base` pick, as `--pick` does:
-    the touched ones, or with `with_dependents` the check's wider pick."""
+    the touched ones, or with `with_dependents` the check's wider pick. A changed path
+    equal to one in `ignore` is left out before picking, and with `ignore` given the line
+    names the paths it left out as `ignored`."""
     try:
-        chosen = pick(load_workspace(root), changed_paths(root, base),
-                      with_dependents=with_dependents)
+        members = load_workspace(root)
+        changed = changed_paths(root, base)
     except CheckError as exc:
         print(f"moxi-dev check: {exc}", file=sys.stderr, flush=True)
         return 2
-    print(json.dumps({"packages": [package.dir for package in chosen]}), flush=True)
+    left_out = set(ignore)
+    chosen = pick(members, [path for path in changed if path not in left_out],
+                  with_dependents=with_dependents)
+    shown: dict[str, list[str]] = {"packages": [package.dir for package in chosen]}
+    if ignore:
+        shown["ignored"] = [path for path in changed if path in left_out]
+    print(json.dumps(shown), flush=True)
     return 0
 
 
@@ -1615,7 +1674,7 @@ def only(root: Path, step: str, paths: Sequence[str] = ()) -> int:
     """Run one whole-tree code check and print its selected findings."""
     scanner = {"refs": refs.scan, "names": naming.scan, "ruff": ruff_check.scan,
                "renames": _renames_scan, "pronouns": pronouns.scan,
-               "machine": machine_text.scan}[step]
+               "machine": machine_text.scan, "times": times.scan}[step]
     try:
         hits = scanner(root)
     except (rename.RenameError, OSError, subprocess.SubprocessError) as exc:
@@ -1704,6 +1763,8 @@ def main(argv: list[str]) -> int:
                         "--static")
     if args.package and (args.static or args.only or args.pick):
         _parser().error("--package cannot be combined with --static, --only or --pick")
+    if args.ignore and not args.pick:
+        _parser().error("--ignore goes only with --pick")
     if args.static or args.only:
         try:
             capped = _static_outer(argv)
@@ -1725,7 +1786,7 @@ def main(argv: list[str]) -> int:
         return only(root, args.only, args.paths)
     if args.pick:
         return print_pick(root, args.base or "main",
-                          with_dependents=args.with_dependents)
+                          with_dependents=args.with_dependents, ignore=args.ignore)
     if args.static:
         # The static steps start no test, so they run in place, with no scope.
         result = check(root, static=True)

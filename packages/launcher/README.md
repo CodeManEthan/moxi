@@ -2157,6 +2157,12 @@ capacity` or `API Error: ...` classifies a run only after a nonzero exit or stru
 error has already made it fail; the text then distinguishes rate-limited backoff from an
 ordinary failure.
 
+A headless wrapper launch whose adapter wrote no record completed its brief when its run
+log's last Claude Code `result` record is a `success` that is not `is_error`. A tool
+call's result in the log is never read as the harness's error or a rate limit, and a
+Claude Code `rate_limit_event` is a rate limit only when its status is neither `allowed`
+nor `allowed_warning`.
+
 HTTP 429 or 529, `server_overloaded`, "at capacity", another overloaded report, and a
 harness's own rate-limit error are retried. The job goes back to `waiting` under the same
 id and starts its brief afresh. Its rotation entry launches nothing new for 60 seconds,

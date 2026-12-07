@@ -1492,9 +1492,15 @@ dependencies = [
     { name = "moxi-machines" },
 ]
 
+[package.optional-dependencies]
+turns = [
+    { name = "moxi-turns" },
+]
+
 [package.dev-dependencies]
 dev = [
     { name = "moxi-dev" },
+    { name = "moxi-turns" },
     { name = "pytest" },
 ]
 
@@ -1502,11 +1508,14 @@ dev = [
 requires-dist = [
     { name = "moxi", editable = "packages/moxi" },
     { name = "moxi-machines", editable = "packages/machines" },
+    { name = "moxi-turns", marker = "extra == 'turns'", editable = "packages/turns" },
 ]
+provides-extras = ["turns"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "moxi-dev", editable = "packages/moxi-dev" },
+    { name = "moxi-turns", editable = "packages/turns" },
     { name = "pytest" },
 ]
 

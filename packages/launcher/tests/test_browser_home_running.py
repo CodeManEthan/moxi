@@ -38,6 +38,7 @@ import launcher_page_kit as kit
 pytest.importorskip("moxi_cache.api", reason="cache is not installed")
 pytest.importorskip("moxi_sessions.api", reason="sessions is not installed")
 WAIT_S = pytest.importorskip("moxi_ui.testing", reason="ui is not installed").WAIT_S
+press = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed").press
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(sys.platform == "win32",
@@ -173,11 +174,13 @@ def _joined(shell, request_id: str, **want) -> dict:
 
 def _opened(page, rows: tuple[str, ...] = SETTLED):
     """Home opened, with the Sessions row's list opened in place, once `rows` are the rows
-    in sight. Home moves a row's entry when its first report comes, and a browser sends a
-    click whose press and release straddle such a move to the rows' list, not the row."""
+    in sight and the page has settled (`press`). Home moves a row's entry when its first
+    report comes, and its other parts still move the rows while their first reads are out,
+    after the rows stand in order; a browser sends a click whose press and release straddle
+    such a move to the rows' list, not the row."""
     page.goto("/m/ui/")
     _expect_order(page, list(rows))
-    _line(page).click()
+    press(_line(page))
     expect(_line(page)).to_have_attribute("aria-expanded", "true")
     return _component(page)
 
@@ -222,9 +225,9 @@ def test_open_goes_to_the_sessions_transcript_and_all_sessions_to_its_list(
     request_id, sid = launches.seed("planner")
     _joined(ui_shell, request_id)
     _opened(ui_page)
-    _session(ui_page, request_id).get_by_role("link", name="Open").click()
+    press(_session(ui_page, request_id).get_by_role("link", name="Open"))
     expect(ui_page).to_have_url(re.compile(f"/m/sessions/claude/{sid}$"))
-    _opened(ui_page).get_by_role("link", name="All sessions (1)").click()
+    press(_opened(ui_page).get_by_role("link", name="All sessions (1)"))
     expect(ui_page).to_have_url(re.compile(r"/m/sessions/$"))
 
 
@@ -346,19 +349,19 @@ def test_the_launcher_has_no_page_and_each_of_its_parts_is_on_home_or_the_module
     # The launch log, with a past session's Resume into Home's box.
     launch = _launch(page, past)
     expect(launch).to_be_visible()
-    launch.locator("button.line").click()
+    press(launch.locator("button.line"))
     expect(launch.get_by_role("link", name="Resume")).to_have_attribute(
         "href", f"/m/ui/box/resume/{past_sid}")
     if size["width"] < 400:
         ui_width_check(page, width=size["width"], height=size["height"])
     # Running sessions: Home's Sessions row, whose Open goes to the Sessions page.
     _opened(page)
-    _session(page, request_id).get_by_role("link", name="Open").click()
+    press(_session(page, request_id).get_by_role("link", name="Open"))
     expect(page).to_have_url(re.compile(f"/m/sessions/claude/{sid}$"))
     # ... and the sessions block on the modules view, with each one's state.
     page.goto("/m/ui/")
-    page.locator("#moxi-pages-button").click()
-    band.locator("a[data-module=ui][data-route=modules]").click()
+    press(page.locator("#moxi-pages-button"))
+    press(band.locator("a[data-module=ui][data-route=modules]"))
     block = page.locator("moxi-launcher-sessions")
     expect(block.locator(f'li[data-session="{sid}"]')).to_be_visible()
     expect(block.locator("h2 a")).to_have_count(0)
@@ -411,7 +414,7 @@ def test_without_sessions_cache_turns_or_comms_a_session_shows_when_it_was_launc
         expect(row.locator(".lead")).to_have_count(0)
         # Without sessions `Open` opens the launch's row in Home's Launches list, and
         # without turns either `All sessions` goes to that list.
-        component.get_by_role("link", name="Open").click()
+        press(component.get_by_role("link", name="Open"))
         expect(page).to_have_url(re.compile(f"/m/ui/#launch-{request_id}$"))
         launch = _launch(page, request_id)
         expect(launch).to_have_attribute("data-open", "true")
@@ -419,7 +422,7 @@ def test_without_sessions_cache_turns_or_comms_a_session_shows_when_it_was_launc
         expect(launch).to_be_in_viewport()
         all_sessions = _opened(page, shown).get_by_role("link", name="All sessions (1)")
         expect(all_sessions).to_have_attribute("href", "/m/ui/#launches")
-        all_sessions.click()
+        press(all_sessions)
         expect(page).to_have_url(re.compile(r"/m/ui/#launches$"))
         expect(page.locator("moxi-launcher-launches .head")).to_be_in_viewport()
         expect(page.locator("#moxi-pages-button")).to_contain_text("Home")
@@ -453,7 +456,7 @@ def test_without_sessions_open_reads_a_launch_off_the_lists_first_page_and_all_g
         component = _opened(page, shown)
         expect(_home(page).locator("moxi-launcher-launches li")).to_have_count(5)
         expect(_launch(page, request_id)).to_have_count(0)
-        component.get_by_role("link", name="Open").click()
+        press(component.get_by_role("link", name="Open"))
         expect(page).to_have_url(re.compile(f"/m/ui/#launch-{request_id}$"))
         # The list reads it by its id and shows it opened, under the newest.
         launch = _launch(page, request_id)
@@ -462,7 +465,7 @@ def test_without_sessions_open_reads_a_launch_off_the_lists_first_page_and_all_g
         expect(launch).to_be_in_viewport()
         all_sessions = _opened(page, shown).get_by_role("link", name="All sessions (1)")
         expect(all_sessions).to_have_attribute("href", "/m/turns/")
-        all_sessions.click()
+        press(all_sessions)
         expect(page).to_have_url(re.compile(r"/m/turns/$"))
     finally:
         seeded.close()

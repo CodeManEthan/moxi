@@ -75,7 +75,7 @@ try:
 except ImportError:
     msvcrt = None
 
-TICK_VERSION = 4
+TICK_VERSION = 5
 TICK_FORMAT = 1
 STAMP_FORMAT = 1
 SCHEDULE_FORMAT = 1
@@ -773,7 +773,7 @@ class Tick:
                             "clone's git directory wasn't read")
         ticks = record_dir / self.machine / "ticks"
         ticks.mkdir(parents=True, exist_ok=True)
-        where = ticks / f"{self.started:%Y%m%dT%H%M%SZ}.json"
+        where = ticks / f"{self.started:%Y%m%dT%H%M%SZ}.json"  # noqa: MX7 -- a tick record's file name
         data = {"format": TICK_FORMAT, "machine": self.machine,
                 "started": _iso(self.started), "tick_version": TICK_VERSION,
                 "commit": self.commit, "steps": self.steps, "failure": self.failure,

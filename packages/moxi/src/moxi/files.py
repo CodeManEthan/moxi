@@ -791,7 +791,8 @@ def _key_path(path: str | os.PathLike) -> Path:
 def _stamp(when: float) -> str:
     """`when` as UTC to the millisecond: `2026-11-04T10:44:00.123Z`."""
     millis = int(when % 1 * 1000)
-    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(when)) + f".{millis:03d}Z"
+    return time.strftime(  # noqa: MX7 -- a stored UTC stamp
+        "%Y-%m-%dT%H:%M:%S", time.gmtime(when)) + f".{millis:03d}Z"
 
 
 def _size(path: Path) -> int:

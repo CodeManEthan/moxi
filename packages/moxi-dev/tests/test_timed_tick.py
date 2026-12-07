@@ -1269,7 +1269,7 @@ def test_the_win_py_rule_lets_private_dir_import_from_moxi():
 
 #: `tick.py`'s digest at this `TICK_VERSION`. A change to `tick.py` raises `TICK_VERSION`
 #: and pins its new digest here, since every machine's copy is as old as its schedule.
-TICK_DIGEST = (4, "17faf26d7502711e9926a313c37155d2ce9ba400ee1d81074daa3a6c0cb44986")
+TICK_DIGEST = (5, "dc26b67b846265175d80bef784d9c1ae03197869117624c516d8422c663a2c28")
 
 
 def test_tick_py_is_pinned_beside_its_version():
@@ -1277,3 +1277,19 @@ def test_tick_py_is_pinned_beside_its_version():
     digest = hashlib.sha256(body).hexdigest()
     assert (tick.TICK_VERSION, digest) == TICK_DIGEST, (
         "tick.py changed: raise TICK_VERSION and pin the new digest in TICK_DIGEST")
+
+
+#: The digest each earlier `TICK_VERSION` shipped with on main. A version names one
+#: `tick.py`, so `show` can mark every machine whose copy differs from this one.
+SHIPPED_TICK_DIGESTS = {
+    3: "51dbe4129b55f396b9648583c8dc2df4e8f7b1756886669d17d3e07228b097bf",
+    4: "921a731ae9d98b9fbecd817cbdc1efe6360a76ad567566fa1e07804a48155287",
+}
+
+
+def test_a_shipped_tick_version_is_never_reused_for_another_tick_py():
+    body = Path(tick.__file__).read_bytes().replace(b"\r\n", b"\n")
+    digest = hashlib.sha256(body).hexdigest()
+    assert tick.TICK_VERSION >= max(SHIPPED_TICK_DIGESTS)
+    assert SHIPPED_TICK_DIGESTS.get(tick.TICK_VERSION, digest) == digest, (
+        f"TICK_VERSION {tick.TICK_VERSION} already shipped for another tick.py: raise it")

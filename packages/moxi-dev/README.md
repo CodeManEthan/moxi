@@ -5,8 +5,9 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
 
 - `moxi-dev check` runs the checks a change must pass before it merges: the lock, the
   tag, comment-reference, naming and Ruff checks, the renames step (about 45 s here; see
-  below), the release step (see below), the contract's import rules (import-linter and
-  deptry) and the tests of the packages the change touches, each package's run ending
+  below), the release, pronoun, machine-text and shown-time steps (see below), the
+  contract's import rules (import-linter and deptry) and the tests of the packages the
+  change touches, each package's run ending
   at a bound (see "The bound on each package's run" below). A root file touches the
   packages whose tests read it, and one no table lists touches every package; no
   dependent is added. `--with-dependents` picks as CI does: the touched packages, every
@@ -245,22 +246,42 @@ never a private name: text that is public on purpose goes in secrets'
 `private_names.allowed`, which publishing's commit check reads too. The step refuses a
 mark with no reason and a mark on a line with nothing for it to let stand.
 
+The shown-time step reads shipped Python and TypeScript sources under `packages/`,
+apart from tests, vendored code, declarations and the two shared formatter sources. It
+refuses local-zone reads, platform date formatting, display directives, stamp cuts and
+time-like values interpolated into text. A source line passes when it calls the shared
+formatter, carries `noqa: MX7 -- <why>`, or has an identical
+`<path>: <stripped source line>` row in its package's `times-pending.txt`.
+
+Pending rows form a multiset, so duplicate source lines need duplicate rows. Editing or
+removing a source line makes the old row stale, and a scoped check refuses growth from
+the merge base. A full or static check validates the current rows without comparing a
+base. Each problem names the path, line, shape and fix.
+
 `moxi-dev check --static` runs the tag, comment-reference, naming, Ruff, renames,
-release, pronoun and machine-text steps alone, over the whole repository, with the lines, summary line and exit
-codes they give in a full check, and nothing else: no lock check, no package picking, no
+release, pronoun, machine-text and shown-time steps alone, over the whole repository,
+with the lines, summary line and exit codes they give in a full check, and nothing else:
+no lock check, no package picking, no
 stamps, web compare, sync, lint or tests, and nothing that needs the network. It takes
 about 80 to 140 s on this repository, the renames step about 60 s of it, so it suits a
 gate run before a push.
 
-`moxi-dev check --pick [--with-dependents] [--base REV]` reads the workspace and the
-changed paths as the check does, picks the packages the same way the check with the same
-flags does (the touched packages, or with `--with-dependents` those and their
-dependents), prints one line, the JSON object
-`{"packages": [...]}` with the picked packages' folders under `packages/` in the
+`moxi-dev check --pick [--with-dependents] [--base REV] [--ignore PATH]` reads the
+workspace and the changed paths as the check does, picks the packages the same way the
+check with the same flags does (the touched packages, or with `--with-dependents` those
+and their dependents), prints one line, the JSON object `{"packages": [...]}` with the picked packages' folders under `packages/` in the
 workspace's order, and runs no step. It exits 0, or 2 with the reason on stderr and
 nothing on stdout when the workspace or the base can't be read. The repository's
 `queue.yml` workflow reads it, with `--with-dependents`, to check a merge queue's
 candidate: its browser jobs run only for the picked packages.
+
+`--ignore PATH`, which may be given more than once, goes with `--pick` alone and is a
+usage error with any other mode. Each changed path equal to a PATH, as git names it from
+the root (no glob, no folder prefix), is dropped before the touch and dependents rules
+run, so a bookkeeping file such as `uv.lock` or `.residue-allow` stops picking every
+package. The JSON then gains `"ignored"`, the changed paths it dropped, sorted (`[]` when
+no PATH was among them). Without `--ignore` the line is exactly as above, so CI's pick
+is unchanged.
 
 `moxi-dev check --package NAME`, which may be given more than once, picks as the check
 does and then keeps only the named packages, by their folders under `packages/` as
@@ -277,7 +298,8 @@ lock check and `--static` over the tree.
 Run one step without the lock, release, package, lint or test steps with
 `moxi-dev check --only refs [PATH...]`, `moxi-dev check --only names [PATH...]`,
 `moxi-dev check --only ruff [PATH...]`, `moxi-dev check --only renames [PATH...]`,
-`moxi-dev check --only pronouns [PATH...]` or `moxi-dev check --only machine [PATH...]`.
+`moxi-dev check --only pronouns [PATH...]`, `moxi-dev check --only machine [PATH...]`
+or `moxi-dev check --only times [PATH...]`.
 Each step still reads the whole tree, but paths limit the findings it prints.
 
 `moxi-dev check --only lint [PATH...]` runs the import rules (import-linter and deptry)
@@ -901,6 +923,15 @@ macOS, its job on Windows), and the check prints
 `moxi-dev check: <package>: its tests ran past their <bound> s bound, ...`, fails that
 package and goes on with the rest. The summary line gives that package as
 `<package> fail <seconds>s ended at its bound`.
+
+A check whose only failures are packages ended at their bound exits 75 (EX_TEMPFAIL,
+"try again later"), not 1: the machine, not the change, failed it, so a caller such as a
+merge queue checking a merged tree can run it again later instead of refusing the
+change. When anything else failed too (a test in another package, a static step, the
+lock, an import rule) the check exits 1, as for any failure, and a check ended for
+memory exits 1 as before. CI reads every exit but 0 as a failure, so nothing changes
+there. The modes that run no suite keep their codes: `--pick`, `--static` and `--only`
+never exit 75.
 
 Ten seconds before the bound (at most half of it), each process of the run still going
 (under xdist the controller and every worker) writes all its threads' stacks, as

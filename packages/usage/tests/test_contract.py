@@ -27,3 +27,17 @@ def test_interface_11_exports_the_stops_hand_in_names():
             "stop_state"} <= set(found.api.__all__)
     assert "MOXI_USAGE_STOP_ROOT" in module.INTERNAL_ENV
     assert "MOXI_USAGE_STOP_ROOT" in module.SESSION_ENV
+
+
+def test_interface_13_exports_the_commit_switchs_stamp():
+    from moxi import modules
+    from moxi_usage import module, stop
+
+    assert 13 in module.INTERFACES
+    found = modules.load("usage", interface=13)
+    assert found.ok, found.state
+    assert found.api.STOP_AT_COMMIT_ENV == stop.STOP_AT_COMMIT_ENV == \
+        "MOXI_USAGE_STOP_AT_COMMIT"
+    assert "STOP_AT_COMMIT_ENV" in found.api.__all__
+    assert "MOXI_USAGE_STOP_AT_COMMIT" in module.INTERNAL_ENV
+    assert "MOXI_USAGE_STOP_AT_COMMIT" in module.SESSION_ENV

@@ -14,7 +14,9 @@ lifeline; every part of the exchange is a frame (`frames`). In order:
    them; then the host and the one far word, `<moxi> rounds serve`. No word of the
    request goes on ssh's command line. It starts through `moxi.proc.spawn` with the
    stdin lifeline.
-2. **The request** (`request_of`), then the far lock's answer: its waiting lines go to
+2. **The request** (`request_of`), which names what the run is (its pick, the pick's
+   folder and its test workers) and no figure of this machine's, so the far side admits
+   it by its own; then the far lock's answer: its waiting lines go to
    `say`, each led by `lane <name>:`; `frames.BUSY` raises `Busy`; a refusal, or the
    session's end before an answer, raises `Unreachable`, telling a far side that could
    not be reached, a `serve` that is missing and one that failed to start apart, with
@@ -168,8 +170,14 @@ def _machines():
 def request_of(*, name: str, stage: str, step: str, repo: str, branch: str, tip: str,
                into: str, into_head: str | None, argv: Sequence[str], timeout_s: float,
                memory_mib: int | None, preflight: Iterable[str], wait: bool,
-               shared_lock: str | None, poll: bool = False) -> dict:
-    """The request a near side sends, for the build `stage` of the round `name`."""
+               shared_lock: str | None, poll: bool = False,
+               pick: Sequence[str] | None = None, pick_dir: str | None = None,
+               workers: int | None = None) -> dict:
+    """The request a near side sends, for the build `stage` of the round `name`. What
+    the run is goes with it, each None when it has none: the packages its `pick` names,
+    the folder template that places each in the run's root (`pick_dir`, sent as
+    `pick_folder`), and the test
+    `workers` it uses. The far side admits it by its own machine's figures."""
     return {"version": frames.POLL_VERSION if poll else frames.VERSION,
             **({"poll": True} if poll else {}),
             write.ROUND: name, "stage": stage, "step": step,
@@ -177,7 +185,10 @@ def request_of(*, name: str, stage: str, step: str, repo: str, branch: str, tip:
             "into_head": into_head, "argv": [str(word) for word in argv],
             "timeout_s": timeout_s, "memory_mib": memory_mib,
             "preflight": [str(line) for line in preflight], "wait": wait,
-            "from_host": serving.host_name(), "shared_lock": shared_lock}
+            "from_host": serving.host_name(), "shared_lock": shared_lock,
+            "pick": None if pick is None else [str(one) for one in pick],
+            "pick_folder": None if pick is None else pick_dir,
+            "workers": workers}
 
 
 def bundle_of(worktree: Path, branch: str, into: str | None, held: Iterable[str]) -> bytes:

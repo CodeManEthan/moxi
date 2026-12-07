@@ -26,9 +26,10 @@ finding names them:
 4. Extras and reasons out of step: an extra without an `OPTIONAL` sentence or the
    reverse; an extra that installs an optional Moxi module under another name than the
    module's; a `GATED` script or extra that does not exist.
-5. A setting in the environment (in `src/`): an environment read whose key is neither a
-   literal nor a module-level string constant, unless it falls under a prefix entry of
-   `INTERNAL_ENV`; a key starting `MOXI_` that `INTERNAL_ENV` does not declare. And in a
+5. A setting in the environment (in `src/`): an environment read whose key is not a
+   literal, a module-level string constant, or a name imported at the module's top from
+   another module of the package that binds it to one, unless it falls under a prefix
+   entry of `INTERNAL_ENV`; a key starting `MOXI_` that `INTERNAL_ENV` does not declare. And in a
    pytest plugin, a file that defines a top-level `pytest_*` function: a `MOXI_` key it
    reads that its own module-level `RUN_INPUT_ENV` tuple does not name, other than a
    `MOXI_TEST_` name, `MOXI_STARTED_BY` and the locators. The test kit clears every other

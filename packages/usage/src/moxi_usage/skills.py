@@ -99,7 +99,7 @@ def spell_dir(path: str | None) -> str | None:
 def window(zone: Any, now: float) -> tuple[list[dt.date], float, float]:
     """The window's days, oldest first, and its start and end in epoch seconds."""
     today = dt.datetime.fromtimestamp(now, zone.tzinfo).date() if zone.tzinfo is not None \
-        else dt.datetime.fromtimestamp(now).date()
+        else dt.datetime.fromtimestamp(now).date()  # noqa: MX7 -- the report window's machine-zone fallback
     days = [today - dt.timedelta(days=n) for n in range(WINDOW_DAYS - 1, -1, -1)]
     return days, zone.start_of(days[0]), zone.start_of(today + dt.timedelta(days=1))
 
@@ -206,7 +206,7 @@ def count(conn: sqlite3.Connection, zone: Any, *, now: float,
 
 def _day(at: float, zone: Any) -> dt.date:
     if zone.tzinfo is None:
-        return dt.datetime.fromtimestamp(at).date()
+        return dt.datetime.fromtimestamp(at).date()  # noqa: MX7 -- the report grouping's machine-zone fallback
     return dt.datetime.fromtimestamp(at, zone.tzinfo).date()
 
 
