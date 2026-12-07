@@ -36,8 +36,11 @@ In order:
    and every test on it is settled at this run's factor (`moxi_dev.timed_record.counts`),
    print `already measured` and exit 0.
 3. `uv lock --check`, then sync the verb's own environment, `.moxi-dev/timed-env-3.12`,
-   with every package, extra and group. A stale lock or a failed sync exits 2. The check's
-   environment and run directory are never touched.
+   with every package, extra and group, on Windows with `--link-mode copy` so it shares no
+   file with another environment (`moxi_dev.schedule`). A stale lock or a failed sync
+   exits 2. The check's environment and run directory are never touched. A run a tick
+   started (the run lock handed on) first removes what the scheduled runs' trash holds
+   (`moxi_dev.schedule`), never failing for it.
 4. For each package (or each `--package`), in the workspace's order, one pytest session
    with no workers, `MOXI_TEST_TIMED=only`, `MOXI_TEST_TIERS=all` (every tier but live)
    and the idle gate's `MOXI_TEST_IDLE=<line>@<deadline>`, the deadline `--wait-s` seconds
@@ -107,8 +110,17 @@ SUBVERBS = ("show", "take", "schedule", "unschedule")
 #: Whether this is Windows, where each pytest session starts inside its own Job Object
 #: (module doc, step 4); tests replace it.
 WINDOWS = os.name == "nt"
+#: uv's copy link mode, which a sync into a tree the timed verbs may remove passes on
+#: Windows (module doc, step 3).
+UV_COPY_LINKS = ("--link-mode", "copy")
 #: The start of a session's Job Object name, before `<pid>-<n>`.
 SESSION_JOB = "Local\\moxi-dev-timed-"
+
+
+def _copies_links() -> bool:
+    """Whether the verb's sync passes uv's copy link mode (module doc, step 3); tests
+    replace it."""
+    return WINDOWS
 
 
 def session_job(name: str, memory_mib: int | None = None) -> Any:
@@ -406,6 +418,9 @@ def run_timed(start: Path, opts: Options, *, env: Mapping[str, str] | None = Non
                              "pass it")
         factor = slack_of(env)
         fd = lock_run(tree.lock_path, env)
+        if env.get(TIMED_LOCK_FD_ENV, "").strip() or env.get(TIMED_LOCK_TOKEN_ENV, "").strip():
+            from . import schedule
+            schedule.empty_trash(env)
         policy = scope.read_policy(env, say=_warn)
         memory_mib = scope.default_max_mib(1) if WINDOWS and policy.tests else None
         _Run(tree, opts, env, run, probe, result, record_dir, factor, memory_mib).steps()
@@ -449,7 +464,8 @@ class _Run:
             raise TimedError("uv.lock is stale: `uv lock` updates it")
         venv = tree.root / ENV_DIR
         if self.run(["uv", "sync", "--locked", "--all-packages", "--all-extras",
-                     "--all-groups", "--python", check.PYTHON], tree.root,
+                     "--all-groups", *(UV_COPY_LINKS if _copies_links() else ()),
+                     "--python", check.PYTHON], tree.root,
                     {**base, "UV_PROJECT_ENVIRONMENT": str(venv)}) != 0:
             raise TimedError(f"uv sync of {ENV_DIR} failed")
         started = _now_utc()

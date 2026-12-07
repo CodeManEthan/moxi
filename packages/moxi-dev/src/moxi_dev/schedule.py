@@ -100,6 +100,17 @@ so it also drops a listed entry whose run directory is gone. When the core's tas
 raises `OSError` or `RuntimeError` (`NotImplementedError` off Task Scheduler and the
 units fence's refusal among them), `schedule` removes a run directory it made and both
 exit 2 with the call's text; any other exception still raises, after the same clean-up.
+
+Windows won't delete a link to an image a process has loaded, and uv installs a package's
+files as links to one file in its cache, the file the verb's own environment may have
+loaded. So on Windows `schedule`'s `uv sync` passes `--link-mode copy`, as the timed
+verb's own sync does (`moxi_dev.timed`), and the environments it makes share no file with
+any other. A path a removal still can't delete there, refused with `PermissionError` after
+the read-only step (a tree synced with links), is renamed into the trash,
+`<LocalAppData>/moxi-dev/timed/trash`, beside the run directories, and counts as removed;
+a path whose rename is refused too stays, and the removal reports it as above. Every
+`schedule` and `unschedule`, and every timed run a tick starts, first removes what the
+trash holds, on every system, leaving what is still refused and never failing for it.
 """
 
 from __future__ import annotations
@@ -149,6 +160,9 @@ TASK_MARK = "moxi-dev timed: "
 TASK_TIMES = ((8, 0), (9, 0), (10, 0), (11, 0))
 TASK_LIMIT_MINUTES = 40
 MEASURING = "a timed run is measuring here"
+#: The directory beside the run directories that a removal on Windows moves a refused
+#: path into (module doc).
+TRASH = "trash"
 
 
 class ScheduleError(Exception):
@@ -236,12 +250,29 @@ def _account_name(env: Mapping[str, str]) -> str:
     return env.get("USERNAME") or getpass.getuser()
 
 
+def timed_root(env: Mapping[str, str]) -> Path:
+    """The directory that holds every source's run directory, and the trash (module
+    doc)."""
+    if _is_windows():
+        return _local_app_data() / "moxi-dev" / "timed"
+    return _xdg(env, "XDG_CACHE_HOME", ".cache") / "moxi-dev" / "timed"
+
+
 def run_dir_of(source: Path, env: Mapping[str, str]) -> Path:
     """The run directory of a source (module doc)."""
     digest = hashlib.sha256(str(source).encode("utf-8", "surrogateescape")).hexdigest()
-    if _is_windows():
-        return _local_app_data() / "moxi-dev" / "timed" / digest[:12]
-    return _xdg(env, "XDG_CACHE_HOME", ".cache") / "moxi-dev" / "timed" / digest[:12]
+    return timed_root(env) / digest[:12]
+
+
+def empty_trash(env: Mapping[str, str]) -> None:
+    """Remove what the trash holds (module doc), leaving what still refuses; it never
+    fails."""
+    try:
+        trash = timed_root(env) / TRASH
+        if trash.exists():
+            temp._remove_tree(trash)
+    except OSError:
+        pass
 
 
 def unit_dir(env: Mapping[str, str]) -> Path:
@@ -618,7 +649,8 @@ class _Schedule:
                                     f"run schedule again once the sync is idle") from None
             except tick.TickError as exc:
                 raise ScheduleError(f"copy failed: {exc}") from None
-        _need([plan.uv, "sync", "--locked", "--python", plan.python],
+        _need([plan.uv, "sync", "--locked",
+               *(timed.UV_COPY_LINKS if _is_windows() else ()), "--python", plan.python],
               check._base_env(self.env), plan.tree)
 
     def write_units(self, plan: Plan) -> list[str]:
@@ -694,6 +726,7 @@ class _Schedule:
         return 0
 
     def go(self) -> int:
+        empty_trash(self.env)
         plan = self.plan()
         if _is_windows():
             return self.go_windows(plan)
@@ -835,7 +868,8 @@ def remove_run_dir(source: Path, run_dir: Path, *, has_git: bool, git: str | Non
         return (f"{run_dir} could not be removed: {settings}: {_refusal(exc)}; "
                 f"run schedule again once nothing holds it, or remove it")
     if run_dir.exists():
-        temp._remove_tree(run_dir, stayed=stayed)
+        temp._remove_tree(run_dir, stayed=stayed,
+                          trash=run_dir.parent / TRASH if _is_windows() else None)
     entry = None
     if has_git and git is not None and not tree.exists() and _listed(git, source, tree,
                                                                      env):
@@ -855,6 +889,7 @@ def remove_run_dir(source: Path, run_dir: Path, *, has_git: bool, git: str | Non
 
 def _unschedule_windows(source: Path, env: Mapping[str, str],
                         say: Callable[[str], None]) -> int:
+    empty_trash(env)
     run_dir = run_dir_of(source, env)
     tree = run_dir / TREE
     has_git, git, _ = find_clone(source, env)
@@ -889,6 +924,7 @@ def unschedule(source: Path, env: Mapping[str, str],
     """`moxi-dev timed unschedule` from `source` (module doc); its exit code."""
     if _is_windows():
         return _unschedule_windows(source, env, say)
+    empty_trash(env)
     run_dir = run_dir_of(source, env)
     tree = run_dir / TREE
     has_git, git, _ = find_clone(source, env)

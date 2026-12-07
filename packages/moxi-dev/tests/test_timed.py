@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 from moxi import _win, proc
 
-from moxi_dev import scope, tick, timed, timed_record, timed_show
+from moxi_dev import check, schedule, scope, tick, timed, timed_record, timed_show
 from moxi_dev.testing import (DURATIONS_ENV, IDLE_ENV, TIERS_ENV, TIMED_ENV, TIMED_JOB_ENV,
                               TIMED_LOCK_FD_ENV, TIMED_LOCK_TOKEN_ENV, TIMED_SLACK_ENV)
 from moxi_dev.durations import fcntl, msvcrt
@@ -29,6 +29,15 @@ SUMMARY = (r"moxi-dev timed: commit [0-9a-f]{12}(\+dirty)? on [A-Za-z0-9._-]+ \|
            r"(passed \d+, failed \d+, skipped \d+, not measured \d+( \(.*\))?|already measured)"
            r" \| total \d+\.\d s \| exit \d")
 
+
+
+@pytest.fixture(autouse=True)
+def trash_emptied(monkeypatch):
+    """Each environment `schedule.empty_trash` was called with; no run here reaches the
+    machine's own trash."""
+    calls = []
+    monkeypatch.setattr(schedule, "empty_trash", lambda env: calls.append(dict(env)))
+    return calls
 
 
 def hold_lock(fd: int) -> None:
@@ -212,6 +221,28 @@ def test_the_verb_syncs_its_own_env_and_runs_each_package_alone(repo):
     assert not (repo / ".moxi-dev/run").exists()
 
 
+@pytest.mark.parametrize("copies", [False, True])
+def test_the_verbs_sync_passes_copy_link_mode_on_windows_alone(repo, monkeypatch, copies):
+    monkeypatch.setattr(timed, "_copies_links", lambda: copies)
+    stand = Stand(PLAN)
+    go(repo, stand)
+    sync = [cmd for cmd, _, _ in stand.calls if cmd[:2] == ["uv", "sync"]]
+    assert sync == [["uv", "sync", "--locked", "--all-packages", "--all-extras",
+                     "--all-groups", *(["--link-mode", "copy"] if copies else []),
+                     "--python", check.PYTHON]]
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_copy_link_mode_follows_the_windows_seam(monkeypatch, windows):
+    monkeypatch.setattr(timed, "WINDOWS", windows)
+    assert timed._copies_links() is windows
+
+
+def test_a_run_no_tick_started_leaves_the_trash(repo, trash_emptied):
+    assert go(repo, Stand(PLAN)).code == 0
+    assert trash_emptied == []
+
+
 def test_a_dirty_tree_keeps_no_record(repo):
     (repo / "README.md").write_text("changed\n")
     result = go(repo, Stand(PLAN))
@@ -240,8 +271,8 @@ def test_the_run_lock_comes_first_and_a_second_run_exits_2_without_syncing(repo,
 
 @pytest.mark.skipif(fcntl is None, reason="Windows has no flock: no tick runs there to "
                     "hand its run a held descriptor")
-def test_a_descriptor_handed_on_the_lock_file_runs_and_one_on_another_file_exits_2(repo,
-                                                                                   tmp_path):
+def test_a_descriptor_handed_on_the_lock_file_runs_and_one_on_another_file_exits_2(
+        repo, tmp_path, trash_emptied):
     lock = record_dir(repo) / ".run-lock"
     lock.parent.mkdir(parents=True)
     fd = os.open(lock, os.O_RDWR | os.O_CREAT)
@@ -249,6 +280,7 @@ def test_a_descriptor_handed_on_the_lock_file_runs_and_one_on_another_file_exits
     other = os.open(tmp_path / "other", os.O_RDWR | os.O_CREAT)
     try:
         assert go(repo, Stand(PLAN), env={TIMED_LOCK_FD_ENV: str(fd)}).code == 0
+        assert len(trash_emptied) == 1
         stand = Stand(PLAN)
         assert go(repo, stand, env={TIMED_LOCK_FD_ENV: str(other)}).code == 2
         assert stand.calls == []
@@ -436,11 +468,12 @@ def lock_is_free(repo):
         os.close(fd)
 
 
-def test_a_token_naming_the_held_lock_s_holder_runs_without_a_lock_of_its_own(repo,
-                                                                              tick_lock):
+def test_a_token_naming_the_held_lock_s_holder_runs_without_a_lock_of_its_own(
+        repo, tick_lock, trash_emptied):
     tick_lock(TOKEN)
     stand = Stand(PLAN)
     assert go(repo, stand, env={TIMED_LOCK_TOKEN_ENV: TOKEN}).code == 0
+    assert len(trash_emptied) == 1
     assert not lock_is_free(repo)                       # still the tick's
     # The hand-off reaches the verb alone: no session sees the token or a descriptor.
     assert stand.sessions()

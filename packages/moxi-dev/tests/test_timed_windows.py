@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from moxi import _win
-from moxi_dev import testing, tick, timed
+from moxi_dev import schedule, testing, tick, timed
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows jobs and locks")
 
@@ -233,3 +233,55 @@ def test_the_session_job_name_is_one_windows_takes():
     with timed.session_job(name) as job:
         child = job.start([sys.executable, "-c", "pass"])
         assert child.wait(timeout=60) == 0
+
+
+def load_image(path):
+    """Load `path` into this process as an import loads a `.pyd`; its module handle."""
+    import ctypes
+    return ctypes.WinDLL(str(path))._handle
+
+
+def free_image(handle):
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.FreeLibrary.argtypes = [wintypes.HMODULE]
+    assert kernel32.FreeLibrary(handle)
+
+
+@pytest.mark.parametrize("held", ["a loaded copy", "a link to a loaded image"])
+def test_a_run_tree_holding_a_loaded_image_is_removed_and_a_later_call_empties_the_trash(
+        tmp_path, monkeypatch, held):
+    import _ctypes
+    monkeypatch.setattr(schedule, "_local_app_data", lambda: tmp_path / "local")
+    run_dir = schedule.timed_root({}) / "0123456789ab"
+    site = run_dir / "tree" / ".venv" / "Lib" / "site-packages" / "psutil"
+    site.mkdir(parents=True)
+    (site / "__init__.py").write_text("")
+    image = site / "_psutil_windows.pyd"
+    if held == "a loaded copy":
+        shutil.copyfile(_ctypes.__file__, image)
+        loaded = image
+    else:
+        # As uv installs it: a hard link to one file in its cache, which another
+        # environment has loaded.
+        loaded = tmp_path / "cache" / "held.pyd"
+        loaded.parent.mkdir()
+        shutil.copyfile(_ctypes.__file__, loaded)
+        os.link(loaded, image)
+    handle = load_image(loaded)
+    trash = run_dir.parent / schedule.TRASH
+    try:
+        with pytest.raises(PermissionError):
+            os.unlink(image)
+        assert schedule.remove_run_dir(tmp_path, run_dir, has_git=False, git=None,
+                                       env={}) is None
+        assert not run_dir.exists()
+        [moved] = trash.iterdir()
+        schedule.empty_trash({})                # still loaded: it stays, and nothing fails
+        assert moved.exists()
+    finally:
+        free_image(handle)
+    schedule.empty_trash({})
+    assert not trash.exists()
