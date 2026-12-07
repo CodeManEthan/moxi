@@ -20,6 +20,26 @@
 - The full install's question about a new timer's switch is asked only when someone is at
   the keyboard (`moxi._settle.keyboard`): an agent holding a terminal is not asked, and
   the timer is installed off.
+- The memory gate counts what running scopes can really take. A scope whose starter
+  declares a line (`Cap(..., line=True)`, a run cap with a `high_mib`) counts up to its
+  MemoryHigh, not its MemoryMax, where its `memory.high` is set; the gate reads the
+  Descriptions in one `systemctl --user show` call, and a failed call counts every scope
+  to its MemoryMax as before. `admit` takes `commands`, the job scopes of running short
+  moxi commands by verb (`check`, `finish`, `merge-target`): a `finish` or
+  `merge-target` scope counts no room. It takes `expect_tags`, a reader of the running
+  checks' expected peaks by run tag, called at most once a reading and only when a run
+  scope or a `check` command's scope is counted: a check's run scopes, matched by the
+  `MOXI_RUN_TAG` of their processes, count once, by the lower of their rooms and the
+  expected peak less their use, and its `check` command scope counts nothing while the
+  run has a scope. A scope no peak matches counts by its own bound. `expect_mib` is now
+  the lowest bound, never above MemoryMax. New `kept_mib`, `VERBS`, `PeakReader`, and
+  `Room.run_tag` and `Room.peak_mib`. The count is never above the old one for the same
+  readings, and the gate still ships off.
+- A scope's Description is `moxi cap; ` and its fields: a lined scope's is
+  `moxi cap; line; waiter <pid>:<ticks>` or `moxi cap; line; no waiter`, the waiter
+  field last, and an unlined scope's is unchanged. The reaper reads it through one parser
+  (`moxi._cap.described`), shared with the gate, and ends a lined scope whose waiter is
+  gone; an older reaper reads a lined scope as one with no waiter and leaves it alone.
 - `paths`'s `__all__` is kept one per line in sorted order, between `keep-sorted` marks;
   `tests/test_keep_sorted.py` checks it. Nothing it does changes.
 - New public module `moxi.archives`: archive folders a module reads after its live

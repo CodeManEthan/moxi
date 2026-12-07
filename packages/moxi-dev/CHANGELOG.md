@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `moxi-dev check` and `moxi-dev cap`, started through the core's `moxi.proc`, declare
+  the line their outer follows on their core cap, so the core's memory gate counts their
+  scope up to its MemoryHigh, not its MemoryMax. A `timed` run and the test kit's runs
+  follow no line and declare none.
 - `moxi-dev timed schedule` and `unschedule` on Windows are no longer refused by the
   core's test fence outside a test: no moxi-dev module but the test kit imports pytest
   now, and a refusal of the core's task call exits 2 with its text. The run tree is

@@ -19,7 +19,11 @@ elsewhere). Where they give a host, the outer starts through `moxi.proc` when
 `memory_cap.dev_scopes` is true, and makes the existing scope below when it is false,
 `required` or not. A cap through `moxi.proc` is in the run group `checks` only when the
 cap actually above the outer is an admitted check in `moxi-checks.slice`, else `tests`,
-and it is bound to the outer and ends with it. The settings are read by `read_policy`; a
+and it is bound to the outer and ends with it. Since the outer follows the line below
+(the end of a runaway), that cap declares the line where it has a MemoryHigh
+(`moxi.proc.Cap`'s `line`), so the core's memory gate counts the scope up to its
+MemoryHigh, not its MemoryMax; a run started by `core_cap` without `line` follows no
+line and declares none. The settings are read by `read_policy`; a
 core config that can't be read counts as every setting off, as shipped, and says so.
 
 The figures. By default MemoryHigh is `BASE_MIB + PER_WORKER_MIB × N`, N the check's
@@ -259,11 +263,13 @@ def run_group(held: proc.HeldCap | None = None) -> str:
         and held.group == "checks" else "tests"
 
 
-def core_cap(found: Figures, *, name: str,
-             held: proc.HeldCap | None = None) -> proc.Cap:
-    """The core run cap carrying moxi-dev's figures and the actual admission group."""
+def core_cap(found: Figures, *, name: str, held: proc.HeldCap | None = None,
+             line: bool = False) -> proc.Cap:
+    """The core run cap carrying moxi-dev's figures and the actual admission group.
+    With `line`, for a run the outer follows, the cap declares the line, so the memory
+    gate counts its scope up to its MemoryHigh."""
     return proc.Cap(found.max_mib, high_mib=found.high_mib,
-                    group=run_group(held), kind="run", name=name)
+                    group=run_group(held), kind="run", name=name, line=line)
 
 
 def core_inner(env: Mapping[str, str]) -> str | None:
@@ -390,7 +396,7 @@ def choose(found: Figures | None, system: System, policy: proc.Policy, *,
     host = find_host(system)
     if not (policy.required if isinstance(host, str) else policy.dev_scopes):
         return None, host
-    plan = proc.cap_plan(core_cap(found, name=name), system.env)
+    plan = proc.cap_plan(core_cap(found, name=name, line=True), system.env)
     core_host = plan.host
     return plan, (Host(client=core_host.client, manager=core_host.manager,
                        line_figures=core_host.line_figures) if core_host is not None
