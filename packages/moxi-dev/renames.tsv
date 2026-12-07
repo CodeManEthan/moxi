@@ -6465,6 +6465,7 @@ slots	packages/slots/src/moxi_slots/setup.py	and changes[-1].get("op") == "set"	
 slots	packages/slots/src/moxi_slots/slots.py	attach_env	name	environ	env
 slots	packages/slots/src/moxi_slots/slots.py	inside_this_server	name	environ	env
 slots	packages/slots/src/moxi_slots/tmux.py	client_env	name	environ	env
+slots	packages/slots/src/moxi_slots/watcher.py	done.set()	keep	set	set
 slots	packages/slots/src/moxi_slots/watcher.py	loop.add_signal_handler(sig, stop.set)	keep	set	set
 slots	packages/slots/src/moxi_slots/watcher.py	watch.ended_event.set()	keep	set	set
 slots	packages/slots/src/moxi_slots/watcher.py	watch.worker_event.set()	keep	set	set
@@ -8204,6 +8205,16 @@ launcher	packages/launcher/tests/test_page.py	"refused": None, "why": None,	keep
 launcher	packages/launcher/tests/test_slot.py	rig.plan(start="refused", refused={"reason": "no-free-slot", "words": words})	keep	refused	refused
 publishing	packages/publishing/src/moxi_publishing/push.py	return not records or any(value != fingerprint for value in records)	keep	any	any
 slots	packages/slots/tests/test_doctor.py	@pytest.mark.parametrize(("written", "used"), [(0, 1), (-4, 1), (1200, 999)])	keep	used	used
+slots	packages/slots/tests/test_wezterm.py	loop.call_soon_threadsafe(ev.set)	keep	set	set
+slots	packages/slots/tests/test_wezterm.py	ready.set()	keep	set	set
+slots	packages/slots/tests/test_windows_worker.py	in_launch.set()	keep	set	set
+slots	packages/slots/tests/test_windows_worker.py	in_register.set()	keep	set	set
+slots	packages/slots/tests/test_windows_worker.py	loop.call_soon_threadsafe(stop.set)	keep	set	set
+slots	packages/slots/tests/test_windows_worker.py	moving.set()	keep	set	set
+slots	packages/slots/tests/test_windows_worker.py	pinged.set()	keep	set	set
+slots	packages/slots/tests/test_windows_worker.py	ready.set()	keep	set	set
+slots	packages/slots/tests/test_windows_worker.py	release.set()	keep	set	set
+slots	packages/slots/tests/test_windows_worker.py	writing.set()	keep	set	set
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	create=True))	keep	create	create
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	root.mkdir(mode=0o700, exist_ok=True)	keep	exist_ok	exist_ok
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	help="serve the guards alone, for a session nobody attends")	keep	help	help
