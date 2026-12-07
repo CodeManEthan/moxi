@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The prompt piece's import lists with more than one name (`web/src/prompt.ts`) hold one
+  name per line in sorted order, between `keep-sorted` marks, with the import statements
+  in the order they were; `tests/test_keep_sorted.py` checks them. The built `prompt.js`
+  is the same byte for byte.
 - A headless wrapper launch with no adapter record reads its run log's last Claude Code
   `result`: a `success` that is not `is_error` is a completed brief. A tool call's
   result in the log (an `is_error` tool_result) is no longer read as the harness's
