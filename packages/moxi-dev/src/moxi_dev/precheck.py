@@ -18,7 +18,7 @@ from typing import Any, Mapping, Sequence, TextIO
 
 from moxi import proc
 
-from . import cap, check, durations, lint, passes, scope
+from . import cap, check, durations, lint, listing, passes, scope
 from .testing import SHARD_ENV
 
 FORMAT = 1
@@ -51,16 +51,34 @@ class Part:
     package: str | None = None
     shard: str | None = None
     detached: bool = field(default=False, kw_only=True)
+    #: `passes.LISTING` for a part of the package's listing test files alone.
+    files: str | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
 class Plan:
-    """The tip, base, pick and ordered parts it still owes."""
+    """The tip, base, pick and ordered parts it still owes; with a list of line passes,
+    the list, the packages that stand on one, and the listing test files of each that
+    stands on a pass at an earlier commit."""
 
     tip: str
     base: str
     packages: tuple[str, ...]
     owed: tuple[Part, ...]
+    passed: tuple[passes.Passed, ...] = ()
+    standing: Mapping[str, passes.Standing] = field(default_factory=dict)
+    listing: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+
+    @property
+    def linted(self) -> tuple[str, ...]:
+        """The packages the lint part runs: every one of the pick but those that stand."""
+        return tuple(name for name in self.packages if name not in self.standing)
+
+    def words(self) -> str:
+        """The options every printed command carries: the base, and the list when one
+        was given."""
+        given = f" --passed {passes.list_text(self.passed)}" if self.passed else ""
+        return f"--base {self.base}{given}"
 
 
 class _LoggedRun:
@@ -90,6 +108,10 @@ def _parser() -> argparse.ArgumentParser:
         one.add_argument("--base", default="main", metavar="REV")
         one.add_argument("--parts", choices=("-",), metavar="-")
         one.add_argument("--json", action="store_true")
+        one.add_argument("--passed", metavar="LIST",
+                         help="the line passes rounds recorded, as "
+                              "<commit>:<merge-base>:<clean|hand> joined by commas; "
+                              f"refused when {check.PASSED_ENV} is set")
         if name == "run":
             one.add_argument("--bound-s", type=_positive, metavar="S")
             one.add_argument("part", nargs="?", default="next")
@@ -146,6 +168,19 @@ def _handed(source: str | None, stdin: TextIO) -> list[dict[str, Any]]:
     return passes.read(stdin) if source == "-" else []
 
 
+def passed_list(given: str | None, env: Mapping[str, str]) -> tuple[passes.Passed, ...]:
+    """The list of line passes: rounds' in `check.PASSED_ENV` when it is set, else
+    `--passed`'s; both at once are refused."""
+    handed = env.get(check.PASSED_ENV)
+    if handed is not None and given is not None:
+        raise PrecheckError(f"rounds handed the list in {check.PASSED_ENV}; leave out "
+                            f"--passed", "leave out --passed")
+    try:
+        return passes.parse_list(handed if handed is not None else given or "")
+    except passes.ListError as exc:
+        raise PrecheckError(str(exc), "hand the list as rounds writes it, or none") from exc
+
+
 def _latest_duration(root: Path, package: str) -> durations.PackageRun | None:
     records_dir = durations.records_dir(root)
     if records_dir is None or not records_dir.is_dir():
@@ -158,21 +193,30 @@ def _latest_duration(root: Path, package: str) -> durations.PackageRun | None:
     return None
 
 
-def _shard_count(root: Path, package: str, workers: int, bound_s: float | None) -> int:
+def _shard_count(root: Path, package: str, workers: int, bound_s: float | None,
+                 files: Sequence[str] | None = None) -> int:
+    """The shards a package's suite, or with `files` those test files alone, is planned
+    in: the fewest, a power of two, whose expected wall time fits in half the bound."""
     if bound_s is None or (run := _latest_duration(root, package)) is None:
         return 1
-    expected_s = run.seconds() / workers + 15.0
+    seconds = run.seconds()
+    if files is not None:
+        prefixes = tuple(f"{path}::" for path in files)
+        seconds = sum(durations.test_seconds(entry) for test, entry in run.tests.items()
+                      if test.startswith(prefixes))
+    expected_s = seconds / workers + 15.0
     count = 1
     while expected_s / count > bound_s / 2:
         count *= 2
     return count
 
 
-def _test_leaves(entries: Sequence[Mapping[str, Any]], package: str, initial: int
-                 ) -> list[tuple[int, int, bool]]:
+def _test_leaves(entries: Sequence[Mapping[str, Any]], package: str, initial: int,
+                 files: str | None = None) -> list[tuple[int, int, bool]]:
     leaves = {(k, initial): False for k in range(1, initial + 1)}
     cuts = [entry for entry in entries if entry.get("kind") == "tests"
-            and entry.get("package") == package and entry.get("cut") is True]
+            and entry.get("package") == package and entry.get("cut") is True
+            and entry.get("files") == files]
     cuts.sort(key=lambda entry: (passes.shard(entry.get("shard")) or (0, 0))[1])
     for entry in cuts:
         parsed = passes.shard(entry.get("shard"))
@@ -193,14 +237,17 @@ def _test_leaves(entries: Sequence[Mapping[str, Any]], package: str, initial: in
 
 
 def plan(root: Path, revision: str, handed: Sequence[Mapping[str, Any]],
-         bound_s: float | None = None) -> Plan:
-    """Build the ordered plan for the current clean tip."""
+         bound_s: float | None = None, given: Sequence[passes.Passed] = ()) -> Plan:
+    """Build the ordered plan for the current clean tip; with `given`, the list of line
+    passes, a package standing at the tip owes nothing and one standing at an earlier
+    commit owes its listing test files alone, or nothing when it has none."""
     if _dirty(root):
         raise PrecheckError("commit or stash the changes first",
                             "commit or stash the changes, then run the command again")
     tip, base = _tip(root), _base(root, revision)
     packages = check.load_workspace(root)
     chosen = check.pick(packages, _changed_paths(root, revision), with_dependents=False)
+    stands, listed = passes.judge(root, tip, base, tuple(given), chosen, packages)
     entries = passes.at(handed, tip, base)
     owed: list[Part] = []
     for step in check.STATIC_STEPS:
@@ -214,24 +261,35 @@ def plan(root: Path, revision: str, handed: Sequence[Mapping[str, Any]],
                   for entry in entries)
         owed.append(Part("stamps", "stamps", detached=cut))
     names = tuple(package.dir for package in chosen)
-    if not passes.lint_passed(entries, names):
+    linted = tuple(name for name in names if name not in stands)
+    # Every picked package standing, no lint runs and none is owed.
+    if (linted or not names) and not passes.lint_passed(entries, linted):
         cut = any(passes.part_id(entry) == "lint" and entry.get("cut") is True
                   for entry in entries)
         owed.append(Part("lint", "lint", detached=cut))
     workers = int(check.worker_args(os.environ)[1])
     for package in chosen:
-        if passes.tests_passed(entries, package.dir, base):
+        files = None
+        if package.dir in stands:
+            if package.dir not in listed:
+                continue
+            files = passes.LISTING
+        if passes.tests_passed(entries, package.dir, base) or (
+                files and passes.tests_passed(entries, package.dir, base, files=files)):
             continue
         package_owed = len(owed)
-        initial = _shard_count(root, package.dir, workers, bound_s)
-        for k, n, detached in _test_leaves(entries, package.dir, initial):
-            part = f"tests:{package.dir}:{k}/{n}"
+        initial = _shard_count(root, package.dir, workers, bound_s,
+                               listed[package.dir] if files else None)
+        prefix = f"tests:{package.dir}:" + (f"{files}:" if files else "")
+        for k, n, detached in _test_leaves(entries, package.dir, initial, files):
+            part = f"{prefix}{k}/{n}"
             if not passes.passed(entries, part):
                 owed.append(Part(part, "tests", package.dir, f"{k}/{n}",
-                                 detached=detached))
+                                 detached=detached, files=files))
         if len(owed) == package_owed:
-            owed.append(Part(f"tests:{package.dir}:1/1", "tests", package.dir, "1/1"))
-    return Plan(tip=tip, base=base, packages=names, owed=tuple(owed))
+            owed.append(Part(f"{prefix}1/1", "tests", package.dir, "1/1", files=files))
+    return Plan(tip=tip, base=base, packages=names, owed=tuple(owed), passed=tuple(given),
+                standing=stands, listing=listed)
 
 
 def settings(root: Path, env: Mapping[str, str]) -> dict[str, Any]:
@@ -279,16 +337,24 @@ def _status(one: Plan) -> dict[str, Any]:
     why = (f"pre-check passed at {one.tip[:12]}" if passed else
            f"no pre-check pass at {one.tip[:12]}: owed "
            + ", ".join(part.id for part in one.owed))
-    command = f"uv run --locked moxi-dev precheck run next --base {one.base}"
+    command = f"uv run --locked moxi-dev precheck run next {one.words()}"
     fix = ("none" if passed else f"in the worktree, run {command} (add --bound-s S under a "
-           f"time limit) until uv run --locked moxi-dev precheck show --base {one.base} "
+           f"time limit) until uv run --locked moxi-dev precheck show {one.words()} "
            f"exits 0")
+    rows = []
+    for package in one.packages:
+        owed = [part.id for part in one.owed if part.package == package]
+        row: dict[str, Any] = {"package": package, "owed": owed}
+        found = one.standing.get(package)
+        if found is not None:
+            row.update(state="stands", at=found.commit, how=found.how,
+                       listing=len(one.listing.get(package, ())))
+        else:
+            row["state"] = "owed" if owed or not passed else "passed"
+        rows.append(row)
     return {"base": one.base, "fix": fix,
             "owed": [{"command": command, "part": part.id} for part in one.owed],
-            "packages": [{"package": package, "state": "passed" if passed else "owed",
-                          "owed": [part.id for part in one.owed if part.package == package]}
-                         for package in one.packages],
-            "passed": passed, "tip": one.tip, "why": why}
+            "packages": rows, "passed": passed, "tip": one.tip, "why": why}
 
 
 def _cannot_tell(exc: Exception) -> dict[str, Any]:
@@ -305,10 +371,11 @@ def _cannot_tell(exc: Exception) -> dict[str, Any]:
 
 
 def show(root: Path, revision: str, handed: Sequence[Mapping[str, Any]], *,
-         json_output: bool = False) -> int:
-    """Print whether the current tip passed and what it owes."""
+         json_output: bool = False, given: Sequence[passes.Passed] = ()) -> int:
+    """Print whether the current tip passed and what it owes, and with a list what
+    stands."""
     try:
-        one = plan(root, revision, handed)
+        one = plan(root, revision, handed, given=given)
     except (check.CheckError, passes.PartsError, PrecheckError) as exc:
         if json_output:
             print(json.dumps(_cannot_tell(exc), sort_keys=True), flush=True)
@@ -318,7 +385,8 @@ def show(root: Path, revision: str, handed: Sequence[Mapping[str, Any]], *,
     body = _status(one)
     if json_output:
         print(json.dumps(body, sort_keys=True), flush=True)
-    elif body["passed"]:
+        return 0 if body["passed"] else 1
+    if body["passed"]:
         print(f"moxi-dev precheck: tip {one.tip[:12]}, base {one.base[:12]}: passed",
               flush=True)
     else:
@@ -326,6 +394,13 @@ def show(root: Path, revision: str, handed: Sequence[Mapping[str, Any]], *,
               f"{len(one.owed)} parts owed", flush=True)
         for part in one.owed:
             print(f"  {part.id}", flush=True)
+    for found in one.standing.values():
+        files = len(one.listing.get(found.package, ()))
+        owes = (f"; owes its {files} test "
+                f"{'file that lists' if files == 1 else 'files that list'} installed "
+                f"modules" if files else "")
+        print(f"  {found.reason(one.tip)}{owes}", flush=True)
+    if not body["passed"]:
         print(f"  next: {body['owed'][0]['command']}", flush=True)
     return 0 if body["passed"] else 1
 
@@ -447,7 +522,8 @@ def _execute(context: Mapping[str, Any], deadline: float | None = None) -> dict[
                 venv, suite_env = _sync(root, os.environ, run)
                 result.lint = []
                 rows = []
-                for package in chosen:
+                linted = context.get("lint", context["packages"])
+                for package in [one for one in chosen if one.dir in linted]:
                     commands = len(steps.plan(package.path, root / check.LINT_DIR / package.dir,
                                               [one.path for one in packages]))
                     ok = steps.lint(package, venv, suite_env)
@@ -480,8 +556,14 @@ def _execute(context: Mapping[str, Any], deadline: float | None = None) -> dict[
                     selection_env={**selected_env, SHARD_ENV: part.shard},
                     stacks_env=steps.stacks_env(stacks_dir),
                 )
+                argv = command.argv
+                if part.files == passes.LISTING:
+                    # The package stands on a pass at an earlier commit: only its test
+                    # files that list installed modules run, as its suite would run them.
+                    argv = (*argv, *listing.read(package.path).files)
+                    entry["files"] = part.files
                 try:
-                    code = run(command.argv, command.cwd, command.env,
+                    code = run(argv, command.cwd, command.env,
                                timeout_s=steps.suite_bound_s)
                 except subprocess.TimeoutExpired:
                     code = None
@@ -505,7 +587,7 @@ def _execute(context: Mapping[str, Any], deadline: float | None = None) -> dict[
                 # A shard a split left empty, or a suite whose every test is held for
                 # `moxi-dev timed`, ran nothing and owes nothing (as in the check).
                 empty = (code == check.NO_TESTS and counted and selected == 0
-                         and (n > 1 or bool(data.get("held"))))
+                         and (n > 1 or bool(data.get("held")) or part.files is not None))
                 entry.update(browser=browser, package=package.dir, selected=selected,
                              shard=part.shard,
                              tiers=durations.tiers_of(tests, full=False),
@@ -569,6 +651,8 @@ def _bounded(context_path: Path) -> int:
             entry["package"] = part["package"]
         if part.get("shard") is not None:
             entry["shard"] = part["shard"]
+        if part.get("files") is not None:
+            entry["files"] = part["files"]
         _write_json(Path(context["result"]),
                     {"entry": entry, "part": part["id"], "run": context["run"],
                      "tip": context.get("tip")})
@@ -668,7 +752,8 @@ def _print_result(one: Plan, body: Mapping[str, Any], *, json_output: bool,
 
 
 def _wait(root: Path, revision: str, handed: Sequence[Mapping[str, Any]], *,
-          bound_s: float | None, json_output: bool) -> int:
+          bound_s: float | None, json_output: bool,
+          given: Sequence[passes.Passed] = ()) -> int:
     """Print the result of the part this worktree started detached once it has ended:
     the result in the worktree, whichever run wrote it last."""
     started = _read_json(_detached_path(root))
@@ -679,7 +764,7 @@ def _wait(root: Path, revision: str, handed: Sequence[Mapping[str, Any]], *,
     active = _read_json(_active_path(root))
     if active is not None and _alive(active):
         if active.get("detached") and active.get("part") == part_id:
-            one = plan(root, revision, handed, bound_s)
+            one = plan(root, revision, handed, bound_s, given)
             return _print_result(one, {"entry": None, "part": part_id,
                                        "run": started.get("run")},
                                  json_output=json_output, detached=True)
@@ -697,17 +782,20 @@ def _wait(root: Path, revision: str, handed: Sequence[Mapping[str, Any]], *,
         _detached_path(root).unlink(missing_ok=True)
         raise PrecheckError("the tip or worktree changed while the pre-check part ran",
                             "run the part again at the tip")
-    one = plan(root, revision, handed, bound_s)
+    one = plan(root, revision, handed, bound_s, given)
     _detached_path(root).unlink(missing_ok=True)
     return _print_result(one, body, json_output=json_output)
 
 
 def run(root: Path, revision: str, handed: Sequence[Mapping[str, Any]], requested: str, *,
-        bound_s: float | None, json_output: bool) -> int:
-    """Run one requested part, or wait for the detached part."""
+        bound_s: float | None, json_output: bool,
+        given: Sequence[passes.Passed] = ()) -> int:
+    """Run one requested part, or wait for the detached part; `given` is the list of
+    line passes the plan reads."""
     if requested == "wait":
-        return _wait(root, revision, handed, bound_s=bound_s, json_output=json_output)
-    one = plan(root, revision, handed, bound_s)
+        return _wait(root, revision, handed, bound_s=bound_s, json_output=json_output,
+                     given=given)
+    one = plan(root, revision, handed, bound_s, given)
     if not one.owed:
         body = {"entry": None, "part": None, "run": os.environ.get(RUN_ENV)}
         print(f"moxi-dev precheck: nothing owed at {one.tip[:12]}", flush=True)
@@ -726,7 +814,8 @@ def run(root: Path, revision: str, handed: Sequence[Mapping[str, Any]], requeste
     _log_path(root, part.id).write_bytes(b"")
     context_path = root / RUN_DIR / "context.json"
     context = {"base": one.base, "bound_s": None if part.detached else bound_s,
-               "packages": list(one.packages), "part": asdict(part),
+               "lint": list(one.linted), "packages": list(one.packages),
+               "part": asdict(part),
                "result": str(_result_path(root, part.id)), "root": str(root), "run": run_id,
                "tip": one.tip}
     _write_json(context_path, context)
@@ -758,7 +847,8 @@ def run(root: Path, revision: str, handed: Sequence[Mapping[str, Any]], requeste
         raise PrecheckError("the tip or worktree changed while the pre-check part ran",
                             "run the part again at the tip")
     after = plan(root, revision, [*handed, {"base": one.base, "commit": one.tip,
-                                          "entry": body["entry"], "part": part.id}], bound_s)
+                                          "entry": body["entry"], "part": part.id}],
+                 bound_s, given)
     return _print_result(after, body, json_output=json_output)
 
 
@@ -778,11 +868,12 @@ def main(argv: list[str]) -> int:
                   "moxi-dev precheck settings: " + json.dumps(body, sort_keys=True),
                   flush=True)
             return 0
+        given = passed_list(args.passed, os.environ)
         handed = _handed(args.parts, sys.stdin)
         if args.command == "show":
-            return show(root, args.base, handed, json_output=args.json)
+            return show(root, args.base, handed, json_output=args.json, given=given)
         return run(root, args.base, handed, args.part, bound_s=args.bound_s,
-                   json_output=args.json)
+                   json_output=args.json, given=given)
     except (check.CheckError, passes.PartsError, PrecheckError, scope.ScopeError) as exc:
         if args.command == "show" and args.json:
             print(json.dumps(_cannot_tell(exc), sort_keys=True), flush=True)
@@ -790,5 +881,15 @@ def main(argv: list[str]) -> int:
         return 2
 
 
-__all__ = ["FORMAT", "Part", "Plan", "PrecheckError", "main", "plan", "run", "settings",
-           "show"]
+__all__ = [
+    "FORMAT",
+    "Part",
+    "Plan",
+    "PrecheckError",
+    "main",
+    "passed_list",
+    "plan",
+    "run",
+    "settings",
+    "show",
+]
