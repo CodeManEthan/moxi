@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- `moxi-dev timed schedule` and `unschedule` on Windows are no longer refused by the
+  core's test fence outside a test: no moxi-dev module but the test kit imports pytest
+  now, and a refusal of the core's task call exits 2 with its text. The run tree is
+  synced, and the tick's run and take step run, on the Python 3.12 `schedule` found and
+  recorded, so a run tree whose `.venv` was on another Python is rebuilt on 3.12 at the
+  next `schedule`; the measured suites still run in their own 3.12 environment. A run
+  directory is a finished `schedule`'s only once its `schedule.json` is written, so one a
+  failed `schedule` left, a worktree git no longer lists included, is removed by the next
+  `schedule` or `unschedule`, with no `git worktree remove --force`; a removal that
+  leaves something names it and exits 2. The tick file's summary keeps no trailing CR on
+  Windows. `TICK_VERSION` is 5: run `schedule` again on each machine.
+- The contract check's step 5 reads an environment key named by a constant imported at a
+  module's top from another module of the package, as it reads a module-level constant:
+  the key is judged declared or undeclared where it used to be refused as neither a
+  literal nor a constant.
 - A child environment keeps a temp folder it was given even when the test run itself is
   inside a marked remote-work folder; on Windows its case spelling is kept without a
   second copy of the same environment variable.

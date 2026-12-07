@@ -4070,6 +4070,7 @@ rounds	packages/rounds/src/moxi_rounds/errors.py	self.folder = Path(folder)	use	
 rounds	packages/rounds/src/moxi_rounds/errors.py	self.folder = Path(shared_dir)	use	self.folder	self.shared_dir
 rounds	packages/rounds/src/moxi_rounds/errors.py	self.problem = (f"it is {self.folder}, which is the rounds folder of the "	use	self.folder	self.shared_dir
 rounds	packages/rounds/src/moxi_rounds/events.py	("id", "repo", "branch", "round", "after", "slices", "why", "render_pages",	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/events.py	("stage", "shot_at", "argv", "tip", "exit_code", "folder", "pages",	keep	folder	folder
 rounds	packages/rounds/src/moxi_rounds/export.py	"""One export: `name` is the round or the project it is of, `round` the round's name	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/export.py	"""What `folder` is to rounds, once every link on the way is followed: the rounds	use	`folder`	`export_dir`
 rounds	packages/rounds/src/moxi_rounds/export.py	"""Write the export into `folder` as `questions.md` and `questions.json`, both from	use	`folder`	`export_dir`
@@ -5427,6 +5428,7 @@ rounds	packages/rounds/tests/test_removal.py	assert (one["round"], one["stage"],
 rounds	packages/rounds/tests/test_removal.py	assert cli.main(["projects", "set", "proj-a", "--notes-root",	keep	set	set
 rounds	packages/rounds/tests/test_removal.py	opening.open_round(ROUND, description="a placeholder round", actor="planner",	use	actor=	by=
 rounds	packages/rounds/tests/test_removal.py	@pytest.mark.parametrize("whole", [False, True], ids=["build", "round"])	keep	round	round
+rounds	packages/rounds/tests/test_render_rule.py	"exit_code": 0, "folder": "shots", "pages": 0, "missing": [],	keep	folder	folder
 rounds	packages/rounds/tests/test_rendering.py	-	name	test_a_folder_with_no_log_is_never_written_into	test_a_dir_with_no_log_is_never_written_into
 rounds	packages/rounds/tests/test_rendering.py	-	name	test_a_note_names_no_folder_of_the_machine_it_was_written_on	test_a_note_names_no_dir_of_the_machine_it_was_written_on
 rounds	packages/rounds/tests/test_rendering.py	-	name	test_a_read_back_writes_into_no_folder_that_holds_no_log	test_a_read_back_writes_into_no_dir_that_holds_no_log

@@ -38,11 +38,14 @@ be, with the right mode and size. These look at what rounds needs and keeps:
   (`check_line`), read without taking any lock. One row: with one place it reads as a
   single lock; with more each place is named `check lock k of N`, or `check lock k`
   when places follow memory (`check_lock.by_memory`), which the row then says, with
-  that no memory pressure limit is read; with `check_lock.workers_max` above 0 it gives
-  the test workers the held places use against it, or that it is not read; with
-  `check_lock.disk_need_mib` above 0, the free disk where the first in line runs (else
-  the lowest where the held places' runs run) against it, or that it is not read. A
-  holder whose run must run alone (its table's `alone`) is named so. `ok` while every
+  the memory pressure limit: the core memory gate's reading against the core's
+  `memory_gate.psi_some_avg60_max`, that the gate reads none on this system or kernel,
+  or that no pressure limit is read while that figure is 0; with
+  `check_lock.workers_max` above 0 it gives the test workers the held places use against
+  it, or that it is not read; with `check_lock.disk_need_mib` above 0, the free disk
+  where the first in line runs (else the lowest where the held places' runs run) against
+  it, or that it is not read. A holder whose run must run alone (its table's `alone`) is
+  named so. `ok` while every
   place is free with no live ticket, or while each holder's output was written within
   `check_line.QUIET_S`, naming each holder, how long it has held its place, its output's
   size and last write, and each waiter in order, a lander's first; a holder or waiter
@@ -51,8 +54,9 @@ be, with the right mode and size. These look at what rounds needs and keeps:
   checks to grow when `check_lock.reserve_growth` or `by_memory` is on, and the need, with its
   estimate and both headroom figures when `check_lock.by_package` gives the first in
   line its own (`check_line.own_need`); when it waits for test workers, those in use,
-  the budget and its own; when it waits for disk, the free disk and the figure; when it
-  waits because it or a holder must run alone, who. `warn`, per
+  the budget and its own; when it waits for memory pressure, the reading and the
+  figure; when it waits for disk, the free disk and the figure; when it waits because it
+  or a holder must run alone, who. `warn`, per
   place, when the holder's output has not been written for `check_line.QUIET_S` (an
   empty output counts from when the place was taken), for a place held by a live
   process that wrote no holder record, and for an orphan's run, one whose rounds
@@ -95,9 +99,10 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from moxi import config, proc, store
@@ -265,6 +270,13 @@ def _check_lock() -> Row:
     except config.ConfigError:
         settings = {}  # the settings' own row says what is wrong with them
     limits = checking.lock_limits(settings)
+    pressure_problem = None
+    if limits.follows_memory:
+        try:
+            limits = replace(limits, pressure_max=own.core_pressure_max())
+        except config.ConfigError as exc:
+            pressure_problem = str(exc)
+            limits = replace(limits, pressure_problem=pressure_problem)
     at_once = limits.at_once
     path = checking.lock_file()
     now_s = time.time()
@@ -300,7 +312,8 @@ def _check_lock() -> Row:
             fixes.append(f"pid {one.fields.get('pid')} waits but does not run (stopped "
                          "or suspended): resume it to take its place back, or end it")
     detail = "; ".join([*parts, waiting, *([placed] if placed else [])])
-    for more in (_limits_words(limits, held, path=path, line=line),
+    for more in (_limits_words(limits, held, path=path, line=line,
+                               pressure_problem=pressure_problem),
                  _waiting_words(path, line, held, limits)):
         if more:
             detail = f"{detail}; {more}"
@@ -364,18 +377,21 @@ def _whole(value) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
-def _limits_words(limits, held, *, path, line) -> str:
-    """Whether the number of places follows memory (`check_lock.by_memory`), the
+def _limits_words(limits, held, *, path, line,
+                  pressure_problem: str | None = None) -> str:
+    """Whether the number of places follows memory (`check_lock.by_memory`), with the
+    memory pressure limit's reading against its figure (`_pressure_words`), the
     test-worker budget's reading against its figure (`check_lock.workers_max`), and the
     free disk's against its figure (`check_lock.disk_need_mib`, `_disk_words`), or that
-    each is not read; nothing while all are off."""
+    each is not read; nothing while all are off. `pressure_problem` is why the core's
+    config, which holds the pressure figure, can't be read."""
     from . import check_line
 
     said = []
     if limits.follows_memory:
         said.append("places follow memory (check_lock.by_memory): check_lock.at_once is "
                     "not read and the room for the running checks to grow is always kept; "
-                    "no memory pressure limit is read")
+                    + _pressure_words(limits, pressure_problem))
     elif limits.by_memory:
         said.append("check_lock.by_memory is on but not read while check_lock.need_mib "
                     "is 0")
@@ -417,6 +433,34 @@ def _disk_words(path, line, held, need_mib: int) -> str:
     return f"disk: {check_line.gib(free)} free {where}, {figure}"
 
 
+#: Where the pressure limit's figure is, in the core's config.
+_PRESSURE_KEY = "the core's memory_gate.psi_some_avg60_max"
+
+
+def _pressure_words(limits, problem: str | None) -> str:
+    """The memory pressure limit while places follow memory: the core memory gate's
+    reading against its figure, or why it is not read."""
+    from . import check_line
+
+    if problem is not None:
+        return (f"the memory pressure limit is not read: the core's config can't be read "
+                f"({problem}), so a run that has read no figure starts beside no others")
+    if limits.pressure_max <= 0:
+        return f"no memory pressure limit is read ({_PRESSURE_KEY} is 0)"
+    figure = f"{limits.pressure_max:.1f}"
+    try:
+        found = check_line.pressure_now()
+    except (OSError, ValueError) as exc:
+        return (f"memory pressure can't be read ({exc}), so no run starts beside others "
+                f"(at most {figure}, {_PRESSURE_KEY})")
+    if found is None:
+        where = "this kernel" if sys.platform.startswith("linux") else "this system"
+        return (f"memory pressure is not read: the core memory gate reads none on {where}, "
+                f"so its limit ({figure}, {_PRESSURE_KEY}) passes")
+    against = " over" if found > limits.pressure_max else ", at most"
+    return f"memory pressure {found:.1f}{against} {figure} ({_PRESSURE_KEY})"
+
+
 def _waiting_words(path, line, held, limits) -> str:
     """When the first in line waits beside the held places of the check lock `path`:
     because it or a holder must run alone, who; for memory, the reading, the room kept
@@ -441,6 +485,8 @@ def _waiting_words(path, line, held, limits) -> str:
                                  by_memory=limits.by_memory,
                                  workers_max=limits.workers_max,
                                  own_workers=_whole(line[0].fields.get("workers")),
+                                 pressure_max=limits.pressure_max,
+                                 pressure_unread=limits.pressure_problem,
                                  alone=line[0].fields.get("alone") is True,
                                  disk_need_mib=limits.disk_need_mib,
                                  disk=check_line.disk_reader(path, line[0].fields))
@@ -451,6 +497,9 @@ def _waiting_words(path, line, held, limits) -> str:
     if decision.reason == "workers":
         return ("the first in line waits for test workers: "
                 f"{check_line.workers_words(decision, whose='its')}")
+    if decision.reason == "pressure":
+        return ("the first in line waits for memory pressure: "
+                f"{check_line.pressure_words(decision)}")
     if decision.reason == "disk":
         return f"the first in line waits for disk: {check_line.disk_words(decision)}"
     return ""

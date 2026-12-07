@@ -1,10 +1,11 @@
 """The number of checks by memory (`check_lock.by_memory`), the test-worker budget
-(`check_lock.workers_max`), a run that must run alone (`alone`) and the free disk
-(`check_lock.disk_need_mib`): open places, the memory rule over every held check's
-expected peak, the budget with a run that declares no workers counted as every logical
-CPU, one reading per poll, the lines, `places_held`, and each read again at each poll.
-Every lock is in the test's own state folder; the memory reading, the CPU count and the
-free disk are injected."""
+(`check_lock.workers_max`), a run that must run alone (`alone`), the free disk
+(`check_lock.disk_need_mib`) and the memory pressure limit (the core memory gate's
+reading against the core's `memory_gate.psi_some_avg60_max`): open places, the memory
+rule over every held check's expected peak, the budget with a run that declares no
+workers counted as every logical CPU, one reading per poll, the lines, `places_held`, and
+each read again at each poll. Every lock is in the test's own state folder; the memory
+reading, the CPU count, the free disk and the pressure reading are injected."""
 
 from __future__ import annotations
 
@@ -14,12 +15,12 @@ import sys
 import threading
 
 import pytest
-from moxi import proc
+from moxi import config, memgate, proc
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 from test_check_estimate import learned, picking
 from test_check_slots import fields, lock, never, plenty
 
-from moxi_rounds import check_line, checking, write
+from moxi_rounds import check_line, checking, settings, write
 
 #: A run's own need by its pick: a 2400 MiB estimate plus both headroom figures, 11104 MiB.
 NEED = check_line.Need(2400, 4096, 4608)
@@ -275,8 +276,9 @@ def test_each_limit_is_unread_at_zero(case):
 
 
 def test_every_limit_reads_one_reading_per_poll():
-    calls = {"available": 0, "cpus": 0, "disk": 0}
+    calls = {"available": 0, "cpus": 0, "pressure": 0, "disk": 0}
     readings = iter([NEED.mib + 1024, 0])
+    pressures = iter([5.0, 50.0])
     disks = iter([2048, 0])
 
     def available() -> int:
@@ -287,15 +289,21 @@ def test_every_limit_reads_one_reading_per_poll():
         calls["cpus"] += 1
         return 4
 
+    def pressure() -> float:
+        calls["pressure"] += 1
+        return next(pressures)
+
     def disk() -> int:
         calls["disk"] += 1
         return next(disks)
 
     found = by_memory([place(1, expect_mib=1024)], available, workers_max=16,
-                      own_workers=None, cpus=cpus, disk_need_mib=2048, disk=disk)
-    assert (found.reason, found.available_mib) == ("beside", NEED.mib + 1024)
+                      own_workers=None, cpus=cpus, pressure_max=10.0, pressure=pressure,
+                      disk_need_mib=2048, disk=disk)
+    assert (found.reason, found.available_mib, found.pressure) == (
+        "beside", NEED.mib + 1024, 5.0)
     assert (found.disk_mib, found.disk_need_mib) == (2048, 2048)
-    assert calls == {"available": 1, "cpus": 1, "disk": 1}
+    assert calls == {"available": 1, "cpus": 1, "pressure": 1, "disk": 1}
 
 
 def test_default_settings_read_nothing_new(fenced, holder, monkeypatch):
@@ -305,6 +313,9 @@ def test_default_settings_read_nothing_new(fenced, holder, monkeypatch):
     monkeypatch.setattr(check_line, "cpu_count", never)
     monkeypatch.setattr(check_line, "estimate_mib", never)
     monkeypatch.setattr(check_line, "disk_free_mib", never)
+    monkeypatch.setattr(check_line, "pressure_now", never)
+    monkeypatch.setattr(settings, "core_pressure_max", never)
+    assert checking.LockLimits({})() == defaults
     hold_place(holder, 1, workers=8, expect_mib=1024)
 
     with pytest.raises(check_line.NotFree) as caught, check_line.slot(
@@ -582,3 +593,268 @@ def test_alone_then_disk_have_their_lines(fenced, holder, monkeypatch, tmp_path)
                        "runs, a check needs 2.0G; read every 0.01 s")
     assert said[2].startswith("got check lock 2 of 2 after ")
     assert len(said) == 3
+
+
+# -- memory pressure ------------------------------------------------------------------
+
+@pytest.fixture
+def gate_reads(monkeypatch):
+    """The core memory gate's pressure reading, as `gate_reads["now"]` gives it, on a
+    system taken to be Linux for the length of one `pressure_now` call."""
+    reading = {"now": 14.0, "calls": 0}
+
+    def read(machine) -> float:
+        reading["calls"] += 1
+        found = reading["now"]
+        if isinstance(found, BaseException):
+            raise found
+        return found
+
+    monkeypatch.setattr(memgate, "pressure", read)
+
+    def on_linux() -> float | None:
+        with monkeypatch.context() as here:
+            here.setattr(sys, "platform", "linux")
+            return check_line.pressure_now()
+
+    reading["on_linux"] = on_linux
+    return reading
+
+
+def room() -> int:
+    """Memory enough for one more run beside one 1024 MiB holder: memory never holds it."""
+    return NEED.mib + 4096
+
+
+def test_pressure_above_the_core_figure_holds_a_run(gate_reads):
+    held = [place(1, expect_mib=1024)]
+
+    over = by_memory(held, room, pressure_max=10.0, pressure=gate_reads["on_linux"])
+    assert (over.k, over.reason, over.pressure, over.pressure_max) == (
+        None, "pressure", 14.0, 10.0)
+    assert check_line.pressure_words(over) == "14.0 over 10.0"
+
+    gate_reads["now"] = 10.0
+    at = by_memory(held, room, pressure_max=10.0, pressure=gate_reads["on_linux"])
+    assert (at.k, at.reason) == (2, "beside")
+
+    gate_reads["now"] = 9.0
+    under = by_memory(held, room, pressure_max=10.0, pressure=gate_reads["on_linux"])
+    assert (under.k, under.reason, under.pressure) == (2, "beside", 9.0)
+    assert check_line.pressure_words(under) == "9.0, at most 10.0"
+    assert gate_reads["calls"] == 3
+
+    gate_reads["now"] = 99.0
+    unread = by_memory(held, room, pressure_max=0.0, pressure=never)
+    assert (unread.reason, unread.pressure_max) == ("beside", None)
+
+
+def test_the_pressure_limit_is_read_only_with_places_following_memory(gate_reads):
+    held = [place(1, expect_mib=1024)]
+    off = check_line.decide(7168, held, [2], at_once=2, need_mib=14336,
+                            available=lambda: 100000, own_need=NEED, pressure_max=10.0,
+                            pressure=never)
+    assert (off.reason, off.pressure_max) == ("beside", None)
+    sum_mode = check_line.decide(7168, held, [2], at_once=2, need_mib=0,
+                                 available=lambda: 100000, by_memory=True,
+                                 pressure_max=10.0, pressure=never)
+    assert (sum_mode.reason, sum_mode.pressure_max) == ("beside", None)
+
+
+def test_a_pressure_reading_that_fails_holds_the_run(gate_reads):
+    gate_reads["now"] = OSError("no some line")
+    held = [place(1, expect_mib=1024)]
+    found = by_memory(held, room, pressure_max=10.0, pressure=gate_reads["on_linux"])
+    assert (found.k, found.reason, found.pressure_problem) == (None, "pressure",
+                                                                "no some line")
+    assert check_line.pressure_words(found) == "it can't be read (no some line)"
+
+
+def test_no_pressure_reading_passes(gate_reads, monkeypatch):
+    gate_reads["now"] = FileNotFoundError("/proc/pressure/memory")
+    assert gate_reads["on_linux"]() is None
+    calls = gate_reads["calls"]
+    for system in ("darwin", "win32"):
+        with monkeypatch.context() as here:
+            here.setattr(sys, "platform", system)
+            assert check_line.pressure_now() is None
+    assert gate_reads["calls"] == calls
+
+    held = [place(1, expect_mib=1024)]
+    found = by_memory(held, room, pressure_max=10.0, pressure=lambda: None)
+    assert (found.k, found.reason, found.pressure, found.pressure_max) == (
+        2, "beside", None, 10.0)
+    assert check_line.pressure_words(found) == (
+        "not read here (the core memory gate reads none), at most 10.0")
+
+
+def test_the_core_figure_is_read_again_at_each_poll(write_config, fenced):
+    write_config("[check_lock]\nneed_mib = 14336\nby_memory = true\n")
+    limits = checking.LockLimits(settings.load())
+    assert limits().pressure_max == 0.0
+
+    config.set_value("moxi", "memory_gate.psi_some_avg60_max", 10.0, by="test")
+    assert limits().pressure_max == 10.0
+    config.set_value("moxi", "memory_gate.psi_some_avg60_max", 7.25, by="test")
+    assert limits().pressure_max == 7.25
+
+    off = checking.LockLimits({"check_lock.need_mib": 14336})
+    assert off().pressure_max == 0.0
+
+
+def test_the_last_core_figure_stands_while_the_core_config_cant_be_read(monkeypatch):
+    figures = {"check_lock.need_mib": 14336, "check_lock.by_memory": True}
+    read = {"figure": 10.0}
+
+    def core(env=None) -> float:
+        found = read["figure"]
+        if isinstance(found, BaseException):
+            raise found
+        return found
+
+    monkeypatch.setattr(settings, "core_pressure_max", core)
+    limits = checking.LockLimits(figures)
+    assert limits().pressure_max == 10.0
+    read["figure"] = config.ConfigError("moxi.toml", None, "is not valid TOML", "fix it")
+    found = limits()
+    assert (found.pressure_max, found.problem) == (10.0, None)
+
+
+def test_no_run_starts_beside_others_before_a_core_figure_is_read(monkeypatch):
+    figures = {"check_lock.need_mib": 14336, "check_lock.by_memory": True}
+    read = {"figure": config.ConfigError("moxi.toml", None, "is not valid TOML", "fix it")}
+
+    def core(env=None) -> float:
+        found = read["figure"]
+        if isinstance(found, BaseException):
+            raise found
+        return found
+
+    monkeypatch.setattr(settings, "core_pressure_max", core)
+    limits = checking.LockLimits(figures)
+    first = limits()
+    assert (first.pressure_max, first.problem) == (0.0, None)
+    assert first.pressure_problem == str(read["figure"])
+
+    held = [place(1, expect_mib=1024)]
+    found = by_memory(held, room, pressure_max=first.pressure_max, pressure=never,
+                      pressure_unread=first.pressure_problem)
+    assert (found.k, found.reason, found.pressure_max) == (None, "pressure", None)
+    assert check_line.pressure_words(found) == (
+        "its limit, the core's memory_gate.psi_some_avg60_max, can't be read "
+        f"({read['figure']})")
+    alone = check_line.decide(7168, [], [1], at_once=1, need_mib=14336, available=never,
+                              by_memory=True, pressure_unread=first.pressure_problem)
+    assert (alone.k, alone.reason) == (1, "alone")
+
+    read["figure"] = 10.0
+    assert (limits().pressure_max, limits().pressure_problem) == (10.0, None)
+    read["figure"] = config.ConfigError("moxi.toml", None, "is not valid TOML", "fix it")
+    assert (limits().pressure_max, limits().pressure_problem) == (10.0, None)
+
+    off = checking.LockLimits({"check_lock.need_mib": 14336})()
+    assert (off.pressure_max, off.pressure_problem) == (0.0, None)
+
+
+def test_a_core_config_that_cant_be_read_holds_a_run_beside_others(fenced):
+    from moxi import paths
+
+    core_file = paths.core().config_file()
+    core_file.parent.mkdir(parents=True, exist_ok=True)
+    core_file.write_text("[memory_gate\n", encoding="utf-8")
+    found = checking.with_pressure(check_line.Limits(at_once=1, need_mib=14336,
+                                                     by_memory=True))
+    assert found.pressure_max == 0.0 and found.pressure_problem
+    assert checking.with_pressure(check_line.Limits(at_once=1, need_mib=14336,
+                                                    by_memory=True),
+                                  last=7.5).pressure_max == 7.5
+
+
+def test_a_wait_for_the_core_figure_has_its_line(fenced, holder, monkeypatch):
+    monkeypatch.setattr(check_line, "LINE_POLL_S", 0.01)
+    monkeypatch.setattr(check_line, "pressure_now", lambda: 1.0)
+    other = hold_place(holder, 1, expect_mib=1024, use_mib=1024)
+    figures = Figures(at_once=1, need_mib=4096, by_memory=True,
+                      pressure_problem="moxi.toml: is not valid TOML")
+    said: list[str] = []
+    taken: list = []
+    failed: list = []
+
+    def run():
+        try:
+            with check_line.slot(lock(), fields(), memory_mib=7168, limits=figures,
+                                 say=said.append, available=lambda: 12288) as got:
+                taken.append(got)
+        except BaseException as exc:  # noqa: BLE001 -- handed to the test to read
+            failed.append(exc)
+
+    waiter = threading.Thread(target=run, daemon=True)
+    waiter.start()
+    try:
+        figures.polls(3, failed)
+        assert not taken
+        figures.set(pressure_problem=None, pressure_max=10.0)
+        waiter.join(PROC_WAIT_S)
+    finally:
+        other.stdin.close()
+    assert not failed and taken
+    assert said[0] == ("check lock 2 is free; waiting for memory pressure: its limit, the "
+                       "core's memory_gate.psi_some_avg60_max, can't be read (moxi.toml: is "
+                       "not valid TOML); read every 0.01 s")
+    assert said[1].endswith("; memory pressure 1.0, at most 10.0)")
+
+
+def test_a_wait_for_pressure_has_its_line_and_got_names_the_reading(
+        fenced, holder, monkeypatch):
+    monkeypatch.setattr(check_line, "LINE_POLL_S", 0.01)
+    reading = {"now": 14.0}
+    monkeypatch.setattr(check_line, "pressure_now", lambda: reading["now"])
+    other = hold_place(holder, 1, expect_mib=1024, use_mib=1024)
+    figures = Figures(at_once=1, need_mib=4096, by_memory=True, pressure_max=10.0)
+    said: list[str] = []
+    taken: list = []
+    failed: list = []
+
+    def run():
+        try:
+            with check_line.slot(lock(), fields(), memory_mib=7168, limits=figures,
+                                 say=said.append, available=lambda: 12288) as got:
+                taken.append(got)
+        except BaseException as exc:  # noqa: BLE001 -- handed to the test to read
+            failed.append(exc)
+
+    waiter = threading.Thread(target=run, daemon=True)
+    waiter.start()
+    try:
+        figures.polls(3, failed)
+        reading["now"] = 9.0
+        waiter.join(PROC_WAIT_S)
+    finally:
+        other.stdin.close()
+    assert not failed and taken
+    assert said[0] == ("check lock 2 is free; waiting for memory pressure: 14.0 over 10.0; "
+                       "read every 0.01 s")
+    assert said[1].startswith("got check lock 2 after ")
+    assert said[1].endswith(", beside proj-a/other B1 (12.0G available, 0.0G kept for "
+                            "growth, 4.0G needed; memory pressure 9.0, at most 10.0)")
+    assert len(said) == 2
+
+
+def test_a_no_wait_refusal_names_the_pressure(fenced, holder, monkeypatch):
+    monkeypatch.setattr(check_line, "pressure_now", lambda: 14.0)
+    hold_place(holder, 1, expect_mib=1024, use_mib=1024)
+    figures = check_line.Limits(at_once=1, need_mib=4096, by_memory=True, pressure_max=10.0)
+
+    with pytest.raises(check_line.NotFree) as caught, check_line.slot(
+            lock(), fields(), memory_mib=7168, limits=lambda: figures, wait=False,
+            available=lambda: 12288):
+        pass
+    assert caught.value.words.endswith("; 0 waiting; memory pressure 14.0 over 10.0")
+
+
+def test_pressure_now_calls_the_gates_own_reader_unpatched():
+    found = check_line.pressure_now()
+    if not sys.platform.startswith("linux"):
+        assert found is None
+        return
+    assert found is None or (isinstance(found, float) and found >= 0)

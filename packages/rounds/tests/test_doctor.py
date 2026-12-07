@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 from moxi_dev.testing import console_script, toml_string
-from moxi import cli, modules
+from moxi import cli, config, modules
 from moxi.doctor import Row
 
 from test_check_slots import POSIX, a_tag, hold, never, record, started  # noqa: F401 -- fixture
@@ -446,8 +446,83 @@ def test_the_doctor_says_places_follow_memory_with_no_pressure_limit_read(
     assert "check lock 1 of" not in detail and "check lock 2 of" not in detail
     assert ("; places follow memory (check_lock.by_memory): check_lock.at_once is not read "
             "and the room for the running checks to grow is always kept; no memory "
-            "pressure limit is read; test workers: 16 of 16 in use "
-            "(check_lock.workers_max)") in detail
+            "pressure limit is read (the core's memory_gate.psi_some_avg60_max is 0); test "
+            "workers: 16 of 16 in use (check_lock.workers_max)") in detail
+
+
+@pytest.mark.parametrize("reading, words", [
+    (3.5, "memory pressure 3.5, at most 10.0 (the core's memory_gate.psi_some_avg60_max)"),
+    (None, "memory pressure is not read: the core memory gate reads none on this "
+           f"{'kernel' if sys.platform.startswith('linux') else 'system'}, so its limit "
+           "(10.0, the core's memory_gate.psi_some_avg60_max) passes"),
+    (OSError("no some line"), "memory pressure can't be read (no some line), so no run "
+     "starts beside others (at most 10.0, the core's memory_gate.psi_some_avg60_max)"),
+], ids=["read", "none-here", "unreadable"])
+def test_the_doctor_gives_the_pressure_against_the_core_figure(
+        write_config, monkeypatch, reading, words):
+    write_config("[check_lock]\nneed_mib = 4096\nby_memory = true\n")
+    config.set_value("moxi", "memory_gate.psi_some_avg60_max", 10.0, by="test")
+
+    def pressure() -> float | None:
+        if isinstance(reading, BaseException):
+            raise reading
+        return reading
+
+    monkeypatch.setattr(check_line, "pressure_now", pressure)
+    assert by_name()["check lock"].detail.endswith(
+        "; places follow memory (check_lock.by_memory): check_lock.at_once is not read "
+        f"and the room for the running checks to grow is always kept; {words}")
+
+
+def test_the_doctor_says_the_core_config_cant_be_read_and_the_first_waits(
+        write_config, holder, monkeypatch):
+    from moxi import paths
+
+    write_config("[check_lock]\nneed_mib = 2048\nby_memory = true\n")
+    core_file = paths.core().config_file()
+    core_file.parent.mkdir(parents=True, exist_ok=True)
+    core_file.write_text("[memory_gate\n", encoding="utf-8")
+    held = hold(holder, 1, memory_mib=1024)
+    wait_in_line("proj-a/w", "B1", memory_mib=1024)
+    monkeypatch.setattr(check_line, "available_mib", lambda: 8192)
+    monkeypatch.setattr(check_line, "pressure_now", never_read)
+
+    row = by_name()["check lock"]
+    held.stdin.close()
+
+    assert row.state == "ok"
+    assert "; the memory pressure limit is not read: the core's config can't be read (" \
+        in row.detail
+    assert ("), so a run that has read no figure starts beside no others; the first in line "
+            "waits for memory pressure: its limit, the core's "
+            "memory_gate.psi_some_avg60_max, can't be read (") in row.detail
+
+
+def test_the_doctor_reads_no_pressure_with_by_memory_off(write_config, monkeypatch):
+    write_config("[check_lock]\nat_once = 2\nneed_mib = 4096\n")
+    config.set_value("moxi", "memory_gate.psi_some_avg60_max", 10.0, by="test")
+    monkeypatch.setattr(check_line, "pressure_now", never_read)
+    assert "pressure" not in by_name()["check lock"].detail
+
+
+def never_read():
+    raise AssertionError("read with by_memory off")
+
+
+def test_the_doctor_names_a_wait_for_memory_pressure(write_config, holder, monkeypatch):
+    write_config("[check_lock]\nneed_mib = 2048\nby_memory = true\n")
+    config.set_value("moxi", "memory_gate.psi_some_avg60_max", 10.0, by="test")
+    held = hold(holder, 1, memory_mib=1024)
+    wait_in_line("proj-a/w", "B1", memory_mib=1024)
+    monkeypatch.setattr(check_line, "available_mib", lambda: 8192)
+    monkeypatch.setattr(check_line, "pressure_now", lambda: 14.0)
+
+    detail = by_name()["check lock"].detail
+    held.stdin.close()
+
+    assert detail.endswith("; memory pressure 14.0 over 10.0 (the core's "
+                           "memory_gate.psi_some_avg60_max); the first in line waits for "
+                           "memory pressure: 14.0 over 10.0")
 
 
 @pytest.mark.parametrize("text, words", [

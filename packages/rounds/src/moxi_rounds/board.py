@@ -85,7 +85,7 @@ from . import state as states
 ROUND_PART, STAGE_PART, END_PART = "round", "stage", "end"
 CLOSE = "close"
 ROUND_STEPS = (steps.DESIGN, steps.VERIFIES, steps.QUESTIONS)
-_STAGE_HEAD = (steps.COMMISSION, steps.BUILD, steps.CHECK)
+_STAGE_HEAD = (steps.COMMISSION, steps.BUILD, steps.CHECK, steps.RENDER)
 _STAGE_TAIL = (steps.VERIFY_BUILD, steps.FINISH)
 END_STEPS = (steps.RATIFY, steps.RETRO, CLOSE)
 _LABELS = {steps.VERIFIES: "verify", steps.VERIFY_BUILD: "verify"}
@@ -826,6 +826,7 @@ ACT_WORDS: dict[str, str] = {
     "act.agent": "worker's agent settled", "check.ran": "check ran", "ci.read": "CI read",
     "precheck.ran": "pre-check part recorded",
     "precheck.started": "pre-check part started",
+    "render.ran": "render command ran",
     "finding.marked": "finding marked", "wait.marked": "job marked",
     "wait.misfiled": "job marked misfiled",
     "brief.sized": "brief sized", "finish.action": "finish step run",
@@ -950,6 +951,7 @@ EVENT_STEPS: dict[str, str | None] = {
     "ci.read": steps.CHECK, "finding.marked": steps.VERIFY_BUILD,
     "precheck.ran": steps.CHECK,
     "precheck.started": steps.CHECK,
+    "render.ran": steps.RENDER,
     "wait.marked": CLOSE, "wait.misfiled": CLOSE, "finish.action": steps.FINISH,
     "finish.done": steps.FINISH, "finish.kept": steps.FINISH,
     "lock.cleared": steps.FINISH, "repair": None, "round.closed": CLOSE,
