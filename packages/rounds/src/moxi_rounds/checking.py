@@ -2403,7 +2403,7 @@ def _merges(git: Git, since: str, tip: str, base: str) -> list[tuple[str, tuple[
     """Each merge commit reachable from `tip` and from neither `since` nor `base`, with
     its parents, the first first."""
     argv = ["git", "-C", str(git.root), "rev-list", "--merges", "--parents", tip,
-            f"^{since}", f"^{base}"]
+            f"^{since}", f"^{base}"]  # noqa: MX7 -- since is a commit id
     try:
         done = proc.run(argv, timeout_s=gitreads.GIT_TIMEOUT_S, env=gitreads.git_env(),
                         stdin_data="")

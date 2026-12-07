@@ -2368,7 +2368,7 @@ class _Pass:
         if same is not None and not self.has_local:
             return {"kind": NO_CHECK, "same_tree": same}, None, None
         if same is not None:
-            what = f"ci.local at {at}"
+            what = f"ci.local at {at}"  # noqa: MX7 -- at is a commit id
             try:
                 ran = self.ci.local(self.place, values, wait_s=CARRY_WAIT_S)
             except check_line.NotFree as exc:
@@ -2380,7 +2380,7 @@ class _Pass:
                                        self.declared.local_timeout_s
                                        or queue_ci.LOCAL_TIMEOUT_S))
         words = checking.scoped(self.settings, self.repo)
-        what = f"the check at {at}"
+        what = f"the check at {at}"  # noqa: MX7 -- at is a commit id
         if words is None:
             return ({"kind": SCOPED_CHECK, "same_tree": None},
                     f"{what} can't run: {self.repo} declares no scoped check", None)
