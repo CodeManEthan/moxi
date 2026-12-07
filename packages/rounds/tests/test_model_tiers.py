@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 
-from moxi_rounds import flows, model_tiers, next_step, settings
+from moxi_rounds import flows, model_tiers, next_step, report_block, settings
 from moxi_rounds.model_tiers import BELOW_TIER
 
 STEP = "verify-design"
@@ -285,3 +285,13 @@ def test_the_setting_s_own_text_names_both_forms_of_a_tier():
     doc = settings.schema().keys["models"].doc
     assert "per harness" in doc
     assert "one model" in doc
+
+
+def test_a_step_the_flow_has_unlisted_is_held_to_its_default_tiers():
+    built = [{"step": "build", "by": "builder"}, {"step": "finish", "by": "builder"}]
+    assert model_tiers.step_tier(built, "render", "model") == "second"
+    assert model_tiers.held_to(built, "render", report_block.FULL) == "second"
+    assert model_tiers.held_to(built, "render", "recheck") == "third"
+    assert model_tiers.step_tier([{"step": "design"}], "render", "model") is None
+    listed = [*built, {"step": "render", "by": "judge", "model": "first"}]
+    assert model_tiers.held_to(listed, "render", "recheck") == "first"
