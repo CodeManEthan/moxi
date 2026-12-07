@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## Unreleased
 
 - `bump` sets each released package's floors on the other packages it requires to the
   versions the run leaves in the tree, keeping ceilings; an extra's floor rises only when

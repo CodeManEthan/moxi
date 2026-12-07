@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.6 (unreleased)
+## Unreleased
 
 - A stage may wait for builds of other rounds: `needs` in its `[[stage]]`, or `mark ROUND
   B<n> --needs <project>/<slug>:B<m>`. `commission` waits and refuses
@@ -521,7 +521,6 @@
   kept on its rail. `GET /api/rounds` gives each recent build its `on`, the step and its
   state. The record popover's events keep their act words.
 
-## 0.1.5 (unreleased)
 
 - The read API gains `operator_items()`: what waits on the operator's answer, read with
   no git and no other process. It gives the open questions and the unruled major
@@ -586,7 +585,6 @@
   line's current step stays 5 px clear of the step words of the line above, where it
   stood 1 px from them. An unreadable round's line keeps at least that height.
 
-## 0.1.4 (unreleased)
 
 - A project's table takes three settings of its own, empty by default and with no
   `defaults.` form: `checklist`, items of an `id`, a line of `text` and the `skills` to
