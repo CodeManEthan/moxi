@@ -135,6 +135,20 @@ def test_a_reach_that_is_not_a_command_is_refused(reach, key, words):
     assert error.key == key and words in error.problem
 
 
+@pytest.mark.parametrize("command", ["pick --base {base} --x={ignore}",
+                                     "pick '--base {base}' {ignore}x"])
+def test_a_reach_that_holds_the_ignore_word_inside_a_word_is_refused(command):
+    error = refusal(project(ci_with_reach(f'{{ command = "{command}" }}')))
+    assert error.key == "projects.proj-a.ci.reach.command"
+    assert error.problem == "holds {ignore} inside a word"
+
+
+def test_reach_takes_the_ignore_word_as_a_word_of_its_own(write_config):
+    write_config(project(ci_with_reach('{ command = "pick --base {base} {ignore}" }')))
+    found = ci.declared(settings.load(), "proj-a")
+    assert found is not None and found.reach == ("pick", "--base", "{base}", "{ignore}")
+
+
 def test_a_reach_s_unknown_key_is_refused_in_reach_s_own_words():
     error = refusal(project(ci_with_reach('{ command = "echo", extra = 1 }')))
     assert error.problem == "is not a key of reach"

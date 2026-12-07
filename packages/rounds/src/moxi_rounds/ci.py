@@ -64,10 +64,13 @@ whole reading of every workflow. The picked packages are recorded as the workflo
 
 `reach`, when the project sets it, names the packages a change reaches. Its `command`
 is one string, split with no shell, and `{base}` in it is filled with an ancestor of
-the commit the command runs at. `timeout_s` bounds the run, 300 seconds when left out.
-The command prints one JSON object whose `packages` is a list of strings: every unit
-whose own checks the change could alter, dependents included. The lander reads it to
-rank a red batch's members.
+the commit the command runs at. A word that is exactly `{ignore}` becomes `--ignore PATH`
+for each path the caller leaves out (the change's bookkeeping paths), or nothing when
+there is none; a reach that exits non-zero with paths passed runs once more with none
+(`run_reach`). `timeout_s` bounds each run, 300 seconds when left out. The command
+prints one JSON object whose `packages` is a list of strings: every unit whose own
+checks the change could alter, dependents included. The lander reads it to rank a red
+batch's members.
 
 `retest`, when the project sets it, names the focused command the lander runs for the
 pytest ids from a red candidate. Its standalone `{tests}` word expands to one argument
@@ -308,13 +311,60 @@ def packages_command(table) -> tuple[tuple[str, ...] | None, float | None]:
     return words, float(raw)
 
 
-def run_reach(declared: Declared, *, cwd, base: str) -> tuple[list[str] | None, str | None]:
+#: The option `{ignore}` in a reach command passes once for each path left out.
+IGNORE_OPTION = "--ignore"
+
+
+@dataclass(frozen=True)
+class Reach:
+    """One reach of a change: the packages the `reach` command printed (None when it
+    failed), why it failed (None when it did not), and the paths it was handed as
+    `--ignore` on the run that answered (empty when none were, or when the run with them
+    exited non-zero and the run without them answered)."""
+
+    packages: list[str] | None
+    error: str | None
+    ignored: tuple[str, ...] = ()
+
+
+def reach_ignores(declared: Declared, paths: Sequence[str]) -> tuple[str, ...]:
+    """The paths of `paths` the project's `reach` command is handed as `--ignore`: all of
+    them, sorted and each once, when a word of it is `{ignore}`; none when no word is, or
+    when the project declares no reach."""
+    if declared.reach is None or own.IGNORE_FIELD not in declared.reach:
+        return ()
+    return tuple(sorted(set(paths)))
+
+
+def ignore_words(words: Sequence[str], paths: Sequence[str]) -> tuple[str, ...]:
+    """`words` with each word that is exactly `{ignore}` replaced by `--ignore PATH` for
+    each of `paths`, in order, or removed when `paths` is empty."""
+    out: list[str] = []
+    for word in words:
+        if word == own.IGNORE_FIELD:
+            for path in paths:
+                out.extend((IGNORE_OPTION, path))
+        else:
+            out.append(word)
+    return tuple(out)
+
+
+def run_reach(declared: Declared, *, cwd, base: str, ignore: Sequence[str] = ()) -> Reach:
     """Run the project's `reach` command at the commit checked out in `cwd`, `{base}`
-    filled with `base`. The packages it printed, or None and why it failed."""
+    filled with `base` and `{ignore}` with the paths of `ignore` (`reach_ignores`). A run
+    that exits non-zero with paths passed runs once more with none, as a command from
+    before `--ignore` refuses it; its failure then is the reach's failure."""
     if declared.reach is None:
-        return None, "the project declares no reach"
+        return Reach(None, "the project declares no reach")
     limit = declared.reach_timeout_s if declared.reach_timeout_s is not None else 300
-    return run_packages(declared.reach, limit, cwd=cwd, base=base)
+    passed = reach_ignores(declared, ignore)
+    packages, error, code = _packages_run(ignore_words(declared.reach, passed), limit,
+                                          cwd=cwd, base=base)
+    if passed and code not in (None, 0):
+        passed = ()
+        packages, error, code = _packages_run(ignore_words(declared.reach, passed), limit,
+                                              cwd=cwd, base=base)
+    return Reach(packages, error, passed)
 
 
 def run_packages(words: Sequence[str], timeout_s: float, *, cwd,
@@ -322,24 +372,32 @@ def run_packages(words: Sequence[str], timeout_s: float, *, cwd,
     """Run a command that prints one JSON object holding a ``packages`` list at the
     commit checked out in ``cwd``, with ``{base}`` filled. The packages it printed, or
     None and why it failed."""
+    packages, error, _code = _packages_run(words, timeout_s, cwd=cwd, base=base)
+    return packages, error
+
+
+def _packages_run(words: Sequence[str], timeout_s: float, *, cwd,
+                  base: str) -> tuple[list[str] | None, str | None, int | None]:
+    """`run_packages`, with the run's exit code last: None when it ran past its limit or
+    could not start."""
     argv = [word.replace("{base}", base) for word in words]
     try:
         done = proc.run(argv, timeout_s=timeout_s, env=gitreads.git_env(), cwd=cwd,
                         stdin_data="")
     except subprocess.TimeoutExpired:
-        return None, f"ran past its limit of {timeout_s:g} s"
+        return None, f"ran past its limit of {timeout_s:g} s", None
     except OSError as exc:
-        return None, f"could not run: {exc}"
+        return None, f"could not run: {exc}", None
     if done.returncode != 0:
-        return None, f"exited {done.returncode}"
+        return None, f"exited {done.returncode}", done.returncode
     try:
         found = json.loads(done.stdout or "")
     except json.JSONDecodeError:
-        return None, "printed no JSON object"
+        return None, "printed no JSON object", 0
     packages = found.get("packages") if isinstance(found, dict) else None
     if (not isinstance(packages, list) or not all(isinstance(one, str) for one in packages)):
-        return None, "printed no packages list"
-    return list(packages), None
+        return None, "printed no packages list", 0
+    return list(packages), None, 0
 
 
 # -- the ref -----------------------------------------------------------------------------
@@ -809,6 +867,7 @@ __all__ = [
     "Declared",
     "GREEN",
     "IDS",
+    "IGNORE_OPTION",
     "JOB",
     "JOBS",
     "LOCAL",
@@ -820,6 +879,7 @@ __all__ = [
     "READ",
     "RED",
     "RUN",
+    "Reach",
     "ReadFailed",
     "Reading",
     "Retest",
@@ -831,6 +891,7 @@ __all__ = [
     "candidate_why_not",
     "declared",
     "gh_repo",
+    "ignore_words",
     "matches",
     "met",
     "newest",
@@ -839,6 +900,7 @@ __all__ = [
     "packages_command",
     "picks_in",
     "prefix_of",
+    "reach_ignores",
     "read",
     "read_runs",
     "reading",
