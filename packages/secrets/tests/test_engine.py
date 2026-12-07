@@ -13,7 +13,7 @@ import warnings
 
 import corpus
 import pytest
-from conftest import needs_re2
+from conftest import needs_re2, use_engine
 
 from moxi_dev.testing import PROC_WAIT_S
 from moxi_secrets import engine, fallback, scan
@@ -224,6 +224,20 @@ def worker_command(monkeypatch, fallback_engine):
 
 
 SETS2 = ("credentials", "broad")
+
+
+def test_a_row_on_the_fallback_starts_with_its_worker_up(monkeypatch):
+    # A worker's first start compiles its byte code, into an empty folder under the test
+    # fence, and on a loaded machine that took longer than a scan's 1 s deadline: the
+    # row's first scan read unscanned. The fallback rows start once the worker is up.
+    fallback.shutdown()
+    try:
+        use_engine("fallback", monkeypatch)
+        assert fallback._worker is not None and fallback._worker.alive()
+        assert fallback.last_failure is None
+    finally:
+        fallback.shutdown()
+        engine.reset()
 
 
 def assert_unscanned(text, hits):
