@@ -999,7 +999,7 @@ def test_a_cut_pytest_run_keeps_and_prints_its_partial_failure_and_timings(
 
     result = run_check(repo, run, full=True,
                        env={**os.environ, "MOXI_TEST_SUITE_BOUND_S": "4"})
-    assert result.code == 1 and result.cut == ["cache"]
+    assert result.code == 75 and result.cut == ["cache"]
     [journal] = testing.durations_journals(
         repo / check.RUN_DIR / "cache.durations.json")
     records = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
@@ -2247,7 +2247,8 @@ def test_a_name_naming_no_package_stops_the_check_before_any_step(repo, monkeypa
     assert LINE.match(line), line
     assert ("| packages: unknown | lock not run | tags not run | refs not run | names not "
             "run | ruff not run | renames not run | release not run | pronouns not run | "
-            "machine not run | stamps not run | web not run | sync not run | lint not run "
+            "machine not run | times not run | stamps not run | web not run | sync not run "
+            "| lint not run "
             "| no suites run |") in line
     assert line.endswith("exit 2") and runs.calls == []
 
