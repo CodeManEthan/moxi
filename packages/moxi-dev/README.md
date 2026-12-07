@@ -724,7 +724,15 @@ check fails: each `--take NAME` is a machine of the machines record (below); the
 and, on a clone, git resolve to absolute paths; with `--stamp`, main's reflog exists, and
 each `--take` folder exists; linger is on, or it says the timer fires only while you are
 logged in (`loginctl enable-linger` keeps it firing) and goes on; the run tree can be made
-and `uv sync --locked` in it succeeds; each unit passes `systemd-analyze --user verify`.
+and `uv sync --locked --python <python>` in it succeeds, `<python>` being the Python 3.12
+it found, so the run tree's `.venv` is never on uv's own default (a `.venv` built earlier
+on another Python is rebuilt once on that one); each unit passes `systemd-analyze --user
+verify`. `schedule` writes `schedule.json` last and every removal removes it first, so a
+run directory without it is one a `schedule` didn't finish: the next `schedule` (or
+`unschedule`) removes it, the clone's entry for its tree included, and makes it again.
+A removal that leaves something names the first path that stayed and exits 2; run
+`schedule` again once nothing holds it. When `schedule` stops at "not a valid Python
+environment" in a run directory it had already made, run `unschedule`, then `schedule`.
 Its last lines name a one-tick test: `systemctl --user start --no-block
 moxi-dev-timed.service`, which returns at once, then, once `systemctl --user is-active
 moxi-dev-timed.service` no longer prints `activating`, `journalctl --user -u
@@ -749,12 +757,13 @@ can't stop the next tick from bringing in its fix; what measures is the commit's
 3. Tree: on a clone, `git checkout --quiet --force --detach main` in the run tree; on a
    tree with no git, the verified copy. A copy that doesn't verify ends the tick `not
    measured: tree not settled: <cause>`, which is no failure.
-4. Run: `moxi-dev timed --scheduled --machine <name>` in the run tree, with the settings'
+4. Run: `moxi-dev timed --scheduled --machine <name>` in the run tree, through `uv run
+   --locked --python <python>` on the Python 3.12 `schedule` found, with the settings'
    `--record-dir` and `--idle-line`, the machine's factor, and the lock's descriptor in
    `MOXI_TEST_TIMED_LOCK_FD`. Its output, the summary line included, goes to the unit's
    journal. It is cut at 35 minutes.
-5. Take: for each `--take NAME=DIR`, `moxi-dev timed take DIR/NAME --machine NAME`,
-   whatever the run did.
+5. Take: for each `--take NAME=DIR`, `moxi-dev timed take DIR/NAME --machine NAME`, on
+   the same Python, whatever the run did.
 6. The tick file, then the exit: 2 when the lock, the stamp, the checkout, the copy or a
    take failed, or the run exited 2 or couldn't start; 3 for a tree not settled; 1 for a
    run cut at its bound; otherwise the run's own exit.
@@ -809,16 +818,23 @@ A test host needs no clone and no git directory. A clone's working tree is synce
   `timed take`, `timed show` and the tick check no name.
 
 For example, with the host's results folder `~/moxi-timed` arriving on the clone's machine
-as `~/moxi-timed-host-a`, on the clone's machine and then on the host:
+as `~/moxi-timed-host-a`, on the clone's machine (the first line only when machines is
+installed and its record holds a machine) and then on the host:
 
 ```sh
+moxi machines add host-a --reach none --os linux
 uv run --locked moxi-dev timed schedule --machine alpha --stamp --take host-a=~/moxi-timed-host-a
-uv run --locked moxi-dev timed schedule --machine host-a --record-dir ~/moxi-timed
+uv run --python 3.12 --locked moxi-dev timed schedule --machine host-a --record-dir ~/moxi-timed
 ```
 
 The host needs uv with its Python 3.12, git on its PATH (some timed tests build temporary
 repositories), and linger on Linux, so its timer fires while no one is logged in; a
-Windows host is set up the same way, with automatic sign-in in place of linger.
+Windows host is set up the same way, with automatic sign-in in place of linger. On a test
+host, start `schedule` with `uv run --python 3.12 --locked`: without `--python`, uv builds
+the synced tree's own `.venv` on the newest Python it has, where a locked package may have
+no wheel, before any moxi-dev code runs. On the clone's machine `uv run --locked` is
+enough, since there it uses the clone's own environment as it is, and `--python` would
+rebuild it.
 
 ## The check's workers
 

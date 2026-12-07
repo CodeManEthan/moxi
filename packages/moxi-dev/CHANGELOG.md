@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- `moxi-dev timed schedule` and `unschedule` on Windows are no longer refused by the
+  core's test fence outside a test: no moxi-dev module but the test kit imports pytest
+  now, and a refusal of the core's task call exits 2 with its text. The run tree is
+  synced, and the tick's run and take step run, on the Python 3.12 `schedule` found and
+  recorded, so a run tree whose `.venv` was on another Python is rebuilt on 3.12 at the
+  next `schedule`; the measured suites still run in their own 3.12 environment. A run
+  directory is a finished `schedule`'s only once its `schedule.json` is written, so one a
+  failed `schedule` left, a worktree git no longer lists included, is removed by the next
+  `schedule` or `unschedule`, with no `git worktree remove --force`; a removal that
+  leaves something names it and exits 2. The tick file's summary keeps no trailing CR on
+  Windows. `TICK_VERSION` is 4: run `schedule` again on each machine.
 - `moxi-dev check` skips a picked package that stands on a passing line check its caller
   hands it in `MOXI_ROUNDS_PASSED`: at that check's own tip the package is skipped
   whole; at an earlier commit of the branch, when nothing under the package, the members
