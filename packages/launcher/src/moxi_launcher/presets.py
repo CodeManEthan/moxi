@@ -834,7 +834,7 @@ def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
                      f"sets {key} = []: {problem}")
             hint = (f"take {key} out of [defaults], or set {key} = [] on each "
                     f"{harnesses[0]} seat or project preset with moxi launcher presets "
-                    f"set KIND NAME {key}=[] or in the file (the page can't set an "
+                    f"set KIND NAME {key}='[]' or in the file (the page can't set an "
                     f"empty list)")
         elif outcome == "refused":
             words = f"{who} is refused: {problem}"
@@ -961,7 +961,7 @@ def _inherited_uncarried(preset: Preset, values: Mapping[str, object],
                         f"own is refused, as it takes {key} from [defaults]: "
                         f"{found.problem}",
                 hint=f"set {key} = [] here with moxi launcher presets set "
-                     f"{preset.kind} {preset.name} {key}=[] or in the file (the page "
+                     f"{preset.kind} {preset.name} {key}='[]' or in the file (the page "
                      f"can't set an empty list), or take {key} out of [defaults]"))
     return out
 
