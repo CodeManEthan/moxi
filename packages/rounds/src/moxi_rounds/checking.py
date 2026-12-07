@@ -1349,8 +1349,8 @@ def _local_coordinated(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                        on_wait: Callable[[tuple, str], None],
                        on_taken: Callable[[check_line.Taken], None]) -> tuple | None:
     """Run locally when the coordinated ticket is first and a place is free now, by the
-    check lock's figures `limits`. A wait gives `on_wait` its reason with those figures,
-    and its words."""
+    check lock's figures `limits`. A wait gives `on_wait` its reason with those figures
+    and the run's own need by its pick, and its words."""
     try:
         plan = check_cap(found.memory_mib, env=held.env)
     except OSError as exc:
@@ -1363,7 +1363,8 @@ def _local_coordinated(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
             available=held.available or check_line.available_mib))
     except check_line.NotFree as exc:
         on_wait((exc.reason or exc.words, limits.at_once, limits.need_mib,
-                 limits.reserve_growth, limits.by_memory, limits.workers_max), exc.words)
+                 limits.reserve_growth, limits.by_memory, limits.workers_max, exc.need),
+                exc.words)
         return None
     close()
     on_taken(taken)
@@ -1668,7 +1669,9 @@ def _on_lane(found: _Look, lane: str, *, settings, wait: bool, say, name: str) -
     """Run the check on `lane` (`sending.send`): the lane's words, filled here but for
     `{root}`, which the far side fills; its time limit (the call's, else the project's
     lane table's, else the check's, else `DEFAULT_TIMEOUT_S`); its `memory_mib`
-    (`lane_memory_mib`), its preflight and its machine's shared lock. Gives what `_run`
+    (`lane_memory_mib`), its preflight and its machine's shared lock; and what the run
+    is, which the far side admits it by: its pick, the pick's folder and its test
+    workers (`lane_workers`). Gives what `_run`
     gives, with an `_OnLane`. Raises what `sending.send` raises."""
     from . import sending
 
@@ -1719,7 +1722,8 @@ def _lane_request(found: _Look, lane: str, *, settings, wait: bool, poll: bool,
         tip=found.tip, into=build.target, into_head=found.into_head, argv=far,
         timeout_s=limit, memory_mib=lane_memory_mib(settings, build.repo, lane),
         preflight=used.get("preflight") or (), wait=wait,
-        shared_lock=machine["shared_lock"], poll=poll)
+        shared_lock=machine["shared_lock"], poll=poll, pick=found.pick,
+        pick_dir=found.pick_dir, workers=lane_workers(settings, build.repo, lane))
     return request, here, machine
 
 
@@ -2434,7 +2438,7 @@ def _merges(git: Git, since: str, tip: str, base: str) -> list[tuple[str, tuple[
     """Each merge commit reachable from `tip` and from neither `since` nor `base`, with
     its parents, the first first."""
     argv = ["git", "-C", str(git.root), "rev-list", "--merges", "--parents", tip,
-            f"^{since}", f"^{base}"]
+            f"^{since}", f"^{base}"]  # noqa: MX7 -- since is a commit id
     try:
         done = proc.run(argv, timeout_s=gitreads.GIT_TIMEOUT_S, env=gitreads.git_env(),
                         stdin_data="")

@@ -212,7 +212,8 @@ def launch_child(name: str, *, parent: str | None = None, text: str | None = Non
     bound_s = int(settings.get("hold_cap_s") or 0) if place == "headless" else None
     try:
         stamps = _duty(turns, child, invocation, parent_sid)
-        rows = {**dict(settings.get("rows") or {}), **children.tool_rows(settings)}
+        rows = {**dict(settings.get("rows") or {}),
+                **children.tool_rows(settings, parent_row.values if parent_row else None)}
         parent_name = str(parent_row.values.get("name") or "") if parent_row else ""
         mark = api.ChildMark(
             of=parent_sid or "", name=child.name,

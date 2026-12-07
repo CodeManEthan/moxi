@@ -61,7 +61,16 @@ from moxi import harnesses as harness_table
 from moxi.doctor import Row
 from moxi.store import StoreError
 
-from . import cachetimers, catalog, firing, joiner, presets, rotation, store, usage_client
+# keep-sorted start
+from . import cachetimers
+from . import catalog
+from . import firing
+from . import joiner
+from . import presets
+from . import rotation
+from . import store
+from . import usage_client
+# keep-sorted end
 
 MODULE = "launcher"
 #: How many flags a row's detail names before it says how many more.

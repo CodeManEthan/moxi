@@ -252,9 +252,9 @@ export function dateSample(format: string, times: Times, at: TimeAt): string {
   if (format.includes("%")) return format;
   const found = MOMENT.exec(times.moment(at, { showSeconds: true }));
   if (found === null) return format;
-  const [, year, month, day, hour12, minute, second, half] = found;
-  const hour = half === undefined ? Number(hour12)
-    : Number(hour12) % 12 + (half === "PM" ? 12 : 0);
+  const [, year, month, day, hour12, minute, second, half] = found; // noqa: MX7 -- values from times.moment
+  const hour = half === undefined ? Number(hour12) // noqa: MX7 -- value from times.moment
+    : Number(hour12) % 12 + (half === "PM" ? 12 : 0); // noqa: MX7 -- value from times.moment
   const monthName = times.date(at, { now: at }).split(" ")[0];
   const two = (value: number): string => String(value).padStart(2, "0");
   let hours = false;

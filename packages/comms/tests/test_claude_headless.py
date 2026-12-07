@@ -27,6 +27,7 @@ from conftest import clock_reads_warm, wait_until
 from turns_endpoint import CLAUDE, FakeEndpoint, lose, refuse
 
 from moxi import exit as moxi_exit
+from moxi import modules
 from moxi_comms import claimfile, listener, paths
 from moxi_comms.adapters import claude_adapter, headless, respawn, session
 from moxi_comms.adapters.claude_adapter import ClaudeAdapter
@@ -489,6 +490,65 @@ def test_a_brief_turn_that_ends_otherwise_than_answer_fails_the_brief(headless_a
     assert a.headless_step() == "brief-failed"
     assert a.ep.agents_calls == 1
     assert a.ended[0][2] == f"the brief's turn ended {outcome}"
+
+
+@pytest.fixture
+def turn_record(monkeypatch):
+    """The launcher's turn record for a launch this test's adapters belong to: a
+    function that reads it, or None before one is written."""
+    found = modules.load("launcher", interface=4)
+    assert found.ok, found.reason
+    request_id = "claude-headless-turns"
+    monkeypatch.setenv(found.api.REQUEST_ENV, request_id)
+    path = found.api.turn_result_path(request_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return lambda: json.loads(path.read_text()) if path.exists() else None
+
+
+def test_a_brief_turn_that_answers_is_recorded_completed(headless_adapter, turn_record):
+    """A turn the host read as `answer` from the run's result is the launcher's
+    completed brief, however its tool calls went."""
+    a = headless_adapter()
+    brief_turn_ends(a)
+    assert wait_until(lambda: turn_record() is not None)
+    assert turn_record() == {"outcome": "answer", "error": None, "turn": "brief",
+                             "brief_completed": True}
+
+
+def test_a_brief_turn_error_is_recorded_with_the_harness_error(headless_adapter,
+                                                                turn_record):
+    a = headless_adapter()
+    brief_handed(a)
+    assert wait_until(lambda: a.exit_watch.turn_running)
+    a.ep.end_turn("error", error="API Error: 529 overloaded")
+    assert wait_until(lambda: turn_record() is not None)
+    assert turn_record() == {"outcome": "error", "error": "API Error: 529 overloaded",
+                             "turn": "brief", "brief_completed": False}
+
+
+def test_a_later_turn_error_follows_the_completed_brief(rig, headless_adapter,
+                                                        turn_record):
+    a = headless_adapter()
+    brief_turn_ends(a)
+    assert wait_until(lambda: turn_record() is not None)
+    assert send(rig, "one more")[0] == 0
+    assert wait_until(lambda: a.ep.turn is not None)
+    a.ep.end_turn("error", error="server_overloaded")
+    assert wait_until(lambda: turn_record()["outcome"] == "error")
+    assert turn_record() == {"outcome": "error", "error": "server_overloaded",
+                             "turn": "later", "brief_completed": True}
+
+
+def test_a_refused_brief_is_recorded_failed(headless_adapter, turn_record):
+    a = headless_adapter(open_endpoint=False)
+    a.ep.script = [refuse("busy")]
+    a.ep.open()
+    assert wait_until(lambda: a.exit_watch.brief_refused is not None)
+    assert a.headless_step() == "brief-failed"
+    record = turn_record()
+    assert (record["outcome"], record["turn"], record["brief_completed"]) == (
+        "error", "brief", False)
+    assert "the brief was not taken" in record["error"]
 
 
 def test_the_ready_bound_fails_a_brief_whose_session_is_never_found(headless_adapter):
