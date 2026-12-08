@@ -173,6 +173,7 @@ from pathlib import Path
 from moxi import files, proc
 
 from . import log, write
+from .errors import UnfencedTest
 
 _WINDOWS = sys.platform == "win32"
 
@@ -1177,6 +1178,8 @@ def sampling(lock_path: Path, *, peak_runs: int = Limits.peak_runs) -> Iterator[
     def run() -> None:
         try:
             sample()
+        except UnfencedTest:
+            raise
         except Exception as exc:  # noqa: BLE001 -- a sampler never ends silently
             if found.unrecorded is None:
                 found.unrecorded = (f"the run's memory sampler stopped ({exc!r}); its "
