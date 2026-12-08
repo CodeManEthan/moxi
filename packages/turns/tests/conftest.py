@@ -114,12 +114,17 @@ def stub_claude(monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture
-def turns_env(monkeypatch, tmp_path_factory):
-    root = tmp_path_factory.mktemp("mt")
+def turns_env(monkeypatch):
+    """turns' runtime and config homes in a folder of the test's own. The folder is made
+    by `tempfile`, which the fence points into the test's short directory, so every
+    socket under the runtime root stays far under macOS's 104-byte limit whatever the
+    user name, pytest's numbered root or the worker count."""
+    root = Path(tempfile.mkdtemp(prefix="mt"))
     (root / "cfg").mkdir()
     monkeypatch.setenv("MOXI_TURNS_RUNTIME_DIR", str(root / "rt"))
     monkeypatch.setenv("MOXI_TURNS_CONFIG_HOME", str(root / "cfg"))
     yield root
+    shutil.rmtree(root, ignore_errors=True)
 
 
 @pytest.fixture
