@@ -108,6 +108,9 @@ from moxi import proc, times
 
 from . import catalog, queue_store, rotation, round_step, run_limit, store
 
+#: The settings key holding the round step key `(round, stage, step, brief_sha256)` of a
+#: job the tick's pull made (`moxi_launcher.round_pull`); a copy by `--again` drops it.
+PULLED = "pulled"
 #: What one unfinished job holds: its folder's git repository, or only its folder.
 ONE_PER = ("repo", "folder")
 #: The typed rows a job may set, as the launch's rows.
@@ -125,7 +128,8 @@ COMMAND_TAKES_NO = {
 #: (`base` to the fork-base build a base job ran for, the wait clocks to its waits).
 NOT_COPIED = ("after", "declaration", "again_of", "first_rank", "held_from",
               "no_entry_since", "waits_since",
-              "base")
+              "base",
+              "pulled")
 #: Stored wait clocks that `queue show` and the queue page show as settings.
 SHOWN_TIME_SETTINGS = frozenset({"no_entry_since", "waits_since"})
 _ID = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -252,6 +256,8 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
             _tier_ok(found_step, may_run_on, own_model=settings.get("model"))
             settings[round_step.ROUND_STEP] = found_step.mark()
             settings[round_step.ROUND_TIER] = round_step.tier_of(found_step)
+        if step_key is not None:
+            settings[PULLED] = list(step_key)
         target = asked.target if asked.target is not None else settings.get("target")
         settings["target"] = _target(target)
         if asked.wall_clock_s is not None:
@@ -813,6 +819,12 @@ def _default_id(conn, brief_file: str | None, base: queue_store.Job | None, *,
     return f"{stem}-{taken + 1}"
 
 
+def pulled_id(conn, stem: str) -> str:
+    """The id of a job the pull makes: `stem` (the round's slug, its stage and step),
+    then `-<n>`, one past the highest such id the store holds."""
+    return _default_id(conn, None, None, fallback=stem)
+
+
 def _bind(conn, dep: str) -> dict[str, Any]:
     """One `--after` binding: the job holding `dep` now, else unbound."""
     _name_ok("--after id", dep)
@@ -1276,11 +1288,13 @@ def end_tree(row: store.LaunchRow) -> str:
 __all__ = ["BOUND_KEYS", "COMMAND_TAKES_NO", "DEVICE_NAMES", "KILL_GRACE_S", "NOT_COPIED", "ONE_PER", "TYPED_ROWS", "Asked",
            "HANDOFF_LINE_CHARS",
            "MARK_KEYS",
+           "PULLED",
            "QueueRefused", "Said",
            "add", "bound_words", "check_row", "command_line", "end_launch", "end_run", "end_tree",
            "entries_taking",
            "entry_words",
            "harness_column", "harness_list",
            "marks_words",
+           "pulled_id",
            "handoff_shown", "hold", "move_first", "off_posture", "release", "remove", "run_still_runs",
            "show"]

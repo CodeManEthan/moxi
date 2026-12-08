@@ -1,10 +1,12 @@
 """A launch for a round's step: `run`, `preview` and `queue add` with `--round`,
 `--step` and `--stage` take the step's folder, work, lead and tier model from rounds'
-`step_launch`; the refusals; the launch row's `round_step`; and the pick passing over an
-entry whose harness the tier names no model for."""
+`step_launch`; the refusals; the launch row's `round_step`; the pick passing over an
+entry whose harness the tier names no model for; and the tick's pull of round work, its
+matching, its removals and its refused pulls told once."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 from types import SimpleNamespace
 
@@ -12,8 +14,9 @@ import pytest
 from moxi import exit as codes
 
 import launcher_fake_turns as fake_turns
-from moxi_launcher import api, cli, queue, queue_store, round_step, store, tick
-from test_tick import Launcher, Usage, write_rotation
+from moxi_launcher import (api, cli, queue, queue_store, round_pull, round_step, store,
+                           tick)
+from test_tick import Launcher, Teller, Usage, write_rotation
 
 
 class Rounds:
@@ -25,6 +28,13 @@ class Rounds:
         self.default_model: str | None = None
         self.refuse: Exception | None = None
         self.asked: list[tuple] = []
+        self.rows: list[dict] = []
+
+    def queue_work(self):
+        return [dict(row) for row in self.rows]
+
+    def round_data(self, name):
+        return {"name": name, "lead": "the-lead"}
 
     def step_launch(self, name, step, stage=None):
         self.asked.append((name, step, stage))
@@ -260,3 +270,155 @@ def test_a_job_no_entry_can_carry_waits_with_each_no_tier_model(rounds, brief, t
     waits = [e.detail["reason"] for e in events if e.kind == "waits"]
     assert waits == ["no-tier-model c1; no-tier-model x1"]
     assert tick._stall_words("no-tier-model c1") == "c1: no-tier-model"
+
+
+# -- the pull ---------------------------------------------------------------------------
+
+
+def row_for(brief, *, stage="B2", step="build", harness=None) -> dict:
+    data = brief.read_bytes()
+    return {"round": "p/r", "stage": stage, "step": step, "role": "builder",
+            "brief": str(brief), "brief_sha256": hashlib.sha256(data).hexdigest(),
+            "harness": harness}
+
+
+def pulled_jobs() -> list[queue_store.Job]:
+    conn = store.connect()
+    try:
+        return [j for j in queue_store.jobs(conn) if j.settings.get(queue.PULLED)]
+    finally:
+        conn.close()
+
+
+def step_events(kind: str) -> list[queue_store.QueueEvent]:
+    conn = store.connect()
+    try:
+        return [e for e in reversed(queue_store.events_log(conn)) if e.kind == kind]
+    finally:
+        conn.close()
+
+
+def pull_tick(rounds, teller=None) -> tick.Ticked:
+    return tick.tick(room_api=Usage(), teller=teller, launch=Launcher(), rounds_api=rounds)
+
+
+@pytest.fixture
+def off(monkeypatch):
+    monkeypatch.setattr(tick, "_settings", lambda: {"queue.enabled": False})
+
+
+def test_the_pull_queues_a_ready_step_once_and_its_added_event_keeps_the_key(
+        rounds, worktree, brief, off):
+    write_rotation(("c1", "claude", 1))
+    rounds.rows = [row_for(brief, harness="claude")]
+    for _ in range(3):
+        pull_tick(rounds)
+    [job] = pulled_jobs()
+    key = round_pull.step_key(rounds.rows[0])
+    assert tuple(job.settings[queue.PULLED]) == key
+    assert (job.job_id, job.cwd, job.notify, job.work) == (
+        "r-B2-build-1", str(worktree), "the-lead", "build")
+    assert job.harnesses == ["claude"]
+    [added] = [e for e in step_events("added") if e.job_seq == job.seq]
+    assert added.step_key == key
+
+
+def test_a_step_leaving_the_list_removes_its_unlaunched_job_and_queues_again_on_return(
+        rounds, brief, off):
+    write_rotation(("c1", "claude", 1))
+    rounds.rows = [row_for(brief)]
+    pull_tick(rounds)
+    rounds.rows = []
+    done = pull_tick(rounds)
+    [gone] = pulled_jobs()
+    assert (gone.state, gone.reason) == ("removed", round_pull.PULL_REMOVED), done.lines
+    rounds.rows = [row_for(brief)]
+    pull_tick(rounds)
+    assert [j.state for j in pulled_jobs()] == ["removed", "waiting"]
+    brief.write_text("Build it again.\n")
+    rounds.rows = [row_for(brief)]
+    pull_tick(rounds)
+    assert [j.state for j in pulled_jobs()] == ["removed", "removed", "waiting"]
+
+
+def test_a_launched_job_is_neither_removed_nor_queued_again(rounds, brief):
+    write_rotation(("c1", "claude", 1))
+    rounds.rows = [row_for(brief, harness="claude")]
+    pull_tick(rounds)
+    [job] = pulled_jobs()
+    assert job.state == "running"
+    rounds.rows = []
+    pull_tick(rounds)
+    assert [j.state for j in pulled_jobs()] == ["running"]
+
+
+def test_a_refused_pull_queues_nothing_and_is_told_once_until_its_cause_changes(
+        rounds, brief, tmp_path, off):
+    write_rotation(("c1", "claude", 1))
+    teller = Teller()
+    rounds.rows = [row_for(brief, harness="grok")]
+    rounds.models = {"claude": "opus"}
+    for _ in range(3):
+        pull_tick(rounds, teller)
+    assert pulled_jobs() == []
+    [refused] = step_events("pull-refused")
+    assert (refused.job_seq, refused.detail["code"]) == (None, "no-tier-model")
+    assert refused.step_key == round_pull.step_key(rounds.rows[0])
+    told = [text for _, to, text in teller.sent if to == ["the-lead"]]
+    assert len(told) == 1 and told[0].startswith("queue: p/r build B2 not queued "
+                                                 "(no-tier-model): ")
+    assert told[0].endswith(". It stays queued in rounds.")
+    rounds.rows = [row_for(brief, harness="nope")]
+    pull_tick(rounds, teller)
+    pull_tick(rounds, teller)
+    codes_seen = [e.detail["code"] for e in step_events("pull-refused")]
+    assert len(codes_seen) == 2 and codes_seen[0] != codes_seen[1], codes_seen
+    brief.write_text("A new brief.\n")
+    rounds.rows = [row_for(brief, harness="nope")]
+    pull_tick(rounds, teller)
+    assert len(step_events("pull-refused")) == 3
+    assert len([t for _, to, t in teller.sent if to == ["the-lead"]]) == 3
+    rounds.rows = [row_for(brief, harness="claude")]
+    pull_tick(rounds, teller)
+    assert [j.state for j in pulled_jobs()] == ["waiting"]
+
+
+def test_a_brief_changed_after_its_mark_is_refused(rounds, brief, off):
+    write_rotation(("c1", "claude", 1))
+    row = row_for(brief)
+    brief.write_text("Edited in place.\n")
+    rounds.rows = [row]
+    pull_tick(rounds)
+    assert pulled_jobs() == []
+    [refused] = step_events("pull-refused")
+    assert refused.detail["code"] == round_pull.BRIEF_CHANGED
+
+
+def test_a_refused_notice_is_logged_and_the_step_not_told_again_for_its_code(
+        rounds, brief, off):
+    write_rotation(("c1", "claude", 1))
+    teller = Teller()
+    teller.refuse = {"the-lead"}
+    rounds.rows = [row_for(brief, harness="grok")]
+    for _ in range(3):
+        pull_tick(rounds, teller)
+    [refused] = step_events("notice-refused")
+    [pulled] = step_events("pull-refused")
+    [notice] = [e for e in step_events("notice") if e.detail.get("event") == pulled.id]
+    assert refused.detail["event"] == notice.id and refused.step_key is None
+    assert len(teller.calls) == 1
+
+
+def test_without_rounds_or_its_list_the_pull_adds_and_removes_nothing(rounds, brief, off):
+    write_rotation(("c1", "claude", 1))
+    rounds.rows = [row_for(brief)]
+    pull_tick(rounds)
+    pull_tick(None)
+
+    class Broken(type(rounds)):
+        def queue_work(self):
+            raise OSError("unreadable")
+
+    done = pull_tick(Broken(rounds.step_dir))
+    assert [j.state for j in pulled_jobs()] == ["waiting"]
+    assert any("can't be read" in line for line in done.lines)

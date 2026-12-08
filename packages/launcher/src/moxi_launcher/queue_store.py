@@ -807,6 +807,33 @@ def add_event(conn: sqlite3.Connection, job: Job | None, kind: str,
                           at or store.now())
 
 
+def pull_refused(conn: sqlite3.Connection, step_key: Sequence[str | None],
+                 detail: Mapping[str, Any], to: Sequence[str], text: str, *,
+                 at: str | None = None) -> bool:
+    """Write a `pull-refused` event of no job for the round step `step_key`, with
+    `detail` (its `code` among it), and the notice telling it to `to`, in one
+    transaction; nothing when the newest event with that step key is a `pull-refused`
+    one with the same code. True when written."""
+    when = at or store.now()
+    key = _encode(list(step_key))
+    with store._writing(conn):
+        newest = conn.execute(_EVENT_SELECT + " WHERE step_key = ? ORDER BY at DESC, "
+                              "id DESC LIMIT 1", (key,)).fetchone()
+        if newest is not None:
+            found = _event(newest)
+            if found.kind == "pull-refused" and found.detail.get("code") == detail.get("code"):
+                return False
+        cursor = conn.execute(
+            "INSERT INTO queue_events (at, job_seq, job_id, kind, detail_json, step_key) "
+            "VALUES (?, NULL, NULL, 'pull-refused', ?, ?)",
+            (when, _encode(dict(detail)), key))
+        refused_id = int(cursor.lastrowid)
+        _add_event(conn, None, NewEvent("notice", {"to": list(to), "text": text,
+                                                   "event": refused_id},
+                                        once_key=f"pull-refused:{refused_id}"), when)
+    return True
+
+
 def set_told(conn: sqlite3.Connection, event_id: int, told: Mapping[str, Any]) -> None:
     """Record how notice `event_id` was told."""
     with store._writing(conn):
@@ -957,6 +984,7 @@ __all__ = [
     "notice_resolved",
     "of_request",
     "positions",
+    "pull_refused",
     "set_told",
     "sweep",
     "trying",

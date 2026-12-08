@@ -22,6 +22,10 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    teller try again the queue's sends it still holds, and tells the notices not yet
    told; this runs at every tick, the switch on or off, so a send held over the
    switch-off is tried on;
+   then pulls round work (`moxi_launcher.round_pull`): with rounds there, a job for each
+   step it gives to the queue and not yet queued, each unlaunched one whose step left
+   that list removed, and a refused pull written and told once per step and code; its
+   notices are told in this tick;
 4. stops here while the switch is off;
 5. picks. First the displacement pass: each job below, walked as if no base job held a
    lane or a place, that would take an entry a launching or running base job fills, or
@@ -192,7 +196,7 @@ from moxi import store as core_store
 from moxi.config import ConfigError
 
 from . import (catalog, jobcap, live, presets, queue, queue_store, room, rotation,
-               round_step, store, targets, usage_client, waiter)
+               round_pull, round_step, store, targets, usage_client, waiter)
 from .tick_stamp import STAMP_NAME, read_stamp, stamp_path, state_dir
 
 #: The warning an entry gets whose own preset's run limit its wall-clock bound would cut
@@ -460,6 +464,7 @@ class _Tick:
         if gone.get("queue_jobs"):
             self.lines.append(f"swept {gone['queue_jobs']} ended job(s)")
             sweep_handoffs(self.conn, env=self.env)
+        self.lines += round_pull.pull(self.conn, self.rounds_api, env=self.env)
         if not enabled:
             self.data["told"] = tell_notices(self.conn, self.teller)
             self.lines.append("the queue is off (queue.enabled): nothing launched")
