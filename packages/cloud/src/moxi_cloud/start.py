@@ -26,14 +26,34 @@ Then, in order, each step's lines:
 
 With `how="link"` the result's `link` is `https://claude.ai/code?repositories=<project>,
 <data repos>`, with `environment=` (the row's, else the module key's) and `prompt=`
-(the task) when set, each value URL-encoded. `how="cli"` goes to `_start_cli`.
+(the task) when set, each value URL-encoded.
+
+With `how="cli"`, before anything else runs, it refuses without a task, when `claude` is
+not on `PATH`, and, for the private terminal, where `moxi.proc` can open none
+(`proc.terminal_here()`). After steps 1 to 3 come the two cost lines (`cost_lines`),
+then `claude --cloud <task>` runs in the project's root:
+
+- With `own_terminal`, the `moxi cloud start` command's alone, that callable gets the
+  lines so far, the command and the root, runs `claude` on the person's own terminal,
+  and returns its exit code, which the result passes through. `api.start` never gives
+  one: the API never hands `claude` a person's terminal.
+- Else on a private terminal, `proc.run(..., terminal=True)`, with nothing typed into
+  it, bounded by `cli_wait_s`. It ends `claude` at once when Claude Code's trust option
+  shows (`trust_shown`) and refuses with the line that says how to trust the folder; at
+  `cli_wait_s` it ends `claude` and refuses with the setting named, the last
+  `LAST_LINES` lines of output, and the session link when one already printed. `session`
+  is the first `SESSION_URL` in the output and `output` the output as plain lines;
+  `ok` when `claude` exited 0, with a `warning` when it printed no session link; any
+  other exit is `claude`'s code.
 """
 
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
-from dataclasses import dataclass
+import re
+import shutil
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from urllib.parse import quote, urlencode
 
 from . import clones, git, github, repos, session
@@ -47,6 +67,20 @@ CODE_URL = "https://claude.ai/code"
 REMOTE_FORMS = ("https://github.com/<owner>/<name>, git@github.com:<owner>/<name>, "
                 "ssh://git@github.com/<owner>/<name>, or an SSH host alias whose hostname "
                 "is github.com")
+#: The command `how="cli"` runs, `claude --cloud <task>`.
+CLAUDE = "claude"
+#: Claude Code's option on its folder trust question.
+TRUST_OPTION = "Yes, I trust this folder"
+#: A session's link in `claude --cloud`'s output.
+SESSION_URL = re.compile(r"https://claude\.ai/code/session_[A-Za-z0-9_-]+")
+#: How many of the output's last lines the bound's refusal shows.
+LAST_LINES = 10
+#: The terminal type the private terminal's `claude` gets when the caller's `env` names
+#: none.
+TERM = "xterm-256color"
+#: What `own_terminal` is: given the lines so far, the command and the project's root, it
+#: runs the command on the person's own terminal and returns its exit code.
+OwnTerminal = Callable[[Sequence[Line], list[str], str], int]
 
 
 @dataclass(frozen=True)
@@ -86,7 +120,8 @@ def _refused(text: str, *, how: str = LINK, project: str | None = None,
 
 def start(*, key: str | None = None, root: str | os.PathLike | None = None,
           task: str | None = None, how: str = LINK,
-          env: Mapping[str, str] | None = None) -> Started:
+          env: Mapping[str, str] | None = None,
+          own_terminal: OwnTerminal | None = None) -> Started:
     """Start a session for a project (see the module's docs). Never raises for a case it
     refuses: the refusal is in the result."""
     from moxi.config import ConfigError
@@ -99,6 +134,11 @@ def start(*, key: str | None = None, root: str | os.PathLike | None = None,
     if env.get(session.REMOTE_ENV) == "true":
         return _refused("start runs on your machine, not in a cloud session; in a "
                         "session, run moxi cloud setup", how=how)
+    claude = None
+    if how == CLI:
+        claude, why = _cli_ready(task, env, own_terminal=own_terminal is not None)
+        if claude is None:
+            return _refused(why, how=how)
     if (key is None) == (root is None):
         return _refused("give a projects key or a folder in the project's checkout, "
                         "not " + ("both" if key is not None else "neither"), how=how)
@@ -129,7 +169,8 @@ def start(*, key: str | None = None, root: str | os.PathLike | None = None,
                         project=repo)
     found = Found(repo=repo, root=top, row=row, cloud=cloud)
     if how == CLI:
-        return _start_cli(found, task=task)
+        return _start_cli(found, task=task, claude=claude, env=env,
+                          own_terminal=own_terminal)
     lines = steps(found)
     return Started(ok=True, how=LINK, project=repo, data_repos=found.data_repos,
                    lines=tuple(lines), link=link((repo, *found.data_repos),
@@ -304,11 +345,133 @@ def export_memory(found: Found) -> list[Line]:
 
 # -- how="cli" -----------------------------------------------------------------------------
 
-def _start_cli(found: Found, *, task: str | None) -> Started:
-    """`how="cli"`: runs `claude --cloud` for `found` with `task` on a private terminal.
-    Not built in this version: it raises `NotImplementedError` before any step runs."""
-    raise NotImplementedError("start(how='cli') is not built in this version of moxi-cloud")
+#: The refusal without a task.
+NO_TASK = "--cli needs --task: claude --cloud starts a session with a task"
 
 
-__all__ = ["CODE_URL", "Found", "REMOTE_FORMS", "check_loadout",
-           "export_memory", "link", "start", "steps"]
+def _cli_ready(task: str | None, env: Mapping[str, str], *,
+               own_terminal: bool) -> tuple[str | None, str]:
+    """`claude`'s path, or None and why `how="cli"` can't run here: no task, no `claude`
+    on `PATH`, or, for the private terminal, none `moxi.proc` can open."""
+    from moxi import proc
+
+    if not task:
+        return None, NO_TASK
+    claude = shutil.which(CLAUDE, path=env.get("PATH", os.defpath))
+    if claude is None:
+        return None, ("cli: start --cli runs claude --cloud, and claude is not on PATH; "
+                      "install Claude Code, or use the link")
+    if not own_terminal and proc.terminal_here() is not None:
+        return None, ("cli: start --cli needs a terminal for claude, and this system has "
+                      "no pseudo-console (Windows 10 1809 or later has one); run moxi "
+                      "cloud start --cli from your own terminal, or use the link")
+    return claude, ""
+
+
+def cost_lines(data_repos: tuple[str, ...]) -> list[Line]:
+    """What `--cli` costs, said before `claude` runs: the attaches each waiting on a
+    person, and the default cloud environment."""
+    piece = "cli"
+    if data_repos:
+        count = len(data_repos)
+        attach = Line(piece, WARNING, (
+            f"cli: the session attaches {count} data repo{'s' if count != 1 else ''} "
+            f"itself ({', '.join(data_repos)}); each attach waits for a person to approve "
+            "it in the session on claude.ai or the Claude app, and an unattended session "
+            "can expire while it waits"))
+    else:
+        attach = Line(piece, DONE, "cli: the session attaches none (no data repo is set: "
+                                   "loadout_repo, or the repos row's memory_repo)")
+    where = Line(piece, WARNING, (
+        "cli: the session runs in your default cloud environment (/remote-env in Claude "
+        "Code), not cloud's environment setting; that environment needs the script moxi "
+        "cloud script prints"))
+    return [attach, where]
+
+
+def _bare(row: str) -> str:
+    """A row's text without its marker, spaces and a `<digits>. ` index."""
+    text = row.strip().lstrip("❯›>").strip()
+    found = re.match(r"\d+\.\s+", text)
+    return text[found.end():].strip() if found else text
+
+
+def _trust_rows(text: str) -> int:
+    """How many rows of `text` are Claude Code's trust option, as its question draws it:
+    the option alone on its row, after a marker or a number."""
+    if TRUST_OPTION not in text:
+        return 0
+    return sum(1 for row in text.splitlines() if _bare(row) == TRUST_OPTION)
+
+
+def trust_shown(task: str) -> Callable[[str], bool]:
+    """The watch that ends `claude` once its trust option shows. A row of the task that
+    reads as the option is not counted, so a task echoed back never ends the run."""
+    in_task = _trust_rows(task)
+    return lambda text: _trust_rows(text) > in_task
+
+
+def _output_lines(text: str) -> tuple[str, ...]:
+    lines = [line.rstrip() for line in text.splitlines()]
+    while lines and not lines[-1]:
+        lines.pop()
+    return tuple(lines)
+
+
+def _start_cli(found: Found, *, task: str, claude: str, env: Mapping[str, str],
+               own_terminal: OwnTerminal | None) -> Started:
+    """`how="cli"` once the project is known (see the module's docs)."""
+    from moxi import proc
+
+    lines = [*steps(found), *cost_lines(found.data_repos)]
+    argv = [claude, "--cloud", task]
+    done = Started(ok=False, how=CLI, project=found.repo, data_repos=found.data_repos,
+                   lines=tuple(lines))
+    if own_terminal is not None:
+        try:
+            code = own_terminal(tuple(lines), argv, found.root)
+        except OSError as exc:
+            return replace(done, refused=f"cli: claude --cloud could not run: {exc}", code=1)
+        return replace(done, ok=code == 0, code=_exit_code(code))
+    child_env = dict(env)
+    if os.name != "nt" and not child_env.get("TERM"):
+        child_env["TERM"] = TERM
+    try:
+        ran = proc.run(argv, timeout_s=found.cloud.cli_wait_s, terminal=True,
+                       watch=trust_shown(task), env=child_env, cwd=found.root)
+    except OSError as exc:
+        return replace(done, refused=f"cli: claude --cloud could not run: {exc}", code=1)
+    output = _output_lines(ran.output)
+    first = SESSION_URL.search(ran.output)
+    session_url = first.group(0) if first else None
+    done = replace(done, output=output, session=session_url)
+    if ran.ended == proc.ENDED_WATCH:
+        return replace(done, refused=(
+            f"cli: Claude Code hasn't trusted {found.root} yet, and trusting a folder is "
+            f"your call: run claude in {found.root} once, answer its trust question, then "
+            f"start again"), code=1)
+    if ran.ended == proc.ENDED_DEADLINE:
+        wait_s = found.cloud.cli_wait_s
+        last = "\n".join(f"  {line}" for line in output[-LAST_LINES:]) or "  (none)"
+        text = (f"cli: claude --cloud did not finish in {wait_s} s (cloud's cli_wait_s; "
+                f"raise it with moxi config set cloud cli_wait_s N); it may be waiting on a "
+                f"question no one can answer here; its last lines:\n{last}")
+        if session_url:
+            text += f"\nthe session started: {session_url}"
+        return replace(done, refused=text, code=1)
+    if ran.code != 0:
+        return replace(done, code=_exit_code(ran.code))
+    if session_url is None:
+        lines.append(Line("cli", WARNING, "claude --cloud exited 0 and printed no session "
+                                          "link; check claude.ai/code"))
+    return replace(done, ok=True, lines=tuple(lines), code=0)
+
+
+def _exit_code(code: int) -> int:
+    """`claude`'s exit code as the CLI's: itself from 0 to 255, else 1."""
+    return code if 0 <= code <= 255 else 1
+
+
+__all__ = ["CLAUDE", "CODE_URL", "Found", "LAST_LINES", "NO_TASK", "REMOTE_FORMS",
+           "SESSION_URL", "TERM", "TRUST_OPTION", "check_loadout", "cost_lines",
+           "export_memory", "link", "start", "steps", "trust_shown"]

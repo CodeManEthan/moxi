@@ -231,6 +231,6 @@ def test_cli_refusal_exits_1(tmp_path, monkeypatch, capsys):
     assert captured.out == "" and captured.err.startswith("moxi cloud start: ")
 
 
-def test_cli_has_no_cli_flag_yet(capsys):
-    with pytest.raises(SystemExit):
-        cli.main(["start", "--cli"])
+def test_cli_takes_the_cli_flag(capsys):
+    assert cli.main(["start", "--cli"]) == 1
+    assert "--cli needs --task" in capsys.readouterr().err
