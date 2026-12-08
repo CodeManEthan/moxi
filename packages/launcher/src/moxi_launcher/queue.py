@@ -115,6 +115,9 @@ from . import catalog, queue_store, rotation, round_step, run_limit, store
 PULLED = "pulled"
 #: What one unfinished job holds: its folder's git repository, or only its folder.
 ONE_PER = ("repo", "folder")
+#: The settings key of `--notify-on`, and the one value it takes.
+NOTIFY_ON = "notify_on"
+NOTIFY_ON_VALUES = ("failed",)
 #: The typed rows a job may set, as the launch's rows.
 TYPED_ROWS = ("model", "effort", "add_dir", "max_budget_usd", "run_limit_s",
               "run_limit_calls")
@@ -132,6 +135,7 @@ COMMAND_TAKES_NO = {
 NOT_COPIED = ("after", "declaration", "again_of", "first_rank", "held_from",
               "no_entry_since", "waits_since",
               "base",
+              "check_owed",
               "pulled")
 #: Stored wait clocks that `queue show` and the queue page show as settings.
 SHOWN_TIME_SETTINGS = frozenset({"no_entry_since", "waits_since"})
@@ -180,6 +184,9 @@ class Asked:
     one_per: str | None = None
     chain: str | None = None
     notify: str | None = None
+    #: `failed` for `--notify-on failed`: the notify name is told of a failure or a
+    #: cut-off only, and a `done` end goes to the queue owner alone (while one is set).
+    notify_on: str | None = None
     preset: str | None = None
     run_limit_s: int | None = None
     run_limit_calls: int | None = None
@@ -318,6 +325,7 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
                                "give --notify NAME, set queue.notify_default with moxi "
                                "config set launcher queue.notify_default NAME, or set "
                                "comms policy.queue_owner")
+        _notify_on(settings, asked.notify_on)
         if asked.declaration is not None:
             _declaration_ok(asked.declaration, preset, here, env)
             settings["declaration"] = asked.declaration
@@ -389,6 +397,7 @@ def _add_command(conn, asked: Asked, base: queue_store.Job | None, here: str, *,
                            "give --notify NAME, set queue.notify_default with moxi "
                            "config set launcher queue.notify_default NAME, or set comms "
                            "policy.queue_owner")
+    _notify_on(settings, asked.notify_on)
     work = asked.work or (base.work if base and base.is_command else "command")
     _name_ok("work", work)
     if base is not None:
@@ -406,6 +415,17 @@ def _add_command(conn, asked: Asked, base: queue_store.Job | None, here: str, *,
     line = f"queued {job.job_id} (work {work}, command{urgent}); {ahead} ahead of it"
     return Said((line,), {"outcome": "queued", "job": job.as_json(), "ahead": ahead,
                           "warnings": []})
+
+
+def _notify_on(settings: dict[str, Any], value: str | None) -> None:
+    """Lay `--notify-on` over `settings` (an `--again` copy keeps the copied job's)."""
+    if value is None:
+        return
+    if value not in NOTIFY_ON_VALUES:
+        raise QueueRefused("bad-value", f"--notify-on is {value!r}",
+                           f"give {' or '.join(NOTIFY_ON_VALUES)}", row=NOTIFY_ON,
+                           exit_code=codes.USAGE)
+    settings[NOTIFY_ON] = value
 
 
 def _ahead(conn, job: queue_store.Job) -> int:

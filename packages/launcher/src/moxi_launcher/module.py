@@ -86,9 +86,10 @@ OPTIONAL = {
               "launched session went cold with work out, the queue's memory gate counts a "
               "running check's scopes up to the peak the check line expects of it, and a "
               "launch or queued job for a round's step (--round, --step, --stage) runs "
-              "in the step's folder on its tier's model. Without it the watch tells no "
-              "lead, the gate counts each check's scopes up to their own bounds, and "
-              "--round is refused.",
+              "in the step's folder on its tier's model, and a stage's check due after "
+              "its build job ends is queued. Without it the watch tells no lead, the "
+              "gate counts each check's scopes up to their own bounds, --round is "
+              "refused, and no check follows a build.",
     "machines": "Other machines: run, show, log and signins take --machine NAME, a launch "
                 "handed to the launcher on that recorded machine over ssh, and log "
                 "--all-machines lists every machine's launches together. Without it "

@@ -1,0 +1,215 @@
+"""The check that follows a stage's build: what the tick queues when a build job ends.
+
+A job whose round step (`round_step`, from `queue add --round/--stage/--step` or the
+pull) is a stage's `build` step and that ends `done` owes a reading: `settle` marks it
+(`queue_store.CHECK_OWED`), and the next tick reads it here, once. A job without a round
+step is never read as a build.
+
+The tick queues the stage's check only if no check of the stage's tip has run, is running
+or is arranged by anyone else. rounds answers the first part (its read API, interface 4,
+`check_due(round, stage)`): the check step ready, no run of any result at the tip, no
+ticket in the check line naming the stage, and no worker record on the step. The queue
+answers the last from its own jobs, read in the same transaction as the write: no job not
+ended is `--after` the build job, or carries the round step `{round, stage, step:
+"check"}`.
+
+What it queues is one command job, `moxi rounds check ROUND B<n> --if-due`, in the
+stage's worktree, with that round step, telling the round's lead with `notify_on =
+"failed"`, holding its folder alone, in a chain of its own. The ended job's chain ends
+and is told as it would be without this.
+
+Each reading writes one event on the ended job: `check-queued`, naming the job it added,
+or `check-not-queued`, naming the first reason none was. A build that ended `done` with a
+failed run already at its tip is told to the lead once per tip
+(`check-failed-at-tip`). Without rounds at interface 4 nothing is queued, and the event
+says so.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from . import queue, queue_store, round_step, store
+
+#: rounds' read API interface that offers `check_due`.
+ROUNDS_INTERFACE = 4
+#: The event kinds a reading writes.
+QUEUED = "check-queued"
+NOT_QUEUED = "check-not-queued"
+FAILED_AT_TIP = "check-failed-at-tip"
+#: The round steps read here.
+BUILD, CHECK = "build", "check"
+#: Who adds the check job.
+BY = "launcher"
+#: The reasons of the queue's own: no rounds, rounds raised, no folder, and the two
+#: jobs that arrange the check already.
+NO_ROUNDS = "no-rounds"
+ROUNDS_REFUSED = "rounds-refused"
+NO_WORKTREE = "no-worktree"
+JOB_AFTER = "job-after-build"
+JOB_CHECKS = "job-checks-stage"
+
+
+def rounds_api() -> Any | None:
+    """rounds' read API at `ROUNDS_INTERFACE`, or None: rounds not installed, or loading
+    without that interface."""
+    from moxi import modules
+
+    if not modules.available("rounds"):
+        return None
+    found = modules.load("rounds", interface=ROUNDS_INTERFACE)
+    return found.api if found.ok else None
+
+
+def build_step(settings: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """The job's round step when it is a stage's build step, else None."""
+    mark = settings.get(round_step.ROUND_STEP)
+    if not isinstance(mark, Mapping) or mark.get("step") != BUILD:
+        return None
+    if not mark.get("round") or not mark.get("stage"):
+        return None
+    return mark
+
+
+def follow(conn, job: queue_store.Job, api: Any, *, at: datetime) -> str | None:
+    """Read and write whether the stage's check follows the ended build `job`; the
+    tick's line for it, or None when another reading has already written it."""
+    mark = build_step(job.settings) or {}
+    round_name, stage = str(mark.get("round") or ""), str(mark.get("stage") or "")
+    due = _due(api, round_name, stage)
+
+    def decide(ended: queue_store.Job, open_jobs: list[queue_store.Job]):
+        return _decide(conn, ended, open_jobs, due, round_name, stage)
+
+    try:
+        written = queue_store.check_decision(conn, job.seq, decide, at=store.stamp(at))
+    except queue_store.IdInUse:
+        return (f"{job.job_id}: the check of {round_name} {stage} waits for its id: read "
+                "again at the next tick")
+    if written is None:
+        return None
+    _ended, added = written
+    if added is not None:
+        return f"{job.job_id}: queued {added.job_id}, the check of {round_name} {stage}"
+    return f"{job.job_id}: no check of {round_name} {stage} queued ({due_reason(due)})"
+
+
+def due_reason(due: Mapping[str, Any]) -> str:
+    return str(due.get("reason") or "")
+
+
+def _due(api: Any, round_name: str, stage: str) -> dict[str, Any]:
+    reader = getattr(api, "check_due", None) if api is not None else None
+    if reader is None:
+        return {"due": False, "reason": NO_ROUNDS,
+                "detail": f"rounds with its read API interface {ROUNDS_INTERFACE} is not "
+                          "installed"}
+    try:
+        found = dict(reader(round_name, stage))
+    except Exception as exc:  # noqa: BLE001 -- rounds' refusal, in its own words
+        reason, _fix = round_step._refusal_words(exc)
+        return {"due": False, "reason": ROUNDS_REFUSED, "detail": reason}
+    if found.get("due") is True and not found.get("reason"):
+        return found
+    return {**found, "due": False, "reason": str(found.get("reason") or ROUNDS_REFUSED)}
+
+
+def _decide(conn, ended: queue_store.Job, open_jobs: Sequence[queue_store.Job],
+            due: Mapping[str, Any], round_name: str, stage: str):
+    base = {"round": round_name, "stage": stage, "tip": due.get("tip")}
+    if not due.get("due"):
+        detail = {**base, "reason": due_reason(due), "detail": due.get("detail"),
+                  "run": due.get("run")}
+        notices = (_failed_at_tip(due, round_name, stage)
+                   if due.get("reason") == FAILED_AT_TIP else [])
+        return None, queue_store.NewEvent(NOT_QUEUED, detail), notices
+    arranged = _arranged(ended, open_jobs, round_name, stage)
+    if arranged is not None:
+        reason, words = arranged
+        return None, queue_store.NewEvent(NOT_QUEUED, {**base, "reason": reason,
+                                                        "detail": words}), []
+    cwd = str(due.get("cwd") or "")
+    if not cwd or not Path(cwd).is_dir():
+        return None, queue_store.NewEvent(NOT_QUEUED, {
+            **base, "reason": NO_WORKTREE,
+            "detail": f"the stage's worktree, {cwd or 'none'}, is gone"}), []
+    return _check_job(conn, round_name, stage, cwd, due.get("lead")), \
+        queue_store.NewEvent(QUEUED, base), []
+
+
+def _arranged(ended: queue_store.Job, open_jobs: Sequence[queue_store.Job],
+              round_name: str, stage: str) -> tuple[str, str] | None:
+    """The first job not ended that arranges the check already, as a reason and its
+    words: one `--after` the build job, or one carrying the stage's check step."""
+    for other in open_jobs:
+        if other.seq == ended.seq:
+            continue
+        for binding in other.settings.get("after") or ():
+            seq, dep = binding.get("seq"), str(binding.get("id") or "")
+            if seq == ended.seq or (seq is None and dep.lower() == ended.job_id.lower()):
+                return JOB_AFTER, f"{other.job_id} waits --after {ended.job_id}"
+    for other in open_jobs:
+        mark = other.settings.get(round_step.ROUND_STEP)
+        if isinstance(mark, Mapping) and mark.get("round") == round_name \
+                and mark.get("stage") == stage and mark.get("step") == CHECK:
+            return JOB_CHECKS, f"{other.job_id} carries the check step of {stage}"
+    return None
+
+
+def _check_job(conn, round_name: str, stage: str, cwd: str,
+               lead: str | None) -> queue_store.NewJob:
+    from .compose import moxi_command
+
+    argv = [moxi_command(), "rounds", "check", round_name, stage, "--if-due"]
+    stem = "-".join((round_name.rpartition("/")[2], stage, CHECK))
+    job_id = queue.pulled_id(conn, stem)
+    settings = {
+        "command": True, "argv": argv, "harness": ["command"], "target": "headless",
+        "one_per": queue.ONE_PER[1], "cwd": cwd, "caller_cwd": cwd, "after": [],
+        queue.NOTIFY_ON: "failed",
+        round_step.ROUND_STEP: {"round": round_name, "stage": stage, "step": CHECK,
+                                "role": None},
+    }
+    return queue_store.NewJob(job_id=job_id, by=BY, work="command", harness="command",
+                              chain=job_id, notify=lead or None, cwd=cwd,
+                              settings=settings)
+
+
+def _failed_at_tip(due: Mapping[str, Any], round_name: str,
+                   stage: str) -> list[queue_store.NewEvent]:
+    """The failed run at the tip, kept once per tip, and its notice to the lead."""
+    run = due.get("run") or {}
+    tip = str(due.get("tip") or "")
+    key = f"{FAILED_AT_TIP}:{round_name}:{stage}:{tip}"
+    text = (f"{round_name} {stage}: its build ended, but the check at its tip {tip[:12]} "
+            f"failed (exit {run.get('exit')}): {run.get('log') or 'no log kept'}")
+    lead = due.get("lead")
+    return [
+        queue_store.NewEvent(FAILED_AT_TIP, {"round": round_name, "stage": stage,
+                                             "tip": tip, "run": run}, once_key=key),
+        queue_store.NewEvent("notice", {"to": [lead] if lead else [], "text": text},
+                             once_key=f"notice:{key}"),
+    ]
+
+
+__all__ = [
+    "BUILD",
+    "BY",
+    "CHECK",
+    "FAILED_AT_TIP",
+    "JOB_AFTER",
+    "JOB_CHECKS",
+    "NOT_QUEUED",
+    "NO_ROUNDS",
+    "NO_WORKTREE",
+    "QUEUED",
+    "ROUNDS_INTERFACE",
+    "ROUNDS_REFUSED",
+    "build_step",
+    "due_reason",
+    "follow",
+    "rounds_api",
+]
