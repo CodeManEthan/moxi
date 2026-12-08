@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The catalogue lists cloud (`moxi-cloud`), which sets up a Claude Code cloud session
+  with your chosen Moxi modules and the project's data, marked `unreleased`. Its version
+  is 12.
 - New `moxi install <module> --units-only [--replace]`: writes an installed module's
   units alone, in a settle child under the core lock, skipping the catalogue gate and the
   index, with no home move, `SETUP`, `setup.json` write, skills, questions or listeners.

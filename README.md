@@ -19,6 +19,7 @@ repository holds all of them.
 | `packages/connector` | `moxi-connector` | An MCP server for the Claude apps: its sign-in, its address, and the tools other modules provide |
 | `packages/directories` | `moxi-directories` | Named directory kinds for every project, such as media: found for each session, named in its start context and backed up by a command you set |
 | `packages/fleet` | `moxi-fleet` | A fleet lead: a session over the other agents, given its role, its task paths and the Moxi modules installed, at every start |
+| `packages/cloud` | `moxi-cloud` | Set up a Claude Code cloud session with your chosen Moxi modules and the project's data |
 | `packages/launcher` | `moxi-launcher` | Launch Claude Code and Codex sessions from presets: in this terminal, headless or in a tmux slot |
 | `packages/loadout` | `moxi-loadout` | Your own skills, agents and settings, placed for Claude Code, Codex and OpenCode |
 | `packages/machines` | `moxi-machines` | A record of your machines: how to reach each over ssh, its system and what it is for, checked over ssh and shown to every session at its start |

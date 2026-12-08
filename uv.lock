@@ -10,6 +10,7 @@ resolution-markers = [
 members = [
     "moxi",
     "moxi-cache",
+    "moxi-cloud",
     "moxi-comms",
     "moxi-connector",
     "moxi-dev",
@@ -827,6 +828,48 @@ dev = [
     { name = "moxi-launcher", editable = "packages/launcher" },
     { name = "moxi-ui", extras = ["testing"], editable = "packages/ui" },
     { name = "playwright", specifier = ">=1.56,<2" },
+    { name = "pytest" },
+]
+
+[[package]]
+name = "moxi-cloud"
+version = "0.1.0"
+source = { editable = "packages/cloud" }
+dependencies = [
+    { name = "moxi" },
+    { name = "moxi-loadout" },
+]
+
+[package.optional-dependencies]
+memory = [
+    { name = "moxi-memory" },
+]
+projects = [
+    { name = "moxi-projects" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "moxi-dev" },
+    { name = "moxi-memory" },
+    { name = "moxi-projects" },
+    { name = "pytest" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "moxi", editable = "packages/moxi" },
+    { name = "moxi-loadout", editable = "packages/loadout" },
+    { name = "moxi-memory", marker = "extra == 'memory'", editable = "packages/memory" },
+    { name = "moxi-projects", marker = "extra == 'projects'", editable = "packages/projects" },
+]
+provides-extras = ["memory", "projects"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "moxi-dev", editable = "packages/moxi-dev" },
+    { name = "moxi-memory", editable = "packages/memory" },
+    { name = "moxi-projects", editable = "packages/projects" },
     { name = "pytest" },
 ]
 
