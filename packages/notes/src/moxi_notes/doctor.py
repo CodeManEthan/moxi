@@ -317,10 +317,10 @@ def _exports(places) -> Row:
             fixes.append("moxi notes export waiting")
         last = state["land"] or {}
         if last and not last.get("ok"):
-            waits.append(f"{row.name}: the last landing, at {last.get('at')}, ended: "
+            waits.append(f"{row.name}: the last landing, at {times.moment(last.get('at'))}, ended: "
                          f"{last.get('line')}")
             fixes.append(f"moxi notes export land {row.name}")
-        landed = (f", last landed {last.get('at')} ({last.get('line')})" if last
+        landed = (f", last landed {times.moment(last.get('at'))} ({last.get('line')})" if last
                   else ", never landed")
         fine.append(f"{row.name} to {export.remote_label(seen.remote)}, last pushed "
                     f"{times.moment(seen.made) if seen.made else 'never'}{landed}")

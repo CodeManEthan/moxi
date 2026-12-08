@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from moxi import times
 from moxi_notes import export, export_state, land, snapshot
 
 from export_kit import commit_notes, row, set_row, world
@@ -765,5 +766,6 @@ def test_the_doctors_fix_for_a_failed_landing_is_landing_by_hand(tmp_path):
                                      "line": "failed: origin can't be reached"})
     found = {r.name: r for r in doctor.rows()}["exports"]
     assert found.state == "warn", found.detail
-    assert "api: the last landing, at 2026-12-06T10:00:00Z, ended: failed" in found.detail
+    at = times.moment("2026-12-06T10:00:00Z")
+    assert f"api: the last landing, at {at}, ended: failed" in found.detail
     assert found.fix == "moxi notes export land api"

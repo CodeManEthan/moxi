@@ -320,7 +320,7 @@ def test_exports_shows_the_last_push_in_the_setting(tmp_path, monkeypatch, clock
     _, _, clone = world(tmp_path)
     export_state.update("api", made="2026-11-08T19:12:30Z")
     found = rows()["exports"]
-    assert found.state == "ok" and found.detail.endswith(f"last pushed {at}")
+    assert found.state == "ok" and found.detail.endswith(f"last pushed {at}, never landed")
     assert_no_raw_times(found.detail.replace(str(clone), ""), clock)
 
 

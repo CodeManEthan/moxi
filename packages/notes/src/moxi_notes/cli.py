@@ -527,7 +527,7 @@ def _export_waiting(args, out) -> int:
     for item in every:
         commit = (item.get("commit") or "")[:12]
         print(f"{item['row']}  {item['kind']}  {item['path']}  from {item.get('branch')} "
-              f"{commit}  {item.get('at')}", file=out)
+              f"{commit}  {times.moment(item.get('at'))}", file=out)
         if item["kind"] == "conflict":
             print(f"  beside {item['original']}: {item['todo']}", file=out)
         else:
