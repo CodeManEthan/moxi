@@ -266,13 +266,12 @@ def _mark(call) -> None:
             or harness not in _HARNESSES:
         return
     try:
+        from moxi import files
+
         path = _mark_path(harness, session, call.env)
         if path.is_file():
             return
-        path.parent.mkdir(parents=True, exist_ok=True)
-        line = json.dumps({"at": _clock(), "session_id": session}, separators=(",", ":"))
-        with open(path, "a", encoding="utf-8") as marks_fh:
-            marks_fh.write(line + "\n")
+        files.append_record(path, {"at": _clock(), "session_id": session})
     except Exception:  # noqa: BLE001 - the refusal stands without its mark
         import logging
 
