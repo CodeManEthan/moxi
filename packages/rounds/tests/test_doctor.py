@@ -7,11 +7,12 @@ import json
 import os
 import sqlite3
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from moxi_dev.testing import console_script, toml_string
-from moxi import cli, config, modules
+from moxi import cli, config, modules, units
 from moxi.doctor import Row
 
 from test_check_slots import POSIX, a_tag, hold, never, record, started  # noqa: F401 -- fixture
@@ -84,7 +85,14 @@ def spoil(path):
 
 # -- the announcement ----------------------------------------------------------------------
 
-def test_the_announcement_names_the_doctor_and_the_core_runs_it(rounds, capsys):
+def test_the_announcement_names_the_doctor_and_the_core_runs_it(rounds, capsys, monkeypatch):
+    # The fence's MOXI_ROUNDS_HOME is a locator, which fails the timer row wherever the
+    # system has a supervisor (Task Scheduler, launchd). This row is not about units, so
+    # each unit is skipped as on Linux with no systemd user manager.
+    planned = units.plan
+    monkeypatch.setattr(units, "plan", lambda module, **kw: [
+        replace(change, action="skip", cause="nobackend", reason=units.NO_SUPERVISOR)
+        for change in planned(module, **kw)])
     found = modules.load("rounds")
     assert found.state == modules.PRESENT, found.reason
     assert found.doctor == "moxi_rounds.doctor:rows"

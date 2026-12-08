@@ -177,7 +177,7 @@ def test_a_clean_trial_meets_gate_5_for_the_build_and_the_review_with_no_merge(
 
     # Gate 3 is met at the unmerged tip by the check that ran there before main moved.
     assert (joined.tip, joined.main) == (tree.rev(), main_head)
-    assert tree.git("rev-list", "--merges", f"{main_head}..{tree.rev()}") == ""
+    assert tree.git("rev-list", "--merges", f"{main_head}..{tree.rev()}", "--") == ""
     assert len([one for one in log.read(log.round_log(round_dir))
                 if one["type"] == checking.RAN]) == 1
     read = read_drift(round_dir, run=False)
