@@ -112,6 +112,7 @@ from ..mcp import additions as mcp_additions
 from ..paths import claim_socket, log_dir, runtime_root
 from ..scoping import GLOBAL, NAME_RE, project_key, qualify
 from . import headless as headless_mod
+from .cmdline import batch_refusal
 from .word import BOUND, FAILED, await_word, exit_of, teller
 
 #: The old wrapper stamp, scrubbed from a child's environment so a nested session
@@ -850,9 +851,21 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
             return moxi_exit.ERROR
         binary = str(host)
     else:
-        binary = shutil.which(args.claude)
+        from moxi import paths as moxi_paths
+
+        binary = moxi_paths.which(args.claude, env)
         if binary is None:
             print(f"{prog}: no {args.claude!r} on PATH", file=sys.stderr)
+            return 2
+        # The user's words: the passthrough, then the label `-n` carries, last.
+        label = 1 if session.name else 0
+        first = len(cmd) - 2 * label - len(passthrough)
+        words = list(enumerate(passthrough, start=first))
+        if label:
+            words.append((len(cmd) - 1, cmd[-1]))
+        refusal = batch_refusal(binary, words)
+        if refusal is not None:
+            print(f"{prog}: {refusal}", file=sys.stderr)
             return 2
     sys.stdout.flush()
     sys.stderr.flush()

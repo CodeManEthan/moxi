@@ -786,6 +786,8 @@ def cmd_doctor(args, ctx: Context) -> int:
     """What this box's comms is and where it lives. Read-only."""
     import shutil
 
+    from moxi import paths as moxi_paths
+
     from . import record as gw, secrets
     from .paths import LAYOUT, daemon_socket
 
@@ -829,7 +831,7 @@ def cmd_doctor(args, ctx: Context) -> int:
     # Other programs, found on PATH the way their users find them. comms' own entry
     # points are never looked up there (`moxi.paths.script` names them).
     for name in DOCTOR_BINARIES:
-        path = shutil.which(name, path=ctx.env.get("PATH", os.environ.get("PATH")))
+        path = moxi_paths.which(name, {**os.environ, **ctx.env})
         row(name, f"{path}, {_binary_version(path)}" if path else "not on PATH")
 
     socket_path = ctx.socket_path or daemon_socket()

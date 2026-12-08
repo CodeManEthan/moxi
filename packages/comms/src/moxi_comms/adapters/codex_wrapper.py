@@ -126,6 +126,7 @@ from ..paths import claim_socket, codex_threads_dir, log_dir
 from ..scoping import GLOBAL, NAME_RE, qualify
 from . import codex_roster
 from . import headless as headless_mod
+from .cmdline import batch_refusal
 from .harness import plan_comms, plan_head
 from .session import stamp_tools, tools_endpoint, tools_off
 from .word import BOUND, FAILED, await_word, exit_of, teller, word_for
@@ -669,6 +670,9 @@ def _cannot_start(host, launch: Launch) -> Refused | None:
     if not moxi_turns.codex_host_available():
         return Refused("turns' Codex host can't start: moxi-turns needs its codex extra",
                        moxi_exit.ERROR)
+    refusal = batch_refusal(str(host), enumerate(launch.host_argv(host)[1:], start=1))
+    if refusal is not None:
+        return Refused(refusal)
     if launch.window:
         from .terminal import in_terminal_foreground, terminal_fd
 

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- On Windows a Claude launch whose program is a `.cmd` or `.bat` (npm's `claude.cmd`) is
+  refused before anything starts, exit 2, when one of your pass-through arguments or the
+  `--native-name` holds a character `cmd.exe` reads differently from how it is written
+  (`"`, `%`, `!`, `^`, `&`, `|`, `<`, `>`, a carriage return or a newline); the line names
+  the argument's position and the character. An `.exe` takes any argument. The wrapper,
+  the doctor's program rows and the ring find programs through the core's `which`, which
+  honours `PATHEXT`.
 - On Windows the daemon's start-up warning about custody left open says the last daemon
   was ended by its supervisor or crashed, since Windows gives it no clean stop, instead
   of guessing. A Codex session that ends on its harness's side now stops its wrapper
