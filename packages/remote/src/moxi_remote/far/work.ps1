@@ -284,8 +284,35 @@ function Remote-Sweep([string]$WorkRaw, [string]$AgeText, [string]$DryText,
   }
 }
 
+# The near side ships each tree name part that is not ASCII under an ASCII stand-in, since
+# Windows' own tar skips or garbles a name outside the ANSI code page. $NamesText holds
+# stand-in path and real part pairs, joined by NUL, parents first: renaming from the last
+# pair back keeps each stand-in path valid until its own turn.
+function Remote-Rename([string]$Tree, [string]$NamesText) {
+  $Pairs = $NamesText.Split([char]0)
+  for ($Index = $Pairs.Length - 2; $Index -ge 0; $Index -= 2) {
+    $StandIn = $Pairs[$Index]; $Real = $Pairs[$Index + 1]
+    $At = $StandIn.LastIndexOf('/')
+    $Parent = $Tree
+    if ($At -ge 0) {
+      $Parent = [IO.Path]::Combine($Tree, $StandIn.Substring(0, $At).Replace('/', '\'))
+    }
+    try {
+      $From = Remote-Long ([IO.Path]::Combine($Tree, $StandIn.Replace('/', '\')))
+      $To = Remote-Long ([IO.Path]::Combine($Parent, $Real))
+      if ([IO.Directory]::Exists($From)) {
+        [IO.Directory]::Move($From, $To)
+      } else {
+        [IO.File]::Move($From, $To)
+      }
+    } catch {
+      Remote-Fail "the shipped name $Real could not be given: $($_.Exception.Message)"
+    }
+  }
+}
+
 function Remote-Prepare([string]$WorkRaw, [string]$Job, [string]$FromName,
-    [string]$AgeHours, [string]$TarBytes, [string]$SilenceText) {
+    [string]$AgeHours, [string]$TarBytes, [string]$SilenceText, [string]$NamesText = '') {
   $Work = Remote-Guard $WorkRaw $true
   Remote-Sweep $Work $AgeHours '0' '0'
   do {
@@ -328,6 +355,7 @@ function Remote-Prepare([string]$WorkRaw, [string]$Job, [string]$FromName,
       & $TarExe -xf $TarPath -C $Tree
       if ($LASTEXITCODE -ne 0) { Remote-Fail 'tar could not extract the shipped tree' }
       [IO.File]::Delete($TarPath)
+      if ($NamesText) { Remote-Rename $Tree $NamesText }
     }
     $Done = $true
     [Console]::Out.WriteLine($RunDir)

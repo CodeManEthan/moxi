@@ -308,22 +308,34 @@ def test_values_arrive_byte_for_byte_under_each_login_shell(tmp_path, login):
     assert found["env"] == {f"ANSWER_{index}": value for index, value in enumerate(env_values)}
 
 
+TREE_NAMES = ["dir with spaces/blob ☃.bin", "dir ☃/sub é/deep €.bin",
+              "dir ☃/flat.bin", "plain.bin"]
+
+
 @pytest.mark.parametrize("login", LOGIN_SHELLS, ids=shell_id)
 def test_tree_bytes_arrive_with_the_same_sha256_under_each_login_shell(tmp_path, login):
     work = tmp_path / "moxi-work"
-    body = os.urandom(300_000) + b"\r\n\0\n"
+    bodies = {name: os.urandom(100_000) + b"\r\n\0\n" for name in TREE_NAMES}
+    # Packed as the near side packs a tree for this system.
+    sent, renames = far.tree_names(SYSTEM, TREE_NAMES)
     data = io.BytesIO()
     with tarfile.TarFile(fileobj=data, mode="w") as archive:
-        info = tarfile.TarInfo("dir with spaces/blob ☃.bin")
-        info.size = len(body)
-        archive.addfile(info, io.BytesIO(body))
+        for name, body in bodies.items():
+            info = tarfile.TarInfo(sent[name])
+            info.size = len(body)
+            archive.addfile(info, io.BytesIO(body))
+    names = {"names": renames} if renames else {}
     done = invoke("prepare", tail=data.getvalue(), login=login, work_dir=str(work),
                   job="sha", from_name="near; $x `y`", age_hours=24,
-                  tar_bytes=len(data.getvalue()))
+                  tar_bytes=len(data.getvalue()), **names)
     assert done.returncode == 0, said(done) + ("" if POSIX else tar_probe(tmp_path))
     run_dir = Path(done.stdout.decode().strip().splitlines()[-1])
-    blob = run_dir / "tree" / "dir with spaces" / "blob ☃.bin"
-    assert hashlib.sha256(blob.read_bytes()).hexdigest() == hashlib.sha256(body).hexdigest()
+    tree = run_dir / "tree"
+    found = sorted(path.relative_to(tree).as_posix() for path in tree.rglob("*")
+                   if path.is_file())
+    assert found == sorted(TREE_NAMES)
+    for name, body in bodies.items():
+        assert hashlib.sha256((tree / name).read_bytes()).digest() == hashlib.sha256(body).digest()
     assert not (run_dir / "tree.tar").exists()
     assert "#< CLIXML" not in said(done)
     invoke("remove", work_dir=str(work), run_dir=str(run_dir))

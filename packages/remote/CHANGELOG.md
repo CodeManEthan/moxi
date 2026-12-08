@@ -23,3 +23,7 @@
   `PATH`: Git's GNU tar, first under its `sh`, read the drive letter as a remote host.
 - Retry the removal of a Windows run's directory at the run's end for up to 15 s, so a
   process the run's job is still ending no longer leaves the directory behind.
+- Ship each tree path part that is not ASCII to a Windows host under an ASCII stand-in
+  name, and give it its real name once the far `tar.exe` is done. The `tar.exe` in
+  Windows build 26100 skips a file whose name falls outside the host's ANSI code page.
+  Linux and macOS hosts get the same tree as before.

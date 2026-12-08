@@ -64,6 +64,7 @@ class Tree:
     cwd: str
     archive_fh: BinaryIO
     size: int
+    names: str = ""
 
 
 def _archive_fh() -> BinaryIO:
@@ -101,7 +102,7 @@ def _git(args: list[str], *, cwd: Path) -> bytes:
     return done.stdout
 
 
-def _tree(request: Request) -> Tree:
+def _tree(request: Request, os_name: str) -> Tree:
     if request.no_tree:
         return Tree(None, ".", _archive_fh(), 0)
     start = Path(request.from_dir or request.cwd).expanduser().resolve()
@@ -119,20 +120,24 @@ def _tree(request: Request) -> Tree:
     pathspec = "." if prefix == Path(".") else prefix.as_posix()
     names = _git(["ls-files", "-z", "--cached", "--others", "--exclude-standard",
                   "--full-name", "--", pathspec], cwd=root).split(b"\0")
-    names = [name for name in names if name]
+    shipped: dict[str, Path] = {}
+    for raw in names:
+        if not raw:
+            continue
+        rel_root = Path(os.fsdecode(raw))
+        try:
+            rel_source = rel_root.relative_to(prefix)
+        except ValueError:
+            continue
+        # A tracked file deleted in the working tree is not shipped.
+        if os.path.lexists(root / rel_root):
+            shipped[rel_source.as_posix()] = rel_root
+    sent, renames = far.tree_names(os_name, shipped)
     archive_fh = _archive_fh()
     try:
         with tarfile.TarFile(fileobj=archive_fh, mode="w", dereference=False) as archive:
-            for raw in names:
-                rel_root = Path(os.fsdecode(raw))
-                try:
-                    rel_source = rel_root.relative_to(prefix)
-                except ValueError:
-                    continue
-                # A tracked file deleted in the working tree is not shipped.
-                if not os.path.lexists(root / rel_root):
-                    continue
-                archive.add(root / rel_root, arcname=rel_source.as_posix(), recursive=False)
+            for arcname, rel_root in shipped.items():
+                archive.add(root / rel_root, arcname=sent[arcname], recursive=False)
     except OSError as exc:
         archive_fh.close()
         raise RemoteError(f"the worktree changed while it was packed ({exc})",
@@ -144,7 +149,7 @@ def _tree(request: Request) -> Tree:
         far_cwd = "."
     size = archive_fh.tell()
     archive_fh.seek(0)
-    return Tree(source, far_cwd or ".", archive_fh, size)
+    return Tree(source, far_cwd or ".", archive_fh, size, renames)
 
 
 def _job(request: Request, tree: Tree) -> str:
@@ -166,9 +171,10 @@ def _unreached(machine, stderr: bytes, error: OSError | None = None) -> RemoteEr
 
 def _prepare(machine, machine_settings: settings.MachineSettings, request: Request,
              tree: Tree) -> str:
+    names = {"names": tree.names} if tree.names else {}
     payload = far.script(machine.os, "prepare", work_dir=machine_settings.work_dir,
                          job=_job(request, tree), from_name=socket.gethostname(),
-                         age_hours=machine_settings.age_hours, tar_bytes=tree.size)
+                         age_hours=machine_settings.age_hours, tar_bytes=tree.size, **names)
     try:
         child = subprocess.Popen(_argv(machine), stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -414,7 +420,7 @@ def _run(request: Request) -> int:
     except config.ConfigError as exc:
         raise RemoteError(f"{exc.file or 'remote config'}: {exc.problem}", exc.fix,
                           exit_code=125) from None
-    tree = _tree(request)
+    tree = _tree(request, machine.os)
     try:
         run_dir = _prepare(machine, machine_settings, request, tree)
     finally:
