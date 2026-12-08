@@ -1003,7 +1003,8 @@ def lock_fields(taken: check_line.Taken) -> dict:
     (`estimate_mib`) when its need was its own by its pick, and for a run started beside
     others the `available_mib` and `need_mib` read when it took it and how many places
     were held then (`places_held`), with the room it kept for the running checks to grow
-    (`reserved_mib`) when it reserved it."""
+    (`reserved_mib`) when it reserved it; beside either, the `measure` the peaks they
+    come from are in (`check_line.system_measure`)."""
     found: dict = {"check_lock": taken.k}
     if taken.workers is not None:
         found["workers"] = taken.workers
@@ -1015,6 +1016,8 @@ def lock_fields(taken: check_line.Taken) -> dict:
                      places_held=len(taken.decision.held))
         if taken.decision.reserved_mib is not None:
             found["reserved_mib"] = taken.decision.reserved_mib
+    if "estimate_mib" in found or "reserved_mib" in found:
+        found["measure"] = check_line.system_measure()
     return found
 
 

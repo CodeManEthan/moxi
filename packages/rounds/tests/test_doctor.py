@@ -398,6 +398,10 @@ def test_the_doctors_memory_words_name_the_room_kept_while_reserving(
 
     assert detail.endswith("; the first in line waits for memory: 3.0G available, 2.0G "
                            "kept for the running checks to grow, 2.0G needed")
+    how = ("PSS, each page counted once (check.peaks.pss.json)"
+           if check_line.system_measure() == "pss"
+           else "RSS, a shared page counted once per process (check.peaks.json)")
+    assert f"; expected peaks are read in {how}; " in detail
 
 
 def test_the_doctors_memory_words_name_the_first_in_lines_own_need(
@@ -406,9 +410,9 @@ def test_the_doctors_memory_words_name_the_first_in_lines_own_need(
                  "reserve_mib = 1024\ngrowth_mib = 512\npeak_runs = 3\npeak_min_runs = 2\n")
     path = checking.lock_file()
     for peak in (2048, 3072):
-        check_line.remember_peak(path, "proj-a", "check", peak, peak_runs=3)
+        check_line.remember_peak(path, "proj-a", "check", peak, peak_runs=3, measure=check_line.system_measure())
         check_line.remember_parts(path, "proj-a", "check", {"": 512, "a": peak - 1024},
-                                  peak_runs=3)
+                                  peak_runs=3, measure=check_line.system_measure())
     held = hold(holder, 1, memory_mib=1024)
     wait_in_line("proj-a/w", "B1", memory_mib=1024, pick=["a"], pick_folder="{name}")
     monkeypatch.setattr(check_line, "available_mib", lambda: 3072)

@@ -51,7 +51,8 @@ def test_tree_mib_sums_a_run_and_its_descendants(fenced):
         first = proc.identity(parent.pid)
         assert first is not None and proc.identity(grandchild) is not None
 
-        assert check_line.tree_mib(first) >= 128
+        reading = check_line.tree_mib(first)
+        assert reading.mib >= 128 and reading.measure == check_line.system_measure()
     finally:
         parent.stdin.close()
         parent.wait(timeout=PROC_WAIT_S)
@@ -100,7 +101,8 @@ def test_sampling_writes_use_and_peak_and_remembers_the_peak(fenced, tmp_path,
     assert code == 0
     record = json.loads(out.read_text(encoding="utf-8"))
     assert record["use_mib"] >= 64 and record["peak_mib"] >= record["use_mib"]
-    peaks = json.loads(check_line.peaks_file(lock()).read_text(encoding="utf-8"))
+    assert record["measure"] == check_line.system_measure()
+    peaks = json.loads(check_line.peaks_file(lock(), check_line.system_measure()).read_text(encoding="utf-8"))
     [peak] = peaks["proj-a"]["check"]
     assert peak >= record["peak_mib"]
 
@@ -169,40 +171,40 @@ def test_a_run_too_short_to_sample_remembers_no_peak(fenced, tmp_path):
         checking.run_held(taken, [PY, "-c", "pass"], cwd=tmp_path,
                           output=tmp_path / "check.log", timeout_s=60)
 
-    assert not check_line.peaks_file(lock()).exists()
+    assert not check_line.peaks_file(lock(), check_line.system_measure()).exists()
 
 
 def test_the_peaks_file_keeps_the_last_twenty_and_starts_afresh_when_unreadable(fenced):
     path = lock()
     for peak in range(1, 26):
-        check_line.remember_peak(path, "proj-a", "check", peak)
-    check_line.remember_peak(path, None, "ci.local", 7)
+        check_line.remember_peak(path, "proj-a", "check", peak, measure=check_line.system_measure())
+    check_line.remember_peak(path, None, "ci.local", 7, measure=check_line.system_measure())
 
-    found = json.loads(check_line.peaks_file(path).read_text(encoding="utf-8"))
+    found = json.loads(check_line.peaks_file(path, check_line.system_measure()).read_text(encoding="utf-8"))
     assert found == {"proj-a": {"check": list(range(6, 26))}, "": {"ci.local": [7]}}
 
     for broken in ("{not json", json.dumps({"proj-a": {"check": ["x"]}}), "[]"):
-        check_line.peaks_file(path).write_text(broken, encoding="utf-8")
-        check_line.remember_peak(path, "proj-a", "check", 9)
-        assert json.loads(check_line.peaks_file(path).read_text(encoding="utf-8")) == {
+        check_line.peaks_file(path, check_line.system_measure()).write_text(broken, encoding="utf-8")
+        check_line.remember_peak(path, "proj-a", "check", 9, measure=check_line.system_measure())
+        assert json.loads(check_line.peaks_file(path, check_line.system_measure()).read_text(encoding="utf-8")) == {
             "proj-a": {"check": [9]}}
 
 
 def test_expected_mib_needs_five_runs_then_gives_the_highest_of_the_last_twenty(fenced):
     path = lock()
-    assert check_line.expected_mib(path, "proj-a", "check") is None
+    assert check_line.expected_mib(path, "proj-a", "check", measure=check_line.system_measure()) is None
     for peak in (100, 900, 300, 200):
-        check_line.remember_peak(path, "proj-a", "check", peak)
-    assert check_line.expected_mib(path, "proj-a", "check") is None
+        check_line.remember_peak(path, "proj-a", "check", peak, measure=check_line.system_measure())
+    assert check_line.expected_mib(path, "proj-a", "check", measure=check_line.system_measure()) is None
 
-    check_line.remember_peak(path, "proj-a", "check", 400)
-    assert check_line.expected_mib(path, "proj-a", "check") == 900
-    assert check_line.expected_mib(path, "proj-a", "ci.local") is None
-    assert check_line.expected_mib(path, "proj-b", "check") is None
+    check_line.remember_peak(path, "proj-a", "check", 400, measure=check_line.system_measure())
+    assert check_line.expected_mib(path, "proj-a", "check", measure=check_line.system_measure()) == 900
+    assert check_line.expected_mib(path, "proj-a", "ci.local", measure=check_line.system_measure()) is None
+    assert check_line.expected_mib(path, "proj-b", "check", measure=check_line.system_measure()) is None
 
     for _ in range(19):
-        check_line.remember_peak(path, "proj-a", "check", 500)
-    assert check_line.expected_mib(path, "proj-a", "check") == 500
+        check_line.remember_peak(path, "proj-a", "check", 500, measure=check_line.system_measure())
+    assert check_line.expected_mib(path, "proj-a", "check", measure=check_line.system_measure()) == 500
 
 
 def test_hold_writes_expect_mib_when_known(fenced):
@@ -210,7 +212,7 @@ def test_hold_writes_expect_mib_when_known(fenced):
     with check_line.slot(path, fields(), wait=False):
         assert "expect_mib" not in check_line.holder(path)
     for peak in (100, 800, 300, 200, 400):
-        check_line.remember_peak(path, "proj-a", "check", peak)
+        check_line.remember_peak(path, "proj-a", "check", peak, measure=check_line.system_measure())
 
     with check_line.slot(path, fields(), wait=False):
         assert check_line.holder(path)["expect_mib"] == 800
@@ -225,16 +227,16 @@ def test_the_peaks_keep_and_read_peak_runs_and_peak_min_runs_set_in_the_file(
     figures = {"peak_runs": limits().peak_runs, "peak_min_runs": limits().peak_min_runs}
     path = lock()
 
-    check_line.remember_peak(path, "proj-a", "check", 100, peak_runs=figures["peak_runs"])
-    assert check_line.expected_mib(path, "proj-a", "check", **figures) is None
+    check_line.remember_peak(path, "proj-a", "check", 100, peak_runs=figures["peak_runs"], measure=check_line.system_measure())
+    assert check_line.expected_mib(path, "proj-a", "check", **figures, measure=check_line.system_measure()) is None
     for peak in (900, 300, 200):
         check_line.remember_peak(path, "proj-a", "check", peak,
-                                 peak_runs=figures["peak_runs"])
-    assert json.loads(check_line.peaks_file(path).read_text(encoding="utf-8")) == {
+                                 peak_runs=figures["peak_runs"], measure=check_line.system_measure())
+    assert json.loads(check_line.peaks_file(path, check_line.system_measure()).read_text(encoding="utf-8")) == {
         "proj-a": {"check": [900, 300, 200]}}
-    assert check_line.expected_mib(path, "proj-a", "check", **figures) == 900
-    check_line.remember_peak(path, "proj-a", "check", 400, peak_runs=figures["peak_runs"])
-    assert check_line.expected_mib(path, "proj-a", "check", **figures) == 400
+    assert check_line.expected_mib(path, "proj-a", "check", **figures, measure=check_line.system_measure()) == 900
+    check_line.remember_peak(path, "proj-a", "check", 400, peak_runs=figures["peak_runs"], measure=check_line.system_measure())
+    assert check_line.expected_mib(path, "proj-a", "check", **figures, measure=check_line.system_measure()) == 400
 
     with check_line.slot(path, fields(), limits=limits, wait=False):
         assert check_line.holder(path)["expect_mib"] == 400
@@ -248,7 +250,7 @@ def test_the_peaks_keep_and_read_peak_runs_and_peak_min_runs_set_in_the_file(
             taken, [PY, "-c", SAMPLED, str(check_line.holder_file(taken.path)), str(out)],
             cwd=tmp_path, output=tmp_path / "check.log", timeout_s=60)
     assert code == 0
-    runs = json.loads(check_line.peaks_file(path).read_text(encoding="utf-8"))["proj-a"]
+    runs = json.loads(check_line.peaks_file(path, check_line.system_measure()).read_text(encoding="utf-8"))["proj-a"]
     assert runs["check"][:2] == [200, 400] and len(runs["check"]) == 3
     assert runs["check"][2] >= json.loads(out.read_text(encoding="utf-8"))["peak_mib"]
 

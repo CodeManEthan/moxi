@@ -434,7 +434,9 @@ def test_on_tcp_a_dead_childs_port_is_never_dialled(shell_dirs):
         assert first.info.transport == "tcp"
         first.child.popen.kill()
         await until(lambda: starter.state == "idle", what="the exit")
-        squatter = socket.create_server(("127.0.0.1", first.info.port))
+        # On Windows the server may be the interpreter under a venv's launcher, which
+        # ends, and lets its port go, a moment after the launcher.
+        squatter = await _bound(first.info.port)
         squatter.settimeout(0.2)
         try:
             with pytest.raises(ServerGone):
@@ -810,6 +812,24 @@ def _server_pid(popen: subprocess.Popen) -> int:
 
     below = psutil.Process(popen.pid).children()
     return below[0].pid if len(below) == 1 else popen.pid
+
+
+async def _bound(port: int) -> socket.socket:
+    """A listener on loopback `port`, once the process that held the port has let it go,
+    bounded at `PROC_WAIT_S`."""
+    held = None
+
+    def bind() -> bool:
+        nonlocal held
+        try:
+            held = socket.create_server(("127.0.0.1", port))
+        except OSError:
+            return False
+        return True
+
+    await until(bind, what=f"port {port} to be let go")
+    assert held is not None
+    return held
 
 
 def _gone(pid: int) -> bool:

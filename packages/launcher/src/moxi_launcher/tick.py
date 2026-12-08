@@ -22,6 +22,10 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    teller try again the queue's sends it still holds, and tells the notices not yet
    told; this runs at every tick, the switch on or off, so a send held over the
    switch-off is tried on;
+   then pulls round work (`moxi_launcher.round_pull`): with rounds there, a job for each
+   step it gives to the queue and not yet queued, each unlaunched one whose step left
+   that list removed, and a refused pull written and told once per step and code; its
+   notices are told in this tick;
 4. stops here while the switch is off;
 5. picks. First the displacement pass: each job below, walked as if no base job held a
    lane or a place, that would take an entry a launching or running base job fills, or
@@ -40,7 +44,9 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    `harness-not-in-rotation <h>`; an entry out of rotation, refused by its checks, or not
    accepting the job's work is not walked; one whose harness can't carry a row the job
    sets, or whose wall-clock bound would cut the job's run limit short (each side the
-   job's own, else the entry's), is passed over (`row-refused <entry>: <row>`); then
+   job's own, else the entry's), is passed over (`row-refused <entry>: <row>`), as is
+   one whose harness a round step's tier names no model for (`no-tier-model <entry>`;
+   the tier read from rounds at each tick, kept on the job when it changed); then
    `full <entry>` or `no-room <entry>: <why>`. The job goes to the first entry with a
    place and room. Where that entry has a fork-base table for the job's work
    (`forkbase.Bases.decide`; the pick first reads the builds whose base jobs ended), the
@@ -196,8 +202,8 @@ from moxi import modules
 from moxi import store as core_store
 from moxi.config import ConfigError
 
-from . import (catalog, jobcap, live, presets, queue, queue_store, room, rotation, store,
-               targets, usage_client, waiter)
+from . import (catalog, jobcap, live, presets, queue, queue_store, room, rotation,
+               round_pull, round_step, store, targets, usage_client, waiter)
 from .tick_stamp import STAMP_NAME, read_stamp, stamp_path, state_dir
 
 #: The warning an entry gets whose own preset's run limit its wall-clock bound would cut
@@ -382,10 +388,10 @@ def _get(found: Mapping[str, Any], key: str, default: Any = None) -> Any:
 
 def tick(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
          teller: Any = ..., launch: Callable[..., Any] | None = None,
-         at: datetime | None = None) -> Ticked:
+         at: datetime | None = None, rounds_api: Any = ...) -> Ticked:
     """Run one tick. `room_api` is usage's room interface, `teller` comms' teller (None:
-    none), `launch` the launcher's `api.launch`; each found as installed when
-    left out."""
+    none), `launch` the launcher's `api.launch`, `rounds_api` rounds' read API at
+    interface 2 (None: none); each found as installed when left out."""
     try:
         with files.lock(lock_path(env), timeout_s=0):
             done = None
@@ -393,7 +399,7 @@ def tick(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
                 conn = store.connect(env=env)
                 try:
                     done = _Tick(conn, env=env, room_api=room_api, teller=teller,
-                                 launch=launch, at=at).run()
+                                 launch=launch, at=at, rounds_api=rounds_api).run()
                 finally:
                     conn.close()
             finally:
@@ -419,8 +425,12 @@ def write_stamp(done: Ticked | None, *, env: Mapping[str, str] | None = None) ->
 
 
 class _Tick:
-    def __init__(self, conn, *, env, room_api, teller, launch, at) -> None:
+    def __init__(self, conn, *, env, room_api, teller, launch, at,
+                 rounds_api: Any = None) -> None:
         self.conn, self.env = conn, env
+        self.rounds_api = round_step.rounds_api() if rounds_api is ... else rounds_api
+        #: Each round step's tier as rounds gives it this tick, by its mark.
+        self.tiers: dict[tuple, dict[str, Any] | None] = {}
         self.room_api = room_api
         self.usage_api = usage_client.api() if room_api is ... else room_api
         self.teller = _teller(teller)
@@ -463,6 +473,7 @@ class _Tick:
         if gone.get("queue_jobs"):
             self.lines.append(f"swept {gone['queue_jobs']} ended job(s)")
             sweep_handoffs(self.conn, env=self.env)
+        self.lines += round_pull.pull(self.conn, self.rounds_api, env=self.env)
         if not enabled:
             self.data["told"] = tell_notices(self.conn, self.teller)
             self.lines.append("the queue is off (queue.enabled): nothing launched")
@@ -680,6 +691,7 @@ class _Tick:
                     if started.place:
                         held_places[started.place] = started.job_id
                 continue
+            job = self._fresh_tier(job)
             reasons, item = self._walk(job, running)
             if item is None:
                 job = self._waits(job, reasons)
@@ -1048,6 +1060,9 @@ class _Tick:
                 if refused_row:
                     reasons.append(f"row-refused {item.name}: {refused_row}")
                     continue
+                if tier_refused(job, item):
+                    reasons.append(f"{round_step.NO_TIER_MODEL} {item.name}")
+                    continue
                 if running.get(item.name, 0) >= item.max_running:
                     reasons.append(f"full {item.name}")
                     continue
@@ -1060,6 +1075,29 @@ class _Tick:
                     continue
                 return reasons, item
         return reasons, None
+
+    def _fresh_tier(self, job: queue_store.Job) -> queue_store.Job:
+        """A round step job with its tier and models as rounds gives them now, kept on
+        it when they changed since add; as it is when rounds can't say (not installed,
+        or the step refused: the pull removes a pulled job whose step left the queue)."""
+        mark = job.settings.get(round_step.ROUND_STEP)
+        if not isinstance(mark, Mapping) or self.rounds_api is None:
+            return job
+        key = (mark.get("round"), mark.get("stage"), mark.get("step"))
+        if key not in self.tiers:
+            try:
+                found = round_step.from_json(self.rounds_api.step_launch(
+                    key[0], key[2], key[1]))
+                self.tiers[key] = round_step.tier_of(found)
+            except Exception:  # noqa: BLE001 -- unread: the kept tier stands
+                self.tiers[key] = None
+        tier = self.tiers[key]
+        if tier is None or tier == job.settings.get(round_step.ROUND_TIER):
+            return job
+        changed = queue_store.update(self.conn, job.seq, expect=queue_store.PICKABLE,
+                                     settings={**job.settings,
+                                               round_step.ROUND_TIER: tier})
+        return changed or job
 
     def _room(self, item: rotation.Entry) -> room.Answer:
         if item.name not in self.answers:
@@ -1473,7 +1511,9 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     typed `warn_at` 1x and `stop_at` 1.5x over any preset, told the slice words
     (`CONTEXT_HANDOFF`), and its stop is the queue's (`queue_stop`, its hand-off file);
     an unmarked one carries none of them. Every headless run, marked or not, carries its
-    job id (`queue_job`), which stamps its session for the queue-foreground guard."""
+    job id (`queue_job`), which stamps its session for the queue-foreground guard. A
+    round step job with no model of its own runs on its tier's model for the entry's
+    harness, and its row records its mark."""
     from . import api
     from .compose import plain
 
@@ -1501,6 +1541,9 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     for row in queue.TYPED_ROWS:
         if found.get(row) is not None:
             typed[row] = found[row]
+    tier_model = round_step.job_model(found, item.harness)
+    if typed.get("model") is None and tier_model is not None:
+        typed["model"] = tier_model
     if marked:
         typed[presets.WARN_AT], typed[catalog.STOP_AT] = QUEUE_WARN_AT, QUEUE_STOP_AT
     if found.get("cwd"):
@@ -1519,7 +1562,8 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         context_handoff=CONTEXT_HANDOFF if marked else None,
         queue_stop=str(typed["handoff_to"]) if marked else None,
         queue_job=job.job_id if typed["target"] == "headless" else None,
-        stamps=({selected.stamp: selected.id} if selected is not None else {}))
+        stamps=({selected.stamp: selected.id} if selected is not None else {}),
+        round_step=found.get(round_step.ROUND_STEP))
 
 
 @dataclass(frozen=True)
@@ -1660,6 +1704,14 @@ def row_refused(job: queue_store.Job, item: rotation.Entry,
     return None
 
 
+def tier_refused(job: queue_store.Job, item: rotation.Entry) -> bool:
+    """Whether `job` is a round step with no `--model` of its own whose tier names no
+    model for `item`'s harness."""
+    if job.settings.get(round_step.ROUND_STEP) is None or job.settings.get("model"):
+        return False
+    return round_step.job_model(job.settings, item.harness) is None
+
+
 def _base_entry(job: queue_store.Job) -> str | None:
     """The entry whose table made base job `job`."""
     return (job.settings.get("base") or {}).get("entry") or job.entry
@@ -1710,6 +1762,8 @@ def cause(reasons: Sequence[str]) -> list[str]:
 
 def _stall_words(reason: str) -> str:
     code, _, rest = reason.partition(" ")
+    if code == round_step.NO_TIER_MODEL:
+        return f"{rest}: {code}"
     if code in ("no-room", "row-refused"):
         name, _, why = rest.partition(": ")
         return f"{name}: {why}" if code == "no-room" else f"{name}: row-refused: {why}"
