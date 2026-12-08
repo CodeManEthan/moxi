@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A run limit is enforced or refused: a limited launch whose calls turns would not judge
+  is refused `run-limit-unreachable` (was `not-yet` for any harness but Claude Code),
+  naming why, at the launch, `preview`, `presets check`, `queue add` and `presets set
+  rotation`. Codex is refused until turns' run-limit guard covers it; headless Claude
+  Code passes (`run_limit.headless_claude_full_endpoint`). The stamp names the launch's
+  `handoff_to`, so turns' warning points at it.
 - `queue remove --end` no longer refuses a running job as busy when the job's run,
   ended by that remove, is settled `removed` by its waiter before the remove writes;
   it reports the job removed.

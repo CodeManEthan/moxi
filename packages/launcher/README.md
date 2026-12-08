@@ -565,8 +565,20 @@ guard; after the bound, the guard refuses further calls and tells the child to f
 Only calls admitted by every guard count toward `run_limit_calls`; refused calls do not.
 With `run_limit_s` set to 0, these limits therefore do not bound a child that keeps making
 refused calls. Each new turn starts both counts again. A reporting child may still run
-its listed `moxi turns report` command after the bound. Run limits need turns and
-currently run on Claude Code; a nonzero limit on another harness is refused `not-yet`.
+its listed `moxi turns report` command after the bound. turns warns once a turn before
+the bound (its `run_limit.warn_percent`), naming the launch's hand-off file when it has
+one, else the report.
+
+A run limit is enforced or refused, never silently absent. A nonzero limit is taken only
+where the launch's tool calls reach turns' full endpoint and turns' run-limit guard judges
+its harness: Claude Code attended, or headless (its endpoint is the full one). Every
+other limited launch is refused `run-limit-unreachable`, saying why: turns not installed,
+a harness turns doesn't reach or whose calls its guard doesn't judge (Codex, until
+turns' guard covers it), a Codex launch the composer resolves to `exec` or `interactive`,
+or a headless Claude Code launch while its endpoint runs guards only. The launch, its
+`preview` and `presets check` refuse it, as do `queue add` (at the job's target,
+headless when it names none) and `presets set rotation` and `presets check` for a
+rotation entry whose preset sets a limit its harness and target can't hold.
 
 ### Child presets
 
@@ -1732,7 +1744,7 @@ The settings, each a flag of `queue add`:
 | `--notify-on failed` | unset | the notify name is told of a failure or a cut-off only; while comms names a queue owner, a `done` end goes to the owner alone |
 | `--preset P` | the rotation entry's | `seat.NAME` or `project.NAME`; one whose posture rows differ from `[defaults]` only as an entry's own preset with `off_posture` (`off-posture-preset`) |
 | `--max-budget-usd N` | the preset's | Claude's own dollar stop for a headless run |
-| `--run-limit-s N`, `--run-limit-calls N` | the preset's | turns' run limit for each of the run's turns: past either, turns refuses the turn's further tool calls (0 is no limit); a harness turns can't hold to one is refused (`not-yet`) |
+| `--run-limit-s N`, `--run-limit-calls N` | the preset's | turns' run limit for each of the run's turns: past either, turns refuses the turn's further tool calls (0 is no limit); a limit turns would not judge at the job's harness and target is refused (`run-limit-unreachable`) |
 | `--keep-open` | off | a slot run stays open after its first turn, where without it its waiter exits the session once that turn has ended |
 | `--wall-clock-s N` | the rotation entry's `wall_clock_s` | how long each of the job's runs may last, in seconds, 60 to 86400, before its waiter ends it |
 | `--round R --step S [--stage B<n>]` | none | queue a round's step (below): its folder, work, notify name and tier's model come from rounds |

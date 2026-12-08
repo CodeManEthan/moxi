@@ -350,6 +350,10 @@ class ClaudeHarness(Harness):
             return self._gate_entry(body)
         if path == leg.PATH_GATE_COMMAND:
             return self._gate_command(body)
+        if path == leg.PATH_RUN_LIMIT_REFUSED:
+            run_limit_refused(body, session_id=self.endpoint.ledger.session_id,
+                              env=self.endpoint.env)
+            return {}
         raise leg.BadRequest(f"no such path {path!r}")
 
     def close(self) -> None:
@@ -1016,6 +1020,19 @@ def load_table(guards: GuardRunner) -> tuple[list[dict[str, Any]], dict[str, Any
     return table, {"guards_ok": guards.config_ok, "stand_in": list(guards.stand_in)}
 
 
+def run_limit_refused(body: dict[str, Any], *, session_id: str | None,
+                      env: Mapping[str, str] | None) -> None:
+    """A `/run-limit/refused` from the runner: mark the session (`session_id`, else the
+    body's) as refused for its run limit (`run_limit.mark_refused`). Raises `BadRequest`
+    for a body naming no session when the endpoint knows none."""
+    from . import run_limit
+
+    session = session_id or _opt_str(body, "session_id")
+    if session is None:
+        raise leg.BadRequest('needs "session_id", a string')
+    run_limit.mark_refused("claude", session, env=env)
+
+
 def guard_ask(body: dict[str, Any], *, session_id: str | None, record_path: str | None,
               env: dict[str, str], launch_cwd: str,
               turn_started_at: float | None = None) -> tuple[ToolCall, list[str], str]:
@@ -1261,6 +1278,11 @@ class GuardsOnly:
             return self.guards.ask(tc, ids, step).to_leg()
         if path == leg.PATH_REPORT:
             self._report(body)
+            return {}
+        if path == leg.PATH_RUN_LIMIT_REFUSED:
+            with self._lock:
+                session_id = self.session_id
+            run_limit_refused(body, session_id=session_id, env=self.env)
             return {}
         if path in (leg.PATH_CONTEXT, leg.PATH_AFTER_TOOL):
             return {"context": None}
