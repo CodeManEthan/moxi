@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The test fence sets `PYTHON_KEYRING_BACKEND` to keyring's null backend on every system,
+  and clears a backend keyring already chose in the test's process, so no test and no
+  child it starts reaches the user's keychain. On macOS a write to the login Keychain
+  from a test's child waited for a password prompt no one saw, and the test hung.
 - `moxi-dev check` and `moxi-dev cap`, started through the core's `moxi.proc`, declare
   the line their outer follows on their core cap, so the core's memory gate counts their
   scope up to its MemoryHigh, not its MemoryMax. A `timed` run and the test kit's runs

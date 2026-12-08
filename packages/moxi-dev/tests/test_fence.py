@@ -66,7 +66,8 @@ def test_the_env_is_what_the_fence_says(fence, tmp_path):
     assert modules, "the workspace installs Moxi modules; none found"
     expected = set(testing.HARNESS_HOMES) | {"XDG_RUNTIME_DIR", "TMPDIR",
                                               testing.ANCHOR_HOME_ENV,
-                                              testing.FENCED_ENV} | {
+                                              testing.FENCED_ENV,
+                                              testing.KEYRING_BACKEND_ENV} | {
         f"MOXI_{m.upper()}_HOME" for m in modules} | {*testing.CHILD_ENV,
                                                       testing.BROWSERS_ENV}
     kept = set(testing.KEPT_ENV)
@@ -84,6 +85,7 @@ def test_the_env_is_what_the_fence_says(fence, tmp_path):
         assert Path(os.environ[key]).is_relative_to(tmp_path)
     assert os.environ["XDG_RUNTIME_DIR"] == str(fence.runtime)
     assert os.environ["TMPDIR"] == str(fence.short) == tempfile.gettempdir()
+    assert os.environ[testing.KEYRING_BACKEND_ENV] == testing.NULL_KEYRING
     # The run's child keys and browsers folder, carried as the run set them.
     assert {key: os.environ[key] for key in testing._RUN.carried} == testing._RUN.carried
     assert os.environ[testing.UV_PYTHON_ENV] == sys.executable
@@ -108,6 +110,38 @@ def test_the_env_is_what_the_fence_says(fence, tmp_path):
     # Python has Unix sockets (not on Windows).
     if hasattr(socket, "AF_UNIX"):
         assert len(str(fence.runtime)) < 40
+
+
+_KEYRING_READ = ("import keyring, keyring.backends.null; "
+                 "print(isinstance(keyring.get_keyring(), keyring.backends.null.Keyring))")
+
+
+def test_no_keychain_is_reached_in_a_child_of_the_test():
+    pytest.importorskip("keyring")
+    out = subprocess.run([sys.executable, "-c", _KEYRING_READ], capture_output=True,
+                         text=True, check=True, timeout=60).stdout
+    assert out.strip() == "True"
+
+
+KEYRING_LEFT = """\
+import keyring.core
+
+def test_a_left_backend():
+    keyring.core._keyring_backend = object()
+
+def test_the_next_reads_the_variable_again():
+    assert keyring.core._keyring_backend is None
+"""
+
+
+def test_a_backend_a_test_left_is_cleared_for_the_next(pytester):
+    """keyring keeps the backend it first chose for the process; the next test's fence
+    clears it, so the null backend the variable names is read again."""
+    pytest.importorskip("keyring")
+    pytester.makepyfile(test_left=KEYRING_LEFT)
+    result = pytester.runpytest_subprocess("-p", "no:cacheprovider", "-p", "no:randomly")
+    result.assert_outcomes(passed=2)
+
 
 
 def _declare(site: Path, distribution: str, entries: list[str], *,
@@ -456,6 +490,7 @@ def test_the_fence_clears_everything_else(monkeypatch):
         "XDG_CACHE_HOME": "/t/home/.cache", "CLAUDE_CONFIG_DIR": "/t/home/.claude",
         "CODEX_HOME": "/t/home/.codex", "GROK_HOME": "/t/home/.grok",
         "XDG_RUNTIME_DIR": "/s/run",
+        "PYTHON_KEYRING_BACKEND": "keyring.backends.null.Keyring",
         "MOXI_COMMS_HOME": "/s/comms", "MOXI_ANCHOR_HOME": "/t/home"}
 
 
@@ -515,6 +550,7 @@ def test_on_windows_the_fence_moves_the_user_s_dirs_and_keeps_the_system_s(
         "XDG_CACHE_HOME": "D:\\t\\home\\.cache", "CLAUDE_CONFIG_DIR": "D:\\t\\home\\.claude",
         "CODEX_HOME": "D:\\t\\home\\.codex", "GROK_HOME": "D:\\t\\home\\.grok",
         "XDG_RUNTIME_DIR": "D:\\s\\run",
+        "PYTHON_KEYRING_BACKEND": "keyring.backends.null.Keyring",
         "MOXI_COMMS_HOME": "D:\\t\\home\\AppData\\Local\\moxi\\comms",
         "USERPROFILE": "D:\\t\\home", "HOMEDRIVE": "D:", "HOMEPATH": "\\t\\home",
         "LOCALAPPDATA": "D:\\t\\home\\AppData\\Local",
