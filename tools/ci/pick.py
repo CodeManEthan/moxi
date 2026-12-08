@@ -61,7 +61,9 @@ GROUPS = {
 
 #: A group leg's suite bound in seconds, where it isn't the check's default: keyed
 #: `(None, group)` for the group on every system, or `(system, group)` for one leg.
-GROUP_BOUNDS: dict[tuple[str | None, str], int] = {}
+GROUP_BOUNDS: dict[tuple[str | None, str], int] = {
+    (None, "group-1"): 1800,
+}
 
 #: The package that runs in its own jobs, one per system, each in the legs named here.
 ROUNDS = "rounds"

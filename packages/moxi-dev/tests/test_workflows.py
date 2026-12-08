@@ -420,6 +420,13 @@ def test_a_bound_in_the_table_reaches_its_leg_s_row(monkeypatch):
     assert "MOXI_TEST_SUITE_BOUND_S: ${{ matrix.bound || '' }}" in jobs("ci.yml")["other"]
 
 
+def test_the_table_bounds_group_1_on_both_systems_and_no_other_leg():
+    bounds = {(row["os"], row["group"]): row.get("bound")
+              for row in PICK.rows(PICK.workspace(REPO))["other"]}
+    assert bounds == {(system, group): 1800 if group == "group-1" else None
+                      for system in PICK.SYSTEMS for group in PICK.GROUPS}
+
+
 def rounds_args(job: str) -> dict[str, list[str]]:
     """Each of a rounds job's matrix legs' check arguments."""
     found = {}
