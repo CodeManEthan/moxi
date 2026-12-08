@@ -452,6 +452,8 @@
 - The notes, refusals, docstrings and docs name the operator neutrally, never "he" or
   "him": the `--held` and `--interrupt` notes for the operator end "so it went as an
   ordinary message".
+- comms needs moxi 0.1.15 or later, for the per-home pipe address, `moxi.files.is_private`,
+  `moxi.proc.tie`, `moxi.proc.Handle` and `moxi.units.is_listener`.
 
 ## 0.3.1 (2026-11-21)
 

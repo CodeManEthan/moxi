@@ -24,7 +24,7 @@ classifiers = [
 # mcp is the SDK comms' tools are served with, from the daemon alone, and uvicorn the
 # HTTP server the daemon starts it on: required, since the tools are how a session's
 # model sends; `[mcp] enabled = false` turns them off.
-dependencies = ["moxi>=0.1.13,<0.2", "moxi-turns>=0.2.5,<0.3", "keyring>=25", "psutil>=5.9",
+dependencies = ["moxi>=0.1.15,<0.2", "moxi-turns>=0.2.5,<0.3", "keyring>=25", "psutil>=5.9",
                 "mcp>=2.3,<3", "uvicorn>=0.54,<1"]
 
 [project.optional-dependencies]
@@ -119,10 +119,14 @@ comms = "moxi_comms.connector:PROVIDER"
 # pytest-xdist. The endpoint's tests drive it with the MCP SDK's own client, over httpx2.
 # The page's browser tests write projects' store for the shell's projects page server to
 # read, so projects is named as well. The connector provider's tests run it against the
-# real host, so the `connector` extra is named too.
+# real host, so the `connector` extra is named too, with secrets' `re2` engine: without
+# it secrets scans in a child process whose start can outlast a scan's deadline, and
+# whose thread outlives the test. The headless adapters' tests record each turn through
+# launcher's interface 4, so the `launcher` extra is named as well.
 dev = ["pytest", "websockets>=17.0.1", "moxi-cache>=0.1,<0.2", "moxi-dev",
        "moxi-ui[testing]", "playwright>=1.56,<2", "httpx2>=2.16,<3",
-       "moxi-projects>=0.1.4,<0.2", "moxi-comms[connector]"]
+       "moxi-projects>=0.1.4,<0.2", "moxi-comms[connector]", "moxi-comms[launcher]",
+       "moxi-secrets[re2]>=0.1,<0.2"]
 
 [build-system]
 requires = ["hatchling>=1.27"]
