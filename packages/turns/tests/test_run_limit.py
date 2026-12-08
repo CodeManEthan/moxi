@@ -12,8 +12,11 @@ from moxi_turns.guards.run import GuardRunner, decide
 
 
 @pytest.fixture(autouse=True)
-def fresh_counts():
+def fresh_counts(monkeypatch, tmp_path):
     rl._reset()
+    marks = tmp_path / "run-limit-marks"
+    monkeypatch.setattr(rl, "store_dir", lambda harness, env=None: marks / harness)
+    monkeypatch.setattr(rl, "_warn_settings", lambda env: (80, ""))
     yield
     rl._reset()
 
@@ -287,3 +290,129 @@ def test_the_runners_copy_of_the_run_limit_stand_in_is_the_guards():
     assert found is not None and found.group(1) == rl.NO_GUARD
     assert f"'{rl.GUARD_ID}'" in source and f"'{rl.STAND_IN}'" in source
     assert f"'{rl.REPORT_COMMAND}'" in source
+
+
+# -- the warning (L2, L6) and the reached read ------------------------------------------
+
+
+def admitted(the_call):
+    """`judge` then `admit`, as the runner calls them."""
+    return rl.judge(the_call) or rl.admit(the_call)
+
+
+def test_the_warning_lands_once_a_turn_at_its_percent_then_the_limit_refuses(monkeypatch):
+    from moxi_turns.guards import Allow
+
+    monkeypatch.setattr(rl, "_clock", lambda: 100.75)
+    answers = [admitted(call(calls=6)) for _ in range(7)]
+    assert answers[:4] == [None] * 4
+    assert isinstance(answers[4], Allow)
+    assert answers[4].line == rl.WARNING_REPORT.replace("{limit}", "6 calls")
+    assert "write your hand-off into your report" in answers[4].line
+    assert answers[5] is None
+    assert isinstance(answers[6], Deny)
+    assert answers[6].reason == "run limit reached (6 calls, 0 s): finish now"
+    # The next turn warns again at its own fifth call.
+    again = [admitted(call(calls=6, started_at=200.0)) for _ in range(5)]
+    assert again[:4] == [None] * 4 and isinstance(again[4], Allow)
+
+
+def test_the_seconds_bound_warns_at_its_percent(monkeypatch):
+    from moxi_turns.guards import Allow
+
+    clock = [100.0]
+    monkeypatch.setattr(rl, "_clock", lambda: clock[0])
+    assert admitted(call(seconds=100)) is None
+    clock[0] = 180.0
+    warned = admitted(call(seconds=100))
+    assert isinstance(warned, Allow) and "100 seconds" in warned.line
+    assert admitted(call(seconds=100)) is None
+
+
+def test_warn_percent_zero_gives_no_warning(monkeypatch):
+    monkeypatch.setattr(rl, "_clock", lambda: 100.75)
+    monkeypatch.setattr(rl, "_warn_settings", lambda env: None)
+    answers = [admitted(call(calls=6)) for _ in range(7)]
+    assert answers[:6] == [None] * 6 and isinstance(answers[6], Deny)
+
+
+def test_the_warning_names_the_launchs_handoff_file(monkeypatch):
+    monkeypatch.setattr(rl, "_clock", lambda: 100.75)
+    stamped = rl.run_limit_stamp(5400, 6, handoff_to="/q/job/3.md")
+    assert rl.read_stamp(stamped) == rl.Stamp(5400, 6, "/q/job/3.md")
+    assert rl.read_stamp(rl.run_limit_stamp(0, 6)).handoff_to is None
+    env = {rl.RUN_LIMIT_ENV: stamped}
+    line = [admitted(call(env=env)) for _ in range(5)][4].line
+    assert line == ("the run limit stops your tools at 6 calls or 5400 seconds; finish "
+                    "the smallest safe unit, commit it, write your hand-off to /q/job/3.md "
+                    "with its first line `state: left`, `state: blocked: <why>` or "
+                    "`state: done`, and stop")
+
+
+def test_the_warning_text_setting_fills_its_placeholders():
+    limit = rl.Stamp(60, 6, "/h.md")
+    assert rl.warning(limit, "{calls}/{seconds}/{limit}/{handoff}") == \
+        "6/60/6 calls or 60 seconds//h.md"
+    assert rl.warning(rl.Stamp(60, 0), "to {handoff}") == "to your report"
+
+
+def test_the_warning_settings_read_from_turns_config(monkeypatch):
+    from moxi_turns import config
+
+    monkeypatch.undo()
+    monkeypatch.setattr(config, "load", lambda env=None: {
+        rl.WARN_PERCENT_KEY: 50, rl.WARNING_TEXT_KEY: "at {calls}"})
+    assert rl._warn_settings({}) == (50, "at {calls}")
+    monkeypatch.setattr(config, "load", lambda env=None: {
+        rl.WARN_PERCENT_KEY: 0, rl.WARNING_TEXT_KEY: ""})
+    assert rl._warn_settings({}) is None
+
+    def broken(env=None):
+        raise ValueError("bad config")
+
+    monkeypatch.setattr(config, "load", broken)
+    assert rl._warn_settings({}) == (rl.WARN_PERCENT_DEFAULT, "")
+
+
+def test_the_runner_adds_the_warning_line_to_the_admitted_call(monkeypatch, tmp_path):
+    monkeypatch.setattr(rl, "_clock", lambda: 100.75)
+    by_name = {item.name: item for item in GUARDS}
+    loaded = Loaded(on=(
+        On(Found(rl.GUARD_ID, by_name["run-limit"], "module", module="turns"),
+           ("sessions",)),))
+    env = {rl.RUN_LIMIT_ENV: rl.run_limit_stamp(0, 2)}
+    runner = _runner("claude", env, loaded, tmp_path)
+    try:
+        runner.reload()
+        decision = decide(runner.entries, "Read", None, {})
+        first = runner.ask(call(env=env), decision.ask)
+        second = runner.ask(call(env=env), decision.ask)
+        third = runner.ask(call(env=env), decision.ask)
+        assert first.deny is None and first.lines == ()
+        assert second.deny is None
+        assert second.lines == (rl.WARNING_REPORT.replace("{limit}", "2 calls"),)
+        assert third.deny == "run limit reached (2 calls, 0 s): finish now"
+    finally:
+        runner.close()
+
+
+def test_run_limit_reached_reads_the_sessions_mark(monkeypatch, tmp_path):
+    monkeypatch.setattr(rl, "_clock", lambda: 100.75)
+    assert rl.run_limit_reached("claude", "s1") is False
+    assert [denied(call(calls=1)) for _ in range(2)][1] is not None
+    assert rl.run_limit_reached("claude", "s1") is True
+    assert rl.run_limit_reached("claude", "s2") is False
+    assert rl.run_limit_reached("codex", "s1") is False
+    assert rl.run_limit_reached("grok", "s1") is None
+    assert rl.run_limit_reached("claude", "") is None
+    blocked = tmp_path / "blocked"
+    blocked.write_text("not a folder")
+    monkeypatch.setattr(rl, "store_dir", lambda harness, env=None: blocked)
+    assert rl.run_limit_reached("claude", "s1") is None
+
+
+def test_the_api_names_the_reached_read_and_the_guards_harnesses():
+    assert moxi_turns.run_limit_reached is rl.run_limit_reached
+    assert moxi_turns.run_limit_covers("claude") is True
+    assert moxi_turns.run_limit_covers("codex") is False
+    assert moxi_turns.run_limit_covers("opencode") is False

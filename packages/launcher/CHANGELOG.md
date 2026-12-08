@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A run limit is enforced or refused: a limited launch whose calls turns would not judge
+  is refused `run-limit-unreachable` (was `not-yet` for any harness but Claude Code),
+  naming why, at the launch, `preview`, `presets check`, `queue add` and `presets set
+  rotation`. Codex is refused until turns' run-limit guard covers it; headless Claude
+  Code passes (`run_limit.headless_claude_full_endpoint`). The stamp names the launch's
+  `handoff_to`, so turns' warning points at it.
 - A job of a stage's build step (`round_step`) that ends `done` is read once at the next
   tick: when rounds' `check_due` (interface 4) says the stage's check is due and no job
   not ended is `--after` the build or carries the stage's check step, the tick queues one

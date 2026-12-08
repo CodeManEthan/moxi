@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The run limit warns once a turn before it refuses: the call that crosses
+  `run_limit.warn_percent` (default 80, 0 is off) of either bound runs with the line
+  `run_limit.warning_text`, whose default names the launch's hand-off file and its first
+  line when the stamp carries one (`run_limit_stamp(..., handoff_to=)`), else the report.
+  A run-limit refusal marks its session under the new `run-limit` store, read by
+  `run_limit_reached(harness, session_id)`; `run_limit_covers(harness)` names the
+  harnesses the guard judges. Interface 5 adds the three.
 - turns' Claude host ends a turn whose result is not a success with a one-line `error`
   (`result_error`): the rate limit the run's stream last refused (`refused_limit`, a
   `rate_limit_event` whose status is neither `allowed` nor `allowed_warning`), the API

@@ -1725,7 +1725,8 @@ def row_refused(job: queue_store.Job, item: rotation.Entry,
         if value is None:
             continue
         try:
-            queue.check_row([item.harness], name, value)
+            queue.check_row([item.harness], name, value,
+                            job.settings.get("target") or item.target)
         except catalog.Refused:
             return name
     preset = job.settings.get("preset")
