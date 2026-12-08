@@ -21,6 +21,10 @@ posix_harness = pytest.mark.skipif(
     sys.platform == "win32", reason="the far headless run starts the stand-in harness "
     "through its waiter, whose .cmd shim this test doesn't follow on Windows")
 
+#: The system's name as a report of this machine prints it: the rig's far machine is this
+#: one.
+HERE_SYSTEM = {"darwin": "macOS", "win32": "Windows"}.get(sys.platform, "Linux")
+
 
 @pytest.fixture(autouse=True)
 def no_turns(monkeypatch):
@@ -412,7 +416,7 @@ def test_signins_there_finds_a_harness_in_its_search_dir(rig, capsys, monkeypatc
     assert by["codex"]["state"] == "signed-in" and by["codex"]["search_dir"] == str(search_dir)
     assert by["claude"]["state"] == "not-installed"
     code, out, _ = run(capsys, "signins", "--machine", "box-a", "--harness", "claude")
-    assert out.splitlines()[0] == "box-a (Linux):"
+    assert out.splitlines()[0] == f"box-a ({HERE_SYSTEM}):"
     assert "not installed" in out and str(search_dir) in out
 
 

@@ -8,6 +8,22 @@
   rotation`. Codex is refused until turns' run-limit guard covers it; headless Claude
   Code passes (`run_limit.headless_claude_full_endpoint`). The stamp names the launch's
   `handoff_to`, so turns' warning points at it.
+- `queue remove --end` no longer refuses a running job as busy when the job's run,
+  ended by that remove, is settled `removed` by its waiter before the remove writes;
+  it reports the job removed.
+- `/api/running` entries, `/api/queue` jobs and `/api/launches` rows (and the stream's
+  `running`, `queue` and `launches` topics) carry `harness_name` beside `harness`: the
+  name a person knows the harness by, from `moxi.harnesses.display_name`, and the
+  harness itself for a name no harness has (`command`, `any`). Each route's declared
+  shape names the field, so the phone's gateway passes it on `/api/running`.
+- Home's Sessions list leads each session with its harness mark and shows its model before
+  where it runs, at the desk and on the phone. A session is named by its comms identity,
+  else its launch name without its leading date and time, else its folder and start time;
+  the row's tooltip holds the launch's full name and request id. The closed row names an
+  uncovered session the same way.
+- Home's Launches rows are led by their harness mark between the time and the name, name
+  the harness by `harness_name`, and name each launch as the Sessions list names a session.
+  The launch box's harness and model chip, and each harness in its menu, show the mark.
 - A job of a stage's build step (`round_step`) that ends `done` is read once at the next
   tick: when rounds' `check_due` (interface 4) says the stage's check is due and no job
   not ended is `--after` the build or carries the stage's check step, the tick queues one
