@@ -277,6 +277,27 @@ tool's environment, so run one by its path there, for example comms' daemon:
 On Windows a module's script is `Scripts\<script>.exe` in the same tool directory; in
 PowerShell, `& "$(uv tool dir)\moxi\Scripts\<script>.exe"`.
 
+### Other environments that use Moxi
+
+A project of yours may run Moxi packages from its own venv, as a library, and read the
+same config files as your `moxi`. After `moxi` is updated that copy can lag behind, and a
+key the new copy writes can stop it from starting. Register each such environment in the
+core's `dependents` setting, with the command that brings it level if it has one:
+
+```sh
+moxi config set moxi dependents --add '{ name = "gateway", env = "~/src/gateway/.venv", sync = "make -C ~/src/gateway sync" }'
+```
+
+`moxi doctor moxi` (and `moxi doctor`) then shows a `dependent <name>` row for each: `ok`
+when its Moxi packages hold the same code as this install's, `warn` when they differ (by
+version, or by files at the same version), `fail` when that environment's own `moxi config
+<module> check` refuses your config. Only what differs is checked there, and the check
+writes nothing. The rows are on module `moxi`, so `moxi doctor comms` doesn't show them.
+The check reads the config files this `moxi` names: a service there that runs with its own
+`MOXI_HOME`, or a module's own config variable such as `MOXI_COMMS_CONFIG_HOME`, reads
+other files, which the row doesn't check. A module installed in a registered environment
+is not reported as installed outside this `moxi`.
+
 ## Times
 
 Moxi shows every time in one zone and one clock, set as two core settings:

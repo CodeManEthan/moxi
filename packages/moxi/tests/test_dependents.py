@@ -555,3 +555,80 @@ def test_an_installed_copy_that_refuses_the_config_fails_the_row(tmp_path, offli
     assert "moxi 0.0.1 (here " in row.detail
     assert f"its moxi refuses: {config_file}: key 'not_a_core_key'" in row.detail
     assert tree(moxi_home) == before
+
+
+# -- the doctor -------------------------------------------------------------------------------
+
+def core_rows(*rows: dict) -> None:
+    """The core config registers `rows`."""
+    path = paths.core().config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join("[[dependents]]\n" + "".join(
+        f"{k} = {json.dumps(v)}\n" for k, v in row.items()) for row in rows))
+
+
+def doctor_rows(module: str = "moxi") -> list:
+    from moxi.doctor import _run
+
+    return [r for r in _run.run([module]) if r.name.split()[0] in ("dependent", "dependents")]
+
+
+def test_the_doctor_shows_no_dependent_row_when_none_is_registered():
+    assert doctor_rows() == []
+
+
+def test_the_doctor_shows_one_row_per_valid_row_on_module_moxi(tmp_path):
+    core_rows({"name": "gw", "env": str(tmp_path / "gw")},
+              {"name": "voice", "env": str(tmp_path / "voice"), "sync": "make sync"},
+              {"name": "bad", "env": "relative"})
+    found = doctor_rows()
+    assert [(r.module, r.name) for r in found] == [
+        ("moxi", "dependents"), ("moxi", "dependent gw"), ("moxi", "dependent voice")]
+    assert "dependents row 3 (bad) is skipped" in found[0].detail
+    assert doctor_rows("comms") == []
+
+
+@pytest.fixture
+def drifted(tmp_path):
+    """A real environment made from this interpreter whose `moxi` is this checkout's
+    (so its probe runs the real `moxi.cli.main`) under a dist-info of another version."""
+    import venv
+
+    import moxi
+
+    root = tmp_path / "drifted"
+    venv.EnvBuilder(with_pip=False, symlinks=sys.platform != "win32").create(root)
+    site = Path(strays._site_dirs(str(root))[0])
+    own_sites = [p for p in sys.path if p.endswith("site-packages")]
+    (site / "_this_checkout.pth").write_text(
+        "\n".join([str(Path(moxi.__file__).parent.parent), *own_sites]) + "\n")
+    info = site / "moxi-0.0.0.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text("Metadata-Version: 2.1\nName: moxi\nVersion: 0.0.0\n")
+    (info / "RECORD").write_text(f"{info.name}/METADATA,,\n")
+    return root
+
+
+def read_or_none(path: Path) -> bytes | None:
+    return path.read_bytes() if path.exists() else None
+
+
+def test_a_doctor_run_with_a_drifted_dependent_writes_no_strays_or_terminal_record(
+        drifted, monkeypatch):
+    core_rows({"name": "gw", "env": str(drifted)})
+    strays.find()   # the doctor's own strays row caches its answer; that write is not ours
+    watched = [strays.record_path(), paths.terminal_record()]
+    before = [read_or_none(p) for p in watched]
+    probed = []
+    real = dependents.run_probe
+
+    def runner(argv, timeout_s):
+        probed.append(argv[-1])
+        return real(argv, timeout_s)
+
+    monkeypatch.setattr(dependents, "run_probe", runner)
+    [row] = doctor_rows()
+    assert probed == ["moxi"]
+    assert (row.name, row.state) == ("dependent gw", "warn"), row.detail
+    assert "moxi 0.0.0 (here " in row.detail and "could not run" not in row.detail
+    assert [read_or_none(p) for p in watched] == before
