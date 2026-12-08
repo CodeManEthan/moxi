@@ -23,18 +23,25 @@ Part two adds the fixtures the exchange needs, each named: an OpenCode roster fo
 identities on slots part one asserted, and a stub `opencode` on PATH (`fake_opencode.py`,
 with a turn that runs `moxi comms send`). Neither sets the backend or the slots. Then:
 
-  * two identities, each launched with the installed `moxi-comms-opencode` on its own pty,
+  * two identities, each launched with the installed `moxi-comms-opencode` on its own pty
+    (on Windows, which has no pty, in a console of its own, as a terminal there runs it),
     exchange a message. Only a live session holding a name sends under it, so the test
     itself sends from the operator's lane, its own terminal outside every session: the
     operator asks alice to ping bob, alice's turn (run by her stub server, which her
     wrapper spawned inside her session) sends with `moxi comms send`, bob's turn answers the
     same way, and alice's server gets the answer. A launch stamp alone is refused, and
     the test checks that too;
-  * the daemon exits cleanly (status 0, socket gone) on SIGTERM;
+  * the daemon exits cleanly (status 0, socket gone) on SIGTERM (on Windows on Ctrl-Break,
+    its stop there, and its pipe no longer answers), and each agent's wrapper exits 0 on
+    its stop (SIGTERM; on Windows a Ctrl-C at its console, which ends the window);
   * no file is written outside the temp home. Every Python process the install runs
     carries an audit hook (a `sitecustomize` in the venv) that records each write-side
     event -- open for writing, mkdir, rename, remove, chmod, a sqlite database, a Unix
     socket bind, a temp file -- and the test fails on any path outside the home.
+
+On Windows the home is also `USERPROFILE` and the core's two application data folders
+(`WIN_PD_OVERRIDE_APPDATA`, `WIN_PD_OVERRIDE_LOCAL_APPDATA`), and the stub `opencode` is a
+console-script launcher (`moxi_dev.testing.console_script`).
 
 It needs `uv` and builds a wheel, so it is a `build` test: a plain pytest run leaves it
 out, and `pytest -m build tests/test_clean_home.py` runs it. Its uv calls get the kit's
@@ -54,20 +61,24 @@ import signal
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import time
 import tomllib
 from pathlib import Path
 
 import pytest
-from moxi import exit as moxi_exit
+from moxi import exit as moxi_exit, paths as moxi_paths
+from moxi_comms.config import config_path
 from moxi_comms.paths import comms_db
+from moxi_dev.testing import console_script, toml_string
 
 TESTS = Path(__file__).resolve().parent
 REPO = TESTS.parent
 #: The workspace's packages directory: comms and its siblings.
 PACKAGES = REPO.parent
 UV = shutil.which("uv")
+WINDOWS = sys.platform == "win32"
 
 
 def _normal(name: str) -> str:
@@ -113,9 +124,7 @@ pytestmark = [pytest.mark.build,
               pytest.mark.touches(*(f"packages/{d.name}/pyproject.toml"
                                     for d in REQUIRED.values()),
                                   "packages/comms/tests/test_clean_home.py"),
-              pytest.mark.skipif(UV is None, reason="the clean-home test needs uv"),
-              pytest.mark.skipif(not hasattr(os, "openpty"),
-                                 reason="the agents run on ptys, and this system has no pty")]
+              pytest.mark.skipif(UV is None, reason="the clean-home test needs uv")]
 
 AUDIT_HOOK = r'''
 import os, sys
@@ -273,7 +282,65 @@ class OnPty:
             self.proc.kill()
 
 
+#: The terminal a Windows agent runs in: the first process of a new console, which turns
+#: Ctrl-C back on (the ssh session a test machine runs tests under starts everything with
+#: it off, and a console passes that on), runs the wrapper with the console's input and
+#: its output to a file, ignores Ctrl-C itself, and exits with the wrapper's status.
+TERMINAL = textwrap.dedent("""\
+    import ctypes, signal, subprocess, sys
+    ctypes.WinDLL("kernel32").SetConsoleCtrlHandler(None, False)
+    with open("CONIN$", "r+b", buffering=0) as conin, open(sys.argv[1], "wb") as out:
+        proc = subprocess.Popen(sys.argv[2:], stdin=conin, stdout=out,
+                                stderr=subprocess.STDOUT)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        sys.exit(proc.wait())
+    """)
+
+#: Run attached to an agent's console: a Ctrl-C to every process in it.
+CTRL_C = textwrap.dedent("""\
+    import ctypes, sys
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.FreeConsole()
+    if not k.AttachConsole(int(sys.argv[1])):
+        raise SystemExit(f"attach: {ctypes.get_last_error()}")
+    k.SetConsoleCtrlHandler(None, True)
+    if not k.GenerateConsoleCtrlEvent(0, 0):
+        raise SystemExit(f"ctrl-c: {ctypes.get_last_error()}")
+    """)
+
+
+class OnConsole:
+    """One `moxi-comms-opencode` in a console of its own (hidden: a test machine's session
+    has no desktop), as a terminal runs it on Windows; it stops on a Ctrl-C there, which
+    ends its window."""
+
+    def __init__(self, argv, env, cwd, out_path):
+        self.out_path = out_path
+        self.proc = subprocess.Popen([sys.executable, "-c", TERMINAL, str(out_path), *argv],
+                                     env=env, cwd=cwd,
+                                     creationflags=subprocess.CREATE_NEW_CONSOLE)
+
+    def text(self) -> str:
+        return self.out_path.read_bytes().decode(errors="replace") \
+            if self.out_path.exists() else ""
+
+    def stop(self) -> None:
+        subprocess.run([sys.executable, "-c", CTRL_C, str(self.proc.pid)], check=True,
+                       timeout=30)
+
+    def wait(self, timeout=None):
+        return self.proc.wait(timeout=timeout)
+
+    def kill(self):
+        if self.proc.poll() is None:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(self.proc.pid)],
+                           capture_output=True, check=False)
+
+
 def run(argv, env, **kw):
+    """`argv` run with `env`, its program found on `env`'s PATH: on Windows a bare name is
+    otherwise found on this process's PATH."""
+    argv = [shutil.which(argv[0], path=env["PATH"]) or argv[0], *argv[1:]]
     return subprocess.run(argv, env=env, capture_output=True, text=True, timeout=60, **kw)
 
 
@@ -311,7 +378,8 @@ def installed(fence, uv_env):
     made = subprocess.run([UV, "venv", "--python", sys.executable, str(venv)],
                           capture_output=True, text=True, timeout=120, env=uv_env)
     assert made.returncode == 0, made.stderr
-    py = venv / "bin" / "python"
+    bin_dir = venv / ("Scripts" if WINDOWS else "bin")
+    py = bin_dir / ("python.exe" if WINDOWS else "python")
     # Every workspace package is named by its wheel's path, so uv takes it from that
     # file; the index is left only the third-party requirements.
     got = subprocess.run([UV, "pip", "install", "--python", str(py),
@@ -332,47 +400,98 @@ def installed(fence, uv_env):
 
     fakebin = home / "fakebin"
     fakebin.mkdir()
-    env = {
-        "HOME": str(home),
-        "PATH": f"{venv / 'bin'}:{fakebin}:/usr/bin:/bin",
-        "LANG": "C.UTF-8",
-        "TMPDIR": str(home / "tmp"),
-        "XDG_CONFIG_HOME": str(home / ".config"),
-        "XDG_DATA_HOME": str(home / ".local" / "share"),
-        "XDG_STATE_HOME": str(home / ".local" / "state"),
-        "XDG_CACHE_HOME": str(home / ".cache"),
-        "XDG_RUNTIME_DIR": str(home / "run"),
+    if WINDOWS:
+        system_root = os.environ["SYSTEMROOT"]
+        env = {
+            "HOME": str(home),
+            "USERPROFILE": str(home),
+            "WIN_PD_OVERRIDE_APPDATA": str(home / "AppData" / "Roaming"),
+            "WIN_PD_OVERRIDE_LOCAL_APPDATA": str(home / "AppData" / "Local"),
+            "PATH": os.pathsep.join([str(bin_dir), str(fakebin),
+                                     os.path.join(system_root, "System32"), system_root]),
+            "PATHEXT": os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD"),
+            "SYSTEMROOT": system_root,
+            "TEMP": str(home / "tmp"),
+            "TMP": str(home / "tmp"),
+        }
+    else:
+        env = {
+            "HOME": str(home),
+            "PATH": f"{bin_dir}:{fakebin}:/usr/bin:/bin",
+            "LANG": "C.UTF-8",
+            "TMPDIR": str(home / "tmp"),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_DATA_HOME": str(home / ".local" / "share"),
+            "XDG_STATE_HOME": str(home / ".local" / "state"),
+            "XDG_CACHE_HOME": str(home / ".cache"),
+            "XDG_RUNTIME_DIR": str(home / "run"),
+        }
+    env.update({
         # A Python whose stdlib has no .pyc would write them beside the stdlib, outside
         # the home; the prefix puts every bytecode write in the home.
         "PYTHONPYCACHEPREFIX": str(home / ".cache" / "pycache"),
         "CLEAN_HOME_AUDIT": str(base / "audit.tsv"),
-    }
+    })
     (home / "tmp").mkdir()
     (home / "run").mkdir(mode=0o700)
     assert not [k for k in env if k.startswith("MOXI_")]
-    yield {"base": base, "home": home, "venv": venv, "py": py, "env": env,
-           "wheel": wheel}
+    yield {"base": base, "home": home, "venv": venv, "bin_dir": bin_dir, "py": py,
+           "env": env, "wheel": wheel}
     shutil.rmtree(base, ignore_errors=True)
 
 
+@pytest.mark.skipif(not hasattr(os, "openpty"),
+                    reason="the agents run on ptys, and this system has no pty; Windows "
+                           "runs them in consoles in the test below")
 def test_a_stranger_installs_and_two_agents_talk(installed):
-    home, env, venv = installed["home"], installed["env"], installed["venv"]
+    def on_pty(argv, env, cwd, name):
+        return OnPty(argv, env, cwd)
+
+    stranger_installs_and_two_agents_talk(installed, on_pty)
+
+
+@pytest.mark.skipif(not WINDOWS,
+                    reason="Windows' consoles; Linux and macOS run the agents on ptys in "
+                           "the test above")
+def test_on_windows_a_stranger_installs_and_two_agents_talk_in_consoles(installed):
+    home = installed["home"]
+
+    def on_console(argv, env, cwd, name):
+        return OnConsole(argv, env, cwd, home.parent / f"{name}-console.txt")
+
+    stranger_installs_and_two_agents_talk(installed, on_console)
+
+
+def stranger_installs_and_two_agents_talk(installed, terminal):
+    """The test, its agents each run by `terminal(argv, env, cwd, name)`."""
+    home, env = installed["home"], installed["env"]
+    bin_dir = installed["bin_dir"]
     procs = []
     stub_pids = []
 
     def start(*argv, spawn_env=None):
-        argv = [str(venv / "bin" / argv[0]) if "/" not in argv[0] else argv[0], *argv[1:]]
+        argv = [str(bin_dir / argv[0]), *argv[1:]]
         proc = subprocess.Popen(argv, env=spawn_env or env, cwd=home,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True)
+                                text=True,
+                                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP
+                                if WINDOWS else 0)
         procs.append(proc)
         return proc
 
     def stop(proc):
-        proc.send_signal(signal.SIGTERM)
+        """SIGTERM; on Windows an agent's Ctrl-C at its console, and the daemon's
+        Ctrl-Break, the stop that reaches its handler there."""
+        if isinstance(proc, OnConsole):
+            proc.stop()
+        else:
+            proc.send_signal(signal.CTRL_BREAK_EVENT if WINDOWS else signal.SIGTERM)
         code = proc.wait(timeout=20)
         procs.remove(proc)
         return code
+
+    def doctor_says(text):
+        return text in run(["moxi", "comms", "doctor"], env, cwd=home).stdout
 
     try:
         # The install is the package and the workspace packages it requires, nothing
@@ -390,14 +509,18 @@ def test_a_stranger_installs_and_two_agents_talk(installed):
         lines = doctor.stdout.splitlines()
         assert "backend     local (the default)" in lines, doctor.stdout
         assert not any(line.startswith("slots") for line in lines), doctor.stdout
-        assert f"{home}/.local/state/moxi/" in doctor.stdout
+        assert str(moxi_paths.core().state_dir(env).parent) + os.sep in doctor.stdout
         assert "acme" not in doctor.stdout
 
         # 2. The daemon, as its unit runs it: the environment's own script, in the
         #    foreground, with no backend or root set.
         sock = home / "run" / "moxi" / "comms" / "daemon.sock"
         daemon = start("moxi-comms-daemon")
-        wait_for(sock.exists, what="the daemon's socket")
+        if WINDOWS:       # a named pipe, which leaves no file
+            wait_for(lambda: doctor_says("daemon      answers at "), timeout=60,
+                     what="the daemon's pipe")
+        else:
+            wait_for(sock.exists, what="the daemon's socket")
 
         # 3. The daemon provisioned the names room and operator on its first start.
         doctor = run(["moxi", "comms", "doctor"], env, cwd=home)
@@ -417,18 +540,23 @@ def test_a_stranger_installs_and_two_agents_talk(installed):
         # ---- Part two: the named fixtures the exchange needs ------------------------
         # The OpenCode roster for two identities, and the stub `opencode` on PATH,
         # where the wrapper looks for it. Neither names a backend.
-        config = home / ".config" / "moxi" / "comms"
+        config = config_path(env).parent
+        assert config.is_relative_to(home), config
         config.mkdir(parents=True, exist_ok=True)
         work = home / "work"
         work.mkdir()
         (config / "config.toml").write_text("".join(
-            f'[opencode.agents."{name}"]\ncwd = "{work}"\n\n'
+            f'[opencode.agents."{name}"]\ncwd = {toml_string(work)}\n\n'
             for name in ("alice", "bob")))
-        (home / "opencode_stub.py").write_text(STUB_TURN)
-        stub = home / "fakebin" / "opencode"
-        stub.write_text(f"#!/bin/sh\nexec {sys.executable} {home / 'opencode_stub.py'} "
-                        f"{TESTS} \"$@\"\n")
-        stub.chmod(0o755)
+        if WINDOWS:
+            console_script(home / "fakebin", "opencode",
+                           f"import sys\nsys.argv.insert(1, {str(TESTS)!r})\n" + STUB_TURN)
+        else:
+            (home / "opencode_stub.py").write_text(STUB_TURN)
+            stub = home / "fakebin" / "opencode"
+            stub.write_text(f"#!/bin/sh\nexec {sys.executable} {home / 'opencode_stub.py'} "
+                            f"{TESTS} \"$@\"\n")
+            stub.chmod(0o755)
         assert "backend" not in (config / "config.toml").read_text()
 
         # 4. Two OpenCode identities exchange a message through their stub servers. Each
@@ -438,10 +566,10 @@ def test_a_stranger_installs_and_two_agents_talk(installed):
         #    start provisioned, read from the directory.
         def launch(name):
             records = home / "opencode-records" / name
-            proc = OnPty([str(venv / "bin" / "moxi-comms-opencode"), name, "--notice-hold-s", "0"],
-                         {**env, "FAKE_OPENCODE_DIR": str(records),
-                          "FAKE_OPENCODE_AUTO": "0", "FAKE_OPENCODE_WINDOW": "",
-                          "FAKE_OPENCODE_CONFIG": DEBUG_CONFIG}, home)
+            proc = terminal([str(bin_dir / "moxi-comms-opencode"), name, "--notice-hold-s", "0"],
+                            {**env, "FAKE_OPENCODE_DIR": str(records),
+                             "FAKE_OPENCODE_AUTO": "0", "FAKE_OPENCODE_WINDOW": "",
+                             "FAKE_OPENCODE_CONFIG": DEBUG_CONFIG}, home, name)
             procs.append(proc)
             return proc, records
 
@@ -489,34 +617,46 @@ def test_a_stranger_installs_and_two_agents_talk(installed):
         assert "[comms] from alice · msg" in read(home / "opencode-bob.log")
         assert "[comms] from bob · msg" in read(home / "opencode-alice.log")
 
-        # 5. A clean exit on SIGTERM, and everything stops.
+        # 5. A clean exit on each one's stop, and everything stops.
         for proc in (alice, bob):
             assert stop(proc) == 0, proc.text()[-2000:]
-        assert stop(daemon) == 0, "the daemon exits 0 on SIGTERM"
-        assert not sock.exists(), "and takes its socket with it"
+        assert stop(daemon) == 0, "the daemon exits 0 on its stop"
+        if WINDOWS:
+            assert doctor_says("daemon      not answering at "), "and closes its pipe"
+        else:
+            assert not sock.exists(), "and takes its socket with it"
     finally:
         for proc in procs:
             proc.kill()
             proc.wait()
         for pid in stub_pids:
             try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
+                os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+            except OSError:
                 pass
 
     # 6. Nothing outside the home. The audit log is the hook's own output, kept beside it.
     audit = installed["base"] / "audit.tsv"
-    events = [line.split("\t") for line in audit.read_text().splitlines()]
+    events = [line.split("\t")
+              for line in audit.read_text(encoding="utf-8").splitlines()]
     assert len(events) > 20, "the hook ran in the installed processes"
     # The home at its real path too: on macOS /tmp leads to /private/tmp, and a private
-    # folder is made where its path leads.
-    allowed = (str(home) + os.sep, os.path.realpath(home) + os.sep, "/dev/")
+    # folder is made where its path leads. Windows spells a path in any case.
+    allowed = tuple(os.path.normcase(p) for p in (str(home) + os.sep,
+                                                  os.path.realpath(home) + os.sep,
+                                                  "/dev/"))
+    # The null device, and on Windows the console's own input and output, which the
+    # window's terminal opens as a POSIX one opens its tty under /dev.
+    devices = {os.path.abspath(name) for name in (os.devnull, *(("CONIN$", "CONOUT$")
+                                                                 if WINDOWS else ()))}
     outside = sorted({(e[0], e[2], e[3]) for e in events
-                      if not e[3].startswith(allowed) and e[3] != os.devnull})
+                      if not os.path.normcase(e[3]).startswith(allowed)
+                      and e[3] not in devices | {os.devnull}})
     assert outside == [], json.dumps(outside, indent=1)
     assert not [e for e in events if "acme" in e[3]]
-    programs = {e[2] for e in events}
+    # A console script on Windows is its `.exe` launcher.
+    programs = {e[2].removesuffix(".exe") for e in events}
     assert {"moxi-comms-daemon", "moxi-comms-opencode", "moxi"} <= programs
 
     assert "moxi-comms-provision" not in programs, "the test ran no provisioning"
-    assert (home / ".local" / "state" / "moxi").is_dir()
+    assert moxi_paths.core().state_dir(env).parent.is_dir()
