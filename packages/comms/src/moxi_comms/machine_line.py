@@ -267,7 +267,7 @@ def format_line(recipients, *, reply_to: str | None = None, audience: str | None
             + (f" {HELD_TOKEN}" if next_turn else "")
             + (f" {cold}" if cold else "")
             + (f" {INTERRUPT_TOKEN}" if interrupt else "")
-            + (f" {EXPIRES_PREFIX}{expires_at}]" if expires_at is not None else "")
+            + (f" {EXPIRES_PREFIX}{expires_at}]" if expires_at is not None else "")  # noqa: MX7 -- the [expires:] token is parsed back
             + (f" {CAP_PREFIX}{int(cap)}]" if cap is not None else "")
             + (f" {NO_CAP_TOKEN}" if no_cap else "")
             + (f" {THREAD_MARKS[thread_mark]}" if thread_mark else "")

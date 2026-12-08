@@ -41,7 +41,8 @@ def recorded(module: str) -> set[str]:
 
 def record(module: str, key: str) -> None:
     """Record `module`'s question `key` as answered."""
-    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    at = time.strftime(  # noqa: MX7 -- a stored UTC stamp
+        "%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
     def add(data: dict) -> None:
         keys = data.get(module)

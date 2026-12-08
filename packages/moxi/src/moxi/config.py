@@ -1497,7 +1497,8 @@ def _record_changes(module, keys, op, by) -> None:
 
     from . import files
 
-    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    at = time.strftime(  # noqa: MX7 -- a stored UTC stamp
+        "%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     for key in keys:
         files.append_record(_history_file(), {
             "module": module, "key": key, "op": op, "by": by, "at": at})

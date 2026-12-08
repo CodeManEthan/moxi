@@ -834,6 +834,49 @@ def test_a_child_is_granted_its_sender_then_forked_into_a_slot_with_its_duty(con
     assert (duty["fields"], duty["tries"], duty["target"]) == (["Found"], 2, "parent")
 
 
+def _limited_parent(conn, values):
+    return store.insert(conn, request_id="p1", by="someone", harness="claude",
+                        target="slot", cwd="/work",
+                        values={"mode": "interactive", "name": "lead", "children": [],
+                                **values},
+                        argv=["claude"], env={listeners.REQUEST_ENV: "p1"},
+                        posture="operator", session_id=PARENT_SID,
+                        identity="builder@acme").row
+
+
+def test_a_fork_child_of_a_limited_parent_is_given_its_list_and_the_report_command(conn):
+    _limited_parent(conn, {"tool_limit": "listed",
+                           "tool_limit_list": ["read", "command:git status"]})
+    start = Started()
+    firing.launch_child(job(), "b", turns=FakeTurns(), comms=FakeComms(), start=start)
+    rows = start.calls[0][1]["child"].rows
+    assert (rows["tool_limit"], rows["tool_limit_list"]) == (
+        "listed", ["read", "command:git status", "command:moxi turns report"])
+
+
+def test_a_fork_child_of_an_unlimited_parent_is_given_no_limit(conn):
+    _limited_parent(conn, {})
+    start = Started()
+    firing.launch_child(job(), "b", turns=FakeTurns(), comms=FakeComms(), start=start)
+    rows = start.calls[0][1]["child"].rows
+    assert "tool_limit" not in rows and "tool_limit_list" not in rows
+
+
+def test_a_fresh_child_of_a_limited_parent_is_given_no_limit(conn):
+    _limited_parent(conn, {"tool_limit": "read-only"})
+    launched = []
+
+    def fresh_launch(request):
+        launched.append(request)
+        return type("Result", (), {"exit_code": 0, "request_id": request.request_id,
+                                   "session_id": CHILD_SID})()
+
+    firing.launch_child(job(child=child("sub", start="fresh")), "b", turns=FakeTurns(),
+                        comms=FakeComms(), fresh_launch=fresh_launch)
+    assert "tool_limit" not in launched[0].child.rows
+    assert "tool_limit" not in launched[0].typed
+
+
 def test_a_child_that_reports_to_no_one_is_granted_nothing_and_stamped_no_duty(conn):
     named_parent(conn)
     comms, start = FakeComms(), Started()

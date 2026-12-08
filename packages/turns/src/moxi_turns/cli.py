@@ -6,7 +6,8 @@
 
 `report` hands the text to this session's own endpoint, found by this process as turns
 finds any session, which keeps it for the check at the session's Stop: it prints
-`report held: the check runs when you stop. Stop now.`, or refuses `no-report-owed`
+`report held: the check runs when you stop. Stop now.` (a Claude Code fork is told
+`End with one word.` in place of `Stop now.`), or refuses `no-report-owed`
 (exit 3) when the session owes no report now. Nothing is sent anywhere until the Stop accepts it. `reports` lists the recorded
 outcomes of SESSION's children (default: this session's, or every session's outside
 one), oldest first; `--json` prints them as a list of objects with `at`, `parent`,

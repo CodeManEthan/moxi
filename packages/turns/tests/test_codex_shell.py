@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from moxi_turns import codex_hooks, codex_shell, codex_user, guards_ping
+from moxi_turns import codex_hooks, codex_shell, codex_user, guards_ping, opencode_shell
 
 
 def stand_in_ping(root: Path) -> list[str]:
@@ -206,6 +206,122 @@ def test_hook_shell_on_linux_and_macos():
                               ("-NoProfile", "-Command"))
     assert picked("linux", "/opt/gone/zsh", {"zsh": "/x/zsh"}) == \
         codex_shell.HookShell(codex_shell.POSIX, "/x/zsh", ("-c",))
+
+
+def test_codex_model_command_reuses_selection_with_its_own_arguments():
+    posix = codex_shell.model_command_shell(
+        {}, system="linux", login_shell="/bin/bash",
+        which=lambda name, path=None: f"/x/{name}" if name == "bash" else None,
+        isfile=lambda path: False,
+    )
+    powershell = codex_shell.model_command_shell(
+        {}, system="windows",
+        which=lambda name, path=None: "P:/pwsh" if name == "pwsh" else None,
+        isfile=lambda path: False,
+    )
+    assert posix.args == ("-lc",)
+    assert powershell.args == ("-Command",)
+
+
+@pytest.mark.parametrize("ran", [
+    codex_shell.Ran(1, "", "missing", None),
+    codex_shell.Ran(0, "moxi\n", "", None),
+    codex_shell.Ran(0, "/one/moxi\n/two/moxi\n", "", None),
+    codex_shell.Ran(None, "", "", "no answer within 5 s"),
+    codex_shell.Ran(None, "", "", "shell did not start"),
+])
+def test_lookup_accepts_only_one_absolute_application_path(ran):
+    shell = codex_shell.HookShell(codex_shell.POSIX, "/bin/sh", ("-lc",))
+    found = codex_shell.lookup_moxi(
+        shell, {}, run=lambda *args, **kwargs: ran)
+    assert found.path is None
+
+
+def test_lookup_returns_one_absolute_application_path():
+    shell = codex_shell.HookShell(codex_shell.POSIX, "/bin/sh", ("-lc",))
+    ran = codex_shell.Ran(0, "/one/moxi\n", "", None)
+    found = codex_shell.lookup_moxi(shell, {}, run=lambda *args, **kwargs: ran)
+    assert found.path == "/one/moxi"
+
+
+def test_lookup_exception_is_unavailable():
+    shell = codex_shell.HookShell(codex_shell.POSIX, "/bin/sh", ("-lc",))
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("broken")
+
+    found = codex_shell.lookup_moxi(shell, {}, run=broken)
+    assert found.path is None and "broken" in found.ran.error
+
+
+def test_opencode_pinned_selector_reads_configured_shell():
+    config = SimpleNamespace(returncode=0, stdout='{"shell": "/x/zsh"}')
+    ran = codex_shell.Ran(0, "/x/moxi\n", "", None)
+    found = opencode_shell.command_lookup(
+        "opencode", "1.18.34", {"PATH": "/x"},
+        config_run=lambda *args, **kwargs: config,
+        lookup_run=lambda *args, **kwargs: ran,
+        system="linux", which=lambda name, path=None: None,
+        isfile=lambda path: path == "/x/zsh",
+    )
+    assert found.shell == codex_shell.HookShell(codex_shell.POSIX, "/x/zsh", ("-c",))
+    assert found.path == "/x/moxi"
+
+
+def test_opencode_pinned_selector_uses_the_process_shell_before_os_fallbacks():
+    shell = opencode_shell.pinned_shell(
+        {}, {"PATH": "/x", "SHELL": "/x/zsh"}, system="linux",
+        which=lambda name, path=None: f"/fallback/{name}",
+        isfile=lambda path: path == "/x/zsh",
+    )
+    assert shell == codex_shell.HookShell(codex_shell.POSIX, "/x/zsh", ("-c",))
+
+
+@pytest.mark.parametrize(("system", "program", "kind"), [
+    ("windows", "/x/powershell", codex_shell.POWERSHELL),
+    ("macos", "/x/zsh", codex_shell.POSIX),
+    ("linux", "/x/bash", codex_shell.POSIX),
+])
+def test_opencode_pinned_selector_uses_each_os_fallback_order(system, program, kind):
+    shell = opencode_shell.pinned_shell(
+        {}, {}, system=system,
+        which=lambda name, path=None: f"/x/{name}", isfile=lambda path: False,
+    )
+    assert shell == codex_shell.HookShell(kind, program, opencode_shell.ARGS[kind])
+
+
+@pytest.mark.parametrize(("system", "kind"), [
+    ("linux", codex_shell.POSIX),
+    ("windows", codex_shell.POWERSHELL),
+])
+@pytest.mark.parametrize("version", ["2.0.0", "unknown"])
+def test_opencode_unpinned_version_uses_the_os_default(version, system, kind):
+    ran = codex_shell.Ran(1, "", "", None)
+    found = opencode_shell.command_lookup(
+        "opencode", version, {}, lookup_run=lambda *args, **kwargs: ran,
+        system=system, which=lambda name, path=None: None)
+    assert found.shell.kind == kind and found.path is None
+
+
+@pytest.mark.parametrize("version", ["", "   "])
+def test_opencode_empty_version_is_unpinned(version):
+    ran = codex_shell.Ran(1, "", "", None)
+    found = opencode_shell.command_lookup(
+        "opencode", version, {}, lookup_run=lambda *args, **kwargs: ran,
+        system="linux", which=lambda name, path=None: None)
+    assert found.shell == codex_shell.HookShell(codex_shell.POSIX, "/bin/sh", ("-c",))
+    assert found.path is None
+
+
+def test_opencode_unreadable_config_uses_the_os_default():
+    config = SimpleNamespace(returncode=1, stdout="")
+    ran = codex_shell.Ran(1, "", "", None)
+    found = opencode_shell.command_lookup(
+        "opencode", "1.18.34", {},
+        config_run=lambda *args, **kwargs: config,
+        lookup_run=lambda *args, **kwargs: ran,
+        system="windows", which=lambda name, path=None: None)
+    assert found.shell.kind == codex_shell.POWERSHELL
 
 
 @pytest.mark.skipif(os.name == "nt", reason="no user database on Windows")

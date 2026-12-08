@@ -1,0 +1,197 @@
+"""A launch for a round's step: the facts rounds gives for it, laid under what is typed.
+
+`run`, `preview` and `queue add` take `--round R --step S [--stage B<n>]`. The launcher
+asks rounds (its read API, interface 2, `step_launch`) for the step's facts:
+
+- the folder it runs in: the build's worktree for a stage's step, the round's folder for
+  a round's own step. A typed place (`--cwd`, `--project`, `--scratch`, an inbox) is
+  refused (`round-cwd`): the step decides where it runs;
+- the model: a typed `--model` wins; else the model rounds' `models` table gives for the
+  launch's harness at the step's tier (`model_for`), and a tier with none for that
+  harness is refused (`no-tier-model`), naming the tier and the harness;
+- for a queued job, its `work` and the round's lead, who is told of it unless
+  `--notify` names another.
+
+The launch row records `round_step = {round, stage, step, role}` in its values. The
+launcher writes nothing to rounds: the brief's first command, `moxi rounds claim`, makes
+the session the step's holder.
+
+Refused: no rounds, or rounds without interface 2 (`needs-rounds`); a round, stage or
+step rounds does not know, or a build not commissioned or already finished, in rounds'
+own words, the first condition it names (`round-refused`); a worktree that is gone
+(`no-worktree`).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from moxi import exit as codes
+
+from . import catalog, presets
+
+#: The rounds read API interface that offers `step_launch` and `queue_work`.
+ROUNDS_INTERFACE = 2
+#: The settings key and launch row value that marks a round step's job or launch.
+ROUND_STEP = "round_step"
+#: The settings key holding a round step job's tier and its models, as last read.
+ROUND_TIER = "round_tier"
+NO_TIER_MODEL = "no-tier-model"
+ROUND_CWD = "round-cwd"
+#: The catalog rows that name a launch's place, each refused beside a round step.
+PLACE_ROWS = presets.PLACE_ROWS
+
+
+class StepRefused(catalog.Refused):
+    """A launch for a round's step refused, with its own short code."""
+
+    def __init__(self, code: str, problem: str, hint: str, *, row: str | None = None,
+                 exit_code: int = codes.REFUSED) -> None:
+        self.code = code
+        self.exit_code = exit_code
+        super().__init__(row, problem, hint)
+
+
+@dataclass(frozen=True)
+class Step:
+    """What rounds' `step_launch` gives for one step."""
+
+    round: str  # noqa: A003 -- rounds' own field name
+    stage: str | None
+    step: str
+    role: str | None
+    cwd: str
+    branch: str | None
+    tier: str | None
+    lead: str | None
+    work: str
+    models: Mapping[str, str] = field(default_factory=dict)
+    default_model: str | None = None
+
+    def mark(self) -> dict[str, Any]:
+        """The `round_step` a launch row and a job's settings record."""
+        return {"round": self.round, "stage": self.stage, "step": self.step,
+                "role": self.role}
+
+    def model_for(self, harness: str) -> str | None:
+        """The tier's model for `harness`, or None when the tier names none for it."""
+        return self.models.get(harness) or self.default_model
+
+    def as_json(self) -> dict[str, Any]:
+        return {"round": self.round, "stage": self.stage, "step": self.step,
+                "role": self.role, "cwd": self.cwd, "branch": self.branch,
+                "tier": self.tier, "lead": self.lead, "work": self.work,
+                "models": dict(self.models), "default_model": self.default_model}
+
+
+def from_json(found: Mapping[str, Any]) -> Step:
+    """A `Step` from `step_launch`'s mapping, or from one `as_json` wrote."""
+    return Step(round=str(found["round"]), stage=found.get("stage"),
+                step=str(found["step"]), role=found.get("role"),
+                cwd=str(found.get("cwd") or ""), branch=found.get("branch"),
+                tier=found.get("tier"), lead=found.get("lead"),
+                work=str(found.get("work") or found["step"]),
+                models={str(k): str(v) for k, v in (found.get("models") or {}).items()},
+                default_model=found.get("default_model"))
+
+
+def rounds_api() -> Any | None:
+    """rounds' read API at `ROUNDS_INTERFACE`, or None: rounds not installed, or loading
+    without that interface."""
+    from moxi import modules
+
+    if not modules.available("rounds"):
+        return None
+    found = modules.load("rounds", interface=ROUNDS_INTERFACE)
+    return found.api if found.ok else None
+
+
+def facts(round_name: str | None, step: str | None, stage: str | None = None, *,
+          api: Any = ...) -> Step:
+    """The facts of `step` of `round_name` (on `stage` for a stage's step), checked: its
+    folder there. Raises `StepRefused`."""
+    if not round_name or not step:
+        raise StepRefused("needs-round-and-step", "a round step needs both --round and "
+                          "--step", "give the round's name to --round and its step to "
+                          "--step, and --stage for a stage's step", exit_code=codes.USAGE)
+    found_api = rounds_api() if api is ... else api
+    if found_api is None:
+        raise StepRefused("needs-rounds", "a launch for a round's step needs rounds, "
+                          f"with its read API interface {ROUNDS_INTERFACE}",
+                          "install moxi-rounds, or a newer one")
+    try:
+        found = found_api.step_launch(round_name, step, stage)
+    except Exception as exc:  # noqa: BLE001 -- rounds' refusal, in its own words
+        reason, fix = _refusal_words(exc)
+        raise StepRefused("round-refused", reason, fix or f"moxi rounds next {round_name}") \
+            from None
+    found_step = from_json(found)
+    if not found_step.cwd or not Path(found_step.cwd).is_dir():
+        where = f"{found_step.round} {found_step.stage}" if found_step.stage \
+            else found_step.round
+        raise StepRefused("no-worktree", f"the folder of {where}'s {step} step, "
+                          f"{found_step.cwd or 'none'}, is gone",
+                          f"moxi rounds next {found_step.round}")
+    return found_step
+
+
+def _refusal_words(exc: Exception) -> tuple[str, str | None]:
+    """One line of rounds' refusal `exc` and its fix, if it names one: the first unmet
+    condition's reason and command when it lists them (rounds' `Refused`, whose own text
+    is a header and a pair of lines per condition), else its first line."""
+    unmet = getattr(exc, "unmet", None)
+    first = unmet[0] if isinstance(unmet, (list, tuple)) and unmet else exc
+    reason = getattr(first, "reason", None) or str(exc)
+    fix = getattr(first, "fix", None)
+    line = next((one.strip() for one in str(reason).splitlines() if one.strip()), "")
+    return line or type(exc).__name__, str(fix) if fix else None
+
+
+def tier_of(found: Step) -> dict[str, Any]:
+    """The `round_tier` a job keeps: the step's tier and its models."""
+    return {"tier": found.tier, "models": dict(found.models),
+            "default_model": found.default_model}
+
+
+def job_model(settings: Mapping[str, Any], harness: str) -> str | None:
+    """The tier's model for `harness` that a round step job's `settings` keep, or None:
+    not a round step job, or its tier names none for `harness`."""
+    kept = settings.get(ROUND_TIER)
+    if not isinstance(kept, Mapping):
+        return None
+    models = kept.get("models") or {}
+    return models.get(harness) or kept.get("default_model")
+
+
+def place_typed(values: Mapping[str, object]) -> str | None:
+    """The first place row `values` sets, or None."""
+    return next((name for name in PLACE_ROWS if catalog.is_set(values.get(name))), None)
+
+
+def refuse_place(row: str) -> StepRefused:
+    return StepRefused(ROUND_CWD, f"a round step runs where its step is; --{row} names "
+                       "another place", f"leave --{row} out", row=row,
+                       exit_code=codes.USAGE)
+
+
+def tier_model(found: Step, harness: str) -> str:
+    """The tier's model for `harness`. Raises `no-tier-model` naming the tier and harness."""
+    model = found.model_for(harness)
+    if model is None:
+        raise no_tier_model(found, harness)
+    return model
+
+
+def no_tier_model(found: Step, harness: str) -> StepRefused:
+    return StepRefused(NO_TIER_MODEL, f"tier {found.tier or 'none'} of {found.round} has "
+                       f"no model for {harness}", "add one for it to rounds' [models] "
+                       "table, give --model, or name another harness", row="model")
+
+
+__all__ = ["NO_TIER_MODEL", "PLACE_ROWS", "ROUNDS_INTERFACE", "ROUND_CWD", "ROUND_STEP",
+           "ROUND_TIER", "Step", "StepRefused", "facts", "from_json", "job_model",
+           "no_tier_model", "place_typed", "refuse_place", "rounds_api", "tier_model",
+           "tier_of"]

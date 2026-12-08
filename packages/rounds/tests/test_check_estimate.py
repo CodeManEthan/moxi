@@ -116,14 +116,14 @@ def test_a_sample_credits_each_process_to_the_package_it_works_in_or_its_parents
         pids = json.loads(parent.stdout.readline())
         first = proc.identity(parent.pid)
 
-        use_mib, parts = check_line.tree_parts(
+        use, parts = check_line.tree_parts(
             first, ["a", "b"], "pkg/{name}", root=str(root))
     finally:
         parent.stdin.close()
         parent.wait(timeout=PROC_WAIT_S)
         parent.stdout.close()
 
-    assert use_mib >= 3 * 64
+    assert use.mib >= 3 * 64 and use.measure == check_line.system_measure()
     assert {name: parts[pid] for name, pid in pids.items()} == {
         "parent": "", "child": "a", "grandchild": "a"}
     assert check_line.tree_parts(first, ["a"], "pkg/{name}", root=str(root)) is None
@@ -146,11 +146,11 @@ def run(tmp_path: Path, record_fields: dict, phases: list,
 
 
 def package_peaks() -> dict:
-    return json.loads(check_line.package_peaks_file(lock()).read_text(encoding="utf-8"))
+    return json.loads(check_line.package_peaks_file(lock(), check_line.system_measure()).read_text(encoding="utf-8"))
 
 
 def peaks() -> dict:
-    return json.loads(check_line.peaks_file(lock()).read_text(encoding="utf-8"))
+    return json.loads(check_line.peaks_file(lock(), check_line.system_measure()).read_text(encoding="utf-8"))
 
 
 def test_two_packages_present_at_once_are_each_credited_the_whole_tree(
@@ -203,7 +203,7 @@ def test_a_run_with_no_pick_records_no_part(fenced, tmp_path, monkeypatch):
         {"kids": [kid("a", root / "pkg" / "a")], "grow_mib": 64}]) == 0
 
     assert peaks()["proj-a"]["check"]
-    assert not check_line.package_peaks_file(lock()).exists()
+    assert not check_line.package_peaks_file(lock(), check_line.system_measure()).exists()
 
 
 def test_the_package_peaks_file_keeps_the_newest_and_starts_afresh_when_unreadable(
@@ -211,16 +211,16 @@ def test_the_package_peaks_file_keeps_the_newest_and_starts_afresh_when_unreadab
     path = lock()
     for peak in range(1, 7):
         check_line.remember_parts(path, "proj-a", "check", {"": peak, "a": 10 * peak},
-                                  peak_runs=3)
-    check_line.remember_parts(path, None, "ci.local", {"b": 7})
+                                  peak_runs=3, measure=check_line.system_measure())
+    check_line.remember_parts(path, None, "ci.local", {"b": 7}, measure=check_line.system_measure())
 
     assert package_peaks() == {"proj-a": {"check": {"": [4, 5, 6], "a": [40, 50, 60]}},
                                "": {"ci.local": {"b": [7]}}}
 
     for broken in ("{not json", json.dumps({"proj-a": {"check": {"a": ["x"]}}}),
                    json.dumps({"proj-a": {"check": [1]}}), "[]"):
-        check_line.package_peaks_file(path).write_text(broken, encoding="utf-8")
-        check_line.remember_parts(path, "proj-a", "check", {"a": 9})
+        check_line.package_peaks_file(path, check_line.system_measure()).write_text(broken, encoding="utf-8")
+        check_line.remember_parts(path, "proj-a", "check", {"a": 9}, measure=check_line.system_measure())
         assert package_peaks() == {"proj-a": {"check": {"a": [9]}}}
 
 
@@ -231,10 +231,10 @@ def learned(*, repo: list[int], parts: dict[str, list[int]]) -> Path:
     with each part's."""
     path = lock()
     for peak in repo:
-        check_line.remember_peak(path, "proj-a", "check", peak)
+        check_line.remember_peak(path, "proj-a", "check", peak, measure=check_line.system_measure())
     for part, runs in parts.items():
         for peak in runs:
-            check_line.remember_parts(path, "proj-a", "check", {part: peak})
+            check_line.remember_parts(path, "proj-a", "check", {part: peak}, measure=check_line.system_measure())
     return path
 
 
@@ -257,23 +257,24 @@ def test_the_estimate_is_the_highest_part(fenced, repo, parts, pick, estimate):
     path = learned(repo=repo, parts=parts)
     record = fields() if pick is None else {**fields(), "pick": pick}
 
-    assert check_line.estimate_mib(path, record) == estimate
+    assert check_line.estimate_mib(path, record, measure=check_line.system_measure()) == estimate
 
 
 def test_the_estimate_reads_the_newest_peak_runs_once_there_are_peak_min_runs(fenced):
     path = learned(repo=[9000] * 5, parts={"": [3000, 100, 200, 300], "a": [500, 400]})
     record = {**fields(), "pick": ["a"]}
 
-    assert check_line.estimate_mib(path, record, peak_runs=3, peak_min_runs=2) == 500
-    assert check_line.estimate_mib(path, record, peak_runs=3, peak_min_runs=3) == 9000
-    assert check_line.estimate_mib(path, record, peak_runs=4, peak_min_runs=2) == 3000
+    assert check_line.estimate_mib(path, record, peak_runs=3, peak_min_runs=2, measure=check_line.system_measure()) == 500
+    assert check_line.estimate_mib(path, record, peak_runs=3, peak_min_runs=3, measure=check_line.system_measure()) == 9000
+    assert check_line.estimate_mib(path, record, peak_runs=4, peak_min_runs=2, measure=check_line.system_measure()) == 3000
 
 
 # -- admission by the estimate -----------------------------------------------------------
 
 def growing(k: int, *, expect_mib: int, use_mib: int) -> check_line.Held:
     return check_line.Held(k, {write.ROUND: f"r{k}", "stage": "B1", "memory_mib": 7168,
-                               "expect_mib": expect_mib, "use_mib": use_mib})
+                               "expect_mib": expect_mib, "use_mib": use_mib,
+                               "measure": check_line.system_measure()})
 
 
 NEED = check_line.Need(2400, 4096, 4608)
@@ -331,7 +332,8 @@ def test_hold_writes_the_estimate_as_expect_mib(fenced):
 
     with check_line.slot(path, picking("a"), limits=limits, wait=False) as taken:
         assert check_line.holder(path)["expect_mib"] == 2400
-        assert checking.lock_fields(taken) == {"check_lock": 1, "estimate_mib": 2400}
+        assert checking.lock_fields(taken) == {"check_lock": 1, "estimate_mib": 2400,
+                                               "measure": check_line.system_measure()}
     with check_line.slot(path, picking("a"), limits=lambda: limits(by_package=False),
                          wait=False) as taken:
         assert check_line.holder(path)["expect_mib"] == 5000

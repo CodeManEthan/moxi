@@ -1,7 +1,26 @@
 # Changelog
 
-## 0.2.11 (unreleased)
+## Unreleased
 
+- turns' Claude host ends a turn whose result is not a success with a one-line `error`
+  (`result_error`): the rate limit the run's stream last refused (`refused_limit`, a
+  `rate_limit_event` whose status is neither `allowed` nor `allowed_warning`), the API
+  status, and the result's text. A tool call that failed inside a turn still leaves
+  its outcome to the result.
+- `moxi-turns-claude-host` is declared in `pyproject.toml` again, so an install has the
+  host comms' Claude wrapper execs. A test reads every name the workspace's code hands
+  `moxi.paths.script` and fails on one no package declares.
+- Interface 4 adds the Codex and OpenCode agent-shell lookups. Codex uses its existing
+  shell-selection mirror with model-command arguments; OpenCode mirrors 1.18.34's
+  selector and uses the OS default dialect when that pinned choice cannot be read.
+- A Claude Code fork (a start whose source is `fork`) runs no `start.order` entry: no
+  module, file or run entry adds to the context it inherited. Its `ready` listeners, the
+  floors and the report grant run as before. Its start context is one turns note: the
+  parent its launch stamped, the fork's own session id to use, `moxi` by its bare name,
+  the shell forms its tool list admits, and the report duty when one is owed. A
+  report the fork sends is answered `... End with one word.` in place of `Stop now.`.
+  A refused shell call now names a command entry by its bare words, without the
+  `command:` prefix. Codex sessions are unchanged.
 - What a session hook raises on the endpoint and answers is one function,
   `codex_hooks.answer_hook` (`answer_tool` for a tool hook), which the Codex host's
   `HookServer` and the new `IpcHookServer` both call. The Codex server keeps its raw
@@ -145,7 +164,6 @@
   expands under the supplied environment's home, an edge where Codex itself does not
   expand the tilde.
 
-## 0.2.10 (unreleased)
 
 - `start.order`'s default gains `machines`, after `memory`: `["launcher", "comms",
   "notes", "memory", "machines", "fleet"]`. With machines installed and a machine
@@ -418,7 +436,6 @@
   A row keeps the value of the newest read begun for it: an older read that finishes
   later no longer overwrites it.
 
-## 0.2.9 (unreleased)
 
 - The doctor's `Codex extra` row, `off` while the `codex` extra is not installed, now
   says so in a field of its own: `moxi doctor --json` writes `"needs": "turns[codex]"`
@@ -475,8 +492,16 @@
   quoted or escaped `=`, and one in an argument, stay in their word. `shell_scripts`
   reads the command as any other (`$x = pwsh -c '...'`).
 
-## 0.2.8 (unreleased)
 
+- On Windows a hook's one line ended `\r\n`: `hooks.emit` wrote through the text
+  stream, which turns `\n` into `\r\n` there. The process's stdout writes `\n` as it is
+  now, so the wire is the same bytes on every system.
+- On Windows two `endpoint.json` writes at once could fail one of them ("Access is
+  denied" from the replace). A replace Windows refuses is tried again for up to a second,
+  through the core's `moxi.files.replace`, so turns needs moxi 0.1.11 or later.
+- On Windows a start list's run entry stopped at the bound is logged at once. Turns closed
+  the program's output after the stop while the reader thread still read it, which waited
+  for any process the program started that still held the output.
 - Before a Claude Code session's first guard table, the runner refuses what the last
   table's guards could have refused, with a reason that says the table didn't load: a
   subagent's `Agent` or `Task` call when no-nested-agents was on, a `Bash` command the
@@ -580,7 +605,6 @@
   panel gives one reason per kind, such as `the session did not answer in time`, in
   place of one sentence for all.
 
-## 0.2.7
 
 - A new request, `fork {text, by, ref?}` (the client's `fork(text, by=, ref=)`), and a new
   capability, `fork`: start a fork of the session's main loop with `text` as its task. It
@@ -633,7 +657,6 @@
   kept end in the session is not acked yet is answered invalid params, so no kept end
   replaces another.
 
-## 0.2.6 (unreleased)
 
 - The Codex host takes `--fork THREAD_ID` (`codex.launch(fork=...)`), beside and never
   with `--resume`: its first load forks that thread with `thread/fork`, live or not, into a

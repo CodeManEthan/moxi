@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## Unreleased
 
 The first version.
 

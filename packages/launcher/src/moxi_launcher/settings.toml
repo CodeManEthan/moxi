@@ -107,7 +107,7 @@ unit = "days"
 [compaction.enabled]
 type = "bool"
 default = false
-doc = "Let launched harnesses compact context by their own defaults. Off, the default, disables Claude's automatic and idle compaction; Claude refuses a request at the window instead. Codex has no true off, so the launcher raises it to the model's full cached window and lets it compact only when the next request would cross that edge."
+doc = "Let launched harnesses compact context by their own defaults. Off, the default, disables Claude's automatic and idle compaction; Claude refuses a request at the window instead. Codex has no true off, so the launcher raises it to the model's full cached window and lets it compact only when the next request would cross that edge. Muse has no true off either: its compaction thresholds move to the window's edge."
 read = "use"
 label = "Automatic context compaction"
 line = "Off, each launch disables compaction where its harness has a per-run control; a launch without one goes ahead with a warning."
@@ -260,6 +260,16 @@ label = "What the nudges say, agents still at work"
 line = "For a director with no open hold whose agents are still working; the last one repeats."
 group = "Keep warm"
 
+[asks.quiet_lines]
+type = "bool"
+default = false
+doc = "Write a line for every cache-timer ask, including asks that end with nothing to do and repeats of a lasting block. Off, an ask writes a line only when it acts, when a block starts and when a read it rests on fails. It changes what an ask writes, never what it decides."
+read = "use"
+needs = "cache"
+label = "A line for every cache-timer ask"
+line = "Each keep-warm and expiry ask writes its verdict, quiet ones too, into cache's watcher log: for a proof or a diagnosis, not daily use."
+group = "Keep warm"
+
 [name.template]
 type = "string"
 default = "<date>-<time>-<project>-<agent>"
@@ -315,6 +325,17 @@ label = "Declare guard"
 line = "Refuses an agent's launch that has no --declaration, and names the step that gives one."
 group = "Declare"
 hurts = { when = "on", says = "turns this guard on", confirm = "From each session's next start, an agent's moxi launcher run without --declaration is refused, naming moxi launcher declare." }
+
+[scope_guard.enabled]
+type = "bool"
+default = false
+doc = "Run the scope-leave guard: refuse an agent's shell call that runs systemd-run --user outside a moxi-*.slice, systemctl --user start of a unit not Moxi's, or ssh to this machine, saying why and how to keep the work under its memory cap. It reads the call's text and the scripts it names; what it can't read (python -c, eval, a command built at run time, a compiled program) runs. Read at each session's start."
+read = "use"
+needs = "turns"
+label = "Scope-leave guard"
+line = "Refuses an agent's plain systemd-run, systemctl start or ssh to this machine that would take work out of its memory cap."
+group = "Memory cap"
+hurts = { when = "on", says = "turns this guard on", confirm = "From each session's next start, an agent's systemd-run --user outside a Moxi slice, systemctl --user start of a unit not Moxi's, and ssh to this machine are refused." }
 
 [queue.enabled]
 type = "bool"
@@ -397,6 +418,17 @@ label = "Tell this agent about queued jobs"
 line = "A comms name, for a job added with no --notify."
 group = "Queue"
 
+[foreground_guard.enabled]
+type = "bool"
+default = true
+doc = "Run the queue-foreground guard in each headless queue session: refuse a background Bash or PowerShell call, every Monitor, and an Agent or Task call unless run_in_background is false, since the session ends when its turn ends and that work dies with it. Each refusal says what to do instead. Read at each session's start."
+read = "use"
+needs = "turns"
+label = "Queue foreground guard"
+line = "Refuses a queue session's background shell, Monitor or background subagent, which would die when its turn ends."
+group = "Queue"
+hurts = { when = "off", says = "turns this guard off", confirm = "From each queue session's next start, a queued worker may start a shell, Monitor or subagent in the background and lose it when its turn ends." }
+
 [watch.enabled]
 type = "bool"
 default = false
@@ -443,3 +475,43 @@ needs = "comms"
 label = "Also tell of a queue stop"
 line = "Comms names told beside the queue owner when the queue stops."
 group = "Queue"
+
+[memory.job_max_mib]
+type = "int"
+default = 0
+doc = "The MemoryMax, in MiB, of the job scope each queued run starts in: past it the kernel ends the scope's largest process, usually a test the agent runs, sometimes its harness. Read only while memory.job_swap_mib is above 0; 0 sets no MemoryMax, which memory_cap.required refuses. With it set, the memory gate counts a queued launch at this figure."
+read = "use"
+label = "Queued run's cap"
+line = "In MiB; 0 sets no MemoryMax."
+group = "Memory caps"
+unit = "MiB"
+
+[memory.job_swap_mib]
+type = "int"
+default = 0
+doc = "The MemorySwapMax, in MiB, of the job scope each queued run starts in, bound to its waiter, in moxi-jobs.slice; above 0 turns the queue's job scopes on, 0 starts each run as before."
+read = "use"
+label = "Queued run's swap"
+line = "In MiB; 0 starts queued runs in no job scope."
+group = "Memory caps"
+unit = "MiB"
+
+[memory.session_max_mib]
+type = "int"
+default = 0
+doc = "The MemoryMax, in MiB, of the job scope each headless or terminal launch outside the queue starts in: past it the kernel ends the scope's largest process. Read only while memory.session_swap_mib is above 0; 0 sets no MemoryMax, which memory_cap.required refuses."
+read = "use"
+label = "Session's cap"
+line = "In MiB; 0 sets no MemoryMax."
+group = "Memory caps"
+unit = "MiB"
+
+[memory.session_swap_mib]
+type = "int"
+default = 0
+doc = "The MemorySwapMax, in MiB, of the job scope each headless or terminal launch outside the queue starts in, in moxi-sessions.slice; above 0 turns session job scopes on, 0 starts each launch as before."
+read = "use"
+label = "Session's swap"
+line = "In MiB; 0 starts sessions in no job scope."
+group = "Memory caps"
+unit = "MiB"

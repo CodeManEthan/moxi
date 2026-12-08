@@ -5,11 +5,15 @@ thought are not. `moxi memory search` finds them and says who delivered them, an
 generation made before memory kept them is named by status."""
 
 import json
+import sys
 
 import pytest
 from moxi_sessions import api as sessions
 
 from moxi_memory import cli, index, ingest, links
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32",
+                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 T = sessions.testing
 START = 1_700_000_000.0

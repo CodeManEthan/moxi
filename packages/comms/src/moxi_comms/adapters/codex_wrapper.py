@@ -119,7 +119,7 @@ from moxi import exit as moxi_exit
 from .. import directors as directors_mod
 from ..claimhold import CLAIM_SOCKET_ENV
 from ..config import ConfigError
-from ..context import BARE_COMMS, own_comms
+from ..context import BARE_COMMS, comms_command, own_script
 from ..mcp.additions import SHELL_REACH_ENV, SHELL_REACH_OFF, TOKEN_ENV
 from ..paths import claim_socket, codex_threads_dir, log_dir
 from ..scoping import GLOBAL, NAME_RE, qualify
@@ -291,6 +291,7 @@ class Launch:
     write_root: object = None
     write_root_reason: str = ""
     comms_path: str | None = None
+    comms_path_class: str | None = None
     key: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
     #: The URL comms' tools answer at, as the daemon said, or None when it serves none.
     tools_url: str | None = None
@@ -441,6 +442,19 @@ def headless_plan(args) -> tuple:
         raise Refused(str(exc)) from None
 
 
+def _codex_comms(agent, *, find_script=None, lookup=None):
+    """This install's command classified by turns' Codex model-shell lookup."""
+    path = own_script(find_script)
+    if path is None:
+        return None
+    if lookup is None:
+        import moxi_turns
+
+        lookup = moxi_turns.codex_command_lookup
+    result = lookup(agent.env())
+    return comms_command(path, result.shell.kind, result.path)
+
+
 def plan(args, *, cwd: str | None = None, endpoint=None) -> Launch:
     """The launch `args` asks for: its row, its host flags and their thread parameters.
     Raises `Refused`, with nothing started and nothing written.
@@ -493,9 +507,13 @@ def plan(args, *, cwd: str | None = None, endpoint=None) -> Launch:
     if not window:
         flags.append("--no-window")
     read = launch_args(["--cwd", cwd, *flags])
+    choice = _codex_comms(agent)
     return Launch(agent=agent, source=source, cwd=cwd, flags=flags,
                   options=read["options"], window=window, write_root=write_root,
-                  write_root_reason=reason, comms_path=own_comms(), tools_url=tools_url,
+                  write_root_reason=reason,
+                  comms_path=None if choice is None else choice.command,
+                  comms_path_class=None if choice is None else choice.path_class,
+                  tools_url=tools_url,
                   tools_why=tools_why, resume=read["resume"], exit_rule=exit_rule,
                   brief=brief)
 
@@ -744,7 +762,8 @@ def start(launch: Launch, host, *, prog: str = PROG, ready_wait: float = READY_W
                                              launch.agent.policy_directors)
     launch.write_instructions(layer_one_text(info, launch.comms_path or BARE_COMMS,
                                              directors=declared,
-                                             form=layer_one_form(env)))
+                                             form=layer_one_form(env),
+                                             path_class=launch.comms_path_class))
     argv = launch.host_argv(host)
     if life_r is not None:
         from moxi import proc as moxi_proc
@@ -857,6 +876,7 @@ def _adapter_process(launch: Launch, env: dict, harness_pid: int, handle: int,
     say = teller(word_fd)
     adapter = CodexAdapter(launch.agent, harness_pid=harness_pid,
                            claim_socket=launch.claim_socket, comms_path=launch.comms_path,
+                           comms_path_class=launch.comms_path_class,
                            wait_when_held=False, resume=launch.resume,
                            brief=launch.brief, exit_rule=launch.exit_rule)
     try:

@@ -69,6 +69,17 @@ export interface QueueJob {
   created_at: string;
   updated_at: string;
   ended_at: string | null;
+  notices: QueueNotice[];
+}
+
+/** One terminal or hold notice of a queued job: its told state, owner and copy
+ * outcomes, and whether it is resolved. */
+export interface QueueNotice {
+  kind: string;
+  state: string;
+  resolved: boolean;
+  owner: { name?: string | null; state?: string | null };
+  copies: { name: string; state: string }[];
 }
 
 /** The value of `/api/queue` and the `queue` topic. */
@@ -247,6 +258,20 @@ function groupOf(rawGroup: unknown, state: string): "running" | "waiting" | "end
   return "waiting";
 }
 
+function parseNotice(value: unknown): QueueNotice | null {
+  if (!isTable(value) || typeof value.kind !== "string" || typeof value.state !== "string") return null;
+  const owner = isTable(value.owner) ? value.owner : {};
+  const copies = Array.isArray(value.copies) ? value.copies : [];
+  return {
+    kind: value.kind,
+    state: value.state,
+    resolved: value.resolved === true,
+    owner: { name: text(owner.name), state: text(owner.state) },
+    copies: copies.flatMap((copy) => isTable(copy) && typeof copy.name === "string"
+      && typeof copy.state === "string" ? [{ name: copy.name, state: copy.state }] : []),
+  };
+}
+
 function parseJob(value: unknown, index: number): QueueJob | null {
   if (!isTable(value) || typeof value.job_id !== "string"
       || typeof value.state !== "string" || typeof value.harness !== "string") {
@@ -278,6 +303,9 @@ function parseJob(value: unknown, index: number): QueueJob | null {
     created_at: text(value.created_at) ?? "",
     updated_at: text(value.updated_at) ?? "",
     ended_at: text(value.ended_at),
+    notices: Array.isArray(value.notices)
+      ? value.notices.map(parseNotice).filter((item): item is QueueNotice => item !== null)
+      : [],
   };
 }
 

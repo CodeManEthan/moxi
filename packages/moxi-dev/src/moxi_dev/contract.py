@@ -26,9 +26,10 @@ finding names them:
 4. Extras and reasons out of step: an extra without an `OPTIONAL` sentence or the
    reverse; an extra that installs an optional Moxi module under another name than the
    module's; a `GATED` script or extra that does not exist.
-5. A setting in the environment (in `src/`): an environment read whose key is neither a
-   literal nor a module-level string constant, unless it falls under a prefix entry of
-   `INTERNAL_ENV`; a key starting `MOXI_` that `INTERNAL_ENV` does not declare. And in a
+5. A setting in the environment (in `src/`): an environment read whose key is not a
+   literal, a module-level string constant, or a name imported at the module's top from
+   another module of the package that binds it to one, unless it falls under a prefix
+   entry of `INTERNAL_ENV`; a key starting `MOXI_` that `INTERNAL_ENV` does not declare. And in a
    pytest plugin, a file that defines a top-level `pytest_*` function: a `MOXI_` key it
    reads that its own module-level `RUN_INPUT_ENV` tuple does not name, other than a
    `MOXI_TEST_` name, `MOXI_STARTED_BY` and the locators. The test kit clears every other
@@ -110,7 +111,7 @@ from moxi.modules import KNOWN, _check, _relative, _TooNew
 # The test kit's prefix is also the prefix of the variables the contributors' package
 # reads, having no announcement to declare them in: the test tiers' and the check's own
 # (`MOXI_TEST_LIVE`, `MOXI_TEST_WORKERS`).
-from moxi_dev.testing import RUN_INPUT_ATTR, TEST_PREFIX_ENV, is_kept_moxi_name
+from moxi_dev.kit_names import RUN_INPUT_ATTR, TEST_PREFIX_ENV, is_kept_moxi_name
 
 #: The distribution and import name of the core.
 CORE = names.HARNESS
@@ -529,6 +530,25 @@ def _string_constants(tree: ast.Module) -> dict[str, str]:
     for name, value in assignments.items():
         if (home_env := _harness_home_env(value, tables, homes)) is not None:
             found[name] = home_env
+    return found
+
+
+def _imported_constants(source: _Source, by_module: Mapping[str, _Source]) -> dict[str, str]:
+    """The names `source` imports at its top from another module of the package that binds
+    them to a module-level string constant there, with their values."""
+    found: dict[str, str] = {}
+    for node in source.tree.body:
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        imp = _Import(node.lineno, node.module or "", tuple(a.name for a in node.names),
+                      node.level, at_import=True)
+        other = by_module.get(source.absolute(imp) or "")
+        if other is None:
+            continue
+        consts = _string_constants(other.tree)
+        for alias in node.names:
+            if alias.name in consts:
+                found[alias.asname or alias.name] = consts[alias.name]
     return found
 
 
@@ -1010,13 +1030,16 @@ class _Repo:
         prefixes = tuple(k for k in internal if k.endswith("_"))
         if self.dev:
             prefixes += (TEST_PREFIX_ENV,)
+        by_module = {source.module: source for source in self.sources.values()
+                     if source.module}
         for source in self.sources.values():
             if not source.in_src:
                 continue
             if self.core and source.module in CORE_ENV_READERS:
                 continue
             names_ = _OsNames(source.tree)
-            consts = _string_constants(source.tree)
+            consts = {**_imported_constants(source, by_module),
+                      **_string_constants(source.tree)}
             inputs = _run_inputs(source.tree, consts)
             for line, key in names_.env_reads():
                 literal, prefix = _key_text(key, consts)
@@ -1432,11 +1455,37 @@ def _path_mode_writes(node: ast.AST | None) -> bool:
     return bool(letters) and letters <= _MODE_LETTERS and bool(letters & _WRITE_MODE)
 
 
+def _optional_flag(node: ast.AST) -> str | None:
+    """The flag `getattr(os, "O_NAME", <constant>)` names, a flag only some systems have
+    (`O_NOFOLLOW`, `O_BINARY`), or None for any other node."""
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id == "getattr" and len(node.args) == 3 and not node.keywords):
+        return None
+    owner, name, default = node.args
+    if (isinstance(owner, ast.Name) and owner.id == "os" and isinstance(name, ast.Constant)
+            and isinstance(name.value, str) and isinstance(default, ast.Constant)):
+        return name.value
+    return None
+
+
+def _flag_names(node: ast.AST) -> set[str]:
+    optional = _optional_flag(node)
+    if optional is not None:
+        return {"os", optional}
+    named = set()
+    if isinstance(node, ast.Attribute):
+        named.add(node.attr)
+    elif isinstance(node, ast.Name):
+        named.add(node.id)
+    for child in ast.iter_child_nodes(node):
+        named |= _flag_names(child)
+    return named
+
+
 def _flags_write(node: ast.AST | None) -> bool:
     if node is None:
         return False
-    named = {n.attr if isinstance(n, ast.Attribute) else n.id
-             for n in ast.walk(node) if isinstance(n, (ast.Attribute, ast.Name))}
+    named = _flag_names(node)
     if named & _WRITE_FLAGS:
         return True
     # A flags value the check can't read (a variable, a call) counts as a write.

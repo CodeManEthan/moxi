@@ -206,7 +206,8 @@ tag's `--cleanup=verbatim` keep them. The hook can't tell which, so the push pie
 
 ## The content piece
 
-On every commit, the piece reads what the commit adds as git stores it: every added line,
+On every commit, the piece reads what the commit adds as git stores it, through repo's
+shared reader of added material (`read_added`, repo's interface 3): every added line,
 whatever `.gitattributes`, diff drivers, text conversion or colour config say, a moved
 file whole (renames are off), and each new path's name. Each goes through secrets'
 `credentials` and `private-names` sets and the provenance rules for files. A refusal names
@@ -289,7 +290,8 @@ the one tag, is not counted.
 Everything the push makes public for the first time is judged as a commit would have
 been. Already public means reachable from the remote's tracking refs or a ref's remote
 tip; a remote with no tracking refs here is asked for its refs, and only an empty one is
-scanned whole. For each commit sent:
+scanned whole. For each commit sent, read through repo's shared reader as the content
+piece's are:
 
 - its added lines and new path names, as the content piece reads them (a merge by its own
   lines), with the allowlists that commit holds;
@@ -481,11 +483,13 @@ counts as passed, and one that passed and then failed on a re-run counts as fail
 the check passes, each `full-jobs` job's conclusion goes in the gate's notes, which
 `moxi publishing tag` and `ci gate` print; when it refuses, the notes name each one too.
 
-Only the names in `full-jobs` are read. Moxi's own list names its eight Windows and macOS
-legs, so of the Linux jobs the gate reads `check-job` alone: not the `web` matrix's
-`web (ubuntu-latest)` leg, and not the `browser` matrix (`browser (<module>, <browser>)`).
-Moxi's PyPI publishers are set up only once every job of main's run is green, those two
-included, which covers them.
+Only the names in `full-jobs` are read. Moxi's own list names its ten Windows and macOS
+jobs, nine matrix legs and one job of its own (`secrets-windows`); two of the legs,
+`rounds-windows (first)` and `rounds-windows (rest)`, check rounds on Windows apart from
+`other (windows-latest)`, half its test files each. So of the Linux jobs the gate reads
+`check-job` alone: not the `web` matrix's `web (ubuntu-latest)` leg, and not the
+`browser` matrix (`browser (<module>, <browser>)`). Moxi's PyPI publishers are set up
+only once every job of main's run is green, those three included, which covers them.
 
 ### Setting the next version
 

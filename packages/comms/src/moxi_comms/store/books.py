@@ -96,7 +96,7 @@ REASONS = {
 
 
 def stamp(t: float) -> str:
-    return time.strftime(TIMESTAMP_FMT, time.gmtime(t))
+    return time.strftime(TIMESTAMP_FMT, time.gmtime(t))  # noqa: MX7 -- a stored UTC stamp
 
 
 def _ids(values) -> list[int]:

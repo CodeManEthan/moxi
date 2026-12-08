@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 import pytest
 from kit import Admit, Running, echo_tool, http, provider, wait_for
 
+from moxi import times
 from moxi_connector import calllog, cli, instructions
 from moxi_connector import origin as origins
 from moxi_connector.origin import PRM_PATH, Origin
@@ -173,7 +174,7 @@ def test_status_text_lists_instruction_target_metadata(make_host, fake, config_f
     assert "instructions global active: none" in out
     assert "instructions global pending: error bad-format" in out
     assert (f"instructions alpha active: version {version}; modified "
-            "2026-11-30T12:00:00+00:00; 42 chars") in out
+            f"{times.moment('2026-11-30T12:00:00+00:00')}; 42 chars") in out
     assert "instructions alpha pending: none" in out
 
 

@@ -55,6 +55,9 @@ SKIP = "skip:"
 #: What starts the item of a skip of one finish action for one stage; the stage's id
 #: follows, then `=` and the action's id.
 SKIP_ACTION = "skip-action:"
+#: What starts the item of a ruling that lets one stage's check run without the
+#: pre-check's gate; the stage's id follows.
+SKIP_PRECHECK = "skip-precheck:"
 #: What starts the item of a ruling that moves the round to another flow; the flow's
 #: name follows.
 FLOW = "flow:"
@@ -202,6 +205,8 @@ KINDS: tuple[Kind, ...] = (
     Kind("a skip", _starts(SKIP), undo=lambda ruling: {}),
     # The same for a finish action: one taken back is run again by the next finish.
     Kind("a skip of a finish action", _starts(SKIP_ACTION), undo=lambda ruling: {}),
+    # The same for the pre-check's gate: one taken back applies the gate again.
+    Kind("a skip of the pre-check", _starts(SKIP_PRECHECK), undo=lambda ruling: {}),
     Kind("a change of flow", _starts(FLOW), instead=_move_it_again, again=False),
     Kind("a stage taken out of the plan", _starts(UNSTAGE), instead=_declare_it_again,
          again=False),
@@ -391,7 +396,7 @@ def _said(rules: str | None) -> str:
 
 
 __all__ = ["REVOKE", "MOVE", "PARK", "NARROW", "WITHDRAW", "SKIP",
-           "SKIP_ACTION", "FLOW", "CREDIT", "UNSTAGE", "UNAFTER",
+           "SKIP_ACTION", "SKIP_PRECHECK", "FLOW", "CREDIT", "UNSTAGE", "UNAFTER",
            "ALONE", "ID", "Kind",
            "KINDS", "kind_of", "item_of", "stands", "live", "find", "newest_replacing",
            "standing", "put_by",

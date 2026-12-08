@@ -25,11 +25,31 @@ time is later than its child's, is the top of the walk.
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
 TREE, SELF = "tree", "self"
 REACHES = (TREE, SELF)
+
+_WINDOWS = sys.platform == "win32"
+
+
+def _pid_gone(pid: int) -> bool:
+    """Whether no process `pid` runs. POSIX asks with signal 0. Windows has no such
+    signal: there `os.kill(pid, 0)` sends Ctrl-C (CTRL_C_EVENT is 0) to the console
+    group, so the system's own process table answers instead."""
+    if _WINDOWS:
+        import psutil
+
+        return not psutil.pid_exists(pid)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        pass
+    return False
 
 
 @dataclass(frozen=True)
@@ -98,13 +118,7 @@ class ProcView:
                 os.stat(process_dir)
             except FileNotFoundError:
                 if self.root == "/proc":
-                    try:
-                        os.kill(int(pid), 0)
-                    except ProcessLookupError:
-                        return _StatRead(None, gone=True)
-                    except OSError:
-                        pass
-                    return _StatRead(None)
+                    return _StatRead(None, gone=_pid_gone(int(pid)))
                 return _StatRead(None, gone=True)
             except (OSError, ValueError):
                 return _StatRead(None)
@@ -213,6 +227,24 @@ def _default_view() -> ProcView:
 DEFAULT_PROC = _default_view()
 
 
+def gone(proc: ProcView, pid: int) -> bool:
+    """Did a process-table read positively establish that ``pid`` is gone?
+
+    Older and test process views may expose only the ``gone(pid)`` hook. New views
+    carry the same positive evidence on ``read_stat``.
+    """
+    hook = getattr(proc, "gone", None)
+    if callable(hook):
+        try:
+            return hook(pid) is True
+        except Exception:                                        # noqa: BLE001
+            return False
+    try:
+        return proc.read_stat(pid).gone is True
+    except Exception:                                            # noqa: BLE001
+        return False
+
+
 def _later_start(parent: str, child: str) -> bool:
     """Whether `parent` is numerically later than `child`; false for non-numbers."""
     try:
@@ -260,4 +292,4 @@ def inside(pid: int, key: str, files, proc: ProcView | None = None) -> bool:
 
 
 __all__ = ["DEFAULT_PROC", "REACHES", "SELF", "TREE", "ProcView", "PsutilView", "Root",
-           "Unplaceable", "inside", "root_of", "sessions_of"]
+           "Unplaceable", "gone", "inside", "root_of", "sessions_of"]

@@ -6,6 +6,8 @@
     moxi install <module> ...    installs a module, sets it up, offers its extras
     moxi install <module> --setup-only
                                  runs an installed module's setup again, installing nothing
+    moxi install <module> --units-only
+                                 writes an installed module's units, installing nothing
     moxi uninstall <module>      runs its teardown, removes its units, skills and package
     moxi shortcut [<module>]     the opt-in bare command for a module
     moxi config <module> ...     a module's settings and its config file
@@ -51,6 +53,9 @@ commands:
   modules --available [--refresh]    list the first-party modules, installed or not
   install <module> [options]         install a module and offer its optional extras
   install <module> --setup-only      run an installed module's setup again, installing
+                                     nothing
+  install <module> --units-only [--replace]
+                                     write an installed module's units, installing
                                      nothing
   uninstall <module> [--purge [--yes]] [--skip-teardown]
                                      uninstall a module; its config is kept, and its
@@ -351,6 +356,9 @@ def _applies(req, extra: str) -> bool:
     """True when `req` is installed here with extra `extra` asked for ("" for none)."""
     if req.marker is None:
         return not extra
+    from . import paths
+
+    paths.uname()  # the marker reads `platform`; this fills it without a WMI query
     try:
         return req.marker.evaluate({"extra": extra})
     except (ValueError, KeyError):
@@ -930,7 +938,7 @@ def _show_keys(module: str, schema, path) -> int:
         record = last.get(key.name)
         if record is not None:
             print(f"    last {_DONE.get(record.get('op'), 'changed')} by "
-                  f"{record.get('by')} at {_shown_at(record.get('at'))}")
+                  f"{record.get('by')} at {_shown_at(record.get('at'))}")  # noqa: MX7 -- _shown_at uses the shared formatter
     return 0
 
 
@@ -976,7 +984,7 @@ def _show_tables(module: str, found) -> int:
         record = last.get(item["name"])
         if record is not None:
             print(f"    last {_DONE.get(record.get('op'), 'changed')} by "
-                  f"{record.get('by')} at {_shown_at(record.get('at'))}")
+                  f"{record.get('by')} at {_shown_at(record.get('at'))}")  # noqa: MX7 -- _shown_at uses the shared formatter
     return 1 if failed else 0
 
 
@@ -1264,6 +1272,7 @@ def _config_change(op: str, argv: list[str]) -> int:
     else:
         value = None
     from . import config
+    from .units import unwritten_timers
 
     if config.table_of(args.module, args.key) is not None:
         return _table_change(args, op, value)
@@ -1284,6 +1293,8 @@ def _config_change(op: str, argv: list[str]) -> int:
         units: list[str] = []
         failed = op in ("set", "unset") and any(
             not a.ok for a in config.apply_units(args.module, args.key, say=units.append))
+        if op in ("set", "unset"):
+            units += unwritten_timers(args.module, args.key)
         _change_json(changed=changed, problem=None, fix=None, units=units)
         return 1 if failed else 0
     if not changed and op == "unset":
@@ -1297,6 +1308,8 @@ def _config_change(op: str, argv: list[str]) -> int:
         print(f"{args.module}: {args.key} {op} (by {args.by})")
     if op in ("set", "unset"):
         applied = config.apply_units(args.module, args.key)
+        for line in unwritten_timers(args.module, args.key):
+            print(line)
         if any(not a.ok for a in applied):
             return 1
     return 0
@@ -1327,6 +1340,7 @@ def _config_answer(argv: list[str]) -> int:
     from . import _questions, config, modules
     from . import exit as codes
     from ._settle import held
+    from .units import unwritten_timers
 
     value = "true" if args.answer == "on" else "false"
     refused = None
@@ -1358,10 +1372,13 @@ def _config_answer(argv: list[str]) -> int:
         units: list[str] = []
         failed = any(not a.ok for a in config.apply_units(args.module, args.key,
                                                           say=units.append))
+        units += unwritten_timers(args.module, args.key)
         _change_json(changed=changed, problem=None, fix=None, units=units)
         return 1 if failed else 0
     print(f"{args.module}: {args.key} answered {args.answer} (by {args.by})")
     applied = config.apply_units(args.module, args.key)
+    for line in unwritten_timers(args.module, args.key):
+        print(line)
     return 1 if any(not a.ok for a in applied) else 0
 
 
@@ -1442,7 +1459,9 @@ def _json_problem(exc, module: str, key: str) -> str:
 def _change_json(*, changed: bool, problem, fix, units: list[str]) -> None:
     """The one object `moxi config set --json` and `unset --json` print: whether the file
     changed, the refusal's `problem` and `fix` (null when there was none), and the lines
-    applying the module's units said (`units`; empty when the key switches nothing)."""
+    applying the module's units said, then one for each timer the key switches that now
+    reads on and whose unit is not written yet (`units`; empty when there is nothing to
+    say)."""
     import json
 
     print(json.dumps({"changed": changed, "problem": problem, "fix": fix, "units": units}))

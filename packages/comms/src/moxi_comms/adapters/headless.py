@@ -53,6 +53,7 @@ asks for, and the end on the first cause.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import signal
@@ -422,7 +423,9 @@ class HeadlessEnding:
     An adapter mixes it in, calls `_init_headless` in its constructor and
     `_start_headless()` once the name is bound, and feeds `exit_watch` the turn events
     it watches; the claim socket's `end` and the host's own end come here
-    (`end_headless`, `note_host_ended`).
+    (`end_headless`, `note_host_ended`). The adapter hands `_record_turn_result` the
+    brief's turn and each later turn that ends `answer` or `error`, the record the
+    launcher reads a queued launch's turn from; a brief that fails is recorded here.
 
     The adapter gives it `_lock`, `_stop`, `exit_rule`, `log` and five reads:
     `_headless_who()` (the name for log lines), `_headless_identity()` (the bound
@@ -572,9 +575,8 @@ class HeadlessEnding:
                 return True
             self.ended_cause = cause
             why = self.exit_watch.why(cause)
-        record = getattr(self, "_record_turn_result", None)
-        if cause == BRIEF_FAILED and record is not None:
-            record("error", why, phase="brief", brief_completed=False)
+        if cause == BRIEF_FAILED:
+            self._record_turn_result("error", why, phase="brief", brief_completed=False)
         waiting = self._read_mail(look=False)
         if waiting is None:
             waiting = self.exit_watch.waiting
@@ -584,6 +586,34 @@ class HeadlessEnding:
         else:
             self.log.info("%s", end_line(cause, waiting, why))
         return True
+
+    def _record_turn_result(self, outcome: str, error: str | None = None, *,
+                            phase: str, brief_completed: bool) -> None:
+        """Write the launcher's turn record (`turn_result_path`, launcher interface 4)
+        for the launch this adapter belongs to, keeping its first error. Nothing when
+        the launcher is absent or this is no launcher's launch."""
+        from moxi import files, modules
+
+        found = modules.load("launcher", interface=4)
+        if found.state != "present" or found.api is None:
+            return
+        path = found.api.turn_result_path()
+        if path is None:
+            return
+        try:
+            previous = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            previous = None
+        if isinstance(previous, dict) and previous.get("outcome") in (
+                "aborted", "error", "refusal"):
+            return
+        record = {"outcome": outcome, "error": error, "turn": phase,
+                  "brief_completed": brief_completed}
+        try:
+            files.atomic_write(path, json.dumps(record, sort_keys=True) + "\n", mode=0o600)
+        except OSError as exc:
+            self.log.warning("the turn result for %s could not be written: %s",
+                             self._headless_who(), exc)
 
     def note_host_ended(self) -> None:
         """The host ended on its own: a headless session's end line, cause

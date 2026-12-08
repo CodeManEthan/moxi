@@ -13,7 +13,7 @@ import pytest
 from moxi_dev.testing import assert_no_raw_times, time_settings
 
 from moxi import times
-from moxi_connector import calllog, checks, cli, doctor, grants
+from moxi_connector import calllog, checks, cli, doctor, grants, instructions, startup
 
 #: 2026-11-08 19:12:30 UTC: the next day, 00:42:30, in Asia/Kolkata.
 AT_S = 1794165150.25
@@ -112,6 +112,55 @@ def test_grants_show_made_and_used_in_the_setting(monkeypatch, config_file, caps
     assert (f"g1  phone  client Claude  made {KOLKATA[clock][0]}  used never  live"
             in out.splitlines())
     assert_no_raw_times(out, clock)
+
+
+@pytest.mark.parametrize("arrangement", ["set", "default"])
+def test_status_instruction_modified_is_shown_in_the_setting(arrangement):
+    import io
+
+    if arrangement == "set":
+        time_settings("Asia/Kolkata", "12-hour")
+        expected = KOLKATA["12-hour"][0]
+    else:
+        expected = machine_text(AT_S, times.read().clock)
+    out = io.StringIO()
+    modified = dt.datetime.fromtimestamp(AT_S, dt.UTC).isoformat()
+    cli._print_instruction_status(
+        [{"target": "alpha", "active": {"version": "v1", "modified": modified,
+                                        "chars": 42}, "pending": None}], out)
+    assert (f"instructions alpha active: version v1; modified {expected}; 42 chars"
+            in out.getvalue().splitlines())
+    assert_no_raw_times(out.getvalue(), times.read().clock)
+
+
+@pytest.mark.parametrize("arrangement", ["set", "default"])
+def test_proposed_instruction_modified_is_shown_in_the_setting(monkeypatch, arrangement):
+    import io
+
+    if arrangement == "set":
+        time_settings("Asia/Kolkata", "12-hour")
+        expected = KOLKATA["12-hour"][0]
+    else:
+        expected = machine_text(AT_S, times.read().clock)
+    snap = instructions.Snapshot("body", "v1", dt.datetime.fromtimestamp(AT_S, dt.UTC), 4)
+    monkeypatch.setattr(instructions, "propose", lambda path, identifier=None: snap)
+    monkeypatch.setattr(cli, "_instruction_event", lambda *a, **kw: None)
+    out = io.StringIO()
+    assert cli._instructions_propose(SimpleNamespace(file="x", identifier=None), out) == 0
+    assert f"modified {expected}, 4 characters" in out.getvalue().splitlines()
+    assert_no_raw_times(out.getvalue(), times.read().clock)
+
+
+@pytest.mark.parametrize("arrangement", ["set", "default"])
+def test_startup_instruction_modified_is_shown_in_the_setting(arrangement):
+    if arrangement == "set":
+        time_settings("Asia/Kolkata", "12-hour")
+        expected = KOLKATA["12-hour"][0]
+    else:
+        expected = machine_text(AT_S, times.read().clock)
+    snap = instructions.Snapshot("body", "v1", dt.datetime.fromtimestamp(AT_S, dt.UTC), 4)
+    assert startup._instruction_metadata(snap) == f"Version: v1; modified: {expected}"
+    assert_no_raw_times(startup._instruction_metadata(snap), times.read().clock)
 
 
 @pytest.mark.parametrize("zone", ["Asia/Kolkata", "machine"])

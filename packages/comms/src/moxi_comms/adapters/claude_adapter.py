@@ -550,14 +550,22 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
         transcript.
 
         A digest carried across the endpoint's loss is matched by the event's `turn_id`:
-        the endpoint that reports the end never saw its ref."""
+        the endpoint that reports the end never saw its ref.
+
+        A headless session records the brief's turn, and each later turn that ends
+        `answer` or `error`, for the launcher (`_record_turn_result`): the outcome the
+        host read from the run's result, whatever the turn's tool calls returned."""
         handled = event.outcome == ANSWER
+        error = event.error
+        is_brief = headless_mod.BRIEF_REF in [r.ref for r in event.deliveries]
+        records_turn = brief_completed = False
         with self._lock:
             self.turn_open = False
             if self.exit_watch is not None:
                 # Every turn feeds the watch, one Claude Code started itself included.
-                self.exit_watch.on_turn_ended(event.outcome, is_brief=headless_mod.BRIEF_REF
-                                              in [r.ref for r in event.deliveries])
+                self.exit_watch.on_turn_ended(event.outcome, error=error, is_brief=is_brief)
+                brief_completed = self.exit_watch.brief_outcome == ANSWER
+                records_turn = is_brief or event.outcome in (ANSWER, "error")
                 self._headless_wake.set()
             boundary_named = False
             named = [self.hands.pop(r.ref, None) for r in event.deliveries]
@@ -588,6 +596,10 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
                 # A boundary with no digest awaiting: it reports what settled, tells the
                 # daemon, and hands over what is queued.
                 self.shim.on_turn_boundary(answered=handled)
+        if records_turn:
+            self._record_turn_result(event.outcome, error,
+                                     phase="brief" if is_brief else "later",
+                                     brief_completed=brief_completed)
 
     # ------------------------------------------------------------------ delivery
     def _handover(self, text: str, digest, *, steer: bool = False, senders=(),

@@ -6,8 +6,10 @@ branch."""
 from __future__ import annotations
 
 import json
+import shlex
 
 import pytest
+from moxi_dev.testing import console_script
 from conftest import CHECK_TOML, commit, git, public_repo, write
 
 from moxi_publishing import push as piece
@@ -356,14 +358,17 @@ def test_a_word_given_is_logged_as_given(standing, monkeypatch):
 
 
 def test_a_leftover_word_required_refuses_every_push(standing, monkeypatch):
+    from moxi_repo.api import quote_arg
+
+    # The advice names the repo as git names its top (forward slashes on Windows).
+    root = quote_arg(git(standing, "rev-parse", "--show-toplevel").stdout.strip())
     for word in (None, "comms:1"):
         outcome = hook(standing, URL, ci_line(standing), word=word, leftover=True,
                        monkeypatch=monkeypatch)
         assert outcome.kind == "refuse"
         assert "still holds word-required = true, which is retired" in said(outcome)
-        assert f"moxi publishing approval enable {standing} --branch PATTERN" in said(
-            outcome)
-        assert f"moxi publishing enable {standing} --set word-required=" in said(outcome)
+        assert f"moxi publishing approval enable {root} --branch PATTERN" in said(outcome)
+        assert f"moxi publishing enable {root} --set word-required=" in said(outcome)
     assert log_lines() == []
 
 
@@ -395,21 +400,21 @@ def test_a_standing_push_is_still_scanned(standing, monkeypatch):
 
 # -- main moves only to a commit whose check passed on a standing branch -------------------
 
-SSH = """#!/bin/sh
-# git's ssh (GIT_SSH_VARIANT=simple: the host, then the command): run the command asked of
-# github.com against the bare remote instead.
-cmd=${2%% *}
-exec git "${cmd#git-}" "$BARE"
+#: git's ssh (GIT_SSH_VARIANT=simple: the host, then the command): runs the command asked
+#: of github.com against the bare remote instead.
+SSH = """\
+import subprocess, sys
+cmd = sys.argv[2].split(" ")[0]
+sys.exit(subprocess.call(["git", cmd.removeprefix("git-"), BARE]))
 """
 
 
 def at_github(repo, remote, monkeypatch, url=URL):
     """`repo`'s `origin` at the GitHub URL `url`, which git reaches through a stand-in ssh
     that serves `remote`; git hands the hook `url`."""
-    ssh = remote.parent / "ssh"
-    ssh.write_text(SSH.replace("$BARE", str(remote)), encoding="utf-8")
-    ssh.chmod(0o755)
-    monkeypatch.setenv("GIT_SSH_COMMAND", str(ssh))
+    ssh = console_script(remote.parent, "ssh", SSH.replace("BARE", repr(str(remote))))
+    # git runs the command through its shell, which reads a backslash as an escape.
+    monkeypatch.setenv("GIT_SSH_COMMAND", shlex.quote(ssh.as_posix()))
     monkeypatch.setenv("GIT_SSH_VARIANT", "simple")
     git(repo, "remote", "set-url", "origin", url)
     return repo

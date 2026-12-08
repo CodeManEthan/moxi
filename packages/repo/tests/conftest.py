@@ -27,6 +27,7 @@ import sysconfig
 from pathlib import Path
 
 import pytest
+from moxi_dev.testing import need_symlinks
 
 from moxi_repo import gitconf
 
@@ -229,6 +230,7 @@ def make_env(root: Path, *, site: Path | None, with_workspace: bool = True) -> P
     (root / "bin").mkdir()
     base = Path(sys._base_executable).resolve()
     python = root / "bin" / "python"
+    need_symlinks()
     python.symlink_to(base)
     (root / "pyvenv.cfg").write_text(
         f"home = {base.parent}\ninclude-system-site-packages = false\n"

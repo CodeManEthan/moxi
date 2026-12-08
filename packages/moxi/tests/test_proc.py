@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -40,6 +41,13 @@ def wait_for(check, timeout: float = PROC_WAIT_S, step: float = 0.05):
     return check()
 
 
+def read_line(child: subprocess.Popen) -> bytes:
+    """The child's next stdout line, its end as `\n` (a child's print ends `\r\n` on
+    Windows)."""
+    line = child.stdout.readline()
+    return line[:-2] + b"\n" if line.endswith(b"\r\n") else line
+
+
 def gone(ident: proc.ProcId, timeout: float = PROC_WAIT_S) -> bool:
     return wait_for(lambda: not proc.alive(ident), timeout)
 
@@ -56,8 +64,11 @@ def test_run_captures_bytes_by_default_and_text_for_text_input():
     done = proc.run([PY, "-c", "import sys; print('out'); print('err', file=sys.stderr)"],
                     timeout_s=30)
     assert (done.returncode, done.stdout.strip(), done.stderr.strip()) == (0, b"out", b"err")
-    fed = proc.run([PY, "-c", "import sys; sys.stdout.write(sys.stdin.read().upper())"],
-                   timeout_s=30, stdin_data="sécret")
+    # The child reads and writes UTF-8 bytes, as the run sends and reads text (a child's
+    # own stdio on Windows takes the locale's code page).
+    upper = ("import sys; sys.stdout.buffer.write("
+             "sys.stdin.buffer.read().decode('utf-8').upper().encode('utf-8'))")
+    fed = proc.run([PY, "-c", upper], timeout_s=30, stdin_data="sécret")
     assert fed.stdout == "SÉCRET"
 
 
@@ -65,6 +76,20 @@ def test_run_feeds_bytes_input():
     fed = proc.run([PY, "-c", "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"],
                    timeout_s=30, stdin_data=b"\x00\x01")
     assert fed.stdout == b"\x00\x01"
+
+
+def test_run_feeds_text_with_the_newlines_it_was_given():
+    """A str on stdin comes back as that UTF-8, newlines included.
+
+    The second child prints ``repr`` of the bytes it read. Text-mode output would turn
+    ``\\r\\n`` back into ``\\n`` and hide a translation."""
+    echo = "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"
+    fed = proc.run([PY, "-c", echo], timeout_s=10, stdin_data="a\nb\n")
+    assert fed.stdout == "a\nb\n"
+    show = ("import sys; sys.stdout.buffer.write("
+            "repr(sys.stdin.buffer.read()).encode('ascii'))")
+    proof = proc.run([PY, "-c", show], timeout_s=10, stdin_data="a\nb\n")
+    assert proof.stdout == repr(b"a\nb\n")
 
 
 def test_run_closes_stdin_without_input():
@@ -77,7 +102,7 @@ def test_run_does_not_check_the_exit_status():
 
 
 def test_run_uses_env_as_given_and_cwd(tmp_path):
-    code = "import os; print(os.environ.get('ONLY'), os.environ.get('HOME'), os.getcwd())"
+    code = "import os; print(os.environ.get('ONLY'), os.environ.get('XDG_CONFIG_HOME'), os.getcwd())"
     done = proc.run([PY, "-c", code], timeout_s=30, env=child_env(ONLY="yes"), cwd=tmp_path)
     only, home, cwd = done.stdout.decode().split()
     assert (only, home) == ("yes", "None")
@@ -230,6 +255,109 @@ def test_a_grandchild_that_ignores_sigterm_and_holds_no_pipe_is_killed(
             pass
 
 
+LEAVES_A_GRANDCHILD = """
+    import subprocess, sys, time
+    grandchild = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL)
+    print(grandchild.pid, flush=True)
+"""
+
+
+@pytest.mark.parametrize("end_tree", [True, False])
+def test_a_run_ends_what_its_child_left_running_only_when_asked(tmp_path, end_tree):
+    """The child exits at once and leaves a grandchild that holds none of its pipes."""
+    done = proc.run([PY, script(tmp_path, "leaves.py", LEAVES_A_GRANDCHILD)], timeout_s=30,
+                    end_tree=end_tree)
+    assert done.returncode == 0
+    grandchild = int(done.stdout)
+    ident = proc.identity(grandchild)
+    try:
+        if end_tree:
+            assert ident is None or gone(ident), "the grandchild outlived the run"
+        else:
+            assert ident is not None and proc.alive(ident)
+    finally:
+        if ident is not None and proc.alive(ident):
+            os.kill(grandchild, signal.SIGTERM)
+
+
+ON_WINDOWS = pytest.mark.skipif(sys.platform != "win32", reason="Job Objects are Windows's")
+
+
+@pytest.fixture
+def slow_job(monkeypatch):
+    """Putting a process in a Job Object takes a second, longer than a child takes to
+    start a process of its own: a child that ran before it was in its job would have
+    started that one outside it."""
+    from moxi import _win
+
+    assign = _win.Job.assign
+
+    def slow(self, pid):
+        time.sleep(1.0)
+        assign(self, pid)
+    monkeypatch.setattr(_win.Job, "assign", slow)
+
+
+@ON_WINDOWS
+def test_a_run_child_is_in_its_job_before_it_runs(tmp_path, slow_job):
+    """The grandchild holds the child's stdout; one outside the job would keep it open
+    for its 60 s after the job was terminated."""
+    start = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired) as caught:
+        proc.run([PY, script(tmp_path, "tree.py", TREE)], timeout_s=5)
+    took = time.monotonic() - start
+    word, pid = caught.value.output.split()
+    grandchild = proc.identity(int(pid))
+    try:
+        assert word == b"ready"
+        assert grandchild is None or gone(grandchild), "the grandchild outlived the run"
+        assert took < 30
+    finally:
+        if grandchild is not None and proc.alive(grandchild):
+            os.kill(grandchild.pid, signal.SIGTERM)
+
+
+@ON_WINDOWS
+def test_a_watched_child_is_in_its_job_before_it_runs(tmp_path, slow_job):
+    child = proc.spawn([PY, script(tmp_path, "tree.py", TREE)], lifeline="watch",
+                       stdout=subprocess.PIPE)
+    word, pid = child.stdout.readline().split()
+    grandchild = proc.identity(int(pid))
+    try:
+        child.lifeline.close()
+        child.wait(timeout=30)
+        assert grandchild is None or gone(grandchild), "the grandchild outlived the lifeline"
+    finally:
+        child.stdout.close()
+        if grandchild is not None and proc.alive(grandchild):
+            os.kill(grandchild.pid, signal.SIGTERM)
+
+
+@ON_WINDOWS
+def test_a_watched_child_whose_job_cant_be_made_is_killed_not_left_suspended(tmp_path,
+                                                                             monkeypatch):
+    from moxi import _win
+
+    started = []
+    real_popen = subprocess.Popen
+
+    def recorded(*args, **kwargs):
+        child = real_popen(*args, **kwargs)
+        started.append(child)
+        return child
+
+    def no_job(*_args, **_kwargs):
+        raise OSError("no job here")
+
+    monkeypatch.setattr(subprocess, "Popen", recorded)
+    monkeypatch.setattr(_win, "Job", no_job)
+    with pytest.raises(OSError, match="no job here"):
+        proc.spawn([PY, "-c", "import time; time.sleep(60)"], lifeline="watch")
+    assert len(started) == 1 and started[0].returncode is not None
+
+
 def test_a_tree_that_ends_on_sigterm_does_not_wait_out_the_grace(tmp_path, monkeypatch):
     monkeypatch.setattr(proc, "KILL_GRACE", 5)
     start = time.monotonic()
@@ -302,11 +430,11 @@ def test_an_fd_child_keeps_stdin_free_and_hears_the_close(tmp_path):
     child = proc.spawn([PY, script(tmp_path, "fd.py", FD_CHILD)], lifeline="fd",
                        stdout=subprocess.PIPE)
     assert child.stdin is None
-    assert child.stdout.readline() == b"env False\n"
+    assert read_line(child) == b"env False\n"
     time.sleep(0.2)
     assert child.poll() is None
     child.lifeline.close()
-    assert child.stdout.readline() == b"closed True\n"
+    assert read_line(child) == b"closed True\n"
     assert child.wait(timeout=30) == 0
     child.stdout.close()
 
@@ -348,11 +476,11 @@ def test_an_execd_child_holds_the_lifeline_and_ends_when_its_holder_is_killed(tm
                              stdout=subprocess.PIPE)
     holder = int(child.stdout.readline())
     try:
-        assert child.stdout.readline() == b"fd yes False\n"
+        assert read_line(child) == b"fd yes False\n"
         time.sleep(0.2)
         assert child.poll() is None
         os.kill(holder, signal.SIGKILL)
-        assert child.stdout.readline() == b"closed True\n"
+        assert read_line(child) == b"closed True\n"
         assert child.wait(timeout=30) == 0
     finally:
         try:
@@ -402,7 +530,7 @@ def test_the_default_close_interrupts_the_main_thread(tmp_path):
     """
     child = proc.spawn([PY, script(tmp_path, "int.py", interrupted)], lifeline="fd",
                        stdout=subprocess.PIPE)
-    assert child.stdout.readline() == b"ready\n"
+    assert read_line(child) == b"ready\n"
     child.lifeline.close()
     assert child.wait(timeout=30) == 7
     child.stdout.close()
@@ -427,7 +555,7 @@ def test_the_default_close_ends_a_process_that_ignores_the_interrupt(tmp_path):
     """
     child = proc.spawn([PY, script(tmp_path, "deaf.py", deaf)], lifeline="fd",
                        stdout=subprocess.PIPE)
-    assert child.stdout.readline() == b"ready\n"
+    assert read_line(child) == b"ready\n"
     child.lifeline.close()
     assert child.wait(timeout=30) == 1
     child.stdout.close()
@@ -443,7 +571,7 @@ def test_a_child_on_stdin_calls_lifeline_without_the_variable(tmp_path):
         raise SystemExit(0 if closed.wait(30) else 1)
     """
     child = proc.spawn([PY, script(tmp_path, "stdin.py", on_stdin)], stdout=subprocess.PIPE)
-    assert child.stdout.readline() == b"ready\n"
+    assert read_line(child) == b"ready\n"
     child.lifeline.close()
     assert child.wait(timeout=30) == 0
     child.stdout.close()
@@ -516,7 +644,7 @@ def test_the_watchdog_kills_a_child_that_ignores_sigterm(tmp_path):
     """
     child = proc.spawn([PY, script(tmp_path, "stubborn.py", stubborn)], lifeline="watch",
                        stdout=subprocess.PIPE)
-    assert child.stdout.readline() == b"ready\n"
+    assert read_line(child) == b"ready\n"
     start = time.monotonic()
     child.lifeline.close()
     assert child.wait(timeout=30) == -9
@@ -889,7 +1017,7 @@ def test_spawn_refuses_what_does_not_fit():
 
 
 def test_spawn_passes_env_as_given_and_cwd(tmp_path):
-    code = "import os; print(os.environ.get('ONLY'), os.environ.get('HOME'), os.getcwd())"
+    code = "import os; print(os.environ.get('ONLY'), os.environ.get('XDG_CONFIG_HOME'), os.getcwd())"
     child = proc.spawn([PY, "-c", code], env=child_env(ONLY="yes"), cwd=tmp_path,
                        stdout=subprocess.PIPE)
     out, _ = child.communicate(timeout=30)
@@ -1034,9 +1162,14 @@ def test_lifeline_kind_after_lifeline_answers_what_it_read(unread, monkeypatch, 
 
 def test_a_second_lifeline_holds_what_the_first_read(unread, monkeypatch):
     monkeypatch.setenv(proc.LIFELINE_ENV, "5")
+    msvcrt = _FakeMsvcrt()
+    monkeypatch.setitem(sys.modules, "msvcrt", msvcrt)  # on Windows 5 names a handle
     proc.lifeline(on_close=lambda: None)
     proc.lifeline(on_close=lambda: None)
-    assert unread == [5, 5]
+    if sys.platform == "win32":
+        assert (msvcrt.opened, unread) == ([5, 5], [99, 99])
+    else:
+        assert unread == [5, 5]
 
 
 @pytest.mark.parametrize("value", [None, "", "0"], ids=["unset", "empty", "zero"])
@@ -1115,7 +1248,7 @@ def test_in_a_child_lifeline_keeps_the_kind_and_passes_no_variable_on(tmp_path, 
     time.sleep(0.2)
     assert child.poll() is None
     child.lifeline.close()
-    assert child.stdout.readline() == b"closed True\n"
+    assert read_line(child) == b"closed True\n"
     assert child.wait(timeout=30) == 0
     child.stdout.close()
 
@@ -1531,7 +1664,12 @@ def _state(pid: int) -> str:
 
 @LINUX
 def test_the_linux_reader_reads_an_empty_env_of_a_running_process_as_empty():
-    child = _child_with({})
+    # The test kit adds its own keys to an environment handed to a child, so the empty
+    # one is made by `env -i`, which the child execs into in place.
+    child = subprocess.Popen(["env", "-i", PY, "-c",
+                              "import sys; print('up', flush=True); sys.stdin.read()"],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    assert child.stdout.readline().strip() == b"up"
     try:
         assert proc.process_env(child.pid) == {}
     finally:
@@ -1737,6 +1875,12 @@ def test_on_windows_any_spelling_of_the_mark_counts(monkeypatch):
     (["/lib/pytest/__main__.py"], ["python3", "-m", "pytest"], "python -m pytest"),
     (["/lib/x/__main__.py"], ["python3", "-Im", "x"], "python -m x"),
     (["-c"], ["python3", "-c", "pass", "-m", "x"], "python3"),
+    # An -X or -W option, as a test kit adds to an isolated child, is read past.
+    (["/lib/x/__main__.py"], ["python3", "-X", "pycache_prefix=/t/pc", "-I", "-m", "x"],
+     "python -m x"),
+    (["/lib/x/__main__.py"], ["python3", "-Xpycache_prefix=/t/pcm", "-Im", "x"],
+     "python -m x"),
+    (["/lib/x/__main__.py"], ["python3", "-W", "ignore", "-m", "x"], "python -m x"),
 ])
 def test_the_mark_names_the_program(monkeypatch, argv, orig, name):
     monkeypatch.setattr(sys, "argv", argv)
@@ -1979,3 +2123,20 @@ def test_importing_the_module_loads_no_psutil_or_ctypes():
     code = "import sys, moxi.proc; print('psutil' in sys.modules, 'ctypes' in sys.modules)"
     done = subprocess.run([PY, "-I", "-c", code], capture_output=True, text=True, check=True)
     assert done.stdout.split() == ["False", "False"]
+
+
+def test_an_interrupted_run_records_it_and_raises_it_on(monkeypatch):
+    """A `KeyboardInterrupt` in the wait kills the child, is kept by
+    `last_interrupt()` for the caller to read, and is raised on: a real user
+    interrupt is never swallowed."""
+    real_popen = subprocess.Popen
+
+    class Interrupted(real_popen):
+        def communicate(self, *args, **kwargs):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(subprocess, "Popen", Interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        proc.run([PY, "-c", "pass"], timeout_s=30)
+    record = proc.last_interrupt()
+    assert record is not None and record["argv"][0] == PY and record["pid"] > 0

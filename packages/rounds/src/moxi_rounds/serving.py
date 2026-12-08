@@ -26,7 +26,13 @@ Moxi whose files change under a long run can't mix two versions in it. In order:
    check lock** through `check_line.slot` with this machine's `check_lock` settings: the same lock, line and
    holder record a `moxi rounds check` typed here takes. The holder record names the
    round, stage, step and repo as sent, `from_host` (the near machine's name) and
-   `tree_dir` (the run's tree). Asked not to wait with no place free now, the answer is
+   `tree_dir` (the run's tree). What the run is comes with the request: the packages its
+   pick names with their folder (`pick`, `pick_folder`) and its test `workers`. They go
+   on the ticket and the holder record as a run typed here puts its own, so this
+   machine's figures admit it (its estimate by its pick, its workers within
+   `workers_max`) and its samples teach this machine's own package peaks. A request
+   that names none of them (a near side of older code) is admitted by the repo's figure,
+   as a run with no pick is. Asked not to wait with no place free now, the answer is
    `frames.BUSY` and nothing more happens; waiting lines go to the near side as
    `frames.WAIT`. Where the request names a `shared_lock` (a lock file this machine's
    own scheduled work holds), it is taken next, the same way, and held to the run's end.
@@ -294,7 +300,10 @@ class Request:
     the commit to run (`tip`), the target's name (`into`) and head (`into_head`, None
     when the near side has none), the `argv` to run, its `timeout_s`, its `memory_mib`,
     the `preflight` lines, whether to `wait` for the far lock, the near machine's name
-    (`from_host`) and the `shared_lock` to take with the place (None for none)."""
+    (`from_host`) and the `shared_lock` to take with the place (None for none); and what
+    the run is, each None when the request names none: the packages its `pick` names,
+    the folder template that places each in the run's root (`pick_dir`, sent as
+    `pick_folder`), and its test `workers`."""
 
     round: str
     stage: str
@@ -312,6 +321,17 @@ class Request:
     from_host: str
     shared_lock: str | None = None
     poll: bool = False
+    pick: tuple[str, ...] | None = None
+    pick_dir: str | None = None
+    workers: int | None = None
+
+    def fields(self) -> dict:
+        """What the ticket and holder record carry of the run's pick: `pick` and
+        `pick_folder`, left out when the request names no pick."""
+        if self.pick is None:
+            return {}
+        return {"pick": list(self.pick),
+                **({} if self.pick_dir is None else {"pick_folder": self.pick_dir})}
 
 
 class Unreadable(Exception):
@@ -355,6 +375,17 @@ def read_request(found) -> Request:
             raise Unreadable(f"its {key} is {value!r}, not text")
     if not isinstance(found.get("wait"), bool):
         raise Unreadable(f"its wait is {found.get('wait')!r}, not true or false")
+    pick = found.get("pick")
+    if pick is not None and (not isinstance(pick, list)
+                             or not all(isinstance(one, str) and one for one in pick)):
+        raise Unreadable(f"its pick is {pick!r}, not a list of names")
+    pick_dir = found.get("pick_folder")
+    if pick_dir is not None and (not isinstance(pick_dir, str) or not pick_dir):
+        raise Unreadable(f"its pick_folder is {pick_dir!r}, not text")
+    workers = found.get("workers")
+    if workers is not None and (isinstance(workers, bool) or not isinstance(workers, int)
+                                or workers < 1):
+        raise Unreadable(f"its workers is {workers!r}, not a whole number of at least 1")
     tip = _text(found, "tip")
     if not gitreads.is_id(tip) or (into_head is not None and not gitreads.is_id(into_head)):
         raise Unreadable("its tip or into_head is not a full commit id")
@@ -364,7 +395,8 @@ def read_request(found) -> Request:
         into=_text(found, "into"), into_head=into_head, argv=tuple(argv),
         timeout_s=float(timeout_s), memory_mib=memory_mib, preflight=tuple(preflight),
         wait=found["wait"], from_host=_text(found, "from_host"), shared_lock=shared_lock,
-        poll=found.get("poll") is True)
+        poll=found.get("poll") is True, pick=None if pick is None else tuple(pick),
+        pick_dir=pick_dir, workers=workers)
 
 
 def _version_words(found) -> str | None:
@@ -633,6 +665,14 @@ class _Streamer:
 
 # -- serve -------------------------------------------------------------------------------
 
+def _fields(request: Request, tree: Path) -> dict:
+    """What the ticket and holder record of a lane's run name: this process, the build
+    as sent, the near machine (`from_host`), the run's tree (`tree_dir`) and its pick."""
+    return {**check_line.me(), "round": request.round, "stage": request.stage,
+            "step": request.step, "repo": request.repo, "from_host": request.from_host,
+            "tree_dir": str(tree), **request.fields()}
+
+
 class _Answered(Exception):
     """The session's final answer is sent; `code` is serve's exit code."""
 
@@ -690,6 +730,10 @@ class _Session:
 
     def run(self) -> int:
         request = self.request()
+        try:
+            cap = checking.check_cap(request.memory_mib, env=self.env)
+        except OSError as exc:
+            raise self.refuse(str(exc), fix_line(host_name())) from None
         trees = trees_dir(self.env)
         trees.mkdir(parents=True, exist_ok=True)
         tree = trees / secrets.token_hex(8)
@@ -725,26 +769,26 @@ class _Session:
             try:
                 code, duration_s = checking.run_held(
                     taken, argv, cwd=tree, output=tree_log(tree),
-                    timeout_s=request.timeout_s, fix=fix_line(host_name()))
+                    timeout_s=request.timeout_s, fix=fix_line(host_name()), cap=cap)
             except RoundsError as exc:
                 streamer.stop()
                 raise self.refuse(exc.reason, exc.fix) from None
             streamer.stop()
             raise self.final(frames.RESULT, {
                 "exit_code": code, "duration_s": duration_s, "host": host_name(),
-                **checking.lock_fields(taken)})
+                **checking.lock_fields(taken),
+                **checking.cap_fields(cap, code, tree_log(tree))})
 
     def place(self, stack: ExitStack, request: Request, lock_path: Path,
               tree: Path) -> check_line.Taken:
         """Take a place of this machine's check lock into `stack`, or answer busy; a
-        wait reads the check lock's figures at every poll (`self.limits`)."""
-        fields = {**check_line.me(), "round": request.round, "stage": request.stage,
-                  "step": request.step, "repo": request.repo,
-                  "from_host": request.from_host, "tree_dir": str(tree)}
+        wait reads the check lock's figures at every poll (`self.limits`), and the free
+        disk the run tree `tree` is on."""
+        fields = _fields(request, tree)
         try:
             return stack.enter_context(check_line.slot(
-                lock_path, fields, memory_mib=request.memory_mib, limits=self.limits,
-                wait=request.wait, say=self.wait_line))
+                lock_path, fields, memory_mib=request.memory_mib, workers=request.workers,
+                root=tree, limits=self.limits, wait=request.wait, say=self.wait_line))
         except check_line.NotFree as exc:
             if exc.timed_out:
                 raise self.refuse(exc.words, fix_line(host_name())) from None
@@ -755,16 +799,15 @@ class _Session:
         """On each `TRY`, take both far locks now, by the check lock's figures as the
         settings give them then (`self.limits`), or answer `BUSY` and leave neither
         held. Return with both held only when the run is placed."""
-        fields = {**check_line.me(), "round": request.round, "stage": request.stage,
-                  "step": request.step, "repo": request.repo,
-                  "from_host": request.from_host, "tree_dir": str(tree)}
+        fields = _fields(request, tree)
         while True:
             self.expect(frames.TRY)
             with ExitStack() as attempt:
                 try:
                     taken = attempt.enter_context(check_line.slot(
                         lock_path, fields, memory_mib=request.memory_mib,
-                        limits=self.limits, wait=False))
+                        workers=request.workers, root=tree, limits=self.limits,
+                        wait=False))
                 except check_line.NotFree as exc:
                     self.out.send_json(frames.BUSY, {"reason": exc.words})
                     continue

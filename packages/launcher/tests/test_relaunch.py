@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -616,7 +617,9 @@ def _fifo(tmp_path):
 @pytest.mark.parametrize("make, words", [
     (_missing, "can't be read"),
     (_handoff_dir, "is not a regular file"),
-    (_fifo, "is not a regular file"),
+    pytest.param(_fifo, "is not a regular file",
+                 marks=pytest.mark.skipif(sys.platform == "win32",
+                                          reason="Windows: no named pipe made by mkfifo")),
     (_empty, "is empty"),
     (_blank, "is blank"),
     (_not_utf8, "is not UTF-8 text"),
@@ -1192,7 +1195,7 @@ def test_the_warm_check_reads_the_cache_under_the_launchs_own_config_dir(tmp_pat
 
         @staticmethod
         def projects_root(env):
-            return env["CLAUDE_CONFIG_DIR"] + "/projects"
+            return str(Path(env["CLAUDE_CONFIG_DIR"]) / "projects")
 
     conn = store.connect(tmp_path / "rooted.db")
     try:
@@ -1201,7 +1204,7 @@ def test_the_warm_check_reads_the_cache_under_the_launchs_own_config_dir(tmp_pat
         with pytest.raises(relaunch.Refused) as caught:
             call(conn, cache=cache, slots_api=FakeSlots())
         assert caught.value.code == "warm"
-        assert cache.roots == [{"projects_root": "/seat/projects"}]
+        assert cache.roots == [{"projects_root": str(Path("/seat") / "projects")}]
     finally:
         conn.close()
 
@@ -1784,7 +1787,9 @@ def test_a_stop_sends_the_runs_job_sigterm_and_says_what_it_does(conn, child):
     assert result.lines == (f"stop sent to run {run.run_id}: it ends stopped before the "
                             "exit; from the exit on, it ends after the relaunch is tried",)
     assert result.data == {"run_id": run.run_id, "outcome": "stop-sent", "pid": child.pid}
-    assert child.wait(PROC_WAIT_S) == -relaunch.STOP_SIGNAL
+    # Windows ends it outright, with the signal's number as its exit code.
+    assert child.wait(PROC_WAIT_S) == (relaunch.STOP_SIGNAL if sys.platform == "win32"
+                                       else -relaunch.STOP_SIGNAL)
 
 
 def test_a_repair_run_is_stopped_too(conn, child):

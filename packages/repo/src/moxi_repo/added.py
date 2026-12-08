@@ -30,6 +30,8 @@ DIFF_FLAGS = (
     "--src-prefix=a/",
     "--dst-prefix=b/",
 )
+#: A gitlink's mode: a submodule's commit, not a file's blob.
+_GITLINK = "160000"
 #: The parts an ``Added`` batch can hold.
 PARTS = frozenset({"files", "headers", "lines", "message", "paths"})
 
@@ -77,9 +79,10 @@ class Added:
     because Git can't convert the whole commit from its declared encoding; Git converts
     nothing in a commit with no ``encoding`` header.  ``identities`` pairs ``author`` and
     ``committer`` with Git's own ``name <email>`` output for them.  ``paths`` pairs a new
-    path's place in the first diff with its name; a merge can therefore leave gaps.
+    path's place among the first diff's new paths with its name; a merge can therefore
+    leave gaps.
     ``files`` pairs a changed path with its new blob id, once for each parent against
-    which it changed.
+    which it changed; a gitlink (a submodule's commit) is no file and is left out.
     """
 
     commit: str | None
@@ -275,7 +278,8 @@ def _intersect_patch(
     git, oid: str, parents: list[str], files: list[FileChange]
 ) -> tuple[tuple[tuple[str, int, str], ...], tuple[tuple[int, str], ...]]:
     lines = [(file.path, number, text) for file in files for number, text in file.lines]
-    paths = [(number, file.path) for number, file in enumerate(files, 1) if file.new]
+    # A new path's number is its place among the patch's new files alone.
+    paths = list(enumerate((file.path for file in files if file.new), 1))
     keep_paths = {path for _, path in paths}
     for parent in parents[1:]:
         other = parse_patch(_checked(git, "diff", *DIFF_FLAGS, parent, oid, "--"))
@@ -287,6 +291,27 @@ def _intersect_patch(
     )
 
 
+def _raw_entry(
+    meta: bytes, records: list[bytes], i: int
+) -> tuple[tuple[str, str, str], int]:
+    """The status, path and new blob id of the raw record at ``i``, and the index after it.
+
+    ``meta`` is the record's metadata; its paths are the records that follow ``i``.
+    """
+    parts = meta[1:].decode("ascii", "replace").split()
+    if len(parts) < 5:
+        raise ReadError("git's raw diff has an incomplete entry")
+    status, blob = parts[4][:1], parts[3]
+    if parts[1] == _GITLINK:
+        # A submodule's commit id names no blob here, so it is no file's content.
+        blob = ""
+    names = 2 if status in ("R", "C") else 1
+    if i + names >= len(records):
+        raise ReadError("git's raw diff has no path for an entry")
+    path = records[i + names].decode("utf-8", "surrogateescape")
+    return (status, path, blob), i + names + 1
+
+
 def _raw_changes(data: bytes) -> tuple[tuple[str, str, str], ...]:
     """Status, path and new blob id triples from one raw ``-z`` diff."""
     records = data.split(b"\0")
@@ -294,67 +319,89 @@ def _raw_changes(data: bytes) -> tuple[tuple[str, str, str], ...]:
     i = 0
     while i < len(records):
         meta = records[i]
-        if not meta:
-            i += 1
-            continue
         if not meta.startswith(b":"):
             # Anything before a raw record's metadata is not part of a record.
             i += 1
             continue
-        parts = meta[1:].decode("ascii", "replace").split()
-        if len(parts) < 5:
-            raise ReadError("git's raw diff has an incomplete entry")
-        status, blob = parts[4][:1], parts[3]
-        names = 2 if status in ("R", "C") else 1
-        if i + names >= len(records):
-            raise ReadError("git's raw diff has no path for an entry")
-        path = records[i + names].decode("utf-8", "surrogateescape")
-        i += names + 1
-        out.append((status, path, blob))
+        change, i = _raw_entry(meta, records, i)
+        out.append(change)
     return tuple(out)
 
 
 def _raw_new_paths(
     groups: list[tuple[tuple[str, str, str], ...]],
 ) -> tuple[tuple[int, str], ...]:
-    """New paths common to each parent diff, numbered in the first diff."""
+    """New paths common to each parent diff, numbered among the first diff's new paths.
+
+    With renames disabled, a typechange is one deletion and one addition, so its path is
+    new as an addition is.
+    """
     if not groups:
         return ()
-    first: list[tuple[int, str]] = []
-    position = 1
-    for status, path, _ in groups[0]:
-        if status == "A":
-            first.append((position, path))
-        elif status == "T":
-            # With renames disabled, a typechange is one deletion and one addition.
-            first.append((position + 1, path))
-            position += 1
-        position += 1
+    first = list(
+        enumerate((path for status, path, _ in groups[0] if status in ("A", "T")), 1)
+    )
     keep = {path for _, path in first}
     for group in groups[1:]:
         keep &= {path for status, path, _ in group if status in ("A", "T")}
     return tuple((number, path) for number, path in first if path in keep)
 
 
-def _commit_parents(git, commits: list[str]) -> dict[str, list[str]]:
+def _first_parent_raw(
+    git, commits: list[str]
+) -> dict[str, tuple[list[str], tuple[tuple[str, str, str], ...]]]:
+    """Each commit's parents and its raw diff against the first, in one log read.
+
+    It is the patch read with ``--raw`` in place of ``-p``, so its paths follow the patch
+    read's order and submodule rules, and a root is compared with the empty tree.
+    """
     if not commits:
         return {}
-    data = _checked(
+    out = _checked(
         git,
-        "rev-list",
-        "--parents",
+        "log",
         "--no-walk=unsorted",
         "--stdin",
+        "--raw",
+        "-z",
+        "--root",
+        "--no-show-signature",
+        "--format=format:%H %P",
+        "--diff-merges=first-parent",
+        "--no-renames",
+        "--no-abbrev",
+        "--no-relative",
+        "--no-color",
         stdin_data="\n".join(commits) + "\n",
     )
-    found: dict[str, list[str]] = {}
-    for line in data.decode("ascii").splitlines():
-        oid, *parents = line.split()
-        found[oid] = parents
+    found: dict[str, tuple[list[str], list[tuple[str, str, str]]]] = {}
+    current: list[tuple[str, str, str]] | None = None
+    records = out.split(b"\0")
+    i = 0
+    while i < len(records):
+        record = records[i]
+        if not record:
+            i += 1
+            continue
+        if not record.startswith(b":"):
+            # A commit's header line; its first raw record follows the newline.
+            head, _, rest = record.partition(b"\n")
+            oid, *parents = head.decode("ascii", "replace").split()
+            current = []
+            found[oid] = (parents, current)
+            if rest:
+                records[i] = rest
+            else:
+                i += 1
+            continue
+        if current is None:
+            raise ReadError("git log returned a file before its commit")
+        change, i = _raw_entry(record, records, i)
+        current.append(change)
     missing = [oid for oid in commits if oid not in found]
     if missing:
-        raise ReadError(f"git rev-list returned no parents for {missing[0][:12]}")
-    return found
+        raise ReadError(f"git log returned no raw diff marker for {missing[0][:12]}")
+    return {oid: (parents, tuple(raw)) for oid, (parents, raw) in found.items()}
 
 
 def _raw_diff(git, *args: str) -> tuple[tuple[str, str, str], ...]:
@@ -379,15 +426,17 @@ def _raw_diff(git, *args: str) -> tuple[tuple[str, str, str], ...]:
 def _commit_raw_paths(
     git, commits: list[str]
 ) -> dict[str, tuple[tuple[int, str], ...]]:
-    """New paths from raw diffs that print no file content."""
-    parents_by_oid = _commit_parents(git, commits)
-    roots = any(not parents for parents in parents_by_oid.values())
-    empty = _empty_tree(git) if roots else ""
+    """New paths from raw diffs that print no file content.
+
+    One log read covers every commit's first parent; only a merge's further parents take
+    a diff each, as the patch read does.
+    """
+    first = _first_parent_raw(git, commits)
     return {
         oid: _raw_new_paths(
             [
-                _raw_diff(git, parent, oid, "--")
-                for parent in parents_by_oid[oid] or [empty]
+                first[oid][1],
+                *(_raw_diff(git, parent, oid, "--") for parent in first[oid][0][1:]),
             ]
         )
         for oid in commits
@@ -437,7 +486,7 @@ def _commit_files(git, commits: list[str]) -> dict[str, tuple[tuple[str, str], .
             raise ReadError("git's raw diff has no path for an entry")
         path = records[i + names].decode("utf-8", "surrogateescape")
         i += names + 1
-        if status != "D" and blob.strip("0"):
+        if status != "D" and blob.strip("0") and parts[1] != _GITLINK:
             found[current].append((path, blob))
     return {oid: tuple(files) for oid, files in found.items()}
 

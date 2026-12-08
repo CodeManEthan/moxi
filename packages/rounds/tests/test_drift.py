@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from moxi_rounds import builds, drift, log, opening, showing, state, verdicts
+from moxi_rounds import bookkeeping, builds, drift, log, opening, showing, state, verdicts
 from moxi_rounds.gitreads import Git
 
 ROUND = "proj-a/a-round"
@@ -314,16 +314,19 @@ def test_next_names_no_drift_pass_while_the_target_has_not_moved(built):
     assert group["step"] == "verify-build" and "pass" not in group
 
 
-# -- the repo's drift_ignore list ---------------------------------------------------------
+# -- the project's bookkeeping files --------------------------------------------------------
 
 LEDGER = "docs/ledger.tsv"
 
 
-def ignoring(write_config, *globs, shared=()):
-    """Give `proj-a` the drift_ignore list `globs` and the shared_paths `shared`."""
+def ignoring(write_config, *globs, shared=(), version_only=()):
+    """Give `proj-a` the bookkeeping globs `globs` and version-only paths
+    `version_only`, and the shared_paths `shared`."""
     write_config("[projects.proj-a]\n"
-                 f"drift_ignore = [{', '.join(repr(one) for one in globs)}]\n"
-                 f"shared_paths = [{', '.join(repr(one) for one in shared)}]\n")
+                 f"shared_paths = [{', '.join(repr(one) for one in shared)}]\n"
+                 "[projects.proj-a.bookkeeping]\n"
+                 f"paths = [{', '.join(repr(one) for one in globs)}]\n"
+                 f"version_only = [{', '.join(repr(one) for one in version_only)}]\n")
 
 
 def merge_main(tree, **written):
@@ -351,8 +354,9 @@ def test_an_ignored_path_both_sides_changed_owes_no_recheck(built, write_config)
 
     assert (read.rule, read.owed, read.meeting, read.ignored) == (
         drift.APART, False, (), (LEDGER,))
-    assert drift.ignore_globs(_settings(), "proj-a") == (LEDGER,)
-    assert read.data()["ignored"] == [LEDGER]
+    assert bookkeeping.table(_settings(), "proj-a")["paths"] == [LEDGER]
+    assert read.bookkeeping_meeting == (LEDGER,)
+    assert read.data()["ignored"] == read.data()["bookkeeping_meeting"] == [LEDGER]
     assert showing.data(showing.show(ROUND))["builds"][0]["drift"]["ignored"] == [LEDGER]
     assert "target moved 1 commit under B1; 0 paths meet, 1 ignored path changed\n" in (
         showing.as_text(showing.show(ROUND)))
@@ -361,7 +365,7 @@ def test_an_ignored_path_both_sides_changed_owes_no_recheck(built, write_config)
 def test_a_generated_path_both_sides_changed_owes_no_recheck_and_sources_still_count(
         built, write_config):
     round_dir, repo, tree = built
-    write_config("[projects.proj-a]\ndrift_ignore = [\"docs/ledger.tsv\"]\n"
+    write_config("[projects.proj-a]\nbookkeeping = { paths = [\"docs/ledger.tsv\"] }\n"
                  'generated_files = { paths = ["web/out/*"], commands = ["make web"] }\n')
     tree.commit("web/src/a.ts", "the build's source")
     tree.commit("web/out/stamp.txt", "the build's stamp")
@@ -373,7 +377,8 @@ def test_a_generated_path_both_sides_changed_owes_no_recheck_and_sources_still_c
 
     assert (read.rule, read.owed, read.meeting, read.ignored) == (
         drift.APART, False, (), ("web/out/stamp.txt",))
-    assert drift.ignore_globs(_settings(), "proj-a") == (LEDGER, "web/out/*")
+    assert drift.generated_globs(_settings(), "proj-a") == ("web/out/*",)
+    assert read.bookkeeping_meeting == ()
     repo.commit("web/src/a.ts", "main's change to the build's source")
     assert drift_now(round_dir, repo).meeting == ("web/src/a.ts",)
 
@@ -411,7 +416,7 @@ def test_an_ignore_glob_without_a_slash_matches_a_last_part_and_one_with_a_whole
 
 
 @pytest.mark.parametrize("globs, owed", [((LEDGER,), True), ((LEDGER, "uv.lock"), False)])
-def test_a_lockfile_counts_unless_the_ignore_list_names_it(built, write_config, globs,
+def test_a_lockfile_counts_unless_the_bookkeeping_globs_name_it(built, write_config, globs,
                                                            owed):
     round_dir, repo, tree = built
     ignoring(write_config, *globs)
@@ -424,7 +429,7 @@ def test_a_lockfile_counts_unless_the_ignore_list_names_it(built, write_config, 
     assert (read.shared, read.ignored) == ((("uv.lock",), ()) if owed else ((), ("uv.lock",)))
 
 
-def test_a_lockfile_both_sides_changed_off_the_ignore_list_owes_the_recheck(
+def test_a_lockfile_both_sides_changed_off_the_bookkeeping_globs_owes_the_recheck(
         built, write_config):
     round_dir, repo, tree = built
     ignoring(write_config, LEDGER)
@@ -543,3 +548,124 @@ def test_with_no_ignored_path_the_line_and_data_read_as_before(built):
 
     assert read.ignored == () and read.data()["ignored"] == []
     assert drift.line("B1", read.data()) == "target moved 1 commit under B1; 0 paths meet"
+
+
+# -- version-only paths, read on each side ---------------------------------------------------
+
+LOCK = """\
+version = 1
+
+[[package]]
+name = "alpha"
+version = "0.1.0"
+
+[[package]]
+name = "beta"
+version = "0.2.0"
+dependencies = [
+    { name = "alpha" },
+]"""
+BUMPED = LOCK.replace('"0.1.0"', '"0.1.1"')
+ADDED = LOCK.replace('{ name = "alpha" },', '{ name = "alpha" },\n    { name = "gamma" },')
+
+
+def locked(round_dir, repo, tree):
+    """Commit `LOCK` on main, merge main into the branch and verify its tip, so the
+    lockfile is at the verdict's `B0` and on both sides of it."""
+    repo.commit("uv.lock", LOCK)
+    tree.git("merge", "-q", "--no-edit", "main")
+    verify(round_dir, tree.rev())
+
+
+@pytest.mark.parametrize("text, owed", [(BUMPED, False), (ADDED, True)])
+def test_a_version_only_lockfile_on_the_target_leaves_the_shared_count(
+        built, write_config, text, owed):
+    round_dir, repo, tree = built
+    ignoring(write_config, LEDGER, version_only=["uv.lock"])
+    locked(round_dir, repo, tree)
+    repo.commit("uv.lock", text)
+
+    read = drift_now(round_dir, repo)
+
+    assert (read.owed, read.shared, read.ignored) == (
+        (True, ("uv.lock",), ()) if owed else (False, (), ("uv.lock",)))
+    assert read.bookkeeping_meeting == ()
+
+
+def test_a_lockfile_version_only_on_the_build_side_leaves_the_meeting_not_the_shared_count(
+        built, write_config):
+    round_dir, repo, tree = built
+    ignoring(write_config, LEDGER, version_only=["uv.lock"])
+    locked(round_dir, repo, tree)
+    tree.commit("uv.lock", BUMPED)
+    verify(round_dir, tree.rev(), name="second-report.md")
+    repo.commit("uv.lock", ADDED)
+
+    read = drift_now(round_dir, repo)
+
+    assert (read.rule, read.owed, read.meeting, read.shared) == (
+        drift.OWED, True, (), ("uv.lock",))
+    assert read.bookkeeping_meeting == ("uv.lock",)
+
+
+def test_a_lockfile_version_only_on_both_sides_is_a_bookkeeping_meeting(
+        built, write_config):
+    round_dir, repo, tree = built
+    ignoring(write_config, LEDGER, version_only=["uv.lock"])
+    locked(round_dir, repo, tree)
+    tree.commit("uv.lock", BUMPED)
+    verify(round_dir, tree.rev(), name="second-report.md")
+    repo.commit("uv.lock", LOCK.replace('"0.2.0"', '"0.2.1"'))
+
+    read = drift_now(round_dir, repo)
+
+    assert (read.rule, read.owed, read.meeting, read.shared) == (drift.APART, False, (), ())
+    assert read.ignored == read.bookkeeping_meeting == ("uv.lock",)
+    assert read.trial is None
+
+
+@pytest.mark.parametrize("text, owed", [(BUMPED, False), (ADDED, True)])
+def test_a_merge_of_the_target_bringing_a_version_only_lockfile_counts_as_verified(
+        built, write_config, text, owed):
+    round_dir, repo, tree = built
+    ignoring(write_config, LEDGER, version_only=["uv.lock"])
+    locked(round_dir, repo, tree)
+    repo.commit("uv.lock", text)
+    merge_main(tree)
+
+    read = drift_now(round_dir, repo)
+
+    assert (read.merged_in, read.owed) == (True, owed)
+    assert (read.rule == drift.MERGED_IN) is not owed
+    if not owed:
+        assert read.ignored == ("uv.lock",)
+
+
+def test_a_version_only_path_left_out_of_the_table_counts(built, write_config):
+    round_dir, repo, tree = built
+    ignoring(write_config, LEDGER)
+    locked(round_dir, repo, tree)
+    repo.commit("uv.lock", BUMPED)
+
+    read = drift_now(round_dir, repo)
+
+    assert (read.owed, read.shared, read.ignored) == (True, ("uv.lock",), ())
+
+
+# -- the legacy drift_ignore ---------------------------------------------------------------
+
+def test_a_legacy_drift_ignore_is_read_as_more_bookkeeping_globs(built, write_config):
+    round_dir, repo, tree = built
+    write_config("[projects.proj-a]\ndrift_ignore = [\"docs/ledger.tsv\"]\n"
+                 "bookkeeping = { paths = [\"*.rows\"] }\n")
+    tree.commit(LEDGER, "a build row")
+    tree.commit("x.rows", "a build row")
+    verify(round_dir, tree.rev())
+    repo.commit(LEDGER, "a row on main")
+    repo.commit("x.rows", "a row on main")
+
+    read = drift_now(round_dir, repo)
+
+    assert bookkeeping.table(_settings(), "proj-a")["paths"] == ["*.rows", LEDGER]
+    assert (read.owed, read.meeting) == (False, ())
+    assert read.ignored == read.bookkeeping_meeting == (LEDGER, "x.rows")

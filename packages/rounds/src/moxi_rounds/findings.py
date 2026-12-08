@@ -118,12 +118,16 @@ def step_of(verdict: states.Verdict) -> str:
     return str(verdict.step if verdict.kind == report_block.STEP else verdict.kind)
 
 
-def of_build(state: states.State, build: builds.Build) -> tuple[Finding, ...]:
+def of_build(state: states.State, build: builds.Build, *,
+             before: int | None = None) -> tuple[Finding, ...]:
     """Each finding of `build`, in the order raised, as its newest listing or the
-    lead's newest mark left it."""
+    lead's newest mark left it; with `before`, as the log left them at that line, from
+    the reports and marks written above it."""
     found: dict[str, Finding] = {}
-    marks = {event["n"]: event for event in marks_of(state, build)}
-    said = sorted([(one.n, one) for one in verdicts_of(state, build)]
+    marks = {event["n"]: event for event in marks_of(state, build)
+             if before is None or event["n"] < before}
+    said = sorted([(one.n, one) for one in verdicts_of(state, build)
+                   if before is None or (one.n is not None and one.n < before)]
                   + list(marks.items()), key=lambda pair: pair[0])
     for n, what in said:
         if n in marks:

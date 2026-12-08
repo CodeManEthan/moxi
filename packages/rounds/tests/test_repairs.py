@@ -141,7 +141,9 @@ def test_a_target_rewritten_under_a_build_on_it_reads_unclear_before_and_after(b
     head = rewrite_target(repo, first)
     # The branch is rebased onto the rewritten target, and the target fast-forwarded
     # onto it: the build is on the target, and its base is not.
-    tree.git("rebase", "-q", "--onto", head, "HEAD~1")
+    tip = tree.rev()
+    tree.git("reset", "-q", "--hard", head)
+    tree.git("cherry-pick", tip)
     repo.git("merge", "-q", "--ff-only", "work")
     before = status(repo, round_dir)
     assert (before.state, before.by) == (builds.UNCLEAR, builds.NO_ANSWER)

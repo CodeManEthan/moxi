@@ -65,7 +65,8 @@ def test_the_fenced_env_reaches_no_user_manager(in_repo, capsys):
     assert check.main([]) == 0
     assert LINE.match(line := last(capsys)), line
     assert ("| memory not capped (no systemd user manager) |" in line
-            or "| memory not capped (no systemd-run) |" in line)
+            or "| memory not capped (no systemd-run) |" in line
+            or (sys.platform != "linux" and "| memory not capped (not Linux) |" in line))
 
 
 @pytest.mark.parametrize("name, value", [(scope.MEMORY_HIGH_ENV, "12"),

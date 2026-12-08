@@ -17,16 +17,20 @@ read and to append:
    of `T` and the target's head are read then, with every `precheck.ran` of the stage's
    current build at `T` under `B`.
 2. With the lock released: the `settings` command runs in the worktree, stdin closed,
-   under `SETTINGS_TIMEOUT_S`, and its last line, a JSON object, makes the settings and
-   their fingerprint with this machine's name (`read_settings`, `fingerprint`). Of the
+   under the table's `precheck_timeout_s`, else `SETTINGS_TIMEOUT_S`, and its last
+   line, a JSON object, makes the settings and their fingerprint with this machine's
+   name (`read_settings`, `fingerprint`). Of the
    parts read in step 1, those recorded under that fingerprint are kept (`kept`). A new
    run id is made (`places.new_build_id`). The `precheck_run` words run in the worktree,
    their placeholders filled as a check's are, `{base}` with `B` and `{part}` with the
    part asked for, `next` when none is, or `wait` (`WAIT`) to read a part started
-   detached. Their environment is the caller's less every `GIT_` variable, with
-   `RUN_ENV` set to the run id over any value the caller held. On stdin each kept part
-   is written as one JSON line (`handed`). stdout and stderr go to
-   `precheck-<n>.log` in the scratch folder. The limit is the check table's `timeout_s`,
+   detached. Their environment is the caller's less every `GIT_` variable and
+   `gitreads.PASSED_ENV`, with `RUN_ENV` set to the run id over any value the caller
+   held. Where the check table turns `skip_passed` on, `gitreads.PASSED_ENV` holds the
+   build's line passes under the fingerprint, as a check hands them on
+   (`checking.passing_runs`, read in step 1, and `checking.hand`); an empty list when
+   none counts. On stdin each kept part is written as one JSON line (`handed`). stdout and
+   stderr go to `precheck-<n>.log` in the scratch folder. The limit is the check table's `timeout_s`,
    else `checking.DEFAULT_TIMEOUT_S`. No place of the machine's check lock is taken.
 3. The command prints one JSON object as its last line of stdout: `part` (the part's
    id, or null when nothing was owed), `run` (the run id the result was made under),
@@ -123,10 +127,11 @@ def settings_of(command: Mapping, *, machine: str | None = None) -> Settings:
 def read_settings(argv: Sequence[str], *, cwd: Path,
                   timeout_s: float = SETTINGS_TIMEOUT_S) -> Settings:
     """Run the settings command `argv` in `cwd`, stdin closed, with the caller's
-    environment less every `GIT_` variable, and make the settings from the JSON object
-    on its last line of stdout. Raises `Refused` when it can't be started, exits other
-    than 0, runs past `timeout_s` or prints no object, naming its last stderr line. Its
-    output is read as UTF-8, a byte that isn't becoming U+FFFD."""
+    environment less every `GIT_` variable and `gitreads.PASSED_ENV`, and make the
+    settings from the JSON object on its last line of stdout. Raises `Refused` when it
+    can't be started, exits other than 0, runs past `timeout_s` or prints no object,
+    naming its last stderr line. Its output is read as UTF-8, a byte that isn't
+    becoming U+FFFD."""
     fix = (f"fix settings in the check table of the project, or run {shlex.join(argv)} "
            "in the worktree to see why")
     try:
@@ -263,9 +268,12 @@ class _Look:
     merge_base: str | None = None
     run_words: list[str] | None = None
     settings_words: list[str] | None = None
+    settings_timeout_s: float | None = None
     timeout_s: float | None = None
     values: dict | None = None
     recorded: list[dict] = field(default_factory=list)
+    passing: tuple[dict, ...] | None = None
+    root: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -319,7 +327,7 @@ def precheck(name: str, stage: str, *, by: str, part: str | None = None,
         return found.unmet
 
     def act(view):
-        return _run(first[-1], asked)
+        return _run(first[-1], asked, env=env)
 
     def event(view, result: _Result):
         return _event(view, first[-1], result, name=name, stage=stage, asked=asked,
@@ -362,6 +370,7 @@ def _look(view, *, name: str, stage: str, settings, again: str) -> _Look:
     found.run_words = shlex.split(table["precheck_run"])
     found.settings_words = shlex.split(table["settings"])
     found.timeout_s = float(table.get("timeout_s") or checking.DEFAULT_TIMEOUT_S)
+    found.settings_timeout_s = float(table.get("precheck_timeout_s") or SETTINGS_TIMEOUT_S)
     commissioned = checking.commission_of(state, build)
     worktree = Path(places.expand_home(commissioned.get("worktree") or ""))
     scratch = Path(places.expand_home(commissioned.get("scratch") or ""))
@@ -393,6 +402,9 @@ def _look(view, *, name: str, stage: str, settings, again: str) -> _Look:
     if found.tip is not None and found.merge_base is not None:
         found.values = checking.values(name, build, root=root, tip=found.tip)
         found.recorded = kept(state, build, tip=found.tip, merge_base=found.merge_base)
+        if checking.skip_passed(settings, build.repo):
+            found.passing = tuple(checking.passing_runs(state, stage))
+            found.root = Path(root)
     return found
 
 
@@ -434,23 +446,30 @@ def _read_git(found: _Look, git: Git, build: builds.Build, *, precheck_from: str
             f"moxi rounds check {name} {stage} as before"))
 
 
-def _run(found: _Look, asked: str) -> _Result:
+def _run(found: _Look, asked: str, *, env=None) -> _Result:
     """Read the settings, then run the part's command with the parts kept under their
-    fingerprint on stdin and a new run id in `RUN_ENV`."""
+    fingerprint on stdin, a new run id in `RUN_ENV` and, where the build's line passes
+    are handed on, their list under that fingerprint in `gitreads.PASSED_ENV`."""
     read = read_settings(found.settings_words, cwd=found.worktree,
-                         timeout_s=SETTINGS_TIMEOUT_S)
+                         timeout_s=found.settings_timeout_s)
     handing = handed(one for one in found.recorded
                      if one.get("fingerprint") == read.fingerprint)
     run = places.new_build_id()
     argv = fill(checking.fill_base(checking.fill(found.run_words, found.values),
                                    found.merge_base), asked)
     output = _output_file(found.scratch)
-    env = {**gitreads.git_env(), RUN_ENV: run}
+    handing_env = gitreads.git_env()
+    if found.passing is not None:
+        handing_env = checking.hand(found.passing, read, root=found.root,
+                                    key=found.build.repo, tip=found.tip,
+                                    base=found.merge_base, env=env).env()
+    handing_env[RUN_ENV] = run
     fix = (f"fix precheck_run in the check table of [projects.{found.build.repo}], or "
            f"run {shlex.join(argv)} in the worktree to see why")
     started_at = time.monotonic()
     try:
-        done = proc.run(argv, timeout_s=found.timeout_s, env=env, cwd=found.worktree,
+        done = proc.run(argv, timeout_s=found.timeout_s, env=handing_env,
+                        cwd=found.worktree,
                         stdin_data=stdin_of(handing).encode("utf-8"),
                         first_signal="SIGINT",
                         grace_s=checking.GRACE_S)

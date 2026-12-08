@@ -1,6 +1,15 @@
 # Changelog
 
-## 0.1.2 (unreleased)
+## Unreleased
+
+- Provider interface 5 adds `filekit`, the one copy of the path rules, the safe read,
+  the walk and the word search the chat's file tools use: notes' tools and projects' new
+  `list_files`, `read_file` and `search_files`. A provider passes it secrets'
+  `chat_redact` and `is_secret_path`; it resolves every path strictly, decides inside a
+  root by identity, judges a path on its spelling below every root that holds it, refuses
+  on Windows the spellings Windows reads as another file or a stream, never walks into a
+  junction, and checks the walk's deadline at every entry. The security doc names the
+  three new tools, what they reach and what they don't.
 
 - Interface 4 adds the shared Moxi identifier contract and keyed startup sections.
   Identifiers are strict lowercase selectors; a keyed `last-handoff` read receives only
@@ -61,7 +70,6 @@
   the chat as a user turn it may not show, which a handoff filed in that turn, asked or
   not, carries to later starts; each with its bounds.
 
-## 0.1.1 (unreleased)
 
 - The times the connector shows follow the core's time settings (`time.zone`,
   `time.clock`) through `moxi.times`: `status`'s last call and `log`'s rows to the

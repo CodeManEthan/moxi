@@ -69,6 +69,9 @@ JOB = _cap.Cap(None, swap_max_mib=2560, group="jobs", kind="job", name="job")
     ({"max_mib": 128, "group": "all"}, "group is one of"),
     ({"max_mib": 128, "kind": "pane"}, "kind is one of"),
     ({"max_mib": 128, "name": "Bad Name"}, "lower-case words"),
+    ({"max_mib": 128, "line": True}, "only a run cap with a high_mib declares a line"),
+    ({"max_mib": 128, "swap_max_mib": 64, "kind": "job", "line": True},
+     "only a run cap with a high_mib declares a line"),
 ])
 def test_a_cap_refuses_figures_it_cannot_hold(kwargs, words):
     with pytest.raises(ValueError, match=words):
@@ -214,6 +217,21 @@ def test_below_253_the_binder_ends_a_run_whole_and_leaves_a_job_scope_alone():
     assert binder_whole(old_job) == "-"
     new_run = _cap.capped_argv(scope_plan(_cap.Cap(512), manager=253), ["x"])
     assert binder_whole(new_run) == "-"
+
+
+@pytest.mark.skipif(not LINUX, reason="the binder names its waiter by Linux start ticks")
+def test_a_lined_scope_puts_its_line_field_before_its_waiter_field():
+    cap = _cap.Cap(9536, high_mib=8000, name="check", line=True)
+    argv = _cap.capped_argv(scope_plan(cap), ["pytest"])
+    ticks = _bind.start_ticks(os.getpid())
+    [description] = [part for part in argv if part.startswith("--description=")]
+    assert description == f"--description=moxi cap; line; waiter {os.getpid()}:{ticks}"
+    unbound = _cap.Cap(9536, high_mib=8000, name="check", line=True, waiter=False)
+    assert "--description=moxi cap; line; no waiter" in _cap.capped_argv(
+        scope_plan(unbound), ["pytest"])
+    no_high = _cap.capped_argv(scope_plan(cap, line_figures=False), ["pytest"])
+    assert f"--description=moxi cap; waiter {os.getpid()}:{ticks}" in no_high
+    assert "MemoryHigh=8000M" not in props(no_high)
 
 
 def test_a_scope_with_no_waiter_has_no_waiter_in_its_description_or_binder():

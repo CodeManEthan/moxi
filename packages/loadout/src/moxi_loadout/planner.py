@@ -397,12 +397,15 @@ def _placed_here(dest: Path, mine: set, source: Path, gen: Path) -> bool:
 
 
 def _chain(path) -> list[str]:
-    """The paths a link passes through on its way to a file, `path` itself excluded."""
+    """The paths a link passes through on its way to a file, `path` itself excluded, each
+    spelled as the system spells a path (`moxi.paths.link_target`)."""
+    from moxi.paths import link_target
+
     out, seen = [], set()
     here = os.path.abspath(path)
     while os.path.islink(here) and here not in seen and len(out) < 40:
         seen.add(here)
-        here = os.path.normpath(os.path.join(os.path.dirname(here), os.readlink(here)))
+        here = os.path.normpath(os.path.join(os.path.dirname(here), link_target(here)))
         out.append(here)
     return out
 
@@ -734,14 +737,13 @@ def placed_states() -> dict[str, str]:
 def edited(target: str | None, form: str | None, states: dict[str, str]) -> bool:
     """Whether loadout's placement at `target`, made as `form`, was edited where it
     stands, as the placer reads it (`modified` in `states`, `placed_states`' answer): its
-    own copy edited, or a file or folder saved over its link. A link pointing elsewhere
-    is not."""
+    own copy edited, or a file or folder saved over its link. A link or junction standing
+    there points elsewhere and is someone else's, whatever form loadout placed (a link
+    over its copy too)."""
     from moxi.place import FORMS
 
     if target is None or form not in FORMS or states.get(target) != "modified":
         return False
-    if form == "copy":
-        return True
     return not (os.path.islink(target) or os.path.isjunction(target))
 
 

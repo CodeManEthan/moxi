@@ -1,30 +1,44 @@
 """What `moxi rounds queue` says of a repo's queue, as lines: whether a lander runs, a
 pause and its reason, a wait on something outside the queue, each running batch and its
 CI reading, the batch below a stacked batch, the stack's count when members wait at its
-cap, or the CI run it waits on to end,
-each member still in the queue in the order it is taken, the target's last full run
+cap, what keeps members from a batch beside a hunt (`beside_line`), or the CI run it
+waits on to end,
+each member still in the queue in the order it is taken, each build marked urgent that
+is out of it (ejected or left, as `still_urgent` reads its round), the target's last full run
 (and, where a batch was read by it, the candidate's ref), the newest landing and its
 candidate's run (a carried landing names the head it was carried onto), a running
 batch that has been carried and not yet landed (`carrying onto` that head), a full
 run still running at the newest head read, and the messages the lander could not send.
+After the target's last full run it names each test on the rolling flake list.
 
 Everything said is read from the queue file (`queue_file.read`); nothing is written.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from moxi import times
 
-from . import queue_file, telling
+from . import queue_file, queue_log, retesting, telling
 
 #: How many of the messages that reached no name are listed, newest last.
 UNDELIVERED_SHOWN = 5
 
 
 def lines(queue: queue_file.Queue, *, lander_runs: bool,
-          started: str | None = None, batches_at_once: int = 1) -> list[str]:
+          started: str | None = None, batches_at_once: int = 1,
+          now_s: float | None = None,
+          still_urgent: Callable[[str, str], bool] | None = None) -> list[str]:
     """The lines for `queue`. `lander_runs` says whether a lander holds the repo's lock,
-    and `started` how one was started by this command, None when none was."""
+    `started` how one was started by this command, None when none was, and `now_s` the
+    clock used for the seven-day flake list. None reads the clock now.
+    `still_urgent(name, stage)` says whether a build out of the queue is still marked
+    urgent; with none, an ejected or left member that joined urgent is."""
+    if now_s is None:
+        import time
+
+        now_s = time.time()
     said = [f"queue of {queue.repo}"]
     if started is not None:
         said.append(f"lander: started ({started}), since a member waits and none ran")  # noqa: MX7 -- started is the service action's words
@@ -56,15 +70,27 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
             and not any(one.source for one in running) and not queue.regrouped()):
         said.append(f"stack: {len(running)}/{batches_at_once} batches running; members "
                     "wait at batches_at_once")
+    beside = beside_line(queue)
+    if beside is not None:
+        said.append(beside)
     members = queue.queued()
     if not members:
         said.append("members: none waiting")
     for position, member in enumerate(members, start=1):
         where = (f", in batch {member.batch}" if member.state == queue_file.IN_BATCH
                  else "")
-        urgent = f", urgent (by {member.by})" if member.urgent else ""
+        urgent = (f", urgent (by {member.urgent_by or member.by})" if member.urgent
+                   else "")
         said.append(f"  {position}. {member.name} {member.stage} at {member.tip[:12]}"
                     f"{urgent}{where}")
+    out = [one for one in queue.members.values()
+           if one.state in (queue_file.EJECTED, queue_file.LEFT) and one.urgent
+           and (still_urgent is None or still_urgent(one.name, one.stage))]
+    if out:
+        said.append("urgent, out of the queue:")
+    for member in out:
+        said.append(f"  {member.name} {member.stage} at {member.tip[:12]}, "
+                    f"{member.state}: {member.reason}; {queue_log.STAYS_URGENT}")
     holds = queue.held()
     if holds:
         said.append("held aside:")
@@ -79,6 +105,11 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
         said.append(f"main's last full run: {last['event']} at "
                     f"{str(last.get('head'))[:12]}, run {last.get('run')}"
                     + candidates_run(queue, last))
+    for flaky in retesting.flake_list(queue.events, now_s):
+        said.append(f"flaky at main: {flaky['key']}, excused {flaky['count']} times in "
+                    f"the last seven days, newest {times.moment(flaky['newest'])} "
+                    f"(batch {flaky['batch']}); off the list {times.moment(flaky['off_s'])} "
+                    "unless excused again")
     landing = landing_line(queue)
     if landing is not None:
         said.append(landing)
@@ -101,6 +132,27 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
             said.append(f"main's full run at {str(one.get('head'))[:12]} {what}, "
                         "and the ci setting names no ref to push it to")
     return said + told_lines(queue)
+
+
+def beside_line(queue: queue_file.Queue) -> str | None:
+    """While members wait and a hunt runs, what keeps the lander from building them a
+    batch beside it: two or more hunts running, or a running tree with no halving that
+    holds the beside place. None when nothing waits, no hunt runs, or a beside batch may
+    start."""
+    if not queue.waiting():
+        return None
+    trees = queue.trees()
+    hunts = trees.hunts()
+    if not hunts or trees.beside_open():
+        return None
+    if len(hunts) >= 2:
+        return (f"beside: {len(hunts)} hunts running ({', '.join(one.id for one in hunts)}); "
+                "members wait until one ends")
+    holder = trees.beside_holder()
+    if holder is None:
+        return None
+    return (f"beside: batch {holder.id}'s tree holds the beside place; members wait until "
+            "it ends")
 
 
 def candidates_run(queue: queue_file.Queue, main: dict) -> str:
@@ -186,11 +238,8 @@ def _landed_after(queue: queue_file.Queue, read: dict) -> int:
 
 
 def told_lines(queue: queue_file.Queue) -> list[str]:
-    """The messages the lander sent that no name received (`telling.undelivered`): the
-    newest `UNDELIVERED_SHOWN`, each with every name tried, what became of each send,
-    and a fix by its cause; and a director not set said once. A round with no lead is
-    said by `next`, not here."""
-    found = telling.undelivered(queue)
+    """The full unresolved notice source set, newest entries bounded for display."""
+    found = telling.unresolved(queue)
     nobody = [one for one in found if one.get("delivery") == telling.NOBODY
               and not one.get("member")]
     messages: dict[tuple, list[dict]] = {}
@@ -202,7 +251,7 @@ def told_lines(queue: queue_file.Queue) -> list[str]:
         said.append(f"director: {nobody[-1].get('why')}; {len(nobody)} notice(s) about "
                     "the queue went to nobody")
     if messages:
-        said.append(f"messages not delivered: {len(messages)}")
+        said.append(f"unresolved notices: {len(messages)}")
     for sends in list(messages.values())[-UNDELIVERED_SHOWN:]:
         said.append(f"  {sends[0].get('about')}: " + "; ".join(map(_send, sends)))
         said += [f"    fix: {fix}" for fix in dict.fromkeys(
@@ -232,5 +281,5 @@ def _fix(record: dict) -> str | None:
     return None
 
 
-__all__ = ["UNDELIVERED_SHOWN", "lines", "candidates_run", "landing_line", "spell_line",
-           "told_lines"]
+__all__ = ["UNDELIVERED_SHOWN", "lines", "beside_line", "candidates_run", "landing_line",
+           "spell_line", "told_lines"]

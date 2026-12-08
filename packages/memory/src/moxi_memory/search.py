@@ -396,7 +396,7 @@ def stamp(epoch: float | None) -> str:
     `moxi sessions read --around` takes back; `-` for none."""
     if epoch is None:
         return "-"
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))  # noqa: MX7 -- the UTC stamp --around takes back
 
 
 __all__ = ["MAX_TOKENS", "Hit", "Filling", "Result", "IndexMissing", "IndexUnreadable",

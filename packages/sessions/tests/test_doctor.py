@@ -6,6 +6,7 @@ import os
 import sqlite3
 
 import pytest
+from moxi_dev.testing import toml_string
 from conftest import write_config
 
 from moxi_sessions import doctor
@@ -20,6 +21,8 @@ def home(tmp_path, monkeypatch):
     home = tmp_path / "own-home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    if os.name == "nt":
+        monkeypatch.setenv("USERPROFILE", str(home))
     for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_DATA_HOME", "GROK_HOME"):
         monkeypatch.delenv(name, raising=False)
     return home
@@ -80,10 +83,10 @@ def test_a_codex_imports_file_that_parses_is_ok_and_one_that_does_not_warns(home
 
 
 def test_a_configured_root_that_is_missing_warns(home, own_config, tmp_path):
-    write_config(own_config, f'[claude]\nprojects = "{tmp_path / "gone"}"\n'
-                             f'[codex]\nsessions = "{tmp_path / "gone2"}"\n'
-                             f'[opencode]\ndatabase = "{tmp_path / "gone.db"}"\n'
-                             f'[grok]\nsessions = "{tmp_path / "gone3"}"\n')
+    write_config(own_config, f'[claude]\nprojects = {toml_string(tmp_path / "gone")}\n'
+                             f'[codex]\nsessions = {toml_string(tmp_path / "gone2")}\n'
+                             f'[opencode]\ndatabase = {toml_string(tmp_path / "gone.db")}\n'
+                             f'[grok]\nsessions = {toml_string(tmp_path / "gone3")}\n')
     rows = by_name()
     assert {name: row.state for name, row in rows.items()} == {
         "claude": "warn", "codex": "warn", "opencode": "warn", "muse": "off",
@@ -102,8 +105,9 @@ def test_a_root_that_is_not_a_dir_warns(home):
     assert row.state == "warn" and "not a directory" in row.detail
 
 
-@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0,
-                    reason="permission bits do not hold for root")
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0,
+                    reason="Windows has no POSIX modes to take a read away with, and "
+                           "permission bits do not hold for root")
 def test_a_root_that_cannot_be_listed_warns(home):
     root = home / ".claude" / "projects"
     root.mkdir(parents=True)

@@ -240,6 +240,12 @@ def ref(request_id: str) -> str:
 # -- turns --------------------------------------------------------------------------------
 
 
+def turns_installed() -> bool:
+    """Whether turns is there to ask: installed, or stood in for through the seam
+    `turns_api` reads. True says nothing of whether its API loads."""
+    return bool(os.environ.get(TURNS_ENV)) or modules.available("turns")
+
+
 def turns_api(*, quiet: bool = False) -> Any | None:
     """turns' API, or None when turns is not installed or does not speak the interface the
     sender needs. The composer asks the same question, so composing and sending agree on
@@ -645,4 +651,4 @@ __all__ = ["BRIEF_HEADER", "CACHE_EVENT", "EVENT", "HANDOFF_HEADER", "HANDOFF_UN
            "HandoffUnreadable", "Outcome", "actor", "deliver", "deliverer_argv",
            "ends_with_its_turn", "finish_turn", "host_where", "on_argv", "read_handoff",
            "ref", "relaunch_note", "run_log", "send", "start_deliverer", "text",
-           "turns_api"]
+           "turns_api", "turns_installed"]

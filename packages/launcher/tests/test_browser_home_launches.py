@@ -31,6 +31,9 @@ from moxi_launcher import store
 Days = pytest.importorskip("moxi_ui.testing.days", reason="ui is not installed").Days
 
 pytest.importorskip("moxi_ui.testing", reason="ui is not installed")
+#: Clicks once no read that decides the page's layout is out: Home's parts move its rows
+#: while their first reads are out, and a click that straddles a move misses its target.
+press = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed").press
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(sys.platform == "win32",
@@ -206,7 +209,7 @@ def test_an_opened_launch_shows_where_it_ran_its_id_and_its_state_cell_going_red
     line = row.locator("button.line")
     expect(line).to_have_attribute("aria-expanded", "false")
     expect(row.locator("[data-field='cwd']")).to_have_count(0)
-    line.click()
+    press(line)
     expect(line).to_have_attribute("aria-expanded", "true")
     expect(row.locator("[data-field='where']")).to_have_text("slot 3 · kestrel-lead")
     expect(row.locator("[data-field='cwd']")).to_have_text("/work/kestrel")
@@ -217,7 +220,7 @@ def test_an_opened_launch_shows_where_it_ran_its_id_and_its_state_cell_going_red
     expect(chip).to_have_attribute("data-red", "true")
     expect(chip).to_have_text("failed")
     kit.assert_colour(chip, "error")
-    line.click()
+    press(line)
     expect(row.locator("[data-field='cwd']")).to_have_count(0)
 
 
@@ -265,7 +268,7 @@ def test_an_address_older_than_the_rows_read_is_read_by_its_id_and_all_launches_
     expect(_launch(ui_page, newer[0])).to_have_count(0)
     reading = _component(ui_page).locator("button[data-act='all']:disabled")
     for _ in range(10):
-        button.click()
+        press(button)
         expect(reading).to_have_count(0)
         if _launch(ui_page, old).count():
             break
@@ -407,7 +410,7 @@ def test_resume_on_an_ended_row_opens_the_box_without_launching(ui_shell, ui_pag
     row = _launch(ui_page, resumable)
     expect(row).to_be_visible()
     expect(row.get_by_role("link", name="Resume")).to_have_count(0)
-    row.locator("button.line").click()
+    press(row.locator("button.line"))
     _expect_resume_after_request(row, sid)
     ui_width_check(ui_page, width=width)
 
@@ -422,10 +425,10 @@ def test_resume_on_an_ended_row_opens_the_box_without_launching(ui_shell, ui_pag
     _expect_resume_after_request(_launch(ui_page, newer_holder), held_sid)
 
     # Pressing Resume opens Home's box in resume state with no /api/resume post and no new row.
-    row.locator("button.line").click()
+    press(row.locator("button.line"))
     _expect_resume_after_request(row, sid)
     before_rows = _launch_count(ui_shell)
-    row.get_by_role("link", name="Resume").click()
+    press(row.get_by_role("link", name="Resume"))
     expect(ui_page).to_have_url(re.compile(rf"/m/ui/box/resume/{re.escape(sid)}$"))
     box = kit.home_prompt(ui_page)
     expect(box.locator("[data-box='resume']")).to_be_visible()
@@ -463,16 +466,16 @@ def test_addressed_and_older_page_launches_join_sessions_for_resume(ui_shell, ui
     button = _component(ui_page).get_by_role("button", name="All launches")
     reading = _component(ui_page).locator("button[data-act='all']:disabled")
     for _ in range(10):
-        button.click()
+        press(button)
         expect(reading).to_have_count(0)
         if _launch(ui_page, old).count():
             break
     assert sessions_before and set(launches_before) <= set(sessions_before), (launches_before, sessions_before)
     older_row = _launch(ui_page, old)
-    older_row.locator("button.line").click()
+    press(older_row.locator("button.line"))
     _expect_resume_after_request(older_row, old_sid)
     before_rows = _launch_count(ui_shell)
-    older_row.get_by_role("link", name="Resume").click()
+    press(older_row.get_by_role("link", name="Resume"))
     expect(ui_page).to_have_url(re.compile(rf"/m/ui/box/resume/{re.escape(old_sid)}$"))
     expect(kit.home_prompt(ui_page).locator("[data-box='resume']")).to_be_visible()
     assert sent == [] and _launch_count(ui_shell) == before_rows
@@ -525,12 +528,12 @@ def test_a_small_install_resumes_an_ended_launch_from_home(small_shell, ui_conte
 
     # Headless cannot be resumed on a small install either.
     headless_row = _launch(page, headless)
-    headless_row.locator("button.line").click()
+    press(headless_row.locator("button.line"))
     expect(headless_row).to_have_attribute("data-open", "true")
     expect(headless_row.get_by_role("link", name="Resume")).to_have_count(0)
 
     before_rows = _launch_count(small_shell)
-    row.get_by_role("link", name="Resume").click()
+    press(row.get_by_role("link", name="Resume"))
     expect(page).to_have_url(re.compile(rf"/m/ui/box/resume/{re.escape(sid)}$"))
     box = kit.home_prompt(page)
     expect(box.locator("[data-box='resume']")).to_be_visible()

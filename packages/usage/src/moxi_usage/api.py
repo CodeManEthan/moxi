@@ -1,4 +1,4 @@
-"""usage's interfaces 1 to 12, the module other Moxi modules import (`moxi_usage.api`).
+"""usage's interfaces 1 to 13, the module other Moxi modules import (`moxi_usage.api`).
 
 Interface 2 is interface 1 plus four things, each marked below: `report`'s `work_dir`
 filter, the `projects` kind by folder, `saving` on a `terms` total, and `opened` on a
@@ -32,7 +32,9 @@ Interface 12 is interface 11 plus the passive job-observation protocol and its l
 account contract: `begin_job`, `finish_job`, `JobStart`, `JobResult`, `account_home`,
 `state_home`, `AccountHome`, `ACCOUNT_ENV`, and `usage_account` on `limits` and `room`.
 A caller that selects a usage account or brackets a queued run loads usage with
-`interface=12`.
+`interface=12`. Interface 13 is interface 12 plus `STOP_AT_COMMIT_ENV`, the name of the
+commit switch's stamp, marked below. A caller that stamps the switch loads usage with
+`interface=13`.
 
 Model facts (`moxi_usage.models`):
 
@@ -183,7 +185,9 @@ The warn-at mark (`moxi_usage.marks`; the listener is `moxi_usage.mark`):
   mark and the self-relaunch handoff folder. Interface 9 adds `STOP_HANDOFF_ENV` and
   `STOP_WAY_OUT_ENV` for a queue stop's exact hand-off file and purpose.
   Under interface 11, `STOP_ROOT_ENV`: the one round folder a stopped session may also
-  write its `.md` notes in.
+  write its `.md` notes in. Under interface 13, `STOP_AT_COMMIT_ENV`: the commit switch;
+  stamped `1` on a marked launch, the stop latches at the run's first commit after its
+  stop mark (`MOXI_USAGE_WARN_AT`).
 
 The stop's hand-in (`moxi_usage.stop`), under interface 11:
 
@@ -306,8 +310,15 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("begin_job", "finish_job", "JobStart", "JobResult"), "jobs"),
     **dict.fromkeys(("account_home", "state_home", "AccountHome", "ACCOUNT_ENV",
                      "STATE_HOME_ENV"), "client"),
-    **dict.fromkeys(("HandIn", "HandInStep", "STOP_ROOT_ENV", "StopState", "hand_in",
-                     "stop_state"), "stop"),
+    **dict.fromkeys((
+        "HandIn",
+        "HandInStep",
+        "STOP_AT_COMMIT_ENV",
+        "STOP_ROOT_ENV",
+        "StopState",
+        "hand_in",
+        "stop_state",
+    ), "stop"),
     "Crossing": "mark",
 }
 

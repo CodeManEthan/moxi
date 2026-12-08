@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 
 import pytest
 
@@ -321,9 +322,10 @@ def test_a_mismatch_saves_the_region_plain_and_with_colour():
            "   Yes\n\n"
     path = save_mismatch(CLAUDE_TRUST_DIR, "no row is the option", Frame(text, 20), ansi)
     assert path.parent == places.mismatches_dir()
-    assert oct(path.stat().st_mode & 0o777) == "0o600"
-    assert oct(path.parent.stat().st_mode & 0o777) == "0o700"
-    record = json.loads(path.read_text())
+    if sys.platform != "win32":
+        assert oct(path.stat().st_mode & 0o777) == "0o600"
+        assert oct(path.parent.stat().st_mode & 0o777) == "0o700"
+    record = json.loads(path.read_text(encoding="utf-8"))
     assert record["screen"] == "CLAUDE_TRUST_DIR" and record["width"] == 20
     assert record["plain"] == [" ❯ No, exit", "   Yes"]
     assert record["ansi"] == [" \x1b[1m❯\x1b[0m No, exit", "   Yes"]

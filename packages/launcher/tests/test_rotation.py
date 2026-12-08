@@ -291,7 +291,8 @@ def test_wrap_marks_no_steer_can_reach_are_warned_of(monkeypatch):
     assert "wrap-unreachable" in codes_of("codex", {"turns"})
     assert "wrap-unreachable" in codes_of("grok", {"turns"})
     monkeypatch.setattr(presets, "_host_installed", lambda: True)
-    assert "wrap-unreachable" not in codes_of("codex", {"turns"})
+    # Where Python has no Unix sockets (Windows) the host can't run a headless launch.
+    assert ("wrap-unreachable" in codes_of("codex", {"turns"})) is not presets.unix_sockets()
     assert "wrap-unreachable" in codes_of("codex", set())
 
 

@@ -26,6 +26,14 @@ SCOPED = shlex.join([sys.executable, "-c", "import sys; print(sys.argv)", "--bas
                      "{base}"])
 
 
+@pytest.fixture(autouse=True)
+def no_lander_process(monkeypatch):
+    """`finish` starts no lander process here: one started would outlive the test where
+    its files stay behind it (on Windows the files it holds open do)."""
+    monkeypatch.setattr(lander, "start", lambda repo, *, env=None, spawn=None: lander.Started(
+        "session", lander.log_file(repo)))
+
+
 @pytest.fixture
 def repo(git_repo, tmp_path):
     from moxi import cli
@@ -319,6 +327,28 @@ def test_an_urgent_member_goes_ahead_of_every_member_that_is_not(ready, round_lo
         (OTHER, True), (ROUND, False)]
     assert queue.member(OTHER, "B1").by == "fixer"
     assert events(round_log, joining.JOINED)[-1]["urgent"] is False
+
+
+def test_urgent_on_a_member_already_waiting_at_its_tip_moves_it_ahead(ready, round_log,
+                                                                      capsys):
+    ready()
+    ready(OTHER, "other", "other.txt")
+    joining.join(ROUND, "B1", by="coder")
+    joining.join(OTHER, "B1", by="coder")
+    made = joining.join(OTHER, "B1", by="fixer", urgent=True)
+    assert (made.made_urgent, made.urgent, made.position) == (True, True, 1)
+    queue = queue_file.read("proj-a")
+    assert [(one.name, one.urgent) for one in queue.waiting()] == [
+        (OTHER, True), (ROUND, False)]
+    assert queue.member(OTHER, "B1").urgent_by == "fixer"
+    other_log = log.round_log(round_log.parent.parent / "b-round")
+    [mark] = events(other_log, "queue.urgent")
+    assert (mark["stage"], mark["by"]) == ("B1", "fixer")
+    assert joining.join(OTHER, "B1", by="fixer", urgent=True).already
+    assert len(events(other_log, "queue.urgent")) == 1
+    capsys.readouterr()
+    assert main(["queue", "--repo", "proj-a"]) == 0
+    assert f"1. {OTHER} B1 at" in capsys.readouterr().out
 
 
 def test_leave_takes_a_waiting_member_out_at_once(ready, round_log):

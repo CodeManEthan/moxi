@@ -267,7 +267,8 @@ def tokens_row(*, env=None, now: Callable[[], float] = time.time):
     from .store import StoreRefused
     from .store.open import open_read
 
-    since = time.strftime(TIMESTAMP_FMT, time.gmtime(now() - REVOKED_WINDOW))
+    since = time.strftime(  # noqa: MX7 -- a stored UTC stamp
+        TIMESTAMP_FMT, time.gmtime(now() - REVOKED_WINDOW))
     try:
         conn = open_read(env=env)
     except (StoreRefused, sqlite3.Error):

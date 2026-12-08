@@ -273,8 +273,9 @@ class Activity:
         self._quiet_since = time.monotonic()
 
     def restart(self) -> None:
-        """Start the quiet run again from now. The runner calls it when it begins to
-        serve, so the time spent before that, waiting for the lock, is not idle time."""
+        """Start the quiet run again from now. The runner calls it once uvicorn has
+        started serving, so the time spent before that, waiting for the lock and starting
+        the server, is not idle time."""
         self._quiet_since = time.monotonic()
 
     def hand_off(self, scope: dict[str, Any]) -> None:

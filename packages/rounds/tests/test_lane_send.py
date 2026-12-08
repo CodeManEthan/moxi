@@ -76,7 +76,8 @@ RELAY = textwrap.dedent("""
 FACTS = textwrap.dedent("""
     import json, os, subprocess, sys
     def git(*args):
-        return subprocess.run(["git", *args], capture_output=True, text=True).stdout.strip()
+        return subprocess.run(["git", *args], capture_output=True, text=True,
+                              encoding="utf-8").stdout.strip()
     brought = os.path.join("conf", "secret.env")
     print("the check ran")
     print(json.dumps({
@@ -179,10 +180,60 @@ def test_the_session_is_machines_words_with_the_two_server_alive_settings(fenced
 def test_a_brought_file_the_worktree_no_longer_holds_is_not_sent(work):
     (work.root / "conf" / "secret.env").unlink()
     assert sending.brought_files(work.root, BROUGHT) == []
-    (work.root / "conf" / "secret.env").write_text("X\n", encoding="utf-8")
+    (work.root / "conf" / "secret.env").write_bytes(b"X\n")
     [(meta, data)] = sending.brought_files(work.root, BROUGHT)
     assert meta == {"path": "conf/secret.env", "sha256": hashlib.sha256(b"X\n").hexdigest()}
     assert data == b"X\n"
+
+
+# -- what the run is ---------------------------------------------------------------------
+
+def plain_request(**over) -> dict:
+    return sending.request_of(
+        name="proj-a/lane", stage="B1", step="check", repo="proj-a", branch="work",
+        tip="a" * 40, into="main", into_head=None, argv=["run"], timeout_s=60,
+        memory_mib=None, preflight=[], wait=True, shared_lock=None, **over)
+
+
+def test_the_request_carries_the_runs_pick_and_its_workers(fenced):
+    sent = plain_request(pick=("a", "b"), pick_dir="packages/{name}", workers=2)
+    assert (sent["pick"], sent["pick_folder"], sent["workers"]) == (
+        ["a", "b"], "packages/{name}", 2)
+    read = serving.read_request(sent)
+    assert (read.pick, read.pick_dir, read.workers) == (
+        ("a", "b"), "packages/{name}", 2)
+    assert read.fields() == {"pick": ["a", "b"], "pick_folder": "packages/{name}"}
+
+    # A run with no pick sends none, and no folder either.
+    sent = plain_request(pick_dir="packages/{name}")
+    assert (sent["pick"], sent["pick_folder"], sent["workers"]) == (None, None, None)
+    read = serving.read_request(sent)
+    assert (read.pick, read.pick_dir, read.workers, read.fields()) == (
+        None, None, None, {})
+
+    # A near side of older Moxi names none of the three: read as a run with no pick.
+    older = {key: value for key, value in plain_request().items()
+             if key not in ("pick", "pick_folder", "workers")}
+    read = serving.read_request(older)
+    assert (read.pick, read.pick_dir, read.workers, read.fields()) == (
+        None, None, None, {})
+
+
+@pytest.mark.parametrize(("key", "value", "words"), [
+    ("pick", "a", "its pick is 'a', not a list of names"),
+    ("pick", ["a", ""], "its pick is ['a', ''], not a list of names"),
+    ("pick", [1], "its pick is [1], not a list of names"),
+    ("pick_folder", "", "its pick_folder is '', not text"),
+    ("pick_folder", 3, "its pick_folder is 3, not text"),
+    ("workers", 0, "its workers is 0, not a whole number of at least 1"),
+    ("workers", True, "its workers is True, not a whole number of at least 1"),
+    ("workers", 1.5, "its workers is 1.5, not a whole number of at least 1"),
+])
+def test_a_pick_or_workers_that_does_not_read_is_refused_naming_it(fenced, key, value,
+                                                                     words):
+    with pytest.raises(serving.Unreadable) as raised:
+        serving.read_request({**plain_request(pick=["a"], workers=2), key: value})
+    assert raised.value.words == words
 
 
 # -- a run -------------------------------------------------------------------------------
@@ -312,6 +363,34 @@ def test_a_held_shared_lock_makes_a_no_wait_run_busy(lane, work, tmp_path, holde
 
 
 # -- a lane that can't be reached --------------------------------------------------------
+
+def test_an_unreachable_poll_waits_for_the_exit_reached_after_input_closes(lane):
+    class Popen:
+        def __init__(self):
+            self.waited = []
+
+        def wait(self, timeout):
+            self.waited.append(timeout)
+            return sending.SSH_FAILED if timeout >= sending._EXIT_WAIT_S else None
+
+    class Session:
+        def __init__(self):
+            self.popen = Popen()
+            self.input_shut = False
+
+        def close_stdin(self):
+            self.input_shut = True
+
+        def stderr_words(self):
+            return "no route to host"
+
+    session = Session()
+
+    found = sending._unreachable(session, "far", lane.table, "no answer", wait_s=0)
+
+    assert session.input_shut and session.popen.waited == [sending._EXIT_WAIT_S]
+    assert "ssh could not reach far-test" in found.reason
+
 
 @pytest.mark.parametrize("code, err, words", [
     (255, "ssh: connect to host far-test port 22: Connection refused",

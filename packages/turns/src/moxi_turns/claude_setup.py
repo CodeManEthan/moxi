@@ -190,6 +190,8 @@ def write_endpoint_file(root: Path | None = None, env: dict[str, str] | None = N
     It writes a temp file of its own beside `root`, outside the copy, then moves it into
     place, so two writes at once each land whole, neither fails the other, and no temp
     file is ever read as part of the copy."""
+    from moxi import files
+
     root = placed_root() if root is None else root
     command = endpoint_command(env)
     target = plugin_dir(RUNNER, root) / ENDPOINT_FILE
@@ -210,7 +212,7 @@ def write_endpoint_file(root: Path | None = None, env: dict[str, str] | None = N
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(data)
         os.chmod(tmp, 0o644)
-        os.replace(tmp, target)
+        files.replace(tmp, target)
     except OSError as exc:
         try:
             os.unlink(tmp)

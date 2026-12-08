@@ -10,8 +10,10 @@ from pathlib import Path
 
 import pytest
 from moxi import files
+from test_check import PY, ROUND, build, ran, repo  # noqa: F401 -- fixtures
+from test_lane_check import Lanes, lanes, release_after_line  # noqa: F401 -- fixture
 
-from moxi_rounds import check_line, checking, write
+from moxi_rounds import check_line, checking, sending, write
 from moxi_rounds.errors import Refused
 
 
@@ -280,3 +282,35 @@ def test_dead_away_records_are_removed_but_live_ones_are_not(fenced):
 
     assert live_away.exists()
     assert not dead_away.exists()
+
+
+def test_a_busy_far_side_is_passed_over_as_before_when_the_request_carries_a_pick(
+        build, lanes, holder, monkeypatch):
+    import shlex
+
+    path, _tree, _made = build
+    pick = shlex.join([PY, "-c", "print('{\"packages\": [\"a\"]}')"])
+    lanes.configure(project='land = "queue"', scoped=True, lane="workers = 2",
+                    check=f", pick = {{ command = {json.dumps(pick)} }}")
+    original = sending.request_of
+    sent: list[dict] = []
+
+    def request_of(**given):
+        sent.append(original(**given))
+        return sent[-1]
+
+    monkeypatch.setattr(sending, "request_of", request_of)
+    monkeypatch.setattr(checking, "LANE_POLL_S", 0.1)
+    held = holder(checking.lock_file())
+    holder(lanes.lane.lock)
+    said: list[str] = []
+    say = release_after_line(held, said, "lane far (far-test) is busy")
+
+    done = checking.check(ROUND, "B1", by="coder", say=say)
+
+    assert sent and all((one["pick"], one["pick_folder"], one["workers"]) == (["a"], "{name}", 2)
+                        for one in sent)
+    assert any("lane far (far-test) is busy" in line for line in said)
+    [event] = ran(path)
+    assert done.passed and done.lane is None and "lane" not in event
+    assert event["check_lock"] == 1 and event["pick"] == ["a"]

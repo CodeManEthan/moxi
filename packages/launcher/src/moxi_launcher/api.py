@@ -13,7 +13,7 @@
     running() -> tuple[Running, ...]        # interface 2: the launches running now
     fork(session_id) -> LaunchResult        # interface 3: fork a session, live or not
     exit_session(session_id) -> Result      # interface 3: exit a quiet launched session
-    slots_here() -> bool                    # interface 3: whether tmux slots run here
+    slots_here() -> bool                    # interface 3: whether slots run here
     reuse_mismatch(request, parent_request_id)    # interface 5: compared row names
     launch_env(row) -> dict                 # interface 5: one row's recorded environment
     session_roots(row) -> dict              # interface 5: one row's transcript roots
@@ -211,17 +211,38 @@ from moxi import modules as moxi_modules
 from moxi import store as core_store
 from moxi import terminal
 
-from . import (caller, catalog, compose, fence, first, handoffs, identity, live, names, parks,
-               presets, recycle, slots, store, targets, waiter)
+# keep-sorted start
+from . import caller
+from . import catalog
+from . import compose
+from . import fence
+from . import first
+from . import handoffs
+from . import identity
+from . import live
+from . import names
+from . import parks
+from . import presets
+from . import recycle
 from . import signin as signin_mod
-from .compose import Composition, common
-from .compose.common import KEEP_WARM_ENV, RECYCLE_ON_EXPIRY_ENV
+from . import slots
+from . import store
+from . import targets
+from . import waiter
+from .compose import Composition
+from .compose import common
+from .compose.common import KEEP_WARM_ENV
+from .compose.common import RECYCLE_ON_EXPIRY_ENV
 from .first import TURNS_ENV
-from .listeners import RELAUNCH_ENV, REQUEST_ENV
+from .listeners import RELAUNCH_ENV
+from .listeners import REQUEST_ENV
 from .slots import SLOTS_ENV
+# keep-sorted end
 
 if TYPE_CHECKING:
+    # keep-sorted start
     from . import keepwarm
+    # keep-sorted end
 
 log = logging.getLogger("moxi.launcher.api")
 
@@ -449,12 +470,23 @@ class LaunchRequest:
     stable_prefix: bool | None = None
     #: Extra queue-owned words after the hand-off destination instruction.
     context_handoff: str | None = None
+    #: A queued run's exact hand-off file, set only by the queue: the run's `stop_at` is
+    #: then the queue's stop, whose way out is the queue's next run, so it needs no slot
+    #: and no `recycle_at_limit = relaunch`. None for every other launch.
+    queue_stop: str | None = None
+    #: A headless queued run's job id, set only by the queue on every such run, marked or
+    #: not: its session is stamped with it (`queue_foreground.QUEUE_JOB_ENV`). None for
+    #: every other launch.
+    queue_job: str | None = None
     #: A fresh child launch's mark (`ChildMark`): its row records it, its stamps go on
     #: the launch, and its kind reads `child`. None for a launch no child firing made.
     child: ChildMark | None = None
     #: The mark of a launch asked from another machine (`Remote`); None for one typed or
     #: asked on this machine.
     remote: Remote | None = None
+    #: A launch for a round's step: `{round, stage, step, role}`, recorded on its row as
+    #: `round_step`; None for every other launch.
+    round_step: Mapping[str, object] | None = None
 
 
 @dataclass(frozen=True)
@@ -568,7 +600,7 @@ class LaunchResult:
     """What one launch did, as its row in the launch log says.
 
     `state` and `reason` are the row's; `exit_code` is what the command exits with. `pid`
-    is the process started, and `slot` the tmux slot it runs in for a slot launch.
+    is the process started, and `slot` the slot it runs in for a slot launch.
     `duplicate` is set when the request id was already in the
     launch log, so nothing was started and this is the stored row's outcome. `warnings`
     are one line each, `line` one line for the caller. `outcome` is the first turn's, when
@@ -936,7 +968,7 @@ def _resolve(request, env: Mapping[str, str] | None = None):
 
 _REUSE_JOB_ROWS = frozenset({
     "brief", "brief_file", "handoff", "handoff_to", "posture", "cwd", "warn_at",
-    "max_budget_usd", "name",
+    "stop_at", "max_budget_usd", "name",
 })
 _REUSE_OWN_ROWS = frozenset({
     "target", "slot", "session_id", "resume", "append_system_prompt_file", "plugin_dir",
@@ -1091,10 +1123,11 @@ LAST = "last"
 MODEL_PIN = "model-pin"
 #: What a replay does not take from the stored values as values: the composer's own
 #: record of the mode and the rows it left out, `--off-posture`, which goes back on
-#: its own field, a fresh launch's record of what its request gave, and a new inbox
-#: one-off's slug, whose folder the row's directory already is.
+#: its own field, a fresh launch's record of what its request gave, a new inbox
+#: one-off's slug, whose folder the row's directory already is, and a round step's mark,
+#: which belongs to the launch made for the step.
 _NOT_REPLAYED = ("mode", "not_applied", "off_posture", "sources", "filled", "stamps",
-                 presets.INBOX)
+                 presets.INBOX, "round_step")
 #: What a child's fork does not take from the stored values besides: the children the
 #: session's launch turned on, so a child never fires children. A fork made by hand
 #: keeps them.
@@ -1146,6 +1179,9 @@ def _recorded(request, resolved, values: Mapping[str, object]) -> Mapping[str, o
     bound = getattr(request, "wall_clock_s", None)
     if bound is not None:
         kept[waiter.BOUND] = int(bound)
+    round_step = getattr(request, "round_step", None)
+    if round_step:
+        kept["round_step"] = dict(round_step)
     return {**values, "sources": sources, "filled": filled, **kept}
 
 
@@ -1232,7 +1268,7 @@ def _fork_name(request: ReplayRequest) -> tuple[str | None, str | None]:
     local, at, domain = str(row.identity).partition("@")
     tag = "".join(c for c in str(request.request_id or "").lower()
                   if c.isascii() and c.isalnum())[:8] or uuid.uuid4().hex[:8]
-    return f"{local}-{FORK_WORD}-{tag}{at}{domain}", row.scope or None
+    return f"{local}-{FORK_WORD}-{tag}{at}{domain}", row.scope or None  # noqa: MX7 -- at is the identity's @ separator
 
 
 def _forked(request: ReplayRequest) -> Replayed:
@@ -1583,7 +1619,7 @@ def _with_ids(request, harness: str):
                                    session_id=session_id)
     names = ("seat", "project_preset", "typed", "extra", "off_posture", "left_out",
              "filled", "cwd", "actor", "stamps", "children", "reuse", "append_flags",
-             "stable_prefix", "context_handoff", "child")
+             "stable_prefix", "context_handoff", "queue_stop", "queue_job", "child")
     given = {name: getattr(request, name, None) for name in names}
     request_id = getattr(request, "request_id", None) or str(uuid.uuid4())
     session_id = getattr(request, "session_id", None)
@@ -1767,9 +1803,9 @@ def exit_session(session_id: str, *, dry_run: bool = False,
 
 
 def slots_here() -> bool:
-    """Interface 3: whether tmux slots run here, as the launcher reads it for a slot
+    """Interface 3: whether slots run here, as the launcher reads it for a slot
     launch and for a launch row's `when.slot` condition: slots is installed and its
-    `supported()` says so. False on native Windows, where slots refuse to run. Never
+    `supported()` says so. Never
     raises."""
     from .catalog import slots_here as here
 

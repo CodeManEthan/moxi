@@ -41,6 +41,11 @@ that names none is the open turn's when that turn took no message of the host's 
 Claude Code started), else the latest ended turn's that took none. A result for a turn
 that has ended adds its usage and changes nothing else. A steer whose turn's result
 comes before its `started` is reported held: Claude Code runs it as a turn of its own.
+A turn's outcome is its result's: `answer` for a `success` that is not `is_error`, else
+`error` with a one-line error (`result_error`): the rate limit the run's stream last
+refused, the API status, and the result's text. A tool call that failed inside the turn
+changes neither. A `rate_limit_event` whose status lets the request through
+(`LIMIT_ALLOWED`) refuses nothing (`refused_limit`).
 
 The run's end. At each turn's end the host stops every background shell the run lists
 (`stop_task` on stdin), a subagent's own included; the run stays while it lists a
@@ -419,6 +424,40 @@ def guard_check(plan: Plan) -> list[str]:
     return [] if loads else ["--plugin-dir", str(runner), "--plugin-dir", str(gate)]
 
 
+#: The `rate_limit_event` statuses that let the request through; any other refuses it.
+LIMIT_ALLOWED = frozenset({"allowed", "allowed_warning"})
+
+
+def refused_limit(info) -> str | None:
+    """What a stream `rate_limit_event`'s `rate_limit_info` refused, as words that name
+    the rate limit, or None when its status lets the request through (`LIMIT_ALLOWED`)
+    or it gives none."""
+    status = info.get("status") if isinstance(info, dict) else None
+    if not isinstance(status, str) or not status or status in LIMIT_ALLOWED:
+        return None
+    kind = info.get("rateLimitType")
+    return f"rate limit {status}" + (f" ({kind})" if isinstance(kind, str) and kind else "")
+
+
+def result_error(line: dict, refused: str | None = None) -> str:
+    """One line for a `result` that did not end `answer`: `refused` (the run's last
+    refusing rate limit, `refused_limit`), the API status, and the result's text, its
+    `errors` or its subtype."""
+    parts = [refused] if refused else []
+    status = line.get("api_error_status")
+    if isinstance(status, int) and not isinstance(status, bool):
+        parts.append(f"API status {status}")
+    text = line.get("result")
+    errors = [e for e in line.get("errors") or () if isinstance(e, str) and e.strip()]
+    if isinstance(text, str) and text.strip():
+        parts.append(text)
+    elif errors:
+        parts.append("; ".join(errors))
+    else:
+        parts.append(str(line.get("subtype") or "error"))
+    return " ".join(": ".join(parts).split())[:1000]
+
+
 def rate_limits(info) -> list[dict]:
     """A stream `rate_limit_event`'s windows as usage's `rateLimits` entries: `kind`,
     `percentUsed` (Claude Code's `utilization`, a fraction, as a percent) and
@@ -481,6 +520,8 @@ class _Run:
         self.exited = threading.Event()
         self.ended_by_host = False
         self.windows: list[dict] = []
+        #: The rate limit the stream's last `rate_limit_event` refused, or None.
+        self.refused_limit: str | None = None
         self.result_usage: dict | None = None
 
     def write(self, line: dict) -> None:
@@ -935,6 +976,7 @@ class ClaudeHostHarness(Harness):
             self._on_result(run, line)
         elif kind == "rate_limit_event":
             run.windows = rate_limits(line.get("rate_limit_info"))
+            run.refused_limit = refused_limit(line.get("rate_limit_info"))
         elif kind == "system" and subtype == "background_tasks_changed":
             self._on_tasks_changed(run, line.get("tasks"))
         elif kind == "control_response":
@@ -1051,7 +1093,9 @@ class ClaudeHostHarness(Harness):
                 return
         ok = line.get("subtype") == "success" and line.get("is_error") is False
         answer = line.get("result") if isinstance(line.get("result"), str) else None
-        self._end_turn(run, turn, "answer" if ok else "error", answer, has_result=True)
+        error = None if ok else result_error(line, run.refused_limit)
+        self._end_turn(run, turn, "answer" if ok else "error", answer, has_result=True,
+                       error=error)
 
     def _stop_ended(self, turn_id: str) -> None:
         with self._lock:
@@ -1063,7 +1107,7 @@ class ClaudeHostHarness(Harness):
         self._end_turn(run, turn, "answer", None, has_result=False)
 
     def _end_turn(self, run: _Run | None, turn: _Turn, outcome: str, answer: str | None,
-                  *, has_result: bool) -> None:
+                  *, has_result: bool, error: str | None = None) -> None:
         held = []
         with self._lock:
             if self._turn is not turn:
@@ -1081,7 +1125,7 @@ class ClaudeHostHarness(Harness):
                     held.append(msg.delivery_id)
                     msg.turn = ""
             shells = [t for t, kind in self._tasks.items() if kind == "shell"]
-        self.endpoint.turn_ended(turn.id, outcome, answer=answer)
+        self.endpoint.turn_ended(turn.id, outcome, answer=answer, error=error)
         for delivery_id in held:
             self.endpoint.on_steer_held(delivery_id)
         if run is not None and run.is_live and shells:
@@ -1357,7 +1401,8 @@ def main(argv: list[str] | None = None) -> int:
 
 __all__ = ["CLAUDE_HOST_ENV", "ClaudeHostHarness", "HOLD_S", "MIN_CLAUDE", "PROG", "Plan",
            "RESULT_WAIT_S", "StartError", "UsageError", "check_claude", "claude_version", "guard_check",
-           "main", "parse", "rate_limits", "runner_guards_only"]
+           "main", "parse", "rate_limits", "refused_limit", "result_error",
+           "runner_guards_only"]
 
 
 if __name__ == "__main__":

@@ -132,6 +132,53 @@ def test_a_repo_with_generated_files_gives_the_builder_merge_target_and_when(
                             "rebuilds the generated files a merge leaves conflicted")
 
 
+GATED = """\
+    [projects.proj-a]
+    check = {{ command = "true", precheck = "gate --base {{base}}", precheck_run = "part {{part}}", settings = "settings"{more} }}
+    """
+
+
+def test_a_repo_whose_gate_applies_tells_the_builder_to_run_the_pre_check_first(
+        round_dir, write_config, capsys):
+    write_config(GATED.format(more=""))
+    ready(round_dir)
+
+    said = commission(capsys).splitlines()
+
+    at = said.index("you run 5 commands, from the worktree: moxi rounds claim (first), "
+                    "moxi rounds next, moxi rounds precheck, moxi rounds check, "
+                    "moxi rounds finish")
+    assert said[at + 1] == (f"before moxi rounds check, run moxi rounds precheck {ROUND} B1 "
+                            "until it says nothing is owed")
+
+
+@pytest.mark.parametrize("since, told", [("base", True), ("later", False)])
+def test_a_gate_from_the_base_applies_and_one_from_a_later_commit_does_not(
+        round_dir, repo, write_config, capsys, since, told):
+    commits = {"base": repo.rev("main")}
+    repo.switch("later", new_from="main")
+    commits["later"] = repo.commit("later.txt", "a commit the base does not hold")
+    repo.switch("main")
+    write_config(GATED.format(more=f', precheck_from = "{commits[since]}"'))
+    ready(round_dir)
+
+    said = commission(capsys)
+
+    assert ("moxi rounds precheck" in said) is told
+    assert ("you run 5 commands" if told else "you run four commands") in said
+
+
+def test_a_repo_with_no_gate_tells_nothing_of_the_pre_check(round_dir, write_config,
+                                                            capsys):
+    write_config("""\
+        [projects.proj-a]
+        check = { command = "true" }
+        """)
+    ready(round_dir)
+
+    assert "precheck" not in commission(capsys)
+
+
 def test_a_declared_check_and_the_repos_brief_lines_reach_the_block(
         round_dir, write_config, capsys):
     write_config("""\

@@ -43,6 +43,7 @@ import os
 import re
 from collections.abc import Iterator
 
+from moxi import times
 from moxi.doctor import Row
 
 MODULE = "notes"
@@ -322,7 +323,7 @@ def _exports(places) -> Row:
         landed = (f", last landed {last.get('at')} ({last.get('line')})" if last
                   else ", never landed")
         fine.append(f"{row.name} to {export.remote_label(seen.remote)}, last pushed "
-                    f"{seen.made or 'never'}{landed}")
+                    f"{times.moment(seen.made) if seen.made else 'never'}{landed}")
     pushed = any(export_state.read(row.name)["made"] for row in table)
     if (pushed and places.settings["export.auto_land"]
             and not places.settings["snapshot.timer"]):

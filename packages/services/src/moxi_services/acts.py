@@ -443,7 +443,8 @@ def _switch_body(ident: str, *, enabled: bool, by: str, lines: list[str]):
 
 def _switch_module(row: ModuleRow, *, enabled: bool, by: str, lines: list[str]):
     """A module unit is turned on and off only through the switch its module declares;
-    one that declares none is refused, never forced."""
+    one that declares none is refused, never forced. Turned on, each timer of the switch
+    whose unit is not written yet gets one more line, naming the command that writes it."""
     if row.switch is None:
         raise Refused(f"{row.id} declares no switch, so it has no on and off of its own",
                       f"stop it with `moxi services stop {row.id}`, or remove its module "
@@ -458,7 +459,13 @@ def _switch_module(row: ModuleRow, *, enabled: bool, by: str, lines: list[str]):
         applied = moxi.config.set_value(row.module, row.switch, enabled, by=by)
     lines.append(f"{row.module} {row.switch} set to {str(enabled).lower()}")
     # `moxi.config.set` prints the lines of a daemon switch's units as it applies them.
-    if not _applied(applied, lines.said):
+    failed = not _applied(applied, lines.said)
+    # A timer the switch turned on whose unit is not written yet: the command that writes
+    # it. A core without `unwritten_timers` has no such command, so it says nothing.
+    unwritten = getattr(units, "unwritten_timers", None)
+    if enabled and unwritten is not None:
+        lines.extend(unwritten(row.module, row.switch))
+    if failed:
         return moxi.exit.ERROR, f"moxi install {row.module}"
     return moxi.exit.OK, None
 

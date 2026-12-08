@@ -424,7 +424,7 @@ def test_a_moved_comms_home_skips_a_keychain_home_that_names_another_dir(
 
 def test_from_config_passes_keychain_home(monkeypatch, tmp_path):
     keychain_home = tmp_path / "moved" / "state" / "comms"
-    write_config(None, f'[credentials]\nkeychain_home = "{keychain_home}"\n')
+    write_config(None, f"[credentials]\nkeychain_home = {json.dumps(str(keychain_home))}\n")
     seen = {}
     sentinel = object()
 

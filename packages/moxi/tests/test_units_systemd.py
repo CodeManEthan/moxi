@@ -620,7 +620,8 @@ def test_a_new_daemon_is_written_reloaded_and_enabled_now(w):
                            ("loginctl", "show-user", "ana", "-p", "Linger")]
     path = w.root / "moxi-demo-relay.service"
     assert path.read_text().startswith("# moxi unit: demo/relay\n")
-    assert oct(path.stat().st_mode & 0o777) == "0o644"
+    if os.name == "posix":  # Windows keeps no mode bits
+        assert oct(path.stat().st_mode & 0o777) == "0o644"
     assert units.plan("demo")[0].action == "keep"
 
 
@@ -731,7 +732,7 @@ def test_a_remove_the_supervisor_refuses_leaves_the_files(w):
     assert not done.ok
     assert done.lines == (
         "`systemctl --user disable --now -- moxi-demo-relay.service` failed: Access denied",
-        "the unit is left in place; fix the cause and run `moxi install demo` again")
+        "the unit is left in place; fix the cause and run `moxi install demo --units-only`")
     assert (w.root / "moxi-demo-relay.service").exists()
     assert ("daemon-reload",) not in w.sup.calls[-1:]
 
@@ -901,6 +902,8 @@ def test_a_dropped_unit_the_supervisor_refuses_keeps_its_file(w, v6):
     assert not done["socket"].ok
     assert done["socket"].lines[0] == (f"`systemctl --user disable --now -- {SOCK_1}` failed: "
                                        "Access denied")
+    assert done["socket"].lines[1] == (f"{SOCK_1} is left in place; fix the cause and run "
+                                       "`moxi install demo --units-only`")
     assert (w.root / SOCK_1).exists()
     assert units.plan("demo")[1].dropped == (w.root / SOCK_1,)
 
@@ -2184,7 +2187,8 @@ def test_wrap_writes_the_marked_drop_in_and_reloads_once(unit_root, bin_dir):
         ExecCondition={bin_dir}/moxi run --if services.backup.enabled --record services/backup --condition
         ExecStopPost={bin_dir}/moxi run --record services/backup --result
         """)
-    assert oct(path.stat().st_mode & 0o777) == "0o644"
+    if os.name == "posix":  # Windows keeps no mode bits
+        assert oct(path.stat().st_mode & 0o777) == "0o644"
     assert manager.calls == [
         ("show", "--property=Version"), ("show", "--property=Id,LoadState,Triggers",
                                          "backup.timer"),

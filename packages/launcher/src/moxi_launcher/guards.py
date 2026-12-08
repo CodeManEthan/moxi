@@ -1,14 +1,27 @@
-"""The launcher's guards for turns: the wake guard (`moxi_launcher.wake`) and the declare
-guard (`moxi_launcher.declare_guard`).
+"""The launcher's guards for turns: the wake guard (`moxi_launcher.wake`), the declare
+guard (`moxi_launcher.declare_guard`), the person guard (`moxi_launcher.person_guard`), the
+scope-leave guard (`moxi_launcher.scope_leave`) and the queue-foreground guard
+(`moxi_launcher.queue_foreground`).
 
 turns reads `GUARDS` from the `moxi.turns.guards` entry `launcher`, so the guards' ids are
-`launcher.wake` and `launcher.declare`. Each covers Claude Code's `Bash` and `PowerShell`
+`launcher.wake`, `launcher.declare`, `launcher.person`, `launcher.scope-leave` and
+`launcher.queue-foreground`. The
+wake, declare and scope-leave guards each cover Claude Code's `Bash` and `PowerShell`
 and Codex's `Bash`, main loop and subagents. The wake guard's pre-filter passes only a
 command holding a kill-family word; it runs where cache loads and the launcher's setting
 `wake_guard.enabled` isn't false (`wake.on_for`), or where turns' `guards.run` names
 `launcher.wake`. The declare guard's pre-filter passes only a command holding the word
 `launcher`; it runs where the launcher's setting `declare_guard.enabled` is true, or where
-turns' `guards.run` names `launcher.declare`. A break lets the call run.
+turns' `guards.run` names `launcher.declare`. A break lets the call run. The person guard
+covers every tool of Claude Code, Codex and OpenCode, and a break refuses the call. The
+scope-leave guard's pre-filter passes only a command holding a word it could refuse on or
+a script it could open; it runs where the launcher's setting `scope_guard.enabled` is
+true, or where turns' `guards.run` names `launcher.scope-leave`. A break lets the call
+run. The queue-foreground guard covers Claude Code's `Bash`, `PowerShell`, `Monitor`,
+`Agent` and `Task`, main loop and subagents, and refuses only a call whose environment
+holds the queue-job stamp; it runs where a session's environment holds that stamp and the
+launcher's setting `foreground_guard.enabled` isn't false (`queue_foreground.on_for`). A
+break lets the call run.
 
 turns is reached through `moxi.modules.load`, since the launcher installs it only as an
 extra; turns' loader is the only importer of this module, so turns is there when it runs.
@@ -18,7 +31,7 @@ from __future__ import annotations
 
 from moxi import modules
 
-from . import declare_guard, person_guard
+from . import declare_guard, person_guard, queue_foreground, scope_leave
 from .wake import CALLS, DEADLINE_MS, MATCH, NAME
 
 _turns = modules.load("turns")
@@ -46,6 +59,19 @@ GUARDS = (
         deadline_ms=person_guard.DEADLINE_MS,
         sessions="moxi_launcher.person_guard:on_for",
         doc="Refuse an agent call that would start or drive a person-only harness."),
+    _turns.api.Guard(
+        name=scope_leave.NAME, calls=scope_leave.CALLS, who="any",
+        match=scope_leave.MATCH, match_flags="i", judge="moxi_launcher.scope_leave:judge",
+        on_error="allow", deadline_ms=scope_leave.DEADLINE_MS, switch=scope_leave.SETTING,
+        doc="Refuse an agent's plain systemd-run --user outside a Moxi slice, systemctl "
+            "--user start of a unit not Moxi's, and ssh to this machine."),
+    _turns.api.Guard(
+        name=queue_foreground.NAME, calls=queue_foreground.CALLS, who="any",
+        judge="moxi_launcher.queue_foreground:judge", on_error="allow",
+        deadline_ms=queue_foreground.DEADLINE_MS,
+        sessions="moxi_launcher.queue_foreground:on_for",
+        doc="Refuse a queue session's background shell, Monitor or background subagent, "
+            "which would die when the session's turn ends."),
 )
 
 __all__ = ["GUARDS"]

@@ -446,7 +446,8 @@ class _Planner:
             what = (f"is marked for {mark}" if mark and "/" in mark
                     else mark if mark and mark.startswith("cannot")
                     else "was not written by moxi")
-            reason = (f"{path.name} exists and {what}; `moxi install {module} --replace` "
+            from . import write_fix
+            reason = (f"{path.name} exists and {what}; `{write_fix(module, replace=True)}` "
                       "moves it to DATA/moxi/displaced/")
             return UnitChange(module, name, group.kind, "refuse", "foreign",
                               reason=reason, foreign=path, **common)

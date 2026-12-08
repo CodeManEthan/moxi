@@ -10,9 +10,14 @@ import pytest
 from moxi import files
 from test_page import get, post
 
+from launcher_rooted import rooted
+from moxi_dev.testing import toml_string
 from moxi_launcher import pagehandlers, presets, slots
 
-FILE = """\
+ADD_DIR = [rooted("/a"), rooted("/b")]
+ADD_DIR_TEXT = f"[{toml_string(ADD_DIR[0])}, {toml_string(ADD_DIR[1])}]"
+
+FILE = f"""\
 [defaults]
 model = "opus"
 
@@ -20,12 +25,12 @@ model = "opus"
 harness = "claude"  # on claude
 model = "sonnet"
 brief = "the planner's brief, kept off the page"
-add_dir = ["/a", "/b"]
+add_dir = {ADD_DIR_TEXT}
 
 # The project presets.
 [project.moxi]
 harness = "codex"
-cwd = "/work/moxi"
+cwd = {toml_string(rooted("/work/moxi"))}
 search = true
 """
 
@@ -75,9 +80,9 @@ def test_a_save_of_the_table_as_read_writes_only_what_it_names():
     assert (preset["kind"], preset["name"], preset["harness"]) == ("seat", "planner", "claude")
     values = {v["name"]: (v["value"], v["items"]) for v in preset["values"]}
     assert values == {"harness": ("claude", None), "brief": (None, None),
-                      "add_dir": (None, ["/a", "/b"]), "effort": ("high", None)}
+                      "add_dir": (None, ADD_DIR), "effort": ("high", None)}
     assert text() == FILE.replace('model = "sonnet"\n', "").replace(
-        'add_dir = ["/a", "/b"]\n', 'add_dir = ["/a", "/b"]\neffort = "high"\n')
+        f"add_dir = {ADD_DIR_TEXT}\n", f"add_dir = {ADD_DIR_TEXT}\neffort = \"high\"\n")
 
 
 def test_the_answer_never_carries_the_inline_brief():
@@ -94,10 +99,13 @@ def test_the_answer_never_carries_the_inline_brief():
 def test_a_new_preset_is_made_at_the_files_end_and_a_taken_name_refused():
     write(FILE)
     said = save({"kind": "project", "name": "web",
-                 "values": {"harness": "codex", "cwd": "/work/web", "search": "true"}})
+                 "values": {"harness": "codex", "cwd": rooted("/work/web"),
+                            "search": "true"}})
     assert said["refused"] is None and said["changed"] is True
-    assert text() == FILE + '\n[project.web]\nharness = "codex"\ncwd = "/work/web"\nsearch = true\n'
-    said = save({"kind": "project", "name": "web", "values": {"cwd": "/x"}})
+    assert text() == (FILE + '\n[project.web]\nharness = "codex"\n'
+                      f'cwd = {toml_string(rooted("/work/web"))}\nsearch = true\n')
+    said = save({"kind": "project", "name": "web",
+                 "values": {"cwd": rooted("/x")}})
     assert said["refused"]["code"] == "preset-exists" and said["preset"] is None
 
 
@@ -178,7 +186,8 @@ def test_a_table_changed_on_disk_refuses_naming_the_rows():
 
 
 def test_a_row_the_page_reads_but_cant_send_is_compared_by_being_there():
-    write(FILE.replace('add_dir = ["/a", "/b"]\n', 'add_dir = ["/a", "/b"]\nbogus = 1\n'))
+    write(FILE.replace(f"add_dir = {ADD_DIR_TEXT}\n",
+                       f"add_dir = {ADD_DIR_TEXT}\nbogus = 1\n"))
     was, rows = read_back("seat", "planner")
     assert "bogus" in rows
     was.pop("bogus")

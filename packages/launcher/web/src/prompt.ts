@@ -252,101 +252,548 @@
 // or right to 16 px from the left one. A menu too wide for both keeps its left edge at
 // 16 px. On a narrow page the plus, the chip and the options word wrap onto more lines.
 
-import { css, html, LitElement, nothing } from "lit";
-import type { TemplateResult } from "lit";
-import { api, installed, navigate, setAddress, subscribe, times } from "/m/ui/client.js";
 import {
-  boxAddress, NOTHING_TO_RESUME, PAST_LABEL, pastLine, resumePlace, resumeWords, sessionRead,
+  // keep-sorted start
+  LitElement,
+  css,
+  html,
+  nothing,
+  // keep-sorted end
+} from "lit";
+import type { TemplateResult } from "lit";
+import {
+  // keep-sorted start
+  api,
+  installed,
+  navigate,
+  setAddress,
+  subscribe,
+  times,
+  // keep-sorted end
+} from "/m/ui/client.js";
+import {
+  // keep-sorted start
+  NOTHING_TO_RESUME,
+  PAST_LABEL,
+  boxAddress,
+  pastLine,
+  resumePlace,
+  resumeWords,
+  sessionRead,
+  // keep-sorted end
 } from "./address-model.ts";
 import type { BoxAddress } from "./address-model.ts";
-import type { ApiResult, FieldDescriptor, FormChange, FormValue } from "/m/ui/client.js";
+import type {
+  // keep-sorted start
+  ApiResult,
+  FieldDescriptor,
+  FormChange,
+  FormValue,
+  // keep-sorted end
+} from "/m/ui/client.js";
 
 import {
-  afterLaunch, ALLOWED, asksFirst, CHANGED, changedValue, changes, DEFAULTS, DENIED, drawnField, findRows, HIDDEN_FLAG,
-  isDanger, isToolsView, keptOptions, modeOf, NO_MATCH, NOT_IN_SET, offRows, optionsWord, OTHER_RULES, otherRules, PANEL_WIDTH_PX, panelFields,
-  panelGroups, pressTool, RESET, rowLabel, rulesWord, SIDE_EVENT, toolLines, toolLists, turnedOn, valueNow, withOption,
-  withoutRule, withTools, childChoices, childFieldsFor, childOffered, NOT_YET, PANEL_GROUPS,
+  // keep-sorted start
+  ALLOWED,
+  CHANGED,
+  DEFAULTS,
+  DENIED,
+  HIDDEN_FLAG,
+  NOT_IN_SET,
+  NOT_YET,
+  NO_MATCH,
+  OTHER_RULES,
+  PANEL_GROUPS,
+  PANEL_WIDTH_PX,
+  RESET,
+  SIDE_EVENT,
+  afterLaunch,
+  asksFirst,
+  changedValue,
+  changes,
+  childChoices,
+  childFieldsFor,
+  childOffered,
+  drawnField,
+  findRows,
+  isDanger,
+  isToolsView,
+  keptOptions,
+  modeOf,
+  offRows,
+  optionsWord,
+  otherRules,
+  panelFields,
+  panelGroups,
+  pressTool,
+  rowLabel,
+  rulesWord,
+  toolLines,
+  toolLists,
+  turnedOn,
+  valueNow,
+  withOption,
+  withTools,
+  withoutRule,
+  // keep-sorted end
 } from "./options-model.ts";
 import type {
-  Change, Mode, PanelField, PanelGroup, PanelRow, PanelSub, Pending, ToolLine, ToolLists, ToolRule, ToolWord, Word,
+  // keep-sorted start
+  Change,
+  Mode,
+  PanelField,
+  PanelGroup,
+  PanelRow,
+  PanelSub,
+  Pending,
+  ToolLine,
+  ToolLists,
+  ToolRule,
+  ToolWord,
+  Word,
+  // keep-sorted end
 } from "./options-model.ts";
 
 import {
-  BY_DEFAULT, CLEAR, filledAt, filledNote, filledRefusal, fillFace, fillIn, fillNote, fillOf, fillRows, fills, FROM_LAST, fromLast,
-  HARNESS_ROW, harnessStep, IDENTITY_ROWS, keptFill, keptForPick, lastFor, lastKey, lastWhen, parseLast, pickedHarnessFill,
-  refusalNote, withoutFill, childLeaveOutFlag, leftChildren, presetChildren, toggleLeftOut, withChildLeaveOuts,
+  // keep-sorted start
+  BY_DEFAULT,
+  CLEAR,
+  FROM_LAST,
+  HARNESS_ROW,
+  IDENTITY_ROWS,
+  childLeaveOutFlag,
+  fillFace,
+  fillIn,
+  fillNote,
+  fillOf,
+  fillRows,
+  filledAt,
+  filledNote,
+  filledRefusal,
+  fills,
+  fromLast,
+  harnessStep,
+  keptFill,
+  keptForPick,
+  lastFor,
+  lastKey,
+  lastWhen,
+  leftChildren,
+  parseLast,
+  pickedHarnessFill,
+  presetChildren,
+  refusalNote,
+  toggleLeftOut,
+  withChildLeaveOuts,
+  withoutFill,
+  // keep-sorted end
 } from "./fill-model.ts";
-import type { Last, LastKey } from "./fill-model.ts";
+import type {
+  // keep-sorted start
+  Last,
+  LastKey,
+  // keep-sorted end
+} from "./fill-model.ts";
 import {
-  choiceKey, fieldsFor, filledFields, fixedConflict, fixedField, fixedFormValue, fixedOf, FOLLOW_FOR_MS, FOLLOW_MS,
-  formPath, launchBodyForPreview, NO_PRESET, parseCatalog, parseForm, parsePasts, parsePresets, parsePreview, personOnly,
+  // keep-sorted start
+  FOLLOW_FOR_MS,
+  FOLLOW_MS,
+  NO_PRESET,
+  choiceKey,
+  fieldsFor,
+  filledFields,
+  fixedConflict,
+  fixedField,
+  fixedFormValue,
+  fixedOf,
+  formPath,
+  launchBodyForPreview,
+  parseCatalog,
+  parseForm,
+  parsePasts,
+  parsePresets,
+  parsePreview,
+  personOnly,
   same,
+  // keep-sorted end
 } from "./panel.ts";
 import type {
-  Catalog, ChildAttachment, ChildFields, ChildSummary, Choice, Form, LaunchBody, Past, Preset, PresetProblem, PresetValue,
-  Preview, PreviewChild,
+  // keep-sorted start
+  Catalog,
+  ChildAttachment,
+  ChildFields,
+  ChildSummary,
+  Choice,
+  Form,
+  LaunchBody,
+  Past,
+  Preset,
+  PresetProblem,
+  PresetValue,
+  Preview,
+  PreviewChild,
+  // keep-sorted end
 } from "./panel.ts";
 import {
-  afterPick, CLOSE, fileProblems, found, HELD_OUTSIDE, lastQuery, moved, NAMES, namesShown, nameWords, namesLine, NEEDS_FIX,
-  NEXT, NO_HELD_PLACES, OPEN, PALETTES, paletteCount, paletteHeads, paletteRows, paletteSub, parseHeldPlaces, presetFace,
-  presetOff, presetPlace, rowAct, RUNNING, sameChoice, SEAT, seatLine, seatOfName,
+  // keep-sorted start
+  CLOSE,
+  HELD_OUTSIDE,
+  NAMES,
+  NEEDS_FIX,
+  NEXT,
+  NO_HELD_PLACES,
+  OPEN,
+  PALETTES,
+  RUNNING,
+  SEAT,
+  afterPick,
+  fileProblems,
+  found,
+  lastQuery,
+  moved,
+  nameWords,
+  namesLine,
+  namesShown,
+  paletteCount,
+  paletteHeads,
+  paletteRows,
+  paletteSub,
+  parseHeldPlaces,
+  presetFace,
+  presetOff,
+  presetPlace,
+  rowAct,
+  sameChoice,
+  seatLine,
+  seatOfName,
+  // keep-sorted end
 } from "./preset-model.ts";
-import type { HeldPlaces, Kind, PaletteRow } from "./preset-model.ts";
-import { hrefOf, openPlace, parseRunning } from "./running-model.ts";
-import type { Place as SessionPlace, RunningEntry } from "./running-model.ts";
+import type {
+  // keep-sorted start
+  HeldPlaces,
+  Kind,
+  PaletteRow,
+  // keep-sorted end
+} from "./preset-model.ts";
 import {
-  afterNoAnswer, aroundLaunches, buttonWords, chipFace, chipMenu, copied, dangerSentences, edited, followed, following,
-  formUnread, handoffAtCopy, handoffAtLaunch, handoffAtPreset, handoffOf, hasEffort, IDLE,
-  inFlight, launched, nextAgentName, notesOf,
-  LAUNCHES_LIST, launchRequest, NO_PLACE, notLaunched, openWhere, parseAgentNames, parsePlaces, parseTargets, pickValues,
-  placed, PRESSED, previewed, relabelOf, runMenu,
-  placeTime, RESUMING, resumeSent, runOf, SLOTS_UNREAD, STARTING, stopped, takesInbox, takesScratch,
-  TARGETS_FRESH_MS, tilde, typedFolder, valueOf, whereFace,
+  // keep-sorted start
+  hrefOf,
+  openPlace,
+  parseRunning,
+  // keep-sorted end
+} from "./running-model.ts";
+import type {
+  // keep-sorted start
+  Place as SessionPlace,
+  RunningEntry,
+  // keep-sorted end
+} from "./running-model.ts";
+import {
+  // keep-sorted start
+  IDLE,
+  LAUNCHES_LIST,
+  NO_PLACE,
+  PRESSED,
+  RESUMING,
+  SLOTS_UNREAD,
+  STARTING,
+  TARGETS_FRESH_MS,
+  afterNoAnswer,
+  aroundLaunches,
+  buttonWords,
+  chipFace,
+  chipMenu,
+  copied,
+  dangerSentences,
+  edited,
+  followed,
+  following,
+  formUnread,
+  handoffAtCopy,
+  handoffAtLaunch,
+  handoffAtPreset,
+  handoffOf,
+  hasEffort,
+  inFlight,
+  launchRequest,
+  launched,
+  nextAgentName,
+  notLaunched,
+  notesOf,
+  openWhere,
+  parseAgentNames,
+  parsePlaces,
+  parseTargets,
+  pickValues,
+  placeTime,
+  placed,
+  previewed,
+  relabelOf,
+  resumeSent,
+  runMenu,
+  runOf,
+  stopped,
+  takesInbox,
+  takesScratch,
+  tilde,
+  typedFolder,
+  valueOf,
+  whereFace,
+  // keep-sorted end
 } from "./prompt-model.ts";
 import { go } from "./go.ts";
 import { addressOf as launchAddress } from "./launch-address.ts";
 import {
-  countWords, emptyLine, FIND_WORDS, inboxSlug, MENU_TITLE, menuRows, missLine, nextTab, placeLine, slugDate, TAB_WORDS,
-  tabCounts, tabOfPick, tabRows, tabsShown,
+  // keep-sorted start
+  FIND_WORDS,
+  MENU_TITLE,
+  TAB_WORDS,
+  countWords,
+  emptyLine,
+  inboxSlug,
+  menuRows,
+  missLine,
+  nextTab,
+  placeLine,
+  slugDate,
+  tabCounts,
+  tabOfPick,
+  tabRows,
+  tabsShown,
+  // keep-sorted end
 } from "./place-model.ts";
-import type { MenuRow, Miss, Tab } from "./place-model.ts";
+import type {
+  // keep-sorted start
+  MenuRow,
+  Miss,
+  Tab,
+  // keep-sorted end
+} from "./place-model.ts";
 import {
-  BRIEF_FILE_FIELD, BRIEF_FROM_FILE, CLEAR_FILE, CONTINUE_LAST, continueWords, HANDOFF_FILE_FIELD, HANDOFF_FROM_FILE,
-  lastSession, noneToContinue, noneWords, PLUS_LABEL, resumeBody, SESSIONS_READ, takesBriefFile, takesHandoff,
+  // keep-sorted start
+  BRIEF_FILE_FIELD,
+  BRIEF_FROM_FILE,
+  CLEAR_FILE,
+  CONTINUE_LAST,
+  HANDOFF_FILE_FIELD,
+  HANDOFF_FROM_FILE,
+  PLUS_LABEL,
+  SESSIONS_READ,
+  continueWords,
+  lastSession,
+  noneToContinue,
+  noneWords,
+  resumeBody,
+  takesBriefFile,
+  takesHandoff,
+  // keep-sorted end
 } from "./plus-model.ts";
 import type {
-  AgentNames, ChipItem, Flight, Known, Line, Pick, Place, Places, Run, RunRow, NameRelabel, Targets,
+  // keep-sorted start
+  AgentNames,
+  ChipItem,
+  Flight,
+  Known,
+  Line,
+  NameRelabel,
+  Pick,
+  Place,
+  Places,
+  Run,
+  RunRow,
+  Targets,
+  // keep-sorted end
 } from "./prompt-model.ts";
 import {
-  againRun, CARD_FRESH_MS, cardAct, leftOutWords, OFF_DEFAULTS, OWN_DEFAULTS, parseRecent, parseRecents, placeWords,
-  postureWords, presetWords, ranWhere, recentBody, recentQuery, RUN_AGAIN, runsWith, sameDefault,
+  // keep-sorted start
+  CARD_FRESH_MS,
+  OFF_DEFAULTS,
+  OWN_DEFAULTS,
+  RUN_AGAIN,
+  againRun,
+  cardAct,
+  leftOutWords,
+  parseRecent,
+  parseRecents,
+  placeWords,
+  postureWords,
+  presetWords,
+  ranWhere,
+  recentBody,
+  recentQuery,
+  runsWith,
+  sameDefault,
+  // keep-sorted end
 } from "./recent-model.ts";
-import type { Recent, RecentAnswer, RecentRequest, Shows } from "./recent-model.ts";
+import type {
+  // keep-sorted start
+  Recent,
+  RecentAnswer,
+  RecentRequest,
+  Shows,
+  // keep-sorted end
+} from "./recent-model.ts";
 import {
-  ADD, addList, CANCEL, DATE_FORMATS, DATE_WORD, dateFormat, dateSample, draftOf, EVERY_PROJECT, KEEP_FOR, keepShown,
-  NAME_ROW, nameNote, nameQuery, parseName, PIECES_WORD, SAVE, saveBody, saveSaid, tokens, TYPED, USE_TEMPLATE, withDate,
-  withoutPiece, withPiece, WRITTEN,
+  // keep-sorted start
+  ADD,
+  CANCEL,
+  DATE_FORMATS,
+  DATE_WORD,
+  EVERY_PROJECT,
+  KEEP_FOR,
+  NAME_ROW,
+  PIECES_WORD,
+  SAVE,
+  TYPED,
+  USE_TEMPLATE,
+  WRITTEN,
+  addList,
+  dateFormat,
+  dateSample,
+  draftOf,
+  keepShown,
+  nameNote,
+  nameQuery,
+  parseName,
+  saveBody,
+  saveSaid,
+  tokens,
+  withDate,
+  withPiece,
+  withoutPiece,
+  // keep-sorted end
 } from "./name-model.ts";
-import type { Draft, NameContext, Named, Piece } from "./name-model.ts";
-import { copyView, PREVIEW_STYLES, previewView } from "./preview.ts";
-import { inlineBrief, PREVIEW_STALE, previewEntry, PREVIEWING, sendForAt, sentRows } from "./preview-model.ts";
+import type {
+  // keep-sorted start
+  Draft,
+  NameContext,
+  Named,
+  Piece,
+  // keep-sorted end
+} from "./name-model.ts";
+import {
+  // keep-sorted start
+  PREVIEW_STYLES,
+  copyView,
+  previewView,
+  // keep-sorted end
+} from "./preview.ts";
+import {
+  // keep-sorted start
+  PREVIEWING,
+  PREVIEW_STALE,
+  inlineBrief,
+  previewEntry,
+  sendForAt,
+  sentRows,
+  // keep-sorted end
+} from "./preview-model.ts";
 import type { InlineBrief } from "./preview-model.ts";
 import {
-  adoptForms, applyAnswer, askRemove, bannerText, canSave, CHANGED_CODE, clearRow, CREATE_PRESET, EDIT, editField, editName,
-  editsOnKey, FROM_PROJECT, INLINE_KEPT, MORE_NAMES, nameMark, NAMES_LABEL, namesPath, openNew, openSheet, overlayOwn,
-  parseSaved, parseSheetNames, presentFields, presetSave, problemText,
-  presetRemove, REMOVE, REMOVE_ASK, reopenSheet, REPLACE, replaceRow, REOPEN, SAVE_PRESET, setQuery, setStart,
-  sheetBlocks, sheetMatches, sheetNames, sheetSub,
-  sheetTitle, START_FROM, toggleOpen, YOUR_DEFAULTS,
-  applyChildAnswer, ATTACH, attachChild, attachChoices, attachmentFields, attachmentProblems, attachmentRows,
-  canSaveChild, CHILD_PALETTE, childCreating, childLines, childProblemLines, childRemove, childSave, CHILDREN_GROUP,
-  childSub, childTitle, clearAttachment, clearChild, COPY, CREATE_CHILD, DETACH, detachChild, editAttachment, editChild,
-  editChildName, identityLine, identityNote, INHERITED, NEEDS_IDENTITY, NEW_CHILD, openChild, openNewChild, OVERRIDE,
-  OVERRIDES, OVERRIDES_INHERITED, pickAttachment, pickChild, REMOVE_CHILD_ASK, SAVE_CHILD, SHADOWS, toggleAttachment,
-  LAUNCH_REFUSES, SET_HERE, sheetHarness,
+  // keep-sorted start
+  ATTACH,
+  CHANGED_CODE,
+  CHILDREN_GROUP,
+  CHILD_PALETTE,
+  COPY,
+  CREATE_CHILD,
+  CREATE_PRESET,
+  DETACH,
+  EDIT,
+  FROM_PROJECT,
+  INHERITED,
+  INLINE_KEPT,
+  LAUNCH_REFUSES,
+  MORE_NAMES,
+  NAMES_LABEL,
+  NEEDS_IDENTITY,
+  NEW_CHILD,
+  OVERRIDE,
+  OVERRIDES,
+  OVERRIDES_INHERITED,
+  REMOVE,
+  REMOVE_ASK,
+  REMOVE_CHILD_ASK,
+  REOPEN,
+  REPLACE,
+  SAVE_CHILD,
+  SAVE_PRESET,
+  SET_HERE,
+  SHADOWS,
+  START_FROM,
+  YOUR_DEFAULTS,
+  adoptForms,
+  applyAnswer,
+  applyChildAnswer,
+  askRemove,
+  attachChild,
+  attachChoices,
+  attachmentFields,
+  attachmentProblems,
+  attachmentRows,
+  bannerText,
+  canSave,
+  canSaveChild,
+  childCreating,
+  childLines,
+  childProblemLines,
+  childRemove,
+  childSave,
+  childSub,
+  childTitle,
+  clearAttachment,
+  clearChild,
+  clearRow,
+  detachChild,
+  editAttachment,
+  editChild,
+  editChildName,
+  editField,
+  editName,
+  editsOnKey,
+  identityLine,
+  identityNote,
+  nameMark,
+  namesPath,
+  openChild,
+  openNew,
+  openNewChild,
+  openSheet,
+  overlayOwn,
+  parseSaved,
+  parseSheetNames,
+  pickAttachment,
+  pickChild,
+  presentFields,
+  presetRemove,
+  presetSave,
+  problemText,
+  reopenSheet,
+  replaceRow,
+  setQuery,
+  setStart,
+  sheetBlocks,
+  sheetHarness,
+  sheetMatches,
+  sheetNames,
+  sheetSub,
+  sheetTitle,
+  toggleAttachment,
+  toggleOpen,
+  // keep-sorted end
 } from "./sheet-model.ts";
 import type {
-  AttachmentRow, ChildLine, ChildSheet, Saved, Sheet, SheetBlock, SheetLine, SheetNames, SheetSub,
+  // keep-sorted start
+  AttachmentRow,
+  ChildLine,
+  ChildSheet,
+  Saved,
+  Sheet,
+  SheetBlock,
+  SheetLine,
+  SheetNames,
+  SheetSub,
+  // keep-sorted end
 } from "./sheet-model.ts";
 
 const TAG = "moxi-launcher-prompt";

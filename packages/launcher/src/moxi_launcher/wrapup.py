@@ -26,7 +26,11 @@ be written stands as asked.
   it asks the run to wrap up once when `queue.on_switch_off` is `wrap` (the default), and
   asks nothing for a fork-base build or when it is `finish`, so the run goes on to its
   end. It then watches the switch no more, unless the queue's lock kept the ask from
-  being made: then it asks again at the next read.
+  being made: then it asks again at the next read. Only a read that comes back clean
+  with `queue.enabled` not true counts as off: a read that fails (a config holding a key
+  the waiter's code doesn't know, as after an update the waiter began before, or a file
+  that doesn't parse) leaves the switch as it was and asks nothing. It writes one line
+  naming the error, once for each distinct error, and reads again at the next poll.
 - a slot run's first turn: unless the job set `--keep-open`, once the first turn was sent
   and has ended (turns reads a turn started and none open), it exits the session with the
   launcher's `exit-session`, which reads the session quiet first; a held exit is tried
@@ -204,9 +208,11 @@ def _record(conn: sqlite3.Connection, request_id: str, record: Mapping[str, Any]
 
 
 def _settings() -> Mapping[str, Any]:
-    from . import tick
+    """The launcher's settings, read clean; raises when they can't be read, never the
+    shipped defaults in their place."""
+    from . import settings
 
-    return tick._settings()
+    return settings.current()
 
 
 def _switch_on(found: Mapping[str, Any]) -> bool:
@@ -239,6 +245,8 @@ class Watch:
         self.exit_due = clock() if slot and not keep_open else None
         self.out = out
         self.lines: list[str] = []
+        #: The settings read errors already said, each said once.
+        self.read_errors: set[str] = set()
 
     def __call__(self, row: store.LaunchRow | None) -> None:
         try:
@@ -261,7 +269,14 @@ class Watch:
         if self.switch_due is None or self.clock() < self.switch_due:
             return
         self.switch_due = self.clock() + SWITCH_POLL_S
-        found = self.settings()
+        try:
+            found = self.settings()
+        except Exception as exc:  # noqa: BLE001 -- a failed read leaves the switch be
+            words = _why(exc)
+            if words not in self.read_errors:
+                self.read_errors.add(words)
+                self._say(f"switch unread, left as it was: {words}")
+            return
         if _switch_on(found):
             return
         if _on_switch_off(found) == "wrap":

@@ -308,7 +308,10 @@ def _state_verdict(row: Row, st, is_enabled, *, socket, supervisor, booted, unre
 
 def _missing(row: Row, *, is_enabled: bool) -> Verdict:
     if isinstance(row, ModuleRow):
-        fix = f"moxi install {row.module}"
+        # A core without `write_fix` has no `--units-only` either, so it gets the bare
+        # install it takes.
+        write_fix = getattr(units, "write_fix", None)
+        fix = write_fix(row.module) if write_fix is not None else f"moxi install {row.module}"
     elif row.form == "written":
         fix = _cmd("enable" if is_enabled else "disable", row)
     else:

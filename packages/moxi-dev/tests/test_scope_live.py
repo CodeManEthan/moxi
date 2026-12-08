@@ -1,10 +1,12 @@
-"""The memory scope on this machine's own systemd user manager, through `moxi-dev cap`.
+"""The memory scope on this machine's own systemd user manager, through `moxi-dev cap`
+and the pytest plugin's re-run.
 
 `live`: never run by a check, and only with `MOXI_TEST_LIVE=1` on Linux with a systemd
 user manager that delegates the memory controller; skipped everywhere else. Each test
-makes one real `moxi-dev-<name>-<12 hex>.scope` with small figures that its command never
-brings to MemoryMax, so no test here ends in a kernel OOM kill: the one end is the line
-watch's own SIGKILL. Each checks that no scope of its own is left behind.
+makes one real scope (`moxi-dev-<name>-<12 hex>.scope`, or the re-run's
+`moxi-test-<12 hex>.scope`) with small figures that its command never brings to
+MemoryMax, so no test here ends in a kernel OOM kill: the one end is the line watch's own
+SIGKILL. Each checks that no scope of its own is left behind.
 """
 
 from __future__ import annotations
@@ -14,12 +16,13 @@ import re
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
-from moxi import config
+from moxi import config, proc
 
-from moxi_dev import scope
+from moxi_dev import scope, temp
 from moxi_dev.testing import wait_for
 
 # Read when the module loads, before the fence empties the environment.
@@ -70,9 +73,27 @@ for n in range(150_000):
 """
 
 
-def caps() -> set[str]:
+#: A test that grows by 64 MiB steps, each page touched, 50 ms apart, to 2 GiB. Before
+#: the step that takes it to the line (`{line_mib}`), it prints `reached <time>`.
+GROWS = """\
+import time
+
+def test_grows():
+    line_mib = {line_mib}
+    reached = False
+    held = []
+    while sum(map(len, held)) < 2048 << 20:
+        if not reached and sum(map(len, held)) + (64 << 20) >= line_mib * (1 << 20):
+            reached = True
+            print(f"reached {time.time()}", flush=True)
+        held.append(b"\\x01" * (64 << 20))
+        time.sleep(0.05)
+"""
+
+
+def caps(pattern: str = "moxi-dev-*.scope") -> set[str]:
     listed = subprocess.run(["systemctl", "--user", "list-units", "--all", "--plain",
-                             "--no-legend", "moxi-dev-*.scope"],
+                             "--no-legend", pattern],
                             env={**REAL_ENV, "PATH": os.environ["PATH"]},
                             capture_output=True, text=True, timeout=30).stdout
     return {line.split()[0] for line in listed.splitlines() if line.strip()}
@@ -154,3 +175,29 @@ def test_a_bound_core_scope_ends_with_its_killed_outer(tmp_path):
         if unit in caps():
             subprocess.run(["systemctl", "--user", "stop", unit], env=env,
                            capture_output=True, timeout=30, check=False)
+
+
+def test_a_runaway_pytest_rerun_is_ended_at_its_line(tmp_path):
+    held = proc.capped_here()
+    if held is not None and held.kind == "run":
+        pytest.skip("this run is under a run cap already, so the plugin would not re-run")
+    config.set_value("moxi", "memory_cap.tests", value=True, by="test")
+    (tmp_path / "test_grows.py").write_text(
+        GROWS.replace("{line_mib}", str(448 * scope.LINE_SHARE)))
+    env = {**{name: value for name, value in os.environ.items()
+              if name != temp.FENCED_ENV},
+           **REAL_ENV, "PATH": os.environ["PATH"], scope.MEMORY_HIGH_ENV: "448",
+           scope.MEMORY_MAX_ENV: "512"}
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-s", "-p",
+                           "no:cacheprovider", "test_grows.py"], env=env, cwd=tmp_path,
+                          capture_output=True, text=True, timeout=300)
+    ended_at = time.time()
+    said = done.stdout + done.stderr
+    assert done.returncode == 1, said
+    ended = [line for line in done.stderr.splitlines()
+             if line.startswith("moxi-dev test: ended for memory: moxi-test-")]
+    assert len(ended) == 1 and "past its line 0.4G under MemoryHigh 0.4G" in ended[0], said
+    reached = re.search(r"^reached (\d+\.\d+)$", done.stdout, re.MULTILINE)
+    assert reached and ended_at - float(reached.group(1)) <= scope.LINE_HOLD_S + 5, said
+    unit = re.search(r"(moxi-test-[0-9a-f]{12}\.scope)", ended[0]).group(1)
+    assert unit not in caps("moxi-test-*.scope"), "its scope was left behind"

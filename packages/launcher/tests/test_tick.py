@@ -58,7 +58,7 @@ class Usage:
 
 class Teller:
     """comms' teller: every tell sent, unless a name is in `refuse` or `raise_with`
-    says what to raise."""
+    says what to raise; each call keeps the names it was given and its `heads_up`."""
 
     def __init__(self) -> None:
         self.sent: list[tuple[str, list[str], str]] = []
@@ -66,14 +66,21 @@ class Teller:
         self.retried: list = []
         self.refuse: set[str] = set()
         self.raise_with: BaseException | None = None
+        self.owner = ""
 
-    def tell(self, module_name, name, key, to, text, *, split, retry_reserved):
+    def tell(self, module_name, name, key, to, text, *, split, to_queue_owner,
+             retry_reserved, why_nobody, heads_up=None):
         if self.raise_with is not None:
             raise self.raise_with
         self.calls.append({"module": module_name, "key": key, "split": split,
-                           "retry_reserved": retry_reserved})
+                           "to_queue_owner": to_queue_owner,
+                           "retry_reserved": retry_reserved, "to": list(to or []),
+                           "heads_up": heads_up})
         sends = []
-        for one in to:
+        recipients = list(dict.fromkeys(([self.queue_owner()]
+                                         if to_queue_owner and self.queue_owner() else [])
+                                        + list(to or [])))
+        for one in recipients:
             if one in self.refuse:
                 sends.append(SimpleNamespace(to=[one], state="refused", code="unknown-name",
                                              why="no such name"))
@@ -86,6 +93,9 @@ class Teller:
     def retry_told(self, module_name, *, prefix):
         self.retried.append((module_name, prefix))
         return ()
+
+    def queue_owner(self):
+        return self.owner
 
 
 Comms = Teller
@@ -302,6 +312,99 @@ def test_structured_error_without_detail_fails_a_successful_run(
         "failed", "brief-failed", "brief-failed", "error with no detail")
 
 
+WRAPPED_CLAUDE = ("moxi", "comms", "claude", "--headless")
+
+_LIMIT_ALLOWED = ('{"type":"rate_limit_event","rate_limit_info":{"status":"allowed",'
+                  '"resetsAt":1797051600,"rateLimitType":"seven_day","overageStatus":'
+                  '"rejected","overageDisabledReason":"out_of_credits","isUsingOverage":'
+                  'false,"unifiedWindows":{"seven_day":{"utilization":0.37,'
+                  '"resetsAt":1797051600,"status":"allowed"}}}}\n')
+_ENDED_TURN = ('{"type":"result","subtype":"success","is_error":false,"stop_reason":'
+               '"end_turn","terminal_reason":"completed","num_turns":4,'
+               '"api_error_status":null,"result":"done","permission_denials":[]}\n')
+_HOST_LINES = ("session 49216af2-5fc8-436e-b0bf-d0709f3ed421\n"
+               "  headless   no window; ends on done, exit-session, or its host or "
+               "adapter ending\n"
+               "moxi-turns-claude-host[1] INFO moxi.turns.claude.host run 1 started\n")
+# A headless Claude run whose one Bash call a guard refused: an error tool_result, then
+# the session wrote its file and ended its turn.
+GUARD_REFUSED_LOG = (
+    _HOST_LINES
+    + '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use",'
+      '"id":"toolu_1","name":"Bash","input":{"command":"systemd-run --user --scope -- '
+      'sleep 1"}}],"stop_reason":null}}\n'
+    + _LIMIT_ALLOWED
+    + '{"type":"user","message":{"role":"user","content":[{"type":"tool_result",'
+      '"content":"<tool_use_error>This call runs systemd-run --user outside a Moxi '
+      'slice, so it did not run</tool_use_error>","is_error":true,"tool_use_id":'
+      '"toolu_1"}]}}\n'
+    + '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_2",'
+      '"type":"tool_result","content":"File created successfully"}]}}\n'
+    + "moxi-turns-claude-host[1] INFO moxi.turns.claude.host Stop: background []\n"
+    + _ENDED_TURN
+    + "moxi-turns-claude-host[1] INFO moxi.turns.claude.host run 1 exited with 143\n")
+# A headless Claude run that ran one plain echo: its only limit line is the
+# informational notice, status `allowed`.
+PLAIN_ECHO_LOG = (
+    _HOST_LINES
+    + '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use",'
+      '"id":"toolu_1","name":"Bash","input":{"command":"echo host-probe-ok"}}],'
+      '"stop_reason":null}}\n'
+    + _LIMIT_ALLOWED
+    + '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_1",'
+      '"type":"tool_result","content":"(Bash completed with no output)",'
+      '"is_error":false}]}}\n'
+    + _ENDED_TURN
+    + "moxi-turns-claude-host[1] INFO moxi.turns.claude.host run 1 exited with 143\n")
+
+
+@pytest.mark.parametrize("log", [GUARD_REFUSED_LOG, PLAIN_ECHO_LOG],
+                         ids=["guard-refused", "plain-echo"])
+def test_a_wrapped_claude_run_that_ended_its_turn_completed(log):
+    """With no adapter record, a log whose last result ended the turn is a completed
+    brief, whatever its tool results said and however many allowed notices it holds."""
+    request_id = "wrapped-ended"
+    write_run_log(request_id, log)
+    result = brief_result.from_end(request_id, argv=WRAPPED_CLAUDE, status=0, signal=None)
+    assert (result.completed, result.error, result.rate_limited) == (True, None, False)
+    assert result.brief_completed
+
+
+def test_an_error_tool_result_and_an_allowed_notice_are_no_harness_error():
+    """A wrapped run cut before its result fails as a host stopped, not as the error
+    inside a tool's result, and not as a rate limit."""
+    request_id = "wrapped-cut"
+    write_run_log(request_id, GUARD_REFUSED_LOG.split(_ENDED_TURN)[0])
+    result = brief_result.from_end(request_id, argv=WRAPPED_CLAUDE, status=0, signal=None)
+    assert (result.completed, result.error, result.rate_limited) == (
+        False, "host stopped before its first turn completed", False)
+
+
+def test_only_a_rate_limit_event_that_refuses_reads_as_rate_limited():
+    request_id = "wrapped-refused"
+    write_run_log(request_id, _HOST_LINES + _LIMIT_ALLOWED.replace(
+        '"status":"allowed","resetsAt"', '"status":"rejected","resetsAt"').replace(
+        '"rateLimitType":"seven_day"', '"rateLimitType":"five_hour"'))
+    result = brief_result.from_end(request_id, argv=WRAPPED_CLAUDE, status=0, signal=None)
+    assert (result.completed, result.error, result.rate_limited) == (
+        False, "rate limit rejected (five_hour)", True)
+
+
+@pytest.mark.parametrize("log", [GUARD_REFUSED_LOG, PLAIN_ECHO_LOG],
+                         ids=["guard-refused", "plain-echo"])
+def test_a_wrapped_claude_run_that_ended_its_turn_is_done(usage, brief, tmp_path, log):
+    write_rotation(("c1", HARNESS_B, 1))
+    add(brief, tmp_path, "--id", "j", "--harness", HARNESS_B, "--notify", "lead")
+    launcher = Launcher(argv=WRAPPED_CLAUDE)
+    run_tick(usage, launcher)
+    job = find("j")
+    write_run_log(job.request_id, log)
+    end_row(job.request_id, 0)
+    run_tick(usage, launcher)
+    job = find("j")
+    assert (job.state, job.reason, job.runs[0]["end"]["outcome"]) == ("done", None, "done")
+
+
 @contextlib.contextmanager
 def held_lock():
     """The queue's lock held by another process for the block."""
@@ -484,6 +587,28 @@ def test_jobs_moved_first_are_walked_first_by_their_rank(usage, brief, tmp_path)
     assert all(find(job_id).state == "waiting" for job_id in ("a", "b", "d"))
 
 
+def test_an_urgent_job_added_last_launches_first_when_a_lane_frees(usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    for job_id in ("a", "b", "c"):
+        add(brief, tmp_path, "--id", job_id)
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    a = find("a")
+    assert a.state == "running"
+    queue.move_first(["c"])
+    work_dir = tmp_path / "work" / "fix"
+    work_dir.mkdir(parents=True)
+    queue.add(queue.Asked(brief_file=str(brief), cwd=str(work_dir), job_id="fix",
+                          caller_cwd=str(tmp_path), urgent=True))
+    run_tick(usage, launcher)
+    assert find("fix").state == "waiting"
+    end_row(a.request_id, 0)
+    run_tick(usage, launcher)
+    assert find("fix").state == "running"
+    assert launcher.requests[-1].request_id == find("fix").request_id
+    assert all(find(job_id).state == "waiting" for job_id in ("b", "c"))
+
+
 def test_a_held_moved_job_is_passed_over_and_goes_first_once_released(
         usage, brief, tmp_path):
     write_rotation(("a1", HARNESS_A, 1))
@@ -647,8 +772,9 @@ def test_a_claude_queue_run_uses_the_stable_prefix_and_context_warning(
         job, rotation.entry("a1", {"harness": HARNESS_A}), "r", first=True)
     assert request.stable_prefix
     assert request.append_flags == (tick.CLAUDE_STABLE_PREFIX_FLAG,)
-    assert request.typed["warn_at"] == "2x"
+    assert (request.typed["warn_at"], request.typed["stop_at"]) == ("1x", "1.5x")
     assert request.context_handoff == tick.CONTEXT_HANDOFF
+    assert request.queue_stop == request.typed["handoff_to"]
 
 
 def test_a_claude_without_stable_prefix_support_records_no_layout(
@@ -1000,7 +1126,8 @@ def test_an_accountless_run_keeps_its_harness_home_and_skips_usage(
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(backup))
     implicit = real_usage.account_home("claude")
     assert implicit.usage_account_id == "claude"
-    assert implicit.source_root == str(backup / "projects")
+    # usage folds a root's case where the system does (Windows).
+    assert implicit.source_root == os.path.normcase(backup / "projects")
     assert implicit.value is None
 
     class InstalledUsage(Usage):
@@ -1323,6 +1450,27 @@ def test_three_unasked_hand_offs_end_the_job(usage, brief, tmp_path):
     assert any("hand-off-loop" in text for _, _, text in comms.sent)
 
 
+def fired_usage(monkeypatch, *, notice=None, stop=None, ok=True, seen=None):
+    """Make usage's `fired_purposes` answer `notice` and `stop` as the fired times, and
+    note in `seen` what it was asked."""
+    def fired_purposes(session_id, *, harness=None, env=None):
+        if seen is not None:
+            seen.update(session_id=session_id, harness=harness, env=env)
+        times = {tick.NOTICE_PURPOSE: notice, tick.QUEUE_STOP_PURPOSE: stop}
+        return SimpleNamespace(purpose=lambda name: SimpleNamespace(fired_at=times[name]))
+
+    real_load = tick.modules.load
+
+    def load(name, **kw):
+        if name == "usage" and kw.get("interface") == tick.MARK_USAGE_INTERFACE:
+            if seen is not None:
+                seen["usage_interface"] = kw["interface"]
+            return SimpleNamespace(ok=ok, api=SimpleNamespace(fired_purposes=fired_purposes))
+        return real_load(name, **kw)
+
+    monkeypatch.setattr(tick.modules, "load", load)
+
+
 def test_a_usage_verified_context_hand_off_uses_its_own_total_counter(
         usage, brief, tmp_path, monkeypatch):
     job = launched(usage, brief, tmp_path)
@@ -1335,18 +1483,7 @@ def test_a_usage_verified_context_hand_off_uses_its_own_total_counter(
         started = store.parse_time(row.created_at)
         fired_at = started.timestamp() + 0.5
         ended_at = store.stamp(started + timedelta(seconds=1))
-        usage_api = SimpleNamespace(mark=lambda *a, **kw: SimpleNamespace(
-            purpose=lambda name: SimpleNamespace(state="fired", fired_at=fired_at)))
-        real_load = tick.modules.load
-
-        def load(name, **kw):
-            if name == "usage":
-                return SimpleNamespace(ok=True, api=usage_api)
-            if name == "turns":
-                return SimpleNamespace(ok=True, api=SimpleNamespace())
-            return real_load(name, **kw)
-
-        monkeypatch.setattr(tick.modules, "load", load)
+        fired_usage(monkeypatch, notice=fired_at)
         new = tick.settle(
             conn, job, row,
             {"status": 0, "signal": None, "at": ended_at}, room_api=usage)
@@ -1355,10 +1492,10 @@ def test_a_usage_verified_context_hand_off_uses_its_own_total_counter(
     run = new.runs[-1]
     assert (new.state, new.reason) == ("continuing", "left")
     assert run["wrap_asked"] is True
-    assert run["context_handoff"] == {"fired_at": fired_at}
+    assert run["context_handoff"] == {"notice_at": fired_at}
 
 
-def test_context_hand_off_reads_the_launch_rows_env_and_session_roots(
+def test_fired_marks_are_read_under_the_launch_rows_env(
         usage, brief, tmp_path, monkeypatch):
     job = launched(usage, brief, tmp_path)
     conn = store.connect()
@@ -1366,44 +1503,29 @@ def test_context_hand_off_reads_the_launch_rows_env_and_session_roots(
         row = store.get(conn, job.request_id)
     finally:
         conn.close()
-    profile = tmp_path / "profile"
     row = dataclasses.replace(
-        row, env_json=json.dumps({"MOXI_USAGE_STATE_HOME": str(tmp_path / "usage")}),
-        base_env_json=json.dumps({"CLAUDE_CONFIG_DIR": str(profile)}))
+        row, env_json=json.dumps({"MOXI_USAGE_STATE_HOME": str(tmp_path / "usage")}))
     started_at = store.parse_time(row.created_at).timestamp()
     end = {"at": store.stamp(datetime.fromtimestamp(
         started_at + 2, tz=timezone.utc))}
     seen = {}
-
-    def mark(*args, **kwargs):
-        seen["args"], seen["kwargs"] = args, kwargs
-        return SimpleNamespace(purpose=lambda name: SimpleNamespace(
-            state="fired", fired_at=started_at + 1))
-
-    def load(name, *, interface):
-        seen[f"{name}_interface"] = interface
-        return SimpleNamespace(ok=True, api=SimpleNamespace(mark=mark))
-
-    monkeypatch.setattr(tick.modules, "load", load)
-    assert tick._context_handoff(row, end, env={}) == started_at + 1
-    assert seen["args"] == (row.session_id,)
-    assert seen["kwargs"] == {
-        "harness": "claude", "env": api.launch_env(row), "live": False,
-        "session_roots": {"claude": str(profile / "projects")},
-    }
-    assert (seen["usage_interface"], seen["turns_interface"]) == (8, 2)
+    fired_usage(monkeypatch, notice=started_at + 1, stop=started_at + 1.5, seen=seen)
+    assert tick.marks_fired(row, end) == tick.MarksFired(started_at + 1, started_at + 1.5)
+    assert seen == {"usage_interface": 9, "session_id": row.session_id,
+                    "harness": row.harness, "env": api.launch_env(row)}
 
 
-@pytest.mark.parametrize(("case", "purpose_state", "offset_s", "usage_ok", "turns_ok"), [
-    ("before-run", "fired", -1.0, True, True),
-    ("after-run", "fired", 3.0, True, True),
-    ("armed", "armed", 1.0, True, True),
-    ("usage-before-interface-8", "fired", 1.0, False, True),
-    ("turns-absent", "fired", 1.0, True, False),
+@pytest.mark.parametrize(("case", "notice_s", "stop_s", "usage_ok", "expected"), [
+    ("before-run", -1.0, -1.0, True, (None, None)),
+    ("after-run", 3.0, 3.0, True, (None, None)),
+    ("neither-fired", None, None, True, (None, None)),
+    ("notice-only", 1.0, None, True, (1.0, None)),
+    ("stop-only", None, 1.0, True, (None, 1.0)),
+    ("both", 0.5, 1.0, True, (0.5, 1.0)),
+    ("usage-before-interface-9", 1.0, 1.0, False, (None, None)),
 ])
-def test_context_hand_off_is_unverified_without_in_run_fired_evidence(
-        usage, brief, tmp_path, monkeypatch, case, purpose_state, offset_s, usage_ok,
-        turns_ok):
+def test_fired_marks_count_only_in_run_evidence(
+        usage, brief, tmp_path, monkeypatch, case, notice_s, stop_s, usage_ok, expected):
     job = launched(usage, brief, tmp_path)
     conn = store.connect()
     try:
@@ -1413,18 +1535,12 @@ def test_context_hand_off_is_unverified_without_in_run_fired_evidence(
     started_at = store.parse_time(row.created_at).timestamp()
     end = {"at": store.stamp(datetime.fromtimestamp(
         started_at + 2, tz=timezone.utc))}
-
-    def mark(*args, **kwargs):
-        return SimpleNamespace(purpose=lambda name: SimpleNamespace(
-            state=purpose_state, fired_at=started_at + offset_s))
-
-    def load(name, *, interface):
-        if name == "usage":
-            return SimpleNamespace(ok=usage_ok, api=SimpleNamespace(mark=mark))
-        return SimpleNamespace(ok=turns_ok, api=SimpleNamespace())
-
-    monkeypatch.setattr(tick.modules, "load", load)
-    assert tick._context_handoff(row, end, env={}) is None, case
+    fired_usage(monkeypatch, ok=usage_ok,
+                notice=None if notice_s is None else started_at + notice_s,
+                stop=None if stop_s is None else started_at + stop_s)
+    fired = tick.marks_fired(row, end)
+    assert (fired.notice, fired.stop) == tuple(
+        None if at is None else started_at + at for at in expected), case
 
 
 def test_context_hand_offs_are_counted_across_other_outcomes():
@@ -1465,18 +1581,7 @@ def test_context_hand_off_ends_the_job_at_its_configured_total(
         started = store.parse_time(row.created_at)
         fired_at = started.timestamp() + 0.5
         ended_at = store.stamp(started + timedelta(seconds=1))
-        usage_api = SimpleNamespace(mark=lambda *a, **kw: SimpleNamespace(
-            purpose=lambda name: SimpleNamespace(state="fired", fired_at=fired_at)))
-        real_load = tick.modules.load
-
-        def load(name, **kw):
-            if name == "usage":
-                return SimpleNamespace(ok=True, api=usage_api)
-            if name == "turns":
-                return SimpleNamespace(ok=True, api=SimpleNamespace())
-            return real_load(name, **kw)
-
-        monkeypatch.setattr(tick.modules, "load", load)
+        fired_usage(monkeypatch, notice=fired_at)
         new = tick.settle(
             conn, job, row,
             {"status": 0, "signal": None, "at": ended_at}, room_api=usage)
@@ -1513,7 +1618,7 @@ def test_a_wall_clock_cut_off_stays_a_cut_off_when_the_context_notice_fired(
     path = tick.handoff_path(job, job.last_run)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("state: left\n")
-    monkeypatch.setattr(tick, "_context_handoff", lambda *a, **kw: 1.0)
+    monkeypatch.setattr(tick, "marks_fired", lambda *a, **kw: tick.MarksFired(1.0, 2.0))
     conn = store.connect()
     try:
         row = store.get(conn, job.request_id)
@@ -1975,6 +2080,139 @@ def test_a_job_held_by_its_chain_by_hand_or_by_a_busy_place_is_no_stall(
     assert [t for _, _, t in comms.sent if "wait on" in t and "job(s)" in t] == []
 
 
+def test_a_manual_hold_tells_immediately_and_reminds_once_until_release(
+        usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    add(brief, tmp_path, "--id", "j", "--notify", "lead")
+    teller = Teller()
+    teller.owner = "owner"
+    queue.hold("j", reason="waiting on review", teller=teller)
+    assert [(to[0], text) for _, to, text in teller.sent] == [
+        ("owner", "queue: j: j held by hand: waiting on review."),
+        ("lead", "queue: j: j held by hand: waiting on review."),
+    ]
+    conn = store.connect()
+    try:
+        held = queue_store.last_event(conn, find("j").seq, "held")
+    finally:
+        conn.close()
+    start = store.parse_time(held.at)
+    run_tick(usage, comms=teller, at=start + timedelta(minutes=61))
+    run_tick(usage, comms=teller, at=start + timedelta(minutes=62))
+    reminders = [text for _, _, text in teller.sent if "remains held" in text]
+    assert reminders == [
+        "queue: j: j remains held by hand after 60 minutes: waiting on review.",
+        "queue: j: j remains held by hand after 60 minutes: waiting on review.",
+    ]
+
+    queue.release("j")
+    queue.hold("j", reason="waiting again", teller=teller)
+    assert sum("held by hand: waiting again" in text for _, _, text in teller.sent) == 2
+
+
+def test_the_owner_is_primary_and_deduplicated_with_a_named_copy(
+        usage, brief, tmp_path):
+    job = launched(usage, brief, tmp_path)
+    end_row(job.request_id, 3)
+    teller = Teller()
+    teller.owner = "lead"
+    run_tick(usage, comms=teller)
+    [notice] = [event for event in queue_store_events(job.seq)
+                if event.kind == "notice"]
+    assert [(to, text) for _, to, text in teller.sent] == [
+        (["lead"], notice.detail["text"]),
+    ]
+    assert notice.told["resolved"] is True
+    assert notice.told["owner"] == {"name": "lead", "state": "sent"}
+    assert notice.told["copies"] == []
+    assert "; owner lead sent" in queue_store.event_line(notice)
+
+
+@pytest.mark.parametrize(("refused", "resolved"), [
+    ("lead", True),
+    ("owner", False),
+])
+def test_owner_delivery_controls_resolution_while_named_failures_stay_history(
+        usage, brief, tmp_path, refused, resolved):
+    job = launched(usage, brief, tmp_path)
+    end_row(job.request_id, 3)
+    teller = Teller()
+    teller.owner = "owner"
+    teller.refuse = {refused}
+    run_tick(usage, comms=teller)
+    [notice] = [event for event in queue_store_events(job.seq)
+                if event.kind == "notice"]
+    assert notice.told["state"] == "incomplete"
+    assert notice.told["resolved"] is resolved
+
+
+@pytest.mark.parametrize(("status", "owner", "told"), [
+    (0, "owner", [["owner"]]),
+    (3, "owner", [["owner"], ["lead"]]),
+    (0, "", [["lead"]]),
+])
+def test_notify_on_failed_tells_a_done_end_to_the_owner_alone_while_one_is_set(
+        usage, brief, tmp_path, status, owner, told):
+    job = launched(usage, brief, tmp_path, "--notify-on", "failed")
+    assert job.settings[queue.NOTIFY_ON] == "failed"
+    end_row(job.request_id, status)
+    teller = Teller()
+    teller.owner = owner
+    run_tick(usage, comms=teller)
+    [notice] = [event for event in queue_store_events(job.seq) if event.kind == "notice"]
+    assert notice.detail["to"] == ["lead"]
+    assert notice.detail.get(tick.OWNER_ALONE) is (True if status == 0 else None)
+    assert [to for _, to, _ in teller.sent] == told
+    assert all(text == notice.detail["text"] for _, _, text in teller.sent)
+
+
+def test_a_job_without_notify_on_tells_its_done_end_to_the_owner_and_its_name(
+        usage, brief, tmp_path):
+    job = launched(usage, brief, tmp_path)
+    end_row(job.request_id, 0)
+    teller = Teller()
+    teller.owner = "owner"
+    run_tick(usage, comms=teller)
+    [notice] = [event for event in queue_store_events(job.seq) if event.kind == "notice"]
+    assert tick.OWNER_ALONE not in notice.detail
+    assert [to for _, to, _ in teller.sent] == [["owner"], ["lead"]]
+
+
+@pytest.mark.parametrize("offered", [True, False])
+def test_a_stall_tell_passes_its_heads_up_only_where_comms_takes_one(
+        usage, brief, tmp_path, monkeypatch, offered):
+    monkeypatch.setattr(tick, "heads_up_offered", lambda teller: offered)
+    write_rotation(("a1", HARNESS_A, 1))
+    usage.full = {HARNESS_A}
+    add(brief, tmp_path, "--id", "j", "--notify", "lead")
+    start = datetime.now(timezone.utc)
+    comms = Comms()
+    run_tick(usage, comms=comms, at=start)
+    run_tick(usage, comms=comms, at=start + timedelta(minutes=61))
+    [stall] = [event for event in queue_store_events(find("j").seq)
+               if event.kind == "notice" and event.once_key.startswith("stall:")]
+    assert stall.detail["heads_up"] == "queue job j waiting on no-room a1"
+    [call] = comms.calls
+    assert call["to"] == ["lead"]
+    assert call["heads_up"] == (stall.detail["heads_up"] if offered else None)
+
+
+def test_an_end_notice_carries_no_heads_up_even_where_comms_takes_one(
+        usage, brief, tmp_path, monkeypatch):
+    monkeypatch.setattr(tick, "heads_up_offered", lambda teller: True)
+    job = launched(usage, brief, tmp_path)
+    end_row(job.request_id, 3)
+    teller = Teller()
+    run_tick(usage, comms=teller)
+    [call] = teller.calls
+    assert call["heads_up"] is None
+
+
+def test_a_teller_that_is_not_comms_at_its_heads_up_interface_takes_none():
+    assert tick.heads_up_offered(None) is False
+    assert tick.heads_up_offered(Teller()) is False
+
+
 def test_the_cause_holds_codes_and_names_not_words():
     assert tick.cause(["no-room a1: 5h at 93% (room expected 14:20)", "full b1",
                        "row-refused c1: effort"]) == ["no-room a1", "full b1",
@@ -2080,9 +2318,13 @@ def test_each_notice_is_told_once_through_the_teller_keyed_by_its_event(usage, b
     for call, notice in zip(teller.calls, notices, strict=True):
         assert call == {"module": "launcher",
                         "key": ("queue", str(notice.id), notice.at),
-                        "split": True, "retry_reserved": True}
+                        "split": True, "to_queue_owner": True,
+                        "retry_reserved": True, "to": ["lead"], "heads_up": None}
         assert notice.told == {
-            "key": ["queue", str(notice.id), notice.at], "state": "sent"}
+            "key": ["queue", str(notice.id), notice.at], "state": "sent",
+            "resolved": True,
+            "owner": {"name": "", "state": "not-configured"},
+            "copies": [{"name": "lead", "state": "sent"}]}
     assert teller.retried == [("launcher", ("queue",))]
     run_tick(usage, comms=teller)
     assert len(teller.calls) == 1 and len(teller.retried) == 2
@@ -2124,7 +2366,7 @@ def test_a_tell_that_raises_before_its_key_is_told_at_the_next_tick(usage, brief
     assert len(teller.calls) == 1 and [sent[1] for sent in teller.sent] == [["lead"]]
 
 
-def test_a_name_the_teller_refuses_outright_counts_as_told(usage, brief, tmp_path):
+def test_a_name_the_teller_refuses_outright_stays_an_open_notice(usage, brief, tmp_path):
     job = launched(usage, brief, tmp_path)
     end_row(job.request_id, 3)
     teller = Teller()
@@ -2133,8 +2375,9 @@ def test_a_name_the_teller_refuses_outright_counts_as_told(usage, brief, tmp_pat
     events = queue_store_events(job.seq)
     assert [event.detail["words"] for event in events
             if event.kind == "notice-refused"] == ["bad name"]
-    assert [event.told["state"] for event in events if event.kind == "notice"] == [
-        "refused"]
+    [notice] = [event for event in events if event.kind == "notice"]
+    assert notice.told["state"] == "incomplete"
+    assert notice.told["resolved"] is False
 
 
 def test_without_a_teller_notices_are_kept_not_sent(usage, brief, tmp_path):
@@ -2151,7 +2394,7 @@ def test_without_a_teller_notices_are_kept_not_sent(usage, brief, tmp_path):
 
 
 def test_the_teller_seam_loads_comms_teller_interface():
-    assert tick.TELLER_INTERFACE == 4
+    assert tick.TELLER_INTERFACE == 5
     found = tick.teller_api()
     assert found is not None
     assert callable(found.tell) and callable(found.retry_told)
@@ -2165,11 +2408,13 @@ def test_one_bad_name_does_not_drop_the_notice_for_the_rest(usage, brief, tmp_pa
     end_row(find("j").request_id, 2)
 
     class Picky(Teller):
-        def tell(self, module_name, name, key, to, text, *, split, retry_reserved):
+        def tell(self, module_name, name, key, to, text, *, split, to_queue_owner,
+                 retry_reserved, why_nobody):
             if "bad name" in to:
                 raise ValueError("a name comms refuses")
             return super().tell(module_name, name, key, to, text, split=split,
-                                retry_reserved=retry_reserved)
+                                to_queue_owner=to_queue_owner,
+                                retry_reserved=retry_reserved, why_nobody=why_nobody)
 
     teller = Picky()
     run_tick(usage, comms=teller)
@@ -2193,11 +2438,13 @@ def test_a_retried_name_of_a_notice_told_name_by_name_keeps_the_notice_whole(
     end_row(find("j").request_id, 2)
 
     class Picky(Teller):
-        def tell(self, module_name, name, key, to, text, *, split, retry_reserved):
+        def tell(self, module_name, name, key, to, text, *, split, to_queue_owner,
+                 retry_reserved, why_nobody):
             if "bad name" in to:
                 raise ValueError("a name comms refuses")
             told = super().tell(module_name, name, key, to, text, split=split,
-                                retry_reserved=retry_reserved)
+                                to_queue_owner=to_queue_owner,
+                                retry_reserved=retry_reserved, why_nobody=why_nobody)
             if "lead" in to:
                 return SimpleNamespace(key=key, state="trying", sends=[
                     SimpleNamespace(to=["lead"], state="trying", code="offline", why=None)])
@@ -2236,7 +2483,8 @@ def test_a_send_still_trying_is_read_again_from_the_teller(usage, brief, tmp_pat
             super().__init__()
             self.ended = False
 
-        def tell(self, module_name, name, key, to, text, *, split, retry_reserved):
+        def tell(self, module_name, name, key, to, text, *, split, to_queue_owner,
+                 retry_reserved, why_nobody):
             self.calls.append({"key": key})
             return SimpleNamespace(key=key, state="trying", sends=[
                 SimpleNamespace(to=list(to), state="trying", code="offline", why=None)])
@@ -2625,7 +2873,8 @@ def own_tmux(monkeypatch):
     from moxi_dev.testing import wait_for
 
     if sys.platform == "win32":
-        pytest.skip("slots runs on Linux, macOS and WSL2, not native Windows")
+        pytest.skip("this runs slots on a tmux server; on native Windows slots runs on "
+                    "WezTerm")
     tmux = shutil.which("tmux")
     if tmux is None:
         pytest.skip("tmux is not on PATH")
@@ -3003,12 +3252,13 @@ def test_a_swept_jobs_hand_offs_go_and_its_minted_id_starts_clean(usage, brief, 
     write_rotation(("a1", HARNESS_A, 1))
     work = tmp_path / "work"
     work.mkdir()
-    queue.add(queue.Asked(brief_file=str(brief), cwd=str(work), caller_cwd=str(tmp_path)))
+    queue.add(queue.Asked(brief_file=str(brief), cwd=str(work), notify="lead",
+                          caller_cwd=str(tmp_path)))
     run_tick(usage)
     old = find("job-1")
     path = tick.handoff_path(old, old.last_run)
     _end_job("job-1")
-    run_tick(usage)
+    run_tick(usage, comms=Teller())
     assert find("job-1").state == "done"
     path.write_text("state: blocked: old\n")
     # A job still in the store keeps its folder, its id compared without case.

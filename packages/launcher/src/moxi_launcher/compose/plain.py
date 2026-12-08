@@ -25,13 +25,20 @@ pass on (`passthrough`) and the environment names taken out of the child's
    row's items (Muse's `-c key=value`) are checked as a passed-on override is: a held key
    (`catalog.HELD_KEYS`) or one that sets what a posture row sets (`catalog.POSTURE_KEYS`)
    is refused.
-5. **Environment.** The request stamp and the option rows' stamps (`common.stamps`, with
-   no turns). `Composition.unset_env` holds the file's `env_remove`, which
-   `common.child_env` drops after the scrub.
-6. **Sizes.** `common.check_sizes`, as every composer.
+5. **Compaction.** With the launcher's `compaction.enabled` off, a mode that has a
+   per-run control (`compaction_off` in its table) adds its words after the rows and
+   its names to the environment, and the launch counts as controlled; a `config` item,
+   a passed-on override or the dedicated flag for a key the control sets is refused
+   (`CompactionKey`), since the harness would refuse the run for the clash. A mode with
+   no control launches as before, and `compose()` adds its warning.
+6. **Environment.** The request stamp and the option rows' stamps (`common.stamps`, with
+   no turns), then the control's names. `Composition.unset_env` holds the file's
+   `env_remove`, which `common.child_env` drops after the scrub.
+7. **Sizes.** `common.check_sizes`, as every composer.
 
-    <command> [args] ["<first turn>"] [rows] [extra flags]                   prompt = argv
-    <command> [args] [<prompt_flag> <runs>/<id>.brief.md] [rows] [extra flags]  prompt = file
+    <command> [args] ["<first turn>"] [rows] [control] [extra flags]          prompt = argv
+    <command> [args] [<prompt_flag> <runs>/<id>.brief.md] [rows] [control] [extra flags]
+                                                                             prompt = file
 
 Nothing is owed after the start: no first turn is delivered, no session id is minted or
 learned, and no turns host or comms wrapper runs. A resume or a fork of a plain launch is
@@ -40,7 +47,7 @@ refused (`catalog.PlainHarness`).
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 from .. import catalog
@@ -61,6 +68,8 @@ NOT_CARRIED = {
                     "Codex sessions only",
     "instructions_file": "no standing instructions: the launcher gives them to Claude "
                          "and Codex sessions only",
+    "skills": "no skills kept by name: the launcher switches skills off for Claude and "
+              "Codex sessions only",
 }
 
 
@@ -80,6 +89,13 @@ class NoFirstTurn(catalog.Refused):
     """A first turn for a plain mode that takes none."""
 
     code = "no-first-turn"
+
+
+class CompactionKey(catalog.Refused):
+    """A setting a plain mode's compaction control sets, set again for a launch while
+    automatic compaction is off."""
+
+    code = "compaction-off"
 
 
 class FixedTargetValue(catalog.Refused):
@@ -121,6 +137,48 @@ def refuse_not_carried(harness: str, values: Mapping[str, object]) -> None:
         why = not_carried(harness, name)
         if why is not None and catalog.is_set(values.get(name)):
             raise NotCarried(name, *why)
+
+
+def config_items(flags: Iterable[str], words: Sequence[str]) -> list[str]:
+    """The `key=value` items `words` give to one of the config override `flags`, as the
+    next word or attached with `=`."""
+    flags = set(flags)
+    items: list[str] = []
+    for i, word in enumerate(words):
+        flag, eq, attached = word.partition("=")
+        if word in flags and i + 1 < len(words):
+            items.append(words[i + 1])
+        elif eq and flag in flags:
+            items.append(attached)
+    return items
+
+
+def refuse_compaction_keys(harness: str, cat: catalog.Catalog,
+                           control: catalog.CompactionControl,
+                           items: Iterable[object], extra: Sequence[str]) -> None:
+    """Raise `CompactionKey` when `items` or `extra` sets a key that `control` sets,
+    through the harness's `config` row or the key's dedicated long flag."""
+    row = cat.rows.get(CONFIG)
+    if row is None or row.flag is None:
+        return
+    flags = (row.flag, *row.aliases)
+    owned = {item.partition("=")[0].strip() for item in config_items(flags, control.args)}
+    for item in [*map(str, items), *config_items(flags, extra)]:
+        key = item.partition("=")[0].strip()
+        if key in owned:
+            raise CompactionKey(
+                CONFIG, f"{harness} launches set {key} themselves while "
+                        "compaction.enabled is off",
+                f"leave {key} out, or set compaction.enabled true")
+    dedicated = {f"--{key.replace('_', '-').replace('.', '-')}": key for key in owned}
+    for word in extra:
+        flag = word.partition("=")[0]
+        if flag in dedicated:
+            key = dedicated[flag]
+            raise CompactionKey(
+                CONFIG, f"{harness} launches set {key} themselves while "
+                        "compaction.enabled is off",
+                f"leave {key} out, or set compaction.enabled true")
 
 
 def launch_values(harness: str, values: Mapping[str, object]) -> dict[str, object]:
@@ -178,10 +236,15 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     config = fit.applied.get(CONFIG) or ()
     catalog.refuse_held_keys(harness, config)
     catalog.refuse_posture_keys(harness, config, mode.name)
+    control = None if ctx.compaction_enabled else mode.compaction_off
+    if control is not None:
+        refuse_compaction_keys(harness, cat, control, config, extra)
     flags: list[str] = []
     for row in cat:
         if row.name in fit.applied:
             flags += row.tokens(mode.name, fit.applied[row.name], cwd=cwd)
+    if control is not None:
+        flags += control.args
 
     prompt: str | None = None
     brief_file: PromptFile | None = None
@@ -195,16 +258,32 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     argv = [str(cat.command), *mode.args, *first_words, *flags, *extra]
 
     env = common.stamps(ctx.request_id, turns=False, options=ctx.options(values))
+    if control is not None:
+        env.update(control.env)
     recorded = common.recorded(harness, values, mode.name, fit.not_applied)
     common.check_sizes(argv, values=recorded, brief=ctx.brief, env=env, prompt=prompt,
                        is_windows=ctx.windows)
     return Composition(harness=harness, mode=mode.name, target=target, argv=tuple(argv),
                        env=env, values=recorded, prompt=prompt, brief=ctx.brief,
                        brief_file=brief_file, not_applied=fit.not_applied,
-                       unset_env=cat.env_remove)
+                       unset_env=cat.env_remove, compaction_controlled=control is not None)
 
 
-__all__ = ["BRIEF_SUFFIX", "CONFIG", "NOT_CARRIED", "FixedTargetValue", "NoFirstTurn",
-           "NoMode", "NotCarried",
-           "brief_path", "compose", "launch_values", "mode_of", "not_carried",
-           "refuse_not_carried"]
+__all__ = [
+    "BRIEF_SUFFIX",
+    "CONFIG",
+    "NOT_CARRIED",
+    "CompactionKey",
+    "FixedTargetValue",
+    "NoFirstTurn",
+    "NoMode",
+    "NotCarried",
+    "brief_path",
+    "compose",
+    "config_items",
+    "launch_values",
+    "mode_of",
+    "not_carried",
+    "refuse_compaction_keys",
+    "refuse_not_carried",
+]

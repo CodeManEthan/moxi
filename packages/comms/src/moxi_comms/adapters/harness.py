@@ -80,7 +80,7 @@ def launch_stamp() -> str:
     from datetime import datetime, timezone
 
     started = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
-    return f"{os.getpid()}@{started}"
+    return f"{os.getpid()}@{started}"  # noqa: MX7 -- a process id
 
 
 def plan_head(agent, roster, say, *, record: str) -> None:

@@ -12,8 +12,12 @@ the shipped one.
 
 from __future__ import annotations
 
+import builtins
+import errno
+import io
 import json
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -21,6 +25,13 @@ import pytest
 
 from moxi_cache import table, timer
 from moxi_sessions.api import testing
+
+#: The mark of a test that takes a read, a write or the execute bit away with `os.chmod`,
+#: which on Windows sets only the read-only flag.
+POSIX_MODES = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows: os.chmod sets only the read-only flag there, so a test can't take a "
+           "read, a write or the execute bit away with it")
 
 HOUR = 3600
 
@@ -182,3 +193,62 @@ def write_transcript(session_id: str, age: float | None = 0, *, root: Path,
 
 CodexRollout = testing.CodexRollout
 token_usage = testing.token_usage
+
+
+def deny_reading(monkeypatch, path) -> None:
+    """Make `path` unreadable to this process, as a mode of 0 does on POSIX, by a failure
+    fake that works on every system: opening it, listing it, or asking for read access to
+    it is refused with the error the system gives."""
+    target = os.path.normcase(os.path.abspath(path))
+    real_open, real_scandir, real_access = builtins.open, os.scandir, os.access
+
+    def denied(name) -> bool:
+        if isinstance(name, int):
+            return False
+        return os.path.normcase(os.path.abspath(os.fspath(name))) == target
+
+    def refuse(name):
+        raise PermissionError(errno.EACCES, "Permission denied", os.fspath(name))
+
+    def fake_open(file, *args, **kwargs):
+        if denied(file):
+            refuse(file)
+        return real_open(file, *args, **kwargs)
+
+    def fake_scandir(name="."):
+        if denied(name):
+            refuse(name)
+        return real_scandir(name)
+
+    def fake_access(name, mode, *args, **kwargs):
+        return False if denied(name) else real_access(name, mode, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", fake_open)
+    monkeypatch.setattr(io, "open", fake_open)
+    monkeypatch.setattr(os, "scandir", fake_scandir)
+    monkeypatch.setattr(os, "access", fake_access)
+
+
+#: The spellings of one path a reader must take as the same place: as given everywhere,
+#: and on Windows with forward slashes, with both separators, in the extended-length
+#: form and through the drive's UNC administrative share.
+SPELLINGS = ["as given"] + (["forward", "mixed", "extended", "unc"] if os.name == "nt" else [])
+
+
+def spelled(path, form: str) -> str:
+    """`path` (absolute) in the spelling `form` from SPELLINGS."""
+    plain = str(path)
+    if form == "as given":
+        return plain
+    drive, rest = os.path.splitdrive(plain)
+    parts = rest.strip("\\").split("\\")
+    if form == "forward":
+        return plain.replace("\\", "/")
+    if form == "mixed":
+        return drive + "\\" + "/".join(parts[:-1]) + "\\" + parts[-1]
+    if form == "extended":
+        return "\\\\?\\" + plain
+    unc = f"\\\\localhost\\{drive[0]}$" + rest
+    if not os.path.exists(unc):
+        pytest.skip("this machine does not open its drive's administrative share")
+    return unc

@@ -13,12 +13,13 @@ import subprocess
 import sys
 
 import pytest
+from moxi_dev.testing import time_settings
 
-from moxi import files
+from moxi import files, times
 from moxi_rounds import (api, builds, checking, commissioning, doctor, drift,
                          finishing, joining, listing, log, next_step, open_builds,
-                         opening, pagehandlers, paths, showing, step_workers, trial,
-                         verdicts, write)
+                         opening, pagehandlers, paths, rendering, showing, step_workers,
+                         trial, verdicts, write)
 from moxi_rounds import settings as own
 from moxi_rounds import state as states
 from moxi_rounds.errors import Refused
@@ -33,6 +34,7 @@ REMAKE = shlex.join([sys.executable, "-c", "print('remade')"])
 STORY = "story.txt"
 LINES = ["one", "two", "three", "four", "five", "six"]
 LEDGER = "docs/ledger.tsv"
+NOTES = "NOTES.md"
 STAMP = "web/out/stamp.txt"
 FLOW = """
 [flows.mine]
@@ -52,7 +54,7 @@ def story(first: str = "one", last: str = "six") -> str:
 @pytest.fixture
 def configure(write_config):
     """`configure(merge, land, generated)`: proj-a's settings, a queue project by
-    default, with `drift_merge = merge`, `LEDGER` on its drift_ignore list and
+    default, with `drift_merge = merge`, `LEDGER` and `NOTES` its bookkeeping globs and
     `generated` its generated files' globs."""
 
     def write(merge: str = "on_conflict", *, land: str = "queue",
@@ -61,7 +63,7 @@ def configure(write_config):
                      f"check = {{ command = {json.dumps(FULL)}, "
                      f"scoped = {json.dumps(SCOPED)} }}\n"
                      f"drift_merge = {json.dumps(merge)}\n"
-                     f"drift_ignore = [{json.dumps(LEDGER)}]\n"
+                     f"bookkeeping = {{ paths = {json.dumps([LEDGER, NOTES])} }}\n"
                      f"generated_files = {{ paths = {json.dumps(list(generated))}, "
                      f"commands = [{json.dumps(REMAKE)}] }}\n")
 
@@ -175,7 +177,7 @@ def test_a_clean_trial_meets_gate_5_for_the_build_and_the_review_with_no_merge(
 
     # Gate 3 is met at the unmerged tip by the check that ran there before main moved.
     assert (joined.tip, joined.main) == (tree.rev(), main_head)
-    assert tree.git("rev-list", "--merges", f"{main_head}..{tree.rev()}") == ""
+    assert tree.git("rev-list", "--merges", f"{main_head}..{tree.rev()}", "--") == ""
     assert len([one for one in log.read(log.round_log(round_dir))
                 if one["type"] == checking.RAN]) == 1
     read = read_drift(round_dir, run=False)
@@ -215,7 +217,8 @@ def test_a_conflict_owes_the_merge_and_the_recheck_with_the_fix_text_as_always(
     assert (read.owed, read.trial) == (True, None)
 
 
-def test_a_conflict_only_on_an_ignored_path_reads_as_a_conflict(repo, ready, round_dir):
+def test_a_conflict_only_on_a_bookkeeping_file_reads_as_a_conflict(repo, ready,
+                                                                  round_dir):
     ready(**{LEDGER: "the build's row"})
     repo.commit(STORY, story(last="six, main's"))
     repo.commit(LEDGER, "main's row")
@@ -374,6 +377,7 @@ def test_a_generated_path_with_a_tab_or_non_ascii_name_reads_generated(repo, nam
 
 def test_readers_that_only_read_never_run_the_trial_and_say_not_read_yet(
         repo, ready, round_dir, monkeypatch):
+    time_settings("Asia/Kolkata", "12-hour")
     tree = ready()
     repo.commit(STORY, story(last="six, main's"))
     real = trial.run
@@ -401,7 +405,8 @@ def test_readers_that_only_read_never_run_the_trial_and_say_not_read_yet(
     assert (row["drift"]["owed"], row["drift"]["trial"]["state"]) == (
         False, drift.TRIAL_CLEAN)
     assert row["drift"]["trial"]["at"] == rows()[-1]["at"]
-    assert (f"trial merge clean: left to the lander (read {rows()[-1]['at']})"
+    assert (f"trial merge clean: left to the lander "
+            f"(read {times.moment(rows()[-1]['at'])})"
             in showing.as_text(showing.show(ROUND)))
     seen = finishing.seen_now(view, ROUND, "B1", own.load(), tips={"B1": tree.rev()})
     assert not seen.drift.owed
@@ -414,6 +419,23 @@ def test_readers_that_only_read_never_run_the_trial_and_say_not_read_yet(
     assert len(rows()) == joined + 2
     assert {(one["repo"], one["tip"], one["target"]) for one in rows()} == {
         ("proj-a", tree.rev(), repo.rev("main"))}
+
+
+def test_the_round_note_keeps_the_trial_s_time_utc_where_show_formats_it(
+        repo, ready, round_dir, monkeypatch):
+    time_settings("Asia/Kolkata", "12-hour")
+    ready()
+    repo.commit(STORY, story(last="six, main's"))
+    joining.join(ROUND, "B1", by="coder")
+    monkeypatch.setattr(trial, "run", _no_run)
+    kept = rows()[-1]["at"]
+    assert times.moment(kept) != kept
+
+    note = rendering.note("proj-a", "a-round", log.read(log.round_log(round_dir)))
+    assert f"trial merge clean: left to the lander (read {kept})" in note
+    assert times.moment(kept) not in note
+    assert (f"trial merge clean: left to the lander (read {times.moment(kept)})"
+            in showing.as_text(showing.show(ROUND)))
 
 
 def test_queue_work_never_runs_the_trial_and_reads_the_kept_answer(
@@ -493,8 +515,129 @@ def test_the_doctor_s_git_row_names_the_version_a_trial_needs(configure, monkeyp
     monkeypatch.setattr(doctor, "git_version", lambda: ((2, 39, 5), "git version 2.39.5"))
     row = doctor._git()
     assert row.state == "warn" and "proj-a" in row.detail and "2.40" in row.detail
-    configure("always")
+    configure("always", land="finish")
     assert doctor._git().state == "ok"
     configure()
     monkeypatch.setattr(doctor, "git_version", lambda: ((2, 40, 0), "git version 2.40.0"))
+    assert doctor._git().state == "ok"
+
+
+# -- a meeting of bookkeeping files alone ----------------------------------------------------
+
+def notes_met(repo, ready, *, build: str, main: str):
+    """`NOTES` on main, then changed by B1 as `build` and on main as `main`; nothing else
+    of the build's meets."""
+    repo.commit(NOTES, "# notes\n\nline two")
+    tree = ready(**{NOTES: build})
+    repo.commit(NOTES, main)
+    return tree
+
+
+@pytest.mark.parametrize("merge", ["on_conflict", "always"])
+def test_a_bookkeeping_meeting_alone_is_read_by_the_trial_whatever_drift_merge_says(
+        repo, ready, round_dir, configure, merge):
+    configure(merge)
+    notes_met(repo, ready, build="# notes, the build's\n\nline two",
+              main="# notes\n\nline two, main's")
+
+    read = read_drift(round_dir, run=True)
+
+    assert (read.rule, read.owed, read.meeting) == (drift.APART, False, ())
+    assert read.bookkeeping_meeting == (NOTES,) and NOTES in read.ignored
+    assert read.trial["state"] == drift.TRIAL_CLEAN
+    assert drift_gates(round_dir) == []
+    assert rows() and {one["exit"] for one in rows()} == {0}
+
+
+@pytest.mark.parametrize("merge", ["on_conflict", "always"])
+def test_a_conflicted_bookkeeping_meeting_owes_the_recheck_naming_its_files(
+        repo, ready, round_dir, configure, merge):
+    configure(merge)
+    notes_met(repo, ready, build="# notes, the build's", main="# notes, main's")
+
+    read = read_drift(round_dir, run=True)
+
+    assert (read.rule, read.owed, read.meeting) == (drift.OWED, True, ())
+    assert (read.trial["state"], read.trial["paths"]) == (drift.TRIAL_CONFLICT, [NOTES])
+    assert read.why == ("the target changed 1 bookkeeping file the build changes "
+                        f"({NOTES}); trial merge conflicts on 1 path ({NOTES})")
+    assert f"re-check owed: {read.why}" in drift.line("B1", read.data())
+    assert len(drift_gates(round_dir)) == 2
+
+
+def test_a_bookkeeping_meeting_whose_trial_conflicts_only_on_generated_owes_nothing(
+        repo, ready, round_dir):
+    repo.commit(NOTES, "# notes\n\nline two")
+    ready(**{NOTES: "# notes, the build's\n\nline two", STAMP: "the build's stamp"})
+    repo.commit(NOTES, "# notes\n\nline two, main's")
+    repo.commit(STAMP, "main's stamp")
+
+    read = read_drift(round_dir, run=True)
+
+    assert (read.rule, read.owed, read.bookkeeping_meeting) == (drift.APART, False, (NOTES,))
+    assert (read.trial["state"], read.trial["paths"]) == (drift.TRIAL_GENERATED, [STAMP])
+
+
+def test_a_bookkeeping_meeting_not_read_owes_and_a_reader_without_the_trial_says_not_yet(
+        repo, ready, round_dir, monkeypatch):
+    notes_met(repo, ready, build="# notes, the build's\n\nline two",
+              main="# notes\n\nline two, main's")
+    monkeypatch.setattr(trial, "run", _no_run)
+
+    unread = read_drift(round_dir, run=False)
+
+    assert (unread.rule, unread.owed, unread.trial["state"]) == (
+        drift.OWED, True, drift.TRIAL_NOT_READ_YET)
+    assert unread.why.endswith("; trial not read yet")
+    [row] = showing.data(showing.show(ROUND))["builds"]
+    assert row["drift"]["owed"] and row["drift"]["bookkeeping_meeting"] == [NOTES]
+
+    monkeypatch.undo()
+    monkeypatch.setattr(trial, "git_version", lambda: ((2, 39, 5), "git version 2.39.5"))
+    read = read_drift(round_dir, run=True)
+    assert (read.rule, read.owed, read.trial["state"]) == (
+        drift.OWED, True, drift.TRIAL_NOT_READ)
+    assert rows() == []
+
+
+def test_beside_a_counted_meeting_the_one_trial_decides_as_before(
+        repo, ready, round_dir, configure, monkeypatch):
+    configure("always")
+    notes_met(repo, ready, build="# notes, the build's\n\nline two",
+              main="# notes\n\nline two, main's")
+    repo.commit(STORY, story(last="six, main's"))
+    monkeypatch.setattr(trial, "run", _no_run)
+
+    read = read_drift(round_dir, run=True)
+
+    assert (read.owed, read.meeting, read.trial) == (True, (STORY,), None)
+    configure()
+    monkeypatch.undo()
+    read = read_drift(round_dir, run=True)
+    assert (read.owed, read.trial["state"]) == (False, drift.TRIAL_CLEAN)
+    assert read.why.startswith("the target changed 1 path the build changes; ")
+
+
+def test_a_project_that_lands_by_finish_runs_no_trial_for_a_bookkeeping_meeting(
+        repo, ready, round_dir, configure, monkeypatch):
+    configure("always", land="finish")
+    notes_met(repo, ready, build="# notes, the build's", main="# notes, main's")
+    monkeypatch.setattr(trial, "run", _no_run)
+
+    read = read_drift(round_dir, run=True)
+
+    assert (read.rule, read.owed, read.trial) == (drift.APART, False, None)
+    assert read.bookkeeping_meeting == (NOTES,)
+
+
+def test_the_doctor_s_git_row_names_a_queue_project_with_bookkeeping_files(
+        write_config, monkeypatch):
+    monkeypatch.setattr(doctor, "git_version", lambda: ((2, 39, 5), "git version 2.39.5"))
+    write_config('[projects.proj-a]\nland = "queue"\n'
+                 f"check = {{ command = {json.dumps(FULL)}, "
+                 f"scoped = {json.dumps(SCOPED)} }}\n"
+                 'bookkeeping = { paths = ["NOTES.md"] }\n')
+    row = doctor._git()
+    assert row.state == "warn" and "proj-a" in row.detail
+    write_config('[projects.proj-a]\nbookkeeping = { paths = ["NOTES.md"] }\n')
     assert doctor._git().state == "ok"

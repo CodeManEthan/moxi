@@ -10,6 +10,7 @@ import shlex
 from pathlib import Path
 
 import pytest
+from moxi_dev.testing import time_settings
 
 from moxi_rounds import (answer_block, asking, closing, dropping, freezing, log,
                          next_step, opening, report_block, ruling, showing, steps,
@@ -507,17 +508,30 @@ def test_the_data_holds_each_group_and_each_warning(opened, capsys):
                       "--schema design",
              "then": [f"moxi rounds verdict {ROUND} <your report>"],
              "claim": f"moxi rounds claim {ROUND} --step verify-design --role checker",
-             "questions": [], "waits": [], "pass": "re-check",
+             "questions": [], "waits": [], "causes": [], "pass": "re-check",
              "why": "the design changed since v1, the last version a pass read",
              "version": 2, "since": 1, "instead": [], "files": [first, second]},
             {"step": "commission", "stage": "B1", "state": "waiting", "built": True,
              "by": None, "tier": None, "model": None, "reads": [], "write": None,
              "then": [f"moxi rounds commission {ROUND} B1 --builder NAME"],
              "questions": [],
+             "causes": [{"kind": "internal", "slot": 0}],
              "waits": [{"reason": "the design is not verified: it stands at none",
                         "fix": f"moxi rounds next {ROUND}"}]}],
         "close": {"waits": list(closing.waits(showing.show(ROUND).state))},
-        "warnings": []}
+            "warnings": [], "stalls": []}
+
+
+def test_text_names_each_open_stall(opened):
+    opened()
+    time_settings("Asia/Kolkata", "24-hour")
+    data = next_step.read(ROUND)
+    data["stalls"] = [{"scope": "B1", "step": "check",
+                       "since": "2026-11-30T10:00:00Z",
+                       "delivery": [{"to": "owner-a", "delivery": "error"}]}]
+
+    assert "stalled: B1 step check since 2026-11-30 15:30; owner-a error\n" \
+        in next_step.as_text(data)
 
 
 # -- the model of a tier -----------------------------------------------------------------

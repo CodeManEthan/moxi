@@ -1,12 +1,12 @@
 """The announcement of Moxi's rounds module, which moxi.modules reads.
 
-It offers interfaces 1 and 2, the read API in `moxi_rounds.api` (interface 2 adds
-`queue_work` and `step_launch`), the verb `moxi rounds`, with ui its page in the browser
+It offers interfaces 1 to 4, the read API in `moxi_rounds.api` (interface 2 adds
+`queue_work` and `step_launch`, interface 3 `check_runs`, interface 4 `check_due`), the verb `moxi rounds`, with ui its page in the browser
 UI shell, and with the connector the questions section of the connector's startup tool.
 """
 
-ANNOUNCES = 1
-INTERFACES = frozenset({1, 2})
+ANNOUNCES = 3
+INTERFACES = frozenset({1, 2, 3, 4})
 API = "moxi_rounds.api"
 #: What `moxi rounds` runs, in process, as `main(argv, prog="moxi rounds")`.
 CLI = "moxi_rounds.cli:main"
@@ -21,11 +21,13 @@ OPTIONAL = {
     "turns": "Runs the leftover sweep at a session's start, when sweep.at_start is on, "
              "and the watched-paths guard, when watched_paths_guard.enabled is on.",
     "comms": "The merge queue's lander tells builders, leads and the project's director "
-             "what became of their builds and of main, and a check that waits too long "
-             "in the machine's check line tells its round's lead, under the send-only "
-             "name rounds. Without it, moxi rounds next and moxi rounds queue are the "
-             "only places that news shows, and a long wait is said in the check's own "
-             "output.",
+             "what became of their builds and of main, a finish that puts a build on "
+             "its target sends the Landed line to the project's landed_to names, and a "
+             "check that waits too long in the machine's check line tells its round's "
+             "lead, under the send-only name rounds. Without it, moxi rounds next and "
+             "moxi rounds queue are the only places that news shows, a plain finish "
+             "warns that its Landed line was not sent, and a long wait is said in the "
+             "check's own output.",
     "repo": "A merge rounds rebuilds the generated files of carries the Commit-Check "
             "line moxi repo rules gives for its staged tree, in a repo where repo's "
             "commit-proof piece is registered.",
@@ -64,6 +66,10 @@ SESSION_ENV = {}
 SETTINGS = "settings.toml"
 #: The module's whole loader over a config text.
 CONFIG_CHECK = "moxi_rounds.settings:check_text"
+#: One short pass retries pending lander notices and finds unchanged round obligations.
+TIMERS = {"notices": {"command": "moxi-rounds-notices", "args": [], "every": "15m",
+                       "switch": "notices.timer",
+                       "doc": "retry queue notices and tell the owner about stalled rounds"}}
 #: The module's own doctor checks: git, each project's rounds folder, each log, the
 #: index, CI, finish locks and the sweep's dry run.
 DOCTOR = "moxi_rounds.doctor:rows"
@@ -87,6 +93,9 @@ STORES = {"ci_times": {"root": "cache", "path": "ci-times", "kind": "dir", "priv
           "sweeps": {"root": "state", "path": "sweep.jsonl", "kind": "jsonl",
                      "private": True, "retention": "2M", "rebuildable": False,
                      "lazy": True},
+          "notices": {"root": "state", "path": "notices.jsonl", "kind": "jsonl",
+                      "private": True, "retention": "keep", "rebuildable": False,
+                      "lazy": True},
           "trials": {"root": "cache", "path": "trial.jsonl", "kind": "jsonl",
                      "private": True, "retention": "2M", "rebuildable": True,
                      "lazy": True}}

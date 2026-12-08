@@ -324,8 +324,9 @@ class SchtasksBackend:
                            "anyway, so its processes may still hold their files")
         ran = io.fence.run("/delete", task)
         if not ran.ok and self._listed(task, io.fence) is not False:
+            from . import write_fix
             io.fail(change, ran, "the task is left in place; fix the cause and run "
-                                 f"`moxi install {change.module}` again")
+                                 f"`{write_fix(change.module)}`")
             return
         io.delete(change)
 

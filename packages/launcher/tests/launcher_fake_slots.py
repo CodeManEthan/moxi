@@ -83,7 +83,7 @@ from pathlib import Path
 DIR = "LAUNCHER_FAKE_SLOTS"
 
 REASONS = ("occupied", "held", "missing", "in-use", "no-slot", "no-free-slot", "live-pane",
-           "name-taken", "job-running", "unsupported", "changed")
+           "name-taken", "job-running", "unsupported", "changed", "batch-argv")
 
 
 class SlotsError(Exception):
@@ -476,7 +476,7 @@ def respawn(slot, argv, *, env, cwd, label, meta=None, hold=None,
     pid = plan.get("pane_pid", 4343)
     _place(plan, slot, label, meta, pid)
     verdict = plan.get("exec", "started")
-    return Placed(slot, "%7", "@3", verdict,
+    return Placed(slot, plan.get("respawn_pane_id", "%7"), "@3", verdict,
                   plan.get("exec_line", "exec" if verdict == "started" else "taken"),
                   plan.get("dead_status"))
 

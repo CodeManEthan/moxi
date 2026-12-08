@@ -19,7 +19,6 @@ src/moxi_comms/adapters/terminal.py terminal_fd os.open
 src/moxi_comms/archive.py connect sqlite3.connect
 src/moxi_comms/claimfile.py write os.fdopen
 src/moxi_comms/claimfile.py write os.open
-src/moxi_comms/claimfile.py write os.replace
 src/moxi_comms/codex_threads.py write os.fdopen
 src/moxi_comms/codex_threads.py write os.replace
 src/moxi_comms/mock_record.py MockRecord._save os.fdopen

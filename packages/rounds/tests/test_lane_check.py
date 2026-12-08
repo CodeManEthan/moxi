@@ -9,15 +9,17 @@ from __future__ import annotations
 import json
 import shlex
 import threading
+import time
 import types
 from pathlib import Path
 
 import pytest
 from moxi_dev.testing import PROC_WAIT_S, wait_for
-from test_check import PY, ROUND, build, folded, ran, repo  # noqa: F401 -- fixtures
+from test_check import PY, ROUND, build, folded, ran, ran_at_tip, repo  # noqa: F401 -- fixtures
 from test_lane_send import Lane
 
-from moxi_rounds import board, builds, check_line, checking, serving, showing
+from moxi_rounds import (board, builds, check_line, checking, places, sending, serving,
+                         showing, write)
 from moxi_rounds import settings as own
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, Refused
@@ -41,6 +43,10 @@ sys.exit(int(os.environ.get("CHECK_EXIT", "0")))
 
 UNREACHABLE = [PY, "-c", "import sys; sys.stderr.write('no route to host\\n'); "
                "sys.exit(255)"]
+#: The same, ending only after a check's line poll has passed, as an ssh on a loaded
+#: machine may.
+SLOW_UNREACHABLE = [PY, "-c", "import sys, time; sys.stderr.write('no route to host\\n'); "
+                    "sys.stderr.flush(); time.sleep(1.0); sys.exit(255)"]
 
 
 class Lanes:
@@ -74,7 +80,8 @@ class Lanes:
             f"{check} }}\n{project}\n{lane_table}")
 
     def out(self, event: dict) -> dict:
-        return json.loads(Path(event["output"]).read_text().strip().splitlines()[-1])
+        return json.loads(Path(places.expand_home(event["output"])).read_text()
+                          .strip().splitlines()[-1])
 
 
 @pytest.fixture
@@ -82,8 +89,64 @@ def lanes(write_config, tmp_path, fenced):
     return Lanes(write_config, tmp_path)
 
 
+#: The line a check says once it waits in line here, and the one a lane relays once the
+#: check waits in that lane's line.
+WAITING_HERE = "waiting for the machine's check lock"
+WAITING_THERE = "lane far: waiting for the machine's check lock"
+
+
+def free_when(held, waiting: str, said: list[str] | None = None):
+    """A `say` for `checking.check` that keeps each line in `said` and lets `held`'s
+    lock go once a line starting with `waiting` comes: the lock is freed at the step the
+    row waits for, however long the steps before it take."""
+    said = [] if said is None else said
+
+    def say(line: str) -> None:
+        said.append(line)
+        if line.startswith(waiting) and not held.stdin.closed:
+            held.stdin.close()
+    return say
+
+
+@pytest.fixture(params=[0.0, 3.0], ids=["lane-step-now", "lane-step-slow"])
+def lane_step_s(request, monkeypatch):
+    """How long a send to a lane takes before it starts: a slow step stands in for a
+    lane that is slow to start, as one on Windows is."""
+    if request.param:
+        real = sending.send
+
+        def slow(*args, **kwargs):
+            time.sleep(request.param)
+            return real(*args, **kwargs)
+        monkeypatch.setattr(sending, "send", slow)
+    return request.param
+
+
 def free_later(held, after_s: float = 2.0) -> None:
     threading.Timer(after_s, held.stdin.close).start()
+
+
+def free_once_tried(held, said: list[str], lane: str = "far",
+                    after_s: float = PROC_WAIT_S):
+    """A `say` for `checking.check` that keeps each line in `said` and lets `held`'s
+    lock go once the lane `lane` has been tried (its first `lane <lane>:` line, whatever
+    its words), or after `after_s` at the latest: a lane slow to answer is still tried
+    before the place here frees, and a line in other words fails the row rather than
+    hanging it."""
+    def free() -> None:
+        if not held.stdin.closed:
+            held.stdin.close()
+
+    timer = threading.Timer(after_s, free)
+    timer.daemon = True
+    timer.start()
+
+    def say(line: str) -> None:
+        said.append(line)
+        if line.startswith(f"lane {lane}:"):
+            timer.cancel()
+            free()
+    return say
 
 
 def release_after_line(held, said: list[str], marker: str):
@@ -113,7 +176,8 @@ def test_with_a_place_free_here_the_check_runs_here_and_asks_no_lane(build, lane
 def test_with_this_machine_busy_the_check_goes_to_a_free_lane(build, lanes, holder, repo):
     path, tree, _made = build
     lanes.configure(lane="command = " + json.dumps(
-        shlex.join([*lanes.words, "lane", "{root}", "{tip}"])))
+        shlex.join([*lanes.words, "lane", "{root}", "{tip}", "{workers}"]))
+        + "\nworkers = 2")
     held = holder(checking.lock_file())
     said: list[str] = []
 
@@ -125,9 +189,11 @@ def test_with_this_machine_busy_the_check_goes_to_a_free_lane(build, lanes, hold
     assert (event["lane"], event["lane_host"], event["lane_check_lock"]) == (
         "far", serving.host_name(), 1)
     assert "check_lock" not in event
-    # The record holds the lane's words filled with this machine's root; the far side
-    # ran them with its own tree's.
-    assert event["argv"] == [*lanes.words, "lane", str(repo.root), tree.rev()]
+    assert (event["workers"], event["argv"][-1]) == (2, "2")
+    # The record holds the lane's words filled with this machine's root and the lane's
+    # workers; the far side ran them with its own tree's.
+    assert event["argv"] == [*[places.contract_home(word) for word in lanes.words],
+                             "lane", str(repo.root), tree.rev(), "2"]
     found = lanes.out(event)
     assert found["words"][:2] == ["lane", found["cwd"]]
     assert Path(found["cwd"]).parent == lanes.lane.trees
@@ -147,7 +213,8 @@ def test_a_run_sent_to_a_lane_holds_no_place_here(build, lanes):
     assert check_line.holder(checking.lock_file()) is None
 
 
-def test_a_busy_lane_is_passed_over_and_the_check_waits_here(build, lanes, holder):
+def test_a_busy_lane_is_passed_over_and_the_check_waits_here(build, lanes, holder,
+                                                             lane_step_s):
     path, _tree, _made = build
     lanes.configure()
     held = holder(checking.lock_file())
@@ -163,18 +230,20 @@ def test_a_busy_lane_is_passed_over_and_the_check_waits_here(build, lanes, holde
     assert any(line.startswith("waiting for the machine's check lock") for line in said)
 
 
-def test_a_lane_that_can_t_be_reached_is_passed_over_with_a_line(build, lanes, holder):
+@pytest.mark.parametrize("ssh", [UNREACHABLE, SLOW_UNREACHABLE], ids=["quick", "slow"])
+def test_a_lane_that_can_t_be_reached_is_passed_over_with_a_line(build, lanes, holder,
+                                                                 ssh):
     path, _tree, _made = build
-    lanes.configure(ssh=UNREACHABLE)
+    lanes.configure(ssh=ssh)
     held = holder(checking.lock_file())
     said: list[str] = []
-    say = release_after_line(held, said, "ssh could not reach far-test")
+    say = free_once_tried(held, said)
 
     done = checking.check(ROUND, "B1", by="coder", say=say)
 
     assert done.passed and done.lane is None
     assert any("ssh could not reach far-test" in line and "no route to host" in line
-               for line in said)
+               for line in said), said
 
 
 def test_with_no_wait_and_nothing_free_the_check_is_refused_with_nothing_sent(
@@ -217,26 +286,25 @@ def test_urgent_keeps_the_check_here_and_asks_no_lane(build, lanes, holder):
     path, _tree, _made = build
     lanes.configure()
     held = holder(checking.lock_file())
-    free_later(held)
 
-    done = checking.check(ROUND, "B1", by="coder", urgent=True)
+    done = checking.check(ROUND, "B1", by="coder", urgent=True,
+                          say=free_when(held, WAITING_HERE))
 
     assert done.passed and done.lane is None and ran(path)[0]["check_lock"] == 1
     assert lanes.lane.relayed() == []
 
 
-def test_lane_sends_the_check_there_waiting_in_its_line(build, lanes, holder):
+def test_lane_sends_the_check_there_waiting_in_its_line(build, lanes, holder,
+                                                        lane_step_s):
     path, _tree, _made = build
     lanes.configure()
     far = holder(lanes.lane.lock)
     said: list[str] = []
-    say = release_after_line(far, said, "lane far: waiting for the machine's check lock")
-
-    done = checking.check(ROUND, "B1", by="coder", lane="far", say=say)
+    done = checking.check(ROUND, "B1", by="coder", lane="far",
+                          say=free_when(far, WAITING_THERE, said))
 
     assert done.passed and ran(path)[0]["lane"] == "far"
-    assert any(line.startswith("lane far: waiting for the machine's check lock")
-               for line in said)
+    assert any(line.startswith(WAITING_THERE) for line in said)
 
 
 def test_lane_with_no_wait_is_refused_while_that_lane_is_busy(build, lanes, holder):
@@ -359,6 +427,36 @@ def test_a_lane_lost_after_its_place_records_nothing_and_never_falls_back(
     assert any(line.startswith("waiting for the machine's check lock") for line in said)
 
 
+@pytest.mark.parametrize("wait", [True, False], ids=["waiting", "no-wait"])
+def test_if_due_yields_to_a_check_recorded_while_a_lane_placed_it(
+        build, lanes, holder, monkeypatch, tmp_path, wait):
+    path, tree, made = build
+    lanes.configure()
+    held = holder(checking.lock_file())
+    hand: list[dict] = []
+    real_read = sending.PollSession.read
+
+    def read(poll, until):
+        # Another caller's check records its run at the tip as the lane places this one.
+        answer = real_read(poll, until)
+        if answer is not None and answer[0] == "placed" and not hand:
+            hand.append(ran_at_tip(path, tree.rev(), 5, tmp_path))
+        return answer
+    monkeypatch.setattr(sending.PollSession, "read", read)
+
+    done = checking.check(ROUND, "B1", by="coder", wait=wait, if_due=True)
+    held.stdin.close()
+
+    assert hand and isinstance(done, checking.NotRun)
+    assert done.run["n"] == hand[0]["n"] and done.exit_code == 5
+    assert [one["n"] for one in ran(path)] == [hand[0]["n"]]
+    assert not list(made.scratch.glob("check-*.log"))
+    assert check_line.tickets(checking.lock_file()) == []
+    assert wait_for(lambda: check_line.holder(lanes.lane.lock) is None,
+                    timeout=PROC_WAIT_S)
+    assert lanes.lane.tree_dirs() == []
+
+
 def test_lane_naming_a_lane_the_project_does_not_send_to_is_refused(build, lanes):
     path, _tree, _made = build
     lanes.configure(named=False)
@@ -413,7 +511,8 @@ def test_a_queue_project_s_scoped_check_goes_with_its_base_filled(build, lanes, 
 
     event = ran(path)[0]
     assert done.passed and event["lane"] == "far"
-    assert event["argv"] == [*lanes.words, "scoped", repo.rev("main")]
+    assert event["argv"] == [*[places.contract_home(word) for word in lanes.words],
+                             "scoped", repo.rev("main")]
     assert lanes.out(event)["words"] == ["scoped", repo.rev("main")]
 
 
@@ -442,6 +541,63 @@ def test_a_scoped_check_that_goes_to_a_lane_carries_its_pick(
     [event] = ran(path)
     assert done.passed and event["lane"] == "far"
     assert (event["pick"], event["pick_folder"]) == (["a"], "{name}")
+
+
+def far_admits_by_package(lanes: Lanes, held) -> None:
+    """The far side's settings, two places that admit by package, with proj-a's repo
+    figure 64 MiB and the package `a`'s far past any memory; its place 1 held by
+    `held`."""
+    from moxi import proc
+
+    config = Path(checking.paths.LAYOUT.config_file(lanes.lane.env))
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("[check_lock]\nat_once = 2\nneed_mib = 64\nby_package = true\n"
+                      "peak_min_runs = 1\n", encoding="utf-8")
+    lock = lanes.lane.lock
+    check_line.peaks_file(lock, check_line.system_measure()).write_text(json.dumps({"proj-a": {"check": [64]}}),
+                                           encoding="utf-8")
+    check_line.package_peaks_file(lock, check_line.system_measure()).write_text(
+        json.dumps({"proj-a": {"check": {"a": [1_000_000_000]}}}), encoding="utf-8")
+    check_line.write_holder(lock, {
+        "pid": held.pid, "created": proc.identity(held.pid).started, write.ROUND: "p/held",
+        "stage": "B1", "step": "check", "repo": "p", "check_lock": 1, "memory_mib": 64})
+
+
+def test_a_far_side_that_reads_no_pick_in_the_request_admits_by_its_repo_figure(
+        build, lanes, holder, monkeypatch):
+    from moxi_rounds import sending
+
+    path, _tree, _made = build
+    pick = shlex.join([PY, "-c", "print('{\"packages\": [\"a\"]}')"])
+    lanes.configure(project='land = "queue"', scoped=True,
+                    check=f", memory_mib = 64, pick = {{ command = {json.dumps(pick)} }}")
+    held = holder(lanes.lane.lock)
+    far_admits_by_package(lanes, held)
+
+    # Sent with its pick, the far side admits by the pick's estimate, and is busy.
+    with pytest.raises(Refused) as refused:
+        checking.check(ROUND, "B1", by="coder", lane="far", wait=False)
+    assert "its pick's estimate 976562.5G" in str(refused.value)
+    assert ran(path) == []
+
+    # A near side of older Moxi sends no pick: the far side's repo figure admits it.
+    original = sending.request_of
+    sent: list[dict] = []
+
+    def older(**given):
+        request = {key: value for key, value in original(**given).items()
+                   if key not in ("pick", "pick_folder", "workers")}
+        sent.append(request)
+        return request
+
+    monkeypatch.setattr(sending, "request_of", older)
+    done = checking.check(ROUND, "B1", by="coder", lane="far", wait=False)
+    held.stdin.close()
+
+    assert "pick" not in sent[0]
+    [event] = ran(path)
+    assert done.passed and event["lane"] == "far" and event["lane_check_lock"] == 2
+    assert event["pick"] == ["a"]
 
 
 # -- the lane's words --------------------------------------------------------------------

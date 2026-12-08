@@ -301,7 +301,23 @@ def _cap(limit: int) -> int:
     return max(0, min(int(limit), MAX_ROWS))
 
 
-__all__ = ["MAX_ROWS", "SCRATCH", "FORK", "CHILD", "Row", "Listed", "row", "every_row",
-           "write_start", "write_identity",
-           "write_late_identity", "write_read", "relabel", "remove_unseen",
-           "agent_sessions", "project_sessions"]
+__all__ = [
+    # keep-sorted start
+    "CHILD",
+    "FORK",
+    "Listed",
+    "MAX_ROWS",
+    "Row",
+    "SCRATCH",
+    "agent_sessions",
+    "every_row",
+    "project_sessions",
+    "relabel",
+    "remove_unseen",
+    "row",
+    "write_identity",
+    "write_late_identity",
+    "write_read",
+    "write_start",
+    # keep-sorted end
+]

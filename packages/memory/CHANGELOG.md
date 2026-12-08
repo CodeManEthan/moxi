@@ -1,7 +1,9 @@
 # Changelog
 
-## 0.1.1 (unreleased)
+## Unreleased
 
+- The `__all__` of `links` and `table` is kept one per line in sorted order, between
+  `keep-sorted` marks; `tests/test_keep_sorted.py` checks it. Nothing it does changes.
 - `moxi memory export` writes one project's past sessions to a folder you keep as a clone
   of a private repo (config `export.dirs`): the sessions whose working folder was inside
   the project's root, never picked by label, one JSON-lines file per session and an

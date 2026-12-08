@@ -99,7 +99,8 @@ def test_unset_keeps_only_the_reading_processs_account(accounts):
 
 def test_account_dirs_expand_tilde_from_the_handed_env(accounts):
     write_config(accounts["config"], '[claude]\naccount_dirs = ["~/.claude-other"]\n')
-    env = {"HOME": str(accounts["home"]), "CLAUDE_CONFIG_DIR": "~/.claude-third"}
+    env = {"HOME": str(accounts["home"]), "USERPROFILE": str(accounts["home"]),
+           "CLAUDE_CONFIG_DIR": "~/.claude-third"}
     assert roots(CLAUDE, env) == (
         HarnessRoot(accounts["third"] / "projects", LIVE),
         HarnessRoot(accounts["other"] / "projects", LIVE),

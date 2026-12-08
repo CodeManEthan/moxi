@@ -20,13 +20,13 @@ import textwrap
 import time
 
 import pytest
-from conftest import wait_until
+from conftest import LAUNCHES, UNIX_SOCKETS, wait_until
 
 import bind_kit
 from moxi import exit as moxi_exit
 from moxi_comms import claimfile, paths, reserved, secrets
 from moxi_comms.adapters import session, word
-from moxi_dev.testing import PROC_WAIT_S
+from moxi_dev.testing import PROC_WAIT_S, console_script, toml_string
 
 NAME = "launched"
 #: The id the launch names to `claude`, and its session dir's name.
@@ -53,6 +53,7 @@ def fake_claude(tmp_path):
     return script, out, tmp_path / "release"
 
 
+@LAUNCHES
 def test_the_launch_forks_a_bound_adapter_before_claude_and_it_ends_with_claude(
         rig, fake_claude, turns_plugins):
     from conftest import ADDITIONS_COMMS_ONLY_PATCH, files_under
@@ -98,6 +99,7 @@ def test_the_launch_forks_a_bound_adapter_before_claude_and_it_ends_with_claude(
     assert "claude pid" in log.read_text()
 
 
+@LAUNCHES
 def test_a_word_that_never_comes_ends_the_launch_and_starts_no_claude(tmp_path):
     """An adapter that never gives its word holds the launch up by `ready_wait`, then
     the wrapper ends it with `TEMPFAIL` and never execs `claude`. It says once that it
@@ -119,6 +121,7 @@ def test_a_word_that_never_comes_ends_the_launch_and_starts_no_claude(tmp_path):
     assert session.READY_WAIT == 15.0
 
 
+@LAUNCHES
 def test_the_wrapper_reads_the_adapters_word_in_a_bounded_time():
     """A refusal comes with its reason, an adapter that ended without a word reads as
     failed, and only the first word is said. A word the wrapper's end can't take any
@@ -146,6 +149,7 @@ def test_the_wrapper_reads_the_adapters_word_in_a_bounded_time():
     assert word.teller(w)(word.BOUND) is False
 
 
+@LAUNCHES
 def test_the_waiting_notice_comes_once_and_only_when_the_word_is_late():
     notices = []
     r, w = os.pipe()
@@ -170,6 +174,7 @@ def run_wrapper(script, name, sid, *extra):
                           capture_output=True, text=True, timeout=60)
 
 
+@LAUNCHES
 def test_a_reserved_name_is_refused_before_claude_starts(rig, fake_claude):
     script, out, release = fake_claude
     release.touch()                     # a claude that did start would end at once
@@ -184,6 +189,7 @@ def test_a_reserved_name_is_refused_before_claude_starts(rig, fake_claude):
                       timeout=PROC_WAIT_S)
 
 
+@LAUNCHES
 def test_a_held_name_is_refused_before_claude_starts(rig, fake_claude):
     script, out, release = fake_claude
     release.touch()
@@ -198,6 +204,7 @@ def test_a_held_name_is_refused_before_claude_starts(rig, fake_claude):
     assert binding(rig, "heldname") is holder, "the holder keeps its name"
 
 
+@LAUNCHES
 def test_a_launch_with_no_daemon_is_tempfail_before_claude_starts(rig, fake_claude):
     """A launch that finds no daemon is "try again" and starts nothing: no `claude`
     without comms."""
@@ -361,6 +368,7 @@ def test_an_uppercase_own_id_is_named_and_stated_in_lowercase(capsys):
     assert (code, sid, argv) == (0, SID, ["--continue"]), "the session dir, in lowercase"
 
 
+@UNIX_SOCKETS
 def test_a_second_launch_of_a_running_session_id_is_refused(capsys):
     """Two launches of one id would share one session dir and one claim socket. A
     claim socket that answers refuses the second; a stale socket file does not."""
@@ -435,9 +443,7 @@ def fake_additions(monkeypatch, *, argv=(), env=None, notes=(), raises=None) -> 
 @pytest.fixture
 def launched(monkeypatch, tmp_path):
     """Run the wrapper to its exec and keep what it would exec: (main, the captures)."""
-    binary = tmp_path / "claude"
-    binary.write_text("#!/bin/sh\n")
-    binary.chmod(0o755)
+    binary = console_script(tmp_path, "claude")
     seen = {}
 
     def launch(s, found, cmd, env, *, prog="moxi-comms-claude", **_):
@@ -534,11 +540,11 @@ def test_turns_endpoint_command_reaches_the_env_claude_starts_with(launched):
     from pathlib import Path
     config = Path(os.environ["MOXI_TURNS_CONFIG_HOME"]) / "turns"
     config.mkdir(parents=True, exist_ok=True)
-    (config / "config.toml").write_text(
-        '[claude]\nendpoint = "/opt/elsewhere/moxi-turns-endpoint"\n')
+    endpoint = os.path.abspath("/opt/elsewhere/moxi-turns-endpoint")
+    (config / "config.toml").write_text(f'[claude]\nendpoint = {toml_string(endpoint)}\n')
     code, seen = launched()
     assert code == 0
-    assert seen["env"]["MOXI_TURNS_ENDPOINT"] == "/opt/elsewhere/moxi-turns-endpoint"
+    assert seen["env"]["MOXI_TURNS_ENDPOINT"] == endpoint
 
 
 @pytest.mark.parametrize("error", ["turns", "value"])
@@ -660,6 +666,7 @@ def test_a_look_releases_held_mail_on_a_passing_read_and_is_no_turn(rig, monkeyp
 
 # ------------------------------------------------------------- nobody waits for the word
 
+@LAUNCHES
 def test_an_adapter_whose_bound_cant_be_delivered_lets_the_name_go(rig):
     """The wrapper gave up waiting and ended: `BOUND` reaches nobody, so the adapter
     unbinds, removes its claim file and ends with `TEMPFAIL`."""
@@ -692,6 +699,7 @@ def test_an_adapter_whose_bound_cant_be_delivered_lets_the_name_go(rig):
     assert claimfile.read(shim.claims.key) is None
 
 
+@LAUNCHES
 def test_an_adapter_whose_wrapper_is_gone_before_it_starts_never_binds(rig, monkeypatch):
     from moxi_comms.adapters import claude_adapter
 

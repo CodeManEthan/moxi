@@ -6,17 +6,17 @@ which skips a test of the slot target on native Windows unless the test is also 
 from __future__ import annotations
 
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 from moxi import config
 
-from moxi_launcher import names, settings, startup
+from moxi_launcher import names, settings, startup, store
 from moxi_launcher.compose import common
 
 #: Why a test marked `slot_target` is skipped on native Windows.
-SLOT_TARGET_SKIP = ("the slot target needs slots, which runs on Linux, macOS and WSL2, "
-                    "not native Windows")
+SLOT_TARGET_SKIP = ("the slot target tests drive slots as it runs on tmux; on native "
+                    "Windows slots runs on WezTerm, which they don't cover")
 
 
 def pytest_configure(config):
@@ -60,8 +60,35 @@ def pytest_collection_modifyitems(items):
             item.add_marker(skip)
 
 
+@pytest.fixture
+def ticking_store_clock(monkeypatch):
+    """`store.now` that never gives one time twice. On Windows the wall clock moves in
+    steps of about 15 ms, so writes a test makes at once can share a time, and a read of
+    what came after a moment (the nudges since a press) misses one made in its step."""
+    real = store.now
+    last: list[str] = []
+
+    def now() -> str:
+        at = real()
+        if last and at <= last[0]:
+            at = store.stamp(datetime.fromisoformat(last[0]) + timedelta(microseconds=1))
+        last[:] = [at]
+        return at
+
+    monkeypatch.setattr(store, "now", now)
+
+
 #: The local time every launch a test makes in its own process is named at.
 NAMED_AT = datetime(2026, 11, 8, 12, 45)
+
+
+@pytest.fixture(autouse=True)
+def no_reaper(monkeypatch):
+    """Each queue tick ends the Moxi scopes whose waiter is gone (`moxi.proc.reap`): a
+    test's tick never ends this machine's own. A test of the reaper puts its own in."""
+    from moxi import proc
+
+    monkeypatch.setattr(proc, "reap", lambda: [])
 
 
 @pytest.fixture(autouse=True)

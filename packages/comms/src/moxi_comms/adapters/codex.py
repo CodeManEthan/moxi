@@ -102,7 +102,6 @@ sees the same thing on both harnesses, directive standing for the roster's decla
 
 from __future__ import annotations
 
-import json
 import logging
 import threading
 import time
@@ -152,7 +151,7 @@ RELOAD_JOIN = 2.0
 
 
 def layer_one_text(roster_info, comms: str = BARE_COMMS, *, directors=(),
-                   form: str | None = None) -> str:
+                   form: str | None = None, path_class: str | None = None) -> str:
     """Layer one for a Codex thread: the context block, then the line naming the
     `comms` to use, then the labeled roster snapshot (or the offline line). A tools
     `form` (`context.layer_one_form` of the launch's environment) puts the tools block
@@ -169,10 +168,12 @@ def layer_one_text(roster_info, comms: str = BARE_COMMS, *, directors=(),
         roster = f"{LABEL}\n{render_agents(roster_info)}"
     else:
         roster = OFFLINE
-    return layer_one(roster, directors=directors, comms=comms, form=form)
+    return layer_one(roster, directors=directors, comms=comms, form=form,
+                     path_class=path_class)
 
 
-def layer_one_hash(comms: str = BARE_COMMS, *, directors=(), form: str | None = None) -> str:
+def layer_one_hash(comms: str = BARE_COMMS, *, directors=(), form: str | None = None,
+                   path_class: str | None = None) -> str:
     """What the thread file records of the layer one a thread was given: a hash of its
     fixed part in the form it was given, the context block (with the director sentence
     when the agent declares a director) and the comms path line, or the tools form's
@@ -182,7 +183,8 @@ def layer_one_hash(comms: str = BARE_COMMS, *, directors=(), form: str | None = 
 
     from ..context import layer_one_fixed
 
-    text = layer_one_fixed(directors=directors, comms=comms, form=form)
+    text = layer_one_fixed(directors=directors, comms=comms, form=form,
+                           path_class=path_class)
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
@@ -288,6 +290,7 @@ class CodexAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
                  harness_pid: int | None = None, claim_socket=None, alive=None,
                  on_bound=None, autoreconnect: bool = True, backoff=None,
                  status_sink=None, clock=time.time, comms_path: str | None = None,
+                 comms_path_class: str | None = None,
                  layer_one: bool = True, exit_hook=None, wait_retry: float = WAIT_RETRY,
                  find_step: float = FIND_STEP, wait_when_held: bool = True,
                  resume: str | None = None, brief: str | None = None,
@@ -316,6 +319,7 @@ class CodexAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
         self.wait_retry = wait_retry
         self.find_step = find_step
         self.comms_path = comms_path or BARE_COMMS
+        self.comms_path_class = comms_path_class
         #: Whether the thread was given layer one (the wrapper's instructions file), so
         #: the thread record carries its hash.
         self.layer_one = layer_one
@@ -463,7 +467,8 @@ class CodexAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
             # adapter's process carries; `serve` read its form before the token left it.
             born_with["layer_one"] = layer_one_hash(self.comms_path,
                                                     directors=self._directors(),
-                                                    form=self.layer_form)
+                                                    form=self.layer_form,
+                                                    path_class=self.comms_path_class)
         self._born_with = born_with
         if thread_id:
             codex_threads.write(self.agent.qualified, thread_id,
@@ -542,33 +547,6 @@ class CodexAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
     def _headless_look(self) -> bool:
         identity = self._headless_identity()
         return bool(identity) and bool(self.notify_activity(identity, "look"))
-
-    def _record_turn_result(self, outcome: str, error: str | None = None, *,
-                            phase: str, brief_completed: bool) -> None:
-        """Write the launcher's turn record, keeping its first error, when this adapter
-        belongs to one."""
-        from moxi import files, modules
-
-        found = modules.load("launcher", interface=4)
-        if found.state != "present" or found.api is None:
-            return
-        path = found.api.turn_result_path()
-        if path is None:
-            return
-        try:
-            previous = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            previous = None
-        if isinstance(previous, dict) and previous.get("outcome") in (
-                "aborted", "error", "refusal"):
-            return
-        record = {"outcome": outcome, "error": error, "turn": phase,
-                  "brief_completed": brief_completed}
-        try:
-            files.atomic_write(path, json.dumps(record, sort_keys=True) + "\n", mode=0o600)
-        except OSError as exc:
-            self.log.warning("the turn result for %s could not be written: %s",
-                             self.agent.qualified, exc)
 
     def _headless_daemon(self):
         return self._daemon

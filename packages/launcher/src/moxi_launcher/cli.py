@@ -2,10 +2,12 @@
 launched.
 
     moxi launcher run [--seat NAME | --project-preset NAME] [--leave-out ROW ...]
-                      [--child NAME ...] [--declaration ID] [catalog flags] [-- extra]
+                      [--child NAME ...] [--round R --step S [--stage B<n>]]
+                      [--declaration ID] [catalog flags] [-- extra]
     moxi launcher run --machine NAME [--request-id ID] [the launch's words]
     moxi launcher preview [--seat NAME | --project-preset NAME] [--leave-out ROW ...]
-                          [--child NAME ...] [catalog flags] [--json]
+                          [--child NAME ...] [--round R --step S [--stage B<n>]]
+                          [catalog flags] [--json]
     moxi launcher declare NAME --owner OWNER --kind lead|one-off [--approved POINTER]
                           [--json]
     moxi launcher log [--table runs|exits|holds|declarations|queue] [--limit N] [--before TIME]
@@ -51,9 +53,10 @@ launched.
                       [--harness H[,H...]|any]
                       [--model M] [--effort E] [--cwd DIR] [--add-dir DIR ...] [--target T]
                       [--work W] [--after ID ...] [--one-per repo|folder] [--chain C]
-                      [--notify NAME] [--preset P] [--max-budget-usd N] [--keep-open]
-                      [--wall-clock-s N] [--again JOB] [--declaration ID] [--no-reuse]
-                      [--json]
+                      [--notify NAME] [--notify-on failed] [--preset P]
+                      [--max-budget-usd N] [--keep-open]
+                      [--wall-clock-s N] [--round R --step S [--stage B<n>]]
+                      [--again JOB] [--declaration ID] [--no-reuse] [--urgent] [--json]
     moxi launcher queue tick [--json]
     moxi launcher queue list [--json]
     moxi launcher queue first JOB [JOB...] [--clear] [--json]
@@ -63,7 +66,10 @@ launched.
     moxi launcher queue remove JOB [--end] [--json]
 
 `run` launches; `preview` prints the argv and environment a launch would use and starts
-nothing. `declare` is the step an agent runs before it launches another agent: it tests
+nothing. With `--round R --step S [--stage B<n>]` either is for a round's step: rounds
+gives its folder (the build's worktree, or the round's folder for a round's own step)
+and its tier's model for the harness, under a typed `--model`; a typed place is refused
+(`moxi_launcher.round_step`). `declare` is the step an agent runs before it launches another agent: it tests
 the name the launch takes, checks who owns the work, records the answers and prints the
 mark `run --declaration ID` carries; under `declare.new_name = "approval"` a name no
 launch has used needs `--approved`, a pointer to where it was agreed. `log` lists
@@ -116,8 +122,11 @@ and keep-warm state, and whether it needs a look.
 
 `queue add` queues an agent launch, or with `--command -- ARGV` a command run as given
 without a shell, to wait its turn. The brief or argv and settings are kept beside it.
-`queue first` puts the jobs named ahead of the others that wait, in that order, and
-`--clear` puts them back in added order. `queue show` shows one job, `queue hold` and
+`--urgent` marks the job urgent: it is taken ahead of every job in its group that is not.
+`--notify-on failed` tells the job's notify name of its failure or cut-off only: while comms
+names a queue owner, a done end is told to the owner alone.
+`queue first` puts the jobs named ahead of the others that wait, in that order, among the
+urgent jobs or among the rest, and `--clear` puts them back in added order. `queue show` shows one job, `queue hold` and
 `release` hold a waiting job by hand and let it go, and `queue remove` takes a job out
 (`--end` ends a running job's run first).
 
@@ -154,7 +163,9 @@ from moxi.config import ConfigError
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
+    # keep-sorted start
     from . import store
+    # keep-sorted end
 
 #: The tables `log --table` lists besides the launches.
 TABLES = ("runs", "exits", "holds", "declarations", "queue")
@@ -250,13 +261,34 @@ def _request(args: argparse.Namespace):
     parsed = catalog.parse(args.rest, harness)
     if parsed.warning:
         _warn(parsed.warning)
+    typed = dict(parsed.values)
+    mark = _round_step(args, typed, harness)
     return api.LaunchRequest(seat=args.seat, project_preset=args.project_preset,
-                             typed=dict(parsed.values), extra=tuple(parsed.extra),
+                             typed=typed, extra=tuple(parsed.extra),
                              tail=parsed.tail,
                              off_posture=args.off_posture, left_out=left_out,
                              children=tuple(getattr(args, "child", None) or ()),
                              cwd=os.getcwd(),
-                             declaration=getattr(args, "declaration", None))
+                             declaration=getattr(args, "declaration", None),
+                             round_step=mark)
+
+
+def _round_step(args: argparse.Namespace, typed: dict, harness: str) -> dict | None:
+    """For `--round`, `--step` and `--stage`: lay the step's folder and its tier's model
+    for `harness` under `typed` (a typed `--model` wins; a typed place is refused) and
+    return the step's mark; None when no round step was asked for."""
+    if not (args.round or args.step or args.stage):
+        return None
+    from . import catalog, round_step
+
+    found = round_step.facts(args.round, args.step, args.stage)
+    placed = round_step.place_typed(typed)
+    if placed is not None:
+        raise round_step.refuse_place(placed)
+    typed["cwd"] = found.cwd
+    if not catalog.is_set(typed.get("model")):
+        typed["model"] = round_step.tier_model(found, harness)
+    return found.mark()
 
 
 def _run(args: argparse.Namespace, prog: str) -> int:
@@ -303,7 +335,8 @@ def preview_json(composition) -> dict:
             "env": dict(composition.env), "removes": list(composition.unset_env),
             "first_turn": composition.first,
             "not_applied": list(composition.not_applied),
-            "warnings": list(composition.warnings), "values": dict(composition.values)}
+            "warnings": list(composition.warnings), "values": dict(composition.values),
+            "skills_hash": composition.skills_hash}
 
 
 def _preview(args: argparse.Namespace, prog: str) -> int:
@@ -332,6 +365,8 @@ def _preview(args: argparse.Namespace, prog: str) -> int:
     trust = composition.values.get("trust")
     if isinstance(trust, dict) and trust.get("line"):
         print(f"folder trust: {trust['line']}")
+    if composition.skills_hash is not None:
+        print(f"skills kept: {composition.skills_hash}")
     if composition.first:
         print("first turn, sent once the session is ready:")
         for line in composition.first.splitlines():
@@ -1190,12 +1225,13 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
             add_dir=tuple(args.add_dir or ()), target=args.target, work=args.work,
             after=tuple(args.after or ()), pre_merge=tuple(args.pre_merge or ()),
             one_per=args.one_per, chain=args.chain, notify=args.notify,
-            preset=args.preset, run_limit_s=args.run_limit_s,
+            notify_on=args.notify_on, preset=args.preset, run_limit_s=args.run_limit_s,
             run_limit_calls=args.run_limit_calls, max_budget_usd=args.max_budget_usd,
             keep_open=True if args.keep_open else None,
             wall_clock_s=args.wall_clock_s, again=args.again,
             declaration=args.declaration, command=args.command, argv=command_argv,
-            reuse=False if args.no_reuse else None, caller_cwd=os.getcwd())
+            reuse=False if args.no_reuse else None, caller_cwd=os.getcwd(),
+            urgent=args.urgent, round=args.round, step=args.step, stage=args.stage)
         return _said(queue.add(asked), args)
     if args.action == "tick":
         from . import tick
@@ -1339,35 +1375,37 @@ def _run_on(name: str, request_id: str | None, words: Sequence[str], prog: str) 
 
 
 VERBS: dict[str, Callable[[argparse.Namespace, str], int]] = {
-    "run": _run,
-    "preview": _preview,
-    "declare": _declare,
-    "log": _log,
-    "presets": _presets,
+    # keep-sorted start
     "catalog": _catalog,
-    "handoff": _handoff,
-    "handoffs": _handoffs,
-    "deliver": _deliver,
-    "fire": _fire,
     "child": _child,
+    "clear-expired": _clear_expired,
+    "declare": _declare,
+    "deliver": _deliver,
     "end-child": _end_child,
-    "wait": _wait,
-    "relaunch": _relaunch,
     "exit-session": _exit_session,
     "exits": _exits,
-    "sessions": _sessions,
-    "resume": _resume,
+    "fire": _fire,
     "fork": _fork,
-    "park": _park,
-    "restore": _restore,
-    "unpark": _unpark,
-    "clear-expired": _clear_expired,
+    "handoff": _handoff,
+    "handoffs": _handoffs,
     "keep-warm": _keep_warm,
-    "watch": _watch,
-    "show": _state,
+    "log": _log,
+    "park": _park,
+    "presets": _presets,
+    "preview": _preview,
     "queue": _queue,
-    "signins": _signins,
+    "relaunch": _relaunch,
+    "restore": _restore,
+    "resume": _resume,
+    "run": _run,
     "serve": _serve,
+    "sessions": _sessions,
+    "show": _state,
+    "signins": _signins,
+    "unpark": _unpark,
+    "wait": _wait,
+    "watch": _watch,
+    # keep-sorted end
 }
 
 
@@ -1390,6 +1428,17 @@ def _launch_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--child", action="append", metavar="NAME",
                         help="turn the child preset NAME on for this launch, with its "
                              "saved settings; give it once per child")
+    _round_flags(parser)
+
+
+def _round_flags(parser: argparse.ArgumentParser) -> None:
+    """`--round`, `--step` and `--stage`, which `run`, `preview` and `queue add` share."""
+    parser.add_argument("--round", metavar="PROJECT/SLUG",
+                        help="launch for a step of this round: it runs in the step's "
+                             "worktree or the round's folder, on its tier's model")
+    parser.add_argument("--step", metavar="STEP", help="the round's step, with --round")
+    parser.add_argument("--stage", metavar="B<n>",
+                        help="the stage of a stage's step, with --round and --step")
 
 
 LAUNCH_EPILOG = ("Any flag of the launcher's or the harness's catalog may follow; "
@@ -1397,7 +1446,7 @@ LAUNCH_EPILOG = ("Any flag of the launcher's or the harness's catalog may follow
                  "passed on to the harness, after one warning.")
 #: `run --help`'s own line: where a slot launch goes.
 RUN_EPILOG = (f"{LAUNCH_EPILOG} --target slot --slot N runs the session in slot N, making "
-              "its tmux session again when it is missing; a slot held by another holder, a "
+              "its session again when it is missing; a slot held by another holder, a "
               "park's reservation among them, is refused. Without --slot it takes the "
               "lowest slot with no session running and no hold, else a new one.")
 
@@ -1837,6 +1886,9 @@ def _queue_parsers(verbs) -> None:
                      "default the job's id")
     add.add_argument("--notify", metavar="NAME", help="the comms name told of its end and "
                      "a cut-off; default queue.notify_default")
+    add.add_argument("--notify-on", metavar="failed", choices=("failed",),
+                     help="tell the --notify name of a failure or a cut-off only; a done "
+                          "end goes to the queue owner alone, while one is set")
     add.add_argument("--preset", metavar="P", help="seat.NAME or project.NAME; default the "
                      "rotation entry's")
     add.add_argument("--run-limit-s", metavar="N", type=int,
@@ -1853,6 +1905,7 @@ def _queue_parsers(verbs) -> None:
     add.add_argument("--wall-clock-s", metavar="N", type=int,
                      help="seconds each run may last, 60 to 86400, before its waiter ends "
                           "it; default its rotation entry's wall_clock_s")
+    _round_flags(add)
     add.add_argument("--again", metavar="JOB", help="copy an ended job's brief and "
                      "settings, then lay the flags given over them")
     add.add_argument("--declaration", metavar="ID",
@@ -1860,6 +1913,9 @@ def _queue_parsers(verbs) -> None:
     add.add_argument("--no-reuse", action="store_true",
                      help="launch every run fresh: never fork a fork base, hold for one or "
                           "count toward building one")
+    add.add_argument("--urgent", action="store_true",
+                     help="mark the job urgent: it is taken ahead of every waiting job "
+                          "that is not urgent; an --again copy of it is urgent too")
     add.add_argument("--json", action="store_true", help="print one JSON object")
     add.add_argument("argv", nargs=argparse.REMAINDER, metavar="ARGV",
                      help="the command and its arguments after --")

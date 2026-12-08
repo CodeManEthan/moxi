@@ -52,7 +52,8 @@ the session's starting folder.
 (`MOXI_TURNS_TOOLS`) with a JSON object, `{"list": [entries], "dir": "<starting
 folder>"}` (`stamp`), and refuses every call the list does not admit with
 `not in this session's tool list: <tool>`. A refused shell call also names the shell
-forms the list admits. A stamp that does not read refuses every call. It fails closed:
+forms the list admits (`admitted_forms`, which a Claude Code fork's start note shares). A
+stamp that does not read refuses every call. It fails closed:
 `on_error = "deny"`, and a stamped session whose table lacks the guard refuses every
 call by its stand-in (`guards.run.GuardRunner`, and the Claude runner's own copy).
 
@@ -368,8 +369,10 @@ def shell_admits(tool_input: Mapping[str, object], entries: Iterable[str]) -> bo
     return all(_command_admitted(argv, entries) for argv in commands)
 
 
-def _shell_refusal(tool: str, entries: Iterable[str]) -> str:
-    """A shell refusal that names its plain-pipeline rule and admitted forms."""
+def admitted_forms(entries: Iterable[str]) -> str:
+    """The shell forms the list `entries` admits, in list order and joined by `; `:
+    `read` and `search` with the commands they admit, a command entry as its bare words;
+    `none` when no entry admits a shell call (`edit` admits none)."""
     forms = []
     for entry in entries:
         kind = entry_kind(entry)
@@ -378,12 +381,17 @@ def _shell_refusal(tool: str, entries: Iterable[str]) -> str:
         elif kind == "search":
             forms.append("search (" + ", ".join(SEARCH_COMMANDS) + ")")
         elif kind == "command":
-            forms.append(entry)
+            forms.append(" ".join(command_words(entry)))
+    return "; ".join(forms) if forms else "none"
+
+
+def _shell_refusal(tool: str, entries: Iterable[str]) -> str:
+    """A shell refusal that names its plain-pipeline rule and admitted forms."""
     rule = ("plain pipelines only: start each command with the bare words shown, not "
             "an executable path; use only '|' between commands, never ';', with no "
             "redirection, substitution, comment, or background operator")
     return (f"{REFUSAL.format(tool=tool)}; admitted shell forms ({rule}): "
-            + ("; ".join(forms) if forms else "none"))
+            + admitted_forms(entries))
 
 
 # -- the judge ---------------------------------------------------------------------------
@@ -457,4 +465,4 @@ __all__ = ["TOOLS_ENV", "GUARD_ID", "STAND_IN", "KINDS", "COMMAND_PREFIX", "READ
            "NO_GUARD", "ENTRY", "UNMAPPED", "NOT_YET", "Column", "tool_map", "entry_kind",
            "command_words", "entry_problem", "list_problems", "Stamp", "stamp",
            "read_stamp", "stamped", "plain_pipeline", "report_admitted", "report_attempt",
-           "shell_admits", "admits", "judge"]
+           "shell_admits", "admitted_forms", "admits", "judge"]

@@ -21,10 +21,10 @@ import argparse
 import json
 import os
 import sys
-import time
 from collections.abc import Sequence
 
 from moxi import exit as codes
+from moxi import times
 
 from . import backup as _backup
 from . import coverage, kinds, lookup, state
@@ -83,7 +83,7 @@ _HAS_WORDS = {"elsewhere": "backed up elsewhere", "command": "backup command",
 
 
 def _when(at) -> str:
-    return time.strftime("%Y-%m-%d %H:%M", time.localtime(at))
+    return times.moment(at)
 
 
 # --- list --------------------------------------------------------------------------------

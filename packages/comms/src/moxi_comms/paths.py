@@ -24,6 +24,7 @@ that program's sockets. A claim socket the core moved to its short path passes o
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 from moxi.paths import Layout
@@ -69,19 +70,56 @@ class OutsideRuntime(ValueError):
     """A socket path from the environment that is not under RUNTIME/comms."""
 
 
+def own_pipe(address) -> str | None:
+    """On Windows, the endpoint name of `address` when it is the pipe
+    `moxi.ipc.address` gives comms for that name in this process's runtime directory;
+    else None, and always None on Linux and macOS. Nothing is opened or resolved: a pipe
+    has no path, and opening one would take one of its instances."""
+    if sys.platform != "win32":
+        return None
+    from moxi import ipc
+
+    text = str(address)
+    probe = ipc.address(MODULE, "x")
+    head = probe[:probe.index("-x-") + 1]
+    tail = probe[len(head) + 1:]
+    if not (text.startswith(head) and text.endswith(tail)
+            and len(text) > len(head) + len(tail)):
+        return None
+    name = text[len(head):-len(tail)]
+    try:
+        return name if ipc.address(MODULE, name) == text else None
+    except ValueError:
+        return None
+
+
+def _a_pipe(address) -> bool:
+    """Whether `address` names a Windows pipe (`\\\\.\\pipe\\...`, in either slash);
+    always False on Linux and macOS."""
+    if sys.platform != "win32":
+        return False
+    text = str(address).replace("/", "\\").lower()
+    return text.startswith(("\\\\.\\pipe\\", "\\\\?\\pipe\\"))
+
+
 def refuse_outside_runtime(path, variable: str, env=None) -> Path:
     """`path` when it lies under RUNTIME/comms, else raise `OutsideRuntime` naming
     `variable` and the directory.
 
     The check reads both paths with their links resolved, so a link inside RUNTIME/comms
-    that points elsewhere is refused too.
+    that points elsewhere is refused too. On Windows a pipe is judged by its name alone
+    and never opened or resolved: it passes when `own_pipe` names it, one named for this
+    process's comms runtime directory, and any other pipe is refused.
     """
     root = runtime_dir(env)
     given = Path(path)
-    real = Path(os.path.realpath(given))
-    real_root = Path(os.path.realpath(root))
-    if real != real_root and real_root in real.parents:
+    if own_pipe(path) is not None:
         return given
+    if not _a_pipe(path):
+        real = Path(os.path.realpath(given))
+        real_root = Path(os.path.realpath(root))
+        if real != real_root and real_root in real.parents:
+            return given
     raise OutsideRuntime(
         f"{variable} names {given}, which is outside comms' runtime directory {root}; "
         f"comms uses only sockets under {root}. Start the session from `moxi comms` "
@@ -156,13 +194,12 @@ def record_db(env=None) -> Path:
 
 def daemon_socket(env=None) -> Path:
     """The daemon's socket, `moxi.ipc.address("comms", "daemon")`: on POSIX
-    RUNTIME/comms/daemon.sock, or the core's short hashed path when that is too long.
-    With `env` given, RUNTIME/comms/daemon.sock under that environment's roots."""
-    if env is None:
-        from moxi import ipc
+    RUNTIME/comms/daemon.sock, or the core's short hashed path when that is too long; on
+    Windows the core's pipe. With `env` given, the address under that environment's
+    roots."""
+    from moxi import ipc
 
-        return Path(ipc.address(MODULE, "daemon"))
-    return runtime_dir(env) / "daemon.sock"
+    return Path(ipc.address(MODULE, "daemon", env))
 
 
 def claim_socket(key: str) -> Path:

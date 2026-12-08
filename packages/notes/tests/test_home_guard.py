@@ -116,6 +116,7 @@ def test_pointers_with_the_prefix_set_to_the_login_get_nothing():
     assert write(pointers()) is None
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_pointers_into_a_linked_login_dir_under_another_prefix_get_the_line():
     (root() / "home" / "core").mkdir(parents=True)
     (root() / LOGIN).symlink_to("home")

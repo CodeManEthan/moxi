@@ -20,8 +20,23 @@ and runs only in a session whose launch stamped a stop mark (`on_for`), so it co
 nothing on any other. Before judging each call it reads what the session's record gained
 since the last
 call. A request at the hard mark, or a compaction after the warn mark, writes the latch;
-the after-tool listener remains a second writer. With no latch it allows. Latched, it
-allows only:
+the after-tool listener remains a second writer.
+
+**The commit switch.** A launch that also stamps `MOXI_USAGE_STOP_AT_COMMIT=1` latches at
+its first commit after its stop mark (the warn mark). The guard reads the worktree's
+`HEAD` before every call (`read_head`: `git rev-parse` in the call's folder, an argument
+list, `HEAD_READ_S` at most) and keeps it by the call's id (`CommitWatch`). The crossing
+request is the first request the record shows at or past the warn mark, its threshold
+read at that request. Each git directory's baseline is its first `HEAD` read before a
+call made by that request or a later one, so a call in another repository doesn't hide
+the worktree. The first call that finds `HEAD` moved from its git directory's baseline
+latches. So a commit made by a call of the crossing request latches at the next call,
+whether the guard reads that request at that call or one call later, and the calls of one
+request share one baseline. Any git directory latches, not only the worktree's: a commit
+in another repository between two of the run's calls there latches, whoever made it. A
+`HEAD` that can't be read latches nothing.
+
+With no latch it allows. Latched, it allows only:
 
 * what the allowlist (`moxi_usage.allowlist`) allows with the run's hand-in roots
   (`hand_in_roots`: the mode's hand-off root, `handoff_roots`, and the stamped round
@@ -76,6 +91,12 @@ from .mark import (QUEUE_STOP_WAY_OUT, STOP_AT_ENV, STOP_HANDOFF_ENV, STOP_HANDO
 
 #: The launcher's stamp of the one round folder a stopped run may also write notes in.
 STOP_ROOT_ENV = "MOXI_USAGE_STOP_ROOT"
+#: The launcher's stamp of the commit switch: `SWITCH_ON` latches a marked run at its
+#: first commit after its stop mark.
+STOP_AT_COMMIT_ENV = "MOXI_USAGE_STOP_AT_COMMIT"
+SWITCH_ON = "1"
+#: The seconds one read of a worktree's `HEAD` may take.
+HEAD_READ_S = 2.0
 
 #: The guard's id and its name in usage's `GUARDS`.
 GUARD_ID = "usage.stop"
@@ -153,7 +174,7 @@ class _RecordReader:
     """The forward read of one marked run's record."""
 
     __slots__ = ("source", "cursor", "fold", "open_ids", "context_window", "provider",
-                 "lock")
+                 "commits", "lock")
 
     def __init__(self):
         from .thresholds import Fold
@@ -164,6 +185,7 @@ class _RecordReader:
         self.open_ids: set[str] = set()
         self.context_window: int | None = None
         self.provider: str | None = None
+        self.commits: CommitWatch | None = None
         self.lock = _thread.allocate_lock()
 
 
@@ -452,36 +474,56 @@ def _read_cause(call, hard_mark: str, session_env, env) -> tuple | None:
 def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
                        env) -> tuple | None:
     """`_read_cause` with the run's reader held."""
+    from .mark import selected
+
+    warn_mark = selected(session_env)[0]
+    watch, head = None, None
+    if warn_mark is not None and has_commit_switch(session_env):
+        watch = reader.commits = reader.commits or CommitWatch()
+        head = read_head(getattr(call, "cwd", None))
+        watch.before_call(getattr(call, "tool_use_id", None), head)
     source = _record_source(reader, call)
     if source is None:
         return None
     from moxi_sessions import api as sessions
 
     from . import thresholds
-    from .mark import bound_thresholds, carried_request, selected
+    from .mark import bound_thresholds, carried_request
 
-    batch = sessions.records_since(source, reader.cursor, kinds=("marker", "request"))
+    kinds = ("marker", "request") + (("tool_call",) if watch is not None else ())
+    batch = sessions.records_since(source, reader.cursor, kinds=kinds)
     if batch.reset:
         reader.cursor = None
         reader.fold = thresholds.Fold()
         reader.open_ids.clear()
         reader.context_window = reader.provider = None
-    warn_mark = selected(session_env)[0]
+        if watch is not None:
+            watch.restart()
     cause = None
     for record in batch.records:
+        if record.kind == "tool_call":
+            if watch is not None and record.agent_id is None:
+                watch.call(record.call_id)
+            continue
         if record.kind == "request":
-            if record.sidechain is True or record.synthetic is True:
+            if record.sidechain is True:
                 continue
-            if carried_request(record):
+            if record.synthetic is True or carried_request(record):
+                if watch is not None:
+                    watch.request(None)
                 continue
             request_id = record.request_id
             final = record.final is not False
             if request_id in reader.open_ids:
                 if final:
                     reader.open_ids.discard(request_id)
+                if watch is not None:
+                    watch.request(None)
                 continue
             folded = thresholds.call_of(record)
             if folded is None or (folded.cache_read is None and not final):
+                if watch is not None and final:
+                    watch.request(None)
                 continue
             reader.fold.add(folded)
             if not final:
@@ -495,6 +537,14 @@ def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
             if cause is None and limit is not None and folded.context >= limit:
                 cause = (hard_mark, folded.context, limit, point.model,
                          _record_time(record))
+            if watch is not None and not watch.crossed:
+                warn = thresholds.point(reader.fold, marks=(warn_mark,), env=env)
+                bound_thresholds(warn, hard_mark=None,
+                                 reported_window=reader.context_window,
+                                 provider=reader.provider, env=env)
+                warn_limit = warn.marks[warn_mark].tokens
+                crossed = warn_limit is not None and folded.context >= warn_limit
+                watch.request((folded.context, warn_limit, warn.model) if crossed else None)
             continue
         if record.kind == "marker" and record.marker == "compaction" and warn_mark:
             point = thresholds.point(reader.fold, marks=(warn_mark,), env=env)
@@ -509,7 +559,120 @@ def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
     for request_id in batch.closed:
         reader.open_ids.discard(request_id)
     reader.cursor = batch.cursor
+    if cause is None and watch is not None and watch.record_head(head):
+        tokens, limit, model = watch.crossing
+        import time
+
+        cause = (warn_mark, tokens, limit, model, time.time())
     return cause
+
+# --- the commit switch ------------------------------------------------------------------
+
+def has_commit_switch(session_env) -> bool:
+    """Whether the launch stamped the commit switch on."""
+    return session_env.get(STOP_AT_COMMIT_ENV) == SWITCH_ON
+
+
+def read_head(cwd) -> tuple[str, str] | None:
+    """(git directory, commit) of the worktree the absolute folder `cwd` is in, from `git
+    rev-parse --absolute-git-dir HEAD` run there as an argument list within
+    `HEAD_READ_S`; None when it can't be read."""
+    if not isinstance(cwd, str) or not os.path.isabs(cwd):
+        return None
+    import subprocess
+
+    options = {}
+    if os.name == "nt":
+        options["creationflags"] = subprocess.CREATE_NO_WINDOW
+    try:
+        done = subprocess.run(["git", "-C", cwd, "rev-parse", "--absolute-git-dir", "HEAD"],
+                              stdin=subprocess.DEVNULL, capture_output=True,
+                              encoding="utf-8", errors="surrogateescape",
+                              timeout=HEAD_READ_S, check=False, **options)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    lines = done.stdout.splitlines() if done.returncode == 0 else []
+    if len(lines) != 2 or not lines[0]:
+        return None
+    commit = lines[1].strip().lower()
+    if len(commit) not in (40, 64) or any(c not in "0123456789abcdef" for c in commit):
+        return None
+    return lines[0], commit
+
+
+class CommitWatch:
+    """The commit switch's reading of one run.
+
+    `before_call` keeps the `HEAD` read before each call by the call's id. The record's
+    tool calls (`call`) wait for the request that made them (`request`): a call comes
+    before its request in both Claude's and Codex's records. A request with a `crossing`
+    (context, threshold, model) at or past the stop mark is the crossing request; until
+    then the reads of the calls each request made are dropped. `record_head` fixes one
+    baseline per git directory: the first read in that directory before a call of the
+    crossing request or a later one, else the first read there it is given. It answers
+    whether the current read is a different commit from its git directory's baseline."""
+
+    __slots__ = ("heads", "pending", "crossed", "crossing", "after", "baselines")
+
+    def __init__(self):
+        self.heads: dict[str, tuple[str, str] | None] = {}
+        self.pending: list[str] = []
+        self.crossed = False
+        self.crossing: tuple | None = None
+        self.after: list[str] = []
+        #: git directory -> its baseline commit; None until the crossing's calls show.
+        self.baselines: dict[str, str] | None = None
+
+    def before_call(self, call_id, head: tuple[str, str] | None) -> None:
+        """Keep the read made before the call `call_id` (the first, if judged twice)."""
+        if self.baselines is None and isinstance(call_id, str) and call_id:
+            self.heads.setdefault(call_id, head)
+
+    def call(self, call_id) -> None:
+        """A tool call the record shows."""
+        if self.baselines is not None or not isinstance(call_id, str) or not call_id:
+            return
+        (self.after if self.crossed else self.pending).append(call_id)
+
+    def request(self, crossing: tuple | None) -> None:
+        """A request the record shows, made by the calls shown since the last one."""
+        if self.crossed:
+            return
+        if crossing is not None:
+            self.crossed, self.crossing = True, crossing
+            self.after = self.pending + self.after
+        else:
+            for call_id in self.pending:
+                self.heads.pop(call_id, None)
+        self.pending = []
+
+    def restart(self) -> None:
+        """The record is read again from its start: what it showed is forgotten, and
+        baselines already fixed are kept."""
+        if self.baselines is None:
+            self.pending, self.after = [], []
+            self.crossed, self.crossing = False, None
+
+    def record_head(self, head: tuple[str, str] | None) -> bool:
+        """Take `head`, the read before this call, fixing the baselines when the
+        crossing's calls first show and a git directory's baseline at its first read;
+        return whether `head` is a commit past its git directory's baseline."""
+        if not self.crossed:
+            return False
+        if self.baselines is None:
+            if not self.after:
+                return False
+            self.baselines = {}
+            for call_id in self.after:
+                read = self.heads.get(call_id)
+                if read is not None:
+                    self.baselines.setdefault(read[0], read[1])
+            self.heads.clear()
+            self.after = []
+        if head is None:
+            return False
+        git_dir, commit = head
+        return self.baselines.setdefault(git_dir, commit) != commit
 
 
 def _record_source(reader: _RecordReader, call):
@@ -1118,18 +1281,24 @@ __all__ = ["GUARD_ID", "NAME", "DENY_TEXT_KEY", "STATE_DIR", "SCHEMA", "COMMS_TO
            "ALLOW_COMMANDS_KEY",
            "CHECK_LIMIT_S",
            "CODEX_SHELLS",
+           "CommitWatch",
+           "HEAD_READ_S",
            "HandIn",
            "HandInStep",
            "KNOWN_TOOLS",
            "SEEN_HARNESSES",
            "STEP_KINDS",
+           "STOP_AT_COMMIT_ENV",
            "STOP_ROOT_ENV",
+           "SWITCH_ON",
            "StopState",
            "call_view",
            "check_limit",
            "commands",
            "hand_in",
            "hand_in_roots",
+           "has_commit_switch",
+           "read_head",
            "stop_state",
            "timeout_limit",
            "QUEUE",

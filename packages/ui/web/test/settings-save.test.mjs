@@ -173,6 +173,11 @@ test("each outcome's words beside its row", () => {
   const note = (r) => outcomeNote("ui", UI, r);
   assert.equal(note(result("port", "saved")), null);
   assert.equal(note(result("port", "unchanged")), null);
+  // A written change says the lines about the module's units, such as a timer not written yet.
+  const unwritten = "ui/sweep is not written yet; moxi install ui --units-only writes it";
+  assert.deepEqual(note(result("port", "saved", { lines: [unwritten] })), { text: unwritten, copy: null, still: false });
+  assert.deepEqual(note(result("port", "unchanged", { lines: ["ui: applying units for port", unwritten] })),
+                   { text: `ui: applying units for port ${unwritten}`, copy: null, still: false });
   assert.deepEqual(note(result("port", "refused", { problem: "8460a is not a whole number",
                                                     fix: "a port is a number from 1 to 65535" })),
                    { text: "Not saved. 8460a is not a whole number. A port is a number from 1 to 65535.", copy: null, still: true });
@@ -191,6 +196,16 @@ test("each outcome's words beside its row", () => {
                                                    fix: "moxi install ui" })),
                    { text: "Port is saved, and applying its daemons failed. Run moxi install ui.", copy: "moxi install ui",
                      still: false });
+});
+
+test("a written change with lines about its units is dropped and leaves them beside its row", () => {
+  const p = new Pending();
+  p.edit("ui", PORT, 8460);
+  const unwritten = "ui/sweep is not written yet; moxi install ui --units-only writes it";
+  p.answer("ui", UI, [result("port", "saved", { lines: [unwritten] })]);
+  assert.deepEqual(p.changes("ui", UI), []);
+  assert.deepEqual(p.noteOf("ui", "port"), { text: unwritten, copy: null, still: false });
+  assert.equal(p.heldLine("ui", UI, "port"), null);
 });
 
 test("an answer drops the written changes and keeps the rest with their words", () => {

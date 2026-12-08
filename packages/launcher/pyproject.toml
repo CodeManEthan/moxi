@@ -61,7 +61,9 @@ fleet = ["moxi-fleet>=0.1,<0.2"]
 # loadout's project_folders setting, which the doctor reads to name the repair for a
 # stale project placement.
 loadout = ["moxi-loadout>=0.1.5,<0.2"]
-# rounds' open rounds and their leads, which the watch reads for the cold-lead alert.
+# rounds' open rounds and their leads, which the watch reads for the cold-lead alert,
+# and its running checks' expected peaks (interface 3), which the queue's memory gate
+# counts checks by.
 rounds = ["moxi-rounds>=0.1.6,<0.2"]
 # The machines record: a launch, show, log or signins on another recorded machine
 # (--machine NAME), and every machine's launches together (log --all-machines).

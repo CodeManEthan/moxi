@@ -14,7 +14,9 @@ lifeline; every part of the exchange is a frame (`frames`). In order:
    them; then the host and the one far word, `<moxi> rounds serve`. No word of the
    request goes on ssh's command line. It starts through `moxi.proc.spawn` with the
    stdin lifeline.
-2. **The request** (`request_of`), then the far lock's answer: its waiting lines go to
+2. **The request** (`request_of`), which names what the run is (its pick, the pick's
+   folder and its test workers) and no figure of this machine's, so the far side admits
+   it by its own; then the far lock's answer: its waiting lines go to
    `say`, each led by `lane <name>:`; `frames.BUSY` raises `Busy`; a refusal, or the
    session's end before an answer, raises `Unreachable`, telling a far side that could
    not be reached, a `serve` that is missing and one that failed to start apart, with
@@ -84,6 +86,9 @@ BACKSTOP_S = 60.0
 #: How long past `checking.GRACE_S` an interrupted session's ssh is waited for, in
 #: seconds, before it is killed.
 END_WAIT_S = 15.0
+#: How long an unreachable session gets to report the status it reaches after its input
+#: closes, even where its caller was polling and asked for no prior wait.
+_EXIT_WAIT_S = 1.0
 #: How many of the last lines ssh wrote to stderr a refusal gives.
 STDERR_LINES = 20
 #: How long the bundle may take to make, in seconds.
@@ -136,6 +141,8 @@ class LaneRan:
     host: str
     check_lock: int | None
     output: Path
+    cap_mib: int | None = None
+    cap_end: str | None = None
 
 
 #: The ssh options a lane's session adds to machines' own: a session that stops
@@ -166,8 +173,14 @@ def _machines():
 def request_of(*, name: str, stage: str, step: str, repo: str, branch: str, tip: str,
                into: str, into_head: str | None, argv: Sequence[str], timeout_s: float,
                memory_mib: int | None, preflight: Iterable[str], wait: bool,
-               shared_lock: str | None, poll: bool = False) -> dict:
-    """The request a near side sends, for the build `stage` of the round `name`."""
+               shared_lock: str | None, poll: bool = False,
+               pick: Sequence[str] | None = None, pick_dir: str | None = None,
+               workers: int | None = None) -> dict:
+    """The request a near side sends, for the build `stage` of the round `name`. What
+    the run is goes with it, each None when it has none: the packages its `pick` names,
+    the folder template that places each in the run's root (`pick_dir`, sent as
+    `pick_folder`), and the test
+    `workers` it uses. The far side admits it by its own machine's figures."""
     return {"version": frames.POLL_VERSION if poll else frames.VERSION,
             **({"poll": True} if poll else {}),
             write.ROUND: name, "stage": stage, "step": step,
@@ -175,7 +188,10 @@ def request_of(*, name: str, stage: str, step: str, repo: str, branch: str, tip:
             "into_head": into_head, "argv": [str(word) for word in argv],
             "timeout_s": timeout_s, "memory_mib": memory_mib,
             "preflight": [str(line) for line in preflight], "wait": wait,
-            "from_host": serving.host_name(), "shared_lock": shared_lock}
+            "from_host": serving.host_name(), "shared_lock": shared_lock,
+            "pick": None if pick is None else [str(one) for one in pick],
+            "pick_folder": None if pick is None else pick_dir,
+            "workers": workers}
 
 
 def bundle_of(worktree: Path, branch: str, into: str | None, held: Iterable[str]) -> bytes:
@@ -409,7 +425,8 @@ def send(lane_name: str, lane: Mapping, request: Mapping, *, worktree: Path,
         return LaneRan(exit_code=found.get("exit_code"),
                        duration_s=float(found.get("duration_s") or 0.0),
                        host=str(found.get("host") or host),
-                       check_lock=found.get("check_lock"), output=output)
+                       check_lock=found.get("check_lock"), output=output,
+                       cap_mib=found.get("cap_mib"), cap_end=found.get("cap_end"))
     finally:
         try:
             if not ended:
@@ -430,8 +447,12 @@ def _unreachable(session: _Session, lane_name: str, lane: Mapping, why: str, *,
     """Why the far side gave no answer, told from how the session ended: ssh could not
     reach the host, `serve` is missing there, or it failed to start, with the last lines
     ssh wrote to stderr."""
+    # No more protocol can follow once a session is unreachable. Closing its input lets
+    # an ssh client that has already closed output finish instead of waiting on our open
+    # pipe, which otherwise hides its exit status until this wait expires on Windows.
+    session.close_stdin()
     try:
-        code = session.popen.wait(timeout=wait_s)
+        code = session.popen.wait(timeout=max(wait_s, _EXIT_WAIT_S))
     except subprocess.TimeoutExpired:
         code = None
     err = session.stderr_words()
@@ -725,7 +746,8 @@ class PollSession:
             return LaneRan(exit_code=result.get("exit_code"),
                            duration_s=float(result.get("duration_s") or 0.0),
                            host=str(result.get("host") or self.lane["host"]),
-                           check_lock=result.get("check_lock"), output=output)
+                           check_lock=result.get("check_lock"), output=output,
+                           cap_mib=result.get("cap_mib"), cap_end=result.get("cap_end"))
         finally:
             if not ended:
                 self.session.end(checking.GRACE_S + END_WAIT_S)

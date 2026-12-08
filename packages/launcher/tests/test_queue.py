@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 
 import pytest
 from moxi import exit as codes
@@ -174,13 +175,25 @@ def test_an_id_that_cant_name_a_path_everywhere_is_refused(brief, capsys, job_id
 
 
 def test_a_minted_id_is_safe_as_a_path_name(tmp_path, capsys):
-    for name in ("con.md", "nul.x.md", "trail..md"):
+    names = ("con.md", "nul.x.md", "trail..md")
+    # Windows opens a file named for a device as that device, so no brief file can carry
+    # such a name there; the id is minted from the brief's name alone.
+    held = [name for name in names if sys.platform != "win32"
+            or name.split(".", 1)[0].upper() not in queue.DEVICE_NAMES]
+    for name in held:
         path = tmp_path / name
         path.write_text("Do it.\n")
         job = added(capsys, "--brief-file", str(path))
         assert not job["job_id"].endswith(".")
         assert job["job_id"].split(".", 1)[0].upper() not in queue.DEVICE_NAMES
-    assert [j.job_id for j in jobs()] == ["job-con-1", "job-nul.x-1", "trail-1"]
+    conn = store.connect()
+    try:
+        minted = [queue._default_id(conn, str(tmp_path / name), None)
+                  for name in names if name not in held]
+    finally:
+        conn.close()
+    assert sorted([j.job_id for j in jobs()] + minted) == [
+        "job-con-1", "job-nul.x-1", "trail-1"]
 
 
 def test_an_id_held_by_a_job_not_yet_ended_is_refused(brief, capsys):
@@ -212,12 +225,17 @@ def test_an_off_posture_preset_is_refused_unless_an_entry_owns_it(brief, capsys)
 
 def test_where_comms_is_installed_a_job_names_who_is_told(brief, capsys, monkeypatch):
     monkeypatch.setattr(queue, "_comms_installed", lambda comms: True)
+    monkeypatch.setattr(queue, "_queue_owner", lambda comms: "")
     monkeypatch.setattr(queue, "_notify_default", lambda: "")
     refused(capsys, "add", "--brief-file", str(brief), code="no-notify")
     assert added(capsys, "--brief-file", str(brief), "--notify", "site-lead")[
         "notify"] == "site-lead"
     monkeypatch.setattr(queue, "_notify_default", lambda: "ops")
     assert added(capsys, "--brief-file", str(brief))["notify"] == "ops"
+
+    monkeypatch.setattr(queue, "_notify_default", lambda: "")
+    monkeypatch.setattr(queue, "_queue_owner", lambda comms: "queue-owner")
+    assert added(capsys, "--brief-file", str(brief))["notify"] is None
 
 
 def test_a_declaration_is_checked_at_add(brief, capsys):
@@ -243,6 +261,37 @@ def test_after_binds_to_the_job_holding_the_id_then(brief, capsys):
     assert job["settings"]["after"] == [
         {"id": "first", "seq": first.seq, "end": None},
         {"id": "later", "seq": None, "end": None}]
+
+
+def test_notify_on_failed_is_kept_for_an_agent_and_a_command_job(brief, tmp_path, capsys):
+    job = added(capsys, "--brief-file", str(brief), "--id", "a-1", "--notify", "lead",
+                "--notify-on", "failed")
+    assert job["settings"][queue.NOTIFY_ON] == "failed"
+    assert run("add", "--json", "--command", "--id", "c-1", "--cwd", str(tmp_path),
+               "--notify", "lead", "--notify-on", "failed", "--", "true") == codes.OK
+    command = json.loads(capsys.readouterr().out)["job"]
+    assert command["settings"][queue.NOTIFY_ON] == "failed"
+    plain = added(capsys, "--brief-file", str(brief), "--id", "p-1")
+    assert queue.NOTIFY_ON not in plain["settings"]
+    assert run("remove", "a-1") == codes.OK
+    capsys.readouterr()
+    again = added(capsys, "--again", "a-1", "--id", "a-2")
+    assert again["settings"][queue.NOTIFY_ON] == "failed"
+
+
+def test_a_bad_notify_on_is_refused_with_nothing_written(brief, tmp_path, capsys):
+    with pytest.raises(SystemExit) as caught:
+        run("add", "--brief-file", str(brief), "--notify-on", "always")
+    assert caught.value.code == codes.USAGE
+    assert "--notify-on" in capsys.readouterr().err
+    for asked in (queue.Asked(brief_file=str(brief), caller_cwd=str(tmp_path),
+                              notify_on="always"),
+                  queue.Asked(command=True, argv=("true",), caller_cwd=str(tmp_path),
+                              notify_on="done")):
+        with pytest.raises(queue.QueueRefused) as refusal:
+            queue.add(asked)
+        assert (refusal.value.code, refusal.value.exit_code) == ("bad-value", codes.USAGE)
+    assert jobs() == []
 
 
 def test_again_copies_an_ended_job_under_the_flags_given(brief, tmp_path, capsys):

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -18,7 +19,7 @@ from moxi_launcher import store
 from moxi_launcher.compose import Additions, Context, claude, codex, common
 
 SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
-PF = "/state/runs/r1.prompt.md"
+PF = str(Path("/state/runs") / "r1.prompt.md")
 HOST = "/env/bin/moxi-turns-codex-host"
 CLAUDE_HEAD = ["--session-id", SID, "--append-system-prompt-file", PF]
 CLAUDE_TAIL = ["--permission-mode", "default"]
@@ -57,7 +58,8 @@ CLAUDE_ROWS = [
     ({"disallowed_tools": ["WebFetch"]}, ["--disallowedTools", "WebFetch"]),
     ({"mcp_config": ["/m/a.json", "/m/b.json"]},
      ["--mcp-config", "/m/a.json", "--mcp-config", "/m/b.json"]),
-    ({"settings": "/s/role.json"}, ["--settings", "/s/role.json"]),
+    # A settings file's name is given as the system spells the path.
+    ({"settings": "/s/role.json"}, ["--settings", str(Path("/s/role.json"))]),
     ({"strict_mcp_config": True}, ["--strict-mcp-config"]),
     ({"add_dir": ["/a", "/b"]}, ["--add-dir", "/a", "--add-dir", "/b"]),
     ({"native_name": "planner"}, ["-n", "planner"]),
@@ -114,7 +116,7 @@ def test_every_claude_row_composed_at_once_in_its_order():
         "--agent", "reviewer", "--model", "opus", "--effort", "high", "--tools", "Bash",
         "--allowedTools", "Read", "--disallowedTools", "WebFetch",
         "--plugin-dir", "/p/runner", "--plugin-dir", "/p/gate", "--mcp-config", "/m.json",
-        "--settings", "/s/role.json", "--strict-mcp-config", "--add-dir", "/a",
+        "--settings", str(Path("/s/role.json")), "--strict-mcp-config", "--add-dir", "/a",
         "-n", "lead", "--remote-control",
         "--permission-mode", "acceptEdits", "--verbose", "--debug", "api"]
     # With turns the brief is the first turn, not the opening prompt.
@@ -305,7 +307,7 @@ def test_the_codex_window_reader_prefers_the_maximum_and_falls_back(tmp_path):
     assert codex.context_window(None, env) is None
 
 
-@pytest.mark.parametrize("harness", ["antigravity", "grok", "muse"])
+@pytest.mark.parametrize("harness", ["antigravity", "grok"])
 def test_compaction_off_warns_when_a_harness_has_no_known_per_run_control(harness):
     got = compose.compose({"harness": harness, "cwd": "/work"},
                           ctx(session_id=None, compaction_enabled=False))
@@ -347,7 +349,7 @@ def test_compaction_on_keeps_each_harness_existing_composition(harness, tmp_path
     assert got.settings_file is None
     assert claude.DISABLE_AUTO_COMPACT_ENV not in got.env
     assert not [word for word in got.argv if "compact_token_limit" in word
-                or "model_context_window" in word]
+                or "model_context_window" in word or "context_compaction" in word]
     assert not [warning for warning in got.warnings if "compaction" in warning]
 
 
@@ -712,6 +714,9 @@ def test_a_headless_codex_launch_with_an_identity_needs_turns_host():
                       ctx(**{**HEADLESS_CODEX, "host": None}, brief="b"))
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=(
+    "Windows: Python has no Unix sockets, so a headless Codex launch is exec there "
+    "(the no-Unix-sockets row covers it)"))
 def test_a_headless_codex_launch_without_an_identity_runs_the_host_with_no_window():
     got = codex.compose(codex_values(target="headless"),
                         ctx(**HEADLESS_CODEX, brief="b"))

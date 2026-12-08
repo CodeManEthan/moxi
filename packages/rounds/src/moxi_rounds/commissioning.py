@@ -3,7 +3,7 @@
 `commission(name, stage, builder=...)` builds a stage the plan holds.
 `commission(name, repo=..., branch=..., builder=...)`, in a flow that does not verify
 its design, declares the stage as it commissions it: under the lowest `B<n>` the round
-has not used, with no `after`, and with the slices given. Either runs the write path.
+has not used, with no `after`, and with the slices and the render pages given. Either runs the write path.
 Under the round's lock it reads the round, its project's log and git, and refuses,
 having made nothing, while any of these does not hold:
 
@@ -40,8 +40,11 @@ the worktree, once git there reads every one as ignored (`private_files.bring`);
 scratch folder, `<cache dir>/scratch/<repo>/<branch>/<build id>`, with a create that
 fails on a folder already there, and its marker first in it. Then it appends
 `build.commissioned` with both folders, each under the home folder written `~/<rest>`
-(`places.contract_home`), the build id, this machine's host name and each private file
-copied (`brought`), after the `stage.declared` of a stage declared here. A branch is
+(`places.contract_home`), the build id, this machine's host name, each private file
+copied (`brought`) and the repo's render settings as they stand (`render`: each of
+`RECORDED_RENDER` as `settings.render_settings` reads it, and `command_set`, whether the
+project's render table gives a command), after the `stage.declared` of a stage declared
+here. A config edit after the commission does not change what the build recorded. A branch is
 percent-encoded in both paths (`places.encode`). Where turns finds a session above the
 command (`acts.caller`), the event also records it as `started_in`, `{harness, session,
 act, sole}` as a claim records its own (`claiming`), the verb prints the act's line
@@ -88,6 +91,8 @@ from .gitreads import Git, GitError
 
 #: The step a flow has when it builds anything.
 BUILD = "build"
+#: The render settings `build.commissioned` records, beside `command_set`.
+RECORDED_RENDER = ("enabled", "paths", "widths", "dark_widths", "pages", "max_pages")
 
 
 @dataclass(frozen=True)
@@ -166,25 +171,29 @@ class _Look:
 @dataclass(frozen=True)
 class Declaring:
     """What `commission` with no stage declares: the `repo` and `branch` of the build,
-    and its `slices`, each `{"id", "what", "minutes"}`."""
+    its `slices`, each `{"id", "what", "minutes"}`, and its `render_pages`."""
 
     repo: str
     branch: str
     slices: tuple[dict, ...] = ()
+    render_pages: tuple[str, ...] = ()
 
 
 def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
                repo: str | None = None, branch: str | None = None,
-               slices: Sequence[tuple[str, str, int]] = (), record: str | None = None,
+               slices: Sequence[tuple[str, str, int]] = (),
+               render_pages: Sequence[str] = (), record: str | None = None,
                existing: bool = False, settings=None, wait_s: float = write.WAIT_S,
                at: str | None = None, env=None,
-               caller_: acts.Caller | None = None) -> Commissioned:
+               caller_: acts.Caller | None = None,
+               self_start: bool = False) -> Commissioned:
     """Commission the stage `stage_id` of the round `name`, `<project>/<slug>`; or, with
     no stage, declare one as it is commissioned.
 
     - `repo` and `branch`: with no stage, the project the build is in, by key, and its
       branch; `slices`: with no stage, each worker's piece of it as `(id, what,
-      minutes)`. All three are refused with a stage.
+      minutes)`; `render_pages`: with no stage, the pages its build's shots always take
+      in, each `<module>[:<route>]`. All four are refused with a stage.
     - `builder`: who builds it; `by`: who commissions it, the event's actor.
     - `record`: the pointer to the operator's go, when there was one.
     - `existing`: build on a branch that is already there, in place of cutting one.
@@ -193,10 +202,13 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
     - `caller_`: stands in for the session turns finds above this command
       (`acts.caller`). Where it finds one, the event records it as `started_in`, with a
       new act id.
+    - `self_start`: the self-start commissions it, which the event records, so that a
+      later pass can finish a start that was cut off.
 
     Raises `BadArgument` for a builder with no name, for a stage given with a repo,
-    branch or slices, for no stage without both a repo and a branch, and for a slice
-    that can't be one, `BadName`, `UnknownProject`,
+    branch, slices or render pages, for no stage without both a repo and a branch, for
+    a slice that can't be one, and for a render page that is not `<module>[:<route>]`
+    or is given twice, `BadName`, `UnknownProject`,
     `NoFolder` or `NoRound` for a round that can't be found, `Refused` with every
     condition that does not hold, and `RoundsError` when git or the file system fails
     to make a folder. A refusal makes nothing and writes nothing. A slice declared
@@ -206,7 +218,8 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
     `Commissioned.over_cap`."""
     if not isinstance(builder, str) or not builder.strip():
         raise BadArgument("the build has no builder", "name who builds it: --builder NAME")
-    declaring = _declaring(name, stage_id, repo=repo, branch=branch, slices=slices)
+    declaring = _declaring(name, stage_id, repo=repo, branch=branch, slices=slices,
+                           render_pages=render_pages)
     project, slug = folders.split(name)
     settings = own.load() if settings is None else settings
     home = folders.home(project, settings)
@@ -220,7 +233,9 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
             declaring.branch, "--builder", builder,
             *(word for one in declaring.slices
               for word in ("--slice", f"{one['id']}={one['what']}", "--minutes",
-                           str(one["minutes"])))])
+                           str(one["minutes"]))),
+            *(word for page in declaring.render_pages
+              for word in ("--render-page", page))])
     if existing:
         again += " --existing"
     caller_ = acts.caller() if caller_ is None else caller_
@@ -272,14 +287,18 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
         entries = []
         if found.declared is not None:
             stage = found.declared
-            entries.append(write.Entry("stage.declared", {
+            declared = {
                 "id": stage.id, "repo": stage.repo, "branch": stage.branch, "after": [],
-                "slices": [dict(one) for one in stage.slices]}))
+                "slices": [dict(one) for one in stage.slices]}
+            if stage.render_pages:
+                declared["render_pages"] = list(stage.render_pages)
+            entries.append(write.Entry("stage.declared", declared))
         fields = {"stage": found.stage, "repo": found.repo, "branch": found.branch,
                   "base": found.base, "target": found.target,
                   "worktree": places.contract_home(found.worktree),
                   "scratch": places.contract_home(scratch),
-                  "builder": builder, "host": places.host(), "build": build_id}
+                  "builder": builder, "host": places.host(), "build": build_id,
+                  "render": _recorded_render(settings, found.repo)}
         if record is not None:
             fields["record"] = record
         if brought:
@@ -287,6 +306,8 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
         started = claiming.started_in(caller_, act) if act is not None else None
         if started is not None:
             fields["started_in"] = started
+        if self_start:
+            fields["self_start"] = True
         return [*entries, write.Entry("build.commissioned", fields)]
 
     written = write.record(
@@ -322,6 +343,15 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
         brought=tuple(one.get("brought") or ()), caller=caller_, act=act)
 
 
+def _recorded_render(settings, repo: str) -> dict:
+    """The render settings a commission of a build in the project `repo` records: each
+    of `RECORDED_RENDER` as the project reads it now, and `command_set`, whether its
+    render table gives a command."""
+    found = own.render_settings(settings, repo)
+    return {**{key: found[key] for key in RECORDED_RENDER},
+            "command_set": own.has_render_command(settings, repo)}
+
+
 def _as_frozen(state: states.State, stage_id: str) -> list[dict]:
     """The stage as the newest frozen version that declares it gave it, as a one-entry
     list, or empty for a stage no version declares: one a commission declared has no
@@ -339,14 +369,16 @@ def _as_frozen(state: states.State, stage_id: str) -> list[dict]:
 # -- what is read under the lock ---------------------------------------------------------
 
 def _declaring(name: str, stage_id: str | None, *, repo: str | None, branch: str | None,
-               slices: Sequence[tuple[str, str, int]]) -> Declaring | None:
+               slices: Sequence[tuple[str, str, int]],
+               render_pages: Sequence[str] = ()) -> Declaring | None:
     """What the form with no stage declares, or None for the form that names one.
-    Raises `BadArgument` for a mix of the two forms or a slice that can't be one."""
+    Raises `BadArgument` for a mix of the two forms, a slice that can't be one, and a
+    render page that is no page's name or is given twice."""
     if stage_id is not None:
-        if repo is not None or branch is not None or slices:
+        if repo is not None or branch is not None or slices or render_pages:
             raise BadArgument(
-                f"{stage_id} is a stage of the plan, and --repo, --branch and --slice "
-                "declare a stage of their own",
+                f"{stage_id} is a stage of the plan, and --repo, --branch, --slice and "
+                "--render-page declare a stage of their own",
                 f"moxi rounds commission {name} {stage_id} --builder NAME, or leave "
                 "the stage out to declare one")
         return None
@@ -374,7 +406,19 @@ def _declaring(name: str, stage_id: str | None, *, repo: str | None, branch: str
                               "a slice is given a whole number of minutes, 1 or more",
                               f"--slice {slice_id}=TEXT --minutes N")
         found.append({"id": slice_id, "what": what.strip(), "minutes": minutes})
-    return Declaring(repo=repo, branch=branch, slices=tuple(found))
+    pages: list[str] = []
+    for page in render_pages:
+        problem = own.page_problem(page)
+        if problem is not None:
+            raise BadArgument(f"the render page {problem}",
+                              f"--render-page PAGE, each {own.PAGE_FORM}, as "
+                              "--render-page rounds")
+        if page in pages:
+            raise BadArgument(f"the render page {page} is given twice",
+                              "give each page once")
+        pages.append(page)
+    return Declaring(repo=repo, branch=branch, slices=tuple(found),
+                     render_pages=tuple(pages))
 
 
 def _look(view, *, name: str, round_dir: Path, stage_id: str | None,
@@ -466,7 +510,8 @@ def _to_declare(found: _Look, state: states.State, *, name: str,
         return None
     return states.Stage(id=stages.next_id(state), repo=repo, branch=declaring.branch,
                         round=None, after=(), slices=declaring.slices, why=None,
-                        version=None, actor=by, at="")
+                        version=None, actor=by, at="",
+                        render_pages=declaring.render_pages)
 
 
 def _git(found: _Look, view, *, name: str, stage, existing: bool, settings, again: str,
@@ -720,4 +765,4 @@ def _is_own_scratch(place: Path, build_id: str, names: dict) -> bool:
             and marker.build == build_id and marker.names(**names))
 
 
-__all__ = ["BUILD", "Commissioned", "commission"]
+__all__ = ["BUILD", "Commissioned", "RECORDED_RENDER", "commission"]

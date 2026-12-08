@@ -9,8 +9,8 @@ import os
 import pytest
 
 from moxi_rounds import (board, checking, closing, drift, events, freezing, listing, log,
-                         next_step, opening, ruling, showing, steps, step_workers, verdicts,
-                         workers)
+                         next_step, opening, render_step, ruling, showing, steps,
+                         step_workers, verdicts, workers)
 from moxi_rounds import settings as own
 from moxi_rounds.errors import Unmet
 
@@ -109,6 +109,8 @@ def ran(round_dir, stage_id: str = "B1", *, step: str = "check", code: int = 0) 
 
 
 def seen_of(*stages_, check=("true",), **more) -> dict:
+    """Each stage read from git as building at `TIP`, owing no render step."""
+    more.setdefault("render", render_step.Owed(owed=False, why="no page changed"))
     return {one: steps.Seen(state="building", tip=TIP, clean=True, check=check, head=TIP,
                             since=(), values={}, **more) for one in stages_}
 
@@ -133,8 +135,8 @@ def test_columns_hold_the_round_s_own_then_each_stage_s_then_the_end_steps():
             {"step": "finish"}]
     found = board.columns([flow, flow])
     assert [one["id"] for one in found] == [
-        "design", "verify-design", "docket", "commission", "build", "check", "staging",
-        "verify-build", "finish", "ratify", "retro", "close"]
+        "design", "verify-design", "docket", "commission", "build", "check", "render",
+        "staging", "verify-build", "finish", "ratify", "retro", "close"]
     assert [one["label"] for one in found][:2] == ["design", "verify"]
     assert {one["id"]: one["part"] for one in found}["staging"] == "stage"
 

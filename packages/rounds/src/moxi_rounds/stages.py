@@ -19,7 +19,9 @@ takes an `unstage` back.
 adds to the list (`wait`), and a stage added must be a recorded one and must not wait,
 directly or through others, for the stage it is added to. Only the operator takes one
 off (`unafter:B<n>=B<m>`), or a design verdict that applies what a block left out,
-in its own event. `waits_for` gives the ones not finished yet.
+in its own event. `waits_for` gives the ones not finished yet. A stage's `needs`, the
+builds of other rounds it waits for, are `needs`' own; the same ruling takes one off
+(`unafter:B<n>=<project>/<slug>:B<m>`).
 
 **One stage to a repo** in a round whose flow does not verify its design: a design
 that would add a second stage in a repo is refused there, since the second could never
@@ -38,7 +40,7 @@ import dataclasses
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
-from . import design_block, ending, flows, folders, questions, write
+from . import design_block, ending, flows, folders, needs, questions, write
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, NoLog, NoRound, Problem, Unmet
@@ -199,24 +201,34 @@ def _built_on(stage) -> str:
 
 def keeps_what_it_is_of(state: states.State,
                         block: design_block.DesignBlock) -> list[Problem]:
-    """A recorded stage's repo, branch and child round never change: a block that
-    gives its id another of them is refused."""
+    """A recorded stage's repo, branch, child round and `render_pages` never change: a
+    block that gives its id another of them is refused."""
     left = questions.left_stages(state)
     problems = []
     for stage in block.stages:
         have = find(state, stage.id)
         if have is None or stage.id in left:
             continue
+        moved = None
         for key in ("repo", "branch", "round"):
-            if getattr(have, key) != getattr(stage, key):
-                problems.append(Problem(
-                    stage.line_of(key),
-                    f"{stage.id} is recorded as {_built_on(have)}, and the block "
-                    f"declares it as {_built_on(stage)}: a stage's {key} never "
-                    "changes, and different work is a new id",
-                    f"declare {stage.id} as it is recorded, and the other work as a "
-                    "[[stage]] under an id the round has not used"))
-                break
+            if moved is None and getattr(have, key) != getattr(stage, key):
+                moved = key
+        if moved is not None:
+            problems.append(Problem(
+                stage.line_of(moved),
+                f"{stage.id} is recorded as {_built_on(have)}, and the block "
+                f"declares it as {_built_on(stage)}: a stage's {moved} never "
+                "changes, and different work is a new id",
+                f"declare {stage.id} as it is recorded, and the other work as a "
+                "[[stage]] under an id the round has not used"))
+        elif tuple(have.render_pages) != tuple(stage.render_pages):
+            problems.append(Problem(
+                stage.line_of("render_pages"),
+                f"{stage.id} is recorded with render_pages {list(have.render_pages)}, "
+                f"and the block gives it {list(stage.render_pages)}: a stage's pages "
+                "are recorded with it and never change",
+                f"give {stage.id} the render_pages it is recorded with, and other "
+                "pages to a [[stage]] under an id the round has not used"))
     return problems
 
 
@@ -280,15 +292,19 @@ def parse_unstage(item: str) -> str | None:
 
 
 def parse_unafter(item: str) -> tuple[str, str] | None:
-    """The stage the item `item` is of and the stage it waits for no longer; None for
-    an item that is no such ruling. Raises `BadArgument` for one that can't be read."""
+    """The stage the item `item` is of and what it waits for no longer: a stage of the
+    round, `B<m>`, or a build of another round it needs, `<project>/<slug>:B<m>`; None
+    for an item that is no such ruling. Raises `BadArgument` for one that can't be
+    read."""
     if not item.startswith(UNAFTER):
         return None
     stage_id, _equals, waited = item[len(UNAFTER):].partition("=")
-    if not _ID.fullmatch(stage_id) or not _ID.fullmatch(waited):
+    if not _ID.fullmatch(stage_id) or not (_ID.fullmatch(waited)
+                                           or needs.is_need(waited)):
         raise BadArgument(f"{item!r} does not say which wait is taken off",
-                          f"say {UNAFTER}B<n>=B<m>: the stage, and the one stage it "
-                          "waits for no longer")
+                          f"say {UNAFTER}B<n>=B<m>, or {UNAFTER}B<n>=<project>/<slug>:"
+                          "B<m>: the stage, and the one stage or build of another "
+                          "round it waits for no longer")
     return stage_id, waited
 
 
@@ -311,9 +327,10 @@ def unafter_gates(stage_id: str, waited: str, *, name: str) -> list[write.Gate]:
             return Unmet(f"{stage_id} is not a stage of {name}: "
                          f"{questions.stages_said(view.state)}",
                          f"moxi rounds show {name}")
-        if waited in stage.after:
+        if waited in stage.after or waited in stage.needs:
             return None
-        has = (f"it waits for {', '.join(stage.after)}" if stage.after
+        waits_on = (*stage.after, *stage.needs)
+        has = (f"it waits for {', '.join(waits_on)}" if waits_on
                else "it waits for no stage")
         return Unmet(f"{stage_id} does not wait for {waited}: {has}",
                      f"moxi rounds show {name}")

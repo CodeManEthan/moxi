@@ -51,7 +51,6 @@ class FakeCache:
 def env_readable(monkeypatch):
     """cache reads a session's environment here, as on Linux and macOS, so keep-warm can
     act on a Claude launch whatever system the tests run on."""
-    monkeypatch.setattr(catalog, "session_env_readable", lambda: True)
 
 
 @pytest.fixture
@@ -351,21 +350,17 @@ def test_keep_warm_says_a_short_lifetime_leaves_no_window(conn):
     assert read(conn, cache=FakeCache()).keep_warm.window is None
 
 
-@pytest.mark.parametrize("missing", ["turns", "cache", "session environments"])
+@pytest.mark.parametrize("missing", ["turns", "cache"])
 def test_keep_warm_reads_off_where_keep_warm_can_t_act_on_this_install(conn, monkeypatch,
                                                                        missing):
-    """Without turns or cache, or where cache can't read a session's environment, the
-    `keep_warm` row isn't offered and nothing nudges the session, so it reads off, as
+    """Without turns or cache the `keep_warm` row isn't offered and nothing nudges the session, so it reads off, as
     its launch was stamped; holds and cache aren't read."""
     conn.execute("UPDATE launches SET values_json = json_set(values_json, '$.keep_warm', "
                  "'on') WHERE request_id = 'r1'")
     assert read(conn).keep_warm.on
     store.open_hold(conn, "r1", "port-cache")
-    if missing == "session environments":
-        monkeypatch.setattr(catalog, "session_env_readable", lambda: False)
-    else:
-        real = slots.links
-        monkeypatch.setattr(slots, "links", lambda name: name != missing and real(name))
+    real = slots.links
+    monkeypatch.setattr(slots, "links", lambda name: name != missing and real(name))
     cache = FakeCache()
     got = read(conn, cache=cache)
     assert got.keep_warm.on is False and got.keep_warm.holds == ()

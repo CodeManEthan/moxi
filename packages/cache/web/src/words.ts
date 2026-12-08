@@ -102,9 +102,22 @@ export function harnessWords(harness: string): string {
   return Object.hasOwn(HARNESS_WORDS, harness) ? HARNESS_WORDS[harness] : harness;
 }
 
-/** A folder's last segment: `proj-a` for `/work/proj-a/`. */
+/**
+ * Whether `path` is written as Windows writes one: a drive (`C:\\work`, `C:/work`) or a
+ * UNC share (`\\\\server\\share`). Such a path is shown with `/` and compared without case.
+ */
+function windowsPath(path: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
+}
+
+/** `path` with each backslash written `/`, when it is a Windows path; else as it is. */
+function slashed(path: string): string {
+  return windowsPath(path) ? path.replace(/\\/g, "/") : path;
+}
+
+/** A folder's last segment: `proj-a` for `/work/proj-a/` and for `C:\\work\\proj-a`. */
 export function lastSegment(folder: string): string {
-  const cut = folder.replace(/\/+$/, "");
+  const cut = slashed(folder).replace(/\/+$/, "");
   const last = cut.slice(cut.lastIndexOf("/") + 1);
   return last !== "" ? last : folder;
 }
@@ -112,14 +125,21 @@ export function lastSegment(folder: string): string {
 /**
  * A folder as it is drawn: one under the account's home folder starts with `~`
  * (`~/code/proj-a`, and `~` for the home folder itself). A folder that is not under
- * `home`, and any folder when `home` is not known, is shown as it is.
+ * `home`, and any folder when `home` is not known, is shown as it is. A Windows folder,
+ * on a drive or a UNC share, is drawn with `/` for each separator, and its home is matched
+ * without case, as Windows matches names.
  */
 export function folderWords(folder: string, home: string | null | undefined): string {
-  if (typeof home !== "string") return folder;
-  const base = home.replace(/\/+$/, "");
-  if (base === "" || !base.startsWith("/")) return folder;
-  if (folder === base || folder.replace(/\/+$/, "") === base) return "~";
-  return folder.startsWith(`${base}/`) ? `~${folder.slice(base.length)}` : folder;
+  const windows = windowsPath(folder);
+  const shown = slashed(folder);
+  if (typeof home !== "string") return shown;
+  const base = slashed(home).replace(/\/+$/, "");
+  if (base === "" || !(base.startsWith("/") || windowsPath(home))) return shown;
+  if (windows !== windowsPath(home)) return shown;
+  const same = (a: string, b: string): boolean =>
+    windows ? a.toLowerCase() === b.toLowerCase() : a === b;
+  if (same(shown.replace(/\/+$/, ""), base)) return "~";
+  return same(shown.slice(0, base.length + 1), `${base}/`) ? `~${shown.slice(base.length)}` : shown;
 }
 
 /** What a session is named from: the record's harness and what the names read gave. */

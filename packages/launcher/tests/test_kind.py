@@ -7,13 +7,13 @@ own, and each case that answers None."""
 from __future__ import annotations
 
 import sqlite3
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from moxi import modules
 from moxi import store as core_store
+from moxi_dev.testing import toml_string
 
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
@@ -28,8 +28,6 @@ THREAD_ID = "thr-0001"
 PARENT = "1000@1.000000"
 NESTED = "2000@2.000000"
 V1_DUMP = Path(__file__).with_name("launcher_v1.sql")
-POSIX = pytest.mark.skipif(sys.platform == "win32",
-                           reason="the fake harness is a script run by its #! line")
 
 
 class Event:
@@ -251,12 +249,11 @@ def harness(tmp_path, monkeypatch) -> Harness:
     return Harness.on_path(tmp_path, monkeypatch)
 
 
-@POSIX
 @pytest.mark.parametrize("preset, typed, kind", [
     ('[seat.tester]\nscratch = true\n', {}, "scratch"),
     ('[seat.tester]\n', {}, "seat"),
     ('[seat.tester]\n', {"scratch": True}, "scratch"),
-    ('[project.docs]\ncwd = "{work}"\n', {}, "project"),
+    ('[project.docs]\ncwd = {work}\n', {}, "project"),
     ('', {}, "one-off"),
 ])
 def test_a_launch_made_through_the_api_answers_its_kind(harness, tmp_path, preset, typed,
@@ -269,7 +266,7 @@ def test_a_launch_made_through_the_api_answers_its_kind(harness, tmp_path, prese
     work.mkdir()
     file = presets.path()
     file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(preset.replace("{work}", str(work)))
+    file.write_text(preset.replace("{work}", toml_string(work)))
     named = {"seat": "tester"} if "seat." in preset else (
         {"project_preset": "docs"} if "project." in preset else {})
     api.launch(LaunchRequest(**named, typed={"target": "headless", "brief": "Go.", **typed}, cwd=str(work),

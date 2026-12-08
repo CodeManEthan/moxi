@@ -44,7 +44,8 @@ def rounds(tmp_path, add_project, capsys):
 #: What the close of a `fix` round just opened waits for: each step, and a stage.
 NONE = "a finished stage: the plan holds none"
 OPENED_WAITS = ("step commission, ready", "step build, not-due", "step check, not-due",
-                "step verify-build, not-due", "step finish, not-due", NONE)
+                "step render, not-due", "step verify-build, not-due",
+                "step finish, not-due", NONE)
 
 
 def ask(target=A, text=SAID, *, at=T2, by="scout", origin="comms:11", **more):
