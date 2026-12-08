@@ -6,15 +6,21 @@ changes; and a command that started with no result refused."""
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import shlex
+import stat
+import subprocess
 import sys
 from pathlib import Path
 
+import psutil
 import pytest
 from moxi import times as moxi_times
 
-from moxi_rounds import builds, checking, commissioning, finishing, log, opening, verdicts
+from moxi_rounds import (builds, checking, commissioning, finishing, gitreads, log, opening,
+                         verdicts)
 from moxi_rounds import state as states
 from moxi_rounds.errors import Refused
 
@@ -97,6 +103,101 @@ def ended(path: Path) -> str | None:
 def remote_rev(repo, branch: str) -> str:
     return repo.git("--git-dir", str(repo.root.parent / "remote.git"), "rev-parse",
                     f"refs/heads/{branch}")
+
+
+#: The lines of git's trace a failed row shows, from its end.
+TRACE_LINES = 400
+
+
+@contextlib.contextmanager
+def _git_traced(repo, tmp_path, monkeypatch):
+    """On Windows, every git command the row runs, the test's and finish's alike, writes
+    `GIT_TRACE` and `GIT_TRACE_PACKFILE` to files beside the repo; when the row fails, its
+    error carries that trace, each entry under the remote's objects folder with its mode
+    and read-only flag, and every process holding a file there. Elsewhere the row runs as
+    it is."""
+    if sys.platform != "win32":
+        yield
+        return
+    trace_dir = tmp_path / "git-trace"
+    trace_dir.mkdir()
+    traced = {"GIT_TRACE": str(trace_dir / "trace.txt"),
+              "GIT_TRACE_PACKFILE": str(trace_dir / "packfile.bin")}
+    plain_env, plain_git_env = type(repo).env, gitreads.git_env
+    monkeypatch.setattr(type(repo), "env", lambda self: {**plain_env(self), **traced})
+    monkeypatch.setattr(gitreads, "git_env", lambda: {**plain_git_env(), **traced})
+    try:
+        yield
+    except (Exception, pytest.fail.Exception) as exc:
+        exc.add_note(_trace_report(repo, trace_dir))
+        raise
+
+
+def _trace_report(repo, trace_dir: Path) -> str:
+    """What `_git_traced` adds to a failed row's error."""
+    trace = trace_dir / "trace.txt"
+    packfile = trace_dir / "packfile.bin"
+    said = [f"git: {_git_version()}"]
+    lines = trace.read_text(encoding="utf-8", errors="replace").splitlines() \
+        if trace.exists() else []
+    said.append(f"-- GIT_TRACE ({len(lines)} lines, the last {TRACE_LINES} shown):")
+    said.extend(lines[-TRACE_LINES:])
+    said.append(f"-- GIT_TRACE_PACKFILE: "
+                f"{packfile.stat().st_size if packfile.exists() else 'no'} bytes")
+    for name in ("remote.git", "remote-away.git"):
+        objects_dir = repo.root.parent / name / "objects"
+        if objects_dir.is_dir():
+            said.append(f"-- {objects_dir}: mode, read-only, attributes, entry")
+            said.extend(_entries(objects_dir))
+            said.append(f"-- processes holding a file under {objects_dir}:")
+            said.extend(_holders(objects_dir))
+    return "\n".join(said)
+
+
+def _git_version() -> str:
+    done = subprocess.run(["git", "--version"], capture_output=True, text=True, check=False)
+    return done.stdout.strip() or done.stderr.strip()
+
+
+def _entries(top_dir: Path) -> list[str]:
+    """`top_dir` and each entry under it: its mode, whether it is read-only (Windows'
+    attribute, else no write bit for its owner), its Windows attributes, and its path."""
+    paths = [top_dir]
+    for where, dir_names, file_names in os.walk(top_dir):
+        paths.extend(Path(where) / name for name in sorted(dir_names) + sorted(file_names))
+    said = []
+    for path in paths:
+        try:
+            st = path.lstat()
+        except OSError as exc:
+            said.append(f"  ? {path.relative_to(top_dir)}: {exc}")
+            continue
+        attributes = getattr(st, "st_file_attributes", None)
+        read_only = (bool(attributes & stat.FILE_ATTRIBUTE_READONLY)
+                     if attributes is not None else not st.st_mode & stat.S_IWUSR)
+        said.append(f"  {stat.filemode(st.st_mode)} read-only={read_only} "
+                    f"attributes={'-' if attributes is None else hex(attributes)} "
+                    f"{path.relative_to(top_dir)}")
+    return said
+
+
+def _holders(top_dir: Path) -> list[str]:
+    """Each process psutil shows with a file open under `top_dir`, each git process still
+    running, and how many processes psutil could not read."""
+    under = os.path.normcase(str(top_dir)) + os.sep
+    said, unread = [], 0
+    for one in psutil.process_iter(["pid", "name"]):
+        try:
+            held = [opened.path for opened in one.open_files()
+                    if os.path.normcase(opened.path).startswith(under)]
+            if held:
+                said.append(f"  {one.pid} {one.info['name']}: {', '.join(held)}")
+            if "git" in (one.info["name"] or "").lower():
+                said.append(f"  git still running: {one.pid} {one.cmdline()}")
+        except (psutil.AccessDenied, psutil.NoSuchProcess, OSError):
+            unread += 1
+    said.append(f"  ({unread} processes psutil could not read)")
+    return said
 
 
 # -- a push ---------------------------------------------------------------------------------
@@ -253,45 +354,47 @@ def test_a_push_rerun_passes_when_the_remote_target_moved_on_past_the_landing(
 
 
 def test_a_push_after_a_hand_merge_passes_when_the_remote_target_moved_on(
-        ready, repo, configure, tmp_path):
+        ready, repo, configure, tmp_path, monkeypatch):
     path, tree = ready
-    configure('{ do = "merge" }', '{ do = "push", remote = "origin" }')
-    landing = repo.merge(tree.rev())
-    repo.git("push", "-q", "origin", "main")
-    later = _push_on_from_a_clone(repo, tmp_path, "later.txt")
+    with _git_traced(repo, tmp_path, monkeypatch):
+        configure('{ do = "merge" }', '{ do = "push", remote = "origin" }')
+        landing = repo.merge(tree.rev())
+        repo.git("push", "-q", "origin", "main")
+        later = _push_on_from_a_clone(repo, tmp_path, "later.txt")
 
-    done = finishing.finish(ROUND, "B1", by="coder")
+        done = finishing.finish(ROUND, "B1", by="coder")
 
-    assert [(one.kind, one.state) for one in done.actions] == [("merge", "found"),
-                                                               ("push", "ok")]
-    assert done.actions[0].landing == landing
-    assert remote_rev(repo, "main") == later
-    assert ended(path) == builds.FINISHED
+        assert [(one.kind, one.state) for one in done.actions] == [("merge", "found"),
+                                                                   ("push", "ok")]
+        assert done.actions[0].landing == landing
+        assert remote_rev(repo, "main") == later
+        assert ended(path) == builds.FINISHED
 
 
 def test_a_push_never_moves_the_remote_target_off_a_line_that_lacks_the_landing(
-        ready, repo, configure, tmp_path):
+        ready, repo, configure, tmp_path, monkeypatch):
     path, _tree = ready
-    configure('{ do = "merge" }', '{ do = "push", remote = "origin" }')
-    repo.git("push", "-q", "origin", "main")
-    back = _remote_away(repo)
-    with pytest.raises(finishing.ActionFailed):
-        finishing.finish(ROUND, "B1", by="coder")
-    back()
-    # Another line moves the remote's main on from the base the landing merged onto.
-    other = tmp_path / "clone-parted"
-    type(repo)(tmp_path).git("clone", "-q", "--branch", "main",
-                             str(repo.root.parent / "remote.git"), str(other))
-    parted = type(repo)(other).commit("parted.txt")
-    type(repo)(other).git("push", "-q", "origin", "main")
+    with _git_traced(repo, tmp_path, monkeypatch):
+        configure('{ do = "merge" }', '{ do = "push", remote = "origin" }')
+        repo.git("push", "-q", "origin", "main")
+        back = _remote_away(repo)
+        with pytest.raises(finishing.ActionFailed):
+            finishing.finish(ROUND, "B1", by="coder")
+        back()
+        # Another line moves the remote's main on from the base the landing merged onto.
+        other = tmp_path / "clone-parted"
+        type(repo)(tmp_path).git("clone", "-q", "--branch", "main",
+                                 str(repo.root.parent / "remote.git"), str(other))
+        parted = type(repo)(other).commit("parted.txt")
+        type(repo)(other).git("push", "-q", "origin", "main")
 
-    with pytest.raises(finishing.ActionFailed) as failed:
-        finishing.finish(ROUND, "B1", by="coder")
+        with pytest.raises(finishing.ActionFailed) as failed:
+            finishing.finish(ROUND, "B1", by="coder")
 
-    assert failed.value.id == "push" and "rejected" in failed.value.output
-    assert remote_rev(repo, "main") == parted
-    assert actions_of(path) == [("merge", "ok"), ("push", "failed"), ("push", "failed")]
-    assert ended(path) is None
+        assert failed.value.id == "push" and "rejected" in failed.value.output
+        assert remote_rev(repo, "main") == parted
+        assert actions_of(path) == [("merge", "ok"), ("push", "failed"), ("push", "failed")]
+        assert ended(path) is None
 
 
 def _refs(repo) -> dict[str, str]:
