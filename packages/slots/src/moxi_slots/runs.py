@@ -7,8 +7,9 @@ a `pane-died` hook on the run window at `HOOK`, its own index (`launch.HOOK`, wh
 `wait_ended` sets, is another), with the token written into the hook's command. When the
 pane dies, tmux runs `main` in the background with the slot's state directory, the slot
 number, the token, `#{pane_dead_status}`, `#{pane_dead_signal}` (a number, or on macOS
-a name, recorded as the number) and `#{pane_dead_time}`. Under the module lock, waited for up to `LOCK_WAIT_S` seconds, it
-writes `last.ended` only when the slot's `last.run` is still that token.
+a name, recorded as the number) and `#{pane_dead_time}`. Under the module lock, waited
+for up to `LOCK_WAIT_S` seconds, it writes `last.ended` only when the slot's `last.run`
+is still that token.
 
 The rule: an ended record is written to the run it belongs to, or not at all. A respawn
 places a new run with a new token and sets the hook again, so a late hook from the run
