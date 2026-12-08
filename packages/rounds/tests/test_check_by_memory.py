@@ -31,6 +31,7 @@ def place(k: int, *, expect_mib: int, use_mib: int | None = None,
     """A held place whose run declares 7168 MiB, with what its record says it is
     expected to reach, uses now, and its test workers."""
     record = {write.ROUND: f"r{k}", "stage": "B1", "memory_mib": 7168, "expect_mib": expect_mib,
+              "measure": check_line.system_measure(),
               **({} if use_mib is None else {"use_mib": use_mib}),
               **({} if workers is None else {"workers": workers})}
     return check_line.Held(k, record, orphan=orphan)
@@ -167,6 +168,7 @@ def hold_place(holder, k: int, *, workers: int | None = None, memory_mib: int = 
     check_line.write_holder(path, {
         "pid": held.pid, "created": ident.started, write.ROUND: name, "stage": "B1",
         "step": "check", "repo": "proj-a", "check_lock": k, "memory_mib": memory_mib,
+        "measure": check_line.system_measure(),
         **{key: value for key, value in (("workers", workers), ("expect_mib", expect_mib),
                                          ("use_mib", use_mib)) if value is not None},
         **({"alone": True} if alone else {})})
@@ -406,7 +408,8 @@ def test_a_run_beside_two_records_places_held(fenced, holder):
                          wait=False, available=lambda: 5000) as taken:
         record = checking.lock_fields(taken)
     assert record == {"check_lock": 3, "available_mib": 5000, "need_mib": 4096,
-                      "places_held": 2, "reserved_mib": 0}
+                      "places_held": 2, "reserved_mib": 0,
+                      "measure": check_line.system_measure()}
 
 
 def test_a_settings_problem_says_places_follow_memory():
@@ -858,3 +861,18 @@ def test_pressure_now_calls_the_gates_own_reader_unpatched():
         assert found is None
         return
     assert found is None or (isinstance(found, float) and found >= 0)
+
+
+@pytest.mark.parametrize("measure", [None, "rss", "pss"])
+def test_a_holder_of_another_measure_counts_as_unrecorded(monkeypatch, measure):
+    monkeypatch.setattr(check_line, "system_measure", lambda: "pss")
+    record = {write.ROUND: "r1", "stage": "B1", "memory_mib": 7168, "expect_mib": 3072,
+              "use_mib": 1000, **({} if measure is None else {"measure": measure})}
+    held = check_line.Held(1, record)
+    if measure == "pss":
+        assert (held.expect_mib, held.use_mib) == (3072, 1000)
+        assert check_line.growth_mib(held, 8192) == 2072
+    else:
+        assert held.measure == "rss"
+        assert (held.expect_mib, held.use_mib) == (None, None)
+        assert check_line.growth_mib(held, 8192) == 8192

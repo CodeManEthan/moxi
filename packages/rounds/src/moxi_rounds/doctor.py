@@ -37,7 +37,10 @@ be, with the right mode and size. These look at what rounds needs and keeps:
   `check_lock.at_once`), each one's holder record, and its line of waiting tickets
   (`check_line`), read without taking any lock. One row: with one place it reads as a
   single lock; with more each place is named `check lock k of N`, or `check lock k`
-  when places follow memory (`check_lock.by_memory`), which the row then says, with
+  when places follow memory (`check_lock.by_memory`), which the row then says. While
+  `check_lock.need_mib` is above 0 and `reserve_growth`, `by_package` or `by_memory` reads
+  the expected peaks, it names the measure they are read in on this system and their
+  file (`check_line.system_measure`). With places following memory it gives
   the memory pressure limit: the core memory gate's reading against the core's
   `memory_gate.psi_some_avg60_max`, that the gate reads none on this system or kernel,
   or that no pressure limit is read while that figure is 0; with
@@ -379,7 +382,9 @@ def _whole(value) -> int | None:
 
 def _limits_words(limits, held, *, path, line,
                   pressure_problem: str | None = None) -> str:
-    """Whether the number of places follows memory (`check_lock.by_memory`), with the
+    """The measure expected peaks are read in, while any limit reads them
+    (`_measure_words`); whether the number of places follows memory
+    (`check_lock.by_memory`), with the
     memory pressure limit's reading against its figure (`_pressure_words`), the
     test-worker budget's reading against its figure (`check_lock.workers_max`), and the
     free disk's against its figure (`check_lock.disk_need_mib`, `_disk_words`), or that
@@ -388,6 +393,9 @@ def _limits_words(limits, held, *, path, line,
     from . import check_line
 
     said = []
+    if limits.need_mib > 0 and (limits.reserve_growth or limits.by_package
+                                or limits.follows_memory):
+        said.append(_measure_words(path))
     if limits.follows_memory:
         said.append("places follow memory (check_lock.by_memory): check_lock.at_once is "
                     "not read and the room for the running checks to grow is always kept; "
@@ -410,6 +418,17 @@ def _limits_words(limits, held, *, path, line,
         said.append("check_lock.disk_need_mib is not read while one run holds the lock at "
                     "a time")
     return "; ".join(said)
+
+
+def _measure_words(path) -> str:
+    """The measure the expected peaks are read in on this system, and their file."""
+    from . import check_line
+
+    measure = check_line.system_measure()
+    how = ("PSS, each page counted once" if measure == check_line.PSS
+           else "RSS, a shared page counted once per process")
+    return (f"expected peaks are read in {how} "
+            f"({check_line.peaks_file(path, measure).name})")
 
 
 def _disk_words(path, line, held, need_mib: int) -> str:

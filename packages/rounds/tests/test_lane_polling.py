@@ -209,7 +209,7 @@ def test_a_far_side_holds_the_requests_pick_and_workers_and_admits_by_its_worker
 
 def far_peaks(lane: Lane, parts: dict) -> None:
     """Write the far side's package peaks for proj-a's check."""
-    path = check_line.package_peaks_file(lane.lock)
+    path = check_line.package_peaks_file(lane.lock, check_line.system_measure())
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"proj-a": {"check": parts}}), encoding="utf-8")
 
@@ -541,7 +541,7 @@ def test_a_coordinated_wait_says_its_line_again_when_its_estimate_changes(
         "stage": "B1", "step": "check", "repo": "p", "check_lock": 1,
         "memory_mib": 1024})
     far = holder(lanes.lane.lock)
-    peaks = check_line.package_peaks_file(checking.lock_file())
+    peaks = check_line.package_peaks_file(checking.lock_file(), check_line.system_measure())
 
     def estimate(mib: int) -> None:
         peaks.write_text(json.dumps({"proj-a": {"check": {"": [64], "a": [mib]}}}),

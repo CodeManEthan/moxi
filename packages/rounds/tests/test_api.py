@@ -434,7 +434,8 @@ def hold_place(k: int, **fields) -> None:
     place.parent.mkdir(parents=True, exist_ok=True)
     place.touch()
     check_line.write_holder(place, {**check_line.me(), write.ROUND: "proj-a/x",
-                                    "stage": "B1", "check_lock": k, **fields})
+                                    "stage": "B1", "check_lock": k,
+                                    "measure": check_line.system_measure(), **fields})
 
 
 def test_no_held_place_gives_no_check_run():
