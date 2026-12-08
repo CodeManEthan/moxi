@@ -118,10 +118,11 @@ comms = "moxi_comms.connector:PROVIDER"
 # browser tests import Playwright themselves, so it is named too. moxi-dev brings
 # pytest-xdist. The endpoint's tests drive it with the MCP SDK's own client, over httpx2.
 # The page's browser tests write projects' store for the shell's projects page server to
-# read, so projects is named as well.
+# read, so projects is named as well. The connector provider's tests run it against the
+# real host, so the `connector` extra is named too.
 dev = ["pytest", "websockets>=17.0.1", "moxi-cache>=0.1,<0.2", "moxi-dev",
        "moxi-ui[testing]", "playwright>=1.56,<2", "httpx2>=2.16,<3",
-       "moxi-projects>=0.1.4,<0.2"]
+       "moxi-projects>=0.1.4,<0.2", "moxi-comms[connector]"]
 
 [build-system]
 requires = ["hatchling>=1.27"]

@@ -872,6 +872,7 @@ ui = [
 dev = [
     { name = "httpx2" },
     { name = "moxi-cache" },
+    { name = "moxi-comms", extra = ["connector"] },
     { name = "moxi-dev" },
     { name = "moxi-projects" },
     { name = "moxi-ui", extra = ["testing"] },
@@ -904,6 +905,7 @@ provides-extras = ["codex", "launcher", "cache", "ui", "connector", "secrets", "
 dev = [
     { name = "httpx2", specifier = ">=2.16,<3" },
     { name = "moxi-cache", editable = "packages/cache" },
+    { name = "moxi-comms", extras = ["connector"], editable = "packages/comms" },
     { name = "moxi-dev", editable = "packages/moxi-dev" },
     { name = "moxi-projects", editable = "packages/projects" },
     { name = "moxi-ui", extras = ["testing"], editable = "packages/ui" },
