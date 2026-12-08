@@ -245,6 +245,19 @@ def test_a_failed_run_at_the_tip_is_told_to_the_lead_once_per_tip(brief, tmp_pat
     assert checks_added() == []
 
 
+def test_a_run_ended_at_its_time_limit_at_the_tip_is_told_as_such(brief, tmp_path, rounds,
+                                                                  check):
+    check.not_due("check-failed-at-tip", run={"n": 8, "exit": None, "log": "/logs/8.log"})
+    job = running(brief, tmp_path, rounds, check)
+    end_row(job.request_id, 0)
+    teller = Teller()
+    run_tick(rounds, check, teller=teller)
+    told = (f"p/r B2: its build ended, but the check at its tip {TIP[:12]} was ended at "
+            "its time limit: /logs/8.log")
+    assert sorted((to[0], text) for _, to, text in teller.sent) == [
+        (LEAD, told), (LEAD, "queue: b: b ended done.")]
+
+
 @pytest.mark.parametrize("when", ["before-end", "after-end", "after-settle"])
 @pytest.mark.parametrize("kind", ["after", "check-step"])
 def test_a_job_that_arranges_the_check_already_stands_the_tick_aside(
@@ -437,6 +450,23 @@ def test_the_queued_checks_end_is_told_by_notify_on(brief, tmp_path, rounds, che
     ended = settle_check(added, status, teller)
     assert ended.state == ("done" if status == 0 else "failed")
     assert [to for _, to, text in teller.sent if added.job_id in text] == told
+
+
+@pytest.mark.parametrize(("status", "then"), [
+    (0, ("running", None)),
+    (1, ("waiting", "after-failed {job}")),
+])
+def test_a_job_after_the_queued_check_runs_or_is_held_as_after_that_run(
+        brief, tmp_path, rounds, check, status, then):
+    added = queued_check_job(brief, tmp_path, rounds, check)
+    add_plain(brief, tmp_path, "next", after=(added.job_id,))
+    run_tick(rounds, check)
+    assert (find("next").state, find("next").reason) == ("waiting", f"after {added.job_id}")
+    settle_check(added, status, Teller())
+    run_tick(rounds, check)
+    state, reason = then
+    assert (find("next").state, find("next").reason) == (
+        state, None if reason is None else reason.format(job=added.job_id))
 
 
 def test_the_launchers_words_for_rounds_say_a_check_follows_a_build():

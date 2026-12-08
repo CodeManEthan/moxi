@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 from moxi_dev.testing import PROC_WAIT_S, wait_for
-from test_check import PY, ROUND, build, folded, ran, repo  # noqa: F401 -- fixtures
+from test_check import PY, ROUND, build, folded, ran, ran_at_tip, repo  # noqa: F401 -- fixtures
 from test_lane_send import Lane
 
 from moxi_rounds import (board, builds, check_line, checking, places, sending, serving,
@@ -425,6 +425,36 @@ def test_a_lane_lost_after_its_place_records_nothing_and_never_falls_back(
     assert "was lost mid-run" in unmet.reason and "it may have run there" in unmet.fix
     assert ran(path) == []
     assert any(line.startswith("waiting for the machine's check lock") for line in said)
+
+
+@pytest.mark.parametrize("wait", [True, False], ids=["waiting", "no-wait"])
+def test_if_due_yields_to_a_check_recorded_while_a_lane_placed_it(
+        build, lanes, holder, monkeypatch, tmp_path, wait):
+    path, tree, made = build
+    lanes.configure()
+    held = holder(checking.lock_file())
+    hand: list[dict] = []
+    real_read = sending.PollSession.read
+
+    def read(poll, until):
+        # Another caller's check records its run at the tip as the lane places this one.
+        answer = real_read(poll, until)
+        if answer is not None and answer[0] == "placed" and not hand:
+            hand.append(ran_at_tip(path, tree.rev(), 5, tmp_path))
+        return answer
+    monkeypatch.setattr(sending.PollSession, "read", read)
+
+    done = checking.check(ROUND, "B1", by="coder", wait=wait, if_due=True)
+    held.stdin.close()
+
+    assert hand and isinstance(done, checking.NotRun)
+    assert done.run["n"] == hand[0]["n"] and done.exit_code == 5
+    assert [one["n"] for one in ran(path)] == [hand[0]["n"]]
+    assert not list(made.scratch.glob("check-*.log"))
+    assert check_line.tickets(checking.lock_file()) == []
+    assert wait_for(lambda: check_line.holder(lanes.lane.lock) is None,
+                    timeout=PROC_WAIT_S)
+    assert lanes.lane.tree_dirs() == []
 
 
 def test_lane_naming_a_lane_the_project_does_not_send_to_is_refused(build, lanes):

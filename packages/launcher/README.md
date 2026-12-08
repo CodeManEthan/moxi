@@ -1794,7 +1794,8 @@ job's chain ends and is told as it would be without it. The build job gets one e
 `check-step-owned`, or the queue's `job-after-build`, `job-checks-stage`, `no-worktree`,
 `no-rounds`, `rounds-refused`), which `queue show` lists. A build that ends `done` with a
 failed run already at its tip tells the round's lead once per tip (`check-failed-at-tip`):
-`ROUND B<n>: its build ended, but the check at its tip TIP failed (exit N): LOG`. A chain
+`ROUND B<n>: its build ended, but the check at its tip TIP failed (exit N): LOG`, or
+`was ended at its time limit` in place of `failed (exit N)` for a run that hit it. A chain
 that should wait on the check uses `--after` the job `check-queued` names. A job without a
 round step is never read as a build, and without rounds nothing is queued.
 

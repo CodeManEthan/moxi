@@ -184,8 +184,10 @@ def _failed_at_tip(due: Mapping[str, Any], round_name: str,
     run = due.get("run") or {}
     tip = str(due.get("tip") or "")
     key = f"{FAILED_AT_TIP}:{round_name}:{stage}:{tip}"
+    code = run.get("exit")
+    how = "was ended at its time limit" if code is None else f"failed (exit {code})"
     text = (f"{round_name} {stage}: its build ended, but the check at its tip {tip[:12]} "
-            f"failed (exit {run.get('exit')}): {run.get('log') or 'no log kept'}")
+            f"{how}: {run.get('log') or 'no log kept'}")
     lead = due.get("lead")
     return [
         queue_store.NewEvent(FAILED_AT_TIP, {"round": round_name, "stage": stage,
