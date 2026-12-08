@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The launcher no longer refuses slot targets on native Windows up front; it delegates
+  platform availability to `slots.supported()` and uses backend-neutral wording for slot
+  targets.
 - A queued run's waiter counts the queue as switched off only when the launcher's config
   reads cleanly with `queue.enabled` not true. A read that fails (a config holding a key
   the waiter's code doesn't know, as after an update the waiter began before, or a file

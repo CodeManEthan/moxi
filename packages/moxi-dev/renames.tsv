@@ -1644,7 +1644,7 @@ launcher	packages/launcher/tests/launcher_fake_slots.py	calls	name	directory	slo
 launcher	packages/launcher/tests/launcher_fake_slots.py	make_slot	kwonly	launchable	launchable
 launcher	packages/launcher/tests/launcher_fake_slots.py	name="CLAUDE_TRUST_FOLDER",	use	CLAUDE_TRUST_FOLDER	CLAUDE_TRUST_DIR
 launcher	packages/launcher/tests/launcher_fake_slots.py	record	name	out	fh
-launcher	packages/launcher/tests/launcher_fake_slots.py	"name-taken", "job-running", "unsupported", "changed")	keep	changed	changed
+launcher	packages/launcher/tests/launcher_fake_slots.py	"name-taken", "job-running", "unsupported", "changed", "batch-argv")	keep	changed	changed
 launcher	packages/launcher/tests/launcher_fake_slots.py	raise Refused("changed", f"slot {slot}'s last launch is "	keep	changed	changed
 launcher	packages/launcher/tests/launcher_fake_slots.py	live hold (open-ended, or `until` not passed), `changed` when `expect` is not the slot's	keep	changed	changed
 launcher	packages/launcher/tests/launcher_fake_turns.py	#: The launcher's seam (`moxi_launcher.first.TURNS_SEAM`), named here so this module	use	moxi_launcher.first.TURNS_SEAM	moxi_launcher.first.TURNS_ENV
@@ -6472,6 +6472,11 @@ slots	packages/slots/src/moxi_slots/setup.py	and changes[-1].get("op") == "set"	
 slots	packages/slots/src/moxi_slots/slots.py	attach_env	name	environ	env
 slots	packages/slots/src/moxi_slots/slots.py	inside_this_server	name	environ	env
 slots	packages/slots/src/moxi_slots/tmux.py	client_env	name	environ	env
+slots	packages/slots/src/moxi_slots/watcher.py	done.set()	keep	set	set
+slots	packages/slots/src/moxi_slots/watcher.py	loop.add_signal_handler(sig, stop.set)	keep	set	set
+slots	packages/slots/src/moxi_slots/watcher.py	watch.ended_event.set()	keep	set	set
+slots	packages/slots/src/moxi_slots/watcher.py	watch.worker_event.set()	keep	set	set
+slots	packages/slots/src/moxi_slots/wezterm.py	and changes[-1].get("op") == "set")	keep	set	set
 slots	packages/slots/tests/screen_program.py	main	name	log	fh
 slots	packages/slots/tests/test_answer.py	assert record["screen"] == "CLAUDE_TRUST_FOLDER" and record["width"] == 20	use	CLAUDE_TRUST_FOLDER	CLAUDE_TRUST_DIR
 slots	packages/slots/tests/test_doctor.py	-	name	test_the_socket_row_fails_on_an_open_runtime_directory	test_the_socket_row_fails_on_an_open_runtime_dir
@@ -8210,6 +8215,17 @@ launcher	packages/launcher/tests/test_page.py	"refused": None, "why": None,	keep
 launcher	packages/launcher/tests/test_slot.py	rig.plan(start="refused", refused={"reason": "no-free-slot", "words": words})	keep	refused	refused
 publishing	packages/publishing/src/moxi_publishing/push.py	return not records or any(value != fingerprint for value in records)	keep	any	any
 slots	packages/slots/tests/test_doctor.py	@pytest.mark.parametrize(("written", "used"), [(0, 1), (-4, 1), (1200, 999)])	keep	used	used
+slots	packages/slots/tests/test_wezterm.py	loop.call_soon_threadsafe(ev.set)	keep	set	set
+slots	packages/slots/tests/test_wezterm.py	ready.set()	keep	set	set
+slots	packages/slots/tests/test_windows_worker.py	in_launch.set()	keep	set	set
+slots	packages/slots/tests/test_windows_worker.py	in_register.set()	keep	set	set
+slots	packages/slots/tests/test_windows_worker.py	loop.call_soon_threadsafe(stop.set)	keep	set	set
+slots	packages/slots/tests/test_windows_worker.py	moving.set()	keep	set	set
+slots	packages/slots/tests/test_windows_worker.py	pinged.set()	keep	set	set
+slots	packages/slots/tests/test_windows_worker.py	ready.set()	keep	set	set
+slots	packages/slots/tests/test_windows_worker.py	registered.set()	keep	set	set
+slots	packages/slots/tests/test_windows_worker.py	release.set()	keep	set	set
+slots	packages/slots/tests/test_windows_worker.py	writing.set()	keep	set	set
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	create=True))	keep	create	create
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	root.mkdir(mode=0o700, exist_ok=True)	keep	exist_ok	exist_ok
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	help="serve the guards alone, for a session nobody attends")	keep	help	help
