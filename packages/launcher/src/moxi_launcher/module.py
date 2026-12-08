@@ -13,7 +13,7 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: `running`: the launches running now, read from the launch log and the process table.
 #: Interface 3 adds `fork`, a new session from a copy of another's conversation, with the
 #: caller's own `SESSION_ENV` stamps set on it; `exit_session`, which exits a quiet
-#: launched session; and `slots_here`, whether tmux slots run on this machine.
+#: launched session; and `slots_here`, whether slots run on this machine.
 #: Interface 4 adds a launch request's `stamps`, under the same rule as a fork's;
 #: `turn_result_path`, where its adapter records answers until the first turn error;
 #: and two reads that start nothing, `child_env` (the environment a launch's harness would
@@ -30,7 +30,7 @@ API = "moxi_launcher.api"
 #: What `moxi launcher` runs, in process, as `main(argv, prog="moxi launcher")`.
 CLI = "moxi_launcher.cli:main"
 SUMMARY = ("Launch Claude Code and Codex sessions from presets over a per-harness flag "
-           "catalog, in this terminal, headless or in a tmux slot, and log every launch.")
+           "catalog, in this terminal, headless or in a slot, and log every launch.")
 OPTIONAL = {
     "turns": "Readiness and the first turn: the brief or handoff is delivered as the "
              "session's first turn once it is ready, Codex session ids are learned, a Codex "
@@ -40,7 +40,7 @@ OPTIONAL = {
              "with: posture, a headless one too where comms' wrapper takes it, with its "
              "headless_exit rule, and the launcher's console name is reserved. Without it "
              "every launch is a plain harness launch.",
-    "slots": "Tmux slots: a launch may start in a numbered tmux session (--target slot, "
+    "slots": "Slots: a launch may start in a numbered slot (--target slot, "
              "--slot), and the startup screens it is set to answer are answered there. "
              "Without it a launch starts in this terminal or headless.",
     "projects": "Project keys: a preset, a seat's home or --project may name a project "
@@ -81,11 +81,14 @@ OPTIONAL = {
     "loadout": "Loadout's project placements: the doctor reads project_folders to say "
                "when that setting still points at a folder a person-only harness reads. "
                "Without it the doctor still warns about the stale placement but gives no repair.",
-    "rounds": "Round leads for the cold-lead alert: the watch reads the open rounds' "
-              "leads and tells one whose launched session went cold with work out; and "
-              "a launch or queued job for a round's step (--round, --step, --stage) runs "
+    "rounds": "Round leads for the cold-lead alert, the memory gate's check peaks, and "
+              "round steps: the watch reads the open rounds' leads and tells one whose "
+              "launched session went cold with work out, the queue's memory gate counts a "
+              "running check's scopes up to the peak the check line expects of it, and a "
+              "launch or queued job for a round's step (--round, --step, --stage) runs "
               "in the step's folder on its tier's model. Without it the watch tells no "
-              "lead and --round is refused.",
+              "lead, the gate counts each check's scopes up to their own bounds, and "
+              "--round is refused.",
     "machines": "Other machines: run, show, log and signins take --machine NAME, a launch "
                 "handed to the launcher on that recorded machine over ssh, and log "
                 "--all-machines lists every machine's launches together. Without it "
@@ -101,6 +104,8 @@ INTERNAL_ENV = {
     "MOXI_LAUNCHER_REQUEST": "launcher stamp: the request id of the launch that started "
                              "this session, read where a session finds its own launch; "
                              "cache's timer asks without it",
+    "MOXI_LAUNCHER_QUEUE_JOB": "launcher stamp: the queued job a headless queue run "
+                               "belongs to, read by the queue-foreground guard",
     "MOXI_LAUNCHER_RELAUNCH": "launcher stamp: the session is a relaunch, whose handoff "
                               "comes in its first turn",
     "MOXI_LAUNCHER_KEEP_WARM": "launcher stamp: the launch keeps its session warm; "
@@ -236,6 +241,7 @@ DOCTOR = "moxi_launcher.doctor:rows"
 #: are never scrubbed.
 SESSION_ENV = {
     "MOXI_LAUNCHER_REQUEST": "the request id of the launch that started the session",
+    "MOXI_LAUNCHER_QUEUE_JOB": "the job id of a headless queue run",
     "MOXI_LAUNCHER_RELAUNCH": "set on a relaunch, so the session's start shows no handoff "
                               "pointer",
     "MOXI_LAUNCHER_KEEP_WARM": "set when the launch keeps its session warm",

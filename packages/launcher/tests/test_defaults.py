@@ -121,7 +121,7 @@ def test_a_held_relaunch_where_slots_cant_run_is_refused_not_warned(conditions):
     row = rows(only("turns", "usage", "slots"))["recycle_at_limit"]
     assert row["value"] == "relaunch" and not row.get("clear_only")
     assert row["refused"] == ("relaunch at limit needs slots and a slot launch; launch it "
-                              "in a slot (--target slot) where tmux slots run, or set "
+                              "in a slot (--target slot) where slots run, or set "
                               "recycle_at_limit off.")
     assert row["warning"] is None
     with pytest.raises(ConfigError) as caught:
@@ -414,7 +414,7 @@ def test_a_retired_value_is_refused_by_the_rows_own_check_alone(monkeypatch, con
 
 RECYCLES = only("turns", "usage", "slots")
 REFUSED_BARE = ("a launch with no preset is refused: relaunch at limit needs slots and a "
-                "slot launch; launch it in a slot (--target slot) where tmux slots run, or "
+                "slot launch; launch it in a slot (--target slot) where slots run, or "
                 "set recycle_at_limit off")
 
 

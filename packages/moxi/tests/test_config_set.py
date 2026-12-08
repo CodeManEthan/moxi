@@ -1172,6 +1172,16 @@ def test_turning_a_timer_on_whose_unit_is_not_written_names_the_verb(unwritten, 
     assert json.loads(out)["units"] == [UNWRITTEN]
 
 
+def test_the_unwritten_timers_lines_are_the_cores_for_any_caller(unwritten):
+    from moxi import units
+
+    assert units.unwritten_timers("demo", "block") == []
+    config.set_value("demo", "block", value=True, by="cli")
+    assert units.unwritten_timers("demo", "block") == [UNWRITTEN]
+    assert units.unwritten_timers("demo", "name") == []
+    assert units.unwritten_timers("moxi", "time.zone") == []
+
+
 def test_the_json_units_list_stays_present_and_empty_with_nothing_to_say(unwritten,
                                                                         capsys):
     for argv in (("set", "demo", "block", "false"), ("set", "demo", "name", "x"),

@@ -59,11 +59,13 @@ class Pane:
 
 @dataclass(frozen=True)
 class ServerNow:
-    """The tmux server that answers now: its pid and start time (epoch seconds, None
-    when tmux gave none)."""
+    """The multiplexer server that answers now: its pid, start time (epoch seconds, None
+    when unknown) and optional explicit `server_id` (used where server identity includes
+    process start time)."""
 
     pid: int
     start_time: float | None
+    server_id: str | None = None
 
 
 def _int(text: str) -> int | None:

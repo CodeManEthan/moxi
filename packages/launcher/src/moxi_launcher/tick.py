@@ -62,7 +62,10 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    with its request id included, without waiting for its lock: a held launch waits
    `memory-gate <reason>: <words>` and is tried again at the next tick (`jobcap.need_mib`
    says what each launch needs; with `memory_gate.reserve_mib` 0, as shipped, the gate
-   admits every launch). A job whose last run was lost waits `scope-lives <unit>` while
+   admits every launch). The gate is told the job scopes of the short moxi commands
+   running then, each with its verb (`jobcap.command_scope`), and is handed the pass's
+   one reader of the running checks' expected peaks (`jobcap.CheckPeaks`), which loads
+   rounds only when the gate first calls it. A job whose last run was lost waits `scope-lives <unit>` while
    that run's job scope still holds a process once the reaper has run, so it never runs
    twice. While a run lives each tick keeps its job scope's highest use on its row
    (`peak_mib`); a lost run whose scope was bound to its waiter ends with
@@ -141,7 +144,11 @@ unbounded-run gap. A marked run's stop is the queue's: usage is given the run's 
 hand-off file, and the run's way out is the queue's next run, never a self relaunch.
 Each agent run in a git repository records the HEAD it ended on and its commits
 (`run_commits`); a job that first settles `done` with other than one commit across its
-runs tells its notify name once, and the count changes nothing else.
+runs tells its notify name once, and the count changes nothing else. A job's first run
+reads how many paths its folder holds uncommitted (`worktree_baseline`, before any
+pre-merge), which its later runs carry; where that was 0, each run's end records what is
+uncommitted (`uncommitted`), and a job that ends `done` with any tells its notify name
+once. Every headless run carries its job id (`queue_job`).
 
 Each retry writes an event with the attempt, error and delay. Every rate-limited attempt
 also writes the lane's backoff, including the final attempt after the job exhausts its
@@ -449,6 +456,8 @@ class _Tick:
         self.relaunch: list[tuple[queue_store.Job, rotation.Entry, str]] = []
         #: The fork-base keys whose base this tick displaced: built again at a later tick.
         self.displaced: set[tuple[str, str, str]] = set()
+        #: The running checks' expected peaks, read from rounds at most once a pass.
+        self.check_peaks = jobcap.CheckPeaks()
 
     # -- steps ---------------------------------------------------------------------------
 
@@ -983,8 +992,10 @@ class _Tick:
         except ConfigError:
             gate_need = 0
         need = jobcap.need_mib(job, settings=self.settings, gate_need=gate_need)
+        commands = self._command_scopes() if need is not None else None
         try:
-            found = jobcap.admit(need, env=self.env)
+            found = jobcap.admit(need, env=self.env, commands=commands,
+                                 expect_tags=self.check_peaks)
         except (ConfigError, OSError) as exc:
             found = SimpleNamespace(admitted=False, reason="unread",
                                     words=f"the gate can't read its settings: {_words(exc)}")
@@ -994,6 +1005,20 @@ class _Tick:
         reasons = [f"{MEMORY_GATE} {found.reason}: {found.words}"]
         self.gate_held = (self._waits(job, reasons), reasons)
         return None
+
+    def _command_scopes(self) -> dict[str, str]:
+        """The job scopes of the short moxi commands running now, each with its verb
+        (`jobcap.command_scope`), read as the gate is asked, so a command this pass
+        started counts too."""
+        found = {}
+        for one in queue_store.jobs(self.conn, ("launching", "running")):
+            request_id = (one.last_run or {}).get("request_id") or one.request_id
+            if not one.is_command or not request_id:
+                continue
+            scope = jobcap.command_scope(one, store.get(self.conn, str(request_id)))
+            if scope is not None:
+                found[scope[0]] = scope[1]
+        return found
 
     def _admitted(self, admission: Any, started: queue_store.Job | None
                   ) -> queue_store.Job | None:
@@ -1329,6 +1354,8 @@ class _Tick:
                 # Its place known only now, from the folder its preset resolved to.
                 self._waits(job, [f"folder-busy {busy}"])
                 return None
+            baseline = (worktree_baseline(cwd) if not runs
+                        else _carried(runs[0], "dirty_at_start"))
             if not runs and (refs := job.settings.get("pre_merge")):
                 failed = pre_merge(cwd, [str(ref) for ref in refs])
                 if failed is not None:
@@ -1341,7 +1368,7 @@ class _Tick:
                          "bound_from": bound_from,
                          **({"usage_account": selected.id,
                              "usage_started_at": time.time()} if selected else {}),
-                         **git_at(cwd), **_reuse_marks(planned, fresh_why),
+                         **git_at(cwd), **baseline, **_reuse_marks(planned, fresh_why),
                          **mark_choice(job, item).as_run()})
             stored = queue_store.update(
                 self.conn, job.seq, expect=queue_store.PICKABLE, state="launching",
@@ -1483,8 +1510,10 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     own preset; the declaration on the first run only. A marked run (`mark_choice`) is
     typed `warn_at` 1x and `stop_at` 1.5x over any preset, told the slice words
     (`CONTEXT_HANDOFF`), and its stop is the queue's (`queue_stop`, its hand-off file);
-    an unmarked one carries none of them. A round step job with no model of its own
-    runs on its tier's model for the entry's harness, and its row records its mark."""
+    an unmarked one carries none of them. Every headless run, marked or not, carries its
+    job id (`queue_job`), which stamps its session for the queue-foreground guard. A
+    round step job with no model of its own runs on its tier's model for the entry's
+    harness, and its row records its mark."""
     from . import api
     from .compose import plain
 
@@ -1532,6 +1561,7 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         stable_prefix=stable_prefix,
         context_handoff=CONTEXT_HANDOFF if marked else None,
         queue_stop=str(typed["handoff_to"]) if marked else None,
+        queue_job=job.job_id if typed["target"] == "headless" else None,
         stamps=({selected.stamp: selected.id} if selected is not None else {}),
         round_step=found.get(round_step.ROUND_STEP))
 
@@ -1749,6 +1779,41 @@ def git_at(work_dir: str) -> dict[str, str]:
     branch = _git(work_dir, "rev-parse", "--abbrev-ref", "HEAD")
     head = _git(work_dir, "rev-parse", "HEAD")
     return {"branch": branch, "head": head} if branch and head else {}
+
+
+def uncommitted(work_dir: str) -> tuple[int, list[str]] | None:
+    """How many paths `work_dir`'s git worktree holds changed or untracked, and the first
+    five, as `git --no-optional-locks status --porcelain` lists them; None outside a git
+    worktree or when git fails. Git prints the paths as raw bytes, read as UTF-8 with
+    any byte that isn't replaced, so no path name can make the read fail."""
+    try:
+        found = subprocess.run(
+            ["git", "--no-optional-locks", "-C", work_dir, "status", "--porcelain", "-z"],
+            capture_output=True, timeout=GIT_WAIT_S, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if found.returncode != 0:
+        return None
+    paths: list[str] = []
+    fields = iter(found.stdout.decode("utf-8", "replace").split("\0"))
+    for entry in fields:
+        if len(entry) < 4:
+            continue
+        paths.append(entry[3:])
+        if "R" in entry[:2] or "C" in entry[:2]:
+            next(fields, None)  # a rename's or copy's source path, from either column
+    return len(paths), paths[:5]
+
+
+def worktree_baseline(work_dir: str) -> dict[str, int]:
+    """A job's baseline, read at its first run before anything is merged: how many paths
+    its folder held uncommitted (`dirty_at_start`), or nothing outside a git worktree."""
+    found = uncommitted(work_dir)
+    return {"dirty_at_start": found[0]} if found is not None else {}
+
+
+def _carried(first: Mapping[str, Any], key: str) -> dict[str, Any]:
+    return {key: first[key]} if key in first else {}
 
 
 def pre_merge(work_dir: str, refs: Sequence[str], *,
@@ -2077,6 +2142,12 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         tell, behind = f"failed ({word}).", True
     if run and not job.is_command and not moved:
         run.update(run_commits(run))
+    if run and not job.is_command and run.get("dirty_at_start") == 0 and run.get("cwd"):
+        # Only a job whose folder was clean at its first run is read: what is uncommitted
+        # now is then what the job left, or what another session changed there meanwhile.
+        left_now = uncommitted(str(run["cwd"]))
+        if left_now is not None:
+            run["uncommitted"] = {"count": left_now[0], "first": left_now[1]}
     if job.settings.get("base") and state == "continuing":
         # A base job never continues: its build failed.
         tell, behind = (f"failed (base-not-done: a base never continues, and its run "
@@ -2132,6 +2203,15 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                 conn, job, f"queue: {job.chain}: {job.job_id} ended done with "
                            f"{len(made)} commits, where one is expected{oids}.",
                 f"commits:{job.seq}")
+    left_paths = run.get("uncommitted") or {}
+    if state == "done" and not job.is_command and left_paths.get("count"):
+        events += notices(
+            conn, job, f"queue: {job.chain}: {job.job_id} ended done with "
+                       f"{left_paths['count']} uncommitted paths in {run['cwd']} (first: "
+                       f"{', '.join(left_paths.get('first') or ())}). Its next job reads "
+                       "the branch without them: commit them or drop them before that "
+                       "job runs.",
+            f"uncommitted:{job.seq}")
     if tell:
         if job.is_command:
             shown = queue.command_line(job.command[:3])
@@ -2711,7 +2791,7 @@ def start_slot_waiter(request_id: str, *, env: Mapping[str, str] | None = None,
 
 
 #: The state slots gives a registered slot with no session: what every slot reads when
-#: no tmux server answers.
+#: no slots server answers.
 SLOT_MISSING = "missing"
 
 
@@ -2742,7 +2822,7 @@ def _slot_live(slot: Any) -> bool:
 
 
 def slot_server_answers(row: store.LaunchRow) -> bool:
-    """Whether the tmux server of launch `row`'s slot still answers: slots lists the
+    """Whether the slots server of launch `row`'s slot still answers: slots lists the
     run's slot with a session (not `missing`, which is how every registered slot reads
     with no server up) and not crashed. False without slots, when slots can't list its
     slots, or when the run's slot is not listed."""
@@ -2781,7 +2861,7 @@ def follow_slot(request_id: str, *, db: str,
     """`moxi launcher wait REQUEST_ID --slot`: record this waiter on the row, wait while
     the slot run's session runs, write the run's one `ended` event, then
     `after(conn, request_id, end)`. Seeing the harness gone, it then reads the slot from
-    slots: only with the slot still listed with a session and not crashed (its tmux
+    slots: only with the slot still listed with a session and not crashed (its slots
     server answers) does it write the end, with `slot` true and no status. With the server
     gone (a crash or a restart, when slots lists every slot `missing`), or slots unable to
     read its slots, it writes nothing and settles nothing, and the run reads `lost`.
@@ -3096,4 +3176,5 @@ __all__ = ["CLAUDE_STABLE_PREFIX_FLAG", "CONTEXT_HANDOFF", "CONTEXT_HANDOFFS",
            "run_commits",
            "settle", "stamp_path", "write_stamp",
            "listed_slot", "pane_now", "slot_server_answers", "start_slot_waiter", "state_dir", "sweep_handoffs", "tell_notices", "teller_api", "teller_key",
-           "tick", "waiter_alive", "wall_clock_cutoffs", "wrap_marks_note"]
+           "tick", "uncommitted", "waiter_alive", "wall_clock_cutoffs",
+           "worktree_baseline", "wrap_marks_note"]

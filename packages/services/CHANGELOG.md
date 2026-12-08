@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A Moxi row whose unit is missing names `moxi install <module> --units-only` as its fix
+  when the core has that flag (`moxi.units.write_fix`), and `moxi install <module>` with
+  an older core. `moxi services enable` of a module's timer whose unit is not written
+  yet says so in one more line naming that command (with a core that has
+  `moxi.units.unwritten_timers`). services' moxi requirement is unchanged.
+
 - Every time services shows follows the core's time zone and clock settings: `list`'s
   "since" and last run, `show`'s runs, stop and "added" lines, the verdicts' "stopped by
   hand at" and "last run failed (... at ...)", `watch`'s lines, and the page's times,

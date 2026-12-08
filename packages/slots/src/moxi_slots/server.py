@@ -42,7 +42,7 @@ from pathlib import Path
 from moxi import exit as codes
 from moxi.log import LOG_FILE_ENV
 
-from . import places, shell, support, tmux
+from . import backend, places, shell, support, tmux
 from .errors import TmuxError, TryAgain
 
 #: The variables the server is started with, besides every `LC_*`.
@@ -151,21 +151,14 @@ def sweep_launch_files(launch_dir: Path | None = None,
     return removed
 
 
-def main(argv: list[str] | None = None) -> int:
-    """`moxi-slots-server`: become the tmux server, in the foreground."""
+def main_tmux(args: list[str]) -> int:
+    """`moxi-slots-server` on the tmux backend: become the tmux server, in the foreground."""
     from moxi import files, log, paths
     from moxi.config import ConfigError
 
     from .settings import NotSetUp, tmux_conf, tmux_path
 
     logger = log.setup(places.MODULE, "info")
-    args = sys.argv[1:] if argv is None else argv
-    if args:
-        logger.error("moxi-slots-server takes no arguments, got %s", " ".join(args))
-        return codes.USAGE
-    if not support.system_ok():
-        logger.error("%s", support.unsupported_words())
-        return codes.REFUSED
     try:
         path = tmux_path()
         conf = tmux_conf()
@@ -200,6 +193,21 @@ def main(argv: list[str] | None = None) -> int:
     os.execve(path, [path, "-D", "-S", socket, "-f", str(conf_path)],
               clean_env(os.environ))
     return codes.ERROR  # not reached: execve replaces this process or raises
+
+
+def main(argv: list[str] | None = None) -> int:
+    """`moxi-slots-server`: run the slots multiplexer server in the foreground."""
+    from moxi import log
+
+    logger = log.setup(places.MODULE, "info")
+    args = sys.argv[1:] if argv is None else argv
+    if args:
+        logger.error("moxi-slots-server takes no arguments, got %s", " ".join(args))
+        return codes.USAGE
+    if not support.system_ok():
+        logger.error("%s", support.unsupported_words())
+        return codes.REFUSED
+    return backend.current().run_server(args)
 
 
 def recorded_pid() -> int | None:
@@ -310,5 +318,6 @@ def unit_state():
 
 
 __all__ = ["KEEP", "OPTIONS", "SYSTEM_CONF", "START_WAIT", "DAEMON", "SCRIPT", "clean_env",
-           "user_conf", "quote", "config_text", "holds", "sweep_launch_files", "main",
+           "user_conf", "quote", "config_text", "holds", "sweep_launch_files", "main_tmux",
+           "main",
            "recorded_pid", "supervised", "ensure", "editable", "unit_state"]

@@ -49,6 +49,7 @@ def test_the_scrub_takes_claude_names_the_agent_marker_and_each_session_stamp():
 def test_the_launchers_own_stamps_are_named_exactly_so_its_configuration_stays():
     found = modules.load("launcher")
     assert set(found.session_env) == {"MOXI_LAUNCHER_REQUEST", "MOXI_LAUNCHER_RELAUNCH",
+                                     "MOXI_LAUNCHER_QUEUE_JOB",
                                      "MOXI_LAUNCHER_KEEP_WARM",
                                      "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY",
                                      "MOXI_USAGE_ACCOUNT",

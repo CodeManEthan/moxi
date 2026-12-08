@@ -34,7 +34,7 @@ ended, unless its job set `--keep-open`.
 A queued slot run has a waiter too (`moxi launcher wait REQUEST_ID --slot`,
 `tick.follow_slot`), started by the tick beside the slot launch. It is not the harness's
 parent, so it watches the row's pid and start time, and when it sees the harness gone
-while the slot's tmux server still answers it writes the run's `ended` event with no
+while the slot's server still answers it writes the run's `ended` event with no
 status; with the server gone too it writes nothing, and the run reads lost. It ends a run
 at its bound as this waiter does.
 

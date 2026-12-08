@@ -1,4 +1,4 @@
-"""Where a launch starts its session: this terminal, headless, or a tmux slot.
+"""Where a launch starts its session: this terminal, headless, or a slot.
 
 A target is looked up by the name the launch's `target` row holds (`get`), and is asked
 three things, in this order:
@@ -37,12 +37,12 @@ host's pid, sends the first turn through turns and ends the host once that turn 
 deliverer that can't start ends the wrapper or host (SIGTERM), and with it the session,
 and the row `failed`.
 
-**A tmux slot** (`slot`; Linux, macOS and WSL2, with slots installed). A launch that names
+**A slot** (`slot`; with slots installed and supported). A launch that names
 a slot (a number or a name) goes only there, and `check` refuses it when slots says it is
 not launchable: as taken, naming who has it, when it is occupied or held (by a hold not
 the launch's own: a replay may come with the hold on its slot), and as missing
 when slots has no such slot (a session of its name with no registry row included). A
-named slot whose tmux session is gone, with no hold or the launch's own, is made again
+named slot whose session is gone, with no hold or the launch's own, is made again
 (`create`) just before the start. One that names none takes the lowest slot with nothing
 running in it, made again when it is missing, or a new one. A new one is recorded as a
 `slot-made` event with its number, the launch's line says "made slot N: no slot was
@@ -57,8 +57,9 @@ the command started, or `started` with reason `unconfirmed` when slots could not
 either way (the ready wait decides), or `failed` with slots' exec line. A slot taken since
 `check` ends the row `failed` with slots' reason, naming the holder (exit 3); slots' lock
 held too long ends it `try-again` (exit 75); any other slots error (its registry
-unreadable, tmux failing) ends it `spawn-failed` with slots' words (exit 1). Nothing
-retries. Native Windows, and an install without slots, are refused with a hint naming the
+unreadable, slots failing) ends it `spawn-failed` with slots' words (exit 1). Nothing
+retries. A system where slots' `supported()` says it can't run (not set up, or not a
+system slots runs on), and an install without slots, are refused with a hint naming the
 other two targets.
 
 **How a slot launch ends.** A Claude slot launch with `startup.trust_dialog` on first marks
@@ -259,13 +260,13 @@ class NoSlots(catalog.Refused):
 
 
 class SlotsUnsupported(catalog.Refused):
-    """A slot launch where tmux slots can't run: native Windows, or what slots'
-    `supported()` says. Nothing is written."""
+    """A slot launch where slots can't run, as slots' `supported()` says. Nothing is
+    written."""
 
     code = "unsupported"
 
     def __init__(self, why: str):
-        super().__init__("target", f"tmux slots can't run here: {why}", OTHER_TARGETS)
+        super().__init__("target", f"slots can't run here: {why}", OTHER_TARGETS)
 
 
 class SlotTaken(catalog.Refused):
@@ -280,9 +281,9 @@ class SlotTaken(catalog.Refused):
 
 
 class SlotMissing(catalog.Refused):
-    """A named slot that slots has no slot for: none of that number or name, a tmux
-    session of that name with no registry row, or a registered slot whose session is
-    gone. Nothing is written."""
+    """A named slot that slots has no slot for: none of that number or name, a session
+    of that name with no registry row, or a registered slot whose session is gone.
+    Nothing is written."""
 
     code = "slot-missing"
 
@@ -574,16 +575,13 @@ UNTRUSTED_STATUS = ("codex",)
 
 
 class Slot(Target):
-    """A tmux slot, through slots: the launch claims a slot and starts there, its startup
+    """A slot, through slots: the launch claims a slot and starts there, its startup
     screens are watched and those it is set to answer are answered, it waits for ready,
     and the first turn is sent before the launch returns."""
 
     name = "slot"
 
     def check(self, resolved: Any) -> list[catalog.Refused]:
-        if WINDOWS:
-            return [SlotsUnsupported("native Windows has no tmux; slots runs on Linux, "
-                                     "macOS and WSL2")]
         api = slots.api()
         if api is None:
             return [NoSlots()]
@@ -689,7 +687,7 @@ class Slot(Target):
         except api.TryAgain as exc:
             return fail(conn, rid, TRY_AGAIN, f"slots' lock was not had in time: {exc}")
         except api.SlotsError as exc:
-            # Its registry unreadable or unwritable, tmux failing, or an argument slots
+            # Its registry unreadable or unwritable, slots failing, or an argument slots
             # does not take: the launch fails with slots' words.
             return fail(conn, rid, SPAWN_FAILED,
                         f"{launch.argv[0]} could not be started in a slot: "
@@ -1168,7 +1166,7 @@ def _own_hold(found: Any, hold: str | None) -> bool:
 
 
 def _make_again(api: Any, named: int | str) -> None:
-    """Make the named slot's tmux session again when it is gone; its registry row, with
+    """Make the named slot's session again when it is gone; its registry row, with
     its hold and last launch, stays. slots' refusal (a session of that name with no row)
     is raised for the start to fail with."""
     found = api.show(named)
