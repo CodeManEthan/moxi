@@ -776,7 +776,8 @@ _END_THE_BROWSER = """
 
 def _run_inner(tmp_path: Path, ui_browser: Any, tests: str) -> str:
     """Run `tests`, after `_END_THE_BROWSER`, in an inner pytest on `ui_browser`'s engine,
-    and give its output; a browser process it listed and left running is killed."""
+    and give its output, asserting the run exited 0; a browser process it listed and left
+    running is killed."""
     import psutil
 
     inner = tmp_path / "inner"
@@ -800,7 +801,37 @@ def _run_inner(tmp_path: Path, ui_browser: Any, tests: str) -> str:
     out = done.stdout + done.stderr
     assert ended.exists() and ended.read_text().split(), \
         f"the inner test ended no browser process:\n{out}"
+    # "2 passed, 1 error" (a relaunched browser's teardown raising) exits 1.
+    assert done.returncode == 0, out
     return out
+
+
+@pytest.mark.browser
+def test_an_inner_run_whose_teardown_errors_fails_the_row(tmp_path, ui_browser):
+    # Both inner tests pass and a teardown raises, so the run reads "2 passed, 1 error" and
+    # exits 1; the gone-browser rows must not pass on it.
+    with pytest.raises(AssertionError) as raised:
+        _run_inner(tmp_path, ui_browser, """
+            import sys
+
+            import pytest
+
+            @pytest.fixture
+            def raises_at_teardown():
+                yield
+                raise RuntimeError("a teardown that fails")
+
+            def test_lists_a_process_that_has_ended(tmp_path_factory):
+                # `_run_inner` wants a listed process; this one has already exited.
+                child = psutil.Popen([sys.executable, "-c", "pass"])
+                made = child.create_time()
+                child.wait()
+                (tmp_path_factory.getbasetemp() / "ended").write_text(f"{child.pid} {made}")
+
+            def test_passes_and_its_teardown_raises(raises_at_teardown):
+                pass
+        """)
+    assert re.search(r"\b2 passed, 1 error", str(raised.value)), raised.value
 
 
 @pytest.mark.browser
