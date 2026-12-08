@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The gateway's worker loads each tab it takes again, when it first takes the tab and
+  after an update. Safari answers a tab's first navigation after its worker changes from
+  the browser's cache, without asking the worker, so a page another program on the port
+  had cached for a year, at an address the tab opened before, could run once in the
+  gateway's origin. A phone page open at that moment reloads once.
+- For module authors: `moxi_ui.testing.phone.pair_page` returns once the gateway's worker
+  has taken the page and loaded it again; pass `worker=False` for a context that blocks
+  workers. `watch_loads(context)` and `loaded_by(page, script="/sw.js")` wait for a
+  worker's load of a tab in a test of your own.
 - On a phone-width page, the shell's band now takes Option-Tab as it takes Tab. Safari on
   macOS walks links and buttons with Option-Tab, so a keyboard user there got the
   browser's page order in the band, not the band's own. Alt+Tab on Windows and Linux is

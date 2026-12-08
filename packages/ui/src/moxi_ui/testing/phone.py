@@ -29,7 +29,8 @@ pair route and the gateway's open routes, and gives a `PhoneSession` over the br
 A module's phone test starts its shell with `gateway_shell(home, site)`: gateway mode, the
 gateway's port set, the tunnel address written and the hold waited for. With a browser,
 `pair_page(context, shell)` pairs a context made from `PhoneBridge.context_args` and gives
-its page on the signed-in shell document:
+its page on the signed-in shell document, once the gateway's worker has taken the page and
+loaded it again (`loaded_by`, which reads what `watch_loads` notes in each document):
 
     shell = gateway_shell(tmp_path / "gw", [site])
     with PhoneBridge(shell.home, shell.gateway_port) as bridge:
@@ -69,6 +70,10 @@ ORIGIN = f"https://{HOST}"
 HOLD_WAIT_S = 10.0
 #: Ports `gateway_shell` tries when another program takes the one it picked.
 PORT_TRIES = 3
+#: Milliseconds `loaded_by` waits for a worker to take a tab and load it again.
+WORKER_LOAD_MS = 30_000
+#: Run at the start of each document: the script URL of the worker that answered its load.
+_LOADED_BY = "window.__moxiLoadedBy = navigator.serviceWorker?.controller?.scriptURL ?? null;"
 #: The largest request head the 502 answer reads.
 _HEAD_MAX = 64 * 1024
 #: Sockets `_shut` has ended. On Windows a shutdown doesn't end a read another thread is
@@ -607,12 +612,31 @@ def gateway_shell(home: str | os.PathLike, site: Sequence[str | os.PathLike] = (
             raise AssertionError(lost)
 
 
-def pair_page(context: Any, shell: Any, *, passkey: bool = False) -> Any:
+def watch_loads(context: Any) -> None:
+    """Notes, in each document `context` loads from now on, which worker answered its load,
+    for `loaded_by` to read."""
+    context.add_init_script(_LOADED_BY)
+
+
+def loaded_by(page: Any, script: str = "/sw.js", *, timeout_ms: int = WORKER_LOAD_MS) -> None:
+    """Waits until `page` shows a whole document whose load the worker at `script` answered.
+    The gateway's worker loads each tab it takes again, so a test that has a worker take its
+    tab acts after that load, not under it. The page's context needs `watch_loads`."""
+    page.wait_for_function(
+        "(want) => window.__moxiLoadedBy === want && document.readyState === 'complete'",
+        arg=ORIGIN + script, polling=100, timeout=timeout_ms)
+
+
+def pair_page(context: Any, shell: Any, *, passkey: bool = False, worker: bool = True) -> Any:
     """Pair the phone of `context` (a Playwright context through a `PhoneBridge`) through
     the desk's pair link, with a passkey or without one. Returns its page, on the
-    signed-in shell document at `/m/ui/`: the context's first page, else a new one."""
+    signed-in shell document at `/m/ui/`: the context's first page, else a new one. With
+    `worker`, the gateway's worker has taken that page and loaded it again; give
+    `worker=False` for a context that blocks workers."""
     from playwright.sync_api import expect
 
+    if worker:
+        watch_loads(context)
     status, data = shell.session().post("/m/ui/api/gateway/pair")
     if status != 200:
         raise AssertionError(f"the desk's pair route answered {status}: {data}")
@@ -623,5 +647,7 @@ def pair_page(context: Any, shell: Any, *, passkey: bool = False) -> Any:
     name = "Create a passkey" if passkey else "Pair without a passkey"
     page.get_by_role("button", name=name).click()
     page.wait_for_url(ORIGIN + "/m/ui/")
+    if worker:
+        loaded_by(page)
     page.locator("#moxi-panel > moxi-ui-page").wait_for(state="attached")
     return page
