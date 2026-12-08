@@ -138,7 +138,10 @@ browser).
 A browser that has gone (it crashed, or something outside the run ended it) is launched
 again, with Playwright, before the next test that takes `ui_browser`, so one engine's
 death fails only the tests it ran under. Playwright's driver can close its whole
-connection when the browser goes during a call, which would fail every later call; a
+connection when the browser goes during a call, which would fail every later call. Gone
+means Playwright reads the browser disconnected, or every process Playwright's driver
+started for it has exited: Playwright's sync API marks a browser disconnected only while
+a call runs, so a browser that dies after a test's last call still reads connected. A
 browser the fixtures ended at `CALL_S` is not launched again.
 
 A module's browser test, for example:
@@ -357,16 +360,20 @@ def _without_playwright_loop(item: pytest.Item) -> Iterator[None]:
 
 
 def _launch_again_if_gone(item: pytest.Item) -> None:
-    """Tear down the session's `ui_browser` once its browser has gone, so that `item`,
-    which takes it, launches Playwright and the browser again. A teardown that fails (the
-    old Playwright's pipe already closed) leaves a `BoundWarning` naming it."""
+    """Tear down the session's `ui_browser` once its browser has gone (see the module
+    doc), so that `item`, which takes it, launches Playwright and the browser again; one
+    the fixtures ended at `CALL_S` stays. A teardown that fails (the old Playwright's pipe
+    already closed) leaves a `BoundWarning` naming it."""
     fixturedefs = getattr(item, "_fixtureinfo", None)
     fixturedefs = fixturedefs and fixturedefs.name2fixturedefs.get("ui_browser")
     if not fixturedefs:
         return
     fixturedef = fixturedefs[-1]
     cached = fixturedef.cached_result
-    if cached is None or cached[2] is not None or cached[0].is_connected():
+    driver = item.config.stash.get(_DRIVER, None)
+    if cached is None or cached[2] is not None or driver is None or driver.ended is not None:
+        return
+    if cached[0].is_connected() and not driver.browser_gone():
         return
     try:
         fixturedef.finish(item._request)
@@ -483,8 +490,25 @@ class _Driver:
 
     def __init__(self, processes: list[Any]) -> None:
         self.processes = processes
+        #: The processes the driver started for the browser, once it has launched.
+        self.browser: list[Any] = []
         #: The call that ran past `CALL_S`, once one has.
         self.ended: str | None = None
+
+    def launched(self) -> None:
+        """Note the processes the driver has started, the browser's."""
+        import psutil
+
+        for process in self.processes:
+            try:
+                self.browser += process.children()
+            except psutil.Error:
+                pass
+
+    def browser_gone(self) -> bool:
+        """Whether every process the driver started for the browser has exited; false
+        when none was found."""
+        return bool(self.browser) and all(_exited(found) for found in self.browser)
 
     def call(self, what: str, run: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         """`run(*args, **kwargs)`, bounded at `CALL_S`. Past the bound a call that fails
@@ -587,6 +611,7 @@ def ui_browser(request: pytest.FixtureRequest) -> Iterator[Any]:
                          if "error" in line.lower() and "launch" not in line.lower()),
                         str(exc).splitlines()[0])
             pytest.skip(f"{name} can't start on this machine: {said}")
+        driver.launched()
         try:
             yield browser
         finally:
