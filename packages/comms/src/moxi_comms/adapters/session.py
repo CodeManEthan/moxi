@@ -100,6 +100,8 @@ import argparse
 import os
 import shutil
 import sys
+import threading
+import time
 from pathlib import Path
 
 from moxi import exit as moxi_exit
@@ -741,6 +743,12 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
     except ValueError as exc:
         print(f"{prog}: {exc}", file=sys.stderr)
         return 2
+    if stated is None and sys.platform == "win32":
+        # Windows keeps no pid across a launch, so only the id says which session is
+        # this launch's (`claude_adapter`).
+        print(f"{prog}: on Windows a resumed session must be named: use --resume "
+              "<session id>", file=sys.stderr)
+        return 2
     if exit_rule is not None and stated is None:
         print(f"{prog}: --headless continues a session only by its id, and this "
               "passthrough resumes one without naming it; give --resume <session id>",
@@ -894,6 +902,8 @@ def launch(session: Session, binary: str, cmd: list[str], env: dict, *,
     and exits, so the adapter's `BOUND`, if it comes, reaches nobody, and the adapter
     stops.
 
+    On Windows, which has no fork and no pid-keeping exec, `spawn_and_wait` does it.
+
     A headless launch writes its brief first, and execs turns' Claude host (`binary`,
     `cmd` its line) holding a lifeline: a pipe made before the fork whose write end only
     the adapter keeps (close-on-exec, so nothing it starts holds it) and whose read end
@@ -905,6 +915,8 @@ def launch(session: Session, binary: str, cmd: list[str], env: dict, *,
 
     if session.headless:
         session.write_brief()
+    if sys.platform == "win32":
+        return spawn_and_wait(session, binary, cmd, env, prog=prog, ready_wait=ready_wait)
     harness_pid = os.getpid()
     root = moxi_proc.identity(harness_pid)
     r, w = os.pipe()
@@ -957,7 +969,8 @@ def launch(session: Session, binary: str, cmd: list[str], env: dict, *,
 
 def _adapter_process(session: Session, env: dict, harness_pid: int, handle,
                      ready_fd: int, *, respawned: bool = False,
-                     on_word=None) -> int:                 # pragma: no cover - forked
+                     on_word=None, launched=None,
+                     stdin_lifeline: bool = False) -> int:  # pragma: no cover - forked
     """The forked adapter: the session's environment, standard streams to its log, then
     `claude_adapter.serve` until `claude` has ended. `respawned` is a new adapter for a
     session whose adapter is gone (`respawn`). `on_word(code, reason)` is called with
@@ -966,7 +979,10 @@ def _adapter_process(session: Session, env: dict, harness_pid: int, handle,
     At its end the adapter removes the session's directory (the roster memory's) and
     sweeps its claim socket. A respawned one does so only once `claude` has ended: one
     that ends while `claude` runs, its bind refused, leaves the directory and its memory
-    for the adapter that binds next."""
+    for the adapter that binds next.
+
+    `launched()` names the process the wrapper ran (Windows; None: the root itself).
+    With `stdin_lifeline` fd 0 is the wrapper's lifeline and is left as it is."""
     import logging
 
     os.environ.clear()
@@ -974,11 +990,12 @@ def _adapter_process(session: Session, env: dict, harness_pid: int, handle,
     log_path = session.log_path()
     log_path.parent.mkdir(parents=True, exist_ok=True)
     out = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    null = os.open(os.devnull, os.O_RDONLY)
-    os.dup2(null, 0)
+    if not stdin_lifeline:
+        null = os.open(os.devnull, os.O_RDONLY)
+        os.dup2(null, 0)
+        os.close(null)
     os.dup2(out, 1)
     os.dup2(out, 2)
-    os.close(null)
     os.close(out)
     sys.stdout = os.fdopen(1, "w", buffering=1)
     sys.stderr = os.fdopen(2, "w", buffering=1)
@@ -986,6 +1003,7 @@ def _adapter_process(session: Session, env: dict, harness_pid: int, handle,
                         format="%(asctime)s %(name)s %(levelname)s %(message)s")
 
     from . import claude_adapter
+    from .respawn import write_note
     tell = teller(ready_fd)
 
     def say(code: str, reason: str = "") -> bool:
@@ -1001,7 +1019,8 @@ def _adapter_process(session: Session, env: dict, harness_pid: int, handle,
         shim = adapter_shim(session, harness_pid)
         return claude_adapter.serve(shim, harness_pid, handle, say=say,
                                     respawned=respawned, brief=session.brief,
-                                    exit_rule=session.exit_rule)
+                                    exit_rule=session.exit_rule, launched=launched,
+                                    unplaced=lambda line: write_note(session.dir, line))
     finally:
         say(FAILED, "the adapter ended")
         if not respawned or claude_adapter.ended(handle):
@@ -1011,6 +1030,207 @@ def _adapter_process(session: Session, env: dict, harness_pid: int, handle,
 
             shutil.rmtree(session.dir, ignore_errors=True)
             remove_socket(session.claim_socket)
+
+
+# ------------------------------------------------------------- Windows: spawn and wait
+
+#: How the Windows wrapper starts the session's adapter: this interpreter, the spec as
+#: its one argument (`adapter_main`).
+ADAPTER_CODE = ("from moxi_comms.adapters.session import adapter_main; "
+                "raise SystemExit(adapter_main())")
+
+
+def _quiet(*_args) -> None:
+    """A console signal handler that does nothing: Ctrl-C and Ctrl-Break are the
+    program's, never the wrapper's."""
+
+
+def spawn_and_wait(session: Session, binary: str, cmd: list[str], env: dict, *,
+                   prog: str = "moxi-comms-claude",
+                   ready_wait: float = READY_WAIT) -> int:     # pragma: no cover - Windows
+    """Windows: the wrapper stays for the session as its root. It starts the adapter
+    holding a stdin lifeline, waits for its word on the adapter's stdout as `launch`
+    waits on its pipe, then starts the program as a plain child in the same console in
+    a kill-on-close job (`spawn(lifeline="watch")`), names that launched process on the
+    adapter's stdin, waits for it and exits with its code. A headless launch's host
+    holds a lifeline of its own (`lifeline="fd"`), which the wrapper closes when the
+    adapter ends, so the host stops then too. Ctrl-C and Ctrl-Break go to the program:
+    the wrapper's own handlers do nothing, and a Python handler isn't passed to a
+    child."""
+    import json
+    import signal
+    import subprocess
+
+    from moxi import files as moxi_files
+    from moxi import proc as moxi_proc
+
+    for name in ("SIGINT", "SIGBREAK"):
+        signal.signal(getattr(signal, name), _quiet)
+    root = moxi_proc.identity(os.getpid())
+    if root is None:
+        print(f"{prog}: the session was not launched: this process could not read its "
+              "own start time", file=sys.stderr)
+        return moxi_exit.ERROR
+    spec = {"key": session.id, "stated": session.stated_id,
+            "root": [root.pid, repr(root.started)],
+            "exit": list(session.exit_rule.values) if session.headless else None}
+    log_path = session.log_path()
+    moxi_files.private_dir(log_path.parent)
+    with open(log_path, "ab") as log_file:
+        adapter = moxi_proc.spawn([sys.executable, "-c", ADAPTER_CODE, json.dumps(spec)],
+                                  lifeline="stdin", stdout=subprocess.PIPE,
+                                  stderr=log_file, env=env)
+    who = qualify(session.name, session.scope) if session.name else "the session"
+    word = await_word(adapter.stdout.fileno(), ready_wait, notice=lambda: print(
+        f"{prog}: waiting for the comms daemon to bind {who} (up to {ready_wait:g}s)",
+        file=sys.stderr, flush=True))
+    adapter.stdout.close()
+    if word is None or word[0] != BOUND:
+        adapter.lifeline.close()
+        if word is None:
+            print(f"{prog}: {who} was not launched: the comms daemon did not answer in "
+                  f"{ready_wait:g}s; try again, or run moxi comms doctor (its log: "
+                  f"{log_path})", file=sys.stderr)
+            return moxi_exit.TEMPFAIL
+        code, why = word
+        print(f"{prog}: {who} was not launched: "
+              f"{why or 'the adapter ended before it bound'} (its log: {log_path})",
+              file=sys.stderr)
+        return exit_of(code)
+    argv = [binary, *cmd[1:]]
+    try:
+        launched = moxi_proc.spawn(argv, lifeline="fd" if session.headless else "watch",
+                                   env=env)
+    except OSError as exc:
+        adapter.lifeline.close()
+        print(f"{prog}: {binary} could not be started: {exc}", file=sys.stderr)
+        return moxi_exit.ERROR
+    started = moxi_proc.identity(launched.pid)
+    try:
+        adapter.stdin.write(f"{launched.pid} "
+                            f"{repr(started.started) if started else '-'}\n".encode())
+        adapter.stdin.flush()
+    except OSError:
+        pass                                    # the adapter has ended; the program runs on
+    try:
+        if session.headless:
+            # The host ends when its adapter does, by any death.
+            while launched.poll() is None:
+                if adapter.poll() is not None:
+                    launched.lifeline.close()
+                    break
+                time.sleep(0.2)
+        return launched.wait()
+    finally:
+        launched.lifeline.close()
+        adapter.lifeline.close()
+
+
+class LaunchedLine:
+    """Windows: the adapter's stdin, the wrapper's lifeline, read on a thread from the
+    adapter's start. Its first line names the launched process (`launched()`); its end,
+    before or after that line, means the wrapper is gone (`gone`)."""
+
+    def __init__(self, fd: int = 0):
+        self.pid: int | None = None
+        self.gone = threading.Event()
+        threading.Thread(target=self._read, args=(fd,), daemon=True,
+                         name="comms-claude-lifeline").start()
+
+    def launched(self) -> int | None:
+        return self.pid
+
+    def _read(self, fd: int) -> None:
+        buf = b""
+        try:
+            while True:
+                chunk = os.read(fd, 256)
+                if not chunk:
+                    return
+                if self.pid is None:
+                    buf += chunk
+                    if b"\n" in buf:
+                        first = buf.split(b"\n", 1)[0].split()
+                        try:
+                            self.pid = int(first[0]) if first else None
+                        except ValueError:
+                            self.pid = None
+        except OSError:
+            return
+        finally:
+            self.gone.set()
+
+
+class RootWatch:
+    """Windows: the adapter's watch on its session, in the shape of a
+    `moxi.proc.Handle`. The session has ended when the root (the wrapper) has ended,
+    when the wrapper's lifeline has closed, or when a headless ending asked for it:
+    `end` ends only this adapter, and the wrapper, which sees it end, stops the host."""
+
+    def __init__(self, handle, line: LaunchedLine):
+        self.handle = handle
+        self.line = line
+        self._ending = threading.Event()
+
+    def ended(self) -> bool:
+        return (self._ending.is_set() or self.line.gone.is_set()
+                or self.handle.ended())
+
+    def wait(self, timeout_s: float | None = None) -> bool:
+        deadline = None if timeout_s is None else time.monotonic() + timeout_s
+        while not self.ended():
+            left = 0.1 if deadline is None else min(0.1, deadline - time.monotonic())
+            if left <= 0:
+                return False
+            self.handle.wait(left)
+        return True
+
+    def end(self, grace_s: float = 0.0) -> None:
+        self._ending.set()
+
+    def close(self) -> None:
+        self.handle.close()
+
+
+def adapter_main(argv=None) -> int:                                 # pragma: no cover
+    """Windows: the session's adapter, started by `spawn_and_wait` with its spec (the
+    session's key, the id the launch named, the root's pid and start time, a headless
+    launch's exit rule) as its one argument. It leaves the console first, so no console
+    event reaches it, takes its stdout off fd 1 to tell its word on, reads the launched
+    process from its stdin, takes its handle on the root and serves."""
+    import ctypes
+    import json
+
+    from moxi.proc import Handle
+
+    from .respawn import session_of
+
+    spec = json.loads((argv if argv is not None else sys.argv[1:])[0])
+    ctypes.WinDLL("kernel32").FreeConsole()
+    ready_fd = os.dup(1)
+    env = dict(os.environ)
+    session = session_of(spec["key"], env)
+    session.stated_id = spec.get("stated")
+    if spec.get("exit") is not None:
+        session.exit_rule = headless_mod.parse_exit(spec["exit"], harness="claude")
+        session.brief = session.brief_path.read_text(encoding="utf-8")
+    line = LaunchedLine(0)
+    pid, started = int(spec["root"][0]), spec["root"][1]
+    try:
+        handle = Handle.open(pid, _started(started))
+    except (OSError, ValueError) as exc:
+        teller(ready_fd)(FAILED, f"its process could not be watched: {exc}")
+        return moxi_exit.ERROR
+    return _adapter_process(session, env, pid, RootWatch(handle, line), ready_fd,
+                            launched=line.launched, stdin_lifeline=True)
+
+
+def _started(text: str):
+    """A start time as `repr` wrote it: a float, or the text itself."""
+    try:
+        return float(text)
+    except ValueError:
+        return text
 
 
 def adapter_shim(session: Session, harness_pid: int, **extra):

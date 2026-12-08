@@ -12,13 +12,29 @@ events and hands each digest to it, named by the digest's id as its `ref`.
     the binding        ClaudeShim.start(): registered before `claude` starts
     the tool token     its hash registered after every bind, the first before `claude`
     the claim socket   ClaudeShim's ClaimHolder, rooted at the `claude` process
-    finding            turns.find(harness_pid=<claude>), once a second until an endpoint answers
+    finding            by the launch's proofs (below), once a second until an endpoint answers
     the stop handler   Session.handle_stops(on_stop): the decision is ClaudeShim.on_stop
     release points     each TurnEnded, and an idle session (no turn open, mail queued)
     a digest           Session.deliver(text, ref=<digest>, by="comms", senders=<its
                        senders>), settled from its turn's end
     interrupt mail     Session.steer(text, ref=<digest>, by="comms", senders=<its
                        senders>) into the running turn
+
+**Whose endpoint.** comms knows the session's harness only from turns' record of it, the
+pid an endpoint answers, and takes an endpoint as this launch's only when the launch
+proves it. The session's root is the wrapper's process; the launched process is what
+the wrapper ran (on Linux and macOS the root itself, kept across the exec; on Windows
+the wrapper's child, named on the adapter's stdin):
+
+    the exec kept the pid   the endpoint's harness is the root (Linux, macOS)
+    the session id          the endpoint answers the id the launch named, or the one a
+                            look learned, as its own or an earlier one of its launch,
+                            and its harness runs under the launched process (any system)
+
+A launch that names no id (an unnamed resume) has the first proof only. When nothing
+answers by it but an endpoint runs under the root (a program that runs Claude as its
+child), the adapter never takes that endpoint: it says once, in its log and the
+session's note, that it can't tell which session is the launch's, and mail waits.
 
 **Finding the endpoint.** Turns' Claude runner starts the endpoint at the session's
 start, and it answers once it has its session id. Until this adapter has found it, mail
@@ -221,8 +237,9 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
     """One Claude Code session's comms: the shim's binding, queue and ledger, delivered
     through turns.
 
-    `harness_pid` is the session's `claude` process, which `find(harness_pid=…)` matches:
-    for a headless launch, turns' Claude host. `turns` is the `moxi_turns` API
+    `harness_pid` is the session's root (the wrapper's process; on Linux and macOS
+    `claude`, or for a headless launch turns' Claude host, after the exec). `launched`
+    and `unplaced` are as in the attributes below. `turns` is the `moxi_turns` API
     (injectable for a test). A headless launch passes its `brief` and `exit_rule`
     (`HeadlessEnding`)."""
 
@@ -236,13 +253,22 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
                  wait_retry: float = WAIT_RETRY, clock=time.monotonic,
                  brief: str | None = None,
                  exit_rule: headless_mod.ExitRule | None = None,
-                 watch_clock=time.monotonic, headless_tick_s: float = headless_mod.TICK_S):
+                 watch_clock=time.monotonic, headless_tick_s: float = headless_mod.TICK_S,
+                 launched=None, unplaced=None):
         self._init_headless(exit_rule, watch_clock=watch_clock, tick_s=headless_tick_s)
         #: A headless launch's brief, handed to the session as its first turn once.
         self.brief = brief
         self._brief_handed = False
         self.shim = shim
         self.harness_pid = int(harness_pid)
+        #: `launched()`: the pid of the process the wrapper ran, None until it is known.
+        #: The root's own pid where the exec kept it (Linux, macOS).
+        self.launched = launched if launched is not None else lambda: self.harness_pid
+        #: `unplaced(line)` writes the session's note when the launch's endpoint can't
+        #: be told apart (an unnamed resume through a program that runs Claude as its
+        #: child); said once.
+        self.unplaced = unplaced
+        self._unplaced_said = False
         self.turns = turns if turns is not None else _turns_api()
         self.look_interval = look_interval
         self.idle_poll = idle_poll
@@ -330,7 +356,7 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
         """One look for the session's endpoint. True when one was found, its stops
         handled and its watch begun."""
         t = self.turns
-        s = t.find(harness_pid=self.harness_pid)
+        s = self._find()
         if s is None:
             return False
         try:
@@ -383,6 +409,49 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
             # that turn's end.
             self.shim.notify_activity(LOOK if first else RELOOK)
         return True
+
+    def _find(self):
+        """The launch's endpoint by its proofs, or None. Every endpoint read and not
+        taken is closed."""
+        t = self.turns
+        launched = self.launched()
+        if launched is None:
+            return None                         # the wrapper hasn't named it yet
+        kept = launched == self.harness_pid
+        if kept:
+            s = t.find(harness_pid=launched)
+            if s is not None:
+                return s
+        named = self.shim.session_id
+        if named:
+            return self._by_id(named, launched)
+        if kept and not self._unplaced_said:
+            below = t.find(descendant_of_pid=launched)
+            if below is not None:
+                _close(below)
+                self._unplaced_said = True
+                log.warning("%s", UNPLACED)
+                if self.unplaced is not None:
+                    try:
+                        self.unplaced(UNPLACED)
+                    except Exception:                          # noqa: BLE001
+                        log.exception("the session's note could not be written")
+        return None
+
+    def _by_id(self, named: str, launched: int):
+        """The endpoint that answers `named` and whose harness runs under `launched`:
+        every live endpoint is read, so another terminal's session of the same id is
+        passed over by the walk."""
+        found = None
+        for s in self.turns.sessions():
+            info = s.info
+            answers = (info.get("session_id") == named
+                       or named in (info.get("earlier") or ()))
+            if found is None and answers and _runs_under(s.pid, launched):
+                found = s
+            else:
+                _close(s)
+        return found
 
     # ------------------------------------------------------------------ headless
     def _deliver_brief(self, s) -> None:
@@ -833,6 +902,22 @@ def _close(*things) -> None:
 
 # --------------------------------------------------------------------------- the process
 
+#: The line an adapter writes once, to its log and the session's note, when an unnamed
+#: resume's program runs Claude as its child, so no proof names the launch's endpoint.
+UNPLACED = ("comms can't tell which session is this launch's: resume it by id, or point "
+            "--claude at the program itself")
+
+
+def _runs_under(pid, ancestor: int) -> bool:
+    """Whether `pid` is `ancestor` or runs under it, by the walk up through the core's
+    process reader (a gone parent, or one newer than its child, is the walk's top)."""
+    from ..membership import DEFAULT_PROC
+
+    if not isinstance(pid, int):
+        return False
+    return any(p == ancestor for p, _ in DEFAULT_PROC.ancestry(pid))
+
+
 def wait_for_exit(handle: Handle, stop: threading.Event | None = None) -> None:
     """Block until the process `handle` names has ended, or `stop` is set."""
     while not (stop is not None and stop.is_set()):
@@ -865,7 +950,8 @@ def watch_root(root: ProcId | None, ready_fd: int) -> Handle | None:
 
 def serve(shim: ClaudeShim, harness_pid: int, harness_fd: Handle, *, say=None,
           turns=None, respawned: bool = False, brief: str | None = None,
-          exit_rule: headless_mod.ExitRule | None = None) -> int:
+          exit_rule: headless_mod.ExitRule | None = None, launched=None,
+          unplaced=None) -> int:
     """The adapter process's life: bind, give the wrapper its word, deliver until
     `claude` ends, close.
 
@@ -876,8 +962,9 @@ def serve(shim: ClaudeShim, harness_pid: int, harness_fd: Handle, *, say=None,
     before `claude` starts. Once bound, the supervisor binds again whenever the daemon
     comes back from an outage.
 
-    `harness_fd` is a handle (`moxi.proc.Handle`) on the wrapper's own process, which
-    becomes `claude` at its exec. A wrapper that gave up waiting has ended, so this adapter serves nobody: it
+    `harness_fd` is a handle (`moxi.proc.Handle`) on the session's root, the wrapper's
+    own process, which becomes `claude` at its exec on Linux and macOS. `launched` and
+    `unplaced` go to the `ClaudeAdapter`. A wrapper that gave up waiting has ended, so this adapter serves nobody: it
     ends without binding when the wrapper is gone before the bind starts, and when its
     `BOUND` can't be delivered (`say` returns False) it lets go of the name and ends
     with `moxi.exit.TEMPFAIL`, before it delivers anything. A `say` that returns
@@ -916,7 +1003,7 @@ def serve(shim: ClaudeShim, harness_pid: int, harness_fd: Handle, *, say=None,
         shim.layer_form = layer_one_form(os.environ)
         shim.tool_token = ToolToken.from_env()
     adapter = ClaudeAdapter(shim, harness_pid, turns=turns, brief=brief,
-                            exit_rule=exit_rule)
+                            exit_rule=exit_rule, launched=launched, unplaced=unplaced)
     adapter.on_headless_end = lambda cause, waiting, why: headless_mod.end(
         harness_fd, cause, waiting=waiting, why=why, say=log.info)
     try:
@@ -958,5 +1045,5 @@ def serve(shim: ClaudeShim, harness_pid: int, harness_fd: Handle, *, say=None,
     return 0
 
 
-__all__ = ["ClaudeAdapter", "Hand", "LOOK_INTERVAL", "WAIT_RETRY", "ended", "serve",
+__all__ = ["ClaudeAdapter", "Hand", "LOOK_INTERVAL", "UNPLACED", "WAIT_RETRY", "ended", "serve",
            "wait_for_exit", "watch_root"]

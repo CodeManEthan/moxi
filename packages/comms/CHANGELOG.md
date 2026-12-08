@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- `moxi comms claude` runs on Windows. The wrapper stays for the session: it starts the
+  adapter, waits for its bind, starts `claude` (a `claude.cmd` shim included) as a plain
+  child in the same console, in a job that ends it if the wrapper is killed, and exits
+  with its code. Ctrl-C goes to `claude`. A resume that names no session id
+  (`--continue`, `-c`, `--resume` with no id, `--from-pr`, `--teleport`) is refused on
+  Windows: use `--resume <session id>`.
+- The Claude adapter takes an endpoint as its session's only when the launch proves it:
+  the endpoint's harness is the wrapper's own process, kept across the exec, or it
+  answers the session id the launch named and its harness runs under the process the
+  wrapper started. On Linux and macOS an unnamed resume through a program that runs
+  Claude as its child gets no endpoint: the adapter says so once in its log and the
+  session's note, and mail waits.
 - A wrapper reads its adapter's first word on a thread with the same deadline on every
   system, so the wait works on Windows, whose `select` takes no pipes.
 - The OpenCode adapter's `opencode serve` and its window end with the wrapper that

@@ -98,6 +98,70 @@ def test_the_launch_forks_a_bound_adapter_before_claude_and_it_ends_with_claude(
     assert "claude pid" in log.read_text()
 
 
+@pytest.mark.skipif(sys.platform != "win32",
+                    reason="Windows' spawn and wait; Linux and macOS exec, above")
+def test_on_windows_the_wrapper_starts_claude_through_its_cmd_shim_and_waits(
+        rig, tmp_path, turns_plugins):
+    """The wrapper stays as the session's root: the adapter binds before `claude.cmd`
+    starts, the launched process runs under the wrapper, and the wrapper exits with its
+    code once it ends; the name deregisters and the session's directory goes."""
+    from conftest import ADDITIONS_COMMS_ONLY_PATCH
+
+    out, release = tmp_path / "claude.out", tmp_path / "release"
+    body = tmp_path / "claude_body.py"
+    body.write_text(textwrap.dedent(f"""\
+        import os, sys, time
+        with open({str(out)!r}, "a") as f:
+            f.write("pid %d\\n" % os.getpid())
+            f.write("args " + " ".join(sys.argv[1:]) + "\\n")
+        while not os.path.exists({str(release)!r}):
+            time.sleep(0.05)
+        raise SystemExit(3)
+        """))
+    shim = tmp_path / "claude.cmd"
+    shim.write_text(f'@"{sys.executable}" "{body}" %*\r\n')
+    code = (ADDITIONS_COMMS_ONLY_PATCH +
+            "from moxi_comms.adapters import session; raise SystemExit(session.main("
+            f"['--name', {NAME!r}, '--session-id', {SID!r}, '--claude', {str(shim)!r}, "
+            "'--', '--model', 'haiku']))")
+    proc = subprocess.Popen([sys.executable, "-c", code], env=dict(os.environ),
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        assert wait_until(lambda: out.exists() and "args" in out.read_text(),
+                          timeout=PROC_WAIT_S)
+        lines = out.read_text().splitlines()
+        assert lines[1].startswith(f"args --session-id {SID} ")
+        assert lines[1].endswith(f"--model haiku -n {NAME}")
+        b = binding(rig)
+        assert b is not None and b.session_id == SID, "bound before claude started"
+        # The wrapper is the root: this test's child, or the interpreter a venv's
+        # redirector starts under it; claude runs under it.
+        from moxi_comms.membership import DEFAULT_PROC
+        [root] = [r["pid"] for r in claimfile.read(SID)["roots"]]
+        assert proc.pid in [p for p, _ in DEFAULT_PROC.ancestry(root)][:2]
+        claude_pid = int(lines[0].split()[1])
+        assert root in [p for p, _ in DEFAULT_PROC.ancestry(claude_pid)][1:]
+    finally:
+        release.touch()
+    proc.wait(timeout=PROC_WAIT_S)
+    assert proc.returncode == 3, proc.stderr.read()
+    assert wait_until(lambda: binding(rig) is None,
+                      timeout=PROC_WAIT_S), "the name deregisters"
+    assert wait_until(lambda: not (session.sessions_dir() / SID).exists(),
+                      timeout=PROC_WAIT_S)
+
+
+def test_on_windows_an_unnamed_resume_is_refused_before_anything_starts(
+        monkeypatch, capsys):
+    with monkeypatch.context() as patched:
+        patched.setattr(sys, "platform", "win32")
+        code = session.main(["--name", NAME, "--", "--continue"])
+    assert code == 2
+    err = capsys.readouterr().err
+    assert err == ("moxi-comms-claude: on Windows a resumed session must be named: use "
+                   "--resume <session id>\n")
+
+
 @LAUNCHES
 def test_a_word_that_never_comes_ends_the_launch_and_starts_no_claude(tmp_path):
     """An adapter that never gives its word holds the launch up by `ready_wait`, then
@@ -360,14 +424,19 @@ def test_a_fork_is_named_a_new_id(capsys, passthrough):
 ], ids=["continue", "-c", "resume", "-r", "resume-search", "resume-then-flag",
         "from-pr", "from-pr=", "teleport", "teleport="])
 def test_an_unnamed_resume_passes_through_and_names_no_id(capsys, passthrough):
-    code, sid, argv, _ = dry_run(capsys, *passthrough)
-    assert code == 0 and argv == passthrough, "unchanged, no --session-id added"
+    """On Linux and macOS it starts, naming no id; Windows refuses it before anything
+    starts, since there only the id says which session is the launch's."""
     stated, added = session.launch_session_id(passthrough)
     assert (stated, added) == (None, []), "the binding states no id until the look"
+    assert session.launch_session_id(passthrough, SID) == (None, [])
+    code, sid, argv, err = dry_run(capsys, *passthrough)
+    if sys.platform == "win32":
+        assert code == 2 and "a resumed session must be named" in err
+        return
+    assert code == 0 and argv == passthrough, "unchanged, no --session-id added"
     code, sid, argv, _ = dry_run(capsys, *passthrough, own=SID)
     assert (code, sid, argv) == (0, SID, passthrough), \
         "the wrapper's own id names the session dir and nothing else"
-    assert session.launch_session_id(passthrough, SID) == (None, [])
 
 
 @pytest.mark.parametrize("passthrough", [
@@ -385,6 +454,8 @@ def test_an_uppercase_id_is_stated_in_lowercase(capsys, passthrough):
 def test_an_uppercase_own_id_is_named_and_stated_in_lowercase(capsys):
     code, sid, argv, _ = dry_run(capsys, own=SID.upper())
     assert (code, sid, argv) == (0, SID, ["--session-id", SID])
+    if sys.platform == "win32":
+        return                                  # an unnamed resume is refused there
     code, sid, argv, _ = dry_run(capsys, "--continue", own=SID.upper())
     assert (code, sid, argv) == (0, SID, ["--continue"]), "the session dir, in lowercase"
 
