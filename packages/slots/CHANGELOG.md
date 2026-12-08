@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- On macOS a run ended by a signal is recorded with that signal again. tmux there prints
+  `#{pane_dead_signal}` as a name (`hup`, `term`) where Linux tmux prints the number, and
+  the run-end hook read only numbers, so such a run was recorded with no signal. The hook
+  now reads a name too, case-blind with or without `SIG`, and records its number.
+
 - Every pane slots makes can run in a memory-capped job scope of its own, off as shipped.
   Two new settings, `memory.pane_swap_mib` and `memory.pane_max_mib` (MiB, both 0): with
   the swap figure above 0, `start`, `respawn` and `run_job` write the launch under

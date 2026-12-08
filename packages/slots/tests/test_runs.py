@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import signal
 import sys
 
 import pytest
@@ -327,3 +328,23 @@ def test_only_if_absent_keeps_trusted_end_and_untrusted_end_never_reads_clean():
     assert untrusted is not None and untrusted.ended is not None
     assert untrusted.ended.status is None and untrusted.ended.signal is None
     assert not runs.ended_by_itself(untrusted)
+
+
+@pytest.mark.parametrize("value,recorded", [
+    ("9", 9),
+    ("15", 15),
+    ("term", signal.SIGTERM),
+    ("SIGINT", signal.SIGINT),
+    ("SigTerm", signal.SIGTERM),
+    ("bogus", None),
+    ("SIG", None),
+    ("", None),
+])
+def test_the_hook_records_a_signal_given_as_a_number_or_a_name(value, recorded):
+    """tmux on Linux prints `#{pane_dead_signal}` as a number and tmux on macOS as a
+    name; both are recorded as the number, and anything else as no signal."""
+    from moxi_slots import places
+
+    registry.write(Registry({1: Row(1.0, last=last("b:1"))}))
+    assert runs.main([str(places.state_dir()), "1", "tok", "", value, "5"]) == 0
+    assert registry.read().rows[1].last.ended == RunEnd(5.0, None, recorded)
