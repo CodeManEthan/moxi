@@ -886,7 +886,7 @@ export class LoadoutPage extends LitElement {
       <div class="shelf-list">
         ${filtered !== null ? this.#filterLine(filtered, listed ?? [], view) : nothing}
         ${this.#shelfList(state, shown, placed, note, dir, ctx)}
-        ${this.#jobsAt(null, ctx)}
+        ${this.#jobsAt(null, ctx) /* noqa: MX7 -- jobs at a place */}
         ${notes.map((line) => html`<p class="foot" data-line="foot" role="status">${line}</p>`)}
         ${this.#keys?.line ? html`<p class="keys">${this.#keys.line}</p>` : nothing}
       </div>
@@ -1046,7 +1046,7 @@ export class LoadoutPage extends LitElement {
       && (at.piece === "global" || (at.piece === "item" && at.kind === "agent"));
     const changedAt = detail.commits[0]?.at ?? null;
     const summary = [owner, changedAt !== null ? this.#changedWords(changedAt, { start: true }) : null,
-      detail.description_chars > 0 ? `${detail.description_chars.toLocaleString()} description characters` : null]
+      detail.description_chars > 0 ? `${detail.description_chars.toLocaleString()} description characters` : null]  // noqa: MX7 -- a count, not a time
       .filter((part): part is string => part !== null).join(". ");
     const kept = at.piece !== "item" ? [] : keptView(this.#keptLines?.value?.kept ?? [], ctx.view.home, ctx.view.folder)
       .filter((line) => line.kind === at.kind && line.name === at.name);
@@ -1545,7 +1545,7 @@ export class LoadoutPage extends LitElement {
             @click=${off}>${global.turnOff.label}</button>`}
         <span class="d" data-line="turn-off">${global.turnOff.note}</span>
         ${typed ? this.#typed(globalOffAct("").argv, "global-off") : nothing}</div>` : nothing}
-      ${this.#jobsAt(GLOBAL_PLACE, ctx)}
+      ${this.#jobsAt(GLOBAL_PLACE, ctx) /* noqa: MX7 -- jobs at a place */}
     </div>`;
   }
 

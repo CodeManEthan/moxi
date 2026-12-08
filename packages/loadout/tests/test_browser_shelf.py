@@ -17,6 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import page_kit as kit
+from moxi_loadout import copyback
 import pytest
 from playwright.sync_api import expect
 
@@ -387,7 +388,7 @@ def needs_problem(panel, sentence: str):
     return panel.locator('[data-group="placed"] .prob').filter(has_text=sentence)
 
 
-def test_copy_your_edit_copies_an_edited_copy_into_the_folder_and_keeps_its_file(world):
+def test_copy_your_edit_copies_an_edited_copy_back_and_keeps_what_it_wrote_over(world):
     # Skills are copied on this machine; Codex's copy of review-diff is edited there.
     kit.moxi(world.shell, "config", "set", "moxi", "skills.form", "copy")
     kit.moxi(world.shell, "loadout", "install", check=False)
@@ -411,7 +412,7 @@ def test_copy_your_edit_copies_an_edited_copy_into_the_folder_and_keeps_its_file
     expect(world.page.locator("moxi-ui-toasts .said")).to_have_text(
         "moxi loadout copy-back skill:review-diff@codex --user: done", timeout=70_000)
     assert source.read_bytes() == edited
-    [copy] = [p for p in kit.displaced(world.home, "SKILL.md") if p.parent.name == "folder"]
+    [copy] = [p for p in kit.displaced(world.home, "SKILL.md") if p.parent.name == copyback.KEPT_UNDER]
     assert copy.read_bytes() == was
     kept = panel.locator('[data-part="kept"] .kept-line')
     expect(kept.locator('[data-line="kept"]')).to_have_text(
