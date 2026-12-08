@@ -4,11 +4,20 @@ A module that takes cloud reaches this through the core, so cloud stays optional
 
     found = moxi.modules.load("cloud", interface=1)
 
+`start(*, key=None, root=None, task=None, how="link") -> Started` gets a project's data
+ready on your machine and makes the session's link, the start `moxi cloud start` makes
+(`moxi_cloud.start` has every step). `key` is a projects key, or `root` a folder inside
+the project's git work tree: exactly one is given. `task` is the session's first
+message. `how` is `"link"`; `"cli"`, which runs `claude --cloud`, raises
+`NotImplementedError` in this version. Any other `how` is refused. It never raises for a
+case it refuses: `Started.refused` says why and `code` is 1.
+
 `Started` is a start's result and `Line` one line of it.
 """
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 
 #: A `Line`'s states.
@@ -58,5 +67,13 @@ class Started:
     code: int = 0
 
 
+def start(*, key: str | None = None, root: str | os.PathLike | None = None,
+          task: str | None = None, how: str = LINK) -> Started:
+    """Start a session for a project; see the module's docs."""
+    from .start import start as _start
+
+    return _start(key=key, root=root, task=task, how=how)
+
+
 __all__ = ["CLI", "DONE", "HOWS", "LINK", "Line", "NOT_CHECKED", "SKIPPED", "STATES",
-           "Started", "WARNING"]
+           "Started", "WARNING", "start"]
