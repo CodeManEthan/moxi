@@ -2588,8 +2588,10 @@ check = { command = "make check MOXI_TEST_WORKERS={workers}", workers = 8 }
 With `check_lock.by_memory = true` (and `need_mib` above 0), no number of places is fixed
 and `at_once` is not read. A run that would be alone still takes the first place and
 reads nothing, so the line always moves. A run beside others takes the lowest free place
-of any number (1 to the highest `check-<k>.lock` there is, and one more) when every limit
-holds at one reading: the room each running check may still grow into is always kept,
+of any number (1 to the highest `check-<k>.lock` there is, and one more; a missing file
+is a free place, and only the run that takes it makes its file, so the files never
+number more than the most runs that held places at once) when every limit holds at one
+reading: the room each running check may still grow into is always kept,
 as `reserve_growth` keeps it, and what is left of the available memory must cover the
 run's need, so every running check's expected peak, the new one's included, plus
 `reserve_mib` and `growth_mib` when `by_package` gives the need, fits the memory there is.

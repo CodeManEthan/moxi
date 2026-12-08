@@ -10,9 +10,11 @@ reading, the CPU count, the free disk and the pressure reading are injected."""
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import threading
+from contextlib import ExitStack
 
 import pytest
 from moxi import config, memgate, proc
@@ -247,6 +249,60 @@ def test_open_places_are_every_place_there_is_and_one_more(fenced, files, by_mem
         check_line.slot_path(lock(), k).touch()
     assert check_line.places(lock(), None) == by_memory
     assert check_line.places(lock(), 2) == at_two
+
+
+def place_files() -> list[str]:
+    """The names of the check lock's place files on disk, sorted."""
+    return sorted(entry.name for entry in lock().parent.iterdir()
+                  if entry.name == lock().name or check_line._SLOT_NAME.fullmatch(entry.name))
+
+
+def test_looks_by_a_waiter_create_no_lock_file(fenced, holder):
+    for k in (1, 2):
+        hold_place(holder, k, expect_mib=1024, use_mib=1024)
+    before = place_files()
+    short = check_line.Limits(at_once=1, need_mib=4096, by_memory=True)
+
+    for _ in range(1000):
+        with pytest.raises(check_line.NotFree), check_line.slot(
+                lock(), fields(), memory_mib=7168, limits=lambda: short, wait=False,
+                available=lambda: 0):
+            pass
+
+    assert place_files() == before == ["check-2.lock", "check.lock"]
+
+
+def test_a_run_taking_the_top_place_creates_one_lock_file(fenced, holder):
+    for k in (1, 2):
+        hold_place(holder, k, expect_mib=1024, use_mib=1024)
+    on = check_line.Limits(at_once=1, need_mib=4096, by_memory=True)
+
+    with check_line.slot(lock(), fields(), memory_mib=7168, limits=lambda: on,
+                         wait=False, available=plenty) as taken:
+        assert (taken.k, taken.decision.reason) == (3, "beside")
+        assert place_files() == ["check-2.lock", "check-3.lock", "check.lock"]
+        assert check_line.lock_pid(check_line.slot_path(lock(), 3)) == os.getpid()
+    assert place_files() == ["check-2.lock", "check-3.lock", "check.lock"]
+
+
+def test_a_top_place_whose_lock_fails_reads_held(fenced, holder, monkeypatch):
+    for k in (1, 2):
+        hold_place(holder, k, expect_mib=1024, use_mib=1024)
+    top = check_line.slot_path(lock(), 3)
+    real = check_line.files.lock
+
+    def lock_but_the_top(path, **kwargs):
+        if path == top:
+            raise check_line.files.LockTimeout(path, None)
+        return real(path, **kwargs)
+
+    monkeypatch.setattr(check_line.files, "lock", lock_but_the_top)
+    on = check_line.Limits(at_once=1, need_mib=4096, by_memory=True)
+    with check_line.changing(lock()), ExitStack() as stack:
+        decision = check_line._try(lock(), stack, own_mib=7168, record=fields(),
+                                   limits=on, available=plenty)
+    assert (decision.k, decision.reason) == (None, "held")
+    assert [one.k for one in decision.held] == [1, 2, 3]
 
 
 # -- each limit unread at 0, and one reading per poll ---------------------------------

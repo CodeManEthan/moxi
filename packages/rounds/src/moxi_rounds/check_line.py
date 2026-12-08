@@ -56,7 +56,10 @@ beside a running check. A lock file is never removed.
 more (`places` given no `at_once`), and a run beside others takes the lowest free one
 when the room kept for the running checks to grow, always taken off, leaves its need
 free: every held check's expected peak, its own need included, fits the memory there is.
-A run with no place held still takes the first and reads nothing.
+A run with no place held still takes the first and reads nothing. A look opens only the
+lock files there are: a missing one is a free place with no holder, and its file is made
+only by the run that takes it, so the files never number more than the most places held
+at once, however often a waiter looks.
 
 **The test-worker budget.** With `check_lock.workers_max` above 0, whether places follow
 `at_once` or memory, a run starts beside others only when its own `workers` and those of
@@ -1440,20 +1443,24 @@ class NotFree(Exception):
 
 
 def _look(lock_path: Path, stack: ExitStack, *,
-          at_once: int | None) -> tuple[list[Held], dict[int, ExitStack]]:
+          at_once: int | None) -> tuple[list[Held], dict[int, ExitStack | None]]:
     """Read every place under the line's lock: the held ones, and the free ones from 1
     to `at_once` (every free one read when `at_once` is None), each with its lock taken
-    in a stack of its own. A free place's record whose run has ended is removed."""
+    in a stack of its own. A free place's record whose run has ended is removed. With
+    `at_once` None a place whose lock file is missing is not opened: unless an orphan's
+    record is there it is free, as None, no lock taken, so a look creates no lock file."""
     held: list[Held] = []
-    free: dict[int, ExitStack] = {}
+    free: dict[int, ExitStack | None] = {}
     for k in places(lock_path, at_once):
         path = slot_path(lock_path, k)
+        missing = at_once is None and not path.exists()
         one = ExitStack()
-        try:
-            one.enter_context(files.lock(path, timeout_s=0))
-        except files.LockTimeout:
-            held.append(Held(k, holder(path)))
-            continue
+        if not missing:
+            try:
+                one.enter_context(files.lock(path, timeout_s=0))
+            except files.LockTimeout:
+                held.append(Held(k, holder(path)))
+                continue
         found = read_holder(path)
         if found is not None and run_alive(found):
             one.close()
@@ -1462,7 +1469,7 @@ def _look(lock_path: Path, stack: ExitStack, *,
         if found is not None:
             remove(holder_file(path))
         if at_once is None or k <= at_once:
-            free[k] = stack.enter_context(one)
+            free[k] = None if missing else stack.enter_context(one)
         else:
             one.close()
     return held, free
@@ -1489,7 +1496,9 @@ def _try(lock_path: Path, stack: ExitStack, *, own_mib: int | None, record: Mapp
     """Under the line's lock: read the places and decide by the figures `limits`, with
     the run's own need by its pick (`own_need`), its test workers, whether it runs alone
     and where it runs as `record` names them; the place decided on is left held in
-    `stack`, every other free one let go."""
+    `stack`, every other free one let go. A place decided on whose lock file is missing
+    has it created and locked now; when that lock can't be taken the place reads as held
+    and the run waits for the next poll."""
     workers = record.get("workers")
     with ExitStack() as tried:
         held, free = _look(lock_path, tried, at_once=limits.fixed_places)
@@ -1506,7 +1515,17 @@ def _try(lock_path: Path, stack: ExitStack, *, own_mib: int | None, record: Mapp
                           disk_need_mib=limits.disk_need_mib,
                           disk=disk_reader(lock_path, record))
         if decision.k is not None:
-            stack.enter_context(free.pop(decision.k).pop_all())
+            locked = free.pop(decision.k)
+            if locked is not None:
+                stack.enter_context(locked.pop_all())
+            else:
+                path = slot_path(lock_path, decision.k)
+                try:
+                    stack.enter_context(files.lock(path, timeout_s=0))
+                except files.LockTimeout:
+                    decision = Decision(None, "held",
+                                        held=(*decision.held, Held(decision.k, holder(path))),
+                                        own_need=decision.own_need)
     return decision
 
 

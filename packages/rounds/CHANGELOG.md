@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- With `check_lock.by_memory` on, a run waiting for the check lock no longer makes a
+  new `check-<k>.lock` at each poll. A missing place file reads as a free place, and only
+  the run that takes the place makes its file, so the files never number more than the
+  most runs that held places at once. Before, a waiter's polls added a file each time,
+  and a later check under a low open-file limit could fail opening them all.
 - `alone = true` in a project's `check` or `ci.local` keeps its run apart: it takes a
   place of the check lock only when none is held, and nothing starts beside it while it
   runs. `check_lock.disk_need_mib` (0, unread, by default) holds a run beside others
