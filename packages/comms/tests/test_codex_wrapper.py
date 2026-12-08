@@ -593,6 +593,12 @@ def _pipe_of(pid, fd) -> str:
     return os.readlink(f"/proc/{pid}/fd/{fd}")
 
 
+#: Whether a process's descriptors can be read as links to what they name (`/proc/<pid>/fd`,
+#: Linux's). macOS and Windows have no such table, so there the test proves who holds the
+#: lifeline's other end only by the host's read ending when the adapter is killed.
+READS_PROC_FDS = os.path.isdir("/proc/self/fd")
+
+
 @LAUNCHES
 def test_the_host_holds_the_lifeline_and_ends_when_the_adapter_dies(
         rig, headless_host):
@@ -607,16 +613,17 @@ def test_the_host_holds_the_lifeline_and_ends_when_the_adapter_dies(
         fd = lines[2].split()[1]
         assert fd not in ("none", "99"), "the host's lifeline is the adapter's, not the " \
                                          "caller's"
-        pipe = _pipe_of(proc.pid, fd)
-        assert pipe.startswith("pipe:")
         (key, record), = [(k, r) for k, r in claimfile.live_records()
                           if (r.get("claim") or {}).get("qualified") == "coder@proj-a"]
         assert (record["claim"]["headless"], record["claim"]["exit"]) == (True, ["done"])
         adapter_pid = int(key.split("-")[0])
         assert adapter_pid != proc.pid
-        held = [_pipe_of(adapter_pid, n) for n in os.listdir(f"/proc/{adapter_pid}/fd")
-                if os.path.exists(f"/proc/{adapter_pid}/fd/{n}")]
-        assert pipe in held, "the adapter holds the other end"
+        if READS_PROC_FDS:
+            pipe = _pipe_of(proc.pid, fd)
+            assert pipe.startswith("pipe:")
+            held = [_pipe_of(adapter_pid, n) for n in os.listdir(f"/proc/{adapter_pid}/fd")
+                    if os.path.exists(f"/proc/{adapter_pid}/fd/{n}")]
+            assert pipe in held, "the adapter holds the other end"
         session_dir = next(codex_wrapper.sessions_dir().glob("codex-*"))
         brief = session_dir / codex_wrapper.BRIEF_NAME
         assert brief.read_text() == "go" and brief.stat().st_mode & 0o777 == 0o600

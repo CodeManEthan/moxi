@@ -11,7 +11,10 @@ Everything it does is driven by the environment it inherits from the wrapper:
                            events.jsonl   one line per process event (start, stop, exit)
                            calls.jsonl    every request the app-server received
                            threads.json   the threads, so a respawned app-server finds them
-                           control.sock   a JSON-lines control socket of the app-server
+                           control.path   where the app-server's JSON-lines control
+                                         socket is: `control.sock` beside it, or one
+                                         under the temp directory when that path is
+                                         too long for a Unix socket
     FAKE_CODEX_TAG       a label written into every event (which copy of the stub ran)
     FAKE_CODEX_SELF      set by the installed wrapper: the path it was run as
     FAKE_CODEX_WINDOW    comma-separated window behaviours:
@@ -110,8 +113,10 @@ def app_server(socket_path: str) -> int:
     server.load_store()
     server.start()
     event("app-server", argv=sys.argv, socket=socket_path)
+    control_path = None
     if records_dir is not None:
-        threading.Thread(target=control, args=(server, records_dir / "control.sock"),
+        control_path = control_socket_path(records_dir)
+        threading.Thread(target=control, args=(server, control_path),
                          daemon=True).start()
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
@@ -124,10 +129,30 @@ def app_server(socket_path: str) -> int:
     # host kills the process before it writes its exit. Nothing is saved at the stop
     # (`threads.json` is written at each change), and the kernel closes the sockets.
     with_suppress(os.unlink, socket_path)
+    if control_path is not None and control_path.parent != records_dir:
+        with_suppress(os.unlink, str(control_path))
+        with_suppress(os.rmdir, str(control_path.parent))
     event("app-server-exit")
     sys.stdout.flush()
     sys.stderr.flush()
     os._exit(0)
+
+
+#: The longest Unix socket path every system binds: macOS caps `sun_path` at 104 bytes.
+SOCKET_PATH_MAX_BYTES = 100
+
+
+def control_socket_path(records_dir: Path) -> Path:
+    """Where the control socket goes, recorded in `control.path` for `control_call`:
+    `control.sock` in the records directory, or, when that path is too long to bind (a
+    long temp root on macOS), `control.sock` in a new directory under the temp root."""
+    import tempfile
+
+    path = records_dir / "control.sock"
+    if len(os.fsencode(path)) > SOCKET_PATH_MAX_BYTES:
+        path = Path(tempfile.mkdtemp(prefix="fcx-")) / "control.sock"
+    (records_dir / "control.path").write_text(str(path))
+    return path
 
 
 def control(server, path: Path) -> None:
@@ -307,7 +332,7 @@ def control_call(records_dir: Path, op: dict, timeout: float = 5.0) -> dict:
     """One control op against the stub app-server whose records are in `directory`."""
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
         s.settimeout(timeout)
-        s.connect(str(records_dir / "control.sock"))
+        s.connect((records_dir / "control.path").read_text())
         with s.makefile("rw") as f:
             f.write(json.dumps(op) + "\n")
             f.flush()
