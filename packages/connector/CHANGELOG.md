@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- On macOS the server takes the socket launchd holds for it, which it refused before as
+  not listening: it reads a passed socket through the core's `moxi.units.is_listener`.
+  Where Python has no `SO_ACCEPTCONN`, a passed socket is no longer taken as listening
+  unread.
 - Provider interface 5 adds `filekit`, the one copy of the path rules, the safe read,
   the walk and the word search the chat's file tools use: notes' tools and projects' new
   `list_files`, `read_file` and `search_files`. A provider passes it secrets'

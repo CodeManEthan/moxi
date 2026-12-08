@@ -528,3 +528,46 @@ def test_a_port_another_listener_holds_is_port_taken():
         assert taken.sock is None and taken.why == "port-taken"
     finally:
         held.close()
+
+
+def _launchd_passing(sock):
+    """A stand-in for launchd's `launch_activate_socket` that hands over a copy of
+    `sock`'s descriptor under the connector's key."""
+    from moxi_connector import listen
+
+    def activate(key):
+        assert key == listen.LISTENERS
+        return 0, [sock.dup().detach()]
+    return activate
+
+
+def test_a_listener_on_127_0_0_1_that_launchd_passes_is_taken():
+    import socket
+
+    from moxi_connector import listen
+
+    held = listen.bind(0)
+    try:
+        taken = listen.inherited(env={}, activate=_launchd_passing(held), platform="darwin")
+        try:
+            assert taken is not None
+            assert taken.getsockname() == held.getsockname()
+            assert taken.type == socket.SOCK_STREAM and not taken.getblocking()
+        finally:
+            taken.close()
+    finally:
+        held.close()
+
+
+def test_a_socket_launchd_passes_bound_but_not_listening_is_refused():
+    import socket
+
+    from moxi_connector import listen
+
+    bound = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        bound.bind(("127.0.0.1", 0))
+        with pytest.raises(listen.Unusable, match="isn't listening"):
+            listen.inherited(env={}, activate=_launchd_passing(bound), platform="darwin")
+    finally:
+        bound.close()

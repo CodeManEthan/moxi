@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On macOS the shell takes the sockets launchd holds for it, which it refused before as
+  not listening: it reads a passed socket through the core's `moxi.units.is_listener`.
 - The gateway's worker loads each tab it takes again, when it first takes the tab and
   after an update. Safari answers a tab's first navigation after its worker changes from
   the browser's cache, without asking the worker, so a page another program on the port
