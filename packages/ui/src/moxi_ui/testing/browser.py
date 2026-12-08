@@ -1,7 +1,9 @@
 """The browser checks every module runs on its own components: the contract check, the
-360 px width check and the clipped-text check; the two helpers a test uses to read back what its page copied,
-`ready_copying` and `copied`, in any engine; and `press`, the click that waits until no
-read that decides the page's layout is out (`settled`).
+360 px width check and the clipped-text check (`check_clipped`, which raises on what
+`read_clipped` finds); the shots a render test takes of its page (`shoot_page`, with
+`shot_height` and `shot_stem`); the two helpers a test uses to read back what its page
+copied, `ready_copying` and `copied`, in any engine; and `press`, the click that waits until
+no read that decides the page's layout is out (`settled`).
 
 The checks take a Playwright page (the sync API) already on the shell's document, signed
 in (`TestShell.sign_in`). They call only the page's own methods, so this module imports
@@ -10,10 +12,13 @@ nothing of Playwright. A failed check raises `AssertionError` saying what was wr
 
 from __future__ import annotations
 
+import hashlib
+import math
 import re
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -27,6 +32,13 @@ CLIP_WIDTHS = (1280, 1440, 1920, 390)
 #: The largest share of an element's text an ellipsis or a line clamp may hide before the
 #: clipped-text check counts the element as cut off.
 ELLIPSIS_SHARE = 0.25
+#: The most tiles, each a viewport high, one shot of a page is taken in; a longer page is
+#: shot to that depth and marked cut.
+SHOT_TILES = 3
+#: The most characters of a page's name a shot's file name keeps (`shot_stem`).
+STEM_CHARS = 60
+#: A run of characters a shot's file name may not hold: any outside `[A-Za-z0-9._-]`.
+_STEM_OUTSIDE = re.compile(r"[^A-Za-z0-9._-]+")
 #: The shell's button that shows and hides its band of pages, and the band.
 _BAND_BUTTON = "#moxi-pages-button"
 _BAND = "#moxi-pages"
@@ -652,6 +664,44 @@ def _flip_band(page: Any, *, show: bool) -> None:
     page.locator(_BAND).wait_for(state="visible" if show else "hidden")
 
 
+def read_clipped(page: Any, *, module: str | None = None, route: str = "",
+                 widths: Sequence[int] = CLIP_WIDTHS, height: int = 900,
+                 toggle_band: bool = True,
+                 ellipsis_share: float = ELLIPSIS_SHARE) -> list[dict[str, Any]]:
+    """What the clipped-text check finds, without raising: one entry for each width and
+    band state it read, with the `width`, the `band` (`band hidden`, `band shown`, `band
+    hidden again` or `band shown again`) and `found`, a line for each element cut off (see
+    `check_clipped`, which raises on any).
+
+    With `toggle_band`, at each width it reads the page with the shell's band of pages
+    hidden, shown, hidden again and shown again, toggled through its button, and leaves it
+    hidden. Without it, it reads the page once at each width, in the band state the page
+    is in. With `module` it first opens that module's panel at `route` through
+    `navigate()`; with none it reads the page as it is.
+    """
+    if module is not None:
+        _on_shell(page)
+    has_band = page.evaluate(f"() => document.querySelector('{_BAND_BUTTON}') !== null")
+    toggled = toggle_band and has_band
+    script = _function(_JS_CLIPPED)
+    read: list[dict[str, Any]] = []
+    for width in widths:
+        page.set_viewport_size({"width": width, "height": height})
+        if module is not None and not read:
+            _open_page(page, module, route)
+        states = [False, True, False, True] if toggled else [has_band and _band_open(page)]
+        for at, show in enumerate(states):
+            if toggled and (at > 0 or _band_open(page)):
+                _flip_band(page, show=show)
+            settled(page)
+            seen = page.evaluate(script, ellipsis_share)
+            state = ("band shown" if show else "band hidden") + (" again" if at > 1 else "")
+            read.append({"width": width, "band": state, "found": seen["found"]})
+        if toggled:
+            _flip_band(page, show=False)
+    return read
+
+
 def check_clipped(page: Any, *, module: str | None = None, route: str = "",
                   widths: Sequence[int] = CLIP_WIDTHS, height: int = 900,
                   toggle_band: bool = True,
@@ -687,39 +737,122 @@ def check_clipped(page: Any, *, module: str | None = None, route: str = "",
     `listbox`, `tooltip`, `status` or `alert`. A layer placed `sticky` and the page's
     own flow never count.
 
-    With `toggle_band`, at each width it reads the page with the shell's band of pages
-    hidden, shown, hidden again and shown again, toggled through its button, and leaves it
-    hidden. With `module` it first opens that module's panel at `route` through
-    `navigate()`; with none it reads the page as it is. Raises `AssertionError` naming
-    each element cut off, at what width and band state, and the text it hides; returns
-    what it read at each width and state.
+    It reads the page through `read_clipped`, with the same arguments: with `toggle_band`,
+    at each width with the shell's band of pages hidden, shown, hidden again and shown
+    again, toggled through its button, leaving it hidden. With `module` it first opens
+    that module's panel at `route` through `navigate()`; with none it reads the page as it
+    is. Raises `AssertionError` naming each element cut off, at what width and band state,
+    and the text it hides; returns what it read at each width and state.
     """
-    if module is not None:
-        _on_shell(page)
+    read = read_clipped(page, module=module, route=route, widths=widths, height=height,
+                        toggle_band=toggle_band, ellipsis_share=ellipsis_share)
     what = f"{module}'s page" if module else page.url
-    has_band = toggle_band and page.evaluate(
-        f"() => document.querySelector('{_BAND_BUTTON}') !== null")
-    script = _function(_JS_CLIPPED)
-    read: list[dict[str, Any]] = []
-    for width in widths:
-        page.set_viewport_size({"width": width, "height": height})
-        if module is not None and not read:
-            _open_page(page, module, route)
-        states = [False, True, False, True] if has_band else [False]
-        for at, show in enumerate(states):
-            if has_band and (at > 0 or _band_open(page)):
-                _flip_band(page, show=show)
-            settled(page)
-            seen = page.evaluate(script, ellipsis_share)
-            state = ("band shown" if show else "band hidden") + (" again" if at > 1 else "")
-            read.append({"width": width, "band": state, "found": seen["found"]})
-        if has_band:
-            _flip_band(page, show=False)
     cut = [f"at {one['width']} px, {one['band']}: {found}" for one in read for found in one["found"]]
     if cut:
         raise AssertionError(f"{what} cuts off text or controls ({len(cut)}):\n  "
                              + "\n  ".join(cut[:40]) + ("\n  ..." if len(cut) > 40 else ""))
     return read
+
+
+def shot_height(width: int) -> int:
+    """The viewport height, in CSS px, a page is shot at when it is `width` CSS px wide: 844
+    below 768 (a phone's, as 390x844), 900 from 768 to below 1920 (1280x900, 1440x900),
+    and 1080 from 1920 up (1920x1080)."""
+    if width < 768:
+        return 844
+    if width < 1920:
+        return 900
+    return 1080
+
+
+def shot_stem(page_name: str) -> str:
+    """The stem a page's shot files are named by, made of characters every OS takes in a
+    file name: `page_name` (`<module>[:<route>]`) with each run of characters outside
+    `[A-Za-z0-9._-]` made one `_`, cut to `STEM_CHARS` (60) characters, and, when anything
+    was replaced or cut, `-` and the first 6 hex of the SHA-1 of `page_name` added, so two
+    pages never share a stem."""
+    stem = _STEM_OUTSIDE.sub("_", page_name)
+    changed = stem != page_name or len(stem) > STEM_CHARS
+    stem = stem[:STEM_CHARS]
+    if changed:
+        stem += "-" + hashlib.sha1(page_name.encode("utf-8")).hexdigest()[:6]
+    return stem
+
+
+def _tiles(page: Any, width: int, height: int) -> tuple[list[bytes], bool]:
+    """The page, top down, in PNG tiles `width` by `height` CSS px (the last one shorter
+    when the page ends inside it), at most `SHOT_TILES`; and whether the page runs past
+    them."""
+    full = max(height, page.evaluate(
+        "() => Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight ?? 0)"))
+    count = math.ceil(full / height)
+    tiles = []
+    for tile in range(min(count, SHOT_TILES)):
+        top = tile * height
+        tiles.append(page.screenshot(
+            full_page=True, animations="disabled", scale="css",
+            clip={"x": 0, "y": top, "width": width, "height": min(height, full - top)}))
+    return tiles, count > SHOT_TILES
+
+
+def shoot_page(page: Any, *, stem: str, theme: str, shots_dir: Path, kept: dict[str, str],
+               again: bool = True,
+               ellipsis_share: float = ELLIPSIS_SHARE) -> tuple[list[dict[str, Any]],
+                                                                list[dict[str, Any]]]:
+    """Shoot `page`, already open on the page to shoot, at its viewport's size, into
+    `shots_dir`, and read the clipped-text check at each shot.
+
+    It shoots with the shell's band of pages shown, then hidden, then, with `again`, shown
+    again after the hide; a page with no band is shot once, as `hidden`. Each shot is the
+    page top down in viewport-high tiles, at most `SHOT_TILES` (3), and is `cut` when the
+    page runs past them. Its files are `<stem>-<width>-<band>[-dark]-t<n>.png`, the `-t<n>`
+    only when it has more than one tile, and `-dark` when `theme` is `dark`.
+
+    `kept` maps a digest of a shot's bytes to the first file of the shot first kept with
+    them, across every call for one page: a shot equal to one already kept writes no file
+    and names that file as `same_as`.
+
+    Returns the shots, each with `width`, `band` (`shown`, `hidden` or `again`), `theme`,
+    `cut` and either `files` or `same_as`; and the elements `read_clipped` found cut off
+    at each shot, each with `width`, `band`, `theme` and its `text`.
+    """
+    from moxi.files import atomic_write
+
+    size = page.viewport_size
+    width, height = size["width"], size["height"]
+    has_band = page.evaluate(f"() => document.querySelector('{_BAND_BUTTON}') !== null")
+    states: list[tuple[str, bool | None]] = [("hidden", None)]
+    if has_band:
+        states = [("shown", True), ("hidden", False)] + ([("again", True)] if again else [])
+    dark = "-dark" if theme == "dark" else ""
+    shots: list[dict[str, Any]] = []
+    clipped: list[dict[str, Any]] = []
+    for band, show in states:
+        if show is not None:
+            _flip_band(page, show=show)
+        settled(page)
+        tiles, cut = _tiles(page, width, height)
+        shot: dict[str, Any] = {"width": width, "band": band, "theme": theme}
+        digest = hashlib.sha256()
+        for tile in tiles:
+            digest.update(hashlib.sha256(tile).digest())
+        key = digest.hexdigest()
+        if key in kept:
+            shot["same_as"] = kept[key]
+        else:
+            names = [f"{stem}-{width}-{band}{dark}" + (f"-t{n}" if len(tiles) > 1 else "")
+                     + ".png" for n in range(1, len(tiles) + 1)]
+            for name, tile in zip(names, tiles, strict=True):
+                atomic_write(shots_dir / name, tile)
+            kept[key] = names[0]
+            shot["files"] = names
+        shot["cut"] = cut
+        shots.append(shot)
+        found = read_clipped(page, widths=(width,), height=height, toggle_band=False,
+                             ellipsis_share=ellipsis_share)[0]["found"]
+        clipped += [{"width": width, "band": band, "theme": theme, "text": text}
+                    for text in found]
+    return shots, clipped
 
 
 # The page's copies, kept where a test can read them back. The kit grants the clipboard

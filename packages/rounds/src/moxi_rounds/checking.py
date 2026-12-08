@@ -152,8 +152,13 @@ above 0) no number of places is fixed: a run starts beside any number of others 
 every held check's expected peak and its own need fit the memory there is, the room for
 growth always kept. With `check_lock.workers_max` above 0, at `at_once` or by memory, the
 test workers of the runs holding places and its own come to at most that, a run that
-declares none counting as every logical CPU. A wait that a tip
-moved during is caught by step 3. A waiting run reads the `check_lock` figures
+declares none counting as every logical CPU. With `by_memory` on and the core memory
+gate's pressure figure above 0 (the core's `memory_gate.psi_some_avg60_max`, read at
+every poll with the rest, `settings.core_pressure_max`), a run starts beside others only while the
+gate's pressure reading is at or under it; where the gate reads none the limit passes.
+While the core's config can't be read the figure read last stands; before one is read,
+no run starts beside others and its line says why.
+A wait that a tip moved during is caught by step 3. A waiting run reads the `check_lock` figures
 (`at_once`, `need_mib`, `reserve_growth`, `by_package`, `reserve_mib`, `growth_mib`,
 `peak_runs`, `peak_min_runs`, `by_memory` and `workers_max`) again at every poll (`LockLimits`, which loads rounds' settings
 only when the file has changed), so an edit reaches runs already waiting; while the
@@ -196,7 +201,8 @@ from pathlib import Path
 from moxi import proc
 
 from . import (builds, check_line, check_wait, findings, flows, folders, gitreads, log,
-               open_builds, paths, places, proof_gate, report_block, skips, write)
+               open_builds, paths, places, proof_gate, render_step, report_block, skips,
+               write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet
@@ -481,6 +487,15 @@ def report_steps(state: states.State) -> tuple[str, ...]:
                  if flows.is_user_step(entry) and entry.get("does") == flows.REPORT)
 
 
+def verdict_steps(state: states.State) -> tuple[str, ...]:
+    """The steps of the round's recorded flow whose reports of a build take a verdict
+    beside the build's own: the report steps of the user's own (`report_steps`), then
+    `render` where the flow has it."""
+    render = ((render_step.RENDER,) if flows.has(state.steps, render_step.RENDER)
+              else ())
+    return report_steps(state) + render
+
+
 def first_commit_at(git: Git, base: str | None, head: str | None) -> str | None:
     """When the first commit of a build cut at `base` was committed, as the log writes
     a time: the committer date of the oldest commit on the first-parent line from
@@ -617,6 +632,9 @@ def seen_of(state: states.State, name: str, *, settings,
             first_at = first_commit_at(Git(root), build.base, head)
             head_at = committed_stamp(Git(root), head)
             check_at = check_from_at(state, build, Git(root), head)
+            render = (render_step.owed(state, build, Git(root), head=head,
+                                       settings=settings)
+                      if flows.has(state.steps, render_step.RENDER) else None)
         except RoundsError as exc:
             found[build.stage] = steps.Seen(problem=Unmet(
                 f"{build.stage} can't be read from git: {exc.reason}",
@@ -642,7 +660,8 @@ def seen_of(state: states.State, name: str, *, settings,
             has_generated_files=own.generated_files(settings, build.repo) is not None,
             actions=tuple(own.build_setting(settings, build.repo, "finish")),
             shares=tuple(now.shares), ratify=ratify, private=private,
-            first_commit_at=first_at, head_at=head_at, check_from_at=check_at)
+            first_commit_at=first_at, head_at=head_at, check_from_at=check_at,
+            render=render)
     return found
 
 
@@ -858,8 +877,10 @@ def lock_file(env=None) -> Path:
 
 #: The check lock's figures `lock_setting` reads, each with its default where the
 #: settings hold no such key: a bool for a switch, else a whole number.
+#: `pressure_max` is the core's figure, not a rounds key (`settings.core_pressure_max`).
 _LOCK_DEFAULTS = {field.name: field.default for field in dataclasses.fields(check_line.Limits)
-                  if field.name != "problem"} | {"at_once": 1, "need_mib": 0}
+                  if field.name not in ("pressure_max", "problem", "pressure_problem")
+                  } | {"at_once": 1, "need_mib": 0}
 
 
 def lock_setting(settings, key: str) -> int | bool:
@@ -882,6 +903,27 @@ def lock_setting(settings, key: str) -> int | bool:
 def lock_limits(settings) -> check_line.Limits:
     """The check lock's figures as `settings` give them (`lock_setting`)."""
     return check_line.Limits(**{key: lock_setting(settings, key) for key in _LOCK_DEFAULTS})
+
+
+def with_pressure(limits: check_line.Limits, *, last: float | None = None,
+                  env=None) -> check_line.Limits:
+    """`limits` with the core's pressure figure (`settings.core_pressure_max`) read in
+    when places follow memory, the only time it is read; `last`, the figure read last,
+    stands when the core's config can't be read. With no `last` its `pressure_problem`
+    names why, so no run starts beside others, as the core gate refuses its launches
+    while that config can't be read."""
+    if not limits.follows_memory:
+        return dataclasses.replace(limits, pressure_max=0.0)
+    from moxi import config
+
+    try:
+        figure = own.core_pressure_max(env)
+    except config.ConfigError as exc:
+        if last is None:
+            return dataclasses.replace(limits, pressure_max=0.0,
+                                       pressure_problem=str(exc))
+        figure = last
+    return dataclasses.replace(limits, pressure_max=figure)
 
 
 def _file_stamp(path) -> tuple | None:
@@ -910,19 +952,30 @@ class LockLimits:
     that has gone away is a change, and its defaults stand. A load that raises `moxi.config.ConfigError` (the
     file doesn't parse, or holds a value rounds refuses) gives the last good figures
     with `problem` set to the error's words, until a load succeeds. Settings read from
-    no file (given in memory) keep their first figures."""
+    no file (given in memory) keep their first figures. While places follow memory, the
+    core's pressure figure is read in at every call (`with_pressure`), the core's config
+    parsed again only when it changed; while it can't be read the last good figure
+    stands (the core's own doctor row names the problem), and before any was read no
+    run starts beside others (`Limits.pressure_problem`)."""
 
     def __init__(self, first, *, load: Callable[[], object] | None = None):
         self._file = getattr(first, "file", None)
         self._load = load or self._load_file
         self._stamp: tuple | None = _UNREAD
         self._last = lock_limits(first)
+        self._pressure: float | None = None
 
     def _load_file(self):
         """rounds' settings as the file the first settings came from gives them now."""
         return own.load(path=self._file)
 
     def __call__(self) -> check_line.Limits:
+        found = with_pressure(self._rounds(), last=self._pressure)
+        if found.follows_memory and found.pressure_problem is None:
+            self._pressure = found.pressure_max
+        return found
+
+    def _rounds(self) -> check_line.Limits:
         from moxi import config
 
         if self._file is None:
@@ -2543,14 +2596,15 @@ __all__ = ["CHECK", "RAN", "PLACEHOLDERS", "WITH_WORK", "OUTPUT", "DEFAULT_TIMEO
            "GRACE_S", "LOCK_FILE", "PRECHECK_TIMEOUT_S", "PRECHECK", "PASSED", "CLEAN",
            "HAND", "PASSED_SEP", "Handed", "skip_passed", "passing_runs", "merges_since",
            "pass_list", "hand", "lock_file",
-           "lock_setting", "lock_limits", "LockLimits",
+           "lock_setting", "lock_limits", "with_pressure", "LockLimits",
            "lock_fields", "fill",
            "declared",
            "values", "queued", "scoped", "lane_words", "lane_memory_mib", "lane_workers",
            "fill_base",
            "argv_now", "run_lane", "runs", "newest", "why_not", "passes",
            "finding_waits", "recorded_argv",
-           "step_entry", "report_steps", "first_commit_at", "committed_stamp",
+           "step_entry", "report_steps", "verdict_steps", "first_commit_at",
+           "committed_stamp",
            "check_from_at",
            "commission_of", "run_held",
            "Tip", "read_tip", "seen_of", "Ran", "CiChecked", "PUSH_TIMEOUT_S", "check"]

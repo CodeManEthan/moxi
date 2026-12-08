@@ -20,8 +20,10 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
   with that finding (see "The tag check" below); `--static` runs only the
   whole-tree static steps (see "The code checks" below); `--only lint` runs only the
   packages' import rules (see "The code checks" below); `--pick` prints the packages
-  the change picks and runs nothing, and `--package NAME` runs one picked package's
-  steps alone (see both below). It runs no `timed` test, in any
+  the change picks and runs nothing (see below); `--package NAME` checks exactly the
+  named packages and `--leave-out NAME` every package but them; with
+  `--with-dependents`, `--package NAME` runs one package from that wider pick (see
+  below). It runs no `timed` test, in any
   form: it holds each one back and its last line counts them as `timed held <n>`;
   `moxi-dev timed` runs them. A finding whose tests are all timed counts as found, with
   a line that says so. Its last line also gives the tests' seconds, the slowest 5 %'s
@@ -283,17 +285,38 @@ package. The JSON then gains `"ignored"`, the changed paths it dropped, sorted (
 no PATH was among them). Without `--ignore` the line is exactly as above, so CI's pick
 is unchanged.
 
-`moxi-dev check --package NAME`, which may be given more than once, picks as the check
-does and then keeps only the named packages, by their folders under `packages/` as
-`--pick` prints them. It runs only the package steps: the environment sync, the named
-packages' import rules, their tests (chosen as the check chooses them) and the
-durations. The lock, the static steps, the build stamps and the web compare are left
-out and read `not run` in the summary line. A name the change doesn't pick stops the
-check with exit 2 and `moxi-dev check: --package NAME: the change does not pick it`.
-It goes with `--base`, `--with-dependents`, `--full` and `--finding`, and is a usage
-error with `--static`, `--only` or `--pick`. `queue.yml` runs each picked package in a
-job of its own this way, with `--with-dependents --base`, beside one job that runs the
-lock check and `--static` over the tree.
+`moxi-dev check --package NAME` checks exactly the packages named, and `--leave-out
+NAME` every package the check would otherwise take but them; each is given once for
+each package, by its folder under `packages/` or its distribution name, as `moxi-dev
+timed --package` takes it. `--package` adds no dependent and replaces the pick (or,
+with `--full`, every package); `--leave-out` takes the named out of the pick, or out of
+every package with `--full`. The changed paths still choose the `touches` tests, and
+`--full` still runs every tier but `live`. The lock and the whole-tree static steps run
+whatever the selection, and the summary's `packages:` names the packages checked. A
+name that names no workspace package stops the check with exit 2 before any step. The
+two refuse each other, `--static`, `--only` and `--pick`.
+
+With exactly one `--package`, `--test-file FILE` runs only that test file of its suite
+and `--leave-out-test-file FILE` every file but that one, each given once for each
+file, by its name in the package's `tests` folder (`test_finish.py`). The two refuse
+each other, and a FILE that names no test file there stops the check with exit 2 before
+any step. Two runs that give one list to each run the whole suite between them, and a
+test file added later runs in the leave-out one. A run of part of a suite keeps no
+durations record.
+
+The repository's `ci.yml` splits both Windows and macOS this way, so each job finishes
+inside its limit. Its shared `other` matrix checks fixed package groups with `--package`.
+`rounds-windows` and `rounds-macos` check rounds in legs: every leg before `rest` names
+its `--test-file`s, and `rest` gives their union as `--leave-out-test-file`s.
+
+The merge queue uses the narrower `--with-dependents --package NAME` form. It first
+picks as `--with-dependents` does and keeps only the named packages, by their folders
+under `packages/` as `--pick` prints them. It runs only the package steps: the
+environment sync, the named packages' import rules, their tests and the durations. The
+lock, static steps, build stamps and web compare run in the queue's separate static job.
+A name the wider pick does not hold stops the check with exit 2. This form goes with
+`--base` and `--finding`; it is a usage error with `--full`, `--static`, `--only` or
+`--pick`.
 
 Run one step without the lock, release, package, lint or test steps with
 `moxi-dev check --only refs [PATH...]`, `moxi-dev check --only names [PATH...]`,
@@ -746,7 +769,15 @@ check fails: each `--take NAME` is a machine of the machines record (below); the
 and, on a clone, git resolve to absolute paths; with `--stamp`, main's reflog exists, and
 each `--take` folder exists; linger is on, or it says the timer fires only while you are
 logged in (`loginctl enable-linger` keeps it firing) and goes on; the run tree can be made
-and `uv sync --locked` in it succeeds; each unit passes `systemd-analyze --user verify`.
+and `uv sync --locked --python <python>` in it succeeds, `<python>` being the Python 3.12
+it found, so the run tree's `.venv` is never on uv's own default (a `.venv` built earlier
+on another Python is rebuilt once on that one); each unit passes `systemd-analyze --user
+verify`. `schedule` writes `schedule.json` last and every removal removes it first, so a
+run directory without it is one a `schedule` didn't finish: the next `schedule` (or
+`unschedule`) removes it, the clone's entry for its tree included, and makes it again.
+A removal that leaves something names the first path that stayed and exits 2; run
+`schedule` again once nothing holds it. When `schedule` stops at "not a valid Python
+environment" in a run directory it had already made, run `unschedule`, then `schedule`.
 Its last lines name a one-tick test: `systemctl --user start --no-block
 moxi-dev-timed.service`, which returns at once, then, once `systemctl --user is-active
 moxi-dev-timed.service` no longer prints `activating`, `journalctl --user -u
@@ -771,12 +802,13 @@ can't stop the next tick from bringing in its fix; what measures is the commit's
 3. Tree: on a clone, `git checkout --quiet --force --detach main` in the run tree; on a
    tree with no git, the verified copy. A copy that doesn't verify ends the tick `not
    measured: tree not settled: <cause>`, which is no failure.
-4. Run: `moxi-dev timed --scheduled --machine <name>` in the run tree, with the settings'
+4. Run: `moxi-dev timed --scheduled --machine <name>` in the run tree, through `uv run
+   --locked --python <python>` on the Python 3.12 `schedule` found, with the settings'
    `--record-dir` and `--idle-line`, the machine's factor, and the lock's descriptor in
    `MOXI_TEST_TIMED_LOCK_FD`. Its output, the summary line included, goes to the unit's
    journal. It is cut at 35 minutes.
-5. Take: for each `--take NAME=DIR`, `moxi-dev timed take DIR/NAME --machine NAME`,
-   whatever the run did.
+5. Take: for each `--take NAME=DIR`, `moxi-dev timed take DIR/NAME --machine NAME`, on
+   the same Python, whatever the run did.
 6. The tick file, then the exit: 2 when the lock, the stamp, the checkout, the copy or a
    take failed, or the run exited 2 or couldn't start; 3 for a tree not settled; 1 for a
    run cut at its bound; otherwise the run's own exit.
@@ -831,16 +863,23 @@ A test host needs no clone and no git directory. A clone's working tree is synce
   `timed take`, `timed show` and the tick check no name.
 
 For example, with the host's results folder `~/moxi-timed` arriving on the clone's machine
-as `~/moxi-timed-host-a`, on the clone's machine and then on the host:
+as `~/moxi-timed-host-a`, on the clone's machine (the first line only when machines is
+installed and its record holds a machine) and then on the host:
 
 ```sh
+moxi machines add host-a --reach none --os linux
 uv run --locked moxi-dev timed schedule --machine alpha --stamp --take host-a=~/moxi-timed-host-a
-uv run --locked moxi-dev timed schedule --machine host-a --record-dir ~/moxi-timed
+uv run --python 3.12 --locked moxi-dev timed schedule --machine host-a --record-dir ~/moxi-timed
 ```
 
 The host needs uv with its Python 3.12, git on its PATH (some timed tests build temporary
 repositories), and linger on Linux, so its timer fires while no one is logged in; a
-Windows host is set up the same way, with automatic sign-in in place of linger.
+Windows host is set up the same way, with automatic sign-in in place of linger. On a test
+host, start `schedule` with `uv run --python 3.12 --locked`: without `--python`, uv builds
+the synced tree's own `.venv` on the newest Python it has, where a locked package may have
+no wheel, before any moxi-dev code runs. On the clone's machine `uv run --locked` is
+enough, since there it uses the clone's own environment as it is, and `--python` would
+rebuild it.
 
 ## The check's workers
 

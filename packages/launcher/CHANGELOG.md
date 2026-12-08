@@ -5,6 +5,25 @@
 - The launcher no longer refuses slot targets on native Windows up front; it delegates
   platform availability to `slots.supported()` and uses backend-neutral wording for slot
   targets.
+- A queued run's waiter counts the queue as switched off only when the launcher's config
+  reads cleanly with `queue.enabled` not true. A read that fails (a config holding a key
+  the waiter's code doesn't know, as after an update the waiter began before, or a file
+  that doesn't parse) leaves the switch as it was: the run is not asked to wrap up, and
+  the run log gets one line naming the error, once for each distinct error.
+- A `skills` launcher row keeps a set of skills on a Claude or Codex launch and switches
+  every other skill the session would see off for that launch only (for Claude, the
+  skills of the folders it adds with `add_dir` or `--add-dir` too). Claude gets one
+  settings file named by the SHA-256 of its bytes under the launcher's state folder,
+  holding `skillOverrides` (merged with a `settings` row and the launch's own) and, unless
+  `bundled` is kept, `disableBundledSkills`, with `CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1`
+  stamped; plugin skills stay listed, with a warning. Codex gets a `skills.config`
+  override that switches skills off by path. `preview` shows the hash and the launch
+  records it as `skills_hash`; the run-file sweep removes a file no launch has passed in
+  `runs.keep_days`, and `uninstall --purge` removes the folder. Every plain harness
+  refuses the row, and `presets check` refuses it in a seat or project preset of a plain
+  harness and warns of a `[defaults]` `skills`, which every launch of one is refused for,
+  at `[defaults]` and at each of its seat or project presets that doesn't set `skills = []`
+  (written with `presets set` or in the file; a page save of another row keeps it).
 - The prompt piece's import lists with more than one name (`web/src/prompt.ts`) hold one
   name per line in sorted order, between `keep-sorted` marks, with the import statements
   in the order they were; `tests/test_keep_sorted.py` checks them. The built `prompt.js`
@@ -31,6 +50,10 @@
   figure no job scope reads, below 0 or of the wrong type, stops no launch while the gate
   is off.
 
+- On Windows, every launch records the profile-folder overrides in its base environment,
+  as POSIX launches record their `XDG_` folders. Replaying a launch recorded before base
+  environments keeps the overrides in its short environment, so its run files stay under
+  that profile.
 - A headless wrapper launch with no adapter record reads its run log's last Claude Code
   `result`: a `success` that is not `is_error` is a completed brief. A tool call's
   result in the log (an `is_error` tool_result) is no longer read as the harness's
@@ -289,6 +312,10 @@
   is gone, since nothing of the launcher needs memory now.
 
 
+- The trust seed sees a write to `.claude.json` made between its read and its rename by
+  the file's bytes as well as its time and size. On Windows two writes in one step of the
+  clock (about 15 ms) share a time, so a session's write of the same size was missed and
+  the rename overwrote it.
 - Every queue terminal, failure, hold, stall and chain notice now goes to comms'
   configured queue owner while retaining a de-duplicated named copy. Queue add accepts
   no named recipient when an owner is configured, and otherwise still refuses it.

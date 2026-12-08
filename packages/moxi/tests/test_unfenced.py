@@ -39,6 +39,7 @@ def built(**names: str) -> dict[str, str]:
     `DROPPED`, then `names`."""
     env = {key: value for key, value in os.environ.items()
            if not key.upper().startswith(DROPPED_PREFIXES) and key.upper() not in DROPPED}
+    env.pop("PYTHONDONTWRITEBYTECODE", None)
     env.update(names)
     return env
 
@@ -1067,8 +1068,9 @@ def test_a_run_from_a_checkout_under_a_module_s_cache_writes_its_own_tree_and_en
     result = tmp_path / "result.json"
     env = built(**stand_in(root), MOXI_HOME=str(moxi_home), ROW_RESULT=str(result),
                 ROW_CHECKOUT=str(checkout), ROW_SIBLING=str(sibling))
-    done = subprocess.run([str(python), "-m", "pytest", "-q", "-p", "no:moxi_dev.testing",
-                           "-p", "no:moxi_ui", "-p", "no:xdist", str(package)],
+    done = subprocess.run(["env", "-u", "PYTHONDONTWRITEBYTECODE", str(python), "-m",
+                           "pytest", "-q", "-p", "no:moxi_dev.testing", "-p",
+                           "no:moxi_ui", "-p", "no:xdist", str(package)],
                           cwd=package, env=env, capture_output=True, text=True,
                           timeout=300, check=False)
     assert done.returncode == 0, done.stdout + done.stderr
@@ -1346,7 +1348,8 @@ def test_publication_from_a_clean_snapshot_uses_the_original_after_changes(
     snapshot = stand_in(tmp_path / "arm-original")
     value = _guard_impl.publish_real_places(snapshot, frame_at_start=False)
     assert value is not None and os.environ[paths.REAL_PLACES_ENV] == value
-    assert str(tmp_path / "arm-original") in value
+    original = (tmp_path / "arm-original").resolve()
+    assert any(Path(item["path"]).is_relative_to(original) for item in json.loads(value))
     # A second arm finds the published set and does not republish it.
     monkeypatch.setenv("MOXI_HOME", "/changed-home")
     assert _guard_impl.publish_real_places(snapshot, frame_at_start=False) == value

@@ -1,7 +1,8 @@
 """What `moxi rounds queue` says of a repo's queue, as lines: whether a lander runs, a
 pause and its reason, a wait on something outside the queue, each running batch and its
 CI reading, the batch below a stacked batch, the stack's count when members wait at its
-cap, or the CI run it waits on to end,
+cap, what keeps members from a batch beside a hunt (`beside_line`), or the CI run it
+waits on to end,
 each member still in the queue in the order it is taken, each build marked urgent that
 is out of it (ejected or left, as `still_urgent` reads its round), the target's last full run
 (and, where a batch was read by it, the candidate's ref), the newest landing and its
@@ -69,6 +70,9 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
             and not any(one.source for one in running) and not queue.regrouped()):
         said.append(f"stack: {len(running)}/{batches_at_once} batches running; members "
                     "wait at batches_at_once")
+    beside = beside_line(queue)
+    if beside is not None:
+        said.append(beside)
     members = queue.queued()
     if not members:
         said.append("members: none waiting")
@@ -128,6 +132,27 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
             said.append(f"main's full run at {str(one.get('head'))[:12]} {what}, "
                         "and the ci setting names no ref to push it to")
     return said + told_lines(queue)
+
+
+def beside_line(queue: queue_file.Queue) -> str | None:
+    """While members wait and a hunt runs, what keeps the lander from building them a
+    batch beside it: two or more hunts running, or a running tree with no halving that
+    holds the beside place. None when nothing waits, no hunt runs, or a beside batch may
+    start."""
+    if not queue.waiting():
+        return None
+    trees = queue.trees()
+    hunts = trees.hunts()
+    if not hunts or trees.beside_open():
+        return None
+    if len(hunts) >= 2:
+        return (f"beside: {len(hunts)} hunts running ({', '.join(one.id for one in hunts)}); "
+                "members wait until one ends")
+    holder = trees.beside_holder()
+    if holder is None:
+        return None
+    return (f"beside: batch {holder.id}'s tree holds the beside place; members wait until "
+            "it ends")
 
 
 def candidates_run(queue: queue_file.Queue, main: dict) -> str:
@@ -256,5 +281,5 @@ def _fix(record: dict) -> str | None:
     return None
 
 
-__all__ = ["UNDELIVERED_SHOWN", "lines", "candidates_run", "landing_line", "spell_line",
-           "told_lines"]
+__all__ = ["UNDELIVERED_SHOWN", "lines", "beside_line", "candidates_run", "landing_line",
+           "spell_line", "told_lines"]

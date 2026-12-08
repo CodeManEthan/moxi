@@ -633,7 +633,8 @@ is declared, and the runner's rules.
 beside it. Its `ui_*` fixtures start a real shell over the installed modules
 (`ui_shell`), open signed-in browser contexts (`ui_page`), and run the contract check
 (`ui_component_check`) and the 360 px width check (`ui_width_check`) on a module's own
-components, and the clipped-text check (`ui_clip_check`) on its page. The browser fixtures need the `testing` extra and a browser:
+components, the clipped-text check (`ui_clip_check`) on its page, and a render test's
+look at its page (`ui_render`). The browser fixtures need the `testing` extra and a browser:
 `pip install 'moxi-ui[testing]'`, then `playwright install chromium`. The plugin's
 docstring lists every fixture. The contract check holds every request made while the
 component is placed to the component's own module (and the modules it is allowed to
@@ -655,6 +656,24 @@ deliberate overlay apart by what it is, never by what it covers: a layer placed 
 a `dialog`, a `popover` element, or a dialog, menu, listbox, tooltip, status or alert
 role may cover the page. An ellipsis or line clamp that hides a quarter of its text or
 less passes (`ellipsis_share`).
+
+A render test is a module's look at one of its pages over long, real-looking data, marked
+`render`, that calls `ui_render(page, module=..., route=...)` once the data is seeded. In
+every test run it runs the clipped-text check on that page. With `--ui-shots DIR` it shoots
+the page instead, for an agent to look at: at 390, 1280, 1440 and 1920 px
+(`--ui-shot-widths`), at device pixel ratio 1, 844 px high below 768 px wide, 900 below
+1920 and 1080 from there, with the page's clock fixed so times draw the same in every shot;
+with the shell's band of pages shown, hidden and shown again; top down in at most three
+viewport-high tiles; and again in the dark colour scheme at 1280 px
+(`--ui-shot-dark-widths`, empty for none), band shown and hidden. Shots with equal bytes
+are kept once. A file is named `<stem>-<width>-<band>[-dark][-t<n>].png`, its stem the
+page's name with each run of characters outside `[A-Za-z0-9._-]` made `_`, cut to 60
+characters, and given a 6-hex hash when either changed it. Beside the shots it writes the
+page's record, `<stem>.json`: its shots, and what the clipped-text check found at each,
+kept rather than failing the test. `--ui-shot-pages` names the pages to shoot; a render
+test of another page is skipped. Shots are taken under pytest's temp root and moved into
+`DIR` once the test's teardown is done, so a test fence that keeps a test's writes in its
+tmp still holds.
 
 A test presses a control through `ui_press(locator)`. While reads that decide a page's
 layout are out, `client.js` marks the page root (the shell's `#moxi-panel`) with

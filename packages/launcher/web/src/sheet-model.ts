@@ -318,6 +318,12 @@ function heldHas(sheet: Sheet, name: string): boolean {
   return heldRow(sheet.held, name) !== undefined;
 }
 
+/** Whether the preset holds row `name` spelled as no value and no items. */
+function heldEmpty(sheet: Sheet, name: string): boolean {
+  const held = heldRow(sheet.held, name);
+  return held !== undefined && held.value === null && (held.items === null || held.items.length === 0);
+}
+
 function formRow(form: Form | null, name: string): FormRow | undefined {
   return form?.rows.find((row) => row.name === name);
 }
@@ -736,7 +742,8 @@ function wasOf(preset: Preset): { was: Record<string, string | string[]>; was_ro
  * holds only rows the user set: rows copied from Start from stay out, so their bytes,
  * an inline text among them, are copied. `start_from` names that preset when there is
  * one. A withheld text the user neither replaced nor cleared is absent. A row the user
- * cleared, or emptied, is named in `cleared` and not sent empty.
+ * cleared, or emptied, is named in `cleared` and not sent empty; an empty list the preset
+ * holds that the user left alone is neither sent nor cleared, so the file keeps it.
  */
 export function presetSave(sheet: Sheet, child: ChildFields | null = null): Record<string, unknown> | null {
   if (!canSave(sheet)) return null;
@@ -758,6 +765,10 @@ export function presetSave(sheet: Sheet, child: ChildFields | null = null): Reco
     const current = field === undefined ? fieldValue(sheet, textField(name, name)) : fieldValue(sheet, field);
     const sent = sendValue(field, current);
     if (sent === null) {
+      // An empty list the file holds (spelled with no value and no items) that the user
+      // left alone stays as it is: the save keeps every row it is not given, and
+      // `skills = []` is a value of its own.
+      if (!touched && field !== undefined && isListField(field) && heldEmpty(sheet, name)) return;
       if (held && (touched || (!creating && sheetSource(sheet, name) === "preset"))) cleared.add(name);
       return;
     }

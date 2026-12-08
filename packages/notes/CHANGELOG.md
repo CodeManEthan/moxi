@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- On Windows `moxi notes home-paths` finds a link whose target is under the home folder
+  again (rule L): it read the target in the `\\?\` long form Windows reads a link back
+  with, so no link matched and each was left as it was with no word. A link's target is
+  now read through `moxi.paths.link_target` and matched with the system's separator, and
+  the relative link written in its place is spelled with `\` there.
+- On Windows `moxi notes home-paths --apply` writes the relative link. It renamed the new
+  link onto the old one, which Windows refuses where the name is taken, so each link was
+  left as it was and listed as "changed while this run read them". It now replaces it
+  through the core's `moxi.files.replace`, which needs `moxi>=0.1.11`.
+- `moxi notes home-paths` takes a session path under the home folder on Windows. Rule SI's
+  root had to start with `~` or `/`, so a session path spelled from a home with a drive
+  (`C:\Users\...`) was left whole and only Rule HP wrote its home as `~`, which a second
+  run then took. The root may now start with the home folder itself, and on Windows `\`
+  divides a session path as `/` does.
+
+- On Windows, `list_notes`, `read_note` and `search_notes` give a note changed near the
+  epoch its `modified` time where no zone is set to show times in: Windows refuses that
+  local time in a zone west of UTC, and the zone's offset now stands in.
+- `read_note` and `search_notes` read files on Windows. Their open asked for
+  `O_NOFOLLOW`, which Windows lacks, so every read failed there; it now takes each open
+  flag where the system has one, and the file read must still be the file judged. The
+  search's walk read each file's link count from its folder entry, which on Windows is
+  always zero, so it found nothing there; it now reads it from the file.
 - notes' tools in the chat apps judge paths with the connector's file kit, provider
   interface 5, which the `connector` extra's connector 0.1.2 brings. On Linux and macOS
   nothing a chat sees changes. On Windows `list_notes`, `read_note` and `search_notes`

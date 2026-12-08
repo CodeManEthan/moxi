@@ -22,12 +22,15 @@ from moxi_dev.testing import time_settings
 
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
+from launcher_rooted import rooted
+from moxi_dev.testing import toml_string
 from moxi_launcher import api, catalog, cli, first, handoffs, presets, slots, store, targets
 from moxi_launcher.compose import common
 
 BRIEF = "Read the design and start the build."
-POSIX = pytest.mark.skipif(sys.platform == "win32",
-                           reason="the fake harness is a script run by its #! line")
+WORK = rooted("/work")
+WORK_WEB = rooted("/work/web")
+ADD_A, ADD_B = rooted("/a"), rooted("/b")
 
 
 @pytest.fixture
@@ -126,10 +129,12 @@ PARSES = [
     (["presets", "show", "planner"], {"action": "show", "name": "planner"}),
     (["presets", "check", "--json"], {"action": "check", "json": True}),
     (["presets", "--project", "moxi"], {"action": "list", "project": "moxi"}),
-    (["presets", "set", "seat", "planner", "model=opus", "add_dir=[\"/a\"]", "--unset",
+    (["presets", "set", "seat", "planner", "model=opus",
+      f"add_dir={json.dumps([ADD_A])}", "--unset",
       "brief", "--json"],
      {"action": "set", "kind": "seat", "name": "planner",
-      "rows": ["model=opus", 'add_dir=["/a"]'], "unset": ["brief"], "json": True}),
+      "rows": ["model=opus", f"add_dir={json.dumps([ADD_A])}"],
+      "unset": ["brief"], "json": True}),
     (["presets", "set", "project", "web", "--unset", "a", "--unset", "b"],
      {"kind": "project", "name": "web", "rows": [], "unset": ["a", "b"]}),
     (["presets", "set", "seat", "x", "extra_flags=[\"--verbose=a=b\"]"],
@@ -344,7 +349,6 @@ def test_run_prints_a_first_turn_outcome_the_launch_sent(work, monkeypatch, caps
     assert out.splitlines() == ["launch r-1 started", outcome.line()]
 
 
-@POSIX
 def test_run_headless_starts_the_harness_and_logs_the_launch(work, harness, capsys):
     code, out, err = run(["run", "--target", "headless", "--brief", BRIEF], capsys)
     assert code == codes.OK, err
@@ -356,7 +360,6 @@ def test_run_headless_starts_the_harness_and_logs_the_launch(work, harness, caps
                                            f"{first.actor()}\n\n{BRIEF}"]
 
 
-@POSIX
 def test_run_whose_start_fails_exits_1_and_the_row_says_why(work, harness, monkeypatch,
                                                             capsys):
     def no_spawn(argv, **kwargs):
@@ -439,8 +442,10 @@ def test_preview_prints_the_argv_and_the_stamped_env(work, monkeypatch, capsys):
     lines = out.splitlines()
     assert lines[0] == "harness claude, mode interactive, target terminal"
     assert lines[1] == "argv:" and lines[2].startswith("  claude ")
-    # A word with a newline in it is quoted across lines, as a shell reads it back.
-    assert "--model opus" in out and "'Brief from launcher, launched by " in lines[2]
+    # A word with a newline in it is quoted across lines, as this system's shell reads it
+    # back (cmd.exe's double quotes on Windows).
+    quote = '"' if sys.platform == "win32" else "'"
+    assert "--model opus" in out and f"{quote}Brief from launcher, launched by " in lines[2]
     env_lines = lines[lines.index("env:") + 1:]
     assert "  MOXI_USAGE_WARN_AT=2x" in env_lines
     assert any(line.startswith("  MOXI_LAUNCHER_REQUEST=") for line in env_lines)
@@ -562,7 +567,7 @@ def stored(rid: str, *, state: str = "started", created: str | None = None) -> N
     conn = store.connect()
     try:
         store.insert(conn, request_id=rid, by="ann", harness="codex", target="headless",
-                     cwd="/work", values={"mode": "exec"}, argv=["codex", "exec", "b"],
+                     cwd=WORK, values={"mode": "exec"}, argv=["codex", "exec", "b"],
                      env={common.REQUEST_ENV: rid}, posture="", preset_kind="seat",
                      preset_name="coder", at=created)
         if state != "spawning":
@@ -586,7 +591,7 @@ def test_log_lists_newest_first(capsys):
     assert code == codes.OK
     first_line, second = out.splitlines()
     assert first_line.startswith("2026-10-30 3:30:00 PM  r-new  codex/headless  started")
-    assert first_line.endswith("seat.coder  /work") and "r-old" in second
+    assert first_line.endswith(f"seat.coder  {WORK}") and "r-old" in second
 
 
 def test_log_marks_a_row_stale(capsys):
@@ -667,14 +672,14 @@ def test_log_of_a_newer_launch_log_is_refused(argv, capsys):
 
 # -- presets --------------------------------------------------------------------------------
 
-PRESETS = """\
+PRESETS = f"""\
 [defaults]
 model = "opus"
 
 [seat.planner]
 harness = "claude"
 identity = "planner"
-cwd = "/work"
+cwd = {toml_string(WORK)}
 
 [project.planner]
 harness = "codex"
@@ -700,7 +705,7 @@ def test_presets_list_names_each_preset_its_harness_and_place(capsys, none_shipp
     code, out, _ = run(["presets", "list"], capsys)
     assert code == codes.OK
     assert [line.split() for line in out.splitlines()] == [
-        ["seat.planner", "claude", "cwd", "/work"],
+        ["seat.planner", "claude", "cwd", WORK],
         ["project.planner", "codex", "scratch"]]
 
 
@@ -717,7 +722,8 @@ def test_presets_show_a_name_shows_every_preset_of_it(capsys):
     code, out, _ = run(["presets", "show", "planner"], capsys)
     assert code == codes.OK
     assert out.split("\n\n")[0].splitlines() == [
-        "[seat.planner]", 'harness = "claude"', 'identity = "planner"', 'cwd = "/work"']
+        "[seat.planner]", 'harness = "claude"', 'identity = "planner"',
+        f"cwd = {toml_string(WORK)}"]
     assert "[project.planner]" in out and "scratch = true" in out
 
 
@@ -796,25 +802,27 @@ def test_presets_of_a_file_that_is_not_toml_exits_2(capsys):
 def test_presets_set_writes_only_the_rows_given_and_keeps_the_rest(capsys):
     write_presets(PRESETS)
     code, out, err = run(["presets", "set", "seat", "planner", "effort=high",
-                          "add_dir=[\"/a\", \"/b\"]", "--unset", "cwd"], capsys)
+                          f"add_dir={json.dumps([ADD_A, ADD_B])}", "--unset", "cwd"],
+                         capsys)
     assert code == codes.OK and err == ""
     assert out == "seat.planner: changed: set effort, add_dir; unset cwd\n"
     assert presets.path().read_text() == PRESETS.replace(
-        'cwd = "/work"\n', 'effort = "high"\nadd_dir = ["/a", "/b"]\n')
+        f"cwd = {toml_string(WORK)}\n",
+        f"effort = \"high\"\nadd_dir = [{toml_string(ADD_A)}, {toml_string(ADD_B)}]\n")
 
 
 def test_presets_set_makes_a_missing_preset_and_says_so_in_json(capsys):
     write_presets(PRESETS)
-    code, out, _ = run(["presets", "set", "project", "web", "harness=codex", "cwd=/work/web",
-                        "search=true", "--json"], capsys)
+    code, out, _ = run(["presets", "set", "project", "web", "harness=codex",
+                        f"cwd={WORK_WEB}", "search=true", "--json"], capsys)
     assert code == codes.OK
     shown = json.loads(out)
     assert shown["outcome"] == "made" and shown["kind"] == "project"
     assert shown["set"] == ["harness", "cwd", "search"] and shown["unset"] == []
-    assert shown["values"] == {"harness": "codex", "cwd": "/work/web", "search": True}
+    assert shown["values"] == {"harness": "codex", "cwd": WORK_WEB, "search": True}
     assert shown["warnings"] == [] and shown["file"] == str(presets.path())
     assert presets.path().read_text().endswith(
-        '\n[project.web]\nharness = "codex"\ncwd = "/work/web"\nsearch = true\n')
+        f'\n[project.web]\nharness = "codex"\ncwd = {toml_string(WORK_WEB)}\nsearch = true\n')
     code, out, _ = run(["presets", "set", "project", "web", "search=true"], capsys)
     assert code == codes.OK and out == "project.web: unchanged, already as given\n"
 
@@ -861,7 +869,8 @@ def test_presets_remove_takes_the_preset_out(capsys):
     code, out, _ = run(["presets", "remove", "seat", "planner"], capsys)
     assert code == codes.OK and out == "seat.planner: removed\n"
     assert presets.path().read_text() == PRESETS.replace(
-        '[seat.planner]\nharness = "claude"\nidentity = "planner"\ncwd = "/work"\n\n', "")
+        f'[seat.planner]\nharness = "claude"\nidentity = "planner"\n'
+        f'cwd = {toml_string(WORK)}\n\n', "")
     code, out, _ = run(["presets", "remove", "project", "planner", "--json"], capsys)
     assert json.loads(out) == {"outcome": "removed", "file": str(presets.path()),
                                "kind": "project", "name": "planner", "harness": "codex",

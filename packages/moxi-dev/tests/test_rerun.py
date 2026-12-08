@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from moxi import _cap, _reap, config, proc
+from test_scope import LineRig
 
 from moxi_dev import scope, testing
 
@@ -20,7 +21,7 @@ class Child:
     def __init__(self, code=0):
         self.code = code
 
-    def wait(self):
+    def wait(self, timeout=None):
         return self.code
 
 
@@ -39,6 +40,8 @@ def capped(monkeypatch):
     monkeypatch.setattr(testing.proc, "cap_policy", lambda env=None: proc.Policy(tests=True))
     monkeypatch.setattr(testing.proc, "capped_here", lambda: None)
     monkeypatch.setattr(sys, "orig_argv", [sys.executable, "-m", "pytest", "-q"])
+    monkeypatch.setattr(testing.proc, "cap_plan",
+                        lambda cap, env=None: proc.CapPlan(cap, "watch", "test"))
 
     def spawn(argv, **kwargs):
         calls.append((list(argv), kwargs))
@@ -58,7 +61,7 @@ def test_a_top_level_run_restarts_exactly_once_at_its_worker_figures(
     assert argv == sys.orig_argv
     assert kwargs["cwd"] == Path.cwd()
     assert kwargs["env"][testing.TEMP_ENV] == "ram"
-    cap = kwargs["cap"]
+    cap = kwargs["cap"].cap
     assert (cap.high_mib, cap.max_mib, cap.group, cap.kind, cap.name) == (
         scope.default_high_mib(expected), scope.default_max_mib(expected),
         "tests", "run", "test")
@@ -80,7 +83,7 @@ def test_a_job_cap_gets_a_nearer_run_cap(capped, monkeypatch):
     held = proc.HeldCap("scope", "job", "/job", 4608, group="jobs")
     monkeypatch.setattr(testing.proc, "capped_here", lambda: held)
     assert testing.pytest_cmdline_main(pytest_config(2)) == 7
-    assert capped[0][1]["cap"].group == "tests"
+    assert capped[0][1]["cap"].cap.group == "tests"
 
 
 def test_a_watch_header_names_the_job_scope_around_it():
@@ -210,6 +213,7 @@ def test_a_scope_whose_systemd_run_exits_1_returns_2_and_runs_no_pytest(
                         unit="moxi-test-0123456789ab.scope", slice_name="moxi-tests.slice",
                         host=_cap.Host(client=258, manager=258, line_figures=True))
     monkeypatch.setattr(_cap, "cap_plan", lambda cap, env=None, system=None: plan)
+    monkeypatch.setattr(testing.proc, "cap_plan", lambda cap, env=None: plan)
     monkeypatch.setattr(_reap, "reap", lambda *args, **kwargs: [])
     monkeypatch.setattr(_cap, "set_group_figure", lambda *args, **kwargs: None)
     monkeypatch.setattr(testing.proc, "spawn", real_spawn)
@@ -232,3 +236,23 @@ def test_a_cap_that_cannot_start_returns_2_and_runs_no_pytest(capped, monkeypatc
     monkeypatch.setattr(testing.proc, "spawn", refused)
     assert testing.pytest_cmdline_main(pytest_config()) == 2
     assert "systemd-run exited 1" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("held_s, rising, code", [(scope.LINE_HOLD_S, True, 1),
+                                                  (scope.LINE_HOLD_S - 1, True, 7),
+                                                  (scope.LINE_HOLD_S + 3, False, 7)])
+def test_a_rerun_held_at_its_line_is_ended_there_as_the_outer_ends_one(
+        capped, monkeypatch, tmp_path, capsys, held_s, rising, code):
+    rig = LineRig(tmp_path)
+    rig.child.code = 7
+    rig.child.steps = rig.at_the_line(held_s, rising=rising)
+    monkeypatch.setenv(scope.MEMORY_HIGH_ENV, "8000")
+    monkeypatch.setenv(scope.MEMORY_MAX_ENV, "9536")
+    monkeypatch.setattr(testing.proc, "cap_plan", lambda cap, env=None: rig.plan(cap))
+    monkeypatch.setattr(testing.proc, "spawn", lambda argv, **kwargs: rig.child)
+    monkeypatch.setattr(scope, "System", lambda env: rig.system)
+    assert testing.pytest_cmdline_main(pytest_config(8)) == code
+    ended = [line for line in capsys.readouterr().err.splitlines()
+             if line.startswith("moxi-dev test: ended for memory: u.scope held 7.4G")]
+    assert len(ended) == (code == 1)
+    assert len(rig.killed()) == (code == 1)

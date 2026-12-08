@@ -7,7 +7,6 @@ no environment is synced and no test is timed.
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import re
@@ -20,14 +19,35 @@ from pathlib import Path
 import pytest
 from moxi import _win, proc
 
-from moxi_dev import scope, tick, timed, timed_record, timed_show
+from moxi_dev import check, schedule, scope, tick, timed, timed_record, timed_show
 from moxi_dev.testing import (DURATIONS_ENV, IDLE_ENV, TIERS_ENV, TIMED_ENV, TIMED_JOB_ENV,
                               TIMED_LOCK_FD_ENV, TIMED_LOCK_TOKEN_ENV, TIMED_SLACK_ENV)
+from moxi_dev.durations import fcntl, msvcrt
 from test_check import LAYOUT, git, write_workspace
+from test_scope import LineRig
 
 SUMMARY = (r"moxi-dev timed: commit [0-9a-f]{12}(\+dirty)? on [A-Za-z0-9._-]+ \| "
            r"(passed \d+, failed \d+, skipped \d+, not measured \d+( \(.*\))?|already measured)"
            r" \| total \d+\.\d s \| exit \d")
+
+
+
+@pytest.fixture(autouse=True)
+def trash_emptied(monkeypatch):
+    """Each environment `schedule.empty_trash` was called with; no run here reaches the
+    machine's own trash."""
+    calls = []
+    monkeypatch.setattr(schedule, "empty_trash", lambda env: calls.append(dict(env)))
+    return calls
+
+
+def hold_lock(fd: int) -> None:
+    """Lock `fd` as the run lock is locked on this system (`moxi_dev.timed.lock_run`)."""
+    if fcntl is not None:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    else:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
 
 
 def entry(outcome="passed", *, other=0.1, reading=1.0, budget=2.0, failure=None):
@@ -103,6 +123,13 @@ PLAN = {"moxi": (0, {"tests/test_a.py::test_a": entry()}),
                       "tests/test_c.py::test_c": entry("skipped")})}
 
 
+@pytest.fixture(autouse=True)
+def stand_in_windows_jobs(monkeypatch):
+    """Unit rows use `Stand`; real Windows jobs run in `test_timed_windows.py`."""
+    if os.name == "nt":
+        monkeypatch.setattr(timed, "WINDOWS", False)
+
+
 # --- the verb --------------------------------------------------------------------------
 
 def test_every_test_passing_or_skipping_exits_0_and_keeps_the_record(repo):
@@ -129,8 +156,11 @@ def test_the_verb_restarts_its_whole_run_in_one_test_scope(monkeypatch):
     monkeypatch.setattr(timed.proc, "cap_policy", lambda env=None: proc.Policy(tests=True))
     monkeypatch.setattr(timed.proc, "capped_here", lambda: None)
 
+    monkeypatch.setattr(timed.proc, "cap_plan",
+                        lambda cap, env=None: proc.CapPlan(cap, "watch", "test"))
+
     class Child:
-        def wait(self):
+        def wait(self, timeout=None):
             return 7
 
     monkeypatch.setattr(timed.proc, "spawn",
@@ -138,8 +168,30 @@ def test_the_verb_restarts_its_whole_run_in_one_test_scope(monkeypatch):
     assert timed._timed_outer(["--no-record"]) == 7
     command, kwargs = calls[0]
     assert command == [sys.executable, "-m", "moxi_dev", "timed", "--no-record"]
-    assert (kwargs["cap"].high_mib, kwargs["cap"].max_mib,
-            kwargs["cap"].group, kwargs["cap"].name) == (5312, 6848, "tests", "run")
+    cap = kwargs["cap"].cap
+    assert (cap.high_mib, cap.max_mib, cap.group, cap.name) == (5312, 6848, "tests", "run")
+
+
+@pytest.mark.parametrize("held_s, rising, code", [(scope.LINE_HOLD_S, True, 1),
+                                                  (scope.LINE_HOLD_S - 1, True, 7),
+                                                  (scope.LINE_HOLD_S + 3, False, 7)])
+def test_a_timed_run_held_at_its_line_is_ended_there_as_the_outer_ends_one(
+        monkeypatch, tmp_path, capsys, held_s, rising, code):
+    rig = LineRig(tmp_path)
+    rig.child.code = 7
+    rig.child.steps = rig.at_the_line(held_s, rising=rising)
+    monkeypatch.setenv(scope.MEMORY_HIGH_ENV, "8000")
+    monkeypatch.setenv(scope.MEMORY_MAX_ENV, "9536")
+    monkeypatch.setattr(timed.proc, "cap_policy", lambda env=None: proc.Policy(tests=True))
+    monkeypatch.setattr(timed.proc, "capped_here", lambda: None)
+    monkeypatch.setattr(timed.proc, "cap_plan", lambda cap, env=None: rig.plan(cap))
+    monkeypatch.setattr(timed.proc, "spawn", lambda command, **kwargs: rig.child)
+    monkeypatch.setattr(scope, "System", lambda env: rig.system)
+    assert timed._timed_outer(["--no-record"]) == code
+    ended = [line for line in capsys.readouterr().err.splitlines()
+             if line.startswith("moxi-dev timed: ended for memory: u.scope held 7.4G")]
+    assert len(ended) == (code == 1)
+    assert len(rig.killed()) == (code == 1)
 
 
 def test_an_unreadable_core_config_measures_in_place_with_the_caps_off(
@@ -195,6 +247,28 @@ def test_the_verb_syncs_its_own_env_and_runs_each_package_alone(repo):
     assert not (repo / ".moxi-dev/run").exists()
 
 
+@pytest.mark.parametrize("copies", [False, True])
+def test_the_verbs_sync_passes_copy_link_mode_on_windows_alone(repo, monkeypatch, copies):
+    monkeypatch.setattr(timed, "_copies_links", lambda: copies)
+    stand = Stand(PLAN)
+    go(repo, stand)
+    sync = [cmd for cmd, _, _ in stand.calls if cmd[:2] == ["uv", "sync"]]
+    assert sync == [["uv", "sync", "--locked", "--all-packages", "--all-extras",
+                     "--all-groups", *(["--link-mode", "copy"] if copies else []),
+                     "--python", check.PYTHON]]
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_copy_link_mode_follows_the_windows_seam(monkeypatch, windows):
+    monkeypatch.setattr(timed, "WINDOWS", windows)
+    assert timed._copies_links() is windows
+
+
+def test_a_run_no_tick_started_leaves_the_trash(repo, trash_emptied):
+    assert go(repo, Stand(PLAN)).code == 0
+    assert trash_emptied == []
+
+
 def test_a_dirty_tree_keeps_no_record(repo):
     (repo / "README.md").write_text("changed\n")
     result = go(repo, Stand(PLAN))
@@ -211,7 +285,7 @@ def test_the_run_lock_comes_first_and_a_second_run_exits_2_without_syncing(repo,
     lock = record_dir(repo) / ".run-lock"
     lock.parent.mkdir(parents=True)
     fd = os.open(lock, os.O_RDWR | os.O_CREAT)
-    fcntl.flock(fd, fcntl.LOCK_EX)
+    hold_lock(fd)
     try:
         stand = Stand(PLAN)
         assert go(repo, stand).code == 2
@@ -221,15 +295,18 @@ def test_the_run_lock_comes_first_and_a_second_run_exits_2_without_syncing(repo,
         os.close(fd)
 
 
-def test_a_descriptor_handed_on_the_lock_file_runs_and_one_on_another_file_exits_2(repo,
-                                                                                   tmp_path):
+@pytest.mark.skipif(fcntl is None, reason="Windows has no flock: no tick runs there to "
+                    "hand its run a held descriptor")
+def test_a_descriptor_handed_on_the_lock_file_runs_and_one_on_another_file_exits_2(
+        repo, tmp_path, trash_emptied):
     lock = record_dir(repo) / ".run-lock"
     lock.parent.mkdir(parents=True)
     fd = os.open(lock, os.O_RDWR | os.O_CREAT)
-    fcntl.flock(fd, fcntl.LOCK_EX)
+    hold_lock(fd)
     other = os.open(tmp_path / "other", os.O_RDWR | os.O_CREAT)
     try:
         assert go(repo, Stand(PLAN), env={TIMED_LOCK_FD_ENV: str(fd)}).code == 0
+        assert len(trash_emptied) == 1
         stand = Stand(PLAN)
         assert go(repo, stand, env={TIMED_LOCK_FD_ENV: str(other)}).code == 2
         assert stand.calls == []
@@ -385,9 +462,10 @@ def tick_lock(repo):
         lock.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(lock, os.O_RDWR | os.O_CREAT)
         opened.append(fd)
-        os.pwrite(fd, b"\0" + f"{line}\n".encode(), 0)
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.write(fd, b"\0" + f"{line}\n".encode())
         if token is not None:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            hold_lock(fd)
         return fd
 
     yield hold
@@ -398,19 +476,30 @@ def tick_lock(repo):
 def lock_is_free(repo):
     fd = os.open(record_dir(repo) / ".run-lock", os.O_RDWR)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        else:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
         return True
-    except BlockingIOError:
+    except OSError:
         return False
     finally:
+        if fcntl is None:
+            try:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
         os.close(fd)
 
 
-def test_a_token_naming_the_held_lock_s_holder_runs_without_a_lock_of_its_own(repo,
-                                                                              tick_lock):
+def test_a_token_naming_the_held_lock_s_holder_runs_without_a_lock_of_its_own(
+        repo, tick_lock, trash_emptied):
     tick_lock(TOKEN)
     stand = Stand(PLAN)
     assert go(repo, stand, env={TIMED_LOCK_TOKEN_ENV: TOKEN}).code == 0
+    assert len(trash_emptied) == 1
     assert not lock_is_free(repo)                       # still the tick's
     # The hand-off reaches the verb alone: no session sees the token or a descriptor.
     assert stand.sessions()
@@ -507,7 +596,7 @@ def test_outside_git_the_commit_file_and_record_dir_place_the_record(synced, tmp
     assert go(synced, Stand(PLAN), record_dir=results).code == 0
     assert json.loads((results / "box" / f"{'a' * 40}.json").read_text())["commit"] == "a" * 40
     fd = os.open(synced / ".moxi-dev/timed/.run-lock", os.O_RDWR)
-    fcntl.flock(fd, fcntl.LOCK_EX)
+    hold_lock(fd)
     try:
         assert go(synced, Stand(PLAN), record_dir=results).code == 2
     finally:
@@ -694,6 +783,8 @@ def test_an_older_host_file_with_fewer_runs_loses_none_of_the_record(host, rec):
     assert data["collected"] == ["t", "u"]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="a tick file's name holds ':', which Windows "
+                    "refuses in a file name; ticks run on Linux")
 def test_take_adds_a_tick_file_once_and_reads_only_the_name_form(host, rec):
     put(host / "ticks" / "20261118T140000Z.json", tick_file(exit=2))
     put(host / "ticks" / "2026-11-18T14:00:00Z.json", tick_file())
@@ -739,7 +830,7 @@ def test_take_merges_while_its_parent_holds_the_run_lock(repo, host):
     lock = record_dir(repo) / ".run-lock"
     lock.parent.mkdir(parents=True)
     fd = os.open(lock, os.O_RDWR | os.O_CREAT)
-    fcntl.flock(fd, fcntl.LOCK_EX)
+    hold_lock(fd)
     try:
         code, _ = timed_record.take(host, record_dir(repo), "host-b", own="alpha")
     finally:

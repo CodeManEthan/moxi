@@ -15,8 +15,9 @@ The first form runs `ARGV` behind a switch. In order:
    value that is not a bool, or a segment of the key that holds a non-table where a
    table is needed: one run line, result `unreadable`, exit 3, so the supervisor marks the
    run failed. Without `--if` (a run-time timer with no switch) this step is skipped.
-3. The command runs with the gate's stdin, stdout and stderr. One that cannot start
-   gives the run line `not-started` and exit 127.
+3. The command runs with the gate's stdin, stdout and stderr (on Windows a gate with a
+   console shares it with the command; one with none starts the command with no window).
+   One that cannot start gives the run line `not-started` and exit 127.
 4. One run line goes to `STATE/<module>/runs.jsonl` through `moxi.files.append_record`
    (a 1 MB cap and one rolled generation): `{"unit": "notes/snapshot", "at": "<UTC
    start>", "seconds": 1.42, "result": "ran" | "off" | "unreadable" | "not-started",
@@ -416,7 +417,12 @@ def _once(args: Args, stopper: _Stopper) -> tuple[int, float]:
     if log is not None:
         options.update(stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if _WINDOWS:
-        options["creationflags"] = subprocess.CREATE_NO_WINDOW
+        from .proc import _CREATE_SUSPENDED
+
+        options["creationflags"] = _CREATE_SUSPENDED | (
+            0 if log is None and _has_console() else subprocess.CREATE_NO_WINDOW)
+        if log is None:
+            options.update(_given_stdio())
     try:
         child = subprocess.Popen(list(args.argv), **options)
     except (OSError, ValueError) as exc:
@@ -449,6 +455,36 @@ def _once(args: Args, stopper: _Stopper) -> tuple[int, float]:
     return code, lasted
 
 
+def _has_console() -> bool:
+    """Windows: whether the gate's stdin, stdout or stderr is a console. The command then
+    shares the gate's console, as a command run by hand in a terminal does; otherwise it
+    starts with `CREATE_NO_WINDOW`, so a timer's run opens no window."""
+    for fd in (0, 1, 2):
+        try:
+            if os.isatty(fd):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _given_stdio() -> dict[str, int]:
+    """Windows: the gate's own stdin, stdout and stderr that are a file or a pipe, to give
+    the command by name. A command started with `CREATE_NO_WINDOW` gets a console of its
+    own, so without them it reads and writes that hidden console, not the gate's. A
+    console or a closed descriptor is left out: a command that shares the gate's console
+    (`_has_console`) reaches it through its own handles."""
+    given = {}
+    for name, fd in (("stdin", 0), ("stdout", 1), ("stderr", 2)):
+        try:
+            os.fstat(fd)
+        except OSError:
+            continue
+        if not os.isatty(fd):
+            given[name] = fd
+    return given
+
+
 def _exit_code(returncode: int) -> int:
     """A child's exit as the gate exits with it: 128 + the signal number for a signal."""
     return 128 - returncode if returncode < 0 else returncode
@@ -457,7 +493,18 @@ def _exit_code(returncode: int) -> int:
 def _job(child, stop: str):
     """Put the command in a kill-on-close Job Object (Windows), so ending the gate ends
     it and everything it started; `stop = "process"` lets a detached child break away.
-    A job that can't be made is said on stderr and the command runs without one."""
+    A job that can't be made is said on stderr and the command runs without one. The
+    command starts suspended and runs once this is done, so nothing it starts can start
+    outside the job."""
+    from .proc import _resume
+
+    try:
+        return _put_in_job(child, stop)
+    finally:
+        _resume(child)
+
+
+def _put_in_job(child, stop: str):
     from . import _win
 
     try:

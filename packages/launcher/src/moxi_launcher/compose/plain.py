@@ -68,6 +68,8 @@ NOT_CARRIED = {
                     "Codex sessions only",
     "instructions_file": "no standing instructions: the launcher gives them to Claude "
                          "and Codex sessions only",
+    "skills": "no skills kept by name: the launcher switches skills off for Claude and "
+              "Codex sessions only",
 }
 
 

@@ -94,6 +94,7 @@ def test_the_user_site_holding_a_module_is_a_stray(box):
     assert found.line().endswith("python -m pip uninstall moxi-turns")
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_another_moxi_on_path_brings_its_env_s_modules(box):
     other = box.root / "venvs" / "old"
     env_with(other, "moxi_comms-0.1.0", "moxi_turns-0.1.0")
@@ -107,6 +108,7 @@ def test_another_moxi_on_path_brings_its_env_s_modules(box):
     assert found[0].remove_command() == f"{other}/bin/python -m pip uninstall moxi-comms"
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_this_env_s_moxi_on_path_is_not_a_stray(box, monkeypatch):
     other = box.root / "venvs" / "mine"
     env_with(other, "moxi_comms-0.1.0")
@@ -118,6 +120,7 @@ def test_this_env_s_moxi_on_path_is_not_a_stray(box, monkeypatch):
     assert strays.scan(box.env) == []
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_moxi_on_path_inside_a_uv_tool_is_found_once(box):
     tool = box.tools / "moxi-comms"
     env_with(tool, "moxi_comms-0.1.0")

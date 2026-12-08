@@ -20,7 +20,9 @@ Who chooses (`choose`), in this order, the first that holds deciding: a safe
 `PYTEST_DEBUG_TEMPROOT`; a `PYTEST_DEBUG_TEMPROOT` naming another root than the
 default's is honoured; else the default, `disk`. Only a top-level run chooses
 (`top_level`): a run inside a fenced test, in process or as a child carrying the fence's
-`MOXI_TEST_FENCED` mark, is nested and leaves everything to the outer run.
+`MOXI_TEST_FENCED` mark, is nested and leaves everything to the outer run. The run's own
+environment carries the mark too, so a run a fixture of wider scope starts as a child is
+nested as well.
 
 A check keeps its temp on disk whatever is set (`for_check`).
 
@@ -69,8 +71,9 @@ import psutil
 TEMP_ENV = "MOXI_TEST_TEMP"
 #: Let the sweep remove pytest basetemps left by killed runs. Unset is off.
 SWEEP_KILLED_ENV = "MOXI_TEST_SWEEP_KILLED"
-#: The fence's mark in every fenced test's environment: the test's short directory. A
-#: run whose environment carries it is nested in a test.
+#: The fence's mark in every fenced test's environment, the test's short directory, and
+#: in the run's environment, the run's short directory. A run whose environment carries
+#: it is nested in a test or in the run.
 FENCED_ENV = "MOXI_TEST_FENCED"
 #: pytest's own variable for its temp root.
 TEMPROOT_ENV = "PYTEST_DEBUG_TEMPROOT"
@@ -1042,33 +1045,63 @@ def _current_basetemp(parent: Path) -> Path | None:
     return Path(os.path.realpath(parent / target))
 
 
-def _remove_tree(path: Path) -> None:
-    """Remove `path`, retrying read-only files and directories on Windows."""
+def _remove_tree(path: Path, *, stayed: list[tuple[Path, OSError]] | None = None,
+                 trash: Path | None = None) -> None:
+    """Remove `path` and everything under it. A call that refuses with `PermissionError`
+    (Windows' read-only flag, or a directory without write on Linux) gets owner read and
+    write added to the path and to its parents up to `path`, and is then tried once more.
+    With `trash` given, a path whose second try still refuses with `PermissionError` (on
+    Windows, a link to an image a process has loaded) is renamed into `trash`, a directory
+    made when first needed on the same volume, under a fresh name, and counts as removed.
+    With `stayed` given, each path that still refuses (its rename refused too), or that
+    refuses with any other error but a missing file, goes into it with its error, deepest
+    first; without it, nothing that stays is reported."""
     start = Path(path)
+
+    def move_aside(name: str) -> bool:
+        if trash is None:
+            return False
+        try:
+            os.makedirs(trash, exist_ok=True)
+            os.rename(name, os.path.join(trash, os.urandom(8).hex()))
+        except FileNotFoundError:
+            return not os.path.lexists(name)
+        except OSError:
+            return False
+        return True
+
+    def note(name: str, exc: BaseException) -> None:
+        if stayed is not None and isinstance(exc, OSError):
+            stayed.append((Path(name), exc))
 
     def retry(function: Callable[..., Any], name: str, exc: BaseException) -> None:
         if isinstance(exc, FileNotFoundError):
             return
         if not isinstance(exc, PermissionError) \
                 or function not in (os.rmdir, os.remove, os.unlink):
+            note(name, exc)
             return
 
         current = Path(name)
-        if current.is_file():
-            for parent in current.parents:
-                try:
-                    mode = os.stat(parent).st_mode
-                    os.chmod(parent, mode | stat.S_IRUSR | stat.S_IWUSR)
-                except OSError:
-                    pass
-                if parent == start:
-                    break
+        for parent in current.parents:
+            try:
+                mode = os.stat(parent).st_mode
+                os.chmod(parent, mode | stat.S_IRUSR | stat.S_IWUSR)
+            except OSError:
+                pass
+            if parent == start:
+                break
         try:
             mode = os.stat(current).st_mode
             os.chmod(current, mode | stat.S_IRUSR | stat.S_IWUSR)
             function(name)
-        except OSError:
+        except FileNotFoundError:
             pass
+        except PermissionError as retry_exc:
+            if not move_aside(name):
+                note(name, retry_exc)
+        except OSError as retry_exc:
+            note(name, retry_exc)
 
     shutil.rmtree(path, onexc=retry)
 

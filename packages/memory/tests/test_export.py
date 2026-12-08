@@ -4,6 +4,7 @@ import that builds an index from it."""
 
 import json
 import os
+import sys
 
 import moxi_secrets
 import pytest
@@ -15,6 +16,10 @@ from moxi_memory import ingest
 from moxi_memory.cli import main
 
 T = api.testing
+#: Export and import refuse on Windows, where memory doesn't run.
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason=(
+    "Windows: memory's export and import refuse there (memory runs on Linux and macOS "
+    "only)"))
 TOKEN = "ghp_" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5A"     # a 40-character token
 CONFIG = {"harnesses": ["claude"], "index.include_subagents": False,
           "index.tail_chars": 1000, "redact.sets": ["credentials", "broad"]}
@@ -92,6 +97,7 @@ def world(tmp_path):
     return {"a": a, "b": b, "inner": inner, "wt": wt, "out": out, "tmp": tmp_path}
 
 
+@posix_only
 def test_only_sessions_inside_the_root_are_exported_whatever_the_label(world):
     mine = session(world["a"] / "pkg", "work in a")
     theirs = session(world["b"], "work in b")
@@ -107,6 +113,7 @@ def test_only_sessions_inside_the_root_are_exported_whatever_the_label(world):
     assert any("1 in a nested project" in line for line in done.lines)
 
 
+@posix_only
 def test_a_worktree_session_stays_in_once_its_worktree_is_gone(world):
     import shutil
 
@@ -120,6 +127,7 @@ def test_a_worktree_session_stays_in_once_its_worktree_is_gone(world):
     assert files_in(world["out"]) == [f"{t.session_id}.jsonl"] and done.sessions == 1
 
 
+@posix_only
 def test_the_nearest_root_of_export_dirs_takes_a_nested_projects_sessions(world):
     inner_out = world["tmp"] / "inner-out"
     inner_out.mkdir()
@@ -137,6 +145,7 @@ def test_the_nearest_root_of_export_dirs_takes_a_nested_projects_sessions(world)
     assert done.ok and files_in(inner_out) == [f"{inner.session_id}.jsonl"]
 
 
+@posix_only
 def test_a_session_with_no_cwd_recorded_is_left_out_and_counted(world):
     t = session(world["a"], "old work")
     run()
@@ -150,6 +159,7 @@ def test_a_session_with_no_cwd_recorded_is_left_out_and_counted(world):
     assert done.sessions == 1 and files_in(world["out"]) == [f"{t.session_id}.jsonl"]
 
 
+@posix_only
 def test_a_scratch_launch_is_left_out(world):
     t = session(world["a"], "scratch work")
     run()
@@ -160,6 +170,7 @@ def test_a_scratch_launch_is_left_out(world):
     assert t.session_id
 
 
+@posix_only
 def test_a_child_launch_is_left_out_and_counted_with_scratch_and_fork(world):
     session(world["a"], "child preset work")
     run()
@@ -228,6 +239,7 @@ OWN = ((FORKED_AT, "the fork's own turn at its launch"),
        (FORKED_AT + 5, "the fork's own later turn"))
 
 
+@posix_only
 def test_a_fork_exports_its_own_turns_from_its_launch_on(world):
     timed(world["a"], PARENT_ID, *COPIED)
     timed(world["a"], FORK_ID, *COPIED, *OWN)
@@ -247,6 +259,7 @@ def test_a_fork_exports_its_own_turns_from_its_launch_on(world):
     assert times == [FORKED_AT, FORKED_AT + 5]
 
 
+@posix_only
 def test_a_resumed_fork_keeps_the_cutoff_of_its_first_launch(world):
     timed(world["a"], FORK_ID, *COPIED, *OWN)
     launch_row("f1", FORK_ID, FORKED_AT, fork_of=PARENT_ID)
@@ -259,6 +272,7 @@ def test_a_resumed_fork_keeps_the_cutoff_of_its_first_launch(world):
     assert texts_of(world["out"], FORK_ID) == [text for _, text in OWN]
 
 
+@posix_only
 def test_a_fork_of_a_fork_leaves_out_its_parents_and_grandparents_turns(world):
     second = ((FORKED_AT + 100, "the second fork's own turn"),)
     timed(world["a"], PARENT_ID, *COPIED)
@@ -285,6 +299,7 @@ def _forks_left_out_whole(world):
     assert any("1 launched as scratch, fork or child" in line for line in done.lines)
 
 
+@posix_only
 def test_without_the_launcher_a_fork_is_left_out_whole_and_counted(world, monkeypatch):
     import moxi.modules
 
@@ -296,6 +311,7 @@ def test_without_the_launcher_a_fork_is_left_out_whole_and_counted(world, monkey
     _forks_left_out_whole(world)
 
 
+@posix_only
 def test_a_launcher_without_interface_6_leaves_a_fork_out_whole(world, monkeypatch):
     import moxi.modules
 
@@ -311,6 +327,7 @@ def test_a_launcher_without_interface_6_leaves_a_fork_out_whole(world, monkeypat
         moxi.modules.reset()
 
 
+@posix_only
 def test_a_fork_the_launcher_doesnt_know_or_cant_read_is_left_out_whole(world,
                                                                         monkeypatch):
     launcher_api = pytest.importorskip("moxi_launcher.api")
@@ -326,6 +343,7 @@ def test_a_fork_the_launcher_doesnt_know_or_cant_read_is_left_out_whole(world,
         f"{PARENT_ID}.jsonl"]
 
 
+@posix_only
 def test_a_fork_made_by_hand_has_no_kind_and_is_exported_whole(world):
     timed(world["a"], FORK_ID, *COPIED, *OWN)
     run()
@@ -349,6 +367,7 @@ def test_the_launcher_extra_admits_the_launcher_with_fork_points():
     assert export.LEFT_KINDS == (table.SCRATCH, table.CHILD)
 
 
+@posix_only
 def test_the_files_hold_the_rows_and_never_the_roots_path(world):
     t = session(world["a"], "a prompt about widgets")
     run()
@@ -370,6 +389,7 @@ def test_the_files_hold_the_rows_and_never_the_roots_path(world):
             assert str(world["tmp"]) not in path.read_text()
 
 
+@posix_only
 def test_only_what_changed_is_rewritten_and_a_session_that_left_is_removed(world):
     first = session(world["a"], "first")
     second = session(world["a"], "second")
@@ -392,6 +412,7 @@ def test_only_what_changed_is_rewritten_and_a_session_that_left_is_removed(world
     assert files_in(world["out"]) == [f"{first.session_id}.jsonl"]
 
 
+@posix_only
 def test_a_hit_is_redacted_in_the_file_and_counted(world):
     names("acmecorp")
     t = session(world["a"], "the acmecorp deal is on")
@@ -402,6 +423,7 @@ def test_a_hit_is_redacted_in_the_file_and_counted(world):
     assert "acmecorp" not in body and "[REDACTED:" in body
 
 
+@posix_only
 def test_the_root_dir_name_goes_through_the_filter(world):
     secret_root = repo(world["tmp"] / "acmecorp")
     names("acmecorp")
@@ -413,6 +435,7 @@ def test_the_root_dir_name_goes_through_the_filter(world):
     assert not any("acmecorp" in line for line in done.lines)
 
 
+@posix_only
 def test_a_set_that_cant_run_stops_the_export_before_anything_is_written(world,
                                                                           monkeypatch):
     session(world["a"], "work")
@@ -427,6 +450,7 @@ def test_a_set_that_cant_run_stops_the_export_before_anything_is_written(world,
     assert list(world["out"].iterdir()) == []
 
 
+@posix_only
 def test_a_set_that_fails_mid_export_writes_nothing(world, monkeypatch):
     session(world["a"], "work")
     run()
@@ -444,6 +468,19 @@ def test_a_set_that_fails_mid_export_writes_nothing(world, monkeypatch):
     assert not done.ok and list(world["out"].iterdir()) == []
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the refusal is Windows' own")
+def test_export_and_import_refuse_on_windows_and_write_nothing(world):
+    from moxi_memory import importer
+
+    done = export.export(world["a"], to=world["out"], push=False)
+    assert not done.ok and done.refused == "memory runs on Linux and macOS only"
+    assert done.lines == ("memory export: refused: memory runs on Linux and macOS only",)
+    assert list(world["out"].iterdir()) == []
+    taken = importer.import_export(world["out"])
+    assert not taken.ok and taken.refused == "memory runs on Linux and macOS only"
+
+
+@posix_only
 def test_refusals_name_what_to_do(world, tmp_path):
     session(world["a"], "work")
     run()
@@ -457,6 +494,7 @@ def test_refusals_name_what_to_do(world, tmp_path):
     assert not done.ok and "--root" in done.refused
 
 
+@posix_only
 def test_an_export_into_the_projects_own_checkout_is_refused(world):
     session(world["a"], "work")
     run()
@@ -471,6 +509,7 @@ def test_an_export_into_the_projects_own_checkout_is_refused(world):
     assert not (world["wt"] / export.MANIFEST).exists()
 
 
+@posix_only
 def test_a_worktree_of_the_projects_repo_is_refused_when_the_root_is_a_subfolder(
         tmp_path):
     import subprocess
@@ -491,6 +530,7 @@ def test_a_worktree_of_the_projects_repo_is_refused_when_the_root_is_a_subfolder
     assert not (tree / export.MANIFEST).exists() and not (tree / "sessions").exists()
 
 
+@posix_only
 def test_another_worktree_of_a_bare_repo_or_a_place_in_its_work_tree_is_refused(
         tmp_path):
     import subprocess
@@ -537,6 +577,7 @@ def test_the_root_defaults_to_the_git_work_tree_and_a_worktree_stands_for_its_ma
     assert export.project_root(cwd=tree) == str(main_tree)
 
 
+@posix_only
 def test_the_cli_prints_the_lines_and_exits_with_the_code(world, capsys):
     session(world["a"], "work")
     run()
@@ -568,6 +609,7 @@ def clone(tmp_path):
     return clone_dir, remote
 
 
+@posix_only
 def test_an_export_commits_and_pushes_through_repos_committer(world, clone):
     from moxi_memory import api
 
@@ -586,6 +628,7 @@ def test_an_export_commits_and_pushes_through_repos_committer(world, clone):
     assert again.ok and "nothing to commit" in again.commit
 
 
+@posix_only
 def test_no_push_writes_the_files_and_commits_nothing(world, clone):
     clone_dir, remote = clone
     session(world["a"], "work")
@@ -597,6 +640,7 @@ def test_no_push_writes_the_files_and_commits_nothing(world, clone):
                  "--no-push"]) == 0
 
 
+@posix_only
 def test_an_export_dir_that_is_no_clones_top_is_refused_when_pushing(world, clone):
     clone_dir, _ = clone
     inside = clone_dir / "deeper"
@@ -631,6 +675,7 @@ def test_memory_offers_export_as_interface_3():
     assert found.api.export is api.export
 
 
+@posix_only
 def test_without_repo_the_export_writes_and_says_to_commit(world, monkeypatch):
     monkeypatch.setattr(links, "repo", lambda: links.Link(links.NONE,
                                                           reason="repo is not installed"))
@@ -655,6 +700,7 @@ def fresh_machine():
         path.unlink()
 
 
+@posix_only
 def test_an_import_builds_a_searchable_index_and_turns_ingest_off(world):
     from moxi_memory import api, importer, settings
 
@@ -679,6 +725,7 @@ def test_an_import_builds_a_searchable_index_and_turns_ingest_off(world):
     assert {h.session_id for h in api.search("zebrafish").hits} == {mine.session_id}
 
 
+@posix_only
 def test_the_cli_import_and_a_refused_ingest(world, capsys):
     session(world["a"], "work")
     run()
@@ -696,6 +743,7 @@ def test_the_cli_import_and_a_refused_ingest(world, capsys):
     ({"export_redact_version": 999}, "redact version 999"),
     ({"redact_version": "3"}, "no redact_version"),
 ])
+@posix_only
 def test_an_export_it_cant_read_is_refused(world, change, why):
     from moxi_memory import importer
 
@@ -708,6 +756,7 @@ def test_an_export_it_cant_read_is_refused(world, change, why):
     assert not done.ok and why in done.refused
 
 
+@posix_only
 def test_a_bad_line_stops_the_import_and_leaves_the_index(world):
     from moxi_memory import api, importer
 
@@ -725,6 +774,7 @@ def test_a_bad_line_stops_the_import_and_leaves_the_index(world):
 
 # -- the doctor ------------------------------------------------------------------------------
 
+@posix_only
 def test_the_doctor_row_names_each_project_and_what_is_missing(world, clone):
     from moxi_memory import doctor
 

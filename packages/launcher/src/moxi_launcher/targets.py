@@ -85,7 +85,8 @@ session: it stays in its slot for a person to attach to. A session that died dur
 watch fails every kind of launch (`exited`).
 
 **The sweep.** A launch's run files (its run log, its system prompt file and its
-settings run file) are kept for `runs.keep_days` and then removed, and a run log past
+settings run file) and the hash-named settings files of launches that keep skills
+(`skills_dir`) are kept for `runs.keep_days` and then removed, and a run log past
 `LOG_CAP` is cut from the front to fit, by the sweep each launch runs before it starts its
 session. A file whose launch is
 still running is left for a later sweep, since its process is still writing to it.
@@ -113,7 +114,7 @@ from moxi import times
 from moxi.config import ConfigError
 from moxi.paths import Layout
 
-from . import catalog, first, identity, seed, slots, startup, store
+from . import catalog, first, identity, seed, skills, slots, startup, store
 from .compose import Composition
 from .compose.common import SETTINGS_SUFFIX
 from .compose.plain import BRIEF_SUFFIX
@@ -123,6 +124,8 @@ log = logging.getLogger("moxi.launcher.targets")
 MODULE = "launcher"
 #: The folder under the launcher's state root that holds every launch's run files.
 RUNS = "runs"
+#: A hash-named settings file in the skills folder (`skills.settings_path`).
+_HELD_FILE = re.compile(r"[0-9a-f]{64}\.json")
 #: The largest a run log is kept, in bytes; the sweep cuts a longer one from the front.
 LOG_CAP = 8 * 1024 * 1024
 #: The line a cut run log starts with.
@@ -920,6 +923,11 @@ def runs_dir(env: Mapping[str, str] | None = None) -> Path:
     return Layout(MODULE).state_dir(env) / RUNS
 
 
+def skills_dir(env: Mapping[str, str] | None = None) -> Path:
+    """The folder of the hash-named settings files a launch keeping skills passes."""
+    return Layout(MODULE).state_dir(env) / skills.SETTINGS_DIR
+
+
 def request_file(request_id: str, env: Mapping[str, str] | None = None) -> Path:
     """A page launch's request file, `STATE/runs/<request id>.request.json`."""
     return runs_dir(env) / f"{request_id}{REQUEST_FILE}"
@@ -1374,7 +1382,8 @@ def sweep(conn: sqlite3.Connection | None = None, *, env: Mapping[str, str] | No
     still running (its row's process alive, by pid and start time) is left alone. A file
     that can't be read or removed is left for the next sweep."""
     run_dir = runs_dir(env)
-    if not run_dir.is_dir():
+    held_dir = skills_dir(env)
+    if not run_dir.is_dir() and not held_dir.is_dir():
         return Swept()
     if keep_days is None:
         from . import settings
@@ -1383,7 +1392,8 @@ def sweep(conn: sqlite3.Connection | None = None, *, env: Mapping[str, str] | No
     now = time.time() if now is None else now
     removed: list[str] = []
     cut: list[str] = []
-    for path in sorted(run_dir.iterdir()):
+    removed += _sweep_skills(held_dir, now - keep_days * 86400)
+    for path in sorted(run_dir.iterdir()) if run_dir.is_dir() else ():
         request_id = _request_of(path.name)
         if request_id is None or not path.is_file():
             continue
@@ -1406,6 +1416,28 @@ def sweep(conn: sqlite3.Connection | None = None, *, env: Mapping[str, str] | No
         except OSError:
             continue
     return Swept(tuple(removed), tuple(cut))
+
+
+def _sweep_skills(held_dir: Path, before: float) -> list[str]:
+    """Remove the hash-named settings files in `held_dir` last written before `before`,
+    each named `skills/<name>` in the list it returns. Every launch that passes one
+    writes it again before its sweep, so only a file no launch has passed since is old."""
+    removed: list[str] = []
+    try:
+        entries = sorted(held_dir.iterdir())
+    except OSError:
+        return removed
+    for path in entries:
+        if not _HELD_FILE.fullmatch(path.name):
+            continue
+        try:
+            if not path.is_file() or path.stat().st_mtime >= before:
+                continue
+            path.unlink()
+        except OSError:
+            continue
+        removed.append(f"{skills.SETTINGS_DIR}/{path.name}")
+    return removed
 
 
 def _request_of(name: str) -> str | None:
@@ -1449,4 +1481,4 @@ __all__ = ["BIND_MARGIN_S", "BIND_POLL_S", "BIND_WAIT_S", "COMMS_FAILED",
            "Terminal", "UNCONFIRMED", "BATCH_ENDINGS", "BatchPrompt",
            "bind_wait", "command_of", "ends_on_bind_timeout", "exit_of", "fail",
            "failed_exit", "find", "get", "named_slot",
-           "request_file", "run_log", "runs_dir", "settle_bind", "sweep"]
+           "request_file", "run_log", "runs_dir", "settle_bind", "skills_dir", "sweep"]

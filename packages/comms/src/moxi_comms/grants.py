@@ -32,8 +32,8 @@ from moxi.store import transaction
 from . import machine_line, scoped
 from .bindings import TIMESTAMP_FMT, stamp
 from .client import DaemonClient, DaemonError, DaemonNoAnswer, DaemonOffline
-from .mcp.tokens import _pid_gone, root_ended
-from .membership import DEFAULT_PROC, TREE, Root
+from .mcp.tokens import root_ended
+from .membership import DEFAULT_PROC, TREE, Root, gone
 from .paths import daemon_socket
 from .store import StoreRefused, open_read, open_write
 
@@ -417,7 +417,7 @@ def _process_gone(row, proc) -> bool:
         return False
     if st is not None:
         return False
-    return _pid_gone(proc, pid)
+    return gone(proc, pid)
 
 
 def _sweep_why(row, now: float, proc, ended: set[str] | None) -> str | None:

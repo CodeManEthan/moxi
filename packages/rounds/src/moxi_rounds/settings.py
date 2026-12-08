@@ -47,8 +47,10 @@ may give the words the check runs there (`command`, `scoped`), its time limit,
 words, with the project's words beside them (`lane_notes`): the two copies can drift; and
 a note for each project lane whose machine can't be used, or one when machines isn't
 installed (`machine_notes`): the record is another module's, so what it lacks is never a
-refusal here. It prints them for `moxi config` (check, set and unset), not for the doctor, which
-runs the same check for its settings row and gives rows, not notes (`_under_doctor`).
+refusal here; and a warning for each project that still sets the legacy `drift_ignore`
+(`bookkeeping.legacy_notes`), which is read, never refused. It prints them for `moxi
+config` (check, set and unset), not for the doctor, which runs the same check for its
+settings row and gives rows, not notes (`_under_doctor`).
 
 A project's table is `[projects.<key>]`, and its name finds the project the way the
 projects list finds one: ignoring case. So `project_table` gives the same table for
@@ -105,7 +107,10 @@ def check_text(text: str) -> None:
     _check_required_memory(checked)
     if _under_doctor():
         return
-    for line in (*lane_notes(checked), *machine_notes(checked)):
+    from . import bookkeeping
+
+    for line in (*lane_notes(checked), *machine_notes(checked),
+                 *bookkeeping.legacy_notes(checked)):
         print(line, file=sys.stderr)
 
 
@@ -235,6 +240,9 @@ DRIFT_MERGE_ON_CONFLICT = "on_conflict"
 #: What `{base}` in a check's `scoped` command line is filled in with: the merge-base of
 #: the build's tip and its target.
 BASE_FIELD = "{base}"
+#: The word of `ci.reach`'s command that becomes `--ignore PATH` for each bookkeeping path
+#: of the change the rank reaches, or nothing when there is none; only a whole word.
+IGNORE_FIELD = "{ignore}"
 #: What `{memory_mib}` in a check's `command` and `scoped`, and in `ci.local`'s `command`,
 #: is filled in with: that table's own `memory_mib`.
 MEMORY_FIELD = "{memory_mib}"
@@ -636,7 +644,7 @@ def _check_project_render(file, where, value) -> None:
 
 
 def _check_render_paths(file, where, value) -> None:
-    _check_drift_ignore(file, where, value, every="so every commit would change a page")
+    _check_globs(file, where, value, every="so every commit would change a page")
 
 
 def _check_widths(file, where, value, *, empty_ok: bool) -> None:
@@ -886,6 +894,23 @@ def check_cap_policy(env=None):
                        checks=read["memory_cap.checks"])
 
 
+_core_schema: list = []
+
+
+def core_pressure_max(env=None) -> float:
+    """The core memory gate's pressure figure, `memory_gate.psi_some_avg60_max` in the
+    core's config, as the file gives it now: above it no run starts beside others while
+    the check lock's places follow memory (`check_line.Limits.pressure_max`); 0, or
+    below, reads no pressure. The file is parsed again only when it changed. Raises
+    `ConfigError` when it can't be read."""
+    from moxi import config
+
+    if not _core_schema:
+        _core_schema.append(Schema.from_resource("moxi", "settings.toml"))
+    figure = config.load("moxi", _core_schema[0], env=env)["memory_gate.psi_some_avg60_max"]
+    return max(0.0, float(figure))
+
+
 def _check_lanes(file, value) -> None:
     """Each `[lanes.<name>]`: a table of `LANE_KEYS`, `shared_lock` a path. One that
     still holds a machine's detail (`MOVED_LANE_KEYS`) is refused with `move_fix`."""
@@ -1114,13 +1139,14 @@ def _check_strings(file, where, value) -> None:
                           "give each item as a string")
 
 
-def _check_drift_ignore(file, where, value, *,
+def _check_globs(file, where, value, *,
                         every: str = "so the drift gate would read none") -> None:
-    """Refuse a `drift_ignore` value that is not a list of path globs relative to the
-    repo's root, written with `/`: an entry that is empty, holds a backslash, starts with
-    `/` or `./`, or has no character besides `/` outside `*`, `?` and bracket
-    expressions, which would match every path (`every` says what that would do).
-    `generated_files.paths` is held to the same rules."""
+    """Refuse a value that is not a list of path globs relative to the repo's root,
+    written with `/`: an entry that is empty, holds a backslash, starts with `/` or `./`,
+    or has no character besides `/` outside `*`, `?` and bracket expressions, which would
+    match every path (`every` says what that would do). The legacy `drift_ignore`,
+    `bookkeeping.paths`, `generated_files.paths` and a render table's paths are held to
+    these rules."""
     _check_strings(file, where, value)
     for entry in value:
         if not entry:
@@ -1140,7 +1166,7 @@ def _check_drift_ignore(file, where, value, *,
 
 def _check_generated_files(file, where, value) -> None:
     """Refuse a `generated_files` value that is not a table of `paths`, a non-empty list
-    of path globs held to `drift_ignore`'s rules, `commands`, a non-empty list of
+    of path globs held to `_check_globs`'s rules, `commands`, a non-empty list of
     command lines that each split into a command, and an optional `timeout_s`."""
     example = ('generated_files = { paths = ["build/*"], commands = ["make build"], '
                "timeout_s = 300 }")
@@ -1159,7 +1185,7 @@ def _check_generated_files(file, where, value) -> None:
             raise ConfigError(file, f"{where}.{key}",
                               "is missing" if found is None else "is not a non-empty list",
                               f"give {what} as a list with at least one item: {example}")
-    _check_drift_ignore(file, f"{where}.paths", value["paths"],
+    _check_globs(file, f"{where}.paths", value["paths"],
                         every="so every conflict would read as generated")
     for command in value["commands"]:
         if not isinstance(command, str) or not command.strip():
@@ -1173,7 +1199,7 @@ def _check_generated_files(file, where, value) -> None:
 
 def _check_bookkeeping(file, where, value) -> None:
     """Refuse a `bookkeeping` value that is not a table of `paths`, a list of path globs
-    held to `drift_ignore`'s rules, `version_only`, a list of repo-relative paths held to
+    held to `_check_globs`'s rules, `version_only`, a list of repo-relative paths held to
     the same rules, and `checked_lockfiles`, a list of names of `drift.LOCKFILES`; each
     key may be left out."""
     from . import bookkeeping, drift
@@ -1190,7 +1216,7 @@ def _check_bookkeeping(file, where, value) -> None:
                               + ", ".join(f"`{key}`" for key in bookkeeping.KEYS))
     for key in ("paths", "version_only"):
         if key in value:
-            _check_drift_ignore(file, f"{where}.{key}", value[key],
+            _check_globs(file, f"{where}.{key}", value[key],
                                 every="so every change would read as bookkeeping")
     if "checked_lockfiles" in value:
         found = value["checked_lockfiles"]
@@ -1592,7 +1618,7 @@ def _check_ci(file, where, value) -> None:
             flows.check_argv(file, f"{where}.{key}", value[key])
     flows.check_timeout(file, f"{where}.status_timeout_s", value.get("status_timeout_s"))
     if "reach" in value:
-        _check_reach(file, f"{where}.reach", value["reach"])
+        _check_reach(file, f"{where}.reach", value["reach"], ignore=True)
     if "retest" in value:
         _check_retest(file, f"{where}.retest", value["retest"])
 
@@ -1653,9 +1679,10 @@ def _check_retest(file, where, value) -> None:
                           'give job names or patterns, as jobs = ["scoped", "browser *"]')
 
 
-def _check_reach(file, where, value, *, name="reach", extra=()) -> None:
+def _check_reach(file, where, value, *, name="reach", extra=(), ignore=False) -> None:
     """A package-list command: the command that names packages, how long it may run,
-    and the keys its caller adds. `name` is the table's key, as a refusal names it."""
+    and the keys its caller adds. `name` is the table's key, as a refusal names it;
+    `ignore` takes `{ignore}` in the command, as a whole word only."""
     if not isinstance(value, dict):
         raise ConfigError(file, where, f"is {flows.kind_of(value)}, not a table",
                           'write it as { command = "tool {base}", timeout_s = 300 }')
@@ -1666,7 +1693,7 @@ def _check_reach(file, where, value, *, name="reach", extra=()) -> None:
             raise ConfigError(file, f"{where}.{other}", f"is not a key of {name}",
                               f"remove it; {name} takes "
                               + ", ".join(shown[:-1]) + " and " + shown[-1])
-    _check_reach_command(file, f"{where}.command", value.get("command"))
+    _check_reach_command(file, f"{where}.command", value.get("command"), ignore=ignore)
     if "timeout_s" in value:
         _check_reach_timeout(file, f"{where}.timeout_s", value["timeout_s"])
 
@@ -1689,8 +1716,9 @@ def _check_pick_dir(file, where, pick_dir) -> None:
                           'give a folder relative to the run\'s root, as "packages/{name}"')
 
 
-def _check_reach_command(file, where, command) -> None:
-    """A reach command: one string that splits into words. `{base}` stays as written."""
+def _check_reach_command(file, where, command, *, ignore=False) -> None:
+    """A reach command: one string that splits into words. `{base}` stays as written.
+    With `ignore`, a word that holds `{ignore}` is that word alone."""
     import shlex
 
     if command is None:
@@ -1707,6 +1735,10 @@ def _check_reach_command(file, where, command) -> None:
     if not words:
         raise ConfigError(file, where, "splits into no words",
                           "name the command to run")
+    if ignore and any(IGNORE_FIELD in word and word != IGNORE_FIELD for word in words):
+        raise ConfigError(file, where, f"holds {IGNORE_FIELD} inside a word",
+                          f"write {IGNORE_FIELD} as a word of its own, as "
+                          f'command = "tool --base {{base}} {IGNORE_FIELD}"')
 
 
 def _check_reach_timeout(file, where, timeout_s) -> None:
@@ -1871,7 +1903,7 @@ _ACTION_KEYS = {MERGE: ("do", "id"), PUSH: ("do", "id", "remote"),
 _PROJECT_CHECKS = {
     "into": lambda file, where, value: _check_string(file, where, value, "a branch's name"),
     "land": _check_land, "check": _check_project_check, "ci": _check_ci, "finish": _check_finish,
-    "shared_paths": _check_strings, "drift_ignore": _check_drift_ignore,
+    "shared_paths": _check_strings, "drift_ignore": _check_globs,
     "drift_merge": _check_drift_merge,
     "keep_branch": _check_bool,
     "lock_ref": lambda file, where, value: _check_string(file, where, value, "a git ref"),
@@ -1911,6 +1943,7 @@ __all__ = [
     "GENERATED_KEYS",
     "GENERATED_TIMEOUT_S",
     "GUARD_SWITCH",
+    "IGNORE_FIELD",
     "LAND_FINISH",
     "LAND_QUEUE",
     "LANES_KEY",
@@ -1940,6 +1973,7 @@ __all__ = [
     "check",
     "check_cap_policy",
     "check_text",
+    "core_pressure_max",
     "fill_figures",
     "fill_memory",
     "finish_actions",

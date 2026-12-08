@@ -62,8 +62,18 @@ def skill(base, name, *, context=None, command=False):
 
 
 def stamps(where, mark="2.5x"):
+    """The launch's stamps and its home; USERPROFILE too, the home Windows reads."""
     return {"MOXI_USAGE_STOP_AT": mark, "MOXI_USAGE_STOP_HANDOFFS": where.handoffs,
-            "HOME": where.home}
+            "HOME": where.home, "USERPROFILE": where.home}
+
+
+def fill(tool, tool_input, **paths):
+    """`tool_input` with `{name}` filled from `paths`; in a Bash command each path is
+    spelled with `/`, as a Bash command on Windows writes one (the reader refuses a
+    backslash outside quotes; on Linux and macOS this changes nothing)."""
+    if tool == "Bash":
+        paths = {k: v.replace("\\", "/") for k, v in paths.items()}
+    return {k: v.format(**paths) if isinstance(v, str) else v for k, v in tool_input.items()}
 
 
 def call(where, tool="Grep", tool_input=None, *, agent_id=None, env=None,
@@ -301,8 +311,7 @@ def test_a_session_with_no_stop_mark_never_reads_its_record(where, monkeypatch):
 ])
 def test_latched_only_wrap_up_runs(where, tool, tool_input):
     latch()
-    filled = {k: v.format(handoffs=where.handoffs) if isinstance(v, str) else v
-              for k, v in tool_input.items()}
+    filled = fill(tool, tool_input, handoffs=where.handoffs)
     assert stop.decide(call(where, tool, filled)) is None
 
 
@@ -323,8 +332,9 @@ def test_queue_mode_uses_the_run_dir_words_and_no_self_relaunch(where):
         "file_path": os.path.join(os.path.dirname(handoff), "notes.md"), "content": "done"},
         env=env)) is None
     assert stop.decide(bash(where, "moxi repo rules", env=env)) is None
+    bash_handoff = handoff.replace("\\", "/")
     for command in ("moxi launcher handoff dir",
-                    f"moxi launcher relaunch --self --handoff {handoff}"):
+                    f"moxi launcher relaunch --self --handoff {bash_handoff}"):
         reason = stop.decide(bash(where, command, env=env))
         assert reason.startswith("This queue run is past its stop mark (1.5x).")
         assert reason.endswith("(moxi is not a wrap-up command)")
@@ -364,8 +374,7 @@ def test_queue_mode_with_no_valid_file_allows_no_markdown_write(where):
 ])
 def test_latched_everything_else_is_refused_with_the_stop_text(where, tool, tool_input, why):
     latch()
-    filled = {k: v.format(handoffs=where.handoffs, work=where.work) if isinstance(v, str)
-              else v for k, v in tool_input.items()}
+    filled = fill(tool, tool_input, handoffs=where.handoffs, work=where.work)
     reason = stop.decide(call(where, tool, filled))
     assert reason == (f"This session is past its stop mark (2.5x). Only wrap-up works now: "
                       f"commit your work with git, write your handoff in {where.handoffs}, "
@@ -530,7 +539,7 @@ def test_a_subagents_calls_are_not_the_stops(where):
 
 def test_a_launch_that_stamped_no_handoffs_may_write_no_notes(where):
     latch()
-    env = {"MOXI_USAGE_STOP_AT": "2.5x", "HOME": where.home}
+    env = {"MOXI_USAGE_STOP_AT": "2.5x", "HOME": where.home, "USERPROFILE": where.home}
     reason = stop.decide(call(where, "Write", {"file_path": f"{where.handoffs}/h.md",
                                                "content": "x"}, env=env))
     assert reason.startswith("This session is past its stop mark (2.5x)")

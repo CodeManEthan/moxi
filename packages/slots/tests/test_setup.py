@@ -32,6 +32,7 @@ POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX tmux/symlink t
 
 
 @POSIX
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_bare_name_is_recorded_as_found_on_path_not_its_link_target(
         fake_tmux, fence, monkeypatch, capsys):
     real = fake_tmux(where="Cellar/tmux/3.4/bin")

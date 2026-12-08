@@ -2,6 +2,52 @@
 
 ## Unreleased
 
+- New `moxi install <module> --units-only [--replace]`: writes an installed module's
+  units alone, in a settle child under the core lock, skipping the catalogue gate and the
+  index, with no home move, `SETUP`, `setup.json` write, skills, questions or listeners.
+  It restarts a daemon only when its own unit text changes, and says when the units are
+  current. A timer whose switch reads off is written and recorded by anyone; one whose
+  switch reads on, or that has no switch, is written only when the person at the
+  keyboard says yes, and is otherwise held with one line naming the command (exit 3). A
+  kept timer with no `units.json` entry has its entry written. Any other option with it
+  is refused (exit 2), and so is a module not installed here (exit 3).
+- `moxi.units.write_fix(module, replace=False, shared=None)` builds that command, or with
+  `shared` the three commands that turn a shared switch off, write the units and turn it
+  on again. `apply` takes `cleared`, the timers `--units-only` cleared: a timer `add` or
+  `change` it doesn't name is left as it is, silently.
+- The held lines of a switched timer (`is new`, `changed`, and a shared switch reading on)
+  name `moxi install <module> --units-only` in place of `moxi install <module>`.
+- `moxi doctor` names `moxi install <module> --units-only` (with `--replace` where it
+  named `--replace`) for a unit that is not installed, stale, or no longer declared, in
+  the shared-switch fix, after a failed `UNITS_FROM`, and in the units PATH rows, in
+  place of `moxi install <module>`.
+- `moxi config set` and `config answer` that leave a timer's switch on while its unit is
+  not written yet print `<module>/<timer> is not written yet; moxi install <module>
+  --units-only writes it` (the shared form for a shared switch); under `--json` the line
+  is added to `units`.
+- The full install's question about a new timer's switch is asked only when someone is at
+  the keyboard (`moxi._settle.keyboard`): an agent holding a terminal is not asked, and
+  the timer is installed off.
+- The memory gate counts what running scopes can really take. A scope whose starter
+  declares a line (`Cap(..., line=True)`, a run cap with a `high_mib`) counts up to its
+  MemoryHigh, not its MemoryMax, where its `memory.high` is set; the gate reads the
+  Descriptions in one `systemctl --user show` call, and a failed call counts every scope
+  to its MemoryMax as before. `admit` takes `commands`, the job scopes of running short
+  moxi commands by verb (`check`, `finish`, `merge-target`): a `finish` or
+  `merge-target` scope counts no room. It takes `expect_tags`, a reader of the running
+  checks' expected peaks by run tag, called at most once a reading and only when a run
+  scope or a `check` command's scope is counted: a check's run scopes, matched by the
+  `MOXI_RUN_TAG` of their processes, count once, by the lower of their rooms and the
+  expected peak less their use, and its `check` command scope counts nothing while the
+  run has a scope. A scope no peak matches counts by its own bound. `expect_mib` is now
+  the lowest bound, never above MemoryMax. New `kept_mib`, `VERBS`, `PeakReader`, and
+  `Room.run_tag` and `Room.peak_mib`. The count is never above the old one for the same
+  readings, and the gate still ships off.
+- A scope's Description is `moxi cap; ` and its fields: a lined scope's is
+  `moxi cap; line; waiter <pid>:<ticks>` or `moxi cap; line; no waiter`, the waiter
+  field last, and an unlined scope's is unchanged. The reaper reads it through one parser
+  (`moxi._cap.described`), shared with the gate, and ends a lined scope whose waiter is
+  gone; an older reaper reads a lined scope as one with no waiter and leaves it alone.
 - `paths`'s `__all__` is kept one per line in sorted order, between `keep-sorted` marks;
   `tests/test_keep_sorted.py` checks it. Nothing it does changes.
 - New public module `moxi.archives`: archive folders a module reads after its live
@@ -37,6 +83,12 @@
   schema 4; a module announcing less that gives it is broken with the reason.
 
 
+- Named-zone time conversion no longer depends on the C library's timestamp range on
+  Windows, so years 0001 through 9999 read there as they do elsewhere.
+- `moxi.proc.last_interrupt()` reads the record `run` keeps when a
+  `KeyboardInterrupt` ends its wait (the command, the child's pid and when):
+  a caller that catches the interrupt can say which run was under way. The
+  interrupt is raised on as before.
 - New `moxi.files.is_private(path)`: whether a path is owned by this user and grants
   access to no one else. On POSIX the owner must be this process's user and no group
   or other permission bit may be set; on Windows the owner must be this user's SID
@@ -290,6 +342,8 @@
   every end. A caller that passes them needs `moxi>=0.1.12`.
 - The ending of a set of processes is one piece of code, shared by the watchdog of
   `spawn(..., lifeline="watch")` and `run`'s `end_leftovers`.
+- `moxi.proc.run` writes a str on stdin as UTF-8 and keeps the newlines in that str.
+  On Windows the text-mode pipe had turned each `\n` into `\r\n`.
 - Two core settings say how Moxi shows a time: `time.zone` (an IANA name, or `machine`)
   and `time.clock` (`12-hour`, `24-hour` or `machine`), both `machine` by default and
   shown first in Settings > core. `machine` is read from the machine's own settings, not
@@ -345,6 +399,81 @@
 - The catalogue lists fleet, the fleet lead, marked `unreleased`. Its version is 8.
 
 
+- `moxi.paths.link_target(path)`: the target a link or junction holds, spelled as the
+  system spells a path. On Windows `os.readlink` gives an absolute target as
+  `\\?\C:\...`, so the placer read every one-file link it had made as "the source
+  moved" and replaced it on every run, wherever the account can make symlinks (Developer
+  Mode, an administrator, CI). The placer and `moxi uninstall` read a link's target
+  through it.
+- `moxi.paths.__all__` lists `link_target` and `uname`, which other modules call.
+- On Windows `moxi run` hands the command the gate's stdin, stdout and stderr when they
+  are a file or a pipe, and a gate run from a terminal shares its console with the
+  command. The command started with no window of its own, so it read and wrote a hidden
+  console, and a supervisor's log or a caller's pipe got nothing.
+- `moxi.files.replace(src, dst)`: `os.replace`, which on Windows is tried again for up to
+  a second while another process holds the target open without delete sharing (a
+  reader, a virus scanner, another write of the same file). It is the replace
+  `atomic_write` and the record log's roll already used, now public so a module that
+  writes through a temp file of its own uses the same one.
+- `moxi.files.writable(path)`: whether this account can write a file or folder. On
+  Windows `os.access` reads only the read-only attribute, so a folder its access list
+  closes read as writable; there it tries a write. The doctor's record row reads a
+  record's folder through it.
+- On Windows a watched `proc.spawn` whose Job Object can't be made kills the child it
+  started suspended and raises, where the child was left suspended for good.
+- On Windows `files.append_record` raises an error from the byte lock it holds while it
+  writes other than another holder's, where it retried it every 2 ms for ever.
+- On Windows `proc.run`, a watched `proc.spawn` and `moxi run` start the child suspended
+  and let it run only once it is in its Job Object. It was put there just after it
+  started, so a child that started a process of its own at once (Git for Windows'
+  `bash.exe` starts its real program that way) could leave that one outside the job, and
+  a timeout, a closed lifeline or the gate's end left it running.
+- `moxi.paths.uname()`: `platform.uname()`, read on Windows without a WMI query, and the
+  core's host name and its requirement markers read `platform` through it. CPython 3.12
+  asks WMI on a thread of its own and gives the query up after a fraction of a second,
+  as it does wherever WMI is slow to answer the account; the thread then closes whatever
+  handle it reads from the caller's gone stack frame, so a Moxi process on Windows could
+  die with an access violation or have a file, pipe or socket closed under it seconds
+  later. With the query refused, `platform` answers from its own fallback.
+- On Windows `moxi install` and `moxi uninstall` work in the environment the running
+  `moxi` lives in. Windows refuses to remove or write over a running executable, and uv's
+  re-run of the `moxi` tool removes and writes its executables again, so the install
+  failed and uv then tried to delete the whole tool environment. While the command runs,
+  each `moxi` executable is renamed to `<name>.old-<hex>` with a copy left in its place;
+  the renamed file is removed afterwards, or by the next install or uninstall when it was
+  still running.
+- On Windows a closed `proc.lifeline` wakes a main thread asleep in `time.sleep`, so the
+  default close raises `KeyboardInterrupt` there as on POSIX. It interrupted through
+  `_thread.interrupt_main`, which never wakes a sleep on Windows, and the process was
+  ended at the five-second grace instead.
+- On Windows `files.append_record` holds a byte of the log far past its end while it
+  writes. The C runtime's append mode there is a seek to the end and then a write, so two
+  processes appending at once could write at one offset and one line overwrote the other.
+- `moxi.ipc.address(module, name, env)` and `moxi.paths.socket_path(module, name, env)`
+  take an optional environment: the address a server started with that environment
+  serves at, read from it alone. A caller holding another process's environment (a
+  session hook given the session's) could only build the POSIX path by hand, which on
+  Windows names no pipe and on POSIX misses the short path a long runtime folder gets.
+- On Windows `moxi.render.install()` reads the user's known folders before it adds the
+  hook, and `moxi._win.known_folder` gives those answers from then on. A render could not
+  name a module's folders on Windows, because the shell is asked through `ctypes`, which
+  the hook refuses, so a status line render there showed only `config?`.
+- `moxi.proc.run` takes `end_tree`: with it, whatever the child left running is ended once
+  it exits, not only on timeout (POSIX: SIGKILL to its process group; Windows: the job
+  the run already puts it in is terminated), so nothing a command started outlives it.
+- On Windows a child `spawn(..., detached=True)` starts appends to `output` instead of
+  writing over it from the start. The C runtime's append mode is its own and doesn't reach
+  the handle a child gets, so the file is now opened at its end.
+- On Windows a `moxi.ipc` pipe is named for the module's runtime folder as well as the
+  user: `\\.\pipe\moxi-<module>-<name>-<user>-<home>`, `<home>` a hash of the folder's
+  real path, case-folded. Two Moxi homes under one account no longer share a daemon's
+  pipe, and two spellings of one home (a short 8.3 name, another case, a junction)
+  still do. A client and a server of different versions don't meet across this change.
+- `moxi.ipc.lock_path(address)` is public: the lock file a server holds while it serves
+  `address`, beside a Unix socket, and for a Windows pipe in the module's runtime folder.
+- The start mark names a module run with an option before `-m` (`python -X <option> -m
+  <module>`, or `-W`) as `python -m <module>`, as it names one run without the option. It
+  named the script's file.
 - `moxi.units.register_task(key, command, at=, mark=, cwd=, limit_minutes=)` and
   `remove_task(key, mark=)` register and remove one command's timer task on Windows, for
   a timer no module declares: the task `\<key>-<SID>` in the library's root, one per

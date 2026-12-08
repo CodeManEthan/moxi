@@ -4,19 +4,28 @@ A build verdict records the head its pass read, `V`, and `B0`, the merge-base of
 and `P`, the target as it was before the build reached it (its head while the build is
 off it). `read` takes those with `T`, the tip being finished, and `P` as they read now.
 
-- The **ignored paths** are the paths a glob of the repo's `drift_ignore` list or of its
-  `generated_files.paths` matches (`ignore_globs`). No reading below counts one, and
-  `ignored` names each one a reading left out. Two builds that change different
-  sources of one generated output meet on that output alone, which a merge rebuilds,
-  so that meeting owes no re-check; their sources still count.
+- The **ignored paths** are the project's bookkeeping files (`bookkeeping`) and the
+  paths a glob of its `generated_files.paths` matches. A bookkeeping file is one a
+  glob of the table's `paths` matches (a legacy `drift_ignore`'s globs among them), or
+  one its `version_only` names whose diff on the side being read changes nothing but
+  version lines: the target's side, `B0..P`, for the meeting and shared tests; the
+  build's side, `merge-base(T, P)..T`, for the meeting test; and `V..T` for rule 4. A
+  path both sides changed is ignored when it is ignored on either side. No reading
+  below counts one, and `ignored` names each one a reading left out. Two builds that
+  change different sources of one generated output meet on that output alone, which a
+  merge rebuilds, so that meeting owes no re-check; their sources still count.
 - The **build's paths** are what the branch changes against the target at `T`: the
   paths that differ between `merge-base(T, P)` and `T`. A fix committed after `V` is in
   them.
 - The **target's paths** are the paths that differ between `B0` and `P`.
 - The **shared paths** are the paths the target changed that match a glob of
   `shared_globs`: the common lockfiles and the repo's own `shared_paths`. An ignored
-  path is not one, a lockfile included: the ignore list wins. A carry reads the same
-  globs and does not apply the ignore list.
+  path is not one, a lockfile included: the ignore list wins. A lockfile the target
+  changed only in version lines is ignored where `version_only` names it; the
+  bookkeeping table's `checked_lockfiles` is the carry's and does not enter here.
+- The **bookkeeping meeting** (`bookkeeping_meeting`) holds the bookkeeping files both
+  sides changed: they leave the count, never the conflict check (the trial merge
+  below).
 
 A glob of either list with no `/` is matched against a path's last part, so a lockfile
 in a subfolder is one too; a glob with a `/` is matched against the whole path.
@@ -47,27 +56,37 @@ owes the re-check: what isn't read isn't taken as unmoved.
 **The trial merge.** In a queue project whose `drift_merge` is `"on_conflict"`, a
 re-check rule 3 owes at a tip that holds no merge of the target after `V` (no commit of
 `V..T` is `P` or under it) is read once more, by a trial merge of `T` and `P`
-(`trial.run`; `with_trial`):
+(`trial.run`; `with_trial`). In any queue project, whatever its `drift_merge`, the same
+trial is read where rule 3 owes nothing and the bookkeeping meeting is not empty, at such
+a tip: a bookkeeping file leaves the count, and the trial is its one conflict check
+before the lander. That setting says what a counted meeting owes, and a bookkeeping
+meeting is never counted. Either trial reads:
 
 - **clean**, or **generated**, every conflicted path matched by a glob of the repo's
   `generated_files.paths` (as `is_shared` matches): no re-check is owed. The merge is
   left to the lander, whose candidate merges the target and runs CI on it.
-- **conflict**, a conflicted path no such glob matches (one `drift_ignore` lists
-  included), or **not read**, git gave no answer: the re-check is owed as rule 3 says.
+- **conflict**, a conflicted path no such glob matches (a bookkeeping file included),
+  or **not read**, git gave no answer: the re-check is owed as rule 3 says, `rule` 3,
+  its `why` naming the conflicted paths.
 
-The reading is kept on the result as `trial`. Where rule 3 owes nothing, or the tip
-already holds a merge of the target after `V` (rule 4's case), or the drift could not be
-read, no trial is read. A reader that decides the drift gate for a finish runs the trial
-(`of_build` with `run_trial`) and keeps git's answer; any other reader takes the newest
-kept answer for the same tip and target, and with none reads rule 3's answer with the
-trial's state `not read yet`. A kept answer is classified when it is read, against
-`generated_files.paths` as it stands then.
+The reading is kept on the result as `trial`. Where rule 3 owes nothing and no
+bookkeeping file meets, or the tip already holds a merge of the target after `V` (rule
+4's case), or the drift could not be read, no trial is read. A reader that decides the
+drift gate for a finish runs the trial (`of_build` with `run_trial`) and keeps git's
+answer; any other reader takes the newest kept answer for the same tip and target, and
+with none reads the re-check owed, the trial's state `not read yet`. A kept answer is
+classified when it is read, against `generated_files.paths` as it stands then.
+
+A project that lands by finish reads no trial: its finish merges the branch under the
+lock and refuses a merge that conflicts, which is its bookkeeping files' conflict check.
 
 Path overlap misses a clash between files that don't overlap, such as a renamed
 function; the check on the merged tree is the net for that. It is the net for an ignored
-path too: a target change to one owes no re-check, even where it breaks the build's
-change to it, and under rule 4 a merge of the target that changes one counts as verified
-for the build's reports whatever the merge wrote there.
+path too: a target change to one owes no re-check where git merges it cleanly, even
+where it breaks the build's change to it (two `## Unreleased` headings a union merge
+leaves in a CHANGELOG, say, which the repo's own check refuses), and under rule 4 a merge
+of the target that changes one counts as verified for the build's reports whatever the
+merge wrote there.
 
 Nothing here writes but the trial merge, and only for the readers that decide a
 finish's drift gate: its objects in the repo, which nothing reaches, and its kept row.
@@ -83,7 +102,7 @@ from moxi import times
 
 from moxi import files
 
-from . import builds, findings
+from . import bookkeeping, builds, findings
 from . import settings as own
 from . import state as states
 from .gitreads import Git
@@ -118,14 +137,16 @@ class Drift:
     since `B0`, None when that could not be read. `meeting` holds the build's paths the
     target also changed and `shared` the shared paths it changed, each sorted, both
     leaving out ignored paths. `ignored` holds each path, once and sorted, that the
-    ignore list took out of `meeting`, `shared` or what rule 4 reads. `merged_in` says
+    ignore list took out of `meeting`, `shared` or what rule 4 reads, and
+    `bookkeeping_meeting` the bookkeeping files of them both sides changed. `merged_in` says
     the target was merged into the branch after `V`; `covered` holds the commits of
     `V..T` that rule 4 accepts, none when it accepts none. `build_from` is
     `merge-base(T, P)`, the start of the build's diff. `trial` is the trial merge's
     reading where one was read (`with_trial`): `{"state", "tree", "paths", "why", "at"}`,
     `paths` the conflicted paths and `at` when git answered; None where none was. With a
     trial merge that took rule 3's re-check off, `owed` is false with `rule` still 3,
-    and `why` says both."""
+    and `why` says both; a trial read for a bookkeeping meeting alone leaves `rule` 2
+    where it owes nothing and makes it 3 where it owes."""
 
     rule: int
     owed: bool
@@ -137,6 +158,7 @@ class Drift:
     meeting: tuple[str, ...] = ()
     shared: tuple[str, ...] = ()
     ignored: tuple[str, ...] = ()
+    bookkeeping_meeting: tuple[str, ...] = ()
     merged_in: bool = False
     covered: tuple[str, ...] = ()
     build_from: str | None = None
@@ -157,7 +179,9 @@ class Drift:
                 "head": self.head, "merge_base": self.merge_base, "tip": self.tip,
                 "target_before": self.target_before, "moved": self.moved,
                 "meeting": list(self.meeting), "shared": list(self.shared),
-                "ignored": list(self.ignored), "merged_in": self.merged_in,
+                "ignored": list(self.ignored),
+                "bookkeeping_meeting": list(self.bookkeeping_meeting),
+                "merged_in": self.merged_in,
                 "covered": list(self.covered),
                 "ranges": self.ranges,
                 "trial": None if self.trial is None else dict(self.trial)}
@@ -165,19 +189,11 @@ class Drift:
 
 def shared_globs(settings, repo: str) -> tuple[str, ...]:
     """The shared globs of builds in `repo`: the lockfiles, then the repo's own
-    `shared_paths`. The drift gate reads them, and so does a carry. The carry does not
-    apply `drift_ignore`. The path of a workflow the repo's `ci` names is shared for a
-    carry too, and this list does not hold it."""
+    `shared_paths`. The drift gate reads them, and so does a carry, less the lockfiles
+    the project's bookkeeping table lists in `checked_lockfiles`. The path of a workflow
+    the repo's `ci` names is shared for a carry too, and this list does not hold it."""
     return tuple(dict.fromkeys(
         (*LOCKFILES, *own.build_setting(settings, repo, "shared_paths"))))
-
-
-def ignore_globs(settings, repo: str) -> tuple[str, ...]:
-    """The globs of paths the drift of builds in `repo` leaves out: the repo's own
-    `drift_ignore`, then its `generated_files.paths`."""
-    generated_files = own.generated_files(settings, repo)
-    return tuple(dict.fromkeys((*own.build_setting(settings, repo, "drift_ignore"),
-                                *(() if generated_files is None else generated_files["paths"]))))
 
 
 def is_shared(path: str, globs: Iterable[str]) -> bool:
@@ -191,12 +207,22 @@ def _plural(count: int, word: str) -> str:
     return f"{count} {word}" + ("" if count == 1 else "s")
 
 
+def _named(paths) -> str:
+    """The first five of `paths`, then `...` where there are more."""
+    paths = list(paths)
+    return ", ".join(paths[:5]) + (", ..." if len(paths) > 5 else "")
+
+
 def read(git: Git, *, head: str, merge_base: str | None, tip: str, target_before: str,
-         globs: Iterable[str], ignore: Iterable[str] = ()) -> Drift:
+         globs: Iterable[str], ignore: Iterable[str] = (), listed: Iterable[str] = (),
+         version_only: Iterable[str] = ()) -> Drift:
     """The drift of a build whose verdict read `head` with `merge_base` as its `B0`,
     at the tip `tip` with the target before it at `target_before`, `globs` being the
-    shared globs of its repo and `ignore` the globs of the paths it leaves out."""
+    shared globs of its repo, `ignore` the globs of the generated paths it leaves out,
+    and `listed` and `version_only` its bookkeeping table's globs and version-only
+    paths, read on each side (`bookkeeping.of_side`)."""
     globs, ignore = tuple(globs), tuple(ignore)
+    listed, version_only = tuple(listed), tuple(version_only)
     at = {"head": head, "merge_base": merge_base, "tip": tip,
           "target_before": target_before}
     if merge_base is None:
@@ -220,10 +246,20 @@ def read(git: Git, *, head: str, merge_base: str | None, tip: str, target_before
     build_from = bases[0]
     built = git.changed_paths(build_from, tip)
     changed = git.changed_paths(merge_base, target_before)
-    counted = (built & changed) | {one for one in changed if is_shared(one, globs)}
-    ignored = {one for one in counted if is_shared(one, ignore)}
-    meeting = tuple(sorted((built & changed) - ignored))
-    shared = tuple(sorted(one for one in changed - ignored if is_shared(one, globs)))
+    both = built & changed
+    on_shared = {one for one in changed if is_shared(one, globs)}
+    generated = {one for one in both | on_shared if is_shared(one, ignore)}
+    # A target-side bookkeeping file leaves both tests; a build-side one, the meeting.
+    on_target = set(bookkeeping.of_side(git, (both | on_shared) - generated, merge_base,
+                                        target_before, globs=listed,
+                                        version_only=version_only))
+    on_build = set(bookkeeping.of_side(git, both - generated - on_target, build_from,
+                                       tip, globs=listed, version_only=version_only))
+    listed_out = both & (on_target | on_build)
+    ignored = set((both & generated) | listed_out
+                  | (on_shared & (generated | on_target)))
+    meeting = tuple(sorted(both - generated - listed_out))
+    shared = tuple(sorted(on_shared - generated - on_target))
     whys = []
     if meeting or shared:
         parts = [f"{_plural(len(meeting), 'path')} the build changes"] if meeting else []
@@ -231,21 +267,25 @@ def read(git: Git, *, head: str, merge_base: str | None, tip: str, target_before
         whys.append(f"the target changed {' and '.join(parts)}")
     merged_in, covered = _merged_in(git, head=head, tip=tip, target_before=target_before,
                                     built=built, globs=globs, ignore=ignore,
+                                    listed=listed, version_only=version_only,
                                     ignored=ignored, whys=whys)
     owed = bool(whys)
     rule = OWED if owed else MERGED_IN if merged_in else APART
     return Drift(rule, owed=owed, moved=moved, meeting=meeting, shared=shared,
-                 ignored=tuple(sorted(ignored)), merged_in=merged_in, covered=covered,
-                 build_from=build_from,
+                 ignored=tuple(sorted(ignored)),
+                 bookkeeping_meeting=tuple(sorted(listed_out)),
+                 merged_in=merged_in, covered=covered, build_from=build_from,
                  why="; ".join(whys) or None, **at)
 
 
 def _merged_in(git: Git, *, head: str, tip: str, target_before: str,
                built: frozenset[str], globs: tuple[str, ...], ignore: tuple[str, ...],
+               listed: tuple[str, ...], version_only: tuple[str, ...],
                ignored: set[str], whys: list[str]) -> tuple[bool, tuple[str, ...]]:
     """Whether the target was merged into the branch after `head`, and the commits of
     `head..tip` rule 4 accepts; adds to `whys` what keeps it from accepting them, and to
-    `ignored` the paths of the build or shared it leaves out by `ignore`."""
+    `ignored` the paths of the build or shared it leaves out: by `ignore`, or as
+    bookkeeping files on the side `head..tip`."""
     inside = git.between(head, tip)
     own_commits = git.between(head, tip, nor=[target_before])
     if len(own_commits) == len(inside):
@@ -260,6 +300,8 @@ def _merged_in(git: Git, *, head: str, tip: str, target_before: str,
     moved = git.changed_paths(head, tip)
     read_paths = {one for one in moved if one in built or is_shared(one, globs)}
     left_out = {one for one in read_paths if is_shared(one, ignore)}
+    left_out |= set(bookkeeping.of_side(git, read_paths - left_out, head, tip,
+                                        globs=listed, version_only=version_only))
     ignored |= left_out
     touched = sorted(read_paths - left_out)
     if touched:
@@ -293,21 +335,24 @@ def of_build(state: states.State, build: builds.Build, status: builds.Status, gi
              run_trial: bool = False, ran: dict | None = None) -> Drift | None:
     """The drift of `build` at the head its `status` reads now, against its newest
     build verdict, or with `step` its newest verdict of that step; None when it has no
-    such verdict, or no head or no target before it was read. In a repo whose
-    `drift_merge` is `"on_conflict"`, read with the trial merge (`with_trial`): run now
-    with `run_trial`, else read from what is kept; `ran` is as `with_trial` takes it."""
+    such verdict, or no head or no target before it was read. In a queue project, read
+    with the trial merge (`with_trial`), for a counted meeting only where its
+    `drift_merge` is `"on_conflict"`: run now with `run_trial`, else read from what is
+    kept; `ran` is as `with_trial` takes it."""
     verdict = newest_verdict(state, build, step)
     if (verdict is None or not verdict.head or status.head is None
             or status.target_before is None):
         return None
+    listed = bookkeeping.table(settings, build.repo)
+    generated = generated_globs(settings, build.repo)
     found = read(git, head=verdict.head, merge_base=verdict.merge_base, tip=status.head,
                  target_before=status.target_before,
-                 globs=shared_globs(settings, build.repo),
-                 ignore=ignore_globs(settings, build.repo))
-    if not merges_on_conflict(settings, build.repo):
+                 globs=shared_globs(settings, build.repo), ignore=generated,
+                 listed=listed["paths"], version_only=listed["version_only"])
+    if own.build_setting(settings, build.repo, "land") != own.LAND_QUEUE:
         return found
-    return with_trial(found, git, repo=build.repo, generated=generated_globs(
-        settings, build.repo), run=run_trial, ran=ran)
+    return with_trial(found, git, repo=build.repo, generated=generated, run=run_trial,
+                      ran=ran, counted=merges_on_conflict(settings, build.repo))
 
 
 def merges_on_conflict(settings, repo: str) -> bool:
@@ -324,18 +369,32 @@ def generated_globs(settings, repo: str) -> tuple[str, ...]:
 
 
 def with_trial(found: Drift, git: Git, *, repo: str, generated: Iterable[str],
-               run: bool, ran: dict | None = None, env=None) -> Drift:
-    """`found` read once more by a trial merge of its tip and target, where rule 3 owes
-    a re-check at a tip that holds no merge of the target after the verdict's head; as
-    it is elsewhere. With `run` the trial runs now in the repo at `git.root` and git's
-    answer is kept (`trial.keep`); without it, the newest kept answer is read, and with
-    none the trial reads `not read yet` and `found` stays owed. A clean trial, or one
+               run: bool, ran: dict | None = None, env=None,
+               counted: bool = True) -> Drift:
+    """`found` read once more by a trial merge of its tip and target, at a tip that
+    holds no merge of the target after the verdict's head: with `counted`, where rule 3
+    owes a re-check; and where it owes none and `found.bookkeeping_meeting` is not
+    empty. As it is elsewhere. With `run` the trial runs now in the repo at `git.root`
+    and git's answer is kept (`trial.keep`); without it, the newest kept answer is read,
+    and with none the trial reads `not read yet` and `found` is owed. A clean trial, or one
     whose every conflicted path a glob of `generated` matches, owes no re-check. `ran`,
     a dict one reading shares between its builds and reports, holds each run's answer
-    by tip and target, so one reading runs a trial once for each."""
+    by tip and target, so one reading runs a trial once for each. A trial read for a
+    bookkeeping meeting alone owes the re-check under rule 3 where it does not meet it,
+    its `why` naming the bookkeeping files."""
     from . import trial
 
-    if not found.owed or found.build_from is None or found.merged_in:
+    if found.build_from is None or found.merged_in:
+        return found
+    if found.owed:
+        if not counted:
+            return found
+    elif found.bookkeeping_meeting:
+        met = found.bookkeeping_meeting
+        found = replace(found, why=(
+            f"the target changed {_plural(len(met), 'bookkeeping file')} the build "
+            f"changes ({_named(met)})"))
+    else:
         return found
     tip, target = found.tip, found.target_before
     if run and ran is not None and (repo, tip, target) in ran:
@@ -352,13 +411,15 @@ def with_trial(found: Drift, git: Git, *, repo: str, generated: Iterable[str],
     else:
         answer = trial.kept(repo, tip, target, env=env)
         if answer is None:
-            return replace(found, trial={
+            return replace(found, rule=OWED, owed=True, trial={
                 "state": TRIAL_NOT_READ_YET, "tree": None, "paths": [], "at": None,
-                "why": "trial not read yet"})
+                "why": "trial not read yet"},
+                why=found.why if found.owed else f"{found.why}; trial not read yet")
         at = answer.get("at")
     read_now = {**_trial_of(answer, tuple(generated)), "at": at}
     met = read_now["state"] in (TRIAL_CLEAN, TRIAL_GENERATED)
     return replace(found, owed=not met, trial=read_now,
+                   rule=found.rule if met else OWED,
                    why=f"{found.why}; {read_now['why']}" if found.why else read_now["why"])
 
 
@@ -374,7 +435,7 @@ def _trial_of(answer: dict, generated: tuple[str, ...]) -> dict:
         return {"state": TRIAL_GENERATED, **said,
                 "why": "trial merge: only generated files conflict"}
     if answer.get("exit") == 1:
-        named = ", ".join(paths[:5]) + (", ..." if len(paths) > 5 else "")
+        named = _named(paths)
         return {"state": TRIAL_CONFLICT, **said,
                 "why": f"trial merge conflicts on {_plural(len(paths), 'path')}"
                        + (f" ({named})" if named else "")}
@@ -432,6 +493,6 @@ def _trial_words(trial: dict | None, *, format_times: bool = False) -> str:
 
 __all__ = ["LOCKFILES", "TRIAL_CLEAN", "TRIAL_GENERATED", "TRIAL_CONFLICT",
            "TRIAL_NOT_READ", "TRIAL_NOT_READ_YET", "NOT_MOVED", "APART", "OWED",
-           "MERGED_IN", "Drift", "shared_globs", "ignore_globs", "generated_globs",
+           "MERGED_IN", "Drift", "shared_globs", "generated_globs",
            "is_shared", "merges_on_conflict", "read", "newest_verdict", "of_build",
            "with_trial", "line"]

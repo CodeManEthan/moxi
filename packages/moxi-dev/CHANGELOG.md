@@ -2,6 +2,101 @@
 
 ## Unreleased
 
+- `moxi-dev check` and `moxi-dev cap`, started through the core's `moxi.proc`, declare
+  the line their outer follows on their core cap, so the core's memory gate counts their
+  scope up to its MemoryHigh, not its MemoryMax. A `timed` run and the test kit's runs
+  follow no line and declare none.
+- On Windows `moxi-dev timed unschedule`, and `schedule` over a leftover, remove the run
+  directory even while the verb itself has a file of it loaded: `schedule`'s sync and the
+  timed verb's own sync use uv's copy link mode there, so the files they install are
+  copies, and a path Windows still refuses to delete (a tree synced before with links, or
+  a package a tick's own `uv run` linked after a lock change) is renamed into `trash`
+  beside the run directories and counts as removed. Every `schedule`, `unschedule` and run a tick starts first empties that trash,
+  leaving what is still refused without failing for it.
+- `moxi-dev timed schedule` and `unschedule` on Windows are no longer refused by the
+  core's test fence outside a test: no moxi-dev module but the test kit imports pytest
+  now, and a refusal of the core's task call exits 2 with its text. The run tree is
+  synced, and the tick's run and take step run, on the Python 3.12 `schedule` found and
+  recorded, so a run tree whose `.venv` was on another Python is rebuilt on 3.12 at the
+  next `schedule`; the measured suites still run in their own 3.12 environment. A run
+  directory is a finished `schedule`'s only once its `schedule.json` is written, so one a
+  failed `schedule` left, a worktree git no longer lists included, is removed by the next
+  `schedule` or `unschedule`, with no `git worktree remove --force`; a removal that
+  leaves something names it and exits 2. The tick file's summary keeps no trailing CR on
+  Windows. `TICK_VERSION` is 5: run `schedule` again on each machine.
+- The contract check's step 5 reads an environment key named by a constant imported at a
+  module's top from another module of the package, as it reads a module-level constant:
+  the key is judged declared or undeclared where it used to be refused as neither a
+  literal nor a constant.
+- The pytest plugin's capped re-run and `moxi-dev timed` end a runaway at the line, as
+  moxi-dev's own scope outer does: when the run's unreclaimable memory sits at or above
+  95 % of its MemoryHigh for 5 one-second samples while the `high` count rises, the
+  scope is killed, `moxi-dev test: ended for memory` (or `moxi-dev timed:`) says why
+  first, and the run exits 1. Before, such a run was only throttled at its MemoryHigh and
+  could stall there, a little short of its MemoryMax, until it was stopped by hand. Runs
+  with no MemoryHigh, or no systemd unit (a watch, a Windows Job Object), have no line,
+  as before.
+
+- A child environment keeps a temp folder it was given even when the test run itself is
+  inside a marked remote-work folder; on Windows its case spelling is kept without a
+  second copy of the same environment variable.
+- On Windows every pytest process of a run refuses `platform`'s WMI query, and
+  `moxi-dev timed` reads the host, system and processor through `moxi.paths.uname`.
+  xdist's workers
+  read `platform.platform()` as they start and the junit report reads `platform.node()`;
+  CPython 3.12's query, given up after a fraction of a second where WMI is slow, leaves a
+  thread that later closes a handle it reads from a gone stack frame, so a worker died
+  with an access violation or "Bad file descriptor" seconds later.
+- On Windows, `moxi-dev check --only ruff` names a file with `/`, as its other steps
+  do, and a `PATH` given to `--only` selects files whichever separator it is written
+  with; before, Ruff's `\` paths matched no selection, so a selected run found nothing.
+- The module contract's write-site check reads `getattr(os, "O_NAME", <constant>)` in an
+  `os.open` flags value as the flag `O_NAME`, so a read that adds a flag only some
+  systems have (`O_NOFOLLOW`, `O_BINARY`) is a read, not an unlisted write.
+- `moxi-dev check --package NAME` checks exactly the named packages, with no dependent
+  added, and `--leave-out NAME` every package the check would otherwise take but the
+  named ones; each is given once per package, by its folder or distribution name. The
+  lock and the whole-tree static steps still run, and the summary's `packages:` names
+  what was checked. A name that names no workspace package stops the check with exit 2
+  before any step. The two refuse each other, `--static`, `--only` and `--pick`, and
+  `--package` with `--with-dependents` instead keeps the named package from that wider
+  pick and runs only its package steps, as the merge queue does.
+- `moxi-dev check --package NAME --test-file FILE` runs only the named test files of
+  that one package's suite, and `--leave-out-test-file FILE` every file but those, each
+  given once per file by its name in the package's `tests` folder; two runs, one with
+  each list, run the whole suite between them. A name that names no test file there
+  stops the check with exit 2, the two refuse each other, and each needs exactly one
+  `--package`. A run of part of a suite keeps no durations record.
+- `console_script` on Windows writes `name.exe`, a copy of the launcher uv writes for a
+  console script, in place of a `.cmd` file. Its source gets the arguments exactly as
+  the program that started it passed them (cmd.exe cut one at a newline and read `&`,
+  `|`, `^`, `%`, `<` and `>`), a start by bare name finds it, and `os.getpid()` in it
+  is the pid of the process that was started, not the Python child the launcher runs.
+  `__file__` in it is the stand-in's own path, as on POSIX, so it finds files kept
+  beside it.
+- On Windows the test fence keeps `PROGRAMDATA`, the machine's shared settings folder,
+  as it keeps `SYSTEMROOT`: Windows' own OpenSSH (`ssh-keygen`, and git's SSH signing
+  through it) exited 255 without it.
+- `toml_string(value)` gives a path, or any text, as a TOML basic string that reads back
+  as it is. A test writes a path into a TOML file through it, so a Windows path's
+  backslashes don't read as escapes.
+- The test fence holds every process the tests start, from a fixture of any scope, to
+  the run's own folders. When the test loop starts, the kit puts a run's environment in
+  place (its homes in the run's temp root, its runtime and temp directory in one
+  run-level short directory that holds every short directory of the run), so a
+  module- or session-scoped fixture and its children no longer see the real homes. Every
+  child gets uv's folders under the run's roots, one uv cache per run that its xdist
+  workers share (tests that install third-party packages download into it), the
+  suite's own Python with downloads off, and byte code off. A seam over
+  `subprocess.Popen` adds what a child's own environment lacks, refuses one that points
+  a home, temp directory or uv folder outside the run, and gives an isolated Python child
+  a byte-code folder in the run. `uv_env` is now the fenced environment with these keys,
+  not uv's real cache, and `started_env()` gives the environment pytest started with.
+  The run's environment keeps the `MOXI_` names the run-level clear keeps that are no
+  home (the kit's own, the start mark, the run's tag, the core's descriptors and the
+  run's inputs); a home the clear keeps is the fence's to point. A pytest run in-process
+  inside a run's loop (pytester's) no longer clears the harness homes the outer fence
+  points, so the outer run's environment is as it was when the inner run ends.
 - `moxi-dev check --pick` takes `--ignore PATH`, which may be given more than once: each
   changed path equal to a PATH is left out before the packages are picked, and the JSON
   line gains `"ignored"`, the changed paths it left out. `--ignore` without `--pick` is a

@@ -5,9 +5,10 @@ be, with the right mode and size. These look at what rounds needs and keeps:
 
 - git: `fail` when there is no git on PATH, when it won't say its version, or when it
   is older than `GIT_FLOOR`; `warn` when it is older than `trial.GIT_NEEDED` while a
-  project sets `drift_merge = "on_conflict"`, naming each such project: the trial merge
-  that setting reads is never read there, so each re-check owed for drift merges the
-  target as before.
+  queue project sets `drift_merge = "on_conflict"` or lists bookkeeping files, naming
+  each such project: the trial merge the drift gate reads there is never read, so each
+  re-check owed for drift merges the target as before, and so does each meeting of
+  bookkeeping files.
 - rounds folders: `warn` for each project whose rounds folder can't be worked out, with
   the setting or the command that gives it one. A project nobody opens a round in is
   no fault, so this is not a failure; every verb that names such a project refuses.
@@ -37,8 +38,11 @@ be, with the right mode and size. These look at what rounds needs and keeps:
   (`check_line`), read without taking any lock. One row: with one place it reads as a
   single lock; with more each place is named `check lock k of N`, or `check lock k`
   when places follow memory (`check_lock.by_memory`), which the row then says, with
-  that no memory pressure limit is read; with `check_lock.workers_max` above 0 it gives
-  the test workers the held places use against it, or that it is not read. `ok` while every
+  the memory pressure limit: the core memory gate's reading against the core's
+  `memory_gate.psi_some_avg60_max`, that the gate reads none on this system or kernel,
+  or that no pressure limit is read while that figure is 0; with
+  `check_lock.workers_max` above 0 it gives the test workers the held places use against
+  it, or that it is not read. `ok` while every
   place is free with no live ticket, or while each holder's output was written within
   `check_line.QUIET_S`, naming each holder, how long it has held its place, its output's
   size and last write, and each waiter in order, a lander's first; a holder or waiter
@@ -47,7 +51,8 @@ be, with the right mode and size. These look at what rounds needs and keeps:
   checks to grow when `check_lock.reserve_growth` or `by_memory` is on, and the need, with its
   estimate and both headroom figures when `check_lock.by_package` gives the first in
   line its own (`check_line.own_need`); when it waits for test workers, those in use,
-  the budget and its own. `warn`, per
+  the budget and its own; when it waits for memory pressure, the reading and the
+  figure. `warn`, per
   place, when the holder's output has not been written for `check_line.QUIET_S` (an
   empty output counts from when the place was taken), for a place held by a live
   process that wrote no holder record, and for an orphan's run, one whose rounds
@@ -67,6 +72,9 @@ be, with the right mode and size. These look at what rounds needs and keeps:
   the last lines it wrote to stderr), the session not carrying binary stdin or its end,
   no git there, a preflight line. It never fails: a lane that is down costs only its
   own checks.
+- bookkeeping: `warn` for each project that still sets the legacy `drift_ignore`, which
+  is read as more globs of its `bookkeeping.paths` (`bookkeeping.legacy_notes`), with
+  the fix, moving its globs there; no row where none does.
 - private files: for each project whose `private_files` lists any, `warn` naming each
   entry that is missing at the project's root, is not a file, is tracked at the root's
   `HEAD`, or that git at the root does not read as ignored, each with its fix, as
@@ -87,9 +95,10 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from moxi import config, proc, store
@@ -129,6 +138,7 @@ def rows() -> Iterator[Row]:
     yield from _locks()
     yield _check_lock()
     yield from _lanes()
+    yield from _legacy()
     yield from _private_files()
     yield from _leftovers()
 
@@ -256,6 +266,13 @@ def _check_lock() -> Row:
     except config.ConfigError:
         settings = {}  # the settings' own row says what is wrong with them
     limits = checking.lock_limits(settings)
+    pressure_problem = None
+    if limits.follows_memory:
+        try:
+            limits = replace(limits, pressure_max=own.core_pressure_max())
+        except config.ConfigError as exc:
+            pressure_problem = str(exc)
+            limits = replace(limits, pressure_problem=pressure_problem)
     at_once = limits.at_once
     path = checking.lock_file()
     now_s = time.time()
@@ -291,7 +308,8 @@ def _check_lock() -> Row:
             fixes.append(f"pid {one.fields.get('pid')} waits but does not run (stopped "
                          "or suspended): resume it to take its place back, or end it")
     detail = "; ".join([*parts, waiting, *([placed] if placed else [])])
-    for more in (_limits_words(limits, held), _waiting_words(path, line, held, limits)):
+    for more in (_limits_words(limits, held, pressure_problem=pressure_problem),
+                 _waiting_words(path, line, held, limits)):
         if more:
             detail = f"{detail}; {more}"
     if warned:
@@ -354,17 +372,19 @@ def _whole(value) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
-def _limits_words(limits, held) -> str:
-    """Whether the number of places follows memory (`check_lock.by_memory`), and the
+def _limits_words(limits, held, *, pressure_problem: str | None = None) -> str:
+    """Whether the number of places follows memory (`check_lock.by_memory`), with the
+    memory pressure limit's reading against its figure (`_pressure_words`), and the
     test-worker budget's reading against its figure (`check_lock.workers_max`), or that
-    either is not read; nothing while both are off."""
+    either is not read; nothing while both are off. `pressure_problem` is why the core's
+    config, which holds the pressure figure, can't be read."""
     from . import check_line
 
     said = []
     if limits.follows_memory:
         said.append("places follow memory (check_lock.by_memory): check_lock.at_once is "
                     "not read and the room for the running checks to grow is always kept; "
-                    "no memory pressure limit is read")
+                    + _pressure_words(limits, pressure_problem))
     elif limits.by_memory:
         said.append("check_lock.by_memory is on but not read while check_lock.need_mib "
                     "is 0")
@@ -378,6 +398,34 @@ def _limits_words(limits, held) -> str:
         said.append("check_lock.workers_max is not read while one run holds the lock at "
                     "a time")
     return "; ".join(said)
+
+
+#: Where the pressure limit's figure is, in the core's config.
+_PRESSURE_KEY = "the core's memory_gate.psi_some_avg60_max"
+
+
+def _pressure_words(limits, problem: str | None) -> str:
+    """The memory pressure limit while places follow memory: the core memory gate's
+    reading against its figure, or why it is not read."""
+    from . import check_line
+
+    if problem is not None:
+        return (f"the memory pressure limit is not read: the core's config can't be read "
+                f"({problem}), so a run that has read no figure starts beside no others")
+    if limits.pressure_max <= 0:
+        return f"no memory pressure limit is read ({_PRESSURE_KEY} is 0)"
+    figure = f"{limits.pressure_max:.1f}"
+    try:
+        found = check_line.pressure_now()
+    except (OSError, ValueError) as exc:
+        return (f"memory pressure can't be read ({exc}), so no run starts beside others "
+                f"(at most {figure}, {_PRESSURE_KEY})")
+    if found is None:
+        where = "this kernel" if sys.platform.startswith("linux") else "this system"
+        return (f"memory pressure is not read: the core memory gate reads none on {where}, "
+                f"so its limit ({figure}, {_PRESSURE_KEY}) passes")
+    against = " over" if found > limits.pressure_max else ", at most"
+    return f"memory pressure {found:.1f}{against} {figure} ({_PRESSURE_KEY})"
 
 
 def _waiting_words(path, line, held, limits) -> str:
@@ -404,12 +452,17 @@ def _waiting_words(path, line, held, limits) -> str:
                                  own_need=check_line.own_need(path, line[0].fields, limits),
                                  by_memory=limits.by_memory,
                                  workers_max=limits.workers_max,
-                                 own_workers=_whole(line[0].fields.get("workers")))
+                                 own_workers=_whole(line[0].fields.get("workers")),
+                                 pressure_max=limits.pressure_max,
+                                 pressure_unread=limits.pressure_problem)
     if decision.reason == "memory":
         return f"the first in line waits for memory: {check_line.memory_words(decision)}"
     if decision.reason == "workers":
         return ("the first in line waits for test workers: "
                 f"{check_line.workers_words(decision, whose='its')}")
+    if decision.reason == "pressure":
+        return ("the first in line waits for memory pressure: "
+                f"{check_line.pressure_words(decision)}")
     return ""
 
 
@@ -603,6 +656,27 @@ def _far_words(far: str, found: dict) -> str:
             f"{lock.get('waiting', 0)} waiting")
 
 
+# -- the legacy drift_ignore ----------------------------------------------------------------
+
+def _legacy() -> Iterator[Row]:
+    from . import bookkeeping
+    from . import settings as own
+
+    try:
+        settings = own.load()
+    except config.ConfigError:
+        return
+    for repo in sorted(settings["projects"]):
+        globs = bookkeeping.legacy(settings, repo)
+        if globs:
+            yield Row(MODULE, f"bookkeeping {repo}", "warn",
+                      f"[projects.{repo}] sets {bookkeeping.LEGACY_KEY} "
+                      f"({', '.join(globs)}), which is read as more globs of "
+                      f"{bookkeeping.KEY}.paths",
+                      f"move its globs to {bookkeeping.KEY}.paths and remove "
+                      f"{bookkeeping.LEGACY_KEY}")
+
+
 # -- private files -------------------------------------------------------------------------
 
 def _private_files() -> Iterator[Row]:
@@ -718,26 +792,35 @@ def _git() -> Row:
     trial_projects = _trial_projects()
     if trial_projects and version[:2] < trial.GIT_NEEDED:
         return Row(MODULE, "git", "warn",
-                   f"{said}, which is older than {trial.needed()}: drift_merge = "
-                   f"\"on_conflict\" in {', '.join(trial_projects)} needs that git for "
-                   "its trial merge, and with none read each drift re-check merges the "
-                   "target as before",
+                   f"{said}, which is older than {trial.needed()}: the drift gate of "
+                   f"{', '.join(trial_projects)} needs that git for its trial merge, and "
+                   "with none read each drift re-check, and each meeting of bookkeeping "
+                   "files, merges the target as before",
                    f"install git {trial.needed()} or later, and put it first on PATH")
     return Row(MODULE, "git", "ok", f"{said}, which is {_floor()} or later")
 
 
 def _trial_projects() -> list[str]:
-    """The projects whose `drift_merge` is `"on_conflict"`, sorted; none where the
-    settings can't be read (their own row says why)."""
+    """The projects whose drift gate reads a trial merge, sorted: those whose
+    `drift_merge` is `"on_conflict"`, and the queue projects that list bookkeeping files;
+    none where the settings can't be read (their own row says why)."""
+    from . import bookkeeping
     from . import settings as own
 
     try:
         settings = own.load()
     except config.ConfigError:
         return []
+
+    def reads_trial(repo: str, table: dict) -> bool:
+        if table.get("drift_merge") == own.DRIFT_MERGE_ON_CONFLICT:
+            return True
+        listed = bookkeeping.table(settings, repo)
+        return (own.build_setting(settings, repo, "land") == own.LAND_QUEUE
+                and bool(listed["paths"] or listed["version_only"]))
+
     return sorted(repo for repo, table in settings["projects"].items()
-                  if isinstance(table, dict)
-                  and table.get("drift_merge") == own.DRIFT_MERGE_ON_CONFLICT)
+                  if isinstance(table, dict) and reads_trial(repo, table))
 
 
 # -- the rounds folders ----------------------------------------------------------------------

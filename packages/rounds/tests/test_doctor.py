@@ -6,12 +6,12 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-import stat
 import sys
 from pathlib import Path
 
 import pytest
-from moxi import cli, modules
+from moxi_dev.testing import console_script, toml_string
+from moxi import cli, config, modules
 from moxi.doctor import Row
 
 from test_check_slots import POSIX, a_tag, hold, record, started  # noqa: F401 -- fixture
@@ -47,10 +47,7 @@ def git_says(tmp_path, monkeypatch):
         bin_dir = tmp_path / "bin"
         bin_dir.mkdir(exist_ok=True)
         if line is not None:
-            script = bin_dir / "git"
-            script.write_text(f"#!/bin/sh\necho '{line}'\nexit {code}\n",
-                              encoding="utf-8")
-            script.chmod(script.stat().st_mode | stat.S_IXUSR)
+            console_script(bin_dir, "git", f"print({line!r})\nraise SystemExit({code})\n")
         monkeypatch.setenv("PATH", str(bin_dir))
 
     return stand_in
@@ -155,8 +152,7 @@ def test_a_git_that_gives_no_version_fails(git_says, line, code):
 
 def test_a_git_that_does_not_answer_fails(git_says, tmp_path, monkeypatch):
     git_says("unused")
-    (tmp_path / "bin" / "git").write_text("#!/bin/sh\nexec /bin/sleep 30\n",
-                                          encoding="utf-8")
+    console_script(tmp_path / "bin", "git", "import time\ntime.sleep(30)\n")
     monkeypatch.setattr(doctor, "GIT_TIMEOUT_S", 0.2)
 
     row = by_name()["git"]
@@ -166,9 +162,9 @@ def test_a_git_that_does_not_answer_fails(git_says, tmp_path, monkeypatch):
 
 def test_the_git_that_is_asked_sees_no_git_variable(git_says, tmp_path, monkeypatch):
     git_says("unused")
-    (tmp_path / "bin" / "git").write_text(
-        "#!/bin/sh\necho \"git version 2.50.0 ${GIT_DIR:-unset} $KEPT\"\n",
-        encoding="utf-8")
+    console_script(tmp_path / "bin", "git",
+                   "import os\nprint('git version 2.50.0', os.environ.get('GIT_DIR', 'unset'),"
+                   " os.environ.get('KEPT', ''))\n")
     monkeypatch.setenv("GIT_DIR", "/a/placeholder/dir")
     monkeypatch.setenv("KEPT", "kept")
 
@@ -201,7 +197,7 @@ def test_a_dir_given_by_the_setting_is_fine(rounds, add_project, without_notes,
     add_project("proj-b")
     write_config(f"""
         [projects.proj-b]
-        dir = "{tmp_path / 'elsewhere'}"
+        dir = {toml_string(tmp_path / 'elsewhere')}
         """)
 
     row = by_name()["rounds folders"]
@@ -450,8 +446,83 @@ def test_the_doctor_says_places_follow_memory_with_no_pressure_limit_read(
     assert "check lock 1 of" not in detail and "check lock 2 of" not in detail
     assert ("; places follow memory (check_lock.by_memory): check_lock.at_once is not read "
             "and the room for the running checks to grow is always kept; no memory "
-            "pressure limit is read; test workers: 16 of 16 in use "
-            "(check_lock.workers_max)") in detail
+            "pressure limit is read (the core's memory_gate.psi_some_avg60_max is 0); test "
+            "workers: 16 of 16 in use (check_lock.workers_max)") in detail
+
+
+@pytest.mark.parametrize("reading, words", [
+    (3.5, "memory pressure 3.5, at most 10.0 (the core's memory_gate.psi_some_avg60_max)"),
+    (None, "memory pressure is not read: the core memory gate reads none on this "
+           f"{'kernel' if sys.platform.startswith('linux') else 'system'}, so its limit "
+           "(10.0, the core's memory_gate.psi_some_avg60_max) passes"),
+    (OSError("no some line"), "memory pressure can't be read (no some line), so no run "
+     "starts beside others (at most 10.0, the core's memory_gate.psi_some_avg60_max)"),
+], ids=["read", "none-here", "unreadable"])
+def test_the_doctor_gives_the_pressure_against_the_core_figure(
+        write_config, monkeypatch, reading, words):
+    write_config("[check_lock]\nneed_mib = 4096\nby_memory = true\n")
+    config.set_value("moxi", "memory_gate.psi_some_avg60_max", 10.0, by="test")
+
+    def pressure() -> float | None:
+        if isinstance(reading, BaseException):
+            raise reading
+        return reading
+
+    monkeypatch.setattr(check_line, "pressure_now", pressure)
+    assert by_name()["check lock"].detail.endswith(
+        "; places follow memory (check_lock.by_memory): check_lock.at_once is not read "
+        f"and the room for the running checks to grow is always kept; {words}")
+
+
+def test_the_doctor_says_the_core_config_cant_be_read_and_the_first_waits(
+        write_config, holder, monkeypatch):
+    from moxi import paths
+
+    write_config("[check_lock]\nneed_mib = 2048\nby_memory = true\n")
+    core_file = paths.core().config_file()
+    core_file.parent.mkdir(parents=True, exist_ok=True)
+    core_file.write_text("[memory_gate\n", encoding="utf-8")
+    held = hold(holder, 1, memory_mib=1024)
+    wait_in_line("proj-a/w", "B1", memory_mib=1024)
+    monkeypatch.setattr(check_line, "available_mib", lambda: 8192)
+    monkeypatch.setattr(check_line, "pressure_now", never_read)
+
+    row = by_name()["check lock"]
+    held.stdin.close()
+
+    assert row.state == "ok"
+    assert "; the memory pressure limit is not read: the core's config can't be read (" \
+        in row.detail
+    assert ("), so a run that has read no figure starts beside no others; the first in line "
+            "waits for memory pressure: its limit, the core's "
+            "memory_gate.psi_some_avg60_max, can't be read (") in row.detail
+
+
+def test_the_doctor_reads_no_pressure_with_by_memory_off(write_config, monkeypatch):
+    write_config("[check_lock]\nat_once = 2\nneed_mib = 4096\n")
+    config.set_value("moxi", "memory_gate.psi_some_avg60_max", 10.0, by="test")
+    monkeypatch.setattr(check_line, "pressure_now", never_read)
+    assert "pressure" not in by_name()["check lock"].detail
+
+
+def never_read():
+    raise AssertionError("read with by_memory off")
+
+
+def test_the_doctor_names_a_wait_for_memory_pressure(write_config, holder, monkeypatch):
+    write_config("[check_lock]\nneed_mib = 2048\nby_memory = true\n")
+    config.set_value("moxi", "memory_gate.psi_some_avg60_max", 10.0, by="test")
+    held = hold(holder, 1, memory_mib=1024)
+    wait_in_line("proj-a/w", "B1", memory_mib=1024)
+    monkeypatch.setattr(check_line, "available_mib", lambda: 8192)
+    monkeypatch.setattr(check_line, "pressure_now", lambda: 14.0)
+
+    detail = by_name()["check lock"].detail
+    held.stdin.close()
+
+    assert detail.endswith("; memory pressure 14.0 over 10.0 (the core's "
+                           "memory_gate.psi_some_avg60_max); the first in line waits for "
+                           "memory pressure: 14.0 over 10.0")
 
 
 @pytest.mark.parametrize("text, words", [
@@ -567,7 +638,7 @@ def test_the_doctor_warns_of_a_lock_held_with_no_holder_record(holder):
     row = by_name()["check lock"]
     held.stdin.close()
 
-    assert (row.state, row.detail) == ("warn", f"held by pid {held.pid}, which wrote no "
+    assert (row.state, row.detail) == ("warn", f"held by pid {held.own_pid}, which wrote no "
                                        "holder record; 0 waiting; a check that keeps no "
                                        "holder record holds it")
 
@@ -581,9 +652,9 @@ def test_the_doctor_names_each_place_of_two_and_their_holders(holder, write_conf
 
     assert row.state == "ok", row
     assert row.detail == (
-        f"check lock 1 of 2: held by pid {first.pid} (proj-a/one B1, repo proj-a) for "
+        f"check lock 1 of 2: held by pid {first.own_pid} (proj-a/one B1, repo proj-a) for "
         "0 min; its output is not there yet; check lock 2 of 2: held by pid "
-        f"{second.pid} (proj-a/two B1, repo proj-a) for 0 min; its output is not there "
+        f"{second.own_pid} (proj-a/two B1, repo proj-a) for 0 min; its output is not there "
         "yet; 0 waiting")
 
 
@@ -594,8 +665,8 @@ def test_the_doctor_reads_a_held_place_above_at_once(holder):
 
     assert row.state == "warn"
     assert row.detail.startswith(f"check lock 1 of 1: free; check lock 2, above "
-                                 f"check_lock.at_once: held by pid {held.pid}, which wrote "
-                                 "no holder record; 0 waiting; ")
+                                 f"check_lock.at_once: held by pid {held.own_pid}, which "
+                                 "wrote no holder record; 0 waiting; ")
     assert row.detail.endswith("check lock 2, above check_lock.at_once: a check that "
                                "keeps no holder record holds it")
 
@@ -669,3 +740,12 @@ def test_the_doctor_changes_no_byte_or_time_of_any_file(rounds, tmp_path, capsys
                       "index": "warn" if index == "stale" else "ok", "finish locks": "ok",
                       "check lock": "ok", "private files": "ok", "leftovers": "ok"}
     assert os.path.exists(paths.index_file()) == (index != "none")
+
+
+def test_a_legacy_drift_ignore_has_a_warn_row_with_its_fix(write_config):
+    write_config('[projects.proj-a]\ndrift_ignore = ["docs/ledger.tsv"]\n')
+    row = by_name()["bookkeeping proj-a"]
+    assert row.state == "warn" and "docs/ledger.tsv" in row.detail
+    assert row.fix == "move its globs to bookkeeping.paths and remove drift_ignore"
+    write_config('[projects.proj-a]\nbookkeeping = { paths = ["docs/ledger.tsv"] }\n')
+    assert not any(name.startswith("bookkeeping") for name in by_name())
