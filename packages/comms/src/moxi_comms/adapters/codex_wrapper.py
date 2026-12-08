@@ -115,6 +115,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from moxi import exit as moxi_exit
+from moxi import files as moxi_files
 
 from .. import directors as directors_mod
 from ..claimhold import CLAIM_SOCKET_ENV
@@ -354,22 +355,17 @@ class Launch:
 
     def write(self) -> Path:
         """Make the session's runtime directory (0700) and return it."""
-        self.dir.mkdir(parents=True, exist_ok=True)
-        os.chmod(self.dir.parent, 0o700)
-        os.chmod(self.dir, 0o700)
+        moxi_files.private_dir(self.dir.parent)
+        moxi_files.private_dir(self.dir)
         return self.dir
 
     def write_instructions(self, text: str) -> Path:
         """Write layer one to its 0600 file in the session's directory."""
-        from moxi import files as moxi_files
-
         moxi_files.atomic_write(self.instructions, text, mode=0o600)
         return self.instructions
 
     def write_brief(self) -> Path:
         """Write a headless launch's brief to its 0600 file in the session's directory."""
-        from moxi import files as moxi_files
-
         moxi_files.atomic_write(self.brief_path, self.brief or "", mode=0o600)
         return self.brief_path
 

@@ -206,15 +206,103 @@ def test_a_file_that_is_not_a_flat_table_of_strings_holds_no_key_and_is_left_alo
     the map this store writes: it holds no comms key, so a read misses; a write
     refuses it with `NOT_A_MAP`, naming no path, and never overwrites
     it."""
+    from moxi import files
+
     store = TokenStore(profile)
     owner = owner_for_role("operator")
     path = profile / "operator"
+    files.private_dir(profile)
     path.write_text(bare + "\n")
     os.chmod(path, 0o600)
-    os.chmod(profile, 0o700)
     assert store.read_secret(owner, POSTING_KEY) is None
     assert store.secret_ids(owner) == []
     with pytest.raises(TokenStoreError) as e:
         store.write_secret(owner, POSTING_KEY, "NEXT")
     assert str(e.value) == NOT_A_MAP and str(path) not in str(e.value)
     assert path.read_text() == bare + "\n"
+
+
+# --------------------------------------------------------------------- privacy, every system
+
+def test_the_store_makes_its_folders_private_on_every_system(profile):
+    """The core's `private_dir` makes the root and the holder's folder: 0700 on POSIX,
+    an access list of this user alone on Windows; the file inherits it there."""
+    from moxi import files
+
+    store = TokenStore(profile / "tokens")
+    path = store.write_secret(owner_for_role("operator"), POSTING_KEY, "OPERATOR-TOKEN")
+    assert files.is_private(store.root)
+    assert files.is_private(path.parent)
+    assert files.is_private(path)
+    assert store.read_secret(owner_for_role("operator"), POSTING_KEY) == "OPERATOR-TOKEN"
+
+
+def test_a_store_outside_the_profile_is_read_when_it_is_private(tmp_path, monkeypatch):
+    """Where the store sits is not the rule: who owns it and who its list admits are. A
+    store on another drive, or under no profile at all, is read."""
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "elsewhere"))
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    store = TokenStore(tmp_path / "store")
+    store.write_secret(owner_for_role("operator"), POSTING_KEY, "OPERATOR-TOKEN")
+    assert store.read_secret(owner_for_role("operator"), POSTING_KEY) == "OPERATOR-TOKEN"
+
+
+def test_a_store_reached_through_a_link_is_made_private_where_it_leads(tmp_path,
+                                                                      needs_symlinks):
+    from moxi import files
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (tmp_path / "tokens").symlink_to(outside, target_is_directory=True)
+    store = TokenStore(tmp_path / "tokens")
+    store.write_secret(owner_for_role("operator"), POSTING_KEY, "OPERATOR-TOKEN")
+    assert files.is_private(outside)
+    assert store.read_secret(owner_for_role("operator"), POSTING_KEY) == "OPERATOR-TOKEN"
+
+
+@POSIX_MODES
+def test_a_store_another_account_owns_is_refused_even_at_0600(profile, monkeypatch):
+    """The owner half of the rule, new on Linux and macOS: modes alone don't make a file
+    this user's."""
+    store = TokenStore(profile / "tokens")
+    owner = owner_for_role("operator")
+    path = store.write_secret(owner, POSTING_KEY, "OPERATOR-TOKEN")
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    uid = os.getuid()
+    monkeypatch.setattr(os, "getuid", lambda: uid + 1)
+    with pytest.raises(TokenStoreError) as e:
+        store.read_secret(owner, POSTING_KEY)
+    assert str(path) not in str(e.value)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the access list is Windows's (icacls)")
+def test_on_windows_a_widened_store_folder_is_refused(profile):
+    """A folder in the profile whose list is widened to everyone is not private, though
+    it sits where the old path rule trusted it."""
+    import subprocess
+
+    store = TokenStore(profile / "tokens")
+    owner = owner_for_role("operator")
+    path = store.write_secret(owner, POSTING_KEY, "OPERATOR-TOKEN")
+    subprocess.run(["icacls", str(store.root), "/grant", "*S-1-1-0:(OI)(CI)R"],
+                   check=True, capture_output=True)
+    with pytest.raises(TokenStoreError) as e:
+        store.read_secret(owner, POSTING_KEY)
+    assert "another account" in str(e.value) and str(path) not in str(e.value)
+
+
+def test_no_private_folder_is_made_by_a_mode_or_a_chmod():
+    """Every folder comms makes to hold private data goes through the core's
+    `private_dir`; a `mkdir(mode=...)` or a folder `chmod` to 0700 would leave Windows
+    with whatever list the parent passes down."""
+    import re
+    from pathlib import Path
+
+    import moxi_comms
+
+    src = Path(moxi_comms.__file__).parent
+    bad = re.compile(r"mkdir\([^)]*mode=|chmod\([^)]*(0o700|DIR_MODE)")
+    left = [f"{py.relative_to(src)}:{n}" for py in sorted(src.rglob("*.py"))
+            for n, line in enumerate(py.read_text(encoding="utf-8").splitlines(), 1)
+            if bad.search(line)]
+    assert left == []

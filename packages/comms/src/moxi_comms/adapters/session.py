@@ -307,9 +307,10 @@ class Session:
         listener's roster memory, and nothing else: no
         settings file. Files a launch by an earlier comms left under this session id
         (`mcp.json`, `settings.json`) are removed rather than left to mislead."""
-        self.dir.mkdir(parents=True, exist_ok=True)
-        os.chmod(self.dir.parent, 0o700)
-        os.chmod(self.dir, 0o700)
+        from moxi import files as moxi_files
+
+        moxi_files.private_dir(self.dir.parent)
+        moxi_files.private_dir(self.dir)
         for stale in ("mcp.json", "settings.json"):
             (self.dir / stale).unlink(missing_ok=True)
         return self.dir

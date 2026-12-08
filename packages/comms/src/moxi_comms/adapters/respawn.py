@@ -479,12 +479,13 @@ class Respawner:
 def session_dir(key: str, env: dict) -> Path:
     """The runtime directory of the session keyed `key` (0700), made when it is gone:
     the new adapter's working directory, which `Session.write` keeps."""
+    from moxi import files
+
     from .session import sessions_dir
 
     path = sessions_dir(env) / key
-    path.mkdir(parents=True, exist_ok=True)
-    os.chmod(path.parent, 0o700)
-    os.chmod(path, 0o700)
+    files.private_dir(path.parent)
+    files.private_dir(path)
     return path
 
 

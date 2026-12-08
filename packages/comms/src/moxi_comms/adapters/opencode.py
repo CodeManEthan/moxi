@@ -92,6 +92,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from moxi import files as moxi_files
+
 from ..client import DaemonError, DaemonClient, DaemonOffline, backoff_delays
 from ..config import ConfigError
 from ..context import (BARE_COMMS, MOXI_COMMS_PATH_LINE, comms_command, layer_one_form,
@@ -178,8 +180,7 @@ def read_record(path: Path) -> dict:
 def write_record(path: Path, record: dict) -> None:
     """Whole file, atomic replace, 0600 in a 0700 directory."""
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    os.chmod(path.parent, 0o700)
+    moxi_files.private_dir(path.parent)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
         with os.fdopen(fd, "w") as fh:
@@ -843,8 +844,7 @@ class OpenCodeAdapter(HarnessAdapter):
         """Layer one, in its tools form when this launch carries comms' tools (the pair
         is in `added_env` only when turns rendered comms' server)."""
         path = self.layer_one_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        os.chmod(path.parent, 0o700)
+        moxi_files.private_dir(path.parent)
         from ..directors import launch_declared
 
         # The director sentence keys on the launch's own directors, not the policy ones.
@@ -1715,8 +1715,7 @@ def main(argv=None, prog: str = PROG) -> int:  # pragma: no cover - the window t
               "window takes that terminal.", file=sys.stderr)
         return 2
     log_path = wrapper_log_file(agent.qualified)
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    os.chmod(log_path.parent, 0o700)
+    moxi_files.private_dir(log_path.parent)
     logging.basicConfig(level=args.log_level, filename=str(log_path),
                         format="%(asctime)s %(levelname)s %(name)s %(message)s")
     print(f"{prog}: logging to {log_path}", file=sys.stderr, flush=True)

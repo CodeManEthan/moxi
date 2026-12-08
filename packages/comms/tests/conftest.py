@@ -99,7 +99,7 @@ def same_history_lines(text: str, out: str) -> bool:
 POSIX_MODES = pytest.mark.skipif(
     sys.platform == "win32",
     reason="file mode bits mean nothing on Windows, where the token store's rule is the "
-           "user's profile, which has tests of its own")
+           "owner and the access list, which have tests of their own")
 
 #: Whether a test checks a file's POSIX mode bits. On Windows they mean nothing (`os.chmod`
 #: sets only the read-only flag), so a test that also checks other things skips only its
@@ -127,8 +127,7 @@ UNIX_SOCKETS = pytest.mark.skipif(
 @pytest.fixture
 def profile(fence) -> Path:
     """A directory of the test's own inside its profile (the fence's home, `USERPROFILE`
-    on Windows), where a token store passes Windows's rule that credentials stay inside
-    the user's profile. A test whose store is read back makes it here."""
+    on Windows). A test whose store is read back makes it here."""
     return fence.profile_dir("profile")
 
 

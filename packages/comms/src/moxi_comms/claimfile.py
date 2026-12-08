@@ -60,10 +60,9 @@ def write(key: str, record: dict) -> Path:
     (`moxi.files.replace`): on Windows a reader holding the file open refuses a replace
     for a moment, and it is tried again."""
     target = file_for(key)
-    target.parent.mkdir(parents=True, exist_ok=True)
     try:
-        os.chmod(target.parent, 0o700)
-    except OSError:
+        files.private_dir(target.parent)
+    except PermissionError:                 # not ours to change; write into it as it is
         pass
     tmp = target.parent / f".claim.{os.getpid()}.{threading.get_ident()}.{key}.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The token store's privacy rule is the same on every system: comms reads a stored
+  credential only when the file and the store's folder are owned by you and grant
+  access to no one else. On Windows this replaces the rule that the store sits under
+  your profile, which refused a store on another drive and trusted a profile folder
+  whose access list had been widened; on Linux and macOS a store another account owns is
+  now refused even at 0600. Every folder comms makes for private data (the token store,
+  session and claim folders, OpenCode's records and logs) is made by the core's
+  `private_dir`, so on Windows it gets an access list of you alone instead of whatever
+  its parent passes down.
 - On Windows a `ProcView` read through `/proc` no longer sends Ctrl-C. Where it found
   no `/proc/<pid>` it asked whether the process runs with `os.kill(pid, 0)`, and on
   Windows signal 0 is `CTRL_C_EVENT`, which interrupts every process sharing the
