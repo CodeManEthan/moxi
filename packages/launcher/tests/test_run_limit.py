@@ -116,7 +116,7 @@ def test_a_codex_child_run_limit_is_refused_unreachable():
     assert [problem.code for problem in limits] == ["run-limit-unreachable"]
 
 
-# -- L1: a run limit is enforced or refused ---------------------------------------------
+# -- a run limit is enforced or refused ------------------------------------------------
 
 
 def refused_why(harness, **settings):

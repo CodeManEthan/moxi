@@ -292,7 +292,7 @@ def test_the_runners_copy_of_the_run_limit_stand_in_is_the_guards():
     assert f"'{rl.REPORT_COMMAND}'" in source
 
 
-# -- the warning (L2, L6) and the reached read ------------------------------------------
+# -- the warning and the reached read --------------------------------------------------
 
 
 def admitted(the_call):
