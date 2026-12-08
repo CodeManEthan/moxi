@@ -2,6 +2,12 @@
 
 # Progress records would reach the near side's stderr as CLIXML.
 $ProgressPreference = 'SilentlyContinue'
+# The cmdlets these functions call come from Windows PowerShell's own two modules, loaded
+# by path. Left to autoload, the first such call searches every module on PSModulePath,
+# which spends tens of seconds of CPU on a host with many modules and no module analysis
+# cache, and loads whichever module there claims the name first.
+Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Management\Microsoft.PowerShell.Management.psd1"
+Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1"
 
 function Remote-Decode([string]$Value) {
   [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Value))
@@ -126,6 +132,22 @@ function Remote-Take([string]$RunDir) {
     catch { return $false }
   }
   try { Remote-RemoveTree $Taken; return $true } catch { return $false }
+}
+
+# A run's own removal at its end. A process the closed job is still ending can hold the run
+# dir for a moment, so the removal is tried again until it succeeds or $WithinSeconds pass.
+function Remote-TakeWithin([string]$RunDir, [double]$WithinSeconds) {
+  $Taken = $RunDir + '.moxi-sweep'
+  $Waited = [Diagnostics.Stopwatch]::StartNew()
+  while ($true) {
+    if ([IO.Directory]::Exists($RunDir)) {
+      if (Remote-Take $RunDir) { return $true }
+    } elseif ([IO.Directory]::Exists($Taken) -and -not (Remote-IsReparse $Taken)) {
+      if (Remote-Take $Taken) { return $true }
+    } else { return $true }
+    if ($Waited.Elapsed.TotalSeconds -ge $WithinSeconds) { return $false }
+    Start-Sleep -Milliseconds 100
+  }
 }
 
 function Remote-MarkerEpoch([string]$Made) {
@@ -262,8 +284,35 @@ function Remote-Sweep([string]$WorkRaw, [string]$AgeText, [string]$DryText,
   }
 }
 
+# The near side ships each tree name part that is not ASCII under an ASCII stand-in, since
+# Windows' own tar skips or garbles a name outside the ANSI code page. $NamesText holds
+# stand-in path and real part pairs, joined by NUL, parents first: renaming from the last
+# pair back keeps each stand-in path valid until its own turn.
+function Remote-Rename([string]$Tree, [string]$NamesText) {
+  $Pairs = $NamesText.Split([char]0)
+  for ($Index = $Pairs.Length - 2; $Index -ge 0; $Index -= 2) {
+    $StandIn = $Pairs[$Index]; $Real = $Pairs[$Index + 1]
+    $At = $StandIn.LastIndexOf('/')
+    $Parent = $Tree
+    if ($At -ge 0) {
+      $Parent = [IO.Path]::Combine($Tree, $StandIn.Substring(0, $At).Replace('/', '\'))
+    }
+    try {
+      $From = Remote-Long ([IO.Path]::Combine($Tree, $StandIn.Replace('/', '\')))
+      $To = Remote-Long ([IO.Path]::Combine($Parent, $Real))
+      if ([IO.Directory]::Exists($From)) {
+        [IO.Directory]::Move($From, $To)
+      } else {
+        [IO.File]::Move($From, $To)
+      }
+    } catch {
+      Remote-Fail "the shipped name $Real could not be given: $($_.Exception.Message)"
+    }
+  }
+}
+
 function Remote-Prepare([string]$WorkRaw, [string]$Job, [string]$FromName,
-    [string]$AgeHours, [string]$TarBytes, [string]$SilenceText) {
+    [string]$AgeHours, [string]$TarBytes, [string]$SilenceText, [string]$NamesText = '') {
   $Work = Remote-Guard $WorkRaw $true
   Remote-Sweep $Work $AgeHours '0' '0'
   do {
@@ -299,9 +348,14 @@ function Remote-Prepare([string]$WorkRaw, [string]$Job, [string]$FromName,
           $Output.Write($Buffer, 0, $Read); $Left -= $Read
         }
       } finally { $Output.Dispose() }
-      & tar.exe -xf $TarPath -C $Tree
+      # Windows' own tar, whatever PATH finds first: a GNU tar there (Git's, under its sh)
+      # reads the drive letter in the archive path as a remote host.
+      $TarExe = [IO.Path]::Combine([Environment]::SystemDirectory, 'tar.exe')
+      if (-not [IO.File]::Exists($TarExe)) { $TarExe = 'tar.exe' }
+      & $TarExe -xf $TarPath -C $Tree
       if ($LASTEXITCODE -ne 0) { Remote-Fail 'tar could not extract the shipped tree' }
       [IO.File]::Delete($TarPath)
+      if ($NamesText) { Remote-Rename $Tree $NamesText }
     }
     $Done = $true
     [Console]::Out.WriteLine($RunDir)
@@ -382,6 +436,8 @@ function Remote-Wrapper([string]$RunDir, [string]$Here, [string]$Mode, [string]$
   # runtime's rules, so an empty word, a quote or a space arrives as it was sent.
   $Body = @'
 $ProgressPreference = 'SilentlyContinue'
+Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Management\Microsoft.PowerShell.Management.psd1"
+Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1"
 function D([string]$v) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($v)) }
 function Q([string]$a) {
   if ($a.Length -gt 0 -and $a -notmatch '[\s"]') { return $a }
@@ -501,7 +557,7 @@ function Remote-Run([string]$WorkRaw, [string]$RunDir, [string]$Cwd,
   } finally {
     [MoxiRemote.Native]::CloseHandle($Job) | Out-Null
     if (-not $Process.HasExited) { $Process.WaitForExit(5000) | Out-Null }
-    Remote-Take $FullRun | Out-Null
+    Remote-TakeWithin $FullRun 15 | Out-Null
   }
   $global:LASTEXITCODE = $Code
 }

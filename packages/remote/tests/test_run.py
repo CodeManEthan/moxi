@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -42,10 +43,13 @@ def configured(tmp_path: Path, *modes: str) -> tuple[Path, Path]:
 def test_no_tree_run_streams_output_and_removes_its_run_dir(tmp_path, capfd):
     work_dir, log = configured(tmp_path)
     answer = "a b '$`;&|%!^\nnon-ascii-\u2603"
+    # The command writes UTF-8 itself: Windows' Python writes a pipe in the ANSI code
+    # page, which has no snowman.
     code = cli.main(["run", "box", "--job", "a job", "--no-tree",
                      "--env", f"ANSWER={answer}", "--env", "RUN_HOME={work}",
                      "--", sys.executable, "-c",
-                     "import os; print(repr(os.environ['ANSWER'])); "
+                     "import os, sys; sys.stdout.reconfigure(encoding='utf-8'); "
+                     "print(repr(os.environ['ANSWER'])); "
                      "print(os.environ['RUN_HOME']); "
                      "print(os.environ.get('TMPDIR') or os.environ['TEMP'])"])
     assert code == 0
@@ -96,7 +100,7 @@ def test_tree_contains_tracked_and_unignored_files_only(tmp_path, monkeypatch):
     request = run.Request(name="box", job=None, from_dir=str(repo), no_tree=False, env=(),
                           system_temp=False, timeout_s=1, command=("true",), line=None,
                           cwd=str(repo))
-    tree = run._tree(request)
+    tree = run._tree(request, "linux")
     with tarfile.open(fileobj=tree.archive_fh) as archive_fh:
         assert set(archive_fh.getnames()) == {".gitignore", "tracked", "untracked"}
     tree.archive_fh.close()
@@ -113,11 +117,83 @@ def test_tree_leaves_out_a_tracked_file_deleted_in_the_worktree(tmp_path):
     request = run.Request(name="box", job=None, from_dir=str(repo), no_tree=False, env=(),
                           system_temp=False, timeout_s=1, command=("true",), line=None,
                           cwd=str(repo))
-    tree = run._tree(request)
+    tree = run._tree(request, "linux")
     with tarfile.open(fileobj=tree.archive_fh) as archive_fh:
         assert archive_fh.getnames() == ["kept"]
     tree.archive_fh.close()
 
+
+NON_ASCII = ["dir ☃/blob ☃.bin", "dir ☃/sub é/deep €.bin", "café.txt"]
+
+
+def body(name: str) -> bytes:
+    """A file's bytes, ASCII so the archive holds a name's bytes only where the name is."""
+    return name.encode("unicode_escape") + b"\r\n\0"
+
+
+def committed_repo(tmp_path: Path, names: list[str]) -> Path:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    for name in names:
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body(name))
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    return repo
+
+
+@pytest.mark.parametrize("system", ["windows", "linux", "macos"])
+def test_tree_for_windows_ships_ascii_names_and_the_renames_that_restore_them(tmp_path,
+                                                                             system):
+    names = [*NON_ASCII, "plain.txt"]
+    repo = committed_repo(tmp_path, names)
+    request = run.Request(name="box", job=None, from_dir=str(repo), no_tree=False, env=(),
+                          system_temp=False, timeout_s=1, command=("true",), line=None,
+                          cwd=str(repo))
+    tree = run._tree(request, system)
+    raw = tree.archive_fh.read()
+    tree.archive_fh.seek(0)
+    with tarfile.open(fileobj=tree.archive_fh) as archive_fh:
+        members = {member.name: archive_fh.extractfile(member).read()
+                   for member in archive_fh.getmembers()}
+    tree.archive_fh.close()
+    if system != "windows":
+        assert tree.names == ""
+        assert sorted(members) == sorted(names)
+        return
+    assert all(name.isascii() for name in members)
+    assert "☃".encode() not in raw and "é".encode() not in raw
+    # The renames, last pair first, as the far side applies them.
+    pairs = tree.names.split("\0")
+    restored = dict(members)
+    for index in range(len(pairs) - 2, -1, -2):
+        stand_in, real = pairs[index], pairs[index + 1]
+        parent = stand_in.rpartition("/")[0]
+        renamed = "/".join(filter(None, [parent, real]))
+        restored = {(renamed + name[len(stand_in):] if name == stand_in or
+                     name.startswith(stand_in + "/") else name): data
+                    for name, data in restored.items()}
+    assert sorted(restored) == sorted(names)
+    assert all(data == body(name) for name, data in restored.items())
+
+
+def test_tree_names_outside_ascii_arrive_intact_on_the_far_side(tmp_path, capfd):
+    configured(tmp_path)
+    names = [*NON_ASCII, "plain.txt"]
+    repo = committed_repo(tmp_path, names)
+    code = cli.main(["run", "box", "--from", str(repo), "--", sys.executable, "-c",
+                     "import json, pathlib; "
+                     "print(json.dumps(sorted([p.as_posix(), p.read_bytes().hex()] "
+                     "for p in pathlib.Path('.').rglob('*') if p.is_file())))"])
+    out, err = capfd.readouterr()
+    assert code == 0, err
+    # A macOS far host's tar writes a decomposable name decomposed (NFD), and its file
+    # system finds the file by either form, so names compare in NFC.
+    found = sorted([unicodedata.normalize("NFC", name), data]
+                   for name, data in json.loads(out.strip().splitlines()[-1]))
+    assert found == sorted([unicodedata.normalize("NFC", name), body(name).hex()]
+                           for name in names)
 
 def test_prepare_failure_never_opens_the_run_session(tmp_path, monkeypatch):
     configured(tmp_path)

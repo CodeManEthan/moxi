@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
+import faulthandler
 import hashlib
 import io
 import json
@@ -11,10 +13,15 @@ import signal
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
+import unicodedata
 import uuid
+from collections.abc import Callable
 from pathlib import Path
+from typing import NoReturn
 
+import psutil
 import pytest
 from moxi import proc
 
@@ -50,9 +57,83 @@ def far_argv(login: list[str] | None = None) -> list[str] | str:
 def invoke(action: str, *, tail: bytes = b"", timeout_s: float = 30,
            login: list[str] | None = None, env: dict[str, str] | None = None, **values):
     script = far.script(SYSTEM, action, **values)
-    return subprocess.run(far_argv(login), shell=login is None,
-                          input=far.packet(script, tail), capture_output=True,
-                          timeout=timeout_s, env=env)
+    return run_far(far_argv(login), shell=login is None, data=far.packet(script, tail),
+                   timeout_s=timeout_s, env=env)
+
+
+# Where a row waits. A wait on a far session that runs past its bound fails the row with
+# every thread's stack in this process and each process under it, then kills those
+# processes.
+
+def where_it_waits(why: str) -> str:
+    """`why`, every thread's stack in this process (faulthandler), and each process under
+    this one with its parent, state, age, CPU time, threads and command line."""
+    with tempfile.TemporaryFile("w+", encoding="utf-8") as fh:
+        faulthandler.dump_traceback(file=fh, all_threads=True)
+        fh.seek(0)
+        stacks = fh.read().rstrip()
+    lines = [why, "", f"Threads of this process ({os.getpid()}):", stacks, "",
+             "Processes under this one:"]
+    now = time.time()
+    for child in psutil.Process().children(recursive=True):
+        def read(what, child=child):
+            try:
+                return what(child)
+            except psutil.Error as exc:
+                return type(exc).__name__
+        cpu = read(lambda c: f"{sum(c.cpu_times()[:2]):.2f} s")
+        age = read(lambda c: f"{now - c.create_time():.1f} s")
+        argv = read(lambda c: subprocess.list2cmdline(c.cmdline()))
+        lines.append(f"  pid {child.pid} parent {read(psutil.Process.ppid)} "
+                     f"{read(psutil.Process.status)} age {age} cpu {cpu} "
+                     f"threads {read(psutil.Process.num_threads)}: {argv}")
+    if lines[-1] == "Processes under this one:":
+        lines.append("  none")
+    return "\n".join(lines)
+
+
+def kill_children() -> None:
+    for child in psutil.Process().children(recursive=True):
+        with contextlib.suppress(psutil.Error):
+            child.kill()
+
+
+def give_up(why: str, said: Callable[[], str] | None = None) -> NoReturn:
+    """Fail the row with where it waits, and what `said` reads of the far side's stderr,
+    once every process under this one is killed."""
+    report = where_it_waits(why)
+    kill_children()
+    if said is not None:
+        report += f"\n\nIts stderr:\n{said()}"
+    pytest.fail(report)
+
+
+def run_far(argv, *, shell: bool, data: bytes, timeout_s: float,
+            env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    child = subprocess.Popen(argv, shell=shell, stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    try:
+        out, err = child.communicate(data, timeout=timeout_s)
+        return subprocess.CompletedProcess(argv, child.returncode, out, err)
+    except subprocess.TimeoutExpired:
+        pass
+    report = where_it_waits(f"{argv!r} still running after {timeout_s} s")
+    kill_children()
+    try:
+        out, err = child.communicate(timeout=10)
+    except subprocess.TimeoutExpired:
+        out, err = b"", b"(its output stayed open after its processes were killed)"
+    pytest.fail(f"{report}\n\nIts stdout:\n{out.decode(errors='replace')}\n"
+                f"Its stderr:\n{err.decode(errors='replace')}")
+
+
+def wait_far(child: subprocess.Popen, timeout_s: float,
+             said: Callable[[], str] | None = None) -> int:
+    try:
+        return child.wait(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        pass
+    give_up(f"{child.args!r} still running after {timeout_s} s", said)
 
 
 def said(done) -> str:
@@ -133,7 +214,7 @@ class FarRun:
                 self.child.stdin.flush()
 
     def wait(self, timeout_s: float = 60) -> int:
-        code = self.child.wait(timeout=timeout_s)
+        code = wait_far(self.child, timeout_s, said=self.stderr)
         if self.child.stdin and not self.child.stdin.closed:
             self.child.stdin.close()
         return code
@@ -157,7 +238,7 @@ def wait_file(path: Path, run: FarRun, timeout_s: float = 30) -> str:
         if run.child.poll() is not None:
             break
         time.sleep(0.05)
-    pytest.fail(f"{path.name} never written: {run.stderr()}")
+    give_up(f"{path.name} never written in {timeout_s} s", run.stderr)
 
 
 def wait_gone(identities, timeout_s: float = 20) -> list:
@@ -228,25 +309,115 @@ def test_values_arrive_byte_for_byte_under_each_login_shell(tmp_path, login):
     assert found["env"] == {f"ANSWER_{index}": value for index, value in enumerate(env_values)}
 
 
+TREE_NAMES = ["dir with spaces/blob ☃.bin", "dir ☃/sub é/deep €.bin",
+              "dir ☃/flat.bin", "plain.bin"]
+
+
 @pytest.mark.parametrize("login", LOGIN_SHELLS, ids=shell_id)
 def test_tree_bytes_arrive_with_the_same_sha256_under_each_login_shell(tmp_path, login):
     work = tmp_path / "moxi-work"
-    body = os.urandom(300_000) + b"\r\n\0\n"
+    bodies = {name: os.urandom(100_000) + b"\r\n\0\n" for name in TREE_NAMES}
+    # Packed as the near side packs a tree for this system.
+    sent, renames = far.tree_names(SYSTEM, TREE_NAMES)
     data = io.BytesIO()
     with tarfile.TarFile(fileobj=data, mode="w") as archive:
-        info = tarfile.TarInfo("dir with spaces/blob ☃.bin")
-        info.size = len(body)
-        archive.addfile(info, io.BytesIO(body))
+        for name, body in bodies.items():
+            info = tarfile.TarInfo(sent[name])
+            info.size = len(body)
+            archive.addfile(info, io.BytesIO(body))
+    names = {"names": renames} if renames else {}
     done = invoke("prepare", tail=data.getvalue(), login=login, work_dir=str(work),
                   job="sha", from_name="near; $x `y`", age_hours=24,
-                  tar_bytes=len(data.getvalue()))
-    assert done.returncode == 0, said(done)
+                  tar_bytes=len(data.getvalue()), **names)
+    assert done.returncode == 0, said(done) + ("" if POSIX else tar_probe(tmp_path))
     run_dir = Path(done.stdout.decode().strip().splitlines()[-1])
-    blob = run_dir / "tree" / "dir with spaces" / "blob ☃.bin"
-    assert hashlib.sha256(blob.read_bytes()).hexdigest() == hashlib.sha256(body).hexdigest()
+    tree = run_dir / "tree"
+    # A macOS far host's tar writes a decomposable name decomposed (NFD), and its file
+    # system finds the file by either form, so names compare in NFC.
+    found = sorted(unicodedata.normalize("NFC", path.relative_to(tree).as_posix())
+                   for path in tree.rglob("*") if path.is_file())
+    assert found == sorted(unicodedata.normalize("NFC", name) for name in TREE_NAMES)
+    for name, body in bodies.items():
+        assert hashlib.sha256((tree / name).read_bytes()).digest() == hashlib.sha256(body).digest()
     assert not (run_dir / "tree.tar").exists()
     assert "#< CLIXML" not in said(done)
     invoke("remove", work_dir=str(work), run_dir=str(run_dir))
+
+
+GIT_TAR = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git/usr/bin/tar.exe"
+
+
+@pytest.mark.skipif(POSIX, reason="the far PowerShell's tar is Windows only")
+@pytest.mark.parametrize("first", ["git-tar", "stand-in"])
+def test_prepare_extracts_with_windows_own_tar_whatever_path_finds_first(tmp_path, monkeypatch,
+                                                                         first):
+    if first == "git-tar":
+        if not GIT_TAR.exists():
+            pytest.skip("no Git tar on this host")
+        found_first = GIT_TAR.parent
+    else:
+        # A tar.exe that extracts nothing and exits non-zero.
+        found_first = tmp_path / "stand-in"
+        found_first.mkdir()
+        system_dir = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+        shutil.copy(system_dir / "whoami.exe", found_first / "tar.exe")
+    monkeypatch.setenv("PATH", f"{found_first};{os.environ['PATH']}")
+    work = tmp_path / "moxi-work"
+    data = io.BytesIO()
+    with tarfile.TarFile(fileobj=data, mode="w") as archive:
+        info = tarfile.TarInfo("shipped")
+        info.size = 7
+        archive.addfile(info, io.BytesIO(b"payload"))
+    done = invoke("prepare", tail=data.getvalue(), work_dir=str(work), job="tar",
+                  from_name="near", age_hours=24, tar_bytes=len(data.getvalue()))
+    assert done.returncode == 0, said(done)
+    run_dir = Path(done.stdout.decode().strip().splitlines()[-1])
+    assert (run_dir / "tree" / "shipped").read_bytes() == b"payload"
+    invoke("remove", work_dir=str(work), run_dir=str(run_dir))
+
+
+def tar_probe(tmp_path: Path) -> str:
+    """What this host's tar.exe does with a name outside its code page: its version, the
+    code pages, each trial archive's header bytes, and what extracting each one gives."""
+    system_dir = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+    tar = system_dir / "tar.exe"
+    lines = ["", "", f"tar probe, {tar}:"]
+    facts = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+         "& (Join-Path ([Environment]::SystemDirectory) 'tar.exe') --version; "
+         "'file version ' + (Get-Item (Join-Path ([Environment]::SystemDirectory) "
+         "'tar.exe')).VersionInfo.FileVersion; "
+         "'ANSI code page ' + [Text.Encoding]::Default.CodePage; "
+         "'OEM code page ' + [Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage; "
+         "'culture ' + (Get-Culture).Name + ', UI culture ' + (Get-UICulture).Name; "
+         "'OS ' + [Environment]::OSVersion.VersionString"],
+        capture_output=True, timeout=30)
+    lines += [facts.stdout.decode(errors="replace").rstrip(),
+              facts.stderr.decode(errors="replace").rstrip()]
+    trials = [("pax, name outside the code page", "blob \u2603.bin", tarfile.PAX_FORMAT),
+              ("pax, name inside cp1252", "blob \u00e9.bin", tarfile.PAX_FORMAT),
+              ("gnu, raw UTF-8 name", "blob \u2603.bin", tarfile.GNU_FORMAT)]
+    for index, (what, name, kind) in enumerate(trials):
+        data = io.BytesIO()
+        with tarfile.TarFile(fileobj=data, mode="w", format=kind) as archive:
+            info = tarfile.TarInfo(name)
+            info.size = 1
+            archive.addfile(info, io.BytesIO(b"x"))
+        archive_path = tmp_path / f"probe-{index}.tar"
+        archive_path.write_bytes(data.getvalue())
+        out_dir = tmp_path / f"probe-{index}"
+        out_dir.mkdir()
+        done = subprocess.run([str(tar), "-xf", str(archive_path), "-C", str(out_dir)],
+                              capture_output=True, timeout=30)
+        made = [ascii(path.name) for path in out_dir.iterdir()]
+        raw = data.getvalue()
+        lines += [f"- {what}: name {name.encode().hex()} (UTF-8), exit {done.returncode}, "
+                  f"made {made}",
+                  f"  stderr: {done.stderr.decode(errors='replace').strip()!r}",
+                  f"  first header name field: {raw[:100].rstrip(bytes(1)).hex()}",
+                  f"  first header type {raw[156:157]!r}, first data block: "
+                  f"{raw[512:1024].rstrip(bytes(1))!r}"]
+    return "\n".join(lines)
 
 
 def test_prepare_writes_the_marker_first_and_receives_a_tree(tmp_path):
@@ -285,7 +456,7 @@ def test_prepare_removes_its_run_dir_when_the_tree_stalls_or_ends_short(tmp_path
         child.stdin.close()
     started = time.monotonic()
     try:
-        child.wait(timeout=30)
+        wait_far(child, 30)
     finally:
         if not child.stdin.closed:
             child.stdin.close()
@@ -304,8 +475,7 @@ def test_prepare_never_takes_over_an_existing_run_dir(tmp_path):
                         age_hours=24, tar_bytes=0)
     script = script.replace(b"\nremote_prepare ",
                             b"\nremote_random() { printf 'deadbeef\\n'; }\nremote_prepare ", 1)
-    done = subprocess.run(far.command(SYSTEM), shell=True, input=far.packet(script),
-                          capture_output=True, timeout=30)
+    done = run_far(far.command(SYSTEM), shell=True, data=far.packet(script), timeout_s=30)
     assert done.returncode == 125
     assert (taken / "theirs").read_text() == "keep"
     assert not (taken / "moxi-work.marker").exists()
@@ -402,6 +572,28 @@ def test_lifeline_ends_the_whole_tree_and_removes_the_run_dir(tmp_path, end):
             run.child.kill()
 
 
+@pytest.mark.skipif(POSIX, reason="Windows refuses to rename a folder a process is in")
+def test_run_end_removes_the_run_dir_once_a_late_holder_lets_go(tmp_path):
+    work = tmp_path / "moxi-work"
+    run_dir = prepare(work, job="late")
+    ran = tmp_path / "ran"
+    # A process outside the run's job holds the run dir past the command's end.
+    holder = subprocess.Popen([sys.executable, "-c", "import time;time.sleep(120)"],
+                              cwd=run_dir / "tree")
+    try:
+        run = FarRun(tmp_path, work, run_dir,
+                     [sys.executable, "-c", "import sys;open(sys.argv[1],'w').write('ran\\n')",
+                      str(ran)])
+        wait_file(ran, run)
+        time.sleep(3)
+    finally:
+        holder.kill()
+        holder.wait()
+    run.wait()
+    assert run.exit_line() == 0, run.stderr()
+    assert not run_dir.exists()
+
+
 @pytest.mark.skipif(POSIX, reason="the far PowerShell's job is Windows only")
 def test_far_powershell_stopped_by_force_ends_every_process_of_the_job(tmp_path):
     run, run_dir, pids, identities = lifeline_run(tmp_path, breakaway=True, login="direct")
@@ -411,6 +603,52 @@ def test_far_powershell_stopped_by_force_ends_every_process_of_the_job(tmp_path)
     finally:
         kill_all(pids)
         run.child.kill()
+
+
+# Every cmdlet the far scripts call, the run's wrapper included, but those of the core
+# that PowerShell loads at start.
+FAR_CMDLETS = ["Add-Content", "Add-Type", "Get-Content", "Get-FileHash", "Get-Location",
+               "Invoke-Expression", "Join-Path", "New-Object", "Select-Object", "Set-Location",
+               "Start-Sleep"]
+CORE_CMDLETS = {"Get-Command", "Import-Module", "Out-Null"}
+
+
+def test_far_cmdlets_names_every_cmdlet_the_far_scripts_call():
+    text = (Path(far.__file__).parent / "far" / "work.ps1").read_text(encoding="utf-8")
+    called = set(re.findall(r"\b[A-Z][a-z]+-[A-Z][A-Za-z]+\b", text))
+    assert {name for name in called if not name.startswith("Remote-")} - CORE_CMDLETS == set(
+        FAR_CMDLETS)
+
+
+@pytest.mark.skipif(POSIX, reason="Windows PowerShell autoloads cmdlets from PSModulePath")
+def test_far_powershell_loads_no_module_from_psmodulepath(tmp_path, monkeypatch):
+    # A module first on PSModulePath claims each cmdlet. Autoloading one loads it, and it
+    # writes the cmdlet's name and ends the session.
+    trap_dir = tmp_path / "modules" / "MoxiTrap"
+    trap_dir.mkdir(parents=True)
+    sprung = trap_dir / "sprung"
+    (trap_dir / "MoxiTrap.psm1").write_text("".join(
+        f"function {name} {{ [IO.File]::AppendAllText("
+        f"[IO.Path]::Combine($PSScriptRoot, 'sprung'), '{name} '); exit 97 }}\n"
+        for name in FAR_CMDLETS), encoding="utf-8")
+    exported = ", ".join(f"'{name}'" for name in FAR_CMDLETS)
+    (trap_dir / "MoxiTrap.psd1").write_text(
+        "@{ RootModule = 'MoxiTrap.psm1'; ModuleVersion = '1.0'; "
+        "GUID = '0d6f3c2a-5b4e-4f1d-9a8c-7e6b5d4c3b2a'; "
+        f"FunctionsToExport = @({exported}) }}\n", encoding="utf-8")
+    monkeypatch.setenv("PSModulePath",
+                       f"{trap_dir.parent};{os.environ.get('PSModulePath', '')}")
+    work = tmp_path / "moxi-work"; work.mkdir()
+    sweep(work)
+    run_dir = prepare(work)
+    run = FarRun(tmp_path, work, run_dir, [sys.executable, "-c", "raise SystemExit(23)"])
+    run.wait()
+    assert run.exit_line() == 23, run.stderr()
+    line_dir = prepare(work)
+    line = FarRun(tmp_path, work, line_dir, mode="line", line="exit 24")
+    line.wait()
+    assert line.exit_line() == 24, line.stderr()
+    assert not sprung.exists(), sprung.read_text()
 
 
 # The end of a run ends what holds its run directory.
@@ -752,7 +990,7 @@ def test_two_sweeps_at_once_write_no_wrong_line(tmp_path):
         child.stdin.write(far.packet(script))
         child.stdin.close()
     for child in sweeps:
-        child.wait(timeout=60)
+        wait_far(child, 60)
         child.stdout.close(); child.stderr.close()
     rows = seen_lines(work)
     assert set(rows) <= {f"unread-{index}" for index in range(4)}
@@ -827,3 +1065,32 @@ def test_remove_ends_no_process_whose_pid_was_reused(tmp_path):
     finally:
         stranger.kill()
         stranger.wait()
+
+
+# The harness's own bounds.
+
+SLEEPER = [sys.executable, "-c", "import time; time.sleep(120)"]
+
+
+def test_a_far_wait_past_its_bound_fails_with_stacks_and_processes():
+    child = subprocess.Popen(SLEEPER)
+    try:
+        with pytest.raises(pytest.fail.Exception) as failed:
+            wait_far(child, 0.5)
+        assert child.wait(timeout=30) is not None
+    finally:
+        child.kill()
+        child.wait()
+    text = str(failed.value)
+    assert " in wait_far" in text
+    assert f"pid {child.pid} parent {os.getpid()} " in text and "time.sleep(120)" in text
+
+
+def test_a_far_run_past_its_bound_fails_with_what_it_said():
+    code = "import sys,time; print('far side here', flush=True); time.sleep(120)"
+    with pytest.raises(pytest.fail.Exception) as failed:
+        run_far([sys.executable, "-c", code], shell=False, data=b"", timeout_s=2)
+    text = str(failed.value)
+    assert " in run_far" in text and "time.sleep(120)" in text
+    assert "Its stdout:\nfar side here" in text.replace("\r\n", "\n")
+    assert psutil.Process().children(recursive=True) == []

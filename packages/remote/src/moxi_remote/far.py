@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import base64
 import re
+import secrets
+from collections.abc import Iterable
 from importlib.resources import files
 from typing import Any
 
@@ -109,6 +111,8 @@ def _names(action: str, values: dict[str, Any]) -> tuple[str, ...]:
     if action == "run":
         names += tuple(f"env_{index}" for index in range(int(values["env_count"])))
         names += tuple(f"arg_{index}" for index in range(int(values["arg_count"])))
+    if action == "prepare" and "names" in values:
+        names += ("names",)
     return names
 
 
@@ -163,10 +167,44 @@ def script(os_name: str, action: str, **values: Any) -> bytes:
     return (_used(os_name, call) + "\n" + call).encode("utf-8")
 
 
+def tree_names(os_name: str, arcnames: Iterable[str]) -> tuple[dict[str, str], str]:
+    """Each tree name as the far tar receives it, and the far renames that restore it.
+
+    A Windows host's own tar skips or garbles a name outside its ANSI code page. For
+    Windows, each path part that is not ASCII travels under an ASCII stand-in, and
+    prepare's `names` value carries the renames that give the parts their real names
+    after the tar is out: stand-in path and real part, parents first, all joined by NUL.
+    Other systems receive every name as it is, and no renames.
+    """
+    arcnames = list(arcnames)
+    if os_name != "windows":
+        return {name: name for name in arcnames}, ""
+    token = secrets.token_hex(4)
+    while any(token in name for name in arcnames):
+        token = secrets.token_hex(4)
+    stand_ins: dict[tuple[str, ...], str] = {}
+    renames: list[str] = []
+    sent: dict[str, str] = {}
+    for name in arcnames:
+        parts = name.split("/")
+        out: list[str] = []
+        for index, part in enumerate(parts):
+            if part.isascii():
+                out.append(part)
+                continue
+            key = tuple(parts[:index + 1])
+            if key not in stand_ins:
+                stand_ins[key] = f"moxi-name-{token}-{len(stand_ins)}"
+                renames += ["/".join([*out, stand_ins[key]]), part]
+            out.append(stand_ins[key])
+        sent[name] = "/".join(out)
+    return sent, "\0".join(renames)
+
+
 def packet(script_bytes: bytes, tail: bytes = b"") -> bytes:
     """A bootstrap packet: byte count, script bytes, then action input."""
     return str(len(script_bytes)).encode("ascii") + b"\n" + script_bytes + tail
 
 
 __all__ = ["EXIT_MARK", "POSIX_BOOTSTRAP", "POWERSHELL_BOOTSTRAP", "SILENCE_S", "command",
-           "packet", "script"]
+           "packet", "script", "tree_names"]
