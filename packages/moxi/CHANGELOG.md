@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- New `moxi.units.is_listener(sock)`: whether a socket the supervisor passed (systemd,
+  launchd) is listening. On macOS, which refuses `SO_ACCEPTCONN`, it reads the TCP state
+  from `TCP_CONNECTION_INFO`; elsewhere `SO_ACCEPTCONN`. A read the system refuses, or an
+  answer too short to hold the state, raises `OSError`.
 - New `moxi install <module> --units-only [--replace]`: writes an installed module's
   units alone, in a settle child under the core lock, skipping the catalogue gate and the
   index, with no home move, `SETUP`, `setup.json` write, skills, questions or listeners.
