@@ -47,7 +47,6 @@ LOCKED = "Locked for this run of the shell."
 TOKENS = Path(__file__).resolve().parents[1] / "web" / "tokens.json"
 # A clock time as the Save line words it, by the clock on the shell's root.
 CLOCKS = {"12-hour": r"\d{1,2}:\d{2} [AP]M", "24-hour": r"\d{2}:\d{2}"}
-PHONE_AT = datetime.now(UTC).replace(hour=13, minute=12, second=30, microsecond=0).timestamp()
 
 
 def _kept_in(*parts):
@@ -992,19 +991,27 @@ _SIGN_OUT = """async () => {
 }"""
 
 
-def _phone_shell(tmp_path_factory, fixture_site):
+def _phone_at() -> float:
+    """13:12:30 UTC today, read when the test starts: the moment its phone was paired,
+    signed in and read a page."""
+    return datetime.now(UTC).replace(hour=13, minute=12, second=30, microsecond=0).timestamp()
+
+
+def _phone_shell(tmp_path_factory, fixture_site, at=None):
     """A gateway-mode shell with its gateway on at the bridge's address, and one phone
-    paired with no passkey that signed in and read a page, as the audit log says."""
+    paired with no passkey that signed in and read a page at `at` (by default
+    `_phone_at()`), as the audit log says."""
     from moxi_ui.gateway.audit import Audit
     from moxi_ui.gateway.devices import Devices
     from moxi_ui.testing.phone import gateway_shell
 
+    at = _phone_at() if at is None else at
     shell = gateway_shell(tmp_path_factory.mktemp("gw"), [fixture_site])
     state = shell.state_dir("ui")
-    device = Devices.of(state, clock=lambda: PHONE_AT).add(
+    device = Devices.of(state, clock=lambda: at).add(
         name="Test phone", credential=None, public_key=None, sign_count=0,
         host="gw.moxi.test", provider="cloudflare", change="r1.1")
-    writer = Audit(state, clock=lambda: PHONE_AT)
+    writer = Audit(state, clock=lambda: at)
     writer("signin", {"device": device.id, "session": "a" * 12})
     writer.request({"id": "r1", "method": "GET", "path": "/m/fixture/api/read", "status": 200,
                     "device": device.id}, signed_in=True)
@@ -1014,7 +1021,8 @@ def _phone_shell(tmp_path_factory, fixture_site):
 
 def test_the_phone_group_shows_the_gateway_each_phone_its_activity_and_revokes_one(
         ui_contexts, ui_times, tmp_path_factory, fixture_site):
-    shell, device = _phone_shell(tmp_path_factory, fixture_site)
+    at = _phone_at()
+    shell, device = _phone_shell(tmp_path_factory, fixture_site, at)
     try:
         status, state = shell.session().get("/m/ui/api/gateway/state")
         assert status == 200 and state["installed"] and state["switch"] and state["on"], state
@@ -1059,10 +1067,12 @@ def test_the_phone_group_shows_the_gateway_each_phone_its_activity_and_revokes_o
         expect(activity).to_contain_text("Activity")
         activity.get_by_role("button", name="Show").click()
         log = view.locator("[data-part=log]")
-        day = datetime.fromtimestamp(PHONE_AT, ZoneInfo(ui_times.zone)).date().isoformat()
+        day = datetime.fromtimestamp(at, ZoneInfo(ui_times.zone)).date().isoformat()
         moment = f"{day} {clock.replace(':42', ':42:30')}"
         expect(log.locator("[data-line=signins]")).to_have_text(f"Test phone signed in {moment}.")
-        expect(log.locator("[data-line=row]").first).to_have_text(
+        # The phone's read, picked by its path: rows the shell logs live during the test
+        # may sort ahead of it.
+        expect(log.locator("[data-line=row]").filter(has_text="path=/m/fixture/api/read")).to_have_text(
             re.compile(rf"^{re.escape(moment)} request .*path=/m/fixture/api/read"))
         expect(log.locator("[data-line=row]").filter(has_text="signin")).to_have_count(1)
         ui_times.check(view)

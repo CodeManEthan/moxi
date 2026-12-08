@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- For module authors: when one of `moxi_ui.testing`'s own calls to Playwright runs past its
+  bound, the fixture now waits (up to `WAIT_S`) for the browser's processes it killed to
+  end before the call fails. On Windows a killed process ends a moment after the kill, so
+  a test that read the browser's processes as soon as the call failed could find them
+  still running.
 - A page server's idle time now counts from when uvicorn has started serving, not from
   before it imports uvicorn. A start that took longer than the page's `idle_s`, as one
   that compiles uvicorn on a loaded machine can with a short test `--idle-s`, stopped

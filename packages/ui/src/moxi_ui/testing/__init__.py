@@ -484,8 +484,10 @@ class _Driver:
         return returned
 
     def end(self, what: str) -> None:
-        """Kill the processes and every process under them; `what` is the call that ran
-        past `CALL_S`."""
+        """Kill the processes and every process under them, and wait up to `WAIT_S` for
+        them to end, so that on return they have ended on every system (Windows ends a
+        killed process a moment after the kill); `what` is the call that ran past
+        `CALL_S`."""
         import psutil
 
         self.ended = what
@@ -500,6 +502,7 @@ class _Driver:
                 process.kill()
             except psutil.Error:
                 pass
+        psutil.wait_procs(doomed, timeout=WAIT_S)
 
 
 @pytest.fixture(scope="session")

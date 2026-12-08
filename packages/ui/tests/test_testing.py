@@ -153,7 +153,9 @@ def test_a_shell_call_whose_proof_never_comes_fails_at_its_timeout(ui_shell, mon
     monkeypatch.setattr(api, "call", never)
     with pytest.raises(api.NotOurServer):
         ui_shell.call("GET", "/m/ui/api/servers", timeout=0.2)
-    assert len(tries) >= 2 and all(left <= 0.2 for left in tries)
+    # Windows' clock may not move between the shell's two reads of it, so the first
+    # time left can be the bound plus a float's rounding.
+    assert len(tries) >= 2 and all(left <= 0.2 + 1e-9 for left in tries)
 
 
 def test_the_shells_reads_reuse_one_sign_in_so_a_browsers_session_outlives_them(ui_shell):
@@ -764,6 +766,24 @@ def test_a_call_that_returns_past_its_bound_leaves_one_warning_naming_it(monkeyp
     assert [(found.category, str(found.message)) for found in log] == [
         (kit.BoundWarning, "the browser stopped answering: stopping Playwright took more "
                            "than 0.2 s, so its processes were ended and the call went on")]
+
+
+def test_ending_the_browser_returns_once_the_processes_it_killed_have_ended():
+    import psutil
+
+    from moxi_ui import testing as kit
+
+    # A venv's `python.exe` on Windows is a launcher with the interpreter as its child:
+    # the driver ends both.
+    popen = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        top = psutil.Process(popen.pid)
+        doomed = [*top.children(recursive=True), top]
+        kit._Driver([top]).end("closing a context")
+        assert [found for found in doomed if found.is_running()] == []
+    finally:
+        popen.kill()
+        popen.wait()
 
 
 def test_a_call_within_its_bound_leaves_no_warning(monkeypatch):
