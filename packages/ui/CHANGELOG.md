@@ -4,9 +4,9 @@
 
 - For module authors: when one of `moxi_ui.testing`'s own calls to Playwright runs past its
   bound, the fixture now waits (up to `WAIT_S`) for the browser's processes it killed to
-  end before the call fails. On Windows a killed process ends a moment after the kill, so
-  a test that read the browser's processes as soon as the call failed could find them
-  still running.
+  end before the call fails or goes on. On Windows a killed process ends a moment after
+  the kill, so a test that read the browser's processes as soon as the call failed could
+  find them still running.
 - The Settings page shows, beside a row it saved, the lines `moxi config set` gave about
   the module's units: a daemon's units applied, or a timer turned on whose unit is not
   written yet, with the `moxi install <module> --units-only` that writes it. A saved row

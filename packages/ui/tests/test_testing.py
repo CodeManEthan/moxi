@@ -780,10 +780,82 @@ def test_ending_the_browser_returns_once_the_processes_it_killed_have_ended():
         top = psutil.Process(popen.pid)
         doomed = [*top.children(recursive=True), top]
         kit._Driver([top]).end("closing a context")
-        assert [found for found in doomed if found.is_running()] == []
+        assert [found for found in doomed if not kit._exited(found)] == []
     finally:
         popen.kill()
         popen.wait()
+
+
+@pytest.mark.parametrize("outcome", ["fails", "returns"])
+def test_a_call_past_its_bound_ends_once_the_processes_it_killed_have_ended(monkeypatch,
+                                                                            outcome):
+    import time
+
+    import psutil
+
+    from moxi_ui import testing as kit
+
+    monkeypatch.setattr(kit, "CALL_S", 0.2)
+    # The child stands in for Playwright's driver: a call fails when its pipe closes.
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                             stdout=subprocess.PIPE)
+    try:
+        driver = kit._Driver([psutil.Process(child.pid)])
+        ended = []
+        end = driver.end
+
+        def lagging_end(what):
+            # Windows ends a killed process a moment after the kill.
+            end(what)
+            time.sleep(1.0)
+            ended.append(what)
+
+        driver.end = lagging_end
+
+        def run():
+            if outcome == "returns":
+                return time.sleep(0.6)
+            child.stdout.read()
+            raise ConnectionError("the driver's pipe closed")
+
+        with warnings.catch_warnings(record=True):
+            warnings.simplefilter("always")
+            if outcome == "fails":
+                with pytest.raises(RuntimeError, match="the browser stopped answering"):
+                    driver.call("closing a context", run)
+            else:
+                driver.call("closing a context", run)
+        assert ended == ["closing a context"]
+    finally:
+        child.kill()
+        child.wait()
+        child.stdout.close()
+
+
+def test_ending_the_browser_leaves_the_exit_status_of_a_child_to_the_code_that_started_it(
+        caplog):
+    import asyncio
+    import logging
+    import signal
+
+    import psutil
+
+    from moxi_ui import testing as kit
+
+    # Playwright's driver is a child of the test process, started through asyncio, whose
+    # child watcher reads its exit status.
+    async def started_and_ended():
+        child = await asyncio.create_subprocess_exec(
+            sys.executable, "-c", "import time; time.sleep(60)")
+        kit._Driver([psutil.Process(child.pid)]).end("stopping Playwright")
+        return await asyncio.wait_for(child.wait(), WAIT_S)
+
+    with caplog.at_level(logging.WARNING, logger="asyncio"):
+        returncode = asyncio.run(started_and_ended())
+    assert [record.getMessage() for record in caplog.records
+            if record.name == "asyncio"] == []
+    if sys.platform != "win32":
+        assert returncode == -signal.SIGKILL
 
 
 def test_a_call_within_its_bound_leaves_no_warning(monkeypatch):
