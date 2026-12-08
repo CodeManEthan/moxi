@@ -1178,12 +1178,13 @@ class Outer(ScopeWatch):
                 or (latest is not None and latest.oom_kills > 0)):
             return None
         self.system.systemctl("reset-failed", self.unit)
-        end = self.which_cap(oom_result=shown.get("Result") == "oom-kill")
+        end = self.which_cap(oom_result=shown.get("Result") == "oom-kill", forced=forced)
         return self._said_end(end, self.peak(shown.get("MemoryPeak")))
 
-    def which_cap(self, *, oom_result: bool) -> End:
+    def which_cap(self, *, oom_result: bool, forced: bool = False) -> End:
         """Which cap ended this run's memory kill (module doc, Which cap ended a memory
-        kill); `oom_result` is whether the unit's `Result` is `oom-kill`."""
+        kill); `oom_result` is whether the unit's `Result` is `oom-kill`, `forced` whether
+        the outer ended the scope on the kill a sample saw (below systemd 253)."""
         kernel_read, record = self._kernel_record()
         if record is not None:
             if record.oom_memcg is None:
@@ -1197,13 +1198,20 @@ class Outer(ScopeWatch):
         if any(one.own_ooms > 0 and one.own_oom_kills > 0 for one in self.watch.samples):
             return End("own")
         latest = self.watch.latest
+        own = f"its own MemoryMax {gib(self.found.max_bytes)}"
         own_ruled_out = self.read_after_end and latest is not None and latest.own_ooms == 0
-        could = [] if own_ruled_out else [f"its own MemoryMax {gib(self.found.max_bytes)}"]
+        could = [] if own_ruled_out else [own]
         for group, top in self._capped_groups():
-            could.append(f"{_last(group)} memory.max {gib(top)}")
+            shown = "figure unknown" if top is None else gib(top)
+            could.append(f"{_last(group)} memory.max {shown}")
         could.append("the machine running out")
-        if not (user_read and not by_oomd):
+        oomd_ruled_out = user_read and not by_oomd
+        if not oomd_ruled_out:
             could.append("systemd-oomd")
+        if len(could) == 1:
+            # Only the kernel's record names the machine, so the caps the reads ruled out
+            # stay listed rather than leave the machine alone.
+            could = [own, *could, "systemd-oomd"]
         reasons = []
         if not self.scope_path:
             reasons.append("the scope's cgroup was never found, so no record could be tied "
@@ -1216,7 +1224,11 @@ class Outer(ScopeWatch):
             reasons.append(f"the kernel's log holds no record naming {self.unit}")
         if not user_read:
             reasons.append("the user journal could not be read")
-        if not self.read_after_end:
+        if forced and not self.read_after_end and latest is not None:
+            reasons.append(f"the scope's own count was last read in the sample that saw the "
+                           f"kill (oom {latest.own_ooms}, oom_kill {latest.own_oom_kills}), "
+                           f"before Moxi ended the scope; no read came after its work ended")
+        elif not self.read_after_end:
             reasons.append("the scope's files were gone before a read caught its own count")
         return End("unread", could=tuple(could), reasons=tuple(reasons))
 
@@ -1249,14 +1261,16 @@ class Outer(ScopeWatch):
             return False, False
         return True, any("systemd-oomd killed" in line for line in said.splitlines())
 
-    def _capped_groups(self) -> list[tuple[str, int]]:
-        """Each cgroup above the scope, nearest first, whose `memory.max` is a figure."""
-        groups = []
+    def _capped_groups(self) -> list[tuple[str, int | None]]:
+        """Each cgroup above the scope, nearest first, whose `memory.max` is a figure, or
+        None where its directory is gone, so its figure can't be read."""
+        groups: list[tuple[str, int | None]] = []
         parts = self.scope_path.strip("/").split("/")[:-1]
         while parts:
             group = "/" + "/".join(parts)
-            top = _number(self.system.cgroup_dir(group) / "memory.max")
-            if top is not None:
+            where = self.system.cgroup_dir(group)
+            top = _number(where / "memory.max")
+            if top is not None or not where.is_dir():
                 groups.append((group, top))
             parts.pop()
         return groups

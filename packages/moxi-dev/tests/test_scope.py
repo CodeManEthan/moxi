@@ -7,6 +7,7 @@ user manager. The live tests in test_scope_live.py make real ones.
 from __future__ import annotations
 
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -946,6 +947,47 @@ def test_an_unread_cap_with_every_log_read_rules_out_what_they_show(tmp_path):
     assert rig.said[0].endswith(
         "It could have been moxi-tests.slice memory.max 21.0G, the machine running out. It "
         f"could not be read because the kernel's log holds no record naming {CHECK_UNIT}.")
+
+
+def test_an_unread_cap_keeps_a_group_whose_slice_is_gone(tmp_path):
+    rig = killed_rig(tmp_path, "oom-kill", 9500 * MIB, own=(0, 0))
+    real = rig.calls.__call__
+
+    def calls(argv):
+        if "--property=ActiveState,Result,MemoryPeak,MemoryMax" in argv:
+            shutil.rmtree(tmp_path / TESTS_SLICE.lstrip("/"))
+        return real(argv)
+
+    rig.outer.system.output = calls
+    rig.run()
+    assert rig.outer.read_after_end
+    assert "It could have been moxi-tests.slice memory.max figure unknown, the machine " \
+           "running out. It could not be read" in rig.said[0]
+
+
+def test_an_unread_cap_never_names_the_machine_alone(tmp_path):
+    rig = killed_rig(tmp_path, "oom-kill", 9500 * MIB, own=(0, 0), slice_max=None)
+    rig.run()
+    assert rig.outer.read_after_end
+    assert "It could have been its own MemoryMax 9.3G, the machine running out, " \
+           "systemd-oomd. It could not be read because the kernel's log is not readable" \
+        in rig.said[0]
+
+
+def test_an_unread_cap_below_253_says_its_own_count_was_read_when_the_kill_was_seen(
+        tmp_path):
+    rig = killed_rig(tmp_path, "oom-kill", 9500 * MIB, oom_kill=1, own=(0, 0),
+                     host=Host(client=258, manager=252, line_figures=True))
+    rig.run()
+    assert ["systemctl", "--user", "kill", "--signal=SIGKILL", CHECK_UNIT] in rig.calls.calls
+    assert not rig.outer.read_after_end
+    assert rig.said[-1].endswith(
+        "It could have been its own MemoryMax 9.3G, moxi-tests.slice memory.max 21.0G, the "
+        "machine running out. It could not be read because the kernel's log is not readable "
+        "by this user (journalctl -k -b -n 1 gives no line; the groups adm, systemd-journal "
+        "or wheel can read it); the scope's own count was last read in the sample that saw "
+        "the kill (oom 0, oom_kill 0), before Moxi ended the scope; no read came after its "
+        "work ended.")
 
 
 def test_a_scope_never_found_says_so(tmp_path):
