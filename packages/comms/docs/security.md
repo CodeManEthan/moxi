@@ -45,9 +45,18 @@ keep an honest agent on its own lane and make a forged claim take deliberate wor
   isn't holding it (with systemd, comms' socket unit holds it from your login to your
   last logout, unless lingering is on; a daemon you run by hand holds it only while it
   runs), and a session sends its token there. A daemon that starts and finds another
-  account's listener on its port revokes every token. On a machine other people log in
-  to, enable lingering (`loginctl enable-linger $USER`) so the port stays held, or turn
-  the tools off.
+  account's listener on its port revokes every token. Who holds the port while the
+  daemon is down depends on the system:
+  - Linux: systemd's socket unit holds it. On a machine other people log in to, enable
+    lingering (`loginctl enable-linger $USER`) so it stays held past your last logout,
+    or turn the tools off.
+  - macOS: launchd holds it from your login, through the listener in comms' job.
+  - Windows: nothing holds it. Task Scheduler passes no socket, so the port is free
+    whenever the daemon is down, and `moxi doctor`'s `mcp endpoint` row says so. On a
+    machine others log on to, set `[mcp] enabled = false` or keep the daemon running.
+  Where the daemon can't bind the port, Linux names the other listener's uid from the
+  kernel's table; macOS and Windows name its pid where the system shows it, and its user
+  as not known.
 - The OpenCode adapter's server (experimental) listens on a loopback port of its own
   while an OpenCode identity runs. Another account can connect to it, but every request
   needs that launch's password.
