@@ -15,7 +15,8 @@ link.
 **The pull folder.** Pulls run in `<sessions state dir>/cloud-pull` (`pull_dir()`). A
 transcript whose head names that folder as its `cwd` is a pull's copy, never a session:
 `is_pull_copy(path)` says so, comparing resolved, case-folded paths, and every reader of a
-Claude Code folder skips one.
+Claude Code folder skips one. Claude Code writes a pull's copy into a project folder named
+from the pull folder's path, so only a folder `may_hold_pull_copies(name)` can hold one.
 
 **The list.** `<sessions state dir>/cloud.json` (`list_path()`), changed only under its
 own lock through `moxi.files.update`, which is never held while a `claude` process runs.
@@ -67,6 +68,12 @@ LIST_NAME = "cloud.json"
 LIST_FORMAT = 1
 PULL_DIR_NAME = "cloud-pull"
 PULL_LOCK_NAME = "cloud-pull.lock"
+#: The pull folder's name as Claude Code keeps it in the name of the project folder it
+#: writes a pull's copy into. Claude Code makes that name from the folder's path, each
+#: character but a letter or a digit turned to `-`, and shortens one longer than
+#: `_PROJECT_NAME_CHARS` characters.
+_PULL_PROJECT_PART = PULL_DIR_NAME.casefold()
+_PROJECT_NAME_CHARS = 200
 
 #: A session's states.
 NEW = "new"
@@ -208,6 +215,13 @@ def is_pull_copy(path: str | os.PathLike, env: Mapping[str, str] | None = None) 
     as its `cwd`, compared resolved and, where the system folds case, case-folded."""
     cwd = head_cwd(path)
     return cwd is not None and is_pull_cwd(cwd, env)
+
+
+def may_hold_pull_copies(project_name: str) -> bool:
+    """Whether a Claude Code project folder of this name can hold a pull's copy: its name
+    holds the pull folder's, without regard to case, or is long enough to be shortened."""
+    return (_PULL_PROJECT_PART in project_name.casefold()
+            or len(project_name) > _PROJECT_NAME_CHARS)
 
 
 def is_pull_cwd(cwd: str, env: Mapping[str, str] | None = None) -> bool:
@@ -414,7 +428,8 @@ __all__ = ["CloudRefused", "FAILED", "FAILING", "FORM_RE", "HARNESS", "INTERVAL_
            "NO_HISTORY", "OK", "REFUSED", "Refused", "SETTLED", "SOURCES", "STATES",
            "STORE_PROJECT", "UNPULLABLE", "after_pull", "by_store_id", "change",
            "cloud_add", "cloud_sessions", "entries", "entry_for", "forget", "head_cwd", "is_due",
-           "is_pull_copy", "is_pull_cwd", "is_settled", "link", "list_path", "new_entry",
+           "is_pull_copy", "is_pull_cwd", "is_settled", "link", "list_path",
+           "may_hold_pull_copies", "new_entry",
            "now_stamp", "parse", "pull_dir", "pull_lock_path", "read_list", "revive",
            "stamp_seconds", "state_dir", "store_dir", "store_id", "store_path",
            "store_root"]

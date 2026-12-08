@@ -16,6 +16,7 @@ import inspect
 import json
 import logging
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -158,9 +159,16 @@ def build_copy(cloud_lines: list, *, cwd: str, local_id: str, caller: str,
     return lines
 
 
+def project_name(cwd: str) -> str:
+    """The name of the project folder Claude Code writes a session run in `cwd` into: the
+    path with each character but a letter or a digit turned to `-`."""
+    return re.sub(r"[^A-Za-z0-9]", "-", cwd)
+
+
 FAKE_MAIN = r'''
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -254,7 +262,7 @@ def teleport(argv):
     written = []
     for _ in range(sc.get("copies", 1)):
         local_id = str(uuid.uuid4())
-        folder = config_dir() / "projects" / sc.get("project", "-made-up-pull-folder")
+        folder = config_dir() / "projects" / sc.get("project", project_name(os.getcwd()))
         folder.mkdir(parents=True, exist_ok=True)
         lines = build_copy(sc.get("cloud", []), cwd=os.getcwd(), local_id=local_id,
                            caller=sc.get("caller", ""), own=sc.get("own", True),
@@ -289,8 +297,9 @@ sys.exit(main())
 
 
 def fake_source() -> str:
-    """The fake's program: `ANSWER`, `build_copy` and its own main."""
-    return f"ANSWER = {ANSWER!r}\n\n" + inspect.getsource(build_copy) + FAKE_MAIN
+    """The fake's program: `ANSWER`, `build_copy`, `project_name` and its own main."""
+    return (f"ANSWER = {ANSWER!r}\n\n" + inspect.getsource(build_copy)
+            + inspect.getsource(project_name) + FAKE_MAIN)
 
 
 class Fake:
@@ -692,7 +701,7 @@ def test_a_killed_pulls_copy_is_merged_append_only_and_its_cut_line_skipped(fake
 
 def leftover_copy(fake: Fake, lines: list[dict]) -> Path:
     """A copy a killed pull left in the record's projects root."""
-    left_dir = fake.projects / "-left-by-a-killed-pull"
+    left_dir = fake.projects / project_name(str(cloud.pull_dir()))
     left_dir.mkdir(parents=True)
     path = left_dir / "1f0e0000-0000-4000-8000-00000000dead.jsonl"
     path.write_text("\n".join(build_copy(lines, cwd=str(cloud.pull_dir()),
@@ -727,6 +736,27 @@ def test_a_leftover_copy_is_warned_of_and_the_pull_goes_on(fake, logged):
     pulled = pull(add=False)
     assert pulled.leftover is None and cloud.read_list()["leftover"] is None
     assert not left.exists()
+
+
+def test_only_project_dirs_that_may_hold_a_copy_are_read(fake, monkeypatch):
+    """A folder named from another path is never opened; one named from the pull folder,
+    or long enough for Claude Code to have shortened it, is."""
+    other = fake.projects / project_name("/home/you/work")
+    shortened = fake.projects / ("-made-up" * 26)
+    for project_dir in (other, shortened):
+        project_dir.mkdir(parents=True)
+        transcript = project_dir / f"{CALLER}.jsonl"
+        transcript.write_text(json.dumps({"cwd": "/home/you/work"}) + "\n", encoding="utf-8")
+    read: list[str] = []
+    head_cwd = cloud.head_cwd
+    monkeypatch.setattr(cloud, "head_cwd",
+                        lambda path: read.append(Path(path).parent.name) or head_cwd(path))
+    pulled = pull()
+    assert pulled.answer == cloud.OK
+    assert uuids(stored_lines()) == uuids(cloud_session())
+    assert other.name not in read
+    assert shortened.name in read
+    assert any(cloud.PULL_DIR_NAME in name for name in read)
 
 
 # --- the list's side and the timer ------------------------------------------------------

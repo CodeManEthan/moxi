@@ -23,7 +23,8 @@ with `moxi.paths.which` over that environment.
 **The steps** (`pull`), under the pull lock (`cloud.pull_lock_path()`), which one pull
 holds at a time: `claude purge <pull folder> -y`, run like the pull and judged by what it
 leaves; the pull; the copy, the one transcript under the projects root of the pull's
-environment whose head names the pull folder and that was written since the pull began;
+environment, in a project folder that may hold one (`cloud.may_hold_pull_copies`), whose
+head names the pull folder and that was written since the pull began;
 the merge into the store (`cloudmerge`); `claude purge` again, and a check that the copy
 is gone. The list's entry is written once, under the list lock, after the merge; no list
 lock is held while `claude` runs.
@@ -155,11 +156,13 @@ def projects_root(env: Mapping[str, str]) -> Path:
 
 
 def copies(env: Mapping[str, str], *, since: float = 0.0) -> list[Path]:
-    """Every pull's copy under the projects root of `env` modified at or after `since`."""
+    """Every pull's copy under the projects root of `env` modified at or after `since`.
+    Only the project folders that may hold one (`cloud.may_hold_pull_copies`) are read."""
     root = projects_root(env)
     found: list[Path] = []
     try:
-        project_dirs = [p for p in root.iterdir() if p.is_dir()]
+        project_dirs = [p for p in root.iterdir()
+                        if cloud.may_hold_pull_copies(p.name) and p.is_dir()]
     except OSError:
         return found
     for project_dir in project_dirs:

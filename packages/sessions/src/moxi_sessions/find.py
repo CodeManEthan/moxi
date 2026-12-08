@@ -581,21 +581,6 @@ def _claude_agents(walk: _Walk, agents_dir: Path, session_id: str,
                       workflow_id=workflow_id)
 
 
-#: The pull folder's name as Claude Code keeps it in the name of the project folder it
-#: writes a pull's copy into. Claude Code makes that name from the folder's path, each
-#: character but a letter or a digit turned to `-`, and shortens one longer than
-#: `_PROJECT_NAME_CHARS` characters.
-_PULL_PROJECT_PART = cloud.PULL_DIR_NAME.casefold()
-_PROJECT_NAME_CHARS = 200
-
-
-def _may_hold_pull_copies(project_name: str) -> bool:
-    """Whether a Claude Code project folder of this name can hold a pull's copy: its name
-    holds the pull folder's, without regard to case, or is long enough to be shortened."""
-    return (_PULL_PROJECT_PART in project_name.casefold()
-            or len(project_name) > _PROJECT_NAME_CHARS)
-
-
 def _claude_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
     """Every main transcript and subagent file under a projects root, but a pull's copy of
     a cloud session and its subagents' files (`_Walk.pulled`): no session at all."""
@@ -603,7 +588,7 @@ def _claude_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
     for project in walk.entries(root):
         if not _is_dir(project):
             continue
-        may_hold = _may_hold_pull_copies(project.name)
+        may_hold = cloud.may_hold_pull_copies(project.name)
         found: list[Listed] = []
         copies: set[str] = set()
         for entry in walk.entries(Path(project.path), listed=True):
