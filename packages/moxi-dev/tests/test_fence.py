@@ -581,7 +581,7 @@ def test_on_windows_the_fence_moves_the_user_s_dirs_and_keeps_the_system_s(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a POSIX symlink stands for macOS's /tmp")
-def test_on_macos_every_directory_the_fence_gives_is_its_real_path(monkeypatch, tmp_path):
+def test_on_macos_every_dir_the_fence_gives_is_its_real_path(monkeypatch, tmp_path):
     # macOS's /tmp is a link to /private/tmp; a link in tmp_path stands for it.
     monkeypatch.setattr(testing, "MACOS", True)
     real = tmp_path / "private" / "tmp"
