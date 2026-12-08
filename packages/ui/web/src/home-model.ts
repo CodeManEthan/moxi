@@ -1,6 +1,7 @@
 // Home's row frame, worked out with no DOM so the tests can read it: what a row
 // component's report says, which rows show and in what order, and how a shown row
-// behaves under a click, and where the column stands beside a piece's side panel.
+// behaves under a click, what facts components report and what Home hands the rows that
+// take them, and where the column stands beside a piece's side panel.
 
 /** One part of a row's fact. */
 export interface RowPart {
@@ -241,4 +242,104 @@ export function readSide(detail: unknown): number {
  */
 export function sideMargin(width: number): string {
   return width > 0 ? `calc(50% - ${HALF_COLUMN_PX + width / 2}px)` : "";
+}
+
+/** A thing's state in a fact, drawn with `<moxi-ui-mark>`. */
+export type FactMark = "working" | "idle";
+
+/** What a facts component says of one thing, by its key. */
+export interface Fact {
+  /** A name to show for the thing. */
+  name?: string;
+  mark?: FactMark;
+  /** The state's word. */
+  words?: string;
+}
+
+/** One fact as a facts component reported it. */
+export interface KeyedFact extends Fact {
+  key: string;
+}
+
+/** What Home hands a row component for one key: the facts, and for a harness the figures
+ * every report gave that name it. */
+export interface HandedFact extends Fact {
+  figures?: RowFigure[];
+}
+
+/** The kinds of key Home joins facts by. */
+export type About = "session" | "harness";
+
+/**
+ * Reads the `detail` of a `moxi-home-facts` event: `{facts: [{key, name?, mark?, words?}]}`.
+ * Null for `null` and for anything without a `facts` list, which both mean nothing to
+ * report. A fact without a key, or with a key a fact before it took, is left out; so is a
+ * field of the wrong type, a `mark` other than `working` or `idle`, and a fact left with
+ * no field.
+ */
+export function readFacts(detail: unknown): KeyedFact[] | null {
+  if (typeof detail !== "object" || detail === null) return null;
+  const list = (detail as Record<string, unknown>).facts;
+  if (!Array.isArray(list)) return null;
+  const facts: KeyedFact[] = [];
+  const keys = new Set<string>();
+  for (const raw of list) {
+    if (typeof raw !== "object" || raw === null) continue;
+    const { key, name, mark, words } = raw as Record<string, unknown>;
+    if (typeof key !== "string" || key === "" || keys.has(key)) continue;
+    const fact: KeyedFact = { key };
+    if (oneLine(name)) fact.name = name;
+    if (mark === "working" || mark === "idle") fact.mark = mark;
+    if (text(words) !== null) fact.words = words as string;
+    if (Object.keys(fact).length === 1) continue;
+    keys.add(key);
+    facts.push(fact);
+  }
+  return facts;
+}
+
+/** A facts component's last report, with what it is about and its `order`. */
+export interface FactsSource {
+  about: About;
+  order: number;
+  facts: KeyedFact[] | null;
+}
+
+/**
+ * The facts Home hands every row component whose `about` is `about`, by key. Of two
+ * sources that give one field of one key, the one with the lower `order` wins, and of
+ * two with the same `order` the one that comes first. For `harness`, a key also gets
+ * `figures`: every figure of `reports` that names that harness, in the reports' order.
+ * The object has no prototype: a key with no fact reads as undefined, whatever it is.
+ */
+export function handedFacts(sources: readonly FactsSource[], about: About,
+                            reports: readonly (RowReport | null)[]): Record<string, HandedFact> {
+  const joined = new Map<string, HandedFact>();
+  const at = (key: string): HandedFact => {
+    let fact = joined.get(key);
+    if (fact === undefined) joined.set(key, (fact = {}));
+    return fact;
+  };
+  const ranked = sources.map((source, place) => ({ source, place }))
+    .filter((item) => item.source.about === about)
+    .sort((a, b) => a.source.order - b.source.order || a.place - b.place);
+  for (const { source } of ranked) {
+    for (const { key, ...fields } of source.facts ?? []) {
+      const fact = at(key);
+      if (fields.name !== undefined && fact.name === undefined) fact.name = fields.name;
+      if (fields.mark !== undefined && fact.mark === undefined) fact.mark = fields.mark;
+      if (fields.words !== undefined && fact.words === undefined) fact.words = fields.words;
+    }
+  }
+  if (about === "harness") {
+    for (const report of reports) {
+      for (const figure of report?.figures ?? []) {
+        if (figure.harness === null) continue;
+        const fact = at(figure.harness);
+        (fact.figures ??= []).push(figure);
+      }
+    }
+  }
+  // No prototype, so a key such as `constructor` finds only a fact.
+  return Object.assign(Object.create(null) as Record<string, HandedFact>, Object.fromEntries(joined));
 }

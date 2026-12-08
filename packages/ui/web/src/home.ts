@@ -21,21 +21,34 @@
 // shows its component's host under it. A row held open `bare` has no line: its host takes
 // the row's full width and the component draws its own heading. A component whose script
 // does not load shows nothing here.
+//
+// A facts component (`home_as: "facts"`) draws nothing: it reports facts about things
+// another module's row draws, by key, with a `moxi-home-facts` event. Home places each
+// once, in a host that stays hidden, merges their reports by key, and sets the result as
+// the `facts` property of every row component whose `about` is the same kind, again
+// whenever a report changes it. For harnesses it adds the figures of every row report
+// that names the harness. A row component never reads another module: what it shows of
+// one comes only as this data.
 
 import { css, html, LitElement, nothing, unsafeCSS } from "lit";
 import type { PropertyValues } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { components, gateway, installed, navigate, place, subscribe } from "/m/ui/client.js";
 
-import { anyNeeds, inOrder, readReport, readSide, rowMode, rowOpen, shownRows, SIDE_FROM_PX, sideMargin } from "./home-model.ts";
-import type { RowReport } from "./home-model.ts";
+import { anyNeeds, handedFacts, inOrder, readFacts, readReport, readSide, rowMode, rowOpen, shownRows, SIDE_FROM_PX,
+         sideMargin } from "./home-model.ts";
+import type { About, HandedFact, KeyedFact, RowReport } from "./home-model.ts";
 import { placeOnceMore, scriptFailure } from "./place-model.ts";
-import { homeRows, mainPiece } from "./views.ts";
+import { homeFacts, homeRows, mainPiece } from "./views.ts";
 import type { HomeSeat, ModuleView } from "./views.ts";
 
 const TAG = "moxi-ui-home";
 /** The event a row component reports its line with. */
 const REPORT = "moxi-home-row";
+/** The event a facts component reports its facts with. */
+const FACTS = "moxi-home-facts";
+/** The kinds of key facts are joined by. */
+const ABOUTS: readonly About[] = ["session", "harness"];
 /** The event the main piece says its side panel's width with. */
 const SIDE = "moxi-home-side";
 /** Holds the column's left margin while a side panel is shown. */
@@ -52,6 +65,19 @@ interface Row extends HomeSeat {
   /** Opened by a click. */
   clicked: boolean;
 }
+
+/** One facts component on Home. */
+interface FactsSeat extends HomeSeat {
+  key: string;
+  about: About;
+  url: string;
+  /** Holds the component; never shown. */
+  host: HTMLElement;
+  facts: KeyedFact[] | null;
+}
+
+/** A row component that takes facts, as Home hands them. */
+type Taker = Element & { facts?: Record<string, HandedFact> };
 
 function scriptOf(seat: { module: string; name: string }): string {
   return components(seat.module).find((comp) => comp.name === seat.name)?.url ?? "";
@@ -119,6 +145,11 @@ export class UiHome extends LitElement {
 
   modules: ModuleView[] | null = null;
   rows: Row[] = [];
+  /** The facts components, in the order `homeFacts` gives. */
+  sources: FactsSeat[] = [];
+  /** The facts last handed to the rows, by kind, with their JSON to tell a change. */
+  #handed = new Map<About, { json: string; facts: Record<string, HandedFact> }>();
+  #factsHost = document.createElement("div");
   /** The main piece shown: its module and name, or null while there is none. */
   main: string | null = null;
   /** True while a main piece is announced and has neither been placed nor failed. */
@@ -134,6 +165,8 @@ export class UiHome extends LitElement {
 
   constructor() {
     super();
+    this.#factsHost.className = "facts";
+    this.#factsHost.hidden = true;
     this.#spot.addEventListener(SIDE, (event) => {
       event.stopPropagation();
       this.#side(event.target as Node, readSide((event as CustomEvent).detail));
@@ -161,6 +194,8 @@ export class UiHome extends LitElement {
     this.#focused = this.#focusInRows();
     if (!changed.has("modules") || this.modules === null) return;
     this.#seatRows(homeRows(this.modules).filter((row) => installed(row.module)));
+    this.#seatFacts(homeFacts(this.modules).filter((item) => installed(item.module)));
+    this.#handFacts();
     if (!gateway()) void this.#seatMain(mainPiece(this.modules.filter((mod) => installed(mod.name))));
   }
 
@@ -198,13 +233,63 @@ export class UiHome extends LitElement {
         event.stopPropagation();
         this.#heard(row, (event as CustomEvent).detail);
       });
-      void seat(host, item, () => this.rows.includes(row));
+      void seat(host, item, () => this.rows.includes(row)).then((placed) => {
+        if (placed) this.#handTo(row);
+      });
       return row;
     });
   }
 
+  /** Keeps every facts component the modules list names, each placed once in the hidden
+   * host. One that is no longer named takes its facts with it. */
+  #seatFacts(seats: HomeSeat[]): void {
+    const kept = new Map(this.sources.map((item) => [item.key, item]));
+    this.sources = seats.flatMap((item) => {
+      if (item.about === null) return [];
+      const key = `${item.module}.${item.name}`;
+      const url = scriptOf(item);
+      const old = kept.get(key);
+      if (old !== undefined && old.url === url) {
+        kept.delete(key);
+        return [Object.assign(old, item, { about: item.about })];
+      }
+      const host = document.createElement("div");
+      const source: FactsSeat = { ...item, about: item.about, key, url, host, facts: null };
+      host.addEventListener(FACTS, (event) => {
+        event.stopPropagation();
+        source.facts = readFacts((event as CustomEvent).detail);
+        this.#handFacts();
+      });
+      void seat(host, item, () => this.sources.includes(source));
+      return [source];
+    });
+    for (const gone of kept.values()) gone.host.remove();
+    this.#factsHost.replaceChildren(...this.sources.map((item) => item.host));
+  }
+
+  /** Works out the facts for each kind of key and hands them to every row that takes
+   * that kind, when they changed. */
+  #handFacts(): void {
+    const reports = this.rows.map((row) => row.report);
+    for (const about of ABOUTS) {
+      const facts = handedFacts(this.sources, about, reports);
+      const json = JSON.stringify(facts);
+      if (this.#handed.get(about)?.json !== json) this.#handed.set(about, { json, facts });
+    }
+    for (const row of this.rows) this.#handTo(row);
+  }
+
+  /** Sets the facts of its kind on a row component that takes facts, unless it has them. */
+  #handTo(row: Row): void {
+    const taker = row.host.firstElementChild as Taker | null;
+    if (row.about === null || taker === null) return;
+    const facts = this.#handed.get(row.about)?.facts ?? {};
+    if (taker.facts !== facts) taker.facts = facts;
+  }
+
   #heard(row: Row, detail: unknown): void {
     row.report = readReport(detail);
+    this.#handFacts();
     // A component that holds itself open, or no longer opens, is closed once it lets go.
     if (row.report === null || !row.report.opens || row.report.open) row.clicked = false;
     this.#show(row);
@@ -261,7 +346,7 @@ export class UiHome extends LitElement {
           class=${rowOpen(row.report, row.clicked) ? "entry open" : "entry"} data-row=${row.key}
           ?hidden=${row.report === null}>
           ${row.report === null || row.report.bare ? nothing : this.#line(row, row.report)}${row.host}</div>`)}
-      </nav>`;
+      </nav>${this.#factsHost}`;
   }
 
   #line(row: Row, report: RowReport) {

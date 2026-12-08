@@ -23,11 +23,19 @@ COMPONENTS = {
 - `home_as: "main"` is a piece for the main spot. Home has one spot, and shows the main
   piece with the lowest `order` among the installed modules (ties go to the module whose
   name sorts first).
+- `home_as: "facts"` draws nothing. It reports facts about things another module's row
+  draws, by key; see [Facts about another module's things](#facts-about-another-modules-things).
 - Without `home_as`, a block with `home: True` is shown on the modules view, as before.
 
 `home_as` needs `home: True` and `place: "block"`. With anything else, or with another
 word, the component is refused and the modules view says why. `order` is a whole number
 from 0 to 999; a missing or wrong one reads as 500.
+
+`about` says what kind of key facts are joined by: `session` (a launch id) or `harness`
+(a harness's name). A `facts` component must carry one, to say what its facts are about.
+A `row` component may, to say it draws things of that kind and takes facts about them.
+Another word, an `about` on any other component, or a `facts` component without one is
+refused, and the modules view says why.
 
 The `order` scale for a main piece: under 100 for a piece that is the reason most people
 open Moxi. A row's `order` is only its place among the rows; the shell's own Health row is
@@ -219,6 +227,61 @@ Home on the phone is the rows. The shell says on every phone page, first under t
 line, `This phone reads only here.` A row's
 component runs on the phone too, so every route and topic it reads must be one the
 gateway serves, with paths and free text marked. Leave out an act the phone cannot reach.
+
+## Facts about another module's things
+
+A component reads only its own module. When another module knows something about the
+things a row draws, such as which sessions are in a turn or the name typed for a session,
+it says so in a facts component, and Home hands the facts to the row as data. Neither
+names the other.
+
+```python
+COMPONENTS = {
+    "session-facts": {"script": "session-facts.js", "title": "Turns",
+                      "doc": "Which sessions are in a turn", "contract": 1,
+                      "place": "block", "home": True, "home_as": "facts",
+                      "about": "session", "order": 100},
+}
+```
+
+Home places each installed facts component once, in a host that is never shown, on the
+desk and on the phone. The component reports its facts by dispatching an event from
+itself whenever they change:
+
+```js
+this.dispatchEvent(new CustomEvent("moxi-home-facts", {
+  bubbles: true, composed: true,
+  detail: { facts: [{ key: "20261201-1614-planner", mark: "working", words: "in a turn" }] },
+}));
+```
+
+| field | what it means |
+|---|---|
+| `key` | What the fact is about: a launch id for `about: "session"`, a harness's name for `about: "harness"`. |
+| `name` | Optional. A name to show for the thing, on one line. |
+| `mark` | Optional. `working` or `idle`; another word is left out. |
+| `words` | Optional. The state's word. |
+
+Each report replaces the component's last; `null`, or no event yet, is nothing to report.
+A fact without a key, a second fact for a key, and a fact left with no field are left out.
+A component whose route the phone can't read reports nothing there.
+
+What Home does with them:
+
+- **Merged by key.** Home joins every facts component's facts of one kind by key. Two that
+  give one field of one key: the lower `order` wins, then the module and name that sort
+  first.
+- **Handed as data.** Home sets the result as the `facts` property of every row component
+  whose `about` is the same kind: an object by key, each value
+  `{name?, mark?, words?, figures?}`, with no prototype. It sets it once the component is
+  placed, `{}` while there are no facts, and again each time the facts change; a report
+  that changes nothing sets nothing.
+- **A harness's figures.** For `about: "harness"`, each key also gets `figures`: every
+  figure of every row report that names that harness, in the rows' order.
+
+The row draws a fact in its own rows with ui's own elements, `<moxi-ui-mark>` for `mark`.
+Its own state for a thing wins over a fact's `mark`; a fact's `name` wins over its own
+name. With no fact for a thing it draws what it would without facts.
 
 ## The Health row
 

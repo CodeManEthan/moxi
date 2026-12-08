@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { anyNeeds, FIGURES_MAX, inOrder, readReport, readSide, rowMode, rowOpen, shownRows, SIDE_FROM_PX, sideMargin } from "../src/home-model.ts";
+import { anyNeeds, FIGURES_MAX, handedFacts, inOrder, readFacts, readReport, readSide, rowMode, rowOpen, shownRows, SIDE_FROM_PX, sideMargin } from "../src/home-model.ts";
 
 const entry = (key, order, detail) => ({ key, order, report: readReport(detail) });
 const keys = (entries) => shownRows(entries).map((item) => item.key);
@@ -180,4 +180,56 @@ test("beside a side panel the column's centre is the centre of the window less t
 test("no panel leaves the column centred, and the panel moves it from 1100 px of window", () => {
   assert.equal(sideMargin(0), "");
   assert.equal(SIDE_FROM_PX, 1100);
+});
+
+test("a facts report: each fact by key with its fields, and null for nothing to report", () => {
+  for (const detail of [null, undefined, 3, {}, { facts: "x" }]) assert.equal(readFacts(detail), null);
+  assert.deepEqual(readFacts({ facts: [] }), []);
+  assert.deepEqual(readFacts({ facts: [
+    { key: "s1", name: "planner", mark: "working", words: "in a turn" }, { key: "s2", mark: "idle" },
+    { key: "s3", mark: "busy", words: "busy" }, { key: "s4", name: "two\nlines", mark: "asleep" },
+    { key: "s1", name: "again" }, { key: "", name: "x" }, { name: "x" }, null, "s5",
+    { key: "s6", name: 3, words: "" },
+  ] }), [{ key: "s1", name: "planner", mark: "working", words: "in a turn" }, { key: "s2", mark: "idle" },
+         { key: "s3", words: "busy" }]);
+});
+
+const source = (about, order, facts) => ({ about, order, facts });
+
+test("facts are merged by key, the lower order winning each field, and only of the kind asked for", () => {
+  const sources = [
+    source("session", 200, [{ key: "s1", name: "later", mark: "idle", words: "quiet" }, { key: "s2", name: "only" }]),
+    source("session", 100, [{ key: "s1", name: "planner" }]),
+    source("harness", 1, [{ key: "s1", name: "a harness" }]),
+    source("session", 50, null),
+  ];
+  assert.deepEqual({ ...handedFacts(sources, "session", []) }, {
+    s1: { name: "planner", mark: "idle", words: "quiet" }, s2: { name: "only" } });
+  assert.deepEqual({ ...handedFacts(sources, "harness", []) }, { s1: { name: "a harness" } });
+  assert.deepEqual({ ...handedFacts([], "session", []) }, {});
+  const tie = [source("session", 100, [{ key: "s1", name: "first" }]), source("session", 100, [{ key: "s1", name: "second" }])];
+  assert.equal(handedFacts(tie, "session", []).s1.name, "first");
+});
+
+test("a harness takes every figure that names it, in the reports' order, and a session takes none", () => {
+  const reports = [
+    readReport({ parts: [], figures: [{ label: "Codex weekly", value: 92, unit: "%", max: 100, harness: "codex" },
+                                      { label: "jobs", value: 2 }] }),
+    null,
+    readReport({ parts: [], figures: [{ label: "Codex", value: 2, harness: "codex" }, { label: "Claude Code", value: 9, harness: "claude" }] }),
+  ];
+  const handed = handedFacts([source("harness", 1, [{ key: "claude", name: "Claude" }])], "harness", reports);
+  assert.deepEqual(Object.keys(handed).sort(), ["claude", "codex"]);
+  assert.deepEqual(handed.codex.figures.map((one) => one.label), ["Codex weekly", "Codex"]);
+  assert.deepEqual(handed.claude, { name: "Claude", figures: [reports[2].figures[1]] });
+  assert.deepEqual({ ...handedFacts([], "session", reports) }, {});
+});
+
+test("the facts have no prototype, so a key that names an object's own field finds only a fact", () => {
+  const handed = handedFacts([source("session", 1, [{ key: "__proto__", name: "odd" }, { key: "toString", name: "t" }])], "session", []);
+  assert.deepEqual(Object.keys(handed), ["__proto__", "toString"]);
+  assert.equal(Object.getPrototypeOf(handed), null);
+  assert.equal(handed.toString.name, "t");
+  assert.equal(handed.__proto__.name, "odd");
+  assert.equal(handedFacts([], "session", []).constructor, undefined);
 });
