@@ -8816,6 +8816,8 @@ cache	packages/cache/tests/test_watch.py	env = {"PATH": str(tmp_path / "empty"),
 cloud	packages/cloud/src/moxi_cloud/repos.py	__all__ = ["APPLIES", "FILE", "KEYS", "LINE", "NAME", "REPO_KEYS", "Row", "TABLE", "TITLE",	keep	NAME	NAME
 cloud	packages/cloud/src/moxi_cloud/repos.py	if op != "set" and not file.exists():	keep	set	set
 cloud	packages/cloud/src/moxi_cloud/repos.py	if op == "set":	keep	set	set
+cloud	packages/cloud/tests/test_doctor.py	config.change_table("cloud", "repos.acme/api", "set",	keep	set	set
+cloud	packages/cloud/tests/test_doctor.py	config.change_table("cloud", "repos.acme/web", "set",	keep	set	set
 cloud	packages/cloud/tests/test_script.py	config.change_table("cloud", "repos.acme/api", "set",	keep	set	set
 cloud	packages/cloud/tests/test_script.py	env = {"PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}", "HOME": str(home)}	keep	HOME	HOME
 cloud	packages/cloud/tests/test_settings.py	config.change_table("cloud", 'repos.acme/api', "set",	keep	set	set

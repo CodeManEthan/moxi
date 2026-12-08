@@ -30,3 +30,6 @@ CONFIG_CHECK = "moxi_cloud.settings:check"
 #: One row per project repo: its memory export repo, environment and loadout repo.
 CONFIG_TABLES = {"repos": "moxi_cloud.repos:TABLE"}
 SEGMENT = None
+#: `moxi doctor cloud`: settings and repos, the loadout folder and push, notes, memory
+#: export, terminal start and install_from.
+DOCTOR = "moxi_cloud.doctor:rows"
