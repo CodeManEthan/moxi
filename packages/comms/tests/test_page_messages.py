@@ -361,12 +361,12 @@ def test_no_connection_stays_open_after_the_read_answers(rig, today):
     rig.record.close()
     before = store_fds()
     assert before == 0
-    probe = sqlite3.connect(comms_db())
+    probe_conn = sqlite3.connect(comms_db())
     try:
-        probe.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        probe_conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
         assert store_fds() > before, "the count sees a connection the test opened"
     finally:
-        probe.close()
+        probe_conn.close()
     assert store_fds() == before
     for _ in range(3):
         read()

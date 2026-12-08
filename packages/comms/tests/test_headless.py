@@ -532,7 +532,8 @@ def _ends_the_host(say) -> None:
 
     host = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     try:
-        with moxi_proc.Handle.open(host.pid, moxi_proc.identity(host.pid)) as handle:
+        opened = moxi_proc.Handle.open(host.pid, moxi_proc.identity(host.pid))
+        with opened as handle:
             assert headless.end(handle, "idle", waiting=2, say=say)
             code = host.wait(timeout=30)
             if sys.platform != "win32":

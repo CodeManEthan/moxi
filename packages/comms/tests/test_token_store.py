@@ -224,7 +224,7 @@ def test_a_file_that_is_not_a_flat_table_of_strings_holds_no_key_and_is_left_alo
 
 # --------------------------------------------------------------------- privacy, every system
 
-def test_the_store_makes_its_folders_private_on_every_system(profile):
+def test_the_store_makes_its_dirs_private_on_every_system(profile):
     """The core's `private_dir` makes the root and the holder's folder: 0700 on POSIX,
     an access list of this user alone on Windows; the file inherits it there."""
     from moxi import files
@@ -298,7 +298,7 @@ def test_on_windows_a_widened_file_is_refused_by_every_half_of_the_boundary(prof
 
 
 @pytest.mark.skipif(os.name != "nt", reason="the access list is Windows's (icacls)")
-def test_on_windows_a_widened_store_folder_is_refused(profile):
+def test_on_windows_a_widened_store_dir_is_refused(profile):
     """A folder in the profile whose list is widened to everyone is not private, though
     it sits where the old path rule trusted it."""
     import subprocess
@@ -313,7 +313,7 @@ def test_on_windows_a_widened_store_folder_is_refused(profile):
     assert "another account" in str(e.value) and str(path) not in str(e.value)
 
 
-def test_no_private_folder_is_made_by_a_mode_or_a_chmod():
+def test_no_private_dir_is_made_by_a_mode_or_a_chmod():
     """Every folder comms makes to hold private data goes through the core's
     `private_dir`; a `mkdir(mode=...)` or a folder `chmod` to 0700 would leave Windows
     with whatever list the parent passes down."""
