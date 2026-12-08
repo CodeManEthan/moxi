@@ -350,8 +350,8 @@ def _taken(page, script: str, *args, by: str = "/sw.js") -> None:
     that worker gives the tab; that load may cut the script short."""
     try:
         page.evaluate(script, *args)
-    except PlaywrightError as error:
-        if "Execution context was destroyed" not in str(error):
+    except PlaywrightError as exc:
+        if "Execution context was destroyed" not in str(exc):
             raise
     loaded_by(page, by)
 
