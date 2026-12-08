@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import importlib.util
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -16,12 +15,6 @@ from moxi_dev.testing import PROC_WAIT_S
 import pytest
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "opencode-home-check.py"
-#: The check finds running OpenCode processes in /proc, so it runs on Linux only.
-LINUX_CHECK = pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                 reason="the check reads running processes from /proc, "
-                                        "which only Linux has")
-
-
 @pytest.fixture(scope="module")
 def check():
     spec = importlib.util.spec_from_file_location("opencode_home_check", SCRIPT)
@@ -73,13 +66,12 @@ def test_only_new_state_of_opencodes_own_written_during_the_run_is_removed(check
     assert kept_db.exists() and stranger.exists() and early.exists()
 
 
-@LINUX_CHECK
 def test_it_refuses_while_another_opencode_runs(check, tmp_path, capsys):
     fake = tmp_path / "opencode"
-    # A shell ignores the name it runs under, and `read` is a builtin, so the stand-in
-    # waits on its stdin with no child until the kill.
-    shutil.copy("/bin/sh", fake)
-    proc = subprocess.Popen([str(fake), "-c", "read _"], stdin=subprocess.PIPE)
+    # Python started under the name `opencode`: it waits on its stdin with no child
+    # until the kill, and every system shows the name it was started under.
+    proc = subprocess.Popen(["opencode", "-c", "import sys; sys.stdin.read()"],
+                            executable=sys.executable, stdin=subprocess.PIPE)
     try:
         time_limit = time.monotonic() + PROC_WAIT_S
         while time.monotonic() < time_limit and not any(
@@ -94,7 +86,6 @@ def test_it_refuses_while_another_opencode_runs(check, tmp_path, capsys):
         proc.stdin.close()
 
 
-@LINUX_CHECK
 def test_an_opencode_that_starts_during_the_check_means_nothing_is_removed(
         check, tmp_path, monkeypatch, capsys):
     home = tmp_path / "home"
