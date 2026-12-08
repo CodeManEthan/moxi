@@ -6,12 +6,14 @@ The `turns.run-limit` guard checks calls for the open turn, and the guard runner
 one only after every guard admits it. The call that crosses `run_limit.warn_percent` of
 either bound runs with one added line, the warning (`run_limit.warning_text`, by default
 naming the hand-off file, else the report), once per turn. The guard refuses every call
-after either bound with `REFUSAL`, and marks the session in turns' state
-(`run_limit_reached` reads it). A reporting child's listed `moxi turns report` shell
+after either bound with `REFUSAL`. A reporting child's listed `moxi turns report` shell
 command remains available so it can finish.
-The guard fails closed: `on_error = "deny"`, and a stamped session whose table lacks the
-guard refuses every call other than that safe report command by its stand-in
-(`guards.run.GuardRunner`, and the Claude runner's own copy).
+The guard fails closed: `on_error = "deny"`, a stamp that doesn't read refuses every call
+(`BAD_STAMP`), as does a call whose turn start is unknown (`NO_TURN`), and a stamped
+session whose table lacks the guard refuses every call other than that safe report command
+by its stand-in (`NO_GUARD`: `guards.run.GuardRunner`, and the Claude runner's own copy,
+which tells its endpoint). Each of these refusals, and `REFUSAL`, marks the session in
+turns' state (`mark_refused`), which `run_limit_reached` reads.
 """
 
 from __future__ import annotations
@@ -138,9 +140,11 @@ def judge(call):
         return None
     limit = read_stamp((call.env or {}).get(RUN_LIMIT_ENV))
     if limit is None:
+        _mark(call)
         return Deny(BAD_STAMP)
     key = _turn_key(call)
     if key is None:
+        _mark(call)
         return Deny(NO_TURN)
     elapsed = max(0, int(_clock() - key[1]))
     with _lock:
@@ -164,9 +168,11 @@ def admit(call):
         return None
     limit = read_stamp((call.env or {}).get(RUN_LIMIT_ENV))
     if limit is None:
+        _mark(call)
         return Deny(BAD_STAMP)
     key = _turn_key(call)
     if key is None:
+        _mark(call)
         return Deny(NO_TURN)
     elapsed = max(0, int(_clock() - key[1]))
     with _lock:
@@ -258,17 +264,23 @@ def _mark_path(harness: str, session_id: str, env: Mapping[str, str] | None) -> 
 
 
 def _mark(call) -> None:
-    """Note that `call`'s session had a run-limit refusal, once a session. Best effort: a
+    """Note that `call`'s session had a run-limit refusal (`mark_refused`)."""
+    mark_refused(getattr(call, "harness", None), getattr(call, "session_id", None),
+                 env=getattr(call, "env", None))
+
+
+def mark_refused(harness: object, session: object, *,
+                 env: Mapping[str, str] | None = None) -> None:
+    """Note that `session` on `harness` had a run-limit refusal, once a session: a bound
+    reached, or a fail-closed refusal (`BAD_STAMP`, `NO_TURN`, `NO_GUARD`). Best effort: a
     session id missing or a write that fails leaves no mark."""
-    session = getattr(call, "session_id", None)
-    harness = getattr(call, "harness", None)
     if not isinstance(session, str) or not session or not isinstance(harness, str) \
             or harness not in _HARNESSES:
         return
     try:
         from moxi import files
 
-        path = _mark_path(harness, session, call.env)
+        path = _mark_path(harness, session, env)
         if path.is_file():
             return
         files.append_record(path, {"at": _clock(), "session_id": session})
@@ -326,7 +338,10 @@ def stand_in_judge(call):
     """The stand-in judge for a stamped session whose table lacks `turns.run-limit`."""
     from .guards import Deny
 
-    return None if stand_in_admits(call) else Deny(NO_GUARD)
+    if stand_in_admits(call):
+        return None
+    _mark(call)
+    return Deny(NO_GUARD)
 
 
 def _reset() -> None:
@@ -340,5 +355,5 @@ __all__ = ["RUN_LIMIT_ENV", "GUARD_ID", "STAND_IN", "REPORT_COMMAND", "REFUSAL",
            "BAD_STAMP", "NO_TURN", "NO_GUARD", "Stamp", "run_limit_stamp", "read_stamp",
            "stamped", "stand_in_admits", "stand_in_judge", "judge", "admit",
            "WARN_PERCENT_KEY", "WARNING_TEXT_KEY", "WARN_PERCENT_DEFAULT", "WARNING_HANDOFF",
-           "WARNING_REPORT", "STORE", "warning", "store_dir", "run_limit_reached",
-           "run_limit_covers"]
+           "WARNING_REPORT", "STORE", "warning", "store_dir", "mark_refused",
+           "run_limit_reached", "run_limit_covers"]

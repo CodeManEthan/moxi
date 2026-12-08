@@ -416,3 +416,102 @@ def test_the_api_names_the_reached_read_and_the_guards_harnesses():
     assert moxi_turns.run_limit_covers("claude") is True
     assert moxi_turns.run_limit_covers("codex") is False
     assert moxi_turns.run_limit_covers("opencode") is False
+
+
+# -- every run-limit refusal marks the session -----------------------------------------
+
+
+def _bad_stamp(the_call):
+    return ToolCall(**{**the_call.__dict__, "env": {rl.RUN_LIMIT_ENV: "bad"}})
+
+
+@pytest.mark.parametrize("step", ["judge", "admit"])
+@pytest.mark.parametrize("kind", ["bad stamp", "no turn"])
+def test_a_fail_closed_refusal_marks_the_session(step, kind):
+    the_call = _bad_stamp(call(calls=5)) if kind == "bad stamp" \
+        else call(started_at=None, calls=5)
+    answer = getattr(rl, step)(the_call)
+    assert answer.reason == (rl.BAD_STAMP if kind == "bad stamp" else rl.NO_TURN)
+    assert rl.run_limit_reached("claude", "s1") is True
+    assert rl.run_limit_reached("claude", "s2") is False
+
+
+def test_the_stand_in_judge_marks_what_it_refuses_and_not_the_report_command():
+    env = {rl.RUN_LIMIT_ENV: rl.run_limit_stamp(1, 1),
+           tool_list.TOOLS_ENV: tool_list.stamp(["read", rl.REPORT_COMMAND], "/work")}
+    report = ToolCall(harness="codex", session_id="s1", agent_id=None, tool="Bash",
+                      input={"command": "moxi turns report 'done'"}, env=env)
+    assert rl.stand_in_judge(report) is None
+    assert rl.run_limit_reached("codex", "s1") is False
+    ls = ToolCall(**{**report.__dict__, "input": {"command": "ls"}})
+    assert rl.stand_in_judge(ls).reason == rl.NO_GUARD
+    assert rl.run_limit_reached("codex", "s1") is True
+
+
+def test_the_runners_missing_guard_refusal_marks_once_the_table_loaded(tmp_path):
+    env = {rl.RUN_LIMIT_ENV: rl.run_limit_stamp(1, 1)}
+    read_call = ToolCall(harness="claude", session_id="s1", agent_id=None, tool="Read",
+                         env=env, turn_started_at=100.0)
+    runner = _runner("claude", env, Loaded(), tmp_path)
+    try:
+        # Before the table loads the refusal is the endpoint starting: no mark.
+        assert runner.ask(read_call, [rl.GUARD_ID]).deny == rl.NO_GUARD
+        assert rl.run_limit_reached("claude", "s1") is False
+        runner.reload()
+        assert runner.ask(read_call, [rl.GUARD_ID]).deny == rl.NO_GUARD
+        assert rl.run_limit_reached("claude", "s1") is True
+    finally:
+        runner.close()
+
+
+def test_codexs_stand_in_entry_marks_the_session(tmp_path):
+    from types import SimpleNamespace
+
+    from moxi_turns.codex import CodexHarness
+
+    env = {rl.RUN_LIMIT_ENV: rl.run_limit_stamp(1, 1)}
+    runner = _runner("codex", env, Loaded(), tmp_path)
+    try:
+        runner.reload()
+        host = SimpleNamespace(guards=runner, name="codex", session_id="thread-1",
+                               endpoint=SimpleNamespace(env=env))
+        frame = {"tool_name": "Read", "tool_input": {}, "tool_use_id": "exec-1"}
+        assert CodexHarness.pre_tool(host, frame) == {"deny": rl.NO_GUARD}
+        assert rl.run_limit_reached("codex", "thread-1") is True
+    finally:
+        runner.close()
+
+
+def test_the_guards_only_pings_stand_in_entry_marks_the_session(tmp_path):
+    from moxi_turns import guards_ping
+
+    env = {rl.RUN_LIMIT_ENV: rl.run_limit_stamp(1, 1)}
+    ping = guards_ping.Ping("codex", env=env)
+    ping.guards = _runner("codex", env, Loaded(), tmp_path)
+    try:
+        line = ping.judge({"session_id": "s-9", "tool_name": "Read", "tool_input": {}})
+        assert rl.NO_GUARD in line
+        assert rl.run_limit_reached("codex", "s-9") is True
+    finally:
+        ping.close()
+
+
+def test_the_claude_endpoints_refusal_path_marks_its_session():
+    from types import SimpleNamespace
+
+    from moxi_turns import claude_leg as leg
+    from moxi_turns.claude_endpoint import ClaudeHarness
+
+    known = SimpleNamespace(endpoint=SimpleNamespace(
+        ledger=SimpleNamespace(session_id="s-known"), env={}))
+    assert ClaudeHarness.handle(known, leg.PATH_RUN_LIMIT_REFUSED,
+                                {"session_id": "s-body"}) == {}
+    assert rl.run_limit_reached("claude", "s-known") is True
+    assert rl.run_limit_reached("claude", "s-body") is False
+    unknown = SimpleNamespace(endpoint=SimpleNamespace(
+        ledger=SimpleNamespace(session_id=None), env={}))
+    assert ClaudeHarness.handle(unknown, leg.PATH_RUN_LIMIT_REFUSED,
+                                {"session_id": "s-body"}) == {}
+    assert rl.run_limit_reached("claude", "s-body") is True
+    with pytest.raises(leg.BadRequest):
+        ClaudeHarness.handle(unknown, leg.PATH_RUN_LIMIT_REFUSED, {})

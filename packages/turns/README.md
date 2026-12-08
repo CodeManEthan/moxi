@@ -163,9 +163,11 @@ example `moxi config set turns guards.removal true`:
   `run_limit.warning_text`. Its default names the bounds and says to finish the smallest
   safe unit, commit it, write the hand-off and stop: to the launch's hand-off file and
   its first line (`state: left`, `state: blocked: <why>` or `state: done`) when the stamp
-  names one, else into the report. A refusal at the bound marks the session under
-  turns' state (`run-limit/<harness>/`), which `turns.run_limit_reached(harness,
-  session_id)` reads: True, False, or None when it can't tell. `turns.run_limit_covers(
+  names one, else into the report. A refusal at the bound, or a fail-closed one (a stamp
+  or turn start that can't be read, or a guard that didn't load once the table came),
+  marks the session under turns' state (`run-limit/<harness>/`), which
+  `turns.run_limit_reached(harness, session_id)` reads: True, False, or None when it
+  can't tell. `turns.run_limit_covers(
   harness)` says which harnesses the guard judges; Claude Code alone today.
 
 Which calls a guard judges on Claude Code: every agent's, a fork's that turns started

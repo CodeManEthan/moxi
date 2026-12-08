@@ -671,6 +671,8 @@ class GuardRunner:
                 call.env if call.env else (
                     self.env if self.env is not None else os.environ))
             if missing and not run_limit.stand_in_admits(call):
+                if reloaded:
+                    run_limit.mark_refused(call.harness, call.session_id, env=call.env)
                 return Answer(deny=run_limit.NO_GUARD)
         for i in wanted:
             if all(e.id != i for e in chosen):
