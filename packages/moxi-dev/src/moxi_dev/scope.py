@@ -56,14 +56,26 @@ prints why before the kill. Pressure, the `high` count and `memory.current` alon
 end a run. The same watch (`ScopeWatch`) ends any other run moxi-dev starts through the
 core cap with a MemoryHigh and waits on, the pytest plugin's re-run and `moxi-dev timed`
 (`follow`), with the same line and exit 1; a run with no unit or no MemoryHigh has no
-line. A run that reaches MemoryMax first is killed by the kernel, and the outer
-reads the unit's `Result` and names it. A caller's SIGINT, SIGTERM or SIGHUP prints the
+line. A run that reaches a memory limit first is killed by the kernel, and the outer
+names the cap that ended it from evidence read for this run alone (`Outer._killed`,
+below). A caller's SIGINT, SIGTERM or SIGHUP prints the
 scope's memory state at once, queues the scope's stop (at once for SIGTERM and SIGHUP;
 for SIGINT, 20 s later, or as soon as the work ends while the scope still holds a
 process it left), and the outer then ends by the same signal. Under a Job Object or a
 watch there is no unit to stop: the outer ends the work's process tree instead
 (`moxi.proc.end_tree`) at the same points. On Windows, whose `select` takes no pipe, the
 outer's wait for a signal polls (`Waiter`).
+
+Which cap ended a memory kill (`Outer._killed`). The scope's own files are gone by the
+time the outer reads the unit, so the outer names the cap from what outlives it, in this
+order, the first that holds winning: the kernel's `oom-kill:` record whose `task_memcg`
+is this scope or under it (read with `journalctl -k`, retried up to `RECORD_WAIT_S`), whose
+`oom_memcg` names the scope (its own cap), a slice or unit above it (a group's cap), or
+`global_oom` (the machine); else the user manager's "systemd-oomd killed" line for the
+unit with `Result=oom-kill`; else the scope's own `memory.events.local` `oom` and
+`oom_kill` both above 0 in a read the outer made (its own cap). Otherwise it says which cap
+could not be read: the caps that could have ended it, and why each read failed. No
+counter another run can move (a slice's, the machine's) names a cap.
 """
 
 from __future__ import annotations
@@ -112,6 +124,14 @@ INT_GRACE_S = 20.0
 #: How long the outer waits for its unit to settle: a killed one before it reads its
 #: Result, and any one, gone, before it sweeps.
 SETTLE_S = 5.0
+#: How long, in total, a memory kill's end keeps looking for the kernel's record of it once
+#: the unit has left active: the record lands in the journal a few ms after the user
+#: manager's lines, so this bound is ample and is all a kill's end may add.
+RECORD_WAIT_S = 2.0
+#: How often that look is made again.
+RECORD_RETRY_S = 0.2
+#: The setting that sets a group's MemoryMax, by its slice, where Moxi sets one.
+GROUP_MAX_SETTINGS = {_cap.slice_name("tests"): "memory_cap.tests_max_mib"}
 #: The `ActiveState`s of a unit that still holds, or may still hold, a process.
 LIVE_STATES = ("active", "activating", "deactivating", "reloading", "refreshing")
 #: The stopped line's stall figure covers this many of the latest seconds.
@@ -341,6 +361,10 @@ class System:
         """The directory of a cgroup systemd names by its path (`/user.slice/...`)."""
         return self.cgroup_root / control_group.strip().lstrip("/")
 
+    def journal(self, *args: str) -> tuple[int, str]:
+        """`journalctl` with `args`, quiet and unpaged."""
+        return self.output(["journalctl", "--no-pager", "--quiet", *args])
+
 
 def _is_ci(env: Mapping[str, str]) -> bool:
     value = env.get("CI", "").strip().lower()
@@ -473,14 +497,21 @@ class Sample:
     current: int | None = None   # memory.current
     peak: int | None = None      # memory.peak; None before kernel 5.19
     stalled_us: int | None = None  # memory.pressure `some` total; None where it is missing
+    own_ooms: int = 0            # memory.events.local `oom`: the scope's own limit reached
+    own_oom_kills: int = 0       # memory.events.local `oom_kill`
 
 
 def read_sample(cgroup_dir: Path) -> Sample:
     """Read the scope's cgroup once; OSError when its files are gone (the scope ended)."""
     stat = read_stat(cgroup_dir / "memory.stat")
     events = read_stat(cgroup_dir / "memory.events")
+    try:
+        local = read_stat(cgroup_dir / "memory.events.local")
+    except FileNotFoundError:
+        local = {}
     return Sample(held=unreclaimable(stat), high_events=events.get("high", 0),
                   oom_kills=events.get("oom_kill", 0),
+                  own_ooms=local.get("oom", 0), own_oom_kills=local.get("oom_kill", 0),
                   current=_number(cgroup_dir / "memory.current"),
                   peak=_number(cgroup_dir / "memory.peak"),
                   stalled_us=_pressure_us(cgroup_dir / "memory.pressure"))
@@ -510,6 +541,10 @@ class Watch:
                 and last[-1].high_events > last[0].high_events:
             return "line"
         return None
+
+    def keep(self, sample: Sample) -> None:
+        """Keep a sample read after the work ended, with no judgement over it."""
+        self.samples.append(sample)
 
     @property
     def latest(self) -> Sample | None:
@@ -673,6 +708,63 @@ def describe(*, peak: int | None, held: int | None, high: int | None, top: int |
     return Report(", ".join(parts), lines)
 
 
+# --- which cap ended a memory kill -----------------------------------------------------
+
+_OOM_KILL = re.compile(r"\boom-kill:(.*)$")
+_TASK_MEMCG = re.compile(r"(?:^|,)task_memcg=(.*?),task=")
+_OOM_MEMCG = re.compile(r"(?:^|,)oom_memcg=(.*?),task_memcg=")
+_GLOBAL_OOM = re.compile(r"(?:^|,)global_oom(?:,|$)")
+
+
+@dataclass(frozen=True)
+class KernelRecord:
+    """One kernel `oom-kill:` line: the cgroup whose limit was reached, None where the
+    machine ran out (`global_oom`), and the cgroup of the task the kernel killed."""
+    oom_memcg: str | None
+    task_memcg: str
+
+
+def kernel_records(text: str) -> list[KernelRecord]:
+    """The `oom-kill:` records in kernel log lines, in their order."""
+    records = []
+    for line in text.splitlines():
+        body = _OOM_KILL.search(line)
+        task = body and _TASK_MEMCG.search(body.group(1))
+        if not task:
+            continue
+        if _GLOBAL_OOM.search(body.group(1)):
+            records.append(KernelRecord(None, task.group(1)))
+        elif oom := _OOM_MEMCG.search(body.group(1)):
+            records.append(KernelRecord(oom.group(1), task.group(1)))
+    return records
+
+
+def tied_record(text: str, scope_path: str) -> KernelRecord | None:
+    """The earliest record in `text` whose killed task was in the scope at `scope_path`
+    or under it; None where there is none."""
+    scope_path = scope_path.rstrip("/")
+    for record in kernel_records(text):
+        if record.task_memcg == scope_path or record.task_memcg.startswith(scope_path + "/"):
+            return record
+    return None
+
+
+def _last(group: str) -> str:
+    """A cgroup path's last part: the slice or unit it is."""
+    return group.rstrip("/").rpartition("/")[2]
+
+
+@dataclass(frozen=True)
+class End:
+    """Which cap ended a memory kill: `own`, `group` (the cgroup at `group`), `machine`,
+    `oomd`, or `unread`, with the caps that could have ended it and why each read
+    failed."""
+    cap: str
+    group: str = ""
+    could: tuple[str, ...] = ()
+    reasons: tuple[str, ...] = ()
+
+
 # --- the outer -------------------------------------------------------------------------
 
 class Child(Protocol):
@@ -793,8 +885,13 @@ class ScopeWatch:
     say: Callable[[str], None] = print
     clock: Callable[[], float] = time.monotonic
     pause: Callable[[float], None] = time.sleep
+    wall: Callable[[], float] = time.time
     unit: str = ""
     cgroup_dir: Path | None = None
+    #: The scope's cgroup path, kept when its files go, and the wall-clock time `locate`
+    #: found it.
+    scope_path: str = ""
+    located_at: float | None = None
     watch: Watch = field(init=False)
 
     def __post_init__(self) -> None:
@@ -820,10 +917,13 @@ class ScopeWatch:
 
     def locate(self) -> None:
         """Find the unit's cgroup, from its `ControlGroup`; none found, no samples."""
+        looked_at = self.wall()
         code, group = self.system.systemctl("show", "--property=ControlGroup", "--value",
                                             self.unit)
         if code == 0 and group.strip():
             self.cgroup_dir = self.system.cgroup_dir(group)
+            self.scope_path = "/" + group.strip().lstrip("/")
+            self.located_at = looked_at
 
     def _sample(self) -> str | None:
         if self.cgroup_dir is None:
@@ -917,6 +1017,8 @@ class Outer(ScopeWatch):
     plan: object | None = None
     spawn: Spawn = _spawn
     waiter: Callable[[], Waiter] = Waiter
+    #: Whether a read of the scope's files succeeded after its work ended.
+    read_after_end: bool = field(default=False, init=False)
 
     def __post_init__(self) -> None:
         if self.plan is not None:
@@ -1010,6 +1112,8 @@ class Outer(ScopeWatch):
             decision = self._sample()
             if decision:
                 break
+        if is_scope and decision is None:
+            self._read_at_death()
         if decision == "line":
             return self._ended_past_line(child)
         if decision == "oom":
@@ -1025,6 +1129,17 @@ class Outer(ScopeWatch):
             self.tell(f"the {self.what} was ended by {name}, not for memory")
             return Outcome(1, self.field())
         return self._finished(rc)
+
+    def _read_at_death(self) -> None:
+        """Read the scope once more the moment its work is seen dead, before the settle
+        wait: the files are usually gone by then; when not, its own counts are kept."""
+        if self.cgroup_dir is None:
+            return
+        try:
+            self.watch.keep(read_sample(self.cgroup_dir))
+        except OSError:
+            return
+        self.read_after_end = True
 
     @property
     def has_unit(self) -> bool:
@@ -1063,17 +1178,120 @@ class Outer(ScopeWatch):
                 or (latest is not None and latest.oom_kills > 0)):
             return None
         self.system.systemctl("reset-failed", self.unit)
-        peak = self.peak(shown.get("MemoryPeak"))
-        top = self.found.max_bytes
-        if peak is not None and peak < LINE_SHARE * top:
-            self.tell(f"killed for memory while the machine ran short, below its cap "
-                      f"(peak {gib(peak)}, MemoryMax {gib(top)}): {self.unit}. "
-                      f"{self._advice()}")
-            return Outcome(1, f"killed while the machine ran short (max {gib(top)}, "
-                              f"peak {gib(peak)})")
-        self.tell(f"killed for memory: {self.unit} reached its cap, MemoryMax {gib(top)} "
-                  f"(peak {self._size(peak)}; {self.found.source()}). {self._advice()}")
-        return Outcome(1, f"killed at its cap (max {gib(top)}, peak {self._size(peak)})")
+        end = self.which_cap(oom_result=shown.get("Result") == "oom-kill")
+        return self._said_end(end, self.peak(shown.get("MemoryPeak")))
+
+    def which_cap(self, *, oom_result: bool) -> End:
+        """Which cap ended this run's memory kill (module doc, Which cap ended a memory
+        kill); `oom_result` is whether the unit's `Result` is `oom-kill`."""
+        kernel_read, record = self._kernel_record()
+        if record is not None:
+            if record.oom_memcg is None:
+                return End("machine")
+            if record.oom_memcg.rstrip("/") == self.scope_path:
+                return End("own")
+            return End("group", group=record.oom_memcg)
+        user_read, by_oomd = self._oomd_line()
+        if by_oomd and oom_result:
+            return End("oomd")
+        if any(one.own_ooms > 0 and one.own_oom_kills > 0 for one in self.watch.samples):
+            return End("own")
+        latest = self.watch.latest
+        own_ruled_out = self.read_after_end and latest is not None and latest.own_ooms == 0
+        could = [] if own_ruled_out else [f"its own MemoryMax {gib(self.found.max_bytes)}"]
+        for group, top in self._capped_groups():
+            could.append(f"{_last(group)} memory.max {gib(top)}")
+        could.append("the machine running out")
+        if not (user_read and not by_oomd):
+            could.append("systemd-oomd")
+        reasons = []
+        if not self.scope_path:
+            reasons.append("the scope's cgroup was never found, so no record could be tied "
+                           "to it")
+        elif not kernel_read:
+            reasons.append("the kernel's log is not readable by this user (journalctl -k -b "
+                           "-n 1 gives no line; the groups adm, systemd-journal or wheel can "
+                           "read it)")
+        else:
+            reasons.append(f"the kernel's log holds no record naming {self.unit}")
+        if not user_read:
+            reasons.append("the user journal could not be read")
+        if not self.read_after_end:
+            reasons.append("the scope's files were gone before a read caught its own count")
+        return End("unread", could=tuple(could), reasons=tuple(reasons))
+
+    def _kernel_record(self) -> tuple[bool, KernelRecord | None]:
+        """Whether this user can read the kernel's log, and the earliest `oom-kill:`
+        record in it since `locate` whose killed task was in this scope. The record lands
+        a few ms after the unit's own lines, so it is looked for again every
+        `RECORD_RETRY_S` up to `RECORD_WAIT_S` in total."""
+        if not self.scope_path or self.located_at is None:
+            return False, None
+        code, said = self.system.journal("-k", "-b", "-n", "1")
+        if code != 0 or not said.strip():
+            return False, None
+        deadline = self.clock() + RECORD_WAIT_S
+        while True:
+            code, said = self.system.journal("-k", "-o", "short-unix",
+                                             f"--since=@{self.located_at:.6f}")
+            record = tied_record(said, self.scope_path) if code == 0 else None
+            if record is not None or self.clock() >= deadline:
+                return True, record
+            self.pause(RECORD_RETRY_S)
+
+    def _oomd_line(self) -> tuple[bool, bool]:
+        """Whether the user journal could be read for this unit, and whether it holds the
+        user manager's "systemd-oomd killed" line for it. The unit's name is new each
+        run, so its lines are this run's."""
+        code, said = self.system.journal("--user", f"--unit={self.unit}", "-o",
+                                         "short-unix")
+        if code != 0 or not said.strip():
+            return False, False
+        return True, any("systemd-oomd killed" in line for line in said.splitlines())
+
+    def _capped_groups(self) -> list[tuple[str, int]]:
+        """Each cgroup above the scope, nearest first, whose `memory.max` is a figure."""
+        groups = []
+        parts = self.scope_path.strip("/").split("/")[:-1]
+        while parts:
+            group = "/" + "/".join(parts)
+            top = _number(self.system.cgroup_dir(group) / "memory.max")
+            if top is not None:
+                groups.append((group, top))
+            parts.pop()
+        return groups
+
+    def _said_end(self, end: End, peak: int | None) -> Outcome:
+        """Say how a memory kill ended, by the cap `end` names; exit 1."""
+        top = gib(self.found.max_bytes)
+        figures = f"max {top}, peak {self._size(peak)}"
+        if end.cap == "own":
+            self.tell(f"killed for memory: {self.unit} reached its cap, MemoryMax {top} "
+                      f"(peak {self._size(peak)}; {self.found.source()}). {self._advice()}")
+            return Outcome(1, f"killed at its cap ({figures})")
+        if end.cap == "group":
+            name = _last(end.group)
+            figure = _number(self.system.cgroup_dir(end.group) / "memory.max")
+            shown = "figure unknown" if figure is None else gib(figure)
+            setting = GROUP_MAX_SETTINGS.get(name)
+            source = f"set by {setting}" if setting else "not set by Moxi"
+            self.tell(f"killed for memory at its group's cap: {name} reached its memory.max "
+                      f"{shown} ({source}), not {self.unit}'s own MemoryMax {top}; the run "
+                      f"held peak {self._size(peak)}. Every run in {name} counts toward "
+                      f"that cap.")
+            return Outcome(1, f"killed at its group's cap ({name} max {shown}, own "
+                              f"{figures})")
+        if end.cap == "machine":
+            self.tell(f"killed for memory: the machine ran out of memory and the kernel "
+                      f"ended {self.unit} ({figures}).")
+            return Outcome(1, f"killed while the machine ran out ({figures})")
+        if end.cap == "oomd":
+            self.tell(f"killed for memory: systemd-oomd ended {self.unit} ({figures}).")
+            return Outcome(1, f"killed by systemd-oomd ({figures})")
+        self.tell(f"killed for memory; which cap could not be read: {self.unit} "
+                  f"({figures}). It could have been {', '.join(end.could)}. It could not "
+                  f"be read because {'; '.join(end.reasons)}.")
+        return Outcome(1, f"killed for memory; which cap could not be read ({figures})")
 
     def field(self) -> str:
         """The memory field from the outer's own samples (`moxi-dev cap`'s last line)."""
