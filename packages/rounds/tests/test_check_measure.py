@@ -110,7 +110,8 @@ def test_a_tree_reads_in_its_systems_measure(fenced, fake_tree, tmp_path, platfo
     assert set(parts) == {101, 102, 103}
 
 
-def test_a_refused_pss_read_gives_no_figure(fenced, fake_tree, tmp_path, monkeypatch):
+def test_a_refused_pss_read_gives_no_figure(fenced, fake_tree, tmp_path, monkeypatch,
+                                            capsys):
     first = fake_tree(p104={"pss": 100, "rss": 300, "name": "ssh-agent", "parent": 101,
                             "refuses": True})
     assert check_line.tree_mib(first) == check_line.Reading(None, "pss", "104 ssh-agent")
@@ -146,13 +147,13 @@ def test_a_refused_pss_read_gives_no_figure(fenced, fake_tree, tmp_path, monkeyp
     for measure in ("pss", "rss"):
         assert not check_line.peaks_file(lock(), measure).exists()
         assert not check_line.package_peaks_file(lock(), measure).exists()
-    said = output.read_text(encoding="utf-8").splitlines()
+    said = capsys.readouterr().err.splitlines()
     assert said == ["the run's memory could not be read page by page (102 worker "
                     "refused); its peak is not recorded"]
 
 
 def test_a_sampler_that_fails_says_so_once_and_records_no_peak(fenced, fake_tree, tmp_path,
-                                                               monkeypatch):
+                                                               monkeypatch, capsys):
     first = fake_tree()
     monkeypatch.setattr(check_line, "SAMPLE_S", 0.02)
     output = tmp_path / "check.log"
@@ -167,7 +168,7 @@ def test_a_sampler_that_fails_says_so_once_and_records_no_peak(fenced, fake_tree
         with check_line.sampling(taken.path) as found:
             wait_for(lambda: found.unrecorded is not None, PROC_WAIT_S,
                      what="the sampler to fail")
-    assert output.read_text(encoding="utf-8").splitlines() == [
+    assert capsys.readouterr().err.splitlines() == [
         "the run's memory sampler stopped (RuntimeError('no reading')); its peak is not "
         "recorded"]
     assert not check_line.peaks_file(lock(), "pss").exists()

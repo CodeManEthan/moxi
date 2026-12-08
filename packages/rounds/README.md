@@ -2530,7 +2530,8 @@ measures are never mixed: a holder record in another measure than this system's 
 older code wrote, which names none and is RSS) counts as a check with no figures. A
 process that refuses its PSS read (a setuid or non-dumpable one) makes the sample give no
 figure: `use_mib` is written as null, so the check counts as using nothing yet, the run
-records no peak, and its output says so once. A running check is expected to reach the highest of its
+records no peak, and the rounds process holding the place says so once on its
+error stream. A running check is expected to reach the highest of its
 repo and step's last `peak_runs` peaks, or `need_mib` while there are fewer than
 `check_lock.peak_min_runs` (5); one whose rounds process is gone counts as using
 nothing. The waiting line, the line that says where a run got in, a `--no-wait` refusal

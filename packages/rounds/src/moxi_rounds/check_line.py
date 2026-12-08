@@ -110,7 +110,7 @@ process's proportional set size, where psutil gives it (Linux); else `RSS`, the 
 set size, which counts a shared page once per process (macOS, Windows). Every figure of
 one record, one peaks file and one admission is in one measure, never two mixed. A
 process that refuses its PSS read makes the sample give no figure: `use_mib` is written
-null and the run records no peak, and its output file says so once. When the run ends,
+null and the run records no peak, and the holder's error stream says so once. When the run ends,
 however it ends, its peak is added to its measure's peaks file beside the check lock
 (`peaks_file`: `check.peaks.json`, `PEAKS_FILE`, for RSS; `check.peaks.pss.json` for
 PSS; `remember_peak`), under the record's repo and step, the newest
@@ -1100,16 +1100,9 @@ class Sampled:
         self.unrecorded: str | None = None
 
 
-def _say_in_run(output: object, line: str) -> None:
-    """Append `line` to the run's output file `output`, which its command appends to
-    too; nothing when the record names none or the write fails."""
-    if not isinstance(output, str) or not output:
-        return
-    try:
-        with open(output, "a", encoding="utf-8") as fh:
-            fh.write(f"{line}\n")
-    except OSError:
-        pass
+def _say_of_run(line: str) -> None:
+    """Say `line` of the run being sampled on this process's error stream, its log."""
+    print(line, file=sys.stderr, flush=True)
 
 
 @contextmanager
@@ -1127,7 +1120,7 @@ def sampling(lock_path: Path, *, peak_runs: int = Limits.peak_runs) -> Iterator[
 
     A sample that gives no figure, since a process refused the read (`Reading.refused`),
     writes `use_mib` as null, and the run's peak is then recorded in no file, since it
-    may have fallen in that sample; the run's output file (the record's `output`) says so
+    may have fallen in that sample; this process's error stream, the run's log, says so
     once. A sampler that fails says so there once, stops, and records no peak either.
     Samples never count as line progress: the stall clock does not read them."""
     record = read_holder(lock_path) or {}
@@ -1135,7 +1128,6 @@ def sampling(lock_path: Path, *, peak_runs: int = Limits.peak_runs) -> Iterator[
     pick = picked(record)
     root = record.get("cwd")
     root = root if isinstance(root, str) else None
-    output = record.get("output")
     found = Sampled(system_measure())
     stop = threading.Event()
 
@@ -1176,7 +1168,7 @@ def sampling(lock_path: Path, *, peak_runs: int = Limits.peak_runs) -> Iterator[
                     found.unrecorded = (f"the run's memory could not be read page by page "
                                         f"({use.refused} refused); its peak is not "
                                         "recorded")
-                    _say_in_run(output, found.unrecorded)
+                    _say_of_run(found.unrecorded)
             else:
                 found.peak_mib = max(use.mib, found.peak_mib or 0)
             if (use.mib, found.peak_mib) != written:
@@ -1189,9 +1181,9 @@ def sampling(lock_path: Path, *, peak_runs: int = Limits.peak_runs) -> Iterator[
             if found.unrecorded is None:
                 found.unrecorded = (f"the run's memory sampler stopped ({exc!r}); its "
                                     "peak is not recorded")
-                _say_in_run(output, found.unrecorded)
+                _say_of_run(found.unrecorded)
             else:
-                _say_in_run(output, f"the run's memory sampler stopped ({exc!r})")
+                _say_of_run(f"the run's memory sampler stopped ({exc!r})")
 
     thread = threading.Thread(target=run, name="check-lock-sampler", daemon=True)
     thread.start()
