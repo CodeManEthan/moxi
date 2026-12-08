@@ -14,6 +14,20 @@
   commit, on a stage that names pages). The board gains its column, `skip:render:B<n>`
   skips it for one stage, and a flow may list it with its own `by` and tiers. A config
   flow's own step named `render` is now refused.
+- With `check_lock.by_memory` on, a run beside others also waits while memory pressure is
+  above the core memory gate's figure, `memory_gate.psi_some_avg60_max` in the core's
+  config (0, read nothing, as shipped); rounds reads the gate's own pressure reading and
+  adds no key. Where the gate reads none (macOS, Windows) the limit passes. The waiting
+  line says `waiting for memory pressure: 14.0 over 10.0`, the line where a run got in
+  and a `--no-wait` refusal give the reading, and the doctor's check lock row gives the
+  reading against the figure, says the gate reads none there, or says no pressure limit
+  is read while the figure is 0. While the core's config can't be read the figure read
+  last stands; before one is read a run beside others waits, as the core gate refuses
+  its launches then, and its line says the limit can't be read.
+- The lander releases every member held at one comparison head when a later full run
+  there settles them, not only the first: a pass reads each held head's full run once
+  and judges every hold at that head on the same read, each on its own failures. A run
+  recorded in an earlier pass still releases nothing again.
 - `ci.reach`'s command takes a word `{ignore}`, which becomes `--ignore PATH` for each
   bookkeeping path of the member the lander ranks, or nothing when there is none; the
   config check refuses it inside a longer word. A member that only bumped versions in

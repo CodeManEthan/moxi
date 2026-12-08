@@ -324,7 +324,9 @@ def test_an_unmarked_file_is_refused_and_moved_aside_only_with_replace(w):
     old.write_text("[Service]\nExecStart=/old\n")
     change = w.plan()[("relay", "daemon")]
     assert (change.action, change.cause, change.foreign) == ("refuse", "foreign", old)
-    assert "--replace" in change.reason
+    assert change.reason == ("moxi-demo-relay.service exists and was not written by moxi; "
+                             "`moxi install demo --units-only --replace` moves it to "
+                             "DATA/moxi/displaced/")
     [done] = w.apply([change])
     assert not done.ok and old.read_text() == "[Service]\nExecStart=/old\n"
     [done] = w.apply([change], replace=True)
@@ -414,6 +416,7 @@ def test_an_editable_module_refuses_every_unit(w):
     assert {(k, c.action, c.cause) for k, c in plan.items()} == {
         (("relay", "daemon"), "refuse", "editable"), (("old", "daemon"), "refuse", "editable")}
     assert "moxi install demo" in plan[("relay", "daemon")].reason
+    assert "--units-only" not in plan[("relay", "daemon")].reason
     assert all(a.ok for a in w.apply(plan.values()))
     assert w.sup.calls == []
 
@@ -522,7 +525,8 @@ def test_config_set_with_a_failing_units_from_says_the_key_was_not_checked(w, ca
     assert config.set_value("demo", "relay.enabled", value=True, by="test") == []
     out = capsys.readouterr().out
     assert ("demo: UNITS_FROM failed (OSError: rows missing), so relay.enabled was not "
-            "checked as a daemon switch") in out
+            "checked as a daemon switch; `moxi install demo --units-only` applies the units "
+            "once it is fixed") in out
 
 
 def test_the_config_verb_exits_1_when_the_units_fail(w, capsys):
@@ -659,8 +663,9 @@ def test_a_switched_timer_waits_for_the_settle_step(w):
     assert change.action == "add" and change.digest == units.digest(
         {"command": "moxi-demo-snap", "every": "5m", "switch": "snapshot.enabled"})
     [done] = w.apply([change])
-    assert done.ok and done.lines == ("demo/snapshot is new; `moxi install demo` applies it "
-                                      "and asks about its switch",)
+    assert done.ok and done.lines == ("demo/snapshot is new; `moxi install demo "
+                                      "--units-only` writes it, and asks first when its "
+                                      "switch is on",)
     assert not change.paths[0].exists() and w.sup.calls == []
     _state.record("demo", "snapshot", change.digest)
     [done] = w.apply([change])
@@ -683,9 +688,24 @@ def test_a_changed_switched_timer_is_held_and_left_as_it_is(w):
     [change] = units.plan("demo")
     assert change.action == "change"
     [done] = w.apply([change])
-    assert done.lines == ("demo/snapshot changed; `moxi install demo` applies it and asks "
-                          "about its switch",)
+    assert done.lines == ("demo/snapshot changed; `moxi install demo --units-only` writes "
+                          "it, and asks first when its switch is on",)
     assert change.paths[1].read_text() == before
+
+
+def test_a_cleared_set_writes_only_the_timers_it_names_and_skips_the_rest_silently(w):
+    w.script("moxi-demo-snap")
+    w.script("moxi-demo-relay")
+    both = TIMER[:-1] + (", 'prune': {'command': 'moxi-demo-snap', 'every': '1h', "
+                         "'switch': 'relay.enabled'}}")
+    w.module(TIMERS=both, DAEMONS=DAEMON)
+    changes = w.plan()
+    done = w.apply(list(changes.values()), cleared={"demo/snapshot"})
+    assert all(d.ok for d in done) and not any("units-only" in line for line in w.lines)
+    assert all(p.exists() for p in changes[("snapshot", "timer")].paths)
+    assert not any(p.exists() for p in changes[("prune", "timer")].paths)
+    assert all(p.exists() for p in changes[("relay", "daemon")].paths)
+    assert _state.read() == {}
 
 
 def test_a_switchless_run_time_timer_is_written_by_any_apply(w, tmp_path):

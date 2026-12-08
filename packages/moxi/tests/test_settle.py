@@ -826,16 +826,17 @@ def test_a_new_timer_sharing_a_running_daemon_s_switch_leaves_both_and_is_held(
     assert not (w.root / TIMER_FILE).exists()
     assert _state.recorded("demo", "snapshot") is None
     line = ("demo/snapshot: snapshot.enabled is also demo/relay's switch; set it with "
-            "moxi config set demo snapshot.enabled; it is installed off at the next moxi "
-            "install once snapshot.enabled is false")
+            "moxi config set demo snapshot.enabled; it is written while snapshot.enabled "
+            "is false: moxi config set demo snapshot.enabled false, then: moxi install demo "
+            "--units-only, then: moxi config set demo snapshot.enabled true")
     assert out.count(line) == 1, out
-    assert "applies it and asks" not in out
+    assert "writes it, and asks" not in out
     from moxi.doctor import _run
 
     row = {r.name: r for r in _run.run(["demo"])}["timer snapshot"]
     assert (row.state, row.detail) == ("warn", "not installed")
     assert row.fix == ("moxi config set demo snapshot.enabled false, then: moxi install "
-                       "demo, then: moxi config set demo snapshot.enabled true")
+                       "demo --units-only, then: moxi config set demo snapshot.enabled true")
 
 
 def test_with_the_shared_key_off_the_timer_is_installed_off_and_the_key_left(
@@ -853,7 +854,7 @@ def test_with_the_shared_key_off_the_timer_is_installed_off_and_the_key_left(
     assert _state.recorded("demo", "snapshot") is not None
     assert ("demo/snapshot: snapshot.enabled is also demo/relay's switch; set it with "
             "moxi config set demo snapshot.enabled\n") in out
-    assert "installed off at the next" not in out
+    assert "it is written while" not in out
 
 
 def test_a_changed_timer_sharing_the_key_is_held_while_it_reads_on(w, capsys, monkeypatch):
@@ -865,7 +866,7 @@ def test_a_changed_timer_sharing_the_key_is_held_while_it_reads_on(w, capsys, mo
     assert code == 0, out
     assert (w.root / TIMER_FILE).read_text() == text
     assert w.active(SERVICE) and w.calls("stop", "disable") == []
-    assert "is installed off at the next moxi install" in out
+    assert "it is written while snapshot.enabled is false" in out
 
 
 def test_two_timers_on_one_key_never_reset_each_other(w, capsys, monkeypatch):
@@ -1043,6 +1044,266 @@ def test_a_changed_timer_is_switched_off_again_and_an_unchanged_one_left(w, caps
     assert ("demo/snapshot changed (its schedule or command), so it is off again: moxi "
             "config set demo snapshot.enabled true") in out
     assert "false" in moxi.paths.Layout("demo").config_file().read_text()
+
+
+def test_the_full_install_asks_no_timer_question_of_an_agent_holding_a_terminal(
+        w, capsys, monkeypatch):
+    w.module(TIMERS=TIMER)
+    monkeypatch.setattr(sys, "stdin", Tty())
+    monkeypatch.setattr("moxi.terminal.agent", lambda *a, **k: "claude")
+    monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
+    code, out = settle(w, capsys, monkeypatch)
+    assert code == 0, out
+    assert value("snapshot.enabled") == (False, "file")
+    assert "demo/snapshot is off; turn it on with" in out
+    # The skills question still asks at any terminal, through `_ask`.
+    asked = at_terminal(monkeypatch, "n")
+    assert _settle.skills_wanted(_step(), ["moxi-comms-send"], ["claude"]) is False
+    assert len(asked) == 1
+
+
+# -- the units alone (`moxi install MODULE --units-only`) ---------------------------------------
+
+#: A timer with no switch, declared at run time: it reads its own key when it runs.
+SWITCHLESS = f"""
+def units():
+    return {{"timers": {{"tick": {{"argv": [{sys.executable!r}], "every": "5m"}}}}}}
+"""
+TICK_FILE = "moxi-demo-tick.timer"
+WAITS = ("demo/snapshot waits for the person at the keyboard: run moxi install demo "
+         "--units-only in your own terminal")
+
+
+def units_only(capsys, *, replace=False):
+    capsys.readouterr()
+    code = _settle.units_only("demo", replace=replace)
+    out, err = capsys.readouterr()
+    return code, out + err
+
+
+def an_agent_at_a_terminal(monkeypatch):
+    monkeypatch.setattr(sys, "stdin", Tty())
+    monkeypatch.setattr("moxi.terminal.agent", lambda *a, **k: "claude")
+    monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
+
+
+def switched_on(w):
+    """demo declaring TIMER, its switch reading on, no unit written and no entry."""
+    w.module(TIMERS=TIMER)
+    config.set_value("demo", "snapshot.enabled", value=True, by="test")
+
+
+def test_units_only_writes_a_daemon_and_runs_nothing_else(w, capsys, monkeypatch):
+    w.module(DAEMONS=ONE, QUESTIONS="{'relay.enabled': 'Run the relay?'}")
+    old = w.legacy()
+    monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
+    monkeypatch.setattr(_settle, "_later_steps", lambda step: pytest.fail("later steps"))
+    code, out = units_only(capsys)
+    assert code == 0, out
+    assert (w.root / SERVICE).exists() and w.active(SERVICE)
+    assert "setup demo" not in out and not _settle.setup_path().exists()
+    assert (old / "data.txt").exists()
+    assert recorded_questions() == {}
+
+
+def test_units_only_restarts_nothing_for_a_version_and_a_rerun_does_nothing(
+        w, capsys, monkeypatch):
+    w.installed(DAEMONS=ONE)
+    w.module(DAEMONS=ONE, version="0.2.0")
+    code, out = units_only(capsys)
+    assert code == 0, out
+    assert w.sup.calls == [] and _settle.setup_version("demo") == "0.1.0"
+    assert out == "demo: its units are current; nothing was written\n"
+    w.module(DAEMONS=TWO, version="0.2.0")
+    code, out = units_only(capsys)
+    assert code == 0 and w.calls("restart") == [] and w.active("moxi-demo-aux.service")
+    w.sup.calls.clear()
+    code, out = units_only(capsys)
+    assert code == 0 and w.sup.calls == []
+    assert "its units are current" in out
+
+
+def test_a_switched_timer_on_with_nobody_at_the_keyboard_is_held_with_one_line(
+        w, capsys, monkeypatch):
+    switched_on(w)
+    code, out = units_only(capsys)
+    assert code == 3
+    assert out == WAITS + "\n"
+    assert not (w.root / TIMER_FILE).exists()
+    assert value("snapshot.enabled") == (True, "file")
+    assert _state.recorded("demo", "snapshot") is None
+    an_agent_at_a_terminal(monkeypatch)
+    code, again = units_only(capsys)
+    assert (code, again) == (3, out)
+    assert not (w.root / TIMER_FILE).exists()
+
+
+@pytest.mark.parametrize("answer, on", [("y", True), ("", True), ("n", False)])
+def test_a_switched_timer_on_at_the_keyboard_is_asked(w, capsys, monkeypatch, answer, on):
+    switched_on(w)
+    asked = at_terminal(monkeypatch, answer)
+    code, out = units_only(capsys)
+    assert code == 0, out
+    assert asked == ["demo/snapshot: take a snapshot, every 5 minutes. Its switch "
+                     "demo.snapshot.enabled is on; write it and let it run? [Y/n] "]
+    assert (w.root / TIMER_FILE).exists()
+    assert value("snapshot.enabled")[0] is on
+    assert _state.recorded("demo", "snapshot") is not None
+
+
+def test_a_switched_timer_off_is_written_and_recorded_with_nobody_there(
+        w, capsys, monkeypatch):
+    w.module(TIMERS=TIMER)
+    an_agent_at_a_terminal(monkeypatch)
+    code, out = units_only(capsys)
+    assert code == 0, out
+    assert (w.root / TIMER_FILE).exists()
+    assert _state.recorded("demo", "snapshot") is not None
+    assert config_text() == ""
+
+
+def test_a_switchless_timer_waits_for_the_person_and_is_written_on_a_yes(
+        w, capsys, monkeypatch):
+    w.module(units_from=SWITCHLESS)
+    code, out = units_only(capsys)
+    assert code == 3
+    assert out == ("demo/tick waits for the person at the keyboard: run moxi install "
+                   "demo --units-only in your own terminal\n")
+    assert not (w.root / TICK_FILE).exists()
+    asked = at_terminal(monkeypatch, "y")
+    code, out = units_only(capsys)
+    assert code == 0, out
+    assert asked == ["demo/tick: tick, every 5 minutes. It runs when demo reads it "
+                     "on; write it? [Y/n] "]
+    assert (w.root / TICK_FILE).exists()
+
+
+def test_a_declined_switchless_timer_is_not_written_and_exits_0(w, capsys, monkeypatch):
+    w.module(units_from=SWITCHLESS)
+    at_terminal(monkeypatch, "n")
+    code, out = units_only(capsys)
+    assert code == 0, out
+    assert not (w.root / TICK_FILE).exists()
+    assert "waits for" not in out
+
+
+@pytest.mark.parametrize("unit", [TICK_FILE, TIMER_FILE])
+def test_an_agent_s_replace_over_a_foreign_timer_file_is_held(w, capsys, monkeypatch, unit):
+    if unit == TICK_FILE:
+        w.module(units_from=SWITCHLESS)
+    else:
+        w.module(TIMERS=TIMER)
+    config.set_value("demo", "snapshot.enabled", value=True, by="test")
+    (w.root / unit).write_text("[Timer]\nOnCalendar=daily\n")
+    an_agent_at_a_terminal(monkeypatch)
+    code, out = units_only(capsys, replace=True)
+    assert code == 3
+    name = "tick" if unit == TICK_FILE else "snapshot"
+    assert out == (f"demo/{name} waits for the person at the keyboard: run moxi install "
+                   f"demo --units-only --replace in your own terminal\n")
+    assert (w.root / unit).read_text() == "[Timer]\nOnCalendar=daily\n"
+
+
+def test_a_changed_timer_switched_on_keeps_its_old_unit_while_held(w, capsys, monkeypatch):
+    w.installed(TIMERS=TIMER)
+    config.set_value("demo", "snapshot.enabled", value=True, by="test")
+    text = (w.root / TIMER_FILE).read_text()
+    w.module(TIMERS=TIMER.replace("'5m'", "'10m'"))
+    code, out = units_only(capsys)
+    assert (code, out) == (3, WAITS + "\n")
+    assert (w.root / TIMER_FILE).read_text() == text
+    asked = at_terminal(monkeypatch, "y")
+    code, out = units_only(capsys)
+    assert code == 0, out
+    assert asked == ["demo/snapshot changed (its schedule or command); write the new one "
+                     "and keep it on? [Y/n] "]
+    assert (w.root / TIMER_FILE).read_text() != text
+    assert value("snapshot.enabled")[0] is True
+
+
+def test_a_timer_on_a_shared_switch_reading_on_is_held_with_the_shared_line(
+        w, capsys, monkeypatch):
+    shared_running(w)
+    w.module(DAEMONS=SHARED, TIMERS=TIMER)
+    at_terminal(monkeypatch)                       # asked nothing, even at the keyboard
+    code, out = units_only(capsys)
+    assert code == 3
+    assert out == ("demo/snapshot: snapshot.enabled is also demo/relay's switch; set it "
+                   "with moxi config set demo snapshot.enabled; it is written while "
+                   "snapshot.enabled is false: moxi config set demo snapshot.enabled "
+                   "false, then: moxi install demo --units-only, then: moxi config set "
+                   "demo snapshot.enabled true\n")
+    assert not (w.root / TIMER_FILE).exists()
+    assert _state.recorded("demo", "snapshot") is None
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_a_kept_timer_with_no_entry_is_recorded_and_nothing_written(w, capsys, monkeypatch,
+                                                                     shared):
+    names = {"DAEMONS": SHARED} if shared else {}
+    w.installed(TIMERS=TIMER, **names)
+    config.set_value("demo", "snapshot.enabled", value=True, by="test")
+    _state.forget("demo")
+    w.sup.calls.clear()
+    code, out = units_only(capsys)
+    assert code == 0, out
+    assert _state.recorded("demo", "snapshot") is not None
+    assert w.sup.calls == [] and "waits" not in out
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_a_timer_whose_entry_matches_the_plan_is_written_asking_nothing(
+        w, capsys, monkeypatch, on):
+    w.installed(TIMERS=TIMER)
+    config.set_value("demo", "snapshot.enabled", value=on, by="test")
+    for path in w.root.glob("moxi-demo-snapshot.*"):
+        path.unlink()                              # removed by hand
+    entry = _state.read()["demo/snapshot"]
+    an_agent_at_a_terminal(monkeypatch)
+    code, out = units_only(capsys)
+    assert code == 0, out
+    assert (w.root / TIMER_FILE).exists()
+    assert "waits" not in out
+    assert value("snapshot.enabled")[0] is on
+    assert _state.read()["demo/snapshot"] == entry
+
+
+def test_a_switch_that_cannot_be_read_clears_no_switched_timer_and_exits_1(
+        w, capsys, monkeypatch):
+    switched_on(w)
+    moxi.paths.Layout("demo").config_file().write_text("snapshot = [not toml\n")
+    code, out = units_only(capsys)
+    assert code == 1
+    assert out.count("\n") == 1 and out.startswith("demo: its config cannot be read, so "
+                                                   "no switched timer was written: ")
+    assert not (w.root / TIMER_FILE).exists()
+
+
+def test_a_held_timer_and_a_failed_unit_exit_1(w, capsys, monkeypatch):
+    w.module(DAEMONS=ONE, TIMERS=TIMER)
+    config.set_value("demo", "snapshot.enabled", value=True, by="test")
+    (w.root / SERVICE).write_text("[Service]\nExecStart=/bin/true\n")
+    code, out = units_only(capsys)
+    assert code == 1
+    assert WAITS in out
+
+
+def test_units_only_of_a_module_not_installed_exits_1(w, capsys):
+    code = _settle.units_only("nothere")
+    assert code == 1
+    assert "nothere: units not written, the module is absent" in capsys.readouterr().err
+
+
+def test_the_units_only_child_argv_and_its_parse():
+    argv = _settle.child_argv("/py", "demo", units_only=True, replace=True)
+    assert argv == ["/py", "-m", "moxi._settle", "demo", "--units-only", "--replace"]
+    args = _settle._parse(argv[3:])
+    assert args.units_only and args.replace and not args.setup_only
+    assert units.write_fix("demo") == "moxi install demo --units-only"
+    assert units.write_fix("demo", replace=True) == "moxi install demo --units-only --replace"
+    assert units.write_fix("demo", shared="a.on") == (
+        "moxi config set demo a.on false, then: moxi install demo --units-only, then: "
+        "moxi config set demo a.on true")
 
 
 # -- signals in this process -----------------------------------------------------------------

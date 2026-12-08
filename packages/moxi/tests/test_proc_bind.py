@@ -193,6 +193,41 @@ def test_start_ticks_names_a_live_process_and_nothing_else():
     assert _bind.start_ticks(2 ** 22 + 1) is None
 
 
+# -- the Description's form -------------------------------------------------------------
+
+def older_reaper_waiter(words: str) -> str | None:
+    """The waiter a reaper from before the line field reads from a Description, in its
+    own words: None for a scope it takes as no waiter scope and leaves alone."""
+    if not words.startswith("moxi cap; waiter "):
+        return None
+    return words[len("moxi cap; waiter "):].strip()
+
+
+def test_an_older_reaper_reads_a_lined_description_as_no_waiter_scope():
+    assert older_reaper_waiter("moxi cap; waiter 12:345") == "12:345"
+    assert older_reaper_waiter("moxi cap; line; waiter 12:345") is None
+    assert older_reaper_waiter("moxi cap; line; no waiter") is None
+    assert older_reaper_waiter("moxi cap; no waiter") is None
+
+
+@pytest.mark.parametrize("words, waiter, line", [
+    ("moxi cap; waiter 12:345", "12:345", False),
+    ("moxi cap; line; waiter 12:345", "12:345", True),
+    ("moxi cap; no waiter", None, False),
+    ("moxi cap; line; no waiter", None, True),
+    ("moxi cap; later; line; waiter 12:345", "12:345", True),
+    ("moxi cap; waiter x:1", "x:1", False),
+    ("moxi cap; waiter ", "", False),
+])
+def test_the_parser_reads_the_waiter_last_and_the_line_before_it(words, waiter, line):
+    assert _cap.described(words) == _cap.Described(waiter=waiter, line=line)
+
+
+def test_the_parser_reads_no_description_moxi_did_not_write():
+    assert _cap.described("moxi-dev check in /x") is None
+    assert _cap.described("") is None
+
+
 # -- the reaper's choice, on made-up listings --------------------------------------------------
 
 def listing(units: dict[str, tuple[str, str]], calls: list) -> _cap.System:
@@ -231,20 +266,30 @@ def test_the_reaper_takes_only_moxi_scopes_whose_waiter_is_gone():
                                             "active"),
             "moxi-run-ffffffffffff.scope": (f"moxi cap; waiter {dead.pid}:{dead_ticks}",
                                             "failed"),
+            "moxi-check-111111111111.scope": (
+                f"moxi cap; line; waiter {dead.pid}:{dead_ticks}", "active"),
+            "moxi-check-222222222222.scope": (f"moxi cap; line; waiter {held.pid}:{ticks}",
+                                              "active"),
+            "moxi-check-333333333333.scope": ("moxi cap; line; no waiter", "active"),
         }, calls)
-        assert [one.unit for one in _reap.orphans(system)] == [
-            "moxi-test-aaaaaaaaaaaa.scope", "moxi-job-eeeeeeeeeeee.scope"]
+        assert [(one.unit, one.waiter) for one in _reap.orphans(system)] == [
+            ("moxi-test-aaaaaaaaaaaa.scope", f"{dead.pid}:{dead_ticks}"),
+            ("moxi-job-eeeeeeeeeeee.scope", f"{held.pid}:{int(ticks) + 1}"),
+            ("moxi-check-111111111111.scope", f"{dead.pid}:{dead_ticks}")]
         assert not [call for call in calls if call[0] in ("kill", "stop", "reset-failed")]
         calls.clear()
         ended = _reap.reap(system)
         assert [one.unit for one in ended] == ["moxi-test-aaaaaaaaaaaa.scope",
-                                               "moxi-job-eeeeeeeeeeee.scope"]
+                                               "moxi-job-eeeeeeeeeeee.scope",
+                                               "moxi-check-111111111111.scope"]
         acts = [call for call in calls if call[0] in ("kill", "stop", "reset-failed")]
         assert acts == [["reset-failed", "moxi-run-ffffffffffff.scope"],
                         ["kill", "--signal=SIGKILL", "moxi-test-aaaaaaaaaaaa.scope"],
                         ["stop", "moxi-test-aaaaaaaaaaaa.scope"],
                         ["kill", "--signal=SIGKILL", "moxi-job-eeeeeeeeeeee.scope"],
-                        ["stop", "moxi-job-eeeeeeeeeeee.scope"]]
+                        ["stop", "moxi-job-eeeeeeeeeeee.scope"],
+                        ["kill", "--signal=SIGKILL", "moxi-check-111111111111.scope"],
+                        ["stop", "moxi-check-111111111111.scope"]]
     finally:
         held.kill()
         held.wait()

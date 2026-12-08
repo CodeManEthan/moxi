@@ -251,6 +251,9 @@ class Fake:
         self.envs: list[dict] = []
         self.setups: list[str] = []
         self.setup_onlys: list[str] = []
+        #: Each `--units-only` child run, as `(module, replace)`, and the code it exits with.
+        self.units_onlys: list[tuple[str, bool]] = []
+        self.units_code = 0
         self.fail_setup: set[str] = set()
         self.interrupt: set[str] = set()
         self.replaces: list[bool] = []
@@ -265,6 +268,7 @@ class Fake:
         monkeypatch.setattr(install, "snapshot", self.snapshot)
         monkeypatch.setattr(install, "run_settle", self.run_settle)
         monkeypatch.setattr(install, "run_setup", self.run_setup)
+        monkeypatch.setattr(install, "run_units", self.run_units)
         #: What `left_count` answers, and the modules it was asked about.
         self.left = 0
         self.left_asked: list[list[str]] = []
@@ -314,6 +318,16 @@ class Fake:
         if module in self.interrupt:
             return _settle.Outcome(_settle.INTERRUPTED)
         return _settle.Outcome(1 if module in self.fail_setup else 0)
+
+    def run_units(self, python, module, *, replace=False):
+        from moxi import _settle, files, paths
+
+        # `--units-only` holds the core lock while its child runs, as the install does.
+        files._descriptor(paths.core_lock())
+        self.units_onlys.append((module, replace))
+        if module in self.interrupt:
+            return _settle.Outcome(_settle.INTERRUPTED)
+        return _settle.Outcome(self.units_code)
 
     def run(self, argv, env=None):
         self.runs.append(argv)
@@ -805,6 +819,60 @@ def test_setup_only_takes_no_other_option(fake, capsys, other):
 def test_setup_only_refuses_what_install_refuses_by_name(fake, capsys, name):
     code, _, _ = moxi_install(capsys, name, "--setup-only")
     assert code != 0 and fake.setup_onlys == []
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_units_only_runs_an_installed_module_s_units_with_no_install(fake, capsys,
+                                                                    monkeypatch, replace):
+    _unreleased_turns(monkeypatch)
+    monkeypatch.setattr(install, "install_env", lambda: pytest.fail("environment checked"))
+    monkeypatch.setattr(install, "snapshot", lambda python: pytest.fail("snapshot taken"))
+    fake.site.module("turns")
+    code, _, err = moxi_install(capsys, "turns", "--units-only",
+                                *(["--replace"] if replace else []))
+    assert code == 0, err
+    assert fake.units_onlys == [("turns", replace)]
+    assert fake.runs == [] and fake.setups == [] and fake.setup_onlys == []
+
+
+def test_units_only_of_a_module_not_installed_is_refused(fake, capsys):
+    code, _, err = moxi_install(capsys, "turns", "--units-only")
+    assert code == 3
+    assert "turns is not installed here, so it has no units to write; install it: " \
+           "moxi install turns" in err
+    assert fake.units_onlys == [] and fake.runs == []
+
+
+@pytest.mark.parametrize("child, code", [(3, 3), (1, 1), (2, 1)])
+def test_units_only_exits_with_its_child_s_held_or_failed_code(fake, capsys, child, code):
+    fake.site.module("turns")
+    fake.units_code = child
+    assert moxi_install(capsys, "turns", "--units-only")[0] == code
+
+
+def test_an_interrupted_units_only_exits_1_naming_itself(fake, capsys):
+    fake.site.module("turns")
+    fake.interrupt.add("turns")
+    code, _, err = moxi_install(capsys, "turns", "--units-only", "--replace")
+    assert code == 1
+    assert ("interrupted in turns's units. Run `moxi install turns --units-only --replace` "
+            "again to finish.") in err
+
+
+@pytest.mark.parametrize("other", [["--setup-only"], ["--none"], ["--with", "codex"],
+                                   ["--no-skills"], ["--accept-diff"],
+                                   ["--from", "moxi-turns @ git+https://h/turns"]])
+def test_units_only_takes_no_option_but_replace(fake, capsys, other):
+    fake.site.module("turns")
+    code, _, err = moxi_install(capsys, "turns", "--units-only", *other)
+    assert code == 2
+    if other == ["--setup-only"]:
+        assert "--setup-only runs the module's setup alone and takes no other option; " \
+               "drop --units-only" in err
+    else:
+        assert "--units-only writes the module's units alone and takes no option but " \
+               f"--replace; drop {other[0]}" in err
+    assert fake.units_onlys == [] and fake.setup_onlys == []
 
 
 def test_a_listed_name_installs_the_catalogue_s_distribution(fake, capsys, monkeypatch):

@@ -13,7 +13,7 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: `running`: the launches running now, read from the launch log and the process table.
 #: Interface 3 adds `fork`, a new session from a copy of another's conversation, with the
 #: caller's own `SESSION_ENV` stamps set on it; `exit_session`, which exits a quiet
-#: launched session; and `slots_here`, whether tmux slots run on this machine.
+#: launched session; and `slots_here`, whether slots run on this machine.
 #: Interface 4 adds a launch request's `stamps`, under the same rule as a fork's;
 #: `turn_result_path`, where its adapter records answers until the first turn error;
 #: and two reads that start nothing, `child_env` (the environment a launch's harness would
@@ -30,7 +30,7 @@ API = "moxi_launcher.api"
 #: What `moxi launcher` runs, in process, as `main(argv, prog="moxi launcher")`.
 CLI = "moxi_launcher.cli:main"
 SUMMARY = ("Launch Claude Code and Codex sessions from presets over a per-harness flag "
-           "catalog, in this terminal, headless or in a tmux slot, and log every launch.")
+           "catalog, in this terminal, headless or in a slot, and log every launch.")
 OPTIONAL = {
     "turns": "Readiness and the first turn: the brief or handoff is delivered as the "
              "session's first turn once it is ready, Codex session ids are learned, a Codex "
@@ -40,7 +40,7 @@ OPTIONAL = {
              "with: posture, a headless one too where comms' wrapper takes it, with its "
              "headless_exit rule, and the launcher's console name is reserved. Without it "
              "every launch is a plain harness launch.",
-    "slots": "Tmux slots: a launch may start in a numbered tmux session (--target slot, "
+    "slots": "Slots: a launch may start in a numbered slot (--target slot, "
              "--slot), and the startup screens it is set to answer are answered there. "
              "Without it a launch starts in this terminal or headless.",
     "projects": "Project keys: a preset, a seat's home or --project may name a project "

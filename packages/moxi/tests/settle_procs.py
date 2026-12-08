@@ -199,6 +199,8 @@ def parent(argv: list[str]) -> int:
 
     install.run_settle = run_settle
     note("parent", pgid=os.getpgrp(), sid=os.getsid(0))
+    if "--units-only" in argv:
+        return _units_only(names[0], replace=replace)
     with install._core_lock():
         note("parent", locked=True)
         if teardown:
@@ -231,6 +233,29 @@ def parent(argv: list[str]) -> int:
             except install.InstallError as exc:
                 print(f"moxi install: {exc}", file=sys.stderr)
                 code = exc.exit_code
+    note("parent", exit=code)
+    return code
+
+
+def _units_only(module: str, *, replace: bool) -> int:
+    """`moxi install MODULE --units-only` as the command runs it, its child this helper's."""
+    from moxi import _settle, install
+
+    def run_units(python, module, *, replace=False):
+        note("parent", locked=True)
+        child = [sys.executable, str(HERE), "child", module, "--units-only"]
+        outcome = _settle.run_child(child + (["--replace"] if replace else []))
+        note("parent", outcome=outcome.code, signals=[int(s) for s in outcome.signals])
+        return outcome
+
+    install.run_units = run_units
+    args = install._parser("moxi install").parse_args(
+        [module, "--units-only"] + (["--replace"] if replace else []))
+    try:
+        code = install.Installer(args).run()
+    except install.InstallError as exc:
+        print(f"moxi install: {exc}", file=sys.stderr)
+        code = exc.exit_code
     note("parent", exit=code)
     return code
 

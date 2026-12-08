@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+- `moxi-dev check` and `moxi-dev cap`, started through the core's `moxi.proc`, declare
+  the line their outer follows on their core cap, so the core's memory gate counts their
+  scope up to its MemoryHigh, not its MemoryMax. A `timed` run and the test kit's runs
+  follow no line and declare none.
+- On Windows `moxi-dev timed unschedule`, and `schedule` over a leftover, remove the run
+  directory even while the verb itself has a file of it loaded: `schedule`'s sync and the
+  timed verb's own sync use uv's copy link mode there, so the files they install are
+  copies, and a path Windows still refuses to delete (a tree synced before with links, or
+  a package a tick's own `uv run` linked after a lock change) is renamed into `trash`
+  beside the run directories and counts as removed. Every `schedule`, `unschedule` and run a tick starts first empties that trash,
+  leaving what is still refused without failing for it.
+- `moxi-dev timed schedule` and `unschedule` on Windows are no longer refused by the
+  core's test fence outside a test: no moxi-dev module but the test kit imports pytest
+  now, and a refusal of the core's task call exits 2 with its text. The run tree is
+  synced, and the tick's run and take step run, on the Python 3.12 `schedule` found and
+  recorded, so a run tree whose `.venv` was on another Python is rebuilt on 3.12 at the
+  next `schedule`; the measured suites still run in their own 3.12 environment. A run
+  directory is a finished `schedule`'s only once its `schedule.json` is written, so one a
+  failed `schedule` left, a worktree git no longer lists included, is removed by the next
+  `schedule` or `unschedule`, with no `git worktree remove --force`; a removal that
+  leaves something names it and exits 2. The tick file's summary keeps no trailing CR on
+  Windows. `TICK_VERSION` is 5: run `schedule` again on each machine.
+- The contract check's step 5 reads an environment key named by a constant imported at a
+  module's top from another module of the package, as it reads a module-level constant:
+  the key is judged declared or undeclared where it used to be refused as neither a
+  literal nor a constant.
+- The pytest plugin's capped re-run and `moxi-dev timed` end a runaway at the line, as
+  moxi-dev's own scope outer does: when the run's unreclaimable memory sits at or above
+  95 % of its MemoryHigh for 5 one-second samples while the `high` count rises, the
+  scope is killed, `moxi-dev test: ended for memory` (or `moxi-dev timed:`) says why
+  first, and the run exits 1. Before, such a run was only throttled at its MemoryHigh and
+  could stall there, a little short of its MemoryMax, until it was stopped by hand. Runs
+  with no MemoryHigh, or no systemd unit (a watch, a Windows Job Object), have no line,
+  as before.
+
 - A child environment keeps a temp folder it was given even when the test run itself is
   inside a marked remote-work folder; on Windows its case spelling is kept without a
   second copy of the same environment variable.

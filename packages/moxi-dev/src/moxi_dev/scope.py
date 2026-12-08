@@ -19,7 +19,11 @@ elsewhere). Where they give a host, the outer starts through `moxi.proc` when
 `memory_cap.dev_scopes` is true, and makes the existing scope below when it is false,
 `required` or not. A cap through `moxi.proc` is in the run group `checks` only when the
 cap actually above the outer is an admitted check in `moxi-checks.slice`, else `tests`,
-and it is bound to the outer and ends with it. The settings are read by `read_policy`; a
+and it is bound to the outer and ends with it. Since the outer follows the line below
+(the end of a runaway), that cap declares the line where it has a MemoryHigh
+(`moxi.proc.Cap`'s `line`), so the core's memory gate counts the scope up to its
+MemoryHigh, not its MemoryMax; a run started by `core_cap` without `line` follows no
+line and declares none. The settings are read by `read_policy`; a
 core config that can't be read counts as every setting off, as shipped, and says so.
 
 The figures. By default MemoryHigh is `BASE_MIB + PER_WORKER_MIB × N`, N the check's
@@ -49,7 +53,10 @@ The end of a runaway. The line is 95 % of MemoryHigh. The outer ends the scope w
 `systemctl --user kill --signal=SIGKILL` when U was at or above the line in each of the
 last `LINE_HOLD_S` samples and the `memory.events` `high` count rose over them, and it
 prints why before the kill. Pressure, the `high` count and `memory.current` alone never
-end a run. A run that reaches MemoryMax first is killed by the kernel, and the outer
+end a run. The same watch (`ScopeWatch`) ends any other run moxi-dev starts through the
+core cap with a MemoryHigh and waits on, the pytest plugin's re-run and `moxi-dev timed`
+(`follow`), with the same line and exit 1; a run with no unit or no MemoryHigh has no
+line. A run that reaches MemoryMax first is killed by the kernel, and the outer
 reads the unit's `Result` and names it. A caller's SIGINT, SIGTERM or SIGHUP prints the
 scope's memory state at once, queues the scope's stop (at once for SIGTERM and SIGHUP;
 for SIGINT, 20 s later, or as soon as the work ends while the scope still holds a
@@ -256,11 +263,13 @@ def run_group(held: proc.HeldCap | None = None) -> str:
         and held.group == "checks" else "tests"
 
 
-def core_cap(found: Figures, *, name: str,
-             held: proc.HeldCap | None = None) -> proc.Cap:
-    """The core run cap carrying moxi-dev's figures and the actual admission group."""
+def core_cap(found: Figures, *, name: str, held: proc.HeldCap | None = None,
+             line: bool = False) -> proc.Cap:
+    """The core run cap carrying moxi-dev's figures and the actual admission group.
+    With `line`, for a run the outer follows, the cap declares the line, so the memory
+    gate counts its scope up to its MemoryHigh."""
     return proc.Cap(found.max_mib, high_mib=found.high_mib,
-                    group=run_group(held), kind="run", name=name)
+                    group=run_group(held), kind="run", name=name, line=line)
 
 
 def core_inner(env: Mapping[str, str]) -> str | None:
@@ -387,7 +396,7 @@ def choose(found: Figures | None, system: System, policy: proc.Policy, *,
     host = find_host(system)
     if not (policy.required if isinstance(host, str) else policy.dev_scopes):
         return None, host
-    plan = proc.cap_plan(core_cap(found, name=name), system.env)
+    plan = proc.cap_plan(core_cap(found, name=name, line=True), system.env)
     core_host = plan.host
     return plan, (Host(client=core_host.client, manager=core_host.manager,
                        line_figures=core_host.line_figures) if core_host is not None
@@ -766,19 +775,22 @@ def die_by(signum: int) -> None:
     os.kill(os.getpid(), signum)
 
 
-@dataclass
-class Outer:
-    """One run of `command` in a scope, from the outer's side (`run` does it)."""
-    kind: str                       # check or cap
-    command: Sequence[str]
+#: What each kind of run is called in the lines it prints; any other kind is a command.
+WHATS = {"check": "check", "test": "test run", "timed": "timed run"}
+#: The host of a run with no unit, or whose user manager gave no figures: no line.
+NO_FIGURES = Host(client=999, manager=999, line_figures=False)
+
+
+@dataclass(kw_only=True)
+class ScopeWatch:
+    """A run's scope read once a second for the line (module doc, The end of a runaway):
+    the samples (`watch`), the judge, the kill and the line printed before it. The outer
+    is one; `follow` is one for a run any other caller started through the core cap."""
+    kind: str                       # check, cap, test or timed: names the lines
     found: Figures
     host: Host
     system: System
-    description: str
-    plan: object | None = None
     say: Callable[[str], None] = print
-    spawn: Spawn = _spawn
-    waiter: Callable[[], Waiter] = Waiter
     clock: Callable[[], float] = time.monotonic
     pause: Callable[[float], None] = time.sleep
     unit: str = ""
@@ -786,16 +798,14 @@ class Outer:
     watch: Watch = field(init=False)
 
     def __post_init__(self) -> None:
-        if self.plan is not None:
-            self.unit = getattr(self.plan, "unit", "")
-            core_host = getattr(self.plan, "host", None)
-            if core_host is not None:
-                self.host = core_host
-            else:
-                self.host = Host(client=999, manager=999, line_figures=False)
-        self.unit = self.unit or new_unit(self.kind)
         self.watch = Watch(self.found.line_bytes if self.host.line_figures else None,
-                           group_kill=not self.host.oom_policy)
+                           group_kill=self.group_kill)
+
+    @property
+    def group_kill(self) -> bool:
+        """Whether a kernel memory kill is finished by this watch (`Watch`): never here;
+        the core's binder makes the kernel's kill whole below systemd 253."""
+        return False
 
     @property
     def prefix(self) -> str:
@@ -803,10 +813,124 @@ class Outer:
 
     @property
     def what(self) -> str:
-        return "check" if self.kind == "check" else "command"
+        return WHATS.get(self.kind, "command")
 
     def tell(self, text: str) -> None:
         self.say(f"{self.prefix}: {text}")
+
+    def locate(self) -> None:
+        """Find the unit's cgroup, from its `ControlGroup`; none found, no samples."""
+        code, group = self.system.systemctl("show", "--property=ControlGroup", "--value",
+                                            self.unit)
+        if code == 0 and group.strip():
+            self.cgroup_dir = self.system.cgroup_dir(group)
+
+    def _sample(self) -> str | None:
+        if self.cgroup_dir is None:
+            return None
+        try:
+            sample = read_sample(self.cgroup_dir)
+        except OSError:
+            # The scope's files are gone: it has ended. Stop watching; no error.
+            self.cgroup_dir = None
+            return None
+        return self.watch.add(sample)
+
+    def _kill_scope(self) -> None:
+        self.system.systemctl("kill", "--signal=SIGKILL", self.unit)
+
+    def _ended_past_line(self, child: Child) -> Outcome:
+        latest = self.watch.latest
+        found = self.found
+        peak = self.peak()
+        self.tell(f"ended for memory: {self.unit} held {gib(latest.held)} it can't give "
+                  f"back (anonymous, shared and kernel memory) for {LINE_HOLD_S}s, past its "
+                  f"line {gib(found.line_bytes)} under MemoryHigh {gib(found.high_bytes)} "
+                  f"(now {self._size(latest.current)}, peak {self._size(peak)}, MemoryMax "
+                  f"{gib(found.max_bytes)}; {found.source()}). {self._advice()}")
+        self._kill_scope()
+        child.wait()
+        self.system.systemctl("reset-failed", self.unit)
+        return Outcome(1, f"ended past its line (held {gib(latest.held)}, line "
+                          f"{gib(found.line_bytes)}, high {gib(found.high_bytes)}, max "
+                          f"{gib(found.max_bytes)}, peak {self._size(peak)})")
+
+    def _advice(self) -> str:
+        return (f"A {self.what} that grows past its usual size has a test that leaks; "
+                f"fewer workers ({WORKERS_ENV}) or a higher {MEMORY_HIGH_ENV} lets a "
+                f"bigger {self.what} finish.")
+
+    def peak(self, shown: str | None = None) -> int | None:
+        """The peak: the unit's `MemoryPeak` where systemd gives it, else the largest
+        `memory.peak` read, else the largest `memory.current` read."""
+        if self.host.memory_peak and shown and shown.strip().isdigit() \
+                and int(shown) < (1 << 63):
+            return int(shown)
+        return self.watch.most("peak") or self.watch.most("current")
+
+    @staticmethod
+    def _size(n_bytes: int | None) -> str:
+        return "unknown" if n_bytes is None else gib(n_bytes)
+
+
+@dataclass(kw_only=True)
+class RunWatch(ScopeWatch):
+    """The line over a run started through the core cap by a caller that only waits on
+    it (`follow`)."""
+
+    def follow(self, child: Child, every_s: float = 1.0) -> int:
+        """Wait for `child`, sampling its scope each `every_s`: its exit code, or the
+        line's, 1, when the line ended it."""
+        if self.unit:
+            self.locate()
+        while True:
+            try:
+                return child.wait(timeout=every_s)
+            except subprocess.TimeoutExpired:
+                pass
+            if self._sample() == "line":
+                return self._ended_past_line(child).code
+
+
+def _say_err(text: str) -> None:
+    print(text, file=sys.stderr, flush=True)
+
+
+def follow(child: Child, plan: proc.CapPlan, found: Figures, *, kind: str,
+           system: System | None = None,
+           say: Callable[[str], None] = _say_err) -> int:
+    """Wait for `child`, started under `plan`, a `core_cap` of `found`, and end it at the
+    line as the outer does: its exit code, or 1 when the line ended it. A plan with no
+    unit (a watch or a job), or a host with no figures, has no line: this only waits."""
+    unit = plan.unit if plan.backend == "scope" else ""
+    host = plan.host if unit and plan.host is not None else NO_FIGURES
+    return RunWatch(kind=kind, found=found, host=host,
+                    system=system or System(env=os.environ), say=say,
+                    unit=unit).follow(child)
+
+
+@dataclass(kw_only=True)
+class Outer(ScopeWatch):
+    """One run of `command` in a scope, from the outer's side (`run` does it)."""
+    command: Sequence[str]
+    description: str
+    plan: object | None = None
+    spawn: Spawn = _spawn
+    waiter: Callable[[], Waiter] = Waiter
+
+    def __post_init__(self) -> None:
+        if self.plan is not None:
+            self.unit = getattr(self.plan, "unit", "")
+            core_host = getattr(self.plan, "host", None)
+            self.host = core_host if core_host is not None else NO_FIGURES
+        self.unit = self.unit or new_unit(self.kind)
+        super().__post_init__()
+
+    @property
+    def group_kill(self) -> bool:
+        """Below systemd 253 a scope takes no `OOMPolicy=`, so the outer ends the whole
+        scope itself when its `oom_kill` count rises."""
+        return not self.host.oom_policy
 
     def run(self, env: Mapping[str, str]) -> Outcome:
         """Start the scope, watch it until the work ends, say how it ended, and wait a
@@ -877,10 +1001,7 @@ class Outer:
         """Follow work that has started under either the old scope or a core cap."""
         is_scope = self.has_unit
         if is_scope:
-            code, group = self.system.systemctl("show", "--property=ControlGroup", "--value",
-                                                self.unit)
-            if code == 0 and group.strip():
-                self.cgroup_dir = self.system.cgroup_dir(group)
+            self.locate()
         decision = None
         while child.poll() is None:
             signum, _ = waiter.wait(1.0)
@@ -905,24 +1026,10 @@ class Outer:
             return Outcome(1, self.field())
         return self._finished(rc)
 
-    def _sample(self) -> str | None:
-        if self.cgroup_dir is None:
-            return None
-        try:
-            sample = read_sample(self.cgroup_dir)
-        except OSError:
-            # The scope's files are gone: it has ended. Stop watching; no error.
-            self.cgroup_dir = None
-            return None
-        return self.watch.add(sample)
-
     @property
     def has_unit(self) -> bool:
         """Whether the work runs in a systemd unit: the existing scope or a core scope."""
         return self.plan is None or getattr(self.plan, "backend", None) == "scope"
-
-    def _kill_scope(self) -> None:
-        self.system.systemctl("kill", "--signal=SIGKILL", self.unit)
 
     def _stop_scope(self, *, queued: bool) -> None:
         self.system.systemctl("stop", *(("--no-block",) if queued else ()), self.unit)
@@ -936,27 +1043,6 @@ class Outer:
         root = proc.identity(child.pid)
         if root is not None:
             proc.end_tree(root, reap=False)
-
-    def _ended_past_line(self, child: Child) -> Outcome:
-        latest = self.watch.latest
-        found = self.found
-        peak = self.peak()
-        self.tell(f"ended for memory: {self.unit} held {gib(latest.held)} it can't give "
-                  f"back (anonymous, shared and kernel memory) for {LINE_HOLD_S}s, past its "
-                  f"line {gib(found.line_bytes)} under MemoryHigh {gib(found.high_bytes)} "
-                  f"(now {self._size(latest.current)}, peak {self._size(peak)}, MemoryMax "
-                  f"{gib(found.max_bytes)}; {found.source()}). {self._advice()}")
-        self._kill_scope()
-        child.wait()
-        self.system.systemctl("reset-failed", self.unit)
-        return Outcome(1, f"ended past its line (held {gib(latest.held)}, line "
-                          f"{gib(found.line_bytes)}, high {gib(found.high_bytes)}, max "
-                          f"{gib(found.max_bytes)}, peak {self._size(peak)})")
-
-    def _advice(self) -> str:
-        return (f"A {self.what} that grows past its usual size has a test that leaks; "
-                f"fewer workers ({WORKERS_ENV}) or a higher {MEMORY_HIGH_ENV} lets a "
-                f"bigger {self.what} finish.")
 
     def _killed(self, *, forced: bool) -> Outcome | None:
         """A SIGKILL death read against the unit: the memory kill's line and outcome, or
@@ -988,18 +1074,6 @@ class Outer:
         self.tell(f"killed for memory: {self.unit} reached its cap, MemoryMax {gib(top)} "
                   f"(peak {self._size(peak)}; {self.found.source()}). {self._advice()}")
         return Outcome(1, f"killed at its cap (max {gib(top)}, peak {self._size(peak)})")
-
-    def peak(self, shown: str | None = None) -> int | None:
-        """The peak: the unit's `MemoryPeak` where systemd gives it, else the largest
-        `memory.peak` read, else the largest `memory.current` read."""
-        if self.host.memory_peak and shown and shown.strip().isdigit() \
-                and int(shown) < (1 << 63):
-            return int(shown)
-        return self.watch.most("peak") or self.watch.most("current")
-
-    @staticmethod
-    def _size(n_bytes: int | None) -> str:
-        return "unknown" if n_bytes is None else gib(n_bytes)
 
     def field(self) -> str:
         """The memory field from the outer's own samples (`moxi-dev cap`'s last line)."""

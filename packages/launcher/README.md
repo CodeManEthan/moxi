@@ -855,8 +855,9 @@ launcher's and turns' are refused, since the launch stamps those itself. A stamp
 fails is refused, `bad-value`, before anything is written.
 `exit_session(session_id, dry_run=False)` exits a quiet launched session as `moxi
 launcher exit-session` does and returns its verdict; a refusal is raised. It also adds
-one read, `slots_here()`: whether tmux slots run here, as the launcher reads it for a
-slot launch (slots installed, and its `supported()` says so; false on native Windows).
+one read, `slots_here()`: whether slots run here, as the launcher reads it for a slot
+launch (slots installed, and its `supported()` says so: on tmux on Linux, macOS and WSL2,
+and on a recorded WezTerm on native Windows).
 
 Interface 4 is for a caller that runs its own agents. A `LaunchRequest` takes `stamps`,
 under the same rule as a fork's; the launch's values keep them. Two reads that start

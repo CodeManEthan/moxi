@@ -17,6 +17,7 @@ from slots_kit import kill, record, start_server, wait_answer, wait_for, write_t
 
 pytestmark = pytest.mark.touches("packages/slots/src/moxi_slots/shell.py",
                                  "packages/slots/src/moxi_slots/launch.py",
+                                 "packages/slots/src/moxi_slots/tmux_backend.py",
                                  "packages/slots/src/moxi_slots/jobs.py",
                                  "packages/slots/src/moxi_slots/slots.py",
                                  "packages/slots/src/moxi_slots/server.py")

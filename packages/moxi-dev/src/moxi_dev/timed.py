@@ -13,7 +13,10 @@ directory up whose `pyproject.toml` declares the uv workspace, the commit is the
 `.moxi-dev/timed/commit.json`, which only a tick writes once the tree verified against its
 stamp, and the record needs `--record-dir`; with no `commit.json` or no `--record-dir` the
 run exits 2 before measuring. With `memory_cap.tests` true, the measuring verb first
-restarts as one bound core run cap in `tests`, at one worker's figures. On Windows each
+restarts as one bound core run cap in `tests`, at one worker's figures, and the caller
+watches it as moxi-dev's scope outer does (`moxi_dev.scope`, The end of a runaway): a
+runaway held at or above 95 % of its MemoryHigh is ended at that line, said with
+`moxi-dev timed: ended for memory`, and exits 1. On Windows each
 session's existing Job Object carries the same memory limit and its completion-port
 watch. A cap that cannot start exits 2 and measures nothing. The setting ships false;
 with `memory_cap.required`, an off test cap or `MOXI_TEST_MEMORY_MAX_MIB=none` is refused.
@@ -36,8 +39,11 @@ In order:
    and every test on it is settled at this run's factor (`moxi_dev.timed_record.counts`),
    print `already measured` and exit 0.
 3. `uv lock --check`, then sync the verb's own environment, `.moxi-dev/timed-env-3.12`,
-   with every package, extra and group. A stale lock or a failed sync exits 2. The check's
-   environment and run directory are never touched.
+   with every package, extra and group, on Windows with `--link-mode copy` so it shares no
+   file with another environment (`moxi_dev.schedule`). A stale lock or a failed sync
+   exits 2. The check's environment and run directory are never touched. A run a tick
+   started (the run lock handed on) first removes what the scheduled runs' trash holds
+   (`moxi_dev.schedule`), never failing for it.
 4. For each package (or each `--package`), in the workspace's order, one pytest session
    with no workers, `MOXI_TEST_TIMED=only`, `MOXI_TEST_TIERS=all` (every tier but live)
    and the idle gate's `MOXI_TEST_IDLE=<line>@<deadline>`, the deadline `--wait-s` seconds
@@ -91,9 +97,9 @@ from moxi import config, paths, proc
 
 from . import check, scope, temp, timed_record
 from .durations import fcntl, msvcrt
-from .testing import (DURATIONS_ENV, FINDING_ENV, IDLE_ENV, TIERS_ENV, TIMED_ENV,
-                      TIMED_JOB_ENV, TIMED_LOCK_FD_ENV, TIMED_LOCK_TOKEN_ENV,
-                      TIMED_SLACK_ENV)
+from .kit_names import (DURATIONS_ENV, FINDING_ENV, IDLE_ENV, TIERS_ENV, TIMED_ENV,
+                        TIMED_JOB_ENV, TIMED_LOCK_FD_ENV, TIMED_LOCK_TOKEN_ENV,
+                        TIMED_SLACK_ENV)
 
 ENV_DIR = Path(".moxi-dev") / f"timed-env-{check.PYTHON}"
 RUN_DIR = Path(".moxi-dev") / "timed-run"
@@ -107,8 +113,17 @@ SUBVERBS = ("show", "take", "schedule", "unschedule")
 #: Whether this is Windows, where each pytest session starts inside its own Job Object
 #: (module doc, step 4); tests replace it.
 WINDOWS = os.name == "nt"
+#: uv's copy link mode, which a sync into a tree the timed verbs may remove passes on
+#: Windows (module doc, step 3).
+UV_COPY_LINKS = ("--link-mode", "copy")
 #: The start of a session's Job Object name, before `<pid>-<n>`.
 SESSION_JOB = "Local\\moxi-dev-timed-"
+
+
+def _copies_links() -> bool:
+    """Whether the verb's sync passes uv's copy link mode (module doc, step 3); tests
+    replace it."""
+    return WINDOWS
 
 
 def session_job(name: str, memory_mib: int | None = None) -> Any:
@@ -406,6 +421,9 @@ def run_timed(start: Path, opts: Options, *, env: Mapping[str, str] | None = Non
                              "pass it")
         factor = slack_of(env)
         fd = lock_run(tree.lock_path, env)
+        if env.get(TIMED_LOCK_FD_ENV, "").strip() or env.get(TIMED_LOCK_TOKEN_ENV, "").strip():
+            from . import schedule
+            schedule.empty_trash(env)
         policy = scope.read_policy(env, say=_warn)
         memory_mib = scope.default_max_mib(1) if WINDOWS and policy.tests else None
         _Run(tree, opts, env, run, probe, result, record_dir, factor, memory_mib).steps()
@@ -449,7 +467,8 @@ class _Run:
             raise TimedError("uv.lock is stale: `uv lock` updates it")
         venv = tree.root / ENV_DIR
         if self.run(["uv", "sync", "--locked", "--all-packages", "--all-extras",
-                     "--all-groups", "--python", check.PYTHON], tree.root,
+                     "--all-groups", *(UV_COPY_LINKS if _copies_links() else ()),
+                     "--python", check.PYTHON], tree.root,
                     {**base, "UV_PROJECT_ENVIRONMENT": str(venv)}) != 0:
             raise TimedError(f"uv sync of {ENV_DIR} failed")
         started = _now_utc()
@@ -651,10 +670,10 @@ def _timed_outer(argv: Sequence[str]) -> int | None:
                                    f"(memory_cap.required); {scope.MEMORY_MAX_ENV}=none "
                                    "is not allowed")
         return None
+    plan = proc.cap_plan(scope.core_cap(found, name="run", held=held), os.environ)
     child = proc.spawn([sys.executable, "-m", "moxi_dev", "timed", *argv],
-                       lifeline="watch", env=os.environ, cwd=Path.cwd(),
-                       cap=scope.core_cap(found, name="run", held=held))
+                       lifeline="watch", env=os.environ, cwd=Path.cwd(), cap=plan)
     if isinstance(child, int):
         raise RuntimeError("a non-detached capped start returned no child")
-    code = child.wait()
+    code = scope.follow(child, plan, found, kind="timed")
     return 128 - code if code < 0 else code

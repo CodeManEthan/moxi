@@ -2716,7 +2716,7 @@ def start_slot_waiter(request_id: str, *, env: Mapping[str, str] | None = None,
 
 
 #: The state slots gives a registered slot with no session: what every slot reads when
-#: no tmux server answers.
+#: no slots server answers.
 SLOT_MISSING = "missing"
 
 
@@ -2747,7 +2747,7 @@ def _slot_live(slot: Any) -> bool:
 
 
 def slot_server_answers(row: store.LaunchRow) -> bool:
-    """Whether the tmux server of launch `row`'s slot still answers: slots lists the
+    """Whether the slots server of launch `row`'s slot still answers: slots lists the
     run's slot with a session (not `missing`, which is how every registered slot reads
     with no server up) and not crashed. False without slots, when slots can't list its
     slots, or when the run's slot is not listed."""
@@ -2786,7 +2786,7 @@ def follow_slot(request_id: str, *, db: str,
     """`moxi launcher wait REQUEST_ID --slot`: record this waiter on the row, wait while
     the slot run's session runs, write the run's one `ended` event, then
     `after(conn, request_id, end)`. Seeing the harness gone, it then reads the slot from
-    slots: only with the slot still listed with a session and not crashed (its tmux
+    slots: only with the slot still listed with a session and not crashed (its slots
     server answers) does it write the end, with `slot` true and no status. With the server
     gone (a crash or a restart, when slots lists every slot `missing`), or slots unable to
     read its slots, it writes nothing and settles nothing, and the run reads `lost`.
