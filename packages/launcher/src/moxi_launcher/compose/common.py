@@ -37,6 +37,7 @@ from .. import catalog, store
 from ..catalog import TAKES_POLICY
 from ..codex_trust import Trust
 from ..listeners import RELAUNCH_ENV, REQUEST_ENV
+from ..queue_foreground import QUEUE_JOB_ENV
 from ..skills import Skill
 
 #: The first line of the identity block.
@@ -327,6 +328,8 @@ class Context:
     stable_prefix: bool = False
     context_handoff: str | None = None
     queue_stop: str | None = None
+    #: A headless queued run's job id, stamped under `QUEUE_JOB_ENV` whatever its rows.
+    queue_job: str | None = None
 
     def posture_of(self, values: Mapping[str, object]) -> str:
         """The start posture the launch shows: the replay's, else the values' own."""
@@ -335,8 +338,11 @@ class Context:
         return str(values.get("posture") or "")
 
     def options(self, values: Mapping[str, object]) -> dict[str, str]:
-        """The stamps beyond the request's own: the option rows', then the replay's."""
-        return {**option_stamps(values, queue_stop=self.queue_stop), **self.extra_stamps}
+        """The stamps beyond the request's own: the option rows', then the replay's, then
+        a queued run's job id."""
+        job = {QUEUE_JOB_ENV: self.queue_job} if self.queue_job else {}
+        return {**option_stamps(values, queue_stop=self.queue_stop), **self.extra_stamps,
+                **job}
 
 
 @dataclass(frozen=True)

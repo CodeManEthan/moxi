@@ -154,7 +154,11 @@ def test_move_aside_empties_the_target_and_its_back_command_restores_it(lo):
     assert kept["how"] == "moved" and kept["target"] == os.fspath(target)
     assert kept["copy"].startswith(os.fspath(displaced.root()))
     assert kept["back"] == displaced.back("moved", kept["copy"], target)
-    subprocess.run(kept["back"], shell=True, check=True)
+    if os.name == "nt":
+        subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                        kept["back"]], check=True)
+    else:
+        subprocess.run(kept["back"], shell=True, check=True)
     assert (target / "notes.txt").read_text() == "my notes\n"
 
 

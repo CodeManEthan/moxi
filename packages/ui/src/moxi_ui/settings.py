@@ -63,7 +63,9 @@ one `moxi config set --json` or `unset --json`, and nothing is rolled back. A ch
 now read, as JSON text. Each answers one result: `saved`, `unchanged`, `refused` (with the
 command's `problem` and `fix`), `moved`, `busy` (the file's lock was held) or `failed`. A
 `failed` result with `finished` false is a command stopped before it ended, which may or
-may not have written; every other result has `finished` true. A `failed` result with a
+may not have written; every other result has `finished` true. A `saved` or `unchanged`
+result's `lines` are the command's `units` (a daemon's units applied, a timer whose unit
+is not written yet), which the page shows beside the row. A `failed` result with a
 `warning` was written and applying the module's units failed (`lines` are theirs, `fix`
 is `moxi install <module>`); else `problem` says why nothing was written. When the schema
 read fails, every change is `failed` with its error and nothing runs.

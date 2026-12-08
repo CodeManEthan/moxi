@@ -183,7 +183,7 @@ class Declared:
     """A repo's `ci` setting: the `workflows`, the words of the `local` command as
     written with `{memory_mib}` and `{workers}` filled from its table (None for `none`),
     its `local_timeout_s`, `local_memory_mib` and `local_workers` (each None when it
-    declares none), the
+    declares none), whether it must run alone (`local_alone`), the
     `remote` to push to, the
     `ref` template (None where the tip goes to the build's own branch name), the
     `full_ref` template (None for none), the `status`, `ids` and `jobs` commands,
@@ -203,6 +203,7 @@ class Declared:
     full_ref: str | None = None
     local_memory_mib: int | None = None
     local_workers: int | None = None
+    local_alone: bool = False
     reach: tuple[str, ...] | None = None
     reach_timeout_s: float | None = None
     retest: Retest | None = None
@@ -257,6 +258,7 @@ def declared(settings, repo: str) -> Declared | None:
         local_timeout_s=local.get("timeout_s") if is_command else None,
         local_memory_mib=own.memory_mib(local) if is_command else None,
         local_workers=own.workers(local) if is_command else None,
+        local_alone=is_command and own.alone(local),
         remote=found.get("remote"),
         status=tuple(found.get("status") or STATUS),
         ids=tuple(found.get("ids") or IDS),

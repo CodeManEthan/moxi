@@ -96,7 +96,7 @@ def test_claude_shell_statuses_and_queued_end(tmp_path, status, summary, read_st
 
 def test_claude_delivered_end_is_used_only_without_a_queued_one(tmp_path):
     output = tmp_path / f"{TASK}.output"
-    output.write_text("done\n", encoding="utf-8")
+    output.write_text("done\n", encoding="utf-8", newline="\n")
     t = ClaudeTranscript(tmp_path / "projects")
     call = _claude_start(t, output)
     delivered = _notice(TASK, call, output, "failed",
@@ -118,7 +118,7 @@ def test_claude_delivered_end_is_used_only_without_a_queued_one(tmp_path):
 
 def test_claude_open_shell_and_notification_without_a_start(tmp_path):
     output = tmp_path / f"{TASK}.output"
-    output.write_text("still running\n", encoding="utf-8")
+    output.write_text("still running\n", encoding="utf-8", newline="\n")
     t = ClaudeTranscript(tmp_path / "projects")
     _claude_start(t, output, command="x" * 1100, description="d" * 250)
     _queued(t, _notice("not-a-shell", "toolu_missing", tmp_path / "not-a-shell.output",
@@ -137,7 +137,7 @@ def test_claude_reads_subagent_shells_and_marks_the_agent(tmp_path):
     t = ClaudeTranscript(root)
     child = t.subagent("agent-a")
     output = tmp_path / f"{TASK}.output"
-    output.write_text("child\n", encoding="utf-8")
+    output.write_text("child\n", encoding="utf-8", newline="\n")
     call = _claude_start(child, output)
     _queued(child, _notice(TASK, call, output, "completed",
                            'Background command "Run tests" completed (exit code 0)'))
@@ -162,7 +162,7 @@ def _audit_start(a: CoworkAudit, output: Path, task: str, *,
 
 def test_cowork_audit_log_shells_read_its_result_key_and_line_times(tmp_path):
     output = tmp_path / f"{TASK}.output"
-    output.write_text("running\n", encoding="utf-8")
+    output.write_text("running\n", encoding="utf-8", newline="\n")
     a = CoworkAudit(tmp_path / "cowork")
     a.init()
     a.user("go")
@@ -233,7 +233,7 @@ def test_claude_output_must_be_an_absolute_regular_file_and_not_a_link(tmp_path)
 
 def test_ended_claude_tail_is_copied_on_first_read(tmp_path):
     output = tmp_path / f"{TASK}.output"
-    output.write_text("kept\n", encoding="utf-8")
+    output.write_text("kept\n", encoding="utf-8", newline="\n")
     t = ClaudeTranscript(tmp_path / "projects")
     call = _claude_start(t, output)
     _queued(t, _notice(TASK, call, output, "completed",
@@ -468,7 +468,7 @@ def test_open_script_shell_uses_its_answer_output_as_tail(tmp_path):
 def test_link_check_without_no_follow_flag(tmp_path, monkeypatch):
     monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
     output = tmp_path / f"{TASK}.output"
-    output.write_text("plain\n", encoding="utf-8")
+    output.write_text("plain\n", encoding="utf-8", newline="\n")
     t = ClaudeTranscript(tmp_path / "projects")
     _claude_start(t, output)
     t.write()

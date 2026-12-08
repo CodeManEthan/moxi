@@ -27,7 +27,9 @@ gives the paths in order. It never overwrites a file: a sized brief is a record.
    prints for the stage's verification step (`next_step.stage_lines`), and an earlier
    report's findings for a re-check to restate.
 6. For every role but `check`, the stop line (`STOP_LINE`), the same for every harness.
-   It names no figure: the mark lives in the run's own settings.
+   It names no figure: the mark lives in the run's own settings. In the same section,
+   the foreground line (`FOREGROUND_LINE`) and the commit line (`COMMIT_LINE`); a
+   `check` brief carries the foreground line alone, in a section of its own.
 7. The repo's lines for the role (`role_brief.<role>`, the `defaults` lines then the
    project's), then the lead's note.
 
@@ -91,6 +93,18 @@ STOP_LINE = (
     "is in the tree uncommitted) and end; the slice goes on in a fresh session from it. "
     "If your session gives you a hand-off file, the hand-off goes there; otherwise it "
     "goes in your report as its last section.")
+
+#: The foreground line every brief carries: a worker's session ends when its turn
+#: ends, and every shell it still runs dies with it.
+FOREGROUND_LINE = (
+    "Run every command in the foreground and wait for its result. Give a long run a "
+    "longer timeout, or split it into shorter runs; never start one in the background. "
+    "If the harness moves a command to the background by itself, wait for its result "
+    "before you go on. Your session ends when your turn ends, and every shell still "
+    "running dies with it, so never end your turn while a shell of yours runs.")
+
+#: The commit line a `build`, `fix` and `merge` brief adds to the foreground line.
+COMMIT_LINE = "Commit what this brief has you commit before you report."
 
 #: Each role's paragraph; `{report}` is the build report's file name.
 ROLE_PARAGRAPHS = {
@@ -417,6 +431,7 @@ def _brief_text(it: _Build, *, role: str, block: Sequence[str],
                          "of its findings.", "",
                      *(f"- {_finding_line(one)} [{one.state}]" for one in earlier.findings)]
         lines += _section("What to check", said)
+        lines += _section("The foreground", [FOREGROUND_LINE])
     else:
         said = [f"{number}. {line}" for number, line in enumerate(slices, start=1)]
         said += ["", f"Your slice: {k} of {len(slices)}."]
@@ -429,7 +444,7 @@ def _brief_text(it: _Build, *, role: str, block: Sequence[str],
                          f"build's base commit {base}: read `git log --stat {base}..HEAD` "
                          f"and their sections in {report} before you start."]
         lines += _section("Slices", said)
-        lines += _section("The stop", [STOP_LINE])
+        lines += _section("The stop", [STOP_LINE, "", f"{FOREGROUND_LINE} {COMMIT_LINE}"])
     role_lines = own.build_setting(it.settings, it.build.repo, "role_brief")[role]
     if role_lines:
         lines += _section(f"The repo's lines for {role}", _paragraphs(role_lines))
@@ -561,5 +576,5 @@ def _refuse_options(role: str, *, slices, report, base_reads, out) -> None:
 
 
 __all__ = ["ROLES", "BUILD", "FIX", "MERGE", "CHECK", "FIXED_LINE", "STOP_LINE",
-           "ROLE_PARAGRAPHS", "LAST_SLICE", "Written", "block_lines", "report_name",
+           "FOREGROUND_LINE", "COMMIT_LINE", "ROLE_PARAGRAPHS", "LAST_SLICE", "Written", "block_lines", "report_name",
            "write"]
