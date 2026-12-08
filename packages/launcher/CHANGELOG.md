@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `queue remove --end` no longer refuses a running job as busy when the job's run,
+  ended by that remove, is settled `removed` by its waiter before the remove writes;
+  it reports the job removed.
 - A job of a stage's build step (`round_step`) that ends `done` is read once at the next
   tick: when rounds' `check_due` (interface 4) says the stage's check is due and no job
   not ended is `--after` the build or carries the stage's check step, the tick queues one
