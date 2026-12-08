@@ -13,7 +13,6 @@ import os
 import signal
 import socket
 import sys
-import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -22,6 +21,7 @@ from typing import Any
 
 import pytest
 from gateway_kit import windows_profile_env
+from moxi_dev.testing import short_dir
 from shell_kit import connection_rows, record_proc
 from moxi.paths import Layout
 from moxi_ui.loopback.api import Table
@@ -154,14 +154,17 @@ def loop():
 
 
 @pytest.fixture
-def env(tmp_path_factory):
-    """An environment with no Moxi locator, whose runtime directory is short and private."""
-    root = tempfile.mkdtemp(prefix="gw", dir=tmp_path_factory.getbasetemp())
-    shell_env = {"HOME": os.path.join(root, "h"), "XDG_RUNTIME_DIR": os.path.join(root, "r"),
-                 **windows_profile_env(os.path.join(root, "h"))}
-    os.makedirs(shell_env["XDG_RUNTIME_DIR"], mode=0o700)
-    Layout("ui").runtime_dir(shell_env, create=True)
-    return shell_env
+def env():
+    """An environment with no Moxi locator, whose runtime directory is short and private.
+    Its root is a short directory, not pytest's numbered root, so the gateway's Unix
+    socket under it stays inside macOS's 104-byte limit wherever the run's temp is."""
+    with short_dir("gw") as short:
+        root = str(short)
+        shell_env = {"HOME": os.path.join(root, "h"), "XDG_RUNTIME_DIR": os.path.join(root, "r"),
+                     **windows_profile_env(os.path.join(root, "h"))}
+        os.makedirs(shell_env["XDG_RUNTIME_DIR"], mode=0o700)
+        Layout("ui").runtime_dir(shell_env, create=True)
+        yield shell_env
 
 
 def address(world, *, state="on", change="r1.1", host=HOST, port=443, provider="cloudflare",
