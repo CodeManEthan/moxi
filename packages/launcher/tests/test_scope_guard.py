@@ -130,11 +130,13 @@ def test_a_script_file_the_call_runs_is_read(tmp_path, command):
 
 
 def test_a_script_an_absolute_path_names_is_read_and_one_it_names_is_read_too(tmp_path):
-    (tmp_path / "inner.sh").write_text("ssh localhost pytest\n", encoding="utf-8")
+    # Written with LF, as sh reads a CR as part of the file name.
+    (tmp_path / "inner.sh").write_text("ssh localhost pytest\n", encoding="utf-8",
+                                       newline="\n")
     outer = tmp_path / "outer.sh"
     # Paths are written with `/`, as sh reads a backslash as an escape.
     outer.write_text(f"echo start\nbash {(tmp_path / 'inner.sh').as_posix()}\n",
-                     encoding="utf-8")
+                     encoding="utf-8", newline="\n")
     assert decided(f"bash {outer.as_posix()}") == SSH
 
 
@@ -146,9 +148,11 @@ def test_a_powershell_script_file_is_read(tmp_path):
 
 def test_a_script_past_the_depth_is_not_read(tmp_path):
     # Each script opened is one level below the call; the guard reads SCRIPT_DEPTH (3).
-    (tmp_path / "s4.sh").write_text("ssh localhost pytest\n", encoding="utf-8")
+    (tmp_path / "s4.sh").write_text("ssh localhost pytest\n", encoding="utf-8",
+                                    newline="\n")
     for level in (3, 2, 1):
-        (tmp_path / f"s{level}.sh").write_text(f"bash s{level + 1}.sh\n", encoding="utf-8")
+        (tmp_path / f"s{level}.sh").write_text(f"bash s{level + 1}.sh\n", encoding="utf-8",
+                                               newline="\n")
     assert decided("bash s2.sh", cwd=str(tmp_path)) == SSH
     assert decided("bash s1.sh", cwd=str(tmp_path)) is None
 

@@ -468,7 +468,9 @@ def test_a_headless_launch_with_an_identity_starts_the_deliverer_on_the_wrapper(
 def test_a_headless_launch_without_an_identity_runs_the_host_and_its_deliverer(
         tmp_path, monkeypatch):
     # The host takes no brief on its argv: the deliverer sends the first turn, and ends
-    # the host once that turn ends.
+    # the host once that turn ends. The host needs Unix sockets, which Windows' Python
+    # lacks; this row reads the launch where it has them.
+    monkeypatch.setattr(presets, "unix_sockets", lambda: True)
     started = []
     got, spawned = headless_launch(
         tmp_path, monkeypatch, identity="",
