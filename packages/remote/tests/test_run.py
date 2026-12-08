@@ -42,10 +42,13 @@ def configured(tmp_path: Path, *modes: str) -> tuple[Path, Path]:
 def test_no_tree_run_streams_output_and_removes_its_run_dir(tmp_path, capfd):
     work_dir, log = configured(tmp_path)
     answer = "a b '$`;&|%!^\nnon-ascii-\u2603"
+    # The command writes UTF-8 itself: Windows' Python writes a pipe in the ANSI code
+    # page, which has no snowman.
     code = cli.main(["run", "box", "--job", "a job", "--no-tree",
                      "--env", f"ANSWER={answer}", "--env", "RUN_HOME={work}",
                      "--", sys.executable, "-c",
-                     "import os; print(repr(os.environ['ANSWER'])); "
+                     "import os, sys; sys.stdout.reconfigure(encoding='utf-8'); "
+                     "print(repr(os.environ['ANSWER'])); "
                      "print(os.environ['RUN_HOME']); "
                      "print(os.environ.get('TMPDIR') or os.environ['TEMP'])"])
     assert code == 0
