@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from test_queue_batch import (  # noqa: F401 -- fixtures
     OTHER, ROUND, configure, events, fake, lander_pass, queue, ready, repo)
-from test_queue_local import VALUES, local_ci
+from test_queue_local import VALUES, local_ci, recorded
 from test_queue_telling import FakeComms
 
 from moxi_rounds import (batching, check_line, checking, ci, leads, queue_ci, queue_file,
@@ -834,6 +834,37 @@ def test_a_carrys_check_runs_its_words_under_the_check_lock_to_its_own_log(
     exit_75 = queue.check(tmp_path, (sys.executable, "-c", "raise SystemExit(75)"),
                           VALUES, timeout_s=60)
     assert (exit_75.exit_code, exit_75.ended) == (75, "exit")
+
+
+def test_a_carrys_check_that_must_run_alone_says_so_and_names_its_place_as_its_root(
+        fenced, tmp_path, monkeypatch):
+    tickets, holders = recorded(monkeypatch)
+    place = tmp_path / "place"
+    place.mkdir()
+
+    done = local_ci(tmp_path, "pass").check(place, (sys.executable, "-c", "pass"), VALUES,
+                                            timeout_s=60, alone=True)
+
+    assert done.exit_code == 0
+    assert (tickets[0]["alone"], tickets[0]["cwd"]) == (True, str(place))
+    assert (holders[0]["alone"], holders[0]["cwd"]) == (True, str(place))
+
+
+@pytest.mark.parametrize("alone", [True, False])
+def test_the_carry_runs_its_check_alone_when_the_projects_check_says_so(
+        repo, ready, fake, write_config, lander_pass, alone):
+    from test_queue_batch import FULL, SCOPED
+
+    write_config(f"[projects.proj-a]\nland = \"queue\"\n"
+                 f"check = {{ command = {json.dumps(FULL)}, "
+                 f"scoped = {json.dumps(SCOPED)}, alone = {json.dumps(alone)} }}\n"
+                 f'ci = {{ workflows = ["ci.yml"], local = "none" }}\n')
+    moved(repo, ready, lander_pass)
+
+    lander_pass()
+
+    (checked,) = fake.checks
+    assert checked["alone"] is alone
 
 
 def test_a_carrys_check_given_wait_s_stops_waiting_for_a_held_line(
