@@ -6,8 +6,8 @@ id of the tmux server it was placed under (`server`, `<boot id>:<tmux pid>`). It
 a `pane-died` hook on the run window at `HOOK`, its own index (`launch.HOOK`, which
 `wait_ended` sets, is another), with the token written into the hook's command. When the
 pane dies, tmux runs `main` in the background with the slot's state directory, the slot
-number, the token, `#{pane_dead_status}`, `#{pane_dead_signal}` and
-`#{pane_dead_time}`. Under the module lock, waited for up to `LOCK_WAIT_S` seconds, it
+number, the token, `#{pane_dead_status}`, `#{pane_dead_signal}` (a number, or on macOS
+a name, recorded as the number) and `#{pane_dead_time}`. Under the module lock, waited for up to `LOCK_WAIT_S` seconds, it
 writes `last.ended` only when the slot's `last.run` is still that token.
 
 The rule: an ended record is written to the run it belongs to, or not at all. A respawn
@@ -380,6 +380,22 @@ def _number(text: str) -> int | None:
     return int(text) if text.lstrip("-").isdigit() else None
 
 
+def _signal(text: str) -> int | None:
+    """The hook's `#{pane_dead_signal}` as a signal number. tmux on Linux prints the
+    number and tmux on macOS the name (hup, term), so a name is matched case-blind,
+    with or without its `SIG` prefix, against this system's signal table. Anything else
+    is no signal. The name lookup is the core's idiom for systemd's `$EXIT_STATUS`
+    (`moxi.run._systemd_exit`), repeated here rather than imported."""
+    if (number := _number(text)) is not None:
+        return number
+    import signal
+
+    try:
+        return int(signal.Signals[f"SIG{text.strip().upper().removeprefix('SIG')}"])
+    except KeyError:
+        return None
+
+
 def write_ended(number: int, token: str, status: int | None, signal: int | None,
                 at: float | None, *, state_dir: Path | None = None,
                 timeout_s: float = LOCK_WAIT_S,
@@ -420,7 +436,7 @@ def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     try:
         state_dir, number, token, status, signal, at = args
-        write_ended(int(number), token, _number(status), _number(signal),
+        write_ended(int(number), token, _number(status), _signal(signal),
                     None if _number(at) is None else float(_number(at)),
                     state_dir=Path(state_dir))
     except Exception as exc:  # noqa: BLE001 -- the screen is no place for it; the log is
