@@ -23,7 +23,11 @@ them:
   dir). `fail` when either can't be read: until it is fixed no allowance applies.
   `warn` for a `.secrets-allow-private` at the root, which secrets never reads.
 - topics: with projects installed, every `topic` row's folder exists and holds no `.git`;
-  `off` without projects.
+  `off`, needing projects, without projects.
+- exports: every row of the exports table keeps its rules and its clone is on `origin`'s
+  default branch. `off` with no rows; `fail` naming each row with a problem; `warn` for a
+  row whose passes took out files that stay in its remote's history, while the clone's
+  `origin` is still the remote they were pushed to.
 
 Each fix that needs setup again names `moxi notes setup`.
 """
@@ -34,6 +38,7 @@ import os
 import re
 from collections.abc import Iterator
 
+from moxi import times
 from moxi.doctor import Row
 
 MODULE = "notes"
@@ -66,6 +71,7 @@ def rows() -> Iterator[Row]:
         for name in ("snapshot", "gates", "filter", "allowlist"):
             yield Row(MODULE, name, "off", why, SETUP)
     yield _topics()
+    yield _exports(places)
 
 
 def _root(found) -> Row:
@@ -237,7 +243,7 @@ def _topics() -> Row:
 
     if not moxi.modules.available("projects"):
         return Row(MODULE, "topics", "off", "projects is not installed",
-                   "moxi install projects")
+                   "moxi install projects", needs="projects")
     loaded = moxi.modules.load("projects", interface=1)
     if not loaded.ok:
         return Row(MODULE, "topics", "warn", "projects can't be loaded, so topics can't "
@@ -261,6 +267,50 @@ def _topics() -> Row:
         return Row(MODULE, "topics", "ok", "no topic rows")
     noun = "topic" if len(topics) == 1 else "topics"
     return Row(MODULE, "topics", "ok", f"{len(topics)} {noun}, each a plain folder")
+
+
+HISTORY_FIX = ("make a new empty private repo, clone it, point the row's clone at it, "
+               "export, then delete the old repo")
+
+
+def _exports(places) -> Row:
+    from moxi.config import ConfigError
+
+    from . import export, export_state, exports
+
+    try:
+        table = exports.rows(places=places)
+    except ConfigError as exc:
+        return Row(MODULE, "exports", "fail", f"the exports table can't be read: {exc}",
+                   "moxi config notes")
+    if not table:
+        return Row(MODULE, "exports", "off", "no export rows, so no notes folder is "
+                   "exported")
+    problems, history, fine = [], [], []
+    for row in table:
+        seen = export.describe(row, places)
+        problem = seen.problem
+        if problem is None:
+            try:
+                export.check_clone(row.clone)
+            except export.Refusal as exc:
+                problem = exc.reason
+        if problem:
+            problems.append(f"{row.name}: {problem}")
+            continue
+        kept = export_state.read(row.name)["history"] or {}
+        if kept.get("files") and seen.remote and kept.get("remote") == seen.remote:
+            history.append(f"{row.name}: {kept['files']} files taken out stay in "
+                           f"{export.remote_label(seen.remote)}'s history")
+        fine.append(f"{row.name} to {export.remote_label(seen.remote)}, last pushed "
+                    f"{times.moment(seen.made) if seen.made else 'never'}")
+    if problems:
+        return Row(MODULE, "exports", "fail", "; ".join(problems + history),
+                   "moxi notes export list")
+    if history:
+        return Row(MODULE, "exports", "warn", "; ".join(history), HISTORY_FIX)
+    noun = "row" if len(fine) == 1 else "rows"
+    return Row(MODULE, "exports", "ok", f"{len(fine)} {noun}: " + "; ".join(fine))
 
 
 __all__ = ["rows"]

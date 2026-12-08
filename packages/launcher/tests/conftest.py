@@ -1,22 +1,22 @@
 """What every test of the launcher shares: the one time its launches are named at, a
-short startup watch, a `/tmp` of its own for scratch launches, and the `slot_target` mark,
+short startup watch, a `/tmp` of its own for scratch launches, the `slot_target` mark,
 which skips a test of the slot target on native Windows unless the test is also marked
-`on_windows`."""
+`on_windows`, and the groups the browser test files are dealt into for xdist's workers."""
 
 from __future__ import annotations
 
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 from moxi import config
 
-from moxi_launcher import names, settings, startup
+from moxi_launcher import names, settings, startup, store
 from moxi_launcher.compose import common
 
 #: Why a test marked `slot_target` is skipped on native Windows.
-SLOT_TARGET_SKIP = ("the slot target needs slots, which runs on Linux, macOS and WSL2, "
-                    "not native Windows")
+SLOT_TARGET_SKIP = ("the slot target tests drive slots as it runs on tmux; on native "
+                    "Windows slots runs on WezTerm, which they don't cover")
 
 
 def pytest_configure(config):
@@ -25,7 +25,33 @@ def pytest_configure(config):
                             "runs, such as its refusal there; it is not skipped there")
 
 
+#: How many workers the browser tests run on under `-n`. A worker that runs one keeps a
+#: browser and Playwright's driver up to the session's end, and test shells and their
+#: launch jobs up while its module runs, so the browser test files are dealt into this
+#: many `xdist_group`s, each run whole on one worker under `--dist loadgroup`: the other
+#: workers take the rest of the suite, and the suite's memory stays within its line.
+BROWSER_GROUPS = 4
+
+
+def browser_groups(items) -> None:
+    """Mark each browser test with its file's group: the file with the most tests goes
+    first, each to the group with the fewest so far. A file stays whole and in its order,
+    so its module fixtures are made once."""
+    files: dict[str, list] = {}
+    for item in items:
+        if item.get_closest_marker("browser"):
+            files.setdefault(item.nodeid.split("::")[0], []).append(item)
+    sizes = [0] * BROWSER_GROUPS
+    for tests in sorted(files.values(), key=len, reverse=True):
+        group = sizes.index(min(sizes))
+        sizes[group] += len(tests)
+        for item in tests:
+            item.add_marker(pytest.mark.xdist_group(f"browser-{group}"))
+
+
+@pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(items):
+    browser_groups(items)
     if sys.platform != "win32":
         return
     skip = pytest.mark.skip(reason=SLOT_TARGET_SKIP)
@@ -34,8 +60,35 @@ def pytest_collection_modifyitems(items):
             item.add_marker(skip)
 
 
+@pytest.fixture
+def ticking_store_clock(monkeypatch):
+    """`store.now` that never gives one time twice. On Windows the wall clock moves in
+    steps of about 15 ms, so writes a test makes at once can share a time, and a read of
+    what came after a moment (the nudges since a press) misses one made in its step."""
+    real = store.now
+    last: list[str] = []
+
+    def now() -> str:
+        at = real()
+        if last and at <= last[0]:
+            at = store.stamp(datetime.fromisoformat(last[0]) + timedelta(microseconds=1))
+        last[:] = [at]
+        return at
+
+    monkeypatch.setattr(store, "now", now)
+
+
 #: The local time every launch a test makes in its own process is named at.
 NAMED_AT = datetime(2026, 11, 8, 12, 45)
+
+
+@pytest.fixture(autouse=True)
+def no_reaper(monkeypatch):
+    """Each queue tick ends the Moxi scopes whose waiter is gone (`moxi.proc.reap`): a
+    test's tick never ends this machine's own. A test of the reaper puts its own in."""
+    from moxi import proc
+
+    monkeypatch.setattr(proc, "reap", lambda: [])
 
 
 @pytest.fixture(autouse=True)
@@ -68,6 +121,20 @@ def own_scratch_tmp(tmp_path, monkeypatch):
 #: The startup watch's bound, in seconds, in a test whose launcher config doesn't set
 #: `startup.wait_s`.
 WATCH_S = 0.5
+
+
+@pytest.fixture(autouse=True)
+def waiter_in_process(monkeypatch):
+    """A headless launch's harness is started here, as its waiter would start it, and
+    nothing waits for its end: a test stubs `targets._spawn` and sees the harness's own
+    command. `test_waiter` puts the real waiter back."""
+    from moxi_launcher import targets, waiter
+
+    def under(launch, argv, output):
+        return waiter.begin(launch.conn, launch.request_id, argv, cwd=launch.cwd,
+                            output=output, env=launch.env)
+
+    monkeypatch.setattr(targets, "_under_waiter", under)
 
 
 @pytest.fixture(autouse=True)

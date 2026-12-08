@@ -57,6 +57,8 @@ from pathlib import Path
 from collections.abc import Sequence
 from typing import Any
 
+from moxi import times
+
 from . import check, timed, timed_record
 
 DAY_S = 86400
@@ -233,7 +235,7 @@ def _tick_lines(name: str, tick: dict[str, Any] | None) -> list[str]:
     from . import tick as tick_module
     if tick is None:
         return ["  newest tick: none"]
-    text = f"  newest tick {tick.get('started')}: exit {tick.get('exit')}"
+    text = f"  newest tick {times.moment(tick.get('started'))}: exit {tick.get('exit')}"
     if tick.get("not_settled"):
         text += f"; not measured: tree not settled: {tick['not_settled']}"
     elif tick.get("failure"):
@@ -294,13 +296,13 @@ def render(reports: Sequence[dict[str, Any]], rev: str, tip: str, days: float,
                 lines.append(text)
                 continue
             text = (f"  {row['outcome']}: {row['test']}, {_reading(row)}, at "
-                    f"{row['commit'][:12]} {row['run']}")
+                    f"{row['commit'][:12]} {times.moment(row['run'])}")
             if row["slack"] != set_factor:
                 text += f", slack {row['slack']:g}"
             if row["outcome"] == "failed":
                 since = row["last_passed"][:12] if row["last_passed"] else "none on the walk"
                 text += (f"; failing since {row['first_failed'][:12]}, last passed at "
-                         f"{since}")
+                         f"{since}")  # noqa: MX7 -- since is a commit id
             lines.append(text)
         for why in report["unreadable"]:
             lines.append(f"  not read: {why}")
@@ -317,8 +319,8 @@ def package_dir(root: Path, name: str) -> str:
         raise ShowError(f"--package reads the workspace of the tree it runs in; {root} is "
                         f"under no uv workspace root")
     try:
-        (package,) = timed.chosen_packages(check.load_workspace(workspace), [name])
-    except (check.CheckError, timed.TimedError) as exc:
+        (package,) = check.chosen_packages(check.load_workspace(workspace), [name])
+    except check.CheckError as exc:
         raise ShowError(str(exc)) from exc
     return package.dir
 

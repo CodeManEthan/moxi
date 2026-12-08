@@ -6,12 +6,18 @@
 # with its release tag): `moxi install` then wants `--from`. The core release after a
 # module's first release drops its mark. Every module on the workspace's not-ready list is
 # marked.
-version = 7
+version = 12
 
 [[module]]
 name = "cache"
 distribution = "moxi-cache"
 summary = "Know when a session's prompt cache goes cold, and act before it does"
+unreleased = true
+
+[[module]]
+name = "cloud"
+distribution = "moxi-cloud"
+summary = "Set up a Claude Code cloud session with your chosen Moxi modules and the project's data"
 unreleased = true
 
 [[module]]
@@ -27,6 +33,18 @@ summary = "An MCP server for the Claude apps: its sign-in, its address, and the 
 unreleased = true
 
 [[module]]
+name = "directories"
+distribution = "moxi-directories"
+summary = "Named directory kinds for every project, such as media: found for each session, named in its start context and backed up by a command you set"
+unreleased = true
+
+[[module]]
+name = "fleet"
+distribution = "moxi-fleet"
+summary = "A fleet lead: a session over the other agents, given its role, its task paths and the Moxi modules installed, at every start"
+unreleased = true
+
+[[module]]
 name = "launcher"
 distribution = "moxi-launcher"
 summary = "Launch Claude Code and Codex sessions from presets: in this terminal, headless or in a tmux slot"
@@ -36,6 +54,12 @@ unreleased = true
 name = "loadout"
 distribution = "moxi-loadout"
 summary = "Your own skills, agents and settings, placed for Claude Code, Codex and OpenCode"
+unreleased = true
+
+[[module]]
+name = "machines"
+distribution = "moxi-machines"
+summary = "A record of your machines: how to reach each over ssh, its system and what it is for, checked over ssh and shown to every session at its start"
 unreleased = true
 
 [[module]]
@@ -60,6 +84,12 @@ unreleased = true
 name = "publishing"
 distribution = "moxi-publishing"
 summary = "Keep private text out of a public git repo, and release its packages"
+unreleased = true
+
+[[module]]
+name = "remote"
+distribution = "moxi-remote"
+summary = "Run commands on recorded machines, with work directories that clean up even when the sender stops"
 unreleased = true
 
 [[module]]

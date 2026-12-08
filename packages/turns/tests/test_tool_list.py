@@ -1,0 +1,302 @@
+"""Tool lists: the form, the map's columns, the shell part, the stamp, the guard's judge,
+and the stand-in a stamped session gets when its table lacks the guard."""
+
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from moxi_turns import tool_list as tl
+from moxi_turns import guards
+from moxi_turns.guards import GUARDS, Deny, Found, Loaded, On, ToolCall
+from moxi_turns.guards.run import GuardRunner
+
+LISTED = ["read", "search", "command:moxi memory search", "command:moxi sessions read"]
+
+
+def call(tool, tool_input=None, *, harness="claude", entries=LISTED, start_dir=None,
+         cwd=None, stamp=None):
+    env = {tl.TOOLS_ENV: stamp if stamp is not None else tl.stamp(entries, start_dir)}
+    return ToolCall(harness=harness, session_id="s1", agent_id=None, tool=tool,
+                    input=tool_input or {}, cwd=cwd, env=env)
+
+
+def denied(c) -> str | None:
+    answer = tl.judge(c)
+    return answer.reason if isinstance(answer, Deny) else None
+
+
+def shell_refusal(entries=LISTED) -> str:
+    forms = []
+    for entry in entries:
+        if entry == "read":
+            forms.append("read (cat, head, tail, wc, cut)")
+        elif entry == "search":
+            forms.append("search (grep, ls)")
+        elif entry.startswith("command:"):
+            forms.append(entry.removeprefix("command:"))
+    rule = ("plain pipelines only: start each command with the bare words shown, not "
+            "an executable path; use only '|' between commands, never ';', with no "
+            "redirection, substitution, comment, or background operator")
+    return f"not in this session's tool list: Bash; admitted shell forms ({rule}): " \
+        + ("; ".join(forms) if forms else "none")
+
+
+# -- the form ----------------------------------------------------------------------------
+
+def test_the_form_takes_four_kinds_and_refuses_the_rest():
+    assert [tl.entry_kind(e) for e in ("read", "search", "edit", "command:git log")] == \
+        ["read", "search", "edit", "command"]
+    for bad in ("write", "Read", "command:", "command:   ", "Bash(git log:*)", 3, None):
+        assert tl.entry_problem(bad) is not None, bad
+    assert tl.list_problems(["read", "write"], "claude") == [
+        (tl.ENTRY, tl.entry_problem("write"))]
+
+
+def test_claude_maps_every_entry_and_codex_is_not_yet():
+    assert tl.list_problems(LISTED + ["edit"], "claude") == []
+    assert tl.list_problems(["read"], "codex") == [
+        (tl.NOT_YET, "tool lists on codex are not built yet")]
+    assert tl.list_problems(["read"], "opencode")[0][0] == tl.UNMAPPED
+
+
+def test_a_claude_with_no_shell_refuses_command_entries_unmapped(monkeypatch):
+    monkeypatch.setattr(tl.sys, "platform", "win32")
+    monkeypatch.setattr(tl.shutil, "which", lambda name: None)
+    column = tl.tool_map("claude", env={})
+    assert column.shell is None
+    problems = tl.list_problems(["read", "command:git log"], "claude", env={})
+    assert problems == [(tl.UNMAPPED, "command:git log needs a shell turns can read, and "
+                                      "claude has none here")]
+    assert column.allowed_tools(["read"]) == ("TodoWrite", "Read")
+
+
+def test_the_flags_allow_by_tool_name_with_bash_for_a_shell_part():
+    claude = tl.tool_map("claude")
+    assert claude.allowed_tools(tl.READ_ONLY) == ("TodoWrite", "Read", "Bash", "Grep", "Glob")
+    assert claude.allowed_tools(["edit"]) == ("TodoWrite", "Write", "Edit", "NotebookEdit")
+    assert claude.allowed_tools(["command:moxi turns report"]) == ("TodoWrite", "Bash")
+
+
+# -- the shell part ----------------------------------------------------------------------
+
+@pytest.mark.parametrize("command", [
+    "cat notes.md", "grep -rn recall src | head -20", "ls ~/x/*.md",
+    "moxi memory search 'a | b'", "moxi sessions read s1 | tail -5",
+    "moxi memory search hold | grep -c x | wc -l",
+])
+def test_a_plain_pipeline_of_admitted_commands_runs(command):
+    assert denied(call("Bash", {"command": command})) is None
+
+
+def test_the_report_command_keeps_the_single_quoted_form():
+    report = "# Recall\n- `notes/handoff.md` costs $5; use $(nothing) & keep | text"
+    command = f"moxi turns report '{report}'"
+    entries = ["command:moxi turns report"]
+    assert tl.shell_admits({"command": command}, entries)
+    assert denied(call("Bash", {"command": command}, entries=entries)) is None
+
+
+def test_the_report_command_takes_an_apostrophe_in_one_safe_double_quoted_argument():
+    command = 'moxi turns report "Found: the child\'s result"'
+    entries = ["command:moxi turns report"]
+    assert tl.shell_admits({"command": command}, entries)
+    assert denied(call("Bash", {"command": command}, entries=entries)) is None
+
+
+def test_a_copied_list_with_the_report_form_admits_the_report_command():
+    copied = ["read", "command:git status"]
+    command = 'moxi turns report "Found: the fork\'s result"'
+    assert denied(call("Bash", {"command": command}, entries=copied)) == \
+        shell_refusal(copied)
+    entries = [*copied, "command:moxi turns report"]
+    assert denied(call("Bash", {"command": command}, entries=entries)) is None
+    assert denied(call("Bash", {"command": "git status"}, entries=entries)) is None
+    assert denied(call("Bash", {"command": "git push"}, entries=entries)) == \
+        shell_refusal(entries)
+
+
+@pytest.mark.parametrize("command", [
+    'moxi turns report "$(touch x)"',
+    'moxi turns report "`touch x`"',
+    "moxi turns report 'ok'; rm x",
+    'moxi turns report "child\'s result"; rm x',
+    'moxi turns report "child\'s result"\nrm x',
+    "moxi turns report 'ok' extra",
+    "moxi turns report 'can'\\''t'",
+])
+def test_any_other_report_command_form_is_refused_with_its_form(command):
+    assert denied(call("Bash", {"command": command},
+                       entries=["command:moxi turns report"])) == tl.REPORT_REFUSAL
+
+
+@pytest.mark.parametrize("command", [
+    "rm -rf x", "cat a > b", "cat a; rm b", "cat a && ls", "cat a || ls", "cat $(ls)",
+    "cat `ls`", "ls &", "cat a | python3", "moxi memory forget x", "moxi memory",
+    "X=1 cat a", "cat a # c", "cat 'unclosed", "cat a |", "echo hi", "cat\ta\x07",
+    "",
+])
+def test_anything_else_in_the_shell_is_refused(command):
+    assert denied(call("Bash", {"command": command})) == shell_refusal()
+
+
+def test_a_background_or_timed_shell_call_is_refused():
+    assert denied(call("Bash", {"command": "ls", "run_in_background": True})) is not None
+    assert denied(call("Bash", {"command": "ls", "timeout": 5000})) is not None
+    assert denied(call("Bash", {"command": ["ls"]})) is not None
+
+
+def test_read_and_search_admit_their_own_commands_only():
+    assert denied(call("Bash", {"command": "grep x y"}, entries=["read"])) == \
+        shell_refusal(["read"])
+    assert denied(call("Bash", {"command": "cat y"}, entries=["search"])) == \
+        shell_refusal(["search"])
+    assert denied(call("Bash", {"command": "cat y"}, entries=["read"])) is None
+
+
+def test_a_shell_refusal_names_every_admitted_command_form():
+    entries = ["read", "command:moxi sessions read", "command:moxi turns report"]
+    reason = denied(call("Bash", {"command": "/opt/moxi turns report 'found'"},
+                         entries=entries))
+    assert reason == shell_refusal(entries)
+    assert "plain pipelines only" in reason and "not an executable path" in reason
+    assert "no redirection" in reason and "use only '|'" in reason
+    assert "never ';'" in reason
+
+
+def test_the_admitted_forms_expand_each_kind_in_list_order_as_bare_words():
+    entries = ["edit", "command:moxi turns report", "read", "search", "command:git  log"]
+    assert tl.admitted_forms(entries) == ("moxi turns report; read (cat, head, tail, wc, "
+                                          "cut); search (grep, ls); git log")
+    assert tl.admitted_forms(["edit"]) == tl.admitted_forms([]) == "none"
+
+
+def test_a_shell_refusal_with_no_shell_entry_says_none_are_admitted():
+    assert denied(call("Bash", {"command": "pwd"}, entries=["edit"])) == \
+        shell_refusal(["edit"])
+
+
+# -- the judge ---------------------------------------------------------------------------
+
+def test_the_named_tools_and_the_bookkeeping_call_run():
+    for tool in ("Read", "Grep", "Glob", "TodoWrite"):
+        assert denied(call(tool)) is None, tool
+    for tool in ("Write", "Edit", "Agent", "WebFetch", "PowerShell", "mcp__x__y",
+                 "NotebookEdit", "AskUserQuestion"):
+        assert denied(call(tool)) == f"not in this session's tool list: {tool}", tool
+
+
+def test_edit_admits_writes_inside_the_start_dir_only(tmp_path):
+    inside = tmp_path / "work"
+    (inside / "sub").mkdir(parents=True)
+    ok = dict(entries=["edit"], start_dir=str(inside), cwd=str(inside))
+    assert denied(call("Write", {"file_path": "sub/a.py", "content": "x"}, **ok)) is None
+    assert denied(call("Edit", {"file_path": str(inside / "b"), "new_string": "y"},
+                       **ok)) is None
+    assert denied(call("NotebookEdit", {"notebook_path": "n.ipynb"}, **ok)) is None
+    assert denied(call("Write", {"file_path": "../out.py", "content": "x"}, **ok)) \
+        is not None
+    assert denied(call("Write", {"file_path": str(tmp_path / "o"), "content": "x"},
+                       **ok)) is not None
+    assert denied(call("Write", {"content": "x"}, **ok)) is not None
+    assert denied(call("Read", **ok)) is not None
+
+
+def test_a_symlink_out_of_the_start_dir_is_outside(tmp_path):
+    inside = tmp_path / "work"
+    inside.mkdir()
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    try:
+        os.symlink(outside, inside / "link")
+    except (OSError, NotImplementedError):
+        pytest.skip("this system makes no symlink here")
+    assert denied(call("Write", {"file_path": "link/x", "content": "x"}, entries=["edit"],
+                       start_dir=str(inside), cwd=str(inside))) is not None
+
+
+def test_a_stamp_that_does_not_read_refuses_every_call():
+    for stamp in ("not json", "[]", '{"list": "read"}', '{"list": ["write"]}',
+                  '{"list": ["read"], "dir": 3}'):
+        assert denied(call("Read", stamp=stamp)) == tl.BAD_STAMP, stamp
+    assert tl.read_stamp(tl.stamp(["read"], "/w")) == tl.Stamp(("read",), "/w")
+
+
+def test_the_stamp_turns_the_guard_on():
+    assert tl.stamped({tl.TOOLS_ENV: '{"list":[]}'}) is True
+    assert tl.stamped({tl.TOOLS_ENV: " "}) is False
+    assert tl.stamped({}) is False
+
+
+# -- the guard and its stand-in ----------------------------------------------------------
+
+GUARD = {g.name: g for g in GUARDS}["tool-list"]
+
+
+def test_the_guard_covers_every_call_fails_closed_and_runs_by_the_stamp():
+    assert GUARD.problems() == []
+    assert GUARD.calls == {"claude": ("*",)} and GUARD.who == guards.WHO[0]
+    assert (GUARD.judge, GUARD.on_error, GUARD.sessions, GUARD.switch) == (
+        "moxi_turns.tool_list:judge", "deny", "moxi_turns.tool_list:stamped", None)
+
+
+def _runner(harness, env, loaded):
+    return GuardRunner(harness, env=env, settings=lambda: ([], 3000),
+                       load=lambda on: loaded, record=lambda *a: None,
+                       clear=lambda *a: None)
+
+
+def test_a_stamped_session_whose_table_lacks_the_guard_gets_its_stand_in(tmp_path):
+    env = {tl.TOOLS_ENV: tl.stamp(["read"], None)}
+    for harness in ("claude", "codex"):
+        runner = _runner(harness, env, Loaded())
+        runner.seen_path = tmp_path / "seen.json"
+        try:
+            table = runner.reload()
+            if harness == "claude":
+                assert tl.STAND_IN in runner.stand_in and table == []
+            else:
+                assert [e["id"] for e in table] == ["stand-in:tool_list"]
+                assert table[0]["deny"] == tl.NO_GUARD and table[0]["calls"] == ["*"]
+        finally:
+            runner.close()
+
+
+def test_a_stamped_session_with_the_guard_and_an_unstamped_one_get_no_stand_in(tmp_path):
+    found = Found(tl.GUARD_ID, GUARD, "module", module="turns")
+    on = Loaded(on=(On(found, ("sessions",)),))
+    stamped = _runner("claude", {tl.TOOLS_ENV: tl.stamp(["read"], None)}, on)
+    plain = _runner("codex", {}, Loaded())
+    for runner in (stamped, plain):
+        runner.seen_path = tmp_path / "seen.json"
+        try:
+            table = runner.reload()
+            assert tl.STAND_IN not in runner.stand_in
+            assert not any(e["id"].startswith("stand-in:tool") for e in table)
+        finally:
+            runner.close()
+
+
+def test_the_runners_copy_of_the_stand_in_refusal_is_the_guards():
+    import re
+    from pathlib import Path
+
+    import moxi_turns
+
+    source = (Path(moxi_turns.__file__).parent / "claude" / "moxi-turns" / "hooks"
+              / "register.ts").read_text()
+    found = re.search(r'export const NO_TOOL_LIST_DENY = "([^"]*)"', source)
+    assert found is not None and found.group(1) == tl.NO_GUARD
+    assert f"'{tl.GUARD_ID}'" in source and f"'{tl.STAND_IN}'" in source
+
+
+def test_the_column_answers_problems_stamp_and_read_only_on_the_api():
+    import moxi_turns
+
+    col = moxi_turns.tool_map("claude")
+    assert col.problems(["read", "write"])[0][0] == tl.ENTRY
+    assert col.problems(["read", "command:git log"]) == []
+    assert moxi_turns.tool_map("codex").problems(["read"])[0][0] == tl.NOT_YET
+    assert tuple(col.read_only) == ("read", "search")
+    assert tl.read_stamp(col.stamp(["read"], "/w")) == tl.Stamp(("read",), "/w")

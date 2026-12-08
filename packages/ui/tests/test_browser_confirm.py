@@ -79,7 +79,6 @@ def test_the_sheet_shows_the_act_and_a_double_click_posts_once(ui_shell, ui_page
     ui_page.evaluate("""() => document.addEventListener("securitypolicyviolation", (event) => {
       console.error(`policy: ${event.violatedDirective}`);
     })""")
-    ui_page.locator("#moxi-pages-button").click()
     ui_page.locator("#moxi-pages a[data-module=fixture]").click()
     panel = ui_page.locator("#moxi-panel > moxi-fixture-page")
     posts = _posts(ui_page)
@@ -213,3 +212,70 @@ def test_tunnel_is_left_out_for_these_tests(ui_shell):
     shell's view."""
     _, view = ui_shell.session().get("/m/ui/api/modules")
     assert "tunnel" not in {row["name"] for row in view["modules"]}
+
+
+def _start_run(page, sheet, *, fails=False):
+    """Call `confirmRun()` with `sheet`; its run counts in `window.__runs` and gives 7,
+    or fails with `fails`."""
+    page.evaluate("""([sheet, fails]) => {
+      window.__outcome = undefined;
+      window.__runs = 0;
+      import("/m/ui/client.js")
+        .then((client) => client.confirmRun(sheet, async () => {
+          window.__runs += 1;
+          await new Promise((done) => setTimeout(done, 200));
+          if (fails) throw new Error("the job did not start");
+          return 7;
+        }))
+        .then((outcome) => { window.__outcome = outcome; },
+              (err) => { window.__outcome = {thrown: err.name, message: err.message}; });
+    }""", [sheet, fails])
+
+
+CHANGE = {"title": "Replace kestrel", "label": "Replace the file",
+          "lines": ["Your edit moves to a kept copy.", {"text": "model = a", "mark": "removed"},
+                    {"text": "name = kestrel", "mark": "same"}, {"text": "model = b", "mark": "added"}]}
+
+
+def test_confirm_run_shows_the_change_with_its_signs_and_runs_once(ui_page):
+    _start_run(ui_page, CHANGE)
+    sheet = ui_page.locator("moxi-ui-confirm")
+    dialog = sheet.get_by_role("dialog", name="Replace kestrel")
+    expect(dialog).to_be_visible()
+    expect(dialog.locator("p").first).to_have_text("Your edit moves to a kept copy.")
+    rows = dialog.locator(".change > div")
+    expect(rows).to_have_text(["−model = a", " name = kestrel", "+model = b"])
+    expect(dialog.locator("pre")).to_have_count(0)
+    assert rows.nth(0).evaluate("(n) => getComputedStyle(n).backgroundColor") == ui_page.evaluate(
+        """() => { const p = document.createElement("span"); p.style.background = "var(--moxi-del-soft)";
+                   document.body.append(p); const c = getComputedStyle(p).backgroundColor; p.remove(); return c; }""")
+    go = dialog.get_by_role("button", name="Replace the file")
+    go.dblclick()
+    expect(dialog.get_by_role("button", name="Cancel")).to_be_disabled()
+    assert _outcome(ui_page) == {"outcome": "done", "value": 7}
+    assert ui_page.evaluate("() => window.__runs") == 1
+    expect(sheet).to_have_count(0)
+
+
+def test_confirm_run_cancel_and_escape_never_run(ui_page):
+    for close in ("cancel", "escape"):
+        _start_run(ui_page, {"title": "Remove kestrel", "lines": ["Removes it."]})
+        dialog = ui_page.locator("moxi-ui-confirm").get_by_role("dialog")
+        expect(dialog.get_by_role("button", name="Confirm")).to_be_visible()
+        if close == "cancel":
+            dialog.get_by_role("button", name="Cancel").click()
+        else:
+            ui_page.keyboard.press("Escape")
+        assert _outcome(ui_page) == {"outcome": "cancelled"}
+        assert ui_page.evaluate("() => window.__runs") == 0
+
+
+def test_confirm_run_that_fails_closes_and_rejects_and_bad_sheets_throw(ui_page):
+    _start_run(ui_page, {"title": "Move in", "lines": [], "label": "Move in"}, fails=True)
+    ui_page.locator("moxi-ui-confirm").get_by_role("button", name="Move in").click()
+    assert _outcome(ui_page) == {"thrown": "Error", "message": "the job did not start"}
+    expect(ui_page.locator("moxi-ui-confirm")).to_have_count(0)
+    for sheet in ({"lines": []}, {"title": "T", "lines": [{"text": "a", "mark": "moved"}]},
+                  {"title": "T", "lines": [], "label": ""}):
+        _start_run(ui_page, sheet)
+        assert _outcome(ui_page)["thrown"] == "TypeError"

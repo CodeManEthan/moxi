@@ -9,6 +9,14 @@ that names no member or no version is not a release tag.
 A version is *published* when the package index has a file of it that isn't yanked, and
 *released* when it is published and the repo has its release tag.
 
+The release step and `moxi-dev check` read a release's files through the readers here,
+so each reading has one owner: `read_changelog` (the `## Unreleased` headings, the
+section under the first, the version headings above the newest dated one, and that
+dated heading), `requirement_floor` (a requirement's floor, and whether it has a clause
+other than `>=` and `<`), `release_commit` (the commit of a member's release tag at a
+version among the repo's local tags; without one the version is not released here) and
+`why_not_ready` (check 4's reading, which check 4 calls).
+
 The repo's release settings sit in its root `pyproject.toml`, so the workflow reads the
 same values the local gate does:
 
@@ -29,7 +37,8 @@ seven checks, for a tag on commit C naming distribution D and version V:
 
 1. shape: the tag is annotated and peels, through tag objects only, to C; its name is
    `D-vV` with V normalised; D is a member at C, and V is D's `project.version` at C;
-2. CHANGELOG: D's CHANGELOG at C has `## V (YYYY-MM-DD)` as its first version heading;
+2. CHANGELOG: D's CHANGELOG at C has `## V (YYYY-MM-DD)` as its first version heading,
+   and no other heading names V;
 3. main and green: C is on the first-parent line of the main ref, and GitHub has a run
    of `check-workflow`, from a push to the main branch, at C, in which `check-job`
    concluded `success` and so did every job named exactly as a `full-jobs` name. A
@@ -172,25 +181,120 @@ def same_version(a: str, b: str) -> bool:
         return False
 
 
+def _body(lines: list[str], number: int, level: int) -> str:
+    """The lines after line `number` (from 1) up to the next heading of `level` or
+    above, outside fenced code, without blank lines at either end."""
+    body = []
+    fence = False
+    for line in lines[number:]:
+        if _FENCE.match(line):
+            fence = not fence
+        match = None if fence else _HEADING.match(line)
+        if match and len(match.group(1)) <= level:
+            break
+        body.append(line)
+    return "\n".join(body).strip("\n")
+
+
 def changelog_section(text: str, version: str) -> str | None:
     """The body of the CHANGELOG section headed with `version`, up to the next heading of
     its level or above, without blank lines at either end; None when no heading names
     `version`."""
-    lines = text.splitlines()
     for heading in version_headings(text):
-        if not same_version(heading.version, version):
-            continue
-        body = []
-        fence = False
-        for line in lines[heading.number:]:
-            if _FENCE.match(line):
-                fence = not fence
-            match = None if fence else _HEADING.match(line)
-            if match and len(match.group(1)) <= heading.level:
-                break
-            body.append(line)
-        return "\n".join(body).strip("\n")
+        if same_version(heading.version, version):
+            return _body(text.splitlines(), heading.number, heading.level)
     return None
+
+
+@dataclass(frozen=True)
+class Changelog:
+    """What a CHANGELOG says of its unreleased lines and its versions, as
+    `read_changelog` reads it."""
+
+    unreleased: tuple[int, ...]     # the line number, from 1, of each `## Unreleased`
+    section: str | None             # the body under the first, or None when there is none
+    undated: tuple[Heading, ...]    # the version headings above the newest dated one
+    newest: Heading | None          # the newest dated heading: the first `## V (date)`
+    headings: tuple[Heading, ...]   # every version heading, in the file's order
+
+    def dated(self, version: str) -> Heading | None:
+        """The heading that dates `version`, anywhere in the file, or None."""
+        return next((h for h in self.headings
+                     if h.date is not None and same_version(h.version, version)), None)
+
+
+def read_changelog(text: str) -> Changelog:
+    """The CHANGELOG reader: from `text`, the line of each `## Unreleased` heading
+    (spelled that way, outside fenced code), the body of the section under the first,
+    the version headings above the newest dated heading (all of them when none is
+    dated), and that newest dated heading. Headings below it are history."""
+    from moxi_publishing.release import UNRELEASED
+
+    lines = text.splitlines()
+    unreleased = []
+    fence = False
+    for number, line in enumerate(lines, 1):
+        if _FENCE.match(line):
+            fence = not fence
+        elif not fence and line.rstrip() == UNRELEASED:
+            unreleased.append(number)
+    headings = tuple(version_headings(text))
+    newest = next((h for h in headings if h.date is not None), None)
+    undated = tuple(h for h in headings if newest is None or h.number < newest.number)
+    section = _body(lines, unreleased[0], 2) if unreleased else None
+    return Changelog(tuple(unreleased), section, undated, newest, headings)
+
+
+# -- a requirement's floor ------------------------------------------------------------------
+
+#: The clauses whose version is a floor.
+_FLOOR_OPERATORS = (">=", ">", "==", "~=")
+#: The clauses a floor and a ceiling are plainly written with.
+_PLAIN_OPERATORS = (">=", "<")
+
+
+@dataclass(frozen=True)
+class Floor:
+    """A requirement's floor, as `requirement_floor` reads it."""
+
+    version: str | None         # the highest version among the floor clauses, or None
+    has_other_clause: bool      # whether a clause is other than `>=` and `<`
+
+    def raises(self, earlier: Floor) -> bool:
+        """Whether this floor is above `earlier`; no floor counts as the lowest."""
+        from packaging.version import Version
+
+        if self.version is None:
+            return False
+        return earlier.version is None or Version(self.version) > Version(earlier.version)
+
+
+def requirement_floor(requirement) -> Floor:
+    """The floor reader: the floor of `requirement`, a `packaging` requirement or its
+    text. The floor is the highest version among its `>=`, `>`, `==` and `~=` clauses
+    (`==0.2.*` gives 0.2), or None when it has none. Raises `ReleaseError` when the text
+    can't be read."""
+    from packaging.requirements import InvalidRequirement, Requirement
+    from packaging.version import InvalidVersion, Version
+
+    if not isinstance(requirement, Requirement):
+        try:
+            requirement = Requirement(requirement)
+        except (InvalidRequirement, TypeError):
+            raise ReleaseError(f"requirement {requirement!r} can't be read") from None
+    best = None
+    other = False
+    for clause in requirement.specifier:
+        other = other or clause.operator not in _PLAIN_OPERATORS
+        if clause.operator not in _FLOOR_OPERATORS:
+            continue
+        text = clause.version.removesuffix(".*")
+        try:
+            if best is None or Version(text) > Version(best):
+                best = text
+        except InvalidVersion:
+            raise ReleaseError(f"requirement {str(requirement)!r} can't be read") from None
+    return Floor(best, has_other_clause=other)
 
 
 # -- the workspace at a commit --------------------------------------------------------------
@@ -577,6 +681,26 @@ def resolve(git, rev: str) -> str | None:
     return done.stdout.decode("ascii").strip() if done.returncode == 0 else None
 
 
+def release_commit(git, dist: str, version: str) -> str | None:
+    """The release reader: the commit `dist`'s release tag at `version` names, when the
+    repo's local tags hold that tag, annotated as `moxi publishing tag` makes it; else
+    None, and `dist` is not released at `version` here, whatever its CHANGELOG dates.
+    It reads git only, never the package index."""
+    from packaging.utils import canonicalize_name
+    from packaging.version import InvalidVersion, Version
+
+    try:
+        spelled = str(Version(version))
+    except InvalidVersion:
+        return None
+    ref = f"refs/tags/{tag_name(canonicalize_name(dist), spelled)}"
+    done = git("rev-parse", "--verify", "--quiet", "--end-of-options", ref)
+    if done.returncode != 0:
+        return None
+    commit, _why = peel(git, done.stdout.decode("ascii").strip())
+    return commit
+
+
 def gate(git, tag: str, *, where: Where, tag_object: str | None = None,
          commit: str | None = None, web: Web | None = None,
          artifact: str | None = None, files_checked_later: bool = False) -> Verdict:
@@ -645,6 +769,12 @@ def _changelog(*, git, ws, member, version, **_):
                  "moxi publishing bump to date")
         return False, (f"{path}'s first version heading is {heading.line.strip()!r}; it "
                        f"must be {want}, dated ({how})")
+    # A merge can leave a version's heading twice; the notes would carry only the first.
+    twice = [h.number for h in version_headings(text) if same_version(h.version, version)]
+    if len(twice) > 1:
+        return False, (f"{path} heads {version} on lines {', '.join(map(str, twice))}; "
+                       "join them into one section, or the release notes carry only the "
+                       "first")
     return True, f"{path} is headed {heading.line.strip()}"
 
 
@@ -727,14 +857,29 @@ def _full_jobs(jobs, full, *, workflow, short):
     return notes, wrong, pending
 
 
-def _ready(*, ws, member, **_):
-    wrong = ws.unlisted().get(member.dist)
+def why_not_ready(ws: Workspace, dist: str) -> str | None:
+    """The ready reader: check 4's refusal of `dist` in `ws`, in check 4's words, or None
+    when check 4 passes it. `dist` is not ready when it is on the not-ready list, or,
+    where the table keeps a ready list, on neither list or both. A workspace read from
+    the work tree is named as such. Raises `ReleaseError` when a list can't be read."""
+    from packaging.utils import canonicalize_name
+
+    dist = canonicalize_name(dist)
+    place = f"at {ws.commit[:12]}" if ws.commit else "in the work tree"
+    wrong = ws.unlisted().get(dist)
     if wrong is not None:
-        return False, (f"{member.dist} is {wrong} at {ws.commit[:12]}, so it counts as "
-                       f"not ready; put it on {NOT_READY} until it is confirmed")
-    if member.dist in ws.not_ready():
-        return False, (f"{member.dist} is on [tool.{TABLE}] {NOT_READY} at "
-                       f"{ws.commit[:12]}; it leaves the list once confirmed")
+        return (f"{dist} is {wrong} {place}, so it counts as not ready; put it on "
+                f"{NOT_READY} until it is confirmed")
+    if dist in ws.not_ready():
+        return (f"{dist} is on [tool.{TABLE}] {NOT_READY} {place}; it leaves the list once "
+                "confirmed")
+    return None
+
+
+def _ready(*, ws, member, **_):
+    why = why_not_ready(ws, member.dist)
+    if why is not None:
+        return False, why
     return True, f"{member.dist} is not on the not-ready list"
 
 
@@ -862,11 +1007,53 @@ def _catalogue(*, git, ws, member, where, web, **_):
     return True, f"every entry of {path} has a released version or is marked unreleased"
 
 
-__all__ = ["CORE", "CATALOGUE", "CHANGELOG", "SEPARATOR", "TABLE", "NOT_READY",
-           "CHECK_WORKFLOW", "CHECK_JOB", "GITHUB_API_ENV", "PYPI_ENV", "READY",
-           "index_from_env", "READ_TIMEOUT_S",
-           "CHECKS", "ReleaseError", "normalised", "tag_name", "parse_tag", "Heading",
-           "version_headings", "first_version_heading", "same_version",
-           "changelog_section", "Member", "Workspace", "repo_git", "read_file",
-           "release_table", "workspace", "work_tree_workspace", "Web", "gh_token", "default_web", "Check", "Verdict", "Where",
-           "peel", "resolve", "gate", "admitted", "file_hashes", "released"]
+__all__ = [
+    "CATALOGUE",
+    "CHANGELOG",
+    "CHECKS",
+    "CHECK_JOB",
+    "CHECK_WORKFLOW",
+    "CORE",
+    "Changelog",
+    "Check",
+    "Floor",
+    "GITHUB_API_ENV",
+    "Heading",
+    "Member",
+    "NOT_READY",
+    "PYPI_ENV",
+    "READY",
+    "READ_TIMEOUT_S",
+    "ReleaseError",
+    "SEPARATOR",
+    "TABLE",
+    "Verdict",
+    "Web",
+    "Where",
+    "Workspace",
+    "admitted",
+    "changelog_section",
+    "default_web",
+    "file_hashes",
+    "first_version_heading",
+    "gate",
+    "gh_token",
+    "index_from_env",
+    "normalised",
+    "parse_tag",
+    "peel",
+    "read_changelog",
+    "read_file",
+    "release_commit",
+    "release_table",
+    "released",
+    "repo_git",
+    "requirement_floor",
+    "resolve",
+    "same_version",
+    "tag_name",
+    "version_headings",
+    "why_not_ready",
+    "work_tree_workspace",
+    "workspace",
+]

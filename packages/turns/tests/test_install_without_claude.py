@@ -10,18 +10,21 @@ venv inside a temp HOME of its own:
   and `moxi doctor turns` show no `fail`, and notes' root row says its setup has not
   run here;
 - `moxi install comms` from a venv holding only the core: it exits 0, and turns' setup,
-  run because the install brought turns in, prints its one skip line; `moxi doctor
-  turns` then shows no `fail`;
+  run because the install brought turns in, prints a skip line for each harness that
+  isn't here (Claude Code, Codex, OpenCode) and makes no Codex or OpenCode folder;
+  `moxi doctor turns` then shows no `fail`, and its Codex hook and OpenCode plugin rows
+  read `off`;
 - `moxi install notes` the same way: it exits 0, and `moxi doctor notes` shows no `fail`.
 
 Each case runs with an environment built from nothing: HOME and every XDG root in the
 temp home, and a PATH of the venv, a stand-in `systemctl` that records any call, `uv`
-and the system's own folders. The test checks that PATH finds no `claude`. The runtime
+and the system's own folders. The test checks that PATH finds no `claude`, `codex` or
+`opencode`. The runtime
 dir holds no `systemd/private`, so the core finds no supervisor and writes no unit, and
 no D-Bus address is set. The test asserts the stand-in `systemctl` was never called.
-uv inside an install gets uv's real cache and installed Pythons (the kit's `uv_env`),
-so the third-party requirements come from the warm cache or the index; every Moxi
-distribution comes from the wheel this tree built, given with `--from`.
+uv inside an install gets the run's own uv cache and folders and the suite's Python (the
+kit's `uv_env`), so the third-party requirements come from that cache or the index; every
+Moxi distribution comes from the wheel this tree built, given with `--from`.
 
 It needs `uv` and builds wheels, so it is a `build` test: a plain pytest run leaves it
 out, and `pytest -m build tests/test_install_without_claude.py` runs it.
@@ -39,6 +42,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from moxi_dev.testing import need_symlinks
 
 TESTS = Path(__file__).resolve().parent
 PACKAGE = TESTS.parent
@@ -89,6 +93,9 @@ pytestmark = [pytest.mark.build,
                                   "packages/moxi/src/moxi/_settle.py",
                                   "packages/moxi/src/moxi/modules.py",
                                   "packages/turns/src/moxi_turns/claude_setup.py",
+                                  "packages/turns/src/moxi_turns/codex_user.py",
+                                  "packages/turns/src/moxi_turns/harness_setup.py",
+                                  "packages/turns/src/moxi_turns/opencode_plugin.py",
                                   "packages/notes/src/moxi_notes/doctor.py",
                                   "packages/notes/src/moxi_notes/setup.py",
                                   "packages/turns/tests/test_install_without_claude.py"),
@@ -105,6 +112,11 @@ exit 1
 #: The line turns' setup prints when it skips its Claude Code step.
 SKIPPED = ("turns: Claude Code not found; skipped its plugin. Run moxi install turns "
            "again after installing it.")
+#: The lines it prints when it skips its Codex and OpenCode steps.
+SKIPPED_CODEX = ("turns: Codex is not installed; skipped its guards hook. Run moxi install "
+                 "turns again once Codex is installed to place it.")
+SKIPPED_OPENCODE = ("turns: OpenCode is not installed; skipped its guards plugin. Run moxi "
+                    "install turns again once OpenCode is installed to place it.")
 
 
 @pytest.fixture
@@ -137,6 +149,7 @@ class Box:
         (fakebin / "systemctl").chmod(0o755)
         uvbin = base / "uvbin"
         uvbin.mkdir()
+        need_symlinks()
         (uvbin / "uv").symlink_to(UV)
         runtime = self.home / "run"
         runtime.mkdir(mode=0o700)
@@ -152,13 +165,14 @@ class Box:
             "XDG_CACHE_HOME": str(self.home / ".cache"),
             "XDG_RUNTIME_DIR": str(runtime),
             "PYTHONUNBUFFERED": "1",
-            # uv run by `moxi install` reads the real cache, as the build did.
+            # uv run by `moxi install` reads the run's cache, as the build did.
             **{key: uv_env[key] for key in ("UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR",
                                             "UV_PYTHON_DOWNLOADS") if key in uv_env},
         }
         (self.home / "tmp").mkdir()
-        assert shutil.which("claude", path=self.env["PATH"]) is None, \
-            "the system's own folders hold a claude, so the case can't run without it"
+        for harness in ("claude", "codex", "opencode"):
+            assert shutil.which(harness, path=self.env["PATH"]) is None, \
+                f"the system's own folders hold a {harness}, so the case can't run without it"
         assert not (runtime / "systemd" / "private").exists()
         done = subprocess.run([UV, "venv", "--python", sys.executable, str(self.venv)],
                               capture_output=True, text=True, timeout=120, env=uv_env,
@@ -242,11 +256,15 @@ def test_installing_comms_without_claude_code_succeeds(box):
     done = b.install("comms")
     assert done.returncode == 0, done.stdout
     assert SKIPPED in done.stdout, done.stdout
+    assert SKIPPED_CODEX in done.stdout and SKIPPED_OPENCODE in done.stdout, done.stdout
     assert "setup failed" not in done.stdout, done.stdout
+    assert not (b.home / ".codex").exists()
+    assert not (b.home / ".config" / "opencode").exists()
     turns = b.doctor("turns")
     assert not failing(turns)
     states = {r["name"]: r["state"] for r in turns}
     assert (states["claude code"], states["claude placed copy"]) == ("off", "off")
+    assert (states["Codex hook"], states["OpenCode plugin"]) == ("off", "off")
 
 
 def test_installing_notes_without_claude_code_succeeds(box):

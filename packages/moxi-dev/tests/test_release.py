@@ -3,18 +3,25 @@ shows. Each test builds a small workspace in tmp, one that passes, and breaks on
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from moxi_dev import release
 
+CLASSIFIERS = ('classifiers = [\n'
+               '    "Operating System :: POSIX :: Linux",\n'
+               '    "Operating System :: MacOS",\n'
+               '    "Operating System :: Microsoft :: Windows",\n'
+               '    "Programming Language :: Python :: 3",\n'
+               ']\n')
 #: The [project] keys the release step asks of every member, for tests that build one.
 METADATA = ('readme = "README.md"\n'
             'license = "MIT"\n'
             'requires-python = ">=3.12"\n'
             'keywords = ["moxi"]\n'
-            'classifiers = ["Programming Language :: Python :: 3"]\n'
+            f'{CLASSIFIERS}'
             'urls = { Repository = "https://github.com/example/moxi" }\n')
 
 
@@ -73,7 +80,7 @@ def edit(path: Path, old: str, new: str) -> None:
     path.write_text(text.replace(old, new))
 
 
-def test_a_ready_workspace_passes(ws):
+def test_a_ready_workspace_with_all_three_operating_systems_passes(ws):
     assert problems(ws) == []
 
 
@@ -176,8 +183,7 @@ def test_a_missing_version_fails_and_its_requirements_are_not_judged(ws):
 
 @pytest.mark.parametrize("key, says", [
     ('readme = "README.md"\n', 'project.readme: missing; add readme = "README.md"'),
-    ('classifiers = ["Programming Language :: Python :: 3"]\n',
-     "project.classifiers: missing; add the base set"),
+    (CLASSIFIERS, "project.classifiers: missing; add the base set"),
     ('urls = { Repository = "https://github.com/example/moxi" }\n',
      "project.urls: missing; add [project.urls] with Homepage, Repository and Issues"),
     ('license = "MIT"\n', 'project.license: missing; add license = "MIT"'),
@@ -189,6 +195,47 @@ def test_a_missing_field_fails(ws, key, says):
     edit(ws / "packages/alpha/pyproject.toml", key, "")
     [said] = problems(ws)
     assert said.startswith(f"packages/alpha: {says}")
+
+
+def test_linux_only_operating_system_classifiers_fail(ws):
+    edit(ws / "packages/alpha/pyproject.toml",
+         '    "Operating System :: MacOS",\n'
+         '    "Operating System :: Microsoft :: Windows",\n', "")
+    assert problems(ws) == [
+        "packages/alpha: project.classifiers: does not name every operating system the "
+        "full CI run covers (missing Operating System :: MacOS and Operating System :: "
+        "Microsoft :: Windows); add Operating System :: POSIX :: Linux, Operating System "
+        ":: MacOS and Operating System :: Microsoft :: Windows"]
+
+
+def test_linux_only_operating_system_classifiers_with_exception_pass(ws):
+    edit(ws / "packages/alpha/pyproject.toml",
+         '    "Operating System :: MacOS",\n'
+         '    "Operating System :: Microsoft :: Windows",\n', "")
+    with (ws / "packages/alpha/pyproject.toml").open("a") as fh:
+        fh.write("\n[tool.moxi-dev.operating-system-classifier-exception]\n"
+                 'reason = "Linux is the only supported system."\n'
+                 'pointer = "issue-123"\n')
+    assert problems(ws) == []
+
+
+@pytest.mark.parametrize("missing", ["reason", "pointer"])
+def test_an_operating_system_classifier_exception_needs_reason_and_pointer(ws, missing):
+    edit(ws / "packages/alpha/pyproject.toml",
+         '    "Operating System :: MacOS",\n'
+         '    "Operating System :: Microsoft :: Windows",\n', "")
+    reason = '' if missing == "reason" else 'reason = "Linux only."\n'
+    pointer = '' if missing == "pointer" else 'pointer = "issue-123"\n'
+    with (ws / "packages/alpha/pyproject.toml").open("a") as fh:
+        fh.write("\n[tool.moxi-dev.operating-system-classifier-exception]\n"
+                 f"{reason}{pointer}")
+    assert problems(ws) == [
+        f"packages/alpha: tool.moxi-dev.operating-system-classifier-exception.{missing}: "
+        "missing or not a one-line string; " + (
+            "write a one-line reason for moxi-alpha's operating-system classifier exception"
+            if missing == "reason" else
+            "write the URL, round or issue name for work that ends moxi-alpha's "
+            "operating-system classifier exception")]
 
 
 def test_an_sdist_listing_its_changelog_passes(ws):
@@ -210,28 +257,36 @@ def test_an_sdist_leaving_out_its_changelog_fails(ws):
 def test_a_missing_changelog_fails(ws):
     (ws / "packages/alpha/CHANGELOG.md").unlink()
     assert problems(ws) == [
-        "packages/alpha: CHANGELOG.md: missing; add one whose first entry is headed "
-        "## 0.2.0 (<date>)"]
+        "packages/alpha: CHANGELOG.md: missing; add one that opens with ## Unreleased "
+        "and a line on what the package does"]
 
 
-def test_a_changelog_behind_the_version_fails(ws):
+def test_an_unswept_changelog_behind_the_version_fails_without_asking_for_a_heading(ws):
     edit(ws / "packages/alpha/pyproject.toml", 'version = "0.2.0"', 'version = "0.2.1"')
     assert problems(ws) == [
         "packages/alpha: CHANGELOG.md: its first version heading is 0.2.0, but "
-        "project.version is 0.2.1; add an entry headed ## 0.2.1 (<date>) above the rest, "
-        "or set the version the changelog names"]
+        "project.version is 0.2.1; a build adds no version heading: move the first "
+        "heading's lines under the heading below it, remove it, and leave the version "
+        "alone"]
 
 
-def test_a_changelog_with_no_version_heading_fails(ws):
-    (ws / "packages/alpha/CHANGELOG.md").write_text("# Changelog\n\n## Unreleased\n")
-    [said] = problems(ws)
-    assert said.startswith("packages/alpha: CHANGELOG.md: has no version heading")
+def test_an_unswept_changelog_whose_first_heading_is_the_version_passes(ws):
+    (ws / "packages/alpha/CHANGELOG.md").write_text(
+        "# Changelog\n\n## 0.2.0 (unreleased)\n\n- next\n\n## 0.1.9 (2026-01-01)\n")
+    assert problems(ws) == []
+
+
+def test_a_changelog_with_no_version_heading_and_no_unreleased_fails(ws):
+    (ws / "packages/alpha/CHANGELOG.md").write_text("# Changelog\n\n- What it is.\n")
+    assert problems(ws) == [
+        "packages/alpha: CHANGELOG.md: has no version heading; add ## Unreleased above its "
+        "entries; the release names the version"]
 
 
 @pytest.mark.parametrize("heading", ["## [0.2.0] - 2026-01-01", "## v0.2.0", "### 0.2.0"])
-def test_the_first_version_heading_is_read_past_others(ws, heading):
+def test_the_old_reading_finds_the_first_version_heading_past_others(ws, heading):
     (ws / "packages/alpha/CHANGELOG.md").write_text(
-        f"# Changelog\n\n## Unreleased\n\n```\n## 9.9.9\n```\n\n{heading}\n\n## 0.1.0\n")
+        f"# Changelog\n\n## [Unreleased]\n\n```\n## 9.9.9\n```\n\n{heading}\n\n## 0.1.0\n")
     assert problems(ws) == []
 
 
@@ -359,3 +414,222 @@ def test_a_list_that_is_no_list_of_names_fails(ws):
 def test_the_repo_s_own_lists_name_every_member_once():
     root = Path(__file__).resolve().parents[3]
     assert release.readiness_problems(root) == []
+
+
+# -- the CHANGELOG's one Unreleased section ---------------------------------------------------
+
+def changelog(root: Path, text: str, member_dir: str = "alpha") -> None:
+    (root / "packages" / member_dir / "CHANGELOG.md").write_text("# Changelog\n\n" + text)
+
+
+def test_one_unreleased_above_a_dated_heading_passes_and_history_is_not_read(ws):
+    changelog(ws, "## Unreleased\n\n- next\n\n## 0.2.0 (2026-01-01)\n\n- first\n\n"
+                  "## 0.1.0\n\n## 0.0.1 to 0.0.9 (2025)\n")
+    assert problems(ws) == []
+
+
+def test_an_empty_unreleased_with_no_version_heading_passes(ws):
+    changelog(ws, "## Unreleased\n\n- What it is.\n")
+    assert problems(ws) == []
+
+
+def test_two_unreleased_headings_fail_with_the_join_fix(ws):
+    changelog(ws, "## Unreleased\n\n- a\n\n## Unreleased\n\n- b\n\n## 0.2.0 (2026-01-01)\n")
+    assert problems(ws) == [
+        "packages/alpha: CHANGELOG.md: has 2 ## Unreleased headings (lines 3, 7); join "
+        "them: move the lines under each later ## Unreleased up under the first, and "
+        "remove the later headings"]
+
+
+def test_unreleased_below_a_version_heading_fails_with_the_move_fix(ws):
+    changelog(ws, "## 0.2.1 (unreleased)\n\n- b\n\n## Unreleased\n\n- a\n\n"
+                  "## 0.2.0 (2026-01-01)\n")
+    assert problems(ws) == [
+        "packages/alpha: CHANGELOG.md: its ## Unreleased (line 7) is below the version "
+        "heading ## 0.2.1 (unreleased); move ## Unreleased, with its lines, above every "
+        "version heading; then move the lines of each undated version heading above the "
+        "newest dated one under it, and remove those headings"]
+
+
+def test_a_version_heading_between_unreleased_and_the_newest_dated_fails(ws):
+    changelog(ws, "## Unreleased\n\n- a\n\n## 0.2.1 (unreleased)\n\n- b\n\n"
+                  "## 0.2.0 (2026-01-01)\n")
+    assert problems(ws) == [
+        "packages/alpha: CHANGELOG.md:7: ## 0.2.1 (unreleased) is a version heading "
+        "between ## Unreleased and the newest dated heading; move its lines under "
+        "## Unreleased and remove the heading; the release names the version"]
+
+
+def test_a_version_heading_under_unreleased_with_no_dated_one_fails(ws):
+    changelog(ws, "## Unreleased\n\n- a\n\n## 0.2.0\n\n- b\n")
+    assert problems(ws) == [
+        "packages/alpha: CHANGELOG.md:7: ## 0.2.0 is a version heading between "
+        "## Unreleased and any dated heading; move its lines under ## Unreleased and "
+        "remove the heading; the release names the version"]
+
+
+def test_a_dated_version_passes(ws):
+    changelog(ws, "## Unreleased\n\n## 0.2.0 (2026-01-01)\n")
+    assert problems(ws) == []
+
+
+def test_an_undated_version_above_the_newest_dated_passes(ws):
+    changelog(ws, "## Unreleased\n\n- a\n\n## 0.1.4 (2026-01-01)\n")
+    assert problems(ws) == []
+
+
+def test_a_version_below_the_newest_dated_fails(ws):
+    changelog(ws, "## Unreleased\n\n## 0.2.1 (2026-02-01)\n\n## 0.2.0 (2026-01-01)\n")
+    assert problems(ws) == [
+        "packages/alpha: project.version: 0.2.0 is below the newest dated heading, 0.2.1; "
+        "set it back to the version main has, and leave it to the release"]
+
+
+def test_the_repo_s_own_changelogs_pass_and_moxi_dev_s_is_swept():
+    root = Path(__file__).resolve().parents[3]
+    assert [str(p) for p in problems(root) if "CHANGELOG" in p or "project.version" in p] \
+        == []
+    text = (root / "packages/moxi-dev/CHANGELOG.md").read_text(encoding="utf-8")
+    assert release.tags.read_changelog(text).unreleased
+
+
+# -- no version or floor raised outside a release ----------------------------------------------
+
+def git(root: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com",
+         "-c", "commit.gpgsign=false", *args],
+        cwd=root, check=True, capture_output=True, text=True).stdout
+
+
+def commit(root: Path) -> str:
+    """Commit the work tree as it stands; its commit."""
+    if not (root / ".git").exists():
+        git(root, "init", "-q", "-b", "main")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "--allow-empty", "-m", "fork")
+    return git(root, "rev-parse", "HEAD").strip()
+
+
+@pytest.fixture(params=["unswept", "swept"])
+def fork(request, ws):
+    """`ws` committed as the fork point, with every CHANGELOG in the old shape or with
+    its `## Unreleased`; the fork's commit."""
+    if request.param == "swept":
+        for path in ws.glob("packages/*/CHANGELOG.md"):
+            edit(path, "\n## ", "\n## Unreleased\n\n## ")
+    return commit(ws)
+
+
+def raised(root: Path, fork: str) -> list[str]:
+    return [str(problem) for problem in release.raise_problems(root, fork)]
+
+
+def release_alpha(root: Path, version: str = "0.2.1") -> None:
+    """What `moxi publishing bump` writes for alpha: the version, dated."""
+    edit(root / "packages/alpha/pyproject.toml", 'version = "0.2.0"', f'version = "{version}"')
+    edit(root / "packages/alpha/CHANGELOG.md", "## 0.2.0 (2026-01-01)",
+         f"## {version} (2026-02-01)\n\n- next\n\n## 0.2.0 (2026-01-01)")
+
+
+def test_an_unchanged_tree_raises_nothing(ws, fork):
+    assert raised(ws, fork) == []
+
+
+@pytest.mark.parametrize("version", ["0.2.1", "0.1.9"])
+def test_a_version_moved_up_or_down_fails(ws, fork, version):
+    edit(ws / "packages/alpha/pyproject.toml", 'version = "0.2.0"', f'version = "{version}"')
+    assert raised(ws, fork) == [
+        f"packages/alpha: project.version: 0.2.0 at the fork, {version} here; a build "
+        "leaves the version alone and the release sets it (moxi publishing bump); set it "
+        "back to 0.2.0"]
+
+
+def test_the_same_version_spelled_another_way_is_no_change(ws, fork):
+    edit(ws / "packages/alpha/pyproject.toml", 'version = "0.2.0"', 'version = "0.2.0.0"')
+    assert raised(ws, fork) == []
+
+
+@pytest.mark.parametrize("now, floor", [
+    ("moxi>=0.1.7,<0.2", "0.1.7"), ("moxi>0.1.7,<0.2", "0.1.7"),
+    ("moxi==0.1.7", "0.1.7"), ("moxi~=0.1.7", "0.1.7")])
+def test_a_floor_raised_through_each_clause_fails(ws, fork, now, floor):
+    edit(ws / "packages/beta/pyproject.toml", "moxi>=0.1.6,<0.2", now)
+    assert raised(ws, fork) == [
+        f"packages/beta: project.dependencies: moxi>=0.1.6,<0.2 at the fork, {now} here, "
+        f"which raises its floor from 0.1.6 to {floor}; a build leaves floors on other "
+        "packages alone and the release sets it (moxi publishing bump); set the floor back "
+        "to 0.1.6"]
+
+
+def test_a_floor_raised_in_an_extra_fails(ws, fork):
+    edit(ws / "packages/beta/pyproject.toml", '"moxi-alpha[x]>=0.2"', '"moxi-alpha[x]>=0.2.1"')
+    [said] = raised(ws, fork)
+    assert said.startswith("packages/beta: project.optional-dependencies.more: "
+                           "moxi-alpha[x]>=0.2 at the fork, moxi-alpha[x]>=0.2.1 here, "
+                           "which raises its floor from 0.2 to 0.2.1;")
+
+
+def test_a_requirement_that_gains_a_floor_fails(ws):
+    edit(ws / "packages/beta/pyproject.toml", '"moxi-alpha[x]>=0.2"', '"moxi-alpha[x]"')
+    fork = commit(ws)
+    edit(ws / "packages/beta/pyproject.toml", '"moxi-alpha[x]"', '"moxi-alpha[x]>=0.2"')
+    [said] = raised(ws, fork)
+    assert said.endswith("which raises its floor from none to 0.2; a build leaves floors "
+                         "on other packages alone and the release sets it (moxi publishing "
+                         "bump); remove the floor")
+
+
+@pytest.mark.parametrize("old, new", [
+    ("moxi>=0.1.6,<0.2", "moxi>=0.1.5,<0.2"),                # a lowered floor
+    ("moxi>=0.1.6,<0.2", "moxi>=0.1.6,<0.3"),                # a changed ceiling
+    ('"pytest>=99"', '"pytest>=100", "moxi-alpha>=0.2"'),    # a non-member; a new one
+    ("optional-dependencies = { more", "optional-dependencies = { new = "
+     '["moxi>=0.1.7"], more'),                               # a new extra
+])
+def test_what_is_no_raise_passes(ws, fork, old, new):
+    edit(ws / "packages/beta/pyproject.toml", old, new)
+    assert raised(ws, fork) == []
+
+
+def test_a_member_new_since_the_fork_is_skipped(ws, fork):
+    edit(ws / "pyproject.toml", '"packages/beta"', '"packages/beta", "packages/gamma"')
+    member(ws, "gamma", "moxi-gamma", "0.3.0", extra='dependencies = ["moxi>=0.1.7"]\n')
+    assert raised(ws, fork) == []
+
+
+def test_a_release_commit_is_exempt(ws, fork):
+    release_alpha(ws)
+    edit(ws / "packages/alpha/pyproject.toml", "[project]", "[project]\n"
+         'dependencies = ["moxi>=0.1.7"]')
+    assert raised(ws, fork) == []
+
+
+def test_a_release_exempts_only_the_member_it_dates(ws, fork):
+    release_alpha(ws)
+    edit(ws / "packages/beta/pyproject.toml", "moxi-alpha>=0.2,<0.3", "moxi-alpha>=0.2.1,<0.3")
+    [said] = raised(ws, fork)
+    assert said.startswith("packages/beta: project.dependencies: moxi-alpha>=0.2,<0.3 at "
+                           "the fork, moxi-alpha>=0.2.1,<0.3 here")
+
+
+def test_no_exemption_when_the_fork_already_dated_that_version(ws):
+    edit(ws / "packages/alpha/CHANGELOG.md", "- The first release.\n",
+         "- The first release.\n\n## 0.1.9 (2025-12-01)\n\n- Before.\n")
+    fork = commit(ws)
+    edit(ws / "packages/alpha/pyproject.toml", 'version = "0.2.0"', 'version = "0.1.9"')
+    [said] = raised(ws, fork)
+    assert said.startswith("packages/alpha: project.version: 0.2.0 at the fork, 0.1.9 here")
+
+
+def test_the_step_compares_with_the_fork_only_when_given_one(ws, fork):
+    edit(ws / "packages/beta/pyproject.toml", "moxi>=0.1.6,<0.2", "moxi>=0.1.7,<0.2")
+    assert problems(ws) == []
+    found, _ = release.audit(ws, fork=fork)
+    assert [p.field for p in found] == ["project.dependencies"]
+
+
+def test_a_fork_that_can_not_be_read_fails(ws, fork):
+    [said] = raised(ws, "0" * 40)
+    assert said.startswith("pyproject.toml: tool.uv.workspace.members: the workspace at "
+                           "the fork point 000000000000 can't be read")

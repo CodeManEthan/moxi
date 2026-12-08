@@ -12,8 +12,8 @@ from pathlib import Path
 import pytest
 from moxi import modules
 
-from moxi_rounds import (api, asking, dropping, errors, log, opening, paths, preparing,
-                         ruling)
+from moxi_rounds import (api, asking, check_line, checking, dropping, errors, log, opening,
+                         paths, preparing, ruling, write)
 from moxi_rounds.cli import main
 
 A = "proj-a/a-round"
@@ -61,8 +61,8 @@ COMMANDS = {
 def rounds(tmp_path, add_project, capsys, monkeypatch):
     """Two projects with two rounds each, holding one of everything a read gives: open
     and parked questions with and without options, a question on a project's list,
-    rulings shown to nobody, and a round that was dropped. Returns the rounds folder
-    of `proj-a`. Every reading the test computes is computed at `NOW`."""
+    rulings, and a round that was dropped. Returns the rounds folder of `proj-a`.
+    Every reading the test computes is computed at `NOW`."""
     add_project("proj-a", notes_root=tmp_path / "notes-a")
     add_project("proj-b", notes_root=tmp_path / "notes-b")
     for name in (A, B, C, D):
@@ -79,9 +79,9 @@ def rounds(tmp_path, add_project, capsys, monkeypatch):
     ask("proj-a", text=THIRD, at=T3)
     ask(C, at=T2)
     rule(item="park:Q2", until="B2", at=T4)
-    rule(item="Q3", text="It does.", at=T4)
-    rule(text=RULED, at=T5)
-    rule("proj-a", text=RULED, at=T5)
+    rule(item="Q3", text="It does.", said="the operator's words", at=T4)
+    rule(text=RULED, said="the operator's words", at=T5)
+    rule("proj-a", text=RULED, said="the operator's words", at=T5)
     dropping.drop(D, by="operator", record="comms:30", run_by="planner", at=T6)
     capsys.readouterr()
     real = log.stamp
@@ -127,9 +127,14 @@ def spoil(rounds, slug="a-round"):
 
 # -- each call is its command's data -----------------------------------------------------
 
-def test_the_api_has_its_five_calls_and_no_other():
-    assert api.__all__ == ["rounds", "round_data", "waiting", "questions", "builds"]
+def test_the_api_has_its_calls_and_no_other():
+    assert api.__all__ == ["builds", "check_due", "check_runs", "operator_items",
+                           "questions", "queue_work", "round_data", "rounds", "step_launch",
+                           "waiting"]
     assert modules.load("rounds", interface=1).api is api
+    assert modules.load("rounds", interface=2).api is api
+    assert modules.load("rounds", interface=3).api is api
+    assert modules.load("rounds", interface=4).api is api
 
 
 @pytest.mark.parametrize("call", sorted(CALLS))
@@ -148,7 +153,8 @@ def test_the_calls_hold_what_the_rounds_hold(rounds):
         "name": A, "project": "proj-a", "folder": str(rounds / "a-round"),
         "status": "open", "flow": "fix", "lead": None,
         "step": {"step": "commission", "stage": "B1", "state": "waiting"},
-        "counts": {"open": 1, "parked": 1, "not_shown": 3}, "standing": None,
+        "counts": {"open": 1, "parked": 1}, "standing": None,
+        "stalls": [],
         "ended": None}
     [ended] = api.rounds(status="closed")["rounds"]
     assert (ended["name"], ended["status"]) == (D, "dropped")
@@ -163,7 +169,7 @@ def test_the_calls_hold_what_the_rounds_hold(rounds):
     assert [(entry["holder"], entry["id"]) for entry in waits["open"]] == [
         ("proj-a", "P1"), (A, "Q1"), (C, "Q1")]
     assert [(entry["holder"], entry["id"]) for entry in waits["parked"]] == [(A, "Q2")]
-    assert [back["project"] for back in waits["not_shown"]] == ["proj-a"]
+    assert "not_shown" not in waits
 
     assert [entry["id"] for entry in api.questions(A)["entries"]] == ["Q1", "Q2"]
     assert api.questions("proj-a")["entries"] == [*waits["open"][:2], *waits["parked"]]
@@ -332,7 +338,8 @@ def test_a_listing_of_rounds_is_of_the_open_ones_or_of_the_ended_ones(rounds, st
 
 # -- the line between rounds and the modules around it -----------------------------------
 
-#: The modules rounds stands beside and takes nothing from.
+#: The modules rounds stands beside and imports nothing from: each is reached only
+#: through `moxi.modules.load`, by its module name.
 APART = ("moxi_repo", "moxi_turns", "moxi_comms")
 
 
@@ -373,16 +380,15 @@ def test_the_package_requires_none_of_repo_turns_or_comms_and_each_only_as_its_e
     assert not required & {"moxi-repo", "moxi-turns", "moxi-comms"}
     for extra, named in extras.items():
         names = {_name(one) for one in named}
-        assert "moxi-repo" not in names
+        assert ("moxi-repo" in names) == (extra == "repo")
         assert ("moxi-turns" in names) == (extra == "turns")
         assert ("moxi-comms" in names) == (extra == "comms")
-    assert "turns" in extras and "comms" in extras
+    assert "turns" in extras and "comms" in extras and "repo" in extras
 
     installed = metadata.distribution("moxi-rounds").requires or []
     for requirement in installed:
         name = _name(requirement)
-        assert name != "moxi-repo"
-        for module in ("turns", "comms"):
+        for module in ("repo", "turns", "comms"):
             if name == f"moxi-{module}":
                 assert f"extra == '{module}'" in requirement.replace('"', "'")
 
@@ -390,11 +396,13 @@ def test_the_package_requires_none_of_repo_turns_or_comms_and_each_only_as_its_e
 def test_the_package_registers_its_module_its_listener_its_refusal_and_no_git_hook():
     declared = tomllib.loads((PACKAGE / "pyproject.toml").read_text(encoding="utf-8"))
     expected = {"moxi.modules", "moxi.turns.listeners", "moxi.turns.guards",
-                "moxi.projects"}
+                "moxi.projects", "moxi.connector.providers", "moxi.comms.asks"}
     assert set(declared["project"]["entry-points"]) == expected
 
     groups = {point.group for point in metadata.distribution("moxi-rounds").entry_points}
-    assert groups == expected
+    assert groups == {*expected, "console_scripts"}
+    scripts = declared["project"]["scripts"]
+    assert scripts == {"moxi-rounds-notices": "moxi_rounds.notice_timer:main"}
     assert "moxi.repo.git_hooks" not in groups
 
 
@@ -417,3 +425,73 @@ def test_a_questions_entry_carries_its_prepared_answer(tmp_path, add_project, ca
     assert entry["prepared"]["recommend"] == "b" and entry["prepared"]["current"]
     [question] = api.round_data(A)["questions"]
     assert question["prepared"] == entry["prepared"]
+
+
+# -- the running checks (interface 3) ------------------------------------------------------
+
+def hold_place(k: int, **fields) -> None:
+    """A holder record of the check lock's `k`-th place, of this live process unless
+    `fields` name another; its lock file is there, as the run that took it left it."""
+    place = check_line.slot_path(checking.lock_file(), k)
+    place.parent.mkdir(parents=True, exist_ok=True)
+    place.touch()
+    check_line.write_holder(place, {**check_line.me(), write.ROUND: "proj-a/x",
+                                    "stage": "B1", "check_lock": k,
+                                    "measure": check_line.system_measure(), **fields})
+
+
+def test_no_held_place_gives_no_check_run():
+    assert api.check_runs() == []
+
+
+def test_each_held_place_gives_its_tag_and_the_peak_its_record_expects():
+    hold_place(1, run_tag="a" * 32, expect_mib=11311, use_mib=2000)
+    hold_place(2, run_tag="b" * 32)
+
+    assert api.check_runs() == [
+        {"check_lock": 1, "run_tag": "a" * 32, "expect_mib": 11311, "orphan": False},
+        {"check_lock": 2, "run_tag": "b" * 32, "expect_mib": None, "orphan": False}]
+
+
+def test_a_record_with_no_expectation_expects_need_mib_when_above_0(write_config):
+    write_config("[check_lock]\nneed_mib = 14336\n")
+    hold_place(1, run_tag="a" * 32)
+    hold_place(2, run_tag="b" * 32, expect_mib=3000)
+
+    assert [(one["run_tag"], one["expect_mib"]) for one in api.check_runs()] == [
+        ("a" * 32, 14336), ("b" * 32, 3000)]
+
+
+def test_settings_that_cant_be_read_count_as_none_set(write_config):
+    write_config("[check_lock\n")
+    hold_place(1, run_tag="a" * 32)
+
+    assert api.check_runs() == [
+        {"check_lock": 1, "run_tag": "a" * 32, "expect_mib": None, "orphan": False}]
+
+
+@pytest.mark.parametrize("tag", [None, "", 7])
+def test_a_place_whose_record_names_no_run_tag_is_left_out(tag):
+    hold_place(1, **({} if tag is None else {"run_tag": tag}))
+
+    assert api.check_runs() == []
+
+
+def test_a_gone_holders_place_counts_only_while_its_run_lives(monkeypatch):
+    hold_place(1, pid=1, created=0.5, run_tag="a" * 32, expect_mib=5000)
+    lives = {"run": True}
+    monkeypatch.setattr(check_line, "run_alive", lambda record: lives["run"])
+
+    assert api.check_runs() == [
+        {"check_lock": 1, "run_tag": "a" * 32, "expect_mib": 5000, "orphan": True}]
+    lives["run"] = False
+    assert api.check_runs() == []
+
+
+def test_reading_the_check_runs_changes_no_byte_of_any_file(tmp_path):
+    hold_place(1, run_tag="a" * 32, expect_mib=11311)
+    before = everything(tmp_path)
+
+    api.check_runs()
+
+    assert everything(tmp_path) == before

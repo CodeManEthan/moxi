@@ -184,17 +184,17 @@ def test_the_gate_matrix_passes():
     assert LB.gate_matrix(ROUTES)
 
 
-def test_the_page_declares_seven_reads_and_nothing_the_gateways():
+def test_the_page_declares_eight_reads_and_nothing_the_gateways():
     routes = {r["path"]: r for r in LB.export(ROUTES)["routes"]}
     assert set(routes) == {"/api/window", "/api/subagents", "/api/list", "/api/more",
-                           "/api/session", "/api/folders", "/api/projects"}
+                           "/api/session", "/api/folders", "/api/projects", "/api/shells"}
     assert all(r["kind"] == "read" for r in routes.values())
     assert not any(r["gateway"] or r["stream"] or r["confirmed"] for r in routes.values())
     assert set(routes["/api/window"]["query"]) == {"harness", "session", "agent", "turns",
                                                   "before"}
     assert set(routes["/api/subagents"]["query"]) == {"harness", "session"}
-    assert routes["/api/window"]["query"]["harness"]["values"] == ["claude", "codex",
-                                                                   "opencode"]
+    assert routes["/api/window"]["query"]["harness"]["values"] == [
+        "claude", "codex", "opencode", "muse", "grok", "antigravity"]
     assert routes["/api/window"]["query"]["before"]["type"] == "string"
 
 
@@ -241,7 +241,7 @@ def test_the_announcement_offers_the_page_and_imports_none_of_it():
 
     assert module.PAGE == "moxi_sessions.page:PAGE"
     assert "ui" in module.OPTIONAL
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7})
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8})
     probe = ("import sys, moxi_sessions.module, moxi_sessions.cli, moxi_sessions.api\n"
              "print(sorted(m for m in sys.modules if m.startswith(('moxi_ui', "
              "'moxi_sessions.page'))))")
@@ -262,7 +262,9 @@ def test_the_announcement_declares_the_page_the_window_block_and_the_project_fac
     assert block["place"] == "block" and not block.get("home", False)
     attrs = block["attributes"]
     assert set(attrs) == {"harness", "session", "agent"}
-    assert attrs["harness"] == {"type": "enum", "values": ["claude", "codex", "opencode"],
+    assert attrs["harness"] == {"type": "enum",
+                                "values": ["claude", "codex", "opencode", "muse", "grok",
+                                           "antigravity"],
                                 "required": True, "doc": attrs["harness"]["doc"]}
     assert attrs["session"]["type"] == "string" and attrs["session"]["required"] is True
     assert attrs["agent"]["type"] == "string" and not attrs["agent"].get("required", False)
@@ -288,7 +290,7 @@ def test_each_component_is_a_built_asset_of_the_page():
         assert decl["script"] in exported["assets"]
     assert {r["path"] for r in exported["routes"]} == {
         "/api/window", "/api/subagents", "/api/list", "/api/more", "/api/session",
-        "/api/folders", "/api/projects"}
+        "/api/folders", "/api/projects", "/api/shells"}
     assert LB.gate_matrix(page.PAGE)
 
 
@@ -300,6 +302,9 @@ def test_a_claude_window_sends_each_record_as_its_view_row(roots):
     t.write()
     body = window("claude", SESSION)
     assert body["shape"] == 1 and body["harness"] == "claude"
+    assert body["harness_names"] == {
+        "claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode",
+        "muse": "Muse Code", "grok": "Grok Build", "antigravity": "Antigravity"}
     assert body["session"] == SESSION and body["agent"] is None
     assert body["path"] == str(t.path)
     assert body["header"]["cwd"] == "/work/project"
@@ -341,6 +346,63 @@ def test_a_value_of_a_type_the_row_does_not_carry_is_named_unknown(roots):
     rows = window("claude", SESSION)["records"]
     request = next(r for r in rows if r["kind"] == "request")
     assert "model" not in request and "model" in request["unknown"]
+
+
+def test_each_window_row_says_who_wrote_it_and_null_for_neither_message_nor_call(roots):
+    t = ClaudeTranscript(roots["claude"])
+    t.user("Do the thing.", origin="human")
+    req = t.request()
+    call = req.tool_use("Read", {"file_path": "/work/project/notes.md"})
+    t.tool_result(call, "the notes")
+    req.text("Done.")
+    t.user("== comms: 1 message ==", origin="plugin", new_prompt=False, isMeta=True)
+    t.user("<task-notification>\n<task-id>a1</task-id>\n</task-notification>",
+           origin="task-notification", new_prompt=False)
+    t.user("no mark on this one", new_prompt=False)
+    t.turn_duration()
+    t.write()
+    rows = window("claude", SESSION)["records"]
+    said = [(r["kind"], r.get("text"), r["writer"]) for r in rows
+            if r["kind"] in ("message", "tool_call")]
+    assert said == [
+        ("message", "Do the thing.", "person"),
+        ("tool_call", None, "model"),
+        ("message", "Done.", "model"),
+        ("message", "== comms: 1 message ==", "hook"),
+        ("message", "<task-notification>\n<task-id>a1</task-id>\n</task-notification>",
+         "task"),
+        ("message", "no mark on this one", "unknown"),
+    ]
+    assert all(r["writer"] is None for r in rows
+               if r["kind"] not in ("message", "tool_call"))
+    assert {r["kind"] for r in rows} >= {"tool_result", "request", "marker"}
+
+
+def test_a_window_sends_hook_records_with_their_event_label_outcome_and_text(roots):
+    t = ClaudeTranscript(roots["claude"])
+    t.hook_added("the roster", event="SessionStart")
+    t.user("Do the thing.", origin="human")
+    t.hook_added("x" * (page.TEXT_MAX + 10))
+    req = t.request()
+    call = req.tool_use("Bash", {"command": "rm -rf build"})
+    t.tool_result(call, "PreToolUse:Bash hook error: Refused before it ran.",
+                  is_error=True)
+    t.hook_blocked("answer your mail first")
+    t.turn_duration()
+    t.write()
+    rows = window("claude", SESSION)["records"]
+    hooks = [r for r in rows if r["kind"] == "hook"]
+    assert [(h["event"], h["label"], h["outcome"], h["writer"]) for h in hooks] == [
+        ("SessionStart", "SessionStart", "added", None),
+        ("UserPromptSubmit", "UserPromptSubmit", "added", None),
+        ("PreToolUse", "PreToolUse:Bash", "refused", None),
+        ("Stop", "Stop", "refused", None)]
+    assert hooks[0]["text"] == "the roster" and hooks[0]["truncated"] is False
+    assert hooks[1]["text_bytes"] == page.TEXT_MAX + 10 and hooks[1]["truncated"] is True
+    assert len(hooks[1]["text"].encode()) == page.TEXT_MAX
+    assert hooks[2]["text"] == "Refused before it ran."
+    assert any(r["kind"] == "tool_result" and r["is_error"] for r in rows)
+    assert hooks[3]["text"] == "answer your mail first"
 
 
 def test_a_codex_window_sends_its_turns_requests_and_limits(roots):
@@ -578,6 +640,441 @@ def test_a_codex_subagent_thread_opens_as_a_session_of_its_own(roots):
     opened = window("codex", CHILD_THREAD)
     assert opened["header"]["parent"] == THREAD
     assert _texts(opened)[-2:] == ["explore", "explored"]
+
+
+def notification(call_id: str | None, status: str = "completed", *, interim: bool = False,
+                 task_id: str = "a1") -> str:
+    """A task notification as Claude Code writes one into the parent; with no call id,
+    as it writes a later one, which names the task (the agent's id) only."""
+    note = ("This agent stopped with background work of its own still running. It may "
+            "resume on its own when that work completes or reports, and the same task-id "
+            "notifies again if it does; the result below may be interim."
+            if interim else "A task-notification fires each time this agent stops.")
+    call = "" if call_id is None else f"<tool-use-id>{call_id}</tool-use-id>\n"
+    return (f"<task-notification>\n<task-id>{task_id}</task-id>\n{call}"
+            f"<status>{status}</status>\n<summary>Agent finished"
+            f"</summary>\n<note>{note}</note>\n<result>done</result>\n"
+            "</task-notification>")
+
+
+def spawned(t: ClaudeTranscript, agent: str, *, background: bool,
+            parent: ClaudeTranscript | None = None, finished: bool = False) -> str:
+    """An `Agent` call in `parent` (else `t`), its subagent's file beside `t` saying
+    something, and the call's result: a background launch's acknowledgement, or a
+    foreground subagent's answer. With `finished` the sidecar says `finished: true`.
+    Returns the call id."""
+    spawner = parent or t
+    call = spawner.request().tool_use("Agent", {"prompt": "look", "description": "look"})
+    sub = t.subagent(agent, tool_use_id=call,
+                     parent_agent_id=None if parent is None else "a0190b00000000a1")
+    if finished:
+        sub.sidecar["finished"] = True
+    sub.user("look")
+    sub.assistant("found it")
+    if background:
+        spawner.tool_result(call, "Async agent launched successfully.\nagentId: x",
+                            toolUseResult={"isAsync": True, "status": "async_launched",
+                                           "agentId": agent})
+    else:
+        spawner.tool_result(call, [{"type": "text", "text": "found it"}],
+                            toolUseResult={"status": "completed", "agentId": agent})
+    return call
+
+
+def by_agent(body: dict) -> dict[str, dict]:
+    return {entry["agent_id"]: entry for entry in body["entries"]}
+
+
+def test_each_claude_subagent_carries_its_start_last_record_and_where_it_ended(roots):
+    t = claude_turns(roots["claude"], 1)
+    spawned(t, "a0190b0000000001", background=False)
+    done = spawned(t, "a0190b0000000002", background=True)
+    interim = spawned(t, "a0190b0000000003", background=True)
+    spawned(t, "a0190b0000000004", background=True)            # still running
+    t.user(notification(done), origin="task-notification")
+    t.user(notification(interim), origin="task-notification")
+    t.user(notification(interim, interim=True), origin="task-notification")
+    t.write()
+
+    entries = by_agent(listing("claude", SESSION))
+
+    fore = entries["a0190b0000000001"]
+    assert fore["started"] is not None and fore["last_at"] >= fore["started"]
+    assert fore["ended"]["status"] == "completed" and fore["ended"]["at"] is not None
+    assert entries["a0190b0000000002"]["ended"]["status"] == "completed"
+    assert entries["a0190b0000000003"]["ended"] is None      # its newest is interim
+    assert entries["a0190b0000000004"]["ended"] is None      # only the launch's reply
+    for entry in entries.values():
+        assert entry["started"] is not None and entry["last_at"] is not None
+
+
+def test_a_later_notification_ends_a_subagent_whose_last_one_was_interim(roots):
+    t = claude_turns(roots["claude"], 1)
+    call = spawned(t, "a0190b0000000002", background=True)
+    t.user(notification(call, interim=True), origin="task-notification")
+    t.write()
+    assert listing("claude", SESSION)["entries"][0]["ended"] is None
+
+    t.user(notification(call, "failed"), origin="task-notification")
+    t.flush()
+    assert listing("claude", SESSION)["entries"][0]["ended"]["status"] == "failed"
+
+
+# Each notification as (names the call, interim, status); the newest decides.
+_BY_TASK_ID = {
+    "interim by call, then ended by task id":
+        ([(True, True, "completed"), (False, False, "completed")], "completed"),
+    "interim by call, interim by task id, then ended by task id":
+        ([(True, True, "completed"), (False, True, "completed"),
+          (False, False, "failed")], "failed"),
+    "only ever by task id":
+        ([(False, True, "completed"), (False, False, "completed")], "completed"),
+    "ended by call, then interim by task id":
+        ([(True, False, "completed"), (False, True, "completed")], None),
+}
+
+
+@pytest.mark.parametrize("told,status", list(_BY_TASK_ID.values()), ids=list(_BY_TASK_ID))
+def test_a_notification_naming_the_task_alone_counts_as_the_subagents(told, status, roots):
+    t = claude_turns(roots["claude"], 1)
+    agent = "a0190b0000000002"
+    call = spawned(t, agent, background=True)
+    for names_call, interim, said in told:
+        t.user(notification(call if names_call else None, said, interim=interim,
+                            task_id=agent), origin="task-notification")
+    t.write()
+    [entry] = listing("claude", SESSION)["entries"]
+    ended = entry["ended"]
+    assert (None if ended is None else ended["status"]) == status
+
+
+def test_a_notification_whose_status_says_running_is_not_an_end(roots):
+    t = claude_turns(roots["claude"], 1)
+    call = spawned(t, "a0190b0000000002", background=True)
+    t.user(notification(call), origin="task-notification")
+    t.user(notification(call, "running"), origin="task-notification")
+    t.write()
+    assert listing("claude", SESSION)["entries"][0]["ended"] is None
+
+
+def test_a_resumed_subagents_notifications_name_its_task_under_another_call(roots):
+    t = claude_turns(roots["claude"], 1)
+    agent = "a0190b0000000002"
+    call = spawned(t, agent, background=True)
+    t.user(notification(call, task_id=agent), origin="task-notification")
+    resumed = t.request().tool_use("SendMessage", {"to": agent, "message": "go on"})
+    t.user(notification(resumed, interim=True, task_id=agent), origin="task-notification")
+    t.write()
+    assert listing("claude", SESSION)["entries"][0]["ended"] is None
+
+    t.user(notification(None, "failed", task_id=agent), origin="task-notification")
+    t.flush()
+    assert listing("claude", SESSION)["entries"][0]["ended"]["status"] == "failed"
+
+
+#: The words Claude Code puts before the notifications it hands a subagent in one message.
+PREAMBLE = ("[SYSTEM NOTIFICATION - NOT USER INPUT]\nThis is an automated background-task "
+            "event, NOT a message from the user.\n\n")
+
+
+def enqueued(t: ClaudeTranscript, text: str) -> int:
+    """The line Claude Code writes when a notification is queued for the agent."""
+    return t.add({"type": "queue-operation", "operation": "enqueue",
+                  "timestamp": "2026-05-01T10:00:00.000Z", "sessionId": t.session_id,
+                  "content": text})
+
+
+def removed(t: ClaudeTranscript, text: str) -> int:
+    """The line Claude Code writes when a queued notification leaves the queue."""
+    return t.add({"type": "queue-operation", "operation": "remove",
+                  "reason": "absorbed_mid_turn", "timestamp": "2026-05-01T10:00:01.000Z",
+                  "sessionId": t.session_id, "content": text})
+
+
+def attached(t: ClaudeTranscript, text: str) -> int:
+    """A notification handed over while the agent is mid-turn: an attachment line."""
+    return t.attachment({"type": "queued_command", "prompt": text,
+                         "commandMode": "task-notification",
+                         "origin": {"kind": "task-notification"}})
+
+
+def resumed(t: ClaudeTranscript, agent: str) -> str:
+    """A message to a subagent that had stopped, and the result saying it resumed it."""
+    call = t.request().tool_use("SendMessage", {"to": agent, "message": "go on"})
+    t.tool_result(call, json.dumps({"success": True, "message": "Resuming agent",
+                                    "resumedAgentId": agent}),
+                  toolUseResult={"success": True, "message": "Resuming agent",
+                                 "resumedAgentId": agent, "revivedAgentId": agent})
+    return call
+
+
+def stopped(t: ClaudeTranscript, agent: str) -> str:
+    """A `TaskStop` call naming a subagent's task, and its result."""
+    call = t.request().tool_use("TaskStop", {"task_id": agent})
+    t.tool_result(call, f"Successfully stopped task: {agent}",
+                  toolUseResult={"message": f"Successfully stopped task: {agent}",
+                                 "task_id": agent, "task_type": "local_agent",
+                                 "command": "look"})
+    return call
+
+
+def ended_status(harness: str = "claude", session: str = SESSION) -> str | None:
+    [entry] = listing(harness, session)["entries"]
+    return None if entry["ended"] is None else entry["ended"]["status"]
+
+
+# Each way a notification reaches the parent's transcript, alone: as a message, as an
+# attachment, queued and then delivered as a message, queued and then delivered as an
+# attachment with the queue's remove line before or after it.
+_FORMS = {
+    "message": lambda t, n: t.user(n, origin="task-notification", new_prompt=False),
+    "attachment": attached,
+    "queued, then a message": lambda t, n: (
+        enqueued(t, n), t.user(n, origin="task-notification", new_prompt=False)),
+    "queued, then an attachment": lambda t, n: (
+        enqueued(t, n), attached(t, n), removed(t, n)),
+    "queued, removed, then an attachment": lambda t, n: (
+        enqueued(t, n), removed(t, n), attached(t, n)),
+    "queued alone": enqueued,
+}
+
+
+@pytest.mark.parametrize("carry", list(_FORMS.values()), ids=list(_FORMS))
+def test_a_notification_counts_in_each_line_that_carries_it(carry, roots):
+    t = claude_turns(roots["claude"], 1)
+    agent = "a0190b0000000002"
+    call = spawned(t, agent, background=True)
+    carry(t, notification(call, interim=True, task_id=agent))
+    t.write()
+    assert ended_status() is None
+
+    carry(t, notification(None, "failed", task_id=agent))
+    t.flush()
+    assert ended_status() == "failed"
+
+
+def test_a_notification_in_an_attachment_is_newer_than_one_in_an_earlier_message(roots):
+    t = claude_turns(roots["claude"], 1)
+    agent = "a0190b0000000002"
+    call = spawned(t, agent, background=True)
+    t.user(notification(call, task_id=agent), origin="task-notification", new_prompt=False)
+    attached(t, notification(None, interim=True, task_id=agent))
+    t.write()
+    assert ended_status() is None
+
+
+def test_notifications_a_subagent_is_handed_after_a_preamble_each_count(roots):
+    t = claude_turns(roots["claude"], 1)
+    spawned(t, "a0190b00000000a1", background=False)
+    middle = t.subagent("a0190b00000000a1")         # the same file, written on
+    middle.lines = []
+    middle.user("look")
+    first = spawned(t, "a0190b0000000005", background=True, parent=middle)
+    second = spawned(t, "a0190b0000000006", background=True, parent=middle)
+    middle.user(PREAMBLE + notification(first, task_id="a0190b0000000005") + "\n"
+                + notification(second, "killed", task_id="a0190b0000000006"),
+                isMeta=True, new_prompt=False)
+    t.write()
+
+    entries = by_agent(listing("claude", SESSION))
+    assert entries["a0190b0000000005"]["ended"]["status"] == "completed"
+    assert entries["a0190b0000000006"]["ended"]["status"] == "killed"
+
+
+def test_a_notification_quoted_in_text_or_in_another_ones_result_is_not_one(roots):
+    t = claude_turns(roots["claude"], 1)
+    agent = "a0190b0000000002"
+    spawned(t, agent, background=True)
+    t.user("the agent said " + notification(None, task_id=agent))
+    quoted = notification(None, task_id=agent)
+    t.user(notification(None, interim=True, task_id="a0190b00000000ff").replace(
+        "<result>done</result>", f"<result>{quoted}\n{quoted}</result>"),
+        origin="task-notification", new_prompt=False)
+    t.write()
+    assert ended_status() is None
+
+
+# What follows a subagent's final notification, and what that leaves it.
+_AFTER_THE_END = {
+    "a resume": (["resume"], None),
+    "a resume, then an interim notification": (["resume", "interim"], None),
+    "a resume, then a final notification": (["resume", "final"], "failed"),
+    "two resumes, each ended": (["resume", "final", "resume", "final"], "failed"),
+}
+
+
+@pytest.mark.parametrize("then,status", list(_AFTER_THE_END.values()),
+                         ids=list(_AFTER_THE_END))
+def test_a_resume_after_the_newest_notification_makes_a_subagent_run_again(
+        then, status, roots):
+    t = claude_turns(roots["claude"], 1)
+    agent = "a0190b0000000002"
+    call = spawned(t, agent, background=True)
+    attached(t, notification(call, task_id=agent))
+    for step in then:
+        if step == "resume":
+            resumed(t, agent)
+        else:
+            attached(t, notification(None, "failed", interim=step == "interim",
+                                     task_id=agent))
+    t.write()
+    assert ended_status() == status
+
+
+def test_a_foreground_subagent_resumed_after_its_result_runs_again(roots):
+    t = claude_turns(roots["claude"], 1)
+    agent = "a0190b0000000001"
+    spawned(t, agent, background=False)
+    resumed(t, agent)
+    t.write()
+    assert ended_status() is None
+
+
+def test_a_notification_queued_before_a_resume_and_delivered_after_it_ends_nothing(roots):
+    t = claude_turns(roots["claude"], 1)
+    agent = "a0190b0000000002"
+    call = spawned(t, agent, background=True)
+    final = notification(call, task_id=agent)
+    enqueued(t, final)
+    t.write()
+    assert ended_status() == "completed"
+
+    resumed(t, agent)                   # read on from where the first read stopped
+    attached(t, final)
+    removed(t, final)
+    t.flush()
+    assert ended_status() is None
+
+    attached(t, notification(None, "failed", task_id=agent))
+    t.flush()
+    assert ended_status() == "failed"
+
+
+def test_a_stop_after_a_notification_waiting_on_background_work_is_an_end(roots):
+    t = claude_turns(roots["claude"], 1)
+    agent = "a0190b0000000002"
+    call = spawned(t, agent, background=True)
+    attached(t, notification(call, interim=True, task_id=agent))
+    stopped(t, agent)
+    t.write()
+    assert ended_status() == "killed"
+
+
+def test_a_resume_after_a_stop_makes_a_subagent_run_again(roots):
+    t = claude_turns(roots["claude"], 1)
+    agent = "a0190b0000000002"
+    call = spawned(t, agent, background=True)
+    stopped(t, agent)
+    resumed(t, agent)
+    t.write()
+    assert ended_status() is None
+
+    attached(t, notification(call, "failed", task_id=agent))
+    t.flush()
+    assert ended_status() == "failed"
+
+
+# Whether the sidecar says finished, what the parent's transcript holds after the
+# launch, and the end that gives: the sidecar ends what the lines leave running,
+# unless a resume came last.
+_FINISHED = {
+    "finished, a notification waiting on background work": (True, ["interim"], "sidecar"),
+    "finished, nothing after the launch": (True, [], "sidecar"),
+    "finished, waiting, then a resume": (True, ["interim", "resume"], None),
+    "not finished, waiting": (False, ["interim"], None),
+    "finished, a final notification": (True, ["final"], "completed"),
+}
+
+
+@pytest.mark.parametrize("finished,then,ended", list(_FINISHED.values()),
+                         ids=list(_FINISHED))
+def test_a_sidecar_that_says_finished_ends_a_subagent_the_lines_leave_running(
+        finished, then, ended, roots):
+    t = claude_turns(roots["claude"], 1)
+    agent = "a0190b0000000002"
+    call = spawned(t, agent, background=True, finished=finished)
+    for step in then:
+        if step == "resume":
+            resumed(t, agent)
+        else:
+            attached(t, notification(call, interim=step == "interim", task_id=agent))
+    t.write()
+    [entry] = listing("claude", SESSION)["entries"]
+    if ended == "sidecar":
+        assert entry["ended"] == {"at": entry["last_at"], "status": None}
+        assert entry["last_at"] is not None
+    else:
+        assert (None if entry["ended"] is None else entry["ended"]["status"]) == ended
+
+
+def test_a_subagent_a_subagent_spawned_ends_where_its_spawner_says(roots):
+    t = claude_turns(roots["claude"], 1)
+    spawned(t, "a0190b00000000a1", background=False)
+    middle = t.subagent("a0190b00000000a1")         # the same file, written on
+    middle.lines = []
+    middle.user("look")
+    spawned(t, "a0190b0000000005", background=False, parent=middle)
+    t.write()
+
+    entries = by_agent(listing("claude", SESSION))
+    assert entries["a0190b0000000005"]["ended"]["status"] == "completed"
+
+
+def test_a_subagents_times_are_kept_and_its_spawner_is_read_on_as_it_grows(roots):
+    from moxi_sessions import catalog as catalog_module
+
+    catalog_module.reset()
+    t = claude_turns(roots["claude"], 1)
+    call = spawned(t, "a0190b0000000002", background=True)
+    t.write()
+    listing("claude", SESSION)
+    cat = catalog_module.shared()
+    reads = (cat.time_reads, cat.end_reads)
+    kept = cat._ends[str(t.path)]
+
+    listing("claude", SESSION)
+    assert (cat.time_reads, cat.end_reads) == reads             # nothing changed
+
+    t.user(notification(call), origin="task-notification")
+    t.flush()
+    [entry] = listing("claude", SESSION)["entries"]
+    assert entry["ended"]["status"] == "completed"
+    assert (cat.time_reads, cat.end_reads) == (reads[0], reads[1] + 1)
+    assert cat._ends[str(t.path)].offset > kept.offset == kept.size
+    catalog_module.reset()
+
+
+def test_a_codex_child_ends_where_the_parent_rollout_says_it_completed(roots):
+    r = codex_turns(roots["codex"], 1)
+    for thread, completed in ((CHILD_THREAD, True), (THREAD[:-1] + "7", False)):
+        child = r.spawn(thread, f"explore-{completed}", completed=completed)
+        child.turn()
+        child.user("explore")
+        child.assistant("explored")
+        child.write()
+    r.write()
+
+    entries = by_agent(listing("codex", THREAD))
+
+    done = entries[CHILD_THREAD]
+    assert done["ended"]["status"] == "completed" and done["ended"]["at"] is not None
+    assert done["started"] is not None and done["last_at"] is not None
+    assert entries[THREAD[:-1] + "7"]["ended"] is None
+
+
+def test_an_opencode_child_has_times_and_no_end(roots):
+    db, s = opencode_turns(roots["opencode"], 1)
+    child = s.child(title="look into it")
+    child.user("look")
+    a = child.assistant()
+    a.step(text="looked", input_tokens=5, output=3)
+    a.complete()
+    db.write()
+
+    [entry] = listing("opencode", s.id)["entries"]
+
+    assert entry["started"] is not None and entry["last_at"] is not None
+    assert entry["ended"] is None
 
 
 def test_a_codex_child_named_but_not_found_is_a_part_that_could_not_be_read(roots):

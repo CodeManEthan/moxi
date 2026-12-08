@@ -59,7 +59,7 @@ def refusal(settings: config.Settings) -> config.ConfigError | None:
     warn_at, alert_at = settings["context.warn_at"], settings["context.alert_at"]
     if warn_at > alert_at:
         return config.ConfigError(file, "context.warn_at",
-                                  f"is {warn_at}, above context.alert_at ({alert_at})",
+                                  f"is {warn_at}, above context.alert_at ({alert_at})",  # noqa: MX7 -- a percent
                                   "set it at or below context.alert_at")
     if settings["dir.parts"] < 1:
         return config.ConfigError(file, "dir.parts", f"is {settings['dir.parts']}",

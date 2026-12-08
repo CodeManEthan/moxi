@@ -10,11 +10,11 @@
 //
 // Every string here goes into the page as text.
 
-import { charCount, cutAt, fmtCount, HARNESS_LABELS, isHarness, routeOf } from "./views.ts";
+import { charCount, cutAt, fmtCount, harnessLabel, isHarness, routeOf } from "./views.ts";
 import type { FeedState } from "./views.ts";
 import type { FoldersAnswer, Group, ListAnswer, ListRow, MoreAnswer, Root } from "./list-feed.ts";
-import { countedKinds, factOf, keepWarmOf, lastAt, leadOf, NO_PRESSES, ordered, whereText } from "./running.ts";
-import type { Presses, RunningEntry, RunningRead } from "./running.ts";
+import { countedKinds, factOf, lastAt, leadOf, ordered, whereText } from "./running.ts";
+import type { RunningEntry, RunningRead } from "./running.ts";
 import { liveOpened, liveRow, pairsOf, unreadRow } from "./live.ts";
 import type { LiveOpened, LiveRead, LiveSession } from "./live.ts";
 import { clockFact, clockLine, clockOf, launchedLine } from "./clocks.ts";
@@ -119,15 +119,22 @@ export type When =
   | { kind: "last"; days: number }
   | { kind: "range"; from: string | null; to: string | null };
 
-/** The filter line and the find field as the person left them. */
+/** The filter line and the find field as the person left them. `project` is a project's
+ * key, set where projects is installed and the line shows `Project` in `Folder`'s place;
+ * a filters value made before it was there reads as no project. */
 export interface Filters {
   folder: string | null;
+  project?: string | null;
   harness: string | null;
   when: When;
   find: string;
 }
 
-export const NO_FILTERS: Filters = { folder: null, harness: null, when: { kind: "any" }, find: "" };
+export const NO_FILTERS: Filters = { folder: null, project: null, harness: null, when: { kind: "any" }, find: "" };
+
+/** The project the filters are set to; null for none. */
+export const projectOf = (filters: Filters): string | null =>
+  typeof filters.project === "string" && filters.project !== "" ? filters.project : null;
 
 /** What a list is asked with: each filter as the route takes it, null when it is not set. */
 export interface Query {
@@ -136,6 +143,7 @@ export interface Query {
   since: number | null;
   until: number | null;
   folder: string | null;
+  project: string | null;
   find: string | null;
 }
 
@@ -171,6 +179,7 @@ export function queryOf(filters: Filters, today: string, zone: Zone = LOCAL): Qu
     since,
     until,
     folder: filters.folder !== null && filters.folder !== "" ? filters.folder : null,
+    project: projectOf(filters),
     find: findSent(filters.find),
   };
 }
@@ -178,21 +187,23 @@ export function queryOf(filters: Filters, today: string, zone: Zone = LOCAL): Qu
 /** Whether a query narrows the list: any filter or the find field is set. */
 export function isFiltered(query: Query): boolean {
   return query.harness !== null || query.since !== null || query.until !== null
-    || query.folder !== null || query.find !== null;
+    || query.folder !== null || query.project !== null || query.find !== null;
 }
 
 const sameQuery = (a: Query, b: Query): boolean =>
-  a.harness === b.harness && a.since === b.since && a.until === b.until && a.folder === b.folder && a.find === b.find;
+  a.harness === b.harness && a.since === b.since && a.until === b.until && a.folder === b.folder
+  && a.project === b.project && a.find === b.find;
 
-/** The filters as query keys. A filter that is not set is left out: the routes refuse an
- * empty value. */
-function filterKeys(query: Query, folder = true): URLSearchParams {
+/** The filters as query keys, but those named in `leave`. A filter that is not set is left
+ * out: the routes refuse an empty value. */
+function filterKeys(query: Query, leave: readonly ("folder" | "project")[] = []): URLSearchParams {
   const keys = new URLSearchParams();
   if (query.harness !== null) keys.set("harness", query.harness);
   if (query.since !== null) keys.set("since", String(query.since));
   if (query.until !== null) keys.set("until", String(query.until));
-  if (folder && query.folder !== null) keys.set("folder", query.folder);
+  if (!leave.includes("folder") && query.folder !== null) keys.set("folder", query.folder);
   if (query.find !== null) keys.set("find", query.find);
+  if (!leave.includes("project") && query.project !== null) keys.set("project", query.project);
   return keys;
 }
 
@@ -208,7 +219,13 @@ export function listPath(query: Query): string {
 
 /** `/api/folders`' request: the folders under every filter but `folder`. */
 export function foldersPath(query: Query): string {
-  return pathOf("api/folders", filterKeys(query, false));
+  return pathOf("api/folders", filterKeys(query, ["folder"]));
+}
+
+/** `/api/folders`' request for the Project menu: the projects under every filter but
+ * `project` (and `folder`, which the route does not take). */
+export function projectsPath(query: Query): string {
+  return pathOf("api/folders", filterKeys(query, ["folder", "project"]));
 }
 
 /** `/api/session`'s request for one session of the list. */
@@ -556,7 +573,7 @@ export const REST_MAX = 300;
 
 /** A harness as a sentence names it: `Claude Code`; one the page does not know, as sent. */
 export function harnessWords(harness: string): string {
-  return isHarness(harness) ? HARNESS_LABELS[harness] : harness;
+  return harnessLabel(harness);
 }
 
 /** A folder's last segment: `proj-a` for `/work/proj-a/`. */
@@ -582,19 +599,25 @@ export function folderWords(folder: string, home: string | null | undefined): st
 const count = (n: number, one: string, many: string): string => `${fmtCount(n)} ${n === 1 ? one : many}`;
 
 /**
- * Line one of a row. With a typed name: the name, and the folder's last segment as
- * `where`. Without one: `<folder's last segment> · started <day> <time>`, the folder's
- * last segment alone when the start was not read, and `<harness> session` in the
- * folder's place when the folder was not. Never an id, and never a title a harness made.
+ * Line one of a row. Where it runs is the key of the project that holds its folder, where
+ * the row names one, else the folder's last segment. With a typed name: the name, and
+ * where it runs as `where`. Without one: `<where it runs> · started <day> <time>`, where
+ * it runs alone when the start was not read, and `<harness> session` in its place when
+ * the folder was not read. Never an id, and never a title a harness made. A row held in
+ * `cowork` or `uploaded` carries that mark after its name (in `where`).
  */
-export function rowName(row: Pick<ListRow, "harness" | "folder" | "name" | "started">, today: string,
-                        zone: Zone = LOCAL): { name: string; where: string | null } {
-  const folder = typeof row.folder === "string" && row.folder !== "" ? lastSegment(row.folder) : null;
-  if (typeof row.name === "string" && row.name.trim() !== "") return { name: row.name.trim(), where: folder };
+export function rowName(row: Pick<ListRow, "harness" | "folder" | "name" | "started" | "project" | "held_in">,
+                        today: string, zone: Zone = LOCAL): { name: string; where: string | null } {
+  const folder = typeof row.project === "string" && row.project !== "" ? row.project
+    : typeof row.folder === "string" && row.folder !== "" ? lastSegment(row.folder) : null;
+  const mark = row.held_in === "cowork" || row.held_in === "uploaded" ? row.held_in : null;
+  const withMark = (where: string | null): string | null =>
+    mark === null ? where : where !== null ? `${where} · ${mark}` : mark;
+  if (typeof row.name === "string" && row.name.trim() !== "") return { name: row.name.trim(), where: withMark(folder) };
   const what = folder ?? `${harnessWords(row.harness)} session`;
-  if (typeof row.started !== "number") return { name: what, where: null };
+  if (typeof row.started !== "number") return { name: what, where: mark };
   const day = dayWords(zone.day(row.started), today);
-  return { name: `${what} · started ${day} ${zone.clock(row.started)}`, where: null };
+  return { name: `${what} · started ${day} ${zone.clock(row.started)}`, where: mark };
 }
 
 /** `2 subagents`, the phrase leading line two; null when the session has none or they
@@ -640,6 +663,8 @@ export interface RowView {
   on: string;
   /** The opened row's `Cache` line, from the same source as `fact`; null for none. */
   cache: CacheLine | null;
+  /** The kind of root holding this session (`live`, `cowork`, `uploaded`, etc.). */
+  heldIn?: string;
 }
 
 /**
@@ -676,6 +701,7 @@ export function rowView(row: ListRow, on: string, today: string, open = false, z
     open,
     on,
     cache: null,
+    ...(row.held_in !== undefined && row.held_in !== "live" ? { heldIn: row.held_in } : {}),
   };
 }
 
@@ -749,15 +775,11 @@ export interface EmptyView {
 
 /** A launch running now, as its row is drawn: a row of the list, with what launcher adds. */
 export interface RunningRowView extends RowView {
-  /** The launch's request id, which a press of `Keep warm` posts. */
+  /** The launch's request id, the row's `data-request`. */
   request: string;
-  /** `Keep warm`'s title where the act is drawn, else null. */
-  keepWarm: string | null;
-  /** Whether a press of `Keep warm` waits for its answer: the act is disabled. */
-  pressing: boolean;
   /** A second phrase leading line two, after a heavy lead: turns' words there. */
   leadMore: string | null;
-  /** The row's dim third line: a refused press's words, then turns' trouble; null for none. */
+  /** The row's dim third line: turns' trouble; null for none. */
   note: string | null;
   /** turns' lines on the opened row, where turns has the session; null elsewhere. */
   liveLines: LiveOpened | null;
@@ -798,7 +820,7 @@ export const UNDATED = "No date";
 export const SHOW = "Show";
 export const HIDE = "Hide";
 export const NO_SESSIONS = "No sessions yet.";
-export const NO_SESSIONS_SENTENCE = "Moxi lists every Claude Code, Codex and OpenCode session on this machine, "
+export const NO_SESSIONS_SENTENCE = "Moxi lists every Claude Code, Codex, OpenCode and Grok Build session on this machine, "
   + "whether it was started here or in a terminal. It looked and found none.";
 export const START_ONE = "Start one from Home";
 export const NO_MATCH = "No sessions match.";
@@ -872,16 +894,16 @@ function runningKey(entry: RunningEntry): string {
  * whose session id is known opens in place as the list's rows do; one without has no act.
  *
  * With turns' part (`turnsPart`), its words lead line two, after launcher's heavy lead where
- * there is one; its trouble is the dim third line, after a refused press's words; and the
+ * there is one; its trouble is the dim third line; and the
  * opened row takes its lines. A launch with a session id says that turns can't read its
  * state when turns' list could not be read.
  *
  * Its cache fact and the opened row's `Cache` line are launcher's; where launcher gives the
  * launch no cache, they are what cache's record for its session says (`cache`), if any.
  */
-export function runningRowView(entry: RunningEntry, state: ListState, presses: Presses,
-                               { desk = true, zone = LOCAL, turnsPart = null, cache = null }:
-                               { desk?: boolean; zone?: Zone; turnsPart?: TurnsPart | null; cache?: CacheRead | null } = {})
+export function runningRowView(entry: RunningEntry, state: ListState,
+                               { zone = LOCAL, turnsPart = null, cache = null }:
+                               { zone?: Zone; turnsPart?: TurnsPart | null; cache?: CacheRead | null } = {})
   : RunningRowView {
   const key = runningKey(entry);
   const fact = factOf(entry, zone.clock);
@@ -896,8 +918,7 @@ export function runningRowView(entry: RunningEntry, state: ListState, presses: P
     : turnsPart.session !== null ? liveRow(turnsPart.session, countedKinds(entry))
       : turnsPart.failure !== null && entry.session_id !== null ? unreadRow(turnsPart.failure) : null;
   const words = said?.words ?? null;
-  const note = [desk ? presses.notes[entry.request_id] ?? null : null, said?.trouble ?? null]
-    .filter((one): one is string => one !== null);
+  const note = said?.trouble ?? null;
   const activity = entry.activity;
   const at = lastAt(entry);
   const text = activity?.text?.replace(/\s+/g, " ").trim() ?? "";
@@ -924,10 +945,8 @@ export function runningRowView(entry: RunningEntry, state: ListState, presses: P
     on: state.today,
     cache: launchedLine(entry, when) ?? (clock !== null && cache !== null ? clockLine(clock, cache.now, when) : null),
     request: entry.request_id,
-    keepWarm: keepWarmOf(entry, desk),
-    pressing: presses.waiting[entry.request_id] !== undefined,
     leadMore: lead !== null ? words : null,
-    note: note.length > 0 ? note.join(" · ") : null,
+    note,
     liveLines: turnsPart?.session != null
       ? liveOpened(turnsPart.session, (when) => timeWords(when, state.today, state.today, zone)) : null,
   };
@@ -960,9 +979,9 @@ function turnsPartOf(entries: readonly RunningEntry[], turnsRead: LiveRead | nul
  * no group at all. `turnsRead` is turns' read, where turns is read: each row then carries what
  * turns says of its session. `cache` is cache's records, where the list reads them.
  */
-export function runningGroup(state: ListState, read: RunningRead | null, presses: Presses = NO_PRESSES,
-                             { desk = true, zone = LOCAL, turnsRead = null, cache = null }:
-                             { desk?: boolean; zone?: Zone; turnsRead?: LiveRead | null; cache?: CacheRead | null } = {})
+export function runningGroup(state: ListState, read: RunningRead | null,
+                             { zone = LOCAL, turnsRead = null, cache = null }:
+                             { zone?: Zone; turnsRead?: LiveRead | null; cache?: CacheRead | null } = {})
   : { group: RunningGroupView | null; taken: Set<string> } {
   const taken = new Set<string>();
   if (read === null || state.query.find !== null) return { group: null, taken };
@@ -972,7 +991,7 @@ export function runningGroup(state: ListState, read: RunningRead | null, presses
   const kept = isFiltered(state.query) ? shownKeys(state.groups) : null;
   const entries = ordered(read.value.sessions).filter((entry) => kept === null || kept.has(runningKey(entry)));
   const partOf = turnsPartOf(entries, turnsRead);
-  const rows = entries.map((entry) => runningRowView(entry, state, presses, { desk, zone, turnsPart: partOf(entry), cache }));
+  const rows = entries.map((entry) => runningRowView(entry, state, { zone, turnsPart: partOf(entry), cache }));
   for (const row of rows) taken.add(row.key);
   if (rows.length === 0) return { group: null, taken };
   return { group: { label: `${fmtCount(rows.length)} running`, rows, line: null, reason: null }, taken };
@@ -1029,12 +1048,12 @@ function groupView(group: GroupState, state: ListState, zone: Zone, taken: Set<s
  * with a record says what it says (`withClock`), and so does a running launch where
  * launcher gives it no cache. The rows of the other groups say nothing of cache.
  */
-export function listView(state: ListState, { launcher = false, zone = LOCAL, running = null, presses = NO_PRESSES, desk = true,
+export function listView(state: ListState, { launcher = false, zone = LOCAL, running = null,
                                             readsTurns = false, turnsRead = null, cache = null }:
-  { launcher?: boolean; zone?: Zone; running?: RunningRead | null; presses?: Presses; desk?: boolean; readsTurns?: boolean;
+  { launcher?: boolean; zone?: Zone; running?: RunningRead | null; readsTurns?: boolean;
     turnsRead?: LiveRead | null; cache?: CacheRead | null } = {}): ListView {
-  const shown = runningGroup(state, launcher ? running : null, presses,
-                             { desk, zone, turnsRead: readsTurns ? turnsRead : null, cache });
+  const shown = runningGroup(state, launcher ? running : null,
+                             { zone, turnsRead: readsTurns ? turnsRead : null, cache });
   const groups = state.groups.map((group) => groupView(group, state, zone, shown.taken, cache))
     .filter((group): group is GroupView => group !== null);
   const notices = state.roots.map(noticeOf);
@@ -1058,16 +1077,20 @@ export function listView(state: ListState, { launcher = false, zone = LOCAL, run
 
 // -- the find field and the filter line -----------------------------------------------------
 
-export const FIND_PLACEHOLDER = "Find a session by its id or folder";
+export const FIND_PLACEHOLDER = "Find a session by its name, id or folder";
 export const FIND_LABEL = "Find a session";
 export const CLEAR = "Clear";
 export const RANGE_FROM = "From";
 export const RANGE_TO = "To";
 export const NARROW_FOLDERS = "Narrow the folders";
 export const NO_FOLDERS = "No folder matches.";
+export const NARROW_PROJECTS = "Narrow the projects";
+export const NO_PROJECTS = "No project matches.";
+export const IN_NO_PROJECT = "No project holds a folder these sessions ran in.";
+export const PROJECTS_UNREAD = "Moxi couldn't read the projects";
 
 /** Which filter a menu is of. */
-export type FilterKey = "folder" | "harness" | "when";
+export type FilterKey = "folder" | "project" | "harness" | "when";
 
 /** One filter of the line: its label, the value it is set to in words, and whether it is
  * set (a set filter is drawn in the text colour). */
@@ -1111,21 +1134,27 @@ export function whenWords(when: When, today: string): string {
 
 /**
  * The filter line for the filters as the person left them: `Folder all · Harness all ·
- * When any time`, each with its value once set, and `Clear` when any is. Null while the
- * list has counted no session: there is nothing to narrow.
+ * When any time`, each with its value once set, and `Clear` when any is. With projects
+ * installed (`projects`) `Project` stands in `Folder`'s place. Null while the list has
+ * counted no session: there is nothing to narrow.
  */
-export function filterLine(state: ListState, filters: Filters): FilterLine | null {
+export function filterLine(state: ListState, filters: Filters, { projects = false }: { projects?: boolean } = {})
+  : FilterLine | null {
   if (state.all === 0) return null;
   const folder = filters.folder !== null && filters.folder !== "" ? filters.folder : null;
+  const project = projectOf(filters);
   const harness = filters.harness !== null && filters.harness !== "" ? filters.harness : null;
   const when = whenOf(filters.when);
+  const first: FilterView = projects
+    ? { key: "project", label: "Project", value: project ?? "all", set: project !== null }
+    : { key: "folder", label: "Folder", value: folder !== null ? lastSegment(folder) : "all", set: folder !== null };
   return {
     filters: [
-      { key: "folder", label: "Folder", value: folder !== null ? lastSegment(folder) : "all", set: folder !== null },
+      first,
       { key: "harness", label: "Harness", value: harness !== null ? harnessWords(harness) : "all", set: harness !== null },
       { key: "when", label: "When", value: whenWords(when, state.today), set: when.kind !== "any" },
     ],
-    clear: folder !== null || harness !== null || when.kind !== "any" ? CLEAR : null,
+    clear: folder !== null || project !== null || harness !== null || when.kind !== "any" ? CLEAR : null,
   };
 }
 
@@ -1210,6 +1239,46 @@ export function folderMenu(answer: FoldersAnswer | null, filters: Filters, narro
   return { all: { value: null, label: "All folders", dim: null, tail: null, checked: set === null }, items, line };
 }
 
+/** The Project menu: `All projects`, then the projects the listed sessions ran in. */
+export interface ProjectMenu {
+  all: MenuItem<null>;
+  items: MenuItem<string>[];
+  /** A dim line under them: why no project is listed. */
+  line: string | null;
+}
+
+/**
+ * The Project menu from `/api/folders`' answer: each project that holds a folder the
+ * sessions under the other filters ran in, by its key, and when its newest session
+ * changed (the time today, else the date), narrowed to the keys that hold `narrow`
+ * (without regard to case). With no project in the answer, the line says why: none
+ * matches the narrowing text, none holds those folders, or projects did not answer (its
+ * own sentence).
+ */
+export function projectMenu(answer: FoldersAnswer | null, filters: Filters, narrow: string, today: string,
+                            zone: Zone = LOCAL): ProjectMenu {
+  const set = projectOf(filters);
+  const text = narrow.trim().toLowerCase();
+  const held = answer?.projects ?? [];
+  const items = held.filter((row) => text === "" || row.key.toLowerCase().includes(text)).map((row): MenuItem<string> => {
+    const day = typeof row.changed === "number" ? zone.day(row.changed) : null;
+    return {
+      value: row.key,
+      label: row.key,
+      dim: null,
+      tail: day === null ? null : day === today ? zone.clock(row.changed as number) : dateWords(day, today),
+      checked: row.key === set,
+    };
+  });
+  let line: string | null = null;
+  if (answer !== null && answer.projects === null) {
+    line = answer.projects_detail !== null ? `${PROJECTS_UNREAD}: ${answer.projects_detail}` : `${PROJECTS_UNREAD}.`;
+  } else if (answer !== null && items.length === 0) {
+    line = held.length > 0 ? NO_PROJECTS : IN_NO_PROJECT;
+  }
+  return { all: { value: null, label: "All projects", dim: null, tail: null, checked: set === null }, items, line };
+}
+
 // -- reading and failing --------------------------------------------------------------------
 
 /** A line the list shows about its own reading, and whether it is a problem (drawn in
@@ -1225,7 +1294,8 @@ export interface StatusLine {
  * reading, before the first answer; else why there is no answer. A list read before a
  * failure stays drawn under the line.
  */
-export function statusLine(feed: FeedState<unknown>, what: "the list" | "more of the list" | "the folders" = "the list"): StatusLine | null {
+export function statusLine(feed: FeedState<unknown>,
+                           what: "the list" | "more of the list" | "the folders" | "the projects" = "the list"): StatusLine | null {
   if (feed.gone) return { state: "gone", line: GONE };
   if (feed.refused !== null) return { state: "refused", line: `Moxi couldn't read ${what}: ${feed.refused}` };
   if (feed.failure !== null) return { state: "failed", line: `Moxi couldn't read ${what}: ${feed.failure.why}` };

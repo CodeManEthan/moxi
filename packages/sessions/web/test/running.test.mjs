@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 
+import { timesFor } from "../../../ui/web/src/times.ts";
+
 import { listView, NO_FILTERS, queryOf, refresh, runningGroup, runningRowView } from "../src/list.ts";
 import {
-  answered, caseOf, countedKinds, expired, factOf, KEEP_WARM_PATH, keepWarmOf, keepWarmTitle, leadOf, NO_PRESSES, ordered, parseRunning,
-  pressBody, pressed, pressNote, PRESS_WAIT_MS, runningRead, valueCame, WAITED_KINDS, whereText,
+  canResume, caseOf, countedKinds, factOf, leadOf, ordered, parseRunning, pastPath, runningKey, runningRead, WAITED_KINDS,
+  whereText,
 } from "../src/running.ts";
 
 // Times in UTC as `HH:MM`, so the words are the same in any zone.
@@ -22,11 +24,11 @@ const TODAY = "2026-11-08";
 const entry = (request, fields = {}) => ({
   request_id: request, harness: "claude", session_id: `s-${request}`, name: `${request}-Nov-08-2026 12:45`, identity: null,
   where: { target: "slot", slot: "3", project_key: "atlas-api", folder: "atlas-api" }, started_at: iso("12:45"),
-  cache: { state: "warm", until: iso("19:52"), estimated: false }, waits: null, covered: false, coverable: null,
+  cache: { state: "warm", until: iso("19:52"), estimated: false }, waits: null, covered: false,
   activity: { at: iso("18:52"), by: "agent", text: "Done. I changed three files." }, ...fields,
 });
 const uncovered = (request, fields = {}) =>
-  entry(request, { waits: { kind: "agents", count: 2 }, coverable: { cap: 3 }, ...fields });
+  entry(request, { waits: { kind: "agents", count: 2 }, ...fields });
 const running = (sessions, fields = {}) => ({ state: "up", detail: null, count: sessions.length, sessions, ...fields });
 const up = (sessions) => runningRead({ status: 200, data: running(sessions) });
 
@@ -73,15 +75,14 @@ test("the loud waiting sessions lead, the soonest cold first; then the latest ac
 
 test("a running row is named and worded as Home's running rows: where, the fact, the lead, the time and message", () => {
   const state = stateOf(listAnswer([], []));
-  const loud = runningRowView(parseRunning(running([uncovered("b")])).sessions[0], state, NO_PRESSES, { zone: UTC });
+  const loud = runningRowView(parseRunning(running([uncovered("b")])).sessions[0], state, { zone: UTC });
   assert.equal(loud.name, "b-Nov-08-2026 12:45");
   assert.equal(loud.where, "slot 3 · atlas-api");
   assert.deepEqual([loud.fact, loud.factHeavy, loud.lead, loud.leadHeavy], ["goes cold at 19:52", true, "waiting on 2 agents", true]);
   assert.deepEqual([loud.time, loud.saidBy, loud.rest], ["18:52", null, "Done. I changed three files."]);
-  assert.equal(loud.keepWarm, keepWarmTitle(3));
-  assert.deepEqual([loud.key, loud.route, loud.act], ["claude/s-b", "claude/s-b", "Open"]);
+  assert.deepEqual([loud.key, loud.route, loud.act, loud.note], ["claude/s-b", "claude/s-b", "Open", null]);
 
-  const quiet = (fields) => runningRowView(parseRunning(running([entry("a", fields)])).sessions[0], state, NO_PRESSES,
+  const quiet = (fields) => runningRowView(parseRunning(running([entry("a", fields)])).sessions[0], state,
                                            { zone: UTC });
   const terminal = quiet({ where: { target: "terminal", slot: null, project_key: null, folder: "reviewer-home" },
                            cache: { state: "cold", until: null, estimated: false },
@@ -93,10 +94,6 @@ test("a running row is named and worded as Home's running rows: where, the fact,
   assert.equal(launched.key, "launch/a");
   assert.equal(quiet({ waits: { kind: "subagents", count: 1 }, covered: true }).fact, "kept warm while 1 subagent runs");
   assert.equal(quiet({ cache: { state: "warm", until: iso("20:08"), estimated: true } }).fact, "warm until 20:08, est.");
-  // No `Keep warm` where a press would not cover the session, nor on the phone.
-  assert.equal(keepWarmOf(parseRunning(running([uncovered("b", { coverable: null })])).sessions[0], true), null);
-  assert.equal(runningRowView(parseRunning(running([uncovered("b")])).sessions[0], state, NO_PRESSES,
-                              { desk: false, zone: UTC }).keepWarm, null);
 });
 
 test("a running session shows in the running group only, and the rest keep their groups", () => {
@@ -130,7 +127,7 @@ test("nothing running draws no group; a failed read says why; a filter keeps the
   assert.deepEqual(runningGroup(state, runningRead({ status: 0, data: null })).group,
                    { label: "Running", rows: [], line: "Moxi couldn't read the running sessions", reason: "no answer from the shell" });
   const filtered = stateOf(listAnswer([row("s-a", at("19:00"))], []), { ...NO_FILTERS, harness: "claude" });
-  const kept = runningGroup(filtered, up([entry("a"), entry("z")]), NO_PRESSES, { zone: UTC });
+  const kept = runningGroup(filtered, up([entry("a"), entry("z")]), { zone: UTC });
   assert.deepEqual(kept.group.rows.map((one) => one.request), ["a"]);
   assert.equal(runningGroup(filtered, up([entry("z")])).group, null);
   const found = stateOf(listAnswer([row("s-a", at("19:00"))], []), { ...NO_FILTERS, find: "atlas" });
@@ -147,30 +144,13 @@ test("with no session on the machine, the empty state stands unless a launch run
   assert.equal(one.running.label, "1 running");
 });
 
-test("a press waits for the answer and the next value, or 20 s; a refusal's note lasts until the next value", () => {
-  let presses = pressed(NO_PRESSES, "b");
-  const state = stateOf(listAnswer([], []));
-  const value = parseRunning(running([uncovered("b")]));
-  assert.equal(runningRowView(value.sessions[0], state, presses).pressing, true);
-  presses = answered(presses, "b", pressNote({ status: 200, data: { refused: { problem: "it is not waiting" } } }));
-  assert.equal(runningRowView(value.sessions[0], state, presses).note, "Not kept warm: it is not waiting");
-  assert.deepEqual(valueCame(presses, value), NO_PRESSES);
-  assert.deepEqual(expired(pressed(NO_PRESSES, "b"), "b"), NO_PRESSES);
-  assert.deepEqual(pressBody("b"), { request_id: "b" });
-});
-
-test("the words, the path and the wait are launcher's own, where its source sits beside sessions'", async () => {
+test("the words are launcher's own, where its source sits beside sessions'", async () => {
   const theirs = new URL("../../../launcher/web/src/running-model.ts", import.meta.url);
   if (!existsSync(theirs)) return;
   const launcher = await import(theirs.href);
-  assert.equal(PRESS_WAIT_MS, launcher.PRESS_WAIT_MS);
-  assert.equal(KEEP_WARM_PATH, launcher.KEEP_WARM_PATH);
-  const answers = [{ status: 200, data: { refused: null } }, { status: 200, data: { refused: { problem: "no" } } },
-                   { status: 200, data: "x" }, { status: 0, data: null }, { status: 502, data: null }];
-  assert.deepEqual(answers.map(pressNote), answers.map(launcher.pressNote));
-  assert.equal(keepWarmTitle(3), launcher.keepWarmTitle(3));
-  const clock = (epoch) => launcher.clock(new Date(epoch * 1000).toISOString());
-  const entries = [entry("a"), uncovered("b"), uncovered("c", { covered: true }), uncovered("d", { coverable: null }),
+  const launcherTimes = timesFor({ zone: "UTC", clock: "24-hour" });
+  const clock = (epoch) => launcher.clock(new Date(epoch * 1000).toISOString(), launcherTimes);
+  const entries = [entry("a"), uncovered("b"), uncovered("c", { covered: true }),
                    entry("e", { cache: { state: "cold", until: null, estimated: false } }), entry("f", { cache: null }),
                    uncovered("g", { waits: { kind: "subagents", count: 1 }, cache: { state: "warm", until: null, estimated: true } }),
                    uncovered("h", { covered: true, waits: { kind: "subagents", count: 2 } }),
@@ -179,12 +159,53 @@ test("the words, the path and the wait are launcher's own, where its source sits
   const their = launcher.parseRunning(running(entries)).sessions;
   ours.forEach((one, index) => {
     assert.equal(caseOf(one), launcher.caseOf(their[index]), one.request_id);
-    assert.deepEqual(factOf(one, clock), launcher.factOf(their[index]), one.request_id);
+    assert.deepEqual(factOf(one, clock), launcher.factOf(their[index], launcherTimes), one.request_id);
     assert.equal(leadOf(one), launcher.leadOf(their[index]), one.request_id);
     assert.equal(whereText(one.where), launcher.whereText(their[index].where), one.request_id);
-    assert.equal(keepWarmOf(one, true), launcher.keepWarmOf(their[index], true)?.title ?? null, one.request_id);
   });
   assert.deepEqual(ordered(ours).map((one) => one.request_id), launcher.ordered(their).map((one) => one.request_id));
+});
+
+// One entry of launcher's past-sessions list, as `/api/sessions?session=` answers it.
+const past = (session, fields = {}) => ({
+  request_id: "r1", created_at: iso("09:00"), harness: "claude", target: "slot", slot: "3", cwd: "/work/atlas",
+  project_key: null, actor: "ann", identity: null, state: "started", session_id: session, live: false,
+  resumable: true, why: null, hint: null, unread: null, held_by: null, resume_of: null, relaunch_of: null,
+  parked: null, ...fields,
+});
+const pasts = (sessions) => ({ status: 200, data: { state: "up", detail: null, sessions } });
+
+test("Resume is offered only where launcher's entry for the very session says it can resume it", () => {
+  assert.equal(canResume(pasts([past("s-1")]), "s-1"), true);
+  // No launch holds it: a session started by hand.
+  assert.equal(canResume(pasts([]), "s-1"), false);
+  // A live one, or one launcher can't resume.
+  assert.equal(canResume(pasts([past("s-1", { live: true, resumable: false, why: "live" })]), "s-1"), false);
+  // An entry for another session, a page server's error, and a read that failed.
+  assert.equal(canResume(pasts([past("s-2")]), "s-1"), false);
+  assert.equal(canResume({ status: 200, data: { state: "error", detail: "x", sessions: [] } }, "s-1"), false);
+  assert.equal(canResume({ status: 422, data: null }, "s-1"), false);
+  assert.equal(canResume({ status: 0, data: null }, "s-1"), false);
+  assert.equal(canResume({ status: 200, data: { state: "up", sessions: "x" } }, "s-1"), false);
+  assert.equal(canResume(pasts([past("s-1", { resumable: "yes" })]), "s-1"), false);
+  assert.equal(pastPath("a/b c"), "api/sessions?session=a%2Fb%20c");
+});
+
+test("the sessions launcher runs are asked again about only when that set changes", () => {
+  const read = (sessions) => runningRead({ status: 200, data: running(sessions) });
+  assert.equal(runningKey(null), "");
+  assert.equal(runningKey(read([])), "");
+  assert.equal(runningKey(read([entry("a"), entry("b")])), runningKey(read([entry("b"), entry("a")])));
+  assert.equal(runningKey(read([entry("a"), entry("b", { cache: null })])), runningKey(read([entry("a"), entry("b")])));
+  assert.notEqual(runningKey(read([entry("a")])), runningKey(read([entry("a"), entry("b")])));
+  assert.equal(runningKey({ value: null, failure: "down" }), "");
+});
+
+test("the past session's read is launcher's own path, where its source sits beside sessions'", async () => {
+  const theirs = new URL("../../../launcher/web/src/address-model.ts", import.meta.url);
+  if (!existsSync(theirs)) return;
+  const launcher = await import(theirs.href);
+  for (const id of ["s-1", "a/b c", "ü?&="]) assert.equal(pastPath(id), launcher.sessionRead(id));
 });
 
 test("the kinds a subagents wait counts are launcher's keep-warm's, where its source sits beside sessions'", () => {

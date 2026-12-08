@@ -26,8 +26,10 @@ profile:
    one came straight from a browser. The shell's own listener applies Origin and Fetch
    Metadata rules instead.
 4. **The token.** A module server needs `X-Moxi-Token`, the token in its runtime file.
-5. **The table.** A path or method the page doesn't declare is an empty 404, and an act
-   without `Content-Type: application/json` is a 403.
+5. **The table.** A path or method the page doesn't declare is an empty 404, an act
+   without `Content-Type: application/json` is a 403, and so is an upload without
+   `Content-Type: application/octet-stream`. A browser sends neither type to another
+   site without a preflight, which gate 2 refuses.
 
 Gates 1 and 3 don't run on a Unix socket, which no browser can open and which lives in a
 directory only you can enter. Every listener binds loopback only.
@@ -102,8 +104,9 @@ PAGE = lb.Page(
 )
 ```
 
-- A path is literal and matched exactly. A `read` is a GET and an `act` is a POST with a
-  JSON object body, so no GET ever acts.
+- A path is literal and matched exactly. A `read` is a GET, an `act` is a POST with a
+  JSON object body, and an `upload` is a POST whose body is a file (see "Upload routes"),
+  so no GET ever acts.
 - Every query and body key is declared by a `Field`. An unknown or mistyped key is a 400
   that names the key and never repeats the value.
 - Every answer is cut to `returns` before it is sent, at every depth. A key the handler
@@ -112,13 +115,24 @@ PAGE = lb.Page(
   type, is refused rather than cut, and the request gets a 500.
 - An `Out` may carry a mark, which only the gateway acts on, on the way to the phone:
   `redact` sends `null`, `path` sends a handle that shows the path's last segment, and
-  `scrub` sends the text with each host path in it cut to its last folder name
-  (`hooks /home/me/code/app` reaches the phone as `hooks app`, and `run:/home/me/bin/x`
-  as `run:x`). `path` and `scrub` go on a string. A path `scrub` finds starts with `/` or
-  `~` at the start of a word or after `:` or `=`, and runs to the next whitespace: one
-  with a space in it is cut at the space and the rest of it is sent, and a path glued to
-  other text (`"/srv/x"`, `(/srv/x)`), a relative path, a variable and a drive-letter path
-  are sent as they are. Mark a value `redact` when it may hold a path in another form.
+  `scrub` sends the text with each host path in it cut to its last component
+  (`hooks /home/you/code/app` reaches the phone as `hooks app`, `run:/home/you/bin/x` as
+  `run:x`, and `hooks C:\Users\you\code\app` as `hooks app`). `path` and `scrub` go on a
+  string. A path `scrub` finds starts with `/`, `\` (a UNC path `\\server\share\x`, a
+  rooted `\x`), `~`, or a drive letter with its separator (`C:\`, `c:/`), at the start of
+  the text or after a character that isn't a letter, a digit, `_`, `.` or `-` (so after
+  whitespace, `:`, `=`, a quote or a bracket). The forms are the same on every system.
+  Since a folder name may hold spaces, a path runs through the end of the last later word
+  in the text that holds a `/` or `\`, and, when no later word holds one, to the end of its
+  own word. That costs words, on every field the mark is on, prose as much as names:
+  everything from a host path through the text's last word holding a separator goes,
+  other paths and plain words between them included. `hooks /a/x and /b/y` sends `hooks
+  y`, and `Should the hook at ~/.claude/hooks/x.py read/write the cache?` sends `Should
+  the hook at write the cache?`. A sentence may lose words; no piece of a path reaches the
+  phone. Weigh that before you put `scrub` on a field of sentences. A relative path, a
+  variable (`$HOME/x`) and a path glued to a letter, a digit, `_`, `.` or `-` (`-I/usr/x`)
+  are sent as they are, unless a host path before them in the text takes them. Mark a
+  value `redact` when it may hold a path in another form.
 - Handlers are `"package.module:function"` strings, so the shell and tests read the table
   without importing handler code. A handler is `def fn(call) -> dict` or
   `async def fn(call) -> dict`. A plain `def` runs on a worker thread. `call` carries the
@@ -182,6 +196,46 @@ Route("/api/stop", "act", "moxi_usage.pagehandlers:stop",
 - The export carries `confirmed` and `status` for every route, so the shell reads them as
   data. A route without `confirmed` works exactly as before, and ignores the header.
 
+### Upload routes
+
+A route whose body is a file, such as an export a person drops on a page, is an upload
+route:
+
+```python
+Route("/api/uploads/file", "upload", "moxi_usage.pagehandlers:take_file",
+      query={"run": Field("string", max=64), "n": Field("int", max=100000)},
+      returns={"size_bytes": Out("int")},
+      upload_cap_bytes=2048 * 1024 * 1024, upload_dir="incoming"),
+```
+
+- `upload_cap_bytes` is required: a whole number of bytes, at least 1, with no default,
+  no unlimited value and no 1 MiB ceiling. A body is a 413 as soon as it passes the cap,
+  or at once when its `Content-Length` says it will.
+- `upload_dir` names the route's folder by one segment of lower-case words joined by `-`,
+  never by a path. The base makes it under the module's own state directory with
+  `moxi.files.private_dir`: mode 0700 on Linux and macOS, and on Windows an access list
+  that grants only you, protected from its parent's, passed on to what is made inside, and
+  read back. A folder that can't be made private refuses the upload (500) with nothing
+  written.
+- The request is a POST with `Content-Type: application/octet-stream` and the file as its
+  whole body. The base writes the body, as it arrives, to a new file in the folder,
+  created there and never opened over one that exists (0600 on Linux and macOS, the
+  folder's list on Windows), so the body is never held whole.
+- The handler gets `call.upload`, an `Upload` with the file's `path` and `size_bytes`,
+  and the checked query. The file is the handler's from then on: it moves or removes it.
+- Nothing is left behind: a body refused with 413, a client that goes away mid-body, a
+  body that ends short of its `Content-Length` (400) and a handler that raises each have
+  their file removed before the answer; a handler cancelled when the server stops has its
+  file removed too.
+- An upload route takes no `body` fields and no `body_cap`, is never confirmed, never
+  streams, and has its gates as an act's: the shell needs your sign-in and its key.
+- The gateway never reaches an upload route: `Page` refuses one with `gateway=True`, with
+  no setting or flag to change that, so a phone uploads nothing. The shell's proxy sends
+  the body to the page server as it arrives, and counts its 30 s to the answer's first
+  byte from the body's end.
+- The export carries each route's `upload_cap_bytes`, null on every other kind, so a page
+  can refuse a file past the cap before sending it.
+
 A page module reaches this as `moxi.modules.load("ui", interface=3).api.loopback`, and
 imports nothing else outside the standard library and the core.
 
@@ -192,8 +246,9 @@ out of its package's `__init__`, its announcement and its `API` module. Otherwis
 the page's table imports its handlers too.
 
 `gate_matrix(page)` is a test helper. It sends each route the requests the base must
-refuse (the wrong method, an unknown key, no token, an act without JSON, and a request
-refused at the Host, OPTIONS and Origin gates), checks each status, and runs no handler.
+refuse (the wrong method, an unknown key, no token, an act without JSON, an upload
+without `application/octet-stream`, and a request refused at the Host, OPTIONS and Origin
+gates), checks each status, runs no handler and makes no upload folder.
 
 ## Running a page server
 

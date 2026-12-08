@@ -2,11 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  choiceKey, choiceOf, chosenPreset, commandLine, dropsShown, emptyGroups, fieldsFor, filledFields, followedOf, formPath,
-  HARNESS, keepLabel, launchBody, launchesView, leaveOutChoice, NO_PRESET, olderPath, outcomeOf, parseCatalog,
-  parseForm, parsePasts, parsePresets, parsePreview, pastItem, pastView, presetLines, presetProblems, presetsOf,
-  quote, refusalLine, requestOf, resumeBody, shownValue, sourceNote, statusOf,
+  applyFixed, choiceKey, choiceOf, chosenPreset, commandLine, dropsShown, emptyGroups, fieldsFor, filledFields,
+  fixedConflict, fixedField, fixedFormValue, fixedNote, fixedOf, followedOf, formPath,
+  HARNESS, keepLabel, launchBody, launchesView, leaveOutChoice, NO_PRESET, olderLaunchesPath, olderPath, outcomeOf, parseCatalog,
+  parseForm, parsePasts, parsePresets, parsePreview, pastItem, pastView, personOnly, presetLines, presetProblems, presetsOf,
+  quote, refusalLine, requestOf, resumeBody, shownValue, slotMadeWords, sourceNote, statusOf, targetOf,
 } from "../src/panel.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
+const TIMES = timesFor({ zone: "UTC", clock: "24-hour" });
 
 const T = "2026-10-31T10:01:02.123456Z";
 const field = (name, extra = {}) => ({ name, type: "string", doc: "", default: null, value_items: null,
@@ -22,9 +25,9 @@ const LAUNCHER = [field("harness", { type: "enum", default: "claude", values: ["
 const CATALOG = {
   state: "up", detail: null,
   harnesses: [
-    { name: "claude", fields: [...LAUNCHER, field("model"), field("effort", { type: "enum", values: ["low", "high"] }),
+    { name: "claude", person_only: false, fields: [...LAUNCHER, field("model"), field("effort", { type: "enum", values: ["low", "high"] }),
                                field("remote_control", { optional_value: true })] },
-    { name: "codex", fields: [...LAUNCHER, field("model"), field("sandbox")] },
+    { name: "codex", person_only: true, fields: [...LAUNCHER, field("model"), field("sandbox")] },
   ],
 };
 const catalog = parseCatalog(CATALOG);
@@ -38,6 +41,9 @@ test("the catalog reads per harness, and an error or a bad body is told apart", 
                    { state: "error", detail: "it broke", harnesses: [] });
   assert.equal(parseCatalog({ state: "up", detail: null }), null);
   assert.equal(parseCatalog("nope"), null);
+  assert.equal(personOnly(catalog, "claude"), false);
+  assert.equal(personOnly(catalog, "codex"), true);
+  assert.equal(personOnly(catalog, "missing"), false);
 });
 
 test("a harness's form shows that harness in its harness row, each name once", () => {
@@ -197,6 +203,69 @@ test("a field shown off, and every field of a refused answer, keeps the catalog'
   assert.equal(refused.target.values.at(-1), "leave out (launches terminal)");
 });
 
+test("a row fixed by the launch target shows its fixed value off, and reverts on another target", () => {
+  const museFields = [
+    field("harness", { type: "enum", default: "muse", values: ["claude", "muse"] }),
+    field("target", { type: "enum", default: "terminal", values: ["terminal", "headless", "slot"] }),
+    field("trust_cwd", { type: "bool", default: "false" }),
+  ];
+  const museForm = parseForm({
+    state: "up", detail: null, harness: "muse", refused: null,
+    rows: [row("harness", "muse", "shipped"), row("target", "terminal", "shipped"), row("trust_cwd", "false", "shipped")],
+    modes: [
+      { target: "terminal", mode: "interactive", fixed: [] },
+      { target: "headless", mode: "exec", fixed: [] },
+      { target: "slot", mode: "interactive", fixed: [{ name: "trust_cwd", value: "true", items: null }] },
+    ],
+  });
+  const base = filledFields(museFields, museForm, NO_PRESET);
+  assert.equal(targetOf(base, {}), "terminal");
+  assert.equal(targetOf(base, { target: "slot" }), "slot");
+  assert.equal(targetOf(base, { target: "leave out (launches terminal)" }), "terminal");
+  assert.deepEqual(fixedOf(museForm.modes, "slot"), [{ name: "trust_cwd", value: "true", items: null }]);
+  assert.deepEqual(fixedOf(museForm.modes, "terminal"), []);
+
+  // In terminal, trust_cwd stays unchecked and open to edit.
+  assert.equal(applyFixed(base, base, museForm, "terminal"), base);
+  // In slot, trust_cwd shows checked and off with why, and sends nothing in values or leave_out.
+  const slotted = applyFixed(base, base, museForm, "slot");
+  const trust = byName(slotted).trust_cwd;
+  assert.equal(trust.value, "true");
+  assert.equal(trust.needs_absent, true);
+  assert.equal(trust.note, fixedNote("slot"));
+  assert.equal(fixedFormValue(base[2], { name: "trust_cwd", value: "true", items: null }), "true");
+  const sent = requestOf(slotted, asShown(slotted), new Set(), new Set());
+  assert.ok(!("trust_cwd" in sent.values) && !sent.leave_out.includes("trust_cwd"));
+  // Switching back to terminal restores the base field.
+  const back = applyFixed(slotted, base, museForm, "terminal");
+  assert.equal(byName(back).trust_cwd.value, "false");
+  assert.equal(byName(back).trust_cwd.needs_absent, false);
+  assert.equal(byName(back).trust_cwd.note, null);
+
+  // [defaults] trust_cwd = false is still shown fixed on for a slot launch.
+  const defaultsForm = parseForm({
+    ...museForm,
+    rows: [row("harness", "muse", "shipped"), row("target", "slot", "shipped"), row("trust_cwd", "false", "defaults")],
+  });
+  const defaultsBase = filledFields(museFields, defaultsForm, NO_PRESET);
+  const defaultsSlot = byName(applyFixed(defaultsBase, defaultsBase, defaultsForm, "slot")).trust_cwd;
+  assert.equal(defaultsSlot.value, "true");
+  assert.equal(defaultsSlot.needs_absent, true);
+
+  // A preset setting trust_cwd = false conflicts with the slot's fixed value, so it stays open with a note.
+  const seatForm = parseForm({
+    ...museForm,
+    rows: [row("harness", "muse", "preset"), row("target", "slot", "preset"), row("trust_cwd", "false", "preset")],
+  });
+  const seatBase = filledFields(museFields, seatForm, { kind: "seat", name: "m" });
+  const fixedEntry = fixedOf(seatForm.modes, "slot")[0];
+  assert.equal(fixedConflict(seatBase[2], seatForm, fixedEntry), true);
+  const seatSlot = fixedField(seatBase[2], seatForm, fixedEntry, "slot");
+  assert.equal(seatSlot.value, "false");
+  assert.equal(seatSlot.needs_absent, false);
+  assert.equal(seatSlot.note, "fixed at true for slot launches; set by the seat m");
+});
+
 // --- the request, from the whole form --------------------------------------------------------
 
 test("each field kind's value goes in values, as the page server reads it", () => {
@@ -330,7 +399,9 @@ test("the presets read by kind, with what each sets", () => {
   assert.deepEqual(presetsOf(presets, "project").map((p) => p.name), ["app", "web"]);
   assert.deepEqual(presetLines(presets.presets[0]), ["model o3", "add_dir /a, /b", "brief (set, not shown here)"]);
   assert.equal(parsePresets({ state: "up", detail: null }), null);
-  assert.deepEqual(parsePresets({ state: "error", detail: "x" }), { state: "error", detail: "x", presets: [], problems: [] });
+  assert.deepEqual(parsePresets({ state: "error", detail: "x" }), {
+    state: "error", detail: "x", presets: [], problems: [], children: [], defaultChildren: [],
+  });
 });
 
 test("only the chosen presets' problems and the file's are shown", () => {
@@ -353,6 +424,8 @@ test("a preview reads whole, and a refusal keeps only its four fields", () => {
   assert.equal(preview.ticket, "q1.123.abc");
   assert.deepEqual(preview.left_out, []);
   assert.deepEqual(parsePreview({ ...PREVIEW, left_out: ["model", "add_dir", 3] }).left_out, ["model", "add_dir"]);
+  assert.deepEqual(preview.removes, []);
+  assert.deepEqual(parsePreview({ ...PREVIEW, removes: ["GROK_SANDBOX", null] }).removes, ["GROK_SANDBOX"]);
   assert.equal(parsePreview({ refused: [] }), null);
   assert.equal(parsePreview(null), null);
 });
@@ -405,17 +478,28 @@ test("what a launch or resume answered", () => {
 const ROW = { request_id: "q1", created_at: T, updated_at: T, actor: "page", harness: "claude", target: "slot",
               state: "first-sent", reason: null, posture: "default", stale: false, preset_kind: "seat",
               preset_name: "reviewer", slot: "3", cwd: "/w", project_key: null, identity: null, scope: null,
-              session_id: "s1", relaunch_of: null, resume_of: null };
+              session_id: "s1", relaunch_of: null, resume_of: null, name: "reviewer", model: "opus", effort: null };
 
 test("a status path gives the row, a refusal from before the row, or nothing yet", () => {
   const up = (extra) => ({ status: 200, data: { state: "up", detail: null, launches: [], refused: null, ...extra } });
-  assert.deepEqual(followedOf(up({ launches: [ROW] })), { kind: "row", row: ROW, why: null });
+  assert.deepEqual(followedOf(up({ launches: [ROW] })), { kind: "row", row: ROW, why: null, slotMade: false });
   assert.equal(followedOf(up({ launches: [ROW], why: "slot 3 is taken" })).why, "slot 3 is taken");
   assert.deepEqual(followedOf(up({ refused: { code: "no-cwd", row: null, problem: "p", hint: "h" } })),
                    { kind: "refused", refusal: { code: "no-cwd", row: null, problem: "p", hint: "h" } });
   assert.deepEqual(followedOf(up({})), { kind: "waiting" });
   assert.deepEqual(followedOf({ status: 200, data: { state: "error", detail: "it broke" } }), { kind: "failed", text: "it broke" });
   assert.equal(followedOf({ status: 503, data: null }).kind, "failed");
+});
+
+test("a row slots made a new slot for says so, and only then", () => {
+  const up = (extra) => ({ status: 200, data: { state: "up", detail: null, launches: [ROW], refused: null, ...extra } });
+  const made = followedOf(up({ slot_made: true }));
+  assert.equal(made.slotMade, true);
+  assert.equal(slotMadeWords(made), "made slot 3: no slot was free");
+  assert.equal(slotMadeWords(followedOf(up({ slot_made: false }))), null);
+  assert.equal(slotMadeWords(followedOf(up({}))), null);
+  assert.equal(slotMadeWords({ kind: "row", row: { ...ROW, slot: null }, slotMade: true }), null);
+  assert.equal(slotMadeWords({ kind: "waiting" }), null);
 });
 
 // --- the lists -------------------------------------------------------------------------------
@@ -427,26 +511,41 @@ const STATE = { session_id: "s1", request_id: "q1", relaunch: null, recycle: nul
 test("the launches list marks the live rows and this visit's launches", () => {
   const rows = [ROW, { ...ROW, request_id: "q2", session_id: "s2", stale: true, state: "spawning", target: "headless" }];
   const view = launchesView(feed({ state: "up", detail: null, launches: rows }),
-                            feed({ state: "up", detail: null, sessions: [STATE], refused: null }), new Set(["q2"]));
+                            feed({ state: "up", detail: null, sessions: [STATE], refused: null }), TIMES, new Set(["q2"]));
   assert.equal(view.state, "up");
   assert.deepEqual(view.rows.map((r) => [r.request, r.live, r.mine, r.state]),
                    [["q1", true, false, "first-sent"], ["q2", false, true, "spawning (stale)"]]);
   assert.equal(view.rows[0].label, "claude · slot 3");
   assert.equal(view.rows[0].preset, "seat reviewer");
-  assert.equal(view.rows[0].when, "2026-10-31 10:01 UTC");
+  assert.equal(view.rows[0].when, "2026-10-31 10:01");
+  assert.deepEqual([view.rows[0].name, view.rows[0].harness, view.rows[0].model, view.rows[0].effort, view.rows[0].where,
+                    view.rows[0].at, view.rows[0].started],
+                   ["reviewer", "claude", "opus", null, "slot 3", T, true]);
+  assert.deepEqual([view.rows[1].where, view.rows[1].started], ["headless", false]);
+});
+
+test("the launches list takes the older pages after the newest, each launch once", () => {
+  const newest = [ROW, { ...ROW, request_id: "q2", created_at: "2026-10-30T09:00:00.000000Z" }];
+  const older = [{ ...ROW, request_id: "q2" }, { ...ROW, request_id: "q3", state: "failed", reason: "occupied",
+                                                 created_at: "2026-10-29T09:00:00.000000Z" }];
+  const view = launchesView(feed({ state: "up", detail: null, launches: newest }), null, TIMES, new Set(), older);
+  assert.deepEqual(view.rows.map((r) => [r.request, r.started, r.reason]),
+                   [["q1", true, null], ["q2", true, null], ["q3", false, "occupied"]]);
+  assert.equal(olderLaunchesPath(older), "api/launches?before=2026-10-29T09%3A00%3A00.000000Z");
+  assert.equal(olderLaunchesPath([]), null);
 });
 
 test("the launches list's own states", () => {
-  assert.equal(launchesView(feed(null, { loading: true }), null).state, "loading");
-  assert.equal(launchesView(feed({ state: "up", detail: null, launches: [] }), null).state, "empty");
-  assert.deepEqual(launchesView(feed({ state: "error", detail: "x", launches: [] }), null),
+  assert.equal(launchesView(feed(null, { loading: true }), null, TIMES).state, "loading");
+  assert.equal(launchesView(feed({ state: "up", detail: null, launches: [] }), null, TIMES).state, "empty");
+  assert.deepEqual(launchesView(feed({ state: "error", detail: "x", launches: [] }), null, TIMES),
                    { state: "error", rows: [], detail: "x" });
-  const failed = launchesView(feed({ state: "up", detail: null, launches: [ROW] }, { failure: { status: 0, why: "no answer" } }), null);
+  const failed = launchesView(feed({ state: "up", detail: null, launches: [ROW] }, { failure: { status: 0, why: "no answer" } }), null, TIMES);
   assert.equal(failed.state, "failed");
   assert.equal(failed.rows.length, 1);
-  assert.equal(launchesView(feed(null, { gone: true }), null).state, "gone");
+  assert.equal(launchesView(feed(null, { gone: true }), null, TIMES).state, "gone");
   // States that can't be read leave every row not live.
-  assert.equal(launchesView(feed({ state: "up", detail: null, launches: [ROW] }), feed(null, { loading: true })).rows[0].live, false);
+  assert.equal(launchesView(feed({ state: "up", detail: null, launches: [ROW] }), feed(null, { loading: true }), TIMES).rows[0].live, false);
 });
 
 const PAST = { request_id: "q1", created_at: T, harness: "claude", target: "slot", slot: "3", cwd: "/w",
@@ -454,25 +553,25 @@ const PAST = { request_id: "q1", created_at: T, harness: "claude", target: "slot
                why: null, hint: null, unread: null, held_by: null, resume_of: null, relaunch_of: null };
 
 test("a past session resumes in its slot, gives a terminal command, or says why not", () => {
-  assert.equal(pastItem(PAST).resume, "slot");
-  assert.equal(pastItem(PAST).label, "claude · slot 3 · reviewer");
-  assert.equal(pastItem({ ...PAST, target: "terminal" }).resume, "terminal");
-  const live = pastItem({ ...PAST, live: true, resumable: false, why: "it is live", hint: "attach to it" });
+  assert.equal(pastItem(PAST, TIMES).resume, "slot");
+  assert.equal(pastItem(PAST, TIMES).label, "claude · slot 3 · reviewer");
+  assert.equal(pastItem({ ...PAST, target: "terminal" }, TIMES).resume, "terminal");
+  const live = pastItem({ ...PAST, live: true, resumable: false, why: "it is live", hint: "attach to it" }, TIMES);
   assert.deepEqual([live.resume, live.live, live.why], ["none", "live", "it is live. attach to it"]);
-  assert.equal(pastItem({ ...PAST, session_id: null }).resume, "none");
-  const unread = pastItem({ ...PAST, live: null, unread: "turns could not be read" });
+  assert.equal(pastItem({ ...PAST, session_id: null }, TIMES).resume, "none");
+  const unread = pastItem({ ...PAST, live: null, unread: "turns could not be read" }, TIMES);
   assert.deepEqual([unread.live, unread.why], ["unknown", "turns could not be read"]);
 });
 
 test("the past sessions add the older pages after the first, each launch once", () => {
   const first = feed({ state: "up", detail: null, sessions: [PAST] });
   const older = [{ ...PAST }, { ...PAST, request_id: "q0", created_at: "2026-10-30T09:00:00Z" }];
-  const view = pastView(first, older);
+  const view = pastView(first, TIMES, older);
   assert.deepEqual(view.rows.map((r) => r.request), ["q1", "q0"]);
   assert.equal(olderPath(older), "api/sessions?before=2026-10-30T09%3A00%3A00Z");
   assert.equal(olderPath([]), null);
-  assert.equal(pastView(feed({ state: "up", detail: null, sessions: [] })).state, "empty");
-  assert.equal(pastView(feed(null, { loading: true })).state, "loading");
+  assert.equal(pastView(feed({ state: "up", detail: null, sessions: [] }), TIMES).state, "empty");
+  assert.equal(pastView(feed(null, { loading: true }), TIMES).state, "loading");
   assert.deepEqual(parsePasts({ state: "up", detail: null, sessions: [PAST, { nope: 1 }] }).sessions, [PAST]);
   assert.equal(parsePasts({ state: "up", detail: null }), null);
 });

@@ -2,16 +2,15 @@
 // what a message wants back, a recipient's read state, and what the send box and `Take back`
 // say for every answer of comms' acts and every way a request can fail to get one. Chosen by
 // outcome first and by code within it; a code with no words of its own is named only in the
-// one catch-all line. No DOM here; the clock is passed in, so the Node tests read the same
+// one catch-all line. No DOM here; the formatter is passed in, so the Node tests read the same
 // words in any zone and locale. Every string here goes into the page as text.
 
-import type { Clock } from "./mail-model.ts";
-import { LOCAL, namesWords } from "./mail-model.ts";
+import type { Times } from "/m/ui/client.js";
+
+import { namesWords } from "./mail-model.ts";
 
 // --- days and times -------------------------------------------------------------------------
 
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const DAY_MS = 86_400_000;
 
 /** A day (`YYYY-MM-DD`) as milliseconds at its UTC midnight; NaN when it is not one. */
@@ -19,44 +18,42 @@ function stamp(day: string): number {
   return /^\d{4}-\d{2}-\d{2}$/.test(day) ? Date.parse(`${day}T00:00:00Z`) : NaN;
 }
 
-/** How many days `day` is after `from`; negative when it is before. */
-function daysFrom(from: string, day: string): number {
-  return Math.round((stamp(day) - stamp(from)) / DAY_MS);
-}
-
 /** A date alone: `Oct 12`; the day as given when it is not one. */
-export function dateWord(day: string): string {
-  const at = stamp(day);
-  if (Number.isNaN(at)) return day;
-  const d = new Date(at);
-  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
+export function dateWord(day: string, times: Times): string {
+  return times.date(day);
 }
 
 /** A day with its weekday, as `back to` names one: `Mon Oct 12`. */
-export function fullDayWord(day: string): string {
+export function fullDayWord(day: string, times: Times): string {
   const at = stamp(day);
-  return Number.isNaN(at) ? day : `${WEEKDAYS[new Date(at).getUTCDay()]} ${dateWord(day)}`;
+  if (Number.isNaN(at)) return day;
+  const weekday = times.date(day, { now: at / 1000 - 3 * 86_400, words: true });
+  return `${weekday} ${dateWord(day, times)}`;
+}
+
+/** A moment inside `day` in the formatter's zone. */
+function nowOnDay(day: string, times: Times): number {
+  const midnight = stamp(day);
+  if (Number.isNaN(midnight)) return midnight;
+  for (let hour = 0; hour < 24; hour += 1) {
+    const candidate = midnight / 1000 + hour * 3600;
+    if (times.day(candidate) === day) return candidate;
+  }
+  return midnight / 1000 + 12 * 3600;
 }
 
 /** A day against `today`, as the Usage page words it: `today`, `yesterday`, `tomorrow`, the
  * weekday within six days either side (`Wed`), else the date (`Nov 3`). */
-export function dayWord(day: string, today: string): string {
-  const off = daysFrom(today, day);
-  if (Number.isNaN(off)) return dateWord(day);
-  if (off === 0) return "today";
-  if (off === -1) return "yesterday";
-  if (off === 1) return "tomorrow";
-  if (Math.abs(off) <= 6) return WEEKDAYS[new Date(stamp(day)).getUTCDay()];
-  return dateWord(day);
+export function dayWord(day: string, today: string, times: Times): string {
+  if (Number.isNaN(stamp(today))) return dateWord(day, times);
+  return times.date(day, { now: nowOnDay(today, times), words: true });
 }
 
 /** A moment: the time alone on `today`'s date, else its day and the time (`yesterday 21:15`,
  * `Wed 23:58`, `Nov 3 08:52`). With no `today` held the time stands alone. */
-export function whenWords(at: number, today: string | null, clock: Clock = LOCAL): string {
-  const time = clock.time(at);
-  if (today === null) return time;
-  const day = clock.day(at);
-  return day === today ? time : `${dayWord(day, today)} ${time}`;
+export function whenWords(at: number, today: string | null, times: Times): string {
+  if (today === null) return times.clock(at);
+  return times.near(at, { now: nowOnDay(today, times), words: true });
 }
 
 /** The newer of two days the page holds; a value that is not a day is passed over. */
@@ -220,6 +217,8 @@ export function deliveryWords(recipient: Recipient, when: (at: number) => string
     case "live":
       return working ? `Delivered. ${name} is working; it reads this when its turn ends.`
         : `Delivered. ${name} reads it at its next turn boundary.`;
+    case "unchecked":
+      return `Delivered, unchecked: comms can't read ${name}'s cache, so this may wake it from a cold cache.`;
     case "held-cold": {
       const at = recipient.cold_at === null ? "" : ` at ${when(recipient.cold_at)}`;
       return `Held until ${name}'s next turn. Its cache went cold${at}, and nothing wakes it for mail. `
@@ -298,11 +297,13 @@ export function checkWords(answer: SendAnswer, when: (at: number) => string, to:
 /**
  * The line after Send's answer. `sent` gives `Sent <time>` as the lead and the delivery in
  * the table's words; when it was held, `<n> messages now wait for it`, `waiting` being the
- * address's queue read after the answer (absent until it is read); and that a message can be
- * taken back until the recipient has read it. The box empties. Anything else keeps the text.
+ * address's queue read after the answer (absent until it is read); and, where the page offers
+ * `Take back` (`offersTakeBack`), that a message can be taken back until the recipient has
+ * read it. The box empties. Anything else keeps the text.
  */
 export function sendWords(answer: SendAnswer, sentAt: number, when: (at: number) => string,
-                          waiting: number | null = null, to: string | null = null): Said {
+                          waiting: number | null = null, to: string | null = null,
+                          { offersTakeBack = true }: { offersTakeBack?: boolean } = {}): Said {
   if (answer.outcome !== "sent") return notSentWords("send", answer, to);
   const text = answer.recipients.map((recipient) => deliveryWords(recipient, when))
     .filter((phrase): phrase is string => phrase !== null).join(" ");
@@ -311,7 +312,7 @@ export function sendWords(answer: SendAnswer, sentAt: number, when: (at: number)
     dim.push(waiting === 1 ? "1 message now waits for it." : `${waiting} messages now wait for it.`);
   }
   const names = answer.recipients.map((recipient) => nameOf(recipient.qualified));
-  if (names.length > 0) dim.push(`You can take a message back until ${namesWords(names)} has read it.`);
+  if (offersTakeBack && names.length > 0) dim.push(`You can take a message back until ${namesWords(names)} has read it.`);
   return said(null, text, { key: `Sent ${when(sentAt)}`, dim: dim.length > 0 ? dim.join(" ") : null });
 }
 

@@ -229,24 +229,33 @@ def test_a_full_round_runs_from_open_to_its_close_on_what_next_names(script):
                      by=CHECKER)
     assert "finding B1.L1: major, open: the reader drops the last line" in sent_back
 
-    # The fix, checked again and re-checked.
+    # The check reopens and names the re-check that settles its finding before the
+    # command can run again.
     s.read(cwd=reader)
-    s.names(f"owes:  the newest report of B1, at {tree.rev()[:7]}, is fold-first: a "
-            "re-check is owed")
+    s.names(f"round {FULL}   flow full   stage B1   step check",
+            "waits: finding B1.L1: major, open: the reader drops the last line",
+            "  fix: have a checker re-check it and record the report: moxi rounds "
+            "verdict proj-a/scripted <your report>")
     tree.commit("reader.txt", "the reader\nand its last line")
+    s.read(cwd=reader)
+    s.names(f"round {FULL}   flow full   stage B1   step check")
+    s.do("moxi rounds check", by=BUILDER, cwd=reader, code=3)
+    recheck = build_report(reports, "b1-check-2.md", "B1", tree.rev(), "publishable",
+                           "re-check", *finding("fixed"), *DECISION)
+    s.run(["verdict", "proj-a/scripted", str(recheck), "--as", CHECKER])
     s.read(cwd=reader)
     s.names(f"round {FULL}   flow full   stage B1   step check")
     s.do("moxi rounds check", by=BUILDER, cwd=reader)
     s.read(cwd=reader)
-    s.names(f"round {FULL}   flow full   stage B1   step verify-build   by "
-            "checker, tier third")
-    s.do("moxi rounds verdict proj-a/scripted <your report>",
-         build_report(reports, "b1-check-2.md", "B1", tree.rev(), "publishable",
-                      "re-check", *finding("fixed"), *DECISION), by=CHECKER)
-    s.read(cwd=reader)
     s.names(f"round {FULL}   flow full   stage B1   step finish   by builder")
     finished = s.do("moxi rounds finish", by=BUILDER, cwd=reader)
-    assert "finished B1" in finished and not reader.exists()
+    assert "finished B1" in finished
+    if sys.platform == "win32":
+        # Windows removes no folder a process works in, and the finish runs from inside
+        # the worktree: it stays for the sweep, and the finish says so.
+        assert f"kept {reader}: removal: git did not remove it" in finished
+    else:
+        assert not reader.exists()
 
     # The operator rules Q1 from the waiting list, which also holds B1's decision.
     s.read("proj-a/scripted")
@@ -259,7 +268,6 @@ def test_a_full_round_runs_from_open_to_its_close_on_what_next_names(script):
          "comms:1234567")
     s.read("proj-a/scripted")
     s.names(f"round {FULL}   flow full   stage B2   step commission")
-    s.do("moxi rounds mark proj-a/scripted C1 --shown --record PTR", "comms:1234568")
 
     s.read("proj-a/scripted")
     made = s.do("moxi rounds commission proj-a/scripted B2 --builder NAME", BUILDER)
@@ -291,7 +299,6 @@ def test_a_full_round_runs_from_open_to_its_close_on_what_next_names(script):
     s.read("proj-a/scripted")
     s.names(f"round {FULL}   flow full   step retro   by worker, tier third",
             "numbers:")
-    s.do("moxi rounds mark proj-a/scripted C2 --shown --record PTR", "comms:1234570")
     closed = s.do("moxi rounds verdict proj-a/scripted <your report>",
                   report(reports, "retro-report.md", "The round went as planned.",
                          'kind = "retro"', f'by = "{WORKER}"', 'model = "a-model"'),

@@ -382,13 +382,14 @@ def listing() -> list[dict]:
     """Every repo repo has indexed that keeps a clean history, has push approval, is
     marked public or is left out of project add: {"root", "github", "interpreter",
     "public", "clean", "approval" (its branch patterns, or None without the piece),
-    "left_out", "pieces": {id: {"enabled", "settings"} or None when missing}}, sorted by
-    root. `pieces` holds the pieces the repo's choices
+    "left_out", "full_scan_owed", "pieces": {id: {"enabled", "settings"} or None when
+    missing}}, sorted by root. `full_scan_owed` is `push.scan_owed` for a public repo
+    (None when it can't be told) and False for any other. `pieces` holds the pieces the repo's choices
     want (the three for a public repo, message and content for a clean one) and the
     approval piece where it is registered. A repo that can't be opened is left out."""
     from moxi_repo import api
 
-    from moxi_publishing import approval, clean
+    from moxi_publishing import approval, clean, push
 
     try:
         repos = api.indexed_repos()
@@ -414,6 +415,7 @@ def listing() -> list[dict]:
                     "approval": (approval.patterns_of(approved["settings"]) if approved
                                  else None),
                     "left_out": left_out,
+                    "full_scan_owed": push.scan_owed(root) if public else False,
                     "pieces": {piece: have.get(piece) for piece in wanted}})
     return sorted(out, key=lambda item: item["root"])
 

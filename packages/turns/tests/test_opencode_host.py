@@ -5,16 +5,18 @@ from __future__ import annotations
 
 import itertools
 import json
+import logging
 import os
 import stat
+import sys
 import time
 
 import pytest
 
 import fake_opencode
 from fake_opencode import DROP_ADMITTED, DROP_UNADMITTED, FakeOpenCode
-from moxi_dev.testing import PROC_WAIT_S
-from moxi_turns import opencode
+from moxi_dev.testing import PROC_WAIT_S, console_script
+from moxi_turns import opencode, opencode_plugin
 from moxi_turns.client import TurnsError
 from moxi_turns.results import (Agent, Ended, Failed, Lost, Ran, Refused, Started,
                                 TurnEnded)
@@ -155,7 +157,8 @@ def test_options_are_laid_unread_with_turns_instructions_at_every_server_start(h
     path = h.instructions_path
     assert path.parent == h.endpoint.dir
     assert path.read_text() == "Layer one text."
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    if sys.platform != "win32":                  # mode bits mean nothing on Windows
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert world.configs == [{**options, "instructions": [str(path)]}]
     world.servers[-1].kill()
     assert until(lambda: len(world.configs) == 2 and h._ready)
@@ -506,6 +509,154 @@ def test_a_child_list_that_cannot_be_read_is_not_complete(host):
     assert s.facts().agents is None
 
 
+# -- resume and fork -----------------------------------------------------------------------
+
+def _routes(world):
+    return [(m, p) for m, p, _ in world.fake.requests]
+
+
+def test_resume_loads_the_named_session_and_creates_none(host):
+    s, h, world = host()
+    sid = h.session_id
+    assert s.deliver("hello", only_if_idle=True).wait_ended(5).outcome == "answer"
+    end_endpoint(h.endpoint)
+    again, h2, _ = host(resume=sid)
+    assert h2.session_id == again.session_id == sid
+    assert ("GET", f"/session/{sid}") in _routes(world)
+    assert ("POST", "/session") not in _routes(world)
+    assert [m["info"]["role"] for m in world.fake.sessions[sid]["messages"]] == [
+        "user", "assistant"]
+
+
+def test_fork_hosts_a_new_copy_and_a_restart_reloads_the_copy(host):
+    s, h, world = host()
+    source = h.session_id
+    assert s.deliver("hello", only_if_idle=True).wait_ended(5).outcome == "answer"
+    end_endpoint(h.endpoint)
+    forked, h2, _ = host(fork=source)
+    copy = h2.session_id
+    assert copy != source and forked.session_id == copy
+    assert world.fake.sessions[copy]["forked_from"] == source
+    assert len(world.fake.sessions[copy]["messages"]) == 2
+    world.servers[-1].kill()
+    assert until(lambda: len(world.servers) == 3 and h2.is_ready)
+    assert h2.session_id == copy
+    assert ("POST", f"/session/{copy}/fork") not in _routes(world)
+    assert forked.deliver("again", only_if_idle=True).wait_ended(5).outcome == "answer"
+
+
+@pytest.mark.parametrize("flag", ["resume", "fork"])
+def test_a_session_the_server_does_not_have_fails_the_launch(host, flag):
+    with pytest.raises(opencode.OpenCodeOffline, match="no such session"):
+        host(**{flag: "ses_missing"})
+
+
+@pytest.mark.parametrize("kwargs,words", [
+    ({"resume": "ses_a", "fork": "ses_b"}, "not both"),
+    ({"resume": " "}, "resume names a session id"),
+    ({"fork": ""}, "fork names a session id"),
+    ({"asks": "always"}, "asks is one of once, reject"),
+])
+def test_a_bad_session_or_ask_choice_is_refused_before_anything_starts(tmp_path, kwargs,
+                                                                       words):
+    world = World(tmp_path)
+    with pytest.raises(ValueError, match=words):
+        opencode.OpenCodeHarness(tmp_path, server_factory=world.factory, **kwargs)
+    assert world.made == 0
+
+
+# -- permission asks -----------------------------------------------------------------------
+
+def _settled(world, count):
+    return until(lambda: len(world.fake.answers) >= count)
+
+
+def _logged(caplog, lines):
+    """Whether every line is in the log by the bound. The host logs an answer after the
+    server has taken it, so a line can land after `_settled` returns: wait for it inside
+    the `caplog.at_level` block, which drops what is logged after it ends."""
+    return until(lambda: all(line in caplog.text for line in lines))
+
+
+@pytest.mark.parametrize("asks", opencode.ASK_ANSWERS)
+def test_every_permission_ask_of_a_host_that_answers_is_answered_at_once_and_logged(
+        host, caplog, asks):
+    s, h, world = host(asks=asks)
+    sid = h.session_id
+    with caplog.at_level(logging.INFO, logger="moxi.turns.opencode"):
+        asked = {world.fake.ask(sid, key, [f"{key}-pattern"]): key
+                 for key in opencode.PERMISSION_KEYS}
+        assert _settled(world, len(asked))
+        assert _logged(caplog, [
+            f"answered the ask {rid} of session {sid}, {key} ({key}-pattern): {asks}"
+            for rid, key in asked.items()])
+    assert sorted(world.fake.answers) == sorted((rid, asks) for rid in asked)
+    assert world.fake.asks == {}
+
+
+def test_a_child_sessions_ask_is_answered_and_another_sessions_is_not(host):
+    s, h, world = host(asks="reject")
+    stranger = world.fake.create_session()["id"]
+    child = world.fake.create_session(parent=h.session_id)["id"]
+    theirs = world.fake.ask(stranger, "bash")
+    ours = world.fake.ask(child, "edit")
+    assert _settled(world, 1)
+    assert world.fake.answers == [(ours, "reject")]
+    assert f"permission.asked/{theirs}" not in h._asks_done
+    assert theirs in world.fake.asks
+
+
+def test_a_question_of_a_host_that_answers_is_rejected(host, caplog):
+    s, h, world = host(asks="once")
+    with caplog.at_level(logging.INFO, logger="moxi.turns.opencode"):
+        rid = world.fake.ask_question(h.session_id)
+        assert _settled(world, 1)
+        assert _logged(caplog, [
+            f"answered the ask {rid} of session {h.session_id}, a question: reject"])
+    assert world.fake.answers == [(rid, "reject")]
+
+
+def test_a_host_that_answers_no_asks_leaves_them_open(host):
+    s, h, world = host()
+    rid = world.fake.ask(h.session_id, "bash")
+    question = world.fake.ask_question(h.session_id)
+    # A turn after the asks: the stream has carried them by the time it ends.
+    assert s.deliver("hello", only_if_idle=True).wait_ended(5).outcome == "answer"
+    assert world.fake.answers == [] and set(world.fake.asks) == {rid, question}
+    assert h._asks_done == {}
+
+
+def test_asks_the_stream_missed_are_answered_at_the_reconcile(host):
+    s, h, world = host(asks="reject")
+    rid = world.fake.ask(h.session_id, "bash", emit=False)
+    question = world.fake.ask_question(h.session_id, emit=False)
+    world.fake.close_streams()
+    assert _settled(world, 2)
+    assert sorted(world.fake.answers) == sorted([(rid, "reject"), (question, "reject")])
+
+
+def test_an_ask_answered_by_the_stream_is_not_answered_again_at_the_reconcile(host):
+    s, h, world = host(asks="reject")
+    rid = world.fake.ask(h.session_id, "bash")
+    assert _settled(world, 1)
+    with world.fake.lock:
+        # Listed again, as a server that kept it open would.
+        world.fake.asks[rid] = ("permission.asked", {"id": rid,
+                                                     "sessionID": h.session_id})
+    world.fake.close_streams()
+    assert until(lambda: len([r for m, r in _routes(world) if r == "/permission"]) >= 2)
+    assert world.fake.answers == [(rid, "reject")]
+
+
+def test_a_server_without_the_ask_routes_leaves_the_ask_and_says_so(host, caplog):
+    s, h, world = host(asks="reject")
+    world.fake.ask_routes = False
+    with caplog.at_level(logging.WARNING, logger="moxi.turns.opencode"):
+        rid = world.fake.ask(h.session_id, "bash")
+        assert until(lambda: "is left waiting" in caplog.text)
+    assert rid in caplog.text and world.fake.answers == []
+
+
 # -- posts that fail -----------------------------------------------------------------------
 
 def test_a_5xx_post_is_tried_again(host, monkeypatch):
@@ -661,8 +812,7 @@ def test_a_launch_whose_server_never_listens_fails_with_the_reason(turns_env, tm
                                                                    monkeypatch):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    (bin_dir / "opencode").write_text("#!/bin/sh\nexit 3\n")
-    (bin_dir / "opencode").chmod(0o755)
+    console_script(bin_dir, "opencode", "import sys\nsys.exit(3)\n")
     monkeypatch.setenv("PATH", str(bin_dir))
     with pytest.raises(opencode.OpenCodeOffline, match="exit 3"):
         opencode.launch(tmp_path)
@@ -672,8 +822,72 @@ def test_a_launch_whose_server_never_listens_fails_with_the_reason(turns_env, tm
 def test_the_doctor_names_the_opencode_binary(monkeypatch, tmp_path):
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setattr(opencode, "INSTALL_DIR", tmp_path / "none")
-    [row] = opencode.rows()
+    row, plugin = opencode.rows()
     assert row.state == "off" and "experimental" in row.name
+    assert (plugin.name, plugin.state) == ("OpenCode plugin", "off")
+
+
+def test_the_major_version_is_read_from_either_form():
+    assert opencode.major_version("1.18.34") == 1
+    assert opencode.major_version("opencode v2.4.3") == 2
+    assert opencode.major_version("opencode dev") is None
+    assert opencode.major_version(None) is None
+
+
+@pytest.mark.parametrize(("text", "state", "detail"), [
+    ("1.19.6", "ok", "/x/opencode, OpenCode 1.19.6"),
+    ("opencode v2.4.3", "fail", "/x/opencode is OpenCode 2.4.3"),
+    ("0.9.1", "warn", "/x/opencode is OpenCode 0.9.1"),
+    (None, "warn", "/x/opencode didn't say its version"),
+    ("opencode dev", "warn", "/x/opencode printed 'opencode dev'"),
+])
+def test_the_doctors_opencode_row_reads_the_installed_version(monkeypatch, text, state,
+                                                              detail):
+    monkeypatch.setattr(opencode, "resolve_binary", lambda path=None: "/x/opencode")
+    monkeypatch.setattr(opencode, "version_text", lambda binary: text)
+    row = opencode.rows()[0]
+    assert row.state == state
+    assert detail in row.detail
+    if state == "fail":
+        assert "host doesn't run on OpenCode 2 yet" in row.detail
+        assert "guards still hold" in row.detail
+    if state != "ok":
+        assert row.fix == "install an OpenCode 1.x: npm install -g opencode-ai@1"
+    else:
+        assert row.fix is None
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="a shell-script stand-in for opencode is not portable on Windows")
+def test_the_plugin_row_is_ok_on_opencode_2(turns_env, monkeypatch, tmp_path):
+    binary = tmp_path / "opencode"
+    binary.write_text("#!/bin/sh\necho 2.4.3\n")
+    binary.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(opencode, "INSTALL_DIR", tmp_path / "none")
+    monkeypatch.setattr(opencode_plugin, "_opencode_activation",
+                        lambda binary, target, env: (True, ""))
+    opencode_plugin.place()
+    plugin = opencode.rows()[1]
+    assert plugin.state == "ok", plugin
+    assert plugin == opencode_plugin.row()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a shell-script stand-in for opencode")
+def test_the_version_comes_from_opencode_itself(monkeypatch, tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    binary = bin_dir / "opencode"
+    binary.write_text('#!/bin/sh\necho "opencode v2.4.3"\n')
+    binary.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir))
+    monkeypatch.setattr(opencode, "INSTALL_DIR", tmp_path / "none")
+    assert opencode.version_text(opencode.resolve_binary()) == "opencode v2.4.3"
+    assert opencode.rows()[0].state == "fail"
+    binary.write_text("#!/bin/sh\necho 1.18.34\n")
+    assert opencode.rows()[0].state == "ok"
+    binary.write_text("#!/bin/sh\nexit 3\n")
+    assert opencode.rows()[0].state == "warn"
 
 
 # -- after a tool: observe only ------------------------------------------------------------
@@ -792,16 +1006,23 @@ def test_a_finished_tool_part_tells_the_after_tool_rows_once_and_drops_the_text(
     world.fake.tool_part(sid, "call_1", "oc_echo", "completed", part_id=part)
     world.fake.tool_part(sid, "call_1", "oc_echo", "completed", part_id=part)  # sent again
     world.fake.tool_part(sid, "call_2", "oc_fail", "error")
-    assert until(lambda: _after_calls(after_rows, "oc_fail"))
+    assert until(lambda: _after_calls(after_rows, "oc_echo")
+                 and _after_calls(after_rows, "oc_fail"))
     time.sleep(0.2)
     # (tool, agent_id, is_error, point, record_path, cwd): the session's own calls.
     assert _after_calls(after_rows, "oc_echo") == [
         ("after", "oc_echo", None, False, "after", None, h.cwd)]
     assert _after_calls(after_rows, "oc_fail") == [
         ("after", "oc_fail", None, True, "after", None, h.cwd)]
-    dropped = [r.getMessage() for r in caplog.records
-               if "after-tool rows' text" in r.getMessage()]
-    assert len(dropped) == 1 and "after oc_" not in dropped[0]
+
+    def dropped():
+        return [r.getMessage() for r in caplog.records
+                if "after-tool rows' text" in r.getMessage()]
+
+    # The host logs the drop after the rows have answered, so the line can land after
+    # their call is seen: wait for it, then assert on what was logged.
+    assert until(dropped)
+    assert len(dropped()) == 1 and "after oc_" not in dropped()[0]
 
 
 def test_a_subagents_tool_part_carries_its_session_and_a_strangers_is_not_told(

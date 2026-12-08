@@ -5,11 +5,11 @@
     moxi-launcher-job expiry SESSION      # an expiry ask, started by cache's timer
     moxi-launcher-job keep-warm SESSION   # a keep-warm ask, started by cache's timer
     moxi-launcher-job compact RUN         # retired: ends a compact-at-limit run, acts on nothing
-    moxi-launcher-job launch REQUEST      # a launch the page asked for, by its request id
+    moxi-launcher-job launch REQUEST      # a launch asked of the page server, by its request id
 
 Internal, never typed. A relaunch and a repair are spawned as slots jobs
 (`relaunch-<run>`, `repair-<run>`) by `moxi launcher relaunch`. A slots job is a child of
-slots' own tmux server, so it runs outside every session from its first instant: it
+slots' own server, so it runs outside every session from its first instant: it
 outlives the session it exits, and comms takes its notices under the launcher's reserved
 name. Cache's timer starts an expiry ask (`recycle.ask_expiry`) and a keep-warm ask
 (`keepwarm.ask`); each records its own process as its run's job. The launcher no longer
@@ -24,7 +24,9 @@ started before that, still running, may, and the job ends that run (`CompactJob`
    While a turn is open nothing is read between events: its end is one. Any other hold
    (a draft, subagents, a read that failed) is read whole every 2 s, since its end may
    bring no event.
-   Each change of the first word that holds is one `wait` event. Nothing holding goes on;
+   Each change of the first word that holds is one `wait` event. An entry turns judged
+   stale holds nothing, and the read that goes on records each one it went past, once, as
+   a `passed-stale` event. Nothing holding goes on;
    `relaunch.wait_s` after the run was armed it ends `expired`. Within 60 s of a refusal
    of turns' pace (`rate`, `in-flight`) a quiet session holds as `rate`, so the exit is
    asked at most once a minute while the pace holds. A session whose current
@@ -118,8 +120,8 @@ session's transcript when it wrote none.
 Each run ends with its outcome and tells whom `notices` says. As it starts, each job
 deletes ended runs older than `records.keep_days`.
 
-**The page's launch** is no run: its record is its launch row. The launcher's page
-server writes what the page asked for as a request file,
+**A launch through the page server** is no run: its record is its launch row. The
+launcher's page server writes what it was asked for as a request file,
 `STATE/runs/<request id>.request.json` (0600, made only if it is not there, so a ticket
 starts one job), and spawns `moxi-launcher-job launch <request id>` detached. The file
 names its act, `launch` or `resume`. For `launch` the job runs `api.launch` with the
@@ -156,6 +158,7 @@ from pathlib import Path
 from typing import Any
 
 from moxi import files
+from moxi import times
 
 from . import catalog, notices, parks, quiet, slots, store, targets
 
@@ -409,7 +412,9 @@ def launch_check(request: Any, env: Mapping[str, str] | None = None) -> catalog.
         return refused_exc
     except Exception as exc:  # noqa: BLE001  (a check that breaks refuses the launch)
         return LaunchCheckFailed(None, f"the launch could not be checked: {_words(exc)}",
-                                 "check moxi doctor, then try again")
+                                 "check moxi doctor, then try again; if it repeats, "
+                                 "send this, with its session or run id and moxi "
+                                 "doctor's output, to the launcher's owner")
     return None
 
 
@@ -455,6 +460,8 @@ class RelaunchJob:
         #: How many times the run followed its session to a new endpoint.
         self.moves = 0
         self.watch: quiet.Watch | None = None
+        #: The ids of the entries turns judged stale that the wait went past, recorded.
+        self.passed: set[str] = set()
         self.holder = run_id
         self.held: str | None = None
         self.acting = False
@@ -771,6 +778,7 @@ class RelaunchJob:
                 self.event("wait", {"word": holds.word, "detail": holds.detail})
             if holds is None:
                 self.facts = reading.facts
+                self.note_passed(reading)
                 return reading.turn_number
             left = bound - self.wall()
             if left <= 0:
@@ -790,6 +798,17 @@ class RelaunchJob:
                 # with no event: the whole read again.
                 reading = watch.read(**read)
 
+    def note_passed(self, reading: quiet.Reading) -> None:
+        """One `passed-stale` event for each entry turns judged stale that the quiet read
+        went past, each entry once per run."""
+        from . import relaunch
+
+        for entry in reading.passed_stale:
+            if entry.id in self.passed:
+                continue
+            self.passed.add(entry.id)
+            self.event(relaunch.PASSED_STALE, quiet.passed_detail(entry))
+
     def _watch(self) -> quiet.Watch:
         """The watch of the run's session, opened when there is none."""
         if self.watch is None:
@@ -805,8 +824,8 @@ class RelaunchJob:
         else None."""
         if self.act_after is None or self.wall() >= self.act_after:
             return None
-        return quiet.Hold("rate", f"turns' pace holds the exit until "
-                                  f"{_stamp(self.act_after)}")
+        return quiet.Hold("rate", "turns' pace holds the exit until "
+                                  f"{times.moment(self.act_after)}")
 
     def end_if_changed(self) -> None:
         """The run acts only on the conversation that armed it: a session whose current id
@@ -1354,8 +1373,69 @@ JOBS: dict[str, type[RelaunchJob]] = {"relaunch": RelaunchJob, "repair": RepairJ
 #: The outcomes a job exits 0 with.
 DONE = ("relaunched", "cleared", "compacted", "nudged")
 
+#: The classes an expiry or keep-warm ask's verdict falls in (`ask_class`).
+ACT, BLOCK, FAULT, QUIET = "act", "block", "fault", "quiet"
+#: The outcomes of an ask that acted, or tried to.
+ACT_OUTCOMES = ("nudged", "cleared", "compacted", "failed", "unconfirmed", "error")
+#: The words an ask with no outcome ends quietly with, each resting on reads that
+#: succeeded and say there is nothing to do now: the launch log and turns (no launch holds
+#: the session), the launch row (its act is off), turns (the session ended), the launch's
+#: runs, cache's read through its loaded API (outside the act's window), and turns' facts,
+#: the quiet read and the work lists, each read whole. The list is closed: a word not on
+#: it, with no outcome, is a fault.
+QUIET_WORDS = frozenset({
+    "not-launched", "off", "not-live", "run-open", "ended-under",
+    "warm", "cold", "fresh", "no-cache", "no-window", "outside", "compacted-already",
+    "busy", "idle", "at-work", "busy-turn", "stale-turn", "rate", "in-flight", "loading"})
+#: The launcher's setting that has an ask write a line at every end.
+QUIET_LINES = "asks.quiet_lines"
 
-# -- the page's launch ---------------------------------------------------------------------
+
+def ask_class(verdict: Any) -> str:
+    """The class of an ask's verdict: `blocked` is a block, whatever its word; an outcome
+    in `ACT_OUTCOMES` an act; no outcome with a word in `QUIET_WORDS` quiet; anything else
+    a fault, so a read that failed never reads as nothing to do."""
+    if verdict.outcome == "blocked":
+        return BLOCK
+    if verdict.outcome in ACT_OUTCOMES:
+        return ACT
+    if verdict.outcome is None and verdict.word in QUIET_WORDS:
+        return QUIET
+    return FAULT
+
+
+def ask_writes(verdict: Any, *, quiet_lines: Callable[[], bool]) -> bool:
+    """Whether an ask writes its verdict line: an act and a fault always, a block when it
+    started a run rather than folding into the launch's blocked one, and a quiet end
+    never. `quiet_lines` is read only at an end that would write nothing, and true there
+    makes it write."""
+    kind = ask_class(verdict)
+    if kind in (ACT, FAULT) or (kind == BLOCK and not verdict.folded):
+        return True
+    return quiet_lines()
+
+
+def ask_exit(verdict: Any) -> int:
+    """An ask's exit status: 0 for a quiet end and for `nudged`, `cleared` and
+    `compacted`; 1 for every other end, faults included."""
+    return 0 if ask_class(verdict) == QUIET or verdict.outcome in DONE else 1
+
+
+def quiet_lines_on() -> bool:
+    """The launcher's `asks.quiet_lines` as set now; off when the config can't be read."""
+    from moxi.config import ConfigError
+
+    from . import settings
+
+    try:
+        return bool(settings.current()[QUIET_LINES])
+    except (ConfigError, OSError) as exc:
+        log.warning("the launcher's config could not be read for %s: %s", QUIET_LINES,
+                    _words(exc))
+        return False
+
+
+# -- a launch through the page server ------------------------------------------------------
 
 
 class NoPlace(catalog.Refused):
@@ -1396,7 +1476,7 @@ def launch_request(request_id: str, data: Mapping[str, Any]):
     rows filled in from an earlier launch (none when the file names none) and
     `off_posture`, under `request_id`. It names no caller's directory: a page launch
     names its own place."""
-    from . import api
+    from . import api, fence
 
     def text(key: str) -> str | None:
         value = data.get(key)
@@ -1410,6 +1490,13 @@ def launch_request(request_id: str, data: Mapping[str, Any]):
             or not isinstance(left_out, list) or not isinstance(filled, list):
         raise NotHere(None, f"the page's request for launch {request_id} is not one the "
                             "launcher wrote", "preview the launch again and launch it")
+    if data.get("via") != "page":
+        fence.refuse_person_only(typed.get("harness"))
+    else:
+        fence.refuse_page_request(
+            str(typed.get("harness") or ""), seat=text("seat"),
+            project_preset=text("project_preset"), values=typed, extra=extra,
+            left_out=left_out, filled=filled)
     return api.LaunchRequest(seat=text("seat"), project_preset=text("project_preset"),
                              typed=typed, extra=tuple(str(word) for word in extra),
                              off_posture=bool(data.get("off_posture")),
@@ -1556,7 +1643,7 @@ def run_request(request_id: str, *, wait_s: float | None = None,
                 if resolved.target == "terminal":
                     raise NotHere("target", "a launch in a terminal is not run from the page",
                                   "run its command in a terminal of your own")
-                done["state"] = go(request).state
+                done["state"] = go(request, page=True).state
             except BaseException as exc:  # noqa: BLE001  (each end is recorded)
                 done["error"] = exc
 
@@ -1600,18 +1687,23 @@ def run(kind: str, run_id: str, *, signals: bool = False, **seams: Any) -> str:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """`moxi-launcher-job KIND ARG`: 0 when the run relaunched, cleared, compacted or
-    nudged its session, an ask ended with nothing to do, or the retired `compact` ended
-    its run; 1 for any other end; 2 for bad arguments."""
+    nudged its session, an ask ended quietly (`ask_class`), or the retired `compact` ended
+    its run; 1 for any other end, an ask's faults included; 2 for bad arguments.
+
+    An ask writes its verdict line, `session <id>: <line>`, by `ask_writes`: an act and a
+    fault at every ask, a block when it starts, a quiet end only with `asks.quiet_lines`
+    on. Its log carries warnings and errors only, since each is a fault worth reading."""
     parser = argparse.ArgumentParser(
         prog="moxi-launcher-job",
-        description="Internal: run one of the launcher's detached runs, or a launch the "
-                    "page asked for, to its end.")
+        description="Internal: run one of the launcher's detached runs, or a launch asked "
+                    "of the page server, to its end.")
     parser.add_argument("kind", choices=KINDS, help="the run's kind")
     parser.add_argument("arg", metavar="ARG",
                         help="the run's id; for expiry and keep-warm, the session's id; "
                              "for launch, the request id")
     args = parser.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
+    level = logging.WARNING if args.kind in ASKS else logging.INFO
+    logging.basicConfig(level=level, format="%(asctime)s %(name)s: %(message)s")
     if args.kind == PAGE:
         outcome = run_request(args.arg)
         print(f"launch {args.arg}: {outcome}", flush=True)
@@ -1621,8 +1713,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         asked = recycle.ask_expiry if args.kind == "expiry" else keepwarm.ask
         verdict = asked(args.arg)
-        print(f"session {args.arg}: {verdict.line}", flush=True)
-        return 0 if verdict.outcome is None or verdict.outcome in DONE else 1
+        if ask_writes(verdict, quiet_lines=quiet_lines_on):
+            print(f"session {args.arg}: {verdict.line}", flush=True)
+        return ask_exit(verdict)
     outcome = run(args.kind, args.arg, signals=True)
     print(f"run {args.arg}: {outcome}", flush=True)
     return 0 if outcome in DONE or args.kind == CompactJob.kind else 1
@@ -1639,7 +1732,9 @@ def _words(error: BaseException) -> str:
     return str(error) or type(error).__name__
 
 
-__all__ = ["ACTED", "ACTS", "ASKS", "DONE", "GONE", "JOBS", "KINDS", "LAUNCHED", "LOOK",
+__all__ = ["ACT", "ACT_OUTCOMES", "ACTED", "ACTS", "ASKS", "BLOCK", "DONE", "FAULT",
+           "QUIET", "QUIET_LINES", "QUIET_WORDS", "ask_class", "ask_exit", "ask_writes",
+           "quiet_lines_on", "GONE", "JOBS", "KINDS", "LAUNCHED", "LOOK",
            "HOLD_S", "NOT_SETTLED", "OFF_POSTURE_HINT", "PACED", "PACE_HOLD_OFF_S", "PAGE",
            "POLL_S", "REPAIRABLE",
            "SETTLE_S", "TERMINAL", "TRANSIENT", "UNEXPECTED_JOB", "Choice", "CompactJob", "Ended",

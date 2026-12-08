@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import loadout_kit as kit
 import pytest
+from moxi_dev.testing import need_symlinks, toml_string
 
 from moxi_loadout import harness, install, stores, view
 from moxi_loadout.planner import Resolution, Scope
@@ -71,7 +72,7 @@ def test_form_says_how_loadout_places_each_item(lo):
     kit.manifest(lo, '[user]\nskills = ["review"]\nagents = ["helper"]\nhooks = ["guard-rm"]\n'
                      + HOOK)
     found = rows()
-    assert found[("skill", "review", "claude", "user")]["form"] == "link"
+    assert found[("skill", "review", "claude", "user")]["form"] == kit.DIR_FORM
     assert found[("agent", "helper", "claude", "user")]["form"] == "link"
     assert found[("agent", "helper", "codex", "user")]["form"] == "generated"
     assert found[("hook", "guard-rm", "claude", "user")]["form"] == "entry"
@@ -91,7 +92,7 @@ def test_a_removal_keeps_the_form_it_was_placed_in(lo):
     assert install.install().code == 0
     kit.manifest(lo, '[user]\nskills = ["review"]\n')
     gone = rows()[("skill", "other", "claude", "user")]
-    assert (gone["state"], gone["form"]) == ("stale", "link")
+    assert (gone["state"], gone["form"]) == ("stale", kit.DIR_FORM)
 
 
 # -- edited ---------------------------------------------------------------------------------
@@ -111,10 +112,10 @@ def test_a_skill_saved_over_loadouts_link_reads_edited(lo):
     kit.manifest(lo, '[user]\nskills = ["review"]\n')
     assert install.install().code == 0
     target = kit.claude() / "review"
-    target.unlink()
+    kit.unplace(target)
     kit.skill(kit.claude(), "review", "saved over\n")
     row = rows()[("skill", "review", "claude", "user")]
-    assert (row["state"], row["form"], row["edited"]) == ("blocked", "link", True)
+    assert (row["state"], row["form"], row["edited"]) == ("blocked", kit.DIR_FORM, True)
 
 
 def test_a_link_pointing_elsewhere_and_a_strangers_skill_are_not_edited(lo, tmp_path):
@@ -122,7 +123,8 @@ def test_a_link_pointing_elsewhere_and_a_strangers_skill_are_not_edited(lo, tmp_
     assert install.install().code == 0
     elsewhere = kit.skill(tmp_path / "elsewhere", "review")
     target = kit.claude() / "review"
-    target.unlink()
+    need_symlinks()
+    kit.unplace(target)
     target.symlink_to(elsewhere)
     row = rows()[("skill", "review", "claude", "user")]
     assert (row["state"], row["edited"]) == ("blocked", False)
@@ -134,6 +136,23 @@ def test_a_link_pointing_elsewhere_and_a_strangers_skill_are_not_edited(lo, tmp_
     assert (row["state"], row["edited"]) == ("blocked", False)
     assert not any(r["edited"] for r in rows().values() if r["state"] != "blocked")
 
+
+
+def test_a_strangers_link_over_loadouts_copy_is_not_edited(lo, tmp_path):
+    """A copy is what Windows places a skill folder as; a link put in its place points
+    elsewhere and is someone else's, not an edit of the copy."""
+    from moxi import config
+
+    config.set_value("moxi", "skills.form", "copy", by="test")
+    kit.manifest(lo, '[user]\nskills = ["review"]\n')
+    assert install.install().code == 0
+    elsewhere = kit.skill(tmp_path / "elsewhere", "review")
+    target = kit.claude() / "review"
+    need_symlinks()
+    kit.unplace(target)
+    target.symlink_to(elsewhere, target_is_directory=True)
+    row = rows()[("skill", "review", "claude", "user")]
+    assert (row["state"], row["form"], row["edited"]) == ("blocked", "copy", False)
 
 # -- covers and prior -----------------------------------------------------------------------
 
@@ -166,7 +185,7 @@ def changed(before: dict, after: dict, key) -> bool:
 def test_a_section_row_is_applied_by_a_run_naming_its_section(lo, tmp_path):
     root = project(tmp_path)
     kit.manifest(lo, f'[user]\nskills = ["review"]\nhooks = ["guard-rm"]\n'
-                     f'[project."{root}"]\nagents = ["helper"]\n' + HOOK)
+                     f'[project.{toml_string(root)}]\nagents = ["helper"]\n' + HOOK)
     before = rows()
     user = ("skill", "review", "claude", "user")
     hook = ("hook", "guard-rm", "claude", "user")
@@ -210,7 +229,7 @@ def test_a_removal_is_applied_under_its_section_or_by_a_whole_run(lo, tmp_path):
     root = project(tmp_path)
     kit.skill(lo / "skills", "other")
     kit.manifest(lo, f'[user]\nskills = ["review", "other"]\n'
-                     f'[project."{root}"]\nskills = ["other"]\n')
+                     f'[project.{toml_string(root)}]\nskills = ["other"]\n')
     assert install.install().code == 0
     # Dropped from the user section, which the manifest still has: its section's run.
     # The project section dropped whole: only a whole run removes what it placed.
@@ -261,7 +280,7 @@ def test_a_would_commit_row_install_covers_reads_ignores(lo, tmp_path):
     root = tmp_path / "app"
     root.mkdir()
     subprocess.run(["git", "-C", str(root), "init", "-q"], check=True, capture_output=True)
-    kit.manifest(lo, f'[project."{root}"]\nskills = ["review"]\n')
+    kit.manifest(lo, f'[project.{toml_string(root)}]\nskills = ["review"]\n')
     assert install.install().code == 0
     (root / ".claude" / "skills" / ".gitignore").unlink()
     row = rows()[("skill", "review", "claude", str(root))]

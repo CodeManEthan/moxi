@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from moxi_dev.testing import need_symlinks
 
 from moxi_notes import api, doctypes
 from moxi_notes import validate as v
@@ -316,8 +317,8 @@ def test_vendored_dirs_and_git_are_pruned_before_the_walk_descends(tree, monkeyp
     assert all(report.excluded[m] == 1 for m in v.VENDORED + (".git",))
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
 def test_a_symlinked_dir_or_file_is_never_followed(tree, tmp_path):
+    need_symlinks()
     outside = tmp_path / "outside"
     (outside / "plans").mkdir(parents=True)
     (outside / "plans" / "secret.md").write_text(FULL)
@@ -404,16 +405,26 @@ SRC = Path(__file__).resolve().parents[1] / "src" / "moxi_notes"
 
 def test_no_type_name_is_spelled_in_the_package():
     """The vocabulary is the user's file. No string in notes' code names a type, neither
-    the ones these tests declare nor the ones notes are commonly typed with."""
+    the ones these tests declare nor the ones notes are commonly typed with. The one string
+    let through is the connector tool's name, `handoff`, which names a tool, not a type:
+    the type of what it files is the `handoff.type` setting."""
     import tomllib
 
     names = {row["name"] for row in tomllib.loads(TYPES)["type"]}
     names |= {"brief", "journal", "minutes", "ledger", "agent-file", "design", "handoff",
               "proposal", "meeting-note", "status-report", "decision-record",
               "research-note", "archive", "state", "memo", "spec"}
+    tool_name = SRC / "connector" / "handoff.py"
     found = []
     for path in SRC.rglob("*.py"):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if isinstance(node, ast.Constant) and node.value in names:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        let_through = set()
+        if path == tool_name:
+            let_through = {id(node.value) for node in tree.body
+                           if isinstance(node, ast.Assign)
+                           and [getattr(t, "id", None) for t in node.targets] == ["NAME"]}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and node.value in names \
+                    and id(node) not in let_through:
                 found.append(f"{path.name}:{node.lineno} {node.value!r}")
     assert found == []

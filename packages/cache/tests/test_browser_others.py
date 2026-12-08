@@ -8,11 +8,11 @@ opened `Session` line carries the effort it was launched with and its `Keep warm
 launcher's state of it. Every timed row's line two ends in what going cold costs, from
 usage's context of the session and its price for the record's lifetime, and its opened row
 says it in full with a `Usage` link. A session waiting on agents with nothing to keep it
-warm is loud and first, and carries `Keep warm`, whose press posts the launch's request id;
-a covered one says it is kept warm, and line two ends in its next keep-alive where launcher
-gives one: a time, or `due` once the time has come. Without launcher, or without usage, or
-with either's read failing after a first good answer, that module's pieces are absent and
-nothing stands in their place.
+warm is loud and first, a plain warning with `Open` alone; a covered one says it is kept
+warm, and line two ends in its next keep-alive where launcher gives one: a time, or `due`
+once the time has come. Without launcher, or without usage, or with either's read failing
+after a first good answer, that module's pieces are absent and nothing stands in their
+place.
 
 The transcripts are written and usage's index built in each shell's own environment, and
 the launches are rows of the shell's own launch log whose process is this test's own, so
@@ -30,6 +30,7 @@ import re
 import subprocess
 import sys
 import time
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -40,7 +41,6 @@ import page_kit
 from page_kit import put, record
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(240, method="thread"),
-              pytest.mark.skipif(not sys.platform.startswith("linux"), reason="cache runs on Linux only"),
               pytest.mark.skipif(not {"launcher", "usage"} <= {found.name for found in modules.scan()},
                                  reason="moxi-launcher and moxi-usage are not both installed")]
 
@@ -68,9 +68,10 @@ LAUNCHES = [{"request_id": "r-slot", "session": SLOT, "target": "slot", "slot": 
              "folder": "kestrel-web", "values": {"name": "planner", "model": "sonnet"}}]
 
 #: Writes one Claude Code session per item of the JSON list in argv[1], `[id, folder]`,
-#: under `~/code/<folder>`, its requests by model argv[2].
+#: under `~/code/<folder>`, its requests by model argv[2], in a project folder named as
+#: Claude Code names it: every character of the cwd but a letter or digit made `-`.
 SEED = """
-import json, os, sys, time
+import json, os, re, sys, time
 from pathlib import Path
 from moxi_sessions import api as sessions
 T = sessions.testing
@@ -78,7 +79,7 @@ now = time.time()
 for session, folder in json.loads(sys.argv[1]):
     cwd = os.path.join(os.environ["HOME"], "code", folder)
     t = T.ClaudeTranscript(Path(sessions.root("claude")), session_id=session,
-                           project=cwd.replace("/", "-"), cwd=cwd, start=now - 7200)
+                           project=re.sub("[^A-Za-z0-9]", "-", cwd), cwd=cwd, start=now - 7200)
     for n in range(2):
         t.user("Fix the failing test.")
         t.assistant("Done.", usage=T.usage(input_tokens=2, cache_read=150_000, cache_write=2_000,
@@ -198,7 +199,7 @@ NO_KEY = object()
 
 
 def launch(request_id: str, session: str, name: str, *, waits: int = 0, covered: bool = False,
-           coverable: bool = False, effort: str | None = "high", next_in: Any = None) -> dict:
+           effort: str | None = "high", next_in: Any = None) -> dict:
     """One running launch in launcher's declared shape, warm until its record goes cold;
     its next keep-alive `next_in` seconds from now, null where None, and left out where
     `NO_KEY`."""
@@ -210,7 +211,7 @@ def launch(request_id: str, session: str, name: str, *, waits: int = 0, covered:
         "started_at": iso_in(-7200), "model": "sonnet", "effort": effort,
         "cache": {"state": "warm", "until": iso_in(3600 - age), "estimated": False},
         "waits": {"kind": "agents", "count": waits} if waits else None,
-        "covered": covered, "coverable": {"cap": 3} if coverable else None, "activity": None, **nexts,
+        "covered": covered, "activity": None, **nexts,
     }
 
 
@@ -221,24 +222,17 @@ def state(request_id: str, session: str, *, on: bool, holds: tuple[str, ...] = (
 
 
 class LauncherStub:
-    """Launcher's `running`, `state` and `keep-warm` routes answered in the browser:
-    `sessions` is what `running` lists and `states` what `state` does; `status`, when set,
-    is what both answer with instead. `presses` holds each body `keep-warm` was posted,
-    `answer` its reply, and `pressed`, when set, the sessions `running` lists from the next
-    press on. While `held` is a list, a press waits unanswered in it until `release()`."""
+    """Launcher's `running` and `state` routes answered in the browser: `sessions` is what
+    `running` lists and `states` what `state` does; `status`, when set, is what both answer
+    with instead."""
 
     def __init__(self, page: Any, sessions: list[dict], states: list[dict]) -> None:
         self.sessions = sessions
         self.states = states
         self.status: int | None = None
-        self.presses: list[dict] = []
-        self.answer: dict = {"refused": None}
-        self.pressed: list[dict] | None = None
-        self.held: list[Any] | None = None
         page.add_init_script(DROP_TOPICS)
         page.route("**/m/launcher/api/running", self._running)
         page.route("**/m/launcher/api/state", self._state)
-        page.route("**/m/launcher/api/keep-warm", self._keep_warm)
 
     def _fulfill(self, route: Any, body: dict) -> None:
         if self.status is not None:
@@ -251,23 +245,6 @@ class LauncherStub:
 
     def _state(self, route: Any) -> None:
         self._fulfill(route, {"state": "up", "detail": None, "refused": None, "sessions": self.states})
-
-    def _keep_warm(self, route: Any) -> None:
-        self.presses.append(route.request.post_data_json)
-        if self.held is not None:
-            self.held.append(route)
-            return
-        self._answer(route)
-
-    def release(self) -> None:
-        held, self.held = self.held or [], None
-        for route in held:
-            self._answer(route)
-
-    def _answer(self, route: Any) -> None:
-        if self.pressed is not None:
-            self.sessions = self.pressed
-        route.fulfill(status=200, content_type="application/json", body=json.dumps(self.answer))
 
 
 # --- the page --------------------------------------------------------------------------------
@@ -305,26 +282,12 @@ def no_attribute(locator, name: str) -> None:
     expect(locator).not_to_have_attribute(name, re.compile(r".*"))
 
 
-def colour(locator) -> str:
-    return locator.evaluate("(element) => getComputedStyle(element).color")
-
-
-def text_colour(page) -> str:
-    return page.evaluate("""() => {
-      const probe = document.createElement("span");
-      probe.style.color = "var(--moxi-text)";
-      document.body.append(probe);
-      const colour = getComputedStyle(probe).color;
-      probe.remove();
-      return colour;
-    }""")
-
-
 # --- a full install ------------------------------------------------------------------------------
 
-def test_a_launched_session_is_named_and_placed_by_its_launch_and_says_what_going_cold_costs(full, ui_contexts):
+def test_a_launched_session_is_named_and_placed_by_its_launch_and_says_what_going_cold_costs(
+        full, ui_contexts, ui_times):
     cold, warm, tokens = costs(full)
-    page = ui_contexts(full).pages[0]
+    page = ui_times.context(full).pages[0]
     panel, _ = open_page(page)
     slot, terminal, by_hand = row(panel, SLOT), row(panel, TERMINAL), row(panel, BY_HAND)
     expect(slot).to_have_attribute("name", "builder-1")
@@ -355,16 +318,18 @@ def test_a_launched_session_is_named_and_placed_by_its_launch_and_says_what_goin
     det = opened(panel, BY_HAND)
     expect(line(det, "Keep warm")).to_have_count(0)
     expect(line(det, "If cold")).to_be_visible()
+    ui_times.check(panel)
     line(det, "If cold").get_by_role("link", name="Usage").click()
     expect(page).to_have_url(re.compile(rf"/m/usage/sessions/claude/{BY_HAND}$"))
 
 
-def test_the_session_waiting_uncovered_is_loud_and_first_and_a_covered_one_is_kept_warm(full, ui_contexts):
+def test_the_session_waiting_uncovered_is_loud_and_first_and_a_covered_one_is_kept_warm(
+        full, ui_contexts, ui_times):
     cold, warm, tokens = costs(full)
-    page = ui_contexts(full).pages[0]
-    stub = LauncherStub(page, [launch("r-loud", LOUD, "director", waits=2, coverable=True),
-                               launch("r-covered", COVERED, "planner", waits=1, covered=True)],
-                        [state("r-loud", LOUD, on=False), state("r-covered", COVERED, on=True, holds=("builder-1: orders pagination",))])
+    page = ui_times.context(full).pages[0]
+    LauncherStub(page, [launch("r-loud", LOUD, "director", waits=2),
+                        launch("r-covered", COVERED, "planner", waits=1, covered=True)],
+                 [state("r-loud", LOUD, on=False), state("r-covered", COVERED, on=True, holds=("builder-1: orders pagination",))])
     panel, _ = open_page(page)
     warm_rows = panel.locator('section[data-group="warm"] moxi-ui-row')
     expect(warm_rows.first).to_have_attribute("data-key", f"claude/{LOUD}")
@@ -375,9 +340,11 @@ def test_the_session_waiting_uncovered_is_loud_and_first_and_a_covered_one_is_ke
     expect(loud).to_have_attribute("lead-heavy", "")
     no_attribute(loud, "rest")
     expect(loud).to_have_attribute("tail", f"about {cold} to re-read if cold")
-    keep = loud.locator('[data-action="keep-warm"]')
-    expect(keep).to_have_text("Keep warm")
-    assert colour(keep) == text_colour(page)
+    # A plain warning: `Open` alone, no note.
+    expect(loud.locator('[slot="acts"]')).to_have_count(1)
+    expect(loud.locator('[data-action="open"]')).to_have_count(1)
+    expect(loud.locator('[data-action="keep-warm"]')).to_have_count(0)
+    no_attribute(loud, "note")
     expect(covered).to_have_attribute("fact", "kept warm while 1 agent works")
     expect(covered).to_have_attribute("rest", re.compile(r"^last request "))
     no_attribute(covered, "tail")
@@ -393,24 +360,15 @@ def test_the_session_waiting_uncovered_is_loud_and_first_and_a_covered_one_is_ke
     expect(line(det, "Keep warm")).to_have_text(
         re.compile(r"^Keep warm\s*off, and it waits on 2 agents · Keep warm holds the cache until they finish$"))
     expect(line(det, "Goes cold")).not_to_have_text(re.compile("if nothing keeps it warm"))
-
-    # A press posts the launch's request id and is disabled until the answer and the next value.
-    stub.held = []
-    keep.click()
-    expect(keep).to_be_disabled()
-    assert stub.presses == [{"request_id": "r-loud"}]
-    stub.pressed = [launch("r-loud", LOUD, "director", waits=2, covered=True),
-                    launch("r-covered", COVERED, "planner", waits=1, covered=True)]
-    stub.release()
-    expect(loud).to_have_attribute("fact", "kept warm while 2 agents work")
-    expect(loud.locator('[data-action="keep-warm"]')).to_have_count(0)
-    no_attribute(loud, "fact-heavy")
+    loud.locator('[data-action="open"]').click()
+    no_attribute(loud, "open")
+    ui_times.check(panel)
 
 
-def clock_of(page, at: str) -> str:
-    """The launcher time `at` as the page words a time of day, in the browser's zone."""
-    return page.evaluate("""(at) => new Date(Date.parse(at))
-      .toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })""", at)
+def clock_of(ui_times, at: str) -> str:
+    """The launcher time `at` in the root's zone and clock."""
+    return page_kit.shown_clock(datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp(),
+                                ui_times.zone, ui_times.clock)
 
 
 def read_again(page, stub: LauncherStub, sessions: list[dict] | None = None, status: int | None = None) -> None:
@@ -423,9 +381,10 @@ def read_again(page, stub: LauncherStub, sessions: list[dict] | None = None, sta
         shown_again(page)
 
 
-def test_a_covered_row_ends_in_its_next_keep_alive_and_nothing_stale_stays(full, ui_contexts):
+def test_a_covered_row_ends_in_its_next_keep_alive_and_nothing_stale_stays(
+        full, ui_contexts, ui_times):
     cold, _, _ = costs(full)
-    page = ui_contexts(full).pages[0]
+    page = ui_times.context(full).pages[0]
     # COVERED goes cold in 35 minutes; keep-warm's window opens 15 minutes before that.
     first = launch("r-covered", COVERED, "planner", waits=1, covered=True, next_in=1200)
     stub = LauncherStub(page, [first, launch("r-slot", SLOT, "builder-1")],
@@ -436,7 +395,7 @@ def test_a_covered_row_ends_in_its_next_keep_alive_and_nothing_stale_stays(full,
     expect(covered).to_have_attribute("rest", re.compile(r"^last request "))
     # a time past midnight carries its day word
     expect(covered).to_have_attribute("tail", re.compile(
-        rf"^next keep-alive (?:tomorrow )?{re.escape(clock_of(page, first['next_keep_alive_at']))}$"))
+        rf"^next keep-alive (?:tomorrow )?{re.escape(clock_of(ui_times, first['next_keep_alive_at']))}$"))
     # not covered: launcher sends null, and the row keeps its cost
     expect(slot).to_have_attribute("tail", f"about {cold} to re-read if cold")
 
@@ -465,22 +424,13 @@ def test_a_covered_row_ends_in_its_next_keep_alive_and_nothing_stale_stays(full,
     expect(covered).to_have_attribute("tail", f"about {cold} to re-read if cold")
     expect(panel.get_by_text(re.compile("keep-alive", re.I))).to_have_count(0)
     expect(panel.locator('moxi-ui-row[tail^="next keep-alive"]')).to_have_count(0)
+    ui_times.check(panel)
 
 
-def test_a_refused_press_says_why_on_its_row(full, ui_contexts):
-    page = ui_contexts(full).pages[0]
-    stub = LauncherStub(page, [launch("r-loud", LOUD, "director", waits=2, coverable=True)], [state("r-loud", LOUD, on=False)])
-    stub.answer = {"refused": {"code": "unsupported", "problem": "turns can't nudge this session"}}
-    panel, _ = open_page(page)
-    loud = row(panel, LOUD)
-    loud.locator('[data-action="keep-warm"]').click()
-    expect(loud).to_have_attribute("note", "Not kept warm: turns can't nudge this session")
-
-
-def test_a_later_failed_read_of_launchers_leaves_no_piece_of_it(full, ui_contexts):
-    page = ui_contexts(full).pages[0]
+def test_a_later_failed_read_of_launchers_leaves_no_piece_of_it(full, ui_contexts, ui_times):
+    page = ui_times.context(full).pages[0]
     stub = LauncherStub(page, [launch("r-slot", SLOT, "builder-1"),
-                               launch("r-loud", LOUD, "director", waits=2, coverable=True)],
+                               launch("r-loud", LOUD, "director", waits=2)],
                         [state("r-slot", SLOT, on=False), state("r-loud", LOUD, on=False)])
     panel, _ = open_page(page)
     slot, loud = row(panel, SLOT), row(panel, LOUD)
@@ -501,11 +451,12 @@ def test_a_later_failed_read_of_launchers_leaves_no_piece_of_it(full, ui_context
         no_attribute(loud, name)
     expect(panel.locator('[data-action="keep-warm"]')).to_have_count(0)
     expect(panel.get_by_text(re.compile("launcher", re.I))).to_have_count(0)
+    ui_times.check(panel)
 
 
-def test_a_later_failed_read_of_usages_leaves_no_cost(full, ui_contexts):
+def test_a_later_failed_read_of_usages_leaves_no_cost(full, ui_contexts, ui_times):
     cold, _, _ = costs(full)
-    page = ui_contexts(full).pages[0]
+    page = ui_times.context(full).pages[0]
     failing = {"on": False}
 
     def session(route: Any) -> None:
@@ -526,13 +477,15 @@ def test_a_later_failed_read_of_usages_leaves_no_cost(full, ui_contexts):
     expect(panel.locator("moxi-ui-row[tail]")).to_have_count(0)
     expect(line(det, "If cold")).to_have_count(0)
     expect(panel.get_by_text(re.compile(r"\$|re-read|usage", re.I))).to_have_count(0)
+    ui_times.check(panel)
 
 
 # --- small installs ---------------------------------------------------------------------------
 
-def test_without_launcher_nothing_of_a_launch_shows_and_the_cost_still_does(no_launcher, ui_contexts):
+def test_without_launcher_nothing_of_a_launch_shows_and_the_cost_still_does(
+        no_launcher, ui_contexts, ui_times):
     cold, _, _ = costs(no_launcher)
-    page = ui_contexts(no_launcher).pages[0]
+    page = ui_times.context(no_launcher).pages[0]
     panel, requests = open_page(page)
     slot = row(panel, SLOT)
     expect(slot).to_have_attribute("name", re.compile(r"^atlas-api · started "))
@@ -546,10 +499,11 @@ def test_without_launcher_nothing_of_a_launch_shows_and_the_cost_still_does(no_l
     for attribute in ("lead", "fact-heavy", "note"):
         expect(panel.locator(f"moxi-ui-row[{attribute}]")).to_have_count(0)
     assert not [url for url in requests if "/m/launcher/" in url], requests
+    ui_times.check(panel)
 
 
-def test_without_usage_nothing_says_what_going_cold_costs(no_usage, ui_contexts):
-    page = ui_contexts(no_usage).pages[0]
+def test_without_usage_nothing_says_what_going_cold_costs(no_usage, ui_contexts, ui_times):
+    page = ui_times.context(no_usage).pages[0]
     panel, requests = open_page(page)
     slot = row(panel, SLOT)
     expect(slot).to_have_attribute("name", "builder-1")
@@ -560,14 +514,19 @@ def test_without_usage_nothing_says_what_going_cold_costs(no_usage, ui_contexts)
     expect(line(det, "If cold")).to_have_count(0)
     expect(panel.get_by_text(re.compile(r"\$|re-read|\bUsage\b"))).to_have_count(0)
     assert not [url for url in requests if "/m/usage/" in url], requests
+    ui_times.check(panel)
 
 
-def test_the_contract_admits_launcher_and_usage_only_where_installed(no_launcher, no_usage, ui_contexts,
-                                                                     ui_component_check):
+def test_the_contract_admits_launcher_and_usage_only_where_installed(
+        no_launcher, no_usage, ui_contexts, ui_times, ui_component_check):
     for shell, allow, reads in ((no_launcher, ("usage",), "/m/usage/api/session"),
                                 (no_usage, ("launcher",), "/m/launcher/api/running")):
-        page = ui_contexts(shell).pages[0]
+        page = ui_times.context(shell).pages[0]
         page.goto("/m/ui/")
-        check = ui_component_check(page, "cache", "page", allow=allow)
+        # Home seats its row components after the modules subscription answers. Let
+        # comms' initial mail read finish before attributing requests to cache's page.
+        expect(page.locator("moxi-comms-mail")).to_have_count(1)
+        check = ui_component_check(page, "cache", "page", allow=allow, keep=True)
         assert check.element == "moxi-cache-page"
         assert any(reads in url for url in check.requests), check.requests
+        ui_times.check(check.locator)

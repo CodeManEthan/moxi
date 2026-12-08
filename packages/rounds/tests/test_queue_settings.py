@@ -1,13 +1,12 @@
-"""A queue project's settings: `land`, the check's `scoped` command, and the project's
-`director`, read from its own table else `[defaults]`, with a director's name held to a
-name's shape by `moxi config rounds check`."""
+"""A queue project's settings: `land`, the check's `scoped` command,
+`batches_at_once`, and the project's `director`."""
 
 from __future__ import annotations
 
 import pytest
 from moxi import config
 
-from moxi_rounds import settings
+from moxi_rounds import ci, settings
 
 SCOPED = ('check = { command = "make check", scoped = "make check BASE={base}", '
           'timeout_s = 60 }')
@@ -41,6 +40,50 @@ def test_land_is_not_a_defaults_key():
     assert "defaults.land" in str(error)
 
 
+def test_batches_at_once_defaults_to_one_and_a_project_overrides_it(write_config):
+    write_config('[defaults]\nbatches_at_once = 2\n' +
+                 project('batches_at_once = 3') + project("", "proj-b"))
+    read = settings.load()
+    assert settings.build_setting(read, "proj-a", "batches_at_once") == 3
+    assert settings.build_setting(read, "proj-b", "batches_at_once") == 2
+
+
+@pytest.mark.parametrize("text, key, words", [
+    ('[defaults]\nbatches_at_once = true\n', "defaults.batches_at_once", "not an int"),
+    ('[defaults]\nbatches_at_once = 0\n', "defaults.batches_at_once",
+     "whole number of at least 1"),
+    (project('batches_at_once = false'), "projects.proj-a.batches_at_once", "not an int"),
+    (project('batches_at_once = -1'), "projects.proj-a.batches_at_once",
+     "whole number of at least 1"),
+])
+def test_batches_at_once_is_a_whole_number_of_at_least_one(text, key, words):
+    error = refusal(text)
+    assert error.key == key
+    assert words in error.problem
+
+
+def test_ci_server_error_minutes_is_15_unless_a_project_or_the_defaults_say_otherwise(
+        write_config):
+    write_config('[defaults]\nci_server_error_minutes = 5\n\n'
+                 + project('ci_server_error_minutes = 0') + project("", "proj-b"))
+    read = settings.load()
+    assert settings.build_setting(read, "proj-a", "ci_server_error_minutes") == 0
+    assert settings.build_setting(read, "proj-b", "ci_server_error_minutes") == 5
+    write_config("")
+    assert settings.build_setting(settings.load(), "proj-a",
+                                  "ci_server_error_minutes") == 15
+
+
+@pytest.mark.parametrize("text, key", [
+    ('[defaults]\nci_server_error_minutes = -1\n', "defaults.ci_server_error_minutes"),
+    (project('ci_server_error_minutes = -5'), "projects.proj-a.ci_server_error_minutes"),
+])
+def test_ci_server_error_minutes_is_a_whole_number_of_at_least_0(text, key):
+    error = refusal(text)
+    assert error.key == key
+    assert "whole number of at least 0" in error.problem
+
+
 def test_a_queue_project_whose_check_names_no_scoped_command_is_refused():
     error = refusal(project('land = "queue"\ncheck = { command = "make check" }'))
     assert error.key == "projects.proj-a.land"
@@ -63,11 +106,145 @@ def test_a_scoped_command_that_is_no_command_line_is_refused(scoped, words):
     assert error.key == "projects.proj-a.check.scoped" and words in error.problem
 
 
+def ci_with_reach(reach: str) -> str:
+    return ('check = { command = "make" }\n'
+            'ci = { workflows = ["ci.yml"], local = "none", '
+            f"reach = {reach} }}")
+
+
+@pytest.mark.parametrize("reach, key, words", [
+    ('"echo"', "projects.proj-a.ci.reach", "not a table"),
+    ("{ timeout_s = 30 }", "projects.proj-a.ci.reach.command", "is missing"),
+    ("{ command = 3 }", "projects.proj-a.ci.reach.command", "is not a string"),
+    ('{ command = "" }', "projects.proj-a.ci.reach.command", "no words"),
+    ('{ command = "   " }', "projects.proj-a.ci.reach.command", "no words"),
+    ("{ command = \"echo 'x\" }", "projects.proj-a.ci.reach.command", "does not split"),
+    ('{ command = "echo", timeout_s = true }', "projects.proj-a.ci.reach.timeout_s",
+     "above 0"),
+    ('{ command = "echo", timeout_s = 0 }', "projects.proj-a.ci.reach.timeout_s",
+     "above 0"),
+    ('{ command = "echo", timeout_s = -1 }', "projects.proj-a.ci.reach.timeout_s",
+     "above 0"),
+    ('{ command = "echo", timeout_s = "30" }', "projects.proj-a.ci.reach.timeout_s",
+     "above 0"),
+    ('{ command = "echo", extra = 1 }', "projects.proj-a.ci.reach.extra",
+     "is not a key of reach"),
+])
+def test_a_reach_that_is_not_a_command_is_refused(reach, key, words):
+    error = refusal(project(ci_with_reach(reach)))
+    assert error.key == key and words in error.problem
+
+
+@pytest.mark.parametrize("command", ["pick --base {base} --x={ignore}",
+                                     "pick '--base {base}' {ignore}x"])
+def test_a_reach_that_holds_the_ignore_word_inside_a_word_is_refused(command):
+    error = refusal(project(ci_with_reach(f'{{ command = "{command}" }}')))
+    assert error.key == "projects.proj-a.ci.reach.command"
+    assert error.problem == "holds {ignore} inside a word"
+
+
+def test_reach_takes_the_ignore_word_as_a_word_of_its_own(write_config):
+    write_config(project(ci_with_reach('{ command = "pick --base {base} {ignore}" }')))
+    found = ci.declared(settings.load(), "proj-a")
+    assert found is not None and found.reach == ("pick", "--base", "{base}", "{ignore}")
+
+
+def test_a_reach_s_unknown_key_is_refused_in_reach_s_own_words():
+    error = refusal(project(ci_with_reach('{ command = "echo", extra = 1 }')))
+    assert error.problem == "is not a key of reach"
+    assert error.fix == "remove it; reach takes `command` and `timeout_s`"
+
+
+def test_reach_left_out_declares_none(write_config):
+    write_config(project('check = { command = "make" }\n'
+                         'ci = { workflows = ["ci.yml"], local = "none" }'))
+    found = ci.declared(settings.load(), "proj-a")
+    assert found is not None and found.reach is None and found.reach_timeout_s is None
+
+
+def test_reach_defaults_its_timeout_and_keeps_the_base_placeholder(write_config):
+    write_config(project(ci_with_reach('{ command = "pick {base}" }')))
+    found = ci.declared(settings.load(), "proj-a")
+    assert found is not None
+    assert found.reach == ("pick", "{base}")
+    assert found.reach_timeout_s == 300
+
+
+def test_reach_takes_a_fractional_timeout(write_config):
+    write_config(project(ci_with_reach('{ command = "pick {base}", timeout_s = 1.5 }')))
+    found = ci.declared(settings.load(), "proj-a")
+    assert found is not None and found.reach_timeout_s == 1.5
+
+
 def test_ci_local_takes_no_scoped_command():
     error = refusal(project(
         'check = { command = "make" }\nci = { workflows = ["ci.yml"], '
         'local = { command = "make local", scoped = "make" } }'))
     assert error.key == "projects.proj-a.ci.local.scoped"
+
+
+def ci_with_retest(retest: str) -> str:
+    return ('check = { command = "make" }\n'
+            'ci = { workflows = ["ci.yml"], local = "none", '
+            f'retest = {retest} }}')
+
+
+@pytest.mark.parametrize("retest, key, words", [
+    ('"pytest"', "projects.proj-a.ci.retest", "not a table"),
+    ("{ timeout_s = 30 }", "projects.proj-a.ci.retest.command", "is missing"),
+    ("{ command = 3, timeout_s = 30 }", "projects.proj-a.ci.retest.command",
+     "is not a string"),
+    ('{ command = "", timeout_s = 30 }', "projects.proj-a.ci.retest.command",
+     "no words"),
+    ("{ command = \"pytest 'x\", timeout_s = 30 }",
+     "projects.proj-a.ci.retest.command", "does not split"),
+    ('{ command = "pytest --xml {report}", timeout_s = 30 }',
+     "projects.proj-a.ci.retest.command", "no standalone {tests}"),
+    ('{ command = "pytest prefix-{tests} --xml {report}", timeout_s = 30 }',
+     "projects.proj-a.ci.retest.command", "inside a longer word"),
+    ('{ command = "pytest {tests}", timeout_s = 30 }',
+     "projects.proj-a.ci.retest.command", "no {report}"),
+    ('{ command = "pytest {tests} --xml {report}" }',
+     "projects.proj-a.ci.retest.timeout_s", "is missing"),
+    ('{ command = "pytest {tests} --xml {report}", timeout_s = true }',
+     "projects.proj-a.ci.retest.timeout_s", "above 0"),
+    ('{ command = "pytest {tests} --xml {report}", timeout_s = 0 }',
+     "projects.proj-a.ci.retest.timeout_s", "above 0"),
+    ('{ command = "pytest {tests} --xml {report}", timeout_s = 30, memory_mib = 1 }',
+     "projects.proj-a.ci.retest.memory_mib", "whole number"),
+    ('{ command = "pytest {tests} --xml {report}", timeout_s = 30, jobs = "scoped" }',
+     "projects.proj-a.ci.retest.jobs", "not a list"),
+    ('{ command = "pytest {tests} --xml {report}", timeout_s = 30, jobs = [""] }',
+     "projects.proj-a.ci.retest.jobs", "non-empty"),
+    ('{ command = "pytest {tests} --xml {report}", timeout_s = 30, extra = 1 }',
+     "projects.proj-a.ci.retest.extra", "is not a key"),
+])
+def test_a_retest_refusal_names_its_key_and_fix(retest, key, words):
+    error = refusal(project(ci_with_retest(retest)))
+    assert error.key == key and words in error.problem
+
+
+def test_retest_left_out_declares_none(write_config):
+    write_config(project('check = { command = "make" }\n'
+                         'ci = { workflows = ["ci.yml"], local = "none" }'))
+    found = ci.declared(settings.load(), "proj-a")
+    assert found is not None and found.retest is None
+
+
+def test_retest_keeps_every_key_and_fills_its_memory_placeholder(write_config):
+    table = ('{ command = "runner --memory {memory_mib} {tests} --xml={report} '
+             '--job={job} --dir={dir} --root={root}", timeout_s = 12.5, '
+             'memory_mib = 512, jobs = ["scoped", "browser *"] }')
+    write_config(project(ci_with_retest(table)))
+
+    found = ci.declared(settings.load(), "proj-a")
+
+    assert found is not None and found.retest is not None
+    assert found.retest.command == (
+        "runner", "--memory", "512", "{tests}", "--xml={report}", "--job={job}",
+        "--dir={dir}", "--root={root}")
+    assert (found.retest.timeout_s, found.retest.memory_mib, found.retest.jobs) == (
+        12.5, 512, ("scoped", "browser *"))
 
 
 def test_the_module_names_no_director(write_config):

@@ -1,6 +1,6 @@
 [project]
 name = "moxi-turns"
-version = "0.2.9"
+version = "0.2.11"
 description = "Drive a coding-agent session's turns: start, hold, steer and read a turn on any harness."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -11,16 +11,18 @@ classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.12",
     "Topic :: Software Development",
 ]
-dependencies = ["moxi>=0.1.11,<0.2", "psutil>=5.9"]
+dependencies = ["moxi>=0.1.13,<0.2", "psutil>=5.9"]
 
 [project.optional-dependencies]
 codex = ["websockets>=17.0.1"]
-ui = ["moxi-ui>=0.2.6,<0.3"]
+ui = ["moxi-ui>=0.2.9,<0.3"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"
@@ -29,10 +31,13 @@ Issues = "https://github.com/CodeManEthan/moxi/issues"
 
 # Only the core declares the `moxi` script.
 [project.scripts]
-# Internal entry points, spawned by the Claude runner or a Codex host, never typed.
+# Internal entry points, spawned by the Claude runner, a Codex host or a launcher, never
+# typed.
 moxi-turns-endpoint = "moxi_turns.claude_endpoint:main"
+moxi-turns-opencode-host = "moxi_turns.opencode_host:main"
 moxi-turns-ping = "moxi_turns.codex_hooks:main"
 moxi-turns-codex-host = "moxi_turns.codex_host:main"
+moxi-turns-claude-host = "moxi_turns.claude_host:main"
 
 # The module's one announcement, read by moxi.modules.
 [project.entry-points."moxi.modules"]

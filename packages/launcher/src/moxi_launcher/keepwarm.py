@@ -11,16 +11,15 @@ work it handed out, and the named holds that say a director has work out.
     would_nudge(conn, row, sid, clock, ...)     # whether the next ask would nudge
     reading(conn, row, sid, clock, ...)         # the same, its first step not passed
     window_opens(expires_at)                    # when the window opens on a cache's expiry
-    cover_on(conn, row, sid, ...) / cover_off(conn, row, sid, why)   # the press's record
-    cover(conn, row, sid) / on(conn, row, sid)  # the record read; keep-warm on for a sid
+    on(conn, row, sid)                         # keep-warm on for a session
     launch_on(row)                              # keep-warm on by the launch itself
 
-**Keep-warm acts only on a launch that is on (`on`): launched with `keep_warm` on, or
-under cover for the session id.** `keep_warm` is off unless a flag, a preset,
-`[defaults]` or the launch page sets it on. cache's timer asks about every session the
-launcher started (the stamp `MOXI_LAUNCHER_REQUEST`), from 900 s before its cache expires
-until 360 s before, every 120 s (`cachetimers`), and an ask about a launch that is not on
-ends at its first read. The timer decides only when to ask; each ask reads for itself, in this
+**Keep-warm acts only on a launch that is on (`on`): launched with `keep_warm` on.**
+`keep_warm` is off unless a flag, a preset,
+`[defaults]` or the launch page sets it on. cache's timer asks about every session it
+times, from 900 s before its cache expires until 360 s before, every 120 s
+(`cachetimers`); an ask about a session no launch holds, or whose launch is not on, ends
+quietly at its first read of the launch log. The timer decides only when to ask; each ask reads for itself, in this
 order, and stops at the first that answers:
 
 1. The launch: launched, on (`on`), no open run (a stale one, whose job is gone, is ended
@@ -31,10 +30,10 @@ order, and stops at the first that answers:
 4. The signals. The subagent case: the session's own subagents at work
    (`waits.live_subagents`: `subagent` or `teammate` entries not final, pending, running
    or waiting, no fork of the main loop; a `shell` never counts). The director case: an
-   open hold of the launch chain, counted wherever keep-warm is on (`on`, cover
-   included), or an agent the session directs at work (`waits.directed`, the join, made
-   on every ask that does not nudge for a subagent under its cap (`joins`), cover or
-   not, within `ASK_JOIN_BUDGET_S`). Home's row and the press join by the same rule.
+   open hold of the launch chain, counted wherever keep-warm is on (`on`), or an agent
+   the session directs at work (`waits.directed`, the join, made on every ask that does
+   not nudge for a subagent under its cap (`joins`), within `ASK_JOIN_BUDGET_S`). Home's
+   row joins by the same rule.
    Neither: nothing (`idle`). **An agent a nudge of the current run of nudges named,
    which turns then stops listing or reports `unknown`, is dropped for the rest of that
    run, even if it comes back.**
@@ -42,8 +41,7 @@ order, and stops at the first that answers:
    run ended with), as `chosen` picks: the subagent case while under
    `keep_warm.subagent_cap`; else the director case while under `keep_warm.director_cap`;
    else, when a case held, `blocked`, word `capped`, naming each spent count
-   (`subagents 3/3, director 10/10`). Under cover only the nudges of the run made after
-   the cover's press count, so a press starts a new count.
+   (`subagents 3/3, director 10/10`).
 6. The nudge: one delivery through turns, only if the session is idle, at the turn number
    step 3 read, refused over a draft. The run is written first (`acting`, this process
    its job), so a second ask, or any other act, loses at the insert; the facts are read
@@ -65,35 +63,29 @@ when holds are open. With holds alone, the director's first text (`keep_warm.dir
 is a plain nudge and the second, used for every later one, asks for a recheck of the open
 holds, named. Every nudge's first line is `Keep-warm from launcher`.
 
-Each ask ends one way: quietly, writing nothing (none of the above holds, the lists it
-rests on were not read whole with no case found (`unreadable`), another run is open, or
-turns refused for a reason that clears by itself: `stale-turn`, `rate`, `in-flight`,
-`loading`); `nudged`; `blocked` (`capped`, or turns' `draft` or `busy-turn` at the
-delivery); `failed` (turns' `not-allowed`, `unsupported`, `gone`, or another refusal); or
-`unconfirmed`, when turns could not say whether the nudge went in. **A repeated `blocked`
-updates one run** (`store.end_blocked`).
+Each ask ends with one verdict, in one of the four classes `job.ask_class` names: quiet
+(no launch holds the session, keep-warm is off for it, it is not live, the cache outside
+the window, a turn open (`busy`), no case (`idle`), another run open, or turns refused for
+a reason that clears by itself: `stale-turn`, `rate`, `in-flight`, `loading`); an act,
+`nudged`, `failed` (turns' `not-allowed`, `unsupported`, `gone`, or another refusal),
+`unconfirmed` when turns could not say whether the nudge went in, or error (a fault
+after the run was written); a block, `blocked` (`capped`, or turns' `draft` or
+`busy-turn` at the delivery); or a fault, every
+other end with no outcome: the launch log, cache's API or turns that could not be read
+(`unreadable`, `cache-unloadable`, `turns-failed`), turns' facts or the lists it rests on
+not read whole with no case found (`unreadable`), cache's `unknown`, or a refusal from
+finding the session. **A repeated `blocked` updates one run** (`store.end_blocked`).
 
 **By hand.** `moxi launcher keep-warm --session ID` makes the same ask of one session, now.
 With `--dry-run` it takes the ask's reads and stops before its first write: it ends as a
 live ask would, except that one that would nudge ends quietly as `would-nudge`, one that
 would end `blocked` at the cap says so and writes no run, and nothing is written for an
-agent newly dropped or a cover that would end. A dry run with no `--session` asks about
+agent newly dropped. A dry run with no `--session` asks about
 every live launch keep-warm is on for. A stale open run is not ended.
-
-**Cover.** A press records that keep-warm is on for one running session: cover is the
-newest `keep-warm-cover` event of the launch, when it says `on` and names the session id
-asked about. A `/clear`'s new id, a relaunch and a resume (each a new launch) start
-without it, and an id the session comes back to reads its cover again. **Only the ask
-ends a cover, and only on lists read whole**: an ask under cover that finds no live
-subagent, no open hold and no directed agent at work writes the `off` event when the
-session's own agents list and the directed join were both read whole (`Signal.sure`),
-and then ends `idle`. When either was not read whole it writes nothing, keeps the cover,
-and with no case ends `unreadable`. An open hold keeps a cover, as work out does.
 
 **Holds.** `keep-warm hold NAME`, run from the director's own session, opens a hold on
 its launch; `release NAME` releases it; `holds` lists them. Each is refused where
-keep-warm is not on for the caller's session (`on`: the launch keeps warm by itself, or
-the session is under cover), and a hold is a signal only there. **A
+keep-warm is not on for the caller's session (`on`), and a hold is a signal only there. **A
 launch's holds are the open holds of its whole chain**: the launch and each launch it
 replaced (`relaunch_of`, `resume_of`), so work handed out before a relaunch or a resume
 still keeps the new launch warm and is released from it. Opening a name open anywhere in
@@ -101,11 +93,10 @@ the chain changes nothing; releasing one that is not open says so. A hold has no
 it leaves only by release.
 
 **What Home's Sessions row reads of keep-warm writes nothing.** `signal_of` is the signal
-of step 4 on values the caller read, which the ask's own reading wraps with its writes:
-the `dropped` event, and a cover's `off`. `would_nudge` reads the ask's steps in its order
-without writing, and is true only when each ends in a nudge and an ask is still to come
-before the window shuts; with `pressed` it reads them as if cover had just been set, which
-is whether a press would cover the session. `reading` names the first step not passed.
+of step 4 on values the caller read, which the ask's own reading wraps with its `dropped`
+event. `would_nudge` reads the ask's steps in its order without writing, and is true only
+when each ends in a nudge and an ask is still to come before the window shuts. `reading`
+names the first step not passed.
 """
 
 from __future__ import annotations
@@ -120,6 +111,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from moxi import exit as codes
+from moxi import times
 
 from . import cachetimers, catalog, first, relaunch, slots, store, target, waits
 from .recycle import LOOK, Verdict, cache_read
@@ -128,8 +120,6 @@ log = logging.getLogger("moxi.launcher.keepwarm")
 
 #: The run's kind and mode.
 KIND, MODE = "keep-warm", "ask"
-#: The `events` kind of the cover record.
-COVER = "keep-warm-cover"
 #: The launch's catalog row that turns keep-warm on, `off` unless set.
 ROW = "keep_warm"
 #: The window before the cache's expiry in which an ask may nudge, in seconds: from
@@ -176,15 +166,17 @@ def ask(session_id: str, *, conn: sqlite3.Connection | None = None, turns: Any |
     comms' API (None for comms not installed); it is loaded only when the ask makes the
     directed join. With `dry_run` the ask writes nothing and ends, where it would nudge,
     as `would-nudge`."""
+    from . import recycle
+
     env = dict(os.environ if caller_env is None else caller_env)
-    try:
-        opened = conn if conn is not None else store.connect(create=False)
-    except Exception as exc:  # noqa: BLE001  (no launch log: nothing was launched)
-        return Verdict(None, "not-launched", f"the launch log could not be opened: "
-                                             f"{_words(exc)}")
+    opened = recycle.open_log(conn)
+    if isinstance(opened, Verdict):
+        return opened
     try:
         return _ask(opened, session_id, turns, slots_api, cache, comms, settings, env,
                     dry_run=dry_run)
+    except recycle.CacheUnloadable as unloadable_exc:
+        return Verdict(None, "cache-unloadable", str(unloadable_exc))
     finally:
         if conn is None:
             opened.close()
@@ -195,9 +187,12 @@ def _ask(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: Any, 
          dry_run: bool) -> Verdict:
     from . import exits, job, recycle
 
-    row = target.resolve(conn, session_id, turns=turns)
-    if row is None:
-        return Verdict(None, "not-launched", f"no launch holds session {session_id}")
+    row = recycle.resolved(conn, session_id, turns)
+    if isinstance(row, Verdict):
+        return row
+    if catalog.plain(row.harness):
+        plain = catalog.PlainHarness(row.harness, "keep warm")
+        return Verdict(None, plain.code, plain.problem)
     if not on(conn, row, session_id):
         return Verdict(None, "off", f"launch {row.request_id} does not keep warm")
     api = slots.api() if slots_api is LOOK else slots_api
@@ -214,7 +209,7 @@ def _ask(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: Any, 
             return Verdict(None, "not-live", f"session {session_id} is not live")
         session = found.session
         sid = found.session_id or session_id
-        shut = window(cache_read(cache, row, sid, env))
+        shut = window(cache_read(cache, row, sid, env, strict=True))
         if shut is not None:
             return shut
         try:
@@ -225,10 +220,6 @@ def _ask(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: Any, 
         if getattr(facts, "turn_open", False):
             return Verdict(None, "busy", "a turn is open")
         sid = getattr(facts, "session_id", None) or sid
-        held = cover(conn, row, sid)
-        if held is None and not launch_on(row):
-            return Verdict(None, "off", f"launch {row.request_id} does not keep session "
-                                        f"{sid} warm")
         number = getattr(facts, "turn_number", None)
         current_settings = settings if settings is not None else _settings()
         caps = {case: int(current_settings[CAPS[case]]) for case in CASES}
@@ -238,21 +229,15 @@ def _ask(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: Any, 
                                  _joiner(turns, comms, sid), subagent_room=room,
                                  write=not dry_run)
         nobody = not (signal.agents or signal.holds)
-        if joined is not None and nobody and not joined.names:
-            if signal.sure:
-                if held is not None and not dry_run:
-                    cover_off(conn, row, sid, "idle")
-                held = None
-            elif signal.case is None:
-                kept = "; the cover is kept" if held is not None else ""
-                return Verdict(None, "unreadable", f"{signal.detail}{kept}")
+        if joined is not None and nobody and not joined.names and not signal.sure:
+            return Verdict(None, "unreadable", signal.detail)
         if signal.case is None:
             return Verdict(None, "idle", signal.detail)
-        counts = run_counts(_since(nudges, held))
+        counts = run_counts(nudges)
         pick = chosen(signal, counts, caps)
         if dry_run:
             if pick is None:
-                return _capped(signal, counts, caps, held)
+                return _capped(signal, counts, caps)
             return Verdict(None, "would-nudge", f"a run would nudge for the {pick.case} "
                                                 f"case now: nudge {counts[pick.case] + 1} of "
                                                 f"{caps[pick.case]}")
@@ -265,20 +250,12 @@ def _ask(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: Any, 
         except store.RunOpen as open_run_exc:
             return Verdict(None, "run-open", str(open_run_exc))
         if pick is None:
-            return recycle.end(conn, run, _capped(signal, counts, caps, held))
+            return recycle.end(conn, run, _capped(signal, counts, caps))
         text = nudge_text(pick, counts[pick.case], current_settings)
         return _nudge(conn, run, session, number, pick, text,
-                      final_read=lambda: cache_read(cache, row, sid, env))
+                      final_read=lambda: cache_read(cache, row, sid, env, strict=True))
     finally:
         found.close()
-
-
-def _since(nudges: Sequence[store.Run], held: Cover | None) -> list[store.Run]:
-    """The nudges of the run that count toward the caps: under cover, those after the
-    press; otherwise all of them."""
-    if held is None:
-        return list(nudges)
-    return [r for r in nudges if r.created_at > held.at]
 
 
 def run_counts(nudges: Iterable[store.Run]) -> dict[str, int]:
@@ -307,10 +284,9 @@ def spent(signal: Signal, counts: Mapping[str, int], caps: Mapping[str, int]) ->
     return ", ".join(f"{case} {counts[case]}/{caps[case]}" for case in held)
 
 
-def _capped(signal: Signal, counts: Mapping[str, int], caps: Mapping[str, int],
-            held: Cover | None) -> Verdict:
-    since = "the press" if held is not None else "the last turn no nudge opened"
-    return Verdict("blocked", "capped", f"the run's nudges since {since} are spent: "
+def _capped(signal: Signal, counts: Mapping[str, int], caps: Mapping[str, int]) -> Verdict:
+    return Verdict("blocked", "capped", "the run's nudges since the last turn no nudge "
+                                        "opened are spent: "
                                         f"{spent(signal, counts, caps)}")
 
 
@@ -336,7 +312,7 @@ def keep_warm(session: str | None = None, *, dry_run: bool = False,
         else:
             rows = [] if opened is None else [
                 r for r in live.live(opened)
-                if r.newest_session_id and on(opened, r, r.newest_session_id)]
+                if r.newest_session_id and launch_on(r)]
             asked = [recycle.Asked(r.request_id, r.newest_session_id, ask(
                 r.newest_session_id, conn=opened, slots_api=api, **options)) for r in rows]
     return recycle.swept(asked, dry_run=dry_run, none="no live launch keeps warm")
@@ -403,7 +379,7 @@ def _signal(conn: sqlite3.Connection, row: store.LaunchRow, sid: str, session: A
         listed, failed = None, _words(exc)
     else:
         failed = None
-    held = _holds(conn, row, sid)
+    held = _holds(conn, row)
     signal, newly = signal_of(listed, named, dropped, held)
     if newly and write:
         store.add_run_event(conn, nudges[0].run_id, "dropped", {"agents": list(newly)})
@@ -418,12 +394,9 @@ def _signal(conn: sqlite3.Connection, row: store.LaunchRow, sid: str, session: A
     return signal, joined
 
 
-def _holds(conn: sqlite3.Connection, row: store.LaunchRow, sid: str | None, *,
-           pressed: bool = False) -> list[str]:
-    """The open holds of the launch's chain wherever keep-warm is on for the session id
-    `sid` (`on`: the launch keeps warm by itself, or `sid` is under cover), or `pressed`
-    reads it as if cover had just been set; none otherwise."""
-    if not (pressed or launch_on(row) or (sid and cover(conn, row, sid) is not None)):
+def _holds(conn: sqlite3.Connection, row: store.LaunchRow) -> list[str]:
+    """The open holds of the launch's chain when the launch keeps warm."""
+    if not launch_on(row):
         return []
     return store.open_holds(conn, row.request_id)
 
@@ -432,20 +405,19 @@ def subagent_room(conn: sqlite3.Connection, row: store.LaunchRow, sid: str,
                   nudges: Sequence[store.Run], settings: Mapping[str, Any]) -> bool:
     """Whether the subagent case of the session id `sid` is under its cap
     (`keep_warm.subagent_cap` in `settings`), counting its nudges in the run of nudges
-    `nudges` as the ask counts them before its join: under cover, only those since the
-    press. A cap that can't be read is no room, so the join is made."""
+    `nudges` as the ask counts them before its join. A cap that can't be read is no room,
+    so the join is made."""
     try:
         cap = int(settings[CAPS[SUBAGENTS]])
     except (KeyError, TypeError, ValueError):
         return False
-    return run_counts(_since(nudges, cover(conn, row, sid)))[SUBAGENTS] < cap
+    return run_counts(nudges)[SUBAGENTS] < cap
 
 
 def joins(signal: Signal, *, has_room: bool) -> bool:
     """Whether a reading of keep-warm makes the directed join: unless a subagent is live
     and its case is under its cap (`has_room`, from `subagent_room`), so the ask nudges for
-    it. The ask, Home's row and the press each join by this one rule, so they read the
-    same cases."""
+    it. The ask and Home's row join by this one rule, so they read the same cases."""
     return not (signal.agents and has_room)
 
 
@@ -518,14 +490,14 @@ def signal_of(listed: Any | None, named: Iterable[str], dropped: Iterable[str],
 
 def signal_now(conn: sqlite3.Connection, row: store.LaunchRow, listed: Any | None,
                nudges: Sequence[store.Run], *, directed: waits.Directed | None = None,
-               sid: str | None = None, pressed: bool = False) -> Signal:
+               sid: str | None = None) -> Signal:
     """The signal an ask would read now, with `listed` its agents value, `nudges` its run
     of nudges and `directed` its directed join (None when not made), from the launch log;
     writes nothing, so an agent the next ask will drop is already not counted. The holds
-    are the chain's wherever keep-warm is on for the session id `sid` (`on`), or with
-    `pressed`, as the ask's; with no `sid`, only for a launch on by itself."""
+    are the chain's when the launch keeps warm. `sid` is accepted for callers that read
+    a specific session, but does not change the launch-level setting."""
     named, dropped = _run_record(conn, nudges)
-    holds = _holds(conn, row, sid, pressed=pressed)
+    holds = _holds(conn, row)
     signal, _ = signal_of(listed, named, dropped, holds, directed=directed)
     return signal
 
@@ -676,58 +648,10 @@ def delivered(session: Any, text: str, number: int | None, *, ref: str,
                                           f"{reason or kind}")
 
 
-# -- cover -------------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class Cover:
-    """Keep-warm cover on one launch's session: the `on` event's launch, session id and
-    time, as the store writes times."""
-
-    request_id: str
-    session_id: str
-    at: str
-
-
-def cover(conn: sqlite3.Connection, row: store.LaunchRow, sid: str) -> Cover | None:
-    """The cover of the launch `row` for the session id `sid`: the launch's newest cover
-    event when it says `on` and names `sid`, else None. Reads that launch alone, not the
-    launches it replaced."""
-    event = store.last_event(conn, row.request_id, COVER)
-    if event is None or event.detail.get("state") != "on":
-        return None
-    if event.detail.get("session_id") != sid:
-        return None
-    return Cover(row.request_id, sid, event.at)
-
-
-def cover_on(conn: sqlite3.Connection, row: store.LaunchRow, sid: str, *,
-             turn_number: int | None, waits: Mapping[str, Any], by: str = "page") -> Cover:
-    """Write cover on for the session id `sid` of the launch `row`, with the turn number
-    and what the session waits on (`kind`, `count`) at the press, and return it."""
-    at = store.now()
-    store.add_event(conn, COVER, {"state": "on", "by": by, "session_id": sid,
-                                  "turn_number": turn_number,
-                                  "waits": {"kind": waits.get("kind"),
-                                            "count": waits.get("count")}},
-                    request_id=row.request_id, session_id=sid, at=at)
-    return Cover(row.request_id, sid, at)
-
-
-def cover_off(conn: sqlite3.Connection, row: store.LaunchRow, sid: str, why: str) -> bool:
-    """End the cover of the session id `sid`, saying `why`. False, writing nothing, when
-    that session has no cover."""
-    if cover(conn, row, sid) is None:
-        return False
-    store.add_event(conn, COVER, {"state": "off", "why": why, "session_id": sid},
-                    request_id=row.request_id, session_id=sid)
-    return True
-
-
 def on(conn: sqlite3.Connection, row: store.LaunchRow, sid: str) -> bool:
     """Whether keep-warm is on for the session id `sid` of the launch `row`: the launch
-    keeps warm by itself (`launch_on`), or the session is under cover."""
-    return launch_on(row) or cover(conn, row, sid) is not None
+    keeps warm by itself (`launch_on`)."""
+    return launch_on(row)
 
 
 def launch_on(row: store.LaunchRow) -> bool:
@@ -760,8 +684,8 @@ class Reading:
 def would_nudge(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, clock: Any,
                 facts: Any, listed: Any | None, settings: Mapping[str, Any],
                 records: Sequence[Mapping[str, Any]], *, gone: Callable[[str], bool],
-                now: float, tick_s: float | None, directed: waits.Directed | None = None,
-                pressed: bool = False) -> bool:
+                now: float, tick_s: float | None,
+                directed: waits.Directed | None = None) -> bool:
     """Whether every step of the ask that can be read without writing ends in a nudge, read
     now in the ask's order, with an ask still to come before the cache goes cold. Reads
     the launch log through `conn` and writes nothing. A step that could not be read is
@@ -772,12 +696,10 @@ def would_nudge(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str,
     facts and agents values (`listed` None when they could not be read), `settings` the
     launcher's, `records` cache's clock records (`clock_records()`), `gone` whether a run's
     job is gone, `tick_s` the cache watcher's tick (None when it could not be read),
-    `directed` the directed join read for the session (None when it was not made), and
-    `pressed` whether to read it as if cover had just been set. False at the first step
-    not passed:
+    `directed` the directed join read for the session (None when it was not made). False
+    at the first step not passed:
 
-    1. the launch keeps warm by itself (`launch_on`) or the session is under cover, or
-       `pressed`;
+    1. the launch keeps warm by itself (`launch_on`);
     2. no run of any kind is open on it, or the open one is stale by `gone` at `now`;
     3. cache times sessions of the launch's harness, and its watcher is timing this one:
        a record for it rewritten within its own `stale_after`, whose `asks` names the
@@ -788,33 +710,25 @@ def would_nudge(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str,
        timer's interval and a watcher tick);
     5. no turn is open;
     6. a signal (`signal_of`): a live subagent; an open hold of the chain, wherever
-       keep-warm is on (cover, or `pressed`, included); or a directed agent at work in
-       `directed`;
-    7. a case that holds is under its cap, counted per case (`chosen`, `run_counts`).
-       While the cover holds (a live subagent, an open hold, a directed agent at work, or
-       a join not read whole) only the nudges since the cover's press count, and none when
-       `pressed`; otherwise the whole run, as the ask counts it once it ends a cover;
+       keep-warm is on; or a directed agent at work in `directed`;
+    7. a case that holds is under its cap, counted per case (`chosen`, `run_counts`);
     8. no draft in the prompt box (`draft` False; a box that could not be read is one);
-    9. no keep-warm run ended other than `nudged` since the session's last request. A
-       run ended `blocked` at the cap is left out when a press came after it: under
-       cover, one that ended before the press; with `pressed`, every one.
+    9. no keep-warm run ended other than `nudged` since the session's last request.
     """
     return reading(conn, row, session_id, clock, facts, listed, settings, records,
-                   gone=gone, now=now, tick_s=tick_s, directed=directed,
-                   pressed=pressed).step is None
+                   gone=gone, now=now, tick_s=tick_s, directed=directed).step is None
 
 
 def reading(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, clock: Any,
             facts: Any, listed: Any | None, settings: Mapping[str, Any],
             records: Sequence[Mapping[str, Any]], *, gone: Callable[[str], bool],
-            now: float, tick_s: float | None, directed: waits.Directed | None = None,
-            pressed: bool = False) -> Reading:
+            now: float, tick_s: float | None,
+            directed: waits.Directed | None = None) -> Reading:
     """`would_nudge`'s steps, with its arguments: the first step not passed and the case
     step 6 found. Writes nothing."""
     value_on = launch_on(row)
     sid = getattr(facts, "session_id", None) or session_id
-    held = cover(conn, row, sid)
-    if not pressed and not (value_on or held is not None):
+    if not value_on:
         return Reading(1)
     current = store.open_run(conn, row.request_id)
     if current is not None and not store.run_stale(
@@ -828,35 +742,22 @@ def reading(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, clo
         return Reading(4)
     if getattr(facts, "turn_open", None) is not False:
         return Reading(5)
-    covering = held is not None or pressed
     nudges = run_of_nudges(conn, row.request_id, sid, getattr(facts, "turn_number", None))
-    signal = signal_now(conn, row, listed, nudges, directed=directed, sid=sid,
-                        pressed=pressed)
+    signal = signal_now(conn, row, listed, nudges, directed=directed, sid=sid)
     if signal.case is None:
         return Reading(6)
     try:
         caps = {case: int(settings[CAPS[case]]) for case in CASES}
     except (KeyError, TypeError, ValueError):
         return Reading(7, signal.case)
-    if covering and _kept(signal, directed):
-        nudges = [] if pressed else _since(nudges, held)
     pick = chosen(signal, run_counts(nudges), caps)
     if pick is None:
         return Reading(7, signal.case)
     if getattr(facts, "draft", None) is not False:
         return Reading(8, pick.case)
-    if _ended_since(conn, row.request_id, now - age, press=held, pressed=pressed):
+    if _ended_since(conn, row.request_id, now - age):
         return Reading(9, pick.case)
     return Reading(None, pick.case)
-
-
-def _kept(signal: Signal, joined: waits.Directed | None) -> bool:
-    """Whether the next ask keeps a cover on this signal: a live subagent, an open hold, a
-    directed agent at work, or a join not read whole. With none (or no join made) the ask
-    ends the cover, and counts the whole run of nudges."""
-    if signal.agents or signal.holds:
-        return True
-    return joined is not None and (bool(joined.names) or not signal.sure)
 
 
 def _asks(record: Mapping[str, Any], *, value_on: bool) -> bool:
@@ -896,17 +797,11 @@ def asked_before_shut(ttl: Any, age: Any, tick_s: float | None) -> bool:
     return ttl > SHUT_S and age < ttl - SHUT_S - (ASK_EVERY_S + tick_s)
 
 
-def _ended_since(conn: sqlite3.Connection, request_id: str, since: float, *,
-                 press: Cover | None = None, pressed: bool = False) -> bool:
+def _ended_since(conn: sqlite3.Connection, request_id: str, since: float) -> bool:
     """Whether the launch's newest keep-warm run ended other than `nudged` after `since`
-    (epoch seconds). A run ended `blocked` at the cap is passed over when a press came
-    after it: one that ended before `press`, or any with `pressed`, since a press starts
-    a new count."""
+    (epoch seconds)."""
     for run in store.runs(conn, request_id=request_id):
         if run.kind != KIND:
-            continue
-        if (run.outcome == "blocked" and run.word == "capped"
-                and (pressed or (press is not None and run.updated_at < press.at))):
             continue
         if run.open or run.outcome == "nudged":
             return False
@@ -934,7 +829,8 @@ def hold(name: str, *, pid: int | None = None, turns: Any | None = None,
     with relaunch._store(conn) as c:
         row = _caller(c, pid, turns, slots_api)
         opened = _open(c, row, name)
-    said = "opened" if opened.new else f"is already open (since {opened.hold.opened_at})"
+    said = ("opened" if opened.new
+            else f"is already open (since {times.moment(opened.hold.opened_at)})")
     return relaunch.Result(codes.OK, (f"hold {name} {said}",),
                            data={"request_id": row.request_id, "outcome": "opened"
                                  if opened.new else "open", **opened.hold.as_json()})
@@ -965,7 +861,7 @@ def holds(*, pid: int | None = None, turns: Any | None = None, slots_api: Any | 
     with relaunch._store(conn) as c:
         row = _caller(c, pid, turns, slots_api)
         found = store.holds(c, row.request_id)
-    lines = [f"{h.name}  opened {h.opened_at}"
+    lines = [f"{h.name}  opened {times.moment(h.opened_at)}"
              + ("" if h.request_id == row.request_id else f" by launch {h.request_id}")
              for h in found] or ["no open holds"]
     return relaunch.Result(codes.OK, tuple(lines),
@@ -1022,19 +918,9 @@ def _launch(conn: sqlite3.Connection, request_id: str) -> store.LaunchRow:
 
 
 def _check_on(conn: sqlite3.Connection, row: store.LaunchRow, sid: str | None) -> None:
-    """Refuse a hold verb unless keep-warm is on for the session id `sid` (`on`): the
-    launch keeps warm by itself, or `sid` is under cover. With no `sid` (a caller that
-    names the launch alone), cover of whichever session id the launch's newest cover
-    event names."""
+    """Refuse a hold verb unless the launch keeps warm by itself."""
     if launch_on(row):
         return
-    if sid:
-        if cover(conn, row, sid) is not None:
-            return
-    else:
-        event = store.last_event(conn, row.request_id, COVER)
-        if event is not None and event.detail.get("state") == "on":
-            return
     hint = ("launch it with keep_warm on to use holds" if row.harness in catalog.CACHE_TIMED
             else f"keep-warm keeps only {', '.join(catalog.CACHE_TIMED)} sessions warm")
     raise relaunch.Refused("off", f"launch {row.request_id} does not keep its session "
@@ -1070,10 +956,10 @@ def _words(error: BaseException) -> str:
     return str(error) or type(error).__name__
 
 
-__all__ = ["ASK_EVERY_S", "ASK_JOIN_BUDGET_S", "BLOCKED_REFUSALS", "CAPS", "CASES", "COVER",
+__all__ = ["ASK_EVERY_S", "ASK_JOIN_BUDGET_S", "BLOCKED_REFUSALS", "CAPS", "CASES",
            "DIRECTING_TEXTS", "DIRECTOR", "FAILED_REFUSALS", "FIRST_LINE", "KIND", "MODE",
-           "NAME_CAP", "NUDGE_WAIT_S", "OPEN_S", "QUIET_REFUSALS", "SHUT_S", "SUBAGENTS", "TEXTS", "Cover", "Held", "Reading", "Signal", "ask",
-           "cover", "cover_off", "cover_on", "on", "asked_before_shut", "check_name", "delivered",
+           "NAME_CAP", "NUDGE_WAIT_S", "OPEN_S", "QUIET_REFUSALS", "SHUT_S", "SUBAGENTS", "TEXTS", "Held", "Reading", "Signal", "ask",
+           "on", "asked_before_shut", "check_name", "delivered",
            "hold", "holds", "keep_warm", "no_window", "nudge_text", "open_hold", "reading", "release",
            "release_hold", "run_counts", "run_of_nudges", "signal_now", "signal_of", "spent",
            "timed", "window", "window_opens", "chosen", "launch_on", "would_nudge", "subagent_room",

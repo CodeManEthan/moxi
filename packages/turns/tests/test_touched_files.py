@@ -33,6 +33,19 @@ def test_opencode_write_and_edit_read_their_own_fields():
         == (TouchedFile("p", "write", "n"),)
 
 
+def test_opencode_2s_write_and_edit_read_their_path_field():
+    assert touched_files(_call("opencode", "write", {"path": "p", "content": "c"})) \
+        == (TouchedFile("p", "write", "c"),)
+    edit = {"path": "p", "oldString": "o", "newString": "n"}
+    assert touched_files(_call("opencode", "edit", edit)) == (TouchedFile("p", "write", "n"),)
+    # OpenCode 1's field counts first; a path that isn't a string gives nothing.
+    both = {"filePath": "a", "path": "b", "content": "c"}
+    assert touched_files(_call("opencode", "write", both)) == (TouchedFile("a", "write", "c"),)
+    assert touched_files(_call("opencode", "write", {"path": 3, "content": "c"})) == ()
+    # Claude Code's tools have no `path` field.
+    assert touched_files(_call("claude", "Write", {"path": "p", "content": "c"})) == ()
+
+
 PATCH = """*** Begin Patch
 *** Add File: new.txt
 +one

@@ -20,7 +20,7 @@ def repo(tmp_path, files):
     for name, text in files.items():
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
+        path.write_text(text, encoding="utf-8")
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "start")
     return root
@@ -124,12 +124,12 @@ def test_each_leftover_kind_is_reported(tmp_path, capsys):
         "packages/p/src/p/x.py": '''
 def fresh(timeout):
     pass
-unknown(timeout=1)
+thing.fresh(timeout=1)
 old()
 thing.old
 lookup = "old"
 ''',
-        "packages/q/src/q/note.py": "# `old`\n",
+        "packages/q/src/q/note.py": "import p.x\n# `old`\n",
     })
     renames = table(tmp_path,
                     row("packages/p/src/p/x.py", "-", "name", "old", "fresh"),
@@ -139,6 +139,75 @@ lookup = "old"
     for phrase in ("unresolved call still passes keyword", "unresolved call still uses",
                    "unresolved attribute", "string lookup", "comment still cites"):
         assert phrase in out
+
+
+def test_a_keyword_is_a_leftover_only_on_a_call_by_its_function_name(tmp_path, capsys):
+    path = "packages/p/src/p/x.py"
+    root = repo(tmp_path, {path: '''
+def fn(wait):
+    return wait
+class Base:
+    def __init__(self, wait):
+        self.wait_s = wait
+class Child(Base):
+    def __init__(self):
+        super().__init__(wait=1)
+other.fn(wait=2)
+parser.add(wait=3)
+'''})
+    renames = table(tmp_path, row(path, "fn", "name", "wait", "wait_s"),
+                    row(path, "Base.__init__", "name", "wait", "wait_s"))
+    assert rename.run(root, renames, dry_run=True) == 1
+    out = capsys.readouterr().out
+    assert f"{path}:9: unresolved call still passes keyword 'wait'" in out
+    assert f"{path}:10: unresolved call still passes keyword 'wait'" in out
+    assert f"{path}:11:" not in out
+
+
+def test_a_builtin_call_is_a_leftover_only_where_the_name_can_be_the_row_s(tmp_path,
+                                                                           capsys):
+    path = "packages/p/src/p/x.py"
+    root = repo(tmp_path, {
+        path: "def put(value):\n    return value\nset()\n",
+        "packages/p/src/p/y.py": "items = set()\n",
+        "packages/p/src/p/z.py": "def go(load):\n    set = load()\n    return set(1)\n",
+    })
+    renames = table(tmp_path, row(path, "-", "name", "set", "put"))
+    assert rename.run(root, renames, dry_run=True) == 1
+    out = capsys.readouterr().out
+    assert f"{path}:3: unresolved call still uses 'set'" in out
+    assert "packages/p/src/p/z.py:3: unresolved call still uses 'set'" in out
+    assert "y.py" not in out
+
+
+def test_a_row_whose_scope_is_gone_reports_no_leftover(tmp_path, capsys):
+    path = "packages/p/src/p/x.py"
+    root = repo(tmp_path, {path: "def fresh(folder_dir):\n    return folder_dir\n"
+                                 "name = 'folder'\n"})
+    renames = table(tmp_path, row(path, "stale", "name", "folder", "folder_dir"))
+    assert rename.run(root, renames, dry_run=True) == 0
+    assert "0 leftovers" in capsys.readouterr().out
+
+
+def test_a_row_reports_leftovers_only_where_a_use_could_reach_it(tmp_path, capsys):
+    path, fake = "packages/p/src/p/impl.py", "packages/p/tests/test_fake.py"
+    root = repo(tmp_path, {
+        path: "def fresh():\n    return 1\n",
+        "packages/p/src/p/__init__.py": "",
+        "packages/p/src/p/api/__init__.py": "from p.impl import fresh\n",
+        fake: "def send(message, *, fail=False):\n    return message\nlink.send(1, 2)\n",
+        "packages/q/src/q/dotted.py": "import p.impl\nvalue = p.impl.old\n",
+        "packages/r/src/r/via.py": "import p.api\np.api.old()\n",
+        "packages/s/src/s/far.py": "link.old()\nlink.send(1, 2)\n# `old`\n",
+    })
+    renames = table(tmp_path, row(path, "-", "name", "old", "fresh"),
+                    row(fake, "send", "kwonly", "fail", "fail"))
+    assert rename.run(root, renames, dry_run=True) == 1
+    out = capsys.readouterr().out
+    assert f"{fake}:3: unresolved send call still passes parameter 'fail' by position" in out
+    assert "packages/q/src/q/dotted.py:2: unresolved attribute still uses 'old'" in out
+    assert "packages/r/src/r/via.py:2: unresolved call still uses 'old'" in out
+    assert "packages/s/" not in out
 
 
 def test_kwonly_constructor_rewrites_resolved_calls_and_flags_unresolved_ones(tmp_path,
@@ -152,7 +221,7 @@ class Cls:
 good = Cls(1, 2)
 ''',
         "packages/q/src/q/use.py": "from p.model import Cls\nother = Cls(3, 4)\n",
-        "packages/q/src/q/unknown.py": "def f(Cls):\n    return Cls(5, 6)\n",
+        "packages/q/src/q/unknown.py": "import p.model\ndef f(Cls):\n    return Cls(5, 6)\n",
     })
     renames = table(tmp_path,
                     row("packages/p/src/p/model.py", "Cls.__init__", "kwonly", "dim", "dim"))
@@ -379,24 +448,28 @@ def test_use_rows_on_one_line_apply_together_and_keep_covers_a_later_keyword_lin
     root = repo(tmp_path, {
         "packages/p/src/p/x.py": "def fn(wait=1, timeout=1):\n    return wait\n",
         "packages/q/src/q/use.py": '''
+import p.x
 fn = load()
 fn(wait=1, timeout=2) or other.wait
-proc.join(1,
-          timeout=3)
+other.fn(1,
+         timeout=3)
 ''',
     })
     line = "fn(wait=1, timeout=2) or other.wait"
-    renames = table(tmp_path,
-                    row("packages/p/src/p/x.py", "fn", "name", "wait", "wait_s"),
-                    row("packages/p/src/p/x.py", "fn", "name", "timeout", "timeout_s"),
-                    row("packages/q/src/q/use.py", line, "use", "wait=", "wait_s="),
-                    row("packages/q/src/q/use.py", line, "use", "timeout=", "timeout_s="),
+    uses = (row("packages/p/src/p/x.py", "fn", "name", "wait", "wait_s"),
+            row("packages/p/src/p/x.py", "fn", "name", "timeout", "timeout_s"),
+            row("packages/q/src/q/use.py", line, "use", "wait=", "wait_s="),
+            row("packages/q/src/q/use.py", line, "use", "timeout=", "timeout_s="))
+    renames = table(tmp_path, *uses,
                     row("packages/q/src/q/use.py", "timeout=3)", "keep", "timeout", "timeout"))
     assert rename.run(root, renames) == 0
     text = (root / "packages/q/src/q/use.py").read_text()
     assert "fn(wait_s=1, timeout_s=2) or other.wait" in text and "timeout=3)" in text
     assert rename.run(root, renames, dry_run=True) == 0
     assert "0 to apply, 5 applied, 0 not here" in capsys.readouterr().out
+    assert rename.run(root, table(tmp_path, *uses), dry_run=True) == 1
+    assert ("packages/q/src/q/use.py:6: unresolved call still passes keyword 'timeout'"
+            in capsys.readouterr().out)
 
 
 def test_a_keep_row_on_a_line_a_use_row_changes_stays_applied(tmp_path, capsys):
@@ -728,7 +801,7 @@ def test_edits_land_on_their_token_after_non_ascii_text_and_odd_line_breaks(tmp_
         "    return e\n")})
     renames = table(tmp_path, row(path, "show", "name", "e", "exc"))
     assert rename.run(root, renames) == 0
-    assert (root / path).read_text() == (
+    assert (root / path).read_text(encoding="utf-8") == (
         'SPACES = "  　"\n'
         'PAGE = "a\x0cb"\n'
         "def show(exc):\n"
@@ -804,8 +877,9 @@ def test_rows_whose_file_is_there_keep_their_meaning(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "2 to apply, 1 applied, 2 not here, 0 dead" in out
     assert "dead:" not in out
-    # A module-level name is still looked for in every file, and a keyword-only
-    # parameter's keyword at every unresolved call.
+    # A module-level name is still looked for where the row reaches (here, its own
+    # package), and a keyword-only parameter's keyword at every unresolved call by its
+    # function's name.
     assert f"{path}:8: unresolved attribute still uses 'stray'" in out
     assert f"{path}:8: string lookup still names 'stray'" in out
     assert f"{path}:7: unresolved call still passes keyword 'b'" in out
@@ -825,3 +899,45 @@ def test_a_dead_row_says_why_the_script_reads_no_file_there(tmp_path, capsys):
     assert f"row 3: {broken} name stray -> page_dir: the file does not read or parse" in out
     assert (f"row 4: {notes} keep stray -> stray: the script reads only Python files "
             "under packages/") in out
+
+
+MERGED = {"packages/p/src/p/x.py": "def call(flag, size):\n    return flag\n"
+                                   "old = 1\nshown = call(True, 2)\nseen = dict(False)\n"
+                                   "print(old)\n"}
+
+
+def merged_rows():
+    path = "packages/p/src/p/x.py"
+    return [row(path, "-", "name", "old", "fresh"),
+            row(path, "seen = dict(False)", "use", "False", "flag=False"),
+            row(path, "call", "kwonly", "size", "size"),
+            row(path, "print(fresh)", "keep", "print", "print")]
+
+
+def test_a_row_both_sides_of_a_merge_added_is_read_once(tmp_path, capsys):
+    # A union merge of the table keeps both copies of a row two branches added; a `use`
+    # row whose new text holds its old text would rename its line twice if read twice.
+    root = repo(tmp_path, MERGED)
+    rows = merged_rows()
+    renames = table(tmp_path, *rows, *rows)
+    assert [one.line for one in rename.read_table(renames)] == [2, 3, 4, 5]
+    assert rename.run(root, renames) == 0
+    assert (root / "packages/p/src/p/x.py").read_text() == (
+        "def call(flag, *, size):\n    return flag\nfresh = 1\n"
+        "shown = call(True, size=2)\nseen = dict(flag=False)\nprint(fresh)\n")
+    capsys.readouterr()
+    assert rename.run(root, renames, dry_run=True) == 0
+    assert "0 to apply, 4 applied, 0 not here, 0 dead" in capsys.readouterr().out
+
+
+def test_the_rows_read_the_same_in_any_order(tmp_path):
+    # A union merge leaves each side's rows where git puts them, not where they were
+    # appended.
+    texts = []
+    for name, rows in (("appended", merged_rows()), ("merged", merged_rows()[::-1])):
+        place = tmp_path / name
+        place.mkdir()
+        root = repo(place, MERGED)
+        assert rename.run(root, table(place, *rows)) == 0
+        texts.append((root / "packages/p/src/p/x.py").read_text())
+    assert texts[0] == texts[1]

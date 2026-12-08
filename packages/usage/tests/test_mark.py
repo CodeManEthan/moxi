@@ -1,10 +1,13 @@
 """The warn-at mark: turns' after-tool listener, its floor, crossings, the fired marks on
 disk, `api.mark` and `moxi usage marks`. Events are plain objects shaped as turns' own
-`SessionEvent`; transcripts are sessions' builders; the measure and the model rows are
-written into the test's tmp, so each mark's threshold is known exactly."""
+`SessionEvent`; transcripts are sessions' builders; the model rows are written into the
+test's tmp. The starting growth's weight is set so large that g stays the starting
+growth, and each session settles at S 40,000 and P 20,000 first, so each mark's threshold
+is known exactly."""
 
 import json
 import logging
+import math
 import os
 import subprocess
 import sys
@@ -26,19 +29,22 @@ SESSION = "0190b000-0000-7000-8000-0000000004b1"
 AGENT = "a0190b00000004b1"
 MODEL = "claude-opus-5-5"
 OTHER = "claude-fable-5-1"
-#: The two models' rows; the subagent row of MODEL is its main row's numbers.
-PARAMS = {
-    "schema": 1, "measured_at": "2026-10-26T00:00:00+00:00",
-    "models": {
-        MODEL: {"main": {"n": 50, "S": 47058, "P": 23171, "g": 1476, "w": 2.0},
-                "subagent": {"n": 50, "S": 47058, "P": 23171, "g": 1476, "w": 2.0,
-                             "fallback": "main"}},
-        OTHER: {"main": {"n": 147, "S": 51053, "P": 23116, "g": 2539, "w": 2.0}},
-    },
-}
-#: The thresholds those rows give with r 0.05 and 0.025.
-ONE_X, ONE_HALF_X = 100_808, 187_776
-OTHER_ONE_X = 158_135
+#: Where every test session settles: S, P and g, with w 1.0 (no write prices).
+S, P, G = 40_000, 20_000, thresholds.STARTING_GROWTH_TOKENS
+
+
+def _at(mark_name, r=0.05):
+    return math.ceil(thresholds.mark_exact(S, P, G, 1.0, r, mark_name))
+
+
+def _floor(mark_name, r=0.05):
+    return math.floor(S + (thresholds.mark_exact(S, P, G, 1.0, r, mark_name) - S) / 2)
+
+
+#: The thresholds those numbers give with r 0.05 and 0.025, and the 1x floor.
+ONE_X, ONE_HALF_X = _at("1x"), _at("1.5x")
+OTHER_ONE_X = _at("1x", 0.025)
+FLOOR_1X = _floor("1x")
 CONFIG = f"""
 [[model]]
 id = "{MODEL}"
@@ -61,9 +67,7 @@ HANDLERS = mark.handlers
 def fresh(monkeypatch):
     mark.reset()
     write_config(CONFIG)
-    path = thresholds.params_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(PARAMS), encoding="utf-8")
+    monkeypatch.setattr(thresholds, "STARTING_WEIGHT_CALLS", 10 ** 15)
     monkeypatch.setattr(mark, "handlers", lambda: [])
     yield
     mark.reset()
@@ -72,23 +76,42 @@ def fresh(monkeypatch):
 class Session:
     """A Claude session whose context the test sets call by call."""
 
-    def __init__(self, session_id=SESSION):
-        self.t = ClaudeTranscript(Path(sessions.root("claude")), session_id=session_id)
+    def __init__(self, session_id=SESSION, *, root=None):
+        self.t = ClaudeTranscript(
+            Path(sessions.root("claude")) if root is None else Path(root),
+            session_id=session_id)
         self.agents = {}
 
-    def context(self, tokens, *, model=MODEL):
+    def context(self, tokens, *, model=MODEL, read=1000, carried=False):
         self.t.user("go")
-        self.t.assistant("ok", usage=usage(input_tokens=tokens - 1000, cache_read=1000,
-                                           cache_write=0), model=model)
-        self.t.write()
+        request = self.t.request(usage_block=usage(
+            input_tokens=tokens - read, cache_read=read, cache_write=0), model=model)
+        fields = ({"forkedFrom": {"sessionId": "parent", "messageUuid": "message"}}
+                  if carried else {})
+        request.text("ok", **fields)
+        self.t.flush()                         # appended, as Claude Code writes
 
-    def agent_context(self, agent_id, tokens):
+    def settle(self, env=None, *, model=MODEL):
+        """Four calls at S with a warm read of P, read by one call (a catch-up) and
+        then one more call with nothing new, which has caught up."""
+        for _ in range(4):
+            self.context(S, read=P, model=model)
+        assert mark.on_tool(self.event(env=env)) is None
+        assert mark.on_tool(self.event(env=env)) is None
+
+    def agent_settle(self, agent_id):
+        for _ in range(4):
+            self.agent_context(agent_id, S, read=P)
+        assert mark.on_tool(self.event(agent_id=agent_id)) is None
+        assert mark.on_tool(self.event(agent_id=agent_id)) is None
+
+    def agent_context(self, agent_id, tokens, read=10):
         child = self.agents.get(agent_id) or self.t.subagent(agent_id)
         self.agents[agent_id] = child
         child.user("look")
-        child.assistant("found", usage=usage(input_tokens=tokens - 10, cache_read=10,
+        child.assistant("found", usage=usage(input_tokens=tokens - read, cache_read=read,
                                              cache_write=0), model=MODEL)
-        self.t.write()
+        child.flush()
 
     def event(self, *, agent_id=None, env=None, session_id=None):
         return SimpleNamespace(
@@ -161,6 +184,7 @@ def test_unstamped_imports_nothing_beyond_the_mark_module():
 
 def test_a_first_observation_past_the_mark_fires_once():
     s = Session()
+    s.settle()
     s.context(120_000)
     assert mark.on_tool(s.event()) == notice(120_000)
     assert notice(120_000) == f"context 120k: past the 1x mark for {MODEL}"
@@ -170,6 +194,7 @@ def test_a_first_observation_past_the_mark_fires_once():
 
 def test_below_the_mark_says_nothing_until_it_is_passed():
     s = Session()
+    s.settle()
     s.context(50_000)
     assert mark.on_tool(s.event()) is None
     s.context(ONE_X - 1)
@@ -195,14 +220,17 @@ def test_after_a_compaction_the_next_rise_warns_again_with_the_crossing_on_one_l
         SimpleNamespace(name="launcher", load=lambda: lambda c: got.append(c) or "recycle")])
     s = Session()
     env = {"MOXI_USAGE_WARN_AT": "1x", "MOXI_USAGE_CROSSING_AT": "1x"}
+    s.settle(env)
     s.context(110_000)
     assert mark.on_tool(s.event(env=env)) == f"{notice(110_000)}. recycle"
     s.t.compaction(pre_tokens=110_000)
-    s.context(30_000)                          # below the mark: both are armed again
+    s.context(S, read=P)                       # a new cycle, below the mark: both re-arm
     assert mark.on_tool(s.event(env=env)) is None
-    assert mark.floor(s.event(env=env)) == ONE_X
-    s.context(60_000)
-    assert mark.on_tool(s.event(env=env)) is None
+    assert mark.floor(s.event(env=env)) == 0   # the new cycle has not settled
+    for _ in range(3):
+        s.context(S)
+        assert mark.on_tool(s.event(env=env)) is None
+    assert mark.floor(s.event(env=env)) == FLOOR_1X
     s.context(105_000)
     assert mark.on_tool(s.event(env=env)) == f"{notice(105_000)}. recycle"
     assert len(got) == 2
@@ -217,8 +245,9 @@ def test_a_launch_with_only_the_crossing_stamp_gets_the_handlers_line_and_no_not
     monkeypatch.setattr(mark, "handlers", lambda: [
         SimpleNamespace(name="launcher", load=lambda: lambda c: got.append(c) or "relaunch")])
     s = Session()
-    s.context(200_000)
     env = {"MOXI_USAGE_CROSSING_AT": "1.5x"}
+    s.settle(env)
+    s.context(200_000)
     assert mark.on_tool(s.event(env=env)) == "relaunch"
     assert got == [mark.Crossing("claude", SESSION, "1.5x", 200_000, ONE_HALF_X, MODEL,
                                  got[0].at)]
@@ -229,25 +258,38 @@ def test_the_notice_and_the_crossing_each_fire_at_their_own_mark(monkeypatch):
         SimpleNamespace(name="h", load=lambda: lambda c: f"crossed {c.mark}")])
     s = Session()
     env = {"MOXI_USAGE_WARN_AT": "1x", "MOXI_USAGE_CROSSING_AT": "1.5x"}
-    s.context(150_000)
-    assert mark.on_tool(s.event(env=env)) == notice(150_000)
-    s.context(190_000)
+    s.settle(env)
+    s.context(ONE_HALF_X - 1)
+    assert mark.on_tool(s.event(env=env)) == notice(ONE_HALF_X - 1)
+    s.context(ONE_HALF_X)
     assert mark.on_tool(s.event(env=env)) == "crossed 1.5x"
 
 
-def test_a_model_with_no_row_fires_nothing():
+def test_a_model_the_table_does_not_know_fires_nothing():
     s = Session()
-    s.context(900_000, model="claude-unmeasured-1")
+    env = {"MOXI_USAGE_WARN_AT": "1x", "MOXI_USAGE_STOP_AT": "1.5x"}
+    s.settle(env)
+    s.context(900_000, model="claude-unpriced-1")
+    assert mark.on_tool(s.event(env=env)) is None
+    assert stop.latched("claude", SESSION) is None
+
+
+def test_the_newest_calls_model_gives_r():
+    s = Session()
+    s.settle()
+    s.context(ONE_X, model=OTHER)              # r 0.025: the 1x mark is further out
     assert mark.on_tool(s.event()) is None
+    s.context(OTHER_ONE_X, model=OTHER)
+    assert mark.on_tool(s.event()) == notice(OTHER_ONE_X, model=OTHER)
 
 
 # --- agents -----------------------------------------------------------------------------
 
 def test_an_agent_past_its_mark_while_the_parent_is_below_the_floor_is_warned_and_its_line_drains():
     s = Session()
-    s.context(20_000)
-    assert mark.on_tool(s.event()) is None
-    assert mark.floor(s.event()) == ONE_X
+    s.settle()
+    assert mark.floor(s.event()) == FLOOR_1X
+    s.agent_settle(AGENT)
     s.agent_context(AGENT, 101_000)
     agent_event = s.event(agent_id=AGENT)
     own = notice(101_000)
@@ -256,7 +298,7 @@ def test_an_agent_past_its_mark_while_the_parent_is_below_the_floor_is_warned_an
     assert mark.floor(s.event()) == 0           # a line waits
     assert mark.on_tool(s.event()) == f"subagent agent-a0190b00… {own}"
     assert mark.on_tool(s.event()) is None      # drained once
-    assert mark.floor(s.event()) == ONE_X
+    assert mark.floor(s.event()) == FLOOR_1X
 
 
 def test_an_agent_has_no_crossing(monkeypatch):
@@ -272,6 +314,8 @@ def test_an_agent_has_no_crossing(monkeypatch):
 
 def test_each_agent_is_measured_against_its_own_context():
     s = Session()
+    s.settle()
+    s.agent_settle(AGENT)
     s.context(300_000)
     assert mark.on_tool(s.event()) == notice(300_000)
     s.agent_context(AGENT, 5_000)
@@ -304,18 +348,38 @@ def event(harness, session_id, *, agent_id=None, record_path=None, env=BOTH):
         point="after", record_path=record_path, cwd="/work/project")
 
 
-class Codex:
-    """A Codex thread, and a subagent it spawned, whose contexts the test sets."""
+class Settles:
+    """Four calls at S, read by one call (a catch-up) and one more that has caught up,
+    for the session or its agent."""
 
-    def __init__(self):
+    def settle(self):
+        for _ in range(4):
+            self.context(S)
+        assert mark.on_tool(self.event()) is None
+        assert mark.on_tool(self.event()) is None
+
+    def agent_settle(self):
+        for _ in range(4):
+            self.agent_context(S)
+        assert mark.on_tool(self.agent_event()) is None
+        assert mark.on_tool(self.agent_event()) is None
+
+
+class Codex(Settles):
+    """A Codex thread, and a subagent it spawned, whose contexts the test sets. A
+    thread's call reads half its context from cache, a subagent's none."""
+
+    def __init__(self, *, context_window=258_400):
         self.r = sessions.testing.CodexRollout(Path(sessions.root("codex")), thread_id=THREAD)
-        self.r.turn(MODEL)
+        self.context_window = context_window
+        self.r.turn(MODEL, context_window=context_window)
         self.child = None
 
     def context(self, tokens):
         self.r.user("go")
-        self.r.request(sessions.testing.token_usage(input_tokens=tokens, cached=tokens // 2))
-        self.r.write()
+        self.r.request(sessions.testing.token_usage(input_tokens=tokens, cached=tokens // 2),
+                       context_window=self.context_window)
+        self.r.flush()
 
     def agent_context(self, tokens):
         if self.child is None:
@@ -323,8 +387,8 @@ class Codex:
             self.child.turn(MODEL)
         self.child.user("look")
         self.child.request(sessions.testing.token_usage(input_tokens=tokens, cached=0))
-        self.r.write()
-        self.child.write()
+        self.r.flush()
+        self.child.flush()
 
     def event(self, **kw):
         return event("codex", THREAD, record_path=str(self.r.path), **kw)
@@ -333,9 +397,9 @@ class Codex:
         return event("codex", THREAD, agent_id=CHILD, record_path=str(self.child.path), **kw)
 
 
-class OpenCode:
+class OpenCode(Settles):
     """An OpenCode session, and a child session a task made, whose contexts the test
-    sets."""
+    sets. Each call misses the cache, so P is half the first call's context."""
 
     def __init__(self):
         root = Path(sessions.root("opencode"))
@@ -371,16 +435,20 @@ class OpenCode:
 def test_a_main_session_gets_the_notice_and_the_crossing_once_per_rise(monkeypatch, make):
     got = crossing_handler(monkeypatch)
     h = make()
+    h.settle()
     h.context(50_000)
     assert mark.on_tool(h.event()) is None
-    assert mark.floor(h.event()) == ONE_X
+    assert mark.floor(h.event()) == FLOOR_1X
     h.context(110_000)
     assert mark.on_tool(h.event()) == f"{notice(110_000)}. recycle"
     assert mark.floor(h.event()) == 0
     h.context(115_000)
     assert mark.on_tool(h.event()) is None
-    h.context(30_000)                            # compacted: both are armed again
+    h.context(S)                                 # compacted: both are armed again
     assert mark.on_tool(h.event()) is None
+    for _ in range(3):
+        h.context(S)
+        assert mark.on_tool(h.event()) is None
     h.context(105_000)
     assert mark.on_tool(h.event()) == f"{notice(105_000)}. recycle"
     harness, session_id = h.event().harness, h.event().session_id
@@ -394,8 +462,8 @@ def test_a_main_session_gets_the_notice_and_the_crossing_once_per_rise(monkeypat
 def test_a_subagent_is_warned_on_its_own_context_and_its_line_drains(monkeypatch, make):
     got = crossing_handler(monkeypatch)
     h = make()
-    h.context(20_000)
-    assert mark.on_tool(h.event()) is None
+    h.settle()
+    h.agent_settle()
     h.agent_context(101_000)
     own = notice(101_000)
     assert mark.on_tool(h.agent_event()) == own
@@ -407,8 +475,11 @@ def test_a_subagent_is_warned_on_its_own_context_and_its_line_drains(monkeypatch
     assert mark.on_tool(h.event()) is None
     h.agent_context(102_000)
     assert mark.on_tool(h.agent_event()) is None  # fired once per rise
-    h.agent_context(20_000)                       # compacted: armed again
+    h.agent_context(S)                            # compacted: armed again
     assert mark.on_tool(h.agent_event()) is None
+    for _ in range(3):
+        h.agent_context(S)
+        assert mark.on_tool(h.agent_event()) is None
     h.agent_context(103_000)
     again = notice(103_000)
     assert mark.on_tool(h.agent_event()) == again
@@ -427,7 +498,8 @@ def test_a_codex_subagents_source_is_its_own_rollout():
 
 def test_a_codex_event_with_no_record_path_finds_its_rollouts_by_id():
     h = Codex()
-    h.context(20_000)
+    h.settle()
+    h.agent_settle()
     h.agent_context(120_000)
     assert mark.on_tool(event("codex", THREAD, agent_id=CHILD)) == notice(120_000)
     h.context(130_000)
@@ -440,6 +512,7 @@ def test_an_open_opencode_step_neither_fires_nor_re_arms():
     inside it reads the last finished step."""
     one = {"MOXI_USAGE_WARN_AT": "1x"}
     h = OpenCode()
+    h.settle()
     h.context(120_000)
     assert mark.on_tool(h.event(env=one)) == notice(120_000)
     h.s.user("go", model=("provider", MODEL))
@@ -455,40 +528,53 @@ def test_an_open_opencode_step_neither_fires_nor_re_arms():
 
 # --- the floor --------------------------------------------------------------------------
 
-def test_the_floor_before_any_reading_is_the_smallest_over_every_row():
+def test_the_floor_is_zero_before_any_reading_and_until_s_settles():
     s = Session()
-    assert mark.floor(s.event()) == ONE_X
-    assert mark.floor(s.event(env={"MOXI_USAGE_WARN_AT": "2x",
-                                   "MOXI_USAGE_CROSSING_AT": "1.5x"})) == ONE_HALF_X
+    assert mark.floor(s.event()) == 0
+    for n in range(3):
+        s.context(S, read=P)
+        mark.on_tool(s.event())
+        assert mark.floor(s.event()) == 0
+    s.context(S, read=P)
+    mark.on_tool(s.event())
+    assert mark.floor(s.event()) == FLOOR_1X
+    both = {"MOXI_USAGE_WARN_AT": "2x", "MOXI_USAGE_CROSSING_AT": "1.5x"}
+    assert mark.floor(s.event(env=both)) == 0      # no step has worked these marks out
+    mark.on_tool(s.event(env=both))
+    assert mark.floor(s.event(env=both)) == _floor("1.5x")
 
 
-def test_the_floor_follows_the_models_the_session_used():
+def test_the_floor_follows_the_newest_model():
     s = Session()
-    s.context(10_000, model=OTHER)
+    s.settle()
+    s.context(S, model=OTHER)
     mark.on_tool(s.event())
-    assert mark.floor(s.event()) == OTHER_ONE_X
-    s.context(20_000)                            # a model switch
+    assert mark.floor(s.event()) == _floor("1x", 0.025)
+    s.context(S)                                 # a model switch
     mark.on_tool(s.event())
-    assert mark.floor(s.event()) == ONE_X
+    assert mark.floor(s.event()) == FLOOR_1X
 
 
 def test_the_floor_is_zero_while_a_main_purpose_is_fired_and_never_with_both_off():
     s = Session()
-    s.context(150_000)
+    s.settle()
+    s.context(ONE_X + 1_000)
     mark.on_tool(s.event())
     assert mark.floor(s.event()) == 0                    # its re-arm must be seen
     assert mark.floor(s.event(env={"MOXI_USAGE_WARN_AT": "off"})) == mark.NEVER
-    s.context(20_000)
+    s.context(ONE_X - 1)                                 # no new cycle: below 60% only
     mark.on_tool(s.event())                              # armed again
-    assert mark.floor(s.event()) == ONE_X
+    assert mark.floor(s.event()) == FLOOR_1X
 
 
-def test_the_floor_is_zero_with_no_measure_and_follows_a_new_one():
-    thresholds.params_path().unlink()
+def test_the_floor_is_zero_while_no_mark_is_available():
     s = Session()
+    for _ in range(4):
+        s.context(S, model="claude-unpriced-1")
+    mark.on_tool(s.event())
+    s.context(S, model="claude-unpriced-1")
+    mark.on_tool(s.event())
     assert mark.floor(s.event()) == 0
-    thresholds.params_path().write_text(json.dumps(PARAMS), encoding="utf-8")
-    assert mark.floor(s.event()) == ONE_X
 
 
 def test_the_floor_and_the_listener_take_turns_own_event():
@@ -500,7 +586,8 @@ def test_the_floor_and_the_listener_take_turns_own_event():
     s = Session()
     ready = session_event_type(event="ready", harness="claude", session_id=SESSION,
                          env={"MOXI_USAGE_WARN_AT": "1x"})
-    assert mark.floor(dataclasses.replace(ready, env=dict(ready.env))) == ONE_X
+    s.settle()
+    assert mark.floor(dataclasses.replace(ready, env=dict(ready.env))) == FLOOR_1X
     s.context(120_000)
     tool = session_event_type(event="after-tool", harness="claude", session_id=SESSION,
                         env={"MOXI_USAGE_WARN_AT": "1x"}, tool="Bash", point="after",
@@ -548,6 +635,7 @@ def test_a_handler_that_overruns_marks_handler_wait_ms_costs_only_its_line(monke
         SimpleNamespace(name="slow", load=lambda: lambda c: release.wait(5) and "late"),
         SimpleNamespace(name="quick", load=lambda: lambda c: "quick")])
     s = Session()
+    s.settle()
     s.context(110_000)
     try:
         got = mark.on_tool(s.event(env={"MOXI_USAGE_CROSSING_AT": "1x"}))
@@ -571,16 +659,19 @@ def test_the_crossing_group_is_read_through_the_cores_extensions(monkeypatch):
 
 def test_a_restarted_endpoint_does_not_fire_twice_and_gone_deletes_the_file():
     s = Session()
+    s.settle()
     s.context(120_000)
     assert mark.on_tool(s.event()) == notice(120_000)
     path = mark.state_file("claude", SESSION)
     doc = json.loads(path.read_text())
     assert doc["readers"]["main"]["notice"]["mark"] == "1x"
     assert doc["marks"] == {"notice": "1x", "crossing": "off"}
-    assert oct(path.stat().st_mode & 0o777) == "0o600"
+    if os.name == "posix":  # Windows keeps no mode bits
+        assert oct(path.stat().st_mode & 0o777) == "0o600"
     mark.reset()                                  # a new endpoint process
     s.context(125_000)
-    assert mark.on_tool(s.event()) is None
+    assert mark.on_tool(s.event()) is None        # its first read catches up
+    assert mark.on_tool(s.event()) is None        # and the fired mark on disk holds
     mark.gone(SimpleNamespace(event="gone", harness="claude", session_id=SESSION, env={}))
     assert not path.exists()
     assert mark._sessions == {}
@@ -591,6 +682,7 @@ def test_a_restarted_endpoint_does_not_fire_twice_and_gone_deletes_the_file():
     {"MOXI_USAGE_WARN_AT": "off", "MOXI_USAGE_CROSSING_AT": "1x"}], ids=["notice", "crossing"])
 def test_a_re_arm_is_written_too(env):
     s = Session()
+    s.settle(env)
     s.context(120_000)
     mark.on_tool(s.event(env=env))
     s.context(10_000)
@@ -601,12 +693,14 @@ def test_a_re_arm_is_written_too(env):
 
 def test_a_compaction_re_arms_the_notice_and_each_rise_warns_again():
     s = Session()
+    s.settle()
     s.context(120_000)
     assert mark.on_tool(s.event()) == notice(120_000)
     for rise in (130_000, 140_000):
         s.t.compaction(pre_tokens=120_000)
-        s.context(10_000)
-        assert mark.on_tool(s.event()) is None
+        for _ in range(4):                               # a new cycle, settling at S
+            s.context(S, read=P)
+            assert mark.on_tool(s.event()) is None
         s.context(rise)
         assert mark.on_tool(s.event()) == notice(rise)
         assert mark.on_tool(s.event()) is None           # once per rise
@@ -614,12 +708,14 @@ def test_a_compaction_re_arms_the_notice_and_each_rise_warns_again():
 
 def test_a_fired_mark_of_another_mark_does_not_hold_this_one():
     s = Session()
+    s.settle()
     s.context(120_000)
     mark.on_tool(s.event())
     mark.reset()
     s.context(200_000)
-    assert mark.on_tool(s.event(env={"MOXI_USAGE_WARN_AT": "1.5x"})) == notice(
-        200_000, "1.5x")
+    other = {"MOXI_USAGE_WARN_AT": "1.5x"}
+    assert mark.on_tool(s.event(env=other)) is None      # the new endpoint catches up
+    assert mark.on_tool(s.event(env=other)) == notice(200_000, "1.5x")
 
 
 # --- fail open --------------------------------------------------------------------------
@@ -628,7 +724,7 @@ def test_every_error_is_logged_once_and_answers_none(monkeypatch, caplog):
     def broken(source, **kw):
         raise OSError("disk gone")
 
-    monkeypatch.setattr(sessions, "last_request", broken)
+    monkeypatch.setattr(sessions, "records_since", broken)
     s = Session()
     s.context(120_000)
     with caplog.at_level(logging.WARNING, logger="moxi.usage"):
@@ -646,9 +742,11 @@ def test_a_broken_event_answers_none():
 
 def test_api_mark_reads_the_fired_purposes_and_the_marks_recorded():
     s = Session()
-    s.context(120_000)
     env = {"MOXI_USAGE_WARN_AT": "1x", "MOXI_USAGE_CROSSING_AT": "1.5x"}
+    s.settle(env)
+    s.context(120_000)
     mark.on_tool(s.event(env=env))
+    s.agent_settle(AGENT)
     s.agent_context(AGENT, 150_000)
     mark.on_tool(s.event(agent_id=AGENT, env=env))
     found = api.mark(SESSION, live=False)
@@ -663,6 +761,74 @@ def test_api_mark_reads_the_fired_purposes_and_the_marks_recorded():
     assert set(found.agents) == {AGENT} and set(found.agents[AGENT]) == {"notice"}
     doc = found.as_dict()
     assert doc["purposes"][0]["state"] == "fired" and "unknown" not in doc
+
+
+def test_mark_and_restart_point_read_the_given_session_root(tmp_path):
+    root = tmp_path / "other-projects"
+    s = Session(root=root)
+    env = {"MOXI_USAGE_WARN_AT": "1x"}
+    s.settle(env)
+    s.context(120_000)
+    mark.on_tool(s.event(env=env))
+    missing = api.session_restart_point(SESSION, harness="claude")
+    point = api.session_restart_point(
+        SESSION, harness="claude", session_roots={"claude": root})
+    found = api.mark(
+        SESSION, harness="claude", live=False,
+        session_roots={"claude": root})
+    assert not missing.found
+    assert point.found and point.point is not None
+    assert found.tokens == 120_000 and found.purpose("notice").state == "fired"
+
+
+def test_a_forks_live_and_public_points_exclude_carried_parent_requests(monkeypatch):
+    live(monkeypatch)
+    s = Session()
+    for tokens in (30_000, 34_000, 38_000):
+        s.context(tokens, read=tokens - 2_000, carried=True)
+    s.context(100_000, read=80_000)
+    s.context(110_000, read=100_000)
+    assert mark.on_tool(s.event(env={"MOXI_USAGE_WARN_AT": "1x"})) is None
+
+    public = api.session_restart_point(
+        SESSION, harness="claude", marks=("1x", "1.5x"))
+    live_point = thresholds.point(reader_of().fold, marks=("1x", "1.5x"))
+    assert public.point is not None
+    assert (public.point.calls, public.point.s, public.point.p) == (2, 110_000, 80_000)
+    assert (live_point.calls, live_point.s, live_point.p) == (2, 110_000, 80_000)
+    assert {name: value.tokens for name, value in public.point.marks.items()} == {
+        name: value.tokens for name, value in live_point.marks.items()}
+
+
+@pytest.mark.parametrize("notice_fired,stop_fired", [
+    (False, False),
+    (False, True),
+    (True, False),
+    (True, True),
+])
+def test_public_fired_purposes_read_notice_and_queue_stop_independently(
+        notice_fired, stop_fired):
+    if notice_fired:
+        s = Session()
+        s.settle()
+        s.context(120_000)
+        assert mark.on_tool(s.event()) == notice(120_000)
+    if stop_fired:
+        assert stop.latch("claude", SESSION, mark="1.5x", tokens=200_000,
+                          threshold=190_000, model=MODEL, at=NOW,
+                          purpose=stop.QUEUE)
+    found = api.fired_purposes(SESSION, harness="claude")
+    assert isinstance(found, api.FiredPurposes)
+    assert (found.purpose("notice").fired_at is not None) is notice_fired
+    assert (found.purpose("queue-stop").fired_at is not None) is stop_fired
+    assert found.as_dict()["purposes"][1]["purpose"] == "queue-stop"
+
+
+def test_a_self_relaunch_stop_is_not_public_queue_stop_evidence():
+    assert stop.latch("claude", SESSION, mark="2.5x", tokens=300_000,
+                      threshold=290_000, model=MODEL, at=NOW)
+    found = api.fired_purposes(SESSION, harness="claude")
+    assert found.purpose("queue-stop").fired_at is None
 
 
 def test_api_mark_with_nothing_on_disk_is_off():
@@ -685,16 +851,114 @@ def test_api_mark_reads_a_live_sessions_own_stamps_through_turns(monkeypatch):
 
 def test_the_marks_verb_prints_one_session_and_every_fired_file(capsys):
     s = Session()
+    s.settle()
     s.context(120_000)
     mark.on_tool(s.event())
     assert cli.main(["marks", SESSION]) == 0
     out = capsys.readouterr().out
-    assert "context 120,000" in out and "notice: 1x at 100,808, fired" in out
+    assert "context 120,000" in out and f"notice: 1x at {ONE_X:,}, fired" in out
     assert cli.main(["marks"]) == 0
     assert f"claude {SESSION}: notice 1x fired" in capsys.readouterr().out
     assert cli.main(["marks", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["fired"][0]["session_id"] == SESSION
     assert cli.main(["marks", "no-such-session"]) == 1
+
+
+def _own_point(monkeypatch):
+    """A settled session past S with the shipped weight: g blends the starting growth."""
+    live(monkeypatch)
+    s = Session()
+    for _ in range(4):
+        s.context(S, read=P)
+    s.context(60_000)
+    g = (thresholds.STARTING_WEIGHT_CALLS * G + 20_000) / (
+        thresholds.STARTING_WEIGHT_CALLS + 4)
+    return s, g
+
+
+def test_restart_point_session_prints_the_sessions_own_numbers_and_marks(
+        monkeypatch, capsys):
+    s, g = _own_point(monkeypatch)
+    assert cli.main(["restart-point", SESSION]) == 0
+    head, own, every = capsys.readouterr().out.splitlines()
+    assert head == f"session {SESSION[:8]}… (claude, {MODEL})   context 60k, call 5, cycle 1"
+    assert own == (f"own numbers: S 40,000 at call 4, P 20,000, g {g:,.0f} a call over 4 "
+                   f"calls (the starting 1,500 counts as 10), w 1.0, r 0.05")
+    n_star = thresholds.optimum_calls(thresholds.restart_cost(S, P, 1.0, 0.05), 0.05, g)
+    cells = "   ".join(f"{m} {math.ceil(thresholds.mark_exact(S, P, g, 1.0, 0.05, m)):,}"
+                       for m in ("1x", "1.5x", "2x"))
+    assert every == f"restart every {n_star:.1f} calls   {cells}"
+
+
+def test_restart_point_session_json_and_the_api_give_the_same_answer(monkeypatch, capsys):
+    s, g = _own_point(monkeypatch)
+    assert cli.main(["restart-point", SESSION, "--harness", "claude", "--json"]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert {k: doc[k] for k in ("harness", "session", "agent", "model", "context_tokens",
+                                "calls", "cycle", "S", "P", "g", "g_calls",
+                                "starting_growth", "w", "r")} == {
+        "harness": "claude", "session": SESSION, "agent": None, "model": MODEL,
+        "context_tokens": 60_000, "calls": 5, "cycle": 1, "S": S, "P": P, "g": g,
+        "g_calls": 4, "starting_growth": 1500, "w": 1.0, "r": 0.05}
+    assert set(doc["marks"]) == {"1x", "1.5x", "2x"}
+    assert doc["marks"]["2x"]["tokens"] == math.ceil(doc["marks"]["2x"]["exact"])
+    assert "reason" not in doc and doc["n_star"] > 0
+    found = api.session_restart_point(SESSION)
+    assert isinstance(found, api.SessionPoint) and found.as_dict() == doc
+    from moxi import modules
+
+    assert modules.load("usage", interface=4).ok
+
+
+def test_restart_point_session_reads_an_agents_own_calls(monkeypatch, capsys):
+    live(monkeypatch)
+    s = Session()
+    s.settle()
+    for tokens in (30_000, 31_000, 32_000, 33_000, 50_000):
+        s.agent_context(AGENT, tokens, read=15_000)
+    assert cli.main(["restart-point", SESSION, "--agent", AGENT, "--json"]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert (doc["agent"], doc["S"], doc["P"], doc["calls"]) == (AGENT, 33_000, 15_000, 5)
+    assert cli.main(["restart-point", SESSION, "--agent", AGENT]) == 0
+    assert capsys.readouterr().out.startswith(
+        f"session {SESSION[:8]}… agent {AGENT[:8]}… (claude, {MODEL})")
+
+
+def test_restart_point_session_refuses_as_context_does(capsys):
+    Session().context(S)
+    assert cli.main(["restart-point", "no-such-session"]) == 2
+    assert "no session no-such-session found" in capsys.readouterr().err
+    assert cli.main(["restart-point", SESSION, "--agent", "nobody"]) == 2
+    assert "no agent nobody found" in capsys.readouterr().err
+    assert cli.main(["restart-point", "--agent", AGENT]) == 2
+    assert "give a SESSION id" in capsys.readouterr().err
+
+
+def test_restart_point_session_says_why_there_is_no_point(capsys):
+    s = Session()
+    s.context(S, model="claude-unpriced-1")
+    assert cli.main(["restart-point", SESSION]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith(f"session {SESSION[:8]}… (claude, claude-unpriced-1)")
+    assert lines[-1].startswith("no restart point: ")
+    assert cli.main(["restart-point", SESSION, "--json"]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["reason"] and all("reason" in m for m in doc["marks"].values())
+
+
+def test_marks_session_shows_the_live_thresholds_the_listener_fires_on(monkeypatch):
+    live(monkeypatch)
+    s = Session()
+    env = {"MOXI_USAGE_WARN_AT": "2x", "MOXI_USAGE_CROSSING_AT": "1x"}
+    tokens = 30_000
+    for _ in range(60):
+        tokens += 3_000
+        s.context(tokens, read=15_000)
+        mark.on_tool(s.event(env=env))
+    found = api.mark(SESSION, live=False)
+    own = thresholds.point(reader_of().fold)
+    assert found.purpose("crossing").threshold == own.marks["1x"].tokens
+    assert found.purpose("crossing").state == "fired"
 
 
 # --- the sweep --------------------------------------------------------------------------
@@ -703,6 +967,7 @@ def test_the_sweep_deletes_old_fired_files_and_old_ceiling_markers():
     from moxi.paths import Layout
 
     s = Session()
+    s.settle()
     s.context(120_000)
     mark.on_tool(s.event())
     old = mark.state_dir() / "claude-old.json"
@@ -728,10 +993,8 @@ STOP = {"MOXI_USAGE_STOP_AT": "2.5x", "MOXI_USAGE_STOP_HANDOFFS": "/work/handoff
 
 
 def stop_at(mark_name="2.5x"):
-    """The stop mark's threshold for MODEL in the main population."""
-    found = thresholds.threshold(MODEL, mark_name)
-    assert found.available, found.reason
-    return found.tokens
+    """The stop mark's threshold for MODEL where the test sessions settle."""
+    return _at(mark_name)
 
 
 def test_the_stop_is_the_launchs_multiple_stamp_and_off_without_one():
@@ -741,6 +1004,7 @@ def test_the_stop_is_the_launchs_multiple_stamp_and_off_without_one():
         assert mark.stop_selected({"MOXI_USAGE_STOP_AT": value}) is None
     assert mark.stop_selected({}) is None
     s = Session()
+    s.settle({"MOXI_USAGE_STOP_AT": "2.5x"})
     s.context(stop_at() + 10_000)
     assert mark.on_tool(s.event(env={"MOXI_USAGE_STOP_AT": "soon"})) is None
     assert stop.latched("claude", SESSION) is None
@@ -748,8 +1012,9 @@ def test_the_stop_is_the_launchs_multiple_stamp_and_off_without_one():
 
 def test_the_stop_fires_once_with_the_stop_text_and_writes_the_latch():
     s = Session()
+    s.settle(STOP)
     limit = stop_at()
-    assert limit > 247_653                        # past the 2x mark
+    assert limit > _at("2x")                      # past the 2x mark
     s.context(limit - 1)
     assert mark.on_tool(s.event(env=STOP)) is None
     assert stop.latch_file("claude", SESSION).exists() is False
@@ -764,13 +1029,31 @@ def test_the_stop_fires_once_with_the_stop_text_and_writes_the_latch():
     doc = json.loads(path.read_text())
     assert (doc["mark"], doc["tokens"], doc["threshold"], doc["model"]) == (
         "2.5x", limit, limit, MODEL)
-    assert oct(path.stat().st_mode & 0o777) == "0o600"
+    assert doc["purpose"] == "relaunch"
+    if os.name == "posix":  # Windows keeps no mode bits
+        assert oct(path.stat().st_mode & 0o777) == "0o600"
     s.context(limit + 5_000)
     assert mark.on_tool(s.event(env=STOP)) is None
 
 
+def test_a_queue_stop_latches_its_purpose_and_uses_queue_words(tmp_path):
+    handoff = tmp_path / "queue" / "job-1" / "1.md"
+    env = {"MOXI_USAGE_STOP_AT": "1.5x",
+           "MOXI_USAGE_STOP_HANDOFF": str(handoff),
+           "MOXI_USAGE_STOP_WAY_OUT": "queue"}
+    s = Session()
+    s.settle(env)
+    limit = stop_at("1.5x")
+    s.context(limit)
+    line = mark.on_tool(s.event(env=env))
+    assert line is not None and "return. The queue starts a fresh run" in line
+    doc = json.loads(stop.latch_file("claude", SESSION).read_text())
+    assert doc["purpose"] == "queue" and doc["fired_at"] is not None
+
+
 def test_a_fired_stop_stays_latched_across_a_compaction_and_a_resume():
     s = Session()
+    s.settle(STOP)
     limit = stop_at()
     s.context(limit + 1_000)
     assert mark.on_tool(s.event(env=STOP)) == stop.stop_text(STOP)
@@ -785,20 +1068,77 @@ def test_a_fired_stop_stays_latched_across_a_compaction_and_a_resume():
     mark.reset()                                  # the resumed session's new endpoint
     s.context(limit + 3_000)
     assert mark.on_tool(s.event(env=STOP)) is None
+    assert mark.on_tool(s.event(env=STOP)) is None
     assert stop.latched("claude", SESSION)["tokens"] == limit + 1_000
 
 
 def test_the_notice_and_the_stop_on_one_call_are_two_lines():
     s = Session()
     env = {**STOP, "MOXI_USAGE_WARN_AT": "1x"}
+    s.settle(env)
     s.context(stop_at())
     assert mark.on_tool(s.event(env=env)) == "\n".join(
         [notice(stop_at()), stop.stop_text(STOP)])
 
 
+@pytest.mark.parametrize("make", [Session, Codex], ids=["claude", "codex"])
+def test_one_x_warns_and_one_and_a_half_x_stops_at_the_sessions_own_marks(make):
+    h = make()
+    env = {"MOXI_USAGE_WARN_AT": "1x", "MOXI_USAGE_STOP_AT": "1.5x"}
+    h.settle(env) if isinstance(h, Session) else h.settle()
+    h.context(ONE_HALF_X)
+    result = mark.on_tool(h.event(env=env))
+    assert result == "\n".join([notice(ONE_HALF_X), stop.stop_text(env)])
+    assert stop.latched(h.event().harness, h.event().session_id)["threshold"] == ONE_HALF_X
+
+
+@pytest.mark.parametrize("reported", [True, False], ids=["reported", "model-table"])
+def test_each_mark_is_bounded_at_ninety_percent_of_the_session_window(reported):
+    small = "model-small-window"
+    write_config(CONFIG + f'''
+[[model]]
+id = "{small}"
+input = 10.0
+output = 50.0
+cache_read = 0.5
+window = 80000
+''')
+    env = {"MOXI_USAGE_WARN_AT": "1x", "MOXI_USAGE_STOP_AT": "1.5x"}
+    if reported:
+        h = Codex(context_window=80_000)
+        h.settle()
+    else:
+        h = Session()
+        h.settle(env, model=small)
+    h.context(72_000, **({"model": small} if isinstance(h, Session) else {}))
+    session_env = env if reported else {**os.environ, **env}
+    if not reported:
+        from moxi_usage import models
+
+        assert models.context_window(small, env=session_env) == 80_000
+    result = mark.on_tool(h.event(env=session_env))
+    assert result == "\n".join([
+        notice(72_000, model=small if not reported else MODEL), stop.stop_text(env)])
+    assert stop.latched(h.event().harness, h.event().session_id)["threshold"] == 72_000
+    shown = api.mark(h.event().session_id, harness=h.event().harness, live=False)
+    assert shown.purpose("notice").threshold == 72_000
+
+
+def test_no_restart_point_has_only_the_window_bound_as_its_hard_mark():
+    h = Codex(context_window=100_000)
+    env = {"MOXI_USAGE_WARN_AT": "1x", "MOXI_USAGE_STOP_AT": "1.5x"}
+    h.r.user("go")
+    h.r.request({"input_tokens": 90_000, "output_tokens": 50,
+                 "total_tokens": 90_050}, context_window=100_000)
+    h.r.flush()
+    assert mark.on_tool(h.event(env=env)) == stop.stop_text(env)
+    assert stop.latched("codex", THREAD)["threshold"] == 90_000
+
+
 def test_an_agent_has_no_stop():
     s = Session()
-    s.context(10_000)
+    s.settle(STOP)
+    s.agent_settle(AGENT)
     s.agent_context(AGENT, stop_at() + 1_000)
     assert mark.on_tool(s.event(agent_id=AGENT, env=STOP)) is None
     assert stop.latched("claude", SESSION) is None
@@ -806,10 +1146,11 @@ def test_an_agent_has_no_stop():
 
 def test_the_floor_counts_the_stop_until_it_latches():
     s = Session()
-    s.context(10_000)
-    assert mark.floor(s.event(env=STOP)) == stop_at()
+    s.settle(STOP)
+    assert mark.floor(s.event(env=STOP)) == _floor("2.5x")
     both = {**STOP, "MOXI_USAGE_WARN_AT": "1x"}
-    assert mark.floor(s.event(env=both)) == ONE_X
+    mark.on_tool(s.event(env=both))
+    assert mark.floor(s.event(env=both)) == FLOOR_1X
     s.context(stop_at())
     mark.on_tool(s.event(env=STOP))
     assert mark.floor(s.event(env=STOP)) == mark.NEVER
@@ -824,9 +1165,607 @@ def test_a_latch_that_cannot_be_written_fires_nothing_and_is_logged_once(monkeyp
 
     monkeypatch.setattr(stop, "latch", broken)
     s = Session()
+    s.settle(STOP)
     s.context(stop_at())
     with caplog.at_level(logging.WARNING, logger="moxi.usage"):
         assert mark.on_tool(s.event(env=STOP)) is None
         assert mark.on_tool(s.event(env=STOP)) is None
     assert [r.message for r in caplog.records] == [
         "the stop latch could not be written; the stop has not fired"]
+
+
+# --- the live point on the hook path ----------------------------------------------------
+
+def live(monkeypatch):
+    """The shipped weight of the starting growth, in place of the fixture's."""
+    monkeypatch.setattr(thresholds, "STARTING_WEIGHT_CALLS", 10)
+
+
+def reader_of(harness=None, session_id=SESSION, agent_id=None):
+    return mark._sessions[(harness or "claude", session_id)].readers[agent_id]
+
+
+def whole(path, *, harness="claude", session_id=SESSION, agent_id=None):
+    """The whole function's fold over a file, as `moxi usage marks` reads it: every
+    request on the reader's own chain, sidechain and synthetic ones left out."""
+    source = sessions.Source(harness, str(path), session_id, agent_id)
+    calls = []
+    for record in sessions.records(source, kinds=("request",)):
+        if agent_id is None and record.sidechain is True or record.synthetic is True:
+            continue
+        call = thresholds.call_of(record)
+        if call is not None:
+            calls.append(call)
+    return thresholds.fold(calls)
+
+
+def same(a, b):
+    return all(getattr(a, k) == getattr(b, k) for k in thresholds.Fold.__slots__)
+
+
+def test_a_fresh_install_warns_a_main_session_and_an_agent_from_their_first_calls(
+        monkeypatch):
+    live(monkeypatch)
+    from moxi.paths import Layout
+    from moxi_usage import store
+
+    assert not (Layout("usage").state_dir() / "restart-point.json").exists()
+
+    assert not store.index_path().exists()
+    s = Session()
+    three = {"MOXI_USAGE_WARN_AT": "2x"}
+    contexts = [30_000 + 4_000 * n for n in range(80)]
+    fired = []
+    for n, tokens in enumerate(contexts):
+        s.context(tokens, read=15_000)
+        line = mark.on_tool(s.event(env=three))
+        state = reader_of().fold
+        found = thresholds.point(state)
+        assert set(found.marks) == {"1x", "1.5x", "2x"} and found.available
+        if line is not None:
+            fired.append((n, line, found.marks["2x"].tokens))
+    assert len(fired) == 1
+    n, line, limit = fired[0]
+    assert line == notice(contexts[n], "2x") and contexts[n] >= limit and n >= 4
+    s.agent_context(AGENT, 30_000, read=15_000)
+    mark.on_tool(s.event(agent_id=AGENT))
+    agent = thresholds.point(reader_of(agent_id=AGENT).fold)
+    assert agent.available and set(agent.marks) == {"1x", "1.5x", "2x"}
+    for tokens in range(34_000, 400_000, 4_000):
+        s.agent_context(AGENT, tokens, read=15_000)
+        line = mark.on_tool(s.event(agent_id=AGENT))
+        if line is not None:
+            assert line.startswith("context ") and "1x mark" in line
+            break
+    else:
+        raise AssertionError("the agent was never warned")
+
+
+def test_the_listeners_fold_is_the_whole_functions_over_the_file(monkeypatch):
+    live(monkeypatch)
+    s = Session()
+    for n, tokens in enumerate((40_000, 52_000, 55_000, 61_000, 30_000, 33_000, 90_000)):
+        s.context(tokens, read=20_000 if n % 2 else 2_000)
+        mark.on_tool(s.event())
+        assert same(reader_of().fold, whole(s.t.path))
+    assert reader_of().fold.cycle == 2
+
+
+def test_a_claude_request_handed_on_while_open_is_folded_once():
+    s = Session()
+    s.settle()
+    s.t.user("go")
+    handle = s.t.request(usage_block=usage(input_tokens=1_000, cache_read=50_000,
+                                           cache_write=0), model=MODEL)
+    handle.thinking()
+    s.t.flush()
+    mark.on_tool(s.event())
+    state = reader_of()
+    assert state.fold.calls == 5 and len(state.open_ids) == 1
+    first = set(state.open_ids)
+    handle.text("more of the same request")
+    s.t.flush()
+    mark.on_tool(s.event())
+    assert state.fold.calls == 5
+    s.context(70_000)                             # the next request ends it
+    mark.on_tool(s.event())
+    assert state.fold.calls == 6 and not first & state.open_ids
+    assert same(state.fold, whole(s.t.path))
+
+
+def test_an_opencode_message_read_at_zero_then_filled_is_folded_once():
+    h = OpenCode()
+    h.settle()
+    h.s.user("go", model=("provider", MODEL))
+    reply = h.s.assistant(model=("provider", MODEL))
+    start = reply.step_start()
+    h.db.write()
+    mark.on_tool(h.event())
+    reader = reader_of("opencode", h.s.id)
+    assert reader.fold.calls == 4
+    reply.step_finish(input_tokens=60_000, cache_read=1_000, output=10)
+    h.db.write()
+    mark.on_tool(h.event())
+    assert reader.fold.calls == 5 and reader.fold.last_context == 61_000
+    reply.text("and a part after the step")
+    reply.step(input_tokens=61_000, cache_read=1_000, output=10)
+    h.db.write()
+    mark.on_tool(h.event())
+    assert reader.fold.calls == 6 and start in reader.open_ids
+
+
+def test_codex_calls_with_no_cache_read_fold_and_give_no_mark_until_one_states_it():
+    h = Codex()
+    for tokens in (40_000, 41_000, 42_000, 43_000, 200_000):
+        h.r.user("go")
+        h.r.request({"input_tokens": tokens, "output_tokens": 50, "total_tokens": tokens})
+        h.r.flush()
+        assert mark.on_tool(h.event()) is None
+    reader = reader_of("codex", THREAD)
+    assert reader.fold.calls == 5
+    assert thresholds.point(reader.fold).reason == thresholds.NO_READS
+    assert mark.floor(h.event()) == 0
+    h.context(201_000)
+    assert mark.on_tool(h.event()) is not None
+
+
+def test_a_codex_rollout_with_no_write_split_takes_its_single_write_price_or_one():
+    write_config(CONFIG + f"""
+[[model]]
+id = "gpt-writes-1"
+input = 10.0
+output = 50.0
+cache_read = 0.5
+cache_write_5m = 12.5
+""")
+    h = Codex()
+    h.settle()
+    assert thresholds.point(reader_of("codex", THREAD).fold).w == 1.0
+    mark.reset()
+    h = Codex()
+    h.r.turn("gpt-writes-1")
+    h.settle()
+    assert thresholds.point(reader_of("codex", THREAD).fold).w == 1.25
+
+
+def test_opencode_rows_fold_like_a_files(monkeypatch):
+    live(monkeypatch)
+    h = OpenCode()
+    contexts = (40_000, 45_000, 47_000, 52_000, 20_000, 26_000)
+    for tokens in contexts:
+        h.context(tokens)
+        mark.on_tool(h.event())
+    reader = reader_of("opencode", h.s.id)
+    calls = [thresholds.Call(c, 1_000, None, None, MODEL) for c in contexts]
+    expected = thresholds.fold(calls)
+    assert (reader.fold.calls, reader.fold.cycle, reader.fold.s, reader.fold.diff_sum) == (
+        expected.calls, expected.cycle, expected.s, expected.diff_sum)
+
+
+# --- catching up --------------------------------------------------------------------------
+
+def test_a_file_past_the_read_bound_fires_nothing_until_it_has_caught_up(monkeypatch):
+    s = Session()
+    for _ in range(4):
+        s.context(S, read=P)
+    for _ in range(20):
+        s.context(ONE_X + 5_000)
+    bound = 3_000 / (1024 * 1024)                  # a few lines a call
+    monkeypatch.setattr(mark, "READ_MAX_MIB", bound)
+    lines = []
+    for _ in range(40):
+        lines.append(mark.on_tool(s.event()))
+        reader = reader_of()
+        if reader.fold.calls < 24:
+            assert lines[-1] is None and mark.floor(s.event()) == 0
+    assert reader.fold.calls == 24
+    assert lines.count(notice(ONE_X + 5_000)) == 1
+    assert same(reader.fold, whole(s.t.path))
+
+
+def test_a_first_read_that_folds_more_than_one_call_fires_on_the_next():
+    s = Session()
+    for _ in range(4):
+        s.context(S, read=P)
+    s.context(120_000)
+    assert mark.on_tool(s.event()) is None
+    assert mark.floor(s.event()) == 0
+    assert mark.on_tool(s.event()) == notice(120_000)
+
+
+def test_an_opencode_readers_first_whole_read_is_a_catch_up():
+    h = OpenCode()
+    for tokens in (S, S, S, S, 120_000):
+        h.context(tokens)
+    assert mark.on_tool(h.event()) is None
+    assert mark.on_tool(h.event()) == notice(120_000)
+
+
+def test_a_rewritten_file_starts_the_reader_again():
+    s = Session()
+    s.settle()
+    s.context(60_000)
+    mark.on_tool(s.event())
+    s.t.write()                                   # the whole file again: a reset
+    assert mark.on_tool(s.event()) is None        # folded from nothing: a catch-up
+    assert reader_of().fold.calls == 5
+    assert same(reader_of().fold, whole(s.t.path))
+
+
+# --- re-arming ----------------------------------------------------------------------------
+
+def test_a_threshold_that_climbs_past_the_context_does_not_re_arm(monkeypatch):
+    live(monkeypatch)
+    s = Session()
+    s.settle()
+    tokens = S
+    while True:
+        tokens += 2_000
+        s.context(tokens)
+        if mark.on_tool(s.event()) is not None:
+            break
+    held = reader_of().purposes["notice"]
+    fired_at = held.threshold
+    for _ in range(1):                            # a big read: g, and the mark, climb
+        tokens += 60_000
+        s.context(tokens)
+        assert mark.on_tool(s.event()) is None
+    climbed = thresholds.point(reader_of().fold).marks["1x"].tokens
+    assert climbed > fired_at
+    s.context(climbed - 1)                        # under the live mark, over the fired one
+    assert climbed - 1 >= 0.6 * tokens
+    assert mark.on_tool(s.event()) is None
+    assert held.fired_at is not None
+    s.t.compaction(pre_tokens=tokens)
+    s.context(fired_at // 2, read=1_000)          # a new cycle below the fired threshold
+    assert mark.on_tool(s.event()) is None
+    assert held.fired_at is None
+    state = reader_of().fold
+    assert state.cycle == 2 and state.s == fired_at // 2 and state.p == fired_at // 4
+
+
+# --- calls at once ------------------------------------------------------------------------
+
+@pytest.mark.parametrize("seed", range(12))
+def test_calls_at_once_fold_each_request_once_and_fire_once(seed, monkeypatch):
+    import random
+
+    rng = random.Random(seed)
+    s = Session()
+    for _ in range(4):
+        s.context(S, read=P)
+    mark.on_tool(s.event())
+    mark.on_tool(s.event())
+    lines = []
+    lock = threading.Lock()
+    tokens = S
+    busy = []
+    real_read = mark._read
+
+    def slow_read(*args, **kw):
+        busy.append(1)
+        found = real_read(*args, **kw)
+        if rng.random() < 0.5:
+            import time
+
+            time.sleep(0.002)
+        return found
+
+    monkeypatch.setattr(mark, "_read", slow_read)
+
+    def call():
+        line = mark.on_tool(s.event())
+        with lock:
+            lines.append(line)
+
+    for _ in range(12):
+        for _ in range(rng.randint(1, 3)):
+            tokens += rng.randint(3_000, 9_000)
+            s.context(tokens)
+        workers = [threading.Thread(target=call) for _ in range(4)]
+        rng.shuffle(workers)
+        for w in workers:
+            w.start()
+        for w in workers:
+            w.join()
+    mark.on_tool(s.event())                        # one more reads what was left
+    assert same(reader_of().fold, whole(s.t.path))
+    said = [line for line in lines if line]
+    assert len(said) <= 1 and all(line.startswith("context ") for line in said)
+    if tokens >= ONE_X:
+        assert len(said) == 1 or reader_of().purposes["notice"].fired_at is not None
+
+
+def test_a_call_that_finds_the_reader_busy_answers_only_the_waiting_lines():
+    s = Session()
+    s.settle()
+    s.agent_settle(AGENT)
+    s.agent_context(AGENT, 120_000)
+    own = mark.on_tool(s.event(agent_id=AGENT))
+    reader = reader_of()
+    s.context(130_000)
+    with reader.lock:                              # another call holds the main step
+        line = mark.on_tool(s.event())
+    assert line == f"subagent agent-a0190b00… {own}"
+    assert reader.fold.calls == 4                  # nothing read, nothing folded
+    assert mark.on_tool(s.event()) == notice(130_000)
+
+
+# --- the floor across skipped calls and cycle starts --------------------------------------
+
+def _ready(source, env=None):
+    return SimpleNamespace(event="ready", source=source, harness="claude",
+                           session_id=SESSION, agent_id=None,
+                           env={"MOXI_USAGE_WARN_AT": "1x"} if env is None else env)
+
+
+def _table():
+    from moxi_usage import models
+
+    return models.table()
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_skipped_calls_fewer_than_three_times_the_weight_keep_the_mark_over_the_floor(
+        seed, monkeypatch):
+    import random
+
+    live(monkeypatch)
+    rng = random.Random(seed)
+    table = _table()
+    state = thresholds.Fold()
+    context = rng.randint(20_000, 60_000)
+    state.add(thresholds.Call(context, cache_read=context // 2, model=MODEL))
+    for _ in range(3 + rng.randint(0, 60)):        # settled, with n counted pairs
+        context += rng.choice((rng.randint(0, 3_000), rng.randint(0, 20_000)))
+        state.add(thresholds.Call(context, cache_read=context // 2, model=MODEL))
+    found = thresholds.point(state, table=table)
+    floors = {m: thresholds.floor_of(each, state) for m, each in found.marks.items()}
+    n = state.diff_count
+    skipped = state.copy()
+    for _ in range(rng.randint(1, 3 * (thresholds.STARTING_WEIGHT_CALLS + n) - 1)):
+        context += rng.randint(0, int(state.growth() / 4))     # small calls
+        skipped.add(thresholds.Call(context, cache_read=context // 2, model=MODEL))
+        now = thresholds.point(skipped, table=table)
+        assert skipped.s == state.s and skipped.p == state.p
+        for m, low in floors.items():
+            assert now.marks[m].tokens >= low, (m, skipped.calls)
+
+
+def test_past_the_bound_calls_that_stop_growing_can_bring_the_mark_under_the_floor(
+        monkeypatch):
+    live(monkeypatch)
+    table = _table()
+    state = thresholds.fold(thresholds.Call(S + 2_000 * k, cache_read=P, model=MODEL)
+                            for k in range(10))
+    low = thresholds.floor_of(thresholds.point(state, table=table).marks["2x"], state)
+    for _ in range(4 * (thresholds.STARTING_WEIGHT_CALLS + state.diff_count)):
+        state.add(thresholds.Call(state.last_context, cache_read=P, model=MODEL))
+    assert thresholds.point(state, table=table).marks["2x"].tokens < low
+
+
+@pytest.mark.parametrize("source", ["compact", "clear"])
+def test_a_compact_or_clear_ready_reads_0_until_a_step_begun_after_it(source):
+    s = Session()
+    s.settle()
+    assert mark.floor(s.event()) == FLOOR_1X
+    assert mark.floor(_ready("startup")) == FLOOR_1X     # another ready changes nothing
+    assert mark.floor(_ready(source)) == 0
+    assert mark.floor(s.event()) == 0                    # no step since
+    assert mark.floor(_ready("resume")) == 0
+    s.context(S, read=P)                                 # the context did not shrink
+    mark.on_tool(s.event())
+    assert reader_of().fold.cycle == 1
+    assert mark.floor(s.event()) == FLOOR_1X             # the old floor returns
+
+
+def test_a_step_already_running_at_the_ready_does_not_lift_it(monkeypatch):
+    s = Session()
+    s.settle()
+    inside, go = threading.Event(), threading.Event()
+    real_read = mark._read
+
+    def held_read(*args, **kw):
+        inside.set()
+        assert go.wait(10)
+        return real_read(*args, **kw)
+
+    monkeypatch.setattr(mark, "_read", held_read)
+    s.context(S, read=P)
+    step = threading.Thread(target=mark.on_tool, args=(s.event(),))
+    step.start()
+    assert inside.wait(10)
+    assert mark.floor(_ready("compact")) == 0
+    go.set()
+    step.join(10)
+    assert reader_of().fold.calls == 5
+    assert mark.floor(s.event()) == 0                    # it began before the ready
+    mark.on_tool(s.event())
+    assert mark.floor(s.event()) == FLOOR_1X
+
+
+def test_a_new_cycle_found_after_the_ready_holds_the_floor_at_0_to_its_fourth_call():
+    s = Session()
+    s.settle()
+    s.t.compaction(pre_tokens=S)
+    assert mark.floor(_ready("compact")) == 0
+    for k in range(4):
+        s.context(12_000 + 1_000 * k, read=6_000)
+        mark.on_tool(s.event())
+        assert reader_of().fold.cycle == 2
+        if k < 3:
+            assert mark.floor(s.event()) == 0
+    state = reader_of().fold
+    expected = math.floor(state.s + (thresholds.mark_exact(state.s, state.p, G, 1.0, 0.05,
+                                                           "1x") - state.s) / 2)
+    assert mark.floor(s.event()) == expected < FLOOR_1X
+
+
+def test_a_compaction_with_no_ready_is_folded_at_the_first_call_at_the_old_floor():
+    s = Session()
+    s.settle()
+    old_floor = mark.floor(s.event())
+    assert old_floor == FLOOR_1X
+    s.t.compaction(pre_tokens=S)
+    tokens, said = 12_000, []
+    while not said:
+        s.context(tokens, read=6_000)
+        if tokens >= mark.floor(s.event()):              # turns skips the calls below it
+            line = mark.on_tool(s.event())
+            said.append((tokens, line))
+        tokens += 4_000
+    state = reader_of().fold
+    new_mark = thresholds.point(state).marks["1x"].tokens
+    assert state.cycle == 2 and new_mark < old_floor
+    at, line = said[0]
+    assert at >= old_floor and line == notice(at)         # late by at most the gap
+    assert at - new_mark <= old_floor - new_mark + 4_000
+
+
+# --- sent only in time ------------------------------------------------------------------
+#
+# turns drops an answer that comes back after the event's `deadline`; the listener marks
+# a notice fired and clears waiting lines only with `COMMIT_MARGIN_S` left before it.
+
+def late(e):
+    """`e` with a deadline 10 ms away: too little left for the answer to count."""
+    import time
+
+    e.deadline = time.monotonic() + 0.01
+    return e
+
+
+def timely(e):
+    """`e` with a deadline a minute away."""
+    import time
+
+    e.deadline = time.monotonic() + 60.0
+    return e
+
+
+def test_a_notice_past_the_deadline_stays_armed_and_goes_out_on_the_next_call():
+    s = Session()
+    s.settle()
+    s.context(120_000)
+    assert mark.on_tool(late(s.event())) is None
+    path = mark.state_file("claude", SESSION)
+    assert not path.exists()                      # nothing marked fired
+    assert mark.floor(s.event()) == FLOOR_1X      # still armed: the next call reaches it
+    s.context(121_000)
+    assert mark.on_tool(timely(s.event())) == notice(121_000)
+    assert json.loads(path.read_text())["readers"]["main"]["notice"]["tokens"] == 121_000
+    assert mark.on_tool(timely(s.event())) is None
+
+
+def test_an_event_with_no_deadline_commits_as_before():
+    s = Session()
+    s.settle()
+    s.context(120_000)
+    e = s.event()
+    e.deadline = None
+    assert mark.on_tool(e) == notice(120_000)
+    assert mark.on_tool(s.event()) is None        # no deadline field at all: fired once
+
+
+def test_a_crossing_past_the_deadline_acts_once_and_its_lines_go_out_next(monkeypatch):
+    got = crossing_handler(monkeypatch)
+    s = Session()
+    s.settle(BOTH)
+    s.context(110_000)
+    assert mark.on_tool(late(s.event(env=BOTH))) is None
+    assert len(got) == 1                          # the handlers ran, once
+    doc = json.loads(mark.state_file("claude", SESSION).read_text())
+    assert set(doc["readers"]["main"]) == {"crossing"}
+    assert doc["waiting"] == {"lines": ["recycle"], "dropped": 0}
+    assert mark.floor(s.event(env=BOTH)) == 0     # a line waits
+    assert mark.on_tool(late(s.event(env=BOTH))) is None
+    assert len(got) == 1
+    assert mark.on_tool(timely(s.event(env=BOTH))) == f"{notice(110_000)}\nrecycle"
+    assert len(got) == 1
+    assert "waiting" not in json.loads(mark.state_file("claude", SESSION).read_text())
+    assert mark.on_tool(timely(s.event(env=BOTH))) is None
+
+
+def test_a_stop_past_the_deadline_is_latched_at_once_and_its_text_goes_out_next():
+    s = Session()
+    s.settle(STOP)
+    s.context(stop_at())
+    assert mark.on_tool(late(s.event(env=STOP))) is None
+    assert stop.latched("claude", SESSION) is not None   # the stop guard refuses by it
+    assert mark.on_tool(late(s.event(env=STOP))) is None
+    assert mark.on_tool(timely(s.event(env=STOP))) == stop.stop_text(STOP)
+    assert mark.on_tool(timely(s.event(env=STOP))) is None
+
+
+def test_an_agents_notice_past_the_deadline_leaves_no_line_for_its_parent():
+    s = Session()
+    s.settle()
+    s.agent_settle(AGENT)
+    s.agent_context(AGENT, 101_000)
+    assert mark.on_tool(late(s.event(agent_id=AGENT))) is None
+    assert mark.on_tool(s.event()) is None        # nothing waits for the parent
+    own = notice(101_000)
+    assert mark.on_tool(timely(s.event(agent_id=AGENT))) == own
+    assert mark.on_tool(timely(s.event())) == f"subagent agent-a0190b00… {own}"
+
+
+def test_waiting_lines_past_the_main_deadline_keep_waiting():
+    s = Session()
+    s.settle()
+    s.agent_settle(AGENT)
+    s.agent_context(AGENT, 101_000)
+    own = notice(101_000)
+    assert mark.on_tool(s.event(agent_id=AGENT)) == own
+    assert mark.on_tool(late(s.event())) is None
+    assert mark.on_tool(timely(s.event())) == f"subagent agent-a0190b00… {own}"
+
+
+def test_waiting_lines_outlive_an_endpoint_restart():
+    s = Session()
+    s.settle()
+    s.agent_settle(AGENT)
+    s.agent_context(AGENT, 101_000)
+    own = notice(101_000)
+    assert mark.on_tool(s.event(agent_id=AGENT)) == own
+    doc = json.loads(mark.state_file("claude", SESSION).read_text())
+    assert doc["waiting"]["lines"] == [f"subagent agent-a0190b00… {own}"]
+    mark.reset()                                  # a new endpoint process
+    assert mark.floor(s.event()) == 0             # read back: a line waits
+    assert mark.on_tool(s.event()) == f"subagent agent-a0190b00… {own}"
+    assert mark.on_tool(s.event()) is None
+
+
+def test_waiting_lines_past_the_cap_keep_the_newest_with_one_cut_line():
+    lines = [f"line {n} " + "x" * 993 for n in range(6)]          # 1,000 characters each
+    kept, dropped = mark.waiting_cut(lines)
+    assert kept == lines[3:] and dropped == 3                     # 3,002 fit, 4,003 don't
+    assert mark.waiting_cut(["y" * 5000]) == (["y" * 3999 + "…"], 0)
+    assert mark.cut_line(1) == (
+        "usage dropped 1 older waiting line past its 4,000-character cap")
+    s = Session()
+    s.context(20_000)
+    with mark._session("claude", SESSION).lock:
+        mark._session("claude", SESSION).wait(lines[:4])
+    with mark._session("claude", SESSION).lock:
+        mark._session("claude", SESSION).wait(lines[4:])
+    assert mark.on_tool(s.event()) == "\n".join(
+        ["usage dropped 3 older waiting lines past its 4,000-character cap", *lines[3:]])
+    assert mark.on_tool(s.event()) is None
+
+
+def test_a_cut_is_kept_on_disk_across_a_restart():
+    s = Session()
+    s.settle()
+    for n in range(5):
+        s.agent_context(f"a{n}" + "0" * 15, 101_000)
+    s.agent_settle(AGENT)
+    session = mark._session("claude", SESSION)
+    with session.lock:
+        session.wait(["z" * 3990])
+    s.agent_context(AGENT, 101_000)
+    assert mark.on_tool(s.event(agent_id=AGENT)) == notice(101_000)
+    doc = json.loads(mark.state_file("claude", SESSION).read_text())
+    assert doc["waiting"]["dropped"] == 1 and len(doc["waiting"]["lines"]) == 1
+    mark.reset()
+    assert mark.on_tool(s.event()) == "\n".join([
+        mark.cut_line(1), f"subagent agent-a0190b00… {notice(101_000)}"])

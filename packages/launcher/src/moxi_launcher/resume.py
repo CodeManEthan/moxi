@@ -37,6 +37,8 @@ It is refused, with nothing written, when:
 - the launch has no session id (`no-session-id`): a Codex launch made without turns'
   host never learned its thread id, so `codex resume` resumes it outside the launcher;
 - its harness is no longer one the launcher launches (`not-catalogued`);
+- its harness is a plain one, whose sessions the launcher doesn't know
+  (`plain-harness`): the harness's own command resumes it;
 - it is a Codex launch with a comms name, and comms' Codex wrapper here can't resume a
   thread (`not-yet`): an older comms starts a new thread at every launch; upgrading
   moxi-comms lets it resume. Whether comms can is read once per list, not once per entry;
@@ -85,6 +87,7 @@ from typing import Any
 
 from moxi import exit as codes
 from moxi import proc
+from moxi import times
 
 from . import catalog, first, parks, presets, relaunch, slots, store, target
 
@@ -186,7 +189,8 @@ def entry(conn: sqlite3.Connection, row: store.LaunchRow, turns: Any | None, *,
 def session_line(past: Past) -> str:
     """One line for a past-sessions entry."""
     where = f"slot {past.slot}" if past.target == "slot" and past.slot else past.target
-    said = (f"{past.created_at} {past.harness} in {where}, launch {past.request_id}, "
+    said = (f"{times.moment(past.created_at)} {past.harness} in {where}, "
+            f"launch {past.request_id}, "
             f"session {past.session_id or '(none)'}")
     said += {True: ", live", False: ", ended", None: ", liveness unread"}[past.live]
     if past.parked is not None:
@@ -223,7 +227,8 @@ def liveness(row: store.LaunchRow, session_id: str | None,
 
 
 def static_refusal(row: store.LaunchRow, session_id: str | None, *,
-                   codex_resume: Callable[[], bool] | None = None) -> Refused | None:
+                   codex_resume: Callable[[], bool] | None = None
+                   ) -> catalog.Refused | None:
     """The refusal a resume of `row` meets whatever its session's state, or None.
 
     `codex_resume` answers whether comms' Codex wrapper resumes a thread, asked only for
@@ -232,6 +237,8 @@ def static_refusal(row: store.LaunchRow, session_id: str | None, *,
     if row.harness not in catalog.HARNESSES:
         return Refused("not-catalogued", f"the launcher no longer launches {row.harness}",
                        f"resume it with {row.harness} itself")
+    if catalog.plain(row.harness):
+        return catalog.PlainHarness(row.harness, "resume")
     if row.target == "headless":
         return Refused("headless", f"launch {row.request_id} ran headless, so there is "
                                    "nothing to resume it into",
@@ -345,7 +352,8 @@ def resume(session_id: str, *, slot: int | str | None = None,
         "outcome": "resumed" if result.exit_code == codes.OK else "failed",
         "state": result.state, "reason": result.reason, "request_id": result.request_id,
         "session_id": result.session_id, "resume_of": row.request_id,
-        "target": result.target, "slot": result.slot, "duplicate": result.duplicate})
+        "target": result.target, "slot": result.slot,
+        "slot_made": bool(getattr(result, "slot_made", False)), "duplicate": result.duplicate})
 
 
 def checked_brief(row: store.LaunchRow, brief: str | None, brief_file: str | None, *,

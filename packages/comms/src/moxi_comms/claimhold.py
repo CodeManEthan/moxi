@@ -13,9 +13,12 @@ from bound clears it.
 
 **Who may call each op.** What a process may send as is answered only inside the
 session that holds it (`claim`); what the session holds is answered to any local caller
-and can never be sent as (`state`). A headless session's adapter also answers `end` to
-any local caller: it ends the session, as `moxi comms exit-session` asks. An adapter
-whose claim is not headless refuses it. There is no other op.
+and can never be sent as (`state`). The session's mail as its holder knows it is
+answered to any local caller too (`mail`): the replies it owes and the last refusal the
+daemon gave it, with message ids, authors and times, never a body or the token. A
+headless session's adapter also answers `end` to any local caller: it ends the session,
+as `moxi comms exit-session` asks. An adapter whose claim is not headless refuses it.
+There is no other op.
 
 `moxi comms whoami` is here too (`whoami`), with the read of a session whose adapter is gone
 (`dead_adapter_answer`).
@@ -29,6 +32,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 from moxi import ipc
@@ -36,7 +40,7 @@ from moxi import ipc
 from . import claimfile, wire
 from .constants import CLAIM_SOCKET_ENV, GLOBAL_ENV, NAME_ENV, SCOPE_ENV
 from .claimfile import BOUND, HOLDS, OFFLINE, STANDBY, WAITING
-from .client import DaemonClient, DaemonError, DaemonOffline, DaemonTimeout
+from .client import DaemonClient, DaemonError, DaemonOffline, DaemonTimeout, own_work_dir
 from .membership import DEFAULT_PROC, SELF, TREE, ProcView, Root, root_of, sessions_of
 
 log = logging.getLogger("comms.claim")
@@ -44,6 +48,11 @@ log = logging.getLogger("comms.claim")
 
 class ClaimUnreachable(OSError):
     """Nothing answers at a claim socket: its adapter is gone, or never served there."""
+
+
+class MethodUnknown(ClaimUnreachable):
+    """The claim socket answered that it has no such method: its adapter was started by a
+    comms older than the method."""
 
 
 class AdapterMismatch(Exception):
@@ -58,11 +67,13 @@ OLD_ADAPTER = ("this session's comms adapter is from comms 0.2 and speaks the ol
                "relaunch the session. Nothing was sent.")
 
 #: The claim socket's methods, beside the hello: `claim` answers only inside the session,
-#: `state` any local caller, and `end` any local caller of a headless session's adapter.
+#: `state` and `mail` any local caller, and `end` any local caller of a headless
+#: session's adapter.
 CLAIM_OPS = ("claim",)
 STATE_OPS = ("state",)
+MAIL_OPS = ("mail",)
 END_OPS = ("end",)
-OPS = CLAIM_OPS + STATE_OPS + END_OPS
+OPS = CLAIM_OPS + STATE_OPS + MAIL_OPS + END_OPS
 
 #: The threads one claim socket's methods run on.
 WORKERS = 4
@@ -146,6 +157,13 @@ class ClaimHolder:
         #: The live binding's posting credential. It is deliberately outside `claim`
         #: and `record()`, so neither the claim file nor a state answer can carry it.
         self.token: str | None = None
+        #: The last refusal the daemon gave this holder's adapter, as `mail` answers it:
+        #: {"words", "at"} (epoch seconds), or None. Kept in memory only.
+        self.last_refusal: dict | None = None
+        #: What `mail` answers as `owed`: called under `lock`, it returns the replies
+        #: the adapter owes (`owed.Ledger.owed_rows`). None: this holder's adapter keeps
+        #: no ledger, and `owed` is null.
+        self.owed_reader = None
         #: One register in flight: the supervisor's, or a `reregister`'s.
         self.register_lock = threading.Lock()
         #: What `end` runs on a headless claim: the adapter's end of its session, called
@@ -259,6 +277,13 @@ class ClaimHolder:
             self.state = STANDBY
             self.save()
 
+    def note_refusal(self, words: str, at: float | None = None) -> None:
+        """The daemon refused this adapter, in `words`, at `at` (default now): what
+        `mail` answers as `last_refusal` until the next one."""
+        with self.lock:
+            self.last_refusal = {"words": str(words),
+                                 "at": time.time() if at is None else float(at)}
+
     def note_session(self, session_id: str | None) -> None:
         """The port's running harness session."""
         with self.lock:
@@ -299,6 +324,23 @@ class ClaimHolder:
                     "claim": (self.claim or {}).get("qualified") if self.holds else None,
                     "claim_name": (self.claim or {}).get("qualified"),
                     "lost": self.lost}
+
+    def mail_answer(self) -> dict:
+        """`mail`: the replies this session owes (`owed`, a list of {message_id, author,
+        delivered_at, why}, or null when the adapter keeps no ledger) and the last
+        refusal it was given (`last_refusal`, {words, at}, or null). Ids, names and times
+        only: no message body, and never the token."""
+        with self.lock:
+            reader = self.owed_reader
+            owed = None
+            if reader is not None:
+                owed = [{"message_id": str(row["message_id"]),
+                         "author": row.get("author"),
+                         "delivered_at": row.get("delivered_at"),
+                         "why": row.get("why")} for row in reader()]
+            refusal = dict(self.last_refusal) if self.last_refusal else None
+            return {"ok": True, "kind": self.kind, "key": self.key, "owed": owed,
+                    "last_refusal": refusal}
 
     def end_answer(self) -> dict:
         """`end`: a headless session's adapter answers `ending` and ends its session on a
@@ -342,8 +384,8 @@ class ClaimHolder:
         host, self._host = self._host, None
         if host is not None:
             host.close()
-            # The lock file beside the socket is this process's alone (its path carries
-            # the holder's key), so it goes with the socket.
+            # The socket's lock file is this process's alone (its name carries the
+            # holder's key), so it goes with the socket.
             Path(ipc_lock_path(str(self.socket_path))).unlink(missing_ok=True)
         if remove_file:
             claimfile.remove(self.key)
@@ -362,6 +404,8 @@ class ClaimHolder:
         try:
             if method == "state":
                 return self.state_answer()
+            if method == "mail":
+                return self.mail_answer()
             if method == "end":
                 return self.end_answer()
             if self.key not in self.caller_sessions(pid):
@@ -372,9 +416,22 @@ class ClaimHolder:
             return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
 
+def is_given_refusal(exc) -> bool:
+    """Whether a daemon error is a refusal the daemon gave: it answered with a code that
+    is neither "try again" nor its own internal error. A timeout is no refusal: the
+    daemon said nothing."""
+    return (isinstance(exc, DaemonError) and not isinstance(exc, DaemonTimeout)
+            and exc.code is not None and not exc.try_again
+            and exc.code != wire.INTERNAL_ERROR)
+
+
 def ipc_lock_path(address: str) -> str:
-    """The lock file `moxi.ipc.serve` holds beside a socket while it serves it."""
-    return address + ".lock"
+    """The lock file `moxi.ipc.serve` holds while it serves `address`
+    (`moxi.ipc.lock_path`): beside a Unix socket, and for a Windows pipe in comms'
+    runtime directory, since a pipe has no directory of its own."""
+    from moxi import ipc
+
+    return ipc.lock_path(address)
 
 
 # --------------------------------------------------------------------------- client
@@ -382,9 +439,9 @@ def ipc_lock_path(address: str) -> str:
 def call(path, method: str, timeout: float = 15.0) -> dict:
     """Ask the claim socket at `path` `method`, after a hello: its answer.
 
-    Raises `ClaimUnreachable` when nothing answers there, and `AdapterMismatch` when the
-    adapter there doesn't speak this comms' wire (a comms 0.2 adapter, or another wire
-    version)."""
+    Raises `ClaimUnreachable` when nothing answers there (its `MethodUnknown` when the
+    socket has no such method), and `AdapterMismatch` when the adapter there doesn't
+    speak this comms' wire (a comms 0.2 adapter, or another wire version)."""
     try:
         client = ipc.connect(str(path), timeout_s=timeout)
     except (ipc.IpcError, OSError) as exc:
@@ -397,6 +454,9 @@ def call(path, method: str, timeout: float = 15.0) -> dict:
     except ipc.RpcError as exc:
         if exc.code == wire.VERSION_REFUSED:
             raise AdapterMismatch(_version_text(exc.data)) from None
+        if exc.code == wire.METHOD_NOT_FOUND:
+            raise MethodUnknown(f"the claim socket at {path} has no method {method}: "
+                                f"{exc.message}") from None
         raise ClaimUnreachable(f"the claim socket at {path} refused {method}: "
                                f"{exc.message}") from None
     except (ipc.IpcError, OSError) as exc:
@@ -433,7 +493,8 @@ def checked_socket(path, env=None) -> Path:
     """`path` when it is one of this comms' claim sockets, else raise
     `paths.OutsideRuntime` naming `MOXI_COMMS_CLAIM_SOCKET` and the directory.
 
-    One of comms' own is a path inside RUNTIME/comms (`env`'s, else this process's), or
+    One of comms' own is a path inside RUNTIME/comms (`env`'s, else this process's), a
+    Windows pipe named for this process's (`paths.own_pipe`), or
     a short path the core gave a holder whose path there was too long
     (`paths.claim_socket`): in the core's short socket directory, and recorded as its
     socket by the holder's claim file in RUNTIME/comms. A short path no claim file of
@@ -554,6 +615,22 @@ _GATE = ("import os,sys\n"
          "fd=int(sys.argv[1]); os.read(fd,1); os.close(fd)\n"
          "os.execvp(sys.argv[2], sys.argv[2:])\n")
 
+#: Windows' `CREATE_SUSPENDED`: the child's first thread waits until it is resumed.
+_CREATE_SUSPENDED = 0x00000004
+
+
+def _resume(proc: subprocess.Popen) -> None:
+    """Let `proc`, started suspended, run. One that can't be resumed would never run, so
+    it is ended and the failure raised."""
+    import psutil
+
+    try:
+        psutil.Process(proc.pid).resume()
+    except BaseException:
+        proc.kill()
+        proc.wait()
+        raise
+
 
 #: Numbers each `ClaimServer`'s socket in this process.
 _SERVER_SOCKETS = itertools.count(1)
@@ -596,6 +673,8 @@ class ClaimServer:
         self.holder.state = WAITING
         self.holder.waiting_why = ""            # not bound yet, and nothing refused it
         self.arm = arm
+        #: This process's working folder, which an armed server's `register` names.
+        self.work_dir = own_work_dir()
         self.daemon_socket = daemon_socket
         self.kind = kind
         self._client: DaemonClient | None = None
@@ -667,20 +746,35 @@ class ClaimServer:
     def spawn(self, argv, *, env=None, **popen) -> subprocess.Popen:
         """Start a child that is a `tree` root of this binding, written to the claim
         file before the child's program runs, and dropped at its exit. The child's
-        environment carries this binding's claim socket."""
+        environment carries this binding's claim socket. The process returned is the
+        program itself: its pid, its exit code, and `terminate` ends it.
+
+        On POSIX a gate process takes the child's pid, waits until the root is written
+        and execs the program. On Windows, which has no exec, the program starts
+        suspended and is resumed once the root is written (a failed write still lets it
+        run, as on POSIX)."""
         child_env = dict(env if env is not None else os.environ)
         child_env[CLAIM_SOCKET_ENV] = str(self.socket_path)
-        r, w = os.pipe()
-        try:
-            proc = subprocess.Popen([sys.executable, "-c", _GATE, str(r), *argv],
-                                    env=child_env, pass_fds=(r,), **popen)
-        finally:
-            os.close(r)
-        try:
-            self.add_root(proc.pid, TREE)
-        finally:
-            os.write(w, b"x")
-            os.close(w)
+        if sys.platform == "win32":
+            flags = popen.pop("creationflags", 0) | _CREATE_SUSPENDED
+            proc = subprocess.Popen(list(argv), env=child_env, creationflags=flags,
+                                    **popen)
+            try:
+                self.add_root(proc.pid, TREE)
+            finally:
+                _resume(proc)
+        else:
+            r, w = os.pipe()
+            try:
+                proc = subprocess.Popen([sys.executable, "-c", _GATE, str(r), *argv],
+                                        env=child_env, pass_fds=(r,), **popen)
+            finally:
+                os.close(r)
+            try:
+                self.add_root(proc.pid, TREE)
+            finally:
+                os.write(w, b"x")
+                os.close(w)
 
         def reap():
             proc.wait()
@@ -720,6 +814,8 @@ class ClaimServer:
             return False
         except DaemonError as exc:
             client.close()
+            if is_given_refusal(exc):
+                self.holder.note_refusal(str(exc))
             if self.refusal != str(exc):
                 log.warning("the daemon refused %s: %s", c["qualified"], exc)
             self.refusal = str(exc)
@@ -754,7 +850,7 @@ class ClaimServer:
     def _register(self, client, c) -> dict:
         return client.bind(name=c["name"], scope=c["scope"],
                            global_=c.get("global", False), project=c["scope"],
-                           adapter=self.kind)
+                           adapter=self.kind, work_dir=self.work_dir)
 
     def _on_close(self) -> None:
         if not self._stop.is_set():
@@ -774,11 +870,11 @@ class ClaimServer:
 
 
 __all__ = ["AdapterMismatch", "CLAIM_OPS", "CLAIM_SOCKET_ENV", "ClaimUnreachable", "END_OPS",
-           "STAMP_VARS", "claim_overlay", "ClaimHolder", "ClaimServer", "NOT_HEADLESS",
-           "NOT_INSIDE",
+           "MAIL_OPS", "MethodUnknown", "STAMP_VARS", "claim_overlay", "ClaimHolder", "ClaimServer",
+           "NOT_HEADLESS", "NOT_INSIDE",
            "OLD_ADAPTER", "OPS", "STATE_OPS", "call", "checked_socket",
-           "dead_adapter_answer", "record_at", "remove_socket", "send_line",
-           "socket_from_env", "whoami"]
+           "dead_adapter_answer", "is_given_refusal", "record_at", "remove_socket",
+           "send_line", "socket_from_env", "whoami"]
 
 
 STAMP_VARS = (NAME_ENV, SCOPE_ENV, GLOBAL_ENV)

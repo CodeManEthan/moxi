@@ -6,6 +6,8 @@ declared stores. These rows add what only slots knows, and write no doctor recor
     system        off on native Windows, where this is the only row
     tmux          the recorded path the server uses: fail when unset, not absolute,
                   missing or below 3.2
+    max_slots     only when the value written lies outside 1 to 999: warn, naming the
+                  value written and the value used
     server mode   warn where no supervisor runs (the server starts on demand)
     linger        on systemd, warn when linger is off: the server and every slot stop at
                   the user's last logout
@@ -34,7 +36,7 @@ from collections.abc import Callable, Iterable, Iterator
 
 from moxi.doctor import Row
 
-from . import places, server, support, tmux
+from . import backend, places, server, support, tmux
 from .errors import TmuxError, TryAgain
 from .settings import REINSTALL, NotSetUp
 
@@ -57,6 +59,10 @@ def system_row() -> Row:
     kind = support.system()
     if not support.system_ok(kind):
         return _row("system", "off", support.unsupported_words(kind))
+    if kind == support.WINDOWS:
+        from .wezterm import windows_system_row
+
+        return windows_system_row()
     return _row("system", "ok", support.label(kind))
 
 
@@ -150,10 +156,11 @@ def options_row() -> Row:
     wrong = [f"{name} is {values[i].strip() if i < len(values) else '(unread)'}, "
              f"not {want}"
              for i, (_, name, want) in enumerate(server.OPTIONS)
-             if i >= len(values) or values[i].strip() != want]
+             if i >= len(values) or not server.holds(name, want, values[i].strip())]
     if wrong:
         return _row("options", "warn",
-                    "; ".join(wrong) + ": a slot may end when it should not",
+                    "; ".join(wrong) + ": a slot may end when it should not, or a pane "
+                    "start outside its memory cap",
                     "remove the setting from your tmux config, or set it back by hand "
                     "with tmux -S " + places.socket() + " set-option")
     return _row("options", "ok", ", ".join(f"{name} {want}"
@@ -227,8 +234,24 @@ def mismatches_row() -> Row:
     return _row("mismatches", "ok", f"{count} saved in {mismatches_dir}")
 
 
+def max_slots_rows() -> list[Row]:
+    """A warning when `max_slots` is written outside 1 to 999 and read as the nearest
+    end; none otherwise, and none when the config can't be read (the tmux row fails)."""
+    from .settings import MAX_SLOTS_KEY, max_slots
+
+    try:
+        used, written = max_slots()
+    except NotSetUp:
+        return []
+    if written is None:
+        return []
+    return [_row(MAX_SLOTS_KEY, "warn",
+                 f"{MAX_SLOTS_KEY} is written as {written} and read as {used}",
+                 f"moxi config set {MODULE} {MAX_SLOTS_KEY} {used}")]
+
+
 def registry_rows() -> list[Row]:
-    from . import panes, registry
+    from . import registry
     from .errors import RegistryError
 
     path = places.registry()
@@ -237,15 +260,15 @@ def registry_rows() -> list[Row]:
     except RegistryError as exc:
         return [_row("registry", "fail", str(exc))]
     try:
-        listing = panes.listing(reg)
-    except NotSetUp:
-        return [_row("registry", "off", f"{len(reg.rows)} slot(s) in {path}; tmux not "
-                                        "checked: its path is not recorded")]
+        listing = backend.current().snapshot(reg)
+    except NotSetUp as exc:
+        return [_row("registry", "off", f"{len(reg.rows)} slot(s) in {path}; server not "
+                                        f"checked: {exc}")]
     except (TryAgain, TmuxError) as exc:
         return [_row("registry", "fail", f"the server could not be read: {exc}")]
     if not listing.drift:
-        return [_row("registry", "ok", f"{len(reg.rows)} slot(s) in {path}, all as tmux "
-                                       "has them")]
+        return [_row("registry", "ok", f"{len(reg.rows)} slot(s) in {path}, all as the "
+                                       "server has them")]
     return [_row("registry", "warn", drift.words, _drift_fix(drift))
             for drift in listing.drift]
 
@@ -306,13 +329,10 @@ def hooks_rows() -> list[Row]:
 CHECKS: list[Callable[[], Iterable[Row]]] = [registry_rows, holds_rows, hooks_rows]
 
 
-def rows() -> Iterator[Row]:
-    """slots' doctor rows; on a system slots does not run on, the one `system` row."""
-    first = system_row()
-    yield first
-    if first.state == "off":
-        return
+def tmux_rows() -> Iterator[Row]:
+    """slots' doctor rows on the tmux backend."""
     yield tmux_row()
+    yield from max_slots_rows()
     yield server_mode_row()
     if (linger := linger_row()) is not None:
         yield linger
@@ -325,7 +345,16 @@ def rows() -> Iterator[Row]:
         yield from check()
 
 
+def rows() -> Iterator[Row]:
+    """slots' doctor rows; on a system slots does not run on, the one `system` row."""
+    first = system_row()
+    yield first
+    if first.state == "off":
+        return
+    yield from backend.current().doctor_rows()
+
+
 __all__ = ["STALE_LAUNCH", "TRAMPOLINE", "CHECKS", "system_row", "tmux_row",
-           "server_mode_row", "linger_row", "options_row", "socket_row",
+           "max_slots_rows", "server_mode_row", "linger_row", "options_row", "socket_row",
            "launch_files_row", "trampoline_row", "mismatches_row", "registry_rows",
-           "holds_rows", "hooks_rows", "HOOK_FAILURES_DAYS", "rows"]
+           "holds_rows", "hooks_rows", "HOOK_FAILURES_DAYS", "tmux_rows", "rows"]

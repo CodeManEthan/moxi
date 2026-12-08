@@ -170,14 +170,10 @@ def load(entries: Iterable | None = None) -> Registry:
     A module entry named like a built-in kind is comms' own declaration when it equals
     the built-in table, and is left out otherwise; two entries of one name are both left
     out."""
-    if entries is None:
-        try:
-            from importlib.metadata import entry_points
+    from moxi import modules
 
-            entries = list(entry_points(group=GROUP))
-        except Exception as exc:  # noqa: BLE001 - a broken environment costs module kinds
-            log.warning("reading the %s group failed: %s", GROUP, exc)
-            entries = []
+    if entries is None:
+        entries = modules.extensions(GROUP)
     kinds, broken = _built_in(), []
     by_name: dict[str, list] = {}
     for ep in entries:
@@ -191,8 +187,9 @@ def load(entries: Iterable | None = None) -> Registry:
             try:
                 declared = ep.load()
             except Exception as exc:  # noqa: BLE001
+                cause = exc.__cause__ if isinstance(exc, modules.ExtensionError) else exc
                 broken.append(Broken(name, f"its declaration does not load: "
-                                           f"{type(exc).__name__}: {exc}"))
+                                           f"{type(cause).__name__}: {cause}"))
                 continue
             if name in BUILT_IN:
                 same = isinstance(declared, Mapping) and dict(declared) == BUILT_IN[name]

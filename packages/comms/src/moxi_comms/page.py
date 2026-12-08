@@ -15,6 +15,11 @@
     GET /api/thread   the messages between two addresses, or by or to one, oldest
                       first, and on a refresh the newer ones and the rows in the books
                       of every recipient shown
+    GET /api/name-of  the names comms bound to one session id, one per span of time the
+                      session held one, newest first
+    GET /api/senders  who mailed one address over a span of time, with a count each, and
+                      how many messages it wrote then
+    GET /api/notices  expired recipient copies the queue owner must handle, newest first
     POST /api/check   every check a send makes, as the operator, posting nothing
     POST /api/send    one message to one address, posted as the operator
     POST /api/take-back  a message the operator sent, withdrawn from every recipient
@@ -258,6 +263,64 @@ THREAD = {
     })),
 }
 
+#: `/api/name-of?session=`: the names comms bound to the session id `session`, one per
+#: span, newest first (`spans.py`): a span runs from the bind, or the moment the binding's
+#: session id became this one, to the release or the next change. `qualified` is the bound
+#: name; `from` and `until` are epoch seconds, `until` null while the span is open. A
+#: session comms never bound, or whose spans it no longer keeps, has none. Nothing here
+#: carries a mark: names, times and nothing else. `state` and `detail` are as
+#: `MESSAGES`'; an error answers no span.
+NAME_OF = {
+    "state": lb.Out("string"),
+    "detail": lb.Out("string", nullable=True),
+    "spans": lb.Out("list", items=lb.Out("table", items={
+        "qualified": lb.Out("string"),
+        "from": lb.Out("float"),
+        "until": lb.Out("float", nullable=True),
+    })),
+}
+
+#: `/api/senders?name=&since=&until=`: the messages to the address `name` from `since`
+#: to `until` (whole epoch seconds, both ends kept; without `until`, to now), by author:
+#: `qualified`, the author as `MESSAGE`'s `author` names it; `count`, its messages naming
+#: `name`; `at`, the newest one's time, epoch seconds; most first, then the newest first.
+#: `sent` is how many messages `name` wrote in that time. Withdrawn messages are not
+#: counted. Nothing here carries a mark: names, counts and times. `state` and `detail`
+#: are as `MESSAGES`'; an error answers no sender and `sent` 0.
+SENDERS = {
+    "state": lb.Out("string"),
+    "detail": lb.Out("string", nullable=True),
+    "senders": lb.Out("list", items=lb.Out("table", items={
+        "qualified": lb.Out("string"),
+        "count": lb.Out("int"),
+        "at": lb.Out("float"),
+    })),
+    "sent": lb.Out("int"),
+}
+
+#: One unresolved expiry obligation. The row is the same durable record
+#: `moxi comms notices --json` prints; `state` is pending, queued, delivered or refused.
+NOTICE = lb.Out("table", items={
+    "message_id": lb.Out("string"),
+    "expired_recipient": lb.Out("string"),
+    "source_author": lb.Out("string", nullable=True),
+    "source_sent_at": lb.Out("string", nullable=True),
+    "expired_at": lb.Out("string"),
+    "state": lb.Out("string"),
+    "owner": lb.Out("string", nullable=True),
+    "attempted_at": lb.Out("string", nullable=True),
+    "delivery": lb.Out("string", nullable=True),
+    "reason": lb.Out("string", nullable=True),
+    "resolved_at": lb.Out("string", nullable=True),
+    "resolved_by": lb.Out("string", nullable=True),
+})
+
+NOTICES = {
+    "state": lb.Out("string"),
+    "detail": lb.Out("string", nullable=True),
+    "notices": lb.Out("list", items=NOTICE),
+}
+
 #: The body of `/api/check` and `/api/send`: `to` one address, `text` the message
 #: without its address line, at most the record's cap in characters, `posture` the reply
 #: it wants, `held` to hold it for the recipient's next turn, and `reply_to` the id (a
@@ -276,9 +339,10 @@ SEND_BODY_CAP_BYTES = 128 * 1024
 #: What `/api/check` and `/api/send` answer: the verb's `outcome` (`would-send`, `sent`,
 #: `refused`, `cache-unread`, `blocked`, `offline`, `failed` or `unknown`); the posted
 #: message's id, a string of digits, or null; each recipient's `delivery` (`live`,
-#: `held-cold`, `held-flag`, `waiting`, `unbound` or `operator`), with `cold_at`, line
-#: zero's time its cache goes or went cold in epoch seconds, or null; and `refusal`, the
-#: code of why nothing was posted, or null. No answer carries the verb's text.
+#: `unchecked`, `held-cold`, `held-flag`, `waiting`, `unbound` or `operator`), with
+#: `cold_at`, line zero's time its cache goes or went cold in epoch seconds, or null; and
+#: `refusal`, the code of why nothing was posted, or null. No answer carries the verb's
+#: text.
 SENT = {
     "outcome": lb.Out("string"),
     "message_id": lb.Out("string", nullable=True),
@@ -328,6 +392,16 @@ PAGE = lb.Page(
                         "oldest": lb.Field("string", required=False, max=19),
                         "limit": lb.Field("int", required=False, max=100)},
                  returns=THREAD),
+        lb.Route("/api/name-of", "read", "moxi_comms.pagereads:name_of",
+                 query={"session": lb.Field("string", max=200)},
+                 returns=NAME_OF),
+        lb.Route("/api/senders", "read", "moxi_comms.pagereads:senders",
+                 query={"name": lb.Field("string", max=200),
+                        "since": lb.Field("int"),
+                        "until": lb.Field("int", required=False)},
+                 returns=SENDERS),
+        lb.Route("/api/notices", "read", "moxi_comms.pagereads:notices",
+                 returns=NOTICES),
         lb.Route("/api/check", "act", "moxi_comms.pageacts:check", body=SEND_BODY,
                  body_cap=SEND_BODY_CAP_BYTES, returns=SENT),
         lb.Route("/api/send", "act", "moxi_comms.pageacts:send", body=SEND_BODY,
@@ -338,5 +412,6 @@ PAGE = lb.Page(
     assets="web",
 )
 
-__all__ = ["DELIVERY", "MAIL", "MAIL_STATE", "MESSAGE", "MESSAGES", "PAGE", "QUEUE", "ROSTER",
-           "ROW", "SEND_BODY", "SEND_BODY_CAP_BYTES", "SENT", "TAKEN", "THREAD"]
+__all__ = ["DELIVERY", "MAIL", "MAIL_STATE", "MESSAGE", "MESSAGES", "NAME_OF", "NOTICE", "NOTICES", "PAGE", "QUEUE",
+           "ROSTER",
+           "ROW", "SEND_BODY", "SEND_BODY_CAP_BYTES", "SENDERS", "SENT", "TAKEN", "THREAD"]

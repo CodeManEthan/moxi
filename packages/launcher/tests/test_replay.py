@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 from moxi.paths import Layout
 
+import launcher_starts as starts
 import launcher_fake_slots as fake
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
@@ -49,13 +50,10 @@ def work(tmp_path) -> Path:
 
 @pytest.fixture
 def no_exec(monkeypatch):
-    """exec stood in for: records what it was handed."""
+    """The terminal's start stood in for: records what it was handed."""
     seen = []
-
-    def execve(command, argv, env):
-        seen.append({"command": command, "argv": argv, "env": env, "cwd": os.getcwd()})
-
-    monkeypatch.setattr(targets, "_execve", execve)
+    starts.stand_in(monkeypatch, lambda command, argv, env, cwd: seen.append(
+        {"command": command, "argv": argv, "env": env, "cwd": cwd}))
     here = os.getcwd()
     yield seen
     os.chdir(here)
@@ -163,6 +161,39 @@ def test_a_codex_resume_under_the_host_passes_the_thread_id():
     assert got.argv[-2:] == ("--resume", "thread-7")
 
 
+def test_every_replay_keeps_a_recorded_stable_prefix_layout(
+        work, harness, monkeypatch):
+    monkeypatch.setattr(targets, "_spawn", lambda *args, **kwargs: 999999)
+    flag = "--exclude-dynamic-system-prompt-sections"
+    api.launch(LaunchRequest(
+        typed={"target": "headless", "brief": "Start it.", "posture": "go"},
+        cwd=str(work),
+        request_id="r1", session_id=SID, actor="ann", append_flags=(flag,),
+        stable_prefix=True))
+    original = row("r1")
+    handoff = work / "handoff.md"
+    handoff.write_text("state: left\n\nContinue.\n")
+    requests = (
+        ReplayRequest(original, resume_of="r1", request_id="r2", actor="ann",
+                      brief="Resume it."),
+        ReplayRequest(original, relaunch_of="r1", request_id="r3", actor="ann",
+                      handoff=str(handoff), posture="relaunched"),
+        ReplayRequest(original, fork_of=SID, target="headless", request_id="r4",
+                      actor="ann", brief="Fork it."),
+    )
+    for replay in requests:
+        composition = api.preview(replay)
+        first_turn = composition.prompt or composition.first or ""
+        assert flag in composition.argv
+        assert "project cwd:" not in composition.prompt_file.text
+        assert "session id:" not in composition.prompt_file.text
+        assert "start posture:" not in composition.prompt_file.text
+        assert "project cwd:" in first_turn
+        assert "session id:" in first_turn
+        if replay.fork_of:
+            assert composition.env["MOXI_TURNS_FORK_OF"] == SID
+
+
 @pytest.mark.parametrize("fields, words", [
     ({"mode": "interactive"}, "only turns' Codex host resumes"),
     ({"mode": "host", "host": "/bin/h", "modules": frozenset({"turns", "comms"}),
@@ -240,7 +271,8 @@ def test_the_credentials(name):
 
 
 @pytest.mark.parametrize("name", ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_USE_BEDROCK",
-                                  "CODEX_HOME", "AWS_REGION", "AWS_PROFILE",
+                                  "CODEX_HOME", "GROK_HOME", "OPENCODE_CONFIG_DIR",
+                                  "AWS_REGION", "AWS_PROFILE",
                                   "ANTHROPIC_VERTEX_PROJECT_ID", "CLOUD_ML_REGION",
                                   "VERTEX_REGION_CLAUDE_SONNET", "OPENAI_IDENTITY_TOKEN_FILE"])
 def test_recorded_names(name):
@@ -282,6 +314,8 @@ WINDOWS_CHILD = {
     "PATHEXT": ".COM;.EXE;.BAT", "USERPROFILE": "C:\\Users\\ann",
     "APPDATA": "C:\\Users\\ann\\AppData\\Roaming",
     "LOCALAPPDATA": "C:\\Users\\ann\\AppData\\Local", "TEMP": "C:\\Temp", "TMP": "C:\\Temp",
+    "WIN_PD_OVERRIDE_APPDATA": "C:\\Users\\ann\\AppData\\Roaming",
+    "WIN_PD_OVERRIDE_LOCAL_APPDATA": "C:\\Users\\ann\\AppData\\Local",
     "HOMEDRIVE": "C:", "HOMEPATH": "\\Users\\ann", "ProgramData": "C:\\ProgramData",
     "Path": "C:\\Windows\\system32", "SYSTEMDRIVE": "C:",
     "PROGRAMFILES": "C:\\Program Files", "ProgramFiles(x86)": "C:\\Program Files (x86)",
@@ -436,6 +470,49 @@ def test_a_replay_env_holds_no_variable_of_the_replaying_shell(work, harness, no
     assert "s3cr3t-value" not in new.base_env_json and "API_TOKEN" not in new.env_json
 
 
+def test_a_replay_keeps_the_rows_profile_and_usage_roots(work, harness, no_exec,
+                                                         monkeypatch, tmp_path):
+    second_profile = str(tmp_path / "profiles" / "second")
+    second_usage = str(tmp_path / "usage" / "second")
+    replaying_profile = str(tmp_path / "profiles" / "replaying")
+    replaying_usage = str(tmp_path / "usage" / "replaying")
+    api.launch(request(work, profile_dir=second_profile,
+                       usage_state_home=second_usage))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", replaying_profile)
+    monkeypatch.setenv("MOXI_USAGE_STATE_HOME", replaying_usage)
+    api.launch(ReplayRequest(row("r1"), relaunch_of="r1", request_id="r2", actor="ann"))
+    env = no_exec[-1]["env"]
+    assert env["CLAUDE_CONFIG_DIR"] == second_profile
+    assert env["MOXI_USAGE_STATE_HOME"] == second_usage
+    assert row("r2").values["profile_dir"] == second_profile
+    assert row("r2").values["usage_state_home"] == second_usage
+
+
+def test_a_replay_refuses_usage_state_home_without_usage_interface_7(
+        work, harness, no_exec, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from moxi import modules
+
+    backup_usage = str(tmp_path / "usage" / "backup")
+    main_usage = str(tmp_path / "usage" / "main")
+    api.launch(request(work, usage_state_home=backup_usage))
+    real = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, **kw: (
+        SimpleNamespace(ok=False, api=None) if name == "usage" and kw.get("interface") == 7
+        else real(name, **kw)))
+    monkeypatch.setenv("MOXI_USAGE_STATE_HOME", main_usage)
+    with pytest.raises(common.NotYet) as caught:
+        api.launch(ReplayRequest(row("r1"), relaunch_of="r1", request_id="r2", actor="ann"))
+    assert caught.value.row == "usage_state_home"
+    assert len(no_exec) == 1
+    conn = store.connect(create=False)
+    try:
+        assert store.get(conn, "r2") is None
+    finally:
+        conn.close()
+
+
 def test_a_replay_writes_its_row_where_the_callers_env_puts_the_store(
         work, harness, no_exec, tmp_path):
     api.launch(request(work))
@@ -548,11 +625,11 @@ def test_a_token_seats_director_relaunch_with_none_passed_says_no_credentials(
 
 
 def test_a_row_with_no_base_takes_only_the_short_list_from_the_replaying_process(
-        work, harness, no_exec, monkeypatch):
+        work, harness, no_exec, monkeypatch, tmp_path):
     api.launch(request(work))
     old = row("r1")
     monkeypatch.setenv("ARMED_IN_SHELL", "1")
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/config/job")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config" / "job"))
     got = api.launch(ReplayRequest(dataclasses.replace(old, base_env_json=None),
                                    relaunch_of="r1", request_id="r2", actor="ann"))
     env = no_exec[-1]["env"]

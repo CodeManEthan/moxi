@@ -1,0 +1,215 @@
+# The Muse Code CLI flag catalog. One table per row, keyed by the launcher's name for it;
+# moxi_launcher.catalog documents the fields. Muse is a plain harness: the general
+# composer launches it from this file alone. Modes: interactive (muse, in a terminal or
+# slot, its first turn on the command line) and exec (muse exec --prompt-file, headless,
+# its first turn in a run file). A slot launch trusts its folder for that run, which keeps
+# Muse's workspace-trust screen from holding it. `moxi doctor` checks the rows against
+# the installed muse --help and muse exec --help.
+
+[model]
+type = "string"
+default = ""
+values = ["muse-wonder-1.0"]
+doc = "The model."
+fork = "copy"
+group = "model"
+label = "Model"
+flag = "--model"
+modes = ["interactive", "exec"]
+
+[effort]
+type = "enum"
+default = ""
+values = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+doc = "The reasoning effort; Muse's own default is high."
+fork = "copy"
+group = "model"
+label = "Effort / reasoning"
+flag = "--reasoning-effort"
+aliases = ["--effort"]
+modes = ["interactive", "exec"]
+
+[approval_mode]
+type = "enum"
+default = "on-request"
+values = ["untrusted", "on-request", "never"]
+posture = true
+doc = "When Muse asks before a tool runs: untrusted, on-request or never. A headless run has no one to ask."
+fork = "copy"
+group = "access"
+sub = "Mode"
+label = "Approval mode"
+flag = "--approval-mode"
+modes = ["interactive", "exec"]
+
+[approval_judge]
+type = "enum"
+default = "on"
+values = ["off", "on"]
+doc = "Whether Muse's model judge answers the calls that would ask (on) or a person does (off). The judge's escalation can hang a headless run, so a headless run sets it off with approval_mode never."
+fork = "copy"
+group = "access"
+sub = "Mode"
+label = "Approval judge"
+flag = "--approval-judge"
+modes = ["interactive", "exec"]
+
+[permission_profile]
+type = "string"
+default = ""
+posture = true
+doc = "A permission profile Muse knows, by its id."
+fork = "copy"
+group = "access"
+sub = "Mode"
+label = "Permission profile"
+flag = "--permission-profile"
+modes = ["interactive", "exec"]
+
+[disable_approval]
+type = "bool"
+default = false
+posture = true
+doc = "Turn Muse's tool approval prompts off for this launch."
+fork = "copy"
+group = "access"
+sub = "Mode"
+label = "No approval prompts"
+flag = "--disable-approval"
+modes = ["interactive", "exec"]
+
+[disable_sandbox]
+type = "bool"
+default = false
+posture = true
+doc = "Turn Muse's shell sandbox off for this launch: commands can read and change anything your account can."
+fork = "copy"
+group = "access"
+sub = "Mode"
+label = "No sandbox"
+flag = "--disable-sandbox"
+modes = ["interactive", "exec"]
+
+[sandbox_network]
+type = "enum"
+default = "proxy-only"
+values = ["restricted", "enabled", "proxy-only"]
+posture = true
+doc = "The sandbox's network: restricted, enabled or proxy-only."
+fork = "copy"
+group = "access"
+sub = "Mode"
+label = "Sandbox network"
+flag = "--sandbox-network"
+modes = ["interactive", "exec"]
+
+[trust_cwd]
+type = "bool"
+default = false
+doc = "Trust the launch's folder for this launch only, so Muse loads its skills and rules. Muse saves no trust."
+fork = "copy"
+group = "access"
+sub = "Reach"
+label = "Trust the launch folder"
+flag = "--trust-workspace"
+modes = ["interactive", "exec"]
+
+[config]
+type = "list"
+default = []
+repeatable = true
+doc = "A Muse setting for this run, key=value with a JSON value; may be given more than once. Muse refuses the run on an unknown or clashing key."
+fork = "copy"
+group = "config"
+sub = "Layers"
+label = "Config overrides key=value"
+flag = "-c"
+aliases = ["--config"]
+modes = ["interactive", "exec"]
+
+[disable_request_user_input]
+type = "bool"
+default = false
+doc = "Withhold Muse's tool for asking a person a question, for this launch."
+fork = "copy"
+group = "tools"
+label = "No questions to a person"
+flag = "--disable-request-user-input"
+modes = ["interactive", "exec"]
+
+[emit_json]
+type = "bool"
+default = false
+doc = "Print Muse's events as JSON lines."
+fork = "copy"
+group = "runs-in"
+label = "JSON events"
+flag = "--json"
+modes = ["exec"]
+
+[max_model_steps]
+type = "int"
+default = 0
+unset = 0
+doc = "The most model steps the run takes; 0 leaves Muse's own limit."
+fork = "copy"
+group = "lifecycle"
+label = "Max model steps"
+flag = "--max-model-steps"
+modes = ["exec"]
+
+[catalog]
+harness = "muse"
+checked = "1.4.25"
+composer = "plain"
+command = "muse"
+links = ["slots", "projects"]
+# Taken out so a Muse run always bills the subscription, never an API key in the caller's
+# environment.
+env_remove = ["META_API_KEY"]
+
+# Muse has no off switch for its automatic compaction: its soft threshold must stay below
+# 1 and its hard threshold at most 1 (defaults 0.75 and 0.9). With compaction.enabled off,
+# every launch moves both to the context window's edge.
+[catalog.modes.interactive]
+words = "muse"
+args = []
+targets = ["terminal", "slot"]
+target_values = { slot = { trust_cwd = true } }
+prompt = "argv"
+compaction_off = { args = ["-c", "context_compaction.soft_threshold=0.99", "-c", "context_compaction.hard_threshold=1.0"] }
+
+[catalog.modes.exec]
+words = "muse exec"
+args = ["exec"]
+targets = ["headless"]
+prompt = "file"
+prompt_flag = "--prompt-file"
+compaction_off = { args = ["-c", "context_compaction.soft_threshold=0.99", "-c", "context_compaction.hard_threshold=1.0"] }
+
+[catalog.help.muse]
+command = ["muse", "--help"]
+modes = ["interactive"]
+others = [
+  "--agents", "--base-url", "--contributor-mode", "--echo-delay-ms",
+  "--help", "--image", "--no-parallel-tool-calls", "--no-session-log",
+  "--parallel-tool-calls", "--preset", "--provider", "--subagent-worktree-isolation",
+  "--version", "--workspace", "--worktree", "--worktree-base", "--worktree-existing",
+  "-V", "-h", "-w", "--disable-shell", "--disable-write", "--enable-shell-tool",
+  "--yolo",
+]
+
+[catalog.help.exec]
+command = ["muse", "exec", "--help"]
+modes = ["exec"]
+others = [
+  "--allow-workspace-switch", "--api-key-stdin", "--base-url",
+  "--context-compaction-hard-threshold", "--context-compaction-soft-threshold",
+  "--context-compaction-strategy", "--contributor-mode", "--disable-reminders",
+  "--disable-web-tools", "--help", "--image", "--list-models", "--max-tool-output-bytes",
+  "--no-foreign-personal-context", "--no-parallel-tool-calls", "--no-session-log",
+  "--output-schema", "--parallel-tool-calls", "--preset", "--provider", "--session-id",
+  "--subagent-worktree-isolation", "--user-input-auto-resolve", "--workspace",
+  "--worktree", "--worktree-base", "--worktree-existing", "-h", "-w",
+  "--disable-shell", "--disable-write", "--enable-shell-tool", "--yolo",
+]

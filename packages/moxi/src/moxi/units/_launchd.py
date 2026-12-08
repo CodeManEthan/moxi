@@ -12,8 +12,9 @@ A daemon:
     Label, ProgramArguments (the absolute command), WorkingDirectory (a run-time `cwd`),
     RunAtLoad, KeepAlive {SuccessfulExit: false}, ThrottleInterval 2,
     ProcessType Background, StandardOutPath and StandardErrorPath (the unit's log file,
-    `STATE/<module>/logs/<name>.log`), EnvironmentVariables {MOXI_LOG_FILE: that file, and
-    MOXI_HOME for a tagged home},
+    `STATE/<module>/logs/<name>.log`), EnvironmentVariables {MOXI_LOG_FILE: that file,
+    MOXI_HOME for a tagged home, and PATH, the PATH taken from the person's terminal record
+    (`moxi.units.recorded_path`) when there is one},
     and AbandonProcessGroup (only with `stop = "process"`).
 
 A daemon with a `socket` adds Sockets, one key per address written: `Listeners` for the
@@ -40,7 +41,9 @@ A timer has no RunAtLoad and no KeepAlive. Its ProgramArguments is the gate's ar
 `<scripts>/moxi run [--if <module>.<switch>] --record <module>/<name> -- <command>`;
 `every` is StartInterval in seconds; `at` is a StartCalendarInterval array of {Hour,
 Minute} dicts, crossed with Weekday (0 is Sunday) when `days` is not all seven. It keeps
-the daemon's log file, ProcessType and MOXI_LOG_FILE.
+the daemon's log file, ProcessType, MOXI_LOG_FILE, MOXI_HOME for a tagged home and PATH
+from the terminal record, and AbandonProcessGroup with `stop = "process"`, so what a run
+starts detached outlives the run.
 
 Every supervisor call goes through the fence's launchd verbs: `bootstrap gui/<uid> <plist>`,
 `bootout`, `enable`, `disable`, `kickstart -k` and `kill SIGTERM` of `gui/<uid>/<label>`,
@@ -71,12 +74,15 @@ from ._backend import (
 from ._fence import Fence, Ran
 from ._fence import argv as _argv
 from ._home import home_tag
-from ._types import Acted, UnitChange, UnitState, Wrapped
+from ._types import Acted, SearchPath, UnitChange, UnitState, Wrapped
 
 #: The mark's comment, around `<module>/<name>`.
 MARK = "<!-- moxi unit: {} -->"
 #: The comment under the mark of a unit declared `enabled = false`.
 DISABLED = "<!-- moxi: enabled = false -->"
+
+#: The PATH launchd supplies when a job sets none.
+DEFAULT_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 
 _HEADER = ('<?xml version="1.0" encoding="UTF-8"?>\n'
            '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
@@ -145,6 +151,49 @@ class LaunchdBackend:
 
     # -- writing -----------------------------------------------------------------------------
 
+    def path_source(self) -> None:
+        """None: launchd has no user-level source for a unit's PATH."""
+        return None
+
+    def split_path(self, text: str) -> tuple[str | None, str]:
+        """The plist's PATH and normalized plist text without it."""
+        import plistlib
+
+        try:
+            body = plistlib.loads(text.encode("utf-8"))
+        except Exception as exc:  # noqa: BLE001 -- plistlib's parse failures vary by format
+            raise ValueError(f"the plist cannot be read: {exc}") from exc
+        if not isinstance(body, dict):
+            raise ValueError("the plist's top level is not a dict")
+        body = dict(body)
+        value = None
+        variables = body.get("EnvironmentVariables")
+        if isinstance(variables, dict):
+            variables = dict(variables)
+            value = variables.pop("PATH", None)
+            body["EnvironmentVariables"] = variables
+        rest = _prologue(text) + plistlib.dumps(body, sort_keys=True).decode("utf-8")
+        return value, rest
+
+    def search_path(self, module: str, name: str, kind: str, fence: Fence) -> SearchPath:
+        """The PATH the written plist starts with, or launchd's default."""
+        from ..terminal._lines import RECORD_COMMAND
+        from . import _path, write_fix
+
+        path = self.files(module, name, kind)[0]
+        if not path.exists():
+            return SearchPath(None, "", _path.NOT_INSTALLED)
+        body = _load(path)
+        if body is None:
+            return SearchPath(None, "the unit file", "it can't be read as a plist")
+        fix = (write_fix(module) if _path.recorded_path().value is not None else
+               f"type {RECORD_COMMAND} in your own terminal, then {write_fix(module)}")
+        variables = body.get("EnvironmentVariables")
+        if isinstance(variables, dict) and "PATH" in variables:
+            return SearchPath(variables["PATH"],
+                              "the unit file, from your terminal record", None, fix)
+        return SearchPath(DEFAULT_PATH, "launchd's default", None, fix)
+
     def render(self, spec: Spec) -> tuple[Rendered, ...]:
         label = self.label(spec.module, spec.name)
         log = str(self.log_file(spec.module, spec.name))
@@ -169,7 +218,7 @@ class LaunchdBackend:
         body["StandardOutPath"] = log
         body["StandardErrorPath"] = log
         body["EnvironmentVariables"] = {LOG_FILE_ENV: log, **dict(spec.env)}
-        if spec.kind == "daemon" and spec.stop == "process":
+        if spec.stop == "process":
             body["AbandonProcessGroup"] = True
         if spec.kind == "daemon" and spec.socket is not None:
             body["Sockets"] = _sockets(spec)
@@ -273,6 +322,8 @@ class LaunchdBackend:
         `connection`), is handled as a `keep` change whatever `upgrade` says: a loaded
         job is rewritten and not booted out, and runs with its old keys until its next
         load. With `restart=True` it is restarted as an unchanged daemon is."""
+        from . import write_fix
+
         fence = io.fence
         removes = [c for c in changes if c.action == "remove"]
         writes = [c for c in changes if c.action in ("add", "change")]
@@ -291,7 +342,7 @@ class LaunchdBackend:
         for change in removes:
             if self._bootout(self._label_of(change), fence, io, change,
                              "the unit is left in place; fix the cause and run "
-                             f"`moxi install {change.module}` again"):
+                             f"`{write_fix(change.module)}`"):
                 io.delete(change)
         for change in writes:
             self._write(change, io, read, reload=id(change) in reloads,
@@ -307,6 +358,8 @@ class LaunchdBackend:
 
     def _write(self, change: UnitChange, io: ApplyIO, read, *, reload: bool,
                login_only: bool = False) -> None:
+        from . import write_fix
+
         fence = io.fence
         label = self._label_of(change)
         if change.action == "change" and (_keeps(change) or login_only) and not reload \
@@ -321,7 +374,7 @@ class LaunchdBackend:
             return
         if change.action == "change" and not self._bootout(
                 label, fence, io, change, "the unit is left as it was; fix the cause and "
-                                          f"run `moxi install {change.module}` again"):
+                                          f"run `{write_fix(change.module)}`"):
             return
         io.write(change)
         if not change.enabled:
@@ -478,6 +531,8 @@ class LaunchdBackend:
         in the same call."""
         if not units:
             return []
+        from . import write_fix
+
         ran = fence.run("print", self.domain)
         services, disabled = _domain(ran.stdout) if ran.ok else ({}, {})
         out = []
@@ -492,7 +547,7 @@ class LaunchdBackend:
                 state, detail = "missing", f"no plist at {path}"
             elif unit.kind == "socket" and not (body and body.get("Sockets")):
                 state, detail = "missing", (f"the plist at {path} has no Sockets; "
-                                            f"`moxi install {unit.module}` writes them")
+                                            f"`{write_fix(unit.module)}` writes them")
             elif unit.kind == "socket":
                 state, detail = (("active", "loaded, listening") if label in services
                                  else ("inactive", "not loaded"))

@@ -29,7 +29,7 @@ Names are unique across projects.
 ```
 moxi services list [--project KEY] [--kind daemon|timer] [--health] [--json]
 moxi services show ID [--json]
-moxi services add NAME [--timer (--every N | --at HH:MM[,HH:MM...] [--days mon,...])]
+moxi services add NAME [--timer (--every N | --at TIME[,TIME...] [--days mon,...])]
                        [--cwd DIR] [--health "CMD ARGS"] [--project KEY]
                        [--launches-session] [--doc TEXT] [--enable] -- ARGV...
 moxi services add NAME --unit REF (--enable | --disable) [--timer] [--health "CMD ARGS"]
@@ -47,12 +47,21 @@ neither, `add` tells you what the supervisor reads now. On Windows an adopted ta
 daemon, judged by whether its process runs, unless you give `--timer`; give it for a
 scheduled task, or for a launcher whose action starts a program and exits.
 
+A timer's `--at` times are times of day in either clock (`--at "9:00 AM, 5:30 PM"` or
+`--at 09:00,17:30`), and a schedule runs in the machine's own time zone. Every time
+services shows (when a daemon started, a timer's runs, a stop by hand, `watch`'s lines, a
+schedule's times, and the page's) follows the core's `time.zone` and `time.clock`
+settings; a schedule's times say `machine time` when `time.zone` names another zone than
+the machine's. `--json` keeps UTC ISO 8601 times.
+
 Turning a timer on is for the person at the keyboard. Run inside an agent's session
 (Claude Code, Codex or OpenCode, as the core's agent test finds it), `moxi services
 enable` of a timer and a `moxi services add --enable` that makes a timer (`--timer`, or
 an adopted systemd `.timer` with or without it) are refused with exit 3 and change
 nothing; ask the person to run them, or to turn the timer on from the services
-page. Turning a timer off, and anything about a daemon, is never refused. It is a fence,
+page. A timer of a module turned on with `moxi services enable` whose unit is not
+written yet gets one more line, naming `moxi install <module> --units-only`, which
+writes it. Turning a timer off, and anything about a daemon, is never refused. It is a fence,
 not a lock: a program that clears its environment and runs outside the agent's process
 tree is not caught.
 
@@ -81,7 +90,8 @@ which case gave it without reading the reason. Each case has its own:
 - `switched-off`: one of Moxi's rows whose module switch is off (`off`);
 - `unknown`: a value the supervisor can't give (`warn`, "unknown");
 - `not-here`: a unit that is not for this system (`off`);
-- `missing`: a unit that is missing (`fail` while on, `warn` while off);
+- `missing`: a unit that is missing (`fail` while on, `warn` while off); one of Moxi's
+  rows is fixed by `moxi install <module> --units-only`, which writes its module's units;
 - `not-wrapped`: an adopted Linux timer whose drop-in is gone (`warn`);
 - `listening`: a daemon idle under its listening socket (`ok`);
 - `stopped`: a daemon you stopped by hand, since the last boot (`warn`);

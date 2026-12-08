@@ -206,7 +206,8 @@ tag's `--cleanup=verbatim` keep them. The hook can't tell which, so the push pie
 
 ## The content piece
 
-On every commit, the piece reads what the commit adds as git stores it: every added line,
+On every commit, the piece reads what the commit adds as git stores it, through repo's
+shared reader of added material (`read_added`, repo's interface 3): every added line,
 whatever `.gitattributes`, diff drivers, text conversion or colour config say, a moved
 file whole (renames are off), and each new path's name. Each goes through secrets'
 `credentials` and `private-names` sets and the provenance rules for files. A refusal names
@@ -250,6 +251,26 @@ Every ref pushed points at a commit or a tag of one, and each ref name goes thro
 secrets' sets. A `free-ref` pattern never applies to a branch or a release tag, even one
 written into git config by hand. GitHub's rulesets still hold on the server.
 
+What a push makes public for the first time is scanned as a commit would have been; a
+file already public is not read again. So when you add a name to secrets' private names
+list, the next push also scans the whole tree, with no one asking: the piece keeps, for
+each branch in the repo's git config (`moxi-publishing.<branch>.names-scanned`), a
+fingerprint of the list that branch's last passing whole-tree scan used, which holds no
+name. For each branch the push creates or moves whose record differs from the list, or
+which has none yet, the push scans the whole tree at its new tip, as `moxi publishing
+scan` does. The record is per branch because only the branches pushed are scanned: a
+later push of another branch still scans its own tree. A hit refuses the push: the text is
+already public in earlier commits, and the push is refused so a new tip doesn't publish
+it again. Take it out in a new commit, or allow it (in the repo's allowlist, or for a
+name in secrets' `private_names.allowed`), and push again. Once every tree passes, the
+fingerprint is recorded for each branch scanned. A push that only deletes, or only
+pushes tags, scans no whole tree; a branch it deletes has its record dropped. `moxi
+publishing list` and `moxi doctor publishing` show a repo whose next push owes the full
+scan; they read only the records of branches the repo still has, as its own branches or a
+remote's as the last fetch or push left them, so the record of a branch deleted outside a
+push (and pruned) keeps nothing owed. The scan runs only on your machine: CI's scan has
+no private names.
+
 ### Pushing tags
 
 A push creates at most one tag, of any kind: a release tag, or a tag a `free-ref`
@@ -269,7 +290,8 @@ the one tag, is not counted.
 Everything the push makes public for the first time is judged as a commit would have
 been. Already public means reachable from the remote's tracking refs or a ref's remote
 tip; a remote with no tracking refs here is asked for its refs, and only an empty one is
-scanned whole. For each commit sent:
+scanned whole. For each commit sent, read through repo's shared reader as the content
+piece's are:
 
 - its added lines and new path names, as the content piece reads them (a merge by its own
   lines), with the allowlists that commit holds;
@@ -428,7 +450,8 @@ version V:
 1. **shape**: the tag is annotated and peels, through tag objects only, to C; D is a
    member at C and V is its `project.version` there;
 2. **changelog**: D's `CHANGELOG.md` at C has `## V (YYYY-MM-DD)` as its first version
-   heading;
+   heading, and no other heading names V (a merge can leave it twice, and the release
+   notes carry only the first);
 3. **main and green**: C is on the first-parent line of main, and GitHub has a run of
    `check-workflow` from a push to main at C in which `check-job` and every `full-jobs`
    job concluded `success` (see [The jobs on other systems](#the-jobs-on-other-systems));
@@ -460,23 +483,79 @@ counts as passed, and one that passed and then failed on a re-run counts as fail
 the check passes, each `full-jobs` job's conclusion goes in the gate's notes, which
 `moxi publishing tag` and `ci gate` print; when it refuses, the notes name each one too.
 
-Only the names in `full-jobs` are read. Moxi's own list names its eight Windows and macOS
-legs, so of the Linux jobs the gate reads `check-job` alone: not the `web` matrix's
-`web (ubuntu-latest)` leg, and not the `browser` matrix (`browser (<module>, <browser>)`).
-Moxi's PyPI publishers are set up only once every job of main's run is green, those two
-included, which covers them.
+Only the names in `full-jobs` are read. Moxi's own list names its ten Windows and macOS
+jobs, nine matrix legs and one job of its own (`secrets-windows`); two of the legs,
+`rounds-windows (first)` and `rounds-windows (rest)`, check rounds on Windows apart from
+`other (windows-latest)`, half its test files each. So of the Linux jobs the gate reads
+`check-job` alone: not the `web` matrix's `web (ubuntu-latest)` leg, and not the
+`browser` matrix (`browser (<module>, <browser>)`). Moxi's PyPI publishers are set up
+only once every job of main's run is green, those three included, which covers them.
 
 ### Setting the next version
 
 A build writes its CHANGELOG lines under `## Unreleased` and leaves `version` alone; the
 release sets the version. `moxi publishing bump PACKAGE... [--part patch|minor|major]`
 (default `patch`), run on a build branch, makes one commit's worth of edits and leaves them
-unstaged: each package's `[project] version` goes to the next one; its CHANGELOG's
-`## Unreleased` heading becomes `## <version> (<today>)` under a new empty `## Unreleased`;
-each README link into the repository moves from the old release tag to the new one; then
-`uv lock` runs. It refuses, changing nothing, a CHANGELOG with no `## Unreleased` heading,
-and a requirement another package places on a bumped one (a ceiling such as `<0.2`) that
-admits the old version but not the new; change that requirement in the same commit.
+unstaged: each package's `[project] version` goes to the release's, and its floors on the
+other packages of the workspace rise (below); its CHANGELOG's `## Unreleased` heading
+becomes `## <version> (<today>)` under a new empty `## Unreleased`; each README link into
+the repository moves from the old release tag to the new one; then `uv lock` runs.
+
+The version comes from the CHANGELOG. When `project.version` is the version of the newest
+dated heading (`## V (YYYY-MM-DD)`), the release raises it by `--part`. When it is above
+that heading, or nothing is dated yet, it is *undated*, and the release takes it as it
+stands, or the newest dated version raised by `--part` when that is higher. A version a
+heading dates is never dated again. When the dated version has no release tag here, the
+run still releases the next one and says the dated one stays untagged; if that version's
+release commit is still waiting for its tag, discard the edits and tag it first.
+
+A release takes along what it depends on. A package the run's packages require in
+`dependencies`, directly or through others, has *unreleased changes* unless all three
+hold: the repo has its release tag at its `project.version`; its `## Unreleased` section
+has no line; and no file in its folder differs between that tag's commit and the work
+tree, untracked files included. Its folder is its path in the workspace (the whole repo
+less the workspace's `uv.lock` for a root package), less its top-level `tests` folder and
+any other package's folder inside it. A run that leaves out such a package is refused, with the command that names
+it too (`moxi publishing bump top mid core`). A version a CHANGELOG dates with no release
+tag here counts as unreleased: if it was released, fetch its tag (`git fetch --tags`); if
+its release commit waits for its tag, tag it first. An extra never adds a package to the
+run, and never refuses one.
+
+Each released package's floors on other packages are set to the versions the run leaves in
+the tree, the versions its tests ran against:
+
+- in `dependencies`, the floor (`>=`) is the other package's new version when it is in the
+  run, else its `project.version`, which is then released and unchanged;
+- in an extra, the floor rises the same way only when the other package is in the run or
+  released at its `project.version`; otherwise it stays and `bump` prints a line saying
+  so. The release test (`ci siblings`) still installs such an extra at the lowest version
+  its floor admits, so code that needs the newer package fails before upload; add that
+  package to the run to raise the floor;
+- a ceiling (`<0.2`) is kept, after the floor, and a requirement with no version gains a
+  floor; a requirement on the package itself (`proj-a[extra]`) or on a package outside
+  the workspace is left as written.
+
+It refuses, changing nothing:
+
+- a run that leaves out a package with unreleased changes that its packages require, or
+  that needs one the tag gate's check 4 would refuse;
+- a floor to set on a requirement written with a clause other than `>=` and `<` (such as
+  `>`, `==` or `~=`), or as a URL: write it with `>=` and `<`, or set the floor by hand;
+- a `project.version` below the newest dated heading;
+- a package the tag gate's check 4 would refuse (on `not-ready`, or, where the table keeps
+  `ready`, on neither list or both), with check 4's text, since its tag could never be
+  made;
+- a CHANGELOG with no `## Unreleased` heading or with more than one (a merge can leave
+  two, when both sides opened the section; join them), or whose section is empty: write
+  what the release changes;
+- a requirement a package places on a bumped one (a ceiling such as `<0.2`) that the new
+  version breaks; change that requirement in the same commit;
+- a cycle in the `dependencies` of the packages named, which no tag order can release.
+
+Last it prints the order to tag the packages in once the commit is on main, read over
+`dependencies` only: each package after the packages of the run it requires, with a line
+to wait until those are on the package index, since the gate's check 5 refuses a tag until
+each sibling it requires is published. Extras don't order the run.
 
 ### Making a release tag
 
@@ -662,7 +741,9 @@ push log can't be written. It fails a push piece that still holds the retired
 `word-required = true` (every push is then refused), naming both commands that move it to
 push approval, and warns where it holds any other value.
 A repo left out of project add gets one more `ok` row, `repo <root> project add`,
-saying so.
+saying so. A public repo whose next push owes a full scan, because secrets' private names
+changed since a branch's last whole-tree scan passed, or none has run yet
+([The push piece](#the-push-piece)), gets one more `ok` row, `repo <root> full scan`, saying so.
 
 For a repo whose push piece sets `standing-branch`, it fails a bad pattern (the piece then
 refuses every push) and an unset `moxi-publishing.github` (no push of `main` then waits
@@ -681,7 +762,7 @@ that run.
 
 | rule | applies to | shape |
 |---|---|---|
-| `session-link` | messages, files | a Claude Code session URL |
+| `session-link` | messages, files | a harness session URL: a Claude Code session, a Codex cloud task (`chatgpt.com`, then `/codex/tasks/` and an id), a Grok share (`grok.com` or a host under it, then `/share/` and an id), an OpenCode share (`opncd.ai`, then `/s/` and an id); Muse has none |
 | `session-pointer` | messages, files | 8 or more hex digits, `@`, an ISO date |
 | `message-id` | messages | `comms:` and digits, `msg` and digits, or 12 or more digits |
 | `quoted-ruling` | messages | a ruling tag on a line that also holds a quoted passage |

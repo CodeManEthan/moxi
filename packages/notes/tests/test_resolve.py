@@ -190,6 +190,7 @@ def test_a_submodule_is_its_own_top():
             assert notes_dir(where).dir == notes() / "code" / "alpha" / "vendor" / "beta"
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_symlinked_repo_spelling_gives_the_repos_own_dir():
     alpha = repo(home() / "code" / "alpha")
     (alpha / "src").mkdir()
@@ -206,21 +207,25 @@ def test_a_git_file_that_leads_nowhere_leaves_its_dir_the_top():
         assert notes_dir(alpha / "src").dir == notes() / "code" / "alpha"
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_symlinked_home_gives_one_answer_for_either_spelling(tmp_path, monkeypatch):
     real_home = tmp_path / "var" / "home" / "sample"
     real_home.mkdir(parents=True)
     linked_home = tmp_path / "home-link"
     linked_home.symlink_to(real_home)
     monkeypatch.setenv("HOME", str(linked_home))
+    monkeypatch.setenv("USERPROFILE", str(linked_home))    # Windows' home
     alpha = repo(real_home / "code" / "alpha")
     (alpha / "src").mkdir()
     answers = {notes_dir(where).dir for where in (
         alpha, alpha / "src", linked_home / "code" / "alpha" / "src")}
     assert answers == {linked_home / "notes" / "code" / "alpha"}
     monkeypatch.setenv("HOME", str(real_home))
+    monkeypatch.setenv("USERPROFILE", str(real_home))
     assert notes_dir(linked_home / "code" / "alpha").dir == real_home / "notes" / "code" / "alpha"
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_symlinked_notes_root_is_still_inside(tmp_path):
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -248,8 +253,8 @@ def test_a_path_off_home_gets_none(tmp_path):
     assert (found.dir, found.rule) == (None, "none")
 
 
-@pytest.mark.parametrize("reserved_dir", ["topics", "inbox"])
-def test_an_answer_under_topics_or_inbox_is_refused(reserved_dir):
+@pytest.mark.parametrize("reserved_dir", ["topics", "inbox", "chat-handoffs"])
+def test_an_answer_under_topics_inbox_or_chat_handoffs_is_refused(reserved_dir):
     clash = repo(home() / reserved_dir / "gardening")
     found = notes_dir(clash)
     assert (found.dir, found.rule) == (None, "reserved")
@@ -259,6 +264,7 @@ def test_the_reserved_dirs_follow_the_prefix():
     configure(prefix="team")
     # base is notes/team, so ~/topics/gardening would claim notes/team/topics/gardening
     assert notes_dir(repo(home() / "topics" / "gardening")).rule == "reserved"
+    assert notes_dir(repo(home() / "chat-handoffs" / "gardening")).rule == "reserved"
     assert notes_dir(repo(home() / "team" / "topics" / "x")).dir == (
         notes() / "team" / "team" / "topics" / "x")
 

@@ -178,11 +178,10 @@ def keep_warm_sub():
     return sub
 
 
-def test_the_subscription_asks_in_the_window_before_expiry_for_every_launched_session():
+def test_the_subscription_asks_in_the_window_before_expiry_about_every_session():
     assert cachetimers.KEEP_WARM == "launcher.keep-warm"
     assert keep_warm_sub() == {
         "name": "launcher.keep-warm", "at": -900, "until": -360, "every": 120,
-        "requires_env": {"MOXI_LAUNCHER_REQUEST": "*"},
         "run": ["moxi-launcher-job", "keep-warm", "{session}"]}
 
 
@@ -196,16 +195,14 @@ def test_the_subscription_s_window_is_keep_warm_s_own():
 
 
 @pytest.mark.skipif(not modules.available("cache"), reason="cache is not installed")
-def test_cache_s_timer_asks_by_the_request_stamp_alone():
-    """cache's `asking` runs its timer's own check and `env_met` over the installed
-    subscriptions, this one among them."""
+def test_cache_s_timer_asks_about_every_session_with_no_stamp():
+    """cache's `asking` runs its timer's own check over the installed subscriptions: the
+    launcher's three ask whatever a process's environment holds, on every system."""
     found = modules.load("cache", interface=1)
     assert found.ok
-    if found.api.asking({}) is None:
-        pytest.skip("a process's environment can't be read on this system")
-    assert cachetimers.KEEP_WARM in found.api.asking({"MOXI_LAUNCHER_REQUEST": "r-1"})
-    for env in ({"MOXI_LAUNCHER_KEEP_WARM": "on"}, {"MOXI_LAUNCHER_REQUEST": ""}, {}):
-        assert cachetimers.KEEP_WARM not in found.api.asking(env)
+    names = {t["name"] for t in cachetimers.TIMERS}
+    for env in ({"MOXI_LAUNCHER_REQUEST": "r-1"}, {"MOXI_LAUNCHER_REQUEST": ""}, {}):
+        assert names <= set(found.api.asking(env))
 
 
 def test_the_job_takes_the_keep_warm_kind_and_runs_the_ask(monkeypatch, capsys):
@@ -403,10 +400,11 @@ def test_a_cache_read_with_no_lifetime_ends_quietly(conn):
     assert (got.verdict.outcome, got.verdict.word) == (None, "unknown")
 
 
-def test_no_cache_installed_ends_quietly(conn):
+def test_no_cache_api_at_a_launch_that_keeps_warm_is_a_fault(conn):
     verdict = keepwarm.ask(SID, conn=conn, turns=FakeTurns(FakeSession()),
                            slots_api=FakeSlots(), cache=None, settings=SETTINGS)
-    assert (verdict.outcome, verdict.word) == (None, "no-cache")
+    assert (verdict.outcome, verdict.word) == (None, "cache-unloadable")
+    assert job.ask_class(verdict) == job.FAULT
 
 
 def test_the_cache_read_names_the_harness_and_newest_id(conn):
@@ -888,6 +886,17 @@ def test_every_hold_verb_is_refused_while_keep_warm_is_off(conn, fn, args):
         verb(fn, conn, *args)
     assert refused.value.code == "off" and refused.value.exit_code == codes.REFUSED
     assert conn.execute("SELECT count(*) FROM warm_holds").fetchone()[0] == 0
+
+
+def test_an_old_cover_event_does_not_enable_holds(conn):
+    conn.execute(MADE_OFF)
+    store.add_event(conn, "keep-warm-cover",
+                    {"state": "on", "session_id": SID, "by": "page"},
+                    request_id="r1", session_id=SID)
+    with pytest.raises(relaunch.Refused) as refused:
+        verb(keepwarm.hold, conn, "review")
+    assert refused.value.code == "off"
+    assert store.open_holds(conn, "r1") == []
 
 
 @pytest.mark.parametrize("name", ["", " lead", "trail ", "x" * 129, "tab\there"])

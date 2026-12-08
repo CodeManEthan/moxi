@@ -51,8 +51,9 @@ handed delivery waits in the host and goes in once it is; the core's `PENDING_TT
 bounds the wait. A post the server refuses in a way a retry cannot fix (a 4xx) refuses
 that delivery `gone` and ends the endpoint with the server's answer.
 
-**After a tool.** OpenCode lets turns act at no tool call (`tool_points` has neither
-point), so the host only observes: a tool part of the session's or a subagent's (a child
+**After a tool.** The host acts at no tool call (`tool_points` has neither point; turns'
+guards run in the plugin `opencode_plugin` places, in every OpenCode run), so the host
+only observes: a tool part of the session's or a subagent's (a child
 session the stream announced) that reaches `completed` or `error` in the server's
 `message.part.updated` events asks the `after-tool` rows once per `callID`, with `point`
 `after`, the part's `callID` as `tool_use_id`, the child session's id as `agent_id` (None
@@ -63,6 +64,19 @@ written reports zeros), and a row is skipped while that is below its floor; befo
 first reading no row is skipped. A subagent's call reaches every row. The rows are asked
 on a thread of their own, so the event stream never waits on them, and their text reaches no model: it
 is dropped and logged once per host, as the listeners' context at a `Ready` is.
+
+**The session.** A launch creates a session, or with `resume` loads the one it names
+(`GET /session/:id`), or with `fork` forks the one it names (`POST /session/:id/fork`)
+and hosts the new copy. A server started again later reloads the same session.
+
+**Permission asks.** With `asks` set, the host answers every permission ask of its
+session and of the child sessions the stream announced, as `opencode run` does:
+`reject`, or `once` (`opencode run --auto`), with `POST /permission/:id/reply`; and it
+rejects their questions (`POST /question/:id/reject`), which `opencode run` denies.
+Each answer is logged. An ask the stream brings is answered on a thread of its own, and
+each reconcile reads the server's open asks (`GET /permission`, `GET /question`) and
+answers those the stream missed, so none is left waiting. Without `asks` the host
+answers none: they wait for a client, a window's person.
 
 **Options**. `options` is OpenCode's config object. The host lays it, unread,
 into the server's `OPENCODE_CONFIG_CONTENT` at every server start, a restart's included.
@@ -82,9 +96,11 @@ import json
 import logging
 import os
 import random
+import re
 import secrets
 import shutil
 import string
+import subprocess
 import threading
 import time
 from collections.abc import Mapping
@@ -108,10 +124,47 @@ EXPERIMENTAL = True
 BINARY = "opencode"
 #: Where OpenCode's installer puts the binary when it is not on PATH.
 INSTALL_DIR = Path("~/.opencode/bin")
+#: The OpenCode versions turns is measured on.
+MEASURED = "1.18 to 1.19"
+#: How to install an OpenCode 1.x, the major version turns' plugin and host speak.
+INSTALL_1X = "npm install -g opencode-ai@1"
+#: Seconds `opencode --version` may take.
+VERSION_TIMEOUT_S = 10.0
 #: The top-level config keys turns owns.
 OWNED_OPTIONS = frozenset({"instructions"})
 #: The server environment variables turns owns.
 OWNED_ENV = frozenset({"OPENCODE_SERVER_PASSWORD", "OPENCODE_CONFIG_CONTENT"})
+#: How a host answers its session's permission asks: `reject`, as `opencode run` does,
+#: or `once`, as `opencode run --auto` does.
+ASK_ANSWERS = (
+    "once",
+    "reject",
+)
+#: The permission keys of OpenCode's config (`permission`), each a kind of act a session
+#: may ask leave for before it runs one.
+PERMISSION_KEYS = (
+    "bash",
+    "doom_loop",
+    "edit",
+    "external_directory",
+    "glob",
+    "grep",
+    "list",
+    "lsp",
+    "question",
+    "read",
+    "skill",
+    "task",
+    "todowrite",
+    "webfetch",
+    "websearch",
+)
+#: The event that brings a permission ask, and the one that brings a question.
+PERMISSION_ASKED = "permission.asked"
+QUESTION_ASKED = "question.asked"
+#: How many answered asks the host remembers, so the stream and a reconcile answer
+#: each once.
+ASKS_REMEMBERED = 1024
 #: The file in the endpoint's directory that carries `instructions`.
 INSTRUCTIONS_FILE = protocol.INSTRUCTIONS
 #: The `error.name` of an assistant message whose turn was aborted (a window's Esc).
@@ -221,6 +274,32 @@ def resolve_binary(path: str | None = None) -> str | None:
     return None
 
 
+def version_text(binary: str) -> str | None:
+    """The first line `binary --version` prints, stripped: `1.18.34` on OpenCode 1,
+    `opencode v2.4.3` on OpenCode 2. None when it can't be run, exits non-zero or
+    prints nothing."""
+    try:
+        done = subprocess.run([binary, "--version"], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", check=False,
+                              timeout=VERSION_TIMEOUT_S, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    lines = done.stdout.strip().splitlines()
+    return lines[0].strip() if done.returncode == 0 and lines else None
+
+
+def major_version(text: str | None) -> int | None:
+    """The major version in `version_text`'s line (its first `N.N.N`), or None."""
+    found = version_number(text)
+    return int(found.split(".", 1)[0]) if found else None
+
+
+def version_number(text: str | None) -> str | None:
+    """The first `N.N.N` in `version_text`'s line, or None."""
+    found = re.search(r"\d+\.\d+\.\d+", text or "")
+    return found.group(0) if found else None
+
+
 @dataclass
 class _Post:
     """The delivery in flight: posted, or about to be, under `mid`."""
@@ -238,7 +317,15 @@ class OpenCodeHarness(Harness):
 
     def __init__(self, cwd, *, instructions: str | None = None, env=None, options=None,
                  binary: str | None = None, server_factory=None, backoff_factory=None,
-                 silence: float | None = None):
+                 silence: float | None = None, resume: str | None = None,
+                 fork: str | None = None, asks: str | None = None):
+        if resume is not None and fork is not None:
+            raise ValueError("a launch resumes a session or forks one, not both")
+        for flag, value in (("resume", resume), ("fork", fork)):
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ValueError(f"{flag} names a session id")
+        if asks is not None and asks not in ASK_ANSWERS:
+            raise ValueError(f"asks is one of {', '.join(ASK_ANSWERS)}, or None")
         if options is not None and not isinstance(options, Mapping):
             raise TypeError("options must be a mapping")
         options = dict(options or {})
@@ -264,6 +351,12 @@ class OpenCodeHarness(Harness):
         self.password = secrets.token_urlsafe(24)
         self.instructions_path: Path | None = None
         self.pid = os.getpid()
+        self.resume = resume
+        self.fork = fork
+        #: How the host answers its session's asks; None leaves them to a client.
+        self.asks = asks
+        #: The window (`opencode_host.OpenCodeWindow`) once one is open, else None.
+        self.window = None
         self._server_factory = server_factory or Server
         self._backoff_factory = backoff_factory or backoff_delays
         self._silence = silence
@@ -293,6 +386,10 @@ class OpenCodeHarness(Harness):
         self._children: set[str] = set()     # child sessions the stream announced
         self._tools_done: dict[str, None] = {}   # callIDs whose rows were asked, oldest first
         self._after_dropped = False
+        self._asks_done: dict[str, None] = {}   # asks answered or being answered
+        #: Set once the session is loaded and its stream reconciled, just before
+        #: `Ready(startup)` is raised.
+        self.started = threading.Event()
         #: The session's context, in tokens, from its last assistant message that gave
         #: one; None before the first.
         self._context: int | None = None
@@ -303,6 +400,12 @@ class OpenCodeHarness(Harness):
         super().attach(endpoint)
         if self.instructions:
             self.instructions_path = endpoint.dir / INSTRUCTIONS_FILE
+
+    @property
+    def is_ready(self) -> bool:
+        """Whether the server is up, the session loaded and the stream reconciled."""
+        with self._lock:
+            return self._ready and self.http is not None and bool(self.session_id)
 
     def server_env(self) -> dict:
         env = dict(self.env)
@@ -320,8 +423,11 @@ class OpenCodeHarness(Harness):
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(str(self.instructions))
         self._bring_up()
-        self._create_session()
+        self._load_session()
         self._connect_stream()
+        # Up from here: a caller may hold the session once `Ready` is raised, and the
+        # listeners it asks may take a while.
+        self.started.set()
         self._ready_event("startup", self.session_id)
         self._supervisor = threading.Thread(target=self._supervise, daemon=True,
                                             name="turns-opencode-supervisor")
@@ -343,16 +449,36 @@ class OpenCodeHarness(Harness):
                                   f"(exit {server.returncode})")
         self.http = Http(url, self.password)
 
-    def _create_session(self) -> None:
+    def _load_session(self) -> None:
+        """The session this launch hosts: a new one, the one `resume` names, or a fork of
+        the one `fork` names."""
+        if self.resume is not None:
+            doing, method, path = (f"loading session {self.resume}", "GET",
+                                   f"/session/{self.resume}")
+        elif self.fork is not None:
+            doing, method, path = (f"forking session {self.fork}", "POST",
+                                   f"/session/{self.fork}/fork")
+        else:
+            doing, method, path = "creating the session", "POST", "/session"
         try:
-            status, body = self.http.json("POST", "/session", {})
+            status, body = self.http.json(method, path, None if method == "GET" else {})
         except (Unreachable, NoAnswer) as exc:
-            raise OpenCodeOffline(f"creating the session: {exc}") from exc
+            raise OpenCodeOffline(f"{doing}: {exc}") from exc
+        if status == 404 and (self.resume is not None or self.fork is not None):
+            raise OpenCodeOffline(f"{doing}: the server has no such session in "
+                                  f"{self.cwd}")
         if status != 200 or not isinstance(body, dict) or not body.get("id"):
-            raise OpenCodeOffline(f"creating the session answered {status}")
+            raise OpenCodeOffline(f"{doing} answered {status}")
+        if self.resume is not None and body["id"] != self.resume:
+            raise OpenCodeOffline(f"{doing} answered session {body['id']}")
         with self._lock:
             self.session_id = body["id"]
-        log.info("started OpenCode session %s", self.session_id)
+        if self.resume is not None:
+            log.info("resumed OpenCode session %s", self.session_id)
+        elif self.fork is not None:
+            log.info("forked OpenCode session %s into %s", self.fork, self.session_id)
+        else:
+            log.info("started OpenCode session %s", self.session_id)
 
     def _connect_stream(self) -> None:
         with self._lock:
@@ -381,6 +507,9 @@ class OpenCodeHarness(Harness):
         if self._stop.is_set():
             return
         self._stop.set()
+        window, self.window = self.window, None
+        if window is not None:
+            window.stop()
         with self._lock:
             self._ready = False
             self._changed.notify_all()
@@ -507,13 +636,17 @@ class OpenCodeHarness(Harness):
             self._changed.notify_all()
         if retry is not None:
             self.submit(retry)
+        if self.asks is not None:
+            self._answer_open_asks(sid)
 
     # -- events --------------------------------------------------------------------------
 
     @staticmethod
     def tool_points() -> dict[str, bool]:
-        """None: OpenCode runs no turns code at a tool call, and has no channel for text
-        after one. The host observes a finished call (`_tool_part`)."""
+        """None: the host runs no code at a tool call, and OpenCode has no channel for
+        text after one. The host observes a finished call (`_tool_part`). turns' guards
+        reach OpenCode's calls through the plugin in the user's plugin folder
+        (`opencode_plugin`), not through the host."""
         return {"pre": False, "after": False}
 
     def on_event(self, event: dict) -> None:
@@ -521,9 +654,12 @@ class OpenCodeHarness(Harness):
         props = event.get("properties") or {}
         compacted = False
         tool_call = None
+        ask = None
         with self._lock:
             sid = self.session_id
-            if kind == "message.part.updated":
+            if kind in (PERMISSION_ASKED, QUESTION_ASKED):
+                ask = self._ask_of(kind, props, sid)
+            elif kind == "message.part.updated":
                 tool_call = self._tool_part(props.get("part"), sid)
             elif kind in ("session.created", "session.updated"):
                 info = props.get("info") or {}
@@ -557,6 +693,96 @@ class OpenCodeHarness(Harness):
             threading.Thread(target=self._after_tool, args=(tool, call_id, agent_id),
                              kwargs={"is_error": is_error, "rows": rows}, daemon=True,
                              name="turns-opencode-after-tool").start()
+        if ask is not None:
+            threading.Thread(target=self._answer_ask, args=ask, daemon=True,
+                             name="turns-opencode-ask").start()
+
+    # -- asks ----------------------------------------------------------------------------
+
+    def _ask_of(self, kind: str, props, sid: str | None) -> tuple | None:
+        """An ask the host answers now, as `(kind, request id, session id, what)`; None
+        when the host answers no asks, for an ask of another session than this one or a
+        child it announced, and for one already answered. Called under the lock."""
+        if self.asks is None or sid is None or not isinstance(props, dict):
+            return None
+        request_id, owner = props.get("id"), props.get("sessionID")
+        if not isinstance(request_id, str) or not request_id:
+            return None
+        if owner != sid and owner not in self._children:
+            return None
+        key = f"{kind}/{request_id}"
+        if key in self._asks_done:
+            return None
+        self._asks_done[key] = None
+        while len(self._asks_done) > ASKS_REMEMBERED:
+            del self._asks_done[next(iter(self._asks_done))]
+        if kind == PERMISSION_ASKED:
+            patterns = props.get("patterns")
+            patterns = ", ".join(str(p) for p in patterns) if isinstance(
+                patterns, list) else ""
+            what = f"{props.get('permission')} ({patterns})" if patterns else str(
+                props.get("permission"))
+        else:
+            what = "a question"
+        return kind, request_id, owner, what
+
+    def _answer_ask(self, kind: str, request_id: str, owner: str, what: str) -> None:
+        """Answer one ask: a permission ask with `asks`, a question with a rejection.
+        One that could not be answered is read again at the next reconcile."""
+        http = self.http
+        if http is None or self._stop.is_set():
+            return
+        if kind == PERMISSION_ASKED:
+            answer, path, body = self.asks, f"/permission/{request_id}/reply", {
+                "reply": self.asks}
+        else:
+            answer, path, body = "reject", f"/question/{request_id}/reject", None
+        try:
+            code, text = http.request("POST", path, body)
+        except (Unreachable, NoAnswer) as exc:
+            log.warning("the ask %s (%s) of session %s had no answer sent: %s; the next "
+                        "reconcile reads it again", request_id, what, owner, exc)
+            self._ask_again(kind, request_id)
+            return
+        if 200 <= code < 300 and not _json_or_empty(text):
+            log.warning("the OpenCode server answered %s with a page, not JSON (no such "
+                        "route): the ask %s (%s) of session %s is left waiting", path,
+                        request_id, what, owner)
+            return
+        if 200 <= code < 300:
+            log.info("answered the ask %s of session %s, %s: %s", request_id, owner, what,
+                     answer)
+            return
+        if code == 404:
+            log.info("the ask %s (%s) of session %s was no longer open", request_id, what,
+                     owner)
+            return
+        log.warning("answering the ask %s (%s) of session %s answered %s: %s; the next "
+                    "reconcile reads it again", request_id, what, owner, code,
+                    str(text or "").strip()[:300])
+        self._ask_again(kind, request_id)
+
+    def _ask_again(self, kind: str, request_id: str) -> None:
+        with self._lock:
+            self._asks_done.pop(f"{kind}/{request_id}", None)
+            self._reconcile_wanted = True
+
+    def _answer_open_asks(self, sid: str | None) -> None:
+        """Answer the open asks the server lists for this session and its children, which
+        the stream may have missed. A list that can't be read is passed over."""
+        for kind, path in ((PERMISSION_ASKED, "/permission"), (QUESTION_ASKED, "/question")):
+            try:
+                status, body = self.http.json("GET", path)
+            except (Unreachable, NoAnswer) as exc:
+                log.warning("the open asks could not be read (%s): %s", path, exc)
+                continue
+            if status != 200 or not isinstance(body, list):
+                continue
+            for props in body:
+                with self._lock:
+                    ask = self._ask_of(kind, props, sid)
+                if ask is not None:
+                    self._answer_ask(*ask)
 
     def context_tokens(self) -> int | None:
         """The session's context, in tokens, from its last assistant message that gave
@@ -611,8 +837,11 @@ class OpenCodeHarness(Harness):
         except Exception:  # noqa: BLE001 - the rows' faults are the endpoint's to log
             log.exception("the after-tool rows could not be asked")
             return
-        if text and not self._after_dropped:
-            self._after_dropped = True
+        if not text:
+            return
+        with self._lock:
+            first, self._after_dropped = not self._after_dropped, True
+        if first:
             log.info("the after-tool rows' text (%d characters) was dropped: the OpenCode "
                      "host has no channel for it; later drops are not logged", len(text))
 
@@ -923,6 +1152,15 @@ class OpenCodeHarness(Harness):
             if self._post is post:
                 self._post = None
 
+    def window_closed(self, status: int | None) -> None:
+        """The person closed the window: the session ends."""
+        self.endpoint.on_gone(f"the OpenCode window closed with status {status or 0}")
+
+    def window_failed(self, reason: str) -> None:
+        """The window could not open: the session ends with the reason."""
+        log.error("%s", reason)
+        self.endpoint.on_gone(reason)
+
     def _fatal(self, code: int, detail) -> None:
         """A refusal a retry cannot fix: the endpoint ends with the server's answer."""
         meaning = MEANINGS.get(code, "a refusal a retry cannot fix")
@@ -984,7 +1222,8 @@ _HOSTS_LOCK = threading.Lock()
 
 
 def launch(cwd, *, instructions: str | None = None, env=None, options=None,
-           additions=None):
+           additions=None, resume: str | None = None, fork: str | None = None,
+           window: bool = False, asks: str | None = None):
     """Launch a hosted OpenCode session (experimental) and return its live turns
     ``Session``. Returns once the server listens, the session exists and its event
     stream is reconciled; raises with the reason when any of that fails.
@@ -992,25 +1231,62 @@ def launch(cwd, *, instructions: str | None = None, env=None, options=None,
     ``additions`` is the launch's ``LaunchAdditions`` for ``opencode``; without it the
     host asks ``launch_additions`` once itself, and with it asks nothing. Its variables
     go over ``env`` and its options (a ``permission`` fragment among them) under
-    ``options``, a mapping in both joined."""
+    ``options``, a mapping in both joined.
+
+    ``resume`` names a session to load instead of creating one; ``fork`` names one to
+    fork, and the session is the new copy. ``asks`` (`ASK_ANSWERS`) answers every
+    permission ask of the session and its children that way and rejects their
+    questions; None leaves them to a client. ``window`` opens ``opencode attach`` on the
+    session in this process's terminal (`opencode_host.OpenCodeWindow`), and the session
+    ends when the person closes it; it needs a controlling terminal.
+
+    The host runs inside the calling process until that process ends. The entry
+    ``moxi-turns-opencode-host`` runs it as a process of its own; ``launch_args`` turns
+    that entry's flags into this call's keywords."""
+    return _launch(cwd, instructions=instructions, env=env, options=options,
+                   additions=additions, resume=resume, fork=fork, window=window,
+                   asks=asks)[0]
+
+
+def _launch(cwd, *, instructions=None, env=None, options=None, additions=None, resume=None,
+            fork=None, window=False, asks=None, opened: list | None = None):
+    """`launch`, returning the endpoint beside the session, for the host entry.
+
+    With `opened`, the endpoint is appended to it as soon as it is open. A stop asked
+    (an exception that is not an ``Exception``) once the session is up then leaves the
+    endpoint up, for the caller to end as it ends any stop."""
     from .additions import for_host
 
     path = Path(cwd).resolve()
     if not path.is_dir():
         raise FileNotFoundError(f"OpenCode working directory does not exist: {path}")
     env, options = for_host("opencode", additions, cwd=path, env=env, options=options)
-    harness = OpenCodeHarness(path, instructions=instructions, env=env, options=options)
-    return _run(harness)
+    harness = OpenCodeHarness(path, instructions=instructions, env=env, options=options,
+                              resume=resume, fork=fork, asks=asks)
+    opener = None
+    if window:
+        from .opencode_host import OpenCodeWindow
+
+        opener = OpenCodeWindow(harness)
+    session = _run(harness, window=opener, opened=opened)
+    return session, harness.endpoint
 
 
-def _run(harness: OpenCodeHarness):
+def _run(harness: OpenCodeHarness, *, window=None, opened: list | None = None):
     endpoint = Endpoint(harness, env=harness.env).open()
+    if opened is not None:
+        opened.append(endpoint)
     try:
         harness.start()
         session = turns_client.find(session_id=harness.session_id)
         if session is None:
             raise RuntimeError("the OpenCode endpoint opened but could not be found")
-    except BaseException:
+        if window is not None:
+            harness.window = window.start()
+    except BaseException as exc:
+        if (opened is not None and harness.started.is_set()
+                and not isinstance(exc, Exception)):
+            raise
         endpoint.stop("the OpenCode launch failed")
         raise
     with _HOSTS_LOCK:
@@ -1018,12 +1294,61 @@ def _run(harness: OpenCodeHarness):
     return session
 
 
+def launch_args(argv) -> dict:
+    """The keywords of `launch` (``cwd``, ``options``, ``instructions``, ``resume``,
+    ``fork``, ``window``, ``asks``) from the flags of ``moxi-turns-opencode-host``. A bad
+    flag raises ``moxi_turns.codex_host.UsageError``, a ``ValueError``."""
+    from .opencode_host import launch_args as parse
+
+    return parse(argv)
+
+
+_UNREAD = object()
+
+
+def _binary_row(binary: str, *, text=_UNREAD, major=_UNREAD) -> moxi_doctor.Row:
+    """The binary row, read against the OpenCode versions turns is measured on."""
+    name = "OpenCode binary (experimental host)"
+    fix = f"install an OpenCode 1.x: {INSTALL_1X}"
+    if text is _UNREAD:
+        text = version_text(binary)
+    if major is _UNREAD:
+        major = major_version(text)
+    if major == 1:
+        return moxi_doctor.Row(MODULE, name, "ok", f"{binary}, OpenCode {text}")
+    if major is not None and major >= 2:
+        version = version_number(text) or text
+        return moxi_doctor.Row(
+            MODULE, name, "fail",
+            f"{binary} is OpenCode {version}: turns' host doesn't run on OpenCode 2 "
+            f"yet; turns' guards still hold there through its plugin; turns is "
+            f"measured on OpenCode {MEASURED}",
+            fix)
+    if major is not None:
+        said = f"{binary} is OpenCode {text}, older than the 1.x turns is measured on"
+    elif text is None:
+        said = f"{binary} didn't say its version (`opencode --version` failed)"
+    else:
+        said = f"{binary} printed {text!r} for its version, with no version number"
+    return moxi_doctor.Row(MODULE, name, "warn",
+                           f"{said}; turns is measured on OpenCode {MEASURED}", fix)
+
+
 def rows() -> list[moxi_doctor.Row]:
-    """The OpenCode host's doctor row: experimental and optional, so no binary is `off`."""
+    """OpenCode's doctor rows: the host's binary, experimental and optional, so no binary
+    is `off`; when installed, its version (`version_text`) is ok on 1.x, fails on 2 or
+    later because turns' host doesn't run on OpenCode 2 yet, and warns when it can't be
+    read; and turns' guards plugin in the user's plugin folder (`opencode_plugin.row`)."""
+    from .opencode_plugin import row
+
     binary = resolve_binary()
-    return [moxi_doctor.Row(
-        MODULE, "OpenCode binary (experimental host)", "ok" if binary else "off",
-        binary or "opencode is not on PATH or in the installer's directory")]
+    if not binary:
+        return [moxi_doctor.Row(
+            MODULE, "OpenCode binary (experimental host)", "off",
+            "opencode is not on PATH or in the installer's directory"), row()]
+    text = version_text(binary)
+    major = major_version(text)
+    return [_binary_row(binary, text=text, major=major), row()]
 
 
 def _close_hosts() -> None:
@@ -1036,4 +1361,7 @@ def _close_hosts() -> None:
 
 atexit.register(_close_hosts)
 
-__all__ = ["launch"]
+__all__ = [
+    "launch",
+    "launch_args",
+]

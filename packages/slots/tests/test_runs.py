@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import signal
+import sys
 
 import pytest
 
@@ -16,6 +18,7 @@ pytestmark = pytest.mark.touches("packages/slots/src/moxi_slots/runs.py",
 
 BOOT = "11111111-2222-3333-4444-555555555555"
 OLD_BOOT = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+MAC_BOOT = "9F1C2D3E-4A5B-6C7D-8E9F-0A1B2C3D4E5F"
 #: The server answering now: started at 10000 in this boot.
 NOW = ServerNow(pid=700, start_time=10000)
 #: The journal read and the boot id, before the fixture stands in for them.
@@ -182,6 +185,7 @@ def test_rows_a_crashed_reading_would_not_ask_about_read_no_journal(monkeypatch)
     assert reads == [1]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="journalctl is Linux systemd only")
 def test_the_journal_read_takes_list_boots_json(monkeypatch, fence):
     tool = fence.short / "bin" / "journalctl"
     tool.parent.mkdir(parents=True)
@@ -206,10 +210,141 @@ def test_a_journal_that_fails_is_unknown(monkeypatch, fence):
 
 def test_the_boot_id_is_this_machines():
     real = _real_boot_id()
-    assert real is None or len(real.replace("-", "")) == 32
+    if sys.platform == "win32":
+        assert real is None or real.isdigit()
+    else:
+        assert real is None or len(real.replace("-", "")) == 32
+
+
+def _fake_sysctl(monkeypatch, *, out=MAC_BOOT + "\n", code=0, raises=None):
+    from moxi import proc
+
+    calls = []
+
+    def run(argv, **kw):
+        calls.append(list(argv))
+        if raises is not None:
+            raise raises
+        return type("Done", (), {"returncode": code, "stdout": out, "stderr": ""})()
+
+    monkeypatch.setattr(proc, "run", run)
+    monkeypatch.setattr(runs, "_mac_boot", None)
+    return calls
+
+
+def test_macos_boot_id_comes_from_sysctl_once_per_process(monkeypatch):
+    calls = _fake_sysctl(monkeypatch)
+    assert _real_boot_id("darwin") == MAC_BOOT
+    assert _real_boot_id("darwin") == MAC_BOOT
+    assert len(calls) == 1
+    assert calls[0][1:] == ["-n", "kern.bootsessionuuid"]
+
+
+@pytest.mark.parametrize("fake", [dict(code=1), dict(out=""), dict(out="  \n"),
+                                  dict(raises=OSError("no sysctl"))])
+def test_a_failed_macos_read_is_none_and_asked_again(monkeypatch, fake):
+    calls = _fake_sysctl(monkeypatch, **fake)
+    assert _real_boot_id("darwin") is None
+    assert _real_boot_id("darwin") is None
+    assert len(calls) == 2
+
+
+def test_another_system_has_no_boot_id_and_runs_nothing(monkeypatch):
+    calls = _fake_sysctl(monkeypatch)
+    assert _real_boot_id("freebsd14") is None
+    assert calls == []
+
+
+def test_windows_boot_id_reads_boot_time_without_sysctl(monkeypatch):
+    calls = _fake_sysctl(monkeypatch)
+    if sys.platform != "win32":
+        monkeypatch.setattr(runs, "_windows_boot", lambda: "1700000000")
+    got = _real_boot_id("win32")
+    assert got is not None and got.isdigit()
+    assert calls == []
+
+
+def test_windows_boot_decodes_system_timeofday_filetime(monkeypatch):
+    import ctypes
+
+    expected_s = 1_794_703_440
+    filetime = expected_s * 10_000_000 + runs._WIN_EPOCH_FILETIME
+    raw_ft = filetime.to_bytes(8, byteorder="little", signed=True)
+
+    class _Ntdll:
+        def NtQuerySystemInformation(self, cls, buf, size, ret_ptr):  # noqa: N802 -- Windows ntdll API name
+            assert cls == runs._WIN_TIMEOFDAY_CLASS
+            assert size == runs._WIN_TIMEOFDAY_BYTES
+            ctypes.memmove(buf, raw_ft, 8)
+            return 0
+
+    fake_windll = type("WinDLL", (), {"ntdll": _Ntdll()})()
+    monkeypatch.setattr(ctypes, "windll", fake_windll, raising=False)
+    assert runs._windows_boot() == str(expected_s)
+
+
+def test_a_macos_server_names_its_boot_and_an_earlier_one(monkeypatch):
+    _fake_sysctl(monkeypatch)
+    monkeypatch.setattr(runs, "boot_id", lambda: _real_boot_id("darwin"))
+    assert runs.server_id(321) == f"{MAC_BOOT}:321"
+    assert runs._earlier_boot(f"{MAC_BOOT.lower()}:321") is None
+    other = "00000000-1111-2222-3333-444444444444"
+    assert runs._earlier_boot(f"{other}:321") == other
 
 
 def test_server_ids_need_both_parts():
     assert runs.server_id(5, "b") == "b:5"
     assert runs.server_id(None, "b") is None
     assert runs.server_id(5) == f"{BOOT}:5"
+
+
+def test_windows_server_id_distinguishes_a_reused_pid():
+    first = runs.server_id(420, "1700000000", started=1700000100.25)
+    reused = runs.server_id(420, "1700000000", started=1700000500.75)
+    assert first != reused
+    last = Last(1700000110.0, "agent", run="r1", server=first)
+    same_server = ServerNow(420, 1700000100.25, server_id=first)
+    restarted_same_pid = ServerNow(420, 1700000500.75, server_id=reused)
+    assert not runs.crashed(MISSING, last, same_server)
+    assert runs.crashed(MISSING, last, restarted_same_pid)
+
+
+def test_only_if_absent_keeps_trusted_end_and_untrusted_end_never_reads_clean():
+    from moxi_slots.registry import Registry, Row
+
+    last = Last(10.0, "agent", run="tok1", server="b:1", status_trusted=True)
+    registry.write(Registry({1: Row(1.0, last=last)}))
+    assert runs.write_ended(1, "tok1", 0, None, 20.0)
+    assert not runs.write_ended(1, "tok1", None, None, 25.0, only_if_absent=True)
+    kept = registry.read().rows[1].last
+    assert kept is not None and kept.ended is not None and kept.ended.status == 0
+    assert runs.ended_by_itself(kept)
+
+    # An untrusted end (status=None, signal=None) never reads as ended by itself.
+    last2 = Last(10.0, "agent", run="tok2", server="b:1", status_trusted=True)
+    registry.write(Registry({2: Row(1.0, last=last2)}))
+    assert runs.write_ended(2, "tok2", None, None, 25.0, only_if_absent=True)
+    untrusted = registry.read().rows[2].last
+    assert untrusted is not None and untrusted.ended is not None
+    assert untrusted.ended.status is None and untrusted.ended.signal is None
+    assert not runs.ended_by_itself(untrusted)
+
+
+@pytest.mark.parametrize("value,recorded", [
+    ("9", 9),
+    ("15", 15),
+    ("term", signal.SIGTERM),
+    ("SIGINT", signal.SIGINT),
+    ("SigTerm", signal.SIGTERM),
+    ("bogus", None),
+    ("SIG", None),
+    ("", None),
+])
+def test_the_hook_records_a_signal_given_as_a_number_or_a_name(value, recorded):
+    """tmux on Linux prints `#{pane_dead_signal}` as a number and tmux on macOS as a
+    name; both are recorded as the number, and anything else as no signal."""
+    from moxi_slots import places
+
+    registry.write(Registry({1: Row(1.0, last=last("b:1"))}))
+    assert runs.main([str(places.state_dir()), "1", "tok", "", value, "5"]) == 0
+    assert registry.read().rows[1].last.ended == RunEnd(5.0, None, recorded)

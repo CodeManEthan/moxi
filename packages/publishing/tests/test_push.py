@@ -4,8 +4,10 @@ what is new to the remote and how it is judged, and the log."""
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 from conftest import commit, fingerprint, git, public_repo, token, write_config
@@ -82,7 +84,7 @@ def test_a_branch_moved_forward_or_created_passes_and_is_logged(pub, remote):
     assert last["remote"] == "origin" and last["url"] == str(remote)
     assert last["refs"][0]["remote_ref"] == "refs/heads/topic"
     assert last["commits"] == [head(pub)]
-    assert last["repo"] == str(pub)
+    assert Path(last["repo"]) == pub  # git names the work tree with `/` on Windows
 
 
 def test_a_branch_is_never_rewritten(pub):
@@ -240,7 +242,15 @@ def with_userinfo(scheme: str, secret: str, rest: str) -> str:
     return f"{scheme}:/" + f"/alice:{secret}@{rest}"
 
 
-def test_a_urls_userinfo_is_never_printed_or_logged(repo, names, remote, tmp_path):
+def on_localhost(path) -> str:
+    """`localhost` and `path` as a file URL's path (`/C:/...` on Windows)."""
+    return "localhost" + Path(path).as_uri()[len("file://"):]
+
+
+def test_a_urls_userinfo_is_never_printed_or_logged(repo, names, remote, tmp_path,
+                                                    monkeypatch):
+    from moxi_repo.api import HookContext
+
     from moxi_publishing import push as piece
 
     secret = token(13)
@@ -250,14 +260,74 @@ def test_a_urls_userinfo_is_never_printed_or_logged(repo, names, remote, tmp_pat
         "git@example.test:alice/proj-a.git"
     public_repo(repo, PIECE, sets=("main=main",))
     commit(repo, "Add")
-    done = push(repo, with_userinfo("file", secret, f"localhost{remote}"), "main")
-    refused(done, f"no tracking refs for file://localhost{remote} here")
+    # The piece as git's pre-push hook runs it for a push to the bare URL. It asks the
+    # remote for its refs: Git for Windows reads no file URL with a host and names the URL
+    # whole in its error, which the piece relays cleaned; elsewhere the remote answers.
+    url = with_userinfo("file", secret, on_localhost(remote))
+    monkeypatch.chdir(repo)
+    outcome = piece.pre_push(HookContext(
+        "pre-push", args=(url, url), settings={"main": ["main"]},
+        stdin=f"refs/heads/main {head(repo)} refs/heads/main {'0' * 40}\n".encode()))
+    said = "\n".join(outcome.lines)
+    assert outcome.kind == "refuse" and secret not in said, said
+    if os.name == "nt":
+        assert f"can't ask file://{on_localhost(remote)} for its refs: " in said, said
+        assert f"'//{on_localhost(remote)}'" in said, said
+    else:
+        assert f"no tracking refs for file://{on_localhost(remote)} here" in said, said
+    assert not log_lines()
+    if os.name == "nt":
+        pytest.skip("Git for Windows reads no file URL with a host, so no push through one "
+                    "reaches the piece: git refuses it first, in its own words")
+    done = push(repo, url, "main")
+    refused(done, f"no tracking refs for file://{on_localhost(remote)} here")
     assert secret not in done.stderr
     empty = tmp_path / "empty.git"
     git(tmp_path, "init", "-q", "--bare", str(empty))
-    passed(push(repo, with_userinfo("file", secret, f"localhost{empty}"), "main"))
+    passed(push(repo, with_userinfo("file", secret, on_localhost(empty)), "main"))
     logged = log_lines()[-1]
-    assert logged["url"] == logged["remote"] == f"file://localhost{empty}"
+    assert logged["url"] == logged["remote"] == f"file://{on_localhost(empty)}"
+
+
+def test_git_text_is_shown_without_the_push_urls_userinfo():
+    from moxi_publishing import push as piece
+
+    secret = token(15)
+    url = with_userinfo("file", secret, "localhost/C:/w/remote.git")
+    # Git for Windows' own words for that URL: a local path, the userinfo inside.
+    text = ("fatal: '/" + f"/alice:{secret}@localhost/C:/w/remote.git' does not appear "
+            "to be a git repository")
+    assert piece._redacted(text, (url, url)) == \
+        "fatal: '//localhost/C:/w/remote.git' does not appear to be a git repository"
+    # Percent-encoded in the URL, written decoded; and any scheme's userinfo in a line.
+    coded = with_userinfo("https", f"{secret[:6]}%40{secret[6:]}", "example.test/a.git")
+    assert piece._redacted(f"x alice:{secret[:6]}@{secret[6:]}@example.test y",
+                           (coded,)) == "x example.test y"
+    other = with_userinfo("https", token(16), "example.test/b.git")
+    assert piece._redacted(f"see '{other}' and {other}.", ()) == \
+        "see 'https://example.test/b.git' and https://example.test/b.git."
+    assert piece._redacted("fatal: https://example.test/a@b.git", ()) == \
+        "fatal: https://example.test/a@b.git"
+
+
+def test_a_login_name_is_no_secret_and_stays_in_git_text():
+    from moxi_publishing import push as piece
+
+    line = "github.com/git/r: git push refused by git@github.com"
+    assert piece._redacted(line, ("ssh://git@github.com/o/r.git",)) == line
+    assert piece._redacted("fatal: the gitlab remote", ("file://git@host/r.git",)) == \
+        "fatal: the gitlab remote"
+
+
+def test_a_password_is_taken_out_alone_too_and_a_token_standing_as_the_user():
+    from moxi_publishing import push as piece
+
+    secret = token(12)
+    url = with_userinfo("https", secret, "example.test/a.git")
+    text = f"x{secret}y and alice:{secret}@example.test and {secret}."
+    assert piece._redacted(text, (url,)) == "xy and example.test and ."
+    bare = f"https://{secret}" + "@example.test/a.git"   # a token as the user
+    assert piece._redacted(f"denied for {secret}", (bare,)) == "denied for "
 
 
 def test_a_shown_url_drops_userinfo_up_to_the_last_at_before_the_path():
@@ -340,10 +410,170 @@ def test_a_merge_of_a_public_branch_does_not_re_read_it(pub):
     git(pub, "switch", "-q", "main")
     commit(pub, "Main", name="main.md", text="main\n")
     git(pub, "merge", "-q", "--no-ff", "-m", "Merge side", "side")
+    later_names()
+    # With main's record equal to the list, only what is new is scanned.
+    git(pub, "config", "moxi-publishing.main.names-scanned", names_fingerprint())
+    passed(push(pub, "origin", "main"))
+
+
+# -- whole trees once the private names change ----------------------------------------------
+
+def later_names(*allowed: str) -> None:
+    """secrets' list with `laterword` added, and `allowed` allowed."""
     write_config("secrets", '[private_names]\nwords = ["bobsecret", "laterword"]\n'
+                            f"allowed = {json.dumps(list(allowed))}\n"
                             '[author]\nname = "operator"\n'
                             'email = "operator@example.test"\n')
+
+
+def names_fingerprint() -> str:
+    from moxi_secrets import names_fingerprint as fingerprint_now
+
+    return fingerprint_now()
+
+
+def recorded(repo, branch: str = "main") -> str | None:
+    done = git(repo, "config", "--get", f"moxi-publishing.{branch}.names-scanned",
+               check=False)
+    return done.stdout.strip() or None
+
+
+def test_a_word_added_later_refuses_a_push_until_it_is_taken_out(pub):
+    commit(pub, "Old", name="old.md", text="written by laterword\n")
     passed(push(pub, "origin", "main"))
+    first = recorded(pub)
+    assert first == names_fingerprint()
+    later_names()
+    commit(pub, "Unrelated", name="other.md", text="other\n")
+    done = push(pub, "origin", "main")
+    refused(done, "the private names changed since the last whole-tree scan of a branch",
+            "refs/heads/main at", "old.md:1: private-names/private-name",
+            "already public in earlier commits", "private_names.allowed")
+    assert "laterword" not in done.stderr
+    assert recorded(pub) == first
+    refused(push(pub, "origin", "main"), "old.md:1: private-names/private-name")
+    (pub / "old.md").write_text("written by someone\n", encoding="utf-8")
+    git(pub, "commit", "-q", "-am", "Take the name out")
+    passed(push(pub, "origin", "main"))
+    assert recorded(pub) == names_fingerprint() != first
+    assert "laterword" not in recorded(pub)
+
+
+def test_a_word_allowed_lets_the_whole_tree_pass(pub):
+    commit(pub, "Old", name="old.md", text="written by laterword.example\n")
+    passed(push(pub, "origin", "main"))
+    later_names()
+    commit(pub, "Unrelated", name="other.md", text="other\n")
+    refused(push(pub, "origin", "main"), "old.md:1: private-names/private-name")
+    later_names("laterword.example")
+    passed(push(pub, "origin", "main"))
+    assert recorded(pub) == names_fingerprint()
+
+
+def test_every_branch_tip_pushed_is_scanned_whole(pub):
+    git(pub, "switch", "-q", "-c", "topic")
+    commit(pub, "Old", name="old.md", text="written by laterword\n")
+    passed(push(pub, "origin", "topic"))
+    later_names()
+    git(pub, "switch", "-q", "main")
+    commit(pub, "Main", name="main.md", text="main\n")
+    git(pub, "switch", "-q", "topic")
+    commit(pub, "Topic", name="topic.md", text="topic\n")
+    done = push(pub, "origin", "main", "topic")
+    refused(done, "refs/heads/topic at", "old.md:1: private-names/private-name")
+    assert "refs/heads/main at" not in done.stderr
+
+
+def test_each_branch_keeps_its_own_record(pub):
+    # main's tree holds the word; topic's doesn't. A push of topic alone scans only
+    # topic, so main still owes its own scan at its next push.
+    commit(pub, "Old", name="old.md", text="written by laterword\n")
+    passed(push(pub, "origin", "main"))
+    git(pub, "switch", "-q", "-c", "topic")
+    git(pub, "rm", "-q", "old.md")
+    git(pub, "commit", "-q", "-m", "Drop old")
+    passed(push(pub, "origin", "topic"))
+    later_names()
+    commit(pub, "Topic", name="topic.md", text="topic\n")
+    passed(push(pub, "origin", "topic"))
+    assert recorded(pub, "topic") == names_fingerprint() != recorded(pub, "main")
+    git(pub, "switch", "-q", "main")
+    commit(pub, "Main", name="main.md", text="main\n")
+    done = push(pub, "origin", "main")
+    refused(done, "refs/heads/main at", "old.md:1: private-names/private-name")
+    assert recorded(pub, "main") != names_fingerprint()
+
+
+def test_a_branch_with_dots_and_slashes_keeps_its_record_whole(pub):
+    from moxi_publishing import push as piece
+
+    commit(pub, "Add")
+    passed(push(pub, "origin", "main"))
+    git(pub, "branch", "ci/v1.2")
+    passed(push(pub, "origin", "ci/v1.2"))
+    assert piece.names_scanned_key("ci/v1.2") == "moxi-publishing.ci/v1.2.names-scanned"
+    assert recorded(pub, "ci/v1.2") == names_fingerprint()
+    # A push that deletes the branch drops its record.
+    passed(push(pub, "origin", ":ci/v1.2"))
+    assert recorded(pub, "ci/v1.2") is None
+
+
+def test_a_delete_or_tag_only_push_scans_no_whole_tree(repo, names, remote):
+    public_repo(repo, PIECE, sets=("main=main", "free-ref=refs/tags/docs/*"))
+    commit(repo, "Old", name="old.md", text="written by laterword\n")
+    git(repo, "switch", "-q", "-c", "topic")
+    passed(push(repo, "origin", "main", "topic"))
+    later_names()
+    passed(push(repo, "origin", ":topic"))
+    git(repo, "tag", "docs/one")
+    passed(push(repo, "origin", "docs/one"))
+    assert recorded(repo) != names_fingerprint()
+    refused(push(repo, "origin", "HEAD:refs/heads/again"), "old.md:1:")
+    assert recorded(repo, "again") is None
+
+
+def test_scan_owed_follows_the_record(pub):
+    from moxi_publishing import push as piece
+
+    assert piece.scan_owed(str(pub)) is True
+    commit(pub, "Add")
+    passed(push(pub, "origin", "main"))
+    assert piece.scan_owed(str(pub)) is False
+    later_names()
+    # Owed while any branch's record differs, though another's matches.
+    git(pub, "switch", "-q", "-c", "topic")
+    passed(push(pub, "origin", "topic"))
+    assert recorded(pub, "topic") == names_fingerprint()
+    assert piece.scan_owed(str(pub)) is True
+    git(pub, "switch", "-q", "main")
+    commit(pub, "More", name="more.md")
+    passed(push(pub, "origin", "main"))
+    assert piece.scan_owed(str(pub)) is False
+    write_config("secrets", "[private_names\n")
+    assert piece.scan_owed(str(pub)) is None
+
+
+def test_scan_owed_reads_only_the_branches_the_repo_still_holds(pub, remote):
+    from moxi_publishing import push as piece
+
+    commit(pub, "Add")
+    git(pub, "branch", "gone")
+    passed(push(pub, "origin", "main", "gone", "main:refs/heads/ci/main"))
+    later_names()
+    commit(pub, "More", name="more.md")
+    passed(push(pub, "origin", "main"))
+    git(remote, "branch", "-D", "gone")
+    git(pub, "branch", "-D", "gone")
+    # ci/main is held as origin's branch only, yet its record still counts.
+    assert recorded(pub, "main") == names_fingerprint()
+    assert piece.scan_owed(str(pub)) is True
+    passed(push(pub, "origin", "main:refs/heads/ci/main"))
+    assert recorded(pub, "ci/main") == names_fingerprint()
+    # gone's record differs, but the branch went outside a push, here and on origin.
+    git(pub, "fetch", "-q", "--prune", "origin")
+    assert recorded(pub, "gone") is not None
+    assert recorded(pub, "gone") != names_fingerprint()
+    assert piece.scan_owed(str(pub)) is False
 
 
 # -- messages and headers -------------------------------------------------------------------
@@ -512,3 +742,25 @@ def test_a_log_that_cannot_be_written_refuses(pub):
 def test_the_piece_without_the_flag_refuses(pub):
     git(pub, "config", "--unset", "moxi-publishing.public")
     refused(push(pub, "origin", "main"), "isn't marked public")
+
+
+# -- what the push and the history scan read ------------------------------------------------
+
+def test_the_history_scan_reads_headers_and_messages_and_no_patch(repo, names):
+    from moxi_publishing import push as piece
+    from moxi_publishing import tags
+
+    base = head(repo)
+    commit(repo, f"Add\n\nsee {POINTER}\n", env={"GIT_AUTHOR_NAME": "bobsecret"})
+    run, calls = tags.repo_git(str(repo)), []
+
+    def recording(*args, stdin_data=None, timeout_s=None):
+        calls.append(args)
+        return run(*args, stdin_data=stdin_data, timeout_s=timeout_s)
+
+    reasons = piece.judge_history(recording, "HEAD", base)
+    short = head(repo)[:12]
+    assert reasons == [f"{short} author header: private-names/private-name",
+                       f"{short} message line 3, session-pointer: see {POINTER}"]
+    assert ("rev-list", f"{base}..HEAD", "--") in calls
+    assert not any("-p" in call or call[0] in ("diff", "diff-tree") for call in calls)

@@ -1,0 +1,39 @@
+# A fork of the session at each of your prompts, given memory's recall brief, that
+# reports what it found before the agent reads the prompt.
+
+[child.subconscious]
+start = "fork"
+route = "session"
+target = ["slot", "headless"]
+trigger = "prompt-submit"
+trigger_prompts = "own"
+hold = "until-report"
+hold_cap_s = 120
+delivery = "with-prompt"
+lifetime = "until-report"
+brief_from = "memory.recall"
+tool_limit = "listed"
+tool_limit_list = ["read", "search", "command:moxi memory search",
+                   "command:moxi sessions read", "command:moxi turns report"]
+run_limit_s = 60
+run_limit_calls = 8
+
+[child.subconscious.report]
+to = "parent"
+references = ["path", "session"]
+tries = 3
+nothing_found = "NOTHING"
+deliver_nothing_found = false
+
+# Chat recall: the same preset, launched by the recall tool as a one-shot headless session
+# with the chat's prompt as its context, reporting to the tool that launched it.
+[child.chat-recall]
+from = "subconscious"
+start = "fresh"
+context = "prompt"
+target = ["headless"]
+trigger = "none"
+hold = "none"
+
+[child.chat-recall.report]
+to = "caller"

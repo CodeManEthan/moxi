@@ -7,20 +7,19 @@
 // other session is `ordinary`, among them a waiting session whose cache is already cold
 // or was not read.
 //
-// An uncovered session that a press would cover (`coverable`, sent by the server) gets
-// the act `Keep warm` at the desk. A press posts the session's request id to
-// `KEEP_WARM_PATH` and waits, the button disabled, for the route's answer and the next
-// value of `running` after it, or for `PRESS_WAIT_MS`. A refusal's words are the row's
-// note until the next value.
-//
 // The row's line counts the sessions. An uncovered one, closed at the desk, takes the
 // line's fact and the count moves to the right end. Opened, the list shows the first four
 // in order (uncovered first, the soonest cold first; then the latest activity first) and
-// a link to all of them.
+// a link to all of them. Each row is led by the mark of its harness, with its model after
+// its name.
 //
 // Every string here goes into the page as text.
 
+import { addressOf, LIST_ADDRESS } from "./launch-address.ts";
+
 /** Where a running launch runs. `folder` is its directory's last segment, never a path. */
+import type { Times } from "/m/ui/client.js";
+
 export interface Where {
   target: string;
   slot: string | null;
@@ -49,24 +48,25 @@ export interface Activity {
   text: string | null;
 }
 
-/** What a press of `Keep warm` would start for a session: at most `cap` nudges in a row. */
-export interface Coverable {
-  cap: number;
-}
-
 /** One launch running now, as `/api/running` and the topic `running` send it. */
 export interface RunningEntry {
   request_id: string;
   harness: string;
+  /** The name a person knows the harness by; the harness itself when the route sent none. */
+  harness_name: string;
   session_id: string | null;
   name: string;
   identity: string | null;
+  /** The seat preset the launch was made from; null for none. */
+  seat: string | null;
   where: Where;
   started_at: string;
+  /** The model and effort the launch was made with; null where it set none. */
+  model: string | null;
+  effort: string | null;
   cache: Cache | null;
   waits: Waits | null;
   covered: boolean;
-  coverable: Coverable | null;
   activity: Activity | null;
 }
 
@@ -89,9 +89,11 @@ export interface RowReport {
   open?: true;
 }
 
-/** What one session's `<moxi-ui-row>` carries: each attribute, null when it is not set. */
+/** What one session's `<moxi-ui-row>` carries: each attribute, null when it is not set;
+ * `title` is the row's tooltip. */
 export interface RowAttrs {
   name: string;
+  title: string;
   where: string | null;
   fact: string | null;
   factHeavy: boolean;
@@ -102,36 +104,20 @@ export interface RowAttrs {
   rest: string | null;
 }
 
-/** Where a link goes: `navigate(module, route)`. */
+/** The module whose page is Home. */
+const HOME = "ui";
+
+/** Where a link goes: `navigate(module, route)`, or for an address on Home (`onHome`) that
+ * address written in place of Home's own. */
 export interface Place {
   module: string;
   route: string;
-}
-
-/** What the route answered a press, as the ui client's `api` gives it: `status` 0 when no
- * answer came, `data` the parsed body. */
-export interface Answer {
-  status: number;
-  data: unknown;
-}
-
-/** The presses of `Keep warm` the component waits on, by request id, each true once the
- * route has answered it; and the note each refused one shows, by request id. */
-export interface Presses {
-  waiting: Readonly<Record<string, boolean>>;
-  notes: Readonly<Record<string, string>>;
 }
 
 /** The most sessions the opened list shows. */
 export const SHOWN = 4;
 /** On Home's needs scale: something waits for the user. */
 export const WAITING = 20;
-/** The route a press of `Keep warm` posts to, relative to the launcher's page. */
-export const KEEP_WARM_PATH = "api/keep-warm";
-/** How long a pressed `Keep warm` stays disabled at most, in milliseconds. */
-export const PRESS_WAIT_MS = 20_000;
-/** No press waiting and no note. */
-export const NO_PRESSES: Presses = { waiting: {}, notes: {} };
 
 function isTable(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -154,11 +140,6 @@ function parseWaits(value: unknown): Waits | null {
   return count > 0 ? { kind: value.kind, count } : null;
 }
 
-function parseCoverable(value: unknown): Coverable | null {
-  if (!isTable(value) || typeof value.cap !== "number" || !Number.isInteger(value.cap) || value.cap < 1) return null;
-  return { cap: value.cap };
-}
-
 function parseActivity(value: unknown): Activity | null {
   if (!isTable(value) || typeof value.at !== "string") return null;
   const by = value.by === "you" || value.by === "agent" ? value.by : null;
@@ -168,19 +149,23 @@ function parseActivity(value: unknown): Activity | null {
 function parseEntry(value: unknown): RunningEntry | null {
   if (!isTable(value) || typeof value.request_id !== "string" || typeof value.name !== "string") return null;
   const where = isTable(value.where) ? value.where : {};
+  const harness = text(value.harness) ?? "";
   return {
     request_id: value.request_id,
-    harness: text(value.harness) ?? "",
+    harness,
+    harness_name: text(value.harness_name) || harness,
     session_id: text(value.session_id),
     name: value.name,
     identity: text(value.identity),
+    seat: text(value.seat),
     where: { target: text(where.target) ?? "", slot: text(where.slot), project_key: text(where.project_key),
              folder: text(where.folder) ?? "" },
     started_at: text(value.started_at) ?? "",
+    model: text(value.model) || null,
+    effort: text(value.effort) || null,
     cache: parseCache(value.cache),
     waits: parseWaits(value.waits),
     covered: value.covered === true,
-    coverable: parseCoverable(value.coverable),
     activity: parseActivity(value.activity),
   };
 }
@@ -196,11 +181,10 @@ export function parseRunning(data: unknown): Running | null {
   return { state: data.state, detail: text(data.detail), count: Math.max(count, sessions.length), sessions };
 }
 
-/** `at` as the time of day ui shows; "" when it is no time. */
-export function clock(at: string | null): string {
-  const when = at === null ? NaN : Date.parse(at);
-  if (Number.isNaN(when)) return "";
-  return new Date(when).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+/** `at` as the time of day in the shown zone and clock; "" when it is no time. */
+export function clock(at: string | null, times: Times): string {
+  if (at === null || Number.isNaN(Date.parse(at))) return "";
+  return times.clock(at);
 }
 
 /** Which of the three cases `entry` is. */
@@ -232,18 +216,18 @@ function estimated(cache: Cache): string {
 }
 
 /** `goes cold at HH:MM`, or `goes cold` when the time can't be read. */
-function goesCold(cache: Cache): string {
-  const at = clock(cache.until);
+function goesCold(cache: Cache, times: Times): string {
+  const at = clock(cache.until, times);
   return at ? `goes cold at ${at}` : "goes cold";
 }
 
 /** The right end of a session's first line, and whether it is heavy; null for none. With
  * `short`, the phone's: the covered case says only `kept warm`. */
-export function factOf(entry: RunningEntry, short = false): { text: string; heavy: boolean } | null {
+export function factOf(entry: RunningEntry, times: Times, short = false): { text: string; heavy: boolean } | null {
   const cache = entry.cache;
   switch (caseOf(entry)) {
     case "uncovered":
-      return { text: `${goesCold(cache as Cache)}${estimated(cache as Cache)}`, heavy: true };
+      return { text: `${goesCold(cache as Cache, times)}${estimated(cache as Cache)}`, heavy: true };
     case "covered": {
       if (short) return { text: "kept warm", heavy: false };
       return { text: `kept warm while ${working(entry.waits as Waits)}`, heavy: false };
@@ -251,7 +235,7 @@ export function factOf(entry: RunningEntry, short = false): { text: string; heav
     default: {
       if (cache === null) return null;
       if (cache.state === "cold") return { text: "cold", heavy: false };
-      const at = clock(cache.until);
+      const at = clock(cache.until, times);
       return { text: `${at ? `warm until ${at}` : "warm"}${estimated(cache)}`, heavy: false };
     }
   }
@@ -272,6 +256,66 @@ export function runsWhere(where: Where): string {
 export function whereText(where: Where): string {
   const place = where.project_key || where.folder;
   return [runsWhere(where), place].filter(Boolean).join(" · ");
+}
+
+/** `name` without the date and time a launch name template puts first: each leading
+ * part made only of digits, the first of them at least four long (`20261201-1614-hd-draft`
+ * gives `hd-draft`, `2026-12-01_0414 x` gives `x`). A name that does not lead with one is
+ * kept whole; one that is only a date and time gives "". */
+export function withoutStamp(name: string): string {
+  const stamp = /^\d{4,}(?:[-_. ]\d+)*(?:[-_. ]+|$)/.exec(name);
+  return stamp === null ? name : name.slice(stamp[0].length).trim();
+}
+
+/** What names a launch, as a running entry or a launch log row carries it: its launch
+ * name (`names.shown`), its comms identity, the last segment of its folder and when it
+ * started. */
+export interface Naming {
+  name: string;
+  identity: string | null;
+  folder: string;
+  started_at: string;
+}
+
+/** Whether `name` is the launcher's own fallback for a launch with no name and no comms
+ * identity: its folder's name and the time it started (`names.shown`). */
+function isFolderAndTime(naming: Naming): boolean {
+  const { folder, name } = naming;
+  if (naming.identity !== null || folder === "" || !name.startsWith(`${folder} `)) return false;
+  return /^\d{2}:\d{2}$/.test(name.slice(folder.length + 1));
+}
+
+/** What a launch is called on Home: its comms identity; else its launch name without the
+ * date and time it leads with; else, when that leaves nothing or the launch has no name of
+ * its own, its folder and the time it started in the shown zone and clock
+ * (`moxi · 04:13 PM`). */
+export function shownName(naming: Naming, times: Times): string {
+  if (naming.identity) return naming.identity;
+  const named = isFolderAndTime(naming) ? "" : withoutStamp(naming.name);
+  if (named !== "") return named;
+  return [naming.folder, clock(naming.started_at, times)].filter(Boolean).join(" · ") || naming.name;
+}
+
+/** What a running session is called on its row (`shownName`). */
+export function sessionName(entry: RunningEntry, times: Times): string {
+  return shownName({ name: entry.name, identity: entry.identity, folder: entry.where.folder,
+                     started_at: entry.started_at }, times);
+}
+
+/** The last segment of a folder's path, either separator; "" for none. */
+export function folderOf(cwd: string): string {
+  const parts = cwd.split(/[\\/]+/).filter((part) => part !== "");
+  return parts.length === 0 ? "" : parts[parts.length - 1];
+}
+
+/** The row's tooltip: the launch's full name, and its request id when that differs. */
+export function sessionTitle(entry: RunningEntry): string {
+  return entry.name === entry.request_id ? entry.name : `${entry.name} · launch ${entry.request_id}`;
+}
+
+/** Where a session runs, led by its model: `opus · slot 4 · moxi`. */
+export function modelAndWhere(entry: RunningEntry): string {
+  return [entry.model, whereText(entry.where)].filter(Boolean).join(" · ");
 }
 
 function stamp(at: string | null): number {
@@ -302,34 +346,35 @@ export function ordered(sessions: RunningEntry[]): RunningEntry[] {
 /** The line Home draws for the row: null when nothing runs (or the read failed, which
  * leaves nothing to count). `desk` is false on the phone, where the row is always open and
  * the count sits beside the label; `open` is whether Home has it opened at the desk. */
-export function rowReport(value: Running | null, { desk, open }: { desk: boolean; open: boolean }): RowReport | null {
+export function rowReport(value: Running | null, times: Times, { desk, open }: { desk: boolean; open: boolean }): RowReport | null {
   if (value === null || value.state !== "up" || value.count === 0) return null;
   const count = `${value.count} running`;
   const loud = ordered(value.sessions).find((entry) => caseOf(entry) === "uncovered");
   const needs = loud ? WAITING : 0;
   if (!desk) return { parts: [], time: count, needs, opens: true, open: true };
   if (loud && !open) {
-    return { parts: [{ text: `${loud.identity ?? loud.name} ${goesCold(loud.cache as Cache)}`, heavy: true }],
+    return { parts: [{ text: `${sessionName(loud, times)} ${goesCold(loud.cache as Cache, times)}`, heavy: true }],
              time: count, needs, opens: true };
   }
   return { parts: [{ text: count }], needs, opens: true };
 }
 
-/** One session's row. At the desk: its name, where, the case's fact and lead, the time of
- * its latest message (else of its launch) and that message, or `launched`. On the phone
- * (`desk` false): its name, the fact cut short, the lead, and where it runs on line two,
- * with no time and no message. */
-export function rowAttrs(entry: RunningEntry, desk: boolean): RowAttrs {
-  const fact = factOf(entry, !desk);
+/** One session's row. At the desk: its name (`sessionName`), its model and where it
+ * runs, the case's fact and lead, the time of its latest message (else of its launch) and
+ * that message, or `launched`. On the phone (`desk` false): its name, the fact cut short,
+ * the lead, and its model and where it runs on line two, with no time and no message. The
+ * tooltip is `sessionTitle`. */
+export function rowAttrs(entry: RunningEntry, times: Times, desk: boolean): RowAttrs {
+  const fact = factOf(entry, times, !desk);
   const lead = leadOf(entry);
-  const base = { name: entry.name, fact: fact?.text ?? null, factHeavy: fact?.heavy ?? false, lead,
-                 leadHeavy: lead !== null };
-  if (!desk) return { ...base, where: null, time: null, saidBy: null, rest: whereText(entry.where) || null };
+  const base = { name: sessionName(entry, times), title: sessionTitle(entry), fact: fact?.text ?? null,
+                 factHeavy: fact?.heavy ?? false, lead, leadHeavy: lead !== null };
+  if (!desk) return { ...base, where: null, time: null, saidBy: null, rest: modelAndWhere(entry) || null };
   const activity = entry.activity;
   return {
     ...base,
-    where: whereText(entry.where) || null,
-    time: clock(activity?.at ?? entry.started_at) || null,
+    where: modelAndWhere(entry) || null,
+    time: clock(activity?.at ?? entry.started_at, times) || null,
     saidBy: activity?.by === "you" ? "you" : null,
     rest: activity ? activity.text || null : "launched",
   };
@@ -346,103 +391,30 @@ export function allLabel(value: Running): string {
 }
 
 /** Where `Open` goes: with sessions installed, the session's transcript on its page, by
- * the route that page takes (`<harness>/<session id>`, each part encoded); else,
- * or for a launch with no session id, the launcher's page. */
+ * the route that page takes (`<harness>/<session id>`, each part encoded); else, or for a
+ * launch with no session id, the launch's row in Home's Launches list, opened
+ * (`#launch-<request id>`). */
 export function openPlace(entry: RunningEntry, sessions: boolean): Place {
   if (sessions && entry.session_id) {
     return { module: "sessions", route: [entry.harness, entry.session_id].map(encodeURIComponent).join("/") };
   }
-  return { module: "launcher", route: "" };
+  return { module: HOME, route: addressOf(entry.request_id) };
 }
 
-/** Where `All sessions` goes: sessions' list, else the launcher's page. */
-export function allPlace(sessions: boolean): Place {
-  return sessions ? { module: "sessions", route: "" } : { module: "launcher", route: "" };
+/** Where `All sessions` goes: sessions' list; else turns' Live sessions, which lists every
+ * running session; else Home's Launches list (`#launches`). */
+export function allPlace(sessions: boolean, turns: boolean): Place {
+  if (sessions) return { module: "sessions", route: "" };
+  if (turns) return { module: "turns", route: "" };
+  return { module: HOME, route: LIST_ADDRESS };
+}
+
+/** Whether `place` is an address on Home itself, which Home's own page follows in place. */
+export function onHome(place: Place): boolean {
+  return place.module === HOME && place.route.startsWith("#");
 }
 
 /** A place as a link's `href`. */
 export function hrefOf(place: Place): string {
   return `/m/${place.module}/${place.route}`;
-}
-
-/** `Keep warm`'s title, which says what a press costs. */
-export function keepWarmTitle(cap: number): string {
-  return `Sends a short turn before each cold time while it waits, at most ${cap} in a row.`;
-}
-
-/** The act `Keep warm` on a session's row, with its title; null where it is not drawn.
- * It is drawn at the desk only, on an uncovered session that a press would cover. */
-export function keepWarmOf(entry: RunningEntry, desk: boolean): { title: string } | null {
-  if (!desk || entry.coverable === null || caseOf(entry) !== "uncovered") return null;
-  return { title: keepWarmTitle(entry.coverable.cap) };
-}
-
-/** One act in a session's `acts` slot. */
-export type Act = { kind: "keep-warm"; title: string } | { kind: "open" };
-
-/** The acts of a session's row, in the order they are drawn: at the desk `Keep warm` where
- * it is drawn, then `Open`; on the phone none. */
-export function actsOf(entry: RunningEntry, desk: boolean): Act[] {
-  if (!desk) return [];
-  const keep = keepWarmOf(entry, desk);
-  return keep === null ? [{ kind: "open" }] : [{ kind: "keep-warm", title: keep.title }, { kind: "open" }];
-}
-
-/** The body a press posts to `KEEP_WARM_PATH`. */
-export function pressBody(entry: RunningEntry): { request_id: string } {
-  return { request_id: entry.request_id };
-}
-
-/** The note a press's answer leaves on its row: null when the route did not refuse it,
- * `Not kept warm: ` and the refusal's `problem` when it did, and a line of its own for an
- * answer that is not the route's. */
-export function pressNote(answer: Answer): string | null {
-  const data = answer.data;
-  if (answer.status === 200 && isTable(data) && "refused" in data) {
-    if (data.refused === null) return null;
-    if (isTable(data.refused) && typeof data.refused.problem === "string" && data.refused.problem) {
-      return `${NOT_KEPT}${data.refused.problem}`;
-    }
-  }
-  if (answer.status === 0) return `${NOT_KEPT}no answer from the shell`;
-  return answer.status === 200 ? `${NOT_KEPT}the answer could not be read`
-    : `${NOT_KEPT}the shell answered ${answer.status}`;
-}
-
-/** How each note a press leaves begins. */
-const NOT_KEPT = "Not kept warm: ";
-
-function without<T>(table: Readonly<Record<string, T>>, request: string): Record<string, T> {
-  return Object.fromEntries(Object.entries(table).filter(([key]) => key !== request));
-}
-
-/** `request` pressed: it waits, not yet answered, and its old note goes. */
-export function pressed(presses: Presses, request: string): Presses {
-  return { waiting: { ...presses.waiting, [request]: false }, notes: without(presses.notes, request) };
-}
-
-/** The route answered `request`'s press, with `note` (see `pressNote`). A press that has
- * stopped waiting still takes its note. */
-export function answered(presses: Presses, request: string, note: string | null): Presses {
-  const waiting = request in presses.waiting ? { ...presses.waiting, [request]: true } : presses.waiting;
-  const notes = note === null ? presses.notes : { ...presses.notes, [request]: note };
-  return { waiting, notes };
-}
-
-/** A value of `running` came: every note goes, and a press stops waiting once it was
- * answered, or when the value no longer draws its act (the session is covered, has no
- * act, or has ended). */
-export function valueCame(presses: Presses, value: Running): Presses {
-  const acts = new Set(value.sessions.filter((entry) => keepWarmOf(entry, true) !== null)
-    .map((entry) => entry.request_id));
-  const waiting: Record<string, boolean> = {};
-  for (const [request, done] of Object.entries(presses.waiting)) {
-    if (!done && acts.has(request)) waiting[request] = done;
-  }
-  return { waiting, notes: {} };
-}
-
-/** `request`'s press has waited `PRESS_WAIT_MS`: it stops waiting, and its note stays. */
-export function expired(presses: Presses, request: string): Presses {
-  return { waiting: without(presses.waiting, request), notes: presses.notes };
 }

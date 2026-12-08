@@ -20,23 +20,29 @@ shape, its limits readings, and the marks of an imported thread.
 * **Spawned threads** (`read_spawns`, `spawn_link`): the child threads a rollout's spawn
   items name, and the parent a spawned thread's line 1 names.
 
-Nothing here judges a line: which records count, and what an import or a missing reading
-means, are the caller's.
+A paginated history's completed `HookPrompt` item is left out because its persisted user
+message gives the same Stop-hook record. Otherwise which records count, and what an
+import or a missing reading means, are the caller's.
 """
 
 from __future__ import annotations
 
 import os
+import posixpath
 import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlsplit
+from xml.sax.saxutils import unescape
 
 from .claude import (SAFE_ID_RE, _count, _said, decode, parse_line, parse_timestamp,
                      stream_entries)
-from .shape import (BAD_STRUCTURE, CODEX, NOT_OBJECT, UNKNOWN, LimitWindow, Limits,
-                    Malformed, Marker, Message, Other, Record, Request, ToolCall,
+from .shape import (ADDED, BAD_STRUCTURE, CODEX, NOT_OBJECT, REFUSED, UNKNOWN,
+                    UNSURE_NO_ID, UNSURE_NO_LIST, UNSURE_UNPARSED, VIA_INJECTED,
+                    VIA_LISTED_READ, VIA_SKILLS_READ, VIA_UNSURE, Hook, LimitWindow, Limits,
+                    Malformed, Marker, Message, Other, Record, Request, SkillLoad, ToolCall,
                     ToolResult, tool_summary)
 from .writer import opening
 
@@ -149,6 +155,17 @@ HISTORY_MODES = ("legacy", "paginated")
 #: unknown.
 INJECTED_KINDS = frozenset({"plugins.recommendations", "agents_md.instructions",
                             "environments.environment_context", "generic.turn_aborted"})
+#: The content kind Codex writes on the developer message that carries a hook's added
+#: context. The exact kind is the mark: a developer message without it stays a message.
+HOOK_CONTENT_KIND = "hooks.additional_context"
+#: A Stop hook's block is a user message made only of one or more of these wrappers.
+#: Each wrapper gives one hook record; other text beside the wrappers leaves the whole
+#: message a message.
+HOOK_PROMPT_RE = re.compile(
+    r'<hook_prompt hook_run_id="[^"]+">(?P<text>.*?)</hook_prompt>', re.S)
+#: The fixed openings Codex puts on a call output when a PreToolUse hook refused it.
+HOOK_REFUSAL_OPENINGS = ("Command blocked by PreToolUse hook: ",
+                         "Tool call blocked by PreToolUse hook: ")
 #: The opening tags of the blocks Codex adds as a user message in older rollouts, which
 #: write no content kinds: a role-user message with no kinds that opens with one of these
 #: is injected. Where the kinds are written, they decide alone.
@@ -192,8 +209,12 @@ def _is_legacy(cli_version: Any) -> bool:
 # | `turn_aborted`, `thread_rolled_back`         | marker `turn_aborted`, `rollback`      |
 # | `compacted`, `context_compacted`, and the    | marker `compaction`                    |
 # | `compaction` response items                  |                                        |
+# | a hook-context developer message             | hook `added`                           |
+# | a hook-prompt user message                   | hook `refused` for each prompt         |
 # | `response_item/message`, `reasoning`         | message (`reasoning` for the second)   |
-# | `response_item` call items and their outputs | tool_call, tool_result                 |
+# | `response_item` call items and their outputs | tool_call, tool_result; a refused      |
+# |                                              | output also gives hook `refused`       |
+# | a completed `HookPrompt` item                | nothing (its user message has it)      |
 # | anything else                                | other, `recognised` from the lists     |
 # | a line that is not an object, or a known     | malformed                              |
 # | kind without its payload object              |                                        |
@@ -223,6 +244,14 @@ class State:
       `TURNS_KEPT` turns.
     * `previous_info`: in legacy mode, the previous `token_count`'s `info`, so a repeat
       is not counted twice.
+    * `skills`: the newest skill list before this line, with `skills_known` saying a list
+      was read even when it was empty.
+    * `skill_calls`: `skills.read` calls still waiting for their output.
+    * `history_start`: the first ordinal a spawned thread wrote itself. Earlier items are
+      carried history and never give loads, though a skill list in them remains state.
+
+    A compacted line is only a compaction marker. The reader never enters its
+    `replacement_history`, so messages and calls repeated there cannot give loads again.
 
     Each is `UNKNOWN` until a line says it. `to_json` and `from_json` carry it between
     reads, so a read that resumes where another stopped maps its lines the same.
@@ -236,6 +265,12 @@ class State:
     turn: Any = UNKNOWN
     models: tuple[tuple[str, Any], ...] = ()
     previous_info: Any = UNKNOWN
+    skills: tuple[tuple[str, str], ...] = ()
+    skills_known: bool = False
+    skill_calls: tuple[dict[str, Any], ...] = ()
+    history_start: int | None = None
+    legacy_fork: bool = False
+    loads_tracked: bool = False
 
     @property
     def legacy(self) -> bool:
@@ -263,6 +298,17 @@ class State:
                 out[name] = value
         if self.models:
             out["models"] = [list(pair) for pair in self.models]
+        if self.skills_known:
+            out["skills"] = [list(pair) for pair in self.skills]
+            out["skills_known"] = True
+        if self.skill_calls:
+            out["skill_calls"] = [dict(call) for call in self.skill_calls]
+        if self.history_start is not None:
+            out["history_start"] = self.history_start
+        if self.legacy_fork:
+            out["legacy_fork"] = True
+        if self.loads_tracked:
+            out["loads_tracked"] = True
         return out
 
     @classmethod
@@ -281,6 +327,30 @@ class State:
                 for pair in models):
             raise ValueError("a Codex mapping state's models are [turn, model] pairs")
         values["models"] = tuple((turn, model) for turn, model in models)[-TURNS_KEPT:]
+        skills = obj.get("skills", [])
+        if not isinstance(skills, list) or not all(
+                isinstance(pair, list) and len(pair) == 2
+                and all(isinstance(value, str) for value in pair)
+                for pair in skills):
+            raise ValueError("a Codex mapping state's skills are [name, file] pairs")
+        calls = obj.get("skill_calls", [])
+        if not isinstance(calls, list) or not all(isinstance(call, dict) for call in calls):
+            raise ValueError("a Codex mapping state's skill calls are JSON objects")
+        history_start = obj.get("history_start")
+        if history_start is not None and (not isinstance(history_start, int)
+                                          or isinstance(history_start, bool)):
+            raise ValueError("a Codex mapping state's history start is a number")
+        for name in ("skills_known", "legacy_fork", "loads_tracked"):
+            if name in obj and not isinstance(obj[name], bool):
+                raise ValueError(f"a Codex mapping state's {name} is true or false")
+        values.update(
+            skills=tuple((name, file) for name, file in skills),
+            skills_known=obj.get("skills_known", False),
+            skill_calls=tuple(dict(call) for call in calls),
+            history_start=history_start,
+            legacy_fork=obj.get("legacy_fork", False),
+            loads_tracked=obj.get("loads_tracked", False),
+        )
         return cls(**values)
 
 
@@ -455,6 +525,325 @@ def summary_input(tool_input: Any) -> Any:
     return tool_input
 
 
+# --- skill loads --------------------------------------------------------------------------
+
+_SKILLS_BLOCK = re.compile(r"<skills_instructions>(.*?)</skills_instructions>", re.S)
+_SKILL_ROOT = re.compile(r"^- `(?P<alias>r\d+)` = `(?P<dir>[^`]+)`\s*$", re.M)
+_SKILL_ENTRY = re.compile(
+    r"^- (?P<name>.+?): .*\(file: (?P<file>[^)\n]+)\)\s*$", re.M)
+_SKILL_FRAGMENT = re.compile(r"<skill>(.*?)</skill>", re.S)
+
+
+def _tag(text: str, name: str) -> str | None:
+    found = re.search(rf"<{name}>(.*?)</{name}>", text, re.S)
+    if found is None:
+        return None
+    value = found.group(1).strip()
+    return value or None
+
+
+def _file_path(value: Any, cwd: Any = None) -> str | None:
+    """A command path in one spelling: slashes, file URLs opened, relative paths joined
+    to `cwd`, and dot segments removed. No filesystem is touched."""
+    if not isinstance(value, str) or not value:
+        return None
+    text = value
+    if text.startswith("file:"):
+        parsed = urlsplit(text)
+        text = unquote(parsed.path)
+        if parsed.netloc and parsed.netloc != "localhost":
+            text = f"//{parsed.netloc}{text}"
+        if re.match(r"^/[A-Za-z]:/", text):
+            text = text[1:]
+    text = text.replace("\\", "/")
+    absolute = text.startswith(("/", "//")) or re.match(r"^[A-Za-z]:/", text)
+    if not absolute:
+        base = _file_path(cwd)
+        if base is not None:
+            text = posixpath.join(base, text)
+    return posixpath.normpath(text)
+
+
+def _listed_skills(payload: Mapping[str, Any]) -> tuple[tuple[str, str], ...] | None:
+    meta = payload.get("internal_chat_message_metadata_passthrough")
+    kinds = meta.get("content_item_kinds") if isinstance(meta, Mapping) else None
+    if not isinstance(kinds, list) or "host_skills.instructions" not in kinds:
+        return None
+    text = _text_of(payload.get("content"))[0]
+    block = _SKILLS_BLOCK.search(text)
+    if block is None:
+        return ()
+    body = block.group(1)
+    roots = {match.group("alias"): match.group("dir")
+             for match in _SKILL_ROOT.finditer(body)}
+    out: list[tuple[str, str]] = []
+    for match in _SKILL_ENTRY.finditer(body):
+        name, file = match.group("name").strip(), match.group("file").strip(" `")
+        first, slash, rest = file.partition("/")
+        if slash and first in roots:
+            file = posixpath.join(roots[first].replace("\\", "/"), rest)
+        normal = _file_path(file)
+        if name and normal is not None:
+            out.append((name, normal))
+    return tuple(out)
+
+
+def _history_skills(sessions_root: Path | None,
+                    history: Mapping[str, Any]) -> tuple[tuple[str, str], ...] | None:
+    """The newest skill list in a paginated fork's source history, or None when the
+    source rollout cannot be read unambiguously."""
+    thread_id = history.get("thread_id")
+    end = history.get("end_ordinal_exclusive")
+    if sessions_root is None or not isinstance(thread_id, str) \
+            or not isinstance(end, int) or isinstance(end, bool):
+        return None
+    try:
+        candidates = [path for path in find_rollout(sessions_root, thread_id)
+                      if not str(path).endswith(".zst")]
+    except OSError:
+        return None
+    if len(candidates) != 1:
+        return None
+    found: tuple[tuple[str, str], ...] | None = None
+    try:
+        for entry in stream_rollout(candidates[0]):
+            ordinal = entry.get("ordinal")
+            if isinstance(ordinal, int) and not isinstance(ordinal, bool) and ordinal >= end:
+                continue
+            payload = entry.get("payload")
+            if entry.get("type") == "response_item" and isinstance(payload, Mapping) \
+                    and payload.get("type") == "message":
+                listed = _listed_skills(payload)
+                if listed is not None:
+                    found = listed
+    except OSError:
+        return None
+    return found
+
+
+def _skill_common(entry: Mapping[str, Any], payload: Mapping[str, Any], state: State,
+                  position: Mapping[str, Any], agent_id: str | None,
+                  raw_kind: str) -> dict[str, Any]:
+    turn = _own_turn(dict(payload)) or state.turn
+    stamp = parse_timestamp(entry.get("timestamp"))
+    return {
+        "harness": CODEX,
+        "session_id": state.session_id,
+        "agent_id": agent_id,
+        "at": dict(position),
+        "time": UNKNOWN if stamp is None else stamp,
+        "turn_id": turn,
+        "raw_kind": raw_kind,
+    }
+
+
+def _load_id(native: Any, position: Mapping[str, Any], number: int, *,
+             legacy_fork: bool) -> tuple[str, str | None]:
+    if isinstance(native, str) and native:
+        load_id = native
+        why = None
+    else:
+        load_id = f"line:{position.get('line')}"
+        why = UNSURE_NO_ID if legacy_fork else None
+    if number > 1:
+        load_id = f"{load_id}:{number}"
+    return load_id, why
+
+
+def _load(common: Mapping[str, Any], *, name: Any, skill_dir: str | None, via: str,
+          load_id: str, ok: bool | None, final: bool = True,
+          why: str | None = None) -> SkillLoad:
+    return SkillLoad(**common, name=name, dir=skill_dir, via=via, id=load_id,
+                     copy=False, ok=ok, final=final, why=why)
+
+
+def _read_loads(entry: Mapping[str, Any], payload: Mapping[str, Any], state: State,
+                position: Mapping[str, Any], agent_id: str | None) -> list[SkillLoad]:
+    item = payload.get("item")
+    if not isinstance(item, Mapping) or item.get("type") != "CommandExecution":
+        return []
+    parsed = item.get("parsed_cmd")
+    if not isinstance(parsed, list):
+        return []
+    common = _skill_common(entry, payload, state, position, agent_id,
+                           "event_msg/item_completed")
+    cwd = item.get("cwd")
+    native = item.get("id")
+    ok = item.get("status") == "completed"
+    out: list[SkillLoad] = []
+    number = 0
+    for command in parsed:
+        if not isinstance(command, Mapping) or command.get("type") != "read":
+            continue
+        path = _file_path(command.get("path"), cwd)
+        if path is None:
+            continue
+        number += 1
+        matched = next(((name, file) for name, file in state.skills if file == path), None)
+        if matched is not None:
+            name, file = matched
+            load_id, why = _load_id(native, position, number,
+                                    legacy_fork=state.legacy_fork)
+            out.append(_load(
+                common, name=name, skill_dir=posixpath.dirname(file),
+                via=VIA_UNSURE if why else VIA_LISTED_READ, load_id=load_id,
+                ok=None if why else ok, why=why))
+        elif not state.skills_known and posixpath.basename(path).lower() == "skill.md":
+            load_id, no_id = _load_id(native, position, number,
+                                      legacy_fork=state.legacy_fork)
+            out.append(_load(
+                common, name=None, skill_dir=posixpath.dirname(path), via=VIA_UNSURE,
+                load_id=load_id, ok=None, why=no_id or UNSURE_NO_LIST))
+
+    text = "\n".join(value for value in (item.get("command"),
+                                             *(command.get("cmd")
+                                               for command in parsed
+                                               if isinstance(command, Mapping)))
+                         if isinstance(value, str))
+    for name, file in state.skills:
+        if file not in text and file.replace("/", "\\") not in text:
+            continue
+        if any(record.name == name and record.dir == posixpath.dirname(file)
+               for record in out):
+            continue
+        number += 1
+        load_id, no_id = _load_id(native, position, number,
+                                  legacy_fork=state.legacy_fork)
+        out.append(_load(
+            common, name=name, skill_dir=posixpath.dirname(file), via=VIA_UNSURE,
+            load_id=load_id, ok=None, why=no_id or UNSURE_UNPARSED))
+    return out
+
+
+def _injected_loads(entry: Mapping[str, Any], payload: Mapping[str, Any], state: State,
+                    position: Mapping[str, Any], agent_id: str | None) -> list[SkillLoad]:
+    meta = payload.get("internal_chat_message_metadata_passthrough")
+    kinds = meta.get("content_item_kinds") if isinstance(meta, Mapping) else None
+    if not isinstance(kinds, list) or "skills.selected_skill_instructions" not in kinds:
+        return []
+    text = _text_of(payload.get("content"))[0]
+    out = []
+    for number, fragment in enumerate(_SKILL_FRAGMENT.findall(text), start=1):
+        name, path = _tag(fragment, "name"), _file_path(_tag(fragment, "path"))
+        load_id, why = _load_id(payload.get("id"), position, number,
+                                legacy_fork=state.legacy_fork)
+        common = _skill_common(entry, payload, state, position, agent_id,
+                               "response_item/message")
+        out.append(_load(
+            common, name=name, skill_dir=posixpath.dirname(path) if path else None,
+            via=VIA_UNSURE if why else VIA_INJECTED, load_id=load_id,
+            ok=None if why else True, why=why))
+    return out
+
+
+def _is_skills_read(payload: Mapping[str, Any]) -> bool:
+    name = payload.get("name")
+    return name == "skills.read" or (name == "read" and payload.get("namespace") == "skills")
+
+
+def _skills_read_call(entry: Mapping[str, Any], payload: Mapping[str, Any], state: State,
+                      position: Mapping[str, Any], agent_id: str | None,
+                      raw_kind: str) -> State:
+    if not _is_skills_read(payload):
+        return state
+    tool_input = summary_input(payload.get("arguments", payload.get("input")))
+    if not isinstance(tool_input, Mapping):
+        return state
+    package = tool_input.get("package")
+    if not isinstance(package, str) or not package:
+        return state
+    call_id, why = _load_id(payload.get("call_id"), position, 1,
+                            legacy_fork=state.legacy_fork)
+    common = _skill_common(entry, payload, state, position, agent_id, raw_kind)
+    pending = {"call_id": payload.get("call_id"), "id": call_id, "name": package,
+               "why": why, "at": dict(common["at"]), "time": common["time"]
+               if common["time"] is not UNKNOWN else None,
+               "turn": common["turn_id"] if common["turn_id"] is not UNKNOWN else None,
+               "raw_kind": raw_kind, "handed": False}
+    return replace(state, skill_calls=(*state.skill_calls, pending))
+
+
+def _pending_load(call: Mapping[str, Any], state: State, agent_id: str | None, *,
+                  ok: bool | None, final: bool) -> SkillLoad:
+    common = {
+        "harness": CODEX, "session_id": state.session_id, "agent_id": agent_id,
+        "at": call["at"], "time": UNKNOWN if call.get("time") is None else call["time"],
+        "turn_id": UNKNOWN if call.get("turn") is None else call["turn"],
+        "raw_kind": call["raw_kind"],
+    }
+    why = call.get("why")
+    return _load(common, name=call["name"], skill_dir=None,
+                 via=VIA_UNSURE if why else VIA_SKILLS_READ, load_id=call["id"],
+                 ok=None if why else ok, final=final, why=why)
+
+
+def _skills_read_output(payload: Mapping[str, Any], state: State,
+                        agent_id: str | None) -> tuple[list[SkillLoad], State]:
+    call_id = payload.get("call_id")
+    at = next((index for index, call in enumerate(state.skill_calls)
+               if call.get("call_id") == call_id), None)
+    if at is None:
+        return [], state
+    call = state.skill_calls[at]
+    output = payload.get("output")
+    failed = False
+    if isinstance(output, Mapping):
+        if isinstance(output.get("success"), bool):
+            failed = not output["success"]
+        elif output.get("isError") is True or output.get("is_error") is True:
+            failed = True
+    calls = (*state.skill_calls[:at], *state.skill_calls[at + 1:])
+    return [_pending_load(call, state, agent_id, ok=not failed, final=True)], replace(
+        state, skill_calls=calls)
+
+
+def _skill_line(entry: Mapping[str, Any], *, position: Mapping[str, Any], state: State,
+                agent_id: str | None,
+                sessions_root: Path | None) -> tuple[list[SkillLoad], State]:
+    """One top-level rollout line's skill state and loads.
+
+    This function reads only the line's own payload. In particular, a compacted line's
+    `replacement_history` is not walked or handed back through this function.
+    """
+    kind = entry.get("type")
+    payload = entry.get("payload")
+    if not isinstance(payload, Mapping):
+        return [], state
+    sub = payload.get("type") if kind in ("event_msg", "response_item") else None
+    if kind == "session_meta":
+        start = payload.get("subagent_history_start_ordinal")
+        history_start = start if isinstance(start, int) and not isinstance(start, bool) else None
+        legacy_fork = (_str(payload.get("forked_from_id")) is not None
+                       and payload.get("history_mode") != "paginated")
+        state = replace(state, history_start=history_start, legacy_fork=legacy_fork)
+        history = payload.get("history_base")
+        if not state.skills_known and isinstance(history, Mapping):
+            listed = _history_skills(sessions_root, history)
+            if listed is not None:
+                state = replace(state, skills=listed, skills_known=True)
+
+    if kind == "response_item" and sub == "message":
+        listed = _listed_skills(payload)
+        if listed is not None:
+            state = replace(state, skills=listed, skills_known=True)
+
+    ordinal = entry.get("ordinal")
+    carried = (state.history_start is not None and isinstance(ordinal, int)
+               and not isinstance(ordinal, bool) and ordinal < state.history_start)
+    if carried:
+        return [], state
+    if kind == "response_item" and sub == "message":
+        return _injected_loads(entry, payload, state, position, agent_id), state
+    if kind == "event_msg" and sub == "item_completed":
+        return _read_loads(entry, payload, state, position, agent_id), state
+    raw_kind = f"response_item/{sub}" if kind == "response_item" else str(kind)
+    if kind == "response_item" and sub in CALL_ITEMS:
+        return [], _skills_read_call(entry, payload, state, position, agent_id, raw_kind)
+    if kind == "response_item" and sub in OUTPUT_ITEMS:
+        return _skills_read_output(payload, state, agent_id)
+    return [], state
+
+
 def _call(common: dict, sub: str, payload: dict) -> tuple[ToolCall, str | None]:
     name = payload.get("name")
     if not isinstance(name, str):
@@ -486,19 +875,10 @@ _NAMED: dict[str, frozenset[str]] = {
 _LINE_KEYS = frozenset({"timestamp", "type", "payload"})
 
 
-def line_records(raw: bytes | str, *, position: dict, state: State, agent_id: str | None = None,
-                 keep_raw: bool = False, unterminated: bool = False,
-                 ) -> tuple[list[Record], State]:
-    """One line's records, and the state after it.
-
-    The state handed in is the state before the line (`State()` for line 1 of a read from
-    the start); nothing else is carried between lines. `position` is the record's position
-    (`{"line": n, "offset": b}`) and `agent_id` the source's. `unterminated` marks the
-    file's last line written without its newline; only a malformed record carries it. A
-    blank line gives no records.
-
-    Every request is `final`: Codex writes a request in one line.
-    """
+def _map_line(raw: bytes | str, *, position: dict, state: State, agent_id: str | None = None,
+              keep_raw: bool = False, unterminated: bool = False,
+              ) -> tuple[list[Record], State, dict[str, Any] | None]:
+    """One line's records, next state, and decoded object (None for blank or malformed)."""
     entry, why = decode(raw)
     # A line of a kind on the list must carry its payload object and its time as text;
     # one that does not is a line Codex did not write as it writes that kind.
@@ -512,9 +892,9 @@ def line_records(raw: bytes | str, *, position: dict, state: State, agent_id: st
                           time=_time(entry) if entry is not None else UNKNOWN,
                           raw_kind=kind if isinstance(kind, str) else "",
                           raw=data.strip(b"\r\n"), unterminated=unterminated,
-                          why=why or BAD_STRUCTURE)], state
+                          why=why or BAD_STRUCTURE)], state, None
     if entry is None:
-        return [], state
+        return [], state, None
 
     kind = entry.get("type")
     kind = kind if isinstance(kind, str) else ""
@@ -528,7 +908,7 @@ def line_records(raw: bytes | str, *, position: dict, state: State, agent_id: st
             return [Malformed(harness=CODEX, session_id=state.session_id,
                               agent_id=agent_id, at=position, turn_id=state.turn,
                               time=_time(entry), raw_kind=kind, raw=data.strip(b"\r\n"),
-                              unterminated=unterminated, why=BAD_STRUCTURE)], state
+                              unterminated=unterminated, why=BAD_STRUCTURE)], state, None
     raw_kind = f"{kind}/{sub}" if sub is not None else kind
 
     before = state
@@ -546,27 +926,46 @@ def line_records(raw: bytes | str, *, position: dict, state: State, agent_id: st
     if kind == "session_meta":
         fields = {name: _said(payload, name) for name in _NAMED["session_meta"]}
         fields["unlisted_keys"] = tuple(k for k in payload if k not in META_KEYS)
-        return [_marker({**common, "turn_id": UNKNOWN}, "session_meta", **fields)], state
+        return [_marker({**common, "turn_id": UNKNOWN}, "session_meta", **fields)], state, entry
     if kind == "token_usage_record":
         usage = payload.get("usage")
         if not isinstance(usage, dict):
             data = raw if isinstance(raw, bytes) else raw.encode("utf-8")
             return [Malformed(**{**common, "raw": data.strip(b"\r\n")},
-                              unterminated=unterminated, why=BAD_STRUCTURE)], state
+                              unterminated=unterminated, why=BAD_STRUCTURE)], state, None
         request_id = (_str(payload.get("response_id"))
                       or f"tc:{_thread_label(state)}:{position.get('line')}")
-        return [_request(common, state, request_id, usage, turn)], state
+        return [_request(common, state, request_id, usage, turn)], state, entry
     if kind == "turn_context":
         return [_marker(common, "settings", model=_said(payload, "model"),
                         provider=UNKNOWN,
-                        service_tier=_said(payload, "service_tier"))], state
+                        service_tier=_said(payload, "service_tier"))], state, entry
     if raw_kind in COMPACTION_KINDS:
-        return [_marker(common, "compaction", trigger=UNKNOWN, pre_tokens=UNKNOWN)], state
+        return [_marker(common, "compaction", trigger=UNKNOWN, pre_tokens=UNKNOWN)], state, entry
     if kind == "event_msg":
-        return _event(common, sub, payload, state, before, position), state
+        return _event(common, sub, payload, state, before, position), state, entry
     if kind == "response_item":
-        return _item(common, sub, payload), state
-    return [Other(**common, recognised=kind in TOP_KINDS)], state
+        return _item(common, sub, payload), state, entry
+    return [Other(**common, recognised=kind in TOP_KINDS)], state, entry
+
+
+def line_records(raw: bytes | str, *, position: dict, state: State, agent_id: str | None = None,
+                 keep_raw: bool = False, unterminated: bool = False,
+                 ) -> tuple[list[Record], State]:
+    """One line's records, and the state after it.
+
+    The state handed in is the state before the line (`State()` for line 1 of a read from
+    the start); nothing else is carried between lines. `position` is the record's position
+    (`{"line": n, "offset": b}`) and `agent_id` the source's. `unterminated` marks the
+    file's last line written without its newline; only a malformed record carries it. A
+    blank line gives no records.
+
+    Every request is `final`: Codex writes a request in one line.
+    """
+    records, state, _entry = _map_line(
+        raw, position=position, state=state, agent_id=agent_id,
+        keep_raw=keep_raw, unterminated=unterminated)
+    return records, state
 
 
 def _time(entry: dict) -> Any:
@@ -601,6 +1000,10 @@ def _event(common: dict, sub: str, payload: dict, state: State, before: State,
         return [_marker(common, "turn_aborted")]
     if sub == "thread_rolled_back":
         return [_marker(common, "rollback")]
+    if sub == "item_completed":
+        item = payload.get("item")
+        if isinstance(item, dict) and item.get("type") == "HookPrompt":
+            return []
     return [Other(**common, recognised=sub in EVENT_KINDS)]
 
 
@@ -631,10 +1034,38 @@ def _injected(payload: dict, role: Any, text: str) -> Any:
     return UNKNOWN
 
 
+def _content_item_kinds(payload: dict) -> Any:
+    """A message's content-item kinds as written, else None."""
+    passthrough = payload.get("internal_chat_message_metadata_passthrough")
+    return (passthrough.get("content_item_kinds")
+            if isinstance(passthrough, dict) else None)
+
+
+def _hook_prompt_texts(text: str) -> tuple[str, ...] | None:
+    """The texts of a user message made only of hook-prompt wrappers, else None."""
+    matches = tuple(HOOK_PROMPT_RE.finditer(text))
+    if not matches:
+        return None
+    position = 0
+    out = []
+    for match in matches:
+        if text[position:match.start()].strip():
+            return None
+        out.append(unescape(match.group("text")))
+        position = match.end()
+    return tuple(out) if not text[position:].strip() else None
+
+
 def _item(common: dict, sub: str, payload: dict) -> list[Record]:
     if sub == "message":
         text, kinds = _text_of(payload.get("content"))
         role = _said(payload, "role")
+        if role == "developer" and _content_item_kinds(payload) == [HOOK_CONTENT_KIND]:
+            return [Hook(**common, event=None, label=None, outcome=ADDED, text=text)]
+        prompts = _hook_prompt_texts(text) if role == "user" else None
+        if prompts is not None:
+            return [Hook(**common, event="Stop", label=None, outcome=REFUSED, text=prompt)
+                    for prompt in prompts]
         return [Message(**common, role=role, text=text, content_kinds=kinds,
                         synthetic=False, injected=_injected(payload, role, text))]
     if sub == "reasoning":
@@ -653,9 +1084,17 @@ def _item(common: dict, sub: str, payload: dict) -> list[Record]:
         output, is_error = _output(payload)
         extra = {k: v for k, v in common["extra"].items()
                  if k not in ("call_id", "output")}
-        return [ToolResult(**{**common, "extra": extra}, call_id=_said(payload, "call_id"),
-                           output=output, is_error=is_error,
-                           size_bytes=len(output.encode("utf-8", "replace")))]
+        result = ToolResult(**{**common, "extra": extra},
+                            call_id=_said(payload, "call_id"), output=output,
+                            is_error=is_error,
+                            size_bytes=len(output.encode("utf-8", "replace")))
+        refused = (sub in {"function_call_output", "custom_tool_call_output"}
+                   and output.startswith(HOOK_REFUSAL_OPENINGS))
+        if refused:
+            hook = Hook(**common, event="PreToolUse", label=None, outcome=REFUSED,
+                        text=output)
+            return [result, hook]
+        return [result]
     return [Other(**common, recognised=sub in RESPONSE_KINDS)]
 
 
@@ -671,6 +1110,11 @@ MARKER_BYTES: dict[str, tuple[bytes, ...]] = {
                b'"thread_rolled_back"', b'"compacted"', b'"context_compacted"',
                b'"compaction"', b'"context_compaction"'),
     "limits": (b'"rate_limits"',),
+    "skill_load": (b'"skills.selected_skill_instructions"',
+                   b'"host_skills.instructions"', b'"skills.read"', b'"skills"',
+                   b'"CommandExecution"', b"SKILL.md"),
+    "hook": (HOOK_CONTENT_KIND.encode(), b"<hook_prompt ",
+             *(opening.encode() for opening in HOOK_REFUSAL_OPENINGS)),
 }
 
 #: In legacy mode a request also comes from a `token_count` event.
@@ -717,32 +1161,72 @@ class Mapper:
     read's `state`.
 
     `session_id` is the source's thread (None to take line 1's) and `agent_id` the
-    source's.
+    source's. Skill loads come only when `kinds` names `skill_load`. `sessions_root`
+    lets a paginated fork read the source thread's skill list named by `history_base`.
     """
 
     def __init__(self, *, session_id: str | None = None, agent_id: str | None = None,
-                 keep_raw: bool = False, state: State | None = None):
+                 keep_raw: bool = False, state: State | None = None,
+                 kinds: frozenset[str] | set[str] | None = None,
+                 sessions_root: str | Path | None = None):
         state = state if state is not None else State()
         if session_id is not None:
             state = replace(state, session_id=session_id)
+        self.kinds = frozenset(kinds) if kinds is not None else None
+        self.skill_loads = self.kinds is not None and "skill_load" in self.kinds
+        if self.skill_loads:
+            if not state.loads_tracked:
+                state = replace(state, loads_tracked=True)
+        elif (state.loads_tracked or state.skills_known or state.skills
+              or state.skill_calls or state.history_start is not None or state.legacy_fork):
+            state = replace(state, skills=(), skills_known=False, skill_calls=(),
+                            history_start=None, legacy_fork=False, loads_tracked=False)
         self.state = state
         self.agent_id = agent_id
         self.keep_raw = keep_raw
+        self.sessions_root = Path(sessions_root) if sessions_root is not None else None
         self.closed: list[str] = []
         self.open_key: str | None = None
+
+    @property
+    def busy(self) -> bool:
+        """Whether a pending `skills.read` call makes the next line relevant."""
+        return self.skill_loads and bool(self.state.skill_calls)
 
     def feed(self, raw: bytes | str, *, line: int, offset: int,
              unterminated: bool = False) -> list[Record]:
         """One line, `line` its 1-based number and `offset` the byte offset of its start.
         Returns its records, in order."""
-        records, self.state = line_records(
-            raw, position={"line": line, "offset": offset}, state=self.state,
+        position = {"line": line, "offset": offset}
+        if not self.skill_loads:
+            records, self.state = line_records(
+                raw, position=position, state=self.state,
+                agent_id=self.agent_id, keep_raw=self.keep_raw, unterminated=unterminated)
+            return records
+        records, self.state, entry = _map_line(
+            raw, position=position, state=self.state,
             agent_id=self.agent_id, keep_raw=self.keep_raw, unterminated=unterminated)
+        if entry is not None:
+            loads, self.state = _skill_line(
+                entry, position=position, state=self.state,
+                agent_id=self.agent_id, sessions_root=self.sessions_root)
+            records.extend(loads)
         return records
 
     def finish(self) -> list[Record]:
-        """Nothing: no Codex request is left open at the end of a read."""
-        return []
+        """Each `skills.read` call not handed on yet, with `final` false."""
+        if not self.skill_loads:
+            return []
+        out = []
+        calls = []
+        for call in self.state.skill_calls:
+            if call.get("handed") is True:
+                calls.append(call)
+                continue
+            out.append(_pending_load(call, self.state, self.agent_id, ok=None, final=False))
+            calls.append({**call, "handed": True})
+        self.state = replace(self.state, skill_calls=tuple(calls))
+        return out
 
 
 def read_records(path: str | Path, *, session_id: str | None = None,
@@ -760,7 +1244,11 @@ def read_records(path: str | Path, *, session_id: str | None = None,
     if str(path).endswith(".zst"):
         raise ValueError(f"{path} is a compressed rollout; it is not read")
     wanted = frozenset(kinds) if kinds is not None else None
-    mapper = Mapper(session_id=session_id, agent_id=agent_id, keep_raw=keep_raw)
+    path_obj = Path(path)
+    parents = path_obj.parents
+    sessions_root = parents[3] if len(parents) > 3 else None
+    mapper = Mapper(session_id=session_id, agent_id=agent_id, keep_raw=keep_raw,
+                    kinds=wanted, sessions_root=sessions_root)
     with open(path, "rb") as fh:
         size = os.fstat(fh.fileno()).st_size
         offset = 0
@@ -771,8 +1259,8 @@ def read_records(path: str | Path, *, session_id: str | None = None,
                 break
             number += 1
             start, offset = offset, offset + len(data)
-            if wanted is not None and not needs_decode(data, wanted,
-                                                       legacy=mapper.state.legacy):
+            if wanted is not None and not mapper.busy and not needs_decode(
+                    data, wanted, legacy=mapper.state.legacy):
                 continue
             for record in mapper.feed(data, line=number, offset=start,
                                       unterminated=not data.endswith(b"\n")):

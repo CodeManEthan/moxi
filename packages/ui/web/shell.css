@@ -22,8 +22,8 @@ code { font-family: var(--moxi-font-mono); }
   flex-direction: column;
 }
 
-/* The top line: Moxi, the current page's name, and Settings alone at the right. It
-   stays above the band, which opens under it. */
+/* The top line: Moxi, the current page's name, and Settings alone at the right. The
+   band opens under it. */
 .moxi-top {
   position: relative;
   z-index: 4;
@@ -66,20 +66,45 @@ code { font-family: var(--moxi-font-mono); }
 
 .moxi-settings:hover { color: var(--moxi-text); }
 
-/* The band: a layer over the page from the top edge, its names under the top line.
-   Names that do not fit one row wrap onto further rows; none splits. */
+/* The window form: the page's name and the item it reads, and the way back at the right. */
+.moxi-window-name {
+  min-width: 0;
+  margin-left: 20px;
+  overflow: hidden;
+  color: var(--moxi-text-dim);
+  font-size: 14px;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.moxi-back-into {
+  flex: none;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--moxi-text-dim);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.moxi-back-into:hover { color: var(--moxi-text); }
+#moxi-shell[data-window] .moxi-panel { max-width: 1180px; }
+
+/* The band: its names under the top line, taking room there, so the page moves down
+   while it is open and nothing of the page is under it. Names that do not fit one row
+   wrap onto further rows; none splits. */
 .moxi-pages {
-  position: absolute;
+  position: relative;
   z-index: 3;
-  top: 0;
-  left: 0;
-  right: 0;
   display: flex;
   flex-wrap: wrap;
   gap: 8px 44px;
-  padding: 66px 32px 18px;
+  padding: 20px 32px 18px;
   background: var(--moxi-bg);
-  border-bottom: 1px solid var(--moxi-border);
+  border-bottom: 1px solid var(--moxi-border-strong);
   font-size: 14px;
   line-height: 20px;
 }
@@ -102,7 +127,7 @@ a:focus-visible, button:focus-visible {
   line-height: 18px;
 }
 
-.moxi-notice, .moxi-status, .moxi-band {
+.moxi-notice, .moxi-status, .moxi-band, .moxi-review {
   margin: 12px 0 0;
   padding: 8px 32px;
   border-top: 1px solid var(--moxi-border);
@@ -114,6 +139,9 @@ a:focus-visible, button:focus-visible {
 .moxi-notice a { color: inherit; font-weight: 600; }
 /* On the phone, while the computer or Moxi doesn't answer. */
 .moxi-band { background: var(--moxi-warn-soft); color: var(--moxi-warn); }
+/* At the desk, while an install choice waits for an answer: a link to it on Settings. */
+.moxi-review { background: var(--moxi-surface-soft); color: var(--moxi-text); }
+.moxi-review a { color: inherit; font-weight: 600; }
 [hidden] { display: none !important; }
 
 .moxi-panel {
@@ -132,11 +160,13 @@ a:focus-visible, button:focus-visible {
 /* At a phone's width the band is one name per line. */
 @media (max-width: 720px) {
   .moxi-top { height: 40px; padding: 16px 16px 0; }
-  .moxi-pages { display: block; padding: 52px 16px 10px; }
+  .moxi-window-name { margin-left: 12px; }
+  .moxi-back-into { margin-left: 12px; }
+  .moxi-pages { display: block; padding: 12px 16px 10px; }
   .moxi-pages-group { display: block; }
   .moxi-pages-group + .moxi-pages-group { margin-top: 16px; }
   .moxi-pages a { display: block; line-height: 32px; }
   .moxi-reads { padding: 22px 18px 0; }
-  .moxi-notice, .moxi-status, .moxi-band { padding: 8px 16px; }
+  .moxi-notice, .moxi-status, .moxi-band, .moxi-review { padding: 8px 16px; }
   .moxi-panel { padding: 16px; }
 }

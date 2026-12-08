@@ -17,7 +17,7 @@ read here with the standard library's `tomllib`; nothing here writes.
     [skill.review]
     harnesses = ["claude"]           # default: every row of the core's harness table
     [agent.app-lead]
-    codex = { model = "o4" }         # extra Codex keys for the converted agent file
+    codex = { model = "o4" }         # extra Codex keys for the agent's Codex file
     [hook.guard-rm]
     event = "PreToolUse"
     matcher = "Bash"
@@ -563,14 +563,16 @@ class _Reader:
         for i, rule in enumerate(rules, 1):
             at = f"{where}[{i}]"
             if not isinstance(rule, dict):
-                self.problem(f"{at}: want {{ shell = [...] }}, found {_kind(rule)}; a rule "
-                             "in a harness's own form goes under its key, such as claude")
+                self.problem(
+                    f"{at}: want {{ shell = [...] }}, found {_kind(rule)}; a rule "  # noqa: MX7 -- at is a place
+                    "in a harness's own form goes under its key, such as claude")
                 continue
             self.unknown(at, rule, ("shell",))
             shell = rule.get("shell")
             if (not isinstance(shell, list) or not shell
                     or not all(isinstance(w, str) and w for w in shell)):
-                self.problem(f"{at}.shell: want a list of the command's leading words")
+                self.problem(
+                    f"{at}.shell: want a list of the command's leading words")  # noqa: MX7 -- at is a place
 
 
 def _kind(value) -> str:

@@ -333,29 +333,68 @@ def test_two_streams_make_one_upstream_with_the_union_and_a_late_joiner_gets_val
 
 
 def test_the_upstream_reopens_once_50_ms_after_the_union_last_changed():
+    """The reopen waits on the loop's clock, which this test holds and moves itself, so
+    no wait here depends on how fast the machine runs: each change of the union puts the
+    reopen `REOPEN_AFTER` after it, and nothing opens before then."""
     async def body():
+        loop = asyncio.get_running_loop()
+        now = [loop.time()]
+        loop.time = lambda: now[0]
+        reopen_after = push_mod.REOPEN_AFTER
+
+        async def until(done, what):
+            for _ in range(500):
+                if done():
+                    return
+                await asyncio.sleep(0)
+            raise AssertionError(f"never: {what}")
+
+        async def later(seconds):
+            """Move the clock on and let what came due run."""
+            now[0] += seconds
+            for _ in range(50):
+                await asyncio.sleep(0)
+
+        async def finished(task, what):
+            # The loop clock is held, so a timeout on it does not come due. Count
+            # turns until the task has ended, then take its result.
+            await until(task.done, what)
+            await task
+
+        def reopen_at(at):
+            held = push.upstream("fx")
+            timer = None if held is None else held.timer
+            return timer is not None and abs(timer.when() - at) < 1e-6
+
         push, client = fake_push()
         readers = []
         for topics in ("fx.one", "fx.two", "fx.three"):
             readers.append(Reader(push, ask(topics)).start())
-            await asyncio.sleep(0.02)
-        assert client.requests == []
-        await settle()
+            await until(lambda: reopen_at(now[0] + reopen_after), f"{topics} moves the reopen")
+            await later(0.02)
+        # 30 ms before the reopen is due: more than the one clock step (15.6 ms) by which
+        # asyncio fires a timer early on Windows.
+        assert client.requests == [], "the last change was 20 ms ago"
+        await later(reopen_after - 0.02)
+        await until(lambda: client.requests, "the reopen")
         assert client.requests == [("fx", "/api/events?topics=one,three,two")]
 
         readers[2].leave()
-        await readers[2].task
-        await asyncio.sleep(0.02)
+        await finished(readers[2].task, "the third reader ends")
+        await until(lambda: reopen_at(now[0] + reopen_after), "the leave moves the reopen")
+        await later(0.02)
         assert len(client.requests) == 1
-        await settle()
+        await later(reopen_after - 0.02)
+        await until(lambda: len(client.requests) == 2, "the second reopen")
         assert client.requests[-1] == ("fx", "/api/events?topics=one,two")
-        assert len(client.live()) == 1 and client.open[0].closed
+        await until(lambda: len(client.live()) == 1 and client.open[0].closed,
+                    "the first upstream closes")
         states = [item for item in readers[0].drained() if item[0] == "moxi.state"]
         # A slow reader may see only the latest state; a reopen for a new union adds none.
         assert [data["state"] for _, data in states] in (["up"], ["starting", "up"])
         for reader in readers[:2]:
             reader.leave()
-            await reader.task
+            await finished(reader.task, "the reader ends")
 
     run(body)
 
@@ -670,6 +709,11 @@ def up(data) -> bool:
     return data["state"] == "up"
 
 
+def pspage_running(data) -> bool:
+    return any(row["module"] == "pspage" and row["state"] == "running"
+               for row in data["servers"])
+
+
 def test_the_push_needs_the_key(shell, tmp_path):
     rig = Rig(shell, tmp_path)
 
@@ -697,8 +741,11 @@ def test_two_topics_and_ui_servers_on_one_stream_current_value_first_down_then_u
         assert names[0] == "ui.servers"
         server = rig.server()
         assert server.streams == 1, "one upstream, without the dropped topic (else a 400)"
-        assert await reader.until("ui.servers", lambda d: any(
-            row["module"] == "pspage" and row["state"] == "running" for row in d["servers"]))
+        # `ui.servers` is sent only when it changes, so the running row may have come
+        # while the values above were read: the last one seen is the current value.
+        seen = [data for name, data in reader.skipped if name == "ui.servers"]
+        if not pspage_running(seen[-1]):
+            assert await reader.until("ui.servers", pspage_running)
 
         # A fixture act changes a topic, and the stream shows it.
         answer = await rig.push.client.request("pspage", "POST", "/api/bump", act=True,
@@ -708,7 +755,9 @@ def test_two_topics_and_ui_servers_on_one_stream_current_value_first_down_then_u
             assert answer.status == 200 and json.loads(await answer.read()) == {"ok": True}
         assert await reader.until("pspage.alpha") == {"n": 7}
 
-        os.kill(server.child.pid, signal.SIGKILL)
+        # The server's own pid: on Windows the child is a venv launcher, and killing it
+        # leaves the interpreter serving. Windows has no SIGKILL; its SIGTERM is a kill.
+        os.kill(server.info.pid, getattr(signal, "SIGKILL", signal.SIGTERM))
         assert await reader.until("moxi.state") == {
             "module": "pspage", "state": "down", "detail": "stream lost"}
         assert await reader.until("moxi.state", up) == {

@@ -25,7 +25,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from moxi_dev.testing import time_settings
 
+import moxi.times
 from moxi_services import acts, jobs, page, pagehandlers, store
 
 from page_kit import LB, send, served
@@ -691,13 +693,31 @@ def test_add_answers_202_and_its_status_has_the_rows_id_and_lines(fake):
 def test_add_takes_a_timers_schedule_and_the_other_fields(fake):
     found = ended(accepted(post("/api/add", {
         "name": "nightly", "kind": "timer", "command": f"{PY} -c pass", "at": ["03:00"],
-        "days": ["mon", "fri"], "cwd": "/", "health": f"{PY} -c 'print(1)'",
+        "days": ["mon", "fri"], "cwd": "/", "health": f'{PY} -c "print(1)"',
         "launches_session": True, "doc": "one line", "enable": True})))
     assert found["state"] == "done", found
     row = store.get("nightly")
     assert (row.kind, row.at, row.days, row.cwd, row.enabled) == (
         "timer", ("03:00",), ("mon", "fri"), "/", True)
     assert row.health == (PY, "-c", "print(1)") and row.launches_session
+
+
+@pytest.mark.parametrize("clock", ["12-hour", "24-hour"])
+def test_add_reads_a_timers_times_in_either_clock_and_refuses_one_that_isnt_a_time(
+        fake, monkeypatch, clock):
+    time_settings("Asia/Kolkata", clock)
+    monkeypatch.setattr(moxi.times, "in_machine_zone", lambda: False)
+    found = ended(accepted(post("/api/add", {
+        "name": "nightly", "kind": "timer", "command": f"{PY} -c pass",
+        "at": ["5:30 PM", "9:00", "7:05am"]})))
+    assert found["state"] == "done", found
+    assert store.get("nightly").at == ("17:30", "09:00", "07:05")
+    first, second = ("9:00 AM", "5:30 PM") if clock == "12-hour" else ("09:00", "17:30")
+    assert refused(post("/api/add", {
+        "name": "noon", "kind": "timer", "command": f"{PY} -c pass", "at": ["noon"]})) == (
+        f"--at ['noon']: give one or more times of day, separated by commas, such as "
+        f"{first} or {second} in machine time")
+    assert store.get("noon") is None
 
 
 def test_a_repeated_add_is_a_second_job_refused_as_the_name_taken():
@@ -729,7 +749,9 @@ def test_add_takes_a_command_or_a_unit(body):
     ({"name": "web", "kind": "daemon", "command": PY, "every": "5m"}, "schedule"),
     ({"name": "web", "kind": "timer", "command": PY}, "exactly one of"),
     ({"name": "web", "kind": "daemon", "command": PY, "cwd": "here"}, "cwd"),
-    ({"name": "web", "kind": "daemon", "command": "'unbalanced"}, "quotes"),
+    pytest.param({"name": "web", "kind": "daemon", "command": "'unbalanced"}, "quotes",
+                 marks=pytest.mark.skipif(sys.platform == "win32", reason=(
+                     "Windows' command-line rules take a single quote as a plain character"))),
     ({"name": "web", "kind": "daemon", "unit": "backup.service", "cwd": "/"}, "cwd"),
 ])
 def test_add_refuses_fields_out_of_shape_before_any_job(body, says):

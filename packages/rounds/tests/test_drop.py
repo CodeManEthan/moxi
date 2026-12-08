@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 
 import pytest
-from moxi import cli
+from moxi import cli, times as moxi_times
 
 from moxi_rounds import (asking, dropping, holds, index, log, marking, moving, numbers,
                          opening, questions, ruling, state, write)
@@ -94,7 +94,7 @@ def added(path, before):
 # -- the operator's drop -----------------------------------------------------------------
 
 def test_the_operator_drops_a_round_that_holds_the_operators_rulings(rounds, capsys):
-    rule(text=RULED)
+    rule(text=RULED, said="the operator's words")
     before = count(round_log(rounds))
 
     assert main(["drop", A, "--by", "operator", "--record", "comms:30",
@@ -144,7 +144,7 @@ def test_open_and_parked_questions_go_to_the_projects_list_as_they_are(rounds, c
     ask(THIRD, blocks="none", options=["a=prose only", "b=every row"])
     ask("Is a ruled question left where it is?")
     rule(item="park:Q2")
-    rule(item="Q4", text="It is.")
+    rule(item="Q4", text="It is.", said="the operator's words")
     before = count(round_log(rounds))
 
     assert main(["drop", A, "--by", "operator", "--record", "comms:30"]) == 0
@@ -204,7 +204,7 @@ def test_the_operator_may_have_the_questions_withdrawn(rounds, capsys):
     ask(OTHER)
     ask(THIRD)
     rule(item="park:Q2")
-    rule(item="Q3", text="It does.")
+    rule(item="Q3", text="It does.", said="the operator's words")
     before = count(round_log(rounds))
 
     assert main(["drop", A, "--by", "operator", "--record", "comms:30",
@@ -237,12 +237,12 @@ def test_the_lead_drops_a_round_that_holds_nothing_of_the_operators(rounds, caps
 
 
 def a_ruling(rounds):
-    rule(text=RULED)
+    rule(text=RULED, said="the operator's words")
     return ["the operator's ruling C1"]
 
 
 def a_ruling_since_taken_back(rounds):
-    rule(text=RULED)
+    rule(text=RULED, said="the operator's words")
     rule(item="revoke:C1")
     return ["the operator's rulings C1, C2"]
 
@@ -326,7 +326,7 @@ def test_the_lead_is_refused_a_round_opened_on_the_operators_go(rounds, capsys):
 
 
 def test_a_refused_lead_is_told_everything_the_round_holds(rounds):
-    rule(text=RULED)
+    rule(text=RULED, said="the operator's words")
     ask(record="comms:14")
     append(rounds, "finish.done", {"stage": "B1", "tip": "0" * 40})
 
@@ -458,7 +458,7 @@ def test_a_drop_waits_for_both_locks(rounds, holder, which):
     with pytest.raises(Locked) as stopped:
         drop(wait_s=0.2)
 
-    assert (stopped.value.file, stopped.value.holder) == (path, busy.pid)
+    assert (stopped.value.file, stopped.value.holder) == (path, busy.own_pid)
     assert logs(rounds) == before
 
 
@@ -467,8 +467,8 @@ def test_a_drop_waits_for_both_locks(rounds, holder, which):
 def dropped_with_a_ruling_and_a_question(rounds):
     ask(SAID)
     ask(OTHER)
-    rule(item="Q1", text="They do.", record="comms:12")
-    rule(text=RULED, record="comms:13")
+    rule(item="Q1", text="They do.", said="the operator's words", record="comms:12")
+    rule(text=RULED, said="the operator's words", record="comms:13")
     ask(target="proj-a", text=THIRD)
     drop(withdraw_questions=True)
 
@@ -482,9 +482,9 @@ def dropped_with_a_ruling_and_a_question(rounds):
      "a move of one of its questions"),
     (["mark", A, "Q2", "--blocks", "all"], "a mark"),
     (["mark", A, "Q2", "--reopen"], "a mark"),
-    (["rule", A, "--text", "A new ruling.", "--record", "comms:40"], "a new ruling"),
+    (["rule", A, "--text", "A new ruling.", "--said", "the operator's words", "--record", "comms:40"], "a new ruling"),
     (["rule", A, "park:Q2", "--record", "comms:40"], "a new ruling"),
-    (["rule", A, "Q2", "--text", "An answer.", "--record", "comms:40"],
+    (["rule", A, "Q2", "--text", "An answer.", "--said", "the operator's words", "--record", "comms:40"],
      "a new ruling")])
 def test_a_dropped_round_takes_no_new_work_and_names_a_new_round(
         rounds, capsys, argv, what):
@@ -504,7 +504,7 @@ def test_a_correction_on_a_dropped_round_is_recorded_and_reopens_nothing(
         rounds, capsys):
     dropped_with_a_ruling_and_a_question(rounds)
 
-    assert main(["rule", A, "--text", "Shown there, and only there.", "--record",
+    assert main(["rule", A, "--text", "Shown there, and only there.", "--said", "the operator's words", "--record",
                  "comms:42", "--supersedes", "C2"]) == 0
     assert "new work, in a new round" in capsys.readouterr().err
     assert main(["rule", A, "revoke:C1", "--record", "comms:43"]) == 0
@@ -590,7 +590,7 @@ def test_an_open_round_shows_no_question_as_waiting_for_a_new_round(rounds, caps
 
 def test_a_dropped_round_is_dropped_whatever_is_recorded_on_it_later(rounds):
     drop()
-    rule(target=A, standing=True, text=RULED)
+    rule(target=A, standing=True, text=RULED, said="the operator's words")
 
     assert held(round_log(rounds)).status == "dropped"
     assert index.read("proj-a", rounds, "a-round").status == "dropped"
@@ -696,10 +696,12 @@ def test_the_next_opening_prints_the_questions_a_dropped_round_left(rounds, caps
         "ones whose work this round takes up:",
         f"  moxi rounds ask {B} --adopt P<n>",
         f"  P1: {SAID}",
-        f"    from: comms:11   blocks: none   state: open   by: scout   at: {ASKED_AT}"
+        f"    from: comms:11   blocks: none   state: open   by: scout   at: "
+        f"{moxi_times.moment(ASKED_AT)}"
         f"   moved from: {A}:Q1   held up there: all",
         f"  P2: {OTHER}",
-        f"    from: comms:11   blocks: none   state: parked   by: scout   at: {ASKED_AT}"
+        f"    from: comms:11   blocks: none   state: parked   by: scout   at: "
+        f"{moxi_times.moment(ASKED_AT)}"
         f"   moved from: {A}:Q2   held up there: B2"]
 
 
@@ -713,7 +715,7 @@ def test_an_opening_prints_only_what_a_dropped_round_left_and_is_still_asked(
     ask(THIRD, target=B)
     ask("Is a ruled question printed?", target=B)
     drop(B)
-    rule("proj-a", item="P4", text="It is not.")
+    rule("proj-a", item="P4", text="It is not.", said="the operator's words")
 
     opened = opening.open_round("proj-a/c-round", description="a placeholder round",
                                 by="planner", flow="fix")
@@ -779,7 +781,8 @@ def test_a_dropped_round_is_shown_as_dropped_with_who_and_when(rounds, capsys):
     assert main(["show", A]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert lines[0].startswith(f"round {A}   dropped   flow fix")
-    assert (f"ended: dropped by operator at {DROPPED_AT}, record comms:30; "
+    assert (f"ended: dropped by operator at {moxi_times.moment(DROPPED_AT)}, "
+            "record comms:30; "
             "questions: Q1 to P1") in lines
     assert "questions: 1 moved" in lines
     assert main(["show", A, "--json"]) == 0

@@ -50,6 +50,7 @@ is checked. A failed check makes the module `broken`, with the reason.
                     `moxi config` shows and changes as keys `<table>.<row>` (see
                     `moxi.config`); imported only there
     QUESTIONS       {settings key: one line}: install questions
+    QUESTIONS_YES   [settings key]: the `QUESTIONS` keys whose question suggests yes
 
 A "target" is "package.module:function". An inner key of a `DAEMONS`, `TIMERS` or
 `STORES` entry that this moxi does not know makes the module broken: a new inner key comes
@@ -102,8 +103,9 @@ ABSENT = "absent"
 BROKEN = "broken"
 
 #: The newest announcement schema this moxi reads. Schema 2 adds the switch form of a
-#: socket daemon's `start`.
-ANNOUNCES = 2
+#: socket daemon's `start`; schema 3 adds a timer's `stop`; schema 4 adds a daemon's
+#: `slice`.
+ANNOUNCES = 4
 
 _EMPTY: Mapping = MappingProxyType({})
 
@@ -136,6 +138,7 @@ KNOWN: Mapping[str, object] = MappingProxyType({
     "CONFIG_CHECK": None,
     "CONFIG_TABLES": _EMPTY,
     "QUESTIONS": _EMPTY,
+    "QUESTIONS_YES": (),
 })
 
 #: The `Found` field each announcement name is read into.
@@ -158,13 +161,15 @@ _SIZE = re.compile(r"[0-9]+[KMG]?")
 _AGE = re.compile(r"[0-9]+d")
 _EVERY = re.compile(r"([0-9]+)([mh])")
 _AT = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
+#: A daemon's `slice`: one of Moxi's slices, `moxi-<group>.slice`.
+_SLICE = re.compile(r"moxi-[a-z0-9]+\.slice")
 
 _PLATFORMS = ("linux", "darwin", "win32")
 _DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 _DAEMON_KEYS = frozenset({"command", "args", "doc", "stop", "upgrade", "memory_high",
-                          "memory_swap_max", "platforms", "switch", "socket"})
+                          "memory_swap_max", "platforms", "switch", "socket", "slice"})
 _TIMER_KEYS = frozenset({"command", "args", "doc", "every", "at", "days", "switch",
-                         "platforms"})
+                         "platforms", "stop"})
 #: A daemon's `socket` keys, and what may start such a daemon: its sockets at the first
 #: connection (the default), or a login as for any daemon, with the sockets still held.
 #: `start` may also be `{"login": "<key>"}`, naming a bool setting of the module: `login`
@@ -173,6 +178,10 @@ _SOCKET_KEYS = frozenset({"setting", "addresses", "start"})
 _SOCKET_STARTS = ("connection", "login")
 #: The first schema whose `start` may be the switch form.
 _START_SWITCH_SCHEMA = 2
+#: The schema that brought a timer's `stop`.
+_TIMER_STOP_SCHEMA = 3
+#: The schema that brought a daemon's `slice`.
+_DAEMON_SLICE_SCHEMA = 4
 #: Keys a run-time declaration (from `UNITS_FROM`) may carry beside the others.
 _RUNTIME_KEYS = frozenset({"argv", "cwd", "enabled"})
 _STORE_KEYS = frozenset({"root", "path", "kind", "private", "retention", "rebuildable",
@@ -289,7 +298,7 @@ class Found(_Frozen):
         "internal_env", "settings", "setup", "segment", "daemons", "timers", "units_from",
         "health", "doctor", "stores", "budgets", "skills", "page", "components",
         "reserved_names", "teardown", "session_env", "config_check", "config_tables",
-        "questions")
+        "questions", "questions_yes")
     _defaults = MappingProxyType({
         "reason": "", "distribution": None, "version": None, "target": None,
         "package": None, "api": None,
@@ -338,6 +347,8 @@ class Found(_Frozen):
     #: `moxi.config`.
     config_tables: Mapping[str, str]
     questions: Mapping[str, str]
+    #: The `QUESTIONS` keys asked `[Y/n]`, an empty answer meaning yes.
+    questions_yes: tuple[str, ...]
 
     @property
     def ok(self) -> bool:
@@ -375,7 +386,8 @@ class Extension(_Frozen):
     distribution: str
 
     def load(self) -> object:
-        """Import the target and return it; raises `ExtensionError` when that fails."""
+        """Import the target and return it; raises `ExtensionError` when that fails, and
+        the error the import raised is the `ExtensionError`'s `__cause__`."""
         import importlib
 
         module_name, _, attr = self.target.partition(":")
@@ -931,7 +943,12 @@ def _across(values: Mapping[str, object], fields: dict, module: str | None) -> l
         problems.append(clash_line(daemon, kind, other))
     announces = values.get("ANNOUNCES", KNOWN["ANNOUNCES"])
     for name, entry in daemons.items():
-        problem = start_schema_problem(f"DAEMONS[{name!r}]", entry, announces)
+        problem = (start_schema_problem(f"DAEMONS[{name!r}]", entry, announces)
+                   or daemon_slice_schema_problem(f"DAEMONS[{name!r}]", entry, announces))
+        if problem:
+            problems.append(problem)
+    for name, entry in timers.items():
+        problem = timer_stop_schema_problem(f"TIMERS[{name!r}]", entry, announces)
         if problem:
             problems.append(problem)
     # With UNITS_FROM, a HEALTH key may name a daemon declared only at run time; those
@@ -939,6 +956,9 @@ def _across(values: Mapping[str, object], fields: dict, module: str | None) -> l
     if fields["units_from"] is None:
         for key in sorted(set(fields["health"]) - set(daemons)):
             problems.append(f"has HEALTH for {key!r}, which is no daemon in DAEMONS")
+    for key in fields["questions_yes"]:
+        if key not in fields["questions"]:
+            problems.append(f"has QUESTIONS_YES key {key!r}, which is no key in QUESTIONS")
     if module and names.is_module_name(module):
         prefix = names.env_prefix(module)
         internal = fields["internal_env"]
@@ -1043,6 +1063,13 @@ def _questions(value, name):
     return MappingProxyType(dict(value))
 
 
+def _questions_yes(value, name):
+    if not isinstance(value, (list, tuple)) or not all(
+            isinstance(k, str) and _KEY.fullmatch(k) for k in value):
+        raise _shape(name, value, "a list of settings keys")
+    return tuple(value)
+
+
 def _budgets(value, name):
     if not isinstance(value, Mapping):
         raise _shape(name, value, "a table")
@@ -1137,6 +1164,10 @@ def _daemon(where: str, entry: Mapping) -> None:
         if key in entry and not _size(get(key)):
             raise _Bad(f"has {where} {key} = {get(key)!r}; it must be a size: digits with "
                        "an optional K, M or G")
+    if "slice" in entry and not (isinstance(get("slice"), str)
+                                 and _SLICE.fullmatch(get("slice"))):
+        raise _Bad(f"has {where} slice = {get('slice')!r}; it must be one of Moxi's "
+                   "slices, moxi-<group>.slice")
     if "socket" in entry:
         socket = get("socket")
         if (not isinstance(socket, Mapping)
@@ -1196,6 +1227,33 @@ def start_schema_problem(where: str, entry: object, announces: object) -> str | 
             f"ANNOUNCES = {_START_SWITCH_SCHEMA}; the module announces {announces!r}")
 
 
+def timer_stop_schema_problem(where: str, entry: object, announces: object) -> str | None:
+    """Why a timer entry's `stop` is refused under schema `announces`: a timer's `stop`
+    came with schema 3, so a module that announces less can't mean it. None when the entry
+    has no `stop` or the schema reads it."""
+    if not isinstance(entry, Mapping) or "stop" not in entry:
+        return None
+    if isinstance(announces, int) and not isinstance(announces, bool) \
+            and announces >= _TIMER_STOP_SCHEMA:
+        return None
+    return (f"has {where} stop = {entry['stop']!r}, a timer key that comes with "
+            f"ANNOUNCES = {_TIMER_STOP_SCHEMA}; the module announces {announces!r}")
+
+
+def daemon_slice_schema_problem(where: str, entry: object,
+                                announces: object) -> str | None:
+    """Why a daemon entry's `slice` is refused under schema `announces`: it came with
+    schema 4, so a module that announces less can't mean it. None when the entry has no
+    `slice` or the schema reads it."""
+    if not isinstance(entry, Mapping) or "slice" not in entry:
+        return None
+    if isinstance(announces, int) and not isinstance(announces, bool) \
+            and announces >= _DAEMON_SLICE_SCHEMA:
+        return None
+    return (f"has {where} slice = {entry['slice']!r}, a daemon key that comes with "
+            f"ANNOUNCES = {_DAEMON_SLICE_SCHEMA}; the module announces {announces!r}")
+
+
 def stem_clashes(daemons: Mapping, timers: Mapping) -> list[tuple[str, str, str]]:
     """The pairs of units whose systemd files would share a name, as `(daemon, kind,
     other)`: a daemon with a `socket` of n addresses writes a socket unit per address,
@@ -1229,6 +1287,8 @@ def clash_line(daemon: str, kind: str, other: str) -> str:
 
 def _timer(where: str, entry: Mapping, *, is_runtime: bool) -> None:
     get = entry.get
+    if "stop" in entry and get("stop") not in ("group", "process"):
+        raise _Bad(f"has {where} stop = {get('stop')!r}; it must be 'group' or 'process'")
     if "switch" not in entry and not is_runtime:
         raise _Bad(f"has {where} with no switch; a timer starts behind a switch")
     if ("every" in entry) == ("at" in entry):
@@ -1335,6 +1395,7 @@ _CHECKS = {
     "CONFIG_CHECK": _target,
     "CONFIG_TABLES": _config_tables,
     "QUESTIONS": _questions,
+    "QUESTIONS_YES": _questions_yes,
 }
 
 

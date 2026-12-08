@@ -32,13 +32,14 @@ CALLER = {
     "MOXI_LAUNCHER_REQUEST": "parent-request", "MOXI_LAUNCHER_RELAUNCH": "1",
     "MOXI_LAUNCHER_STATE_HOME": "/state", "MOXI_LAUNCHER_CONFIG_HOME": "/config",
     "MOXI_COMMS_NAME": "parent", "MOXI_COMMS_SCOPE": "moxi", "MOXI_COMMSX": "kept",
-    "MOXI_TURNS_COMMANDS": "clear", "MOXI_HOME": "/moxi",
+    "MOXI_TURNS_COMMANDS": "clear", "MOXI_USAGE_ACCOUNT": "parent-account",
+    "MOXI_HOME": "/moxi",
 }
 
 
 def test_the_scrub_takes_claude_names_the_agent_marker_and_each_session_stamp():
     session_env = frozenset({"MOXI_LAUNCHER_REQUEST", "MOXI_LAUNCHER_RELAUNCH",
-                             "MOXI_COMMS_", "MOXI_TURNS_COMMANDS"})
+                             "MOXI_COMMS_", "MOXI_TURNS_COMMANDS", "MOXI_USAGE_ACCOUNT"})
     assert common.scrub(CALLER, session_env, is_windows=False) == {
         "PATH": "/usr/bin", "HOME": "/users/u", "LANG": "C.UTF-8",
         "MOXI_LAUNCHER_STATE_HOME": "/state", "MOXI_LAUNCHER_CONFIG_HOME": "/config",
@@ -48,10 +49,13 @@ def test_the_scrub_takes_claude_names_the_agent_marker_and_each_session_stamp():
 def test_the_launchers_own_stamps_are_named_exactly_so_its_configuration_stays():
     found = modules.load("launcher")
     assert set(found.session_env) == {"MOXI_LAUNCHER_REQUEST", "MOXI_LAUNCHER_RELAUNCH",
+                                     "MOXI_LAUNCHER_QUEUE_JOB",
                                      "MOXI_LAUNCHER_KEEP_WARM",
                                      "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY",
+                                     "MOXI_USAGE_ACCOUNT",
                                      "MOXI_USAGE_CROSSING_AT", "MOXI_USAGE_WARN_AT",
-                                     "MOXI_USAGE_STOP_AT", "MOXI_USAGE_STOP_HANDOFFS"}
+                                     "MOXI_USAGE_STOP_AT", "MOXI_USAGE_STOP_HANDOFF",
+                                     "MOXI_USAGE_STOP_HANDOFFS", "MOXI_USAGE_STOP_WAY_OUT"}
     assert not any(name.endswith("_") for name in found.session_env)
     kept = common.scrub(CALLER, modules.session_env(), is_windows=False)
     assert "MOXI_LAUNCHER_REQUEST" not in kept and "MOXI_LAUNCHER_RELAUNCH" not in kept
@@ -101,6 +105,17 @@ def test_a_composed_claude_launch_runs_on_the_users_configuration_dir():
     assert "CLAUDE_CODE_OAUTH_TOKEN" not in composition.env
 
 
+def test_compaction_off_replaces_a_parent_sessions_claude_switch():
+    composition = claude.compose(
+        {"harness": "claude", "cwd": "/work"},
+        ctx(compaction_enabled=False))
+    child = common.child_env(
+        {"DISABLE_AUTO_COMPACT": "0", "CLAUDECODE": "1"},
+        composition, modules.session_env(), is_windows=False)
+    assert child[claude.DISABLE_AUTO_COMPACT_ENV] == "1"
+    assert "CLAUDECODE" not in child
+
+
 def test_on_windows_names_compare_without_case():
     got = common.scrub({"Claude_X": "1", "ai_agent": "x", "Path": "p",
                         "moxi_launcher_request": "r", "Claude_Config_Dir": "c"},
@@ -112,6 +127,58 @@ def test_the_scrub_leaves_the_callers_env_alone():
     caller = dict(CALLER)
     common.scrub(caller, frozenset({"MOXI_COMMS_"}))
     assert caller == CALLER
+
+
+def test_the_launch_roots_set_only_the_selected_harness_and_usage_names():
+    caller = {"CLAUDE_CONFIG_DIR": "/profiles/main", "CODEX_HOME": "/codex/main",
+              "MOXI_USAGE_STATE_HOME": "/usage/main", "KEEP": "1"}
+    values = {"harness": "codex", "profile_dir": "/profiles/second",
+              "usage_state_home": "/usage/second"}
+    got = common.launch_env(values, caller, is_windows=False)
+    assert got == {"CLAUDE_CONFIG_DIR": "/profiles/main",
+                   "CODEX_HOME": "/profiles/second",
+                   "MOXI_USAGE_STATE_HOME": "/usage/second", "KEEP": "1"}
+    assert caller["CODEX_HOME"] == "/codex/main"
+
+
+def test_launch_root_replacement_is_case_insensitive_on_windows():
+    got = common.launch_env(
+        {"harness": "claude", "profile_dir": "C:\\Profiles\\Second",
+         "usage_state_home": "D:\\Usage\\Second"},
+        {"Claude_Config_Dir": "C:\\Profiles\\Main",
+         "moxi_usage_state_home": "D:\\Usage\\Main", "Path": "C:\\bin"},
+        is_windows=True)
+    assert got == {"CLAUDE_CONFIG_DIR": "C:\\Profiles\\Second",
+                   "MOXI_USAGE_STATE_HOME": "D:\\Usage\\Second", "Path": "C:\\bin"}
+
+
+def test_an_unset_root_inherits_the_callers_profile_and_usage_state():
+    caller = {"CLAUDE_CONFIG_DIR": "/profiles/outer",
+              "MOXI_USAGE_STATE_HOME": "/usage/outer"}
+    assert common.launch_env({"harness": "claude", "profile_dir": "",
+                              "usage_state_home": ""}, caller) == caller
+
+
+def test_usage_state_home_refuses_when_usage_lacks_interface_7(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    real = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, **kw: (
+        SimpleNamespace(ok=False, api=None) if name == "usage" and kw.get("interface") == 7
+        else real(name, **kw)))
+    main_usage = str(tmp_path / "usage" / "main")
+    backup_usage = str(tmp_path / "usage" / "backup")
+    caller = {"MOXI_USAGE_STATE_HOME": main_usage}
+    with pytest.raises(common.NotYet) as caught:
+        common.launch_env({"harness": "claude", "usage_state_home": backup_usage}, caller)
+    assert caught.value.row == "usage_state_home" and "usage" in caught.value.problem
+    composition = compose.compose(
+        {"harness": "claude", "cwd": str(tmp_path), "usage_state_home": backup_usage}, ctx())
+    with pytest.raises(common.NotYet) as caught_child:
+        common.child_env(caller, composition, modules.session_env())
+    assert caught_child.value.row == "usage_state_home"
+    # An unset row still inherits the caller's usage root without interface 7.
+    assert common.launch_env({"harness": "claude", "usage_state_home": ""}, caller) == caller
 
 
 # -- stamp ----------------------------------------------------------------------------------
@@ -130,28 +197,50 @@ def test_the_stamps_with_turns_the_additions_usage_and_notes():
         "MOXI_NOTES_DIR": "/notes", "MOXI_LAUNCHER_REQUEST": "r1"}
 
 
+def test_a_fork_stamp_uses_the_new_turns_interface_and_skips_an_old_turns(monkeypatch):
+    asked = []
+    real = modules.load
+
+    def load(name, *, interface=None):
+        asked.append((name, interface))
+        if name == "turns" and interface == 3:
+            return SimpleNamespace(ok=False, api=SimpleNamespace())
+        return real(name, interface=interface)
+
+    monkeypatch.setattr(modules, "load", load)
+    assert common.stamps("r1", fork_of=SID) == {"MOXI_LAUNCHER_REQUEST": "r1"}
+    assert asked == [("turns", 3)]
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_every_fork_harness_stamps_its_parent_session(harness):
+    if harness == "claude":
+        got = claude.compose({"harness": harness, "cwd": "/work"}, ctx(fork_of=SID))
+    else:
+        got = codex.compose(
+            {"harness": harness, "cwd": "/work"},
+            ctx(session_id=None, fork_of=SID, mode="host", host="/host",
+                modules=frozenset({"turns"})),
+        )
+    assert got.env["MOXI_TURNS_FORK_OF"] == SID
+
+
 def test_a_value_for_a_module_that_cannot_load_is_not_stamped_and_the_launch_goes_on(
         monkeypatch):
-    # A replayed row can carry warn_at, notes_dir or subconscious after usage, notes or
-    # memory was removed.
+    # A replayed row can carry warn_at or notes_dir after usage or notes was removed.
     real = modules.load
     monkeypatch.setattr(modules, "load", lambda name, **kw: (
-        SimpleNamespace(ok=False, api=None) if name in ("usage", "notes", "memory")
+        SimpleNamespace(ok=False, api=None) if name in ("usage", "notes")
         else real(name, **kw)))
     assert common.stamps("r1", warn_at="1.5x", notes_dir="/notes") == {
         "MOXI_LAUNCHER_REQUEST": "r1"}
     assert common.option_stamps({"recycle_at_limit": "compact", "limit_at": "1x"}) == {}
-    assert common.option_stamps({"subconscious": "automatic"}) == {}
 
 
 @pytest.mark.parametrize("mode", ["automatic", "on-demand"])
-def test_the_subconscious_row_stamps_its_mode_and_route_under_memorys_variables(mode):
-    assert common.option_stamps({"subconscious": mode}) == {
-        "MOXI_MEMORY_SUBCONSCIOUS": mode, "MOXI_MEMORY_SUBCONSCIOUS_ROUTE": "subagent"}
-    assert common.option_stamps({"subconscious": mode, "subconscious_route": "slot"}) == {
-        "MOXI_MEMORY_SUBCONSCIOUS": mode, "MOXI_MEMORY_SUBCONSCIOUS_ROUTE": "slot"}
-    assert common.option_stamps({"subconscious": "off"}) == {}
-    assert common.option_stamps({"subconscious": "off", "subconscious_route": "slot"}) == {}
+def test_the_retired_subconscious_rows_stamp_nothing(mode):
+    assert common.option_stamps({"subconscious": mode,
+                                 "subconscious_route": "subagent"}) == {}
 
 
 @pytest.mark.parametrize("harness, extra", [("claude", {}), ("codex", {})])
@@ -207,6 +296,17 @@ def test_the_childs_env_is_the_scrubbed_caller_with_the_stamps():
     assert not any(name.startswith("CLAUDE") for name in env) and "AI_AGENT" not in env
     # A launch records the stamps only, never the caller's environment.
     assert composition.env == {"MOXI_USAGE_WARN_AT": "2x", "MOXI_LAUNCHER_REQUEST": "r1"}
+
+
+def test_the_childs_env_applies_the_launch_roots_before_the_scrub():
+    values = {"harness": "claude", "cwd": "/work", "profile_dir": "/profiles/second",
+              "usage_state_home": "/usage/second"}
+    composition = compose.compose(values, ctx())
+    env = common.child_env({"CLAUDE_CONFIG_DIR": "/profiles/main",
+                            "MOXI_USAGE_STATE_HOME": "/usage/main"}, composition,
+                           modules.session_env(), is_windows=False)
+    assert env["CLAUDE_CONFIG_DIR"] == "/profiles/second"
+    assert env["MOXI_USAGE_STATE_HOME"] == "/usage/second"
 
 
 # -- sizes ----------------------------------------------------------------------------------

@@ -300,7 +300,7 @@ def test_modules_json_describes_each_module(site, capsys):
         "units_from": None, "health": {}, "doctor": None, "stores": {}, "budgets": {},
         "skills": None, "page": None, "components": {}, "reserved_names": [],
         "teardown": None, "session_env": {}, "config_check": None,
-        "config_tables": {}, "questions": {}, "starts": {},
+        "config_tables": {}, "questions": {}, "questions_yes": [], "starts": {},
         "optional": [
             {"extra": "cache", "sentence": "Holds a cold send.", "installed": False,
              "add": "moxi install comms --with cache"},
@@ -696,3 +696,90 @@ def test_importing_the_cli_loads_no_verb_module():
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                           check=True)
     assert done.stdout.strip() == "[]"
+
+
+LINES_SOURCE = r"""
+def main(argv=None, prog=None):
+    print("photos at C:\\Users\\\u738b\\\u5199\u771f")
+    print("the row after")
+"""
+
+
+@pytest.fixture
+def lines_module(site):
+    site.write("moxi_lines/cli.py", LINES_SOURCE)
+    site.module("lines", CLI="'moxi_lines.cli:main'")
+    return site
+
+
+def _stdout(monkeypatch, errors: str):
+    import io
+
+    out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors=errors)
+    monkeypatch.setattr(sys, "stdout", out)
+    return out
+
+
+def _console(monkeypatch, *argv) -> int:
+    monkeypatch.setattr(sys, "argv", ["moxi", *argv])
+    monkeypatch.setattr(cli, "_tell_strays", lambda argv: None)
+    monkeypatch.setattr(cli, "_record_terminal", lambda argv: None)
+    return cli.main()
+
+
+@pytest.mark.parametrize("argv", [("lines",), ("help", "lines")])
+def test_a_line_stdout_cannot_encode_prints_escaped_and_the_lines_after_it_print(
+        lines_module, monkeypatch, argv):
+    """A cp1252 stdout, as a piped one on Windows: the console script escapes what it
+    can't encode rather than raising and losing the rest."""
+    out = _stdout(monkeypatch, "strict")
+    code = _console(monkeypatch, *argv)
+    out.flush()
+    text = out.buffer.getvalue().decode("cp1252")
+    assert code == 0
+    assert text.splitlines() == ["photos at C:\\Users\\\\u738b\\\\u5199\\u771f",
+                                 "the row after"]
+
+
+def test_the_doctor_prints_a_row_stdout_cannot_encode_and_every_row_after_it(monkeypatch):
+    from moxi.doctor import Row
+    import moxi.doctor._run as doctor_run
+
+    rows = [Row("lines", "root", "ok", "C:\\Users\\王"), Row("lines", "later", "ok", "fine")]
+    monkeypatch.setattr(doctor_run, "run", lambda modules, costs=False, fix=False: rows)
+    out = _stdout(monkeypatch, "strict")
+    assert _console(monkeypatch, "doctor", "lines") == 0
+    out.flush()
+    lines = out.buffer.getvalue().decode("cp1252").splitlines()
+    assert lines == [doctor_run.line(Row("lines", "root", "ok", "C:\\Users\\\\u738b")),
+                     doctor_run.line(rows[1])]
+
+
+def test_a_surrogateescape_stdout_keeps_writing_bytes_back_and_escapes_the_rest(
+        site, monkeypatch):
+    """A Windows pipe's stdout is cp1252 with surrogateescape: a surrogate still writes
+    the byte it stands for, and a character the code page lacks is escaped."""
+    site.write("moxi_lines/cli.py", """\
+def main(argv=None, prog=None):
+    print("raw \\udcff and \\u5199")
+    print("the row after")
+""")
+    site.module("lines", CLI="'moxi_lines.cli:main'")
+    out = _stdout(monkeypatch, "surrogateescape")
+    assert _console(monkeypatch, "lines") == 0
+    out.flush()
+    assert out.buffer.getvalue().splitlines() == [b"raw \xff and \\u5199",
+                                                  b"the row after"]
+
+
+def test_a_stdout_with_its_own_error_handler_keeps_it(lines_module, monkeypatch):
+    out = _stdout(monkeypatch, "replace")
+    _console(monkeypatch, "lines")
+    assert out.errors == "replace"
+
+
+def test_a_caller_passing_argv_keeps_its_stdout_as_it_is(lines_module, monkeypatch):
+    out = _stdout(monkeypatch, "strict")
+    with pytest.raises(UnicodeEncodeError):
+        cli.main(["lines"])
+    assert out.errors == "strict"

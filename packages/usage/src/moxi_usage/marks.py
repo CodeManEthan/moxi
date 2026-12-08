@@ -4,12 +4,19 @@ The listener (`moxi_usage.mark`) runs in each session's endpoint and keeps its s
 there; on disk it keeps only each session's fired purposes. This module reads those:
 
 * `mark(session_id, *, harness=None)`: the marks in force for the session's notice and
-  crossing, their thresholds for the session's model, its current context, and each
+  crossing, each mark's live threshold for the session, its current context, and each
   purpose's state (`armed`, `fired` with when, or `off`), as a `MarkState`; the fired
   notices of its agents in `agents`. The marks in force are read from the live session's
   own environment through turns when turns is installed and the session is live, else
   from what the session's file recorded at its last firing, else both are off (nothing
-  to read them from: no config default stands in). `marks_from` says which.
+  to read them from: no config default stands in). `marks_from` says which. Each
+  threshold is the live one `session_restart_point` gives for the main session, so it
+  matches what the listener fires on.
+* `session_restart_point(session_id, *, agent_id=None, harness=None)`: the session's
+  restart point, or one of its agents', worked out by the live calculation
+  (`moxi_usage.thresholds.point`) over the reader's calls read whole from its file: every
+  request on its own chain, in file order, sidechain and synthetic ones left out, as the
+  listener folds them. A `SessionPoint`.
 * `fired()`: every session's file of fired purposes (`Fired`).
 * `sweep(*, now)`: delete fired-mark files and stop latches older than
   `marks.max_age_days` and the ceiling's agent markers older than `ceiling.max_age_days`,
@@ -25,13 +32,15 @@ from typing import Any
 
 from moxi_sessions.api import UNKNOWN
 
+from . import harnesses
 from . import mark as listener
-from .thresholds import MAIN
 
 #: Where the marks in force were read from.
 FROM_SESSION = "session"
 FROM_RECORD = "record"
 FROM_NOTHING = "nothing"
+#: Public fired-purpose names used by queue settlement.
+NOTICE_PURPOSE, QUEUE_STOP_PURPOSE = "notice", "queue-stop"
 #: A purpose's states.
 ARMED, FIRED, OFF = "armed", "fired", "off"
 #: The ceiling's markers, under usage's state directory.
@@ -41,8 +50,8 @@ _DAY = 86400.0
 
 @dataclass(frozen=True)
 class PurposeState:
-    """One purpose of the main session: its mark (`off` for none), the mark's threshold
-    in tokens for the session's model (`UNKNOWN` with `reason` when it can't be said),
+    """One purpose of the main session: its mark (`off` for none), the mark's live
+    threshold in tokens for the session (`UNKNOWN` with `reason` when it can't be said),
     and its state, `fired_at` set when fired."""
 
     purpose: str
@@ -99,11 +108,11 @@ class MarkState:
                 continue
             limit = (f"{p.threshold:,}" if p.threshold is not UNKNOWN
                      else f"threshold unknown: {p.reason}")
-            state = p.state if p.fired_at is None else f"fired {_utc(p.fired_at)}"
+            state = p.state if p.fired_at is None else f"fired {_moment(p.fired_at)}"
             out.append(f"{p.purpose}: {p.mark} at {limit}, {state}")
         for agent_id, purposes in sorted(self.agents.items()):
             for name, at in sorted(purposes.items()):
-                out.append(f"agent {agent_id}: {name} fired {_utc(at)}")
+                out.append(f"agent {agent_id}: {name} fired {_moment(at)}")
         out.append(f"marks from {self.marks_from}")
         return out
 
@@ -145,6 +154,166 @@ class Fired:
                 "readers": {k: dict(v) for k, v in self.readers.items()}}
 
 
+@dataclass(frozen=True)
+class PurposeFiring:
+    """One public purpose's firing in a session; `fired_at` is None when it did not fire."""
+
+    purpose: str
+    mark: str | None = None
+    fired_at: float | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"purpose": self.purpose, "mark": self.mark, "fired_at": self.fired_at}
+
+
+@dataclass(frozen=True)
+class FiredPurposes:
+    """A session's independent notice and queue-stop firings."""
+
+    session_id: str
+    harness: str | None
+    purposes: tuple[PurposeFiring, PurposeFiring]
+
+    def purpose(self, name: str) -> PurposeFiring:
+        return next(purpose for purpose in self.purposes if purpose.purpose == name)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"session_id": self.session_id, "harness": self.harness,
+                "purposes": [purpose.as_dict() for purpose in self.purposes]}
+
+
+# --- one session's restart point ----------------------------------------------------------
+
+@dataclass(frozen=True)
+class SessionPoint:
+    """One session's restart point, or one of its agents': `point`, the live
+    calculation's `Point` over the reader's calls (None when the session or agent was not
+    found or its file can't be read), `harness` the harness that held it, `path` the file
+    read. `found` is false, with `reason`, when the session is in no harness asked or in
+    more than one, or the agent is not among its subagents; a file that can't be read is
+    found, with `reason` and no point."""
+
+    session_id: str
+    harness: str | None
+    agent_id: str | None = None
+    point: Any = None
+    path: str | None = None
+    reason: str | None = None
+    found: bool = True
+
+    def as_dict(self) -> dict[str, Any]:
+        """`{harness, session, agent, path, found}` and the point's own fields (`model`,
+        `context_tokens`, `calls`, `cycle`, `S`, `P`, `g`, `g_calls`, `starting_growth`,
+        `w`, `r`, `n_star`, `marks`), with `reason` when there is no restart point."""
+        out: dict[str, Any] = {"harness": self.harness, "session": self.session_id,
+                               "agent": self.agent_id, "path": self.path,
+                               "found": self.found}
+        if self.point is not None:
+            out.update(self.point.as_dict())
+        if self.reason is not None:
+            out["reason"] = self.reason
+        elif self.point is not None and self.point.reason is not None:
+            out["reason"] = self.point.reason
+        return out
+
+    def lines(self) -> list[str]:
+        """The text of `moxi usage restart-point SESSION`: the reader and its context,
+        its own numbers, then the restart interval and each mark, or why there is none."""
+        from .thresholds import SETTLE_CALL, STARTING_GROWTH_TOKENS, STARTING_WEIGHT_CALLS
+
+        who = f"session {_short(self.session_id)}"
+        if self.agent_id is not None:
+            who += f" agent {_short(self.agent_id)}"
+        found = self.point
+        if found is None:
+            return [f"{who}: {self.reason}"]
+        model = found.model or "model unknown"
+        head = f"{who} ({self.harness}, {model})"
+        if found.context:
+            head += (f"   context {listener.thousands(found.context)}k, call {found.calls}, "
+                     f"cycle {found.cycle}")
+        out = [head]
+        if found.s is not None:
+            at = min(found.cycle_calls, SETTLE_CALL)
+            settled = "" if found.cycle_calls >= SETTLE_CALL else ", not settled yet"
+            out.append(
+                f"own numbers: S {found.s:,} at call {at}{settled}, P {found.p:,.0f}, "
+                f"g {found.g:,.0f} a call over {found.g_calls} calls (the starting "
+                f"{STARTING_GROWTH_TOKENS:,} counts as {STARTING_WEIGHT_CALLS}), "
+                f"w {_decimal(found.w)}, r {_decimal(found.r)}")
+        if found.reason is not None:
+            out.append(f"no restart point: {found.reason}")
+            return out
+        cells = [f"{name} {each.tokens:,}" for name, each in found.marks.items()]
+        out.append(f"restart every {found.n_star:.1f} calls   " + "   ".join(cells))
+        return out
+
+
+def _short(value: str) -> str:
+    shown = listener.AGENT_SHOWN
+    return value[:shown] + "…" if len(value) > shown + 1 else value
+
+
+def _decimal(value: float) -> str:
+    return str(round(value, 3))
+
+
+def _reader_calls(sessions: Any, source: Any, *, own_chain_only: bool) -> list:
+    """Every call of a reader's file, in file order: each request with a context above 0,
+    synthetic and carried parent requests left out, and on the main session's file
+    sidechain ones too."""
+    from .thresholds import call_of
+
+    calls = []
+    for record in sessions.records(source, kinds=("request",)):
+        if own_chain_only and record.sidechain is True or record.synthetic is True:
+            continue
+        if listener.carried_request(record):
+            continue
+        call = call_of(record)
+        if call is not None:
+            calls.append(call)
+    return calls
+
+
+def session_restart_point(session_id: str, *, agent_id: str | None = None,
+                          harness: str | None = None,
+                          env: Mapping[str, str] | None = None,
+                          session_roots: Mapping[str, Any] | None = None,
+                          marks: Any = None) -> SessionPoint:
+    """The restart point of `session_id`, or of its agent `agent_id`, worked out from its
+    own calls. `harness` is one of `HARNESSES`; None asks each, and a session
+    more than one holds is not found. `marks` are the marks worked out (named marks or
+    multiples `<k>x`), the three named marks when None. Raises `moxi.config.ConfigError`
+    when sessions' or usage's config cannot be read."""
+    from moxi_sessions import api as sessions
+
+    from . import thresholds
+    from .context import HARNESSES, _agent, _source
+
+    if harness is not None and harness not in HARNESSES:
+        raise ValueError(f"{harness!r} is not a harness ({', '.join(HARNESSES)})")
+    source, held_by, why = _source(
+        sessions, session_id, harness, session_roots=session_roots)
+    if source is None:
+        return SessionPoint(session_id, None, agent_id, reason=why, found=False)
+    if agent_id is not None:
+        entry, why = _agent(sessions, source, agent_id)
+        if entry is None:
+            return SessionPoint(session_id, held_by, agent_id, reason=why, found=False)
+        source = entry.source
+    path = getattr(source, "path", None)
+    path = str(path) if path is not None else None
+    try:
+        calls = _reader_calls(sessions, source, own_chain_only=agent_id is None)
+    except (sessions.Unreadable, OSError) as exc:
+        return SessionPoint(session_id, held_by, agent_id, path=path,
+                            reason=f"the session's records cannot be read: {exc}")
+    found = thresholds.point(thresholds.fold(calls), env=env,
+                             marks=thresholds.MARKS if marks is None else marks)
+    return SessionPoint(session_id, held_by, agent_id, point=found, path=path)
+
+
 # --- one session ------------------------------------------------------------------------
 
 def _live_marks(session_id: str) -> dict[str, str | None] | None:
@@ -170,7 +339,7 @@ def _live_marks(session_id: str) -> dict[str, str | None] | None:
 def _record(session_id: str, harness: str | None,
             env: Mapping[str, str] | None) -> tuple[dict | None, str | None, str | None]:
     """The session's fired-purposes file: (document, path, harness)."""
-    for name in ((harness,) if harness else ("claude", "codex", "opencode")):
+    for name in ((harness,) if harness else harnesses.SESSIONS):
         path = listener.state_file(name, session_id, env)
         if path is None:
             continue
@@ -195,14 +364,15 @@ def _in_force(session_id: str, doc: dict | None,
 
 
 def mark(session_id: str, *, harness: str | None = None,
-         env: Mapping[str, str] | None = None, live: bool = True) -> MarkState:
+         env: Mapping[str, str] | None = None, live: bool = True,
+         session_roots: Mapping[str, Any] | None = None) -> MarkState:
     """The main session's marks in force, their thresholds, its current context and each
     purpose's state; its agents' fired purposes. `live=False` skips asking turns for the
     session's own stamps. Raises `moxi.config.ConfigError` when a config can't be read."""
     from .context import context
-    from .thresholds import threshold
 
-    ctx = context(session_id, harness=harness, env=env)
+    ctx = context(session_id, harness=harness, env=env,
+                  session_roots=session_roots)
     held_by = ctx.harness or harness
     doc, path, file_harness = _record(session_id, held_by, env)
     held_by = held_by or file_harness
@@ -213,19 +383,31 @@ def mark(session_id: str, *, harness: str | None = None,
     main = readers.get(listener.MAIN_READER)
     main = main if isinstance(main, dict) else {}
     model = ctx.model
+    wanted_marks = sorted({m for m in (notice, crossing) if m != OFF})
+    live_point = (session_restart_point(session_id, harness=held_by, env=env,
+                                        session_roots=session_roots,
+                                        marks=wanted_marks) if wanted_marks else None)
+    if live_point is not None and live_point.point is not None:
+        reported = ctx.window if ctx.window is not UNKNOWN else None
+        listener.bound_thresholds(live_point.point, hard_mark=None,
+                                  reported_window=reported, env=env)
     purposes = []
     for name, wanted in ((listener.NOTICE, notice), (listener.CROSSING, crossing)):
         if wanted == OFF:
             purposes.append(PurposeState(name, OFF, OFF))
             continue
-        found = threshold(model if model is not UNKNOWN else None, wanted, MAIN, env=env)
-        limit = found.tokens if found.tokens is not None else UNKNOWN
+        if live_point is None or live_point.point is None:
+            limit, why = UNKNOWN, live_point.reason if live_point is not None else None
+        else:
+            found = live_point.point.marks[wanted]
+            limit = found.tokens if found.tokens is not None else UNKNOWN
+            why = found.reason
         rec = main.get(name)
         fired_at = (rec.get("fired_at") if isinstance(rec, dict) and rec.get("mark") == wanted
                     else None)
         fired_at = float(fired_at) if isinstance(fired_at, (int, float)) else None
         purposes.append(PurposeState(name, wanted, FIRED if fired_at is not None else ARMED,
-                                     limit, fired_at, found.reason))
+                                     limit, fired_at, why))
     agents = {}
     for key, value in readers.items():
         if key == listener.MAIN_READER or not isinstance(value, dict):
@@ -262,6 +444,49 @@ def fired(env: Mapping[str, str] | None = None) -> list[Fired]:
                          marks, readers))
     out.sort(key=lambda f: -(f.updated_at or 0.0))
     return out
+
+
+def fired_purposes(session_id: str, *, harness: str | None = None,
+                   env: Mapping[str, str] | None = None) -> FiredPurposes:
+    """The session's notice and queue-stop purposes, read independently from their
+    records. A self-relaunch stop is not a queue stop. Nothing is created or changed."""
+    doc, _path, file_harness = _record(session_id, harness, env)
+    held_by = harness or file_harness
+    readers = doc.get("readers") if isinstance(doc, dict) else None
+    readers = readers if isinstance(readers, dict) else {}
+    main = readers.get(listener.MAIN_READER)
+    main = main if isinstance(main, dict) else {}
+    notice_record = main.get(listener.NOTICE)
+    notice_record = notice_record if isinstance(notice_record, dict) else {}
+    notice_at = notice_record.get("fired_at")
+    notice_at = float(notice_at) if isinstance(notice_at, (int, float)) else None
+    notice_mark = notice_record.get("mark")
+    notice_mark = notice_mark if isinstance(notice_mark, str) else None
+
+    from . import stop
+
+    stop_record = None
+    for name in ((held_by,) if held_by else harnesses.SESSIONS):
+        path = stop.latch_file(name, session_id, env)
+        found = stop.read_latch(path) if path is not None else None
+        if found is not None:
+            stop_record, held_by = found, name
+            break
+    queue_at = queue_mark = None
+    if isinstance(stop_record, dict) and stop_record.get("purpose") == stop.QUEUE:
+        value = stop_record.get("fired_at")
+        queue_at = float(value) if isinstance(value, (int, float)) else None
+        value = stop_record.get("mark")
+        queue_mark = value if isinstance(value, str) else None
+    return FiredPurposes(session_id, held_by, (
+        PurposeFiring(NOTICE_PURPOSE, notice_mark, notice_at),
+        PurposeFiring(QUEUE_STOP_PURPOSE, queue_mark, queue_at),
+    ))
+
+
+def session_readers() -> tuple[str, ...]:
+    """The harnesses whose session context, restart point and fired purposes usage reads."""
+    return harnesses.SESSIONS
 
 
 @dataclass(frozen=True)
@@ -318,11 +543,32 @@ def sweep(*, now: float, marks_days: float, ceiling_days: float,
     return Swept(swept_marks, swept_ceiling, kept, tuple(problems), swept_stops)
 
 
-def _utc(epoch: float) -> str:
-    import datetime
+def _moment(epoch: float) -> str:
+    from moxi import times
 
-    return datetime.datetime.fromtimestamp(epoch, datetime.UTC).strftime("%Y-%m-%d %H:%MZ")
+    return times.moment(epoch)
 
 
-__all__ = ["MarkState", "PurposeState", "Fired", "Swept", "mark", "fired", "sweep",
-           "FROM_SESSION", "FROM_RECORD", "FROM_NOTHING", "ARMED", "FIRED", "OFF"]
+__all__ = [
+    "ARMED",
+    "FIRED",
+    "FROM_NOTHING",
+    "FROM_RECORD",
+    "FROM_SESSION",
+    "Fired",
+    "FiredPurposes",
+    "MarkState",
+    "NOTICE_PURPOSE",
+    "OFF",
+    "PurposeFiring",
+    "PurposeState",
+    "QUEUE_STOP_PURPOSE",
+    "SessionPoint",
+    "Swept",
+    "fired",
+    "fired_purposes",
+    "mark",
+    "session_readers",
+    "session_restart_point",
+    "sweep",
+]

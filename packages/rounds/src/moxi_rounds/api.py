@@ -1,16 +1,17 @@
-"""The rounds read API, interface 1: what the rounds on this machine say, read in process.
+"""The rounds read API, interfaces 1 to 4: what the rounds on this machine say, read in
+process.
 
 A module that takes rounds as optional reaches this through the core, `available()`
 first and `load()` only on yes:
 
-    found = (moxi.modules.load("rounds", interface=1)
+    found = (moxi.modules.load("rounds", interface=2)
              if moxi.modules.available("rounds") else None)
     if found is None or not found.ok:
         ...  # the feature is off
     listing = found.api.rounds()
 
-Five calls. The first four each give the data its command prints with `--json`,
-computed by the same functions:
+Interface 1 offers six calls. The first four each give the data its command prints with
+`--json`, computed by the same functions:
 
 - `rounds(project=None, status="open")`: the rounds of every project, or of one, as
   `moxi rounds list [PROJECT] [--closed] --json` gives them.
@@ -20,10 +21,31 @@ computed by the same functions:
 - `questions(name, view=None)`: the questions of one round or one project written
   out, as `moxi rounds list ROUND|PROJECT --questions --json` gives them.
 
-and the fifth has no command of its own:
+and the last two of interface 1 have no command of their own:
 
 - `builds(repo=None)`: the open builds of every project, or of one repo, each with its
   state read from git now.
+- `operator_items()`: what waits on the operator's answer, short, with no git read: the
+  open questions and the decisions put to the operator as items, the rest as counts.
+
+Interface 2 adds two calls for launching round steps and pulling queued round work:
+
+- `queue_work()`: every step across every open round whose active worker record has
+  `queued` set and that `moxi rounds next` reports as ready with no waits.
+- `step_launch(name, step, stage=None)`: what a launch for one step of a round needs
+  (`cwd`, `branch`, `tier`, `models`, `default_model`, `role`, `lead` and `work`),
+  reusing `next`'s reads and tier.
+
+Interface 3 adds one call for the core memory gate's count of running checks:
+
+- `check_runs()`: each run that holds a place of this machine's check lock, by its run
+  tag, with the peak the check line expects of it.
+
+Interface 4 adds one call for the launcher's queue, which queues a stage's check after a
+job that builds it ends:
+
+- `check_due(name, stage)`: whether the stage's check is due to be run now, or the first
+  reason it isn't, with the build's worktree, the round's lead and the branch's tip.
 
 A read never writes: no log, no generated file, and not the index either. Where the
 index is behind a log, or there is none, the read works the answer out from the log
@@ -38,7 +60,8 @@ command exits with.
 
 from __future__ import annotations
 
-from . import export, listing, open_builds, showing
+from . import export, listing, open_builds, showing, waits
+from . import step_launch as launch_reads
 from .errors import BadArgument
 
 #: The two listings of rounds, as `status` names them: the rounds that are open, and
@@ -74,7 +97,7 @@ def rounds(project: str | None = None, status: str = _OPEN) -> dict:
 def round_data(name: str) -> dict:
     """The round `name`, `<project>/<slug>`: its head (`name`, `project`, `slug`,
     `folder`, `notice`, `status`, `ended`, `description`, `lead`, `parent`,
-    `inherits`, `flow`, `steps`, `step`, `close`, `skips`, `stages`, `versions`,
+    `inherits`, `flow`, `steps`, `step`, `close`, `skips`, `stages`, `step_workers`, `step_claims`, `versions`,
     `standing`, `trace`, `threads`, `register_unreadable`) and its records (`builds`, `waits`, `decisions`,
     `questions`, `rulings`, `verdicts`, `history`). `close` is None for a round that has ended;
     for an open one it is `{"waits"}`, what its close waits for, a line each. The
@@ -95,13 +118,16 @@ def round_data(name: str) -> dict:
 
 def waiting() -> dict:
     """What waits on the operator, across every project: `{"computed", "project",
-    "open", "parked", "waits", "decisions", "not_shown", "builds", "unreadable",
-    "no_folder"}`.
-    `open` and `parked` hold the questions, each as the entry a questions export
-    gives it; `waits` each open waiting item of an open round, with its round;
+    "open", "answered", "parked", "waits", "misfiled", "decisions", "builds",
+    "unreadable", "no_folder"}`.
+    `open`, `answered` and `parked` hold the questions, each as the entry a questions
+    export gives it: `open` those put to the operator, each with `since`, the rulings
+    made since it was asked (`{"count", "newest"}`), and `replied` where a reply of the
+    operator's may answer it; `answered` the open ones marked answered, an agent's to
+    word, each with its `answered` mark. `waits` each open waiting item of an open
+    round, with its round, and `misfiled` those the lead marked agents' work;
     `decisions` each major decision of an open round not yet ruled, as its entry;
-    `not_shown` holds, for each project that has any, its rulings not yet shown to
-    the operator; `builds` each open build to look at. `unreadable` names each log that can't
+    `builds` each open build to look at. `unreadable` names each log that can't
     be read, whose rows are not here."""
     return listing.waiting(refresh=False).data()
 
@@ -109,7 +135,7 @@ def waiting() -> dict:
 def questions(name: str, view: str | None = None) -> dict:
     """The questions of the round or the project `name`, written out: `{"of",
     "project", "round", "view", "computed", "entries", "ratify", "covers", "later",
-    "ended", "left", "unreadable", "read_back"}`, the open entries first, the parked
+    "ended", "left", "unreadable"}`, the open entries first, the parked
     ones after, then a round's decisions to ratify. A question's entry carries
     `prepared`, the newest answer prepared for it with whether it is `current`, when
     one was. For a round that
@@ -160,4 +186,184 @@ def builds(repo: str | None = None) -> dict:
     return open_builds.read(repo).data()
 
 
-__all__ = ["rounds", "round_data", "waiting", "questions", "builds"]
+def operator_items() -> dict:
+    """What waits on the operator's answer across every project, read with git off: no
+    git, no other process, and no build listed. `{"open", "decisions", "waits",
+    "unreadable", "jobs", "answered", "owed"}`.
+
+    `open` holds every open question and `decisions` every decision put to the operator,
+    major or minor, as `waiting()` lists them. A decision not put to the operator is
+    left out. Both keep `{"project", "round", "id", "text", "at"}`: `round` is the
+    round, `<project>/<slug>`, or None for a question on the project's own list. Each
+    open question also carries its kind, blocks, option keys and lines, current prepared
+    lean, asker, origin, references (`see`, empty when none), asked time, records that
+    put it to the operator, `since`
+    rulings and newest unpaired `replied` mark. `jobs` holds each open waiting item only
+    the operator can do (`B<n>.W<k>`), not a fix a rejected decision owes, as
+    `{"holder", "id", "text", "at"}`. `answered` holds the open questions the operator
+    answered and an agent owes. `owed` counts the other work agents owe: those fixes and
+    the waits marked as agents' work. `waits` counts the jobs and those marked waits, so
+    subtracting the jobs leaves the marked count. `unreadable` is how many logs can't be
+    read, whose items are therefore not here. Parked questions and builds are left out.
+
+    The `questions` section of the connector's `startup` tool is built from this alone;
+    the shape of that section is written in the connector's provider interface, in its
+    module `moxi_connector.provider`."""
+    found = listing.waiting(refresh=False, read_git=False).data()
+    return {
+        "open": [_open_item(entry) for entry in found["open"]],
+        "decisions": [_item(entry) for entry in found["decisions"]
+                      if entry.get("not_put") is None],
+        "waits": sum(waits.is_job(entry["id"]) for entry in found["waits"])
+                 + len(found["misfiled"]),
+        "unreadable": len(found["unreadable"]),
+        "jobs": [_wait_item(entry) for entry in found["waits"]
+                 if waits.is_job(entry["id"])],
+        "answered": [_item(entry) for entry in found["answered"]],
+        "owed": (sum(not waits.is_job(entry["id"]) for entry in found["waits"])
+                 + len(found["misfiled"])),
+    }
+
+
+def _item(entry: dict) -> dict:
+    """A question or decision of `waiting()` as `operator_items()` gives it."""
+    holder = entry["holder"]
+    project, _, slug = holder.partition("/")
+    return {"project": project, "round": holder if slug else None, "id": entry["id"],
+            "text": entry.get("text"), "at": entry.get("at")}
+
+
+def _open_item(entry: dict) -> dict:
+    """An open question with its asking context and what happened after it."""
+    prepared = entry.get("prepared") or {}
+    lean = prepared.get("recommend") if prepared.get("current") else None
+    return {
+        **_item(entry),
+        "kind": "question",
+        "blocks": entry.get("blocks"),
+        "options": [{"key": option["key"], "line": option.get("text")}
+                    for option in entry.get("options") or ()],
+        "lean": lean,
+        "asked_by": entry.get("by"),
+        "from": entry.get("from"),
+        "see": list(entry.get("see") or ()),
+        "asked_at": entry.get("at"),
+        "put": list(entry.get("put") or ()),
+        "since": entry.get("since"),
+        "replied": entry.get("replied"),
+    }
+
+
+def _wait_item(entry: dict) -> dict:
+    """A waiting item only the operator can do."""
+    return {"holder": entry["round"], "id": entry["id"], "text": entry.get("text"),
+            "at": entry.get("at")}
+
+
+def queue_work() -> list[dict]:
+    """Every step across every open round whose active worker record has `queued` set
+    and that `moxi rounds next` reports as ready with no waits (interface 2).
+
+    Each row is `{"round", "stage", "step", "role", "brief", "brief_sha256", "harness"}`,
+    where `brief` is a full path to the brief file and `harness` is the harness text as
+    given (or None). Writes nothing.
+    """
+    return launch_reads.queue_work()
+
+
+def step_launch(name: str, step: str, stage: str | None = None) -> dict:
+    """What a launch for `step` (on `stage` for a stage step, None for a round's own
+    step) of the round `name` needs (interface 2).
+
+    Returns `{"round", "stage", "step", "cwd", "branch", "tier", "models",
+    "default_model", "role", "lead", "work"}`. `cwd` is the build's worktree for a
+    stage step and the round's folder for a round's own step; `branch` is the build's
+    branch or None; `tier` and `work` come from `next`'s reads (`build`, `draft`,
+    `check`, `recheck`, or the step's own name); `models` maps each harness named for
+    that tier in `[models]` to its model name, and `default_model` holds the single
+    model when the tier is written as one string. Writes nothing.
+
+    Raises `BadArgument` or `BadName` for invalid arguments, `UnknownProject`,
+    `NoFolder`, `NoRound` or `Unreadable` for a round that can't be read, and `Refused`
+    for a step not in the round's flow, a mismatched stage, or a stage not commissioned
+    or already finished.
+    """
+    return launch_reads.step_launch(name, step, stage)
+
+
+def check_due(name: str, stage: str) -> dict:
+    """Whether the check of `stage` in the round `name` is due to be run now (interface
+    4), as `moxi rounds next` and the check's own records read it.
+
+    Returns `{"round", "stage", "due", "reason", "detail", "cwd", "lead", "tip",
+    "run"}`. With `due` false, `reason` is the first that applies of, in this order,
+    `build-ended` (no open build), `check-passed-at-tip`, `check-failed-at-tip` (a run
+    at the tip failed and none passed there), `check-not-ready` (`next` reads the check
+    step as other than ready), `check-in-line` (a check of the stage waits in the
+    machine's check line or holds a place of its lock) and `check-step-owned` (the
+    check step has a worker record, a name or `queued`), and `detail` says it in a
+    line; both are None when due. `cwd` is the build's worktree, `lead` the round's
+    lead's name and `tip` the branch's tip, each None where it can't be read. `run` is
+    `{"n", "exit", "log"}` for the run a `-at-tip` reason names (its event number, exit
+    code, None when it was ended at its time limit, and output file), else None. Takes
+    no lock and writes nothing.
+
+    Raises `BadArgument` or `BadName` for invalid arguments, and `UnknownProject`,
+    `NoFolder`, `NoRound` or `Unreadable` for a round that can't be read.
+    """
+    return launch_reads.check_due(name, stage)
+
+
+def check_runs() -> list[dict]:
+    """Each run that holds a place of this machine's check lock and still lives (interface
+    3): a place whose holder record names a live rounds process (`check_line.holder`), or
+    whose rounds process is gone while its run still runs (`check_line.orphan`), as the
+    doctor's check lock row reads them. A record that names no run tag is left out.
+
+    Each row is `{"check_lock", "run_tag", "expect_mib", "orphan"}`: the place's number,
+    the run's `MOXI_RUN_TAG`, and the peak the check line expects of the run in MiB, by
+    the rule it keeps room for a held run to grow by (`check_line.growth_mib`): the
+    record's `expect_mib`, else `check_lock.need_mib` when above 0, else None. Settings
+    that can't be read count as none set. Reads files only, takes no lock and writes
+    nothing.
+    """
+    from moxi import config
+
+    from . import check_line, checking
+    from . import settings as own
+
+    try:
+        settings = own.load()
+    except config.ConfigError:
+        settings = {}
+    limits = checking.lock_limits(settings)
+    need = limits.need_mib if limits.need_mib > 0 else None
+    path = checking.lock_file()
+    found = []
+    for k in check_line.places(path, limits.at_once):
+        place = check_line.slot_path(path, k)
+        record, orphan = check_line.holder(place), False
+        if record is None:
+            record = check_line.orphan(place)
+            orphan = record is not None
+        tag = None if record is None else record.get("run_tag")
+        if not isinstance(tag, str) or not tag:
+            continue
+        expect = check_line.Held(k, record, orphan=orphan).expect_mib
+        found.append({"check_lock": k, "run_tag": tag,
+                      "expect_mib": need if expect is None else expect, "orphan": orphan})
+    return found
+
+
+__all__ = [
+    "builds",
+    "check_due",
+    "check_runs",
+    "operator_items",
+    "questions",
+    "queue_work",
+    "round_data",
+    "rounds",
+    "step_launch",
+    "waiting",
+]

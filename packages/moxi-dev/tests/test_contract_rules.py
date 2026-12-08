@@ -4,6 +4,7 @@ The import rules import-linter and deptry check are proved in test_lint.py; here
 names an import takes, which those tools cannot see.
 """
 
+import os
 import subprocess
 import sys
 import textwrap
@@ -11,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from moxi import names
+from moxi import modules, names
 from moxi_dev import contract
 from moxi_dev.contract import CheckError, check
 from moxi_dev.testing import need_symlinks
@@ -140,13 +141,14 @@ def test_a_private_name_from_an_api_is_refused(repo):
 
 
 def test_the_core_modules_another_module_may_import(repo):
-    shared = ("names", "paths", "config", "modules", "cli", "files", "store", "proc", "log",
-              "exit", "aio", "ipc", "units", "doctor", "place", "terminal", "render",
-              "harnessfile")
+    shared = ("names", "paths", "config", "memgate", "modules", "cli", "files", "store",
+              "proc", "log", "exit", "aio", "ipc", "units", "doctor", "place", "terminal",
+              "render", "harnessfile", "harnesses", "catalogue", "times", "writes",
+              "archives")
     assert contract.CORE_MODULES == frozenset(shared)
     repo.src("core.py", f"from moxi import {', '.join(shared)}\nfrom moxi.doctor import Row\n")
     assert repo.findings("1") == []
-    own = ("install", "uninstall", "run", "catalogue", "strays", "home")
+    own = ("install", "uninstall", "run", "strays", "home")
     repo.src("core.py", f"from moxi import {', '.join(own)}\n")
     found = repo.findings("1")
     assert len(found) == len(own), found
@@ -183,6 +185,7 @@ def test_core_names_outside_the_table_are_refused(repo, line):
 @pytest.mark.parametrize("line", ["import moxi", "from moxi import names, paths, config",
                                   "import moxi.modules", "from moxi.config import Schema",
                                   "import moxi.cli", "from moxi.cli import main",
+                                  "from moxi import harnesses",
                                   "from moxi import *"])
 def test_core_names_in_the_table_pass(repo, line):
     repo.src("core.py", line + "\n")
@@ -364,6 +367,24 @@ def test_internal_env_and_its_prefixes_cover_reads(repo):
     assert repo.findings() == []
 
 
+def test_a_constant_imported_from_another_module_of_the_repo_is_read(repo):
+    repo.src("names.py", 'KEY = "MOXI_ALPHA_MODE"\nTABLE = ("MOXI_ALPHA_MODE",)\n')
+    repo.src("core.py", """\
+        import os
+        from .names import KEY
+        from moxi_alpha.names import KEY as OTHER
+        from .names import TABLE
+        def f():
+            os.environ.get(KEY)
+            os.environ.get(OTHER)
+            os.environ.get(TABLE[0])
+        """)
+    found = repo.findings("5")
+    assert [f.split(":")[1] for f in found] == ["6", "7", "8"]
+    assert "reads MOXI_ALPHA_MODE" in found[0] and "reads MOXI_ALPHA_MODE" in found[1]
+    assert "neither a literal nor a module-level string constant" in found[2]
+
+
 def test_a_computed_key_is_refused_and_a_constant_is_read(repo):
     repo.src("core.py", """\
         import os as o
@@ -379,6 +400,16 @@ def test_a_computed_key_is_refused_and_a_constant_is_read(repo):
     assert [f.split(":")[1] for f in found] == ["5", "6", "8"]
     assert "neither a literal nor a module-level string constant" in found[0]
     assert "reads MOXI_ALPHA_MODE" in found[1]
+
+
+def test_a_harness_table_home_constant_is_an_env_name(repo):
+    repo.src("core.py", """\
+        import os
+        from moxi import harnesses as harness_table
+        CODEX_HOME_ENV = harness_table.built_in()["codex"].own_dir_env
+        os.environ.get(CODEX_HOME_ENV)
+        """)
+    assert repo.findings("5") == []
 
 
 def test_a_plugin_must_name_each_moxi_variable_it_reads_in_its_run_inputs(repo):
@@ -607,10 +638,12 @@ def test_every_new_name_that_keeps_the_contract_passes(repo):
 
 
 def test_a_newer_schema_is_one_finding(repo):
-    repo.src("module.py", announcement(ANNOUNCES="3", DAEMONS="{'x': {'later': 1}}"))
+    known = modules.ANNOUNCES
+    repo.src("module.py", announcement(ANNOUNCES=str(known + 1),
+                                       DAEMONS="{'x': {'later': 1}}"))
     assert repo.findings("7") == [
-        "src/moxi_alpha/module.py:0: the announcement announces schema 3; this moxi "
-        "knows up to 2; upgrade moxi"]
+        f"src/moxi_alpha/module.py:0: the announcement announces schema {known + 1}; "
+        f"this moxi knows up to {known}; upgrade moxi"]
 
 
 @pytest.mark.parametrize("name", ["installs", "runtime", "set", "unset", "test", "anchor"])
@@ -875,9 +908,17 @@ def test_staged_a_skills_dir_missing_or_a_file_in_the_index_fails(repo):
 
 def symlink(path: Path, target: str) -> None:
     """A symlink at `path` whose target is `target`, as written; the test skips where
-    this account may not make one (Windows without Developer Mode or the privilege)."""
+    this account may not make one (Windows without Developer Mode or the privilege).
+
+    On Windows the target is written with `\\` and the link made as a folder's link when
+    the target is a folder, since Windows follows neither a relative target spelled with
+    `/` nor a file's link to a folder (git reads either form back with `/`)."""
     need_symlinks()
-    path.symlink_to(target)
+    if sys.platform == "win32":
+        real = os.path.join(path.parent, target)
+        path.symlink_to(target.replace("/", "\\"), target_is_directory=os.path.isdir(real))
+    else:
+        path.symlink_to(target)
 
 
 def link(repo, rel, target):
@@ -1099,6 +1140,8 @@ class Store:
         Path(path).write_text("x")
         Path(path).write_bytes(b"x")
         fd = os.open(path, os.O_WRONLY | os.O_CREAT)
+        os.open(path, os.O_RDONLY | getattr(os, "O_APPEND", 0))
+        os.open(path, os.O_RDONLY | getattr(os, flag, 0))
         with os.fdopen(fd, "a") as fh:
             pass
         with Path(path).open("w") as fh:
@@ -1121,6 +1164,7 @@ def read(path, mode):
     with Path(path).open() as fh:
         fh.read()
     os.open(path, os.O_RDONLY)
+    os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
     webbrowser.open(path)
     webbrowser.open("https://example.org/")
     zipfile.ZipFile(path).open("data.txt")
@@ -1134,7 +1178,8 @@ def test_every_write_site_is_found_and_reads_are_not(repo):
     found = repo.findings("8")
     assert [m.split(": writes a file itself ")[1].split(";")[0] for m in found] == [
         "(save open)", "(save os.replace)", "(Store.keep .write_text)",
-        "(Store.keep .write_bytes)", "(Store.keep os.open)", "(Store.keep os.fdopen)",
+        "(Store.keep .write_bytes)", "(Store.keep os.open)", "(Store.keep os.open)",
+        "(Store.keep os.open)", "(Store.keep os.fdopen)",
         "(Store.keep .open)", "(Store.keep sqlite3.connect)"]
     assert found[0].startswith("src/moxi_alpha/writes.py:7:")
 

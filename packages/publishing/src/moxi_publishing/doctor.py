@@ -35,6 +35,10 @@ Read-only, and no row uses the network. For each repo repo has indexed:
   then waits for no CI;
 - `ok`, one row, for a flagged repo with none of the above `fail`s, naming the standing
   patterns where there are some.
+- `ok`, one row more, for a public repo whose push piece is enabled and which has no
+  record of a passing whole-tree scan, or a branch's record that differs from secrets'
+  private names (`push.scan_owed`, which reads only branches the repo still has): a full
+  scan is owed at the next push, which a hit there refuses.
 - `ok`, one row more, for a repo left out of project add (`moxi-publishing.left-out`),
   saying a project add turns neither clean history nor push approval on there.
 
@@ -135,6 +139,22 @@ def _repo_rows(root: str) -> Iterator[Row]:
         patterns = _standing_values(have)
         yield Row(MODULE, name, "ok", "marked public; the three pieces are enabled" + (
             f"; standing branches: {' '.join(patterns)}" if patterns else ""))
+    yield from _scan_owed_rows(root)
+
+
+def _scan_owed_rows(root: str) -> Iterator[Row]:
+    """The row saying the next push scans whole trees; none when it doesn't, or when that
+    can't be told (the private names row below says why)."""
+    from moxi_repo.api import quote_arg
+
+    from moxi_publishing import push
+
+    if push.scan_owed(root):
+        yield Row(MODULE, f"repo {root} full scan", "ok",
+                  "full scan owed at the next push: the private names changed since a "
+                  "branch's last whole-tree scan passed here, or none has run yet, and a "
+                  "hit in any file refuses that push; moxi publishing scan "
+                  f"{quote_arg(root)} shows any hit now")
 
 
 def _left_out_rows(root: str) -> Iterator[Row]:
@@ -402,7 +422,7 @@ def _warn_rows(root: str, name: str) -> Iterator[Row]:
         path = os.path.join(root, *release.WORKFLOW_DIR.split("/"), file)
         try:
             with open(path, "rb") as fh:
-                same = fh.read() == release.template(file)
+                same = release.is_template(fh.read(), file)
         except FileNotFoundError:
             # The scan's file is the server-side check of every push; the release file
             # matters only to a repo that releases.
@@ -424,6 +444,7 @@ def _warn_rows(root: str, name: str) -> Iterator[Row]:
 
 
 def _once_rows() -> Iterator[Row]:
+    from moxi import files
     from moxi_publishing import flag, push
 
     warning = flag._names_empty()
@@ -431,7 +452,7 @@ def _once_rows() -> Iterator[Row]:
         yield Row(MODULE, "private names", "warn", warning.removeprefix("warning: "))
     log = push.log_path()
     where = log if log.exists() else next((p for p in log.parents if p.exists()), None)
-    if where is None or not os.access(where, os.W_OK):
+    if where is None or not files.writable(where):
         yield Row(MODULE, "push log", "warn",
                   f"{log} can't be written, so the push piece refuses every push",
                   f"make {where or log.parent} writable")

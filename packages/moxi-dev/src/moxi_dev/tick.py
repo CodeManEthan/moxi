@@ -15,7 +15,10 @@ its file's `format` field.
 null: the clone's own), `slack`, `idle_line` (or null: the verb's default), `takes` (a
 host's name to its results folder), `writes_stamp` (whether this machine writes the
 stamp), and the absolute paths `uv`, `git` (null with no git) and `python`, with
-`python_version`.
+`python_version`. The run and the take step (`main`'s steps 4 and 5) are `<uv> run
+--locked --python <python>`, so uv makes or reuses the run tree's `.venv` on that Python,
+never on its own default. Each line the tick reads from the run ends at its `\\n` or
+`\\r\\n`, and neither is part of the line.
 
 `tick.py --stamp-only` writes the stamp, `.moxi-dev-stamp.json` at the source's root:
 its `format`, main's commit, the time it was written, the object hash git names (`sha1`
@@ -25,12 +28,21 @@ or `sha256`), and the manifest, every entry of the commit's tree from `git ls-tr
 it, it reads main again and writes only when the stamp is missing, doesn't parse, or
 names another commit, to `.moxi-dev/stamp.<pid>.part`, then renamed into place. So a
 writer that started before another stamped a newer main finds that stamp and leaves it.
+On Windows the lock is byte 0 of the same file (`msvcrt`), tried every 0.2 s for the
+same 60 s.
 
 On a source with no git, the run tree is the verified copy (`copy_tree`): its tracked
 part is derived from the stamp alone, whatever an earlier copy did or left. Every path is
 verified before any is written, and what is removed is found by comparing the run tree
 with the stamp's manifest, so a copy that ends early changes nothing a run could
 measure, and the next copy that verifies leaves exactly its manifest's paths.
+
+On Windows the tick also loads `tick_win.py`, a copy of the core's `_win.py` that
+`schedule` writes beside this file, for the run's Job Object; it is the only file the
+tick loads besides the standard library, and only there. Every replace the tick makes is
+tried again for up to 1 s when refused, its children start with no window, and the copy
+makes regular files only and compares their bytes alone, since Windows keeps no
+executable bit.
 """
 
 from __future__ import annotations
@@ -39,9 +51,11 @@ import argparse
 import contextlib
 import datetime
 import hashlib
+import importlib.util
 import json
 import math
 import os
+import secrets
 import shutil
 import signal
 import stat
@@ -49,14 +63,19 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from pathlib import Path
 
 try:
     import fcntl
-except ImportError:                     # Windows: `show` reads the numbers below there
+except ImportError:                     # Windows: the run lock is `msvcrt`'s there
     fcntl = None
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
 
-TICK_VERSION = 2
+TICK_VERSION = 5
 TICK_FORMAT = 1
 STAMP_FORMAT = 1
 SCHEDULE_FORMAT = 1
@@ -68,6 +87,16 @@ STAMP_LOCK = Path(".moxi-dev") / "stamp.lock"
 STAMP_WAIT_S = 60.0
 STAMP_POLL_S = 0.2
 HASHES = ("sha1", "sha256")
+#: On Windows a replace refused (`PermissionError`) is tried again every
+#: `REPLACE_POLL_S` for up to `REPLACE_RETRY_S`, as the core's own writes are.
+REPLACE_RETRY_S = 1.0
+REPLACE_POLL_S = 0.05
+#: Whether the tick takes its Windows forms: the run in a Job Object, the lock's token,
+#: the copy of regular files compared by bytes alone, the replace tried again.
+WINDOWS = os.name == "nt"
+CREATE_NO_WINDOW = 0x08000000
+#: What every child but the run is started with: no window on Windows, nothing elsewhere.
+_NO_WINDOW = {"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {}
 
 _clock = time.monotonic
 _sleep = time.sleep
@@ -108,6 +137,7 @@ class Settings:
         self.writes_stamp = bool(data.get("writes_stamp"))
         self.uv = str(data["uv"])
         self.git = str(data["git"]) if data.get("git") else None
+        self.python = str(data["python"])
 
 
 def read_settings(run_dir: Path) -> Settings:
@@ -132,7 +162,8 @@ def _iso(at: datetime.datetime) -> str:
 
 def _git(git: str, cwd: Path, *args: str) -> str:
     """git's stdout; TickError with its stderr when it fails."""
-    proc = subprocess.run([git, *args], cwd=cwd, capture_output=True, check=False)
+    proc = subprocess.run([git, *args], cwd=cwd, capture_output=True, check=False,
+                          **_NO_WINDOW)
     if proc.returncode != 0:
         why = proc.stderr.decode("utf-8", "replace").strip().splitlines()
         raise TickError(f"git {' '.join(args)}: {why[-1] if why else proc.returncode}")
@@ -163,16 +194,49 @@ def read_stamp(source: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def _replace(src: Path, dst: Path) -> None:
+    """`os.replace`; on Windows one refused is tried again for up to `REPLACE_RETRY_S`,
+    since a virus scanner or a sync can hold the target open for a moment."""
+    began = _clock()
+    while True:
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if not WINDOWS or _clock() - began >= REPLACE_RETRY_S:
+                raise
+            _sleep(REPLACE_POLL_S)
+
+
+def _try_lock(fd: int) -> None:
+    """Lock the file open on `fd` without waiting: `flock`, or byte 0 with `msvcrt` where
+    there is no `fcntl`. OSError when another holds it."""
+    if fcntl is not None:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    else:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+
+
+def _unlock(fd: int) -> None:
+    """Let go of byte 0's `msvcrt` lock before the file is closed (an `flock` ends with
+    its descriptor)."""
+    if fcntl is None and msvcrt is not None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        with contextlib.suppress(OSError):
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+
+
 def _hold_stamp_lock(source: Path, wait_s: float) -> int:
     lock = source / STAMP_LOCK
     lock.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o644)
-    if fcntl is None:
+    if fcntl is None and msvcrt is None:
         return fd
     began = _clock()
     while True:
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _try_lock(fd)
             return fd
         except OSError:
             if _clock() - began >= wait_s:
@@ -198,12 +262,13 @@ def write_stamp(git: str, source: Path, *, wait_s: float = STAMP_WAIT_S) -> tupl
         part = source / STAMP_LOCK.parent / f"stamp.{os.getpid()}.part"
         try:
             part.write_text(json.dumps(stamp, separators=(",", ":")), encoding="utf-8")
-            os.replace(part, source / STAMP_NAME)
+            _replace(part, source / STAMP_NAME)
         except OSError as exc:
             part.unlink(missing_ok=True)
             raise StampError(f"writing {STAMP_NAME}: {exc}") from exc
         return commit, True
     finally:
+        _unlock(fd)
         os.close(fd)
 
 
@@ -255,6 +320,9 @@ def _load_stamp(source: Path) -> tuple[str, str, list[dict[str, str]]]:
             raise CopyError(f"submodule entry: {path}")
         if row["mode"] not in (*FILE_MODES, SYMLINK_MODE):
             raise CopyError(f"mode {row['mode']} unknown: {path}")
+        if WINDOWS and row["mode"] == SYMLINK_MODE:
+            raise CopyError(f"{path} is a symbolic link, which the copy doesn't make on "
+                            f"Windows")
         if any(part in ("", ".", "..") for part in parts):
             raise CopyError(f"path outside the tree: {path}")
         kept = next((part for part in parts if part in KEPT_NAMES), None)
@@ -299,7 +367,7 @@ def _remove(path: Path) -> None:
 
 
 def _rename(part: Path, target: Path) -> None:
-    os.replace(part, target)
+    _replace(part, target)
 
 
 def _put(target: Path, make) -> None:
@@ -347,8 +415,9 @@ def _write_tree(tree: Path, manifest: list[dict[str, str]], held: dict[str, byte
             _put(target, lambda part, data=data: os.symlink(os.fsdecode(data), part))
             continue
         mode = 0o755 if row["mode"] == EXEC_MODE else 0o644
+        # Windows keeps no executable bit, so there the bytes alone are compared.
         if not target.is_symlink() and target.is_file() \
-                and bool(target.stat().st_mode & 0o111) == bool(mode & 0o111) \
+                and (WINDOWS or bool(target.stat().st_mode & 0o111) == bool(mode & 0o111)) \
                 and target.read_bytes() == data:
             continue
 
@@ -365,15 +434,17 @@ def copy_tree(source: Path, tree: Path) -> str:
 
     1. Remove the run tree's `commit.json`, so nothing measures until step 5 writes it.
     2. Read the stamp: missing or not parsing is not settled; an unknown `format`, a
-       submodule entry, or a path under a kept name (`KEPT_NAMES`) is a CopyError.
+       submodule entry, a path under a kept name (`KEPT_NAMES`), or on Windows a
+       symbolic link (which a standard account can't make there) is a CopyError.
     3. Verify: read each manifest path once, hash it as git hashes a blob, compare, and
        keep the bytes; a symlink's bytes are its target. The first path missing or not
        matching ends the copy before anything is written.
     4. Remove every file and symlink of the run tree the manifest lacks, every directory
        standing where the manifest has a file, and every directory left empty that no
        manifest path lies under; the kept names are skipped whole, at any depth.
-    5. Write each path whose bytes or mode differ, from the kept bytes with the
-       manifest's mode (part file, then rename), then `commit.json` the same way.
+    5. Write each path whose bytes or mode differ (on Windows, whose bytes differ), from
+       the kept bytes with the manifest's mode (part file, then rename), then
+       `commit.json` the same way.
     A failure in step 4 or 5 is a CopyError, and leaves no `commit.json`.
     """
     try:
@@ -401,12 +472,19 @@ def copy_tree(source: Path, tree: Path) -> str:
 #: The verb's environment names, written here once more since a tick imports nothing of
 #: moxi-dev; a test ties each to `moxi_dev.testing`'s.
 TIMED_LOCK_FD_ENV = "MOXI_TEST_TIMED_LOCK_FD"  # noqa: MX2 -- the tick runs from a copy that imports only the standard library
+TIMED_LOCK_TOKEN_ENV = "MOXI_TEST_TIMED_LOCK_TOKEN"  # noqa: MX2 -- the tick runs from a copy that imports only the standard library
 TIMED_SLACK_ENV = "MOXI_TEST_TIMED_SLACK"  # noqa: MX2 -- the tick runs from a copy that imports only the standard library
 #: The run lock under a clone's git common dir, and under a run tree with no git.
 COMMON_RUN_LOCK = Path("moxi-dev") / "timed" / ".run-lock"
 TREE_RUN_LOCK = Path(".moxi-dev") / "timed" / ".run-lock"
 RUN_BOUND_S = 35 * 60.0
 KILL_GRACE_S = 30.0
+#: Beside `tick.py` on Windows: the core's `_win.py`, copied by `schedule`.
+TICK_WIN = "tick_win.py"
+#: Where a tick with no console writes its lines, in the run directory, rolled to
+#: `tick.log.1` past `TICK_LOG_ROLL_MIB`.
+TICK_LOG = "tick.log"
+TICK_LOG_ROLL_MIB = 5
 SUMMARY_PREFIX = "moxi-dev timed: commit "
 STEPS = ("lock", "stamp", "tree", "run", "take")
 
@@ -427,6 +505,8 @@ class Tick:
         self.cut = False
         self.run_exit: int | None = None
         self.fd: int | None = None
+        #: On Windows, the holder line's token on the run lock this tick holds.
+        self.token: str | None = None
         self.common_dir: Path | None = None
 
     def fail(self, step: str, reason: str, *, needs_person: bool = True) -> None:
@@ -445,6 +525,8 @@ class Tick:
             return self.finish()
         finally:
             if self.fd is not None:
+                if self.token is not None:
+                    _unlock(self.fd)
                 os.close(self.fd)
 
     # step 1
@@ -460,14 +542,17 @@ class Tick:
                 path = self.common_dir / COMMON_RUN_LOCK
             else:
                 path = settings.tree / TREE_RUN_LOCK
-            if fcntl is None:
-                raise TickError("this system has no flock")
+            if fcntl is None and msvcrt is None:
+                raise TickError("this system has no file lock")
             path.parent.mkdir(parents=True, exist_ok=True)
             self.fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
-            try:
-                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise TickError("another timed run is measuring in this clone") from None
+            if fcntl is not None:
+                try:
+                    fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise TickError("another timed run is measuring in this clone") from None
+            else:
+                self.token = _lock_with_token(self.fd)
         except (TickError, OSError) as exc:
             self.fail("lock", str(exc))
             return False
@@ -516,35 +601,38 @@ class Tick:
     # step 4
     def run(self) -> None:
         settings = self.settings
-        cmd = [settings.uv, "run", "--locked", "moxi-dev", "timed", "--machine",
-               self.machine]
-        if not self.by_hand:
-            cmd.insert(5, "--scheduled")
-        if settings.record_dir is not None:
-            cmd += ["--record-dir", str(settings.record_dir)]
-        if settings.idle_line is not None:
-            cmd += ["--idle-line", f"{float(settings.idle_line):g}"]
-        env = {**os.environ, TIMED_LOCK_FD_ENV: str(self.fd),
-               TIMED_SLACK_ENV: f"{self.slack:g}"}
+        cmd = self.run_cmd()
+        env = self.run_env()
+        job = None
         try:
-            proc = subprocess.Popen(cmd, cwd=settings.tree, env=env, pass_fds=(self.fd,),
-                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                    process_group=0)
+            if WINDOWS:
+                win = _load_win(settings.run_dir)
+                if win.is_below_normal():
+                    self.fail("run", "below normal priority; run schedule again")
+                    self.run_exit = 2
+                    return
+                job = win.Job(kill_on_close=True)
+                proc = job.start(cmd, cwd=settings.tree, env=env, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, creationflags=CREATE_NO_WINDOW)
+            else:
+                proc = subprocess.Popen(cmd, cwd=settings.tree, env=env,
+                                        pass_fds=(self.fd,), stdout=subprocess.PIPE,
+                                        stderr=subprocess.STDOUT, process_group=0)
+        except TickError as exc:
+            self.fail("run", f"could not start: {exc}")
+            self.run_exit = 2
+            return
         except OSError as exc:
+            if job is not None:
+                job.close()
             self.fail("run", f"could not start: {exc}", needs_person=False)
             self.run_exit = 2
             return
-        reader = threading.Thread(target=self._pump, args=(proc,), daemon=True)
-        reader.start()
         try:
-            code = proc.wait(timeout=RUN_BOUND_S)
-        except subprocess.TimeoutExpired:
-            self._stop(proc)
-            self.cut = True
-        except KeyboardInterrupt:
-            self._stop(proc)
-            raise
-        reader.join(timeout=5)
+            code = self._wait(proc, job)
+        finally:
+            if job is not None:
+                job.close()             # ends whatever the run left running
         if self.cut:
             self.fail("run", f"cut at {RUN_BOUND_S / 60:g} minutes", needs_person=False)
             self.run_exit = 1
@@ -555,16 +643,67 @@ class Tick:
             self.fail("run", f"exit {code}", needs_person=False)
             self.run_exit = code if code in (1, 2) else 2
 
+    def run_cmd(self) -> list[str]:
+        """The run's command line (`main`'s doc, step 4)."""
+        settings = self.settings
+        cmd = [settings.uv, "run", "--locked", "--python", settings.python, "moxi-dev",
+               "timed"]
+        if not self.by_hand:
+            cmd.append("--scheduled")
+        cmd += ["--machine", self.machine]
+        if settings.record_dir is not None:
+            cmd += ["--record-dir", str(settings.record_dir)]
+        if settings.idle_line is not None:
+            cmd += ["--idle-line", f"{float(settings.idle_line):g}"]
+        return cmd
+
+    def _wait(self, proc: subprocess.Popen, job) -> int | None:
+        """The run's exit, its output pumped to this tick's; None when it was cut at its
+        bound."""
+        reader = threading.Thread(target=self._pump, args=(proc,), daemon=True)
+        reader.start()
+        code = None
+        try:
+            code = proc.wait(timeout=RUN_BOUND_S)
+        except subprocess.TimeoutExpired:
+            self._stop(proc, job)
+            self.cut = True
+        except KeyboardInterrupt:
+            self._stop(proc, job)
+            raise
+        reader.join(timeout=5)
+        return code
+
+    def run_env(self) -> dict[str, str]:
+        """The run's environment: this tick's, its slack, and the run lock handed on, as
+        the descriptor or, on Windows, the holder line's token."""
+        env = {key: value for key, value in os.environ.items()
+               if key not in (TIMED_LOCK_FD_ENV, TIMED_LOCK_TOKEN_ENV)}
+        env[TIMED_SLACK_ENV] = f"{self.slack:g}"
+        if self.token is not None:
+            env[TIMED_LOCK_TOKEN_ENV] = self.token
+        else:
+            env[TIMED_LOCK_FD_ENV] = str(self.fd)
+        return env
+
     def _pump(self, proc: subprocess.Popen) -> None:
         for raw in proc.stdout:
-            line = raw.decode("utf-8", "replace").rstrip("\n")
+            line = raw.decode("utf-8", "replace").rstrip("\r\n")
             print(line, flush=True)
             if line.startswith(SUMMARY_PREFIX):
                 self.summary = line
 
     @staticmethod
-    def _stop(proc: subprocess.Popen) -> None:
-        """SIGINT to the run's process group, then SIGKILL `KILL_GRACE_S` later."""
+    def _stop(proc: subprocess.Popen, job) -> None:
+        """End the run: on Windows its job, every process at once and with no grace;
+        elsewhere SIGINT to its process group, then SIGKILL `KILL_GRACE_S` later."""
+        if job is not None:
+            try:
+                job.terminate()
+            except OSError:
+                proc.kill()
+            proc.wait()
+            return
         with contextlib.suppress(ProcessLookupError):
             os.killpg(proc.pid, signal.SIGINT)
         try:
@@ -579,19 +718,24 @@ class Tick:
         settings = self.settings
         if not settings.takes:
             return
-        env = {key: value for key, value in os.environ.items() if key != TIMED_LOCK_FD_ENV}
+        env = {key: value for key, value in os.environ.items()
+               if key not in (TIMED_LOCK_FD_ENV, TIMED_LOCK_TOKEN_ENV)}
         failed = False
         for name, results_dir in settings.takes.items():
-            cmd = [settings.uv, "run", "--locked", "moxi-dev", "timed", "take",
-                   str(results_dir / name), "--machine", name]
+            cmd = [settings.uv, "run", "--locked", "--python", settings.python, "moxi-dev",
+                   "timed", "take", str(results_dir / name), "--machine", name]
             if settings.record_dir is not None:
                 cmd += ["--record-dir", str(settings.record_dir)]
             try:
-                code = subprocess.run(cmd, cwd=settings.tree, env=env, check=False).returncode
+                proc = subprocess.run(cmd, cwd=settings.tree, env=env, check=False,
+                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                      **_NO_WINDOW)
             except OSError as exc:
                 code, why = None, f"{name}: {exc}"
             else:
-                why = f"{name}: exit {code}"
+                code, why = proc.returncode, f"{name}: exit {proc.returncode}"
+                for line in proc.stdout.decode("utf-8", "replace").splitlines():
+                    print(line, flush=True)
             if code != 0:
                 self.fail("take", why)
                 failed = True
@@ -629,19 +773,79 @@ class Tick:
                             "clone's git directory wasn't read")
         ticks = record_dir / self.machine / "ticks"
         ticks.mkdir(parents=True, exist_ok=True)
-        where = ticks / f"{self.started:%Y%m%dT%H%M%SZ}.json"
+        where = ticks / f"{self.started:%Y%m%dT%H%M%SZ}.json"  # noqa: MX7 -- a tick record's file name
         data = {"format": TICK_FORMAT, "machine": self.machine,
                 "started": _iso(self.started), "tick_version": TICK_VERSION,
                 "commit": self.commit, "steps": self.steps, "failure": self.failure,
                 "not_settled": self.not_settled, "summary": self.summary, "exit": code,
-                "invocation": os.environ.get("INVOCATION_ID")}
+                "invocation": None if WINDOWS else os.environ.get("INVOCATION_ID")}
         part = ticks / f"{where.name}.{os.getpid()}.part"
         try:
             part.write_text(json.dumps(data, indent=1), encoding="utf-8")
-            os.replace(part, where)
+            _replace(part, where)
         finally:
             part.unlink(missing_ok=True)
         return where
+
+
+def _lock_with_token(fd: int) -> str:
+    """Lock byte 0 of the run lock open on `fd` without waiting (`msvcrt`), then write the
+    holder line at offset 1, a fresh token and a line break; the token. TickError when the
+    lock is held."""
+    os.lseek(fd, 0, os.SEEK_SET)
+    try:
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    except OSError:
+        raise TickError("another timed run is measuring in this clone") from None
+    if hasattr(msvcrt, "setmode"):
+        msvcrt.setmode(fd, getattr(os, "O_BINARY", 0))
+    token = secrets.token_hex(16)
+    line = f"{token}\n".encode("ascii")
+    os.lseek(fd, 1, os.SEEK_SET)
+    os.write(fd, line)
+    os.ftruncate(fd, 1 + len(line))
+    return token
+
+
+def _load_win(run_dir: Path):
+    """The core's Job Objects, from the copy of `_win.py` that `schedule` put in the run
+    directory as `tick_win.py`, loaded by path (`-I` leaves the run directory off
+    `sys.path`). TickError when it can't be loaded."""
+    path = run_dir / TICK_WIN
+    try:
+        spec = importlib.util.spec_from_file_location("tick_win", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    except (OSError, ImportError, SyntaxError) as exc:
+        raise TickError(f"{TICK_WIN}: {exc}; run schedule again") from exc
+    return module
+
+
+class _Log:
+    """`tick.log`: every line a tick with no console prints, appended, and rolled to
+    `tick.log.1` once it passes `TICK_LOG_ROLL_MIB`."""
+
+    def __init__(self, path: Path) -> None:
+        self.path, self.fh = path, None
+
+    def write(self, text: str) -> int:
+        if self.fh is None:
+            self.fh = open(self.path, "ab")   # held across writes; close() closes it
+        self.fh.write(text.encode("utf-8", "replace"))
+        if text.endswith("\n") and self.fh.tell() > TICK_LOG_ROLL_MIB * 1024 * 1024:
+            self.close()
+            with contextlib.suppress(OSError):
+                _replace(self.path, self.path.with_name(f"{TICK_LOG}.1"))
+        return len(text)
+
+    def flush(self) -> None:
+        if self.fh is not None:
+            self.fh.flush()
+
+    def close(self) -> None:
+        fh, self.fh = self.fh, None
+        if fh is not None:
+            fh.close()
 
 
 # --- the command line ------------------------------------------------------------------
@@ -668,43 +872,72 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None, *, run_dir: Path | None = None) -> int:
     """A tick, from the run directory (this file's own, or `run_dir`).
 
+    With no console (`sys.stdout` None, as under `pythonw` on Windows) every line the
+    tick prints, its own and the run's, goes to `tick.log` in the run directory instead.
+
     In order; each step that fails prints `moxi-dev timed tick: <machine>: <step> failed:
     <reason>` and the tick goes to step 6:
 
     1. Lock: the run lock (a clone's `<git common dir>/moxi-dev/timed/.run-lock`, or the
        run tree's own `.moxi-dev/timed/.run-lock`), taken without waiting on a descriptor
-       the run inherits.
+       the run inherits. On Windows, where a lock can't be handed to a child, the tick
+       locks byte 0 (`msvcrt`) and holds it to its end, and writes a holder line at
+       offset 1, a fresh 32-hex-character token, which the run proves its lock by.
     2. Stamp, when `schedule.json` says this machine writes it: the stamp writer.
     3. Tree: on a clone, `git checkout --quiet --force --detach main` in the run tree; on
        a synced source, the verified copy. A copy that doesn't verify ends the tick `not
        measured: tree not settled: <cause>`, which is no failure.
-    4. Run: `<uv> run --locked moxi-dev timed --scheduled --machine <name>`, with
-       `--record-dir` and `--idle-line` as set, and `MOXI_TEST_TIMED_LOCK_FD` and
-       `MOXI_TEST_TIMED_SLACK` set for it alone; its output goes to this tick's. Bound
-       at 35 minutes: SIGINT to its process group, SIGKILL 30 s later. A run that exits
-       1 or 2 (or outside 0-3, read as 2) fails.
-    5. Take, whatever the run did: `<uv> run --locked moxi-dev timed take DIR/NAME
-       --machine NAME` for each take.
+    4. Run: `<uv> run --locked --python <python> moxi-dev timed --scheduled --machine
+       <name>`, `<python>` being `schedule.json`'s, with `--record-dir` and `--idle-line`
+       as set, and `MOXI_TEST_TIMED_LOCK_FD` (on Windows `MOXI_TEST_TIMED_LOCK_TOKEN`)
+       and `MOXI_TEST_TIMED_SLACK` set for it alone; its output goes to this tick's, each
+       line ending at its `\\n` or `\\r\\n`, neither kept (so on Windows the summary holds
+       no `\\r`). Bound at 35 minutes: SIGINT to its process group, SIGKILL 30 s later.
+       A run that exits 1 or 2 (or outside 0-3, read as 2) fails. On Windows the tick
+       first loads `tick_win.py` and refuses to run below the normal priority class
+       (`run failed: below normal priority`, a person must act); then it starts the run
+       suspended inside a kill-on-close Job Object of its own and resumes it there
+       (`Job.start`), so every process of the run is in the job, and at the bound it ends
+       the job, every process at once, with no grace. A run that can't be started (`run
+       failed: could not start`) leaves none behind.
+    5. Take, whatever the run did: `<uv> run --locked --python <python> moxi-dev timed
+       take DIR/NAME --machine NAME` for each take, in the run tree, on the run's `.venv`.
     6. The tick file, `<record dir>/<machine>/ticks/YYYYMMDDTHHMMSSZ.json` (part file,
        then rename): `format`, `machine`, `started`, `tick_version`, `commit` (or null),
        `steps` (each of lock, stamp, tree, run, take: ok, failed, skipped, or `not
        settled` for the tree), `failure` (the first failure line), `not_settled` (the
        cause), `summary` (the run's summary line), `exit`, `invocation` (systemd's
-       `INVOCATION_ID`). Then the exit: 2 when the lock, the stamp, the checkout, the
-       copy or a take failed; 3 for a tree not settled; 1 for a run cut at its bound;
-       else the run's.
+       `INVOCATION_ID`; null on Windows). Then the exit: 2 when the lock, the stamp, the
+       checkout, the copy or a take failed, or the run was below normal priority; 3 for
+       a tree not settled; 1 for a run cut at its bound; else the run's.
 
     `--hand` runs steps 1, 3 and 4 with a run that isn't `--scheduled`, at `--slack` (the
     machine's factor by default), and writes no tick file. `--stamp-only` writes the
     stamp and nothing else.
     """
+    run_dir = run_dir or Path(__file__).resolve().parent
+    if sys.stdout is not None:
+        return _main(argv, run_dir)
+    log = _Log(run_dir / TICK_LOG)
+    held = sys.stdout, sys.stderr
+    sys.stdout = sys.stderr = log
+    try:
+        return _main(argv, run_dir)
+    except Exception:
+        traceback.print_exc(file=log)
+        raise
+    finally:
+        sys.stdout, sys.stderr = held
+        log.close()
+
+
+def _main(argv: list[str] | None, run_dir: Path) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
     if args.slack is not None and not args.hand:
         parser.error("--slack goes with --hand")
     if args.stamp_only and args.hand:
         parser.error("--stamp-only and --hand are two ticks")
-    run_dir = run_dir or Path(__file__).resolve().parent
     try:
         settings = read_settings(run_dir)
     except ValueError as exc:

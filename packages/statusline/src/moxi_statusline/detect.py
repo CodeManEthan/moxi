@@ -39,15 +39,25 @@ same rule the output is read with, in the whole input and the folder paths outsi
 own piece's fields. Found anywhere else, the markers are drawn again, at most 10 times;
 then nothing is detected.
 
-**The run.** As Claude Code runs it: `sh -c` with the command, in the made folder, the
-input on stdin, at most 5 s, in a process group of its own that is killed when the time
-is up (and once the script has exited, so nothing it left running outlives the run).
-`HOME` is an empty folder inside the throwaway folder, and every `XDG_*_HOME`, every
-`MOXI_*` variable and `CLAUDE_CONFIG_DIR` are unset, so a script's writes under its home
-and default folders land in the throwaway folder and go with it. A `~` or `$HOME` in the
-command's own text is replaced by the real home folder first, so the command is still
-found. Writes to absolute paths, and processes that leave the group, still escape. The
-throwaway folder is made fresh under the system temp folder and removed every time.
+**The run.** As Claude Code runs it, in the shell `shell.find` names (`sh -c` on POSIX;
+on Windows Git Bash, else PowerShell): the command, in the made folder, the input on
+stdin, at most 5 s, through the core's `run`, which keeps it in a process group (POSIX)
+or a job (Windows) of its own and ends that when the time is up and once the script has
+exited, so nothing it left running outlives the run. `HOME` is an empty folder inside
+the throwaway folder, and every `XDG_*_HOME`, every `MOXI_*` variable but the core's start
+mark, and `CLAUDE_CONFIG_DIR` are unset, so a script's writes under its home and default
+folders land in the throwaway folder and go with it. A `~` or `$HOME` in the
+command's own text is replaced by the real home folder first (with forward slashes under
+Git Bash), quoted by the shell's rules where it sits, so the command is still found and a
+home with a space stays one word. PowerShell's own `$HOME` is the real home (it follows
+`USERPROFILE`, which the run keeps), and PowerShell can't join a quoted piece to the rest
+of a bare word, so there a `~` becomes `$HOME` and `$HOME` is left as it is. Writes to
+absolute paths, and processes that leave the group, still escape. On Windows only `HOME`
+moves: `USERPROFILE`, `APPDATA` and `LOCALAPPDATA` stay the real profile's (PowerShell's
+`$HOME` needs it), so a script that finds its home or its default folders through them
+(Python's `Path.home()`, a native program's profile folders) writes into the real profile,
+with the made-up input. The throwaway folder is made fresh under the system temp folder
+and removed every time.
 
 **Reading the output.** Escape sequences (colours, links) are stripped, then each marker
 is found as a token. Each piece found has its place and its row. What is left once the
@@ -62,15 +72,19 @@ import json
 import os
 import random
 import re
+import shlex
 import shutil
-import signal
 import stat
 import subprocess
 import tempfile
 import time
 from collections.abc import Callable, Mapping
 
-from moxi import paths
+from moxi import harnesses as harness_table, paths, proc
+
+from . import shell
+
+CLAUDE_HOME_ENV = harness_table.built_in()["claude"].own_dir_env
 
 #: The pieces, in the order the summary would name them.
 PIECES = ("dir", "branch", "model", "effort", "context", "limits", "session", "transcript",
@@ -147,7 +161,7 @@ class Found:
         self.row = row
 
     def __repr__(self) -> str:
-        return f"Found({self.piece!r}, at={self.at}, row={self.row})"
+        return f"Found({self.piece!r}, at={self.at}, row={self.row})"  # noqa: MX7 -- a repr
 
 
 class Detection:
@@ -194,7 +208,7 @@ def clock_numbers(start: float, resets: float) -> tuple[set[int], set[int], set[
     hm: set[str] = set()
     seconds = [*range(int(start), int(start + SPAN) + 1), int(resets)]
     for second in seconds:
-        for when in (time.localtime(second), time.gmtime(second)):
+        for when in (time.localtime(second), time.gmtime(second)):  # noqa: MX7 -- lists the clock numbers the user's own line could print
             twelve = when.tm_hour % 12 or 12
             two |= {when.tm_year % 100, when.tm_mon, when.tm_mday, when.tm_hour, twelve,
                     when.tm_min, when.tm_sec}
@@ -374,7 +388,8 @@ def _also(text: str, cut: list[tuple[int, int]], root: str) -> str | None:
             keep[i] = False
     left = "".join(ch for ch, kept in zip(text, keep) if kept)
     name = re.escape(os.path.basename(root))
-    left = re.sub(rf"(?:[^\s/]*/)*{name}(?:/|(?![\w]))", "", left)
+    seps = re.escape(os.sep + (os.altsep or ""))
+    left = re.sub(rf"(?:[^\s{seps}]*[{seps}])*{name}(?:[{seps}]|(?![\w]))", "", left)
     rows = [" ".join(line.split()) for line in left.split("\n")]
     rows = [row for row in rows if row]
     return " | ".join(rows) if rows else None
@@ -386,56 +401,75 @@ def sandbox(base: Mapping[str, str], home: str) -> dict[str, str]:
     """The run's environment: `base` with `HOME` set to `home`, and every `XDG_*_HOME`,
     every `MOXI_*` variable and `CLAUDE_CONFIG_DIR` unset."""
     out = {key: value for key, value in base.items()
-           if not (key.startswith("MOXI_") or key == "CLAUDE_CONFIG_DIR"
+           if not (key.startswith("MOXI_") or key == CLAUDE_HOME_ENV
                    or (key.startswith("XDG_") and key.endswith("_HOME")))}
     out["HOME"] = home
     return out
 
 
-def homed(command: str, home: str) -> str:
-    """`command` with a leading `~` of a word and `$HOME`/`${HOME}` replaced by `home`."""
-    command = re.sub(r"\$\{HOME\}|\$HOME(?!\w)", lambda _: home, command)
-    return re.sub(r"(?<![^\s=:'\"])~(?=/|\s|$|['\"])", lambda _: home, command)
+#: Where a command names the home: `$HOME`, `${HOME}`, and a `~` that starts a word.
+_HOME_AT = re.compile(r"\$\{HOME\}|\$HOME(?!\w)|(?<![^\s=:'\"])~(?=/|\s|$|['\"])")
 
 
-def _end(proc: subprocess.Popen) -> None:
-    """Kill what is left of `proc`'s process group."""
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        pass
+def homed(command: str, home: str, kind: str = "sh") -> str:
+    """`command` with a leading `~` of a word and `$HOME`/`${HOME}` replaced by `home`,
+    quoted by the rules of the shell `kind` (one of `shell.KINDS`) where each sits, so a
+    home with a space stays one word. sh and bash: bare, `shlex.quote`; inside double
+    quotes, `\\`, `"`, `$` and `` ` `` escaped; inside single quotes, each `'` closed,
+    escaped and reopened. PowerShell: bare or inside double quotes a `~` becomes `$HOME`,
+    PowerShell's own home, and `$HOME` stays; inside single quotes the home, `'` doubled.
+    An escaped character is left as it is."""
+    escape = "`" if kind == "powershell" else "\\"
+    out: list[str] = []
+    quote: str | None = None
+    at = 0
+    while at < len(command):
+        named = _HOME_AT.match(command, at)
+        if named is not None:
+            out.append(_quoted(home, named.group(), quote, kind))
+            at = named.end()
+            continue
+        char = command[at]
+        if char == escape and quote != "'":
+            out.append(command[at:at + 2])
+            at += 2
+            continue
+        if quote is None and char in "'\"":
+            quote = char
+        elif char == quote:
+            quote = None
+        out.append(char)
+        at += 1
+    return "".join(out)
+
+
+def _quoted(home: str, named: str, quote: str | None, kind: str) -> str:
+    """`home` in place of `named` (`~`, `$HOME` or `${HOME}`), inside `quote` (None, `'`
+    or `"`), by the rules of the shell `kind`."""
+    if kind == "powershell":
+        if quote == "'":
+            return home.replace("'", "''")
+        return "$HOME" if named == "~" else named
+    if quote is None:
+        return shlex.quote(home)
+    if quote == '"':
+        return re.sub(r'([\\"$`])', r"\\\1", home)
+    return home.replace("'", "'\\''")
 
 
 def run(command: str, data: bytes, *, cwd: str, env: Mapping[str, str],
         limit: float = LIMIT) -> tuple[int | None, bytes]:
-    """Run `command` through `sh -c` as Claude Code does, with `data` on stdin, in a
-    process group of its own. `(exit code, stdout)`; the code is None when it ran out of
-    time, and the group was killed."""
-    proc = subprocess.Popen(["sh", "-c", command], cwd=cwd, env=dict(env),
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, start_new_session=True)
+    """Run `command` as Claude Code does (`shell.find`), with `data` on stdin, through the
+    core's `run`: in a process group of its own on POSIX, a job on Windows, both ended when
+    the time is up and once the command exits. `(exit code, stdout)`; the code is None
+    when it ran out of time."""
+    argv = shell.find(env).argv(command)
     try:
-        out, _ = proc.communicate(data, timeout=limit)
+        done = proc.run(argv, timeout_s=limit, stdin_data=data, env=env, cwd=cwd,
+                        first_signal="SIGKILL", grace_s=1.0, end_tree=True)
     except subprocess.TimeoutExpired:
-        _end(proc)
-        try:
-            proc.communicate(timeout=1.0)
-        except subprocess.TimeoutExpired:
-            # A process that left the group still holds the pipe; stop reading it.
-            for stream in (proc.stdin, proc.stdout):
-                if stream is not None:
-                    try:
-                        stream.close()
-                    except OSError:
-                        pass
-            proc.wait()
         return None, b""
-    except BaseException:
-        _end(proc)
-        proc.wait()
-        raise
-    _end(proc)
-    return proc.returncode, out or b""
+    return done.returncode, done.stdout or b""
 
 
 def _git(repo_dir: str, branch: str, env: Mapping[str, str]) -> bool:
@@ -506,7 +540,10 @@ def detect(command: str, *, tmp: str | None = None, now: Callable[[], float] = t
             real_home = str(paths.home(base))
         except LookupError:
             real_home = None
-        line = command if real_home is None else homed(command, real_home)
+        kind = shell.find(run_env).kind
+        if real_home is not None and kind == "bash":
+            real_home = real_home.replace("\\", "/")  # Git Bash drops a bare backslash
+        line = command if real_home is None else homed(command, real_home, kind)
         data = json.dumps(drawn.payload()).encode("utf-8")
         try:
             code, out = run(line, data, cwd=drawn.work_dir, env=run_env, limit=limit)

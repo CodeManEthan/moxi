@@ -10,7 +10,7 @@ import json
 import pytest
 
 from moxi_rounds import (api, closing, decisions, export, log, opening, rendering,
-                         ruling, showing, state, verdicts, waits)
+                         ruling, showing, state, step_workers, verdicts, waits)
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, Refused
 
@@ -180,7 +180,7 @@ def test_the_operators_ruling_of_a_decision_is_one_event_of_substance_on_no_stag
     assert main(["rule", ROUND, "B1.M1=accept", "--record", SAID]) == 0
 
     out = capsys.readouterr().out
-    assert f"in answer to B1.M1: {RETRIED}" in out
+    assert f"answers B1.M1: {RETRIED}\nchose accept\n" in out
     event = log.read(log.round_log(round_dir))[-1]
     assert {key: event[key] for key in ("type", "rules", "chose", "kind", "stages")} == {
         "type": "ruling.recorded", "rules": "B1.M1=accept", "chose": "accept",
@@ -272,7 +272,7 @@ def test_list_waiting_and_the_project_export_hold_each_unruled_major(built, caps
     project = export.questions_of("proj-a")
     docket = export.questions_of(ROUND)
 
-    assert f"decisions not yet ruled:\n  {ROUND} B1.M1: {RETRIED}\n" in out
+    assert f"decisions not put to you:\n  {ROUND} B1.M1: {RETRIED}\n" in out
     assert [row["id"] for row in rows] == ["B1.M1"]
     assert {key: rows[0][key] for key in ("holder", "blocks", "state", "stage",
                                           "weight", "forecloses")} == {
@@ -343,6 +343,20 @@ def test_a_majors_report_by_a_builder_or_of_a_stage_never_built_is_refused(built
     assert "have a checker who built none of B1 write it" in by_builder
     assert "B2 of proj-a/a-round was never commissioned" in never
     assert raw(round_dir) == before
+
+
+def test_a_later_build_worker_mark_controls_who_may_write_a_majors_report(built):
+    round_dir, _tree = built
+    step_workers.mark(ROUND, "build", stage="B1", worker="next-builder", by="planner")
+
+    by_builder = refused(verdicts.record, ROUND,
+                         majors(round_dir, by="next-builder"), by="next-builder")
+    recorded = verdicts.record(
+        ROUND, majors(round_dir, by="coder", name="former-builder-majors.md"),
+        by="coder")
+
+    assert "the report is by next-builder, who built B1" in by_builder
+    assert recorded.event["by"] == "coder"
 
 
 def test_a_new_decision_takes_an_id_no_earlier_report_of_its_stage_used(built):

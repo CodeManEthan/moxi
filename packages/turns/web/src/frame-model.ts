@@ -3,10 +3,11 @@
 // a failed read or a failed scan puts first, the groups, and the foot: the reach line and
 // the dim lines under it. Every string goes into the page as text, never as markup.
 
+import type { Times } from "/m/ui/client.js";
+
 import type { Failure, Reach, Session, SessionList } from "./feed.ts";
 import type { GroupView } from "./rows-model.ts";
-import { groupsOf, isWaiting, LOCAL, timeWord } from "./rows-model.ts";
-import type { Clock } from "./rows-model.ts";
+import { groupsOf, isWaiting } from "./rows-model.ts";
 
 // --- addresses ------------------------------------------------------------------------------
 
@@ -164,9 +165,9 @@ export function failureWords(failure: Failure): string {
   return `turns' page server answered ${failure.status}.`;
 }
 
-/** The panel for the feed's data, the address, and whether launcher is installed. */
-export function frameOf(data: FeedState, address: Address, launcher: boolean, today: string,
-                        clock: Clock = LOCAL): Frame {
+/** The panel for the feed's data, the address, and whether launcher is installed, its
+ * times worded against `now`. */
+export function frameOf(data: FeedState, address: Address, launcher: boolean, now: number, times: Times): Frame {
   const value = data.value;
   const sessions: Session[] = value?.sessions ?? [];
   const frame: Frame = { state: "loading", alert: null, groups: [], empty: null, reach: null, notes: [], open: null };
@@ -183,7 +184,7 @@ export function frameOf(data: FeedState, address: Address, launcher: boolean, to
   const open = drawn.some((session) => session.key === address.key) ? address.key : null;
   if (data.failure !== null) {
     const lastRead = data.readAt === null || value === null
-      ? null : `Last read ${timeWord(data.readAt, today, clock)}. It may have changed since.`;
+      ? null : `Last read ${times.near(data.readAt, { now, words: true })}. It may have changed since.`;
     return { ...frame, state: "failed", groups, open: null,
              alert: { lead: ROUTE_FAILED, rest: failureWords(data.failure), lastRead } };
   }

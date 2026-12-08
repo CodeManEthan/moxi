@@ -44,7 +44,7 @@ import os
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
-from moxi import harnessfile
+from moxi import harnesses as harness_table, harnessfile
 from moxi.paths import claude_home
 
 HARNESSES = ("claude", "codex", "opencode")
@@ -55,20 +55,28 @@ GLOBAL_NAMES = {"claude": "CLAUDE.md", "codex": "AGENTS.md", "opencode": "AGENTS
 def claude_json(env: Mapping[str, str] | None = None) -> Path:
     """Claude's MCP file: in Claude's folder when `CLAUDE_CONFIG_DIR` is set, else in the
     home folder. Its `~` reads as `settings.json`'s does."""
-    if _env(env).get("CLAUDE_CONFIG_DIR"):
-        return claude_home(env) / ".claude.json"
+    facts = harness_table.built_in()["claude"]
+    if _env(env).get(facts.own_dir_env):
+        own_dir = harness_table.own_dir("claude", env)
+        assert own_dir is not None
+        return own_dir / ".claude.json"
     return _home(env) / ".claude.json"
 
 
 def codex_home(env: Mapping[str, str] | None = None) -> Path:
-    given = _env(env).get("CODEX_HOME")
-    return Path(given) if given else _home(env) / ".codex"
+    found = harness_table.own_dir("codex", env)
+    assert found is not None
+    return found
 
 
 def opencode_home(env: Mapping[str, str] | None = None) -> Path:
     """Where OpenCode reads its `AGENTS.md` and `opencode.json`."""
-    given = _env(env).get("OPENCODE_CONFIG_DIR")
-    return Path(given) if given else opencode_xdg_home(env)
+    facts = harness_table.built_in()["opencode"]
+    if _env(env).get(facts.own_dir_env):
+        found = harness_table.own_dir("opencode", env)
+        assert found is not None
+        return found
+    return opencode_xdg_home(env)
 
 
 def opencode_xdg_home(env: Mapping[str, str] | None = None) -> Path:

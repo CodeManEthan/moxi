@@ -11,7 +11,7 @@ import json
 import re
 
 import pytest
-from conftest import LIVE_S, projects_root, wait_until, warm_session
+from conftest import LIVE_S, projects_root, same_history_lines, wait_until, warm_session
 
 from moxi_comms import claimfile, config, sending
 from moxi_comms.client import DaemonClient
@@ -86,8 +86,9 @@ def test_the_parameters_are_the_designed_ones():
     props = {name: set(schema["properties"]) for name, schema in got.items()}
     assert props == {
         "send": {"to", "text", "posture", "expires", "interrupt", "reply_to", "new",
-                 "new_name"},
-        "reply": {"message_id", "text", "posture", "expires", "interrupt"},
+                 "new_name", "ask", "asks", "see", "on"},
+        "reply": {"message_id", "text", "posture", "expires", "interrupt", "ask", "asks",
+                  "see", "on"},
         "agents": set(), "whoami": set(), "history": {"identity", "limit", "skip"},
         "remove": {"message_id"}}
     assert got["send"]["required"] == ["to", "text", "posture"]
@@ -105,6 +106,13 @@ def test_the_parameters_are_the_designed_ones():
                                                     "default": 0}
     for name in ("interrupt", "new", "new_name"):
         assert got["send"]["properties"][name] == {"type": "boolean", "default": False}
+    for tool in ("send", "reply"):
+        props = got[tool]["properties"]
+        for name in ("ask", "asks"):
+            assert props[name]["type"] == "array", (tool, name)
+            assert props[name]["items"] == {"type": "string"}, (tool, name)
+        assert props["on"]["type"] == "string", tool
+        assert all(n not in got[tool]["required"] for n in ("ask", "asks", "on")), tool
 
 
 def test_each_signature_takes_exactly_the_published_parameters():
@@ -133,9 +141,10 @@ def test_no_tool_names_a_sender():
             assert "identity" not in names
 
 
-def test_the_whole_list_is_at_most_6000_characters():
+def test_the_whole_list_is_at_most_7000_characters():
+    """About 1.75k tokens: Codex loads the list into every thread up front."""
     size = len(json.dumps(listed()))
-    assert size <= 6000, size
+    assert size <= 7000, size
 
 
 def test_descriptions_are_the_designed_texts_in_plain_words():
@@ -178,7 +187,7 @@ def test_a_send_answers_its_fields_and_the_verbs_lines(rig, planner, reviewer, t
     assert not got.is_error, text_of(got)
     s = got.structured_content
     assert s["outcome"] == "sent" and s["message_id"].isdigit()
-    assert s["recipients"] == [{"name": "reviewer", "delivery": "live"}]
+    assert s["recipients"] == [{"name": "reviewer", "delivery": "live", "reason": None}]
     assert s["interrupt"] is True
     posted = rig.record.get_message(s["message_id"])
     assert "[interrupt]" in posted.content.splitlines()[0]
@@ -186,6 +195,70 @@ def test_a_send_answers_its_fields_and_the_verbs_lines(rig, planner, reviewer, t
     assert text_of(got).startswith(f"sent {s['message_id']} to reviewer")
     wait_until(lambda: any(s["message_id"] in d for d in reviewer.digests)
                or reviewer.digests)
+
+
+def test_a_send_to_a_cache_comms_cant_read_answers_unchecked(rig, planner, reviewer,
+                                                             tools, monkeypatch):
+    from moxi_comms import cache
+    real = cache.clock_state
+
+    def reads(adapter, session_id, **kw):
+        if adapter == "claude-shim":
+            return cache.Clock(cache.NO_CACHE, reason="cache has no clock for this "
+                               "harness", code=cache.UNKNOWN_HARNESS)
+        return real(adapter, session_id, **kw)
+
+    monkeypatch.setattr(cache, "clock_state", reads)
+    got = send(tools, ["reviewer"], "hello")
+    assert not got.is_error, text_of(got)
+    (r,) = got.structured_content["recipients"]
+    assert (r["name"], r["delivery"]) == ("reviewer", "unchecked")
+    assert ("delivered now, unchecked: comms can't read reviewer's cache (cache has no "
+            "clock for this harness)") in text_of(got)
+
+
+def reads_cold(monkeypatch):
+    """The daemon's read of a claude-shim binding: cold, an hour past its lifetime."""
+    from moxi_comms import cache
+    real = cache.clock_state
+
+    def reads(adapter, session_id, **kw):
+        if adapter == "claude-shim":
+            return cache.Clock(cache.COLD, age_s=2 * 3600.0, ttl_s=3600.0)
+        return real(adapter, session_id, **kw)
+
+    monkeypatch.setattr(cache, "clock_state", reads)
+
+
+class Answers:
+    """A `moxi.comms.hold_lines` entry whose callable answers `line`."""
+
+    name = "sample"
+
+    def __init__(self, line):
+        self.line = line
+
+    def load(self):
+        return lambda by, recipient, session, *, env: self.line
+
+
+def test_a_cold_recipient_carries_its_hold_line_as_its_reason(rig, planner, reviewer,
+                                                              tools, monkeypatch):
+    """The tool result gives each recipient the reason the verb prints for it, with the
+    line a `moxi.comms.hold_lines` entry adds; a warm one's reason is null."""
+    reads_cold(monkeypatch)
+    line = "To reach it now, relaunch it fresh from its handoff: moxi launcher relaunch reviewer."
+    real = sending.modules.extensions
+    monkeypatch.setattr(sending.modules, "extensions",
+                        lambda group: [Answers(line)] if group == sending.HOLD_LINES
+                        else real(group))
+    got = send(tools, ["reviewer"], "hello")
+    assert not got.is_error, text_of(got)
+    (r,) = got.structured_content["recipients"]
+    assert r["delivery"] == "held-cold"
+    held, more = r["reason"].split("\n")
+    assert held.startswith("held: reviewer's cache went cold 1h ago") and more == line
+    assert f"{held}\n{line}" in text_of(got)
 
 
 def test_a_send_with_no_expires_takes_the_configs_and_never_has_none(rig, planner,
@@ -411,7 +484,7 @@ def test_history_lines_are_the_verbs(rig, planner, reviewer, tools):
     got = call(tools, "history", identity="reviewer", limit=20)
     code, out = rig.cli(["history", "reviewer", "--limit", "20"])
     assert code == 0
-    assert text_of(got).splitlines() == out.splitlines()
+    assert same_history_lines(text_of(got), out)
 
 
 def test_history_refuses_a_limit_outside_its_bounds(rig, planner, tools):

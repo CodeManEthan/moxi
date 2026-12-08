@@ -7,12 +7,13 @@ import json
 import os
 import re
 import subprocess
+import tomllib
 from importlib import metadata
 from pathlib import Path
 
 import pytest
 
-from moxi import modules
+from moxi import modules, paths as core_paths
 from moxi.config import Schema
 from moxi_cache import api, claude, clock, module, timer
 from moxi_sessions import api as sessions_api
@@ -28,7 +29,7 @@ def test_the_announcement_offers_interface_1():
     assert module.CLI == "moxi_cache.cli:main"
     assert module.SETTINGS == "settings.toml"
     assert module.GATED == {} and module.INTERNAL_ENV == {}
-    assert set(module.OPTIONAL) == {"ui"}
+    assert set(module.OPTIONAL) == {"ui", "turns"}
 
 
 def test_load_finds_the_module_and_its_api():
@@ -62,13 +63,14 @@ def test_the_read_signature_is_fixed():
     assert list(inspect.signature(api.open_store).parameters) == ["learn"]
 
 
-def test_projects_root_is_sessions_rule_re_exported(tmp_path):
+def test_projects_root_is_sessions_rule_re_exported(tmp_path, monkeypatch):
+    monkeypatch.setattr(core_paths, "_WINDOWS", False)
     env = {"HOME": "/home/someone"}
-    assert api.projects_root(env) == "/home/someone/.claude/projects"
+    assert Path(api.projects_root(env)) == Path("/home/someone/.claude/projects")
     env = {"HOME": "/home/someone", "CLAUDE_CONFIG_DIR": "~/elsewhere"}
-    assert api.projects_root(env) == "/home/someone/elsewhere/projects"
-    assert api.projects_root(env) == str(sessions_api.projects_root(env))
-    assert api.projects_root(None) == str(claude_config() / "projects")
+    assert Path(api.projects_root(env)) == Path("/home/someone/elsewhere/projects")
+    assert Path(api.projects_root(env)) == sessions_api.projects_root(env)
+    assert Path(api.projects_root(None)) == claude_config() / "projects"
 
 
 def test_an_unknown_harness_reads_no_cache():
@@ -128,17 +130,22 @@ def test_the_tiers_are_one_hour_and_five_minutes():
     assert claude.TIER_5M == ("cache_creation_5m_input_tokens", 300)
 
 
-def test_the_version_is_0_1_7():
-    assert metadata.version("moxi-cache") == "0.1.7"
+def test_the_installed_version_is_the_one_the_pyproject_declares():
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    declared = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"]
+    assert metadata.version("moxi-cache") == declared
     assert module.INTERFACES == frozenset({1})
 
 
 # --- asking -----------------------------------------------------------------------------------
 
 @pytest.fixture
-def subscribed(own_roots, tmp_path):
+def subscribed(own_roots, tmp_path, monkeypatch):
     """Four config subscriptions: one plain, one needing the request stamp, one needing a
-    value, and one `load` refuses, since its run[0] is not executable."""
+    value, and one `load` refuses, since its run[0] is not executable. The requires_env
+    rule is read as where an environment can be read; where it can't, see the test of
+    the unconditional names."""
+    monkeypatch.setattr(timer, "env_checkable", lambda: True)
     exe = tmp_path / "bin" / "verb"
     exe.parent.mkdir()
     exe.write_text("#!/bin/sh\nexit 0\n")
@@ -147,24 +154,24 @@ def subscribed(own_roots, tmp_path):
 [[timer.subscriber]]
 name = "plain"
 at = 0
-run = ["{exe}"]
+run = ['{exe}']
 
 [[timer.subscriber]]
 name = "stamped"
 at = -900
 requires_env = {{ MOXI_LAUNCHER_REQUEST = "*" }}
-run = ["{exe}", "{{session}}"]
+run = ['{exe}', "{{session}}"]
 
 [[timer.subscriber]]
 name = "valued"
 at = 0
 requires_env = {{ V = "on" }}
-run = ["{exe}"]
+run = ['{exe}']
 
 [[timer.subscriber]]
 name = "refused"
 at = 0
-run = ["{tmp_path / 'missing'}"]
+run = ['{tmp_path / "missing"}']
 """)
     return exe
 
@@ -183,9 +190,10 @@ def test_asking_reads_the_config_as_it_is_now(subscribed, own_roots):
     assert api.asking({"MOXI_LAUNCHER_REQUEST": "x"}) == ()
 
 
-def test_asking_is_none_where_an_env_cannot_be_read(subscribed, monkeypatch):
+def test_asking_gives_the_unconditional_names_where_an_env_cannot_be_read(subscribed,
+                                                                           monkeypatch):
     monkeypatch.setattr(timer, "env_checkable", lambda: False)
-    assert api.asking({"MOXI_LAUNCHER_REQUEST": "doctor"}) is None
+    assert api.asking({"MOXI_LAUNCHER_REQUEST": "doctor", "V": "on"}) == ("plain",)
 
 
 def test_asking_starts_no_process_and_writes_no_file(subscribed, monkeypatch, tmp_path):

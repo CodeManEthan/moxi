@@ -23,14 +23,15 @@ import sys
 import textwrap
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 
 import pytest
 
 from fake_harness import FakeHarness
 import moxi_turns as turns
-from moxi import ipc, modules
-from moxi_turns import client, page, pagehandlers, pagereader, protocol
+from moxi import files, ipc, modules
+from moxi_turns import client, hookresults, page, pagehandlers, pagereader, protocol
 from moxi_turns.results import Agent
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32",
@@ -186,7 +187,7 @@ def scope(path: str, query: bytes = b"") -> dict:
     }
 
 
-async def get(app, path: str = "/api/sessions") -> tuple[int, dict | None]:
+async def get(app, path: str = "/api/sessions", query: bytes = b"") -> tuple[int, dict | None]:
     sent = {"status": 0, "body": b""}
     asked = [False]
 
@@ -202,7 +203,7 @@ async def get(app, path: str = "/api/sessions") -> tuple[int, dict | None]:
         elif message["type"] == "http.response.body":
             sent["body"] += message.get("body", b"")
 
-    await app(scope(path), receive, send)
+    await app(scope(path, query), receive, send)
     return sent["status"], json.loads(sent["body"]) if sent["body"] else None
 
 
@@ -357,21 +358,80 @@ def test_the_gate_matrix_passes():
     assert loopback().gate_matrix(page.PAGE)
 
 
-def test_the_page_has_one_read_and_one_stream_and_no_act():
+def test_the_page_has_two_reads_and_one_stream_and_no_act():
     exported = loopback().export(page.PAGE)
     routes = {route["path"]: route for route in exported["routes"]}
-    assert list(routes) == ["/api/sessions", "/api/events"]
+    assert list(routes) == [
+        # keep-sorted start
+        "/api/events",
+        "/api/hooks",
+        "/api/sessions",
+        "/api/shells",
+        # keep-sorted end
+    ]
     assert all(r["kind"] == "read" and not r["gateway"] for r in routes.values())
     assert not routes["/api/sessions"]["stream"]
     assert routes["/api/events"]["stream"]
     assert list(routes["/api/events"]["topics"]) == ["sessions"]
-    assert list(routes["/api/sessions"]["returns"]) == ["now", "listed", "detail", "home",
-                                                        "reach", "sessions"]
+    assert list(routes["/api/sessions"]["returns"]) == ["now", "listed", "harness_names",
+                                                        "detail", "home", "reach", "sessions"]
+    assert list(routes["/api/shells"]["query"]) == ["harness", "session"]
+    assert list(routes["/api/shells"]["returns"]) == ["entries", "complete"]
+    assert list(routes["/api/hooks"]["returns"]) == ["records"]
+    hook_record = routes["/api/hooks"]["returns"]["records"]["items"]["items"]
+    assert list(hook_record) == ["at", "harness", "session_id", "agent_id", "event", "tool",
+                                 "tool_use_id", "outcome", "text", "text_bytes"]
+    assert {key: value["mark"] for key, value in hook_record.items()
+            if value.get("mark") is not None} == {"text": "redact"}
     assert routes["/api/events"]["topics"]["sessions"]["items"] == {
         key: value for key, value in routes["/api/sessions"]["returns"].items()
         if key != "now"}
     assert exported["budget"] == page.BUDGET
     assert page.PAGE.idle_s == 300 and page.PAGE.health is None
+
+
+def test_the_docstring_lists_the_table_paths_in_the_table_order():
+    listed = [line.split()[1] for line in page.__doc__.splitlines()
+              if line.lstrip().startswith("GET ")]
+    exported = loopback().export(page.PAGE)
+    assert listed == [route["path"] for route in exported["routes"]]
+
+
+def _hook_record(session_id: str, at: float, text: str, *, call_id: str) -> dict:
+    return {"at": at, "harness": "opencode", "session_id": session_id,
+            "agent_id": None, "event": "tool.execute.before", "tool": "bash",
+            "tool_use_id": call_id, "outcome": "refused", "text": text,
+            "text_bytes": len(text.encode())}
+
+
+def test_hooks_reads_both_generations_oldest_first_and_filters_session_and_since():
+    path = hookresults.record_path("opencode", "session/unsafe")
+    first = _hook_record("session/unsafe", 10.0, "first", call_id="c-1")
+    wrong = _hook_record("another", 11.0, "wrong", call_id="c-x")
+    second = _hook_record("session/unsafe", 12.0, "second", call_id="c-2")
+    def line_size(record):
+        return len((json.dumps(record, separators=(",", ":")) + "\n").encode())
+
+    generation_max = line_size(first) + line_size(wrong)
+    files.append_record(path, first, max_bytes=generation_max)
+    files.append_record(path, wrong, max_bytes=generation_max)
+    files.append_record(path, second, max_bytes=generation_max)
+
+    query = urllib.parse.urlencode({"harness": "opencode", "session_id": "session/unsafe",
+                                    "since": "9"}).encode()
+    status, data = run(get(served(), "/api/hooks", query))
+    assert status == 200
+    assert data == {"records": [first, second]}
+
+
+@pytest.mark.parametrize("query", [
+    {},
+    {"harness": "unknown", "session_id": "s-1"},
+    {"harness": "opencode", "session_id": ""},
+    {"harness": "opencode", "session_id": "missing"},
+])
+def test_hooks_unknown_or_malformed_queries_are_empty(query):
+    assert pagehandlers.hooks(type("Call", (), {"query": query})()) == {"records": []}
 
 
 def test_each_session_carries_the_declared_fields_and_cwd_is_a_path():
@@ -393,6 +453,62 @@ def test_each_session_carries_the_declared_fields_and_cwd_is_a_path():
     # No address, nonce or endpoint pid: the key names the endpoint, and nothing else
     # that leads to its socket is sent.
     assert not set(page.SESSION.items) & {"address", "dir", "nonce", "endpoint_pid", "earlier"}
+
+
+def test_shell_tail_is_the_only_marked_shell_field():
+    assert list(page.SHELL.items) == ["id", "tail", "tail_cut", "tail_at"]
+    marked = {key for key, out in page.SHELL.items.items() if out.mark is not None}
+    assert marked == {"tail"}
+    assert page.SHELL.items["tail"].mark == "redact"
+
+
+# --- the shells --------------------------------------------------------------------------
+
+def shell_harness(name: str, capabilities: tuple[str, ...]) -> FakeHarness:
+    named = type(f"{name.title()}Harness", (FakeHarness,), {"name": name})
+    return named(can=capabilities)
+
+
+def test_shells_reads_the_matching_codex_endpoint(make_endpoint):
+    fake = shell_harness("codex", ("shells",))
+    fake.shells = lambda: {"entries": [{
+            "id": "4321", "tail": "building\n", "tail_cut": True, "tail_at": 42.5,
+        }], "complete": False, "at": 43.0}
+    make_endpoint(fake, session_id="s-shell")
+
+    status, data = run(get(served(), "/api/shells",
+                           b"harness=codex&session=s-shell"))
+
+    assert status == 200
+    assert data == {"entries": [{"id": "4321", "tail": "building\n",
+                                  "tail_cut": True, "tail_at": 42.5}],
+                    "complete": False}
+
+
+@pytest.mark.parametrize("requested,endpoint,capabilities", [
+    ("claude", "codex", ("shells",)),
+    ("codex", "claude", ("shells",)),
+    ("codex", "codex", ("deliver",)),
+])
+def test_shells_is_empty_for_anything_but_a_matching_capable_codex_endpoint(
+        make_endpoint, requested, endpoint, capabilities):
+    fake = shell_harness(endpoint, capabilities)
+    fake.shells = lambda: pytest.fail("shells was called")
+    make_endpoint(fake, session_id="s-shell")
+
+    status, data = run(get(served(), "/api/shells",
+                           f"harness={requested}&session=s-shell".encode()))
+
+    assert status == 200
+    assert data == {"entries": [], "complete": True}
+
+
+def test_shells_is_empty_when_no_endpoint_serves_the_session():
+    status, data = run(get(served(), "/api/shells",
+                           b"harness=codex&session=not-running"))
+
+    assert status == 200
+    assert data == {"entries": [], "complete": True}
 
 
 # --- the read ----------------------------------------------------------------------------
@@ -442,7 +558,21 @@ def test_no_session_reads_as_listed_and_empty():
     status, data = run(get(served()))
     assert status == 200
     assert {k: v for k, v in data.items() if k not in ("now", "reach")} == {
-        "listed": True, "detail": None, "home": os.path.expanduser("~"), "sessions": []}
+        "listed": True, "detail": None, "home": os.path.expanduser("~"), "sessions": [],
+        "harness_names": {}}
+
+
+def test_returned_harnesses_carry_their_table_names():
+    from moxi import config
+
+    config.set_value("moxi", "harnesses", [
+        {"name": "claude"}, {"name": "codex"},
+        {"name": "copilot", "display_name": "Copilot CLI"},
+    ], by="test")
+    value = {"sessions": [{"harness": "grok"}, {"harness": "copilot"},
+                           {"harness": "unlisted"}]}
+    assert pagehandlers._named(value)["harness_names"] == {
+        "grok": "Grok Build", "copilot": "Copilot CLI", "unlisted": "unlisted"}
 
 
 def test_sessions_are_newest_first(make_endpoint):

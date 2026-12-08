@@ -14,15 +14,22 @@ log can't be read is listed as unreadable, in either listing,
 since nothing says which it belongs in.
 
 **What waits on the operator** (`waiting`): across every project, or in one, each open
-question with its options and whether it has a current prepared answer, each parked
-question with what it waits for, each open waiting item of an
-open round, each major decision of one not yet ruled (labelled the operator's to rule
-only where it is put to the operator, `decisions.not_put`) and each minor one that is
-the operator's, each project's rulings not yet shown to the operator, and each open
-build of its rounds that is idle, gone, empty or unclear, that shares commits with
-another, or that git could not read. The question rows are the ones a project's
-questions export holds, from the same function, so the two never differ. A waiting
-item is no question, and is in no export.
+question with its options, whether it has a current prepared answer, the rulings made
+since it was asked (`since`) and a reply of the operator's not yet paired with it; each
+open question marked answered, an agent's to word; each parked question with what it
+waits for; each open waiting item of an open round (one the lead marked misfiled listed
+apart); each major decision of one not yet ruled (the operator's to rule only where it
+is put to the operator, `decisions.not_put`) and each minor one that is the operator's;
+and each open build of its rounds that is idle, gone, empty or unclear, that shares
+commits with another, or that git could not read. The question rows are the ones a
+project's questions export holds, from the same function, so the two never differ. A
+waiting item is no question, and is in no export.
+
+Its lines list the operator's own items first, under "Waiting on you": open questions
+not marked answered, decisions put to the operator and jobs (waiting items `B<n>.W<k>`
+not marked misfiled). Everything else is agents' work, under "Owed by agents, not you".
+**The summary** (`summary`) counts only the operator's items, by kind and by project,
+in one line.
 
 **The numbers** (`numbers`): the numbers of every closed round, or of one project's,
 summed key by key, read from what each round's closing event holds as the index keeps
@@ -36,7 +43,9 @@ each round's `seen`), and it is not read again.
 
 **A later kind of record** joins a listing in one place. A count of the rounds listing
 is a row of `COUNTS`. A kind of row that waits on the operator is a row of `WAITING`:
-what one project gives, how the rows read as data, and how they read as lines.
+what one project gives, how the rows read as data, and how they read as lines; where
+its lines are listed is a part of `SECTIONS`, and a kind of the operator's own that is
+counted is a row of `COUNTED`.
 """
 
 from __future__ import annotations
@@ -48,10 +57,10 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
-from moxi import store
+from moxi import store, times
 
 from . import (builds, checking, decisions, export, folders, index, leads, log,
-               open_builds, questions, shown, steps, waits)
+               notices, open_builds, questions, steps, waits)
 from . import numbers as counted
 from . import settings as own
 from . import state as states
@@ -61,14 +70,12 @@ from .errors import BadArgument, Refused, RoundsError, Unmet, Unreadable
 @dataclass(frozen=True)
 class Project:
     """What one project gives a listing, read once: its rounds folder, its own log and
-    its rounds as the index answers for them, its question rows, and its rulings not
-    yet shown. The last two are None when the project's own log can't be read, and
-    `unreadable` then holds its error."""
+    its rounds as the index answers for them and its question rows. The rows are None
+    when the project's own log can't be read, and `unreadable` then holds its error."""
 
     home: folders.Home
     rounds: tuple[index.Summary, ...] = ()
     rows: export.Rows | None = None
-    back: shown.ReadBack | None = None
     unreadable: Unreadable | None = None
     settings: object = None
     builds: tuple = ()
@@ -86,21 +93,12 @@ def _parked(summary: index.Summary, project: Project) -> int:
                for entry in export.of_log(summary, settings=project.settings))
 
 
-def _not_shown(summary: index.Summary, project: Project) -> int | None:
-    if project.back is None:
-        # Whether a ruling is shown is in the project's own log too, which can't be
-        # read: the count is not known, and is not given as none.
-        return None
-    return sum(row.holder == summary.name for row in project.back.rows)
-
-
 #: What is counted for each round of the rounds listing: the key of the count as
 #: data, what it is called in a line, and the function that counts it from the round's
 #: summary and its project. A count that can't be known is None.
 COUNTS: tuple[tuple[str, str, Callable[[index.Summary, Project], int | None]], ...] = (
     ("open", "open questions", _open),
-    ("parked", "parked", _parked),
-    ("not_shown", "rulings not shown", _not_shown))
+    ("parked", "parked", _parked))
 
 
 def _step(summary: index.Summary, project: Project,
@@ -166,6 +164,8 @@ class Round:
     #: Its lead, as `leads.of` gives it: `{"name", "from"}`, or None with neither its
     #: own nor its project's.
     lead: Mapping | None = None
+    #: Each round obligation whose unchanged threshold was reached.
+    stalls: tuple[Mapping, ...] = ()
 
     def data(self) -> dict:
         if self.unreadable is not None:
@@ -177,6 +177,7 @@ class Round:
                 "step": None if self.step is None else dict(self.step),
                 "counts": dict(self.counts),
                 "standing": self.standing,
+                "stalls": [dict(one) for one in self.stalls],
                 "ended": None if self.ended is None else dict(self.ended)}
 
 
@@ -244,6 +245,7 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
                     summary.name, summary.project, str(summary.log_dir),
                     status=summary.status, flow=summary.flow, ended=summary.ended,
                     lead=leads.chosen(summary.lead, one.home.lead),
+                    stalls=tuple(notices.stalled_rows(summary.name)),
                     step=_step(summary, one, opened, seen=seen.get(summary.name),
                                on_closed=on_closed),
                     standing=next((item.body.get("standing")
@@ -270,13 +272,14 @@ def rounds_as_text(listing: Rounds) -> str:
         how = one.status
         if one.ended is not None and one.status == states.CLOSED:
             # Closing is nobody's act and carries no pointer.
-            how = f"{one.status} at {one.ended.get('at')}"
+            how = f"{one.status} at {times.moment(one.ended.get('at'))}"
         elif one.ended is not None:
-            how = (f"{one.status} by {one.ended.get('by')} at {one.ended.get('at')}, "
+            how = (f"{one.status} by {one.ended.get('by')} at {times.moment(one.ended.get('at'))}, "
                    f"record {one.ended.get('record')}")
         design = "" if one.standing is None else f"   design: {one.standing}"
         step = "" if one.ended is not None else f"   step {steps.said(one.step)}"
-        lines.append(f"{one.name}   {how}   flow {one.flow}{step}{design}   {counts}")
+        stalled = "" if not one.stalls else f"   stalled: {len(one.stalls)}"
+        lines.append(f"{one.name}   {how}   flow {one.flow}{step}{design}{stalled}   {counts}")
     if not listing.rounds:
         kind = "has ended" if listing.ended else "is open"
         where = "" if listing.project is None else f" of {listing.project}"
@@ -290,12 +293,10 @@ def rounds_as_text(listing: Rounds) -> str:
 @dataclass(frozen=True)
 class Kind:
     """One kind of row that waits on the operator: the `key` its rows have as data,
-    the `title` they are listed under, what one project gives (`rows`), the rows as
-    data (`data`), and the rows as lines, given the second the listing is computed in
-    (`lines`)."""
+    what one project gives (`rows`), the rows as data (`data`), and the rows as lines,
+    given the second the listing is computed in (`lines`)."""
 
     key: str
-    title: str
     rows: Callable[[Project], Sequence]
     data: Callable[[Sequence], list]
     lines: Callable[[Sequence, str], list[str]]
@@ -303,7 +304,13 @@ class Kind:
 
 def _questions_in(state: str) -> Callable[[Project], Sequence]:
     return lambda project: [entry for entry in project.rows.entries
-                            if entry.state == state and not entry.decision]
+                            if entry.state == state and not entry.decision
+                            and not entry.is_answered]
+
+
+def _answered(project: Project) -> Sequence:
+    return [entry for entry in project.rows.entries
+            if entry.state == questions.OPEN and entry.is_answered]
 
 
 def _decisions(project: Project) -> Sequence:
@@ -316,7 +323,7 @@ def _decision_lines(entries: Sequence, now: str) -> list[str]:
         weight = entry.weight + (", forecloses" if entry.forecloses else "")
         lines += [f"  {entry.holder} {entry.id}: {entry.text}",
                   f"    from: {entry.origin}   {weight}   by: {entry.by}   at: "
-                  f"{entry.at}   age: {age(entry.at, now)}",
+                  f"{times.moment(entry.at)}   age: {age(entry.at, now)}",
                   "    " + decisions.open_line(entry.holder, entry.id,
                                                  weight=entry.weight, why=entry.not_put,
                                                  ended=False)]
@@ -332,9 +339,9 @@ def _question_lines(entries: Sequence, now: str) -> list[str]:
     for entry in entries:
         said = [f"from: {entry.origin}", f"blocks: {questions.said(entry.blocks)}",
                 f"state: {entry.state}",
-                f"by: {questions.asker(entry.by, entry.builder)}", f"at: {entry.at}"]
+                f"by: {questions.asker(entry.by, entry.builder)}", f"at: {times.moment(entry.at)}"]
         if entry.state == questions.PARKED:
-            said.append(f"until: {entry.until or 'nothing named'}")
+            said.append(f"until: {entry.until or 'nothing named'}")  # noqa: MX7 -- a named condition, not a time
         else:
             keys = ", ".join(option.key for option in entry.options)
             said += [f"age: {age(entry.at, now)}", f"options: {keys or 'none'}",
@@ -344,7 +351,8 @@ def _question_lines(entries: Sequence, now: str) -> list[str]:
                    else f", where it held up {questions.said(entry.held)}")
             said.append(f"moved from: {entry.moved_from}{was}")
         lines += [f"  {entry.holder} {entry.id}: {entry.text}",
-                  f"    {'   '.join(said)}"]
+                  f"    {'   '.join(said)}",
+                  *(f"    {line}" for line in export.mark_lines(entry))]
     return lines
 
 
@@ -353,32 +361,6 @@ def _prepared(data) -> str:
     if not data:
         return "none"
     return "current" if data.get("current") else questions.OTHER_OPTIONS
-
-
-def _lists(project: Project) -> Sequence:
-    return [project.back] if project.back.rows else []
-
-
-def _lists_data(lists: Sequence) -> list:
-    return [{"project": back.project, **export.read_back_data(back)} for back in lists]
-
-
-def _list_lines(lists: Sequence, now: str) -> list[str]:
-    lines = []
-    for back in lists:
-        lines.append(f"  {back.project}, {back.heading}; once the operator has read them: moxi "
-                     f"rounds rule {back.project} {shown.READBACK}{back.through} "
-                     "--record PTR")
-        for row in back.rows:
-            line = (f"    {row.holder} {row.id}: "
-                    f"{row.rules if row.text is None else row.text} "
-                    f"(record: {row.record}")
-            if row.supersedes is not None:
-                line += f"; replaces {row.supersedes}"
-            if row.revokes is not None:
-                line += f"; takes back {row.revokes}"
-            lines.append(line + ")")
-    return lines
 
 
 @dataclass(frozen=True)
@@ -394,10 +376,18 @@ class WaitRow:
         return {"round": self.round, "id": self.id, **dict(self.body)}
 
 
-def _waits(project: Project) -> Sequence:
+def _wait_rows(project: Project) -> list[WaitRow]:
     return [WaitRow(summary.name, item.id, item.body) for summary in project.rounds
             if summary.unreadable is None and summary.status == states.OPEN
             for item in summary.of(index.WAIT)]
+
+
+def _waits(project: Project) -> Sequence:
+    return [row for row in _wait_rows(project) if not waits.is_misfiled(row.body)]
+
+
+def _misfiled(project: Project) -> Sequence:
+    return [row for row in _wait_rows(project) if waits.is_misfiled(row.body)]
 
 
 def _wait_lines(rows: Sequence, now: str) -> list[str]:
@@ -405,8 +395,11 @@ def _wait_lines(rows: Sequence, now: str) -> list[str]:
     for row in rows:
         body = row.body
         lines += [f"  {row.round} {row.id}: {body.get('text')}",
-                  f"    {waits.origin_line(body)}   age: {age(body.get('at'), now)}",
-                  f"    once done: {waits.mark_line(row.round, row.id)}"]
+                  f"    {waits.origin_line(body, format_times=True)}   "
+                  f"age: {age(body.get('at'), now)}"]
+        if waits.is_misfiled(body):
+            lines.append(f"    {waits.AGENTS_WORK}   record: {body['misfiled']}")
+        lines.append(f"    once done: {waits.mark_line(row.round, row.id)}")
     return lines
 
 
@@ -447,19 +440,52 @@ def _to_look_at(one) -> bool:
             or one.status.state in LOOK_AT)
 
 
-#: The kinds of row that wait on the operator, in the order they are listed. The two
-#: kinds of question are the rows a project's questions export holds.
+#: The kinds of row that wait on the operator, as data. The three kinds of question
+#: are the rows a project's questions export holds: `open` the ones put to the
+#: operator, `answered` the ones marked answered, an agent's to word.
 WAITING: tuple[Kind, ...] = (
-    Kind("open", "open questions", _questions_in(questions.OPEN), _entries_data,
-         _question_lines),
-    Kind("parked", "parked questions, not put to the operator", _questions_in(questions.PARKED),
-         _entries_data, _question_lines),
-    Kind("waits", "open waiting items", _waits, _builds_data, _wait_lines),
-    Kind("decisions", "decisions not yet ruled", _decisions, _entries_data,
-         _decision_lines),
-    Kind("not_shown", "rulings not yet shown to the operator", _lists, _lists_data, _list_lines),
-    Kind("builds", "builds idle, gone, empty, unclear, sharing or not read",
-         _builds_to_look_at, _builds_data, _build_lines))
+    Kind("open", _questions_in(questions.OPEN), _entries_data, _question_lines),
+    Kind("answered", _answered, _entries_data, _question_lines),
+    Kind("parked", _questions_in(questions.PARKED), _entries_data, _question_lines),
+    Kind("waits", _waits, _builds_data, _wait_lines),
+    Kind("misfiled", _misfiled, _builds_data, _wait_lines),
+    Kind("decisions", _decisions, _entries_data, _decision_lines),
+    Kind("builds", _builds_to_look_at, _builds_data, _build_lines))
+
+
+def _job(row) -> bool:
+    return waits.is_job(row.id)
+
+
+def _fix(row) -> bool:
+    return not waits.is_job(row.id)
+
+
+def _put(entry) -> bool:
+    return entry.not_put is None
+
+
+def _not_put(entry) -> bool:
+    return entry.not_put is not None
+
+
+#: How the lines list them: the operator's items first, under `YOURS`, then agents'
+#: work under `AGENTS`. Each part is `(key, title, keep)`: the kind's key, what its rows
+#: are listed under, and which of its rows go there (all when None).
+YOURS = "Waiting on you"
+AGENTS = "Owed by agents, not you"
+SECTIONS: tuple[tuple[str, tuple[tuple[str, str, Callable | None], ...]], ...] = (
+    (YOURS, (
+        ("open", "open questions", None),
+        ("decisions", "decisions to rule", _put),
+        ("waits", "jobs: waiting items only you can do", _job))),
+    (AGENTS, (
+        ("answered", "questions you answered, to word and record", None),
+        ("waits", "fixes a rejected decision owes", _fix),
+        ("misfiled", "waiting items marked misfiled: agents' work", None),
+        ("decisions", "decisions not put to you", _not_put),
+        ("parked", "parked questions, not put to you", None),
+        ("builds", "builds idle, gone, empty, unclear, sharing or not read", None))))
 
 
 @dataclass(frozen=True)
@@ -488,9 +514,8 @@ def waiting(project: str | None = None, *, settings=None,
             read_git: bool = True) -> Waiting:
     """What waits on the operator across every project, or in `project`. `settings` is
     what `settings.load()` gives, read now when left out, and `now` the second the
-    listing is computed in, which every project's list of rulings not yet shown is
-    computed in too. With `refresh` false the index is left as it is, and a log it is
-    behind on is read itself. `given` is the projects as `projects` read them, for a
+    listing is computed in. With `refresh` false the index is left as it is, and a log
+    it is behind on is read itself. `given` is the projects as `projects` read them, for a
     caller that read them already (`project`, `settings` and `refresh` are then not
     used). With `read_git` false git is not read, and no build is listed.
 
@@ -509,8 +534,7 @@ def waiting(project: str | None = None, *, settings=None,
             for one in readable]
     unreadable = [one.unreadable.reason for one in found if one.unreadable is not None]
     for one in readable:
-        unreadable += [error.reason
-                       for error in (*one.rows.unreadable, *one.back.unreadable)]
+        unreadable += [error.reason for error in one.rows.unreadable]
     return Waiting(
         computed=now, project=given.project,
         found=tuple((kind.key, tuple(row for one in readable for row in kind.rows(one)))
@@ -520,15 +544,101 @@ def waiting(project: str | None = None, *, settings=None,
 
 
 def waiting_as_text(listing: Waiting) -> str:
-    """What waits on the operator as lines, ending in a line break."""
+    """What waits on the operator as lines, ending in a line break: the operator's items
+    under `YOURS`, then agents' work under `AGENTS`, as `SECTIONS` lays them out."""
     kinds = {kind.key: kind for kind in WAITING}
+    found = dict(listing.found)
     where = "" if listing.project is None else f" in {listing.project}"
-    lines = [f"waiting on the operator{where}, computed {listing.computed}"]
-    for key, rows in listing.found:
-        lines += ["", f"{kinds[key].title}:"]
-        lines += kinds[key].lines(rows, listing.computed) if rows else ["  none"]
+    lines = [f"waiting on the operator{where}, computed {times.moment(listing.computed)}"]
+    for heading, parts in SECTIONS:
+        lines += ["", f"{heading}:"]
+        for key, title, keep in parts:
+            rows = [row for row in found[key] if keep is None or keep(row)]
+            lines += ["", f"{title}:"]
+            lines += kinds[key].lines(rows, listing.computed) if rows else ["  none"]
     trouble = _trouble(listing.unreadable, listing.unplaced)
     return "\n".join([*lines, *([""] if trouble else []), *trouble]) + "\n"
+
+
+# -- the summary of what waits on the operator ---------------------------------------------
+
+#: The operator's kinds of item a summary counts, in order: the key of its count, the
+#: kind of row it counts, which of those rows (all when None), and its word for one and
+#: for many.
+COUNTED: tuple[tuple[str, str, Callable | None, str, str], ...] = (
+    ("questions", "open", None, "question", "questions"),
+    ("decisions", "decisions", _put, "decision", "decisions"),
+    ("jobs", "waits", _job, "job", "jobs"))
+
+
+def _project_of(key: str, row) -> str:
+    holder = row.round if key == "waits" else row.holder
+    return holder.partition("/")[0]
+
+
+@dataclass(frozen=True)
+class Summary:
+    """What waits on the operator, counted: `counts` by kind of `COUNTED`, `projects`
+    the count of each project that has any, most first, and what `Waiting` says could
+    not be read."""
+
+    computed: str
+    project: str | None
+    counts: tuple[tuple[str, int], ...]
+    projects: tuple[tuple[str, int], ...]
+    unreadable: tuple[str, ...] = ()
+    unplaced: tuple[str, ...] = ()
+
+    @property
+    def total(self) -> int:
+        return sum(count for _key, count in self.counts)
+
+    def data(self) -> dict:
+        return {"computed": self.computed, "project": self.project,
+                "counts": dict(self.counts), "total": self.total,
+                "projects": dict(self.projects), "unreadable": list(self.unreadable),
+                "no_folder": list(self.unplaced)}
+
+
+def summary(listing: Waiting) -> Summary:
+    """What waits on the operator in `listing`, counted: only the operator's own items,
+    questions not marked answered, decisions put to the operator and jobs. Agents' work
+    is not counted."""
+    found = dict(listing.found)
+    counts, by_project = [], {}
+    for key, kind, keep, _one, _many in COUNTED:
+        rows = [row for row in found[kind] if keep is None or keep(row)]
+        counts.append((key, len(rows)))
+        for row in rows:
+            name = _project_of(kind, row)
+            by_project[name] = by_project.get(name, 0) + 1
+    projects = sorted(by_project.items(), key=lambda one: (-one[1], one[0]))
+    return Summary(listing.computed, listing.project, tuple(counts), tuple(projects),
+                   listing.unreadable, listing.unplaced)
+
+
+def summary_as_text(counted: Summary) -> str:
+    """The summary as one line, ending in a line break, and a line more when logs or
+    rounds folders could not be read: `Waiting on you: 5 questions, 2 decisions, 1 job
+    (moxi 6, cloud-x 2).`, or `Nothing waits on you.`"""
+    if counted.total == 0:
+        lines = ["Nothing waits on you."]
+    else:
+        words = {key: (one, many) for key, _kind, _keep, one, many in COUNTED}
+        said = ", ".join(f"{count} {words[key][0] if count == 1 else words[key][1]}"
+                         for key, count in counted.counts if count)
+        where = ", ".join(f"{name} {count}" for name, count in counted.projects)
+        lines = [f"{YOURS}: {said} ({where})."]
+    if counted.unreadable:
+        many = len(counted.unreadable)
+        lines.append(f"{many} round log{'' if many == 1 else 's'} couldn't be read, so "
+                     "this may be short.")
+    if counted.unplaced:
+        many = len(counted.unplaced)
+        whose = ("1 project's rounds folder" if many == 1
+                 else f"{many} projects' rounds folders")
+        lines.append(f"{whose} couldn't be worked out, so this may be short.")
+    return "\n".join(lines) + "\n"
 
 
 def age(at: str | None, now: str) -> str:
@@ -625,7 +735,7 @@ def numbers_as_text(listing: Numbers) -> str:
 
 # -- both listings -----------------------------------------------------------------------
 
-def as_json(listing: Rounds | Waiting | Numbers) -> str:
+def as_json(listing: Rounds | Waiting | Summary | Numbers) -> str:
     """A listing as JSON text, ending in a line break."""
     return json.dumps(listing.data(), indent=2, ensure_ascii=False) + "\n"
 
@@ -697,7 +807,6 @@ def _project(home: folders.Home, settings, now: str) -> Project:
     found = tuple(index.rounds(home.project, home.rounds_dir))
     try:
         return Project(home, found, export.waiting(home, settings=settings),
-                       shown.unshown(home.project, settings=settings, now=now),
                        settings=settings)
     except Unreadable as exc:
         return Project(home, found, unreadable=exc, settings=settings)
@@ -720,5 +829,7 @@ def _error(error: RoundsError) -> dict:
 
 __all__ = ["Project", "Projects", "projects", "COUNTS", "Round", "Rounds", "rounds",
            "rounds_as_text", "Kind",
-           "WAITING", "Waiting", "waiting", "waiting_as_text", "Numbers", "numbers",
+           "WAITING", "YOURS", "AGENTS", "SECTIONS", "Waiting", "waiting",
+           "waiting_as_text", "COUNTED", "Summary", "summary", "summary_as_text",
+           "Numbers", "numbers",
            "numbers_as_text", "age", "as_json"]

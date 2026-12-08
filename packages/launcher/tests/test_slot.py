@@ -4,7 +4,6 @@ launch returns, the screens loop's outcomes, and the install questions."""
 
 from __future__ import annotations
 
-import io
 import json
 import os
 import subprocess
@@ -17,6 +16,7 @@ from moxi import config, modules
 from moxi import exit as exits
 from moxi.paths import Layout
 
+import launcher_starts as starts
 import launcher_fake_slots as fake
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
@@ -170,6 +170,36 @@ def test_a_launch_naming_no_slot_takes_the_lowest_free_one(work, harness, rig,
     assert [c["slot"] for c in rig.calls("show")] == [4]
 
 
+def test_a_launch_slots_made_a_new_slot_for_says_so_and_records_it(work, harness, rig):
+    rig.plan(placed=3, made_new=True)
+    got = api.launch(request(work))
+    assert (got.state, got.slot, got.slot_made) == ("started", "3", True)
+    assert got.line.startswith("launch r1 started in slot 3; made slot 3: no slot was free")
+    [made] = events(kind=targets.SLOT_MADE)
+    assert made.detail == {"slot": 3}
+    # The stored outcome of the same request made nothing.
+    again = api.launch(request(work))
+    assert again.duplicate and again.slot_made is False
+
+
+def test_a_launch_into_a_registered_slot_made_none(work, harness, rig):
+    rig.plan(placed=2)
+    got = api.launch(request(work))
+    assert (got.slot, got.slot_made) == ("2", False)
+    assert "made slot" not in got.line
+    assert events(kind=targets.SLOT_MADE) == []
+
+
+def test_slots_refusal_at_its_cap_ends_the_row_with_its_words(work, harness, rig):
+    words = ("no slot is free and there are 2 slots, the most max_slots allows; free a "
+             "slot, or raise it with: moxi config set slots max_slots 3")
+    rig.plan(start="refused", refused={"reason": "no-free-slot", "words": words})
+    got = api.launch(request(work))
+    assert (got.state, got.reason, got.exit_code) == ("failed", "no-free-slot",
+                                                      exits.REFUSED)
+    assert words in got.line and got.slot_made is False
+
+
 @pytest.mark.parametrize("given, asked", [("3", 3), ("review", "review")])
 def test_a_launch_naming_a_slot_goes_only_there(work, harness, rig, given, asked):
     rig.plan(slots={str(asked): {"state": "free", "launchable": True}})
@@ -188,7 +218,7 @@ def test_a_slot_named_for_another_target_is_refused_as_a_usage_error(work, harne
                                                                      target, extra,
                                                                      monkeypatch):
     execs = []
-    monkeypatch.setattr(targets, "_execve", lambda *a: execs.append(a))
+    starts.stand_in(monkeypatch, lambda *a: execs.append(a))
     monkeypatch.setattr(targets, "_spawn", lambda *a, **kw: execs.append(a) or 99)
     rig.plan(slots={"3": {"state": "free", "launchable": True}})
     asked = request(work, slot="3", target=target, **extra)
@@ -206,7 +236,7 @@ def test_run_with_a_slot_and_no_slot_target_exits_2(work, harness, rig, monkeypa
     from moxi_launcher import cli
 
     execs = []
-    monkeypatch.setattr(targets, "_execve", lambda *a: execs.append(a))
+    starts.stand_in(monkeypatch, lambda *a: execs.append(a))
     monkeypatch.chdir(work)
     assert cli.main(["run", "--slot", "3"]) == exits.USAGE
     assert "[bad-value]" in capsys.readouterr().err
@@ -316,6 +346,19 @@ def test_a_command_that_did_not_start_fails_the_row_with_slots_exec_line(work, h
     assert "execve" in failed.detail["why"]
 
 
+def test_a_launch_that_fails_in_a_slot_made_for_it_still_says_the_slot_was_made(work,
+                                                                                harness,
+                                                                                rig):
+    rig.plan(placed=5, made_new=True, exec="failed", exec_line="failed: execve: no such file",
+             dead_status=127)
+    got = api.launch(request(work))
+    assert (got.state, got.reason, got.slot_made) == ("failed", targets.SPAWN_FAILED, True)
+    assert got.line.endswith("; made slot 5: no slot was free")
+    assert got.line.count("made slot") == 1
+    [made] = events(kind=targets.SLOT_MADE)
+    assert made.detail == {"slot": 5}
+
+
 # -- refusals before the row ------------------------------------------------------------
 
 
@@ -332,14 +375,21 @@ def test_without_slots_a_slot_launch_is_refused_naming_the_other_targets(work, h
 
 
 @pytest.mark.on_windows
-def test_on_native_windows_a_slot_launch_is_refused(work, harness, rig, monkeypatch):
+def test_on_native_windows_a_slot_launch_delegates_to_slots_supported(work, harness, rig,
+                                                                      monkeypatch):
     monkeypatch.setattr(targets, "WINDOWS", True)
+    rig.plan(supported={"ok": False, "why": "wezterm is not set up; run moxi install slots"})
     with pytest.raises(targets.SlotsUnsupported) as raised:
         api.launch(request(work))
     assert api.exit_code(raised.value) == exits.REFUSED
-    assert "Windows" in raised.value.problem
+    assert "wezterm is not set up" in raised.value.problem
     assert "terminal" in raised.value.hint and "headless" in raised.value.hint
     assert nothing_written() and rig.calls("start") == []
+
+    # When slots.supported() is ok on native Windows, the slot launch proceeds.
+    rig.plan(supported={"ok": True, "why": ""}, placed=2, pane_pid=6161)
+    got = api.launch(request(work))
+    assert (got.state, got.exit_code, got.slot) == ("started", 0, "2")
 
 
 def test_where_slots_is_not_supported_a_slot_launch_is_refused(work, harness, rig):
@@ -1173,81 +1223,84 @@ def test_the_screens_are_read_from_slots_api_module_only():
 # -- the install questions ------------------------------------------------------------------
 
 
-def test_the_announcement_names_the_setup_and_the_seam():
-    assert module.SETUP == "moxi_launcher.startup:setup"
-    assert slots.SLOTS_ENV in module.INTERNAL_ENV
+KEYS = ("startup.trust_dialog", "startup.dev_channels_dialog", "startup.bypass_warning")
 
 
-def test_without_slots_setup_asks_nothing(no_slots):
-    asked, out = [], io.StringIO()
-    assert startup.setup(ask=lambda q: asked.append(q) or True, out=out) == 0
-    assert asked == [] and out.getvalue() == ""
-    assert not Layout("launcher").config_file().exists()
+def shown(capsys) -> dict:
+    """`moxi config launcher show --json`, by key."""
+    from moxi import cli
+
+    capsys.readouterr()
+    assert cli.main(["config", "launcher", "show", "--json"]) == 0
+    return {item["name"]: item for item in json.loads(capsys.readouterr().out)}
 
 
-def test_with_slots_setup_asks_the_three_questions_once(rig):
-    asked, out = [], io.StringIO()
-    answers = iter([True, False, False])
-    assert startup.setup(ask=lambda q: asked.append(q) or next(answers), out=out) == 0
-    assert len(asked) == 3
-    assert "folder-trust" in asked[0] and "development-channels" in asked[1]
-    assert "bypass-permissions" in asked[2]
-    from moxi_launcher import settings
+def test_the_startup_switches_are_the_core_install_questions_suggested_off():
+    """Declared as `QUESTIONS`, so `moxi install` asks them under the core's rules (once,
+    only with slots, and nothing asked or recorded with no one at the keyboard, an
+    agent's terminal included; the core's own tests hold the asking), and the launcher
+    has no setup of its own that could ask them another way."""
+    from moxi.units import switch_problem
 
-    now = settings.current()
-    assert now["startup.trust_dialog"] is True
-    assert now["startup.dev_channels_dialog"] is False
-    assert now["startup.bypass_warning"] is False
-    assert now.source("startup.dev_channels_dialog") == config.FILE
-    assert now.source("startup.bypass_warning") == config.FILE
-    assert "moxi config set launcher startup.dev_channels_dialog true" in out.getvalue()
-    assert "moxi config set launcher startup.bypass_warning true" in out.getvalue()
-    # An install again asks nothing: both were answered, and nothing is reset.
-    again = []
-    assert startup.setup(ask=lambda q: again.append(q) or False, out=io.StringIO()) == 0
-    assert again == [] and settings.current()["startup.trust_dialog"] is True
+    found = modules.load("launcher")
+    assert found.state == modules.PRESENT, found.reason
+    assert tuple(found.questions) == KEYS and dict(found.questions) == module.QUESTIONS
+    assert found.questions_yes == () and found.setup is None
+    schema = config.schema_for(found)
+    for key in KEYS:
+        assert switch_problem(schema, key) is None
+        assert schema.keys[key].default is False and schema.keys[key].needs == "slots"
 
 
-def test_with_nobody_at_the_keyboard_all_stay_off_and_the_lines_are_printed(
-        rig, monkeypatch):
-    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
-    out = io.StringIO()
-    assert startup.setup(out=out) == 0
-    text = out.getvalue()
-    assert "moxi config set launcher startup.trust_dialog true" in text
-    assert "moxi config set launcher startup.dev_channels_dialog true" in text
-    assert "moxi config set launcher startup.bypass_warning true" in text
-    assert not Layout("launcher").config_file().exists()
-
-
-def test_the_install_questions_say_what_each_answer_writes():
-    questions = dict(startup.QUESTIONS)
-    trust = questions["startup.trust_dialog"]
+def test_the_install_questions_are_noun_phrases_that_say_what_each_answer_writes():
+    for key, text in module.QUESTIONS.items():
+        assert text == text.strip() and "\n" not in text
+        assert text[0].islower() and not text.endswith((".", "?", "!"))
+        assert f"launcher: {text}? [y/N] ".count("?") == 1
+    trust = module.QUESTIONS["startup.trust_dialog"]
     assert "git root" in trust and "~/.claude.json" in trust
-    assert "answers the screen if it still shows" in trust
-    bypass = questions["startup.bypass_warning"]
+    assert "answer the screen if it still shows" in trust
+    assert "development-channels" in module.QUESTIONS["startup.dev_channels_dialog"]
+    bypass = module.QUESTIONS["startup.bypass_warning"]
     assert "Yes, I accept" in bypass and "~/.claude/settings.json" in bypass
     assert "skipDangerousModePermissionPrompt" in bypass
 
 
-#: How the core's installer runs a `SETUP` target: import it, call it, exit with its code.
-RUN_SETUP = """\
-import importlib, sys
-module, _, attr = sys.argv[1].partition(":")
-result = getattr(importlib.import_module(module), attr)()
-sys.exit(result if isinstance(result, int) and not isinstance(result, bool) else 0)
-"""
+def test_show_json_marks_each_unanswered_and_suggested_off(capsys):
+    items = shown(capsys)
+    for key in KEYS:
+        assert items[key]["install"] == {"question": module.QUESTIONS[key],
+                                         "answered": False, "suggested": False}
+    assert items["startup.wait_s"]["install"] is None
 
 
-def test_the_core_runs_setup_in_a_process_of_its_own(rig, tmp_path):
-    """As `moxi install launcher` runs a module's `SETUP`: its target, in a fresh
-    process, with nobody at the keyboard."""
-    done = subprocess.run(
-        [sys.executable, "-c", RUN_SETUP, module.SETUP], stdin=subprocess.DEVNULL,
-        capture_output=True, text=True, timeout=60,
-        env={**os.environ, "PYTHONPATH": str(TESTS)})
-    assert done.returncode == 0, done.stderr
-    assert "moxi config set launcher startup.trust_dialog true" in done.stdout
+def test_an_answer_an_earlier_install_wrote_carries_over(capsys):
+    """A machine whose earlier install wrote a startup key into the config file: the key
+    counts as answered, with its value, so install won't ask it and the page shows no
+    suggestion for it."""
+    config.set_value("launcher", "startup.trust_dialog", value=True, by="moxi install")
+    config.set_value("launcher", "startup.bypass_warning", value=False, by="moxi install")
+    items = shown(capsys)
+    assert items["startup.trust_dialog"]["install"]["answered"] is True
+    assert items["startup.trust_dialog"]["value"] is True
+    assert items["startup.bypass_warning"]["install"]["answered"] is True
+    assert items["startup.bypass_warning"]["value"] is False
+    assert items["startup.dev_channels_dialog"]["install"]["answered"] is False
+
+
+def test_config_answer_answers_a_startup_choice(capsys):
+    from moxi import cli
+
+    capsys.readouterr()
+    assert cli.main(["config", "answer", "launcher", "startup.bypass_warning", "on",
+                     "--by", "ui"]) == 0
+    assert config.history("launcher", "startup.bypass_warning")[-1]["by"] == "ui"
+    items = shown(capsys)
+    assert items["startup.bypass_warning"]["install"]["answered"] is True
+    assert items["startup.bypass_warning"]["value"] is True
+    assert items["startup.trust_dialog"]["install"]["answered"] is False
+    # startup.wait_s is no install question.
+    assert cli.main(["config", "answer", "launcher", "startup.wait_s", "on"]) == 3
 
 
 # -- the fake's listing ---------------------------------------------------------------------
@@ -1419,3 +1472,44 @@ def test_not_settled_is_slots_word(real_slots):
     assert startup.GO_ON | startup.PANE_ENDED | {startup.MISMATCH} == set(
         model.ANSWER_OUTCOMES)
     assert {targets.STARTED, targets.UNCONFIRMED} < set(model.EXEC_OUTCOMES)
+
+
+def test_respawn_records_new_pane_id_when_slots_returns_different_pane(work, harness, rig):
+    rig.plan(placed=3, pane_pid=5151)
+    first_launch = api.launch(request(work, rid="r-first"))
+    assert first_launch.state == "started" and first_launch.slot == "3"
+    first_row = row("r-first")
+    assert first_row is not None and first_row.pane_id == "%7"
+
+    rig.plan(
+        slots={"3": {"state": "ended", "launchable": True, "pane_id": "%7"}},
+        respawn_pane_id="42",
+        pane_pid=7272,
+    )
+    got = api.launch(api.ReplayRequest(
+        row=first_row, request_id="r-respawn",
+        session_id="6a7b8c9d-0e1f-4a2b-9c3d-4e5f6a7b8c9d", actor="ann",
+        relaunch_of="r-first", respawn=True,
+    ))
+    assert got.state == "started" and got.exit_code == 0 and got.slot == "3"
+    saved = row("r-respawn")
+    assert saved is not None and saved.pane_id == "42" and saved.pid == 7272
+    assert len(rig.calls("respawn")) == 1
+
+
+def test_slots_batch_argv_refusal_reports_batch_argv(work, harness, rig):
+    words = "tool.cmd can't take these words through a batch file safely"
+    rig.plan(start="refused", refused={"reason": "batch-argv", "words": words})
+    got = api.launch(request(work, rid="r-batch"))
+    assert (got.state, got.reason, got.exit_code) == ("failed", "batch-argv", exits.REFUSED)
+    assert words in got.line
+
+
+def test_batch_constants_match_slots(real_slots):
+    import importlib
+
+    from moxi_launcher import tick
+
+    worker = importlib.import_module("moxi_slots.worker")
+    assert targets.BATCH_ENDINGS == worker.BATCH_ENDINGS
+    assert tick.BATCH_ARGV_SPECIAL == worker.BATCH_ARGV_SPECIAL

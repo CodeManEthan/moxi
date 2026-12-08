@@ -6,6 +6,11 @@ for turns to say the session is ready and hands turns the text as a plain delive
 every other case the text went on the harness's command line as its opening prompt, and
 nothing is sent here.
 
+A headless launch under turns' Codex host with no window has no prompt on its argv and
+does not end when its turn does: its detached deliverer sends the first turn, then waits
+for that turn to end, writes its outcome as the launch's turn result, and ends the host
+(`finish_turn`), so the run ends with its turn as `codex exec`'s does.
+
 Who sends: a slot launch calls `send` itself, then returns. A launch in this terminal is
 about to become the harness, so before it does it starts the detached deliverer
 (`start_deliverer`), the process `moxi launcher deliver REQUEST_ID --pid PID` that runs
@@ -39,27 +44,31 @@ from __future__ import annotations
 
 import getpass
 import importlib
+import json
 import logging
 import os
 import sqlite3
 import sys
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
 from moxi import exit as exits
+from moxi import files
 from moxi import modules
 from moxi import paths
 from moxi import proc
 from moxi import store as core_store
 from moxi.paths import Layout
 
-from . import store
+from . import catalog, store
 
 log = logging.getLogger("moxi.launcher.first")
 
 MODULE = "launcher"
+WINDOWS = sys.platform == "win32"
 #: The turns interface the sender speaks: `wait_ready`, `Session.deliver(text, ref=)` and
 #: the `Delivery` it returns.
 TURNS_INTERFACE = 2
@@ -90,7 +99,12 @@ SESSIONS_READ = "`moxi sessions read {old}` shows how it ended."
 CACHE_EVENT = "cache"
 _HEADER_STARTS = ("Brief from launcher, launched by ", "Handoff from launcher, launched by ",
                   "Handoff from launcher, relaunched by ")
+HANDOFF_TO = ("When you stop before the work is done, write your hand-off to {path}. "
+              "Its first line is `state: left`, `state: blocked: <why>`, or `state: done`.")
 
+#: How long the deliverer waits before asking turns again for a headless first turn's
+#: end, after turns could not hold the wait open while the harness lives, in seconds.
+TURN_END_RETRY_S = 5.0
 #: The reason written with `first-sent` when turns could not say whether the text went in.
 UNCONFIRMED = "unconfirmed"
 #: The reason written with `failed` when the session was not ready in time.
@@ -135,7 +149,9 @@ def actor(env: Mapping[str, str] | None = None) -> str:
 
 def text(*, by: str, brief: str | None = None, handoff: str | os.PathLike | None = None,
          handoff_text: str | None = None, relaunched: bool = False,
-         note: str | None = None) -> str | None:
+         note: str | None = None,
+         handoff_to: str | os.PathLike | None = None,
+         context_handoff: str | None = None) -> str | None:
     """The first turn a launch sends, or None when it has neither brief nor handoff.
 
     It starts with one header line naming the launcher and `by`. With a handoff the
@@ -150,7 +166,14 @@ def text(*, by: str, brief: str | None = None, handoff: str | os.PathLike | None
     if handoff is None and brief is None:
         return None
     if handoff is None:
-        return BRIEF_HEADER.format(actor=by) + "\n\n" + brief
+        parts = [BRIEF_HEADER.format(actor=by)]
+        if handoff_to is not None:
+            instruction = HANDOFF_TO.format(path=os.fspath(handoff_to))
+            if context_handoff:
+                instruction += " " + context_handoff
+            parts.append(instruction)
+        parts.append(brief)
+        return "\n\n".join(parts)
     path = os.fspath(handoff)
     if handoff_text is None:
         handoff_text = read_handoff(path)
@@ -158,6 +181,11 @@ def text(*, by: str, brief: str | None = None, handoff: str | os.PathLike | None
     if note:
         header += "\n" + note
     parts = [header, handoff_text.strip("\n")]
+    if handoff_to is not None:
+        instruction = HANDOFF_TO.format(path=os.fspath(handoff_to))
+        if context_handoff:
+            instruction += " " + context_handoff
+        parts.append(instruction)
     if brief is not None:
         parts.append(brief)
     return "\n\n".join(parts)
@@ -210,6 +238,12 @@ def ref(request_id: str) -> str:
 
 
 # -- turns --------------------------------------------------------------------------------
+
+
+def turns_installed() -> bool:
+    """Whether turns is there to ask: installed, or stood in for through the seam
+    `turns_api` reads. True says nothing of whether its API loads."""
+    return bool(os.environ.get(TURNS_ENV)) or modules.available("turns")
 
 
 def turns_api(*, quiet: bool = False) -> Any | None:
@@ -308,8 +342,10 @@ def send(conn: sqlite3.Connection, request_id: str, *, pid: int | None = None,
     outcome to its row.
 
     The sender waits for turns to say the session is ready, up to `ready_wait_s`
-    (`ready.wait_s`): by the minted session id for Claude, by `pid` for Codex under turns'
-    host (`pid` defaults to the row's). For Codex it records the session id turns names.
+    (`ready.wait_s`): by the minted session id for Claude, by exact harness pid for Codex
+    under turns' host (`pid` defaults to the row's). A Windows terminal command has
+    launcher processes below that pid, so its wait accepts the nearest descendant host.
+    For Codex it records the session id turns names.
     It then claims the send (`sending`), hands turns the text with the launch's `ref`, and
     waits for the delivery to start, up to `first_wait_s` (`first.wait_s`). `turns`
     defaults to `turns_api()`.
@@ -328,6 +364,7 @@ def send(conn: sqlite3.Connection, request_id: str, *, pid: int | None = None,
         return Outcome(request_id, "not-claimed", detail=f"the launch is {row.state}")
     try:
         body = text(by=row.actor, brief=row.brief, handoff=row.handoff_path,
+                    handoff_to=row.values.get("handoff_to") or None,
                     relaunched=bool(row.relaunch_of), note=relaunch_note(conn, row))
     except HandoffUnreadable as exc:
         return _fail(conn, row, HANDOFF_UNREADABLE, exc.why, leaving=_CLAIMABLE)
@@ -373,12 +410,15 @@ def _waits(ready_wait_s: float | None, first_wait_s: float | None) -> tuple[floa
 
 def _wait_ready(turns: Any, row: store.LaunchRow, pid: int | None,
                 timeout: float) -> Any:
-    """The ready `Session`, or a string saying why there is none."""
+    """The ready `Session`, or a string saying why there is none: always a string for a
+    plain harness's launch (`catalog.plain`), which no turns host reads."""
+    if catalog.plain(row.harness):
+        return f"turns reads no {row.harness} session"
     if row.harness == "codex":
         pid = row.pid if pid is None else pid
         if not pid:
             return "no process to find the Codex host by"
-        where = {"pid": pid}
+        where = host_where(pid)
     else:
         if not row.session_id:
             return "no session id to find the session by"
@@ -389,6 +429,15 @@ def _wait_ready(turns: Any, row: store.LaunchRow, pid: int | None,
         return f"not ready within {timeout:g} s"
     except Exception as exc:  # noqa: BLE001  (turns could not find the session)
         return _why(exc)
+
+
+def host_where(pid: int) -> dict[str, int]:
+    """How turns finds the Codex host a launch started from `pid`, the process the
+    launch log holds: that exact process (`harness_pid`), except on Windows, where it is
+    the launcher's own process (a terminal launch) or the host's console-script `.exe` (a
+    headless one), neither the Python process the host names itself by, so the host is
+    found below it (`descendant_of_pid`)."""
+    return {"descendant_of_pid": pid} if WINDOWS else {"harness_pid": pid}
 
 
 def _settled(conn, row, session_id, delivery, the_ref, value) -> Outcome:
@@ -474,10 +523,80 @@ def start_deliverer(request_id: str, *, pid: int | None = None,
                       output=run_log(request_id, env), env=env)
 
 
+def ends_with_its_turn(row: store.LaunchRow) -> bool:
+    """Whether launch `row` is a headless session this sender ends once its first turn
+    ends: one whose harness had no prompt on its command line (a Codex launch under
+    turns' Codex host with no window), so nothing else ends it when that turn does."""
+    from . import brief
+
+    return (row.target == "headless" and (row.values or {}).get("mode") == "host"
+            and not on_argv(row.argv) and not brief.wrapped_headless(row.argv))
+
+
+def finish_turn(conn: sqlite3.Connection, row: store.LaunchRow, outcome: Outcome, *,
+                turns: Any | None = None) -> str:
+    """End headless launch `row`'s session once its first turn has ended: wait for the
+    turn that took the first turn's delivery to end, record its outcome as the launch's
+    turn result (the file `brief.read` reads), then end the harness's tree from the row's
+    pid and start time. A first turn that was not sent ends the session at once. Returns
+    words for the caller's line."""
+    from . import brief
+
+    said = "the session was ended: its first turn was not sent"
+    try:
+        if outcome.outcome in ("sent", "unconfirmed") and outcome.session_id:
+            turns = turns_api(quiet=True) if turns is None else turns
+            value = _turn_end(turns, row, outcome.session_id)
+            if getattr(value, "KIND", None) == "ended":
+                ended = str(getattr(value, "outcome", "") or "error")
+                record = {"outcome": ended, "turn": "brief",
+                          "brief_completed": ended == "answer"}
+                if getattr(value, "error", None):
+                    record["error"] = str(value.error)
+                files.atomic_write(brief.result_path(row.request_id),
+                                   json.dumps(record, sort_keys=True))
+                said = f"its first turn ended ({ended}), so the session was ended"
+            else:
+                said = (f"its first turn's end was not read "
+                        f"({getattr(value, 'reason', None) or value!r}), so the session "
+                        "was ended")
+    except Exception as exc:  # noqa: BLE001 -- whatever the wait did, the host is ended
+        said = f"its first turn's end was not read ({_why(exc)}), so the session was ended"
+    finally:
+        now = store.get(conn, row.request_id) or row
+        if now.pid and now.pid_started is not None:
+            proc.end_tree(proc.ProcId(int(now.pid), float(now.pid_started)), reap=False)
+    return said
+
+
+def _turn_end(turns: Any, row: store.LaunchRow, session_id: str) -> Any:
+    """turns' answer for the end of launch `row`'s first turn. turns raises `TimeoutError`
+    at once when it can't hold a wait open (a connect that fails while the host still
+    listens, a connection dropped twice); while the row's harness lives that is waited
+    out, `TURN_END_RETRY_S` apart, so a long turn is not cut short by it."""
+    while True:
+        try:
+            return turns.wait_ref(ref(row.request_id), session_id=session_id,
+                                  until="ended")
+        except TimeoutError:
+            if not _harness_lives(row):
+                raise
+            time.sleep(TURN_END_RETRY_S)
+
+
+def _harness_lives(row: store.LaunchRow) -> bool:
+    if not row.pid or row.pid_started is None:
+        return False
+    return proc.alive(proc.ProcId(int(row.pid), float(row.pid_started)))
+
+
 def deliver(request_id: str, *, pid: int | None = None, out: TextIO | None = None,
             turns: Any | None = None) -> int:
     """`moxi launcher deliver REQUEST_ID --pid PID`: send the launch's first turn, write
-    the outcome to its row, print one line and return the exit code.
+    the outcome to its row, print one line and return the exit code. For a headless
+    launch whose harness does not end with its first turn (`ends_with_its_turn`), it then
+    waits for that turn to end, records its result and ends the session
+    (`finish_turn`), whatever the send's outcome.
 
     A launch with a comms identity first waits for comms' wrapper to bind its name
     (`targets.settle_bind`), and one whose wrapper ended before that, or never bound the
@@ -511,6 +630,12 @@ def deliver(request_id: str, *, pid: int | None = None, out: TextIO | None = Non
             return ended.exit_code
         outcome = send(conn, request_id, pid=pid, turns=turns, ready_wait_s=ready_wait_s,
                        first_wait_s=first_wait_s)
+        row = store.get(conn, request_id)
+        if row is not None and ends_with_its_turn(row):
+            print(outcome.line(), file=out, flush=True)
+            said = finish_turn(conn, row, outcome, turns=turns)
+            print(f"launch {request_id}: {said}", file=out, flush=True)
+            return outcome.exit_code
     except store.Busy as exc:
         print(f"the launch log is busy: {exc}", file=out, flush=True)
         return exits.TEMPFAIL
@@ -522,6 +647,8 @@ def deliver(request_id: str, *, pid: int | None = None, out: TextIO | None = Non
 
 __all__ = ["BRIEF_HEADER", "CACHE_EVENT", "EVENT", "HANDOFF_HEADER", "HANDOFF_UNREADABLE",
            "NO_MESSAGE", "NO_READY", "NO_TURNS", "RELAUNCH_HEADER", "SESSIONS_READ",
-           "TURNS_INTERFACE", "TURNS_ENV", "UNCONFIRMED", "WENT_COLD", "HandoffUnreadable",
-           "Outcome", "actor", "deliver", "deliverer_argv", "on_argv", "read_handoff", "ref",
-           "relaunch_note", "run_log", "send", "start_deliverer", "text", "turns_api"]
+           "TURNS_INTERFACE", "TURNS_ENV", "TURN_END_RETRY_S", "UNCONFIRMED", "WENT_COLD",
+           "HandoffUnreadable", "Outcome", "actor", "deliver", "deliverer_argv",
+           "ends_with_its_turn", "finish_turn", "host_where", "on_argv", "read_handoff",
+           "ref", "relaunch_note", "run_log", "send", "start_deliverer", "text",
+           "turns_api", "turns_installed"]

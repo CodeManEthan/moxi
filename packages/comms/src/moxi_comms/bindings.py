@@ -27,6 +27,7 @@ from pathlib import Path
 
 from moxi.store import transaction
 
+from . import spans
 from .paths import comms_db
 from .store import open_read, open_write
 
@@ -39,7 +40,7 @@ TIMESTAMP_FMT = "%Y-%m-%dT%H:%M:%SZ"
 
 def stamp(t: float) -> str:
     """Epoch seconds -> the record's own timestamp spelling."""
-    return time.strftime(TIMESTAMP_FMT, time.gmtime(t))
+    return time.strftime(TIMESTAMP_FMT, time.gmtime(t))  # noqa: MX7 -- a stored UTC stamp
 
 
 def connect(path: str | Path | None = None, *, read_only: bool = False,
@@ -119,12 +120,15 @@ class BindingHistory:
 
         In the same transaction every tool token's row loses its binding: no binding of
         the last daemon is live. The rows themselves stay, so a session's token works
-        again once its adapter binds and registers it with this daemon.
+        again once its adapter binds and registers it with this daemon. Every session
+        span left open ends at the fence too, and the spans past their bounds are dropped
+        (`spans.py`).
         """
         with self._lock:
             if self._conn is None:
                 return 0
-            marker = stamp(self.clock() if at is None else at)
+            now = self.clock() if at is None else at
+            marker = stamp(now)
             try:
                 with transaction(self._conn) as conn:
                     cur = conn.execute(
@@ -132,6 +136,8 @@ class BindingHistory:
                         "WHERE released_at IS NULL AND kind = 'session'", (marker,))
                     conn.execute("UPDATE mcp_tokens SET binding_id = NULL "
                                  "WHERE binding_id IS NOT NULL")
+                    spans.end_open(conn, at=now)
+                    spans.prune(conn, now=now)
             except sqlite3.Error:
                 log.exception("boot fence failed; dangling custody intervals remain open")
                 return 0
@@ -157,26 +163,57 @@ class BindingHistory:
                 return None
             return cur.lastrowid
 
-    def release(self, row_id: int | None, at: float | None = None) -> None:
+    def release(self, row_id: int | None, at: float | None = None, *,
+                span_id: int | None = None) -> None:
         """Close an interval at the connection-close deregistration. In the same
         transaction the tool tokens registered to this binding lose it (`binding_id`
-        NULL); the rows stay until a cause revokes them."""
-        if row_id is None:
+        NULL); the rows stay until a cause revokes them. The binding's open session span,
+        `span_id`, ends in it too (`spans.end`), so the release costs one write."""
+        if row_id is None and span_id is None:
             return
         with self._lock:
             if self._conn is None:
                 return
+            now = self.clock() if at is None else at
             try:
                 with transaction(self._conn) as conn:
-                    conn.execute(
-                        "UPDATE bindings SET released_at = ? WHERE id = ? "
-                        "AND released_at IS NULL",
-                        (stamp(self.clock() if at is None else at), int(row_id)))
-                    conn.execute("UPDATE mcp_tokens SET binding_id = NULL "
-                                 "WHERE binding_id = ?", (int(row_id),))
+                    if row_id is not None:
+                        conn.execute(
+                            "UPDATE bindings SET released_at = ? WHERE id = ? "
+                            "AND released_at IS NULL", (stamp(now), int(row_id)))
+                        conn.execute("UPDATE mcp_tokens SET binding_id = NULL "
+                                     "WHERE binding_id = ?", (int(row_id),))
+                    if span_id is not None:
+                        spans.end(conn, span_id, at=now)
             except sqlite3.Error:
                 log.exception("binding history: failed to record the release of row %s",
                               row_id)
+
+    # -- session spans --------------------------------------------------------
+    def move_span(self, span_id: int | None, *, session_id: str | None, qualified: str,
+                  binding_id: int | None, at: float | None = None) -> int | None:
+        """A binding's session id changed: its open span `span_id`, if any, ends at `at`
+        and one of `session_id`, if any, opens under `qualified`'s binding there, in one
+        transaction (`spans.end`, `spans.start`). Returns the new span's id, or None if
+        there is none or it went unrecorded."""
+        if span_id is None and not session_id:
+            return None
+        with self._lock:
+            if self._conn is None:
+                return None
+            now = self.clock() if at is None else at
+            try:
+                with transaction(self._conn) as conn:
+                    if span_id is not None:
+                        spans.end(conn, span_id, at=now)
+                    if not session_id:
+                        return None
+                    return spans.start(conn, session_id=session_id, qualified=qualified,
+                                       binding_id=binding_id, at=now)
+            except sqlite3.Error:
+                log.exception("binding history: failed to record %s's session span of %s",
+                              qualified, session_id)
+                return None
 
     # -- the tool tokens' table, on the same connection ----------------------
     def write(self, step):

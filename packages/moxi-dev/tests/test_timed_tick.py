@@ -8,7 +8,6 @@ measures anything.
 from __future__ import annotations
 
 import ast
-import fcntl
 import hashlib
 import json
 import os
@@ -22,7 +21,11 @@ from pathlib import Path
 import pytest
 
 from moxi_dev import tick
+from moxi_dev.testing import need_symlinks
 from test_check import git
+
+#: The tick locks with flock, which Windows lacks, and only Linux's timer runs it.
+fcntl = pytest.importorskip("fcntl", reason="Windows has no flock; the tick runs on Linux")
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -46,9 +49,14 @@ def source(tmp_path):
     (root / "bin" / "run.sh").chmod(0o755)
     (root / "sub" / "deep").mkdir(parents=True)
     (root / "sub" / "deep" / "d.txt").write_text("deep\n")
+    need_symlinks()
     (root / "link").symlink_to("a.txt")
     commit_all(root, "start")
     return root
+
+
+#: The Python `schedule.json` records in these tests.
+PYTHON = "/nonexistent/python3.12"
 
 
 def schedule_json(run_dir, source, **kw):
@@ -56,7 +64,7 @@ def schedule_json(run_dir, source, **kw):
     data = {"format": tick.SCHEDULE_FORMAT, "machine": "host-a", "source": str(source),
             "has_git": True, "record_dir": None, "slack": 1.0, "idle_line": None,
             "takes": {}, "writes_stamp": False, "uv": "/nonexistent/uv", "git": "git",
-            "python": "/nonexistent/python3.12", "python_version": "3.12.0", **kw}
+            "python": PYTHON, "python_version": "3.12.0", **kw}
     (run_dir / tick.SCHEDULE_JSON).write_text(json.dumps(data))
     return run_dir
 
@@ -166,6 +174,33 @@ def test_with_the_stamp_lock_held_60_s_the_stamp_fails_with_its_line(
         assert tick.main(["--stamp-only"], run_dir=run_dir) == 2
     finally:
         os.close(fd)
+    assert 60 <= fake.now < 60 + 2 * tick.STAMP_POLL_S
+    assert ("moxi-dev timed tick: host-a: stamp failed: another stamp writer held its "
+            "lock for 60 s") in capsys.readouterr().out
+    assert not (source / tick.STAMP_NAME).exists()
+
+
+def test_on_windows_the_stamp_lock_is_byte_0_polled_then_written(
+        source, windows_lock, monkeypatch):
+    windows_lock.held = True
+    fake = FakeClock(lambda n: n == 5 and setattr(windows_lock, "held", False))
+    monkeypatch.setattr(tick, "_clock", fake.clock)
+    monkeypatch.setattr(tick, "_sleep", fake.sleep)
+    commit, wrote = tick.write_stamp("git", source)
+    assert wrote and fake.sleeps == 5 and stamp_of(source)["commit"] == commit
+    assert fake.now == pytest.approx(5 * tick.STAMP_POLL_S)
+    assert windows_lock.calls[-1] == (Msvcrt.LK_UNLCK, 1, 0)
+    assert {call[2] for call in windows_lock.calls} == {0}
+
+
+def test_on_windows_a_stamp_lock_held_60_s_fails_with_its_line(
+        source, windows_lock, tmp_path, monkeypatch, capsys):
+    windows_lock.held = True
+    fake = FakeClock()
+    monkeypatch.setattr(tick, "_clock", fake.clock)
+    monkeypatch.setattr(tick, "_sleep", fake.sleep)
+    run_dir = schedule_json(tmp_path / "run", source, writes_stamp=True)
+    assert tick.main(["--stamp-only"], run_dir=run_dir) == 2
     assert 60 <= fake.now < 60 + 2 * tick.STAMP_POLL_S
     assert ("moxi-dev timed tick: host-a: stamp failed: another stamp writer held its "
             "lock for 60 s") in capsys.readouterr().out
@@ -422,6 +457,115 @@ def test_the_mode_comes_from_the_manifest_not_the_sync(synced, tmp_path):
     assert (tree / "bin" / "run.sh").stat().st_mode & 0o777 == 0o755
 
 
+def test_on_windows_a_symbolic_link_entry_ends_the_copy_before_anything_is_written(
+        synced, tmp_path, monkeypatch):
+    tree = tmp_path / "tree"
+    (tree / "stray.txt").parent.mkdir(parents=True)
+    (tree / "stray.txt").write_text("x\n")
+    before = snapshot(tree)
+    monkeypatch.setattr(tick, "WINDOWS", True)
+    with pytest.raises(tick.CopyError) as caught:
+        tick.copy_tree(synced, tree)
+    assert str(caught.value) == ("link is a symbolic link, which the copy doesn't make on "
+                                 "Windows")
+    assert snapshot(tree) == before
+
+
+def test_on_windows_the_copy_compares_bytes_alone(source, tmp_path, monkeypatch):
+    (source / "link").unlink()
+    commit_all(source, "no link")
+    tick.write_stamp("git", source)
+    synced, tree = sync(source, tmp_path / "synced"), tmp_path / "tree"
+    tick.copy_tree(synced, tree)
+    (tree / "a.txt").chmod(0o755)               # Windows reads executable by extension
+    (tree / "bin" / "run.sh").chmod(0o644)
+    written = []
+    monkeypatch.setattr(tick, "_put", lambda target, make: written.append(target))
+    monkeypatch.setattr(tick, "WINDOWS", True)
+    tick.copy_tree(synced, tree)
+    assert written == [tree / tick.TREE_COMMIT]
+    monkeypatch.setattr(tick, "WINDOWS", False)
+    written.clear()
+    tick.copy_tree(synced, tree)
+    assert sorted(written) == sorted([tree / "a.txt", tree / "bin" / "run.sh",
+                                      tree / tick.TREE_COMMIT])
+
+
+class Refused:
+    """`os.replace` for `tick`, refused (`PermissionError`) its first `times` calls."""
+
+    def __init__(self, monkeypatch, times):
+        self.times, self.calls = times, 0
+        self.real = os.replace
+        monkeypatch.setattr(tick.os, "replace", self)
+
+    def __call__(self, src, dst):
+        self.calls += 1
+        if self.calls <= self.times:
+            raise PermissionError(13, "Access is denied", str(dst))
+        self.real(src, dst)
+
+
+@pytest.fixture
+def fake_clock(monkeypatch):
+    fake = FakeClock()
+    monkeypatch.setattr(tick, "_clock", fake.clock)
+    monkeypatch.setattr(tick, "_sleep", fake.sleep)
+    return fake
+
+
+def test_on_windows_a_replace_refused_twice_then_allowed_lands(
+        tmp_path, monkeypatch, fake_clock):
+    monkeypatch.setattr(tick, "WINDOWS", True)
+    part, target = tmp_path / "x.part", tmp_path / "x"
+    part.write_text("new\n")
+    refused = Refused(monkeypatch, 2)
+    tick._replace(part, target)
+    assert target.read_text() == "new\n" and refused.calls == 3
+    assert fake_clock.now == pytest.approx(2 * tick.REPLACE_POLL_S)
+
+
+def test_on_windows_a_replace_refused_past_1_s_fails_as_before(
+        tmp_path, monkeypatch, fake_clock):
+    monkeypatch.setattr(tick, "WINDOWS", True)
+    part = tmp_path / "x.part"
+    part.write_text("new\n")
+    Refused(monkeypatch, 10_000)
+    with pytest.raises(PermissionError):
+        tick._replace(part, tmp_path / "x")
+    assert tick.REPLACE_RETRY_S <= fake_clock.now < tick.REPLACE_RETRY_S + 2 * tick.REPLACE_POLL_S
+    assert part.exists()
+
+
+def test_off_windows_a_refused_replace_is_not_tried_again(tmp_path, monkeypatch, fake_clock):
+    part = tmp_path / "x.part"
+    part.write_text("new\n")
+    refused = Refused(monkeypatch, 1)
+    with pytest.raises(PermissionError):
+        tick._replace(part, tmp_path / "x")
+    assert refused.calls == 1 and fake_clock.sleeps == 0
+
+
+def test_the_copy_the_stamp_and_the_tick_file_each_replace_through_the_retry(
+        source, synced, tmp_path, monkeypatch):
+    replaced = []
+    real = tick._replace
+    monkeypatch.setattr(tick, "_replace",
+                        lambda src, dst: (replaced.append(Path(dst).name), real(src, dst))[1])
+    (source / "a.txt").write_text("a2\n")
+    commit_all(source)
+    tick.write_stamp("git", source)
+    assert replaced == [tick.STAMP_NAME]
+    sync(source, synced)
+    tick.copy_tree(synced, tmp_path / "tree")
+    assert "a.txt" in replaced and replaced[-1] == "commit.json"
+    run = tick.Tick(tick.read_settings(schedule_json(
+        tmp_path / "run", source, record_dir=str(tmp_path / "rec"))), by_hand=False, slack=1)
+    replaced.clear()
+    where = run.write_tick_file(0)
+    assert replaced == [where.name]
+
+
 class FailAt:
     """`tick._remove` and `tick._rename`, counted; the nth raises as a full disk would."""
 
@@ -480,6 +624,8 @@ plan = json.loads((here / "plan.json").read_text())
 kind = "take" if "take" in sys.argv else "run"
 call = {{"kind": kind, "argv": sys.argv[1:], "cwd": os.getcwd(),
         "fd": os.environ.get("MOXI_TEST_TIMED_LOCK_FD"),
+        "token": os.environ.get("MOXI_TEST_TIMED_LOCK_TOKEN"),
+        "holder": Path(plan["lock"]).read_bytes()[1:].decode("ascii", "replace"),
         "slack": os.environ.get("MOXI_TEST_TIMED_SLACK"),
         "commit_json": Path(".moxi-dev/timed/commit.json").exists()}}
 if call["fd"]:
@@ -500,10 +646,11 @@ if step.get("ignore_int"):
     signal.signal(signal.SIGINT, signal.SIG_IGN)
 time.sleep(step.get("sleep_s", 0))
 code = step.get("exit", 0)
+end = "\r\n" if step.get("crlf") else "\n"
 if kind == "run":
-    print("measuring")
+    print("measuring", end=end)
     print(f"moxi-dev timed: commit 0123456789ab on host-a | passed 1, failed 0, "
-          f"skipped 0, not measured 0 | total 1.0 s | exit {{code}}")
+          f"skipped 0, not measured 0 | total 1.0 s | exit {{code}}", end=end)
 sys.exit(code)
 '''
 
@@ -592,8 +739,8 @@ def test_a_clone_tick_checks_out_main_and_runs_with_the_factor_and_the_descripto
     assert clone_run.tick() == 0
     assert git(clone_run.tree, "rev-parse", "HEAD").strip() == main
     [call] = clone_run.uv.calls()
-    assert call["argv"] == ["run", "--locked", "moxi-dev", "timed", "--scheduled",
-                            "--machine", "host-a", "--idle-line", "1.5"]
+    assert call["argv"] == ["run", "--locked", "--python", PYTHON, "moxi-dev", "timed",
+                            "--scheduled", "--machine", "host-a", "--idle-line", "1.5"]
     assert Path(call["cwd"]) == clone_run.tree
     assert call["slack"] == "3.1" and call["fd_on_lock"] and call["held_by_tick"]
     path, data = clone_run.only_tick()
@@ -615,6 +762,7 @@ def test_a_clone_tick_checks_out_main_and_runs_with_the_factor_and_the_descripto
 def test_the_env_names_the_tick_writes_are_the_kits():
     from moxi_dev import testing, timed
     assert tick.TIMED_LOCK_FD_ENV == testing.TIMED_LOCK_FD_ENV
+    assert tick.TIMED_LOCK_TOKEN_ENV == testing.TIMED_LOCK_TOKEN_ENV
     assert tick.TIMED_SLACK_ENV == testing.TIMED_SLACK_ENV
     assert tick.TREE_RUN_LOCK == timed.TREE_TIMED_DIR / timed.RUN_LOCK
     assert tick.COMMON_RUN_LOCK == Path("moxi-dev") / "timed" / timed.RUN_LOCK
@@ -668,6 +816,257 @@ def test_a_held_lock_leaves_a_synced_run_tree_as_it_was(synced_run):
     assert (synced_run.tree / tick.TREE_COMMIT).exists()
 
 
+class Msvcrt:
+    """`msvcrt`'s byte-range lock, standing in: byte 0 is held by another process while
+    `held`; every call is kept with the offset it locks at."""
+
+    LK_NBLCK, LK_UNLCK = 2, 0
+
+    def __init__(self, *, held=False):
+        self.held, self.calls = held, []
+
+    def locking(self, fd, mode, nbytes):
+        self.calls.append((mode, nbytes, os.lseek(fd, 0, os.SEEK_CUR)))
+        if mode == self.LK_NBLCK and self.held:
+            raise PermissionError(13, "Permission denied")
+
+    def setmode(self, fd, mode):
+        self.calls.append(("setmode", mode))
+
+
+@pytest.fixture
+def windows_lock(monkeypatch):
+    """The tick's run lock as on Windows: `msvcrt`'s, standing in, and no `fcntl`."""
+    fake = Msvcrt()
+    monkeypatch.setattr(tick, "fcntl", None)
+    monkeypatch.setattr(tick, "msvcrt", fake)
+    return fake
+
+
+def test_on_windows_the_tick_locks_byte_0_and_writes_its_token_before_the_tree(
+        clone_run, windows_lock, monkeypatch, tmp_path):
+    clone_run.settings(takes={"host-b": str(tmp_path / "moxi-timed-host-b")})
+    at_tree = []
+    tree = tick.Tick.tree
+
+    def tree_seen(self):
+        at_tree.append(clone_run.lock.read_bytes())
+        return tree(self)
+
+    monkeypatch.setattr(tick.Tick, "tree", tree_seen)
+    monkeypatch.setenv(tick.TIMED_LOCK_FD_ENV, "7")
+    assert clone_run.tick() == 0
+    run, take = clone_run.uv.calls()
+    assert re.fullmatch(r"[0-9a-f]{32}", run["token"])
+    assert at_tree == [b"\0" + run["token"].encode() + b"\n"]
+    assert run["holder"] == run["token"] + "\n"
+    # The run gets the token and no descriptor; a take gets neither.
+    assert run["fd"] is None
+    assert take["kind"] == "take" and take["token"] is None and take["fd"] is None
+    # Byte 0 is locked without waiting, and let go of before the tick closes the file.
+    assert windows_lock.calls == [(Msvcrt.LK_NBLCK, 1, 0), ("setmode", 0),
+                                  (Msvcrt.LK_UNLCK, 1, 0)]
+    assert clone_run.only_tick()[1]["steps"]["lock"] == "ok"
+
+
+def test_on_windows_a_held_lock_exits_2_with_its_line(clone_run, windows_lock, capsys):
+    windows_lock.held = True
+    assert clone_run.tick() == 2
+    assert ("moxi-dev timed tick: host-a: lock failed: another timed run is measuring in "
+            "this clone") in capsys.readouterr().out
+    assert clone_run.uv.calls() == []
+
+
+def test_each_tick_writes_a_fresh_token(clone_run, windows_lock):
+    assert clone_run.tick() == 0
+    assert clone_run.tick() == 0
+    first, second = (call["token"] for call in clone_run.uv.calls())
+    assert first != second
+
+
+class FakeJob:
+    """A Job Object standing in: `start` starts the process plainly (no suspended start
+    off Windows) and keeps what it was given; `terminate` kills that process."""
+
+    def __init__(self, win, **kw):
+        self.win, self.kw, self.proc = win, kw, None
+        self.start_kw, self.terminated, self.closed = None, 0, False
+
+    def start(self, args, **kw):
+        self.start_kw = dict(kw)
+        if self.win.start_raises:
+            raise OSError("putting process 4242 in a job: Access is denied")
+        kw.pop("creationflags")
+        self.proc = subprocess.Popen(args, **kw)
+        return self.proc
+
+    def terminate(self):
+        self.terminated += 1
+        self.proc.kill()
+
+    def close(self):
+        self.closed = True
+
+
+class FakeWin:
+    """`tick_win`, standing in: its `Job` and `is_below_normal`."""
+
+    def __init__(self):
+        self.jobs, self.below, self.job_raises, self.start_raises = [], False, False, False
+
+    def Job(self, **kw):  # noqa: N802 -- stands in for the core's class
+        if self.job_raises:
+            raise OSError("CreateJobObjectW: Access is denied")
+        job = FakeJob(self, **kw)
+        self.jobs.append(job)
+        return job
+
+    def is_below_normal(self):
+        return self.below
+
+
+@pytest.fixture
+def windows(windows_lock, monkeypatch):
+    """The tick as on Windows: `msvcrt`'s lock, the Windows forms switched on, and
+    `tick_win` standing in, loaded from the run directory."""
+    fake = FakeWin()
+    fake.loaded = []
+    monkeypatch.setattr(tick, "WINDOWS", True)
+    monkeypatch.setattr(tick, "_load_win",
+                        lambda run_dir: (fake.loaded.append(run_dir), fake)[1])
+    return fake
+
+
+def test_on_windows_the_run_starts_in_its_own_kill_on_close_job(clone_run, windows,
+                                                                  monkeypatch, capsys):
+    monkeypatch.setenv("INVOCATION_ID", "abc123")
+    assert clone_run.tick() == 0
+    assert windows.loaded == [clone_run.dir]
+    [job] = windows.jobs
+    assert job.kw == {"kill_on_close": True}
+    assert job.start_kw["creationflags"] == tick.CREATE_NO_WINDOW
+    assert job.start_kw["cwd"] == clone_run.tree
+    assert job.start_kw["stdout"] == subprocess.PIPE
+    assert "pass_fds" not in job.start_kw and "process_group" not in job.start_kw
+    assert job.closed and job.terminated == 0
+    [call] = clone_run.uv.calls()
+    assert call["token"] and call["fd"] is None
+    _, data = clone_run.only_tick()
+    assert data["steps"]["run"] == "ok" and data["summary"].endswith("exit 0")
+    assert data["invocation"] is None
+    assert "measuring\n" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("where", ["job", "start"])
+def test_on_windows_a_run_that_cant_start_exits_2_and_the_take_and_tick_file_follow(
+        clone_run, windows, tmp_path, where):
+    clone_run.settings(takes={"host-b": str(tmp_path / "moxi-timed-host-b")})
+    setattr(windows, f"{where}_raises", True)
+    assert clone_run.tick() == 2
+    assert [call["kind"] for call in clone_run.uv.calls()] == ["take"]
+    _, data = clone_run.only_tick()
+    assert data["steps"]["run"] == "failed" and data["steps"]["take"] == "ok"
+    assert data["failure"].startswith(
+        "moxi-dev timed tick: host-a: run failed: could not start: ")
+    assert data["exit"] == 2
+    assert all(job.closed for job in windows.jobs)
+
+
+def test_on_windows_below_normal_priority_starts_no_run_and_exits_2(
+        clone_run, windows, tmp_path):
+    clone_run.settings(takes={"host-b": str(tmp_path / "moxi-timed-host-b")})
+    windows.below = True
+    assert clone_run.tick() == 2
+    assert windows.jobs == []
+    assert [call["kind"] for call in clone_run.uv.calls()] == ["take"]
+    _, data = clone_run.only_tick()
+    assert data["failure"] == ("moxi-dev timed tick: host-a: run failed: below normal "
+                               "priority; run schedule again")
+    assert data["steps"]["run"] == "failed" and data["exit"] == 2
+
+
+def test_on_windows_a_run_past_its_bound_ends_its_job_at_once_and_exits_1(
+        clone_run, windows, monkeypatch):
+    monkeypatch.setattr(tick, "RUN_BOUND_S", 0.5)
+    clone_run.uv.plan(run={"sleep_s": 60, "ignore_int": True})
+    began = time.monotonic()
+    assert clone_run.tick() == 1
+    assert time.monotonic() - began < tick.KILL_GRACE_S / 3
+    [job] = windows.jobs
+    assert job.terminated == 1 and job.closed
+    _, data = clone_run.only_tick()
+    assert data["failure"] == "moxi-dev timed tick: host-a: run failed: cut at 0.00833333 minutes"
+    assert data["exit"] == 1
+
+
+def test_on_windows_a_missing_tick_win_py_exits_2_naming_schedule(clone_run, windows_lock,
+                                                                  monkeypatch):
+    monkeypatch.setattr(tick, "WINDOWS", True)
+    assert clone_run.tick() == 2
+    _, data = clone_run.only_tick()
+    assert data["failure"].startswith(
+        "moxi-dev timed tick: host-a: run failed: could not start: tick_win.py: ")
+    assert data["failure"].endswith("; run schedule again")
+    assert clone_run.uv.calls() == []
+
+
+def test_tick_win_py_is_loaded_only_on_windows(clone_run):
+    (clone_run.dir / tick.TICK_WIN).write_text("raise SystemExit('loaded')\n")
+    assert clone_run.tick() == 0
+
+
+def test_tick_win_py_loads_by_path_as_its_own_module(tmp_path):
+    from moxi import _win
+    shutil.copy2(_win.__file__, tmp_path / tick.TICK_WIN)
+    loaded = tick._load_win(tmp_path)
+    assert loaded is not _win and loaded.__file__ == str(tmp_path / tick.TICK_WIN)
+    assert callable(loaded.Job) and callable(loaded.is_below_normal)
+
+
+def test_git_and_each_take_start_with_no_window(clone_run, tmp_path, monkeypatch):
+    clone_run.settings(takes={"host-b": str(tmp_path / "moxi-timed-host-b")})
+    marked = []
+    real = subprocess.run
+
+    def run(cmd, **kw):
+        marked.append((Path(cmd[0]).name, kw.pop("creationflags", None)))
+        return real(cmd, **kw)
+
+    monkeypatch.setattr(tick, "_NO_WINDOW", {"creationflags": tick.CREATE_NO_WINDOW})
+    monkeypatch.setattr(tick.subprocess, "run", run)
+    assert clone_run.tick() == 0
+    assert {name for name, _ in marked} == {"git", "uv"}
+    assert {flags for _, flags in marked} == {tick.CREATE_NO_WINDOW}
+
+
+def test_with_no_console_every_line_lands_in_tick_log(clone_run, tmp_path, monkeypatch,
+                                                      capsys):
+    clone_run.settings(takes={"host-b": str(tmp_path / "moxi-timed-host-b")})
+    clone_run.uv.plan(take={"exit": 2})
+    monkeypatch.setattr(sys, "stdout", None)
+    assert clone_run.tick() == 2
+    assert sys.stdout is None
+    log = (clone_run.dir / tick.TICK_LOG).read_text()
+    assert "measuring\n" in log
+    assert "moxi-dev timed: commit 0123456789ab on host-a" in log
+    assert "moxi-dev timed tick: host-a: take failed: host-b: exit 2\n" in log
+    assert log.endswith("moxi-dev timed tick: host-a: exit 2\n")
+    assert capsys.readouterr().out == ""
+    assert clone_run.tick() == 2
+    assert (clone_run.dir / tick.TICK_LOG).read_text().count("exit 2\n") == 4
+
+
+def test_tick_log_rolls_past_its_size(clone_run, monkeypatch):
+    monkeypatch.setattr(tick, "TICK_LOG_ROLL_MIB", 300 / 1024 / 1024)
+    monkeypatch.setattr(sys, "stdout", None)
+    for _ in range(3):
+        assert clone_run.tick() == 0
+    log, rolled = clone_run.dir / tick.TICK_LOG, clone_run.dir / f"{tick.TICK_LOG}.1"
+    assert rolled.exists() and rolled.stat().st_size > 300
+    assert not log.exists() or log.stat().st_size <= 300 + 200
+    assert not (clone_run.dir / f"{tick.TICK_LOG}.2").exists()
+
+
 def test_a_run_past_its_bound_is_cut_and_the_tick_exits_1(clone_run, monkeypatch):
     monkeypatch.setattr(tick, "RUN_BOUND_S", 0.5)
     monkeypatch.setattr(tick, "KILL_GRACE_S", 0.5)
@@ -690,8 +1089,8 @@ def test_a_take_runs_after_the_run_whatever_it_did_and_one_that_fails_exits_2(
     assert clone_run.tick() == 1
     assert [call["kind"] for call in clone_run.uv.calls()] == ["run", "take"]
     take = clone_run.uv.calls("take")[0]
-    assert take["argv"] == ["run", "--locked", "moxi-dev", "timed", "take",
-                            str(results / "host-b"), "--machine", "host-b"]
+    assert take["argv"] == ["run", "--locked", "--python", PYTHON, "moxi-dev", "timed",
+                            "take", str(results / "host-b"), "--machine", "host-b"]
     assert Path(take["cwd"]) == clone_run.tree and take["fd"] is None
     clone_run.uv.plan(run={"exit": 0}, take={"exit": 2})
     time.sleep(1.1)                         # the next tick file's name is the next second
@@ -714,10 +1113,40 @@ def test_a_hand_tick_runs_unscheduled_at_its_factor_and_writes_no_tick_file(
     clone_run.settings(writes_stamp=True, slack=3.1, takes={"host-b": str(tmp_path / "r")})
     assert clone_run.tick("--hand", "--slack", "2") == 0
     [call] = clone_run.uv.calls()
-    assert call["argv"] == ["run", "--locked", "moxi-dev", "timed", "--machine", "host-a"]
+    assert call["argv"] == ["run", "--locked", "--python", PYTHON, "moxi-dev", "timed",
+                            "--machine", "host-a"]
     assert call["slack"] == "2" and call["fd_on_lock"]
     assert clone_run.tick_files() == []
     assert not (clone_run.source / tick.STAMP_NAME).exists()
+
+
+@pytest.mark.parametrize("by_hand", [False, True])
+def test_the_runs_command_names_the_recorded_python_and_puts_scheduled_after_timed(
+        clone_run, tmp_path, by_hand):
+    clone_run.settings(record_dir=str(tmp_path / "records"), idle_line=1.5)
+    run = tick.Tick(tick.read_settings(clone_run.dir), by_hand=by_hand, slack=1.0)
+    scheduled = [] if by_hand else ["--scheduled"]
+    assert run.run_cmd() == [
+        str(clone_run.uv.path), "run", "--locked", "--python", PYTHON, "moxi-dev", "timed",
+        *scheduled, "--machine", "host-a", "--record-dir", str(tmp_path / "records"),
+        "--idle-line", "1.5"]
+
+
+def test_a_run_whose_lines_end_in_crlf_leaves_no_cr_in_the_tick(clone_run, monkeypatch,
+                                                                 capsys):
+    clone_run.uv.plan(run={"crlf": True})
+    assert clone_run.tick() == 0
+    _, data = clone_run.only_tick()
+    assert data["summary"] == ("moxi-dev timed: commit 0123456789ab on host-a | passed 1, "
+                               "failed 0, skipped 0, not measured 0 | total 1.0 s | exit 0")
+    out = capsys.readouterr().out
+    assert "measuring\n" in out and "\r" not in out
+    monkeypatch.setattr(sys, "stdout", None)
+    time.sleep(1.1)                         # the next tick file's name is the next second
+    assert clone_run.tick() == 0
+    log = (clone_run.dir / tick.TICK_LOG).read_bytes()
+    assert b"measuring\n" in log and b"exit 0\n" in log and b"\r" not in log
+    assert "\r" not in json.loads(clone_run.tick_files()[-1].read_text())["summary"]
 
 
 def test_a_synced_tick_runs_on_the_verified_copy_and_files_its_tick_in_the_results(
@@ -772,9 +1201,79 @@ def test_tick_imports_nothing_outside_the_standard_library():
                 if isinstance(node, ast.ImportFrom) and node.level]
 
 
+#: The functions of the core's `_win.py` that may import from `moxi`: none the tick calls
+#: or reaches through what it calls.
+WIN_MOXI_IMPORTERS = frozenset({"private_dir"})
+#: What the tick calls in `tick_win.py`, and what those reach.
+TICK_REACHES = frozenset({"Job", "_bind", "_error", "is_below_normal"})
+
+
+def moxi_imports(source):
+    """Each import in `source` as (the top-level name it sits in, or None at module
+    level; whether it imports from `moxi`, a relative import counting as one; the module
+    it names)."""
+    found = []
+
+    def visit(node, outer):
+        for child in ast.iter_child_nodes(node):
+            inside = outer
+            if outer is None and isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                                    ast.ClassDef)):
+                inside = child.name
+            if isinstance(child, ast.Import):
+                for alias in child.names:
+                    root = alias.name.split(".")[0]
+                    found.append((outer, root == "moxi", root))
+            elif isinstance(child, ast.ImportFrom):
+                root = (child.module or "").split(".")[0]
+                found.append((outer, child.level > 0 or root == "moxi",
+                              "." * child.level + (child.module or "")))
+            visit(child, inside)
+
+    visit(ast.parse(source), None)
+    return found
+
+
+def misplaced(source):
+    """The imports `source` may not have, as `_win.py`'s rule says."""
+    stdlib = set(sys.stdlib_module_names) | {"__future__"}
+    return [(outer, name) for outer, from_moxi, name in moxi_imports(source)
+            if (from_moxi and outer not in WIN_MOXI_IMPORTERS)
+            or (not from_moxi and name.split(".")[0] not in stdlib)]
+
+
+def test_the_cores_win_py_imports_from_moxi_only_where_the_tick_never_reaches():
+    from moxi import _win
+    source = Path(_win.__file__).read_text(encoding="utf-8")
+    assert misplaced(source) == []
+    assert any(from_moxi for _, from_moxi, _ in moxi_imports(source))
+    assert not WIN_MOXI_IMPORTERS & TICK_REACHES
+    tree = ast.parse(source)
+    top = {node.name for node in tree.body if isinstance(node, (ast.FunctionDef,
+                                                                 ast.ClassDef))}
+    assert TICK_REACHES | WIN_MOXI_IMPORTERS <= top
+
+
+@pytest.mark.parametrize("source, outer", [
+    ("from .files import _make_dirs\n", None),
+    ("import moxi.files\n", None),
+    ("class Job:\n    def start(self):\n        from .files import replace\n", "Job"),
+    ("def is_below_normal():\n    from moxi import files\n", "is_below_normal"),
+    ("def _bind():\n    from . import proc\n", "_bind"),
+    ("import requests\n", None),
+])
+def test_the_win_py_rule_catches_each_import_the_copy_couldnt_make(source, outer):
+    assert [found[0] for found in misplaced(source)] == [outer]
+
+
+def test_the_win_py_rule_lets_private_dir_import_from_moxi():
+    assert misplaced("import os\ndef private_dir(path):\n    from .files import _make_dirs\n"
+                     ) == []
+
+
 #: `tick.py`'s digest at this `TICK_VERSION`. A change to `tick.py` raises `TICK_VERSION`
 #: and pins its new digest here, since every machine's copy is as old as its schedule.
-TICK_DIGEST = (2, "eb2aa367c8f081594a06ef04986cf11c83d5ee2b69287df0f0b46672a0c0b01e")
+TICK_DIGEST = (5, "dc26b67b846265175d80bef784d9c1ae03197869117624c516d8422c663a2c28")
 
 
 def test_tick_py_is_pinned_beside_its_version():
@@ -782,3 +1281,19 @@ def test_tick_py_is_pinned_beside_its_version():
     digest = hashlib.sha256(body).hexdigest()
     assert (tick.TICK_VERSION, digest) == TICK_DIGEST, (
         "tick.py changed: raise TICK_VERSION and pin the new digest in TICK_DIGEST")
+
+
+#: The digest each earlier `TICK_VERSION` shipped with on main. A version names one
+#: `tick.py`, so `show` can mark every machine whose copy differs from this one.
+SHIPPED_TICK_DIGESTS = {
+    3: "51dbe4129b55f396b9648583c8dc2df4e8f7b1756886669d17d3e07228b097bf",
+    4: "921a731ae9d98b9fbecd817cbdc1efe6360a76ad567566fa1e07804a48155287",
+}
+
+
+def test_a_shipped_tick_version_is_never_reused_for_another_tick_py():
+    body = Path(tick.__file__).read_bytes().replace(b"\r\n", b"\n")
+    digest = hashlib.sha256(body).hexdigest()
+    assert tick.TICK_VERSION >= max(SHIPPED_TICK_DIGESTS)
+    assert SHIPPED_TICK_DIGESTS.get(tick.TICK_VERSION, digest) == digest, (
+        f"TICK_VERSION {tick.TICK_VERSION} already shipped for another tick.py: raise it")

@@ -2,9 +2,11 @@
 
 repo runs the git hook pieces other modules declare (in the extension group
 `moxi.repo.git_hooks`) in the repos a user names, and keeps one shared committer.
+Interface 2 is interface 1 plus the commit-proof range reader ``proof``. Interface 3 adds
+the shared reader of what a push or index adds.
 """
 
-INTERFACES = frozenset({1})
+INTERFACES = frozenset({1, 2, 3})
 API = "moxi_repo.api"
 CLI = "moxi_repo.cli:main"
 SUMMARY = "Git hooks run as declared pieces, and the one shared committer."

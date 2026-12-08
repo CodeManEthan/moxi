@@ -18,8 +18,8 @@ import pytest
 
 import moxi.modules
 import moxi.paths
-from moxi import files, units
-from moxi.units import _backend, _launchd, _plan, _state
+from moxi import files, terminal, units
+from moxi.units import _backend, _launchd, _path, _plan, _state
 from moxi.units._backend import Backend, RenderError, Schedule, Socket, Spec, UnitRef
 from moxi.units._fence import Fence
 from moxi.units._launchd import LaunchdBackend
@@ -181,7 +181,65 @@ def spec(kind="daemon", *, module="demo", name="relay", command=("/opt/bin/moxi-
                 doc=kw.pop("doc", name), entry=entry or {}, **kw)
 
 
+@pytest.fixture
+def path_dirs(monkeypatch):
+    existing: set[str] = set()
+    monkeypatch.setattr(_path, "_is_dir", existing.__contains__)
+    monkeypatch.setattr(_path, "_is_venv_scripts", lambda entry: False)
+    return existing
+
+
+@pytest.fixture
+def path_anchor(fence, monkeypatch):
+    monkeypatch.setenv(moxi.paths.ANCHOR_HOME_ENV, str(fence.anchor_home))
+
+
 # -- rendering ------------------------------------------------------------------------------------
+
+
+def test_environment_variables_carry_path_after_moxi_home(  # noqa: MX3 -- pinned test name
+        mac, path_dirs, path_anchor, monkeypatch):
+    monkeypatch.setenv("MOXI_HOME", str(mac.tmp / "tagged"))
+    value = "/opt/a b/bin:/opt/50%/bin"
+    path_dirs.update(value.split(":"))
+    terminal.write({"PATH": value})
+    for name in ("moxi-demo-relay", "moxi-demo-snap"):
+        mac.script(name)
+    mac.module(DAEMONS=DAEMON, TIMERS=(
+        "{'snap': {'command': 'moxi-demo-snap', 'every': '5m', "
+        "'switch': 'snapshot.enabled'}}"))
+    changes = mac.plan()
+    for key in (("relay", "daemon"), ("snap", "timer")):
+        text = changes[key].text
+        start = text.index("<key>EnvironmentVariables</key>")
+        block = text[start:text.index("</dict>", start)]
+        assert [block.index(f"<key>{name}</key>") for name in (
+            "MOXI_LOG_FILE", "MOXI_HOME", "PATH")] == sorted(
+                block.index(f"<key>{name}</key>") for name in (
+                    "MOXI_LOG_FILE", "MOXI_HOME", "PATH"))
+        assert plistlib.loads(text.encode())["EnvironmentVariables"]["PATH"] == value
+    moxi.paths.terminal_record().unlink()
+    assert all("<key>PATH</key>" not in change.text for change in mac.plan().values())
+
+
+def test_a_plist_written_under_a_record_keeps_until_the_record_changes(
+        mac, path_dirs, path_anchor):
+    first = "/opt/a b/bin:/opt/50%/bin"
+    second = first + ":/opt/new"
+    path_dirs.update(second.split(":"))
+    mac.script("moxi-demo-relay")
+    mac.module(DAEMONS=DAEMON)
+    terminal.write({"PATH": first})
+    mac.apply(mac.plan().values())
+    assert mac.plan()[("relay", "daemon")].action == "keep"
+    terminal.write({"PATH": second})
+    assert mac.plan()[("relay", "daemon")].action == "change"
+    moxi.paths.terminal_record().unlink()
+    assert mac.plan()[("relay", "daemon")].action == "change"
+    mac.agents.joinpath("moxi.demo.relay.plist").unlink()
+    mac.apply(mac.plan().values())
+    terminal.write({"PATH": first})
+    assert mac.plan()[("relay", "daemon")].action == "change"
 
 GOLDEN_DAEMON = """\
 <?xml version="1.0" encoding="UTF-8"?>
@@ -375,6 +433,14 @@ def test_a_switchless_timer_runs_the_gate_without_if(mac):
                     "/opt/tool"]
 
 
+def test_a_timer_with_stop_process_abandons_its_process_group(mac):
+    [group] = mac.backend.render(spec("timer", name="tick", schedule=Schedule(every=1),
+                                      switch="queue.enabled", stop="process"))
+    assert plistlib.loads(group.files[0][1].encode())["AbandonProcessGroup"] is True
+    [plain] = mac.backend.render(spec("timer", name="tick", schedule=Schedule(every=1)))
+    assert "AbandonProcessGroup" not in plistlib.loads(plain.files[0][1].encode())
+
+
 def test_a_timer_with_no_moxi_script_is_refused_with_cause_command(mac):
     moxi.paths.script("moxi").unlink()
     with pytest.raises(RenderError) as caught:
@@ -426,9 +492,11 @@ def test_a_new_daemon_is_written_enabled_and_bootstrapped(mac):
     assert done.ok, done.lines
     plist = str(mac.agents / f"{RELAY}.plist")
     assert mac.ctl.calls == [("enable", f"{DOMAIN}/{RELAY}"), ("bootstrap", DOMAIN, plist)]
-    assert oct(os.stat(plist).st_mode & 0o777) == "0o644"
     logs = moxi.paths.Layout("demo").state_dir() / "logs"
-    assert logs.is_dir() and oct(logs.stat().st_mode & 0o777) == "0o700"
+    assert logs.is_dir()
+    if os.name == "posix":  # Windows keeps no mode bits
+        assert oct(os.stat(plist).st_mode & 0o777) == "0o644"
+        assert oct(logs.stat().st_mode & 0o777) == "0o700"
     assert mac.ctl.loaded[RELAY][0]
     assert mac.plan()[("relay", "daemon")].action == "keep"
 
@@ -476,7 +544,7 @@ def test_a_failed_bootout_leaves_the_plist_and_names_the_command(mac):
     assert done.lines == (
         f"`launchctl bootout {DOMAIN}/{RELAY}` failed: Boot-out failed: 36: Operation now "
         "in progress",
-        "the unit is left as it was; fix the cause and run `moxi install demo` again")
+        "the unit is left as it was; fix the cause and run `moxi install demo --units-only`")
     assert (mac.agents / f"{RELAY}.plist").read_text() == before
 
 
@@ -491,6 +559,7 @@ def test_a_failed_bootstrap_keeps_the_supervisors_text_and_goes_on(mac):
     assert done["relay"].lines[0].endswith("failed: Bootstrap failed: 5: Input/output error")
     assert done["relay"].lines[1] == ("the unit file is written; fix the cause and run "
                                       "`moxi install demo` again")
+    assert "--units-only" not in done["relay"].lines[1]
     assert "moxi.demo.other" in mac.ctl.loaded
 
 
@@ -568,7 +637,8 @@ def test_a_remove_whose_bootout_fails_leaves_the_plist(mac):
                                                      "permitted")
     [done] = mac.apply(units.plan("demo"))
     assert not done.ok and group.files[0][0].exists()
-    assert done.lines[1].startswith("the unit is left in place")
+    assert done.lines[1] == ("the unit is left in place; fix the cause and run "
+                             "`moxi install demo --units-only`")
 
 
 def test_replace_moves_a_foreign_plist_aside_and_boots_its_job_out(mac):
@@ -1136,7 +1206,8 @@ def test_a_socket_reads_the_daemons_job_and_is_never_failed(mac, monkeypatch):
     assert sockets["idle"].detail == "loaded, listening"
     assert sockets["unloaded"].detail == "not loaded"
     assert "has no Sockets" in sockets["old"].detail
-    assert "moxi install demo" in sockets["old"].detail
+    assert sockets["old"].detail.endswith("has no Sockets; `moxi install demo --units-only` "
+                                          "writes them")
     assert "no plist at" in sockets["absent"].detail
     assert sockets["idle"].log.endswith(os.sep + os.path.join("demo", "logs", "idle.log"))
     assert sockets["old"].log is None and sockets["absent"].log is None

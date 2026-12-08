@@ -3,8 +3,11 @@ import test from "node:test";
 
 import {
   BY_DEFAULT, CHIP_ROWS, filledAt, filledNote, filledRefusal, fillFace, fillIn, fillNote, fillOf, fillRows, fills, fillText, fromLast, FROM_LAST,
-  harnessStep, keptFill, keptForPick, lastKey, lastValue, lastWhen, parseLast, pickedHarnessFill, refusalNote, WHOSE, withoutFill,
+  harnessStep, keptFill, keptForPick, lastFor, lastKey, lastValue, lastWhen, parseLast, pickedHarnessFill, refusalNote, WHOSE, withoutFill,
 } from "../src/fill-model.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
+const TIMES = timesFor({ zone: "UTC", clock: "24-hour" });
+
 import { changes, offRows, turnedOn, valueNow, withOption } from "../src/options-model.ts";
 import { filledFields, NO_PRESET, parseForm } from "../src/panel.ts";
 import { lastQuery } from "../src/preset-model.ts";
@@ -307,12 +310,10 @@ test("the sentence under the list says whose last launch filled it, by the line'
                + "one. The preset sets nothing for it.");
   assert.equal(fromLast(""), "the default, as no launch here set one");
   assert.deepEqual([FROM_LAST, BY_DEFAULT], ["From last launch", "Default"]);
-  const hour = (at) => `${at.getHours()}:${String(at.getMinutes()).padStart(2, "0")}`;
-  const day = (at) => `day ${at.getDate()}`;
-  const now = new Date(2026, 10, 10, 20, 0);
-  assert.equal(lastWhen(new Date(2026, 10, 10, 18, 45).toISOString(), now, hour, day), "today 18:45");
-  assert.equal(lastWhen(new Date(2026, 10, 3, 8, 20).toISOString(), now, hour, day), "day 3 8:20");
-  assert.equal(lastWhen("", now, hour, day), "");
+  const now = Date.parse("2026-11-10T20:00:00Z") / 1000;
+  assert.equal(lastWhen("2026-11-10T18:45:00Z", TIMES, now), "today 18:45");
+  assert.equal(lastWhen("2026-11-03T08:20:00Z", TIMES, now), "Nov 3 08:20");
+  assert.equal(lastWhen("", TIMES, now), "");
 });
 
 const RUN = { target: "headless" };
@@ -359,4 +360,22 @@ test("a filled row the user edits is his change and leaves the item; Clear puts 
   assert.deepEqual(valueNow(dirs, { ...fill, ...options }), []);
   assert.equal(fillFace(fillRows(fill, fields, "")), null);
   assert.deepEqual(changes(fields, options).map((change) => change.name), ["permission_mode"]);
+});
+
+test("while a project preset is applied, Home fills no earlier or default comms identity", () => {
+  const catalog = [...CATALOG, IDENTITY, SCOPE];
+  const form = formOf("claude", ["harness", "claude"], ["model", null], ["identity", null], ["scope", null]);
+  const fields = filledFields(catalog, form, NO_PRESET);
+  const withIdent = parseLast({
+    state: "up", detail: null, at: AT, harness: "claude",
+    values: [{ name: "model", value: "opus", items: null }],
+    identities: [{ harness: "claude", identity: "kestrel-lead", at: AT, refused: null, note: null }],
+  });
+  const forProject = lastFor(withIdent, "project");
+  assert.deepEqual(fillOf(forProject, fields, form), { model: "opus" });
+  assert.deepEqual(fillOf(lastFor(withIdent, ""), fields, form),
+                   { model: "opus", identity: "kestrel-lead" });
+  // Switching from no preset to a project preset drops any already-filled identity rows.
+  assert.deepEqual(keptFill({ model: "opus", identity: "kestrel-lead", scope: null }, fields, form, "project"),
+                   { model: "opus" });
 });

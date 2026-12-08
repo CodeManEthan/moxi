@@ -18,7 +18,9 @@ installed package).
 cache's timers ask about a Claude session only near the end of its cache lifetime, most
 often an hour after its last request, so the recycle and keep-warm tests make the ask
 themselves with a stand-in for cache's read; a director's relaunch stands in for the
-caller's comms identity. Everything else in them is live.
+caller's comms identity. Everything else in them is live. The asks cache's own timer
+makes, chosen by the launch record, on every system and under the supervisor, are
+`test_live_timer_asks`.
 """
 
 from __future__ import annotations
@@ -323,19 +325,58 @@ def relaunch_bound() -> float:
     return ANSWER_S + 120
 
 
+#: The arrow key up, as a terminal sends it: copy mode moves its cursor on it.
+UP = b"\x1b[A"
+
+
+def prefix_keys(socket: str, env: dict[str, str]) -> bytes:
+    """The bytes a terminal sends for the tmux prefix of slots' server (`C-b` unless
+    the person changed it)."""
+    done = subprocess.run(["tmux", "-S", socket, "show-options", "-gv", "prefix"],
+                          capture_output=True, text=True, env=env, timeout=10, check=True)
+    name = done.stdout.strip()
+    if name in ("C-Space", "C-@"):
+        return b"\x00"
+    if name.startswith("C-") and len(name) == 3:
+        return bytes([ord(name[2].lower()) & 0x1f])
+    if name.startswith("M-") and len(name) == 3:
+        return b"\x1b" + name[2].encode()
+    if len(name) == 1:
+        return name.encode()
+    pytest.skip(f"the tmux prefix {name!r} is not one this test can type")
+
+
+def in_copy_mode(socket: str, pane_id: str, env: dict[str, str]) -> bool:
+    done = subprocess.run(["tmux", "-S", socket, "display-message", "-p", "-t", pane_id,
+                           "#{pane_in_mode}"], capture_output=True, text=True, env=env,
+                          timeout=10)
+    return done.stdout.strip() == "1"
+
+
 def test_a_relaunch_armed_while_a_client_types_waits_and_says_person(live_env, work,
                                                                      own_slots,
                                                                      tmp_path):
-    """A tmux client attached to the slot types while the run waits: the run's status
-    shows it waiting on `person`, and nothing is exited meanwhile."""
+    """A tmux client attached to the slot puts the run pane in copy mode and keeps
+    pressing keys there while the run waits: the run's status shows it waiting on
+    `person`, and nothing is exited meanwhile. The keys go to tmux, never to Claude's
+    prompt box, so no `draft` wait is recorded. `quiet` reads copy mode before a
+    client's activity, so the hold this test sees is copy mode's; the client's keys
+    would hold too, but copy mode names the hold. The session is launched with
+    `recycle_at_limit = relaunch` and a notes directory, so it may arm its own
+    relaunch, and its handoff goes in its handoff folder."""
     needs_claude_with_turns(work, live_env)
     tag = secrets.token_hex(3).upper()
     config.set_value("launcher", "relaunch.person_s", 30, by="launcher live test")
-    handoff = tmp_path / "handoff.md"
+    notes_dir = tmp_path / "notes"
+    notes_dir.mkdir()
+    handoff = handoffs.handoff_dir(work, notes_dir=str(notes_dir), create=True) / "handoff.md"
     brief, _ = arming_brief(handoff, f"LIVE_ARMED_{tag}", f"LIVE_PASSED_{tag}")
-    result, row = claude_in_slot(work, live_env, brief, **BASH_ALLOWED)
+    result, row = claude_in_slot(work, live_env, brief, recycle_at_limit="relaunch",
+                                 notes_dir=str(notes_dir), **BASH_ALLOWED)
+    # The fence leaves TERM out, and a tmux client with none won't open its terminal; a
+    # person's terminal always sets one.
     client = Terminal(["/usr/bin/env", "tmux", "-S", own_slots, "attach", "-t",
-                       row.pane_id], live_env, work)
+                       row.pane_id], {**live_env, "TERM": "xterm"}, work)
     try:
         def armed() -> store.Run | None:
             found = [r for r in runs_of(row.request_id) if r.kind == "relaunch"]
@@ -344,16 +385,34 @@ def test_a_relaunch_armed_while_a_client_types_waits_and_says_person(live_env, w
                        what=lambda: f"the armed run; saw "
                                     f"{pane_text(own_slots, row.pane_id, live_env)[-2000:]}")
 
-        def says_person() -> bool:
-            client.press(b" ")
-            return any(e.kind == "wait" and e.detail.get("word") == "person"
-                       for e in run_events(run.run_id))
-        wait_for(says_person, timeout=60, interval=2.0, what="a wait on person")
+        client.press(prefix_keys(own_slots, live_env) + b"[")
+        wait_for(lambda: in_copy_mode(own_slots, row.pane_id, live_env), timeout=10,
+                 interval=0.5,
+                 what=lambda: f"copy mode in the run pane; the client showed "
+                              f"{client.text()[-300:]!r}")
+
+        def waits() -> list[dict]:
+            return [e.detail for e in run_events(run.run_id) if e.kind == "wait"]
+
+        def says_person() -> dict | None:
+            client.press(UP)
+            return next((w for w in waits() if w.get("word") == "person"), None)
+        person = wait_for(says_person, timeout=60, interval=2.0,
+                          what=lambda: f"a wait on person; the client showed "
+                                       f"{client.text()[-300:]!r}, the run's events "
+                                       f"{[(e.kind, e.detail) for e in run_events(run.run_id)]}, "
+                                       f"the pane "
+                                       f"{pane_text(own_slots, row.pane_id, live_env)[-1500:]}")
+        assert "copy mode" in person.get("detail", ""), person
+        assert not [w for w in waits() if w.get("word") == "draft"], waits()
         shown = relaunch.status(run.run_id)
         assert "person" in " ".join(shown.lines), shown.lines
         current = [r for r in runs_of(row.request_id) if r.run_id == run.run_id][0]
         assert current.open and not pane_dead(own_slots, row.pane_id, live_env)
     finally:
+        if row and in_copy_mode(own_slots, row.pane_id, live_env):
+            subprocess.run(["tmux", "-S", own_slots, "send-keys", "-X", "-t", row.pane_id,
+                            "cancel"], env=live_env, capture_output=True, timeout=10)
         client.close()
         kill_panes(own_slots, live_env, row.pane_id if row else None)
 
@@ -642,8 +701,3 @@ def test_a_compact_at_the_limit(live_env, work, own_slots):
     pytest.skip("usage is not built: recycle_at_limit is not offered, and no crossing "
                 "comes")
 
-
-@pytest.mark.skipif(sys.platform != "darwin", reason="the macOS asks run on macOS")
-def test_on_macos_a_keep_warm_ask_and_an_expiry_ask_fire(live_env, work):
-    needs_claude_with_turns(work, live_env)
-    pytest.skip("as on Linux, a Claude session's cache lifetime can't be shortened")

@@ -1,0 +1,308 @@
+"""Rotation entries (`rotation`) and the room question (`room`): the entry's keys and
+checks, person-only read from the catalog, writing one entry through `presets set|remove
+rotation` with every other byte kept, `presets list|check|show` showing entries, and
+usage asked with the rule unchanged, missing, raising or overrunning."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import time
+
+import pytest
+
+from moxi_launcher import catalog, cli, presets, room, rotation
+
+FILE = """\
+# Mine.
+[defaults]
+model = "opus"
+
+[project.codex-queue]
+harness = "codex"
+sandbox = "danger-full-access"
+"""
+
+
+def write(text: str) -> None:
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text)
+
+
+def codes_of(problems):
+    return [(p.where, p.key, p.code, p.level) for p in problems]
+
+
+class Usage:
+    """A stand-in for usage's room interface."""
+
+    def __init__(self, answer=None, problems=(), windows=("5h", "7d"), raises=None,
+                 sleep_s=0.0):
+        self.answer = answer or {"has_room": True, "wrap": False, "reason": "under",
+                                 "why": "5h at 20%", "window": "5h", "used_percent": 20,
+                                 "room_at": None}
+        self.problems, self.names, self.raises, self.sleep_s = problems, windows, raises, sleep_s
+        self.asked = []
+
+    def room(self, harness, rule):
+        self.asked.append((harness, rule))
+        if self.sleep_s:
+            time.sleep(self.sleep_s)
+        if self.raises:
+            raise self.raises
+        return self.answer
+
+    def check_rule(self, harness, rule):
+        return list(self.problems)
+
+    def windows(self, harness):
+        return self.names
+
+
+def test_an_entry_fills_each_keys_default_and_keeps_the_files_order():
+    write(FILE + "\n[rotation.codex]\nmax_running = 2\n\n[rotation.claude]\n"
+          "accepts = [\"check\"]\n")
+    found = presets.read()
+    first, second = rotation.entries(found)
+    assert (first.name, first.harness, first.in_rotation, first.max_running,
+            first.accepts, first.target, first.has_rule) == (
+        "codex", "codex", True, 2, None, "headless", False)
+    assert second.takes("check") and not second.takes("build")
+    assert rotation.check(found) == []
+
+
+@pytest.mark.parametrize("values, code", [
+    ({"harness": "nope"}, "unknown-harness"),
+    ({"colour": "red"}, "unknown-key"),
+    ({"max_running": 0}, "bad-value"),
+    ({"max_running": 21}, "bad-value"),
+    ({"target": "terminal"}, "bad-value"),
+    ({"accepts": []}, "bad-value"),
+    ({"preset": "project.missing"}, "no-preset"),
+    ({"preset": "codex-queue"}, "bad-value"),
+    ({"limit": {"marks": [], "colour": 1}}, "unknown-key"),
+    ({"wall_clock_s": 59}, "bad-value"),
+    ({"wall_clock_s": 86401}, "bad-value"),
+    ({"wall_clock_s": "4h"}, "bad-value"),
+    ({"wall_clock_s": True}, "bad-value"),
+])
+def test_each_bad_entry_is_refused_by_its_code(values, code):
+    write(FILE)
+    found = presets.read()
+    problems = rotation.check_entry(rotation.entry("codex", values), found)
+    assert code in [p.code for p in problems]
+
+
+def test_an_entrys_wall_clock_defaults_to_four_hours_and_takes_its_range():
+    assert rotation.entry("codex", {}).wall_clock_s == 14400
+    assert rotation.entry("codex", {"wall_clock_s": 60}).wall_clock_s == 60
+    assert rotation.entry("codex", {"wall_clock_s": 86400}).as_json()["wall_clock_s"] == 86400
+    assert rotation.parse_value("wall_clock_s", "900") == 900
+    with pytest.raises(rotation.BadValue):
+        rotation.parse_value("wall_clock_s", "4h")
+    write(FILE)
+    assert rotation.check_entry(rotation.entry("codex", {"wall_clock_s": 60}),
+                                presets.read()) == []
+
+
+def test_a_wall_clock_at_or_under_the_presets_run_limit_is_warned_not_refused():
+    write(FILE + "run_limit_s = 600\n")
+    found = presets.read()
+    for bound, codes in ((600, [("wall-clock-under-run-limit", "warning")]), (601, [])):
+        item = rotation.entry("codex", {"preset": "project.codex-queue", "off_posture": True,
+                                        "wall_clock_s": bound})
+        assert [(p.code, p.level) for p in rotation.check_entry(item, found)] == codes
+    assert rotation.run_limit_of(rotation.entry("codex", {}), found) is None
+
+
+def test_a_preset_of_another_harness_or_off_posture_without_leave_is_refused():
+    write(FILE)
+    found = presets.read()
+    other = rotation.check_entry(rotation.entry("claude", {"preset": "project.codex-queue"}),
+                                 found)
+    assert [p.code for p in other] == ["preset-harness"]
+    off = rotation.check_entry(rotation.entry("codex", {"preset": "project.codex-queue"}),
+                               found)
+    assert [p.code for p in off] == ["off-posture-preset"]
+    assert rotation.check_entry(rotation.entry(
+        "codex", {"preset": "project.codex-queue", "off_posture": True}), found) == []
+
+
+def test_a_person_only_harness_is_refused_by_its_catalog_never_its_name(monkeypatch):
+    write(FILE)
+    found = presets.read()
+    assert rotation.check_entry(rotation.entry("codex", {}), found) == []
+    monkeypatch.setattr(catalog, "launched_by",
+                        lambda harness: "person" if harness == "codex" else "anyone",
+                        raising=False)
+    [problem] = rotation.check_entry(rotation.entry("codex", {}), found)
+    assert (problem.code, problem.level) == ("person-only", "error")
+    assert rotation.check_entry(rotation.entry("claude", {}), found) == []
+
+
+def test_a_catalog_field_says_who_may_start_a_harness(monkeypatch):
+    # The shipped catalogs carry the rule; Antigravity is person-only.
+    assert not hasattr(catalog, "launched_by")
+    assert {h: rotation.launched_by(h) for h in catalog.HARNESSES} == {
+        h: ("person" if h == "antigravity" else "anyone") for h in catalog.HARNESSES}
+    write(FILE)
+    found = presets.read()
+    real = catalog.load
+    monkeypatch.setattr(catalog, "load", lambda harness: dataclasses.replace(
+        real(harness), launched_by="person") if harness == "codex" else real(harness))
+    assert rotation.person_only("codex") and not rotation.person_only("claude")
+    [problem] = rotation.check_entry(rotation.entry("codex", {}), found)
+    assert (problem.code, problem.level) == ("person-only", "error")
+
+
+def test_usage_checks_the_rule_and_its_absence_is_a_warning():
+    write(FILE)
+    found = presets.read()
+    ruled = rotation.entry("codex", {"limit": {"marks": [{"window": "5h", "percent": 90}]}})
+    bad = Usage(problems=["window '9h' is no window codex has"])
+    [problem] = rotation.check_entry(ruled, found, check_rule=room.rule_checker(bad))
+    assert (problem.code, problem.problem) == ("bad-rule", "window '9h' is no window codex has")
+    [missing] = rotation.check_entry(ruled, found, check_rule=room.rule_checker(None))
+    assert (missing.code, missing.level) == ("usage-missing", "warning")
+    wrap_only = rotation.entry("codex", {"limit": {"wrap_marks": [{"window": "5h",
+                                                                   "percent": 92}]}})
+    assert wrap_only.has_rule
+
+
+def test_usage_checks_an_entrys_account_even_without_a_limit_rule():
+    write(FILE)
+    found = presets.read()
+    item = rotation.entry("claude", {"usage_account": "max"})
+    assert item.as_json()["usage_account"] == "max"
+    [problem] = rotation.check_entry(
+        item, found, check_account=lambda harness, account: [
+            f"{account} belongs to codex, not {harness}"])
+    assert (problem.code, problem.key) == ("usage-account", "usage_account")
+    [missing] = rotation.check_entry(
+        item, found, check_account=lambda harness, account: (_ for _ in ()).throw(
+            LookupError("usage missing")))
+    assert (missing.code, missing.level) == ("usage-missing", "error")
+
+
+def test_presets_set_and_remove_rotation_keep_every_other_byte(capsys):
+    write(FILE)
+    assert cli.main(["presets", "set", "rotation", "codex", "preset=project.codex-queue",
+                     "off_posture=true", "max_running=2", "accepts=check,trial",
+                     "limit.marks=[{ window = \"5h\", percent = 90 }]",
+                     "limit.when_unknown=go"]) == 0
+    assert "rotation.codex: made" in capsys.readouterr().out
+    text = presets.path().read_text()
+    assert text.startswith(FILE)
+    assert 'limit = {marks = [{window = "5h", percent = 90}], when_unknown = "go"}' in text \
+        or "limit = { marks" in text, text
+    [item] = rotation.entries(presets.read())
+    assert (item.preset, item.off_posture, item.max_running, item.accepts) == (
+        "project.codex-queue", True, 2, ("check", "trial"))
+    assert dict(item.limit) == {"marks": [{"window": "5h", "percent": 90}],
+                                "when_unknown": "go"}
+    assert cli.main(["presets", "set", "rotation", "codex", "target=slot", "--unset",
+                     "limit.when_unknown"]) == 0
+    [item] = rotation.entries(presets.read())
+    assert dict(item.limit) == {"marks": [{"window": "5h", "percent": 90}]}
+    assert item.target == "slot"
+    capsys.readouterr()
+    assert cli.main(["presets", "list"]) == 0
+    assert "rotation.codex" in capsys.readouterr().out
+    assert cli.main(["presets", "show", "rotation.codex", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)[0]["max_running"] == 2
+    assert cli.main(["presets", "remove", "rotation", "codex"]) == 0
+    assert presets.path().read_text().rstrip() == FILE.rstrip()
+
+
+def test_presets_set_rotation_refuses_an_error_and_writes_nothing(capsys):
+    write(FILE)
+    assert cli.main(["presets", "set", "rotation", "codex", "max_running=40"]) != 0
+    assert presets.path().read_text() == FILE
+
+
+def test_presets_check_lists_an_entrys_problems(capsys):
+    write(FILE + "\n[rotation.nope]\n")
+    assert cli.main(["presets", "check"]) != 0
+    assert "[unknown-harness]" in capsys.readouterr().out
+
+
+# -- the room question --------------------------------------------------------------------
+
+RULE = {"marks": [{"window": "5h", "percent": 90}], "wrap_marks": [{"window": "5h",
+                                                                     "percent": 92}]}
+
+
+def test_no_rule_is_room_and_usage_is_not_asked():
+    usage = Usage()
+    assert room.ask("codex", {}, api=usage) == room.NO_RULE
+    assert room.ask("codex", {"when_unknown": "go"}, api=usage).has_room
+    assert usage.asked == []
+
+
+def test_a_rule_is_passed_unchanged_and_the_answer_read():
+    usage = Usage(answer={"has_room": False, "wrap": True, "reason": "at-mark",
+                          "why": "5h at 93%", "window": "5h", "used_percent": 93,
+                          "room_at": "2026-11-29T12:00:00Z"})
+    answer = room.ask("codex", RULE, api=usage)
+    assert usage.asked == [("codex", RULE)]
+    assert (answer.has_room, answer.wrap, answer.reason, answer.room_at) == (
+        False, True, "at-mark", "2026-11-29T12:00:00Z")
+
+
+def test_usage_missing_raising_or_slow_is_no_room_and_no_wrap():
+    missing = room.ask("codex", RULE, api=None)
+    assert (missing.has_room, missing.wrap, missing.reason) == (False, False,
+                                                                 "usage-missing")
+    raised = room.ask("codex", RULE, api=Usage(raises=ValueError("bad rule")))
+    assert (raised.has_room, raised.wrap, raised.reason) == (False, False, "usage-error")
+    slow = room.ask("codex", RULE, api=Usage(sleep_s=2), timeout_s=0.2)
+    assert (slow.has_room, slow.reason) == (False, "usage-error")
+
+
+def test_with_no_interface_named_usage_reads_missing(monkeypatch):
+    monkeypatch.setattr(room, "USAGE_INTERFACE", None)
+    assert room.usage_api() is None
+    assert room.ask("codex", RULE).reason == "usage-missing"
+
+
+def test_at_limit_asks_a_full_rule_over_usages_windows():
+    usage = Usage(answer={"has_room": False, "reason": "at-mark"})
+    assert room.at_limit("codex", api=usage)
+    assert usage.asked == [("codex", {"marks": [{"window": "5h", "percent": 100},
+                                                {"window": "7d", "percent": 100}],
+                                      "when_unknown": "wait"})]
+    assert not room.at_limit("codex", api=Usage(answer={"reason": "under"}))
+    assert not room.at_limit("codex", api=None)
+
+
+def test_wrap_marks_no_steer_can_reach_are_warned_of(monkeypatch):
+    rule = ("\n[rotation.{name}.limit]\nwrap_marks = [{{ window = \"5h\", percent = 92 }}]\n")
+    write("\n[rotation.codex]\n" + rule.format(name="codex")
+          + "\n[rotation.grok]\n" + rule.format(name="grok"))
+    found = presets.read()
+    monkeypatch.setattr(presets, "_host_installed", lambda: False)
+
+    def codes_of(name, links):
+        item = next(e for e in rotation.entries(found) if e.name == name)
+        return [p.code for p in rotation.check_entry(item, found,
+                                                     available=lambda m: m in links)]
+
+    assert "wrap-unreachable" in codes_of("codex", {"turns"})
+    assert "wrap-unreachable" in codes_of("grok", {"turns"})
+    monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    # Where Python has no Unix sockets (Windows) the host can't run a headless launch.
+    assert ("wrap-unreachable" in codes_of("codex", {"turns"})) is not presets.unix_sockets()
+    assert "wrap-unreachable" in codes_of("codex", set())
+
+
+def test_a_headless_codex_run_where_python_has_no_unix_sockets_is_unreachable(monkeypatch):
+    """On Windows Python has no Unix sockets, so turns' Codex host can't run a headless
+    launch and the run is codex exec, which no steer reaches."""
+    import socket
+
+    monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    monkeypatch.delattr(socket, "AF_UNIX", raising=False)
+    said = rotation.steer_unreachable("codex", "headless", available=lambda m: True)
+    assert said is not None and "Unix sockets" in said
+    assert rotation.steer_unreachable("codex", "slot", available=lambda m: True) is None

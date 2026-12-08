@@ -1,7 +1,32 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## Unreleased
 
+- `bump` sets each released package's floors on the other packages it requires to the
+  versions the run leaves in the tree, keeping ceilings; an extra's floor rises only when
+  that package is in the run or released. It refuses a run that leaves out a package its
+  `dependencies` need, directly or through others, with unreleased changes (no release tag
+  at its version, a line under `## Unreleased`, or a file changed since its tag), and
+  prints the command that takes them along; and a floor to set on a requirement written
+  with a clause other than `>=` and `<`.
+- `bump` takes the release version from the CHANGELOG: a version its newest dated
+  heading names is raised by `--part`, and an undated one is released as it stands
+  unless the raise is higher. It refuses a version below the newest dated one, a package
+  the gate's check 4 would refuse, an empty `## Unreleased` section and a cycle in the
+  run's `dependencies`, says when a dated version has no release tag here, and prints
+  the order to tag the run in. It keeps the files' line endings.
+- `tags` holds the readers a release and `moxi-dev check` share: `read_changelog`
+  (the `## Unreleased` headings, the section under the first, the version headings
+  above the newest dated one, and that dated heading), `requirement_floor` (a
+  requirement's floor, and whether it has a clause other than `>=` and `<`),
+  `release_commit` (the commit of a member's local release tag at a version) and
+  `why_not_ready`, which the gate's check 4 now calls.
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
+- The content and push pieces and `scan --from` read what they judge through repo's
+  shared reader, `read_added`: a commit's or the index's added lines and new path names,
+  and a commit's headers and message. They judge, mask, allow and refuse as before. A
+  failed read is worded as before, naming the git command that failed. `content`'s
+  `FileChange` and `parse_patch` are repo's, and its `DIFF_FLAGS` is gone.
 The first version.
 
 - The public flag in a repo's git config, and `moxi publishing enable`, `disable` and
@@ -35,7 +60,18 @@ The first version.
   test fence its conftest loads is there.
 - `moxi publishing workflows write`: the public scan and release workflow files. The
   release workflow's upload job runs only pinned actions, never the repo's code; a
-  verify job before it runs the gate with the build's files.
+  verify job before it runs the gate with the build's files. A workflow file whose lines
+  end CRLF (a Windows checkout with `core.autocrlf`) reads as its template, in `workflows
+  write` and in the doctor, so it is not rewritten or warned on.
+- On Windows the doctor's push-log row judges the log's folder by a write
+  (`moxi.files.writable`): `os.access` there reads no access list, so a folder closed
+  to the account read as writable. Needs moxi 0.1.11.
+- The push piece shows no remote URL's secret in git's own words either: a git message
+  it relays has the push URL's userinfo taken out wherever it stands when it holds a
+  password or is an http(s) URL's token (Git for Windows names a file URL with a host as
+  a local path, `//user:token@host/...`), and any scheme-and-userinfo prefix in it
+  cleaned as a shown URL is, on every system. A bare login name such as ssh's `git` is
+  left in the line, which taking out every `git` garbled.
 - `moxi publishing github show` and `github apply`: the rulesets, secret scanning and
   `pypi` environment a public repo expects of GitHub, read with `gh` and printed field
   by field, or written. `moxi-main` requires the root `pyproject.toml`'s `check-job`
@@ -121,7 +157,34 @@ The first version.
   approval on, whatever the answer or the `project_add.*` preset, and says so with the
   command that turns each on by hand. `moxi publishing list` shows the mark (`left_out` in
   `--json`) and `moxi doctor publishing` gives it an `ok` row.
+- A full scan when the private names change. The push piece reads only what a push makes
+  public for the first time, so a name added to secrets' list later would stay unseen in a
+  file already public. Now, once a push passes its other checks, the piece compares
+  secrets' `names_fingerprint()` with each pushed branch's record in the repo's git
+  config (`moxi-publishing.<branch>.names-scanned`), the fingerprint that branch's last
+  passing whole-tree scan used. For each branch the push creates or moves whose record
+  differs, or which has none, it scans the whole tree at the new tip, as `moxi
+  publishing scan` does; the record is per branch, since a push scans only the branches
+  it carries. A hit refuses the push, naming each
+  hit and the ways on (take the text out in a new commit, or allow it), and records
+  nothing, so the next push scans again; when every tree passes, the fingerprint is
+  recorded for each branch scanned. A push that only deletes, or only pushes tags, scans
+  no whole tree, and a branch it deletes has its record dropped. The
+  record holds no name. `moxi publishing list` (`full_scan_owed` in `--json`) and `moxi
+  doctor publishing` (an `ok` row, `repo <root> full scan`) show a public repo whose next
+  push owes the full scan, reading only the records of branches the repo still has, as
+  its own or as a remote's, so the old record of a branch deleted outside a push no
+  longer keeps the scan owed once the branch is gone from both. publishing needs
+  moxi-secrets 0.1.1, the first with `names_fingerprint()`.
 - The site check `moxi publishing ci siblings` runs declares its names variable,
   `MOXI_PUBLISHING_SITE_CHECK_NAMES`, in `RUN_INPUT_ENV`, so a test kit that clears an
   agent session's variables when a run starts keeps it and the check reads the wheel's
   names.
+- A merge can leave a CHANGELOG heading twice. `moxi publishing bump` refuses, changing
+  nothing, a CHANGELOG with more than one `## Unreleased` heading, naming their lines,
+  and the tag gate's check 2 refuses one with a second heading for the release's
+  version, since the notes would carry only the first.
+- The `session-link` rule also refuses the session and share URLs of the other
+  harnesses: a Codex cloud task, a Grok share (on `grok.com` or a host under it, Grok's
+  web app among them) and an OpenCode share. A host's other pages still pass. Muse has
+  no such URL.

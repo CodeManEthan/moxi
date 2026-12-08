@@ -114,7 +114,10 @@ def test_the_pyproject_declares_the_module(workspace):
     assert project["readme"] == "README.md"
     assert project["keywords"] == ["moxi", "sample"]
     assert [c for c in project["classifiers"] if c.startswith("Operating System")] == [
-        "Operating System :: POSIX :: Linux"]
+        "Operating System :: POSIX :: Linux",
+        "Operating System :: MacOS",
+        "Operating System :: Microsoft :: Windows",
+    ]
     assert "Topic :: Software Development" in project["classifiers"]
     assert project["dependencies"] == ["moxi>=0.1.6,<0.2"]
     assert "scripts" not in project  # only the core declares the moxi script
@@ -131,11 +134,11 @@ def test_the_pyproject_declares_the_module(workspace):
 
 
 
-def test_the_changelog_opens_with_the_package_s_version(workspace):
+def test_the_changelog_opens_with_unreleased_and_leaves_the_version_undated(workspace):
     run("sample", "--summary", "Moxi's sample: a test.")
     text = (workspace / "packages/sample/CHANGELOG.md").read_text()
-    assert text == ("# Changelog\n\n## 0.1.0 (unreleased)\n\n"
-                    "- Moxi's sample: a test.\n")
+    assert text == "# Changelog\n\n## Unreleased\n\n- Moxi's sample: a test.\n"
+    assert release.tags.read_changelog(text).newest is None
 
 
 def test_a_new_package_passes_the_release_step_once_the_catalogue_lists_it(workspace):

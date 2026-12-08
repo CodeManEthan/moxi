@@ -117,7 +117,9 @@ the value is coerced to the key's type, and the file is edited through
 `moxi.files.edit_toml` under its lock, keeping comments and order. Before anything is
 written, the whole new text is checked twice, each check given the text alone: first by
 `check_text`, then by the module's own loader when its announcement names a
-`CONFIG_CHECK` (`fn(text: str) -> None`). A refusal from either leaves the file as it was,
+`CONFIG_CHECK` (`fn(text: str) -> None`); the core's own is `moxi.times.check_config`, and
+`_check_target` names the one check both a change and `moxi config <module> check` run.
+A refusal from either leaves the file as it was,
 so the file never turns invalid and never holds what the module would refuse. A
 `ConfigError` the module's check raises keeps its key and reason; any other exception
 becomes one whose reason is `<module> refuses the file: <its first line>`. Either way the
@@ -133,7 +135,23 @@ them) change together or not at all. `draft_text(module, changes, base=)` is the
 with no lock and no write: it returns the text `set_many` would write and the stamp of the
 file it was built over, so a preview shows what a save would write, byte for byte. Given
 that stamp back as `base`, either one refuses with `ConfigChanged` when the file has
-changed since.
+changed since; `add_item` and `remove_item` take the same `base`.
+
+A list whose items are all tables is written as an array of tables, one `[[key]]` table
+per row (`[[group.key]]` under a group), when the file holds no value for the key yet
+or holds it empty, `key = []`. A key the file already holds as `[[key]]` tables is
+changed row by row. A row equal to one there (3 and 3.0 being one number) keeps its
+table, comments and layout. A changed row that stands alone between rows that stay
+(or one of them and the end of the list), where exactly one table no row took stands
+between theirs, keeps that table: its keys are changed in place, and its comments and
+the comment lines above its header stay, but for a comment on a line that goes. Any
+other new row is written as a new table, after the last when it comes last. A row no
+longer there goes with its own comments: those in its table and after its keys, and,
+for a row after the first, the comment lines directly above its header; the comments
+above the first row's header are the array's and stay. A reordered list moves each
+table with its comments. The text that leads the next header, the blank lines that end
+the file and the text above the array stay where they are. A key written inline,
+`key = [ {...} ]`, stays inline.
 
 Tables
 ------
@@ -1067,16 +1085,24 @@ def apply_units(module: str, key: str, *, say=print) -> list:
     return units.apply_switch(module, key, say=say)
 
 
-def add_item(module: str, key: str, item, *, by: str) -> None:
+def add_item(module: str, key: str, item, *, by: str, base: str | None = None) -> None:
     """Append `item` to list key `key`, starting from the key's value now. An item the
-    list already holds is not added again. Raises `ConfigError`."""
-    _change(module, key, "add", item, by=by)
+    list already holds is not added again. A table added to a list of tables the file
+    holds as `[[key]]` tables is written as one more of them, after the last row and its
+    own comments; one added where the file holds the key empty, `key = []`, or not at
+    all, is written as a `[[key]]` table. Under the
+    file's lock, when `base` is given and the file's stamp (see `draft_text`) is no
+    longer `base`, it raises `ConfigChanged` and writes nothing. Raises `ConfigError`."""
+    _change(module, key, "add", item, by=by, base=base)
 
 
-def remove_item(module: str, key: str, item, *, by: str) -> None:
-    """Remove every item equal to `item` from list key `key`. Raises `ConfigError` when
-    the list holds none."""
-    _change(module, key, "remove", item, by=by)
+def remove_item(module: str, key: str, item, *, by: str, base: str | None = None) -> None:
+    """Remove every item equal to `item` from list key `key`; a row of a list of tables
+    goes with its own comments (those in its table and after its keys, and, for a row
+    after the first, those directly above its header). Under the file's lock, when `base` is given and the
+    file's stamp (see `draft_text`) is no longer `base`, it raises `ConfigChanged` and
+    writes nothing. Raises `ConfigError` when the list holds none."""
+    _change(module, key, "remove", item, by=by, base=base)
 
 
 def set_many(module: str, changes, *, by: str, base: str | None = None) -> list:
@@ -1106,9 +1132,7 @@ def set_many(module: str, changes, *, by: str, base: str | None = None) -> list:
     named = _named(changes)
     try:
         with files.edit_toml(path, timeout_s=LOCK_TIMEOUT) as doc:
-            # The lock is held, so the bytes read here are the bytes `doc` was parsed from.
-            if base is not None and _stamp_of(_raw(path)) != base:
-                raise _changed(path)
+            _check_base(path, base)
             _drafted(module, schema, check, steps, doc, path, named)
     except (files.LockTimeout, ValueError) as exc:
         raise _edit_refused(exc, path, named) from None
@@ -1138,8 +1162,7 @@ def draft_text(module: str, changes, *, base: str | None = None) -> tuple:
     try:
         doc = tomlkit.document() if raw is None else tomlkit.parse(_decoded(raw))
         stamp = _stamp_of(raw)
-        if base is not None and stamp != base:
-            raise _changed(path)
+        _check_base(path, base, stamp)
         text = _drafted(module, schema, check, steps, doc, path, named)
     except ValueError as exc:
         raise _edit_refused(exc, path, named) from None
@@ -1169,14 +1192,26 @@ def _history_file():
     return core().state_dir() / HISTORY
 
 
+#: The core's own `CONFIG_CHECK` target.
+CORE_CHECK = "moxi.times:check_config"
+
+
+def _check_target(module: str, found) -> str | None:
+    """The `CONFIG_CHECK` target a change and a check of module `module`'s file both run:
+    the core's own for `moxi`, else the one `found`'s announcement names, or None."""
+    from . import names
+
+    return CORE_CHECK if module == names.HARNESS else found.config_check
+
+
 def _schema_of(module: str) -> tuple:
-    """The schema a change of module `module` is checked against, with the module's
-    `CONFIG_CHECK` target or None: the core's schema for `moxi`, else the module's own,
-    read through `moxi.modules.load`."""
+    """The schema a change of module `module` is checked against, with its `CONFIG_CHECK`
+    target (`_check_target`) or None: the core's schema for `moxi`, else the module's
+    own, read through `moxi.modules.load`."""
     from . import modules, names
 
     if module == names.HARNESS:
-        return _core_schema(), None
+        return _core_schema(), _check_target(module, None)
     if not names.is_module_name(module):
         raise _refused(module, f"{module!r} is not a module name",
                        "name a module that `moxi modules` lists", 2)
@@ -1192,7 +1227,7 @@ def _schema_of(module: str) -> tuple:
         raise
     if schema is None:
         raise _refused(module, "declares no settings", "nothing to set", 3)
-    return schema, found.config_check
+    return schema, _check_target(module, found)
 
 
 def _refused(where, problem, fix, code, key=None) -> ConfigError:
@@ -1357,12 +1392,16 @@ def _prepared(schema, module, key, value, path, *, text) -> tuple:
 
 
 def _put(doc, target, entry, new, path) -> None:
-    """Write the value `new` of `target` (or of its switch `entry`) into `doc`."""
+    """Write the value `new` of `target` (or of its switch `entry`) into `doc`; a list
+    goes through `_put_list`, which keeps the file's form of it."""
     parts = target.name.split(".")
     if entry is not None:
         parts.append(entry)
     node = _container(doc, parts[:-1], path, create=True)
-    node[parts[-1]] = _item(new)
+    if isinstance(new, list):
+        _put_list(doc, node, parts[-1], new)
+    else:
+        node[parts[-1]] = _item(new)
 
 
 def _pairs(changes) -> list:
@@ -1421,9 +1460,18 @@ def _stamp_of(raw: bytes | None) -> str:
     return hashlib.sha256(raw or b"").hexdigest()
 
 
-def _changed(path) -> ConfigChanged:
-    return ConfigChanged(path, None, "has changed since it was read",
-                         "read it again and make the change over what it holds now")
+def _check_base(path, base, stamp=None) -> None:
+    """Refuse with `ConfigChanged` when `base` is given and the stamp of the file `path`
+    as it is now (`stamp`, else read here) is not `base`: the one rule `set_many`,
+    `draft_text`, `add_item` and `remove_item` share. A writer calls it under the file's
+    lock, so the bytes it stamps are the bytes the edit was parsed from."""
+    if base is None:
+        return
+    if stamp is None:
+        stamp = _stamp_of(_raw(path))
+    if stamp != base:
+        raise ConfigChanged(path, None, "has changed since it was read",
+                            "read it again and make the change over what it holds now")
 
 
 def _edit_refused(exc, path, key) -> ConfigError:
@@ -1449,14 +1497,16 @@ def _record_changes(module, keys, op, by) -> None:
 
     from . import files
 
-    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    at = time.strftime(  # noqa: MX7 -- a stored UTC stamp
+        "%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     for key in keys:
         files.append_record(_history_file(), {
             "module": module, "key": key, "op": op, "by": by, "at": at})
 
 
-def _change(module, key, op, value, *, by, text=False) -> bool:
-    """Make one change; returns False when there was nothing to change."""
+def _change(module, key, op, value, *, by, text=False, base=None) -> bool:
+    """Make one change; returns False when there was nothing to change. `base`, given,
+    refuses the change as `set_many` does (`_check_base`)."""
     _need_by(by, key)
     from . import files
 
@@ -1478,6 +1528,7 @@ def _change(module, key, op, value, *, by, text=False) -> bool:
         return False
     try:
         with files.edit_toml(path, timeout_s=LOCK_TIMEOUT) as doc:
+            _check_base(path, base)
             if op == "set":
                 _drafted(module, schema, check, [(target, entry, new)], doc, path, key)
             else:
@@ -1538,11 +1589,26 @@ def _plain(value):
 
 
 def _same(a, b) -> bool:
-    """Equal and of one type, so that the item 1 is not the item true."""
+    """Equal and of one type, all the way down, so that the item 1 is not the item true,
+    nor the table `{a = 1}` the table `{a = true}`. A number is one type: 3 and 3.0 are
+    the same number, so a value sent back without its `.0` (as JSON does) matches the
+    file's and the file keeps its spelling."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
+    if _number(a) and _number(b):
+        return a == b
     return type(a) is type(b) and a == b
 
 
+def _number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _edit_list(doc, parts, target, op, item, path, module, key) -> None:
+    from ._vendor.tomlkit.items import AoT
+
     node = _container(doc, parts[:-1], path, create=(op == "add"))
     leaf = parts[-1]
     current = _plain(node[leaf]) if node is not None and leaf in node else None
@@ -1555,41 +1621,320 @@ def _edit_list(doc, parts, target, op, item, path, module, key) -> None:
     if op == "add":
         if held:
             raise _Unchanged
-        if node is not None and leaf in node:
+        if (node is not None and leaf in node and not isinstance(node[leaf], AoT)
+                and not (_empty_array(node[leaf]) and isinstance(item, dict))):
             node[leaf].append(_item(item, inline=True))
         else:
-            node[leaf] = _item(current + [item])
+            _put_list(doc, node, leaf, current + [item])
         return
     if not held:
         raise ConfigError(path, key, f"holds no item {item!r}",
                           f"`moxi config {module}` shows the list")
-    if node is not None and leaf in node:
+    if node is not None and leaf in node and not isinstance(node[leaf], AoT):
         array = node[leaf]
         for i in range(len(array) - 1, -1, -1):
             if _same(_plain(array[i]), item):
                 del array[i]
     else:
         node = _container(doc, parts[:-1], path, create=True)
-        node[leaf] = _item([v for v in current if not _same(v, item)])
+        _put_list(doc, node, leaf, [v for v in current if not _same(v, item)])
+
+
+# -- lists of tables ---------------------------------------------------------------------
+#
+# A list whose items are all tables is written as an array of tables, one `[[key]]`
+# table per row, when the file holds no value for the key yet or holds it empty,
+# `key = []` (what removing the last row leaves); a key the file already holds as
+# `[[key]]` tables is changed row by row (`_merge_rows`), a row changed in its place
+# keeping its table and comments; a key the user wrote inline, `key = [ {...} ]`,
+# stays inline. In the file, a row's own text is its `[[key]]`
+# line, the comment lines directly above it (for a row after the first), its keys and the
+# comments after them, up to the text that leads the next header: the last run of comment
+# lines before that header and the blank lines just above it. That leading text, the
+# blank lines at the end of the file and the text above the first row's header belong to
+# what is around the array, and stay where they are.
+
+def _is_rows(value) -> bool:
+    """True when `value` is a list of tables: a list, not empty, holding tables only."""
+    return (isinstance(value, list) and bool(value)
+            and all(isinstance(v, dict) for v in value))
+
+
+def _empty_array(held) -> bool:
+    """True when the item `held` is an empty array, `key = []`. It holds no form: it is
+    what removing the last row leaves, and says nothing of how rows are written, so rows
+    written over it are written as over no value."""
+    from ._vendor.tomlkit.items import Array
+
+    return isinstance(held, Array) and not len(held)
+
+
+def _put_list(doc, node, leaf, value) -> None:
+    """Write list `value` as key `leaf` of the table `node` (`doc` itself, or a table or
+    a super table in it), keeping the form the file holds it in."""
+    from ._vendor.tomlkit.items import AoT
+
+    held = node[leaf] if leaf in node else None
+    if isinstance(held, AoT) and (value == [] or _is_rows(value)):
+        _merge_rows(doc, node, held, value)
+    elif (held is None or _empty_array(held)) and _is_rows(value):
+        if held is not None:
+            del node[leaf]
+        _add_rows(node, leaf, value)
+    else:
+        node[leaf] = _item(value)
+
+
+def _row(value):
+    """A new `[[key]]` table for the row `value`: its own values written inline, so the
+    row stays one block of `key = value` lines."""
+    from ._vendor import tomlkit
+
+    table = tomlkit.table()
+    for k, v in value.items():
+        table[k] = _in_row(v)
+    return table
+
+
+def _in_row(value):
+    """The item for `value` as one key of a row's `[[key]]` table: a table inline, so the
+    row stays one block, and a list as an array, one table a line when it holds any."""
+    return _item(value, inline=isinstance(value, dict))
+
+
+def _body_of(node):
+    """The list of `(key, item)` pairs that a document's or a table's text is made of,
+    or None for a table the file spells in parts (which is left as tomlkit writes it)."""
+    from ._vendor.tomlkit.container import Container
+    from ._vendor.tomlkit.items import Table
+
+    if isinstance(node, Table):
+        node = node.value
+    return node.body if isinstance(node, Container) else None
+
+
+def _is_trivia(item) -> bool:
+    from ._vendor.tomlkit.items import Comment, Null, Whitespace
+
+    return isinstance(item, (Comment, Null, Whitespace))
+
+
+def _tail_body(table) -> list:
+    """The body that the text after `table`'s last key belongs to: its own, or that of the
+    last table nested in it, which is where the file's text up to the next header lands."""
+    from ._vendor.tomlkit.items import AoT, Table
+
+    body = table.value.body
+    for _, item in reversed(body):
+        if _is_trivia(item):
+            continue
+        if isinstance(item, Table):
+            return _tail_body(item)
+        if isinstance(item, AoT) and item.body:
+            return _tail_body(item.body[-1])
+        break
+    return body
+
+
+def _take_tail(body, *, lead_only, last=False) -> list:
+    """Remove from `body` and return the comments and blank lines at its end; with
+    `lead_only`, only the comment lines at the very end and the blank lines just above
+    them: the text that leads the header that follows. With `last` (no header follows,
+    the end of the file does), only the blank lines at the very end."""
+    from ._vendor.tomlkit.items import Comment
+
+    start = len(body)
+    while start and _is_trivia(body[start - 1][1]):
+        start -= 1
+    if last:
+        first = len(body)
+        while first > start and not isinstance(body[first - 1][1], Comment):
+            first -= 1
+        start = first
+    elif lead_only:
+        first = len(body)
+        while first > start and isinstance(body[first - 1][1], Comment):
+            first -= 1
+        while first > start and not isinstance(body[first - 1][1], Comment):
+            first -= 1
+        start = first
+    taken = [item for _, item in body[start:]]
+    del body[start:]
+    return taken
+
+
+def _ends_text(body, aot) -> bool:
+    """True when nothing but comments and blank lines follows `aot` in the text of
+    `body` (a document's), so the end of the file follows its last row."""
+    from ._vendor.tomlkit.items import AoT, Table
+
+    for _, item in reversed(body):
+        if _is_trivia(item):
+            continue
+        if item is aot:
+            return True
+        if isinstance(item, Table):
+            return _ends_text(item.value.body, aot)
+        if isinstance(item, AoT) and item.body:
+            return _ends_text(item.body[-1].value.body, aot)
+        return False
+    return False
+
+
+def _merge_rows(doc, node, aot, value) -> None:
+    """Make the `[[key]]` tables of `aot`, held in `node` of `doc`, hold the rows `value`,
+    changing only the rows that change.
+
+    Each row of `value` takes the first table not yet taken whose value equals it (by
+    value and type, all the way down), so equal rows are matched in their order and an
+    equal table keeps its node: its comments, key order and layout. A row changed in
+    place keeps its table too: where a row with no equal table stands alone between two
+    matched rows (or a matched row and the end of the list), and exactly one table no
+    row took stands between those rows' tables, that table is the row's, and its keys
+    are changed in place (`_set_keys`), so its comments and the comment lines above its
+    header stay. Any other row with no equal table is written as a new table. The
+    tables are then put in `value`'s order, so a reordered list moves each table, its
+    own comments with it. A table no row takes is removed with its own comments. The
+    text that leads the next header (or the blank lines that end the file) moves to
+    whichever row is last; with no rows left the array is written `key = []`, and that
+    text stays where the array was.
+    """
+    old = list(aot.body)
+    plain = [table.unwrap() for table in old]
+    taken = [False] * len(old)
+    match = []
+    for v in value:
+        i = next((i for i, p in enumerate(plain) if not taken[i] and _same(p, v)), None)
+        if i is not None:
+            taken[i] = True
+        match.append(i)
+    equal = list(match)
+    for j, v in enumerate(value):
+        alone = (equal[j] is None and (j == 0 or equal[j - 1] is not None)
+                 and (j + 1 == len(value) or equal[j + 1] is not None))
+        if not alone:
+            continue
+        low = equal[j - 1] if j else -1
+        high = equal[j + 1] if j + 1 < len(value) else len(old)
+        free = [i for i in range(low + 1, high) if not taken[i]]
+        if len(free) == 1:
+            taken[free[0]] = True
+            match[j] = free[0]
+    rows = [old[i] if i is not None else _row(v) for i, v in zip(match, value)]
+    if match == equal and len(rows) == len(old) and all(a is b for a, b in zip(rows, old)):
+        return
+    # Each row after the first carries the comments above its header in its own indent,
+    # so it moves and goes with them; the text after the last row's own is set aside.
+    # Both are taken before a row's keys change, which may remove the table they end.
+    for before, table in zip(old, old[1:]):
+        lead = "".join(item.as_string()
+                       for item in _take_tail(_tail_body(before), lead_only=True))
+        table.trivia.indent = lead + table.trivia.indent
+    after = _take_tail(_tail_body(old[-1]), lead_only=True,
+                       last=_ends_text(doc.body, aot))
+    for i, j, v in zip(match, equal, value):
+        if i is not None and j is None:
+            _set_keys(old[i], plain[i], v)
+    del aot[:]
+    for position, table in enumerate(rows):
+        aot.append(table)
+        if position and "\n" not in table.trivia.indent:
+            table.trivia.indent = "\n" + table.trivia.indent
+    if rows:
+        _tail_body(rows[-1]).extend((None, item) for item in after)
+        return
+    _put_after(node, aot, after)
+
+
+def _set_keys(table, held, value) -> None:
+    """Make `table`, whose value is `held`, hold the row `value` in place: a key no longer
+    in the row goes, a changed value is set where it stands (a table in the row is
+    changed the same way, key by key), a new key is written after the table's last key.
+    The comments in the table stay, but for those on a line that goes."""
+    from ._vendor.tomlkit.items import AoT, Table
+
+    for k in [k for k in held if k not in value]:
+        del table[k]
+    for k, v in value.items():
+        if k in held:
+            if _same(held[k], v):
+                continue
+            if isinstance(table[k], Table) and isinstance(v, dict):
+                _set_keys(table[k], held[k], v)
+                continue
+            if not isinstance(table[k], (Table, AoT)):
+                table[k] = _in_row(v)
+                continue
+            del table[k]
+        body = table.value.body
+        at = max((i + 1 for i, (key, item) in enumerate(body)
+                  if key is not None and not isinstance(item, (Table, AoT))), default=0)
+        new = _in_row(v)
+        if at < len(body):
+            table.value._insert_at(at, k, new)
+        else:
+            table.append(k, new)
+        # The new line takes the indent of the key above it. tomlkit's append would give
+        # it the first spaces in the header's own indent, which holds the comment lines
+        # above the header, so a row with a comment above it would gain a stray indent.
+        new.trivia.indent = body[at - 1][1].trivia.indent.rsplit("\n", 1)[-1] if at else ""
+
+
+def _put_after(node, aot, items) -> None:
+    """Put the comments and blank lines `items` where `aot`, emptied, stood in `node`: in
+    front of the header that follows it, or at the end of `node`'s text."""
+    from ._vendor.tomlkit.items import AoT, Table
+
+    body = _body_of(node)
+    at = next((i for i, (_, item) in enumerate(body or ()) if item is aot), None)
+    if at is None or not items:
+        return
+    text = "".join(item.as_string() for item in items)
+    for _, item in body[at + 1:]:
+        if isinstance(item, AoT) and item.body:
+            item = item.body[0]
+        if isinstance(item, Table):
+            item.trivia.indent = text + item.trivia.indent
+            return
+        if not _is_trivia(item):
+            break
+    body.extend((None, item) for item in items)
+
+
+def _add_rows(node, leaf, value) -> None:
+    """Add key `leaf`, new to `node`, as one `[[leaf]]` table per row of `value`. Under a
+    table, the comments and blank lines at the end of the table's text lead the header
+    that follows it, so they move after the new tables; at the top of the file they
+    stay above them."""
+    from ._vendor import tomlkit
+    from ._vendor.tomlkit.items import Null, Table
+
+    aot = tomlkit.aot()
+    for v in value:
+        aot.append(_row(v))
+    node[leaf] = aot
+    body = _body_of(node)
+    if not isinstance(node, Table) or not body or body[-1][1] is not aot:
+        return
+    end = len(body) - 1
+    start = end
+    while start and _is_trivia(body[start - 1][1]):
+        start -= 1
+    moved = [item for _, item in body[start:end]]
+    for i in range(start, end):
+        body[i] = (None, Null())
+    first = aot.body[0]
+    if start and "\n" not in first.trivia.indent:
+        first.trivia.indent = "\n" + first.trivia.indent
+    if moved:
+        _tail_body(aot.body[-1]).extend((None, item) for item in moved)
 
 
 def _item(value, *, inline=False):
     """A tomlkit item for `value`: a table inside a list is written inline."""
-    from ._vendor import tomlkit
+    from .files import toml_item
 
-    if isinstance(value, list):
-        array = tomlkit.array()
-        for v in value:
-            array.append(_item(v, inline=True))
-        if any(isinstance(v, dict) for v in value):
-            array.multiline(multiline=True)
-        return array
-    if isinstance(value, dict) and inline:
-        table = tomlkit.inline_table()
-        for k, v in value.items():
-            table[k] = _item(v, inline=True)
-        return table
-    return tomlkit.item(value)
+    return toml_item(value, inline=inline)
 
 
 def _check_file(module, schema, check, text, path, key) -> Settings:

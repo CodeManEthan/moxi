@@ -1,4 +1,4 @@
-"""sessions' interfaces 2 to 7, the module other Moxi modules import
+"""sessions' interfaces 2 to 8, the module other Moxi modules import
 (`moxi_sessions.api`).
 
 Interface 3 is interface 2 plus `retention()` and `Retention`; interface 4 is interface 3
@@ -9,8 +9,13 @@ interface 6 is interface 5 plus the archive folders: `corpus`, `find`'s
 `shadowed`, `archive_dirs`, `archive_answers` and `ArchiveAnswer`, and `Retention`'s
 `archive_dirs`; interface 7 is interface 6 plus who wrote a message and what it opens
 with (`writer`, `WRITERS`, `OPENING`, `opening`, `OUTPUT_WRAPPERS`, `opens_with_output`,
-`opens_with_tag`) and the local-path cut (`cut_local`). Every call of interface 6 behaves
-as it did.
+`opens_with_tag`) and the local-path cut (`cut_local`); interface 8 is interface 7 plus
+the ordered harness roots (`roots`, `HarnessRoot`, `LIVE`, `COWORK`, `CLOUD`, `UPLOADED`,
+`ARCHIVE`, `HELD_IN`), `cowork_dirs()`, `session_of(harness, root, path)`, `Listing.held_in`,
+a row's `held_in`, `find` and `sources` reading a root handed in by its kind, Grok
+Build's reader (`grok`) and `testing.GrokSession`, and the `SkillLoad` record and
+`SKILL_LOAD_VERSION`, which a caller that keeps loads uses to decide when to read every
+source again. Every call of interface 7 behaves as it did.
 A caller loads sessions with the newest interface whose names it uses.
 
 The one shape (`moxi_sessions.shape`):
@@ -18,23 +23,31 @@ The one shape (`moxi_sessions.shape`):
 * `SHAPE`, the shape version written at the top of every JSON document sessions writes.
 * The record kinds: `Record`, `Request`, `Message`, `ToolCall`, `ToolResult`, `Marker`
   (with `MARKERS`), `Limits` (with `LimitWindow`), `Malformed` and `Other`, by name in
-  `KINDS`; `UNKNOWN` and `known`; `to_json`, `from_json` and `document`.
+  `KINDS`, which also holds `hook` (`shape.Hook`: what a hook added or refused, read
+  from Claude Code's transcript only) and `skill_load` (`SkillLoad`, interface 8);
+  `SKILL_LOAD_VERSION` (interface 8); `UNKNOWN` and `known`; `to_json`, `from_json` and
+  `document`.
 
 Finding sessions:
 
 * `find(harness, session_id, *, root=None, include_archives=False)`: where a harness keeps
   a session's records, with every root asked and its outcome (`Found`, `Probe`, `Hit`).
-  With no root it asks the live root only; `include_archives=True` asks the archive
-  folders after it (interface 6), and `Found.unknown` says a folder didn't answer.
+  With no root it asks every non-archive root; for Claude that is the reading process's
+  account, then `claude.account_dirs`. `include_archives=True` asks the archive folders
+  afterwards (interface 6), and `Found.unknown` says a folder didn't answer.
 * `sources(harness, *, root=None, modified_since=None, heads=True)`: every source under a
   root, with its reuse keys (`Listing`, `Listed`).
 * `corpus(harness, *, since=None, heads=True)` (interface 6): every folder of a harness,
-  the live root and then its archive folders, one `Listing` each, a later folder leaving
+  its live roots and then its archive folders, one `Listing` each, a later folder leaving
   out the sessions an earlier one holds.
 * `subagents(source)`: a session's subagents, `listed`, `none`, `unreadable` or
   `unsupported` (`SubagentListing`, `Subagent`).
 * `Source`, `Header`, `Unreadable`; `root(harness, environ)` and `root_origin(harness)`,
-  each harness's root and where it came from.
+  each harness's first live root and where it came from; `roots(harness, env)` and `HarnessRoot`
+  (`path`, `held_in`), every root in shadowing order (`LIVE`, `COWORK`, `CLOUD`, `UPLOADED`,
+  `ARCHIVE`, `HELD_IN`); `cowork_dirs(env)`, each existing Cowork root when
+  `cowork.enabled` is true; `session_of(harness, root, path)`, the session a path under a
+  root belongs to (interface 8).
 
 Reading one source (`Read`, `Back`, `LastRequest`, `Batch`, `Window`):
 
@@ -98,7 +111,8 @@ process has read; a caller in another process pays its own cold reads on its fir
 Writing records for tests:
 
 * `testing`: the builders other modules' tests write harness records with
-  (`ClaudeTranscript`, `CodexRollout`, `OpenCodeDb`), and `archive_tests` and
+  (`ClaudeTranscript`, `CodexRollout`, `OpenCodeDb`, `CoworkAudit`, and, in interface 8,
+  `GrokSession`), and `archive_tests` and
   `forget_archive_answers`, which hold how sessions tests archive folders for a test's
   block (see `moxi_sessions.testing`). A test reaches them through this module, as it
   reaches every other name sessions offers.
@@ -134,6 +148,7 @@ Each harness's mapping, and the line reads under the records:
   (`MissingSession`, `UnknownSchema`, `QueryFailed`, each an `Unreadable`), the versions
   the mapping was checked against (`CHECKED_VERSIONS`) and the session row's totals
   (`TOTALS`).
+* `grok` (interface 8): Grok Build's JSONL mapper.
 * `read_back(path, *, block, limit, read_head=False)`: a record read backwards, its lines
   newest first with the unterminated flag, line 1 when asked, and how the read ended.
 * `projects_root(environ)`: Claude Code's projects root in an environment; with None, the
@@ -154,7 +169,8 @@ from typing import Any
 #: Each name's home module, under this package. A name whose home is itself a module
 #: (`claude`, `codex`, `opencode`, `testing`) is that module.
 _HOMES: dict[str, str] = {
-    **dict.fromkeys(("claude", "codex", "opencode", "testing"), ""),
+    **dict.fromkeys(("claude", "codex", "opencode", "muse", "grok", "antigravity",
+                    "testing"), ""),
     **dict.fromkeys(("projects_root",), "claude"),
     **dict.fromkeys(("retention", "Retention"), "retention"),
     **dict.fromkeys(("sessions_list", "sessions_more", "sessions_newest",
@@ -164,17 +180,20 @@ _HOMES: dict[str, str] = {
                      "opens_with_output", "opens_with_tag"), "writer"),
     **dict.fromkeys(("cut_local",), "pathcut"),
     **dict.fromkeys(("Unreadable",), "errors"),
-    **dict.fromkeys(("Source", "Header", "root", "root_origin"), "source"),
+    **dict.fromkeys(("Source", "Header", "root", "root_origin", "roots", "HarnessRoot",
+                     "LIVE", "COWORK", "CLOUD", "UPLOADED", "ARCHIVE", "HELD_IN"),
+                    "source"),
+    **dict.fromkeys(("cowork_dirs",), "cowork"),
     **dict.fromkeys(("archive_dirs", "archive_answers", "ArchiveAnswer"), "archives"),
-    **dict.fromkeys(("find", "sources", "corpus", "subagents", "Found", "Probe", "Hit", "Listing",
-                     "Listed", "SubagentListing", "Subagent"), "find"),
+    **dict.fromkeys(("find", "sources", "corpus", "subagents", "session_of", "Found", "Probe",
+                     "Hit", "Listing", "Listed", "SubagentListing", "Subagent"), "find"),
     **dict.fromkeys(("records", "records_back", "last_request", "records_since",
                      "window", "Read", "Back", "LastRequest", "Batch", "Window",
                      "CURSOR_VERSION", "BLOCK", "BACK_LIMIT", "WINDOW_LIMIT"), "read"),
     **dict.fromkeys(("SHAPE", "UNKNOWN", "known", "Record", "Request", "Message",
                      "ToolCall", "ToolResult", "Marker", "MARKERS", "LimitWindow",
-                     "Limits", "Malformed", "Other", "KINDS", "to_json", "from_json",
-                     "document"), "shape"),
+                     "Limits", "Malformed", "Other", "SkillLoad", "SKILL_LOAD_VERSION",
+                     "KINDS", "to_json", "from_json", "document"), "shape"),
 }
 
 __all__ = [*_HOMES]

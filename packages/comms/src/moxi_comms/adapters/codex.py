@@ -9,7 +9,7 @@ codex`) binds the name through this adapter, forks it, and execs turns' Codex ho
 `moxi-turns-codex-host`, which spawns and supervises `codex app-server`, holds the
 WebSocket link, starts the thread, wires Codex's own hooks, opens the window and reaps
 every child when the session ends. The exec keeps the wrapper's pid, so the adapter
-finds the session with `turns.wait_ready(pid=<that pid>)`, and that process is the root
+finds the session with `turns.wait_ready(harness_pid=<that pid>)`, and that process is the root
 of the claim. comms reaches the session only through turns' public API. What this
 process owns:
 
@@ -107,12 +107,15 @@ import threading
 import time
 from pathlib import Path
 
+from moxi import harnesses as harness_table
+
 from .. import codex_threads
 from ..client import DaemonClient
 from . import headless as headless_mod
 from ..context import BARE_COMMS, MOXI_COMMS_PATH_LINE, layer_one_form  # noqa: F401
 from . import codex_roster
-from .claude_shim import DELIVERY_BY, digest_senders, render_digest
+from .claude_shim import (DELIVERY_BY, digest_senders, first_hand, invocation_of,
+                          render_digest, takes_report)
 from .harness import (SOURCE_COMPACT, SOURCE_RESUME, SOURCE_STARTUP, HarnessAdapter,
                       launch_stamp)
 
@@ -148,7 +151,7 @@ RELOAD_JOIN = 2.0
 
 
 def layer_one_text(roster_info, comms: str = BARE_COMMS, *, directors=(),
-                   form: str | None = None) -> str:
+                   form: str | None = None, path_class: str | None = None) -> str:
     """Layer one for a Codex thread: the context block, then the line naming the
     `comms` to use, then the labeled roster snapshot (or the offline line). A tools
     `form` (`context.layer_one_form` of the launch's environment) puts the tools block
@@ -165,10 +168,12 @@ def layer_one_text(roster_info, comms: str = BARE_COMMS, *, directors=(),
         roster = f"{LABEL}\n{render_agents(roster_info)}"
     else:
         roster = OFFLINE
-    return layer_one(roster, directors=directors, comms=comms, form=form)
+    return layer_one(roster, directors=directors, comms=comms, form=form,
+                     path_class=path_class)
 
 
-def layer_one_hash(comms: str = BARE_COMMS, *, directors=(), form: str | None = None) -> str:
+def layer_one_hash(comms: str = BARE_COMMS, *, directors=(), form: str | None = None,
+                   path_class: str | None = None) -> str:
     """What the thread file records of the layer one a thread was given: a hash of its
     fixed part in the form it was given, the context block (with the director sentence
     when the agent declares a director) and the comms path line, or the tools form's
@@ -178,7 +183,8 @@ def layer_one_hash(comms: str = BARE_COMMS, *, directors=(), form: str | None = 
 
     from ..context import layer_one_fixed
 
-    text = layer_one_fixed(directors=directors, comms=comms, form=form)
+    text = layer_one_fixed(directors=directors, comms=comms, form=form,
+                           path_class=path_class)
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
@@ -196,12 +202,12 @@ def fetch_roster(socket_path=None, timeout: float = 2.0):
 
 
 # --------------------------------------------------------------------------- the session
-def _turns_find(pid: int, timeout: float):
-    """turns' session of the host process `pid`, once its first load is accepted.
+def _turns_find(harness_pid: int, timeout: float):
+    """turns' session of the host process `harness_pid`, once its first load is accepted.
     Imported at the call: `import moxi_turns` loads nothing."""
     import moxi_turns as turns
 
-    return turns.wait_ready(pid=pid, timeout_s=timeout)
+    return turns.wait_ready(harness_pid=harness_pid, timeout_s=timeout)
 
 
 class HostGone(RuntimeError):
@@ -232,19 +238,30 @@ class _Unsent:
         return self._value
 
 
+def _hand_args(fn, ref, senders, report) -> dict:
+    """The keyword arguments of one hand-in. `report` is included when `fn` accepts it."""
+    args = {"ref": ref, "by": DELIVERY_BY, "senders": senders}
+    if report is not None and takes_report(fn):
+        args["report"] = report
+    return args
+
+
 class Hand:
     """One digest handed to turns: its `ref` (the digest's id as a string), the
     `digest`, its message `ids`, the `text`, the `senders` of its messages, whether it
-    went by `steer`, and the library's `delivery` (None while the hand-in call runs). A
-    digest that went by `deliver` is the boundary digest; a steered one is not, nor is
-    its fallback. The headless brief's hand has no senders."""
+    went by `steer`, and the library's `delivery` (None while the hand-in call runs).
+    `report` is the invocation id when the digest is one granted send, and None for
+    ordinary mail. A digest that went by `deliver` is the boundary digest; a steered
+    one is not, nor is its fallback. The headless brief's hand has no senders."""
 
-    def __init__(self, ref: str, digest, ids, text: str, *, steer: bool, senders=()):
+    def __init__(self, ref: str, digest, ids, text: str, *, steer: bool, senders=(),
+                 report: str | None = None):
         self.ref = ref
         self.digest = digest
         self.ids = tuple(ids)
         self.text = text
         self.senders = tuple(senders)
+        self.report = report
         self.steer = steer
         self.delivery = None
         self.fell_back = False
@@ -258,11 +275,12 @@ class Hand:
         return f"Hand({self.ref!r}, {how}, {self.delivery!r})"
 
 
-class CodexAdapter(HarnessAdapter):
+class CodexAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
     """One identity: the daemon binding, the queue, the digests in flight and the stop
     handler, over the turns session of the thread this launch started or resumed."""
 
     KIND = ADAPTER_KIND
+    HEADLESS_KIND = "codex"
     STATE_NOUN = "thread-id file"
     QUIET_OFFLINE_ON_STOP = True   # a wrapper stopping closed it: nothing to say
     HOLDS_UNTIL_TURN_ENDS = True   # a digest's ids are held until its turn ends
@@ -272,6 +290,7 @@ class CodexAdapter(HarnessAdapter):
                  harness_pid: int | None = None, claim_socket=None, alive=None,
                  on_bound=None, autoreconnect: bool = True, backoff=None,
                  status_sink=None, clock=time.time, comms_path: str | None = None,
+                 comms_path_class: str | None = None,
                  layer_one: bool = True, exit_hook=None, wait_retry: float = WAIT_RETRY,
                  find_step: float = FIND_STEP, wait_when_held: bool = True,
                  resume: str | None = None, brief: str | None = None,
@@ -280,16 +299,17 @@ class CodexAdapter(HarnessAdapter):
         #: The host process: turns' Codex host, the wrapper's pid kept across its exec.
         #: The claim's root. None in a test that hands in its own `find`.
         self.harness_pid = harness_pid
-        #: A headless launch's exit rule, and its brief; None for a launch with a person.
-        #: Set before the base builds the claim, which records them.
-        self.exit_rule = exit_rule
+        #: A headless launch's exit rule (`HeadlessEnding`), and its brief; None for a
+        #: launch with a person. Set before the base builds the claim, which records them.
+        self._init_headless(exit_rule, watch_clock=watch_clock, tick_s=headless_tick_s)
         self.brief = brief
         self._claim_socket = claim_socket
         self.WAIT_WHEN_HELD = wait_when_held
         super().__init__(agent, socket_path=socket_path, autoreconnect=autoreconnect,
                          backoff=backoff, status_sink=status_sink, clock=clock,
                          exit_hook=exit_hook)
-        #: `find(pid, timeout)`: turns' `wait_ready(pid=)`, or what a test hands in.
+        #: `find(harness_pid, timeout)`: turns' `wait_ready(harness_pid=)`, or what a
+        #: test hands in.
         self._find = find or _turns_find
         #: Whether the host still runs; the look for its session stops when it does not.
         self._alive = alive or (lambda: True)
@@ -299,6 +319,7 @@ class CodexAdapter(HarnessAdapter):
         self.wait_retry = wait_retry
         self.find_step = find_step
         self.comms_path = comms_path or BARE_COMMS
+        self.comms_path_class = comms_path_class
         #: Whether the thread was given layer one (the wrapper's instructions file), so
         #: the thread record carries its hash.
         self.layer_one = layer_one
@@ -339,29 +360,14 @@ class CodexAdapter(HarnessAdapter):
         self._reloader: threading.Thread | None = None
         #: Each `mcp.reload` answer, in order (log and test visibility).
         self.reloads: list = []
-        #: A headless launch's watch, from the bind; the cause it ended on, once it has;
-        #: what ends the host (`serve` sets it: `headless.end` on the host's pidfd).
-        self.exit_watch: headless_mod.ExitWatch | None = None
-        self.ended_cause: str | None = None
-        #: A cause asked for before the bind built the watch (`exit-session` while the
-        #: name was still binding): the watch ends the session on it as it starts.
-        self._end_asked: str | None = None
-        self.on_headless_end = None
-        self._watch_clock = watch_clock
-        self._headless_tick_s = headless_tick_s
-        self._headless_wake = threading.Event()
 
     # ------------------------------------------------------------------ the clock's evidence
     def cache_source(self) -> str | None:
         """Where Codex writes rollouts: `$CODEX_HOME/sessions`, else
         `~/.codex/sessions`, in the environment the session gets."""
-        env = self.agent.env()
-        home = env.get("CODEX_HOME")
-        if home:
-            return str(Path(home).expanduser() / "sessions")
-        base = env.get("HOME")
-        root = Path(base) if base else Path.home()
-        return str(root / ".codex" / "sessions")
+        home = harness_table.own_dir("codex", self.agent.env())
+        assert home is not None
+        return str(home / "sessions")
 
     def record_read(self) -> tuple:
         """The base class's record read. No launch calls it: a launch starts its own
@@ -461,7 +467,8 @@ class CodexAdapter(HarnessAdapter):
             # adapter's process carries; `serve` read its form before the token left it.
             born_with["layer_one"] = layer_one_hash(self.comms_path,
                                                     directors=self._directors(),
-                                                    form=self.layer_form)
+                                                    form=self.layer_form,
+                                                    path_class=self.comms_path_class)
         self._born_with = born_with
         if thread_id:
             codex_threads.write(self.agent.qualified, thread_id,
@@ -510,18 +517,6 @@ class CodexAdapter(HarnessAdapter):
         self._wake.set()
 
     # ------------------------------------------------------------------ headless
-    def _start_headless(self) -> None:
-        """The watch, from the bind, and the thread that asks it for a cause. A cause
-        asked for before the watch existed ends the session now."""
-        watch = headless_mod.ExitWatch(self.exit_rule, self._watch_clock)
-        with self._lock:
-            self.exit_watch = watch
-            asked, self._end_asked = self._end_asked, None
-        threading.Thread(target=self._headless_loop, daemon=True,
-                         name="comms-codex-headless").start()
-        if asked is not None:
-            self.end_headless(asked)
-
     def _deliver_brief(self, session) -> None:
         """Hand the brief to the session as its first turn, `ref="brief"`. Its hand is a
         boundary, so no mail goes while it is open; a refusal or loss fails the brief."""
@@ -542,137 +537,22 @@ class CodexAdapter(HarnessAdapter):
                          name="comms-codex-wait").start()
         self._headless_wake.set()
 
-    def _headless_loop(self) -> None:
-        while not self._stop.is_set() and self.ended_cause is None:
-            self._headless_wake.clear()
-            try:
-                self.headless_step()
-            except Exception:                                  # noqa: BLE001
-                self.log.exception("the exit watch of %s failed a step",
-                                   self.agent.qualified)
-            self._headless_wake.wait(self._headless_tick_s)
+    def _headless_who(self) -> str:
+        return self.agent.qualified
 
-    def headless_step(self) -> str | None:
-        """Make the reads the watch asks for, then end the session on the cause that
-        fires now, if one does. Returns that cause."""
-        watch = self.exit_watch
-        if watch is None or self.ended_cause is not None:
-            return None
+    def _headless_identity(self) -> str | None:
         with self._lock:
-            mail, cache, shells = (watch.wants_mail_read(), watch.wants_cache_read(),
-                                   watch.wants_shells())
-        if mail:
-            self._read_mail(look=True)
-        if cache:
-            kind = self._read_cache_kind()
-            if kind is not None:
-                with self._lock:
-                    line = watch.note_cache_kind(kind)
-                if line:
-                    self.log.info("%s: %s", self.agent.qualified, line)
-        if shells:
-            busy = self._read_busy()
-            with self._lock:
-                watch.note_shells(busy=busy)
-        with self._lock:
-            cause = watch.due()
-        if cause is not None:
-            self.end_headless(cause)
-        return cause
+            return self.identity
 
-    def _daemon_call(self, method: str, params: dict | None = None) -> dict | None:
-        """One read on the binding's own connection, or None when it is down or the read
-        failed."""
-        daemon = self._daemon
-        if daemon is None or not daemon.connected:
-            return None
-        try:
-            answer = daemon.call(method, params)
-        except Exception as exc:                              # noqa: BLE001
-            self.log.info("the %s read for the exit watch failed: %s", method, exc)
-            return None
-        return answer if isinstance(answer, dict) else None
+    def _headless_look(self) -> bool:
+        identity = self._headless_identity()
+        return bool(identity) and bool(self.notify_activity(identity, "look"))
 
-    def _read_mail(self, *, look: bool) -> int | None:
-        """`done`'s read: a `look` on the binding's connection (a release point: a read
-        that passes hands every row, which starts a turn), then the daemon's `agents`
-        answer on the same connection, fed to the watch as the binding's `handed` and the
-        name's `waiting`. Returns `waiting`, or None when the daemon did not answer."""
-        with self._lock:
-            identity = self.identity
-        if not identity:
-            return None
-        if look and not self.notify_activity(identity, "look"):
-            return None
-        answer = self._daemon_call("agents")
-        if answer is None:
-            return None
-        handed = next((int(b.get("handed") or 0) for b in answer.get("bindings") or ()
-                       if b.get("qualified") == identity), 0)
-        waiting = int(((answer.get("waiting") or {}).get(identity) or {}).get("count") or 0)
-        if look:
-            with self._lock:
-                self.exit_watch.note_mail(handed=handed, waiting=waiting)
-        return waiting
+    def _headless_daemon(self):
+        return self._daemon
 
-    def _read_cache_kind(self) -> str | None:
-        """The daemon's read of this name's cache (`session`), the one each send is
-        decided by; None when the daemon did not answer."""
-        with self._lock:
-            identity = self.identity
-        if not identity:
-            return None
-        answer = self._daemon_call("session", {"identity": identity})
-        if answer is None or not answer.get("bound"):
-            return None
-        return answer.get("cache_kind") or "unknown"
-
-    def _read_busy(self) -> int | None:
-        """The session's busy count (`Session.agents().busy()`); None, which counts as
-        busy, when the list can't be read whole or the read failed."""
-        session = self.session
-        try:
-            return session.agents().busy()
-        except Exception as exc:                              # noqa: BLE001
-            self.log.info("the busy work of %s could not be listed: %s",
-                          self.agent.qualified, exc)
-            return None
-
-    def end_headless(self, cause: str) -> bool:
-        """End this headless session on `cause`, once: the first cause wins. Logs the
-        end line with the rows left waiting for the name and ends the host
-        (`on_headless_end`). False when it had ended already, or is not headless.
-
-        Asked before the bind has built the watch (the claim socket answers `end` from
-        before the bind), the cause is kept and the session ends on it once the watch
-        starts: the name is held by then, and its holder must end."""
-        with self._lock:
-            if self.exit_rule is None or self.ended_cause is not None:
-                return False
-            if self.exit_watch is None:
-                self._end_asked = self._end_asked or cause
-                return True
-            self.ended_cause = cause
-            why = self.exit_watch.why(cause)
-        waiting = self._read_mail(look=False)
-        if waiting is None:
-            waiting = self.exit_watch.waiting
-        self._headless_wake.set()
-        if self.on_headless_end is not None:
-            self.on_headless_end(cause, waiting, why)
-        else:
-            self.log.info("%s", headless_mod.end_line(cause, waiting, why))
-        return True
-
-    def note_host_ended(self) -> None:
-        """The host ended on its own: a headless session's end line, cause
-        `host-ended`, unless a cause had ended it already."""
-        with self._lock:
-            if self.exit_watch is None or self.ended_cause is not None:
-                return
-            self.ended_cause = headless_mod.HOST_ENDED
-        waiting = self._read_mail(look=False)
-        self.log.info("%s", headless_mod.end_line(headless_mod.HOST_ENDED, waiting))
+    def _headless_session(self):
+        return self.session
 
     def stop_before_unbind(self) -> None:
         # The exit watch's thread waits on this between ticks: it sees the stop now.
@@ -767,7 +647,8 @@ class CodexAdapter(HarnessAdapter):
             self._turn_steered(event.turn_id, event.delivery.ref)
         elif kind == "TurnEnded":
             self._turn_ended(event.turn_id, event.outcome,
-                             [r.ref for r in event.deliveries])
+                             [r.ref for r in event.deliveries],
+                             error=getattr(event, "error", None))
         elif kind == "Ready":
             self._ready(event.source, event.session_id)
         elif kind == "Gone":
@@ -824,10 +705,13 @@ class CodexAdapter(HarnessAdapter):
         if identity and not self.offline:
             self.notify_activity(identity, **({"ref": list(digests)} if digests else {}))
 
-    def _turn_ended(self, turn_id, outcome: str, refs) -> None:
+    def _turn_ended(self, turn_id, outcome: str, refs, *, error: str | None = None) -> None:
         """A turn ended: each digest it names settles, `handled` on `answer` and
         `unhandled` otherwise, in one `turn` frame."""
         ids: list = []
+        is_brief = headless_mod.BRIEF_REF in refs
+        brief_completed = False
+        records_turn = False
         with self._lock:
             self.turn_open = False
             if self.active_turn_id == turn_id:
@@ -840,8 +724,14 @@ class CodexAdapter(HarnessAdapter):
             self._own_turned = True
             if self.exit_watch is not None:
                 self.exit_watch.on_turn_ended(
-                    outcome, is_brief=headless_mod.BRIEF_REF in refs)
+                    outcome, error=error, is_brief=is_brief)
+                brief_completed = self.exit_watch.brief_outcome == ANSWER
+                records_turn = is_brief or outcome in (ANSWER, "error")
                 self._headless_wake.set()
+        if records_turn:
+            self._record_turn_result(outcome, error,
+                                     phase="brief" if is_brief else "later",
+                                     brief_completed=brief_completed)
         completed = outcome == ANSWER
         self.report_turn_end(handled=ids if completed else (),
                              unhandled=() if completed else ids)
@@ -991,6 +881,10 @@ class CodexAdapter(HarnessAdapter):
             taken = {id(p) for p in batch}
             self.queue = [p for p in self.queue if id(p) not in taken]
             identity = self.identity
+        batch, rest = first_hand(batch)
+        if rest:
+            with self._lock:
+                self.queue = rest + self.queue
         batch = self._open_batch(batch, None)
         if not batch:
             return None
@@ -1001,7 +895,8 @@ class CodexAdapter(HarnessAdapter):
                                  steered=True, policy=self._policy_directors())
             self.marks[str(high)] = self.claims.hold_mark()
             receipt = self._hand_in(text, high, ids, steer=True,
-                                    senders=digest_senders(batch))
+                                    senders=digest_senders(batch),
+                                    report=invocation_of(batch[0]) if batch else None)
         except BaseException:
             self.release_held(ids)
             raise
@@ -1016,30 +911,32 @@ class CodexAdapter(HarnessAdapter):
         self.on_delivered(text, high, identity, len(batch), receipt)
         return text
 
-    def deliver(self, text: str, high: int, identity, count: int):
+    def deliver(self, text: str, high: int, identity, count: int, *, report=None):
         """Hand the boundary digest to turns by `deliver`, named by its digest id. The
         receipt is the ref; the digest settles from its turn's end, or from its own
         outcome when no turn will name it. Never `REQUEUE`: a hand-in whose answer did
-        not come may be in a turn already, so it is waited on, never handed again."""
+        not come may be in a turn already, so it is waited on, never handed again.
+        `report` is the invocation id when the digest is one granted send."""
         return self._hand_in(text, high, self.digest_ids(high), steer=False,
-                             senders=digest_senders(self.digest_batch(high)))
+                             senders=digest_senders(self.digest_batch(high)),
+                             report=report)
 
-    def _hand_in(self, text: str, high: int, ids, *, steer: bool, senders=()) -> str:
+    def _hand_in(self, text: str, high: int, ids, *, steer: bool, senders=(),
+                 report: str | None = None) -> str:
         """One digest to the session, by `steer` or `deliver`, with `by="comms"` and its
-        messages' `senders`, and a thread that waits for its outcome. The hand is
-        recorded before the call, so a turn that names it before the call returns still
-        finds it."""
+        messages' `senders`, and a thread that waits for its outcome. `report` goes
+        along when the session's method accepts it. The hand is recorded before the
+        call, so a turn that names it before the call returns still finds it."""
         with self._lock:
             digest = self.digest_of.get(str(high))
             ref = str(digest) if digest is not None else f"message-{high}"
-            hand = Hand(ref, digest, ids, text, steer=steer, senders=senders)
+            hand = Hand(ref, digest, ids, text, steer=steer, senders=senders,
+                        report=report)
             self.hands[ref] = hand
             session = self.session
         try:
-            if steer:
-                delivery = session.steer(text, ref=ref, by=DELIVERY_BY, senders=senders)
-            else:
-                delivery = session.deliver(text, ref=ref, by=DELIVERY_BY, senders=senders)
+            call = session.steer if steer else session.deliver
+            delivery = call(text, **_hand_args(call, ref, senders, report))
         except Exception as exc:                              # noqa: BLE001
             self.log.warning("the hand-in of digest %s failed: %s", ref, exc)
             delivery = _Unsent(HandInFailed(f"the hand-in failed: {type(exc).__name__}: "
@@ -1080,8 +977,8 @@ class CodexAdapter(HarnessAdapter):
 
     def _fall_back(self, hand: Hand, reason: str) -> bool:
         """A steer refused `idle` or `loading`: `deliver` the same text with the same
-        ref, `by` and senders, once. False when the hand settled or the session ended
-        meanwhile."""
+        ref, `by`, senders and report, once. False when the hand settled or the session
+        ended meanwhile."""
         with self._lock:
             if not self._live(hand) or self.gone.is_set():
                 return False
@@ -1090,8 +987,9 @@ class CodexAdapter(HarnessAdapter):
         self.log.info("the steer of digest %s was refused %s; delivering it instead",
                       hand.ref, reason)
         try:
-            hand.delivery = session.deliver(hand.text, ref=hand.ref, by=DELIVERY_BY,
-                                            senders=hand.senders)
+            hand.delivery = session.deliver(
+                hand.text, **_hand_args(session.deliver, hand.ref, hand.senders,
+                                        hand.report))
         except Exception as exc:                              # noqa: BLE001
             hand.delivery = _Unsent(HandInFailed(f"the hand-in failed: "
                                                  f"{type(exc).__name__}: {exc}"), hand.ref)
@@ -1113,8 +1011,9 @@ class CodexAdapter(HarnessAdapter):
             self.log.warning("the brief for %s %s (%s)", self.agent.qualified,
                              "was refused" if kind == "Refused" else "was lost", reason)
             with self._lock:
-                self.exit_watch.on_brief_failed(
-                    f"{'refused' if kind == 'Refused' else 'lost'}: {reason}")
+                why = f"{kind.casefold()}: {reason}"
+                self.exit_watch.on_brief_failed(why)
+            self._record_turn_result("error", why, phase="brief", brief_completed=False)
             self._headless_wake.set()
             return
         self.log.warning("digest %s for %s %s (%s): %d message(s) unhandled", hand.ref,

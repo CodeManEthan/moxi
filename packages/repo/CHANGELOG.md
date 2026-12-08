@@ -1,6 +1,45 @@
 # Changelog
 
-## 0.1.3 (unreleased)
+## Unreleased
+
+- The Git hooks page draws an act's answer once it has read the repos again after it.
+  It drew the answer first, so the read landing a moment later could move the confirm
+  under a press of its new button: after `This changed since you looked:`, a press of
+  `Add <piece>` could miss and send nothing.
+- Interface 3 adds `moxi_repo.api.read_added`, the one policy-free reader of what commits
+  or the index add. It accepts revision arguments, exact commits, pre-push updates or the
+  index; reads only the requested headers, message, added lines, new paths and changed
+  blobs; intersects merge additions across parents, numbering each new path among the
+  first diff's new files so one a merge drops leaves a gap; leaves a gitlink (a submodule's
+  commit) out of the changed blobs; and ignores replacement refs,
+  renames, text conversions and external diff drivers. Headers and messages keep their
+  stored bytes with surrogate escapes, and each batch says whether Git converts the whole
+  commit from its declared encoding, as Git itself answers. `identity(batch, header)` gives
+  the author or committer exactly as `git log --format=%an <%ae>` (or `%cn <%ce>`) prints
+  it in the reader's `to` encoding, so Git's encoding names and fallbacks hold; an unknown
+  or invalid encoding leaves every field stored as-is instead of breaking a scan. The shared `FileChange`, `parse_patch`, `ReadError` and `ScanError`
+  names belong to the same interface.
+- Every time repo shows follows the core time zone and clock settings: the `refused
+  since` line of `moxi repo specs` (an epoch number before), the doctor's `last commit
+  at` and `last pass ... at` rows (UTC ISO before), the committer's record text (the
+  machine's zone and a 24-hour clock before), and the page's times, day words and
+  `Today`, whose day is now cut in the setting's zone. The page uses ui's shared
+  formatter. A time in another year now shows its year: the page's `2025-10-10 08:52`
+  and the committer's `refused since 2025-11-05 14:05`, where they read `Oct 10 08:52`
+  and `Nov 5 14:05`. repo needs moxi 0.1.13 or later, and its `ui` extra moxi-ui 0.2.9 or later.
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
+- A refused commit's line says `repo:` once (`repo: demo/snap refused: pre-commit refused
+  by demo/gate: ...`); `Result.detail` no longer repeats the piece's `repo: ` lead.
+  `git-hooks list` heads an indexed repo it can't open with `gone` or `git can't read
+  it`, in place of `git unknown, none yet mode`.
+- During a replay, `repo/commit-proof` recognizes a matching line for the resolved tree;
+  other replay messages continue to pass, and every line it reads is dropped.
+- The commit-proof replay piece keeps a local record when amend or rebase preserves
+  the proved change, shared by all linked work trees.
+- New `moxi repo proof RANGE [PATH] [--json]` reports local proof for each commit and
+  prints the amend or interactive-rebase steps for an unproved commit.
+- Commits accepted by a matching line or repo's committer are added after commit to the
+  local proof record; a failed pending write refuses before the commit is made.
 
 - A `project-facts` component for the Projects page: `a git hook broke at <time>` on
   the row of a project whose repo has a broken hook, and the opened project's `Git
@@ -56,6 +95,10 @@
   not a UTC stamp. A refused pass's record no longer counts the passes: the spec's
   `refused_passes` does.
 
+- The doctor's `projects` row, `off` while projects is not installed, now says so in a
+  field of its own: `moxi doctor --json` writes `"needs": "projects"` on it. The row
+  for a projects that is installed but broken carries none. Its words are unchanged.
+  repo needs moxi 0.1.10 or later.
 - Every setting carries page fields, which `moxi config repo show --json` prints and
   the settings page draws: a plain label, a line where the label can't carry it, and
   words for each git hook mode. repo needs moxi 0.1.9 or later.

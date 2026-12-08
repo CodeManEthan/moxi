@@ -1,15 +1,27 @@
-"""The launcher's doctor rows: one per harness, the `--help` diff's verdict, and with cache
-the row that says whether cache's watcher asks about the launched sessions."""
+"""The launcher's doctor rows: harness help, the queue timer's PATH and cache keep-warm."""
 
 from __future__ import annotations
 
+import json
+import os
 import sqlite3
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from moxi import config, paths, place, terminal, units
 from moxi.doctor import Row
 
-from moxi_launcher import catalog, doctor, joiner, store
+# keep-sorted start
+from moxi_launcher import catalog
+from moxi_launcher import doctor
+from moxi_launcher import joiner
+from moxi_launcher import live
+from moxi_launcher import presets
+from moxi_launcher import rotation
+from moxi_launcher import store
+from moxi_launcher import usage_client
+# keep-sorted end
 
 from test_catalog import FakeHarness, expected_flags, help_text, matching
 from test_keepwarm import SID, launched
@@ -25,21 +37,53 @@ def no_cache(monkeypatch):
     monkeypatch.setattr(joiner, "cache_api", lambda: None)
 
 
+@pytest.fixture(autouse=True)
+def no_queue_timer(monkeypatch):
+    """The queue timer is not written unless a test gives it a PATH."""
+    monkeypatch.setattr(
+        units, "search_path",
+        lambda *args, **kwargs: units.SearchPath(None, "", units.NOT_INSTALLED))
+
+
+def every_matching() -> dict:
+    """A matching `--help` for every harness's every help."""
+    return {key: text for harness in catalog.HARNESSES
+            for key, text in matching(harness).items()}
+
+
 def rows_for(read) -> dict[str, Row]:
     return {row.name: row for row in doctor.rows(read=read)}
 
 
 def test_one_row_per_harness_and_ok_when_the_help_matches():
-    helps = {**matching("claude"), **matching("codex")}
+    helps = every_matching()
     rows = rows_for(FakeHarness(helps, version="2.1.314"))
-    assert set(rows) == {"catalog.claude", "catalog.codex"}
-    assert all(row.module == "launcher" and row.state == "ok" for row in rows.values())
+    assert set(rows) == {"catalog.claude", "catalog.codex", "catalog.grok", "catalog.muse",
+                         "catalog.antigravity", "catalog.opencode", "queue",
+                         "queue.path", "usage.store"}
+    assert all(row.module == "launcher" for row in rows.values())
+    assert all(row.state == "ok" for name, row in rows.items()
+               if name not in ("queue", "queue.path", "usage.store"))
+    assert rows["queue"].state == rows["queue.path"].state == "off"
     assert rows["catalog.codex"].detail == ("the catalog matches codex --help and codex "
                                             "exec --help (codex 2.1.314)")
+    assert rows["catalog.muse"].detail == ("the catalog matches muse --help and muse exec "
+                                           "--help (muse 2.1.314)")
+
+
+def test_usage_store_warns_when_the_queue_observed_another_store(monkeypatch):
+    monkeypatch.setattr(
+        usage_client, "api",
+        lambda: SimpleNamespace(state_home=lambda: "/state/current"))
+    monkeypatch.setattr(usage_client, "recorded_state_home", lambda: "/state/queue")
+    found = doctor.usage_store_row()
+    assert (found.state, found.name) == ("warn", "usage.store")
+    assert "/state/current" in found.detail and "/state/queue" in found.detail
+    assert "MOXI_USAGE_STATE_HOME" in found.fix
 
 
 def test_a_removed_flag_fails_with_a_fix():
-    helps = {**matching("claude"), **matching("codex")}
+    helps = every_matching()
     helps[("claude", "--help")] = help_text(expected_flags("claude", "claude")
                                             - {"--permission-mode"})
     row = rows_for(FakeHarness(helps))["catalog.claude"]
@@ -49,7 +93,7 @@ def test_a_removed_flag_fails_with_a_fix():
 
 
 def test_a_removed_flag_fails_though_the_other_help_could_not_be_read():
-    helps = {**matching("claude"), **matching("codex")}
+    helps = every_matching()
     helps[("codex", "--help")] = help_text(expected_flags("codex", "codex") - {"-m"})
     fake = FakeHarness(helps)
 
@@ -65,7 +109,7 @@ def test_a_removed_flag_fails_though_the_other_help_could_not_be_read():
 
 
 def test_an_added_flag_warns_and_names_it():
-    helps = {**matching("claude"), **matching("codex")}
+    helps = every_matching()
     helps[("codex", "exec", "--help")] = help_text(expected_flags("codex", "exec")
                                                    | {"--new-one"})
     row = rows_for(FakeHarness(helps))["catalog.codex"]
@@ -75,7 +119,7 @@ def test_an_added_flag_warns_and_names_it():
 
 def test_many_flags_are_cut_to_a_count():
     new = {f"--new-{i:02d}" for i in range(12)}
-    helps = {**matching("claude"), **matching("codex")}
+    helps = every_matching()
     helps[("claude", "--help")] = help_text(expected_flags("claude", "claude") | new)
     row = rows_for(FakeHarness(helps))["catalog.claude"]
     assert row.detail.count("--new-") == doctor.SHOWN
@@ -92,7 +136,250 @@ def test_the_announcement_names_these_rows():
     from moxi_launcher import module
 
     assert module.DOCTOR == "moxi_launcher.doctor:rows"
-    assert catalog.HARNESSES == ("claude", "codex")
+    assert catalog.HARNESSES == ("claude", "codex", "grok", "muse", "antigravity",
+                                 "opencode")
+
+
+def seed_placed(path: Path, *, owner="skills", dest=False):
+    ledger = paths.core().state_dir() / place.LEDGER
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    entry = {"kind": "skill", "harness": "codex", "name": path.name}
+    if dest:
+        entry["dest"] = True
+    ledger.write_text(json.dumps({owner: {"placed": {str(path): entry}}}), encoding="utf-8")
+
+
+def test_a_built_in_placement_where_antigravity_reads_warns_to_install():
+    target = paths.home() / ".agents" / "skills" / "commit"
+    seed_placed(target)
+    row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]
+    assert (row.state, row.detail, row.fix) == (
+        "warn", "Moxi placed 1 skill where agy reads them: ~/.agents/skills/commit",
+        "run moxi install to move them")
+
+
+def test_a_placement_under_the_persons_setting_warns_naming_it():
+    target = paths.home() / ".gemini" / "skills" / "commit"
+    config = paths.core().config_file()
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        f'harnesses = [{{ name = "codex", skills = {str(target.parent)!r}, agents = "" }}]\n',
+        encoding="utf-8")
+    seed_placed(target)
+    row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]
+    assert row.state == "warn"
+    assert row.detail.endswith("~/.gemini/skills/commit")
+    assert row.fix == ("your setting harnesses points there; point it at another folder "
+                       "and run moxi install")
+
+
+def test_an_old_built_in_project_relative_read_warns_to_install(tmp_path):
+    target = tmp_path / "project" / ".agents" / "skills" / "commit"
+    seed_placed(target, owner="loadout", dest=True)
+    row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]
+    assert row.state == "warn" and str(target) in row.detail
+    assert row.fix == "run moxi install to move them"
+
+
+def test_a_project_relative_read_names_an_explicit_loadout_setting(tmp_path):
+    config.set_value("loadout", "project_folders",
+                     {"codex": {"skills": ".agents/skills"}}, by="test")
+    target = tmp_path / "project" / ".agents" / "skills" / "commit"
+    seed_placed(target, owner="loadout", dest=True)
+    row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]
+    assert row.state == "warn" and str(target) in row.detail
+    assert row.fix == ("your setting project_folders points there; point it at another "
+                       "folder and run moxi install")
+
+
+def test_an_already_corrected_project_setting_warns_only_to_install(tmp_path):
+    config.set_value("loadout", "project_folders",
+                     {"codex": {"skills": ".codex/skills"}}, by="test")
+    target = tmp_path / "project" / ".agents" / "skills" / "commit"
+    seed_placed(target, owner="loadout", dest=True)
+    row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]
+    assert row.state == "warn" and str(target) in row.detail
+    assert row.fix == "run moxi install to move them"
+
+
+def test_a_placement_outside_every_read_location_gives_no_warning():
+    seed_placed(paths.home() / ".codex" / "skills" / "commit")
+    row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]
+    assert row.state == "ok" and row.fix is None
+
+
+def test_antigravity_off_names_its_command():
+    row = rows_for(FakeHarness({}, missing=True))["catalog.antigravity"]
+    assert (row.state, row.detail) == ("off", "agy is not on PATH")
+
+
+def test_a_live_child_of_a_crashed_parent_offers_its_end_repair(log, monkeypatch):
+    store.insert(log, request_id="parent", by="ann", harness="claude", target="slot",
+                 cwd="/work", values={}, argv=["claude"], env={}, posture="operator",
+                 session_id="parent-sid")
+    store.insert(log, request_id="child", by="ann", harness="claude", target="slot",
+                 cwd="/work", values={}, argv=["claude"], env={}, posture="operator",
+                 session_id="child-sid", child_of="parent-sid", child="sub",
+                 lifetime="until-report")
+    log.execute("UPDATE launches SET endpoint = CASE request_id "
+                "WHEN 'parent' THEN '100@1' ELSE '200@2' END "
+                "WHERE request_id IN ('parent', 'child')")
+    log.commit()
+    monkeypatch.setattr(live, "alive", lambda row: row.request_id == "child")
+    monkeypatch.setattr(store, "endpoint_gone", lambda endpoint: endpoint == "100@1")
+    [row] = list(doctor.child_rows())
+    assert (row.name, row.state, row.fix) == (
+        "child.child", "warn", "moxi launcher end-child child")
+    assert "parent session parent-sid ended" in row.detail
+
+
+# -- queue.path -------------------------------------------------------------------------
+
+def tool(bin_dir: Path, name: str) -> Path:
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    path = bin_dir / (name + (".exe" if os.name == "nt" else ""))
+    path.write_text("")
+    path.chmod(0o755)
+    return path
+
+
+def write_path(value: str) -> None:
+    env = {"PATH": value}
+    if os.name == "nt":
+        env["PATHEXT"] = ".EXE"
+    terminal.write(env)
+
+
+def queue_search(monkeypatch, search: units.SearchPath) -> None:
+    monkeypatch.setattr(units, "search_path", lambda *args, **kwargs: search)
+    monkeypatch.setattr(units, "path_source", lambda: units.PathSource("another source"))
+    monkeypatch.setattr(doctor, "_rotation_commands", lambda: ["claude"])
+
+
+def test_rotation_commands_lists_each_harness_in_rotation_once(monkeypatch):
+    entries = [SimpleNamespace(harness="claude", in_rotation=True),
+               SimpleNamespace(harness="claude", in_rotation=True),
+               SimpleNamespace(harness="codex", in_rotation=True),
+               SimpleNamespace(harness="grok", in_rotation=False)]
+    monkeypatch.setattr(presets, "read", lambda: object())
+    monkeypatch.setattr(rotation, "entries", lambda found: entries)
+    assert doctor._rotation_commands() == ["claude", "codex"]
+
+
+def test_queue_path_ok_when_the_timer_finds_the_harness(tmp_path, monkeypatch):
+    bin_dir = tmp_path / "bin"
+    tool(bin_dir, "claude")
+    write_path(str(bin_dir))
+    queue_search(monkeypatch, units.SearchPath(str(bin_dir), "the unit file", None,
+                                               "moxi install launcher"))
+    row = doctor.queue_path_row()
+    assert (row.state, row.detail, row.fix) == (
+        "ok", "the queue's timer finds claude where your terminal does", None)
+
+
+def test_queue_path_warns_when_only_the_record_finds_it(tmp_path, monkeypatch):
+    there_dir, timer_dir = tmp_path / "there", tmp_path / "timer"
+    there = tool(there_dir, "claude")
+    timer_dir.mkdir()
+    write_path(str(there_dir))
+    queue_search(monkeypatch, units.SearchPath(str(timer_dir), "the user manager", None,
+                                               "add it to environment.d"))
+    row = doctor.queue_path_row()
+    assert row.state == "warn" and row.fix == "add it to environment.d"
+    assert f"claude is on your terminal's PATH ({there.parent})" in row.detail
+    assert "not on the PATH the queue's timer runs with (the user manager)" in row.detail
+
+
+def test_queue_path_warns_when_the_timer_finds_another_file(tmp_path, monkeypatch):
+    there_dir, timer_dir = tmp_path / "there", tmp_path / "timer"
+    tool(there_dir, "claude")
+    tool(timer_dir, "claude")
+    write_path(str(there_dir))
+    lookup = {"PATHEXT": ".EXE"} if os.name == "nt" else {}
+    there = paths.which("claude", {"PATH": str(there_dir), **lookup})
+    timer = paths.which("claude", {"PATH": str(timer_dir), **lookup})
+    assert there is not None and timer is not None
+    queue_search(monkeypatch, units.SearchPath(str(timer_dir), "the user manager", None,
+                                               "fix the timer PATH"))
+    row = doctor.queue_path_row()
+    assert row.state == "warn" and row.fix == "fix the timer PATH"
+    assert row.detail == (f"claude on your terminal's PATH is {there}, but the queue's "
+                          f"timer would start {timer}")
+
+
+def test_queue_path_stale_written_override_fixes_with_install(tmp_path, monkeypatch):
+    there_dir, timer_dir = tmp_path / "there", tmp_path / "timer"
+    tool(there_dir, "claude")
+    timer_dir.mkdir()
+    write_path(str(there_dir))
+    queue_search(monkeypatch, units.SearchPath(
+        str(timer_dir), "the unit file, from your terminal record", None,
+        "moxi install launcher"))
+    row = doctor.queue_path_row()
+    assert row.state == "warn" and row.fix == "moxi install launcher"
+    assert "the unit file, from your terminal record" in row.detail
+
+
+def test_queue_path_is_off_when_the_timer_is_not_written():
+    row = doctor.queue_path_row()
+    assert (row.state, row.detail) == ("off", "the queue's timer isn't written")
+
+
+def test_queue_path_is_off_with_no_record(tmp_path, monkeypatch):
+    queue_search(monkeypatch, units.SearchPath(str(tmp_path), "the unit file", None,
+                                               "moxi install launcher"))
+    row = doctor.queue_path_row()
+    assert row.state == "off"
+    assert row.detail == ("no terminal record to compare with; the core's units PATH row "
+                          "says why")
+
+
+def test_queue_path_warns_when_the_timers_path_is_unknown(tmp_path, monkeypatch):
+    write_path(str(tmp_path))
+    queue_search(monkeypatch, units.SearchPath(None, "the user manager", "manager failed"))
+    row = doctor.queue_path_row()
+    assert (row.state, row.detail, row.fix) == (
+        "warn", "the PATH the queue's timer runs with can't be told: manager failed", None)
+
+
+def test_queue_path_skips_a_harness_on_neither_path(tmp_path, monkeypatch):
+    there_dir, timer_dir = tmp_path / "there", tmp_path / "timer"
+    there_dir.mkdir()
+    timer_dir.mkdir()
+    write_path(str(there_dir))
+    queue_search(monkeypatch, units.SearchPath(str(timer_dir), "the unit file", None,
+                                               "moxi install launcher"))
+    row = doctor.queue_path_row()
+    assert row.state == "ok" and row.fix is None
+
+
+def test_queue_path_names_the_take_rule_that_left_a_folder_out(  # noqa: MX3 -- pinned test name
+        tmp_path, monkeypatch):
+    bin_dir, timer_dir = tmp_path / "venv" / "bin", tmp_path / "timer"
+    tool(bin_dir, "claude")
+    timer_dir.mkdir()
+    write_path(str(bin_dir))
+    queue_search(monkeypatch, units.SearchPath(str(timer_dir), "the unit file", None,
+                                               "moxi install launcher"))
+    monkeypatch.setattr(units, "path_source", lambda: None)
+    monkeypatch.setattr(
+        units, "recorded_path",
+        lambda: units.TakenPath(None, ((str(bin_dir), "a venv's"),), "nothing taken", "path"))
+    row = doctor.queue_path_row()
+    assert row.state == "warn"
+    assert row.fix == (f"{bin_dir} is left out of units' PATH (a venv's); put claude in a "
+                       "folder that is a full path, exists and isn't a virtual environment's, "
+                       "then type moxi modules in your own terminal and moxi install launcher")
+
+
+def test_queue_path_is_off_when_presets_cannot_be_read(tmp_path, monkeypatch):
+    write_path(str(tmp_path))
+    monkeypatch.setattr(units, "search_path",
+                        lambda *args, **kwargs: units.SearchPath(str(tmp_path), "unit", None))
+    monkeypatch.setattr(doctor, "_rotation_commands",
+                        lambda: (_ for _ in ()).throw(OSError("denied")))
+    row = doctor.queue_path_row()
+    assert (row.state, row.detail) == ("off", "presets.toml can't be read: denied")
 
 
 # -- keep-warm.timer ---------------------------------------------------------------------
@@ -134,13 +421,16 @@ def keep_warm(api) -> Row:
 
 def test_the_row_follows_the_harness_rows_when_cache_is_there(monkeypatch, log):
     monkeypatch.setattr(joiner, "cache_api", lambda: cache())
-    helps = {**matching("claude"), **matching("codex")}
+    helps = every_matching()
     names = [row.name for row in doctor.rows(read=FakeHarness(helps))]
-    assert names == ["catalog.claude", "catalog.codex", "keep-warm.timer"]
+    assert names == ["catalog.claude", "catalog.codex", "catalog.grok", "catalog.muse",
+                     "catalog.antigravity", "catalog.opencode", "queue", "queue.path",
+                     "usage.store",
+                     "keep-warm.timer"]
 
 
 def test_the_row_is_absent_without_cache():
-    helps = {**matching("claude"), **matching("codex")}
+    helps = every_matching()
     assert "keep-warm.timer" not in rows_for(FakeHarness(helps))
 
 
@@ -151,12 +441,13 @@ def test_a_cache_without_asking_warns_to_upgrade_it_and_offers_no_restart(log):
     assert row.fix is None
 
 
-def test_a_system_that_cannot_read_an_env_is_off(log):
+def test_a_cache_that_answers_null_is_older_and_warns_to_upgrade_it(log):
     api = cache(expected=None, records=[record(SID, keyed=False)])
     row = keep_warm(api)
-    assert row.state == "off" and row.fix is None
-    assert "environment can't be read" in row.detail
-    assert api.asked == [{"MOXI_LAUNCHER_REQUEST": "doctor"}]
+    assert row.state == "warn" and row.fix is None
+    assert "older than the launcher's subscriptions" in row.detail
+    assert "upgrade moxi-cache" in row.detail
+    assert api.asked == [{}]
 
 
 def test_cache_refusing_the_subscription_warns_and_points_at_its_timers(log):
@@ -213,3 +504,15 @@ def test_a_launch_log_that_cannot_be_read_warns_and_names_the_error(log, monkeyp
     monkeypatch.setattr(store, "resolve", busy)
     row = keep_warm(cache(records=[record(SID, asks=[])]))
     assert row.state == "warn" and "disk I/O error" in row.detail
+
+
+def test_every_warning_says_what_a_launch_with_keep_warm_loses_and_names_no_button(log):
+    launched(log, request_id="r2", session_id=THIRD)
+    rows = [keep_warm(cache(asking=False, records=[record(SID, keyed=False)])),
+            keep_warm(cache(expected=None, records=[record(SID, keyed=False)])),
+            keep_warm(cache(records=[record(OTHER, keyed=False)])),
+            keep_warm(cache(records=[record(SID, asks=[]), record(THIRD, asks=[])]))]
+    for row in rows:
+        assert row.state == "warn"
+        assert "launched with keep-warm" in row.detail
+        assert "Keep warm" not in row.detail and "offered" not in row.detail

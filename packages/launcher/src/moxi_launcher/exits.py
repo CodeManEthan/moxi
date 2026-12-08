@@ -1,6 +1,6 @@
 """`moxi launcher exit-session` and the exit log.
 
-    exit_session(session_id)       # exit-session SESSION_ID: exit one launched session
+    exit_session(session_id)       # exit-session SESSION_ID|REQUEST_ID: exit one launch
     exits()                        # exits: the exit log, newest first
 
 Anyone with a shell may exit a session the launcher launched. A session whose turns
@@ -8,7 +8,9 @@ session offers `exit` (Claude Code's) is exited through turns, and the consent i
 launch's own, the commands it granted turns (`MOXI_TURNS_COMMANDS`), which turns checks at
 the exit. A Codex session under turns' Codex host offers no `exit`: it is ended by
 stopping its host, the process its turns claim names, which ends its session on SIGTERM.
-Any other session is refused `no-exit`.
+Any other session is refused `no-exit`. A plain harness's launch is ended at once by
+its process tree (`end_plain`), with no quiet read. A launch with no session id that is
+not plain is refused `no-session-id`.
 
 The steps, in this process (no job: the exit is over before the verb returns):
 
@@ -18,9 +20,16 @@ The steps, in this process (no job: the exit is over before the verb returns):
    job. One open run per launch, so the exit loses at insert to any other act on the
    launch, and every other act loses to it while it lasts.
 3. The quiet read. Anything holding (a turn, a subagent, a draft, a person, a read that
-   failed) ends the run `held` with its word: nothing was done. A recall's slot fork is
-   the system's own session, so recent client activity does not count as a person for
-   it; every other hold still does.
+   failed) ends the run `held` with its word: nothing was done. A hold by subagents
+   prints the relaunch's next step for the same list, with the exit to run again
+   (`held_next`): for a list judged live, run the exit again once they finish; for one
+   read only in part, again in a moment, and if it repeats send it to the launcher's
+   owner; for one turns could not judge, trying again won't help, so send it to the
+   owner. Each says once not to wake the session. A child session's launch
+   (`fork.child_launch`) is the system's own session, so recent client activity does not
+   count as a person for it; every other hold still does.
+   An exit started because a child invocation or its parent ended skips this read and
+   exits the child even while its turn runs.
 4. The background shells. A background shell or Monitor the session runs (`claude`'s
    child shell, `background_shells`) holds the exit, word `shells`, unless the session
    has been idle an hour or more: cache's age of its last request, as a clear on expiry
@@ -38,6 +47,8 @@ The steps, in this process (no job: the exit is over before the verb returns):
    last checks, as a relaunch answers it; a check that fails there leaves the dialog for
    a person (`at-dialog`). Outside a slot the dialog can't be answered: unless turns saw the
    harness exit, the run ends `at-dialog` and a person answers it.
+7. For a child session's launch (`fork.child_launch`) that exited, its granted sender is
+   revoked (`firing.revoke_grant`).
 
 **Every exit writes one row in the exit log**, whatever its verdict: `exited`, `held`,
 `at-dialog`, `not-exited`, or `refused`, the last for a refusal met once the launch was
@@ -68,8 +79,10 @@ from typing import Any
 
 from moxi import exit as codes
 from moxi import proc
+from moxi import times
 
-from . import catalog, first, fork, job, quiet, recycle, relaunch, slots, store, target
+from . import (catalog, first, fork, job, quiet, recycle, relaunch, slots,
+               store, target)
 
 #: What each verdict exits with.
 EXIT_CODES = {"exited": codes.OK, "held": codes.TEMPFAIL, "at-dialog": codes.ERROR,
@@ -84,6 +97,10 @@ VERDICT_OF = {"error": "not-exited"}
 HOST_STOP_S = 15.0
 # How often that wait looks, in seconds.
 _HOST_POLL_S = 0.1
+#: How long a plain launch's process tree gets to end after it is signalled, in seconds.
+PLAIN_STOP_S = 1.0
+# How often that wait looks, in seconds.
+_PLAIN_POLL_S = 0.1
 #: How often park's exit reads quiet again, and tries again a launch another run holds,
 #: in seconds.
 PARK_POLL_S = 3.0
@@ -105,32 +122,113 @@ def exit_session(session_id: str, *, dry_run: bool = False,
                  wall: Callable[[], float] = time.time,
                  sleep: Callable[[float], None] = time.sleep, mode: str = "verb",
                  deadline: float | None = None) -> Result:
-    """Exit the launched session `session_id`. Raises a refusal (logged as `exc` once
+    """Exit the launch named by session id or request id. Raises a refusal (logged as
     the launch is found); returns the verdict otherwise. A dry run takes the checks and
     the quiet read and writes nothing. `mode` is the run's (`verb`, or `park` for park's
-    exit, which waits for quiet until `deadline` on `clock`). `cache` stands in for
-    cache's API and `read_shells` for `background_shells`."""
+    exit, which waits for quiet until `deadline` on `clock`, or `child`, which exits a
+    child without waiting for quiet). `cache` stands in for cache's API and `read_shells`
+    for `background_shells`."""
     env = dict(os.environ if caller_env is None else caller_env)
     current = settings if settings is not None else relaunch._settings()
     with relaunch._store(conn) as c:
-        row = target.resolve(c, session_id, turns=turns)
+        row = target.resolve_launch(c, session_id, turns=turns)
         if row is None:
             raise target.NotLaunched()
+        if catalog.plain(row.harness):
+            return end_plain(c, row, dry_run=dry_run, clock=clock, sleep=sleep)
+        name = row.newest_session_id if row.request_id == session_id else session_id
         try:
+            if not name:
+                raise Refused("no-session-id",
+                              f"launch {row.request_id} has no session id, so turns "
+                              "can't be asked to exit it",
+                              "a headless run ends by itself; exit any other in its "
+                              "own terminal")
             api = _slots(slots_api)
-            found = target.find(session_id, conn=c, turns=turns, slots_api=api)
+            found = target.find(name, conn=c, turns=turns, slots_api=api)
         except (catalog.Refused, store.RunOpen) as exc:
             _on_refused(c, row, exc, dry_run=dry_run)
             raise
         try:
             shells = Shells(row, env, cache, read_shells or background_shells)
-            return _exit(c, found, api, env, current, shells, dry_run=dry_run, clock=clock,
-                         wall=wall, sleep=sleep, mode=mode, deadline=deadline)
+            result = _exit(c, found, api, env, current, shells, dry_run=dry_run, clock=clock,
+                           wall=wall, sleep=sleep, mode=mode, deadline=deadline)
+            if not dry_run and fork.child_launch(found.row) \
+                    and (result.data or {}).get("outcome") == "exited":
+                from . import firing
+
+                firing.revoke_grant(found.row, turns=turns)
+            return result
         except (catalog.Refused, store.RunOpen) as exc:
             _on_refused(c, found.row, exc, dry_run=dry_run)
             raise
         finally:
             found.close()
+
+
+def end_plain(conn: sqlite3.Connection, row: store.LaunchRow, *,
+              dry_run: bool = False, clock: Callable[[], float] = time.monotonic,
+              sleep: Callable[[float], None] = time.sleep) -> Result:
+    """End a plain harness's recorded process tree at once with `moxi.proc.end_tree`, on
+    any target. A plain launch has no turns session, so nothing reads whether it is
+    mid-turn."""
+    return end_process_tree(conn, row, dry_run=dry_run, clock=clock, sleep=sleep)
+
+
+def end_process_tree(conn: sqlite3.Connection, row: store.LaunchRow, *,
+                     dry_run: bool = False,
+                     clock: Callable[[], float] = time.monotonic,
+                     sleep: Callable[[float], None] = time.sleep) -> Result:
+    """End a launch's recorded process tree without asking its turns endpoint.
+
+    Plain launches have no endpoint. A child that failed at a startup screen has not
+    claimed its endpoint yet, so its failed launch cleanup takes this path too.
+    """
+    rid = row.request_id
+    sid = row.newest_session_id or row.session_id or ""
+    data = {"session_id": sid or None, "request_id": rid, "slot": row.slot,
+            "pid": row.pid}
+    if row.pid is None or row.pid_started is None:
+        refused = Refused("no-process", f"launch {rid} recorded no process to end",
+                          "end it where it runs")
+        _on_refused(conn, row, refused, dry_run=dry_run)
+        raise refused
+    root = proc.ProcId(int(row.pid), float(row.pid_started))
+    if not proc.alive(root):
+        refused = Refused("not-live", f"launch {rid} is not live", "nothing to exit")
+        _on_refused(conn, row, refused, dry_run=dry_run)
+        raise refused
+    if dry_run:
+        return Result(
+            codes.OK,
+            (f"would end launch {rid}'s process tree (pid {root.pid}) now: a "
+             f"{row.harness} launch has no turns session, so whether it is mid-turn "
+             "can't be read",),
+            data={**data, "outcome": "dry-run"})
+    try:
+        proc.end_tree(root)
+        deadline = clock() + PLAIN_STOP_S
+        alive = proc.alive(root)
+        while alive:
+            remaining = deadline - clock()
+            if remaining <= 0:
+                break
+            sleep(min(_PLAIN_POLL_S, remaining))
+            alive = proc.alive(root)
+    except Exception as exc:  # noqa: BLE001 - an end failure is the result
+        error = str(exc)
+    else:
+        error = "it still runs" if alive else None
+    if error is None:
+        verdict, word = "exited", "ended"
+        detail = f"its process tree (pid {root.pid}) was ended"
+    else:
+        verdict, word = "not-exited", "failed"
+        detail = f"its process tree (pid {root.pid}) could not be ended: {error}"
+    store.add_exit(conn, request_id=rid, session_id=sid, verdict=verdict, word=word,
+                   detail=detail, slot=row.slot, pane_id=row.pane_id)
+    return Result(EXIT_CODES[verdict], (f"launch {rid}: {verdict}: {detail}",),
+                  data={**data, "outcome": verdict, "word": word, "detail": detail})
 
 
 def _exit(conn: sqlite3.Connection, found: target.Target, api: Any, env: Mapping[str, str],
@@ -150,7 +248,7 @@ def _exit(conn: sqlite3.Connection, found: target.Target, api: Any, env: Mapping
     in_slot = host is None and row.target == "slot" and bool(row.slot) and _slots_here(api)
     data = {"session_id": sid, "request_id": row.request_id, "slot": row.slot}
     person_s = float(current["relaunch.person_s"])
-    count_activity = mode != "park" and not fork.recall_fork(row)
+    count_activity = mode != "park" and not fork.child_launch(row)
     if dry_run:
         relaunch._no_open_run(conn, row, api)
         reading = quiet.read(found.session, slot=row.slot if in_slot else None,
@@ -158,9 +256,11 @@ def _exit(conn: sqlite3.Connection, found: target.Target, api: Any, env: Mapping
                              count_activity=count_activity)
         hold = _held(reading, shells, found.session, count_shells=mode != "park")
         if hold is not None:
-            return Result(codes.TEMPFAIL, (f"held: {hold}; nothing would be done now",),
+            step = held_next(hold)
+            said = f"held: {hold}; nothing would be done now"
+            return Result(codes.TEMPFAIL, (said + (f". Next: {step}" if step else ""),),
                           data={**data, "outcome": "held", "word": hold.word,
-                                "detail": hold.detail})
+                                "detail": hold.detail, **({"next": step} if step else {})})
         how = ("by stopping its Codex host" if host is not None
                else f"through its exit dialog in slot {row.slot}" if in_slot
                else "through turns")
@@ -178,10 +278,20 @@ def _exit(conn: sqlite3.Connection, found: target.Target, api: Any, env: Mapping
     ran.act()
     ended = store.get_run(conn, run.run_id)
     verdict = ran.verdict
-    lines = (_line(ended, verdict),)
+    step = held_next(ran.hold) if verdict == "held" else None
+    lines = (_line(ended, verdict) + (f". Next: {step}" if step else ""),)
     return Result(EXIT_CODES.get(verdict, codes.ERROR), lines, ended,
                   {**data, "run_id": run.run_id, "outcome": verdict, "word": ended.word,
-                   "detail": ended.detail})
+                   "detail": ended.detail, **({"next": step} if step else {})})
+
+
+def held_next(hold: quiet.Hold | None) -> str | None:
+    """The next step of an exit held by `hold`: for subagents, the relaunch's step for the
+    same case with the exit to run again (`relaunch.subagents_next`), else None. The
+    hold's words never say not to wake the session, so the step says it once."""
+    if hold is not None and hold.word == "subagents":
+        return relaunch.subagents_next(hold.case, "exit")
+    return None
 
 
 def _held(reading: quiet.Reading, shells: Shells, session: Any, *,
@@ -290,14 +400,17 @@ class ExitRun(job.RelaunchJob):
         self.shells = shells
         #: Park's exit waits for quiet until this time on `clock`; the verb's reads once.
         self.parking = run.mode == "park"
+        self.child = run.mode == "child"
         self.deadline = deadline
-        self.count_activity = not self.parking
-        if fork.recall_fork(self.row):
+        self.count_activity = not self.parking and not self.child
+        if fork.child_launch(self.row):
             self.count_activity = False
-        self.count_shells = not self.parking
+        self.count_shells = not self.parking and not self.child
         # The exit starts at once: there is no wait for a stop to end.
         self.acting = True
         self.verdict = "not-exited"
+        #: The quiet read's hold that ended the run `held`, else None.
+        self.hold: quiet.Hold | None = None
 
     def check_stop(self) -> None:
         """An exit in this process has no stop signal to defer: Ctrl-C ends it."""
@@ -377,6 +490,8 @@ class ExitRun(job.RelaunchJob):
         """The quiet read and the background shells, once for the verb; for park, the
         quiet read alone, again every `PARK_POLL_S` until nothing holds or the deadline.
         Ends the run `held` with what still holds."""
+        if self.child:
+            return None
         session, row = self.target.session, self.row
         said: str | None = None
         while True:
@@ -391,6 +506,7 @@ class ExitRun(job.RelaunchJob):
                                           "idle_s": self.shells.idle_s})
                 return reading.turn_number
             if not self._time_left():
+                self.hold = hold
                 self.end("held", hold.word, hold.detail)
             if hold.word != said:
                 said = hold.word
@@ -506,10 +622,11 @@ def exits(*, limit: int | None = None, before: str | datetime | None = None,
 
 def exit_line(row: store.ExitRow) -> str:
     """One line for an exit-log row."""
-    said = f"{row.at} {row.verdict}"
+    said = f"{times.moment(row.at, show_seconds=True)} {row.verdict}"
     if row.word:
         said += f" ({row.word})"
-    said += f" session {row.session_id}, launch {row.request_id}"
+    said += (f" session {row.session_id}, launch {row.request_id}"
+             if row.session_id else f" launch {row.request_id}")
     if row.slot:
         said += f", slot {row.slot}"
     if row.run_id:
@@ -519,7 +636,8 @@ def exit_line(row: store.ExitRow) -> str:
     return said
 
 
-__all__ = ["EXIT_CODES", "HOST_STOP_S", "OUTCOMES", "PARK_POLL_S", "SHELL_SNAPSHOTS",
-           "VERDICT_OF", "ExitRun", "Refused", "Result", "Shells", "background_shells",
-           "codex_host", "exit_line", "exit_session", "exits", "is_tool_shell", "own_job",
-           "park_exit"]
+__all__ = ["EXIT_CODES", "HOST_STOP_S", "OUTCOMES", "PARK_POLL_S", "PLAIN_STOP_S",
+           "SHELL_SNAPSHOTS",
+           "VERDICT_OF", "ExitRun", "Refused", "Result", "Shells",
+           "background_shells", "codex_host", "end_plain", "exit_line", "exit_session",
+           "exits", "held_next", "is_tool_shell", "own_job", "park_exit"]

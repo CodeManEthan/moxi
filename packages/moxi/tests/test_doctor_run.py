@@ -18,12 +18,12 @@ import pytest
 
 import moxi.config
 import moxi.paths
-from moxi import cli, doctor, files, modules, place, strays, units
+from moxi import cli, doctor, files, modules, place, strays, terminal, units
 from moxi.doctor import Row, _run
-from moxi.units import _backend, _state
+from moxi.units import _backend, _path, _state
 from moxi.units._launchd import LaunchdBackend
-from moxi.units._types import UnitChange, UnitState, Wrapped
-from moxi_dev.testing import console_script
+from moxi.units._types import PathSource, UnitChange, UnitState, Wrapped
+from moxi_dev.testing import console_script, need_symlinks, time_settings
 
 from fake_backend import FakeBackend, FakeSupervisor
 
@@ -124,7 +124,8 @@ def d(site, tmp_path, monkeypatch):
 
     with _backend.use(backend):
         yield types.SimpleNamespace(site=site, scripts=scripts, root=root, sup=supervisor,
-                                    script=script, module=module, installed=installed,
+                                    backend=backend, script=script, module=module,
+                                    installed=installed,
                                     run=run, rows=rows, state_dir=state_dir, tmp=tmp_path)
 
 
@@ -310,9 +311,10 @@ def test_plan_actions_map_to_rows(d):
     got = d.rows("demo")
     assert (got[("demo", "timer snapshot")].state, got[("demo", "timer snapshot")].detail,
             got[("demo", "timer snapshot")].fix) == ("warn", "not installed",
-                                                     "moxi install demo")
+                                                     "moxi install demo --units-only")
     foreign = got[("demo", "daemon relay")]
-    assert (foreign.state, foreign.fix) == ("warn", "moxi install demo --replace")
+    assert (foreign.state, foreign.fix) == ("warn",
+                                            "moxi install demo --units-only --replace")
     assert foreign.detail == "moxi-demo-relay.service exists and was not written by moxi"
     # The timer is not written, so it has no switch or last-run row.
     assert ("demo", "timer snapshot switch") not in got
@@ -327,7 +329,7 @@ def test_a_unit_no_longer_declared_and_a_stale_one_warn(d):
     assert got[("demo", "daemon relay")].detail.startswith("stale; active")
     assert got[("demo", "daemon relay")].state == "warn"
     gone = got[("demo", "timer snapshot")]
-    assert (gone.state, gone.fix) == ("warn", "moxi install demo")
+    assert (gone.state, gone.fix) == ("warn", "moxi install demo --units-only")
     assert gone.detail.startswith("no longer declared")
 
 
@@ -339,7 +341,168 @@ def test_a_stale_socket_names_the_written_port_and_the_setting(d):
     got = d.rows("demo")
     assert got[("demo", "socket relay")].detail.startswith(
         "port 8470 written, setting says 8471")
-    assert got[("demo", "socket relay")].fix == "moxi install demo"
+    assert got[("demo", "socket relay")].fix == "moxi install demo --units-only"
+
+
+@pytest.fixture
+def path_dirs(monkeypatch):
+    existing: set[str] = set()
+    monkeypatch.setattr(_path, "_is_dir", existing.__contains__)
+    monkeypatch.setattr(_path, "_is_venv_scripts", lambda entry: False)
+    return existing
+
+
+@pytest.fixture
+def path_anchor(fence, monkeypatch):
+    monkeypatch.setenv(moxi.paths.ANCHOR_HOME_ENV, str(fence.anchor_home))
+
+
+@pytest.mark.parametrize(("case", "detail"), [
+    ("older", "PATH written from an older terminal record"),
+    ("new", "PATH not written yet"),
+    ("unwanted", "PATH written, no longer wanted: your environment.d "
+                  "(50-path.conf) sets PATH"),
+])
+def test_a_path_only_change_is_named(d, path_dirs, path_anchor, case, detail):
+    first = "/opt/a/bin"
+    second = first + ":/opt/b/bin"
+    path_dirs.update(second.split(":"))
+    d.script("moxi-demo-relay")
+    d.module(DAEMONS=DAEMON)
+    if case != "new":
+        terminal.write({"PATH": first})
+    d.installed(DAEMONS=DAEMON)
+    if case == "unwanted":
+        d.backend._path_source = PathSource("your environment.d (50-path.conf)")
+    else:
+        terminal.write({"PATH": first if case == "new" else second})
+    row = d.rows("demo")[("demo", "daemon relay")]
+    assert row.detail.startswith(detail)
+    assert row.fix == "moxi install demo --units-only"
+
+
+def test_any_other_change_with_path_stays_stale(d, path_dirs, path_anchor):
+    first = "/opt/a/bin"
+    second = first + ":/opt/b/bin"
+    path_dirs.update(second.split(":"))
+    terminal.write({"PATH": first})
+    d.installed(DAEMONS=DAEMON)
+    d.script("moxi-demo-other")
+    d.module(DAEMONS="{'relay': {'command': 'moxi-demo-other', 'doc': 'the relay'}}")
+    terminal.write({"PATH": second})
+    assert d.rows("demo")[("demo", "daemon relay")].detail.startswith("stale; active")
+
+
+@pytest.mark.parametrize("case", ["older", "new"])
+def test_a_path_only_change_is_named_on_launchd(d, path_dirs, path_anchor, case):
+    first = "/opt/a/bin"
+    second = first + ":/opt/b/bin"
+    path_dirs.update(second.split(":"))
+    d.script("moxi-demo-relay")
+    d.module(DAEMONS=DAEMON)
+    agents = d.tmp / "LaunchAgents"
+    agents.mkdir()
+    backend = LaunchdBackend(agents=agents, uid=501, gate=str(d.scripts / "moxi"),
+                             runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", ""))
+    with _backend.use(backend):
+        if case == "older":
+            terminal.write({"PATH": first})
+        [written] = units.plan("demo")
+        files.atomic_write(written.paths[0], written.text)
+        terminal.write({"PATH": second if case == "older" else first})
+        [change] = units.plan("demo")
+        row = _run._unit_row(change, None)
+    expected = ("PATH written from an older terminal record" if case == "older"
+                else "PATH not written yet")
+    assert change.action == "change"
+    assert row.detail == expected and row.fix == "moxi install demo --units-only"
+
+
+@pytest.mark.parametrize(("case", "state", "detail", "fix"), [
+    ("registry", "ok", "left to the registry: your system then user PATH, read at each start",
+     None),
+    ("env-d", "ok", "left to your environment.d (50-path.conf): units start with the "
+     "user manager's PATH", None),
+    ("env-d-problem", "warn", "x could not be read: denied; units keep the PATH line they "
+     "have, and a unit written new gets none, until Moxi can read it", "make {file} readable"),
+    ("taken", "ok", "written into each unit from your terminal record: 2 folders; left "
+     "out: ~/bin (relative)", None),
+    ("no-record", "warn", "there is no terminal record", "type moxi modules in your own "
+     "terminal, then moxi install <module> --units-only for each module that has "
+     "units"),
+    ("unreadable", "warn", "can't be read", "fix the record's permissions or remove it, "
+     "then type moxi modules in your own terminal"),
+    ("newer", "warn", "written by a newer moxi (9.9)", "type moxi modules in your own "
+     "terminal, then moxi install <module> --units-only for each module that has "
+     "units"),
+    ("no-path", "warn", "holds no PATH", "give your terminal a PATH of full folder paths, "
+     "then type moxi modules there, then moxi install <module> --units-only for each "
+     "module that has units"),
+    ("empty", "warn", "PATH is empty", "give your terminal a PATH of full folder paths"),
+    ("nothing", "warn", "no folder on the terminal record's PATH can be taken",
+     "give your terminal a PATH of full folder paths"),
+    ("over-bound", "warn", "65537 bytes, over the 65536-byte bound",
+     "give your terminal a PATH of full folder paths"),
+    ("launchd-taken", "ok", "written into each unit from your terminal record: 1 folder",
+     None),
+    ("launchd-no-record", "warn", "launchd's default PATH: there is no terminal record",
+     "type moxi modules in your own terminal"),
+    ("no-backend", "none", "", None),
+])
+def test_units_path_row_per_system_and_case(
+        d, path_dirs, path_anchor, monkeypatch, case, state, detail, fix):
+    record = moxi.paths.terminal_record()
+    problem_file = d.tmp / "cfg" / "environment.d"
+    if case == "registry":
+        d.backend.supervisor = "schtasks"
+        d.backend._path_source = PathSource(
+            "the registry: your system then user PATH, read at each start")
+    elif case == "env-d":
+        d.backend._path_source = PathSource("your environment.d (50-path.conf)")
+    elif case == "env-d-problem":
+        d.backend._path_source = PathSource(
+            "the user manager", "x could not be read: denied", problem_file)
+        fix = fix.format(file=problem_file)
+    elif case in ("taken", "launchd-taken"):
+        value = "/a:~/bin:/b" if case == "taken" else "/a"
+        path_dirs.update(("/a", "/b"))
+        terminal.write({"PATH": value})
+    elif case == "unreadable":
+        error = PermissionError(13, "denied")
+        monkeypatch.setattr(terminal, "read", lambda: terminal.Unreadable(record, error))
+    elif case == "newer":
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text(json.dumps({"format": 99, "moxi": "9.9", "env": {}}))
+    elif case == "no-path":
+        terminal.write({})
+    elif case == "empty":
+        terminal.write({"PATH": ""})
+    elif case == "nothing":
+        terminal.write({"PATH": "/gone"})
+    elif case == "over-bound":
+        value = "/" + "a" * 65_536
+        path_dirs.add(value)
+        terminal.write({"PATH": value})
+    if case.startswith("launchd"):
+        d.backend.name = "launchd"
+        d.backend.supervisor = "launchd"
+    if case == "no-backend":
+        monkeypatch.setattr(_backend, "implementation", lambda: None)
+
+    row = _run.units_path_row()
+    if state == "none":
+        assert row is None
+        return
+    assert row is not None and row.state == state
+    assert detail in row.detail
+    if fix is None:
+        assert row.fix is None
+    elif case in ("no-path", "empty", "nothing", "over-bound", "launchd-no-record"):
+        assert row.fix.startswith(fix)
+    else:
+        assert row.fix == fix
+    if case == "env-d":
+        assert d.rows("moxi")[("moxi", "units PATH")] == row
 
 
 def test_a_daemon_switched_off_is_off_and_still_installed_warns(d):
@@ -413,16 +576,18 @@ def test_a_failing_units_from_and_a_bad_health_key_are_reported(d):
              files_={"runtime.py": "def units():\n    raise RuntimeError('no rows')\n"})
     row = d.rows("demo")[("demo", "UNITS_FROM")]
     assert row.state == "fail" and "RuntimeError: no rows" in row.detail
+    assert row.fix == "fix moxi_demo.runtime:units, then: moxi install demo --units-only"
 
 
 def test_a_timer_s_newest_run_line_is_its_row(d):
+    time_settings("UTC", "24-hour")
     d.installed(TIMERS=TIMER)
     runs = d.state_dir() / "runs.jsonl"
     for result, code in (("ran", 0), ("ran", 2)):
         files.append_record(runs, {"unit": "demo/snapshot", "at": "2026-10-30T10:00:00Z",
                                    "seconds": 1.5, "result": result, "exit": code})
     row = d.rows("demo")[("demo", "timer snapshot last run")]
-    assert (row.state, row.detail) == ("warn", "ran at 2026-10-30T10:00:00Z, exit 2")
+    assert (row.state, row.detail) == ("warn", "ran at 2026-10-30 10:00, exit 2")
     assert row.fix == "journalctl --user -u moxi-demo-snapshot.timer"
     files.append_record(runs, {"unit": "demo/snapshot", "at": "2026-10-30T11:00:00Z",
                                "seconds": 0.0, "result": "unreadable", "exit": 3})
@@ -500,6 +665,7 @@ def test_a_failed_supervisor_read_makes_every_unit_row_warn_unknown(d):
 
 
 def test_an_armed_timer_whose_last_run_failed_is_ok_and_its_run_line_warns(d):
+    time_settings("UTC", "24-hour")
     d.installed(TIMERS=TIMER)
     d.sup.props["moxi-demo-snapshot.service"] = {"ActiveState": "failed",
                                                  "Result": "exit-code", "ExecMainStatus": 2}
@@ -510,7 +676,7 @@ def test_an_armed_timer_whose_last_run_failed_is_ok_and_its_run_line_warns(d):
     unit = got[("demo", "timer snapshot")]
     assert unit.state == "ok" and unit.detail.startswith("up to date; active")
     last = got[("demo", "timer snapshot last run")]
-    assert (last.state, last.detail) == ("warn", "ran at 2026-10-30T10:00:00Z, exit 2")
+    assert (last.state, last.detail) == ("warn", "ran at 2026-10-30 10:00, exit 2")
 
 
 RUN_LINE = {"unit": "demo/snap", "at": "t", "seconds": 1.0, "result": "ran", "exit": 2}
@@ -645,7 +811,7 @@ def test_an_address_taken_out_names_the_unit_the_set_drops(d, ipv6):
     d.module(DAEMONS=sockets("127.0.0.1"))
     got = d.rows("demo")
     sock = got[("demo", "socket relay")]
-    assert sock.state == "warn" and sock.fix == "moxi install demo"
+    assert sock.state == "warn" and sock.fix == "moxi install demo --units-only"
     assert sock.detail.startswith(f"stale (drops {STEM}-1.socket); active")
     assert got[("demo", "daemon relay")].detail.startswith("stale; ")
 
@@ -871,6 +1037,7 @@ def test_health_reaches_a_daemon_units_from_declares(d, tmp_path):
 # -- the wrap of a foreign timer ---------------------------------------------------------------
 
 def test_a_wrap_shows_the_timer_s_state_its_key_and_its_last_run(d):
+    time_settings("UTC", "24-hour")
     d.installed(DAEMONS=DAEMON)
     d.sup.extra |= {"backup.timer", "backup-run.service"}
     d.sup.triggers["backup.timer"] = "backup-run.service"
@@ -889,7 +1056,7 @@ def test_a_wrap_shows_the_timer_s_state_its_key_and_its_last_run(d):
     got = d.rows("demo")
     assert got[("demo", "wrap backup.timer switch")].state == "ok"
     assert got[("demo", "wrap backup.timer last run")].detail == (
-        "ran at 2026-10-30T10:00:00Z, exit 0 in 3 s")
+        "ran at 2026-10-30 10:00, exit 0 in 3 s")
     d.sup.state("backup.timer").update(active=False)
     assert d.rows("demo")[("demo", "wrap backup.timer")].state == "warn"
 
@@ -987,10 +1154,9 @@ def test_comms_world_readable_record_warns_with_its_chmod(monkeypatch, tmp_path)
     assert (row.state, row.fix) == ("warn", f"chmod 600 {record}")
 
 
-def test_cache_s_doctor_runs_through_the_runner_with_no_fail_row():
+def test_cache_has_no_separate_doctor_rows():
     found = modules.load("cache")
-    assert found.ok and found.doctor
-    assert not [r for r in _run.doctor_rows(found) if r.state == "fail"]
+    assert found.ok and found.doctor is None
 
 
 # -- 6 to 9: home, strays, setup versions, records ---------------------------------------------
@@ -1005,7 +1171,7 @@ def test_a_state_dir_read_in_place_under_a_host_dir_warns(d, monkeypatch):
     assert str(legacy) in row.detail
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="symbolic links")
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_legacy_link_to_a_relative_path_names_the_link_fix(d, monkeypatch, tmp_path):
     d.module(settings=None)
     monkeypatch.setenv("MOXI_DEMO_DEVICE", "oldhost")
@@ -1093,6 +1259,30 @@ def test_records_are_fail_rows_until_cleared(d):
     assert ("moxi", "record k") not in d.rows()
 
 
+@pytest.mark.parametrize(("windows", "word", "quoted"), [
+    (True, "c:\\a b\\r\\.git::piece::demo/watch",
+     '"c:\\a b\\r\\.git::piece::demo/watch"'),
+    (False, "c:\\a b\\r\\.git::piece::demo/watch",
+     "'c:\\a b\\r\\.git::piece::demo/watch'"),
+    (True, "commit", "commit"),
+    (False, "commit", "commit"),
+])
+def test_a_command_word_is_quoted_for_this_systems_shell(monkeypatch, windows, word,
+                                                         quoted):
+    monkeypatch.setattr(_run, "_WINDOWS", windows)
+    assert _run._command_word(word) == quoted
+
+
+def test_a_records_clear_hint_quotes_a_key_with_a_space(d):
+    d.module(settings=None)
+    key = "c:\\a b\\r\\.git::piece::demo/watch"
+    doctor.record("demo", "watch broke", key=key, fix="disable it")
+    row = d.rows()[("demo", f"record {key}")]
+    quoted = ('"c:\\a b\\r\\.git::piece::demo/watch"' if sys.platform == "win32"
+              else "'c:\\a b\\r\\.git::piece::demo/watch'")
+    assert row.fix == f"disable it, then: moxi doctor --clear demo {quoted}"
+
+
 # -- 10. placements ------------------------------------------------------------------------------
 
 @pytest.fixture
@@ -1110,6 +1300,11 @@ def pl(d, tmp_path, monkeypatch):
     d.source = d.site.root / "moxi_demo" / "skills" / "demo-send"
     d.claude = home / ".claude" / "skills" / "demo-send"
     return d
+
+
+#: The form that makes a placement a link: a symlink, or a junction on Windows, where a
+#: folder is copied by default.
+LINK = "link"
 
 
 def place_demo(pl, *, owner="demo", form=None, source=None):
@@ -1132,7 +1327,7 @@ def test_placements_as_placed_are_one_ok_row_per_owner(pl):
 
 
 def test_a_gone_source_warns_source_missing_and_the_dangling_link_is_left(pl, capsys):
-    target = place_demo(pl)
+    target = place_demo(pl, form=LINK)
     shutil.rmtree(pl.source)
     ledger = (moxi.paths.core().state_dir() / place.LEDGER).read_bytes()
     row = pl.rows()[("demo", "placement claude demo-send")]
@@ -1141,13 +1336,13 @@ def test_a_gone_source_warns_source_missing_and_the_dangling_link_is_left(pl, ca
     assert row.fix == "moxi install demo"
     assert ("demo", "placements") not in pl.rows()
     # The doctor only reads: the link still dangles there and the ledger is as it was.
-    assert target.is_symlink() and not target.exists()
+    assert os.path.lexists(target) and not target.exists()
     assert (moxi.paths.core().state_dir() / place.LEDGER).read_bytes() == ledger
     assert cli.main(["doctor", "demo"]) == 0
 
 
 def test_a_missing_placement_warns(pl):
-    target = place_demo(pl)
+    target = place_demo(pl, form=LINK)
     target.unlink()
     row = pl.rows()[("demo", "placement claude demo-send")]
     assert (row.state, row.detail, row.fix) == ("warn", f"{target} is gone",
@@ -1176,7 +1371,8 @@ def test_a_copy_whose_source_changed_is_stale(pl):
 
 
 def test_a_link_pointed_elsewhere_warns_modified(pl, tmp_path):
-    target = place_demo(pl)
+    target = place_demo(pl, form=LINK)
+    need_symlinks()
     target.unlink()
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
@@ -1201,13 +1397,13 @@ def test_a_placement_whose_source_is_outside_its_owner_s_package_has_no_fix(pl, 
     other = tmp_path / "elsewhere" / "demo-send"
     other.mkdir(parents=True)
     (other / "SKILL.md").write_text("# x\n")
-    target = place_demo(pl, source=other)
+    target = place_demo(pl, source=other, form=LINK)
     target.unlink()
     assert pl.rows()[("demo", "placement claude demo-send")].fix is None
 
 
 def test_module_names_restrict_the_placement_rows(pl):
-    target = place_demo(pl)
+    target = place_demo(pl, form=LINK)
     target.unlink()
     assert ("demo", "placement claude demo-send") in pl.rows("demo")
     assert not placement_rows(pl.rows("moxi"))
@@ -1254,6 +1450,90 @@ def test_a_harness_name_with_no_row_and_a_skipped_row_warn_on_moxi(pl, capsys):
     assert str(moxi.config.load("moxi", moxi.config._core_schema()).file) in skipped.fix
     assert ("moxi", "harnesses") not in pl.rows("demo")
     assert cli.main(["doctor"]) == 0
+
+
+def harness_rows(pl):
+    return [row for row in _run._harness_rows() if row.name == "harnesses"]
+
+
+def test_the_harness_table_s_skipped_keys_warn_on_moxi(pl):
+    moxi.config.set_value("moxi", "harnesses", [
+        {"name": "claude", "skills": "", "agents": "", "own_dir": "/else"},
+        {"name": "codex", "programs": ["codex.exe"]},
+        {"name": "copilot", "programs": ["copilot"], "tool_marks": "COPILOT"},
+    ], by="test")
+    where = moxi.config.load("moxi", moxi.config._core_schema()).file
+    rows = harness_rows(pl)
+    assert [(row.state, row.detail) for row in rows] == [
+        ("warn", "harnesses row 1 (claude): its own_dir is not read, since Claude Code's "
+                 "comes with Moxi"),
+        ("warn", "harnesses row 2 (codex): its programs is not a list of bare process "
+                 "names, so it is not read"),
+        ("warn", "harnesses row 3 is skipped: its tool_marks is not a list of variable "
+                 "names")]
+    assert all(row.fix == f"edit or remove that row of harnesses in {where}" for row in rows)
+
+
+def test_a_row_of_yours_with_no_program_and_no_mark_warns(pl):
+    moxi.config.add_item("moxi", "harnesses", {"name": "mine", "skills": "/x"}, by="test")
+    [row] = harness_rows(pl)
+    assert (row.state, row.detail) == (
+        "warn", "harnesses row mine gives no program and no tool mark, so the agent test "
+                "never names it")
+    assert row.fix.startswith("give that row of harnesses programs or tool_marks in ")
+
+
+def test_a_program_in_this_tree_or_a_mark_in_this_start_env_warns(pl, monkeypatch):
+    from moxi import _mark
+    from moxi.terminal import _walk
+
+    moxi.config.set_value("moxi", "harnesses", [
+        {"name": "copilot", "display_name": "Copilot CLI", "programs": ["bash", "copilot"],
+         "tool_marks": ["PATH", "COPILOT_RUN"]},
+        {"name": "claude", "programs": ["tmux"]}], by="test")
+    asked = []
+
+    def held(programs, view=None, pid=None):
+        asked.append(list(programs))
+        return ("bash", "tmux")
+
+    monkeypatch.setattr(_walk, "held_programs", held)
+    monkeypatch.setattr(_mark, "start_names", frozenset({"PATH", "LANG"}))
+    where = moxi.config.load("moxi", moxi.config._core_schema()).file
+    rows = harness_rows(pl)
+    assert asked == [["tmux", "bash", "copilot"]]
+    assert [row.detail for row in rows] == [
+        "harnesses row claude: every command run here reads as Claude Code's (program tmux "
+        "is in this terminal's process tree)",
+        "harnesses row copilot: every command run here reads as Copilot CLI's (program "
+        "bash is in this terminal's process tree)",
+        "harnesses row copilot: every command run here reads as Copilot CLI's (tool mark "
+        "PATH is in this command's environment)"]
+    assert rows[1].fix == f"if this terminal isn't Copilot CLI's, edit that row in {where}"
+
+
+def test_a_shipped_program_or_mark_is_never_judged_for_a_lock_out(pl, monkeypatch):
+    from moxi import _mark
+    from moxi.terminal import _walk
+
+    monkeypatch.setattr(_walk, "held_programs", lambda programs, **kw: tuple(programs))
+    monkeypatch.setattr(_mark, "start_names", frozenset({"CLAUDECODE"}))
+    moxi.config.set_value("moxi", "harnesses", [
+        {"name": "claude", "programs": ["claude"], "tool_marks": ["CLAUDECODE"]}], by="test")
+    assert harness_rows(pl) == []
+
+
+def test_the_ok_row_lists_the_known_harnesses(pl):
+    row = pl.rows()[("moxi", "harness table")]
+    assert (row.state, row.detail) == (
+        "ok", "harnesses: Claude Code, Codex, OpenCode, Grok Build, Muse Code, Antigravity")
+    moxi.config.set_value("moxi", "harnesses", [
+        {"name": "codex", "display_name": "My Codex"},
+        {"name": "copilot", "display_name": "Copilot CLI", "programs": ["copilot"]}],
+        by="test")
+    row = pl.rows()[("moxi", "harness table")]
+    assert row.detail == ("harnesses: Claude Code, My Codex, OpenCode, Grok Build, Muse Code, "
+                          "Antigravity; yours: Copilot CLI")
 
 
 def test_the_default_harness_table_gives_no_harness_rows(pl):
@@ -1515,7 +1795,7 @@ def test_the_install_fix_follows_the_placer_s_own_package_test(pl, tmp_path):
     project = tmp_path / "proj" / "moxi_demo" / "skills" / "demo-send"
     project.mkdir(parents=True)
     (project / "SKILL.md").write_text("# project\n")
-    target = place_demo(pl, source=project)
+    target = place_demo(pl, source=project, form=LINK)
     target.unlink()
     assert pl.rows()[("demo", "placement claude demo-send")].fix is None
     place.remove("demo", say=lambda line: None)
@@ -1528,3 +1808,109 @@ def test_the_install_fix_follows_the_placer_s_own_package_test(pl, tmp_path):
     row = pl.rows()[("demo", "placement claude demo-send")]
     assert row.detail.startswith(f"source missing: {old}")
     assert row.fix == "moxi install demo"
+
+
+# -- the memory cap rows ------------------------------------------------------------------------
+
+def memory_rows(rows) -> dict[str, Row]:
+    return {row.name: row for row in rows if row.name.startswith("memory cap")}
+
+
+def test_the_memory_cap_row_names_the_backend_and_that_every_cap_ships_off():
+    from moxi.doctor import _run
+
+    rows = memory_rows(_run.run(["moxi"]))
+    row = rows["memory cap"]
+    assert (row.module, row.state) == ("moxi", "ok")
+    assert "required off; caps on: none" in row.detail
+    assert row.detail.split()[0] in ("scope", "job", "watch")
+
+
+def test_a_memory_cap_figure_below_zero_fails_its_row():
+    from moxi.doctor import _run
+
+    moxi.config.set_value("moxi", "memory_cap.tests_max_mib", -5, by="test")
+    row = memory_rows(_run.run(["moxi"]))["memory cap"]
+    assert row.state == "fail"
+    assert "below 0" in row.detail and row.fix == "set it to 0 or more MiB"
+
+
+def test_required_on_a_machine_with_no_job_scope_backend_warns():
+    from moxi import _cap
+
+    moxi.config.set_value("moxi", "memory_cap.required", value=True, by="test")
+    rows = _cap.doctor_rows(system=_cap.System(env={}, platform="darwin"))
+    assert [row.name for row in rows] == ["memory cap"]
+    assert rows[0].state == "warn"
+    assert "no job-scope backend" in rows[0].detail
+    assert "every queue job, session and pane start is refused" in rows[0].detail
+
+
+def scope_host(tmp_path, units: dict[str, str]):
+    """A host with a delegating user manager whose `moxi-*.scope` units are `units`
+    (name: description), each active."""
+    from moxi import _cap
+
+    root = tmp_path / "cgroup"
+    manager = root / "user.slice/user-1000.slice/user@1000.service"
+    manager.mkdir(parents=True)
+    (manager / "cgroup.subtree_control").write_text("memory\n")
+    (manager / "memory.stat").write_text("anon 1\nshmem 1\nkernel 1\nslab_reclaimable 1\n")
+    acts = []
+
+    def output(argv):
+        if argv == ["systemd-run", "--version"]:
+            return 0, "systemd 259\n"
+        args = argv[2:]
+        if "--property=Version" in args:
+            return 0, "259\n"
+        if args[:2] == ["show", "--property=ControlGroup"]:
+            return 0, "/user.slice/user-1000.slice/user@1000.service\n"
+        if args[0] == "list-units":
+            return 0, "".join(f"{name} loaded active running x\n" for name in units)
+        if args[0] == "show" and "--property=MemoryMax,ControlGroup" in args:
+            return 0, f"MemoryMax={12608 << 20}\nControlGroup=\n"
+        if args[0] == "show":
+            return 0, "\n\n".join(f"Id={name}\nDescription={words}\nControlGroup=\n"
+                                  f"ActiveState=active" for name, words in units.items()
+                                  if name in args) + "\n"
+        acts.append(args)
+        return 0, ""
+
+    return _cap.System(env={}, platform="linux", output=output, which=lambda name: name,
+                       cgroup_root=root), acts
+
+
+def test_on_the_scope_backend_the_doctor_shows_the_group_and_lists_an_orphan(tmp_path):
+    from moxi import _cap
+
+    moxi.config.set_value("moxi", "memory_cap.tests_max_mib", 12608, by="test")
+    system, acts = scope_host(tmp_path, {"moxi-test-aaaaaaaaaaaa.scope":
+                                         "moxi cap; waiter 4194305:1"})
+    rows = {row.name: row for row in _cap.doctor_rows(system=system)}
+    assert rows["memory cap"].detail.startswith("scope (")
+    assert "caps on: memory_cap.tests_max_mib" in rows["memory cap"].detail
+    group = rows["memory cap tests group"]
+    assert group.state == "ok"
+    assert "memory_cap.tests_max_mib 12608 MiB, the slice reads 12608 MiB" in group.detail
+    orphan = rows["memory cap scopes"]
+    assert (orphan.state, orphan.fix) == ("warn", "moxi doctor --fix")
+    assert "moxi-test-aaaaaaaaaaaa.scope (waiter 4194305:1)" in orphan.detail
+    assert acts == []
+    fixed = {row.name: row for row in _cap.doctor_rows(system=system, fix=True)}
+    assert fixed["memory cap scopes"].state == "ok"
+    assert fixed["memory cap scopes"].detail.startswith("ended 1: moxi-test-aaaaaaaaaaaa")
+    assert ["stop", "moxi-test-aaaaaaaaaaaa.scope"] in acts
+
+
+def test_doctor_fix_reaches_the_memory_cap_rows(monkeypatch, capsys):
+    from moxi import _cap
+    from moxi.doctor import _run
+
+    seen = []
+    monkeypatch.setattr(_cap, "doctor_rows", lambda *, fix: seen.append(fix) or [])
+    assert _run.main(["moxi", "--fix"]) in (0, 1)
+    assert _run.main(["moxi"]) in (0, 1)
+    assert seen == [True, False]
+    with pytest.raises(SystemExit):
+        _run.main(["--clear", "moxi", "key", "--fix"])

@@ -6,14 +6,16 @@ from __future__ import annotations
 
 import json
 import ntpath
+import os
 import posixpath
 import socket
 import subprocess
-from pathlib import PureWindowsPath
+from pathlib import PurePosixPath, PureWindowsPath
 
 import pytest
 from moxi_ui.loopback.api import Conflict, Refused
 from moxi.paths import Layout, python
+from moxi_dev.testing import WINDOWS
 from moxi_ui import settings
 from moxi_ui.page import PAGE
 from moxi_ui.settings import MARK_NEXT_START, MARK_NOW, MARK_SWITCH
@@ -158,7 +160,7 @@ def test_each_key_carries_its_value_as_json_and_whether_it_is_not_the_default():
     assert settings.descriptor("demo", _key("dir", "path", "/a", ""))["json"] == '"/a"'
     assert settings.descriptor("demo", _key("dir", "path", None, ""))["json"] == "null"
     # A path default under the home folder reads as the value the home gives it.
-    env = {"HOME": "/h"}
+    env = {"HOME": "/h", "USERPROFILE": "/h"}
     assert not settings.descriptor("demo", _key("dir", "path", "/h/x", "~/x"), env=env)["changed"]
     assert settings.descriptor("demo", _key("dir", "path", "/h/y", "~/x"), env=env)["changed"]
     # A list of tables travels whole, so the page never parses TOML.
@@ -192,6 +194,8 @@ def test_a_path_default_compares_as_a_path_with_windows_separators_and_case(monk
 
 def test_a_path_default_compares_as_a_path_on_posix(monkeypatch):
     monkeypatch.setattr(settings, "_paths", posixpath)
+    # A POSIX home on any system (a `Path` on Windows spells `/h` as `\h`).
+    monkeypatch.setattr(settings, "home", lambda env=None: PurePosixPath("/h"))
     env = {"HOME": "/h"}
 
     def changed(value, default):
@@ -234,19 +238,37 @@ def test_a_sections_count_leaves_out_what_the_page_does_not_draw_among_its_rows(
     assert settings.is_drawn("demo", {"name": "a", "needs_absent": False, "elsewhere": None})
 
 
+#: Where the config root sits in the home (`XDG_CONFIG_HOME`'s default, or the roaming
+#: folder on Windows), and where a module's config folder sits in that root.
+ROOT_IN_HOME = ("AppData", "Roaming") if WINDOWS else (".config",)
+CONFIG_IN_ROOT = ("moxi", "config") if WINDOWS else ("moxi",)
+
+
+def _placed(home, config_root):
+    """An environment placing the home and the config root, as this system reads them."""
+    if WINDOWS:
+        return {"USERPROFILE": str(home), "WIN_PD_OVERRIDE_APPDATA": str(config_root),
+                "WIN_PD_OVERRIDE_LOCAL_APPDATA": str(home / "AppData" / "Local")}
+    return {"HOME": str(home), "XDG_CONFIG_HOME": str(config_root)}
+
+
 def test_a_sections_file_writes_the_home_as_a_tilde(tmp_path):
-    env = {"HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / ".config")}
-    assert settings.file_of("demo", env) == "~/.config/moxi/demo/config.toml"
-    assert settings.file_of("moxi", env) == "~/.config/moxi/moxi/config.toml"
-    elsewhere = {"HOME": str(tmp_path / "h"), "XDG_CONFIG_HOME": str(tmp_path / "conf")}
-    assert settings.file_of("demo", elsewhere) == str(tmp_path / "conf/moxi/demo/config.toml")
+    env = _placed(tmp_path, tmp_path.joinpath(*ROOT_IN_HOME))
+
+    def tilde(module):
+        return os.path.join("~", *ROOT_IN_HOME, *CONFIG_IN_ROOT, module, "config.toml")
+
+    assert settings.file_of("demo", env) == tilde("demo")
+    assert settings.file_of("moxi", env) == tilde("moxi")
+    elsewhere = _placed(tmp_path / "h", tmp_path / "conf")
+    assert settings.file_of("demo", elsewhere) == str(
+        tmp_path.joinpath("conf", *CONFIG_IN_ROOT, "demo", "config.toml"))
     # A home that is only a prefix of the path's folder is not the home folder.
-    near = {"HOME": str(tmp_path / "c"), "XDG_CONFIG_HOME": str(tmp_path / "conf")}
+    near = _placed(tmp_path / "c", tmp_path / "conf")
     assert not settings.file_of("demo", near).startswith("~")
     assert settings.file_of("Not A Module", env) is None
     run = Run(stdout=b"[]", schema=None)
-    assert settings.read_section("demo", cwd="/rt", env=env, run=run)["file"] == \
-        "~/.config/moxi/demo/config.toml"
+    assert settings.read_section("demo", cwd="/rt", env=env, run=run)["file"] == tilde("demo")
 
 
 # --- the commands, recorded --------------------------------------------------------------
@@ -339,6 +361,95 @@ def test_the_exit_codes_of_a_write():
         settings.change("demo", "on", cwd="/rt", env=None, run=Run())
 
 
+# --- install choices ----------------------------------------------------------------------
+
+
+def _asked(name, *, answered, suggested=False, value=False, source="default", **extra):
+    return _key(name, "bool", value=value, default=False, source=source,
+                install={"question": f"the {name} question", "answered": answered,
+                         "suggested": suggested}, **extra)
+
+
+#: A recorded `show --json` with three install questions: one unanswered and suggested on,
+#: one unanswered, and one the file sets, which counts as answered.
+ASKED = [_asked("guard.push", answered=False, suggested=True),
+         _asked("guard.ask", answered=False),
+         _asked("guard.force", answered=True, value=True, source="file"),
+         _key("count", "int", 3, 1)]
+
+
+def test_an_install_question_carries_its_mark_and_every_other_key_none():
+    keys = _by_name(settings.descriptor("demo", item) for item in ASKED)
+    assert keys["guard.push"]["install"] == {"question": "the guard.push question",
+                                             "answered": False, "suggested": True}
+    assert keys["guard.force"]["install"]["answered"] is True
+    assert keys["count"]["install"] is None
+    # An older core prints no mark; a mark of the wrong shape reads as none.
+    plain = _key("x", "bool", value=False, default=False)
+    assert settings.descriptor("demo", plain)["install"] is None
+    assert settings.descriptor("demo", {**plain, "install": {"answered": False}})["install"] is None
+    assert all(set(key) == set(settings.KEY_SHAPE.items) for key in keys.values())
+
+
+def test_an_answer_runs_moxi_config_answer_by_ui_after_the_schema_read():
+    run = Run(stdout=b"demo: guard.push answered on (by ui)\n", schema=ASKED)
+    done = settings.answer("demo", "guard.push", on=True, cwd="/rt", env=None, run=run)
+    assert done == {"ok": True, "lines": ["demo: guard.push answered on (by ui)"],
+                    "warning": None, "fix": None}
+    argv, kwargs = run.writes[0]
+    assert argv == [str(python()), "-P", "-m", "moxi", "config", "answer", "--by", "ui", "--",
+                    "demo", "guard.push", "on"]
+    assert kwargs == {"timeout_s": settings.WRITE_TIMEOUT_S, "cwd": "/rt", "env": None}
+    settings.answer("demo", "guard.ask", on=False, cwd="/rt", env=None, run=run)
+    assert run.writes[1][0][-1] == "off"
+
+
+def test_an_answer_is_refused_for_a_key_no_question_names_and_a_locked_key():
+    run = Run(schema=ASKED)
+    for key in ("count", "nosuch"):
+        with pytest.raises(Refused) as refused:
+            settings.answer("demo", key, on=True, cwd="/rt", env=None, run=run)
+        assert refused.value.text == f"{key} is not one of demo's install questions"
+    with pytest.raises(Refused) as refused:
+        settings.answer("demo", "guard.push", on=True, cwd="/rt", env=None,
+                        locked={"demo.guard"}, run=run)
+    assert "locked for this run" in refused.value.text
+    terminal = [_asked("gate", answered=False, terminal={"on": "moxi demo gate enable",
+                                                         "off": "moxi demo gate disable"})]
+    with pytest.raises(Refused) as refused:
+        settings.answer("demo", "gate", on=True, cwd="/rt", env=None,
+                        run=Run(schema=terminal))
+    assert refused.value.text == "demo gate is changed at the terminal: moxi demo gate enable"
+    assert run.writes == []
+
+
+def test_an_answer_to_a_question_answered_since_the_read_is_a_conflict_and_writes_nothing():
+    run = Run(schema=ASKED)
+    with pytest.raises(Conflict) as moved:
+        settings.answer("demo", "guard.force", on=False, cwd="/rt", env=None, run=run)
+    assert "answered since the page read it" in moved.value.text
+    assert run.writes == []
+
+
+def test_the_review_counts_drawn_unanswered_choices_and_names_the_first_module():
+    listing = [{"name": "zeta", "state": "present", "settings": "s.toml",
+                "questions": {"a": "A?"}},
+               {"name": "beta", "state": "present", "settings": "s.toml", "questions": {}},
+               {"name": "alpha", "state": "present", "settings": "s.toml",
+                "questions": {"b": "B?"}},
+               {"name": "gone", "state": "broken", "settings": "s.toml",
+                "questions": {"c": "C?"}}]
+    assert settings.review_modules(listing) == ["alpha", "zeta"]
+
+    def section(module, keys):
+        return {"module": module, "keys": [settings.descriptor(module, k) for k in keys]}
+    elsewhere = _asked("hidden", answered=False, elsewhere="Set on another page.")
+    sections = [section("alpha", [_asked("x", answered=True), elsewhere]),
+                section("zeta", ASKED)]
+    assert settings.review_of(sections) == {"count": 2, "module": "zeta"}
+    assert settings.review_of(sections[:1]) == {"count": 0, "module": None}
+
+
 # --- a real `moxi config` ----------------------------------------------------------------
 
 
@@ -372,6 +483,8 @@ def test_the_settings_routes_are_on_the_shells_page():
     assert paths["/api/settings"].kind == "read"
     assert paths["/api/settings/set"].kind == "act"
     assert paths["/api/settings/unset"].kind == "act"
+    assert paths["/api/settings/answer"].kind == "act"
+    assert paths["/api/settings/review"].kind == "read"
 
 
 # --- through a real shell ----------------------------------------------------------------
@@ -426,6 +539,32 @@ def test_the_shell_reads_and_writes_settings_and_a_refused_value_is_a_422(site):
         assert status == 200 and data["ok"]
         # Without the key, the routes are refused.
         assert _request(port, "GET", "/m/ui/api/settings", browser[:1] + browser[2:])[0] == 403
+    finally:
+        shell.stop()
+        thread.join(15)
+        shell.close()
+
+
+def test_the_times_route_answers_the_zone_and_clock_the_document_carries(site):
+    from moxi_dev.testing import time_settings
+    from moxi_ui.snapshot import ModuleSnapshot
+    from test_snapshot import _serve
+
+    assert {route.path: route for route in PAGE.routes}["/api/times"].kind == "read"
+    shell, thread = _serve(snapshot=ModuleSnapshot(cwd=Layout("ui").runtime_dir(),
+                                                   dirs=[str(site)]))
+    try:
+        session_id, key = shell.sessions.store.mint()
+        browser = [f"Cookie: moxi-ui={session_id}", f"X-Moxi-Key: {key}",
+                   "Sec-Fetch-Site: same-origin", "Sec-Fetch-Mode: cors", "Sec-Fetch-Dest: empty"]
+        port = shell.listeners.port
+        time_settings("Asia/Kolkata", "12-hour")
+        assert _request(port, "GET", "/m/ui/api/times", browser) == (
+            200, {"zone": "Asia/Kolkata", "clock": "12-hour"})
+        time_settings("America/Chicago", "24-hour")
+        assert _request(port, "GET", "/m/ui/api/times", browser) == (
+            200, {"zone": "America/Chicago", "clock": "24-hour"})
+        assert _request(port, "GET", "/m/ui/api/times", browser[:1] + browser[2:])[0] == 403
     finally:
         shell.stop()
         thread.join(15)
@@ -742,7 +881,7 @@ APPLIES = "Applies to sessions launched after this. Running sessions keep their 
 
 
 def _table_env(tmp_path):
-    return {"HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / ".config")}
+    return _placed(tmp_path, tmp_path.joinpath(*ROOT_IN_HOME))
 
 
 def _row(name, type_, value, default=None, *, env=None, **extra):

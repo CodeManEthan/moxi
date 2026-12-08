@@ -59,6 +59,67 @@ read = "use"
 label = "Build decisions that wait for the operator"
 choices = { majors = "the major ones", "majors+minors" = "major and minor", off = "none" }
 
+[defaults.render.enabled]
+type = "bool"
+default = true
+doc = "Whether builds commissioned from now on record the render settings with the judge on. A build keeps the settings its commission recorded."
+read = "use"
+label = "Render judge for new builds"
+line = "A build keeps what its commission recorded."
+
+[defaults.render.paths]
+type = "list"
+items = "str"
+default = ["*.html", "*.css", "*.scss", "*.tsx", "*.jsx", "*.vue", "*.svelte"]
+doc = "Globs of the paths that make a build's pages, relative to the repo's root, with /. Recorded at commission."
+read = "use"
+label = "Paths that make pages"
+line = "Globs relative to the repo's root, with /. Recorded at commission."
+
+[defaults.render.widths]
+type = "list"
+items = "int"
+default = [390, 1280, 1440, 1920]
+doc = "The viewport widths each page is shot at, in CSS pixels, each a whole number from 1 up, each once. Recorded at commission."
+read = "use"
+label = "Widths each page is shot at"
+line = "In CSS pixels. Recorded at commission."
+
+[defaults.render.dark_widths]
+type = "list"
+items = "int"
+default = [1280]
+doc = "The widths each page is also shot at in dark, in CSS pixels, each a whole number from 1 up, each once; [] shoots none in dark. Recorded at commission."
+read = "use"
+label = "Widths also shot in dark"
+line = "In CSS pixels; [] for none. Recorded at commission."
+
+[defaults.render.pages]
+type = "list"
+items = "str"
+default = []
+doc = "Pages shot in every set, each <module> or <module>:<route>. Recorded at commission."
+read = "use"
+label = "Pages shot in every set"
+line = "Each <module> or <module>:<route>. Recorded at commission."
+
+[defaults.render.max_pages]
+type = "int"
+default = 6
+doc = "The most pages one run shoots of the sample taken when shared page code changes. At least 0. Recorded at commission."
+read = "use"
+label = "Most sampled pages in one run"
+line = "At least 0. Recorded at commission."
+unit = "pages"
+
+[defaults.render.timeout_s]
+type = "int"
+default = 900
+doc = "The time limit of one run of the shot command, in seconds. At least 1."
+read = "use"
+label = "Time limit of one shot run"
+unit = "seconds"
+
 [defaults.trace]
 type = "bool"
 default = false
@@ -83,6 +144,15 @@ doc = "The comms name of the project's director, told about a queue project's qu
 read = "use"
 label = "The project's director"
 line = "A comms name, told about the queue and a red main nobody else can take. Empty: nobody."
+
+[defaults.landed_to]
+type = "list"
+items = "str"
+default = []
+doc = "The comms names told the Landed line, once per finish that puts a stage's build on its target, by a plain finish or by the lander: 'Landed: <round> <stage> is on <target> (<commit>, batch <id>).' A name another notice of that landing already reaches (the lander's own notice of a landed member) is left out. Empty tells nobody."
+read = "use"
+label = "Who is told each landing"
+line = "Comms names told the Landed line once per landing. Empty: nobody."
 
 [defaults.idle_days]
 type = "int"
@@ -110,6 +180,15 @@ read = "use"
 label = "Longest slice the sizing check allows"
 unit = "minutes"
 
+[defaults.stall_notice_minutes]
+type = "int"
+default = 60
+doc = "Minutes an unsettled round or stage obligation may remain unchanged before the queue owner is told. From 10 through 1440."
+read = "use"
+label = "Round step stall notice after"
+line = "One notice per unchanged obligation revision."
+unit = "minutes"
+
 [defaults.sitting_at]
 type = "int"
 default = 10
@@ -119,6 +198,32 @@ label = "Suggest a sitting at"
 line = "0 never suggests one."
 unit = "open questions"
 
+[defaults.stage_files]
+type = "int"
+default = 0
+doc = "The most files a design's stage may declare, as the design counts them; fold and commission warn of a stage over it. 0 is no cap."
+read = "use"
+label = "Most files in one stage"
+line = "0 is no cap."
+unit = "files"
+
+[defaults.stage_packages]
+type = "int"
+default = 0
+doc = "The most packages a design's stage may declare, as the design names them; fold and commission warn of a stage over it. 0 is no cap."
+read = "use"
+label = "Most packages in one stage"
+line = "0 is no cap."
+unit = "packages"
+
+[defaults.start_when_ready]
+type = "bool"
+default = false
+doc = "Start every stage by itself once every stage it waits for, and every build of another round it needs, has finished: rounds commissions it, with the builder its lead named ahead (mark --start-builder) or else the round's lead, queues it when the lead gave a brief ahead (mark --start-queued), and tells the round's lead. Read at each finish and each pass of the round notice timer."
+read = "use"
+label = "Start a stage once what it waits for has finished"
+line = "Commissions the stage and tells its lead; queues it when a brief was given ahead."
+
 [defaults.disposable]
 type = "list"
 items = "str"
@@ -127,6 +232,39 @@ doc = "Name globs for ignored files a build's worktree may lose when rounds remo
 read = "use"
 label = "Files a worktree may lose"
 line = "Globs of ignored files rounds may remove with a build's worktree. Any other ignored file keeps it."
+
+[defaults.batches_at_once]
+type = "int"
+default = 1
+doc = "How many batches a project's merge queue may run at once by stacking each new batch on the newest candidate. A whole number, at least 1. At 1, batches run one at a time. Source groups rebuilt from an ended batch run by their own rule and do not count against this limit."
+read = "use"
+label = "Merge-queue batches that may run at once"
+line = "At least 1. At 1, batches run one at a time."
+
+[defaults.ci_server_error_minutes]
+type = "int"
+default = 15
+doc = "How long, in minutes, a merge queue's lander keeps reading a candidate's CI again while each read fails with a server error (an HTTP status of 500 to 599, or its name, in the read command's output) before it counts the failure and pauses the queue. Such reads are tried again with a growing wait between them and do not count toward the failed reads that pause the queue until this time has passed since the first of them. A whole number, at least 0. At 0, a server error counts at once, as any other failed read does."
+read = "use"
+label = "Minutes a lander waits out a CI server error"
+line = "At least 0. At 0, a server error counts as any other failed read."
+
+[defaults.brief]
+type = "list"
+items = "str"
+default = []
+doc = "Lines every build's commission block carries, in every project, before the project's own brief lines. A project's brief adds to them; it does not replace them. Each line is a string."
+read = "use"
+label = "Brief lines for every build"
+line = "Printed in each commission block before the project's own brief lines, which add to them."
+
+[defaults.role_brief]
+type = "table"
+default = {}
+doc = "Lines each worker's brief that moxi rounds brief writes carries for its role, in every project, before the project's own role_brief lines: a table whose keys are roles (build, fix, merge, check), each a list of strings. A project's role_brief adds to them, role by role; it does not replace them."
+read = "use"
+label = "Brief lines for each worker's role"
+line = "A list of lines per role (build, fix, merge, check), printed in the briefs moxi rounds brief writes, before the project's own."
 
 [sweep.armed]
 type = "bool"
@@ -153,10 +291,18 @@ label = "A leftover must sit unchanged for"
 line = "At least 1."
 unit = "hours"
 
+[notices.timer]
+type = "bool"
+default = false
+doc = "Run the 15-minute pass that retries lander notices and detects stalled round obligations. Off until set to true in rounds' config."
+read = "use"
+label = "Round notice timer"
+line = "Retries queue notices and tells the queue owner about stalled rounds."
+
 [check_lock.at_once]
 type = "int"
 default = 1
-doc = "How many runs rounds starts may hold the machine's check lock at once, across every repo: each moxi rounds check run, and a lander's ci.local run. A whole number, at least 1. Above 1, a run starts beside running ones only when it and each of them declare memory_mib and the free memory covers check_lock.need_mib; a run that would be alone never waits on memory."
+doc = "How many runs rounds starts may hold the machine's check lock at once, across every repo: each moxi rounds check run, and a lander's ci.local run. A whole number, at least 1. Above 1, a run starts beside running ones only when it and each of them declare memory_mib and the free memory covers check_lock.need_mib; a run that would be alone never waits on memory. Not read with check_lock.by_memory and check_lock.need_mib above 0."
 read = "use"
 label = "Checks that may run at once"
 line = "At least 1. Above 1, a second check starts only when memory_mib and the free memory allow it."
@@ -164,11 +310,104 @@ line = "At least 1. Above 1, a second check starts only when memory_mib and the 
 [check_lock.need_mib]
 type = "int"
 default = 0
-doc = "The free memory, in MiB, a run needs to start beside running ones, read as psutil's available memory. 0 means the sum of the memory_mib of the run and of every run holding the check lock. At least 0. Read only when check_lock.at_once is above 1."
+doc = "The free memory, in MiB, a run needs to start beside running ones, read as psutil's available memory. 0 means the sum of the memory_mib of the run and of every run holding the check lock. At least 0. Read only when check_lock.at_once is above 1 or check_lock.by_memory is on. With check_lock.reserve_growth or check_lock.by_memory, the room kept for running checks to grow comes off the available memory first. With check_lock.by_package, a run with an estimate needs that estimate plus check_lock.reserve_mib and check_lock.growth_mib in its place."
 read = "use"
 label = "Free memory a second check needs"
 line = "0 sums each run's memory_mib."
 unit = "MiB"
+
+[check_lock.stall_notice_minutes]
+type = "int"
+default = 120
+doc = "Minutes a moxi rounds check, or a lander's ci.local run, may wait in this machine's check line before it tells its round's lead (a lander's run: the project's director) once, through comms: how many wait ahead of it, what runs, a run that may be hung, and each lane its wait found unreachable. From 10 to 1440."
+read = "use"
+label = "Wait in the check line before the lead is told"
+line = "10 to 1440. Told once per wait."
+unit = "minutes"
+
+[check_lock.reserve_growth]
+type = "bool"
+default = false
+doc = "Whether a run starting beside running ones also leaves room for each of them to grow to the highest memory its last runs reached (its repo and step's last check_lock.peak_runs, kept beside the check lock in check.peaks.pss.json where the system gives each process's PSS, as Linux does, else in check.peaks.json as RSS; with check_lock.by_package, its own estimate); a running check with no such figure (fewer than check_lock.peak_min_runs recorded runs) is expected to reach check_lock.need_mib. Read only when check_lock.at_once is above 1 and check_lock.need_mib is above 0. With check_lock.by_memory the room is always kept, whatever this says."
+read = "use"
+label = "Leave room for running checks to grow"
+line = "Read only with at_once above 1 and need_mib above 0; always kept with by_memory."
+
+[check_lock.by_package]
+type = "bool"
+default = false
+doc = "Whether a run's need to start beside running ones is its own estimate plus check_lock.reserve_mib and check_lock.growth_mib, in place of check_lock.need_mib. Its estimate is the highest memory the packages its check picked and its own part reached in their last runs (each part's last check_lock.peak_runs, kept beside the check lock in check.package-peaks.pss.json where the system gives PSS, else in check.package-peaks.json as RSS); a part with fewer than check_lock.peak_min_runs recorded runs reads as its repo's figure, and a run with no pick is expected to reach its repo's. A run with no figure at all needs check_lock.need_mib. Its estimate is also what the room kept for it to grow reads. Read only when check_lock.need_mib is above 0."
+read = "use"
+label = "Need each check's own estimate"
+line = "Read only with need_mib above 0."
+
+[check_lock.reserve_mib]
+type = "int"
+default = 0
+doc = "Memory, in MiB, that available memory counts but a check can't be given, such as what compressed swap takes in RAM as swap fills. Added once to a run's estimate when check_lock.by_package is on. At least 0."
+read = "use"
+label = "Memory a check can't be given"
+line = "Added to a run's estimate with by_package."
+unit = "MiB"
+
+[check_lock.growth_mib]
+type = "int"
+default = 0
+doc = "Memory, in MiB, kept for everything else on the machine to grow while a run grows: other sessions, desktop apps, a queue job just started. Added once to a run's estimate when check_lock.by_package is on. At least 0."
+read = "use"
+label = "Room for the rest of the machine to grow"
+line = "Added to a run's estimate with by_package."
+unit = "MiB"
+
+[check_lock.peak_runs]
+type = "int"
+default = 20
+doc = "How many of the newest peaks are kept and read for each repo and step (check.peaks.pss.json where the system gives PSS, as Linux does, else check.peaks.json) and for each part of a run (check.package-peaks.pss.json, else check.package-peaks.json), the figure being their highest. At least 1."
+read = "use"
+label = "Peaks kept for each check"
+line = "At least 1."
+
+[check_lock.peak_min_runs]
+type = "int"
+default = 5
+doc = "How many peaks a repo and step, or a part of a run, need before their figure is read; with fewer, a running check is expected to reach check_lock.need_mib and a part reads as its repo's figure. At least 1, at most check_lock.peak_runs."
+read = "use"
+label = "Peaks needed before they are read"
+line = "At least 1, at most peak_runs."
+
+[check_lock.by_memory]
+type = "bool"
+default = false
+doc = "Whether the number of runs holding the check lock follows memory rather than check_lock.at_once, which is then not read. A run that would be alone still takes the first place reading nothing. A run beside others takes the lowest free place of any number when every running check's expected peak, its own need included, fits the memory there is: psutil's available memory less the room each running check may still grow into (always kept, as check_lock.reserve_growth keeps it) covers its need (check_lock.need_mib, or with check_lock.by_package its estimate plus check_lock.reserve_mib and check_lock.growth_mib). With the core memory gate's pressure figure above 0 (memory_gate.psi_some_avg60_max in the core's config; rounds has no key of its own for it), a run beside others also waits while the gate's memory pressure reading is above it; where the gate reads none (off Linux) that limit passes. Turn this on only once that figure is set: pressure is the one reading that sees the whole machine under strain. Nothing acts on a run once it holds a place. Turned off while more runs hold places than check_lock.at_once, nothing starts beside them until fewer do. Read only when check_lock.need_mib is above 0."
+read = "use"
+label = "Let memory decide how many checks run"
+line = "Read only with need_mib above 0; at_once is then not read."
+
+[check_lock.workers_max]
+type = "int"
+default = 0
+doc = "How many test workers the runs holding the check lock may use together: a run starts beside others only when its own workers (its check's, ci.local's or its lane's workers key) and those of every run holding a place come to at most this. A run that declares no workers counts as using every logical CPU. Read whenever more than one run may hold the lock, with check_lock.at_once above 1 or with check_lock.by_memory; 0 reads no budget. At least 0."
+read = "use"
+label = "Test workers the running checks may use together"
+line = "0 reads no budget. Read with at_once above 1 or with by_memory."
+unit = "test workers"
+
+[check_lock.disk_need_mib]
+type = "int"
+default = 0
+doc = "The free disk, in MiB, a run needs to start beside running ones, read as psutil's free space of the filesystem that holds the folder it runs in (a build's worktree; on a lane's far side, its run tree). A run that would be alone never waits on disk. Read whenever more than one run may hold the lock, with check_lock.at_once above 1 and check_lock.by_memory off as well as with check_lock.by_memory, whatever check_lock.need_mib says; 0 reads no disk. At least 0."
+read = "use"
+label = "Free disk a check needs to start beside others"
+line = "0 reads no disk. Read with at_once above 1 or with by_memory."
+unit = "MiB"
+
+[lanes]
+type = "table"
+default = {}
+doc = "This machine's own settings for the machines checks can be sent to, [lanes.<name>], each optional, <name> a machine of the machines record (moxi machines), which keeps how to reach it and how Moxi runs there: shared_lock (the path, on that machine, of a lock file its own scheduled work holds; a run there takes it too). A run sent to a lane is admitted there by that machine's own check_lock settings, from what the run sends: its pick, the pick's folder and its test workers. A project sends checks only to the lanes its [projects.<key>.lanes.<name>] tables name, which need no [lanes.<name>]."
+read = "use"
+label = "Machines checks can run on"
+line = "[lanes.<name>] tables, <name> a machine of moxi machines: shared_lock."
 
 [watched_paths_guard.enabled]
 type = "bool"
@@ -183,7 +422,7 @@ hurts = { when = "off", says = "turns this guard off", confirm = "From the next 
 [projects]
 type = "table"
 default = {}
-doc = "Per-project tables, [projects.<key>]: any key of defaults, and the project's own dir, into, land, check (command, scoped, timeout_s and memory_mib, the most memory one run holds, in MiB), ci, finish, shared_paths, keep_branch, lock_ref, brief, private_files, checklist, watched_paths and verifier_brief."
+doc = "Per-project tables, [projects.<key>]: any key of defaults, including batches_at_once (how many merge-queue batches may run at once by stacking, at least 1), and the project's own dir, into, land, check (command, scoped, timeout_s, memory_mib, 1.2 times the most memory one run holds rounded up to the next 256 MiB, which is the MemoryMax its cap enforces, and workers, how many test workers one run uses, a whole number of at least 1, which fills {workers} in command and scoped and is recorded with each run whatever check_lock says, and which check_lock.workers_max reads; alone, true where a run must have the check lock to itself: it starts only with no place held, and nothing starts beside it while it runs, read whenever more than one run may hold the lock; pick: command and timeout_s for a scoped check's package-list command, plus folder, a relative template holding {name}; timeout_s defaults to 300 and folder to {name}; and the pre-check's precheck, the gate's command line, {base} filled in with the merge-base, which moxi rounds check runs before it takes any place, lane or push, handing it the parts recorded at the tip, and which must print a JSON object saying the tip passed, precheck_run, the command line moxi rounds precheck runs for one part of a build's pre-check, {base} and {part} filled in with the merge-base and the part, settings, the command line whose last line, a JSON object, makes with this machine's name the settings fingerprint a part's result is recorded under, which three come together, precheck_from, the commit, written as its 40 hex digits, a build's merge-base must hold for the pre-check and its gate to apply to it, precheck_timeout_s, the limit on the gate's and the settings command, in seconds, default 120, and skip_passed, true to record the settings fingerprint with each check run here and hand the gate's command, the part's command and a check run here, in MOXI_ROUNDS_PASSED, the build's passing checks run here under the same fingerprint, each commit:merge-base:clean or hand, which the check may skip; it needs the three, and is false when left out), ci (its local table takes command, timeout_s, memory_mib, workers and alone, as check does; and, inside it, reach: command and timeout_s, the command that names every unit a change could alter, dependents included, which the lander reads to rank a red batch's members, a word of it that is exactly {ignore} becoming --ignore PATH for each bookkeeping path of the member, or nothing when there is none; timeout_s is a number of seconds above 0 and defaults to 300; and retest: command with a standalone {tests} word and {report}, timeout_s required in seconds, memory_mib optional in MiB, and jobs optional, the focused command that judges a red batch's named tests at main and the candidate; with no retest the full-run red path is unchanged), finish, render (any key of defaults.render, and brief, the lines added to the judge's brief), shared_paths (globs the drift gate reads, which a carry reads too; the path of every workflow ci names also counts as shared for a carry, without being listed), drift_ignore (legacy: read as more globs of bookkeeping.paths, never refused; moxi config rounds check and the doctor warn about it with the fix, moving its globs to bookkeeping.paths), drift_merge (in a queue project, when a re-check owed for drift merges the target: \"always\", the default, or \"on_conflict\", only when a trial merge of the tip and the target conflicts on a path generated_files.paths does not match; a clean trial, or one whose conflicts are all generated, leaves the merge to the lander; needs land = \"queue\"; whatever it says, a queue project reads the same trial where only bookkeeping files meet), keep_branch, lock_ref, brief, role_brief, private_files, generated_files (the files a merge rebuilds instead of conflicting on them: paths, globs of the paths its commands write, matched as shared_paths are, which the drift gate leaves out too; commands, command lines run in order with no shell, each of which must exit 0; timeout_s, how long all of them together may run, in seconds, default 300), bookkeeping (the project's bookkeeping files, which the lander's carry and the drift gate leave out when they count the paths two changes share, though where both sides change one the drift gate of a queue project still reads a trial merge; each key is a list and defaults to empty, and no table reads as none: paths, globs of bookkeeping files relative to the repo's root, with /, matched as shared_paths are, such as package CHANGELOG and README files, a build stamp or an allow file; version_only, repo-relative paths each left out on a side only when that side's diff of it adds or removes nothing but version = \"...\" lines, which fits a TOML lockfile such as uv.lock and never matches package-lock.json; checked_lockfiles, the lockfiles the project's check enforces, from uv.lock, poetry.lock, package-lock.json, pnpm-lock.yaml, yarn.lock, Cargo.lock, go.sum and Gemfile.lock, each left out of the carry's count whatever its diff, since the check run on the carry's merge reads it), checklist, watched_paths and verifier_brief; and lanes, [projects.<key>.lanes.<name>], one table per machine of the machines record (moxi machines) the project sends checks to, by the machine's name, in the order they are asked: command and scoped (the words that run there in place of the check's own, with the same placeholders), timeout_s (the time limit there, in seconds), memory_mib (the same 1.2-times figure, which fills {memory_mib} in the lane's words), workers (how many test workers one run there uses, which fills {workers} in the lane's words; else the check's own; it is sent with the run, beside the check's pick and its folder, and that machine admits the run by them and its own check_lock settings) and preflight (command lines run there before each run; each must exit 0)."
 read = "use"
 label = "Each project's own settings"
 line = "[projects.<key>] tables: any key of defaults, and the project's own dir, into, land, check, finish, checklist, watched_paths, verifier_brief and more."

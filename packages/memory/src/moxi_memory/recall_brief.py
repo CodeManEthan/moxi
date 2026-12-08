@@ -1,4 +1,4 @@
-"""A recall's first search and its fork's brief.
+"""A recall's first search and the recall brief builder.
 
 **The query (`keywords`).** The prompt's words as memory's index cuts them, each kept
 once, less the common words of `COMMON` and words of fewer than `MIN_CHARS` characters.
@@ -6,7 +6,7 @@ A prompt that leaves none runs no first search.
 
 **The first search (`prefetch`).** It runs in parts (`Part`), each searching past
 sessions with `moxi_memory.api.search` for the keywords and keeping the best
-`subconscious.prefetch_hits` hits, leaving out the session itself (the fork holds its
+`recall.prefetch_hits` hits, leaving out the session itself (the fork holds its
 whole conversation) and subagent rows, and reading the notes: the Markdown files under
 the part's notes directories whose text holds the most of the keywords, at most
 `NOTES_SHOWN` of each part, each with its first `NOTES_LINES` matching lines and one line
@@ -16,7 +16,7 @@ are read again for their lines. Directories and files whose names start with a d
 not read; a file larger than `NOTES_FILE_MAX_BYTES`, or one that isn't valid UTF-8, is
 skipped; files that match alike are ordered by path. A notes directory that doesn't exist is none.
 
-`subconscious.scope` says where. `project`: one part, the session's project and its
+`recall.scope` says where. `project`: one part, the session's project and its
 notes directory. `everywhere`: one part, the whole index and the notes root.
 `project-first`: two parts, both run every time: the project's, then everything beyond
 it, which is the whole index's best hits less the sessions the project's part showed and
@@ -24,11 +24,18 @@ the notes root's best files less the files it showed (a file known by
 `os.path.normcase(os.path.realpath(path))`). A session with no project label has no
 project part and searches everywhere under any scope.
 
-**The brief (`brief`).** The fork's task, from `TEMPLATE`: the prompt or topic, the first
-search's hits (the project's part first under its own heading when there are two), where
-the fork may look further and within what limits, and how it answers. Under
-`project-first` the fork's own searches run without `--project`, and the brief names the
-project and its notes directory so the fork can tell the project's hits from the rest.
+**The builder (`recall`).** The brief of a child whose brief comes from `memory.recall`:
+the prompt or the caller's text, the first search's hits (the project's part first under
+its own heading when there are two), where the child may look further, and how it
+answers (`RECALL`). Under `project-first` the child's own searches run without
+`--project`, and the brief names the project and its notes directory so the child can
+tell the project's hits from the rest. It is called with the firing's facts and returns
+the brief's text, or None when the prompt and the caller's text are both empty. The
+launcher runs it in a process that carries the firing session's environment, so a
+session's notes directory override (notes' `NOTES_DIR_ENV`, which the launcher's
+`notes_dir` row sets) is its notes directory (`notes_override`). It reads `recall.scope`,
+`recall.prefetch_hits` and `recall.max_points`. The report, and the command that sends
+it, come from turns.
 
 Standard library at import; the search is imported at use.
 """
@@ -76,18 +83,29 @@ PROJECT_PART = "project"
 BEYOND_PART = "beyond"
 PROJECT_HEADING = "In this project, {project}:"
 BEYOND_HEADING = "Beyond this project:"
-NO_SEARCH = "(no first search: subconscious.prefetch_hits is 0)"
+NO_SEARCH = "(no first search: recall.prefetch_hits is 0)"
 
-TEMPLATE = """\
-You are a recall fork of this session. You have its whole conversation so far. {start}
-Your one job: find facts from past work that the main agent needs for this and does not
-already have in this conversation, and hand them over.
+START_PROMPT = ("The user has just sent the prompt below, and the main agent is about to "
+                "answer it while you work.")
+START_CALLER = "A caller asked for a recall on the text below."
+NOTES_LINE = ("- Notes: the files under {notes_dirs}. Search them with grep and read the "
+              "files that match.\n")
+PROJECT_LINE = ("These search past this project too. This project is {project}: its hits "
+                "are this project's own record, and --project {project_arg} searches its "
+                "sessions alone.")
+PROJECT_NOTES = " Its own notes are under {project_notes}."
+#: The builder's brief. The report's duty, including the command that sends it, comes
+#: from turns, so this text does not name that command; the child preset's run limits
+#: bound its time and calls.
+RECALL = """\
+{opening}
+{job}
 
 {what}:
 <<<
 {prompt}
 >>>
-{recalled}A first search of past sessions and notes, already run for you:
+A first search of past sessions and notes, already run for you:
 <<<
 {prefetch}
 >>>
@@ -95,52 +113,30 @@ already have in this conversation, and hand them over.
 Answer from these hits if they hold what is needed. Only if they don't, you may look
 further:
 - Past sessions: moxi memory search "<a few keywords>"{scope_args}
-  It matches any keyword, so search with the distinctive words, not a sentence; add
-  --results to search tool output too. To read around a hit, run the moxi sessions read
-  line printed under the hits. Skip any hit from session {session_id}: it is this
-  conversation, which you already have.
-{notes}{project_line}
-Limits: at most {max_tools} tool calls and about {limit_s} seconds in all. Only read:
-change no file, send no message, start no agent, and run no command that waits or follows
-a file. A shell call is one command, or several joined by |, each starting with one of:
-{fork_commands}. No ;, & or &&, redirection, variable or cd, and no backslash, (, ), {{, }},
-`, $ or ! anywhere, even inside quotes: for one word or another use grep -E "one|other",
-since a | inside quotes is part of the pattern, spell a repeat out (xx, not x{{2}}), or
-use the Grep tool, which takes any pattern. To read part of a file, use the Read tool. Calls that do more are refused, and once your
-time is up every call is refused: then answer at once from what you have.
+  Hits with every keyword come first, then hits with any keyword, best match first
+  within each, so search with the distinctive words, not a sentence; add --results to
+  search tool output too. To read around a hit, run the moxi sessions read
+  line printed under the hits.{skip}
+{notes}{project_line}Only read and search. Change no file, send no message and start no agent.
 
-Your answer is your last message, and the main agent reads it as it stands.
-{first}{stream}
-- If nothing you found is relevant, or the conversation already has it, answer with the
+- If nothing you found is relevant, or what is already known covers it, answer with the
   single word NOTHING.
 - Otherwise begin with the line: Recalled from past sessions and notes for "{prompt_head}":
   then at most {max_points} points, one or two lines each. Each point states the fact
   itself: the decision and its reason, the value, the path, the command, what failed and
-  why. Write it so the main agent never needs to open the source.
-- After a point you may add where it came from in brackets, for example
-  [session 3f2a91c0, 2026-11-12] or [notes/handoffs/2026-11-18-build.md]. A citation
-  never stands in for the fact.
-- No preamble, no advice on how to answer, nothing the conversation already says.
+  why. Write it so the reader never needs to open the source.
+- After a point you may add where it came from: a session as [session <id>], or a file
+  path in backticks. A citation never stands in for the fact.
+- No preamble, no advice on how to answer, nothing already known.
+- Send the whole report as one double-quoted argument to moxi turns report. An apostrophe
+  needs no escape. Backslash-escape each backslash, dollar sign, backtick or double quote
+  inside it.
 """
 
-START_PROMPT = ("The user has just sent the prompt below, and the main agent is about to "
-                "answer it while you work.")
-START_ASKED = ("The main agent has asked for a recall on the topic below, and keeps "
-               "working while you work.")
-NOTES_LINE = ("- Notes: the files under {notes_dirs}. Search them with grep and read the "
-              "files that match.\n")
-FIRST = ("Give a first answer as soon as you have one useful point: when the first search "
-         "above already holds one, answer from it at once, before any tool call.")
-STREAM = (" After each answer you are asked to keep digging: then answer again each time "
-          "you find something new, with only what is new since your last answer. End an "
-          "answer with the line End of recall. when you have what is needed or nothing "
-          "more is worth looking for, and you are not asked again.")
-PROJECT_LINE = ("These search past this project too. This project is {project}: its hits "
-                "are this project's own record, and --project {project_arg} searches its "
-                "sessions alone.")
-PROJECT_NOTES = " Its own notes are under {project_notes}."
-RECALLED = ("Already recalled for the main agent, which has it: context only. Do not "
-            "recall for it and do not repeat it.\n<<<\n{recalled_lines}\n>>>\n\n")
+JOB_FORK = ("Your one job: find facts from past work that the main agent needs for this "
+            "and does not already have in this conversation, and hand them over.")
+JOB_CALLER = ("Your one job: find facts from past work that the caller needs and does "
+              "not already have, and hand them over.")
 
 
 def keywords(text: str) -> list[str]:
@@ -336,6 +332,20 @@ def notes_places(cwd: str | None, override: str | None) -> tuple[str | None, str
     return _existing(project_dir), _existing(root)
 
 
+def notes_override(env: Mapping[str, str] | None = None) -> str | None:
+    """The session's notes directory override from `env` (this process's environment
+    when None), when notes is installed and names one."""
+    from . import links
+
+    link = links.notes()
+    if not link.ready:
+        return None
+    name = getattr(link.api, "NOTES_DIR_ENV", None)
+    value = (os.environ if env is None else env).get(name) if isinstance(name, str) \
+        else None
+    return value or None
+
+
 def _existing(path: str | None) -> str | None:
     return path if path and os.path.isdir(path) else None
 
@@ -405,7 +415,7 @@ def _part_lines(part: Part) -> list[str]:
         lines.append(f"(past sessions could not be searched: {part.error})")
     for hit in part.hits:
         when = show(hit.time) if hit.time is not None else "-"
-        lines.append(f"- session {hit.session_id} ({hit.harness}), {when}, project "
+        lines.append(f"- session {hit.session_id} ({hit.harness}), {when}, project "  # noqa: MX7 -- when is clock.show
                      f"{hit.project or '-'}: {hit.snippet}")
         lines.append(f"  {read_line(hit)}")
     for path, note_lines in part.notes:
@@ -433,8 +443,7 @@ def prefetch_text(found: Prefetch, hits: int) -> str:
 
 def split_recalled(text: str, sent: frozenset[str] | set[str]) -> tuple[str, list[str]]:
     """`text` less its lines that, stripped, equal a line memory sent (`sent`), and
-    those lines, stripped: memory's own earlier answers a prompt carries, context for
-    the fork and never what it recalls for."""
+    those lines, stripped."""
     kept, recalled = [], []
     for line in str(text).splitlines():
         if line.strip() and line.strip() in sent:
@@ -444,14 +453,12 @@ def split_recalled(text: str, sent: frozenset[str] | set[str]) -> tuple[str, lis
     return "\n".join(kept), recalled
 
 
-def brief(*, start: str, text: str, session_id: str, found: Prefetch,
-          settings: Mapping[str, object], recalled: list[str] | None = None) -> str:
-    """The fork's brief. See the module's docstring."""
+def _where(found: Prefetch) -> tuple[str, str, str]:
+    """How a brief tells a recall to search further: the `--project` argument for a
+    project-only search, the notes line, and the project-first line that names the
+    project. Each is empty when that scope has none."""
     import shlex
 
-    from .recalls import ASKED
-
-    hits = int(settings["prefetch_hits"])
     project = found.project if found.scope != EVERYWHERE else None
     scope_args = (f" --project {shlex.quote(project)}"
                   if project is not None and found.scope == PROJECT else "")
@@ -464,28 +471,58 @@ def brief(*, start: str, text: str, session_id: str, found: Prefetch,
         if found.project_dir:
             project_line += PROJECT_NOTES.format(project_notes=found.project_dir)
         project_line += "\n"
-    rounds = int(settings["max_rounds"])
-    return TEMPLATE.format(
-        start=START_ASKED if start == ASKED else START_PROMPT,
-        what="The topic" if start == ASKED else "The prompt",
-        prompt=text,
-        recalled=(RECALLED.format(recalled_lines="\n".join(recalled)) if recalled else ""),
-        prefetch=prefetch_text(found, hits),
-        scope_args=scope_args,
-        session_id=session_id,
-        notes=notes_line,
-        project_line=project_line,
-        max_tools=settings["max_tools"],
-        limit_s=settings["limit_s"],
-        fork_commands=", ".join(settings["fork_commands"]),
-        first=FIRST if rounds > 1 else "",
-        stream=STREAM if rounds > 1 else "",
-        prompt_head=text[:PROMPT_HEAD_CHARS],
-        max_points=settings["max_points"])
+    return scope_args, notes_line, project_line
+
+
+def _fact_text(facts, name: str) -> str:
+    value = getattr(facts, name, None)
+    return value if isinstance(value, str) else ""
+
+
+def recall(facts, *, search=None, places=None) -> str | None:
+    """The brief for one firing. `facts` carries the prompt, the parent session, the
+    harness, the directory, the child's name, recent turns and a caller's text. Returns
+    the brief's text, or None when the prompt and the caller's text are both empty. A
+    config that cannot be read raises. `search` and `places` stand in for the first
+    search."""
+    prompt = _fact_text(facts, "prompt")
+    caller = _fact_text(facts, "caller_text")
+    if prompt.strip():
+        text, what = prompt, "The prompt"
+    elif caller.strip():
+        text, what = caller, "The text"
+    else:
+        return None
+    session_id = _fact_text(facts, "session")
+    cwd = _fact_text(facts, "cwd") or None
+    from .settings import read
+
+    held = read()
+    scope = str(held["recall.scope"])
+    hits = int(held["recall.prefetch_hits"])
+    points = int(held["recall.max_points"])
+    found = prefetch(text, session_id=session_id, cwd=cwd, notes_dir=notes_override(),
+                     scope=scope, hits=hits, search=search, places=places)
+    scope_args, notes_line, project_line = _where(found)
+    if session_id:
+        opening = ("You are a recall fork of this session. You have its whole "
+                   f"conversation so far. {START_PROMPT}")
+        job = JOB_FORK
+        skip = (f" Skip any hit from session {session_id}: it is this\n"
+                "  conversation, which you already have.")
+    else:
+        opening = f"You are recalling with no parent session. {START_CALLER}"
+        job = JOB_CALLER
+        skip = ""
+    return RECALL.format(
+        opening=opening, job=job, what=what, prompt=text,
+        prefetch=prefetch_text(found, hits), scope_args=scope_args, skip=skip,
+        notes=notes_line, project_line=project_line,
+        prompt_head=text[:PROMPT_HEAD_CHARS], max_points=points)
 
 
 __all__ = ["COMMON", "MIN_CHARS", "NOTES_SHOWN", "NOTES_SUFFIX", "NOTES_LINE_CHARS",
            "PROJECT", "PROJECT_FIRST", "EVERYWHERE", "PROJECT_PART", "BEYOND_PART",
-           "NO_KEYWORD", "NO_HITS", "NO_SEARCH", "NO_PART_HITS", "TEMPLATE", "keywords",
-           "Part", "Prefetch", "path_key", "within", "notes_places", "prefetch",
-           "prefetch_text", "split_recalled", "brief"]
+           "NO_KEYWORD", "NO_HITS", "NO_SEARCH", "NO_PART_HITS", "RECALL",
+           "keywords", "Part", "Prefetch", "path_key", "within", "notes_override",
+           "notes_places", "prefetch", "prefetch_text", "split_recalled", "recall"]

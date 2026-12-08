@@ -1,6 +1,6 @@
 [project]
 name = "moxi-cache"
-version = "0.1.7"
+version = "0.1.8"
 description = "Know when a session's prompt cache goes cold, and act before it does."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -17,11 +17,13 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Topic :: Software Development",
 ]
-dependencies = ["moxi>=0.1.11,<0.2", "moxi-sessions>=0.2.8,<0.3"]
+dependencies = ["moxi>=0.1.13,<0.2", "moxi-sessions>=0.2.8,<0.3"]
 
 [project.optional-dependencies]
 # The browser UI shell: with it, cache's panel and its chip show there.
-ui = ["moxi-ui>=0.2,<0.3"]
+ui = ["moxi-ui>=0.2.9,<0.3"]
+# turns: the watcher lists the sessions turns' hosts run, which claude agents does not.
+turns = ["moxi-turns>=0.2.10,<0.3"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"
@@ -39,7 +41,14 @@ cache = "moxi_cache.module"
 [dependency-groups]
 # moxi-ui's pytest plugin runs cache's pages in a real shell; its testing extra brings
 # the browser. The browser tests import Playwright themselves, so it is named too.
-dev = ["pytest", "moxi-dev", "moxi-ui[testing]", "playwright>=1.56,<2"]
+# tests/test_browser_others.py's child script imports moxi-launcher.
+dev = [
+    "moxi-dev",
+    "moxi-launcher",
+    "moxi-ui[testing]",
+    "playwright>=1.56,<2",
+    "pytest",
+]
 
 [build-system]
 requires = ["hatchling>=1.27"]
@@ -62,3 +71,7 @@ only-include = ["CHANGELOG.md", "LICENSE", "README.md", "conftest.py", "src/moxi
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-m 'not browser and not slow and not build and not live'"
+
+[tool.moxi-dev.operating-system-classifier-exception]
+reason = "The package requires Linux."
+pointer = "moxi/cache-every-os"

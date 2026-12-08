@@ -1,4 +1,4 @@
-"""The catalog: every main session of the three harnesses, newest change first, and the
+"""The catalog: every main session of the supported harnesses, newest change first, and the
 details a list shows of one.
 
 **The entries.** `Catalog.gather()` lists each harness's root without opening a session
@@ -87,7 +87,20 @@ adding lines at its end, which is neither.
   a dropped file is read from its start the next time. A kept prompt is cut to
   `TEXT_MAX`, the most a caller is sent. A `Kept` is replaced whole, so its parts are
   always of one read; a read that ends after a later one of the same file has been kept
-  does not replace it.
+  does not replace it. The same read counts the messages a person wrote, and the count
+  is kept and read on with the prompt.
+* The start hooks of at most `OPENED_MAX` opened sessions (`Catalog.start_hooks`), by
+  path, least recently used dropped, each with the file's identity, the offset it was
+  read to and the SHA-256 of the `WINDOW` bytes before that offset (every byte before
+  it, when the offset is smaller). A file that changed is the kept one grown when it is
+  the same device and inode, no smaller, and those bytes still have the kept digest;
+  anything else, such as a file written again in place or replaced, is read from the
+  start. As for the prompt, a change that touches only bytes before those is not seen.
+  Once Claude Code's first prompt, Codex's first model response or the end of a
+  Codex first turn with no response is reached, the hooks are settled, and a file
+  that only grew is not read again past that check. The
+  subagents' ends a spawning transcript tells (`read_ends`) are kept and read on the
+  same way, for at most `OPENED_MAX` transcripts.
 * Each file's head facts, by path, device and inode. A head is read again when the file
   has grown and the earlier read left a fact open: one that ended at the file's end,
   where later lines can still add a folder, a start, an entrypoint or a name, or a Codex
@@ -105,21 +118,29 @@ One lock guards what is kept. It is never held while a file or a database is rea
 **A session's name alone.** `Catalog.facts(entry)` reads what names a session, a `Facts`:
 the head's `folder` and `started`, and `name` by the rule `Details.name` states. It is for
 a caller that shows no row: it reads the head and one turn, the last, and no turn before
-it. A Codex or an OpenCode session has no name, so no turn of one is read.
+it; of that turn it decodes only the lines a typed name or the turn's edge needs
+(`last_turn_title`). A Codex or an OpenCode session has no name, so no turn of one is
+read. A list's `find` asks it for the name of every Claude Code session its id and
+folder did not match.
 
 The names it reads are kept apart from the last-turn facts, for at most `NAME_MAX`
 sessions, least recently used dropped, each reused while the file's size and mtime are
-the ones it was read at. What is kept is a name or None and no other text. A kept read is
-served only to a caller that wants no more than it holds: a session's kept last-turn
-facts give its name with no further read, and a kept name is never served as last-turn
-facts, so `details` reads the last turn of a session that was only named and its row
-loses nothing to the cheaper read.
+the ones it was read at. `NAME_MAX` is set far above the sessions a machine is likely to
+hold, so a second find reads no name the first one read. What is kept is a name or None
+and no other text. A kept read is served only to a caller that wants no more than it
+holds: a session's kept last-turn facts give its name with no further read, and a kept
+name is never served as last-turn facts, so `details` reads the last turn of a session
+that was only named and its row loses nothing to the cheaper read. One read of a file's
+name runs at a time: a caller that asks for it meanwhile waits and takes that read's
+name, so finds that overlap read each name once.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import re
 import threading
 import time
 from collections import Counter, OrderedDict
@@ -130,14 +151,16 @@ from typing import Any
 
 from moxi.config import ConfigError
 
-from . import claude
+from . import claude, codex, cowork
 from .errors import Unreadable
 from .find import Listed, Listing, sources
-from .read import window
-from .shape import CLAUDE, CODEX, HARNESSES, OPENCODE, UNKNOWN, Marker, Message, Request
-from .view import TEXT_MAX
-from .source import (claude_header, claude_named_head, codex_head, codex_header,
-                     root_origin)
+from .read import last_turn_title, typed_title, window
+from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE,
+                    UNKNOWN, Marker, Message, Request)
+from .view import TEXT_MAX, view_row
+from .writer import PERSON, opening, writer
+from .source import (ARCHIVE, LIVE, claude_header, claude_named_head, codex_head,
+                     codex_header, file_header, root_origin, roots as harness_roots)
 
 #: How long a gather's result is reused, in seconds.
 REUSE_S = 2.0
@@ -149,7 +172,9 @@ TAIL_MAX = 5000
 ACTIVITY_BYTES = 300
 
 #: How many bytes before a kept offset are hashed, to tell that the file up to the
-#: offset is still the one that was read. A kept offset smaller than this is not used.
+#: offset is still the one that was read. The prompt's read does not use a kept offset
+#: smaller than this; the reads of the start hooks and of the subagents' ends hash every
+#: byte before one.
 WINDOW = 4096
 
 #: The harnesses whose record carries a mark sessions reads as "a person typed this
@@ -164,8 +189,28 @@ PROGRAM_ENTRYPOINT = "sdk"
 YOU = "you"
 AGENT = "agent"
 
-#: How many sessions' names a catalog keeps, apart from their last-turn facts.
-NAME_MAX = 5000
+#: How many sessions' names a catalog keeps, apart from their last-turn facts. A find
+#: asks for every Claude Code session's name, so a machine's sessions fit with room.
+NAME_MAX = 50_000
+
+#: How many opened sessions' start hooks a catalog keeps.
+OPENED_MAX = 64
+
+#: The keys of a start hook (`Catalog.start_hooks`), as a window's hook row has them.
+START_HOOK_KEYS = ("time", "event", "label", "outcome", "text", "text_bytes", "truncated")
+
+#: What a line must hold to write a hook record or begin Codex's first response, so the
+#: read of the start hooks decodes no other line. A Codex response can begin with
+#: reasoning, an assistant message, a tool call or its request record.
+_CODEX_RESPONSE_BYTES = (
+    b'"token_usage_record"', b'"reasoning"', b'"assistant"',
+    *(f'"{kind}"'.encode() for kind in sorted(codex.CALL_ITEMS)),
+)
+_START_BYTES = {
+    CLAUDE: (b'"promptId"', *claude.MARKER_BYTES["hook"]),
+    CODEX: (b'"task_started"', *codex.MARKER_BYTES["hook"],
+            *_CODEX_RESPONSE_BYTES),
+}
 
 
 # --- what a catalog hands out ---------------------------------------------------------------
@@ -191,6 +236,7 @@ class Entry:
     size: int | None
     subagents: int | None
     listed: Listed = field(compare=False, repr=False)
+    held_in: str = LIVE
 
     @property
     def changed(self) -> float | None:
@@ -264,6 +310,7 @@ class Head:
     dev: int | None = None
     ino: int | None = None
     size: int | None = None
+    sidecar_stat: tuple[int, int, int, int] | None = None
     settled: bool = True
 
 
@@ -304,6 +351,8 @@ class Details:
       injected, not one it leaves unmarked. None for a session that holds no such
       message; for a Codex or an OpenCode session, whose record carries no mark sessions
       reads; and for a session a program started.
+    * `prompts`: how many messages of the whole session its record says a person wrote
+      (`writer` gives `person`), read with `prompt` and None wherever it is.
     """
 
     work_dir: str | None = None
@@ -313,6 +362,7 @@ class Details:
     model: str | None = None
     activity: Said | None = None
     prompt: Said | None = None
+    prompts: int | None = None
 
 
 # --- reading one session ---------------------------------------------------------------------
@@ -368,12 +418,12 @@ class Facts:
 
 def read_name(listed: Listed) -> tuple[bool, str | None]:
     """Whether the last turn of a Claude transcript was read, and the newest `custom`
-    title marker in it, None when it holds none. One turn is read and none before it."""
+    title marker in it, None when it holds none (`last_turn_title`). One turn is read and
+    none before it."""
     try:
-        records = window(listed, turns=1).records
+        return True, last_turn_title(listed)
     except (Unreadable, OSError, ValueError):
         return False, None
-    return True, _name(records)
 
 
 def read_head(listed: Listed, imports: Any = None) -> Head | None:
@@ -386,20 +436,32 @@ def read_head(listed: Listed, imports: Any = None) -> Head | None:
             st = os.fstat(fh.fileno())
             end = st.st_size
             if source.harness == CLAUDE:
-                header = claude_header(source, fh, end)
-                name, settled = claude_named_head(fh, end)
+                if cowork.is_audit_source(source):
+                    header = cowork.audit_header(source, fh, end)
+                    name = None
+                    settled = header.cwd is not UNKNOWN or end >= cowork.AUDIT_HEAD_BYTES
+                else:
+                    header = claude_header(source, fh, end)
+                    name, settled = claude_named_head(fh, end)
                 spawn = None
-            else:
+            elif source.harness == CODEX:
                 head = codex_head(fh, end)
                 header = codex_header(source, head, imports)
                 name = None
                 spawn = header.spawn
                 settled = head.meta is not None
+            elif source.harness in (MUSE, GROK, ANTIGRAVITY):
+                header = file_header(source, fh, end)
+                name, spawn, settled = None, None, True
+            else:
+                raise ValueError(f"{source.harness!r} is not a harness sessions reads")
     except OSError:
         return None
     return Head(work_dir=_str(header.cwd), started=_time(header.started),
-                by_program=by_program(header.entrypoint), name=name, spawn=spawn,
-                dev=st.st_dev, ino=st.st_ino, size=end, settled=settled)
+                by_program=(header.by_program if header.by_program is not UNKNOWN
+                            else by_program(header.entrypoint)),
+                name=name, spawn=spawn, dev=st.st_dev, ino=st.st_ino, size=end,
+                sidecar_stat=listed.sidecar_stat, settled=settled)
 
 
 @dataclass(frozen=True)
@@ -417,16 +479,6 @@ class Tail:
 def _spoken(record: Any) -> bool:
     return (isinstance(record, Message) and not record.reasoning
             and bool(record.text.strip()))
-
-
-def _name(records: Sequence[Any]) -> str | None:
-    for record in reversed(records):
-        if (isinstance(record, Marker) and record.marker == "title"
-                and record.fields.get("source") == "custom"):
-            title = _str(record.fields.get("title"))
-            if title is not None:
-                return title
-    return None
 
 
 def _model(records: Sequence[Any]) -> str | None:
@@ -470,8 +522,37 @@ def read_tail(listed: Listed, *, program: bool | None = None) -> Tail | None:
     except (Unreadable, OSError, ValueError):
         return None
     return Tail(program=program,
-                name=_name(records) if listed.source.harness == CLAUDE else None,
+                name=typed_title(records) if listed.source.harness == CLAUDE else None,
                 model=_model(records), activity=_activity(records, program=program))
+
+
+# --- the bytes before a kept offset ----------------------------------------------------------
+
+def _before(fh: Any, offset: int) -> bytes:
+    """The bytes of an open file just before `offset`: `WINDOW` of them, or every byte
+    before it when `offset` is smaller; fewer when the file ends sooner."""
+    size = min(offset, WINDOW)
+    fh.seek(offset - size)
+    return fh.read(size)
+
+
+def _behind(before: bytes, line: bytes) -> bytes:
+    """`before` moved on past `line`: the last `WINDOW` bytes of the two."""
+    return (line if len(line) >= WINDOW else before + line)[-WINDOW:]
+
+
+def _digest(before: bytes) -> bytes:
+    return hashlib.sha256(before).digest()
+
+
+def _still(fh: Any, offset: int, digest: bytes | None) -> bytes | None:
+    """The bytes before `offset` (`_before`) when they are all there and have `digest`,
+    the one kept of them: the file up to `offset` is still the one that was read. None
+    when it is not."""
+    held = _before(fh, offset)
+    if len(held) == min(offset, WINDOW) and _digest(held) == digest:
+        return held
+    return None
 
 
 # --- the prompt ------------------------------------------------------------------------------
@@ -487,6 +568,8 @@ class Kept:
       smaller than `WINDOW`.
     * `prompt`: the last typed message in the file up to `offset`, None when there is
       none.
+    * `prompts`: how many messages in the file up to `offset` its record says a person
+      wrote (`writer` gives `person`).
     """
 
     dev: int
@@ -496,6 +579,7 @@ class Kept:
     offset: int
     digest: bytes | None
     prompt: Said | None
+    prompts: int = 0
 
     @property
     def stamp(self) -> tuple[int, int, int, int]:
@@ -521,25 +605,38 @@ def reads_prompt(harness: str, *, program: bool | None) -> bool:
     return harness in TYPED and program is not True
 
 
-def _typed(raw: bytes, listed: Listed) -> Said | None:
-    """The message of one line that its record marks as typed by a person, else None."""
-    if not claude.may_be_typed(raw):
-        return None
+def _typed(raw: bytes, listed: Listed) -> tuple[Said | None, int]:
+    """The message of one line that its record marks as typed by a person, else None,
+    and how many of the line's messages a person wrote (`writer` gives `person`, which
+    it gives only for a message the record marks as typed)."""
     source = listed.source
-    _request, records, _turn = claude.line_records(
-        raw, position={"line": None, "offset": None}, session_id=source.session_id,
-        agent_id=source.agent_id)
-    said = None
+    if cowork.is_audit_source(source):
+        if b'"user"' not in raw and b"\\u" not in raw and b"\x00" not in raw:
+            return None, 0
+        _pending, records, _turn = cowork.audit_line_records(
+            raw, position={"line": None, "offset": None}, session_id=source.session_id,
+            agent_id=source.agent_id)
+    else:
+        if not claude.may_be_typed(raw):
+            return None, 0
+        _request, records, _turn = claude.line_records(
+            raw, position={"line": None, "offset": None}, session_id=source.session_id,
+            agent_id=source.agent_id)
+    said, count = None, 0
     for record in records:
         if _spoken(record) and record.role == "user" and record.injected is False:
             text = cut(record.text, TEXT_MAX)
             said = Said(_time(record.time), YOU, text, text != record.text)
-    return said
+        if writer(record) == PERSON:
+            count += 1
+    return said, count
 
 
 def read_prompt(listed: Listed, kept: Kept | None = None) -> PromptRead:
     """The prompt of a Claude Code transcript: the last message, in the file's order,
-    that its record marks as typed by a person, among the file's complete lines.
+    that its record marks as typed by a person, among the file's complete lines; and how
+    many messages among them a person wrote. A read from the kept offset adds the new
+    lines' count to the kept one.
 
     With no `kept`, the file is streamed from its start to its last newline, whatever
     its size. With the `Kept` of an earlier read of the same path, the file is not read
@@ -561,14 +658,13 @@ def read_prompt(listed: Listed, kept: Kept | None = None) -> PromptRead:
             if kept is not None and kept.stamp == (st.st_dev, st.st_ino, end,
                                                    st.st_mtime_ns):
                 return PromptRead(kept, whole=False, taken=0)
-            offset, prompt, before = 0, None, b""
+            offset, prompt, prompts, before = 0, None, 0, b""
             if (kept is not None and kept.offset >= WINDOW and kept.offset <= end
                     and (kept.dev, kept.ino) == (st.st_dev, st.st_ino)):
-                fh.seek(kept.offset - WINDOW)
-                held = fh.read(WINDOW)
-                if (len(held) == WINDOW
-                        and hashlib.sha256(held).digest() == kept.digest):
+                held = _still(fh, kept.offset, kept.digest)
+                if held is not None:
                     offset, prompt, before = kept.offset, kept.prompt, held
+                    prompts = kept.prompts
             start = offset
             fh.seek(start)
             while offset < end:
@@ -580,16 +676,477 @@ def read_prompt(listed: Listed, kept: Kept | None = None) -> PromptRead:
                 offset += len(line)
                 # `before` stays the last `WINDOW` bytes ahead of `offset`, from the
                 # bytes this read took, so the digest is of the same moment as the rest.
-                before = (line if len(line) >= WINDOW else before + line)[-WINDOW:]
-                said = _typed(line, listed)
+                before = _behind(before, line)
+                said, count = _typed(line, listed)
+                prompts += count
                 if said is not None:
                     prompt = said
     except OSError as exc:
         raise Unreadable(
             f"{source.path} cannot be read ({exc.strerror or exc})") from exc
-    digest = hashlib.sha256(before).digest() if offset >= WINDOW else None
+    digest = _digest(before) if offset >= WINDOW else None
     return PromptRead(Kept(st.st_dev, st.st_ino, end, st.st_mtime_ns, offset, digest,
-                           prompt), start == 0, offset - start)
+                           prompt, prompts), start == 0, offset - start)
+
+
+# --- the start hooks -------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Start:
+    """What one read of a session record found of the hooks before its first turn.
+
+    * `dev`, `ino`, `size`, `mtime_ns`: the file, from the handle the read opened.
+    * `offset`: the byte just after the last line read.
+    * `digest`: the SHA-256 of the bytes before `offset` (`_before`): `WINDOW` of them,
+      or every byte before it when `offset` is smaller.
+    * `settled`: the read reached the line that settles the start hooks (a Claude Code
+      `promptId`, a Codex first model response, or the next Codex turn's start); no
+      later line can add a start hook.
+    * `hooks`: each hook record before that line as a row (`START_HOOK_KEYS`, plus
+      `unknown`), its text cut at `TEXT_MAX` bytes.
+    * `state`: the Codex mapper state after the last line read; None for Claude Code.
+    * `first_turn`: the turn the first Codex `task_started` read opened; `UNKNOWN` before
+      one is read, and for Claude Code.
+    """
+
+    dev: int
+    ino: int
+    size: int
+    mtime_ns: int
+    offset: int
+    digest: bytes
+    settled: bool
+    hooks: tuple[dict[str, Any], ...]
+    state: dict[str, Any] | None = None
+    first_turn: Any = UNKNOWN
+
+    @property
+    def stamp(self) -> tuple[int, int, int, int]:
+        return (self.dev, self.ino, self.size, self.mtime_ns)
+
+
+def _start_row(record: Any) -> dict[str, Any]:
+    row = view_row(record)
+    out = {key: row[key] for key in START_HOOK_KEYS if key in row}
+    out["unknown"] = [key for key in row["unknown"] if key in START_HOOK_KEYS]
+    return out
+
+
+def _codex_response_started(records: list[Any]) -> bool:
+    """Whether records include the first thing the model produced or its request."""
+    return any(isinstance(record, Request)
+               or record.kind == "tool_call"
+               or (isinstance(record, Message) and record.role == "assistant")
+               for record in records)
+
+
+def _codex_turn_started(records: list[Any]) -> bool:
+    """Whether records hold a turn's start, which only `task_started` gives: a
+    `turn_context` also names a turn, but a thread may write one before its first turn."""
+    return any(isinstance(record, Marker) and record.marker == "turn_start"
+               for record in records)
+
+
+def read_start(listed: Listed, kept: Start | None = None) -> Start:
+    """The hook records before a Claude Code transcript's first `promptId` or in a
+    Codex rollout's first turn before its first model response, among its complete
+    lines. A Codex rollout's first turn is the one its first `task_started` opens, and
+    a turn that ends with no response gives no later turn's hooks.
+
+    With the `Start` of an earlier read of the same path, a file whose device, inode,
+    size and mtime are the kept ones is not read. One that is the same device and inode,
+    no smaller, and whose bytes before the kept offset still have the kept digest is the
+    kept file grown: it is not read further when the kept read was settled, and is read
+    on from the kept offset when it was not. Anything else is read from the start: a file
+    written again in place or replaced, so that those bytes differ. Raises Unreadable when
+    the file cannot be opened or read."""
+    source = listed.source
+    if cowork.is_audit_source(source):
+        try:
+            with open(source.path, "rb") as fh:
+                st = os.fstat(fh.fileno())
+        except OSError as exc:
+            raise Unreadable(
+                f"{source.path} cannot be read ({exc.strerror or exc})") from exc
+        return Start(st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, 0,
+                     _digest(b""), settled=True, hooks=())
+    try:
+        with open(source.path, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            end = st.st_size
+            stamp = (st.st_dev, st.st_ino, end, st.st_mtime_ns)
+            if kept is not None and kept.stamp == stamp:
+                return kept
+            held = None
+            if (kept is not None and (kept.dev, kept.ino) == (st.st_dev, st.st_ino)
+                    and kept.size <= end):
+                held = _still(fh, kept.offset, kept.digest)
+            if held is not None and kept.settled:
+                return Start(*stamp, kept.offset, kept.digest, kept.settled, kept.hooks,
+                             kept.state, kept.first_turn)
+            offset, hooks, before = ((kept.offset, list(kept.hooks), held)
+                                     if held is not None else (0, [], b""))
+            codex_state = (codex.State.from_json(kept.state)
+                           if held is not None and kept.state is not None
+                           else codex.State(session_id=source.session_id))
+            settled = False
+            first_turn = kept.first_turn if held is not None else UNKNOWN
+            fh.seek(offset)
+            while offset < end:
+                line = fh.readline(end - offset)
+                if not line.endswith(b"\n"):
+                    break                        # the last line is still being written
+                position = offset
+                offset += len(line)
+                before = _behind(before, line)
+                if not any(mark in line for mark in _START_BYTES[source.harness]):
+                    continue
+                if source.harness == CLAUDE:
+                    _request, records, turn = claude.line_records(
+                        line, position={"line": None, "offset": position},
+                        session_id=source.session_id, agent_id=source.agent_id)
+                    settled = turn is not None
+                else:
+                    records, codex_state = codex.line_records(
+                        line, position={"line": None, "offset": position},
+                        state=codex_state, agent_id=source.agent_id)
+                    turned = False
+                    if _codex_turn_started(records) and codex_state.turn is not UNKNOWN:
+                        if first_turn is UNKNOWN:
+                            first_turn = codex_state.turn
+                        else:
+                            turned = codex_state.turn != first_turn
+                    settled = _codex_response_started(records) or turned
+                if settled:
+                    break
+                hooks.extend(_start_row(r) for r in records if r.kind == "hook")
+    except OSError as exc:
+        raise Unreadable(
+            f"{source.path} cannot be read ({exc.strerror or exc})") from exc
+    state = codex_state.to_json() if source.harness == CODEX else None
+    return Start(*stamp, offset, _digest(before), settled, tuple(hooks), state, first_turn)
+
+
+# --- a subagent's times ----------------------------------------------------------------------
+
+#: The tag a Claude Code task notification opens with, and the note it carries when the
+#: agent stopped with background work of its own still running, so its result is interim
+#: and the same task notifies again; a notification whose status says the task is still
+#: running is interim too.
+NOTIFICATION = "<task-notification>"
+INTERIM_NOTE = "background work of its own still running"
+INTERIM_STATUS = "running"
+#: A Claude Code tool result's `toolUseResult.status` when it is the acknowledgement of
+#: a background launch, not the subagent's end.
+LAUNCHED = "async_launched"
+#: The `toolUseResult` keys that name the subagent a message resumed, when the message
+#: went to a subagent that had stopped.
+RESUMED = ("resumedAgentId", "revivedAgentId")
+#: The status of a subagent's end that a stop (`TaskStop`) tells: the word Claude Code's
+#: own notification of a stopped task uses.
+STOPPED = "killed"
+#: The Codex spawn item kinds that end a child thread's run.
+CODEX_ENDS = frozenset({"completed", "interrupted"})
+
+_TAG = re.compile(r"<(task-id|tool-use-id|status|note)>(.*?)</\1>", re.S)
+#: How many queued task notifications a read keeps while it waits for their delivery.
+QUEUED_MAX = 256
+
+_EDGE = re.compile(r"</?task-notification>")
+_SPACE = re.compile(r"\s*")
+_END_BYTES = {CLAUDE: (NOTIFICATION.encode(), b'"toolUseResult"'),
+              CODEX: (codex.SPAWN_ITEM_BYTES,)}
+#: The same for a Cowork `audit.jsonl`, which names a tool result's `tool_use_result`.
+_AUDIT_END_BYTES = (NOTIFICATION.encode(), b'"tool_use_result"')
+
+#: The catalog entry gatherer and subagent-end reader each harness uses. Catalog methods
+#: own the Codex call because it also returns the count of unopened compressed rollouts.
+GATHERERS = {CLAUDE: "claude", CODEX: "codex", OPENCODE: "opencode", MUSE: "muse",
+             GROK: "grok", ANTIGRAVITY: "antigravity"}
+SUBAGENT_ENDS = {CLAUDE: "claude", CODEX: "codex", OPENCODE: None, MUSE: None,
+                 GROK: None, ANTIGRAVITY: None}
+
+#: What one line tells of one subagent: `(how, at, status, interim, position)`.
+Told = tuple[str, float | None, str | None, bool, int]
+
+
+@dataclass(frozen=True)
+class Ends:
+    """What one forward read of a spawning transcript found of its subagents' ends.
+
+    * `dev`, `ino`, `size`, `mtime_ns`, `offset`, `digest`: as `Start` has them.
+    * `found`: by the id a subagent is matched on, the newest line read that tells of
+      its end, as `(how, at, status, interim, position)`. `how` is `note` for a task
+      notification, `stop` for a stop, `resume` for a message that resumed the
+      subagent, `result` for a Claude Code tool result and `item` for a Codex spawn
+      item; `position` is the line's byte offset in the file. A Claude Code subagent is
+      matched on its starting call and on its agent id, which a task notification names
+      as its task id (a later notification can carry the task id alone), a stop as the
+      task it stopped and a resume as the agent it resumed; a Codex child on its thread
+      id.
+    * `queued`: a digest of each task notification read in a line that queued it and
+      not yet seen delivered, oldest first, at most `QUEUED_MAX`, so its delivery is
+      known as the notification already read.
+    """
+
+    dev: int
+    ino: int
+    size: int
+    mtime_ns: int
+    offset: int
+    digest: bytes
+    found: Mapping[str, Told]
+    queued: tuple[str, ...] = ()
+
+    @property
+    def stamp(self) -> tuple[int, int, int, int]:
+        return (self.dev, self.ino, self.size, self.mtime_ns)
+
+
+def _content_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(block["text"] for block in content if isinstance(block, dict)
+                         and isinstance(block.get("text"), str))
+    return ""
+
+
+def _notices(text: Any, *, anywhere: bool = False) -> list[str]:
+    """The task notifications a line's text carries, each from its opening tag to the
+    closing tag that matches it (or the text's end): the first where the text opens
+    (after its opening characters and white space), or with `anywhere` the first
+    anywhere in it, and then each that follows the one before with only white space
+    between. A notification quoted in another's result is part of that one."""
+    if not isinstance(text, str):
+        return []
+    if anywhere:
+        before, tag, _after = text.partition(NOTIFICATION)
+        start = len(before) if tag else -1
+    else:
+        rest = opening(text).lstrip()
+        start = len(text) - len(rest) if rest.startswith(NOTIFICATION) else -1
+    notices: list[str] = []
+    while start >= 0:
+        depth, end = 0, len(text)
+        for edge in _EDGE.finditer(text, start):
+            depth += -1 if edge.group().startswith("</") else 1
+            if depth == 0:
+                end = edge.end()
+                break
+        notices.append(text[start:end])
+        start = _SPACE.match(text, end).end()
+        if not text.startswith(NOTIFICATION, start):
+            break
+    return notices
+
+
+def _claude_ends(entry: dict, found: dict, queued: list, position: int) -> None:
+    """What a Claude Code line tells of its subagents' ends, kept in `found` under the
+    ids a subagent is matched on (`Ends.found`); the newest line under an id replaces
+    the one before, but a tool result never replaces a notification or a resume. Each
+    form is decoded here, in one place:
+
+    * A task notification, carried by a `queue-operation` line that enqueues it
+      (`content`), an `attachment` line of type `queued_command` (`attachment.prompt`),
+      a `user` line whose text opens with it, or an `isMeta` user line that holds one or
+      more after a preamble. It is kept under its tool-use id and its task id. A
+      notification is often carried twice, queued and then delivered, and other lines
+      can come between the two: a delivered one whose text a queued one had and whose
+      delivery has not been read (`queued`) is that one, and keeps the place of the
+      line that queued it.
+    * A resume: a tool result whose `toolUseResult` names the subagent the message
+      resumed (`RESUMED`), kept under that agent id.
+    * A stop: `TaskStop`'s result, whose `toolUseResult` names the `task_id` it stopped
+      and its `task_type`, kept under that id with the status `STOPPED`.
+    * A subagent's tool result that is not a background launch's acknowledgement
+      (`LAUNCHED`), kept under its call with `toolUseResult.status`.
+    """
+    kind = entry.get("type")
+    at = claude.parse_timestamp(entry.get("timestamp"))
+    notices: list[str] = []
+    result: Any = None
+    content: Any = None
+    queues = kind == "queue-operation"
+    if queues:
+        if entry.get("operation") == "enqueue":
+            notices = _notices(entry.get("content"))
+    elif kind == "attachment":
+        attachment = entry.get("attachment")
+        if isinstance(attachment, dict) and attachment.get("type") == "queued_command":
+            notices = _notices(attachment.get("prompt"))
+    elif kind == "user" and isinstance(entry.get("message"), dict):
+        content = entry["message"].get("content")
+        notices = _notices(_content_text(content), anywhere=entry.get("isMeta") is True)
+        result = entry.get("toolUseResult")
+    for notice in notices:
+        digest = hashlib.blake2b(notice.encode("utf-8", "surrogatepass"),
+                                 digest_size=16).hexdigest()
+        if queues:
+            queued.append(digest)
+            del queued[:-QUEUED_MAX]
+        elif digest in queued:
+            queued.remove(digest)        # the delivery of one already read
+            continue
+        tags: dict[str, str] = {}
+        for name, value in _TAG.findall(notice.split("<result>", 1)[0]):
+            tags.setdefault(name, value.strip())
+        status = tags.get("status") or None
+        told = ("note", at, status,
+                INTERIM_NOTE in tags.get("note", "") or status == INTERIM_STATUS, position)
+        for key in (tags.get("tool-use-id"), tags.get("task-id")):
+            if key:
+                found[key] = told
+    if not isinstance(result, dict):
+        return
+    resumed = next((result[name] for name in RESUMED
+                    if isinstance(result.get(name), str) and result[name]), None)
+    if resumed is not None:
+        found[resumed] = ("resume", at, None, False, position)
+        return
+    stopped = result.get("task_id")
+    if isinstance(stopped, str) and stopped and isinstance(result.get("task_type"), str):
+        found[stopped] = ("stop", at, STOPPED, False, position)
+        return
+    if "agentId" not in result or result.get("status") == LAUNCHED \
+            or not isinstance(content, list):
+        return
+    status = result.get("status") if isinstance(result.get("status"), str) else None
+    for block in content:
+        if (isinstance(block, dict) and block.get("type") == "tool_result"
+                and isinstance(block.get("tool_use_id"), str)):
+            held = found.get(block["tool_use_id"])
+            if held is None or held[0] == "result":
+                found[block["tool_use_id"]] = ("result", at, status, False, position)
+
+
+def _codex_ends(entry: dict, found: dict, thread_id: str | None, position: int) -> None:
+    """A Codex line's spawn item: the child's newest item, its kind as the status."""
+    payload = entry.get("payload")
+    if (entry.get("type") != "event_msg" or not isinstance(payload, dict)
+            or payload.get("type") != "item_completed"):
+        return
+    item = payload.get("item")
+    if not isinstance(item, dict) or item.get("type") != codex.SPAWN_ITEM:
+        return
+    child, writer_id = item.get("agent_thread_id"), payload.get("thread_id")
+    if not isinstance(child, str) or not child or (
+            isinstance(writer_id, str) and thread_id is not None and writer_id != thread_id):
+        return
+    kind = item.get("kind") if isinstance(item.get("kind"), str) else None
+    found[child] = ("item", claude.parse_timestamp(entry.get("timestamp")), kind, False,
+                    position)
+
+
+def read_ends(source: Any, kept: Ends | None = None) -> Ends:
+    """The lines of a Claude Code transcript, a Cowork `audit.jsonl` or a Codex rollout
+    that spawns subagents that tell of their ends, among its complete lines; only lines
+    holding `_END_BYTES` (`_AUDIT_END_BYTES` for an audit log) are decoded, and an audit
+    line's `tool_use_result` is read as a transcript line's `toolUseResult`. With the `Ends` of an earlier read of the same path, a file whose
+    device, inode, size and mtime are the kept ones is not read, and one that is the
+    same device and inode, no smaller, and whose bytes before the kept offset still have
+    the kept digest is read on from the kept offset, as `read_start` reads on; anything
+    else is read from the start. Raises Unreadable when the file cannot be opened or
+    read."""
+    audit = cowork.is_audit_source(source)
+    marks = _AUDIT_END_BYTES if audit else _END_BYTES[source.harness]
+    try:
+        with open(source.path, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            end = st.st_size
+            stamp = (st.st_dev, st.st_ino, end, st.st_mtime_ns)
+            if kept is not None and kept.stamp == stamp:
+                return kept
+            held = None
+            if (kept is not None and (kept.dev, kept.ino) == (st.st_dev, st.st_ino)
+                    and kept.size <= end):
+                held = _still(fh, kept.offset, kept.digest)
+            offset, found, queued, before = (
+                (kept.offset, dict(kept.found), list(kept.queued), held)
+                if held is not None else (0, {}, [], b""))
+            fh.seek(offset)
+            while offset < end:
+                line = fh.readline(end - offset)
+                if not line.endswith(b"\n"):
+                    break                        # the last line is still being written
+                position = offset
+                offset += len(line)
+                before = _behind(before, line)
+                if not any(mark in line for mark in marks):
+                    continue
+                entry = claude.parse_line(line)
+                if entry is None:
+                    continue
+                if audit and "tool_use_result" in entry:
+                    entry["toolUseResult"] = entry["tool_use_result"]
+                if source.harness == CLAUDE:
+                    _claude_ends(entry, found, queued, position)
+                else:
+                    _codex_ends(entry, found, source.session_id, position)
+    except OSError as exc:
+        raise Unreadable(
+            f"{source.path} cannot be read ({exc.strerror or exc})") from exc
+    return Ends(*stamp, offset, _digest(before), found, tuple(queued))
+
+
+def _newest(*held: Told | None) -> Told | None:
+    """Of the lines read for one subagent under its ids, the one that decides: the
+    newest notification, stop or resume, else the newest other line."""
+    told = [h for h in held if h is not None]
+    return max(told, key=lambda h: (h[0] != "result", h[4])) if told else None
+
+
+def _ended(held: Told | None) -> dict[str, Any] | None:
+    """A subagent's `ended` from the line that decides for it (`_newest`): None for
+    none, for a resume, for a notification that says its result is interim, and for a
+    Codex item that does not end the run; a stop is an end."""
+    if held is None:
+        return None
+    how, at, status, interim, _position = held
+    if how == "resume" or interim or (how == "item" and status not in CODEX_ENDS):
+        return None
+    return {"at": at, "status": status}
+
+
+def _finished(path: str) -> bool:
+    """Whether a Claude Code subagent's sidecar (`agent-<id>.meta.json` beside its file)
+    says `finished: true`; False where it is missing, unreadable or says otherwise."""
+    try:
+        meta = json.loads(Path(path).with_suffix(".meta.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(meta, dict) and meta.get("finished") is True
+
+
+def _stamp(path: str) -> tuple | None:
+    """What tells that a file, and a database's write-ahead log beside it, are as they
+    were; None when the file cannot be looked at."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    try:
+        wal = os.stat(f"{path}-wal")
+        log = (wal.st_size, wal.st_mtime_ns)
+    except OSError:
+        log = None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, log)
+
+
+def read_times(sub: Any) -> tuple[float | None, float | None]:
+    """A subagent's `(started, last_at)`: the time its record's head starts at, and the
+    time of the newest record of its last turn; each None where it was not read."""
+    try:
+        page = window(sub, turns=1)
+    except (Unreadable, OSError, ValueError):
+        return None, None
+    last_at = next((_time(r.time) for r in reversed(page.records)
+                    if _time(r.time) is not None), None)
+    try:
+        started = _time(page.header.started)
+    except (Unreadable, OSError, ValueError):
+        started = None
+    return started, last_at
 
 
 # --- the entries -----------------------------------------------------------------------------
@@ -605,14 +1162,14 @@ def _absent(path: Path) -> bool:
     return False
 
 
-def _entry(listed: Listed, subagents: int | None, changed_ns: int | None = None
-           ) -> Entry:
+def _entry(listed: Listed, subagents: int | None, changed_ns: int | None = None, *,
+           held_in: str = LIVE) -> Entry:
     """A listing entry as a main session; a file's change time is its mtime."""
     source = listed.source
     return Entry(harness=source.harness, session=source.session_id or "",
                  path=source.path,
                  changed_ns=listed.mtime_ns if changed_ns is None else changed_ns,
-                 size=listed.size, subagents=subagents, listed=listed)
+                 size=listed.size, subagents=subagents, listed=listed, held_in=held_in)
 
 
 def _unlisted(listing: Listing) -> int:
@@ -636,21 +1193,32 @@ def _lost(listing: Listing) -> tuple[tuple[str, str], ...]:
                  if not (listing.harness == CLAUDE and _in_subagents(path)))
 
 
+def _subagent_session(path: str) -> str | None:
+    """The session id whose subagents folder `path` lies under (plain projects root or
+    Cowork `.claude/projects`), else None."""
+    parts = path.split("/")
+    if len(parts) >= 3 and parts[2] == "subagents":
+        return parts[1]
+    for idx in range(len(parts) - 4):
+        if parts[idx] == ".claude" and parts[idx + 1] == "projects" and parts[idx + 4] == "subagents":
+            return parts[idx + 3]
+    return None
+
+
 def _in_subagents(path: str) -> bool:
     """Whether a path under Claude Code's root is a session's subagents folder or in it:
-    `<project>/<session>/subagents/...`."""
-    parts = path.split("/")
-    return len(parts) >= 3 and parts[2] == "subagents"
+    `<project>/<session>/subagents/...` or Cowork's `.../.claude/projects/...`."""
+    return _subagent_session(path) is not None
 
 
 def _claude_entries(listing: Listing) -> list[Entry]:
     agents = Counter(e.source.session_id for e in listing if e.kind == "subagent")
     # A part under `<project>/<session>/subagents` that could not be listed leaves that
     # session's count unknown.
-    unknown = {path.split("/")[1] for path, _ in listing.unreadable
-               if _in_subagents(path)}
+    unknown = {sid for path, _ in listing.unreadable
+               if (sid := _subagent_session(path)) is not None}
     return [_entry(e, None if e.source.session_id in unknown
-                   else agents[e.source.session_id])
+                   else agents[e.source.session_id], held_in=listing.held_in)
             for e in listing if e.kind == "main"]
 
 
@@ -667,8 +1235,13 @@ def _opencode_entries(listing: Listing) -> list[Entry]:
             continue
         updated = _time(row.time_updated)        # epoch seconds, written in milliseconds
         out.append(_entry(listed, children[row.id],
-                          None if updated is None else round(updated * 1000) * 1_000_000))
+                          None if updated is None else round(updated * 1000) * 1_000_000,
+                          held_in=listing.held_in))
     return out
+
+
+def _grok_entries(listing: Listing) -> list[Entry]:
+    return [_entry(listed, 0) for listed in listing if listed.kind == "main"]
 
 
 class _Flight:
@@ -683,7 +1256,7 @@ class _Flight:
 
 
 class Catalog:
-    """The sessions of the three roots and what was read of them (see the module).
+    """The sessions of the harness roots and what was read of them (see the module).
 
     `roots` names a root per harness (a projects root, a sessions root, a database); a
     harness it leaves out takes its configured or default root. A root named here that
@@ -693,8 +1266,10 @@ class Catalog:
     last turns the catalog has read, failed reads included. For the prompt,
     `prompt_reads` counts the reads of a file that was not found as it was kept, failed
     ones included; `prompt_whole` those of them that read the file from its start; and
-    `prompt_bytes` the bytes of complete lines they read through. `tail_max` bounds the
-    last-turn facts kept and, separately, the prompts' kept reads.
+    `prompt_bytes` the bytes of complete lines they read through. `start_reads` counts
+    the reads of a file's start hooks that read a line, failed ones included.
+    `tail_max` bounds the last-turn facts kept and, separately, the prompts' kept
+    reads.
     """
 
     def __init__(self, roots: Mapping[str, str | Path] | None = None, *,
@@ -715,6 +1290,12 @@ class Catalog:
         self._heads: dict[str, Head] = {}
         self._tails: OrderedDict[tuple[str, str], tuple[tuple, Tail]] = OrderedDict()
         self._prompts: OrderedDict[str, Kept] = OrderedDict()
+        self._starts: OrderedDict[str, Start] = OrderedDict()
+        self.start_reads = 0
+        self._ends: OrderedDict[str, Ends] = OrderedDict()
+        self._times: OrderedDict[tuple[str, str], tuple[tuple, tuple]] = OrderedDict()
+        self.end_reads = 0
+        self.time_reads = 0
         self.head_reads = 0
         self.tail_reads = 0
         self.prompt_reads = 0
@@ -756,7 +1337,7 @@ class Catalog:
     # -- the entries ----------------------------------------------------------------------
 
     def gather(self) -> Gathered:
-        """Every main session of the three roots, in the list's order. One gather runs at
+        """Every main session of the harness roots, in the list's order. One gather runs at
         a time and its result is reused for the catalog's reuse time."""
         def kept() -> Gathered | None:
             last = self._gathered
@@ -775,54 +1356,73 @@ class Catalog:
         unsure: list[str | None] = []    # roots not listed whole: their heads stay
         for harness in HARNESSES:
             if harness in self._roots:
-                root, named = Path(self._roots[harness]), True
+                given = self._roots[harness]
+                raw_paths = ([Path(given)] if isinstance(given, (str, os.PathLike))
+                             else [Path(item) for item in given])
+                targets = [(p, True, LIVE) for p in raw_paths]
             else:
                 try:
                     origin = root_origin(harness)
+                    all_roots = harness_roots(harness)
                 except ConfigError as exc:
                     unread.append(Unread(harness, None, str(exc)))
                     unsure.append(None)
                     continue
-                root, named = origin.path, origin.configured
-            if not named and _absent(root):
-                continue                 # the harness is not on this machine
-            listing = sources(harness, root=root, heads=False)
-            if not listing.ok:
-                unread.append(Unread(harness, listing.root,
-                                     listing.reason or "could not be listed"))
-                unsure.append(listing.root)
-                continue
-            listed.append(harness)
-            parts = _unlisted(listing)
-            if harness == CLAUDE:
-                entries += _claude_entries(listing)
-            elif harness == OPENCODE:
-                entries += _opencode_entries(listing)
-            else:
-                unreadable = sum(1 for e in listing if e.compressed)
-                found, unopened = self._codex_entries(listing)
-                entries += found
-                parts += unopened
-            if parts:
-                unread.append(Unread(harness, listing.root, None, parts, _lost(listing)))
-                unsure.append(listing.root)
-            if harness != OPENCODE:
-                live.update(e.source.path for e in listing
-                            if e.kind != "subagent" and not e.compressed)
+                targets = [
+                    (hr.path,
+                     origin.configured if position == 0 and hr.held_in == LIVE else True,
+                     hr.held_in)
+                    for position, hr in enumerate(all_roots) if hr.held_in != ARCHIVE]
+            harness_seen: set[str] = set()
+            for root_path, named, _kind in targets:
+                if not named and _absent(root_path):
+                    continue             # this root is not on this machine
+                listing = sources(harness, root=root_path, heads=False)
+                if not listing.ok:
+                    unread.append(Unread(harness, listing.root,
+                                         listing.reason or "could not be listed"))
+                    unsure.append(listing.root)
+                    continue
+                if harness not in listed:
+                    listed.append(harness)
+                parts = _unlisted(listing)
+                if harness == CLAUDE:
+                    root_entries = _claude_entries(listing)
+                elif harness == OPENCODE:
+                    root_entries = _opencode_entries(listing)
+                elif harness == CODEX:
+                    compressed = sum(1 for e in listing if e.compressed)
+                    unreadable = compressed if unreadable is None else unreadable + compressed
+                    root_entries, unopened = self._codex_entries(listing)
+                    parts += unopened
+                elif harness in (MUSE, GROK, ANTIGRAVITY):
+                    root_entries = _grok_entries(listing)
+                else:
+                    raise ValueError(f"{harness!r} is not a harness sessions reads")
+                # Within one root, newest file wins; across roots, earlier root shadows later.
+                root_entries.sort(key=lambda e: e.order)
+                root_kept: list[Entry] = []
+                root_sessions: set[str] = set()
+                for entry in root_entries:
+                    if entry.session in harness_seen or entry.session in root_sessions:
+                        continue
+                    root_sessions.add(entry.session)
+                    root_kept.append(entry)
+                harness_seen |= root_sessions
+                entries.extend(root_kept)
+                if parts:
+                    unread.append(Unread(harness, listing.root, None, parts, _lost(listing)))
+                    unsure.append(listing.root)
+                if harness != OPENCODE:
+                    live.update(e.source.path for e in listing
+                                if e.kind != "subagent" and not e.compressed)
         entries.sort(key=lambda e: e.order)
-        seen: set[tuple[str, str]] = set()
-        kept = []
-        for entry in entries:
-            # A session two files hold is the one that changed last.
-            if (entry.harness, entry.session) not in seen:
-                seen.add((entry.harness, entry.session))
-                kept.append(entry)
-        result = Gathered(tuple(kept), tuple(unread), tuple(listed), unreadable,
+        result = Gathered(tuple(entries), tuple(unread), tuple(listed), unreadable,
                           self._clock())
         with self._lock:
             self._gathered = result
             if None not in unsure:
-                under = tuple(f"{root}/" for root in unsure)
+                under = tuple(os.path.join(root, "") for root in unsure)
                 for path in [p for p in self._heads
                              if p not in live and not p.startswith(under)]:
                     del self._heads[path]
@@ -841,7 +1441,8 @@ class Catalog:
                 mains.append(listed)
             elif isinstance(spawn.parent_thread_id, str):
                 spawned[spawn.parent_thread_id] += 1
-        return ([_entry(e, spawned[e.source.session_id]) for e in mains],
+        return ([_entry(e, spawned[e.source.session_id], held_in=listing.held_in)
+                 for e in mains],
                 sum(1 for head in heads if head is None))
 
     # -- the heads ------------------------------------------------------------------------
@@ -851,6 +1452,8 @@ class Catalog:
         under the lock."""
         head = self._heads.get(listed.source.path)
         if head is None or (head.dev, head.ino) != (listed.dev, listed.ino):
+            return None, False
+        if head.sidecar_stat != listed.sidecar_stat:
             return None, False
         size, was = listed.size or 0, head.size or 0
         if size < was:
@@ -911,27 +1514,34 @@ class Catalog:
     def _name(self, entry: Entry) -> str | None:
         """The newest typed name in a Claude session's last turn: from the kept last-turn
         facts where they stand, else from a kept name, else from one turn read now, which
-        is kept as a name alone. None when there is none or the read failed; a failed
-        read is not kept."""
+        is kept as a name alone. One read of a file as listed runs at a time: a caller
+        that asks while it runs waits and takes its name. None when there is none or the
+        read failed; a failed read is not kept."""
         listed, path = entry.listed, entry.path
         stamp = (listed.size, listed.mtime_ns)
-        with self._lock:
+
+        def kept() -> tuple[str | None] | None:
             tail = self._tails.get((path, ""))
             if tail is not None and tail[0] == stamp:
-                return tail[1].name
-            kept = self._names.get(path)
-            if kept is not None and kept[0] == stamp:
+                return (tail[1].name,)
+            named = self._names.get(path)
+            if named is not None and named[0] == stamp:
                 self._names.move_to_end(path)
-                return kept[1]
-        read, name = read_name(listed)
-        with self._lock:
-            self.name_reads += 1
-            if read:
-                self._names[path] = (stamp, name)
-                self._names.move_to_end(path)
-                while len(self._names) > self._name_max:
-                    self._names.popitem(last=False)
-        return name
+                return (named[1],)
+            return None
+
+        def read() -> tuple[str | None]:
+            ok, name = read_name(listed)
+            with self._lock:
+                self.name_reads += 1
+                if ok:
+                    self._names[path] = (stamp, name)
+                    self._names.move_to_end(path)
+                    while len(self._names) > self._name_max:
+                        self._names.popitem(last=False)
+            return (name,)
+
+        return self._single(f"name {stamp[0]} {stamp[1]} {path}", read, kept)[0]
 
     def facts(self, entry: Entry) -> Facts:
         """What names `entry`: its head's folder and start and its name, each read now
@@ -967,10 +1577,11 @@ class Catalog:
                     self._tails.popitem(last=False)
         return tail
 
-    def _prompt(self, entry: Entry, *, program: bool | None) -> Said | None:
-        """The entry's prompt: the kept one where the file is as it was kept, else what
-        a read now gives, which is then kept. None when the session is not read for one
-        or the read failed; a failed read leaves what was kept as it was."""
+    def _prompt(self, entry: Entry, *, program: bool | None) -> Kept | None:
+        """The entry's prompt read (its prompt and its count): the kept one where the
+        file is as it was kept, else what a read now gives, which is then kept. None
+        when the session is not read for one or the read failed; a failed read leaves
+        what was kept as it was."""
         if not reads_prompt(entry.harness, program=program):
             return None
         listed, path = entry.listed, entry.path
@@ -979,7 +1590,7 @@ class Catalog:
             if kept is not None:
                 self._prompts.move_to_end(path)
                 if kept.stamp == (listed.dev, listed.ino, listed.size, listed.mtime_ns):
-                    return kept.prompt
+                    return kept
         try:
             read = read_prompt(listed, kept)
         except (Unreadable, OSError, ValueError):
@@ -988,7 +1599,7 @@ class Catalog:
             return None
         found = read.kept
         if found is kept:
-            return found.prompt                  # the file is as it was kept
+            return found                         # the file is as it was kept
         with self._lock:
             self.prompt_reads += 1
             self.prompt_whole += read.whole
@@ -1003,7 +1614,126 @@ class Catalog:
                 self._prompts.move_to_end(path)
                 while len(self._prompts) > self._tail_max:
                     self._prompts.popitem(last=False)
-        return found.prompt
+        return found
+
+    def start_hooks(self, entry: Entry) -> list[dict[str, Any]] | None:
+        """The opening hook records of a Claude Code or Codex session (`read_start`),
+        oldest first; kept for at most `OPENED_MAX` sessions, least recently used
+        dropped. None for OpenCode, whose record marks none, and when the read failed,
+        which keeps nothing new."""
+        if entry.harness not in (CLAUDE, CODEX):
+            return None
+        path = entry.path
+        with self._lock:
+            kept = self._starts.get(path)
+            if kept is not None:
+                self._starts.move_to_end(path)
+        try:
+            found = read_start(entry.listed, kept)
+        except (Unreadable, ValueError):
+            with self._lock:
+                self.start_reads += 1
+            return None
+        if found is not kept:
+            with self._lock:
+                # A kept read that was only stamped again read no line.
+                self.start_reads += kept is None or found.hooks is not kept.hooks
+                self._starts[path] = found
+                self._starts.move_to_end(path)
+                while len(self._starts) > OPENED_MAX:
+                    self._starts.popitem(last=False)
+        return [dict(hook) for hook in found.hooks]
+
+    def _kept_ends(self, source: Any) -> Ends | None:
+        path = source.path
+        with self._lock:
+            kept = self._ends.get(path)
+        try:
+            found = read_ends(source, kept)
+        except (Unreadable, ValueError):
+            with self._lock:
+                self.end_reads += 1
+            return None
+        if found is not kept:
+            with self._lock:
+                self.end_reads += 1
+                self._ends[path] = found
+                self._ends.move_to_end(path)
+                while len(self._ends) > OPENED_MAX:
+                    self._ends.popitem(last=False)
+        return found
+
+    def _kept_times(self, sub: Any) -> tuple[float | None, float | None]:
+        key = (sub.source.path, sub.agent_id)
+        stamp = _stamp(sub.source.path)
+        with self._lock:
+            kept = self._times.get(key)
+            if kept is not None and stamp is not None and kept[0] == stamp:
+                self._times.move_to_end(key)
+                return kept[1]
+        times = read_times(sub)
+        with self._lock:
+            self.time_reads += 1
+            if stamp is not None and times != (None, None):
+                self._times[key] = (stamp, times)
+                self._times.move_to_end(key)
+                while len(self._times) > self._tail_max:
+                    self._times.popitem(last=False)
+        return times
+
+    def subagent_times(self, listing: Any) -> dict[str, dict[str, Any]]:
+        """`{started, last_at, ended}` for every subagent of a listing
+        (`find.subagents`), by its agent id: `started` and `last_at` from its own record
+        (`read_times`), each kept while its file (an OpenCode child's database) is as it
+        was; `ended` from the transcript that spawned it (`read_ends`), kept per
+        transcript for at most `OPENED_MAX` of them and read on as it grows.
+
+        * Claude Code: a subagent's starting call (its sidecar's `toolUseId`; for a
+          Cowork audit log's subagent, the call its lines name) and its agent id are
+          looked for in the main transcript or audit log, or in the file of the subagent
+          that spawned it, and the lines naming either are taken in the file's order
+          (`_claude_ends`). The newest task notification, in whatever line carries it,
+          gives `{at, status}` (its `status`), or None when it says the agent stopped
+          with background work of its own still running, or its status is `running`.
+          A stop of the subagent (`TaskStop`) is an end too, with the status `killed`.
+          A message that resumed the agent after its newest notification or stop makes
+          it None again, until a newer one. With none of these, the call's tool result
+          gives the end, with `toolUseResult.status`; a background launch's
+          acknowledgement is never an end. Where all this leaves the subagent running
+          and the newest line is not a resume, its sidecar's `finished: true` ends it,
+          at its `last_at`, with no status.
+        * Codex: the newest spawn item naming the child thread in the parent rollout,
+          when its kind is `completed` or `interrupted`, which is the `status`.
+        * OpenCode records no end: None.
+        """
+        source = listing.source
+        by_id = {sub.agent_id: sub for sub in listing.entries}
+        ends: dict[str, Ends | None] = {}
+        out: dict[str, dict[str, Any]] = {}
+        for sub in listing.entries:
+            started, last_at = self._kept_times(sub)
+            ended, held = None, None
+            if source.harness == CLAUDE:
+                spawner = (source if sub.parent_agent_id is None
+                           else getattr(by_id.get(sub.parent_agent_id), "source", None))
+                keys = (sub.tool_use_id, sub.agent_id)
+            elif source.harness == CODEX:
+                spawner, keys = source, (sub.agent_id,)
+            else:
+                spawner, keys = None, ()
+            keys = tuple(key for key in keys if isinstance(key, str) and key)
+            if spawner is not None and keys:
+                if spawner.path not in ends:
+                    ends[spawner.path] = self._kept_ends(spawner)
+                read = ends[spawner.path]
+                held = (_newest(*(read.found.get(key) for key in keys))
+                        if read is not None else None)
+                ended = _ended(held)
+            if (ended is None and source.harness == CLAUDE
+                    and (held is None or held[0] != "resume") and _finished(sub.source.path)):
+                ended = {"at": last_at, "status": None}
+            out[sub.agent_id] = {"started": started, "last_at": last_at, "ended": ended}
+        return out
 
     def details(self, entry: Entry) -> Details:
         """What a row shows of `entry`: its head facts, its last turn's and its prompt,
@@ -1011,11 +1741,13 @@ class Catalog:
         be read: a fact that was not read is None."""
         head = self.head(entry) or Head()
         tail = self._tail(entry, program=head.by_program) or Tail()
+        kept = self._prompt(entry, program=head.by_program)
         return Details(work_dir=head.work_dir, started=head.started,
                        by_program=head.by_program,
                        name=(tail.name or head.name) if entry.harness == CLAUDE else None,
                        model=tail.model, activity=tail.activity,
-                       prompt=self._prompt(entry, program=head.by_program))
+                       prompt=None if kept is None else kept.prompt,
+                       prompts=None if kept is None else kept.prompts)
 
 
 # --- the process's catalog ------------------------------------------------------------------
@@ -1047,4 +1779,6 @@ __all__ = ["REUSE_S", "TAIL_MAX", "ACTIVITY_BYTES", "WINDOW", "TYPED", "YOU", "A
            "Entry", "Unread", "Gathered", "Head", "Said", "Details", "Tail", "Kept",
            "PromptRead", "Catalog", "shared", "reset", "by_program", "cut", "row_head",
            "read_head", "reads_prompt", "read_prompt", "read_tail", "NAME_MAX", "Facts",
-           "read_name"]
+           "read_name", "OPENED_MAX", "START_HOOK_KEYS", "Start", "read_start", "Ends",
+           "read_ends", "read_times", "NOTIFICATION", "INTERIM_NOTE", "INTERIM_STATUS",
+           "LAUNCHED", "RESUMED", "STOPPED", "CODEX_ENDS", "QUEUED_MAX", "Told"]

@@ -51,7 +51,6 @@ class FakeCache:
 def env_readable(monkeypatch):
     """cache reads a session's environment here, as on Linux and macOS, so keep-warm can
     act on a Claude launch whatever system the tests run on."""
-    monkeypatch.setattr(catalog, "session_env_readable", lambda: True)
 
 
 @pytest.fixture
@@ -89,6 +88,11 @@ def read(conn, which=SID, **kw):
 def test_a_session_no_launch_holds_is_refused(conn):
     with pytest.raises(target.NotLaunched):
         read(conn, NEW, turns=SimpleNamespace(find=lambda **kw: None))
+
+
+def test_a_launch_is_found_by_its_request_id(conn):
+    got = read(conn, "r1", turns=SimpleNamespace(find=lambda **kw: None))
+    assert got.request_id == "r1" and got.session_id == SID
 
 
 def test_a_launch_with_no_runs_is_not_red_and_shows_its_options(conn):
@@ -346,37 +350,17 @@ def test_keep_warm_says_a_short_lifetime_leaves_no_window(conn):
     assert read(conn, cache=FakeCache()).keep_warm.window is None
 
 
-def test_keep_warm_under_cover_alone_is_on_with_the_chain_s_holds_listed(conn):
-    store.open_hold(conn, "r1", "port-cache")
-    launched(conn, request_id="r2", session_id=NEW, relaunch_of="r1")
-    keepwarm.cover_on(conn, store.get(conn, "r2"), NEW, turn_number=3,
-                      waits={"kind": "subagents", "count": 1})
-    got = read(conn, NEW).keep_warm
-    assert got.on and got.holds == ("port-cache",)
-    assert read(conn, NEW).lines()[3].startswith("keep warm: on; holds: port-cache")
-
-
-def test_cover_for_another_session_id_leaves_keep_warm_off(conn):
-    keepwarm.cover_on(conn, store.get(conn, "r1"), NEW, turn_number=3,
-                      waits={"kind": "subagents", "count": 1})
-    assert not read(conn).keep_warm.on
-
-
-@pytest.mark.parametrize("missing", ["turns", "cache", "session environments"])
+@pytest.mark.parametrize("missing", ["turns", "cache"])
 def test_keep_warm_reads_off_where_keep_warm_can_t_act_on_this_install(conn, monkeypatch,
                                                                        missing):
-    """Without turns or cache, or where cache can't read a session's environment, the
-    `keep_warm` row isn't offered and nothing nudges the session, so it reads off, as
+    """Without turns or cache the `keep_warm` row isn't offered and nothing nudges the session, so it reads off, as
     its launch was stamped; holds and cache aren't read."""
     conn.execute("UPDATE launches SET values_json = json_set(values_json, '$.keep_warm', "
                  "'on') WHERE request_id = 'r1'")
     assert read(conn).keep_warm.on
     store.open_hold(conn, "r1", "port-cache")
-    if missing == "session environments":
-        monkeypatch.setattr(catalog, "session_env_readable", lambda: False)
-    else:
-        real = slots.links
-        monkeypatch.setattr(slots, "links", lambda name: name != missing and real(name))
+    real = slots.links
+    monkeypatch.setattr(slots, "links", lambda name: name != missing and real(name))
     cache = FakeCache()
     got = read(conn, cache=cache)
     assert got.keep_warm.on is False and got.keep_warm.holds == ()
@@ -398,6 +382,29 @@ def test_show_prints_the_state_and_its_json_carries_the_outcome(conn):
     assert got.lines[0].startswith(f"session {SID} (launch r1): red, blocked since ")
     assert got.data["outcome"] == "blocked" and got.data["red"] is True
     assert got.data["keep_warm"]["on"] is False
+
+
+def test_a_launch_with_no_session_id_is_shown_by_its_request_id(conn):
+    store.insert(conn, request_id="r2", by="ann", harness="codex", target="headless",
+                 cwd="/work", values={"mode": "exec"}, argv=["codex", "exec", "b"], env={},
+                 posture="")
+    got = state.show("r2", conn=conn, slots_api=FakeSlots(), cache=None,
+                     turns=SimpleNamespace(find=lambda **kw: None))
+    assert got.exit_code == codes.OK
+    assert got.lines[0] == "launch r2 (no session id): ok"
+    assert got.data["end"] is None
+
+
+def test_show_says_how_the_launch_ended(conn):
+    store.insert(conn, request_id="r2", by="ann", harness="codex", target="headless",
+                 cwd="/work", values={"mode": "exec"}, argv=["codex", "exec", "b"], env={},
+                 posture="")
+    store.set_state(conn, "r2", "started", pid=os.getpid(), pid_started=1.0)
+    store.add_event(conn, "ended", {"status": 0, "signal": None}, request_id="r2")
+    got = state.show("r2", conn=conn, slots_api=FakeSlots(), cache=None,
+                     turns=SimpleNamespace(find=lambda **kw: None))
+    assert got.lines[-1] == "process: ended, status 0"
+    assert got.data["end"] == "ended, status 0"
 
 
 def test_show_with_no_session_reads_the_caller_s_own(conn):

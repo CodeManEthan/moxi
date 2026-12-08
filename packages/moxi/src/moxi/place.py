@@ -10,6 +10,8 @@ a ledger of what each owner placed.
     apply(steps, replace=False, accept_diff=False, ask=None)
                                          carry a plan out (`Placed` per placement left)
     status(owner)                        each placement of `owner` read against the disk
+    targets()                            every owner's placed targets, and where each
+                                         target's directory came from
     remove(owner)                        remove every placement of `owner`
     adopt(from_owner, to_owner, placed, seeded=False)
                                          hand placements from one owner to another
@@ -33,9 +35,11 @@ row's skills folder, an `agent` to its agents folder. With `dest`, an absolute p
 goes exactly there, and `harness` only labels the placement. The harness table is the core
 setting `harnesses` (`moxi config moxi`): one row per harness, `{name, skills, agents}`. An
 empty folder is the built-in one, which only `claude` (`$CLAUDE_CONFIG_DIR/skills` and
-`/agents`, else `~/.claude/...`) and `codex` (`~/.agents/skills`, and `$CODEX_HOME/agents`,
-else `~/.codex/agents`) have; another row with an empty folder has no folder of that
-kind. `~` is expanded. A row whose name is not a lower-case word (letters, digits, `-`,
+`/agents`, else `~/.claude/...`) and `codex` (`$CODEX_HOME/skills` and `/agents`, else
+`~/.codex/...`) have; another row with an empty folder has no folder of that kind.
+Codex also reads `~/.agents/skills`, but other harnesses read that folder too, so nothing
+is placed there by default. `~` is expanded. A row whose name is not a lower-case word
+(letters, digits, `-`,
 `_`), that repeats an earlier row's name, or whose folder is not a string or not absolute
 once `~` is expanded, is skipped with one line (`harnesses()`), and the first row of a
 name wins.
@@ -79,11 +83,13 @@ writes them writes them again; an item whose `volatile` differs from the mark's 
 What `plan` decides (`Step.action`, with `cause` for a `refuse`):
 
     add      nothing at the target
-    keep     the owner's placement, current, in the form resolved now; or a held
-             item's target that is its source ("held in place")
+    keep     the owner's placement, current, in the form resolved now; a held item's
+             target that is its source ("held in place"); or a path taken over
+             ("Taken over")
     update   the owner's placement with a changed source and an unmodified copy, a
              link to an older source, in another form than the one resolved now, or a
-             copy whose mark names other volatile paths than the item
+             copy whose mark names other volatile paths than the item; or a path taken
+             over in another form ("Taken over")
     remove   an entry of the owner's ledger that no item's target names
     skip     a target the owner handed to another (`adopt`), while any other owner's
              ledger places it (the taker, or one it handed the target on to); once no
@@ -137,6 +143,20 @@ Windows holds locked, say) fails the move, and nothing is placed. When placing t
 after the move fails, whatever was written at the target is removed and the occupant is
 moved back the same way before the error goes on; a move back that fails says where the
 occupant is kept.
+
+Taken over
+----------
+
+A path at the target that no owner's ledger names and git doesn't track, and that is
+already what the item would place, is taken over, not refused: a link or junction
+pointing at the item's source is `keep`, which `apply` records in the ledger as the
+owner's, or `update` when its form or text is not the one resolved now (replacing a link
+loses nothing). A copied folder is the owner's by its mark, with or without a ledger
+entry, as before. So a placement moved by hand into its new folder (`~/.agents/skills` to
+Codex's own, say) is taken over at the next plan, and its old entry, gone from the disk,
+is a `remove` that only drops it from the ledger. Anything else in the way stays an
+occupant: a link elsewhere, a file, an unmarked folder even with the source's files
+(`replace=True` moves those aside, an equal one with no question, below).
 
 Held items
 ----------
@@ -287,6 +307,24 @@ class Placed:
 
 
 @dataclass(frozen=True)
+class Target:
+    """One placed target of any owner, as `targets` lists it: `path` is its target,
+    `target_dir` the directory it lies in, `source` where that directory came from
+    (`"built-in"` for the built-in default, `"setting"` for a directory a setting
+    names), and `key` the setting's key when `source` is `"setting"` and the core's
+    table names it, else None."""
+
+    owner: str
+    kind: str
+    harness: str
+    name: str
+    path: Path
+    target_dir: Path
+    source: str
+    key: str | None
+
+
+@dataclass(frozen=True)
 class Harness:
     """One row of the harness table: its folders, absolute, or None for none."""
 
@@ -400,29 +438,25 @@ def _row_problem(row, seen: dict, env=None) -> str | None:
 
 
 def _harness_dir(name: str, kind: str, value: str, env=None) -> Path | None:
-    """A row's folder of `kind`, or the built-in one, from `environ` alone; not made
-    absolute (`harness_dirs`)."""
+    """A row's folder of `kind`, or the built-in one, from `env` alone; not made absolute
+    (`harness_dirs`). The built-in ones are under the harness's own folder
+    (`moxi.harnesses.own_dir`)."""
     from .paths import _expanduser
 
     env = os.environ if env is None else env
     if value:
         return Path(_expanduser(value, env))
-    if name == "claude":
-        from .paths import claude_home
+    if name not in _BUILT_IN:
+        return None
+    from . import harnesses
 
-        try:
-            return claude_home(env) / kind
-        except LookupError:
-            # Nothing places the home: the `~` stays as written, as it always has here.
-            base = env.get("CLAUDE_CONFIG_DIR") or os.path.join("~", ".claude")
-            return Path(_expanduser(base, env)) / kind
-    if name == "codex":
-        if kind == "skills":
-            base = os.path.join("~", ".agents")
-        else:
-            base = env.get("CODEX_HOME") or os.path.join("~", ".codex")
-        return Path(_expanduser(base, env)) / kind
-    return None
+    try:
+        found = harnesses.own_dir(name, env)
+    except LookupError:
+        # Nothing places the home: the `~` stays as written, as it always has here.
+        facts = harnesses.built_in()[name]
+        found = Path(_expanduser(env.get(facts.own_dir_env) or facts.own_dir, env))
+    return None if found is None else found / kind
 
 
 # -- plan ---------------------------------------------------------------------------------
@@ -657,13 +691,14 @@ class _Planner:
         recorded = entry.get("source") if entry else None
         ours = entry is not None and (_same(pointed, source)
                                       or (recorded is not None and _same(pointed, recorded)))
-        if not ours:
+        if not ours and not (entry is None and _same(pointed, source)
+                             and self._tracked(key) is False):
             return self._occupant(item, key, form, "a link the placer did not make")
         made = "junction" if _is_junction(key) else "link"
         if made != form:
             return self._step(item, key, "update", None, f"{item.name}: now a {form}",
                               form=form, note=note)
-        if os.readlink(key) != _link_text(item, source, key) and made == "link":
+        if _link_said(key) != _link_text(item, source, key) and made == "link":
             return self._step(item, key, "update", None, f"{item.name}: the source moved",
                               form=form, note=note)
         if not _same(pointed, source):
@@ -799,12 +834,16 @@ def _is_link(path: str) -> bool:
     return os.path.islink(path) or _is_junction(path)
 
 
+def _link_said(path: str) -> str:
+    """The target the link or junction at `path` holds, as this system spells a path."""
+    from .paths import link_target
+
+    return link_target(path)
+
+
 def _link_points(path: str) -> str:
     """Where the link or junction at `path` points, as an absolute path."""
-    text = os.readlink(path)
-    if text.startswith("\\\\?\\"):
-        text = text[4:]
-    return os.path.normpath(os.path.join(os.path.dirname(path), text))
+    return os.path.normpath(os.path.join(os.path.dirname(path), _link_said(path)))
 
 
 def _same(a: str, b: str) -> bool:
@@ -814,10 +853,11 @@ def _same(a: str, b: str) -> bool:
 
 def _link_text(item: Item, source: str, key: str) -> str:
     """What a link of `item` at `key` says: relative for a held item, so it survives the
-    project tree moving; else the absolute source."""
+    project tree moving; else the absolute source. On Windows a `/` in it is spelled `\\`,
+    as `moxi.paths.link_target` reads a link back."""
     if item.held:
         return os.path.relpath(os.path.realpath(source), os.path.dirname(key))
-    return source
+    return source.replace("/", "\\") if _WINDOWS else source
 
 
 def _symlink_allowed(link_dir: str) -> bool:
@@ -1014,7 +1054,7 @@ def apply(steps: Sequence[Step], *, replace: bool = False, accept_diff: bool = F
     import time
 
     steps = list(steps)
-    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())  # noqa: MX7 -- a backup file name
     done: list[Placed] = []
     notes: list[str] = []
     with _core_lock():
@@ -1288,6 +1328,47 @@ def _displace(path: str, stamp: str, harness: str, name: str) -> Path:
     return dest
 
 
+def targets() -> list[Target]:
+    """Every owner's placed targets, by owner then target, each with the source of the
+    directory setting it lies under: `"built-in"` when the harness row's directory
+    is the built-in default, `"setting"` with key `"harnesses"` when the person's
+    own row names the directory, and `"setting"` with no key for a placement at an
+    explicit `dest`, whose directory a caller chose outside the harness table. Reads the ledger
+    and the core settings only: it writes nothing and moves nothing."""
+    ledger = _read_ledger()
+    settings = _core_settings()
+    raw: dict[str, dict] = {}
+    for row in settings["harnesses"]:
+        if isinstance(row, dict) and isinstance(row.get("name"), str) \
+                and row["name"] not in raw:
+            raw[row["name"]] = row
+    found: list[Target] = []
+    for owner in sorted(ledger):
+        placed = ledger[owner].get("placed", {})
+        for key in sorted(placed):
+            entry = placed[key]
+            if not isinstance(entry, dict):
+                continue
+            kind = entry.get("kind", "skill")
+            dir_key = "skills" if kind == "skill" else "agents"
+            if entry.get("dest"):
+                source, setting_key = "setting", None
+            else:
+                row = raw.get(entry.get("harness", ""))
+                value = row.get(dir_key, "") if row is not None else ""
+                if isinstance(value, str) and value:
+                    source, setting_key = "setting", "harnesses"
+                elif row is not None:
+                    source, setting_key = "built-in", None
+                else:
+                    source, setting_key = "setting", None
+            path = Path(key)
+            found.append(Target(owner, kind, entry.get("harness", ""),
+                                entry.get("name", path.name), path, path.parent,
+                                source, setting_key))
+    return found
+
+
 def placed_targets() -> frozenset[str]:
     """Every target a placement of any owner's holds, as the ledger keys it
     (`target_key`), the owner installed now or not. Reads only."""
@@ -1308,7 +1389,7 @@ def move_aside(path: str | os.PathLike, *, harness: str) -> Path:
     key = os.path.normpath(os.path.abspath(os.fspath(path)))
     if not os.path.lexists(key):
         raise FileNotFoundError(f"{key} is not there")
-    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())  # noqa: MX7 -- a backup file name
     return _displace(key, stamp, harness, os.path.basename(key))
 
 
@@ -1477,7 +1558,7 @@ def remove(owner: str, *, say: Callable[[str], object] = print) -> list[Placed]:
     """
     import time
 
-    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())  # noqa: MX7 -- a backup file name
     gone: list[Placed] = []
     with _core_lock():
         ledger = _read_ledger()

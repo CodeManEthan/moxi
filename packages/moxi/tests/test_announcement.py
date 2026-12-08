@@ -49,6 +49,7 @@ EVERY_NEW_NAME = {
     "CONFIG_CHECK": "'moxi_alpha.settings:check'",
     "CONFIG_TABLES": "{'defaults': 'moxi_alpha.tables:DEFAULTS'}",
     "QUESTIONS": "{'relay.enabled': 'Run the relay?', 'rows.backup': 'Back up rows?'}",
+    "QUESTIONS_YES": "('relay.enabled',)",
 }
 
 
@@ -67,7 +68,7 @@ def test_known_holds_every_name_once_in_order():
     assert list(modules.KNOWN)[:11] == [
         "ANNOUNCES", "INTERFACES", "API", "CLI", "SUMMARY", "OPTIONAL", "GATED",
         "INTERNAL_ENV", "SETTINGS", "SETUP", "SEGMENT"]
-    assert len(modules.KNOWN) == 27
+    assert len(modules.KNOWN) == 28
     assert isinstance(modules.KNOWN, MappingProxyType)
     found_fields = set(modules.Found._fields)
     for name in modules.KNOWN:
@@ -84,7 +85,7 @@ def test_today_s_ten_names_load_with_every_new_field_empty(site):
         assert dict(getattr(found, attr)) == {}, attr
     for attr in ("units_from", "doctor", "skills", "page", "teardown", "config_check"):
         assert getattr(found, attr) is None, attr
-    assert found.reserved_names == ()
+    assert found.reserved_names == () and found.questions_yes == ()
 
 
 def test_a_name_this_moxi_does_not_know_is_ignored(site):
@@ -123,6 +124,7 @@ def test_a_module_with_every_new_name_loads(site):
     assert found.teardown == "moxi_alpha.setup:teardown"
     assert set(found.session_env) == {"MOXI_ALPHA_NAME", "MOXI_ALPHA_PIN_", "CLAUDE_EXTRA"}
     assert found.questions["rows.backup"] == "Back up rows?"
+    assert found.questions_yes == ("relay.enabled",)
     assert found.config_check == "moxi_alpha.settings:check"
     assert dict(found.config_tables) == {"defaults": "moxi_alpha.tables:DEFAULTS"}
 
@@ -157,12 +159,12 @@ def test_units_from_is_kept_as_a_string_and_never_called(site):
 # --- ANNOUNCES ---------------------------------------------------------------------------
 
 def test_a_newer_schema_is_broken_and_says_to_upgrade(site):
-    site.module("alpha", ANNOUNCES="3",
-                DAEMONS="{'relay': {'command': 'x', 'a_key_from_schema_three': 1}}")
+    site.module("alpha", ANNOUNCES="5",
+                DAEMONS="{'relay': {'command': 'x', 'a_key_from_schema_five': 1}}")
     found = modules.load("alpha")
     assert found.state == BROKEN
-    assert found.reason == "announces schema 3; this moxi knows up to 2; upgrade moxi"
-    assert modules.ANNOUNCES == 2
+    assert found.reason == "announces schema 5; this moxi knows up to 4; upgrade moxi"
+    assert modules.ANNOUNCES == 4
 
 
 SWITCHED = ("{'relay': {'command': 'moxi-alpha-relay', 'socket': {'setting': 'port', "
@@ -186,6 +188,61 @@ def test_a_switch_form_start_is_refused_under_schema_one_and_read_under_two(site
     assert found.state == PRESENT and found.announces == 2
     assert found.daemons["relay"]["socket"]["start"] == {"login": "gate.on"}
     assert modules.login_switch(found.daemons["relay"]) == "gate.on"
+
+
+STOPPED = ("{'tick': {'command': 'moxi-alpha-tick', 'every': '1m', 'switch': 'tick.on', "
+           "'stop': 'process'}}")
+
+
+def test_a_timers_stop_is_refused_under_schema_two_and_read_under_three(site):
+    """A timer's `stop` came with schema 3: a module that announces less can't mean it."""
+    site.module("alpha", ANNOUNCES="2", TIMERS=STOPPED)
+    found = modules.load("alpha")
+    assert found.state == BROKEN
+    assert found.reason == (
+        "its announcement moxi_alpha.module has TIMERS['tick'] stop = 'process', a timer "
+        "key that comes with ANNOUNCES = 3; the module announces 2")
+    site.module("alpha", ANNOUNCES="3", TIMERS=STOPPED)
+    sys.modules.pop("moxi_alpha.module", None)
+    modules.reset()
+    found = modules.load("alpha")
+    assert found.state == PRESENT and found.timers["tick"]["stop"] == "process"
+
+
+SLICED = "{'relay': {'command': 'moxi-alpha-relay', 'slice': 'moxi-sessions.slice'}}"
+
+
+def test_a_daemons_slice_is_refused_under_schema_three_and_read_under_four(site):
+    """A daemon's `slice` came with schema 4: a module that announces less can't mean it."""
+    site.module("alpha", ANNOUNCES="3", DAEMONS=SLICED)
+    found = modules.load("alpha")
+    assert found.state == BROKEN
+    assert found.reason == (
+        "its announcement moxi_alpha.module has DAEMONS['relay'] slice = "
+        "'moxi-sessions.slice', a daemon key that comes with ANNOUNCES = 4; the module "
+        "announces 3")
+    site.module("alpha", ANNOUNCES="4", DAEMONS=SLICED)
+    sys.modules.pop("moxi_alpha.module", None)
+    modules.reset()
+    found = modules.load("alpha")
+    assert found.state == PRESENT and found.daemons["relay"]["slice"] == "moxi-sessions.slice"
+
+
+@pytest.mark.parametrize("value", ["'app.slice'", "'moxi.slice'", "'moxi-a-b.slice'",
+                                   "'moxi-sessions'", "1"])
+def test_a_daemons_slice_is_one_of_moxis(site, value):
+    site.module("alpha", ANNOUNCES="4",
+                DAEMONS="{'relay': {'command': 'moxi-alpha-relay', 'slice': %s}}" % value)
+    found = modules.load("alpha")
+    assert found.state == BROKEN
+    assert "slice" in found.reason and "moxi-<group>.slice" in found.reason
+
+
+def test_a_timers_stop_is_group_or_process(site):
+    site.module("alpha", ANNOUNCES="3", TIMERS=STOPPED.replace("'process'", "'tree'"))
+    found = modules.load("alpha")
+    assert found.state == BROKEN
+    assert "TIMERS['tick'] stop = 'tree'; it must be 'group' or 'process'" in found.reason
 
 
 @pytest.mark.parametrize("value", ["0", "True", "'1'", "1.0", "-3"])
@@ -348,6 +405,9 @@ TIMER = "'command': 'moxi-alpha-sweep', 'every': '5m', 'switch': 'sweep.on'"
     ({"QUESTIONS": "{'relay enabled': 'Run it?'}"}, "QUESTIONS"),
     ({"QUESTIONS": "{'relay.enabled': ''}"}, "QUESTIONS"),
     ({"QUESTIONS": "{'relay.enabled': 'Run\\nit?'}"}, "QUESTIONS"),
+    ({"QUESTIONS_YES": "('rows.other',)"},
+     "has QUESTIONS_YES key 'rows.other', which is no key in QUESTIONS"),
+    ({"QUESTIONS_YES": "'relay.enabled'"}, "QUESTIONS_YES"),
 ])
 def test_a_new_name_of_the_wrong_shape_is_broken(site, names, words):
     site.module("alpha", **names)
@@ -422,8 +482,8 @@ def test_run_time_entries_take_their_own_forms():
 
 # --- names the core keeps ----------------------------------------------------------------
 
-@pytest.mark.parametrize("name", ["moxi", "set", "unset", "runtime", "installs", "test",
-                                  "anchor"])
+@pytest.mark.parametrize("name", ["moxi", "set", "unset", "answer", "runtime", "installs",
+                                  "test", "anchor"])
 def test_a_name_the_core_keeps_is_broken(site, name):
     site.module(name)
     found = modules.load(name)
@@ -587,6 +647,8 @@ def test_an_extension_that_fails_to_load_raises_extension_error(site):
     with pytest.raises(modules.ExtensionError) as info:
         bad.load()
     assert info.value.name == "comms" and "RuntimeError: broken listener" in info.value.reason
+    assert isinstance(info.value.__cause__, RuntimeError)
+    assert str(info.value.__cause__) == "broken listener"
     with pytest.raises(modules.ExtensionError):
         gone.load()
 

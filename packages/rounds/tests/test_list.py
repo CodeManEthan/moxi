@@ -6,10 +6,10 @@ from __future__ import annotations
 import json
 
 import pytest
-from moxi import cli
+from moxi import cli, times as moxi_times
 
-from moxi_rounds import (asking, dropping, export, index, listing, log, opening, options,
-                         paths, preparing, ruling, shown)
+from moxi_rounds import (answering, asking, dropping, export, index, listing, log, opening,
+                         options, paths, preparing, ruling)
 from moxi_rounds.cli import main
 
 A = "proj-a/a-round"
@@ -24,6 +24,10 @@ RULED = "Usage is not calculated in the status line; it may be shown there."
 #: computed.
 T1, T2, T3, T4, T5, T6 = (f"2026-01-02T03:04:0{second}Z" for second in range(1, 7))
 NOW = "2026-01-05T03:04:01Z"
+
+
+def shown(at):
+    return moxi_times.moment(at)
 
 #: The fields every question has, as data.
 BARE = {"holder", "id", "text", "from", "blocks", "state", "by", "at"}
@@ -56,6 +60,8 @@ def ask(target=A, text=SAID, *, at=T1, by="scout", origin="comms:11", **more):
 
 
 def rule(target=A, *, at=T5, record="comms:12", **more):
+    if more.get("text") is not None:
+        more.setdefault("said", "the operator's words")
     return ruling.rule(target, record=record, by="planner", at=at, **more)
 
 
@@ -89,24 +95,21 @@ def test_the_open_rounds_of_every_project_are_listed_with_flow_and_counts(
     ask(text=OTHER, at=T2)
     ask(text=THIRD, at=T3)
     rule(item="park:Q2", until="B2", at=T4)
-    rule(text=RULED, at=T5)
+    rule(text=RULED, said="the operator's words", at=T5)
     ask(C, at=T2)
 
     assert printed(capsys) == (
         f"{A}   open   flow fix   step commission of B1, waiting   "
-        "open questions: 2   parked: 1   "
-        "rulings not shown: 2\n"
+        "open questions: 2   parked: 1\n"
         f"{B}   open   flow fix   step commission, ready   "
-        "open questions: 0   parked: 0   "
-        "rulings not shown: 0\n"
+        "open questions: 0   parked: 0\n"
         f"{C}   open   flow fix   step commission, waiting   "
-        "open questions: 1   parked: 0   "
-        "rulings not shown: 0\n")
+        "open questions: 1   parked: 0\n")
 
 
 def test_the_rounds_as_data_are_the_rounds_as_lines(rounds, capsys):
     ask()
-    rule(text=RULED, at=T5)
+    rule(text=RULED, said="the operator's words", at=T5)
 
     found = data(capsys)
 
@@ -116,20 +119,23 @@ def test_the_rounds_as_data_are_the_rounds_as_lines(rounds, capsys):
     assert found["rounds"] == [
         {"name": A, "project": "proj-a", "folder": str(rounds / "a-round"),
          "status": "open", "flow": "fix", "lead": None,
-         "step": {"step": "commission", "stage": "B1", "state": "waiting"},
-         "counts": {"open": 1, "parked": 0, "not_shown": 1}, "standing": None,
-         "ended": None},
+             "step": {"step": "commission", "stage": "B1", "state": "waiting"},
+             "counts": {"open": 1, "parked": 0}, "standing": None,
+             "stalls": [],
+             "ended": None},
         {"name": B, "project": "proj-a", "folder": str(rounds / "b-round"),
          "status": "open", "flow": "fix", "lead": None,
-         "step": {"step": "commission", "stage": None, "state": "ready"},
-         "counts": {"open": 0, "parked": 0, "not_shown": 0}, "standing": None,
-         "ended": None},
+             "step": {"step": "commission", "stage": None, "state": "ready"},
+             "counts": {"open": 0, "parked": 0}, "standing": None,
+             "stalls": [],
+             "ended": None},
         {"name": C, "project": "proj-b",
          "folder": str(rounds.parent.parent / "notes-b" / "rounds" / "c-round"),
          "status": "open", "flow": "fix", "lead": None,
-         "step": {"step": "commission", "stage": None, "state": "ready"},
-         "counts": {"open": 0, "parked": 0, "not_shown": 0}, "standing": None,
-         "ended": None}]
+             "step": {"step": "commission", "stage": None, "state": "ready"},
+             "counts": {"open": 0, "parked": 0}, "standing": None,
+             "stalls": [],
+             "ended": None}]
 
 
 def test_a_project_named_keeps_the_rounds_to_its_own(rounds, capsys):
@@ -138,30 +144,17 @@ def test_a_project_named_keeps_the_rounds_to_its_own(rounds, capsys):
     assert data(capsys, "proj-b")["project"] == "proj-b"
     assert printed(capsys, "proj-b").splitlines() == [
         f"{C}   open   flow fix   step commission, ready   "
-        "open questions: 0   parked: 0   "
-        "rulings not shown: 0"]
-
-
-def test_a_ruling_shown_or_read_back_is_not_counted(rounds, capsys):
-    rule(text=RULED, at=T2)
-    rule(text=RULED, at=T3)
-    shown.mark(A, "C1", record="comms:20", by="planner")
-    assert data(capsys)["rounds"][0]["counts"]["not_shown"] == 1
-
-    rule("proj-a", item=f"readback={T3}", record="comms:90", at=T6)
-    assert data(capsys)["rounds"][0]["counts"]["not_shown"] == 0
+        "open questions: 0   parked: 0"]
 
 
 def test_a_parked_question_whose_wait_is_over_is_counted_as_open(rounds, capsys):
     ask()
     rule(item="park:Q1", until="B2", at=T2)
-    assert data(capsys)["rounds"][0]["counts"] == {
-        "open": 0, "parked": 1, "not_shown": 1}
+    assert data(capsys)["rounds"][0]["counts"] == {"open": 0, "parked": 1}
 
     log.append(log.round_log(rounds / "a-round"), "finish.done",
                {"stage": "B2", "tip": "1" * 40}, by="pilot")
-    assert data(capsys)["rounds"][0]["counts"] == {
-        "open": 1, "parked": 0, "not_shown": 1}
+    assert data(capsys)["rounds"][0]["counts"] == {"open": 1, "parked": 0}
 
 
 def test_no_open_round_is_among_the_ended_ones(rounds, capsys):
@@ -178,7 +171,7 @@ def numbers_of(rounds, slug):
 
 def test_a_dropped_round_is_listed_only_among_the_ended_with_how_and_when(
         rounds, capsys):
-    rule(B, text=RULED)
+    rule(B, text=RULED, said="the operator's words")
     dropping.drop(B, by="operator", record="comms:30", run_by="planner", at=T6)
 
     assert [one["name"] for one in data(capsys)["rounds"]] == [A, C]
@@ -187,10 +180,10 @@ def test_a_dropped_round_is_listed_only_among_the_ended_with_how_and_when(
     assert (found["name"], found["status"]) == (B, "dropped")
     assert found["ended"] == {"how": "dropped", "by": "operator", "record": "comms:30",
                               "at": T6, "numbers": numbers_of(rounds, "b-round")}
-    assert found["counts"] == {"open": 0, "parked": 0, "not_shown": 1}
+    assert found["counts"] == {"open": 0, "parked": 0}
     assert printed(capsys, "--closed") == printed(capsys, "proj-a", "--closed") == (
-        f"{B}   dropped by operator at {T6}, record comms:30   flow fix   "
-        "open questions: 0   parked: 0   rulings not shown: 1\n")
+        f"{B}   dropped by operator at {shown(T6)}, record comms:30   flow fix   "
+        "open questions: 0   parked: 0\n")
     assert printed(capsys, "proj-b", "--closed") == "no round of proj-b has ended\n"
 
 
@@ -207,7 +200,7 @@ def test_nothing_of_a_dropped_round_waits_on_the_operator(rounds, capsys):
     # A question left open in a round that has ended: its answer was taken back
     # after the drop, which reopens nothing.
     ask(B)
-    rule(B, item="Q1", text="They do.", at=T3)
+    rule(B, item="Q1", text="They do.", said="the operator's words", at=T3)
     dropping.drop(B, by="operator", record="comms:30", run_by="planner", at=T4)
     rule(B, item="revoke:C1", at=T5)
     ask(A, OTHER)
@@ -215,8 +208,6 @@ def test_nothing_of_a_dropped_round_waits_on_the_operator(rounds, capsys):
     found = data(capsys, "--waiting")
     assert [(one["holder"], one["id"]) for one in found["open"]] == [(A, "Q1")]
     assert found["parked"] == []
-    # Its rulings are still the operator's to be shown.
-    assert {row["holder"] for row in found["not_shown"][0]["rows"]} == {B}
 
 
 def test_a_round_that_cant_be_read_is_listed_as_unreadable(rounds, capsys):
@@ -274,22 +265,21 @@ def test_a_log_that_opened_no_round_is_listed_as_unreadable_and_not_as_a_round(
     assert captured.out == "" and f"{file} line 1 " in captured.err
 
 
-def test_a_project_whose_own_log_cant_be_read_is_named_and_its_counts_not_known(
+def test_a_project_whose_own_log_cant_be_read_is_named(
         rounds, capsys):
     ask()
-    rule("proj-a", text=RULED, at=T2)
+    rule("proj-a", text=RULED, said="the operator's words", at=T2)
     with log.project_log(rounds).open("ab") as fh:
         fh.write(b"not an event\n")
 
     out = printed(capsys)
     assert out.splitlines()[0] == (
         f"{A}   open   flow fix   step commission of B1, waiting   "
-        "open questions: 1   parked: 0   "
-        "rulings not shown: not known")
+        "open questions: 1   parked: 0")
     assert "logs that can't be read, whose records are not listed:" in out
     found = data(capsys)
-    assert found["rounds"][0]["counts"]["not_shown"] is None
-    assert found["rounds"][2]["counts"]["not_shown"] == 0
+    assert found["rounds"][0]["counts"] == {"open": 1, "parked": 0}
+    assert found["rounds"][2]["counts"] == {"open": 0, "parked": 0}
     [reason] = found["unreadable"]
     assert str(log.project_log(rounds)) in reason
 
@@ -309,53 +299,61 @@ def test_a_project_with_no_rounds_dir_is_named_and_the_rest_listed(
 # -- what waits on the operator ----------------------------------------------------------
 
 def waiting_setup():
-    """Questions and rulings in both projects: an open question with options, an open
-    one on a project's list, a parked one, and three rulings."""
+    """Questions in both projects: an open question with options, one on a project's
+    list, and a parked one."""
     ask(options=["a=prose yes, parsed rows no", "b=both follow the settings"])
     ask(text=OTHER, at=T2, blocks="B2")
     ask("proj-a", text=THIRD, at=T3, by="critic")
     rule(item="park:Q2", until="B2", at=T4)
-    rule(text=RULED, at=T5)
+    rule(text=RULED, said="the operator's words", at=T5)
     ask(C, at=T2, by="helper", origin="https://example.test/q")
-    rule("proj-b", text=RULED, at=T3, record="https://example.test/said")
+    rule("proj-b", text=RULED, said="the operator's words", at=T3, record="https://example.test/said")
 
 
-def test_what_waits_is_every_open_and_parked_question_and_every_ruling_not_shown(
-        rounds, capsys):
+def test_what_waits_is_every_open_and_parked_question(rounds, capsys):
     waiting_setup()
 
     assert printed(capsys, "--waiting") == f"""\
-waiting on the operator, computed {NOW}
+waiting on the operator, computed {shown(NOW)}
+
+Waiting on you:
 
 open questions:
   proj-a P1: {THIRD}
-    from: comms:11   blocks: none   state: open   by: critic   at: {T3}   \
+    from: comms:11   blocks: none   state: open   by: critic   at: {shown(T3)}   \
 age: 2 days   options: none   prepared: none
   {A} Q1: {SAID}
-    from: comms:11   blocks: all   state: open   by: scout   at: {T1}   \
+    from: comms:11   blocks: all   state: open   by: scout   at: {shown(T1)}   \
 age: 3 days   options: a, b   prepared: none
+    ruled since it was asked: a-round C2, C1
   {C} Q1: {SAID}
     from: https://example.test/q   blocks: all   state: open   by: helper   \
-at: {T2}   age: 2 days   options: none   prepared: none
+at: {shown(T2)}   age: 2 days   options: none   prepared: none
+    ruled since it was asked: proj-b S1
 
-parked questions, not put to the operator:
+decisions to rule:
+  none
+
+jobs: waiting items only you can do:
+  none
+
+Owed by agents, not you:
+
+questions you answered, to word and record:
+  none
+
+fixes a rejected decision owes:
+  none
+
+waiting items marked misfiled: agents' work:
+  none
+
+decisions not put to you:
+  none
+
+parked questions, not put to you:
   {A} Q2: {OTHER}
-    from: comms:11   blocks: B2   state: parked   by: scout   at: {T2}   until: B2
-
-open waiting items:
-  none
-
-decisions not yet ruled:
-  none
-
-rulings not yet shown to the operator:
-  proj-a, not yet shown, through {T5}; once the operator has read them: moxi rounds rule \
-proj-a readback={T5} --record PTR
-    {A} C1: park:Q2 (record: comms:12)
-    {A} C2: {RULED} (record: comms:12)
-  proj-b, not yet shown, through {T3}; once the operator has read them: moxi rounds rule \
-proj-b readback={T3} --record PTR
-    proj-b S1: {RULED} (record: https://example.test/said)
+    from: comms:11   blocks: B2   state: parked   by: scout   at: {shown(T2)}   until: B2
 
 builds idle, gone, empty, unclear, sharing or not read:
   none
@@ -367,8 +365,8 @@ def test_what_waits_as_data_holds_the_same_rows(rounds, capsys):
 
     found = data(capsys, "--waiting")
 
-    assert list(found) == ["computed", "project", "open", "parked", "waits",
-                           "decisions", "not_shown", "builds", "unreadable",
+    assert list(found) == ["computed", "project", "open", "answered", "parked", "waits",
+                           "misfiled", "decisions", "builds", "unreadable",
                            "no_folder"]
     assert found["computed"] == NOW and found["project"] is None
     assert [(one["holder"], one["id"]) for one in found["open"]] == [
@@ -377,19 +375,12 @@ def test_what_waits_as_data_holds_the_same_rows(rounds, capsys):
         "holder": A, "id": "Q1", "text": SAID, "from": "comms:11", "blocks": "all",
         "state": "open", "by": "scout", "at": T1,
         "options": [{"key": "a", "text": "prose yes, parsed rows no"},
-                    {"key": "b", "text": "both follow the settings"}]}
+                    {"key": "b", "text": "both follow the settings"}],
+        "since": {"count": 2, "newest": [{"holder": A, "id": "C2", "text": RULED},
+                                        {"holder": A, "id": "C1", "text": "park:Q2"}]}}
     assert found["parked"] == [
         {"holder": A, "id": "Q2", "text": OTHER, "from": "comms:11", "blocks": ["B2"],
          "state": "parked", "by": "scout", "at": T2, "until": "B2"}]
-    assert [(one["project"], one["through"], [row["id"] for row in one["rows"]])
-            for one in found["not_shown"]] == [
-        ("proj-a", T5, ["C1", "C2"]), ("proj-b", T3, ["S1"])]
-    assert found["not_shown"][1]["rows"] == [
-        {"holder": "proj-b", "id": "S1", "text": RULED, "rules": None,
-         "record": "https://example.test/said", "supersedes": None, "revokes": None,
-         "at": T3}]
-
-
 def test_every_question_that_waits_says_who_asked_it_and_when(rounds, capsys):
     waiting_setup()
 
@@ -398,7 +389,7 @@ def test_every_question_that_waits_says_who_asked_it_and_when(rounds, capsys):
 
     for one in (*found["open"], *found["parked"]):
         assert BARE <= set(one)
-        assert f"by: {one['by']}   at: {one['at']}" in out
+        assert f"by: {one['by']}   at: {shown(one['at'])}" in out
     assert {(one["by"], one["at"]) for one in found["open"]} == {
         ("critic", T3), ("scout", T1), ("helper", T2)}
 
@@ -413,9 +404,6 @@ def test_a_projects_waiting_questions_equal_the_entries_of_its_export(rounds, ca
     assert waits["open"] + waits["parked"] == exported["entries"]
     assert len(exported["entries"]) == 4
     assert waits["project"] == "proj-a"
-    # The rulings not yet shown are the export's list too.
-    [back] = waits["not_shown"]
-    assert {key: back[key] for key in ("through", "rows")} == exported["read_back"]
 
 
 def test_the_question_rows_are_the_export_slices_rows(rounds):
@@ -435,48 +423,196 @@ def test_a_project_named_keeps_what_waits_to_its_own(rounds, capsys):
 
     assert [(one["holder"], one["id"]) for one in found["open"]] == [(C, "Q1")]
     assert found["parked"] == []
-    assert [one["project"] for one in found["not_shown"]] == ["proj-b"]
     out = printed(capsys, "proj-b", "--waiting")
-    assert out.startswith(f"waiting on the operator in proj-b, computed {NOW}\n")
-    assert "parked questions, not put to the operator:\n  none\n" in out
+    assert out.startswith(f"waiting on the operator in proj-b, computed {shown(NOW)}\n")
+    assert "parked questions, not put to you:\n  none\n" in out
     assert "proj-a" not in out
 
 
 def test_with_nothing_waiting_each_kind_says_none(rounds, capsys):
     assert printed(capsys, "--waiting") == f"""\
-waiting on the operator, computed {NOW}
+waiting on the operator, computed {shown(NOW)}
+
+Waiting on you:
 
 open questions:
   none
 
-parked questions, not put to the operator:
+decisions to rule:
   none
 
-open waiting items:
+jobs: waiting items only you can do:
   none
 
-decisions not yet ruled:
+Owed by agents, not you:
+
+questions you answered, to word and record:
   none
 
-rulings not yet shown to the operator:
+fixes a rejected decision owes:
+  none
+
+waiting items marked misfiled: agents' work:
+  none
+
+decisions not put to you:
+  none
+
+parked questions, not put to you:
   none
 
 builds idle, gone, empty, unclear, sharing or not read:
   none
 """
     found = data(capsys, "--waiting")
-    assert found["open"] == found["parked"] == found["waits"] == found["not_shown"] == []
+    assert found["open"] == found["parked"] == found["waits"] == []
 
 
-def test_a_question_ruled_or_a_ruling_shown_waits_no_longer(rounds, capsys):
+# -- yours and agents' work -------------------------------------------------------------
+
+OPERATOR_SAID = "comms:99"
+
+
+def mark(target, question_id, *, answered=True, told="scout"):
+    answering.write_marks(target, [{"id": question_id, "record": OPERATOR_SAID,
+                                    "words": None, "told": told}],
+                          answered=answered, by="comms", at=T6)
+
+
+def test_a_question_marked_answered_leaves_your_list_for_agents_work(rounds, capsys):
     ask()
-    rule(item="Q1", text=RULED, at=T2)
-    assert data(capsys, "--waiting")["open"] == []
-    assert [row["id"] for row in data(capsys, "--waiting")["not_shown"][0]["rows"]] == [
-        "C1"]
+    ask("proj-a", text=THIRD, at=T2)
+    mark(A, "Q1")
+    mark("proj-a", "P1", told=None)
 
-    shown.mark(A, "C1", record="comms:20", by="planner")
-    assert data(capsys, "--waiting")["not_shown"] == []
+    found = data(capsys, "--waiting")
+    out = printed(capsys, "--waiting")
+
+    assert found["open"] == []
+    assert [(one["holder"], one["id"], one["answered"]["record"])
+            for one in found["answered"]] == [("proj-a", "P1", OPERATOR_SAID),
+                                             (A, "Q1", OPERATOR_SAID)]
+    yours, agents = out.split("Owed by agents, not you:")
+    assert "open questions:\n  none\n" in yours
+    assert f"    answered, to word ({OPERATOR_SAID})   told: scout\n" in agents
+    assert f"    answered, nobody told ({OPERATOR_SAID})\n" in agents
+    assert printed(capsys, "--waiting", "--summary") == "Nothing waits on you.\n"
+    # The Rounds page's count and the board's yours group count it no longer either.
+    from moxi_rounds import board, pagehandlers
+    board_value = pagehandlers._waiting(listing.waiting(read_git=False))
+    assert board.items_of(board_value, A).count == 0
+
+
+def test_a_question_replied_to_stays_yours_with_the_reply_under_it(rounds, capsys):
+    ask()
+    mark(A, "Q1", answered=False)
+
+    found = data(capsys, "--waiting")
+    out = printed(capsys, "--waiting")
+    markdown = printed(capsys, A, "--questions")
+
+    [one] = found["open"]
+    assert one["replied"]["record"] == OPERATOR_SAID and found["answered"] == []
+    line = f"you replied ({OPERATOR_SAID}); not yet paired"
+    assert f"    {line}\n" in out.split("Owed by agents, not you:")[0]
+    assert f"- {line}\n" in markdown
+
+
+def test_the_export_lists_an_answered_question_apart_from_the_open_ones(rounds, capsys):
+    ask()
+    ask(text=OTHER, at=T2)
+    mark(A, "Q2")
+
+    found = export.questions_of(A)
+    markdown = printed(capsys, A, "--questions")
+
+    assert [entry.id for entry in found.open] == ["Q1"]
+    assert [entry.id for entry in found.answered] == ["Q2"]
+    opened = markdown.split("## Open\n")[1].split("\n## ")[0]
+    assert "Q2" not in opened
+    answered = markdown.split("## Answered: an agent's to word, not put to the operator")[1]
+    assert f"### {A} Q2: {OTHER}" in answered
+    assert "1 open, 0 parked, 1 answered, to word" in markdown
+
+
+# -- the summary -------------------------------------------------------------------------
+
+def test_the_summary_counts_only_your_items_by_kind_and_by_project(rounds, capsys):
+    waiting_setup()
+
+    assert printed(capsys, "--waiting", "--summary") == (
+        "Waiting on you: 3 questions (proj-a 2, proj-b 1).\n")
+    found = data(capsys, "--waiting", "--summary")
+    assert found["counts"] == {"questions": 3, "decisions": 0, "jobs": 0}
+    assert (found["total"], found["projects"]) == (3, {"proj-a": 2, "proj-b": 1})
+    assert found["unreadable"] == [] and found["no_folder"] == []
+
+
+def test_the_summary_of_one_project_counts_that_project(rounds, capsys):
+    waiting_setup()
+
+    assert printed(capsys, "proj-b", "--waiting", "--summary") == (
+        "Waiting on you: 1 question (proj-b 1).\n")
+
+
+def test_with_nothing_waiting_the_summary_says_so(rounds, capsys):
+    assert printed(capsys, "--waiting", "--summary") == "Nothing waits on you.\n"
+    assert data(capsys, "--waiting", "--summary")["total"] == 0
+
+
+def test_the_summary_says_when_a_log_couldnt_be_read(rounds, capsys):
+    ask(B)
+    spoil(rounds)
+
+    assert printed(capsys, "--waiting", "--summary") == (
+        "Waiting on you: 1 question (proj-a 1).\n"
+        "1 round log couldn't be read, so this may be short.\n")
+    assert len(data(capsys, "--waiting", "--summary")["unreadable"]) == 1
+
+
+def test_the_summary_reads_no_git(rounds, capsys, monkeypatch):
+    def no_git(*args, **kwargs):
+        raise AssertionError("git read")
+    monkeypatch.setattr(listing.open_builds, "read", no_git)
+
+    assert printed(capsys, "--waiting", "--summary") == "Nothing waits on you.\n"
+
+
+def test_summary_without_waiting_is_refused(rounds, capsys):
+    assert main(["list", "--summary"]) == 2
+    assert "add --waiting" in capsys.readouterr().err
+
+
+def _decision(weight, not_put=None, decision_id="B1.M1"):
+    return export.Entry(holder=A, id=decision_id, text="a decision", origin="file:r.md",
+                        blocks="none", state="open", by="critic", at=T1, stage="B1",
+                        weight=weight, not_put=not_put)
+
+
+def test_the_summary_counts_the_decisions_put_to_you_minor_ones_too_and_only_jobs():
+    found = listing.Waiting(computed=NOW, project=None, found=(
+        ("open", ()), ("answered", ()), ("parked", ()),
+        ("waits", (listing.WaitRow(A, "B1.W1", {}), listing.WaitRow(A, "B1.M1", {}))),
+        ("misfiled", (listing.WaitRow(A, "B1.W2", {"misfiled": "comms:1"}),)),
+        ("decisions", (_decision("major"), _decision("minor", decision_id="B1.M2"),
+                       _decision("major", "its build is not finished", "B1.M3"))),
+        ("builds", ())))
+
+    counted = listing.summary(found)
+
+    assert dict(counted.counts) == {"questions": 0, "decisions": 2, "jobs": 1}
+    assert listing.summary_as_text(counted) == (
+        "Waiting on you: 2 decisions, 1 job (proj-a 3).\n")
+    text = listing.waiting_as_text(found)
+    yours, agents = text.split("Owed by agents, not you:")
+    assert "B1.M3" in agents and "B1.M3" not in yours
+    assert "B1.M1: a decision" in yours and f"{A} B1.M1: None" in agents
+
+
+def test_a_question_ruled_waits_no_longer(rounds, capsys):
+    ask()
+    rule(item="Q1", text=RULED, said="the operator's words", at=T2)
+    assert data(capsys, "--waiting")["open"] == []
 
 
 def test_a_question_moved_to_the_projects_list_waits_with_where_it_came_from(

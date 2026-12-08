@@ -8,27 +8,24 @@
 //
 // - `/api/running`: each project's `at`, its `N running`, the opened project's `agents`,
 //   its `Sessions` lines and its running `stays` line, and the report's `activity`;
-// - `/api/presets` and `/api/catalog`: the `Launch` line's preset clause, which needs
-//   both, since a preset shown without the values of it that can do harm would read safer
-//   than it is;
+// - `/api/presets`: the `Launch` line's preset clause, the project's presets by name;
 // - `/api/last`: that line's `last launched` clause;
 // - `/api/name`: the `Launch` row's second line.
 //
 // The words are Home's for the same facts: `runWords` for where a launch runs,
-// `runsWhere` and `clock` for a running session's line, `presetSets` for what a preset
-// sets and `lastWhen` for when the last launch was made.
+// `runsWhere` and `clock` for a running session's line, `paletteOrder` for the order of a
+// project's presets and `lastWhen` for when the last launch was made.
 //
 // Every string here goes into the page as text.
 
-import type { Catalog, Preset, Presets } from "./panel.ts";
-import { fieldsFor } from "./panel.ts";
-import type { PanelField, Word } from "./options-model.ts";
-import { projectPreset, presetSets } from "./preset-model.ts";
+import type { TimeAt, Times } from "/m/ui/client.js";
+
+import type { Preset, Presets } from "./panel.ts";
+import { paletteOrder, presetPlace } from "./preset-model.ts";
 import type { Last } from "./fill-model.ts";
 import { lastWhen } from "./fill-model.ts";
 import type { Named } from "./name-model.ts";
-import { DAY, HOUR, runWords } from "./prompt-model.ts";
-import type { Clock } from "./prompt-model.ts";
+import { runWords } from "./prompt-model.ts";
 import { clock, runsWhere } from "./running-model.ts";
 import type { Running, RunningEntry, Where } from "./running-model.ts";
 
@@ -116,16 +113,14 @@ export interface Report {
 export interface Reads {
   running: Running | null;
   presets: Presets | null;
-  catalog: Catalog | null;
   last: Last | null;
   name: Named | null;
 }
 
-/** What the times are worded against: now, and how the browser writes an hour and a day. */
+/** What the times are worded against: the shared formatter and now. */
 export interface When {
-  now: Date;
-  hour?: Clock;
-  day?: Clock;
+  times: Times;
+  now: TimeAt;
 }
 
 // -- the given projects -------------------------------------------------------------------
@@ -206,60 +201,25 @@ export function runningWhere(where: Where): string | null {
   return slot === null ? null : runWords({ target: "slot", slot, named: true });
 }
 
-/** One value a preset sets, as text; null when it sets none. */
-function presetValue(preset: Preset, name: string): string | null {
-  const found = preset.values.find((row) => row.name === name);
-  return found !== undefined && typeof found.value === "string" && found.value !== "" ? found.value : null;
-}
-
-/** Where a launch into a slot that names none goes: the launcher takes the lowest slot
- * free then, or makes a new one when none is. The page reads no slot, so it states the
- * rule rather than which case holds now. */
-export const ANY_SLOT = "in the lowest free slot, or a new one when none is free";
-
-/** Where a preset puts the launch: `in slot 3`, `in your terminal`, `headless`, or
- * `ANY_SLOT` for a slot it names no number for; null when it sets no target, or a slot
- * that is no number. */
-export function presetWhere(preset: Preset): string | null {
-  const target = presetValue(preset, "target");
-  if (target === "terminal" || target === "headless") return runWords({ target });
-  if (target !== "slot") return null;
-  const said = presetValue(preset, "slot");
-  if (said === null) return ANY_SLOT;
-  const slot = slotNumber(said);
-  return slot === null ? null : runWords({ target: "slot", slot, named: true });
-}
-
-/** What a preset sets, as Home's menu row lists it: its harness, model and effort, then
- * each value that can do harm. A preset that names no harness is checked against every
- * harness the catalog has, so no value that can do harm is left out. */
-export function presetWords(preset: Preset, catalog: Catalog): Word[] {
-  const harnesses = preset.harness !== null ? [preset.harness] : catalog.harnesses.map((item) => item.name);
-  const words: Word[] = [];
-  for (const harness of harnesses.length ? harnesses : [""]) {
-    for (const word of presetSets(preset, fieldsFor(catalog, harness) as PanelField[])) {
-      if (!words.some((seen) => seen.text === word.text && seen.danger === word.danger)) words.push(word);
-    }
-  }
-  return words;
-}
-
-/** The `Launch` line's preset clause: `preset claude · sonnet · medium, in your terminal`,
- * or `no preset`. */
-export function presetClause(presets: Presets, catalog: Catalog, key: string): string {
-  const preset = projectPreset(presets.presets, key);
-  if (preset === null) return NO_PRESET;
-  const sets = presetWords(preset, catalog).map((word) => word.text).join(" · ");
-  const where = presetWhere(preset);
-  const head = sets === "" ? "preset" : `preset ${sets}`;
-  return clip(where === null ? head : `${head}, ${where}`);
+/** The `Launch` line's preset clause: the project's project presets by name, in the
+ * Project palette's order, `presets kestrel, kestrel-review` (`preset kestrel` for one), or
+ * `no preset`. It names none as what a launch there applies: a preset applies only when
+ * picked. */
+export function presetClause(presets: Presets, key: string): string {
+  const here = (preset: Preset) => {
+    const place = presetPlace(preset, true);
+    return place?.kind === "project" && place.key === key;
+  };
+  const names = paletteOrder(presets.presets, "project", true).filter(here).map((preset) => preset.name);
+  if (!names.length) return NO_PRESET;
+  return clip(`${names.length === 1 ? "preset" : "presets"} ${names.join(", ")}`);
 }
 
 /** The `Launch` line's last-launch clause, `last launched today 18:45`; null with no launch
  * there, or a time that doesn't parse. */
 export function lastClause(last: Last, when: When): string | null {
   if (last.at === null) return null;
-  const said = lastWhen(last.at, when.now, when.hour ?? HOUR, when.day ?? DAY);
+  const said = lastWhen(last.at, when.times, when.now);
   return said === "" ? null : `last launched ${said}`;
 }
 
@@ -274,7 +234,7 @@ export function nameLine(name: Named): string | null {
 /** The `Launch` row, or null when neither of its lines has a part. */
 export function launchSection(reads: Reads, key: string, when: When): Section | null {
   const one: Part[] = [];
-  if (reads.presets !== null && reads.catalog !== null) one.push({ text: presetClause(reads.presets, reads.catalog, key) });
+  if (reads.presets !== null) one.push({ text: presetClause(reads.presets, key) });
   const last = reads.last === null ? null : lastClause(reads.last, when);
   if (last !== null) one.push({ text: last });
   const lines: Line[] = [];
@@ -288,23 +248,23 @@ export function launchSection(reads: Reads, key: string, when: When): Section | 
  * session was last active, each left out when it is none. It claims its session and says
  * it runs (`runs`); its `last active` part holds only while the session is not in a turn
  * (`idle_only`), so the page can join another module's word for a turn in its place. */
-export function sessionLine(entry: RunningEntry): Line {
+export function sessionLine(entry: RunningEntry, times: Times): Line {
   const parts: Part[] = [{ text: clip(entry.name || entry.request_id) }];
   const where = runsWhere(entry.where);
   if (where !== "") parts.push({ text: clip(where) });
-  const at = entry.activity === null || epochOf(entry.activity.at) === null ? "" : clock(entry.activity.at);
+  const at = entry.activity === null || epochOf(entry.activity.at) === null ? "" : clock(entry.activity.at, times);
   if (at !== "") parts.push({ text: `last active ${at}`, idle_only: true });
   return { parts, claims: [claimOf(entry)], runs: true };
 }
 
 /** The `Sessions` row: a line per running launch, newest first; past the contract's cap,
  * the last line says how many more and claims their sessions. */
-export function sessionsSection(entries: readonly RunningEntry[]): Section | null {
+export function sessionsSection(entries: readonly RunningEntry[], times: Times): Section | null {
   if (!entries.length) return null;
-  if (entries.length <= LINES_MAX) return { label: SESSIONS, lines: entries.map(sessionLine) };
+  if (entries.length <= LINES_MAX) return { label: SESSIONS, lines: entries.map((entry) => sessionLine(entry, times)) };
   const shown = entries.slice(0, LINES_MAX - 1);
   const rest = entries.slice(LINES_MAX - 1);
-  return { label: SESSIONS, lines: [...shown.map(sessionLine),
+  return { label: SESSIONS, lines: [...shown.map((entry) => sessionLine(entry, times)),
                                     { parts: [{ text: `${rest.length} more` }], claims: rest.map(claimOf) }] };
 }
 
@@ -341,7 +301,7 @@ export function factsReport(reads: Reads, given: readonly Given[], open: string 
   const running = reads.running;
   const opened = open === null ? undefined : given.find((project) => project.key === open);
   if (running === null && opened === undefined) return null;
-  if (running === null && reads.presets === null && reads.catalog === null && reads.last === null
+  if (running === null && reads.presets === null && reads.last === null
       && reads.name === null) return null;
   const keys = new Set(given.map((project) => project.key));
   const by = new Map<string, RunningEntry[]>();
@@ -366,7 +326,7 @@ export function factsReport(reads: Reads, given: readonly Given[], open: string 
     const sections: Section[] = [];
     const launch = launchSection(reads, opened.key, when);
     if (launch !== null) sections.push(launch);
-    const sessions = sessionsSection(list);
+    const sessions = sessionsSection(list, when.times);
     if (sessions !== null) sections.push(sessions);
     if (sections.length) facts.sections = sections;
     const agents = agentsOf(list, opened);

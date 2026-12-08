@@ -41,13 +41,13 @@ from .. import claimfile
 from .. import owed as owed_mod
 from ..claimhold import CLAIM_SOCKET_ENV, ClaimHolder
 from ..client import (DaemonClient, DaemonError, DaemonOffline, DaemonTimeout,
-                      backoff_delays)
+                      backoff_delays, own_work_dir)
 from ..config import ConfigError
 from ..context import BARE_COMMS
 from ..membership import DEFAULT_PROC, TREE, Root
 from . import binding
-from .claude_shim import (ACTIVITY_METHODS, OFFLINE_MESSAGE, render_digest,
-                          survive_supervisor_error)
+from .claude_shim import (ACTIVITY_METHODS, OFFLINE_MESSAGE, first_hand,
+                          invocation_of, render_digest, survive_supervisor_error)
 
 #: The one value of `deliver` that puts a batch back on the queue.
 REQUEUE = object()
@@ -80,7 +80,7 @@ def launch_stamp() -> str:
     from datetime import datetime, timezone
 
     started = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
-    return f"{os.getpid()}@{started}"
+    return f"{os.getpid()}@{started}"  # noqa: MX7 -- a process id
 
 
 def plan_head(agent, roster, say, *, record: str) -> None:
@@ -282,6 +282,9 @@ class HarnessAdapter:
             form=lambda: self.layer_form)
         self.exit_hook = exit_hook or (lambda: os.kill(os.getpid(), signal.SIGTERM))
         self._make_holder()
+        # The claim socket's `mail` answers the replies this session owes from the
+        # ledger; the holder keeps the last refusal itself.
+        self.claims.owed_reader = lambda: self.reply_ledger.owed_rows(self.clock())
 
     def _policy_directors(self) -> tuple:
         """The part of `agent.directors` only the box's `[policy] directors` gave, read at
@@ -359,6 +362,12 @@ class HarnessAdapter:
         t.start()
         self._threads.append(t)
 
+    def work_dir(self) -> str | None:
+        """The folder the agent works in (the roster's `cwd`, which the harness is
+        started in), absolute, for `register`."""
+        cwd = getattr(self.agent, "cwd", None)
+        return os.path.abspath(str(cwd)) if cwd else own_work_dir()
+
     def connect_daemon(self) -> None:
         """Register the roster identity. The connection is the liveness anchor."""
         def register(client):
@@ -376,7 +385,7 @@ class HarnessAdapter:
                                global_=self.agent.scope == "global",
                                project=self.agent.scope, adapter=self.KIND,
                                report=self.session_report(register=True),
-                               claim=self.claims.key)
+                               claim=self.claims.key, work_dir=self.work_dir())
 
         def accept(resp):
             qualified = resp["identity"]["qualified"]
@@ -818,6 +827,15 @@ class HarnessAdapter:
             identity = self.identity
             if self.ONE_AT_A_TIME:
                 self._running = True
+        batch, rest = first_hand(batch)
+        if rest:
+            with self._lock:
+                self.queue = rest + self.queue
+                if invocation_of(batch[0]) is not None and notice is not None:
+                    self.replay_notice = notice
+            if invocation_of(batch[0]) is not None:
+                notice = None
+            self._wake.set()
         batch = self._open_batch(batch, notice)
         if not batch:
             if self.ONE_AT_A_TIME:
@@ -832,7 +850,11 @@ class HarnessAdapter:
             mark = self.marks[str(high)] = self.claims.hold_mark()
             self._digests[str(high)] = ids
             self._batches[str(high)] = batch
-            receipt = self.deliver(text, high, identity, len(batch))
+            report = invocation_of(batch[0]) if batch else None
+            if report is None:
+                receipt = self.deliver(text, high, identity, len(batch))
+            else:
+                receipt = self.deliver(text, high, identity, len(batch), report=report)
         except BaseException:
             self.release_held(ids)         # dropped: it replays at the next registration
             raise
@@ -948,8 +970,14 @@ class HarnessAdapter:
         session answers True. Called under the lock."""
         return True
 
-    def deliver(self, text: str, high: int, identity, count: int):
-        """Put the digest in front of the model. `REQUEUE`, or a receipt."""
+    def deliver(self, text: str, high: int, identity, count: int, *, report=None):
+        """Put the digest in front of the model. `REQUEUE`, or a receipt.
+
+        `report` is the invocation id when the digest is one granted send. A port
+        that hands the digest to a turns session passes it on when that session's
+        method accepts it. The base calls this with the keyword only when the digest
+        has one, so a port that has not taken the keyword still receives ordinary mail.
+        """
         raise NotImplementedError
 
     def on_delivered(self, text: str, high: int, identity, count: int, receipt) -> None:

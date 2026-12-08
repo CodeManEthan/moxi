@@ -27,7 +27,7 @@ def test_the_defaults_put_the_loadout_dir_in_loadouts_data_dir():
     assert machine.backups_keep == 10
     assert machine.project_dirs == {
         "claude": {"skills": ".claude/skills", "agents": ".claude/agents"},
-        "codex": {"skills": ".agents/skills", "agents": ".codex/agents"},
+        "codex": {"skills": ".codex/skills", "agents": ".codex/agents"},
         "opencode": {"skills": ".opencode/skills", "agents": ".opencode/agents"},
     }
 
@@ -45,7 +45,7 @@ def test_project_dirs_change_only_what_the_file_names():
     write_config('[project_folders.codex]\nagents = "codex/agents"\n'
                  '[project_folders.other]\nskills = "other/skills"\n')
     project_dirs = settings.read().project_dirs
-    assert project_dirs["codex"] == {"skills": ".agents/skills", "agents": "codex/agents"}
+    assert project_dirs["codex"] == {"skills": ".codex/skills", "agents": "codex/agents"}
     assert project_dirs["claude"] == settings.default_dirs()["claude"]
     assert project_dirs["other"] == {"skills": "other/skills"}
 
@@ -87,26 +87,30 @@ def test_the_stores_are_declared_as_loadout_keeps_them():
     assert module.STORES["ledger"]["private"] and not module.STORES["ledger"]["rebuildable"]
     assert module.STORES["generated"]["rebuildable"]
     assert module.STORES["backups"]["private"] and module.STORES["backups"]["root"] == "data"
+    assert module.STORES["push"]["private"] and module.STORES["push"]["root"] == "state"
     layout = Layout("loadout")
     assert stores.default_source() == layout.data_dir() / "source"
     assert stores.ledger_path() == layout.state_dir() / "ledger.json"
     assert stores.generated_dir() == layout.state_dir() / "generated"
     assert stores.backups_dir() == layout.data_dir() / "backups"
+    assert stores.push_path() == layout.state_dir() / "push.json"
 
 
 def test_the_core_reads_the_announcement():
     import moxi.modules
 
     found = moxi.modules.load("loadout")
-    assert set(found.stores) == {"source", "ledger", "generated", "backups"}
-    assert "projects" in found.optional
+    assert set(found.stores) == {"source", "ledger", "generated", "backups", "push"}
+    assert {"projects", "repo", "secrets"} <= set(found.optional)
 
 
 def test_each_lock_path_makes_its_private_dir_first():
     state = Layout("loadout").state_dir()
     assert not state.exists()
     assert stores.manifest_lock() == state / "manifest.lock"
-    assert stat.S_IMODE(state.stat().st_mode) == 0o700
+    assert state.is_dir()
+    if os.name == "posix":  # Windows keeps no mode bits
+        assert stat.S_IMODE(state.stat().st_mode) == 0o700
     assert stores.install_lock() == state / "install.lock"
     lock = stores.harness_lock("~/.codex/config.toml")
     assert lock.parent == state / "locks" and lock.parent.is_dir()

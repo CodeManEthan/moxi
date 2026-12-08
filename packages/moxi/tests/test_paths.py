@@ -178,7 +178,7 @@ def test_a_layout_needs_a_module_name():
 
 def test_windows_defaults_keep_only_config_roaming(monkeypatch):
     monkeypatch.setattr(paths, "_WINDOWS", True)
-    monkeypatch.setattr(paths, "_windows_dirs", lambda env=None: ("/Roaming", "/Local"))
+    monkeypatch.setattr(paths, "windows_dirs", lambda env=None: ("/Roaming", "/Local"))
     lay = Layout("cache")
     e = env(XDG_DATA_HOME="/x", XDG_RUNTIME_DIR="/run/user/1000")
     assert lay.data_dir(e) == Path("/Local/moxi/data/cache")
@@ -356,6 +356,66 @@ def test_the_host_name_comes_without_the_socket_module():
     assert paths._host_name() == os.uname().nodename
 
 
+# -- platform's uname, without a WMI query ------------------------------------------------
+
+def wmi_recorder(monkeypatch):
+    """`platform` with its cached uname cleared and its WMI query replaced by one that
+    records each call and fails as a query that timed out does."""
+    import platform
+
+    asked = []
+
+    def query(*keys):
+        asked.append(keys)
+        raise OSError("timed out")
+
+    monkeypatch.setattr(platform, "_uname_cache", None)
+    monkeypatch.setattr(platform, "_wmi_query", query, raising=False)
+    return asked, query
+
+
+def test_uname_fills_platform_without_a_wmi_query_and_puts_the_query_back(monkeypatch):
+    import platform
+
+    asked, query = wmi_recorder(monkeypatch)
+    answer = paths.uname()
+    assert asked == [] and platform._wmi_query is query
+    assert platform._uname_cache is answer
+    assert [platform.system(), platform.node(), platform.release(), platform.version(),
+            platform.machine()] == list(answer[:5])
+    if sys.platform == "win32":
+        assert platform.processor() == answer.processor
+    assert asked == []
+
+
+def test_the_host_name_reads_platform_without_a_wmi_query(monkeypatch):
+    asked, _ = wmi_recorder(monkeypatch)
+    assert paths._host_name()
+    assert asked == []
+
+
+def test_a_requirement_marker_reads_platform_without_a_wmi_query(monkeypatch):
+    from moxi import cli
+    from moxi._vendor.packaging.requirements import Requirement
+
+    asked, _ = wmi_recorder(monkeypatch)
+    assert cli._applies(Requirement('x; platform_machine != "no such machine"'), "")
+    assert asked == []
+
+
+@WINDOWS
+def test_on_windows_platform_asks_wmi_through_the_name_uname_replaces(monkeypatch):
+    """The tests beside this one pass when no query is recorded, and they would pass as
+    well if `platform` stopped asking through `_wmi_query` but still made the query: `uname`
+    would then refuse nothing, and the query thread it exists to keep from starting would
+    start. Here a plain `platform.uname()` must ask through that name."""
+    import platform
+
+    asked, _ = wmi_recorder(monkeypatch)
+    platform.uname()
+    assert asked, "platform.uname() made no query through platform._wmi_query"
+
+
 # -- the runtime directory and sockets ----------------------------------------------------
 
 @POSIX
@@ -392,21 +452,30 @@ def test_a_short_socket_path_is_in_the_runtime_dir(monkeypatch, tmp_path):
 
 
 @POSIX
+def test_a_socket_path_follows_the_given_env(monkeypatch, tmp_path):
+    monkeypatch.setattr(paths, "_SHORT_ROOT", str(tmp_path / "t"))
+    monkeypatch.setenv("MOXI_CACHE_RUNTIME_DIR", "/process")
+    given = {"MOXI_CACHE_RUNTIME_DIR": "/given"}
+    assert paths.socket_path("cache", "daemon", given) == "/given/cache/daemon.sock"
+
+
+@POSIX
 def test_a_long_socket_path_is_hashed_into_a_private_dir(monkeypatch, tmp_path):
     short = tmp_path / "t"
     monkeypatch.setattr(paths, "_SHORT_ROOT", str(short))
     runtime = tmp_path / ("r" * 100)
-    monkeypatch.setenv("MOXI_CACHE_RUNTIME_DIR", str(runtime))
+    monkeypatch.setenv("MOXI_CACHE_RUNTIME_DIR", str(tmp_path / "process"))
+    given = {"MOXI_CACHE_RUNTIME_DIR": str(runtime)}
     long = str(runtime / "cache" / "daemon.sock")
     digest = hashlib.sha256(os.fsencode(long)).hexdigest()[:16]
-    got = paths.socket_path("cache", "daemon")
+    got = paths.socket_path("cache", "daemon", given)
     assert got == str(short / f"moxi-{os.getuid()}" / f"{digest}.sock")
     # Under the real /tmp the hashed path is short whatever the long one was.
     real = f"/tmp/moxi-{os.getuid()}/{digest}.sock"
     assert len(os.fsencode(real)) < paths.SOCKET_MAX
     assert stat.S_IMODE((short / f"moxi-{os.getuid()}").stat().st_mode) == 0o700
-    assert paths.socket_path("cache", "daemon") == got
-    assert paths.socket_path("cache", "page") != got
+    assert paths.socket_path("cache", "daemon", given) == got
+    assert paths.socket_path("cache", "page", given) != got
 
 
 @POSIX
@@ -644,16 +713,16 @@ def test_the_windows_dirs_are_the_overrides_else_the_shells(shell_dirs, monkeypa
     monkeypatch.setenv("WIN_PD_OVERRIDE_LOCAL_APPDATA", "/poisoned/local")
     monkeypatch.setenv("APPDATA", "/poisoned/appdata")
     monkeypatch.setenv("LOCALAPPDATA", "/poisoned/localappdata")
-    assert paths._windows_dirs({}) == ("/Shell/Roaming", "/Shell/Local")
-    assert paths._windows_dirs({"APPDATA": "/a", "LOCALAPPDATA": "/l"}) == (
+    assert paths.windows_dirs({}) == ("/Shell/Roaming", "/Shell/Local")
+    assert paths.windows_dirs({"APPDATA": "/a", "LOCALAPPDATA": "/l"}) == (
         "/Shell/Roaming", "/Shell/Local")
-    assert paths._windows_dirs({"WIN_PD_OVERRIDE_APPDATA": "/r",
+    assert paths.windows_dirs({"WIN_PD_OVERRIDE_APPDATA": "/r",
                                    "WIN_PD_OVERRIDE_LOCAL_APPDATA": "/l"}) == ("/r", "/l")
     # Empty or blank reads as unset, as platformdirs reads these names (it strips them).
-    assert paths._windows_dirs({"WIN_PD_OVERRIDE_APPDATA": "",
+    assert paths.windows_dirs({"WIN_PD_OVERRIDE_APPDATA": "",
                                    "WIN_PD_OVERRIDE_LOCAL_APPDATA": "  "}) == (
         "/Shell/Roaming", "/Shell/Local")
-    assert paths._windows_dirs() == ("/poisoned/roaming", "/poisoned/local")
+    assert paths.windows_dirs() == ("/poisoned/roaming", "/poisoned/local")
     lay = Layout("cache")
     assert lay.data_dir({"WIN_PD_OVERRIDE_LOCAL_APPDATA": ""}) == Path(
         "/Shell/Local/moxi/data/cache")
@@ -814,7 +883,7 @@ def test_the_windows_shell_dirs_are_the_real_ones(fence, monkeypatch):
     assert not Path(real).is_relative_to(fence.home)
     monkeypatch.setenv("USERPROFILE", str(fence.home / "moved"))
     assert _win.known_folder("local") == real
-    assert paths._windows_dirs({}) == (_win.known_folder("roaming"),
+    assert paths.windows_dirs({}) == (_win.known_folder("roaming"),
                                           _win.known_folder("local"))
     assert paths.home({}) == Path(_win.known_folder("profile"))
     for name in ("roaming", "local", "profile"):
@@ -830,3 +899,58 @@ def test_importing_paths_loads_nothing_it_defers():
     out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True,
                          check=True).stdout
     assert out.strip() == ""
+
+
+# -- a link's target ----------------------------------------------------------------------
+
+@pytest.mark.parametrize(("kept", "spelled"), [
+    ("\\\\?\\C:\\Users\\you\\dotfiles\\CLAUDE.md", "C:\\Users\\you\\dotfiles\\CLAUDE.md"),
+    ("\\\\?\\UNC\\server\\share\\notes", "\\\\server\\share\\notes"),
+    ("C:/Users/you/skills/tidy", "C:\\Users\\you\\skills\\tidy"),
+    ("../../skills/tidy", "..\\..\\skills\\tidy"),
+    ("\\\\?\\Volume{0b1c}\\notes", "\\\\?\\Volume{0b1c}\\notes"),
+])
+def test_a_link_target_on_windows_is_spelled_as_windows_spells_a_path(monkeypatch, kept,
+                                                                     spelled):
+    monkeypatch.setattr(paths, "_WINDOWS", True)
+    monkeypatch.setattr(os, "readlink", lambda path: kept)
+    assert paths.link_target("link") == spelled
+
+
+@POSIX
+@pytest.mark.usefixtures("needs_symlinks")
+def test_a_link_target_elsewhere_is_what_readlink_reads(tmp_path):
+    (tmp_path / "link").symlink_to("../a/b")
+    assert paths.link_target(tmp_path / "link") == "../a/b"
+
+
+def test_a_links_target_reads_as_the_path_it_was_made_from(tmp_path):
+    from moxi_dev.testing import need_symlinks
+
+    need_symlinks()
+    target = tmp_path / "dotfiles" / "CLAUDE.md"
+    target.parent.mkdir()
+    target.write_text("# rules\n")
+    (tmp_path / "abs").symlink_to(target)
+    (tmp_path / "rel").symlink_to(os.path.join("dotfiles", "CLAUDE.md"))
+    assert paths.link_target(tmp_path / "abs") == str(target)
+    assert paths.link_target(tmp_path / "rel") == os.path.join("dotfiles", "CLAUDE.md")
+
+
+@WINDOWS
+def test_a_junctions_target_reads_as_the_path_it_was_made_from(tmp_path):
+    import _winapi
+
+    (tmp_path / "skills").mkdir()
+    _winapi.CreateJunction(str(tmp_path / "skills"), str(tmp_path / "joined"))
+    assert paths.link_target(tmp_path / "joined") == str(tmp_path / "skills")
+
+
+def test_a_path_that_is_no_link_raises():
+    with pytest.raises(OSError):
+        paths.link_target(__file__)
+
+
+def test_the_link_reader_and_uname_are_public_names():
+    # Other modules call both; a star import and the API reader take __all__.
+    assert "link_target" in paths.__all__ and "uname" in paths.__all__

@@ -15,7 +15,13 @@ answer.
 5. **Drift.** The drift rule owes no re-check against `P`: not for the build's
    verification, nor for a report step of the user's own read on its own reports. A
    skip of the step a re-check would be a pass of, or a flow without that step, owes
-   none: a re-check is that step's pass.
+   none: a re-check is that step's pass. In a queue project whose `drift_merge` is
+   `"on_conflict"`, a re-check owed at a tip that holds no merge of the target since
+   the report is not owed when a trial merge of `T` and `P` is clean or conflicts only
+   on generated files (`drift.with_trial`): the merge is left to the lander, whose
+   candidate holds the target. A conflict on any other path, or a trial git gave no
+   answer for, owes the merge and the re-check as before. This reads alike for the
+   build's verification and each report step of the user's own.
 6. **The target.** `P` is an ancestor of `T`, when the repo's `check_on` is `merged` and
    whenever gate 3 is met only by CI's form. With `check_on = "tip"` and gate 3 met by
    the full check, a skip or no check at all, this gate is off. In a queue project
@@ -46,7 +52,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from . import builds, checking, findings, flows, private_files, report_block, skips
+from . import (builds, checking, findings, flows, private_files, rebuilding, report_block,
+               skips)
 from .settings import LAND_QUEUE
 from . import state as states
 from .errors import Unmet
@@ -157,8 +164,8 @@ def unmet(state: states.State, stage: str, *, seen, tip: str | None = None,
                  else report_block.RECHECK)
         add(DRIFT, f"the target moved under {stage} since the newest report of {step}: "
             f"{moved.why or 'a re-check is owed'}",
-            f"merge the target into the branch (git merge --no-ff {build.target} in the "
-            f"build's worktree), then a re-check with pass = \"{pass_}\""
+            f"merge the target into the branch "
+            f"({rebuilding.merge_way(build.target, has_generated_files=seen.has_generated_files)}), then a re-check with pass = \"{pass_}\""
             + (f", reading {reads}" if reads else "")
             + f": moxi rounds verdict {name} <your report>; or {_skip(name, step, stage)}")
 
@@ -176,8 +183,8 @@ def unmet(state: states.State, stage: str, *, seen, tip: str | None = None,
                 else f"as it stands at {_short(seen.target_before)}")
         add(TARGET, f"{stage}'s tip {_short(at)} does not hold the target "
             f"{build.target} {held}; {why}",
-            f"merge the target into the branch (git merge --no-ff {build.target} in the "
-            f"build's worktree), then moxi rounds check {name} {stage}")
+            f"merge the target into the branch "
+            f"({rebuilding.merge_way(build.target, has_generated_files=seen.has_generated_files)}), then moxi rounds check {name} {stage}")
 
     if seen.tree == CHANGED:
         add(WORKTREE, f"the worktree of {stage} holds a change not committed: a tracked "

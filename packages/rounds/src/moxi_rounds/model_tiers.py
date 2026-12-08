@@ -29,21 +29,20 @@ not in the table.
 
 from __future__ import annotations
 
-from . import report_block
+from . import flows, report_block
 
 #: The note on a report whose model is in a weaker tier than its pass is held to.
 BELOW_TIER = "model-below-tier"
 
 
 def step_tier(steps, step: str, key: str) -> str | None:
-    """The tier the entry of `step` among a flow's entries `steps` names as `key`
+    """The tier the entry of `step` in a flow whose entries are `steps` names as `key`
     (`model` or `recheck_model`), or None when there is no such entry or it names
-    none."""
-    for entry in steps:
-        if isinstance(entry, dict) and entry.get("step") == step:
-            tier = entry.get(key)
-            return tier if isinstance(tier, str) and tier else None
-    return None
+    none. A step the flow has without listing it is read in its default entry
+    (`flows.entry_of`)."""
+    entry = flows.entry_of([one for one in steps if isinstance(one, dict)], step)
+    tier = None if entry is None else entry.get(key)
+    return tier if isinstance(tier, str) and tier else None
 
 
 def held_to(steps, step: str, pass_: str | None) -> str | None:

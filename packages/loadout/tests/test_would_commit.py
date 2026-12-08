@@ -9,9 +9,11 @@ import subprocess
 
 import loadout_kit as kit
 import pytest
+from moxi_dev.testing import toml_string
 
 from moxi_loadout import ignores, install, ledger
 from moxi_loadout.planner import Scope
+from moxi_loadout.settings import PROJECT_DIRS
 
 GLOBS = ("packages/loadout/src/moxi_loadout/ignores.py",
          "packages/loadout/src/moxi_loadout/install.py",
@@ -49,7 +51,7 @@ def lo(loadout_dir):
 @pytest.fixture
 def app(lo, tmp_path):
     root = work_tree(tmp_path / "app")
-    kit.manifest(lo, f'[project."{root}"]\nskills = ["review"]\n')
+    kit.manifest(lo, f'[project.{toml_string(root)}]\nskills = ["review"]\n')
     return root
 
 
@@ -74,7 +76,7 @@ def test_the_ignore_file_ignores_itself_and_reads_back(tmp_path):
 def test_outside_a_work_tree_nothing_is_written(lo, tmp_path):
     root = tmp_path / "plain"
     root.mkdir()
-    kit.manifest(lo, f'[project."{root}"]\nskills = ["review"]\n')
+    kit.manifest(lo, f'[project.{toml_string(root)}]\nskills = ["review"]\n')
     assert install.install().code == 0
     assert not (root / ".claude" / "skills" / ".gitignore").exists()
     assert ignores.records(ledger.read()) == {}
@@ -104,14 +106,14 @@ def test_an_ignore_file_whose_header_is_gone_becomes_the_users(tmp_path):
 def test_the_ignore_file_is_written_before_the_placement(app):
     out = install.install()
     assert out.code == 0, out.text()
-    for skills_dir in (app / ".claude" / "skills", app / ".agents" / "skills"):
-        assert (skills_dir / "review").is_symlink()
+    for skills_dir in (app / ".claude" / "skills", app / ".codex" / "skills"):
+        assert kit.placed(skills_dir / "review")
         assert ignores.state(skills_dir / ".gitignore") == "ours"
         assert ignores.listed(skills_dir / ".gitignore") == {"review"}
     assert untracked(app) == []
     files = set(ignores.records(ledger.read()))
     assert files == {str(app / ".claude" / "skills" / ".gitignore"),
-                     str(app / ".agents" / "skills" / ".gitignore")}
+                     str(app / ".codex" / "skills" / ".gitignore")}
     assert install.status().code == 0
     # The folder the ignore file needed is made with an ordinary mode, not a private one.
     assert (app / ".claude").stat().st_mode & 0o077
@@ -121,11 +123,11 @@ def test_the_ignore_file_is_written_before_the_placement(app):
 @pytest.mark.touches(*GLOBS)
 def test_the_last_placement_takes_its_ignore_file_with_it(app, lo):
     kit.skill(lo / "skills", "deploy")
-    kit.manifest(lo, f'[project."{app}"]\nskills = ["review", "deploy"]\n')
+    kit.manifest(lo, f'[project.{toml_string(app)}]\nskills = ["review", "deploy"]\n')
     assert install.install().code == 0
     skills_dir = app / ".claude" / "skills"
     assert ignores.listed(skills_dir / ".gitignore") == {"review", "deploy"}
-    kit.manifest(lo, f'[project."{app}"]\nskills = ["deploy"]\n')
+    kit.manifest(lo, f'[project.{toml_string(app)}]\nskills = ["deploy"]\n')
     assert install.install().code == 0
     assert ignores.listed(skills_dir / ".gitignore") == {"deploy"}
     assert ignores.state(skills_dir / ".gitignore") == "ours"
@@ -152,7 +154,7 @@ def test_a_gitignore_of_the_users_is_left_and_the_target_not_placed(app):
     assert not os.path.lexists(skills_dir / "review")
     assert (skills_dir / ".gitignore").read_text() == "/other\n"
     # Codex's folder has no ignore file, so loadout writes its own there and places.
-    assert (app / ".agents" / "skills" / "review").is_symlink()
+    assert kit.placed(app / ".codex" / "skills" / "review")
 
 
 @pytest.mark.slow
@@ -163,7 +165,7 @@ def test_a_users_rule_that_covers_the_target_is_enough(app):
     (skills_dir / ".gitignore").write_text("/review\n")
     out = install.install()
     assert out.code == 0, out.text()
-    assert (skills_dir / "review").is_symlink()
+    assert kit.placed(skills_dir / "review")
     assert (skills_dir / ".gitignore").read_text() == "/review\n"
 
 
@@ -179,7 +181,7 @@ def test_an_edited_ignore_file_of_loadouts_is_left(app, lo):
     # Restoring the file is the fix; --replace doesn't touch it.
     assert not any(r.replaceable for r in out.rows if r.kind == "ignore")
     kit.skill(lo / "skills", "deploy")
-    kit.manifest(lo, f'[project."{app}"]\nskills = ["review", "deploy"]\n')
+    kit.manifest(lo, f'[project.{toml_string(app)}]\nskills = ["review", "deploy"]\n')
     out = install.install()
     assert out.code == 3
     assert states(out)[("skill", "deploy", "claude")][0] == "would-commit"
@@ -210,9 +212,9 @@ def test_a_leaked_git_dir_does_not_aim_the_check_elsewhere(app, tmp_path, monkey
 @pytest.mark.touches(*GLOBS)
 def test_a_tracked_occupant_reads_would_commit_and_replace_refuses_it(lo, tmp_path):
     root = work_tree(tmp_path / "app")
-    kit.manifest(lo, f'[project."{root}"]\nskills = ["review"]\n'
+    kit.manifest(lo, f'[project.{toml_string(root)}]\nskills = ["review"]\n'
                      f'[skill.review]\nharnesses = ["codex"]\n')
-    skill_dir = root / ".agents" / "skills" / "review"
+    skill_dir = root / ".codex" / "skills" / "review"
     skill_dir.mkdir(parents=True)
     (skill_dir / "SKILL.md").write_text("theirs\n")
     git(root, "add", ".")
@@ -240,14 +242,14 @@ def test_a_tracked_occupant_reads_would_commit_and_replace_refuses_it(lo, tmp_pa
 @pytest.mark.touches(*GLOBS)
 def test_replace_still_places_over_an_untracked_occupant_in_a_work_tree(lo, tmp_path):
     root = work_tree(tmp_path / "app")
-    kit.manifest(lo, f'[project."{root}"]\nskills = ["review"]\n'
+    kit.manifest(lo, f'[project.{toml_string(root)}]\nskills = ["review"]\n'
                      f'[skill.review]\nharnesses = ["codex"]\n')
-    skill_dir = root / ".agents" / "skills" / "review"
+    skill_dir = root / ".codex" / "skills" / "review"
     skill_dir.mkdir(parents=True)
     (skill_dir / "SKILL.md").write_text("theirs\n")
     out = install.install(replace=["skill:review@codex"], accept_diff=True)
     assert out.code == 0, out.text()
-    assert skill_dir.is_symlink()
+    assert kit.placed(skill_dir)
 
 
 @pytest.mark.slow
@@ -257,12 +259,12 @@ def test_a_held_item_in_place_is_never_would_commit(lo, tmp_path):
     kit.skill(root / ".claude" / "skills", "own")
     git(root, "add", ".")
     git(root, "commit", "-q", "-m", "the project's own skill")
-    kit.manifest(lo, f'[project."{root}"]\nskills = ["own"]\n')
+    kit.manifest(lo, f'[project.{toml_string(root)}]\nskills = ["own"]\n')
     out = install.install()
     assert out.code == 0, out.text()
     assert not (root / ".claude" / "skills" / ".gitignore").exists()
-    assert (root / ".agents" / "skills" / "own").is_symlink()
-    assert ignores.listed(root / ".agents" / "skills" / ".gitignore") == {"own"}
+    assert kit.placed(root / ".codex" / "skills" / "own")
+    assert ignores.listed(root / ".codex" / "skills" / ".gitignore") == {"own"}
     after = install.status()
     assert states(after)[("skill", "own", "claude")][0] == "ok"
     assert after.code == 0
@@ -313,3 +315,29 @@ def test_a_user_skills_dir_in_a_work_tree_takes_an_ignore_file(lo):
     assert ignores.listed(kit.claude() / ".gitignore") == {"review"}
     assert untracked(kit.claude().parent) == []
     shutil.rmtree(kit.claude().parent / ".git")
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_moving_codex_skills_out_of_agents_moves_the_ignore_file_too(app):
+    """A project's Codex skills placed in `.agents/skills` (the folder the default named
+    before): the next install places them in `.codex/skills` with its ignore file, and
+    takes the placement and loadout's ignore file out of the old folder."""
+    from moxi import config
+
+    config.set_value("loadout", PROJECT_DIRS,
+                     {"codex": {"skills": ".agents/skills"}}, by="test")
+    assert install.install().code == 0
+    old = app / ".agents" / "skills"
+    assert ignores.listed(old / ".gitignore") == {"review"}
+    config.unset("loadout", PROJECT_DIRS, by="test")
+    out = install.install()
+    assert out.code == 0, out.text()
+    new = app / ".codex" / "skills"
+    assert kit.placed(new / "review")
+    assert ignores.listed(new / ".gitignore") == {"review"}
+    assert not os.path.lexists(old / "review")
+    assert not os.path.lexists(old / ".gitignore")
+    assert set(ignores.records(ledger.read())) == {
+        str(app / ".claude" / "skills" / ".gitignore"), str(new / ".gitignore")}
+    assert untracked(app) == []

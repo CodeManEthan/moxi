@@ -9,38 +9,38 @@ a launch from Home starts no real session: a slot launch ends in the fake's `sta
 headless one runs the fake harness, and a terminal launch is only ever copied. Each test
 writes the fake's script before it opens Home. A test that holds a launch in the fake's
 `start` waits for that start to end before it returns, since the start saves the script
-it read and would write over the next test's.
+it read and would write over the next test's; for the same reason, after each test the
+module waits until every launch job its shell started is past its start.
 """
 
 from __future__ import annotations
 
 import json
 import re
-import sys
 
 import pytest
+from moxi import harnesses
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 from playwright.sync_api import expect
 
 import launcher_page_kit as kit
-from moxi_launcher import presets, store
+from moxi_launcher import presets, store, targets
 
 _copying = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
 
-pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
-              pytest.mark.skipif(sys.platform == "win32",
-                                 reason="the fake harness is a script run by its #! line")]
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
 
 BRIEF = "say the word ready"
 PREVIEW = "/m/launcher/api/preview"
 LAUNCH = "/m/launcher/api/launch"
-LATE = "Not started yet, and it should have been by now. The Launcher page lists it."
-STOPPED = "Stopped watching this launch. The Launcher page lists it."
+CATALOG = "/m/launcher/api/catalog"
+LATE = "Not started yet, and it should have been by now. Launches, below, lists it."
+STOPPED = "Stopped watching this launch. Launches, below, lists it."
 COPIED = "Copied. Paste it in your terminal."
 #: The line for a headless launch from an empty box.
 NOTHING_TO_DO = "A headless launch needs something to do. Type what the agent should do, then launch."
-#: A time of day as a browser's locale writes it.
-HOUR = r"\d{1,2}[:.]\d{2}.*"
+#: Where slot 5's hold runs to, in epoch seconds.
+HELD_UNTIL = 1900000000.0
 
 
 @pytest.fixture(scope="module")
@@ -74,8 +74,34 @@ def fake(module_fake):
 
 @pytest.fixture(autouse=True)
 def own_dir(ui_shell):
-    """Home opens on a folder of the test's own, so it fills nothing from another test's launch."""
-    return kit.fresh_place(ui_shell)
+    """Home opens on a folder of the test's own, so it fills nothing from another test's
+    launch. After the test, every launch job the module's shell started is past its start:
+    a start still to come saves the fake's script when it ends, over the next test's."""
+    yield kit.fresh_place(ui_shell)
+    wait_for(lambda: past_start(ui_shell), PROC_WAIT_S, what="the test's launch starts to end")
+
+
+def past_start(shell) -> bool:
+    """Whether every launch job `shell`'s page server started that is still running (its
+    request file is there) has its row, past `spawning`: the job made and started its
+    slot then. A job that ended took its request file with it."""
+    pending = [path.name.removesuffix(targets.REQUEST_FILE)
+               for path in targets.runs_dir(shell.env).glob(f"*{targets.REQUEST_FILE}")]
+    with kit.launch_log(shell) as conn:
+        rows = [store.get(conn, request) for request in pending]
+    return all(row is not None and row.state != "spawning" for row in rows)
+
+
+@pytest.fixture
+def lone(ui_shells, module_fake, tmp_path):
+    """A shell of the test's own and its fake harness, first on the shell's `PATH`, so
+    every run the harness records is one this test made."""
+    harness = kit.Harness(tmp_path / "fake-harness")
+    with kit.first_on_path(harness.bin):
+        shell = ui_shells(**module_fake.options())
+    with kit.for_the_test(shell):
+        kit.fresh_place(shell)
+        yield shell, harness
 
 
 def said(piece, line: str):
@@ -103,6 +129,13 @@ def press(page, piece) -> dict:
     return json.loads(sent.value.post_data)
 
 
+def started(shell, request: str) -> bool:
+    """Whether the launch `request` has its row and the row reads started."""
+    with kit.launch_log(shell) as conn:
+        row = store.get(conn, request)
+    return row is not None and row.state == "started"
+
+
 def placed(fake, number: int) -> bool:
     """Whether the fake's `start` has placed a session in slot `number`."""
     script = json.loads((fake.dir / "script.json").read_text())
@@ -113,10 +146,14 @@ def placed(fake, number: int) -> bool:
 
 def test_the_chip_says_the_harness_the_model_and_the_effort_as_its_menu_sets_them(
         fake, ui_page, ui_shell):
-    piece = kit.open_home(ui_page)
+    with ui_page.expect_response(lambda answer: answer.url.endswith(CATALOG)) as read:
+        piece = kit.open_home(ui_page)
     chip = piece.locator(".chip")
-    expect(chip).to_have_text(re.compile(r"^claude · default model\s*▾$"))
+    kit.expect_chip(chip, re.compile(r"^claude · default model\s*▾$"))
     expect(chip).to_have_css("font-family", re.compile("mono", re.I))
+    # The chip is led by the harness's mark, named as the catalog names the harness.
+    expect(chip.get_by_role("img", name=harnesses.display_name("claude", env=ui_shell.env),
+                            exact=True)).to_have_text("Cl")
     chip.click()
     menu = piece.locator('[data-menu="chip"]')
     lists = menu.locator("[data-list]")
@@ -130,21 +167,30 @@ def test_the_chip_says_the_harness_the_model_and_the_effort_as_its_menu_sets_the
     def rows(name: str) -> list[str]:
         return menu.locator(f'[data-list="{name}"] .row .name').all_inner_texts()
 
-    assert rows("harness") == ["Claude Code", "Codex"]
+    # Every harness the catalog Home read offers a Claude launch, by its table display name.
+    [claude] = [found for found in read.value.json()["harnesses"] if found["name"] == "claude"]
+    [offered] = [found["values"] for found in claude["fields"] if found["name"] == "harness"]
+    assert offered[0] == "claude", offered
+    assert rows("harness") == [harnesses.display_name(value, env=ui_shell.env) for value in offered]
+    # Each harness is led by its mark.
+    marks = menu.locator('[data-list="harness"] .row moxi-ui-harness')
+    expect(marks).to_have_count(len(offered))
+    assert marks.evaluate_all("marks => marks.map((mark) => mark.getAttribute('name'))") == offered
     assert rows("model") == ["Default", "fable", "opus", "sonnet", "older…"]
     assert rows("effort") == ["Default", "low", "medium", "high", "xhigh", "max"]
     current = menu.locator('.row[data-current="true"] .name')
-    assert current.all_inner_texts() == ["Claude Code", "Default", "Default"]
+    assert current.all_inner_texts() == [harnesses.display_name("claude", env=ui_shell.env),
+                                         "Default", "Default"]
 
     def pick(name: str, label: str) -> None:
         menu.locator(f'[data-list="{name}"] .row', has_text=re.compile(f"^\\W*{label}$")).click()
 
     pick("model", "sonnet")
-    expect(chip).to_have_text(re.compile(r"^claude · sonnet\s*▾$"))
+    kit.expect_chip(chip, re.compile(r"^claude · sonnet\s*▾$"))
     pick("effort", "medium")
-    expect(chip).to_have_text(re.compile(r"^claude · sonnet · medium\s*▾$"))
+    kit.expect_chip(chip, re.compile(r"^claude · sonnet · medium\s*▾$"))
     pick("model", "Default")
-    expect(chip).to_have_text(re.compile(r"^claude · default model · medium\s*▾$"))
+    kit.expect_chip(chip, re.compile(r"^claude · default model · medium\s*▾$"))
     # The menu stays open through the picks; the launch carries them.
     expect(menu).to_be_visible()
     pick("model", "opus")
@@ -167,10 +213,10 @@ def test_a_typed_model_name_and_another_harness_show_on_the_chip(fake, ui_page):
     expect(field).to_be_focused()
     field.fill("claude-test-model-1")
     field.press("Enter")
-    expect(chip).to_have_text(re.compile(r"^claude · claude-test-model-1\s*▾$"))
+    kit.expect_chip(chip, re.compile(r"^claude · claude-test-model-1\s*▾$"))
     # Codex has no effort and offers no model names: `Default`, and the field.
     menu.locator('[data-list="harness"] .row', has_text="Codex").click()
-    expect(chip).to_have_text(re.compile(r"^codex · default model\s*▾$"))
+    kit.expect_chip(chip, re.compile(r"^codex · default model\s*▾$"))
     expect(menu.locator('[data-list="effort"]')).to_have_count(0)
     assert menu.locator('[data-list="model"] .row .name').all_inner_texts() == ["Default", "older…"]
     expect(menu.locator('[data-list="harness"] .row[data-current="true"] .name')).to_have_text("Codex")
@@ -178,6 +224,37 @@ def test_a_typed_model_name_and_another_harness_show_on_the_chip(fake, ui_page):
     body = press(ui_page, piece)
     assert body["values"]["harness"] == "codex" and "effort" not in body["values"], body
     expect(said(piece, "started")).to_be_visible()
+
+
+#: Each harness name in the chip's menu: its text, the width it needs and the width it has,
+#: and whether its box lies inside the menu's.
+HARNESS_NAMES = """(menu) => {
+  const edge = menu.getBoundingClientRect();
+  return [...menu.querySelectorAll('[data-list="harness"] .row .name')].map((name) => {
+    const box = name.getBoundingClientRect();
+    return {text: name.textContent, needs: name.scrollWidth, has: name.clientWidth,
+            inside: box.left >= edge.left && box.right <= edge.right};
+  });
+}"""
+
+
+@pytest.mark.parametrize("width", [390, 1280, 1440, 1920])
+def test_the_chip_menu_shows_each_harness_name_whole(fake, ui_page, ui_shell, width):
+    ui_page.set_viewport_size({"width": width, "height": 900})
+    piece = kit.open_home(ui_page)
+    piece.locator(".chip").click()
+    menu = piece.locator('[data-menu="chip"]')
+    expect(menu.locator('[data-list="harness"] .row moxi-ui-harness').first).to_be_visible()
+    names = menu.evaluate(HARNESS_NAMES)
+    assert [name["text"] for name in names][0] == harnesses.display_name("claude", env=ui_shell.env)
+    # Nothing of a name is hidden: it fits its column, wrapping if it must.
+    assert all(name["needs"] <= name["has"] and name["inside"] for name in names), names
+    lists = {key: menu.locator(f'[data-list="{key}"]').bounding_box() for key in ("harness", "model")}
+    if width < 720:
+        # On a narrow window the harness list runs the menu's width, above the other lists.
+        assert lists["harness"]["y"] + lists["harness"]["height"] <= lists["model"]["y"], lists
+    else:
+        assert lists["harness"]["y"] == lists["model"]["y"], lists
 
 
 # --- the button's words and its menu --------------------------------------------------------
@@ -211,7 +288,7 @@ def test_slots_that_cant_be_read_are_said_under_the_box_and_no_slots_are_not(fak
     expect(go).to_have_text("Copy command")
     expect(line).to_have_text(unread)
     assert line.evaluate("line => line.className") == "dim"
-    assert open_run(piece).locator(".row").evaluate_all(
+    assert open_run(piece).locator(".row[data-run]").evaluate_all(
         "rows => rows.map((row) => row.dataset.run)") == ["Your terminal", "Headless"]
     # Read again once they can be, the line goes and the button names a slot.
     fake.script(placed=2, slots=kit.free(2))
@@ -226,7 +303,8 @@ def test_slots_that_cant_be_read_are_said_under_the_box_and_no_slots_are_not(fak
 
 
 def test_the_menu_lists_each_slot_with_its_state_and_only_a_choosable_one_can_be_picked(
-        fake, ui_page, ui_shell):
+        fake, ui_shell, ui_times, ui_contexts):
+    ui_page = ui_times.context(ui_shell).pages[0]
     # The launch in slot 1 is another user's, so it is no place of this shell's user.
     with kit.launch_log(ui_shell) as conn:
         store.insert(conn, request_id="taken-by-planner", by="alice",
@@ -239,13 +317,13 @@ def test_the_menu_lists_each_slot_with_its_state_and_only_a_choosable_one_can_be
         "3": {"state": "ended", "launchable": True},
         "4": {"state": "occupied", "launchable": False},
         "5": {"state": "free", "launchable": False,
-              "hold": {"holder": "reviewer", "until": 1900000000.0}},
+              "hold": {"holder": "reviewer", "until": HELD_UNTIL}},
         "6": {"state": "missing", "launchable": False}})
     piece = kit.open_home(ui_page)
     more = piece.get_by_role("button", name="Where it runs")
     menu = open_run(piece)
     expect(more).to_have_attribute("aria-expanded", "true")
-    rows = menu.locator(".row")
+    rows = menu.locator(".row[data-run]")
     assert rows.evaluate_all("rows => rows.map((row) => row.dataset.run)") == [
         "Slot 1", "Slot 2", "Slot 3", "Slot 4", "Slot 5", "Slot 6", "Your terminal", "Headless"]
 
@@ -256,7 +334,8 @@ def test_the_menu_lists_each_slot_with_its_state_and_only_a_choosable_one_can_be
     expect(words("Slot 2")).to_have_text("free")
     expect(words("Slot 3")).to_have_text("free")
     expect(words("Slot 4")).to_have_text("taken")
-    expect(words("Slot 5")).to_have_text(re.compile(f"^held for reviewer until {HOUR}$"))
+    expect(words("Slot 5")).to_have_text(
+        f"held for reviewer until {kit.clock_text(HELD_UNTIL, ui_times)}")
     expect(words("Slot 6")).to_have_text("missing, made again at launch")
     expect(words("Your terminal")).to_have_text("copies the command for you to paste")
     expect(words("Headless")).to_have_text("no terminal, runs in the background")
@@ -264,17 +343,19 @@ def test_the_menu_lists_each_slot_with_its_state_and_only_a_choosable_one_can_be
         assert menu.locator(f'[data-run="{lead}"]').evaluate("row => row.localName") == "div"
     for lead in ("Slot 2", "Slot 3", "Slot 6", "Your terminal", "Headless"):
         expect(menu.locator(f'button[data-run="{lead}"]')).to_be_enabled()
-    # The tick is on the default, and a hairline parts the slots from the rest.
+    # The tick is on the default, and a hairline parts the slots from the rest; the other
+    # parts the places from Preview.
     current = menu.locator('.row[data-current="true"]')
     expect(current).to_have_count(1)
     expect(current).to_have_attribute("data-run", "Slot 2")
     expect(current).to_contain_text("✓")
-    expect(menu.locator("hr")).to_have_count(1)
-    line = menu.locator("hr").bounding_box()["y"]
+    expect(menu.locator("hr")).to_have_count(2)
+    line = menu.locator("hr").first.bounding_box()["y"]
     assert (menu.locator('[data-run="Slot 6"]').bounding_box()["y"] < line
             < menu.locator('[data-run="Your terminal"]').bounding_box()["y"])
     # A new slot is not offered while a slot is free: a launch that names none takes it.
     expect(menu.locator('[data-run="A new slot"]')).to_have_count(0)
+    ui_times.check(piece)
     ui_page.keyboard.press("Escape")
     expect(menu).to_have_count(0)
     expect(more).to_be_focused()
@@ -286,12 +367,13 @@ def test_a_new_slot_is_offered_and_ticked_when_no_slot_is_free(fake, ui_page):
     menu = open_run(piece)
     new = menu.locator('button[data-run="A new slot"]')
     expect(new).to_have_attribute("data-current", "true")
-    assert menu.locator(".row").evaluate_all("rows => rows.map((row) => row.dataset.run)") == [
+    assert menu.locator(".row[data-run]").evaluate_all("rows => rows.map((row) => row.dataset.run)") == [
         "Slot 1", "A new slot", "Your terminal", "Headless"]
 
 
 def test_a_picked_slot_is_named_by_the_button_and_the_launch_and_is_gone_at_the_next_load(
-        fake, ui_page):
+        fake, ui_shell, ui_times, ui_contexts):
+    ui_page = ui_times.context(ui_shell).pages[0]
     piece = kit.open_home(ui_page)
     go = piece.locator(".go")
     expect(go).to_have_text("Launch in slot 2")
@@ -303,7 +385,9 @@ def test_a_picked_slot_is_named_by_the_button_and_the_launch_and_is_gone_at_the_
     ui_page.keyboard.press("Escape")
     body = press(ui_page, piece)
     assert (body["values"]["target"], body["values"]["slot"]) == ("slot", "3"), body
-    expect(said(piece, "started")).to_have_text(re.compile(f"^Started in slot 3 · {HOUR}$"))
+    expect(said(piece, "started")).to_have_text(re.compile(r"^Started in slot 3 · "))
+    expect(said(piece, "started")).to_have_text(kit.started_line(ui_shell, ui_times, "Started in slot 3"))
+    ui_times.check(piece)
     assert fake.starts()[-1]["slot"] == 3, fake.starts()[-1]
     # The choice is not kept: the next load starts at the default again.
     fake.script(placed=2, slots=kit.free(2, 3))
@@ -311,7 +395,9 @@ def test_a_picked_slot_is_named_by_the_button_and_the_launch_and_is_gone_at_the_
     expect(piece.locator(".go")).to_have_text("Launch in slot 2")
 
 
-def test_headless_is_a_choice_and_never_where_a_load_starts(fake, ui_page, ui_shell, harness):
+def test_headless_is_a_choice_and_never_where_a_load_starts(fake, lone, ui_times, ui_contexts):
+    shell, harness = lone
+    ui_page = ui_times.context(shell).pages[0]
     piece = kit.open_home(ui_page)
     pick_run(piece, "Headless")
     go = piece.locator(".go")
@@ -328,9 +414,11 @@ def test_headless_is_a_choice_and_never_where_a_load_starts(fake, ui_page, ui_sh
     expect(refused).to_have_count(0)
     body = press(ui_page, piece)
     assert body["values"]["target"] == "headless" and "slot" not in body["values"], body
-    expect(said(piece, "started")).to_have_text(re.compile(f"^Started headless · {HOUR}$"))
+    expect(said(piece, "started")).to_have_text(re.compile(r"^Started headless · "))
+    expect(said(piece, "started")).to_have_text(kit.started_line(shell, ui_times, "Started headless"))
+    ui_times.check(piece)
     expect(piece.locator("textarea")).to_have_value("")
-    row = kit.newest_launch(ui_shell)
+    row = kit.newest_launch(shell)
     assert (row.target, row.slot) == ("headless", None), row
     [run] = wait_for(lambda: [run for run in harness.runs() if BRIEF in " ".join(run["argv"])],
                      PROC_WAIT_S, what="the fake harness's run with the brief")
@@ -343,7 +431,8 @@ def test_headless_is_a_choice_and_never_where_a_load_starts(fake, ui_page, ui_sh
 # --- a launch, and what is under the box ----------------------------------------------------
 
 def test_a_launch_that_starts_says_so_empties_the_box_and_gives_the_button_back(
-        fake, ui_page, ui_shell):
+        fake, ui_shell, ui_times, ui_contexts):
+    ui_page = ui_times.context(ui_shell).pages[0]
     piece = kit.open_home(ui_page)
     box = piece.locator("textarea")
     box.fill(BRIEF)
@@ -351,7 +440,9 @@ def test_a_launch_that_starts_says_so_empties_the_box_and_gives_the_button_back(
     # The default launch names its target and no slot: the launcher picks at the start.
     assert body["values"]["target"] == "slot" and "slot" not in body["values"], body
     assert body["values"]["brief"] == BRIEF and "off_posture" not in body, body
-    expect(said(piece, "started")).to_have_text(re.compile(f"^Started in slot 2 · {HOUR}$"))
+    expect(said(piece, "started")).to_have_text(re.compile(r"^Started in slot 2 · "))
+    expect(said(piece, "started")).to_have_text(kit.started_line(ui_shell, ui_times, "Started in slot 2"))
+    ui_times.check(piece)
     expect(box).to_have_value("")
     go = piece.locator(".go")
     expect(go).to_be_enabled()
@@ -572,14 +663,19 @@ def test_a_ticket_used_already_shows_the_answers_words_and_keeps_the_box(fake, u
     expect(go).to_have_text(re.compile("^Launch in slot"))
 
 
-def test_a_launch_followed_to_the_end_of_its_watch_says_it_stopped_watching(fake, ui_page):
+def test_a_launch_followed_to_the_end_of_its_watch_says_it_stopped_watching(fake, ui_page, ui_shell):
     fake.script(placed=2, slots=kit.free(2, 3), start_wait_s=3)
     ui_page.clock.install()
     piece = kit.open_home(ui_page)
     box = piece.locator("textarea")
     box.fill(BRIEF)
     go = piece.locator(".go")
-    go.click()
+    with ui_page.expect_response(lambda answer: answer.url.endswith(LAUNCH)) as answered:
+        go.click()
+    # The launch's own row, by the id its 202 names. A detached job writes that row, late
+    # on a loaded machine, and slot 2 reading occupied in the fake's script doesn't say it
+    # is there: an earlier test's late job saves that script too.
+    request = re.fullmatch(r".*\?request=([\w-]+)", answered.value.json()["status"])[1]
     expect(said(piece, "starting")).to_have_text("Starting in slot 2…")
     expect(go).to_be_disabled()
     expect(go).to_have_text("Starting…")
@@ -590,14 +686,22 @@ def test_a_launch_followed_to_the_end_of_its_watch_says_it_stopped_watching(fake
     expect(box).to_have_value(BRIEF)
     expect(go).to_be_enabled()
     expect(go).to_have_text("Launch in slot 2")
-    wait_for(lambda: placed(fake, 2), PROC_WAIT_S, what="the held start to end")
+    wait_for(lambda: started(ui_shell, request), PROC_WAIT_S, what="the held start to end")
     # The watch is over: the row starting later changes nothing on Home.
     ui_page.clock.fast_forward("00:10")
     expect(said(piece, "stopped")).to_have_text(STOPPED)
     expect(said(piece, "started")).to_have_count(0)
-    # The line names the launcher's page, and the name opens it.
-    said(piece, "stopped").get_by_role("link", name="Launcher page").click()
-    expect(ui_page.locator("#moxi-panel > moxi-launcher-page")).to_be_visible()
+    # The line names Home's Launches list, and the name opens the launch's row there, in
+    # place: Home is not drawn again, so the box keeps what it holds.
+    said(piece, "stopped").get_by_role("link", name="Launches").click()
+    expect(ui_page).to_have_url(re.compile(f"/m/ui/#launch-{request}$"))
+    launches = ui_page.locator("#moxi-panel moxi-ui-home .entry[data-row='launcher.launches'] "
+                               "moxi-launcher-launches")
+    row = launches.locator(f"li[data-request='{request}']")
+    expect(row).to_have_attribute("data-open", "true")
+    expect(row.locator("[data-field='request']")).to_have_text(f"launch {request}")
+    expect(row.locator("button.line")).to_be_focused()
+    expect(box).to_have_value(BRIEF)
 
 
 # --- the terminal ---------------------------------------------------------------------------
@@ -885,8 +989,9 @@ def test_a_launch_that_stays_starting_gives_the_button_back_and_is_followed_unti
     go.click()
     late = said(piece, "late")
     expect(late).to_have_text(LATE)
-    expect(late.get_by_role("link", name="Launcher page")).to_have_attribute(
-        "href", "/m/launcher/")
+    request = kit.newest_launch(shell).request_id
+    expect(late.get_by_role("link", name="Launches")).to_have_attribute(
+        "href", f"#launch-{request}")
     expect(said(piece, "starting")).to_have_count(0)
     expect(go).to_be_enabled()
     expect(go).to_have_text("Launch in slot 2")

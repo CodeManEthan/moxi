@@ -292,12 +292,33 @@ def test_check_fails_a_stale_stamp_before_the_sync(repo, capsys):
     assert result.code == 1
     assert calls == [["uv", "lock", "--check"]]
     assert ("| packages: alpha | lock pass | tags pass | refs pass | names pass | ruff pass | "
-            "renames none | release pass | pronouns pass | machine pass | stamps fail | web not run | "
+            "renames none | release pass | pronouns pass | machine pass | times pass | stamps fail | web not run | "
             "sync not run |") in result.line()
     assert "npm run build" in capsys.readouterr().err
     rebuild(repo)
     result = check.check(repo, env={"PATH": "/usr/bin"}, run=lambda cmd, cwd, env, **_: 0)
     assert result.code == 0 and "stamps pass" in result.line()
+
+
+def test_check_fails_a_stale_stamp_when_the_touched_pick_picks_nothing(repo, capsys):
+    (repo / "pyproject.toml").write_text(
+        '[tool.uv.workspace]\nmembers = ["packages/alpha", "packages/beta"]\n')
+    for name in ("alpha", "beta"):
+        release_files(repo / f"packages/{name}")
+        (repo / f"packages/{name}/pyproject.toml").write_text(
+            f'[project]\nname = "moxi-{name}"\nversion = "0.1.0"\n{METADATA}')
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "packages")
+    git(repo, "switch", "-q", "-c", "work")
+    write(repo, stamp.stamp_path("beta"), "0" * 64 + "\n")
+    calls = []
+    result = check.check(repo, env={"PATH": "/usr/bin"},
+                         run=lambda cmd, cwd, env, **_: calls.append(cmd) or 0,
+                         with_dependents=False)
+    assert result.code == 1 and result.packages == []
+    assert calls == [["uv", "lock", "--check"]]
+    assert "stamps fail" in result.line()
+    assert "beta:" in capsys.readouterr().err
 
 
 # --- the Node build computes the same stamp -----------------------------------------------

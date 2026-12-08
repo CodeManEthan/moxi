@@ -10,8 +10,9 @@ The methods:
 - `status`: what `moxi connector status`, the doctor and `HEALTH` show of the running
   process: its pid and version, the origin's URL and the port row's warning, the loopback
   port, each provider entry with its state and tools, the clashing tool names, the tool
-  names `tools.withheld` lists, the served tools, the providers' own status rows, and the
-  modules whose mint gate is loaded;
+  names `tools.withheld` lists, the served tools, the sections `startup` reads (module,
+  kind and title), the providers' own status rows, and the modules whose mint gate is
+  loaded;
 - `probe_expect`: register a fresh nonce for `moxi connector check`, answered as
   `{"nonce": ...}`;
 - `probe_seen` `{"nonce": ...}`: `{"seen": bool}`, whether a request carried it;
@@ -32,7 +33,7 @@ import os
 from collections.abc import Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
-from . import checks
+from . import checks, instructions
 
 if TYPE_CHECKING:
     from .daemon import Daemon
@@ -113,8 +114,11 @@ class Control:
             "withheld": sorted(registry.withheld),
             "tools": [{"name": name, "provider": module}
                       for name, (module, _) in registry.tools().items()],
+            "sections": [{"module": module, "kind": section.kind, "title": section.title}
+                         for module, section in registry.sections()],
             "rows": [list(row) for row in registry.status_rows()],
             "gates": [module for module, _ in registry.gates()],
+            "instructions": instructions.status(),
         }
 
     async def probe_expect(self, peer, params: object) -> dict[str, str]:

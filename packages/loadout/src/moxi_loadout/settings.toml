@@ -38,8 +38,30 @@ unit = "backups"
 # `[project_folders.codex] agents = "..."` changes only that one folder.
 [project_folders]
 type = "table"
-default = { claude = { skills = ".claude/skills", agents = ".claude/agents" }, codex = { skills = ".agents/skills", agents = ".codex/agents" }, opencode = { skills = ".opencode/skills", agents = ".opencode/agents" } }
+default = { claude = { skills = ".claude/skills", agents = ".claude/agents" }, codex = { skills = ".codex/skills", agents = ".codex/agents" }, opencode = { skills = ".opencode/skills", agents = ".opencode/agents" } }
 doc = "Each harness's skills and agents folders inside a project, relative to its root."
 read = "use"
 label = "Project folders"
 line = "Each harness's skills and agents folders inside a project, relative to its root."
+
+# `moxi loadout push`, with repo and secrets: the remote it pushes the checked-out branch
+# to, and the secrets sets that scan what it would send.
+[push.remote]
+type = "string"
+default = "origin"
+doc = "The git remote moxi loadout push sends the loadout folder's branch to."
+read = "use"
+needs = "repo"
+label = "Push to remote"
+line = "The git remote moxi loadout push sends the loadout folder's branch to."
+
+[push.sets]
+type = "list"
+items = "str"
+default = ["credentials", "private-names"]
+doc = "The secrets sets that scan what moxi loadout push would send; a hit refuses the push."
+read = "use"
+needs = "secrets"
+label = "Sets the push scans with"
+line = "secrets' sets that scan every commit moxi loadout push would send. A hit refuses it."
+hurts = { when = "remove", says = "stops scanning the push with this set", confirm = "From the next moxi loadout push, text this set finds can reach the remote without a refusal." }

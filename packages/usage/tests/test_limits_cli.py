@@ -6,6 +6,8 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from moxi import times
+from moxi_dev.testing import time_settings
 
 from moxi_usage import cli, limits, readings
 from moxi_usage.readings import Reading
@@ -63,6 +65,20 @@ def test_limits_prints_a_line_per_harness_with_the_oldest_age(capsys):
                                "to ask, or it did not answer in time"
 
 
+def test_a_window_no_longer_reported_does_not_age_the_line(capsys):
+    time_settings("Asia/Kolkata", "12-hour")
+    now = time.time()
+    put(Reading("codex", "codex", 300, "primary", 4.0, now - 6 * HOUR,
+                now - 13 * HOUR, "app-server", None),
+        Reading("codex", "codex", 10080, "primary", 9.0, now + 50 * HOUR,
+                now - MIN, "rollout", "t1"))
+    assert cli.main(["limits", "--harness", "codex", "--no-pull"]) == 0
+    line = capsys.readouterr().out.splitlines()[0]
+    assert f"5h not reported since {times.near(now - 13 * HOUR, now=now)}" in line
+    assert "7d 9% used" in line
+    assert "   as of 1m0" in line
+
+
 def test_no_pull_and_one_harness(capsys, turns):
     fill()
     assert cli.main(["limits", "--harness", "codex", "--no-pull"]) == 0
@@ -84,7 +100,8 @@ def test_limits_json_is_one_object(capsys):
     data = json.loads(capsys.readouterr().out)
     assert [(r["harness"], r["label"], r["state"]) for r in data["rows"]] == [
         ("claude", "5h", "fresh"), ("claude", "7d", "fresh"),
-        ("codex", "5h", "fresh"), ("codex", "7d", "reset")]
+        ("codex", "5h", "fresh"), ("codex", "7d", "reset"),
+        ("grok", "7d", "unavailable")]
     assert data["rows"][2]["fit"] == 3 and data["rows"][2]["full_at"] is not None
     assert data["pull"] is None
 

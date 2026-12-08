@@ -7,6 +7,7 @@ The module's name is `release.MODULE`; the harness and the owner are the core's
 from __future__ import annotations
 
 import ast
+import re
 import tomllib
 from pathlib import Path
 
@@ -123,15 +124,26 @@ def test_the_public_identity_is_one_everywhere():
 
 # ------------------------------------------------------------------ the package
 
+def _name_and_ceiling(requirement: str) -> str:
+    """`moxi>=0.1.13,<0.2` as `moxi<0.2`. A release raises a member's floor on another
+    member, so a test pins the name and the ceiling, and only that a floor is there."""
+    found = re.fullmatch(r"([a-z-]+)>=[0-9.]+,(<[0-9.]+)", requirement)
+    assert found, f"{requirement!r} is not <name>>=<floor>,<ceiling>"
+    return found[1] + found[2]
+
+
 def test_the_package_requires_the_core_and_turns_and_codex_is_an_extra():
     """turns is required: it is the one way into a harness session. The MCP SDK is too:
     comms' tools are how a session's model sends, served on uvicorn."""
     project = PYPROJECT["project"]
-    assert project["dependencies"] == ["moxi>=0.1.11,<0.2", "moxi-turns>=0.2.5,<0.3",
-                                       "keyring>=25", "psutil>=5.9", "mcp>=2.3,<3",
-                                       "uvicorn>=0.54,<1"]
+    assert [_name_and_ceiling(d) if d.startswith("moxi") else d
+            for d in project["dependencies"]] == ["moxi<0.2", "moxi-turns<0.3",
+                                                  "keyring>=25", "psutil>=5.9",
+                                                  "mcp>=2.3,<3", "uvicorn>=0.54,<1"]
     assert [d.split(">")[0] for d in project["optional-dependencies"]["codex"]] == \
         ["moxi-turns[codex]"]
+    assert [_name_and_ceiling(d) for d in project["optional-dependencies"]["launcher"]] == \
+        ["moxi-launcher<0.2"]
     dev = PYPROJECT["dependency-groups"]["dev"]
     assert "pytest" in dev and any(d.startswith("websockets") for d in dev)
     assert "sources" not in PYPROJECT.get("tool", {}).get("uv", {}), \
@@ -152,6 +164,27 @@ def test_comms_registers_its_listener_with_turns():
     assert group == {"comms": "moxi_comms.listeners"}
 
 
+def test_comms_registers_its_report_route_as_session():
+    """turns picks the report route named `session`; comms' entry there is its route
+    object, which has the two calls turns makes."""
+    import inspect
+
+    from moxi import modules
+
+    from moxi_comms import grants
+
+    group = PYPROJECT["project"]["entry-points"]["moxi.turns.report_routes"]
+    assert group == {"session": "moxi_comms.grants:ROUTE"}
+    chosen = [ep for ep in modules.extensions("moxi.turns.report_routes")
+              if ep.name == "session"]
+    assert len(chosen) == 1
+    route = chosen[0].load()
+    assert route is grants.ROUTE
+    assert list(inspect.signature(route.claim).parameters) == ["grant"]
+    assert list(inspect.signature(route.deliver).parameters) == [
+        "claim", "invocation", "text"]
+
+
 def test_the_config_schema_ships_in_the_package():
     assert PYPROJECT["tool"]["hatch"]["build"]["targets"]["wheel"]["packages"] == \
         ["src/moxi_comms"]
@@ -164,17 +197,32 @@ def test_the_announcement_offers_codex_and_gates_its_script():
     assert module.SETTINGS == "settings.toml"
     assert set(module.OPTIONAL) == set(PYPROJECT["project"]["optional-dependencies"])
     assert module.GATED == {"moxi-comms-codex": "codex"}
-    assert module.API == "moxi_comms.api" and module.INTERFACES == frozenset({2, 3})
+    assert module.API == "moxi_comms.api" and module.INTERFACES == frozenset({2, 3, 4, 5, 6})
+    assert module.RESERVED_NAMES == ["comms-notices"]
+
+
+def test_the_launcher_extra_describes_both_interfaces_once():
+    tree = ast.parse((SOURCE / "module.py").read_text())
+    optional = next(node.value for node in tree.body
+                    if isinstance(node, ast.Assign)
+                    and any(isinstance(target, ast.Name) and target.id == "OPTIONAL"
+                            for target in node.targets))
+    launcher_keys = [key for key in optional.keys
+                     if isinstance(key, ast.Constant) and key.value == "launcher"]
+    assert len(launcher_keys) == 1
+    description = module.OPTIONAL["launcher"]
+    assert "interface 4" in description and "Headless turn outcomes" in description
+    assert "interface 2" in description and "grant" in description
 
 
 def test_internal_env_is_the_wrapper_wiring_the_secrets_step_and_the_test_seam():
     """Every other variable comms reads is a config key's `env` or a root locator."""
     assert set(module.INTERNAL_ENV) == {
-        "MOXI_COMMS_NAME", "MOXI_COMMS_SCOPE", "MOXI_COMMS_GLOBAL",
+        "MOXI_COMMS_COMMAND", "MOXI_COMMS_NAME", "MOXI_COMMS_SCOPE", "MOXI_COMMS_GLOBAL",
         "MOXI_COMMS_DIRECTORS", "MOXI_COMMS_POLICY_DIRECTORS", "MOXI_COMMS_SOCKET", "MOXI_COMMS_CLAIM_SOCKET",
         "MOXI_COMMS_PROJECT", "MOXI_COMMS_OPERATOR", "MOXI_COMMS_SECRET_",
         "MOXI_COMMS_MOCK_BACKEND", "MOXI_COMMS_MCP_TOKEN", "MOXI_COMMS_MCP_URL",
-        "MOXI_COMMS_SHELL_REACH",
+        "MOXI_COMMS_PATH_CLASS", "MOXI_COMMS_SHELL_REACH",
     }
     assert all(why.strip() for why in module.INTERNAL_ENV.values())
 

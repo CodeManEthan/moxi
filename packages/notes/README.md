@@ -20,6 +20,9 @@ folder into git, and keeps secrets out of what it commits.
    or committed redacted, as you choose at install. A push that would carry one is refused.
 5. **It checks the notes' frontmatter** against document types you declare, without
    writing anything, and can add the keys it can infer when you ask it to.
+6. **It exports one project's notes** to a private repo of that project's own, judged
+   again for secrets, so a cloud session for the project can clone its notes and no
+   one else's (see "Exports").
 
 ```sh
 moxi install notes
@@ -34,13 +37,16 @@ moxi doctor notes
 |---|---|
 | `moxi notes dir [PATH] [--json]` | print the notes directory for PATH (default: here); when it has none, say why and exit 1 |
 | `moxi notes handoffs dir [PATH]` | print that notes directory's `handoffs/` folder |
-| `moxi notes snapshot` | run one snapshot pass now and print repo's line |
+| `moxi notes handoffs migrate --identifier IDENTIFIER PATH... [--apply]` | preview or apply non-destructive copies of checked legacy chat handoffs under one identifier; use `--all` instead of paths for every checked legacy file |
+| `moxi notes snapshot` | run one snapshot pass now and print repo's line; after a commit, also export each row the commit touched and print their lines |
 | `moxi notes scan [--json]` | what a snapshot would leave out now, with rules and lines; changes nothing; exit 1 when any file would be left out |
 | `moxi notes inbox list [--json]`, `add SLUG`, `rename SLUG NEW` | inbox one-offs: folders of notes for work with no project |
 | `moxi notes setup` | ask setup's questions again and write what they change |
 | `moxi notes validate [--json] [--unfiled] [--limit N]` | check every note's frontmatter against the types file; writes nothing; exit 1 only when the types file can't be used or the root is not a folder |
 | `moxi notes backfill [--apply] [--json] [--limit N]` | the required keys each filed note lacks and that can be inferred; a dry run unless `--apply` |
 | `moxi notes home-paths [--apply] [--json] [--limit N]` | write each path under your home folder as `~` and each session path as its session id; a dry run unless `--apply` |
+| `moxi notes export [NAME ...] [--all] [--no-push] [--json]` | export each named row, every row with `--all`, or with neither the row whose folder is this folder's notes directory; exit 0 when each exported or was clean, 3 when one was refused, 1 when one failed |
+| `moxi notes export list [--json]` | every export row: name, folder, clone, remote, last export, listed, the code repo it serves, and a row's problem |
 
 `MOXI_NOTES_DIR`, set by the launcher for one launch, overrides the computed folder for
 that session and for `moxi notes` run in it. Exit codes: 0 done, 1 an error, no notes
@@ -161,6 +167,9 @@ effect at the next pass; `moxi repo commit` runs it as last saved.
   sessions, through systemd, launchd or the Task Scheduler.
 - A pass never pulls. A push the remote rejects (another machine pushed first) stays a
   push record in `moxi doctor repo` until you pull.
+- After a pass that committed, the same process exports each row whose export the
+  commit touched, one after another (`export.after_snapshot`, on by default; see
+  "Exports"). An export never changes the snapshot's result.
 
 Repo's doctor rows report the last snapshot against its interval, commits not pushed and
 paths left out for over an hour.
@@ -177,7 +186,8 @@ have judged, each read where secrets accepts it:
 - `.secrets-allow` at the top of the notes folder: credentials lines only, and it may be
   committed;
 - `secrets-allow-private` in the notes repo's common git dir, where git never tracks it:
-  lines of any set, `@author` lines and `text:` matches for private names.
+  lines of any set, `@author`, `@message` and `@path` lines and `text:` matches for
+  private names.
 
 A `.secrets-allow-private` at the top of the folder is never read (and a snapshot would
 commit it); the doctor warns about one.
@@ -213,6 +223,19 @@ refuses it at push. Conclude such a step with `git commit` to have it judged the
 
 The push gate is the backstop: it judges every commit the remote lacks, each new file and
 each author and committer line, and refuses the push on any hit not kept by an allowlist.
+It also judges each pushed commit's message and the name of each file a commit adds, for
+credentials only: a private name there is not judged, since notes is your private repo.
+Neither text prints. A hit reads `message line <n> of <commit>` or `path <n> of <commit>`,
+the file's place among that commit's new files, and a file whose name holds a credential
+is named that way in its own lines too. An allowance for one takes the path `@message` or
+`@path` in either allowlist, matched by `sha256:` or `*` as for a file. A snapshot never
+judges a file's name, so a credential in one is caught here, and the commit that added it
+has to be rewritten before the push goes.
+It reads what a push carries through repo's shared reader (`moxi_repo.api.read_added`)
+and judges the objects git sends:
+a replacement ref (`git replace`) never stands in for a commit or a blob, and an author
+or committer is judged as `git log` prints it, with no signature check in it when
+`log.showSignature` is on.
 
 ### Redaction, and what it costs you
 
@@ -370,6 +393,184 @@ Its switch is `guard.home_paths`, off until setup asks; naming `notes.home-paths
 turns' `guards.run` runs it too. **While it is off, nothing warns when a note that spells
 your home folder or your login is written.**
 
+## Exports
+
+An export copies one project's notes folder into a private repo of its own, so a cloud
+session for that project can clone that project's notes and nothing else. Each export is
+a row of notes' `exports` table, set whole with `moxi config set`:
+
+```sh
+git clone <your new private repo> ~/exports/api-notes
+moxi config set notes exports.api '{ folder = "work/api", clone = "~/exports/api-notes" }'
+moxi notes export api
+```
+
+| row key | default | what |
+|---|---|---|
+| `folder` | `""` | the notes folder, relative to the notes root; empty means the notes folder of the project whose projects key is the row's name, read at each export |
+| `clone` | required | a git clone of the export's private repo; notes writes its whole work tree |
+| `url` | `""` | for an export on your own git server, the HTTPS URL a session clones it from; empty means the clone's `origin` when that is HTTPS; unused for GitHub |
+| `include_binaries` | `export.include_binaries` | take binary files too |
+| `exclude` | `[]` | globs under the folder to leave out, such as `designs/*/versions/**`: `**` is any run of folders, `*` and `?` stay within one name |
+| `listed` | `true` | whether the row is in the catalogue every export carries |
+
+A row is refused when its name is not a lowercase key (`[a-z0-9][a-z0-9_-]*`) or is
+`list`, `land` or `waiting`; when its folder is empty and no projects key has its name; when the
+folder is outside the notes root, or is or holds the notes root, the base (the root joined
+with `prefix`), topics or the inbox, each of which holds many projects' notes; when the
+clone is inside the notes root, is another row's clone, or is not a git work tree's top;
+or when `url` is set and is not an `https://` URL. The folder is checked again at each
+export, since a projects row's notes folder can change. The repo's name is never a
+setting: notes reads it from the clone's `origin` each time.
+
+### What an export holds
+
+- **The folder as last committed.** An export reads the notes repo's `HEAD`, not the
+  files on disk, so what it takes already passed a snapshot's judging. An edit made since
+  the last snapshot is not in it yet. A folder outside the notes repo, or a notes root
+  that is no git repo, has no snapshots, and its export is refused.
+- **Less other projects' notes.** Every folder inside the exported one that is another
+  project's notes folder (one projects names, or a topic's) or another row's folder is
+  left out, even while that row has a problem. When projects is installed but can't be
+  loaded or read, the export is refused rather than run without its folders. Without
+  projects, notes can't tell a nested project's folder from a
+  subfolder: give that project its own row, which takes it out of its parent's export.
+- **Less what is left out, each with a line.** A file a glob in `exclude` names
+  (`notes/excluded`), a symbolic link (`notes/symlink`, since it can name a file outside
+  the folder), a submodule (`notes/submodule`), a file over `max_mib` (`notes/too-large`),
+  a binary file unless the row takes them (`notes/binary`), a name this system can't hold
+  (`notes/unwritable-name`: one Windows refuses, or one that differs from another only by
+  case where the file system ignores case), and a file with a secret in it (its rule).
+- **Binary files are left out by default.** A file with a NUL in its first 8,000 bytes is
+  binary. `export.include_binaries` takes them for every row that doesn't say;
+  `include_binaries` in a row decides for that row.
+
+Every file is judged with notes' own judge, the `credentials` and `private-names` sets, at
+the path it has in the notes repo and against the notes repo's two allowlists, so an
+allowance you made there applies to the export too. A file with a finding is left out
+and its path and rule printed, never its text. A file edited by hand in the clone is
+judged before it is pushed, and a file put in the clone outside `notes/` is never pushed
+(`notes/not-exported`).
+
+### The judge's cache
+
+To stay fast, notes keeps per row, in its state folder on this machine, each notes-repo
+path and blob id it judged clean together, and a fingerprint of everything the judge
+reads: notes' and secrets' versions, a digest of your private-names list (never the list
+itself), `max_mib`, and a digest of each allowlist file. A file is judged again when its
+path or content changes. Every file is judged again when the fingerprint changes, or when
+one of its inputs can't be read. The cache also keeps the blob ids it found binary, with
+no path and no text, so a pass with binaries off doesn't read every binary file again.
+Nothing in it holds a note's text.
+
+### The export repo
+
+```text
+moxi-notes-export.json     the marker
+notes/<path>               each exported file, at its path inside the folder
+```
+
+The marker is part of notes' interface 2 and other tools read it, so its shape stays
+stable; a change to it raises `format`:
+
+```text
+{"format": 1, "name": str, "made": str, "source": str,
+ "files": int, "left_out": int, "include_binaries": bool,
+ "catalogue": [{"name": str, "repo": str | null, "url": str | null,
+                "project": str | null, "made": str | null}]}
+```
+
+`made` is the UTC time of the export that wrote it and `source` the notes commit it read.
+`left_out` counts the files left out; their paths and rules are printed on your machine
+and never pushed. The folder's path is not in it, since a path often names a client or a
+person. The marker is written again only when the files, the counts or the catalogue
+changed, so an export with nothing new commits nothing.
+
+`catalogue` lists every row whose `listed` is true: its name; `repo`, its GitHub
+`owner/name`, or null; `url`, the HTTPS URL a session clones it from when it is on your
+own server, credentials taken out, or null; `project`, the GitHub `owner/name` of the code
+repo it serves, or null; and when it last pushed, or null. Every session that gets any
+export can read these for every listed row, never their notes. Set `listed = false` to
+keep a row's name and repo out of every session not given it. Each catalogue value is
+judged as the notes are, at the marker's path: a row with a finding is left out of the
+catalogue and the line names the row and the field, and a finding in the marker's own
+`name` refuses the export. A row with a problem is not listed.
+
+notes records `project` only for the row that is a checkout's own export: the row whose
+name is a projects key and whose folder is that project's notes folder, or the row a
+cloud start finds for its checkout. `moxi notes export list` shows it.
+
+### What the clone is
+
+A plain git clone of a private repo you make, outside the notes root; an empty repo is
+fine. notes owns its whole work tree: each export writes `notes/` and the marker and
+removes everything else but `.git`. The clone must be on its remote's default branch, the
+branch a fresh clone gets, so a branch a session pushed is never written over. A clone of
+an empty repo knows no default branch, so it may be on any branch while that is `origin`'s
+only one. Each export commits
+through repo's committer with the spec `notes/export.<name>`, signed as the snapshot
+author, and pushes to `origin` (`--no-push` commits only). repo's doctor records cover a
+failed commit or push. Don't commit in the clone yourself.
+
+notes registers no gates on the export repo. The gates read the private allowlist from
+the repo they run in, and the export repo has none, so a gate there would refuse every
+file you allowed in the notes repo. The export's own judge reads the notes repo's
+allowlists instead.
+
+### On your own git server
+
+An export can live on any host the clone's `origin` reaches. A cloud session gets a
+GitHub export as an attached repo. One on your own server it clones over HTTPS from the
+catalogue's `url`: the row's `url`, or the clone's `origin` when that is HTTPS, with any
+credentials taken out. The session can then read and write every repo its environment's
+token for that host can, so give each environment a token that reads and writes only the
+exports its sessions should get, such as a per-repo deploy token with write access where
+your server offers one. A token with wider reach gives every session of that environment
+write access to all of it.
+
+### What stays in an export's history
+
+A session that has an export can read its whole history, so whatever an export ever
+pushed stays readable until you replace the repo. notes never rewrites that history. An
+export that takes out a file the export already held, for any reason but its deletion in
+the notes folder (a new secret found, the folder narrowed, a nested row or project added,
+`exclude` grown, binaries turned off, a file now over `max_mib`), prints
+`history: <n> files taken out now stay in <repo>'s history`, and `moxi doctor notes`
+warns on the row until its clone's `origin` is another repo. A file whose content the
+export still carries at another path, as a narrowed folder moves its notes up, isn't
+counted.
+
+To clear it: make a new empty private repo, clone it, point the row's `clone` at the new
+clone, export, then delete the old repo. A file deleted in the notes folder stays in the
+history too, and the same steps clear it. A session started before the swap keeps what it
+cloned.
+
+### Running exports
+
+`moxi notes export` prints one line per row, `exported <name>: <files> files, <n> left
+out, pushed` (or `clean`, or `committed, not pushed`), or `export <name>: refused:
+<reason>` or `failed: <reason>` on stderr, then, indented, a line per file left out with
+its rule and the `history:` line when it applies. `--json` prints one array, an object
+per row with `name`, `state`, `repo`, `url`, `files`, `left_out` (each a `path` and a
+`rule`), `history`, `commit` and `line`. Two exports of one row never run at once: the
+second fails with `another export of <name> is running`.
+
+With `export.after_snapshot` on, a snapshot pass that committed exports each row whose
+export the commit touched: a path under the row's folder and under no other row's folder
+inside it. The timer and `moxi notes snapshot` print each export's lines after the
+snapshot's; an ended session's pass prints nothing. An export after a snapshot that ends
+refused or failed before repo's committer ran leaves the doctor record `export.<name>`,
+which the row's next export that ends exported or clean clears. Off, exports are made
+only by `moxi notes export` and by a cloud start. A commit made another way (`moxi repo
+commit`, or git by hand) exports nothing until a snapshot or an export runs.
+
+The first export of a large folder judges every file and can take minutes. Run it by hand
+before you rely on a cloud start: a start's export judges at most `export.inline_files`
+files and otherwise gives the session the export as last pushed.
+
+Other modules reach the exports through notes' interface 2 (`exports()`, `export_for()`,
+`export()`, `catalogue()`, `MARKER`, `FORMAT`; see `moxi_notes.api`).
+
 ## Doctor
 
 `moxi doctor notes` shows these rows:
@@ -382,6 +583,7 @@ your home folder or your login is written.**
 | `filter` | under redact: the driver, its attribute and its interpreter in place, not required | `fail` when one is missing under redact; `warn` for `required = true`, a driver written for another interpreter, or leftovers under leave-out |
 | `allowlist` | both files read, each where secrets accepts it | `fail` on a line that can't be read, or a git dir with no private allowlist; `warn` for a `.secrets-allow-private` at the root |
 | `topics` | with projects: every topic's folder exists and holds no `.git` | `warn` for a missing folder or a `.git` in one; `off` without projects |
+| `exports` | every export row keeps its rules and its clone is on `origin`'s default branch | `fail` naming each row with a problem; `warn` while a row's remote holds files an export took out (see "What stays in an export's history"); `off` with no rows |
 
 The fix for each setup row is `moxi notes setup`.
 
@@ -404,18 +606,27 @@ at the next read.
 | `snapshot.author_name` | `moxi notes` | the name on snapshot commits |
 | `snapshot.author_email` | `""` | the email on snapshot commits; empty means one per machine at `moxi.invalid` |
 | `snapshot.timer` | `false` | also snapshot every 15 minutes outside sessions |
+| `handoff.type` | `""` | the `type` in the header of a handoff a Claude app files; empty leaves it out |
 | `guard.home_paths` | `false` | the home-paths guard: tell an agent when a note it writes spells your home folder or login; off, nothing warns |
+| `export.include_binaries` | `false` | whether an export takes binary files when its row doesn't say |
+| `export.after_snapshot` | `true` | after a snapshot pass that committed, export each row whose export the commit touched |
+| `export.inline_files` | `500` | the most files an export inside a cloud start judges; a row with more is given as last pushed |
+
+The export rows are notes' `exports` table, which `moxi config notes` lists too (see
+"Exports").
 
 ## Uninstall
 
 `moxi uninstall notes` removes the clean filter's driver and attribute from the notes repo;
 repo removes the two gates and the saved spec. Your notes folder and its history are never
-touched.
+touched, nor are the export clones and their repos.
 
 ## In the Claude apps
 
-With its `connector` and `secrets` extras, notes serves three read-only tools to the
-Claude apps through the connector, Moxi's public MCP host:
+With its `connector` and `secrets` extras, notes serves the Claude apps through the
+connector, Moxi's public MCP host: three read-only tools, `handoff`, which files
+handoffs of a chat into your notes, and the `last-handoff` section of the connector's
+`startup` tool:
 
 ```sh
 moxi install notes --with connector,secrets
@@ -426,7 +637,10 @@ and python-stdnum, the validators secrets' personal-data set runs with. secrets 
 one of notes' dependencies, so with `connector` alone the tools redact with every chat
 set; the `secrets` extra names the personal-data set and adds nothing more. While secrets
 or one of its chat sets can't run (python-stdnum removed, say), every tool refuses
-`redaction-off` and the `notes redaction` row of `moxi doctor connector` says why.
+`redaction-off` and the `notes redaction` row of `moxi doctor connector` says why. The
+provider needs connector 0.1.2 and provider interface 5, whose file kit holds the path
+rules, the safe read and the search, which the `connector` extra brings. An older
+connector cannot load notes' connector tools or keyed section.
 
 The tools read only your notes root, the `root` setting, read at each call. Every path
 they take or give is relative to it.
@@ -447,7 +661,8 @@ shown.
 
 **`search_notes`** finds notes by words in their path or text. Inputs: `words` (one to
 eight words of letters or digits, every one of which must match a whole word, case
-ignored) and `limit` (1 to 20, default 10). The walk opens text files of at most 1 MiB,
+ignored and the accents of Latin letters folded as memory's index folds them, so `cafe`
+finds `café`; no other form of a word is found) and `limit` (1 to 20, default 10). The walk opens text files of at most 1 MiB,
 never follows a link, never enters a dot folder, `node_modules` or `__pycache__`, and
 stops 6 seconds after the call began. Notes whose path holds a word come first, then the
 newest. Each candidate is then read again, put through the chat redaction, and kept only
@@ -480,6 +695,123 @@ is refused `too-large`.
 `list_notes` never offers an entry `read_note` would refuse for its name or kind; those
 are counted in `hidden`. No refusal text names the path it refuses.
 
+**`handoff`** files a handoff of the chat as one note when you ask for one, and only it
+writes. A handoff is cumulative: it restates everything decided, done and still open in
+the conversation so far, and the follow-ups, so the newest one alone is complete. Its
+description tells the app to call it only when you ask, and never on its own; nothing
+notes or the connector puts before a chat tells it to call `handoff` unasked. Its hints
+say it isn't read-only, so a Claude app asks before each call unless you set `handoff` to
+always allow; the prompt confirms that you asked. If you want handoffs filed without
+asking each time, write that into the Claude app's own instructions in your own words;
+Moxi ships no wording for it, and the tool can't tell such a call from one you asked for
+aloud. An instruction to file after every reply in a fast chat can pass the identifier's
+hourly cap below, and then calls under that identifier are refused until the hour's
+oldest filing ages out. Inputs:
+
+- `identifier` (required): the same validated Moxi identifier the chat passes to
+  `startup`;
+- `request` (optional, up to 300 characters): your own words asking for it, or their
+  first 300 characters; empty when the app has none to give;
+- `title` (required, up to 120): what the conversation is about;
+- `decided`, `done` and `open`: lists of up to 30 items of up to 300 characters each;
+- `follow_ups`: up to 30 of `what` (up to 300) and `who` (up to 64, optional);
+- `projects`: up to 5 project keys, kept as given;
+- `notes` (up to 1,000): anything else.
+
+At least one of the four lists must hold an item, and the whole input is at most 12,000
+characters, so it stays a summary, not a transcript; as a conversation grows, the app
+merges older items. Every string goes through the chat redaction before anything is
+written, and each field but `notes` is made one line first. With projects installed, a
+key projects doesn't know is named in one line of the note; without projects, no key is
+checked.
+
+The note lands under **`chat-handoffs/by-identifier/id-<identifier>/`** in your base
+folder (the root, plus `prefix` when set), named
+`<YYYY-MM-DD>-<HHMM>Z-<slug>.md` for the time the call began, in UTC, and a slug of the
+title; a name already taken gets `-2`, `-3` and on, and no file is ever overwritten. Every
+handoff's path, relative to the root, is at most 180 characters and one the redaction
+leaves as it is, so a chat's start can show it whole: the slug is cut to fit, or left out
+(`<YYYY-MM-DD>-<HHMM>Z.md`). A `prefix` that, together with the identifier directory and
+the shortest file name, leaves no room inside that bound refuses the call `long-path`;
+longer identifiers leave less room for the prefix. A prefix whose path redaction changes
+also refuses. Set a shorter, plain prefix. Its header holds the usual keys (`description`
+is the title, `tags` is
+`[handoff]`, `project` the first key), then `projects`, `identifier`, `filed_at`, `filed_by` (the
+sign-in's label), `request` when given, and `digest`, a hash of the body;
+its body holds the title, then the lists under `Decided`, `Done`, `Open`, `Follow-ups`
+and `Notes`, an empty one left out. The digest covers the body only, the conversation's
+state, and nothing of when the handoff was filed or how it was asked for. The resolver
+reserves `chat-handoffs` as it does `topics` and `inbox`: no session's computed notes
+folder lands there.
+
+The header's `type` comes from the setting `handoff.type`, empty by default, since the
+types are your own vocabulary. While it is empty the header has no `type`. Set it to a
+type of your types file whose homes cover the chat-handoffs folder, and `moxi notes
+validate` checks handoffs as that type; it still reports `projects`, `identifier`, `filed_at`,
+`filed_by`, `request` and `digest` as unknown keys, which a types file can't declare.
+
+A call whose state (its digest) is the same as that identifier's newest handoff filed in
+the last hour answers that note's path with `already_filed` and writes nothing, whatever its
+`request`, so a retried call files once and a second ask with nothing new adds no file. A
+conversation that comes back to an earlier state files a new handoff, so the newest is
+always the latest state.
+
+**One cap per identifier, a backstop.** When the selected identifier's folder already
+holds 90 handoffs filed in the last hour, whatever their title, a call is refused
+`too-many`, and the refusal says
+when the next can be filed. Nothing a call says of itself (its title or request) changes
+the cap, since any chat can say anything; a call answered `already_filed` or refused isn't
+counted. You ask for a handoff with a message of your own, so asked use, even across
+several chats at once, stays far under it; it holds a chat that calls `handoff` in a
+loop. Such a loop can fill it, and then every call under that identifier, your asks
+included, is refused while it keeps calling and for up to an hour after; the call log lists each
+handoff, and nothing filed is lost, since the next handoff restates everything.
+
+The note is put in place only before 15 seconds from the call's start; past that nothing
+is written and the call refuses `too-late`. A `timeout` from the limit below means it most
+likely wasn't filed, and calling again files it once. The answer gives the note's `path`,
+which `read_note` takes, the `counts` of each list, `redactions` and `already_filed`.
+
+**The keyed `last-handoff` section.** Each `startup` call shows only the newest checked
+handoff from the last 7 days under exactly the identifier the chat passed:
+
+```text
+Filed Nov 25, 21:40 UTC: Startup design. Also 3 more open and 2 more follow-ups.
+read_note path: home/chat-handoffs/by-identifier/id-example/2026-11-25-2140Z-startup-design.md.
+Open: who checks the cap
+Open: the voice timing
+Follow-up: tell the lead (user)
+Follow-up: rerun the check
+```
+
+The first line gives when it was filed, to the minute in UTC, and the title, cut to 120
+characters, with a count of the items not shown; the second gives the `read_note` path;
+then up to four open items and follow-ups appear, each cut at 200 characters. A file
+counts only when it is directly inside the selected identifier's folder and its
+`identifier`, `filed_at` and body digest check out. A hand-edited or misplaced file is
+skipped. The section opens at most 20 candidates, newest first.
+
+There is no fallback to another identifier, project, agent, seat handoff, the globally
+newest chat handoff, or a legacy flat file. With no exact match, startup says no handoff
+exists for that identifier and to start fresh. `read_note` reads a matching handoff
+whole; startup itself files nothing.
+
+Flat files directly under `chat-handoffs/` are legacy. They remain readable and are
+never deleted or selected by startup. Preview an explicit assignment with
+`moxi notes handoffs migrate --identifier IDENTIFIER PATH...` or `--all`; add `--apply`
+to copy checked files into the keyed folder with the identifier in the header. Existing
+destinations are left alone, matching copies make retries idempotent, and the source
+files remain in place.
+
+**Chat handoffs and seat handoffs.** notes keeps two kinds of handoff, the same thing for
+two kinds of session: what one session leaves for the next. A seat handoff is written by
+an agent session for the next session of its seat, in the `handoffs/` folder of that
+session's notes directory (`moxi notes handoffs dir`), and the launcher points the next
+session at it. A chat handoff is filed by an assistant-app chat through the connector's
+`handoff` tool under `chat-handoffs/by-identifier/id-<identifier>/` at your base folder,
+since a chat spans projects, and startup returns it only to the same identifier. Neither
+reads the other's folder, and `chat-handoffs` is never a session's notes directory.
+
 **Redaction.** Every text an answer holds goes through secrets' `chat_redact`, which
 redacts with its chat sets (`credentials`, `broad` and `personal-data`) in strict mode,
 before any cut. Paths aren't redacted, since a path the redaction would change is never
@@ -490,7 +822,9 @@ to 5 seconds and then refuses `busy`, and a call still running at 20 seconds ref
 `timeout`. Refusals: `no-root` (the root is missing or isn't a folder), `bad-path`,
 `blocked`, `outside-root`, `not-found`, `not-a-file`, `not-a-folder`, `not-text`,
 `too-large`, `changed`, `past-end` (a `from_line` past the last line), `bad-words`,
-`unscanned`, `redaction-off`, `busy` and `timeout`.
+`unscanned`, `redaction-off`, `busy` and `timeout`; and for `handoff`, `bad-input` (the
+text names the field and its bound), `empty`, `too-many`, `long-path`, `too-late` and
+`write-failed`. A `handoff` refusal writes nothing.
 
 **Status.** `moxi connector status` and `moxi doctor connector` show a `notes root` row
 (the root, or why it can't be read) and a `notes redaction` row (whether the chat sets
@@ -500,9 +834,10 @@ back unscanned).
 **The call log** records `entries` and `hidden` for `list_notes`; `note` (the path
 relative to the root), `from_line`, `lines` and `redactions` for `read_note`; and
 `words` (how many), `hits`, `files_read`, `confirmed`, `unscanned` and `cut` for
-`search_notes`; each with `refusal`. `note` is the one field that names what was read, so
-you can see afterwards which notes a chat opened. It never holds the words searched for
-or text read.
+`search_notes`; `note`, `items`, `redactions` and `already_filed` for `handoff`; each
+with `refusal`. `note` is the one field that names what was read or filed, so you can see
+afterwards which notes a chat opened or wrote. It never holds the words searched for or text
+read or filed.
 
 What a chat that reads these tools can do with what it read, and what redaction doesn't
 catch, is in the connector's
@@ -514,7 +849,8 @@ Read it before you turn the tools on.
 Linux, Python 3.12 or later, git 2.39 or later, and [uv](https://docs.astral.sh/uv/).
 Each snapshot is one short background process at most once a minute, plus at most one
 sleeping process per notes root waiting to commit an ended session's last edits, and,
-while the remote fails, one sleeping push retry per recent commit.
+while the remote fails, one sleeping push retry per recent commit. A snapshot that
+commits in an exported folder runs that export in the same process.
 
 ```sh
 uv tool install moxi

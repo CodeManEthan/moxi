@@ -16,17 +16,27 @@ Rule: loadout always plans the whole manifest; what it applies may be less.
   `off`, and a placement of it loadout still holds (the module's uninstall failed to
   remove it) is removed.
 
-Sources: an item's own `source` key wins; else `<folder>/skills/<n>/` or
-`<folder>/agents/<n>.md`; else, in a project section, the project's own copy in Claude's
-project folder for the kind (held: placed from where it is, and nothing is placed onto it).
-A copy loadout placed there itself (under a copy form) is not the project's own. An item
-found both in the folder and held is a clash, not an order. A missing or symlinked
-source, a frontmatter `name` that differs, or a clash is `bad-source`.
+Sources: an item's own `source` key wins; else `<folder>/skills/<n>/`, or
+`<folder>/agents/<n>.md` or `<folder>/agents/<n>.toml`; else, in a project section, the
+project's own copy in Claude's project folder for the kind, or for an agent its own
+`<n>.toml` in Codex's project folder (held: placed from where it is, and nothing is
+placed onto it). A copy loadout placed there itself (under a copy form) is not the
+project's own. An item found both in the folder and held, or an agent found in both
+forms (in the folder, or the project's own), is a clash, not an order. A missing or
+symlinked source, a frontmatter (or `.toml`) `name` that differs, or a clash is
+`bad-source`.
 
 Targets: user scope takes the harness row's folder for the kind; project scope takes
-`<root>/<project_folders[harness][kind]>/<name>`. An agent file goes to Claude as it is and
-to Codex and OpenCode as a generated file (`moxi_loadout.convert`) under
-`STATE/loadout/generated/<harness>/` (a project's under a folder named for its root).
+`<root>/<project_folders[harness][kind]>/<name>`. A Markdown agent file goes to Claude (and
+to a harness row the core's table adds) as it is and to Codex and OpenCode as a generated
+file (`moxi_loadout.convert`) under `STATE/loadout/generated/<harness>/` (a project's under
+a folder named for its root). A Codex `.toml` agent goes to Codex as it is, and to no
+other harness: for each other one its want reads `off`, saying that harness doesn't read
+a `.toml` agent, so a placement of the item made there before is removed. When the
+manifest gives it extra Codex keys (`[agent.<n>.codex]`), Codex gets a generated copy
+with those keys laid over the file's top-level keys (`convert.codex_overlay`); the
+source is never written. A project's own `.toml` agent is read where it is, so its
+extra keys are not used, and a note says so.
 
 A module skill, `<module>/<skill>` in `[user] skills`, is planned with the rest. When
 nobody has placed it, install places it as the module and takes it over
@@ -35,7 +45,11 @@ nobody has placed it, install places it as the module and takes it over
 States: `ok`, `missing`, `stale`, `modified`, `blocked`, `would-commit`, `bad-source`, `off`.
 A step the placer refused for a path in the way reads `blocked`, one whose path git tracks
 `would-commit`, both by the step's cause, never its reason. A target git would commit
-because nothing ignores it reads `would-commit` too (`moxi_loadout.ignores`).
+because nothing ignores it reads `would-commit` too (`moxi_loadout.ignores`). A placement
+of loadout's edited where it stands (its copy edited, or a file saved over its link) that
+holds what its source holds now, as it does once `copy-back` copied the edit into the
+folder (`moxi_loadout.copyback`), reads `stale`: install moves it aside under
+`displaced/`, as `--replace` would, and places the item again.
 """
 
 from __future__ import annotations
@@ -121,6 +135,10 @@ class Want:
     adoptable: bool = False
     commit: str | None = None   # why git would commit its target, when it would
     ignores: bool = False   # git would commit it, and install covers it with its ignore file
+    #: loadout's placement here was edited where it stands, and holds what the source holds
+    #: (copy-back copied the edit into the source, or both were edited alike): `stale`,
+    #: and install places it again.
+    same_as_source: bool = False
 
     @property
     def scope(self) -> str:
@@ -379,12 +397,15 @@ def _placed_here(dest: Path, mine: set, source: Path, gen: Path) -> bool:
 
 
 def _chain(path) -> list[str]:
-    """The paths a link passes through on its way to a file, `path` itself excluded."""
+    """The paths a link passes through on its way to a file, `path` itself excluded, each
+    spelled as the system spells a path (`moxi.paths.link_target`)."""
+    from moxi.paths import link_target
+
     out, seen = [], set()
     here = os.path.abspath(path)
     while os.path.islink(here) and here not in seen and len(out) < 40:
         seen.add(here)
-        here = os.path.normpath(os.path.join(os.path.dirname(here), os.readlink(here)))
+        here = os.path.normpath(os.path.join(os.path.dirname(here), link_target(here)))
         out.append(here)
     return out
 
@@ -431,8 +452,26 @@ def _want(plan: Plan, machine, section: Section, root, kind, name, harness,
         return _carry(plan, want, "bad-source", str(exc), ERROR,
                       filename=_filename(kind, name, harness), root=root, machine=machine)
     filename = name + (convert.SOURCE_SUFFIX if kind == "agent" else "")
-    if kind == "agent" and harness in convert.SUFFIX:
-        source, filename = _generate(plan, want, section, root, name, source, fields, body)
+    if kind == "agent" and convert.is_toml(source):
+        if harness != convert.TOML_HARNESS:
+            want.state = "off"
+            want.reason = (f"{source.name} is a Codex agent; {harness} doesn't read a "
+                           f"{convert.TOML_SUFFIX} agent")
+            return want
+        filename = name + convert.TOML_SUFFIX
+        extra = plan.manifest.item("agent", name).get(harness)
+        if extra and held:
+            want.notes = (f"{harness} agent {name}: its [agent.{name}.{harness}] keys are "
+                          f"not used; the project's own {source} is read where it is",)
+        elif extra:
+            try:
+                text = convert.codex_overlay(source.read_bytes(), extra)
+            except (OSError, convert.FrontmatterError) as exc:
+                return _carry(plan, want, "bad-source", f"{source} {_why(exc)}", ERROR,
+                              filename=filename, root=root, machine=machine)
+            source = _generated(plan, want, root, name, source, text)
+    elif kind == "agent" and harness in convert.SUFFIX:
+        source, filename = _generate(plan, want, root, name, source, fields, body)
         held = False
     dest = None
     if root is not None:
@@ -492,7 +531,8 @@ class _BadSource(Exception):
 
 
 def _source(plan: Plan, machine, section: Section, root, kind, name):
-    """The item's source, whether it is held, and an agent's frontmatter and body."""
+    """The item's source, whether it is held, and an agent's frontmatter and body (a
+    `.toml` agent's keys, and no body)."""
     filename = name + (convert.SOURCE_SUFFIX if kind == "agent" else "")
     own = plan.manifest.source_of(kind, name)
     held = False
@@ -500,21 +540,26 @@ def _source(plan: Plan, machine, section: Section, root, kind, name):
         source = own
     else:
         mine = plan.loadout_dir / _KIND_DIRS[kind] / filename
-        theirs = None
-        if root is not None:
-            claude = machine.project_dirs.get("claude", {}).get(_KIND_DIRS[kind])
-            if claude is not None:
-                theirs = Path(root) / claude / filename
-        theirs_real = theirs is not None and theirs.exists() and not theirs.is_symlink() \
-            and not _copied_by_loadout(plan, theirs)
-        if os.path.lexists(mine) and theirs_real:
-            raise _BadSource(f"clash: {mine} and the project's own {theirs}")
+        if kind == "agent":
+            forms = [plan.loadout_dir / "agents" / (name + suffix)
+                     for suffix in convert.SOURCE_FORMS]
+            found = [p for p in forms if os.path.lexists(p)]
+            if len(found) > 1:
+                raise _BadSource(f"clash: {found[0]} and {found[1]}")
+            mine = found[0] if found else mine
+        theirs = _theirs(machine, root, kind, name)
+        real = [t for t in theirs
+                if t.exists() and not t.is_symlink() and not _copied_by_loadout(plan, t)]
+        if os.path.lexists(mine) and real:
+            raise _BadSource(f"clash: {mine} and the project's own {real[0]}")
+        if len(real) > 1:
+            raise _BadSource(f"clash: the project's own {real[0]} and {real[1]}")
         if os.path.lexists(mine):
             source = mine
-        elif theirs_real:
-            source, held = theirs, True
+        elif real:
+            source, held = real[0], True
         else:
-            where = f" or at {theirs}" if theirs is not None else ""
+            where = "".join(f" or at {t}" for t in theirs)
             raise _BadSource(f"no source at {mine}{where}")
     if os.path.islink(source):
         raise _BadSource(f"{source} is a symlink")
@@ -522,12 +567,31 @@ def _source(plan: Plan, machine, section: Section, root, kind, name):
         raise _BadSource(f"no source at {source}")
     md = Path(source) / "SKILL.md" if kind == "skill" else Path(source)
     try:
-        fields, body = convert.read(md)
+        if kind == "agent" and convert.is_toml(md):
+            fields, body = convert.read_codex(md), None
+        else:
+            fields, body = convert.read(md)
     except (OSError, convert.FrontmatterError) as exc:
         raise _BadSource(f"{md} {_why(exc)}") from None
     if fields.get("name") != name:
         raise _BadSource(f"{md}: its name {fields.get('name')!r} is not {name!r}")
     return Path(source), held, fields, body
+
+
+def _theirs(machine, root, kind, name) -> list[Path]:
+    """Where a project's own copy of item `name` would be: in Claude's project folder for
+    the kind, and for an agent also its `.toml` form in Codex's. Empty outside a project."""
+    if root is None:
+        return []
+    forms = [("claude", convert.SOURCE_SUFFIX if kind == "agent" else "")]
+    if kind == "agent":
+        forms.append((convert.TOML_HARNESS, convert.TOML_SUFFIX))
+    out = []
+    for harness, suffix in forms:
+        project_dir = machine.project_dirs.get(harness, {}).get(_KIND_DIRS[kind])
+        if project_dir is not None:
+            out.append(Path(root) / project_dir / (name + suffix))
+    return out
 
 
 def _copied_by_loadout(plan: Plan, path: Path) -> bool:
@@ -557,20 +621,29 @@ def _why(exc) -> str:
     return str(exc)
 
 
-def _generate(plan: Plan, want: Want, section: Section, root, name, source, fields, body):
-    """The generated file of agent `name` for `want.harness`, recorded on `want`: its
-    path, bytes and present state. Returns the path and the placed file name."""
+def _generate(plan: Plan, want: Want, root, name, source, fields, body):
+    """The generated file of Markdown agent `name` for `want.harness` (`_generated`).
+    Returns its path and the placed file name."""
+    harness = want.harness
+    extra = plan.manifest.item("agent", name).get(harness)
+    text, lost = convert.CONVERTERS[harness](name, fields, body, extra)
+    path = _generated(plan, want, root, name, source, text)
+    if lost:
+        want.notes = (f"{harness} agent {name}: " + "; ".join(lost),)
+    return path, path.name
+
+
+def _generated(plan: Plan, want: Want, root, name, source, text: str) -> Path:
+    """Agent `name`'s generated file for `want.harness`, holding `text` under a header
+    naming `source`, recorded on `want`: its path, bytes and present state."""
     from moxi_loadout import stores
 
     harness = want.harness
-    suffix = convert.SUFFIX[harness]
     generated_dir = stores.generated_dir() / harness
     if root is not None:
         digest = hashlib.sha256(os.fspath(root).encode("utf-8", "surrogatepass"))
         generated_dir = generated_dir / f"project-{digest.hexdigest()[:16]}"
-    path = generated_dir / (name + suffix)
-    extra = plan.manifest.item("agent", name).get(harness)
-    text, lost = convert.CONVERTERS[harness](name, fields, body, extra)
+    path = generated_dir / (name + convert.SUFFIX[harness])
     data = convert.with_header(os.fspath(source), text)
     try:
         now = path.read_bytes()
@@ -580,9 +653,7 @@ def _generate(plan: Plan, want: Want, section: Section, root, name, source, fiel
         now = b""   # unreadable: not a file loadout can show it wrote
     current = None if now is None else ("same" if now == data else convert.state_of(now))
     want.generated = (path, data, current)
-    if lost:
-        want.notes = (f"{harness} agent {name}: " + "; ".join(lost),)
-    return path, name + suffix
+    return path
 
 
 def _filename(kind: str, name: str, harness: str) -> str:
@@ -640,12 +711,51 @@ def run(plan: Plan, *, git_seconds: float | None = None) -> Plan:
             want.step = step
     plan.removals = [s for s in steps[len(items):] if s.action == "remove"]
     adoptable = _adoptable(plan)
+    states: dict[str, str] | None = None
     for want in plan.wants:
-        if want.step is not None and want.step.action == "refuse" \
-                and want.step.cause == "owner" and str(want.step.target) in adoptable:
+        step = want.step
+        if step is not None and step.action == "refuse" \
+                and step.cause == "owner" and str(step.target) in adoptable:
             want.adoptable = True
+        if step is not None and step.action == "refuse" and step.cause == "occupant" \
+                and want.item is not None and not want.module and want.kind != GLOBAL_KIND:
+            if states is None:
+                states = placed_states()
+            want.same_as_source = edited(str(step.target), step.form, states) \
+                and _holds_source(step.target, want.item.source)
         plan.notes.extend(want.notes)
     return plan
+
+
+def placed_states() -> dict[str, str]:
+    """The core placer's state of each placement of loadout's, by target."""
+    from moxi import place
+
+    return {str(p.path): p.state for p in place.status(OWNER)}
+
+
+def edited(target: str | None, form: str | None, states: dict[str, str]) -> bool:
+    """Whether loadout's placement at `target`, made as `form`, was edited where it
+    stands, as the placer reads it (`modified` in `states`, `placed_states`' answer): its
+    own copy edited, or a file or folder saved over its link. A link or junction standing
+    there points elsewhere and is someone else's, whatever form loadout placed (a link
+    over its copy too)."""
+    from moxi.place import FORMS
+
+    if target is None or form not in FORMS or states.get(target) != "modified":
+        return False
+    return not (os.path.islink(target) or os.path.isjunction(target))
+
+
+def _holds_source(target, source) -> bool:
+    """Whether what stands at `target` holds what `source` holds, by `copyback.same`; a
+    tree that can't be read doesn't."""
+    from moxi_loadout import copyback
+
+    try:
+        return copyback.same(target, source)
+    except OSError:
+        return False
 
 
 def _adoptable(plan: Plan) -> set[str]:
@@ -685,6 +795,9 @@ def state_of(want: Want) -> tuple[str, str, int]:
     if want.generated is not None and want.generated[2] == "modified":
         return ("modified", f"{want.generated[0]} was edited by hand; edit the source, "
                 f"or install --replace {want.kind}:{want.name}@{want.harness}", REFUSED)
+    if want.same_as_source:
+        return ("stale", f"{step.target} was edited, and holds what its source holds; "
+                "install places it again", ERROR)
     pending = want.generated is not None and want.generated[2] != "same"
     if pending and step.action == "refuse" and step.cause == "source":
         return "missing", "", ERROR
@@ -718,7 +831,8 @@ def places(want: Want, *, forced: bool = False) -> bool:
         return True
     if step.action == "keep":
         return step.reason != HELD_IN_PLACE
-    return forced and step.action == "refuse" and step.cause == "occupant"
+    return (forced or want.same_as_source) and step.action == "refuse" \
+        and step.cause == "occupant"
 
 
 def replaceable(want: Want) -> bool:
@@ -788,4 +902,4 @@ def exit_code(codes: Iterable[int]) -> int:
 __all__ = ["OWNER", "STATES", "FINE", "CAUSES", "Resolution", "resolve_key", "Want", "Row", "Plan",
            "Scope", "build", "run", "state_of", "row", "removal_row", "rows", "sourced_rows",
            "exit_code",
-           "places", "replaceable", "target_of"]
+           "places", "replaceable", "target_of", "placed_states", "edited"]

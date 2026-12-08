@@ -1,0 +1,635 @@
+"""`moxi launcher queue add|show|hold|release|remove`: a job's settings checked at add with
+nothing written on a refusal, the id taken from the brief, `--after` bound at add,
+`--again` copying an ended job, and the hand verbs on a job's state."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+from moxi import exit as codes
+
+from moxi_launcher import api, cli, presets, queue, queue_store, rotation, store
+
+PRESETS = """\
+[defaults]
+model = "opus"
+
+[project.codex-queue]
+harness = "codex"
+sandbox = "danger-full-access"
+
+[project.plain]
+harness = "claude"
+
+[rotation.claude]
+harness = "claude"
+
+[rotation.codex]
+harness = "codex"
+"""
+
+
+@pytest.fixture(autouse=True)
+def no_comms(monkeypatch):
+    """comms is not installed unless a test says so."""
+    monkeypatch.setattr(queue, "_comms_installed", lambda comms: False)
+
+
+@pytest.fixture(autouse=True)
+def entries():
+    """The presets hold an entry for each harness the tests name, so a job can run."""
+    write_presets()
+
+
+@pytest.fixture
+def brief(tmp_path):
+    path = tmp_path / "fix-typo.md"
+    path.write_text("Fix the typo on the about page.\n")
+    return path
+
+
+def write_presets(text: str = PRESETS) -> None:
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text)
+
+
+def run(*argv: str) -> int:
+    return cli.main(["queue", *argv])
+
+
+def jobs() -> list[queue_store.Job]:
+    conn = store.connect()
+    try:
+        return queue_store.jobs(conn)
+    finally:
+        conn.close()
+
+
+def added(capsys, *argv: str) -> dict:
+    assert run("add", *argv, "--json") == codes.OK
+    return json.loads(capsys.readouterr().out)["job"]
+
+
+def refused(capsys, *argv: str, code: str, exit_code: int = codes.REFUSED) -> str:
+    before = len(jobs())
+    assert run(*argv) == exit_code
+    err = capsys.readouterr().err
+    assert f"[{code}]" in err
+    assert len(jobs()) == before
+    return err
+
+
+def test_a_job_is_queued_with_its_brief_copied_and_an_id_from_the_brief(
+        brief, tmp_path, capsys):
+    assert run("add", "--brief-file", str(brief), "--cwd", str(tmp_path)) == codes.OK
+    assert capsys.readouterr().out == "queued fix-typo-1 (work build, any harness); " \
+                                      "0 ahead of it\n"
+    brief.write_text("Something else.\n")
+    second = added(capsys, "--brief-file", str(brief), "--harness", "codex")
+    [first, _] = jobs()
+    assert (first.job_id, first.brief, first.state, first.cwd) == (
+        "fix-typo-1", "Fix the typo on the about page.\n", "waiting", str(tmp_path))
+    assert (first.chain, first.harness, first.settings["one_per"]) == (
+        "fix-typo-1", "any", "repo")
+    assert (second["job_id"], second["harness"]) == ("fix-typo-2", "codex")
+
+
+def test_typed_rows_are_checked_by_the_catalog(brief, capsys):
+    job = added(capsys, "--brief-file", str(brief), "--harness", "claude", "--model",
+                "opus", "--effort", "high", "--target", "slot")
+    assert {k: job["settings"][k] for k in ("model", "effort", "target")} == {
+        "model": "opus", "effort": "high", "target": "slot"}
+    refused(capsys, "add", "--brief-file", str(brief), "--model", "opus",
+            code="needs-one-harness", exit_code=codes.USAGE)
+    refused(capsys, "add", "--brief-file", str(brief), "--harness", "codex", "--effort",
+            "high", code="bad-value", exit_code=codes.USAGE)
+    refused(capsys, "add", "--brief-file", str(brief), "--harness", "claude", "--effort",
+            "loud", code="bad-value", exit_code=codes.USAGE)
+    refused(capsys, "add", "--brief-file", str(brief), "--harness", "nope",
+            code="bad-value", exit_code=codes.USAGE)
+
+
+@pytest.mark.parametrize("argv, code, exit_code", [
+    (["--target", "terminal"], "no-terminal", codes.USAGE),
+    (["--harness", "codex", "--run-limit-s", "60"], "not-yet", codes.REFUSED),
+    (["--harness", "claude,codex", "--run-limit-calls", "9"], "not-yet", codes.REFUSED),
+    (["--harness", "claude", "--run-limit-s", "-1"], "bad-value", codes.USAGE),
+    (["--wall-clock-s", "59"], "bad-value", codes.USAGE),
+    (["--wall-clock-s", "86401"], "bad-value", codes.USAGE),
+    (["--cwd", "no-such-folder-here"], "no-cwd", codes.REFUSED),
+    (["--id", "has space"], "bad-value", codes.USAGE),
+    (["--one-per", "machine"], "bad-value", codes.USAGE),
+    (["--harness", "claude", "--preset", "project.missing"], "no-preset", codes.REFUSED),
+    (["--preset", "project.plain"], "needs-one-harness", codes.USAGE),
+    (["--harness", "claude", "--preset", "project.codex-queue"], "preset-harness",
+     codes.REFUSED),
+])
+def test_a_bad_setting_is_refused_with_nothing_written(brief, capsys, argv, code,
+                                                       exit_code):
+    write_presets()
+    refused(capsys, "add", "--brief-file", str(brief), *argv, code=code,
+            exit_code=exit_code)
+
+
+def test_a_missing_or_empty_brief_is_refused(tmp_path, capsys):
+    refused(capsys, "add", code="no-brief", exit_code=codes.USAGE)
+    refused(capsys, "add", "--brief-file", str(tmp_path / "none.md"), code="no-brief")
+    empty = tmp_path / "empty.md"
+    empty.write_text("  \n")
+    refused(capsys, "add", "--brief-file", str(empty), code="no-brief")
+
+
+def test_pre_merge_needs_git_and_is_kept(brief, tmp_path, capsys):
+    refused(capsys, "add", "--brief-file", str(brief), "--cwd", str(tmp_path),
+            "--pre-merge", "topic", code="pre-merge-needs-git")
+    refused(capsys, "add", "--brief-file", str(brief), "--pre-merge=--strategy=ours",
+            code="bad-value", exit_code=codes.USAGE)
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    subprocess.run(["git", "-C", str(repo_dir), "init", "-q"], check=True,
+                   env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t"})
+    job = added(capsys, "--brief-file", str(brief), "--cwd", str(repo_dir),
+                "--pre-merge", "one", "--pre-merge", "two")
+    assert job["settings"]["pre_merge"] == ["one", "two"]
+
+
+def test_pre_merge_with_no_cwd_is_checked_at_the_pick_not_at_add(
+        brief, tmp_path, capsys):
+    outside = tmp_path / "not-git"
+    outside.mkdir()
+    said = queue.add(queue.Asked(brief_file=str(brief), pre_merge=("topic",),
+                                 caller_cwd=str(outside)))
+    assert said.data["job"]["settings"]["pre_merge"] == ["topic"]
+
+
+@pytest.mark.parametrize("job_id", [".", "..", "job.", "CON", "nul", "Aux.txt", "com1",
+                                    "LPT9.log", "COM0"])
+def test_an_id_that_cant_name_a_path_everywhere_is_refused(brief, capsys, job_id):
+    refused(capsys, "add", "--brief-file", str(brief), "--id", job_id, code="bad-value",
+            exit_code=codes.USAGE)
+
+
+def test_a_minted_id_is_safe_as_a_path_name(tmp_path, capsys):
+    names = ("con.md", "nul.x.md", "trail..md")
+    # Windows opens a file named for a device as that device, so no brief file can carry
+    # such a name there; the id is minted from the brief's name alone.
+    held = [name for name in names if sys.platform != "win32"
+            or name.split(".", 1)[0].upper() not in queue.DEVICE_NAMES]
+    for name in held:
+        path = tmp_path / name
+        path.write_text("Do it.\n")
+        job = added(capsys, "--brief-file", str(path))
+        assert not job["job_id"].endswith(".")
+        assert job["job_id"].split(".", 1)[0].upper() not in queue.DEVICE_NAMES
+    conn = store.connect()
+    try:
+        minted = [queue._default_id(conn, str(tmp_path / name), None)
+                  for name in names if name not in held]
+    finally:
+        conn.close()
+    assert sorted([j.job_id for j in jobs()] + minted) == [
+        "job-con-1", "job-nul.x-1", "trail-1"]
+
+
+def test_an_id_held_by_a_job_not_yet_ended_is_refused(brief, capsys):
+    added(capsys, "--brief-file", str(brief), "--id", "one")
+    refused(capsys, "add", "--brief-file", str(brief), "--id", "one", code="id-in-use")
+    # Windows and macOS name folders without case, so the hand-off folder is shared.
+    refused(capsys, "add", "--brief-file", str(brief), "--id", "ONE", code="id-in-use")
+    assert run("remove", "one") == codes.OK
+    capsys.readouterr()
+    assert added(capsys, "--brief-file", str(brief), "--id", "one")["job_id"] == "one"
+
+
+def test_a_person_only_harness_is_refused(brief, capsys, monkeypatch):
+    monkeypatch.setattr(rotation, "launched_by",
+                        lambda harness: "person" if harness == "codex" else "anyone")
+    refused(capsys, "add", "--brief-file", str(brief), "--harness", "codex",
+            code="person-only")
+
+
+def test_an_off_posture_preset_is_refused_unless_an_entry_owns_it(brief, capsys):
+    write_presets()
+    refused(capsys, "add", "--brief-file", str(brief), "--harness", "codex", "--preset",
+            "project.codex-queue", code="off-posture-preset")
+    rotation.save("codex", {"preset": "project.codex-queue", "off_posture": True})
+    job = added(capsys, "--brief-file", str(brief), "--harness", "codex", "--preset",
+                "project.codex-queue")
+    assert job["settings"]["preset"] == "project.codex-queue"
+
+
+def test_where_comms_is_installed_a_job_names_who_is_told(brief, capsys, monkeypatch):
+    monkeypatch.setattr(queue, "_comms_installed", lambda comms: True)
+    monkeypatch.setattr(queue, "_queue_owner", lambda comms: "")
+    monkeypatch.setattr(queue, "_notify_default", lambda: "")
+    refused(capsys, "add", "--brief-file", str(brief), code="no-notify")
+    assert added(capsys, "--brief-file", str(brief), "--notify", "site-lead")[
+        "notify"] == "site-lead"
+    monkeypatch.setattr(queue, "_notify_default", lambda: "ops")
+    assert added(capsys, "--brief-file", str(brief))["notify"] == "ops"
+
+    monkeypatch.setattr(queue, "_notify_default", lambda: "")
+    monkeypatch.setattr(queue, "_queue_owner", lambda comms: "queue-owner")
+    assert added(capsys, "--brief-file", str(brief))["notify"] is None
+
+
+def test_a_declaration_is_checked_at_add(brief, capsys):
+    refused(capsys, "add", "--brief-file", str(brief), "--declaration", "d-nope",
+            code="declaration-unknown")
+    write_presets(PRESETS + '\n[seat.helper]\nharness = "claude"\n')
+    conn = store.connect()
+    try:
+        mark = store.add_declaration(conn, name="ops-helper", by="ann", owner="none",
+                                     kind="one-off", seat=False, new=True).declaration_id
+    finally:
+        conn.close()
+    job = added(capsys, "--brief-file", str(brief), "--declaration", mark)
+    assert job["settings"]["declaration"] == mark
+    refused(capsys, "add", "--brief-file", str(brief), "--declaration", mark,
+            "--harness", "claude", "--preset", "seat.helper", code="declaration-other-name")
+
+
+def test_after_binds_to_the_job_holding_the_id_then(brief, capsys):
+    added(capsys, "--brief-file", str(brief), "--id", "first")
+    job = added(capsys, "--brief-file", str(brief), "--after", "first", "--after", "later")
+    [first, _] = jobs()
+    assert job["settings"]["after"] == [
+        {"id": "first", "seq": first.seq, "end": None},
+        {"id": "later", "seq": None, "end": None}]
+
+
+def test_notify_on_failed_is_kept_for_an_agent_and_a_command_job(brief, tmp_path, capsys):
+    job = added(capsys, "--brief-file", str(brief), "--id", "a-1", "--notify", "lead",
+                "--notify-on", "failed")
+    assert job["settings"][queue.NOTIFY_ON] == "failed"
+    assert run("add", "--json", "--command", "--id", "c-1", "--cwd", str(tmp_path),
+               "--notify", "lead", "--notify-on", "failed", "--", "true") == codes.OK
+    command = json.loads(capsys.readouterr().out)["job"]
+    assert command["settings"][queue.NOTIFY_ON] == "failed"
+    plain = added(capsys, "--brief-file", str(brief), "--id", "p-1")
+    assert queue.NOTIFY_ON not in plain["settings"]
+    assert run("remove", "a-1") == codes.OK
+    capsys.readouterr()
+    again = added(capsys, "--again", "a-1", "--id", "a-2")
+    assert again["settings"][queue.NOTIFY_ON] == "failed"
+
+
+def test_a_bad_notify_on_is_refused_with_nothing_written(brief, tmp_path, capsys):
+    with pytest.raises(SystemExit) as caught:
+        run("add", "--brief-file", str(brief), "--notify-on", "always")
+    assert caught.value.code == codes.USAGE
+    assert "--notify-on" in capsys.readouterr().err
+    for asked in (queue.Asked(brief_file=str(brief), caller_cwd=str(tmp_path),
+                              notify_on="always"),
+                  queue.Asked(command=True, argv=("true",), caller_cwd=str(tmp_path),
+                              notify_on="done")):
+        with pytest.raises(queue.QueueRefused) as refusal:
+            queue.add(asked)
+        assert (refusal.value.code, refusal.value.exit_code) == ("bad-value", codes.USAGE)
+    assert jobs() == []
+
+
+def test_again_copies_an_ended_job_under_the_flags_given(brief, tmp_path, capsys):
+    added(capsys, "--brief-file", str(brief), "--harness", "claude", "--effort", "high",
+          "--cwd", str(tmp_path), "--id", "trial-1")
+    refused(capsys, "add", "--again", "trial-1", code="not-ended")
+    assert run("remove", "trial-1") == codes.OK
+    capsys.readouterr()
+    refused(capsys, "add", "--again", "trial-1", "--harness", "codex", code="bad-value",
+            exit_code=codes.USAGE)
+    job = added(capsys, "--again", "trial-1", "--model", "sonnet", "--work", "trial")
+    assert (job["job_id"], job["harness"], job["work"], job["cwd"]) == (
+        "trial-2", "claude", "trial", str(tmp_path))
+    assert job["settings"]["model"] == "sonnet"
+    assert job["brief"] == "Fix the typo on the about page.\n"
+    assert job["settings"]["again_of"] == "trial-1"
+    assert job["settings"]["effort"] == "high"
+
+
+def test_a_job_no_entry_takes_on_its_harness_is_refused_naming_who_takes_it(
+        brief, tmp_path, capsys):
+    rotation.save("claude", {"accepts": ["merge"]})
+    rotation.save("codex", {"accepts": ["build"], "in_rotation": False})
+    err = refused(capsys, "add", "--brief-file", str(brief), "--work", "merge",
+                  "--harness", "codex", code="no-entry-accepts")
+    assert "no entry takes work merge on harness codex; it is taken by claude (claude)" \
+        in err
+    err = refused(capsys, "add", "--brief-file", str(brief), "--work", "draft",
+                  code="no-entry-accepts")
+    assert "no entry of the presets takes work draft, on any harness" in err
+    assert "add the work to an entry's accepts in the presets file" in err
+    assert "add a rotation entry" not in err
+    assert run("add", "--json", "--command", "--work", "draft", "--", "true") == codes.OK
+    assert json.loads(capsys.readouterr().out)["job"]["work"] == "draft"
+    added(capsys, "--brief-file", str(brief), "--work", "merge", "--id", "m-1")
+    assert run("remove", "m-1") == codes.OK
+    capsys.readouterr()
+    rotation.save("claude", {"accepts": ["check"]})
+    err = refused(capsys, "add", "--again", "m-1", code="no-entry-accepts")
+    assert "no entry of the presets takes work merge, on any harness" in err
+
+
+def test_a_job_refused_when_the_presets_hold_no_entry_is_told_to_add_one(brief, capsys):
+    write_presets(PRESETS.split("[rotation.claude]")[0])
+    err = refused(capsys, "add", "--brief-file", str(brief), "--work", "draft",
+                  code="no-entry-accepts")
+    assert "no entry of the presets takes work draft, on any harness" in err
+    assert "add a rotation entry that accepts the work to the presets file" in err
+    assert "an entry's accepts" not in err
+
+
+def test_a_job_only_entries_out_of_rotation_take_is_added_with_a_warning(brief, capsys):
+    rotation.save("codex", {"in_rotation": False})
+    assert run("add", "--brief-file", str(brief), "--harness", "codex", "--id", "x") \
+        == codes.OK
+    assert capsys.readouterr().out.splitlines() == [
+        "queued x (work build, harness codex); 0 ahead of it",
+        "warning: only entries out of rotation take work build on harness codex: "
+        "codex (codex); the job waits until one is put back in rotation"]
+    data = json.loads(_json_add(capsys, "--brief-file", str(brief), "--harness", "codex"))
+    assert [(w["code"], w["entries"]) for w in data["warnings"]] == [
+        ("only-out-of-rotation", [{"name": "codex", "harness": "codex"}])]
+    assert [j.job_id for j in jobs()] == ["x", "fix-typo-1"]
+    data = json.loads(_json_add(capsys, "--brief-file", str(brief)))
+    assert data["warnings"] == []
+
+
+def _json_add(capsys, *argv: str) -> str:
+    assert run("add", *argv, "--json") == codes.OK
+    return capsys.readouterr().out
+
+
+def test_hold_release_and_show(brief, capsys):
+    added(capsys, "--brief-file", str(brief), "--id", "j")
+    assert run("hold", "j", "--reason", "waiting on review") == codes.OK
+    assert jobs()[0].state == "held"
+    refused(capsys, "hold", "j", code="not-waiting")
+    assert run("release", "j") == codes.OK
+    assert (jobs()[0].state, jobs()[0].reason) == ("waiting", None)
+    refused(capsys, "release", "j", code="not-held")
+    capsys.readouterr()
+    assert run("show", "j") == codes.OK
+    out = capsys.readouterr().out
+    assert out.startswith("j  waiting\n")
+    assert "held  waiting on review" in out and "brief: Fix the typo" in out
+    refused(capsys, "show", "nope", code="no-job")
+
+
+def test_removing_a_waiting_job_keeps_its_end_and_chain_notices(brief, capsys):
+    job = added(capsys, "--brief-file", str(brief), "--id", "j", "--notify", "lead")
+    assert run("remove", "j") == codes.OK
+    capsys.readouterr()
+
+    conn = store.connect()
+    try:
+        events = queue_store.events(conn, job["seq"])
+    finally:
+        conn.close()
+    removed = [event for event in events if event.kind == "removed"]
+    notices = [event for event in events if event.kind == "notice"]
+    assert len(removed) == 1 and len(notices) == 1
+    assert [event.detail for event in notices] == [
+        {"to": ["lead"], "text": "queue: j: j ended removed."},
+    ]
+    assert removed[0].id < notices[0].id
+
+
+def test_a_running_job_is_removed_only_with_end(brief, capsys, monkeypatch):
+    added(capsys, "--brief-file", str(brief), "--id", "j")
+    conn = store.connect()
+    try:
+        job = queue_store.find(conn, "j")
+        queue_store.update(conn, job.seq, state="running", request_id="r-1",
+                           runs=[{"n": 1, "request_id": "r-1"}])
+    finally:
+        conn.close()
+    refused(capsys, "remove", "j", code="running")
+    asked = []
+    monkeypatch.setattr(queue, "end_tree", lambda row: asked.append(row.request_id))
+    assert run("remove", "j", "--end") == codes.OK
+    [job] = jobs()
+    assert (job.state, job.runs[-1]["ended_by_hand"]) == ("removed", True)
+    assert "removed j" in capsys.readouterr().out
+    refused(capsys, "remove", "j", code="ended")
+
+
+def test_a_job_names_its_harnesses_in_the_order_it_prefers_them(brief, capsys):
+    assert run("add", "--brief-file", str(brief), "--harness", "claude,codex",
+               "--id", "two") == codes.OK
+    assert capsys.readouterr().out == "queued two (work build, harness claude, then " \
+                                      "codex); 0 ahead of it\n"
+    [job] = jobs()
+    assert (job.harness, job.settings["harness"], job.harnesses) == (
+        "claude,codex", ["claude", "codex"], ["claude", "codex"])
+    one = added(capsys, "--brief-file", str(brief), "--harness", "codex")
+    assert (one["harness"], one["settings"]["harness"]) == ("codex", ["codex"])
+    anyone = added(capsys, "--brief-file", str(brief), "--harness", "any")
+    assert (anyone["harness"], anyone["settings"]["harness"]) == ("any", None)
+    assert run("show", "two") == codes.OK
+    assert "work build, harness claude, then codex, chain two" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("harness", ["claude,nope", "claude,claude", "any,codex",
+                                     "codex,any", "claude,"])
+def test_a_bad_harness_list_is_refused(brief, capsys, harness):
+    refused(capsys, "add", "--brief-file", str(brief), "--harness", harness,
+            code="bad-value", exit_code=codes.USAGE)
+
+
+def test_a_list_naming_a_person_only_harness_is_refused(brief, capsys, monkeypatch):
+    monkeypatch.setattr(rotation, "launched_by",
+                        lambda harness: "person" if harness == "codex" else "anyone")
+    err = refused(capsys, "add", "--brief-file", str(brief), "--harness", "claude,codex",
+                  code="person-only")
+    assert "codex" in err
+
+
+def test_a_model_or_a_preset_takes_one_harness(brief, capsys):
+    write_presets()
+    refused(capsys, "add", "--brief-file", str(brief), "--harness", "claude,codex",
+            "--model", "opus", code="needs-one-harness", exit_code=codes.USAGE)
+    refused(capsys, "add", "--brief-file", str(brief), "--harness", "claude,codex",
+            "--preset", "project.plain", code="needs-one-harness", exit_code=codes.USAGE)
+    job = added(capsys, "--brief-file", str(brief), "--harness", "claude", "--preset",
+                "project.plain")
+    assert job["settings"]["preset"] == "project.plain"
+
+
+def test_a_row_must_hold_on_every_harness_of_the_list(brief, capsys):
+    err = refused(capsys, "add", "--brief-file", str(brief), "--harness", "claude,codex",
+                  "--max-budget-usd", "5", code="bad-value", exit_code=codes.USAGE)
+    assert "codex takes no max_budget_usd" in err
+    err = refused(capsys, "add", "--brief-file", str(brief), "--harness", "codex,claude",
+                  "--effort", "high", code="bad-value", exit_code=codes.USAGE)
+    assert "codex takes no effort" in err
+    err = refused(capsys, "add", "--brief-file", str(brief), "--harness", "claude,codex",
+                  "--model", "opus", code="needs-one-harness", exit_code=codes.USAGE)
+    job = added(capsys, "--brief-file", str(brief), "--harness", "claude",
+                "--max-budget-usd", "5")
+    assert job["settings"]["max_budget_usd"] == 5.0
+
+
+def test_an_any_job_is_checked_on_the_harnesses_rotation_gives_its_work(brief, capsys):
+    err = refused(capsys, "add", "--brief-file", str(brief), "--effort", "high",
+                  code="bad-value", exit_code=codes.USAGE)
+    assert "codex takes no effort" in err
+    rotation.save("codex", {"accepts": ["check"]})
+    rotation.save("claude", {})
+    job = added(capsys, "--brief-file", str(brief), "--effort", "high")
+    assert job["settings"]["effort"] == "high"
+    err = refused(capsys, "add", "--brief-file", str(brief), "--effort", "high",
+                  "--work", "check", code="bad-value", exit_code=codes.USAGE)
+    assert "codex takes no effort" in err
+    rotation.save("codex", {"in_rotation": False})
+    job = added(capsys, "--brief-file", str(brief), "--effort", "high", "--work", "check")
+    assert job["settings"]["effort"] == "high"
+    refused(capsys, "add", "--brief-file", str(brief), "--effort", "loud",
+            code="bad-value", exit_code=codes.USAGE)
+
+
+def test_again_copies_the_list_and_a_harness_given_replaces_it(brief, capsys):
+    added(capsys, "--brief-file", str(brief), "--harness", "codex,claude", "--id", "t-1")
+    assert run("remove", "t-1") == codes.OK
+    capsys.readouterr()
+    job = added(capsys, "--again", "t-1")
+    assert (job["harness"], job["settings"]["harness"]) == (
+        "codex,claude", ["codex", "claude"])
+    job = added(capsys, "--again", "t-1", "--harness", "claude", "--effort", "high")
+    assert (job["harness"], job["settings"]["harness"]) == ("claude", ["claude"])
+
+
+# -- the wall-clock bound -----------------------------------------------------------------
+
+
+def test_a_jobs_wall_clock_is_its_own_copied_by_again_and_shown(brief, capsys):
+    job = added(capsys, "--brief-file", str(brief), "--id", "w-1", "--wall-clock-s", "900")
+    assert job["settings"]["wall_clock_s"] == 900
+    assert run("show", "w-1") == codes.OK
+    assert "wall clock: 900 s, the job's own" in capsys.readouterr().out
+    assert run("remove", "w-1") == codes.OK
+    capsys.readouterr()
+    assert added(capsys, "--again", "w-1")["settings"]["wall_clock_s"] == 900
+    assert added(capsys, "--again", "w-1", "--wall-clock-s", "60"
+                 )["settings"]["wall_clock_s"] == 60
+    plain = added(capsys, "--brief-file", str(brief), "--id", "p")
+    assert "wall_clock_s" not in plain["settings"]
+    assert run("show", "p") == codes.OK
+    assert "wall clock: its entry's wall_clock_s" in capsys.readouterr().out
+
+
+def test_show_prints_each_runs_bound_its_source_and_ends_by(brief, capsys):
+    from moxi_dev.testing import time_settings
+
+    time_settings("Asia/Kolkata", "12-hour")
+    added(capsys, "--brief-file", str(brief), "--id", "j")
+    conn = store.connect()
+    try:
+        job = queue_store.find(conn, "j")
+        queue_store.update(conn, job.seq, state="continuing", runs=[
+            {"n": 1, "request_id": "r-1", "entry": "e", "bound_s": 600,
+             "bound_from": "entry", "ends_by": "2026-01-01T00:10:00.000000Z",
+             "end": {"outcome": "cut-off", "reason": "wall-clock"}}])
+    finally:
+        conn.close()
+    assert run("show", "j") == codes.OK
+    out = capsys.readouterr().out
+    assert ("wall clock 600 s from its entry, ends by 2026-01-01 5:40:00 AM; "
+            "cut-off (wall-clock)") in out
+
+
+def test_show_prints_each_runs_hand_off_and_its_first_line(brief, capsys):
+    from moxi_launcher import tick
+
+    added(capsys, "--brief-file", str(brief), "--id", "j")
+    conn = store.connect()
+    try:
+        job = queue_store.find(conn, "j")
+        job = queue_store.update(conn, job.seq, state="continuing", runs=[
+            {"n": 1, "request_id": "r-1", "entry": "e"},
+            {"n": 2, "request_id": "r-2", "entry": "e"}])
+    finally:
+        conn.close()
+    first = tick.handoff_path(job, job.runs[0])
+    first.parent.mkdir(parents=True, exist_ok=True)
+    first.write_text("\ufeffstate: left\n\nThe rest.\n", encoding="utf-8")
+    assert run("show", "j") == codes.OK
+    out = capsys.readouterr().out
+    assert f"    hand-off {first}: state: left\n" in out
+    second = tick.handoff_path(job, job.runs[1])
+    assert f"    hand-off {second}: none written\n" in out
+    assert run("show", "j", "--json") == codes.OK
+    shown = json.loads(capsys.readouterr().out)["handoffs"]
+    assert shown == [{"run": 1, "path": str(first), "first_line": "state: left"},
+                     {"run": 2, "path": str(second), "first_line": None}]
+
+
+def test_a_run_limit_the_bound_would_cut_short_is_refused(tmp_path):
+    """The check behind `wall-clock-under-run-limit`, run directly: each side the job's
+    own where it sets it, else the entry's; a job that sets neither is not refused."""
+    write_presets(PRESETS + "\n[project.limited]\nharness = \"claude\"\nrun_limit_s = 900\n"
+                  "\n[rotation.short]\nharness = \"codex\"\nwall_clock_s = 600\n"
+                  "\n[rotation.long]\nharness = \"claude\"\nwall_clock_s = 3600\n"
+                  "\n[rotation.warned]\nharness = \"claude\"\npreset = \"project.limited\"\n"
+                  "wall_clock_s = 900\n")
+    check = queue._bound_over_run_limit
+    with pytest.raises(queue.QueueRefused) as own:
+        check({"run_limit_s": 900, "wall_clock_s": 900}, ["claude"], "build", None)
+    assert own.value.code == "wall-clock-under-run-limit"
+    assert "rotation entry claude" in str(own.value)
+    check({"run_limit_s": 900, "wall_clock_s": 901}, ["claude"], "build", None)
+    with pytest.raises(queue.QueueRefused) as entry:
+        check({"run_limit_s": 900}, None, "build", None)
+    assert "rotation entry short" in str(entry.value)
+    with pytest.raises(queue.QueueRefused) as warned:
+        check({"run_limit_s": 900}, ["claude"], "build", None)
+    assert "rotation entry warned" in str(warned.value)
+    check({"run_limit_s": 600, "wall_clock_s": 901}, ["claude"], "build", None)
+    check({"wall_clock_s": 901}, ["claude"], "build", None)
+    with pytest.raises(queue.QueueRefused):
+        check({"wall_clock_s": 900}, ["claude"], "build", None)
+    with pytest.raises(queue.QueueRefused):
+        check({"preset": "project.limited"}, ["claude"], "build", None)
+    check({"run_limit_s": 0}, None, "build", None)
+    check({}, None, "build", None)
+
+
+def test_remove_end_keeps_a_job_whose_run_still_runs_until_its_end(brief, capsys,
+                                                                    monkeypatch, tmp_path):
+    """The job holds its folder until the run is really gone; its one end settles it
+    removed."""
+    import os
+
+    from moxi_launcher import targets, tick
+
+    added(capsys, "--brief-file", str(brief), "--id", "j")
+    conn = store.connect()
+    try:
+        store.insert(conn, request_id="r-1", by="queue", harness="codex", target="headless",
+                     cwd=str(tmp_path), values={}, argv=["x"], env={}, posture="go")
+        targets._on_started(conn, "r-1", os.getpid())
+        job = queue_store.find(conn, "j")
+        queue_store.update(conn, job.seq, state="running", request_id="r-1",
+                           runs=[{"n": 1, "request_id": "r-1"}])
+    finally:
+        conn.close()
+    monkeypatch.setattr(queue, "end_tree", lambda row: "ended")
+    monkeypatch.setattr(queue, "end_run", lambda conn, job, env=None: (
+        queue_store.update(conn, job.seq, runs=[{**job.runs[-1], "ended_by_hand": True}]),
+        "asked")[1])
+    assert run("remove", "j", "--end") == codes.OK
+    assert "stays running until its run ends" in capsys.readouterr().out
+    [job] = jobs()
+    assert (job.state, job.runs[-1]["ended_by_hand"]) == ("running", True)
+    assert run("show", "j") == codes.OK
+    assert "j  running  (ended by hand; its session still runs)" in capsys.readouterr().out
+    conn = store.connect()
+    try:
+        new = tick.settle(conn, job, store.get(conn, "r-1"), {"status": -15, "signal": 15})
+    finally:
+        conn.close()
+    assert (new.state, new.reason) == ("removed", "removed by hand")

@@ -44,6 +44,10 @@ from .redaction import Gate, sets_missing
 MODULE = "connector"
 INTERFACE = 1
 
+#: Each tool's structured-value render, for the connector contract's provider tests.
+RENDERS = {"search_memory": tool_mod.render_search_memory,
+           "recall": recall_mod.render_recall}
+
 
 def _interface():
     """The host's provider interface. Only the host loads this package, so the host is
@@ -59,7 +63,7 @@ def _interface():
 class Memory:
     """The provider's state for one connector process. `gate` opens each call's
     redaction; `searcher` keyword arguments (`sessions`, `clock`) go to
-    `search_memory`'s work and `recaller` ones (`budget_s`, `spawn`) to `recall`'s (a
+    `search_memory`'s work and `recaller` ones (`budget_s`, `launcher`) to `recall`'s (a
     test hands in its own)."""
 
     def __init__(self, api, *, gate: Gate | None = None,
@@ -199,4 +203,5 @@ def build(api=None, **kw):
 
 MEMORY, PROVIDER = build()
 
-__all__ = ["INTERFACE", "MEMORY", "MODULE", "PROVIDER", "Memory", "build", "search_row"]
+__all__ = ["INTERFACE", "MEMORY", "MODULE", "PROVIDER", "RENDERS", "Memory", "build",
+           "search_row"]

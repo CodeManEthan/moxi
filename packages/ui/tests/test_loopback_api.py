@@ -36,8 +36,8 @@ SURFACE = {
                 "bind_tcp", "bind_unix", "browser_names", "call", "check_private_dir",
                 "open_connection"},
     runtime: {"RuntimeInfo", "read_runtime", "remove_runtime", "write_runtime"},
-    server: {"Accepted", "Call", "Conflict", "Refused", "Snapshot", "Topics", "app", "busy",
-             "guard", "prove"},
+    server: {"Accepted", "Call", "Conflict", "Refused", "Snapshot", "Topics", "Upload", "app",
+             "busy", "guard", "prove"},
     serve: {"serve"},
     headers: {"complete", "response_headers"},
 }

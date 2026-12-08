@@ -3,6 +3,7 @@ incomplete-answer lines, `ingest` and `reindex` returning at once, and `status`.
 
 import json
 import os
+import sys
 import time
 
 import pytest
@@ -11,6 +12,9 @@ from moxi_dev.testing import PROC_WAIT_S, wait_for
 from moxi_sessions import api as sessions
 
 from moxi_memory import clock, cli, index, ingest, links, start, state
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32",
+                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 T = sessions.testing
 START = 1_700_000_000.0
@@ -170,6 +174,54 @@ def test_json_carries_the_hits_the_states_and_the_read_line(capsys):
     assert doc["rebuild_started_at"] is None and doc["notes"] == []
 
 
+LINE = "fewer than {} hits had every word; the rest have any word"
+
+
+def test_a_line_shows_where_the_hits_with_any_word_begin(capsys):
+    t = claude()
+    t.user("zebra zebra zebra")
+    t.user("a zebra and an okapi")
+    t.write()
+    run()
+    code, out, _ = memory(capsys, "search", "zebra okapi", "--limit", "5")
+    lines = out.splitlines()
+    assert code == 0 and lines.count(LINE.format(5)) == 1
+    at = lines.index(LINE.format(5))
+    assert lines[at - 2].startswith("1. ") and "«okapi»" in lines[at - 1]
+    assert lines[at + 1].startswith("2. ")
+
+
+def test_no_line_when_every_word_fills_the_list_or_no_hit_has_every_word(capsys):
+    t = claude()
+    t.user("zebra okapi one")
+    t.user("zebra okapi two")
+    t.user("zebra alone")
+    t.user("capybara alone")
+    t.user("an ibis alone")
+    t.write()
+    run()
+    code, out, _ = memory(capsys, "search", "zebra okapi", "--limit", "2")
+    assert code == 0 and "every word" not in out and out.startswith("1. ")
+    code, out, _ = memory(capsys, "search", "capybara ibis")
+    assert code == 0 and "every word" not in out and out.startswith("1. ")
+    assert "2. " in out
+
+
+def test_json_carries_widened_and_every_word(capsys):
+    t = claude()
+    t.user("zebra okapi")
+    t.user("zebra")
+    t.write()
+    run()
+    doc = json.loads(memory(capsys, "search", "zebra okapi", "--json")[1])
+    assert doc["widened"] is True
+    assert [h["every_word"] for h in doc["hits"]] == [True, False]
+    doc = json.loads(memory(capsys, "search", "zebra okapi", "--limit", "1", "--json")[1])
+    assert doc["widened"] is False and [h["every_word"] for h in doc["hits"]] == [True]
+    doc = json.loads(memory(capsys, "search", "okapi", "--json")[1])
+    assert doc["widened"] is False and [h["every_word"] for h in doc["hits"]] == [True]
+
+
 def test_bad_arguments_exit_2(capsys):
     run()
     assert memory(capsys, "search", "x", "--since", "yesterday-ish")[0] == 2
@@ -191,11 +243,6 @@ def test_since_refuses_a_bare_year():
         with pytest.raises(ValueError, match="ISO 8601"):
             cli.parse_since(text)
     assert cli.parse_since("2026-01-01") > 1_700_000_000.0
-
-
-def test_clock_show_is_local_time_to_the_minute():
-    assert clock.show(START) == time.strftime("%Y-%m-%d %H:%M", time.localtime(START))
-    assert clock.show(None) == "-"
 
 
 # -- ingest and reindex -----------------------------------------------------------------

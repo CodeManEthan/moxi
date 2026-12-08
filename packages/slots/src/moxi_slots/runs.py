@@ -6,9 +6,10 @@ id of the tmux server it was placed under (`server`, `<boot id>:<tmux pid>`). It
 a `pane-died` hook on the run window at `HOOK`, its own index (`launch.HOOK`, which
 `wait_ended` sets, is another), with the token written into the hook's command. When the
 pane dies, tmux runs `main` in the background with the slot's state directory, the slot
-number, the token, `#{pane_dead_status}`, `#{pane_dead_signal}` and
-`#{pane_dead_time}`. Under the module lock, waited for up to `LOCK_WAIT_S` seconds, it
-writes `last.ended` only when the slot's `last.run` is still that token.
+number, the token, `#{pane_dead_status}`, `#{pane_dead_signal}` (a number, or on macOS
+a name, recorded as the number) and `#{pane_dead_time}`. Under the module lock, waited
+for up to `LOCK_WAIT_S` seconds, it writes `last.ended` only when the slot's `last.run`
+is still that token.
 
 The rule: an ended record is written to the run it belongs to, or not at all. A respawn
 places a new run with a new token and sets the hook again, so a late hook from the run
@@ -63,6 +64,12 @@ HOOK = "pane-died[65]"
 LOCK_WAIT_S = 60.0
 #: Where Linux keeps this boot's id.
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
+#: The macOS sysctl that names this boot: a UUID made fresh at each boot.
+MAC_BOOT_SYSCTL = "kern.bootsessionuuid"
+#: Where macOS keeps sysctl, for a PATH without /usr/sbin.
+MAC_SYSCTL = "/usr/sbin/sysctl"
+#: Seconds the sysctl read gets.
+BOOT_ID_TIMEOUT_S = 5.0
 #: Seconds before its server's end within which a run's death counts as the shutdown's.
 WINDOW_S = 120.0
 #: Seconds `journalctl --list-boots` gets.
@@ -73,6 +80,9 @@ HOOKS_LOG_BYTES = 100_000
 #: Seconds after which a boot the journal did not list is asked about again.
 JOURNAL_RETRY_S = 60.0
 
+#: This boot's id once read on macOS: a boot's id doesn't change while a process lives. A
+#: failed read is not kept.
+_mac_boot: str | None = None
 #: The last journal entry of each earlier boot read in this process, by boot id; a past
 #: boot's last entry never changes, so it is read once.
 _journal_ends: dict[str, float] = {}
@@ -90,9 +100,22 @@ def new_token() -> str:
     return secrets.token_hex(8)
 
 
-def boot_id() -> str | None:
-    """This boot's id, or None where it can't be read (a system with no
-    `/proc/sys/kernel/random/boot_id`)."""
+def boot_id(platform_name: str | None = None) -> str | None:
+    """This boot's id, or None where it can't be read: Linux's
+    `/proc/sys/kernel/random/boot_id`, read each time; macOS's `sysctl
+    kern.bootsessionuuid`, read once per process (a failed read is asked again);
+    Windows' boot time in whole seconds; None on any other system. `platform_name`
+    stands in for `sys.platform`."""
+    global _mac_boot
+    name = sys.platform if platform_name is None else platform_name
+    if name == "darwin":
+        if _mac_boot is None:
+            _mac_boot = _sysctl_boot()
+        return _mac_boot
+    if name in ("win32", "cygwin"):
+        return _windows_boot()
+    if not name.startswith("linux"):
+        return None
     try:
         text = BOOT_ID.read_text(encoding="ascii").strip()
     except OSError:
@@ -100,11 +123,75 @@ def boot_id() -> str | None:
     return text or None
 
 
-def server_id(pid: int | None, boot: str | None = None) -> str | None:
-    """`<boot id>:<tmux pid>` of a server, or None when either is unknown."""
+#: Windows FILETIME (100-ns intervals since 1601-01-01) at the Unix epoch (1970-01-01).
+_WIN_EPOCH_FILETIME = 116_444_736_000_000_000
+#: SystemTimeOfDayInformation class for NtQuerySystemInformation.
+_WIN_TIMEOFDAY_CLASS = 3
+#: Size in bytes of the Windows time-of-day info struct (starts with BootTime FILETIME).
+_WIN_TIMEOFDAY_BYTES = 48
+
+
+def _windows_boot() -> str | None:
+    """Windows' boot time in whole seconds since the epoch, or None when unread."""
+    import ctypes
+
+    windll = getattr(ctypes, "windll", None)
+    if windll is None:
+        return None
+    try:
+        buf = ctypes.create_string_buffer(_WIN_TIMEOFDAY_BYTES)
+        ret = ctypes.c_ulong()
+        status = windll.ntdll.NtQuerySystemInformation(
+            _WIN_TIMEOFDAY_CLASS, buf, _WIN_TIMEOFDAY_BYTES, ctypes.byref(ret))
+        if status == 0:
+            boot_ft = int.from_bytes(buf.raw[:8], byteorder="little", signed=True)
+            boot_s = (boot_ft - _WIN_EPOCH_FILETIME) // 10_000_000
+            if boot_s > 0:
+                return str(boot_s)
+    except (AttributeError, OSError):
+        pass
+    try:
+        get_tick = windll.kernel32.GetTickCount64
+        get_tick.restype = ctypes.c_uint64
+        uptime_ms = int(get_tick())
+    except (AttributeError, OSError):
+        return None
+    boot_s = int(time.time() - uptime_ms / 1000.0)
+    return str(boot_s) if boot_s > 0 else None
+
+
+def _sysctl_boot() -> str | None:
+    """macOS's boot id from `sysctl -n kern.bootsessionuuid`, or None when sysctl is
+    missing, fails, times out or prints nothing."""
+    import shutil
+    import subprocess
+
+    from moxi import proc
+
+    program = shutil.which("sysctl") or MAC_SYSCTL
+    try:
+        done = proc.run([program, "-n", MAC_BOOT_SYSCTL], timeout_s=BOOT_ID_TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    out = done.stdout.decode("utf-8", "replace") if isinstance(done.stdout, bytes) \
+        else (done.stdout or "")
+    return out.strip() or None
+
+
+def server_id(pid: int | None, boot: str | None = None, *,
+              started: float | None = None) -> str | None:
+    """`<boot id>:<process identity>` of a server, or None when either is unknown.
+
+    With `started` (the server's process start time, epoch seconds), the process
+    identity includes the start time in milliseconds (`<pid>@<started_ms>`) so a reused
+    pid after a server restart never matches."""
     boot = boot_id() if boot is None else boot
     if boot is None or pid is None:
         return None
+    if started is not None:
+        return f"{boot}:{pid}@{int(round(started * 1000))}"
     return f"{boot}:{pid}"
 
 
@@ -116,7 +203,7 @@ def server_pid() -> int:
     return int(out)
 
 
-def _tmux_quoted(text: str) -> str:
+def tmux_quoted(text: str) -> str:
     """`text` as one word of a tmux command, single-quoted (tmux joins quoted parts)."""
     return "'" + text.replace("'", "'\"'\"'") + "'"
 
@@ -155,7 +242,7 @@ def hook_command(number: int, token: str, state_dir: Path | str | None = None) -
               "printf", _word(_KILLED), *fields, '"$((s-128))";', "else",
               "printf", _word(_NOT_STARTED), *fields, '"$s";', "fi",
               ">>" + _word(str(places.hooks_log(Path(state_dir))))]
-    return "run-shell -b " + _tmux_quoted(
+    return "run-shell -b " + tmux_quoted(
         " ".join(words) + " >/dev/null 2>&1 || { " + " ".join(logged)
         + "; } 2>/dev/null || :")
 
@@ -276,7 +363,8 @@ def crashed(state: str, last: Last | None, current: ServerNow | None) -> bool:
     `current`, the server answering now (None: none answers, and nothing is crashed)."""
     if current is None or state == OCCUPIED or last is None or last.server is None:
         return False
-    if last.server == server_id(current.pid):
+    current_id = current.server_id if current.server_id is not None else server_id(current.pid)
+    if last.server == current_id:
         return False
     if ended_by_itself(last):
         return False
@@ -293,12 +381,32 @@ def _number(text: str) -> int | None:
     return int(text) if text.lstrip("-").isdigit() else None
 
 
+def _signal(text: str) -> int | None:
+    """The hook's `#{pane_dead_signal}` as a signal number. tmux on Linux prints the
+    number and tmux on macOS the name (hup, term), so a name is matched case-blind,
+    with or without its `SIG` prefix, against this system's signal table. Anything else
+    is no signal. The name lookup is the core's idiom for systemd's `$EXIT_STATUS`
+    (`moxi.run._systemd_exit`), repeated here rather than imported."""
+    if (number := _number(text)) is not None:
+        return number
+    import signal
+
+    try:
+        return int(signal.Signals[f"SIG{text.strip().upper().removeprefix('SIG')}"])
+    except KeyError:
+        return None
+
+
 def write_ended(number: int, token: str, status: int | None, signal: int | None,
                 at: float | None, *, state_dir: Path | None = None,
-                timeout_s: float = LOCK_WAIT_S) -> bool:
+                timeout_s: float = LOCK_WAIT_S,
+                only_if_absent: bool = False,
+                trust: bool | None = None) -> bool:
     """Write `last.ended` for slot `number` when its `last.run` is `token`; True when
-    written. `at` None is now. Raises `TryAgain` when the lock is not had in
-    `timeout_s` seconds."""
+    written. `at` None is now. With `only_if_absent`, writes nothing when `last.ended` is
+    already recorded. With `trust` False, also marks `last.status_trusted` False so an
+    untrusted end never reads as a clean end. Raises `TryAgain` when the lock is not had
+    in `timeout_s` seconds."""
     path = lock = None
     if state_dir is not None:
         path, lock = Path(state_dir) / "slots.json", Path(state_dir) / "slots.lock"
@@ -307,15 +415,19 @@ def write_ended(number: int, token: str, status: int | None, signal: int | None,
         row = reg.rows.get(number)
         if row is None or row.last is None or row.last.run != token:
             return False
+        if only_if_absent and row.last.ended is not None:
+            return False
         ended = RunEnd(time.time() if at is None else float(at), status, signal)
-        row.last = _with_ended(row.last, ended)
+        row.last = _with_ended(row.last, ended, trust=trust)
         registry.write(reg, path)
         return True
 
 
-def _with_ended(last: Last, ended: RunEnd) -> Last:
+def _with_ended(last: Last, ended: RunEnd, *, trust: bool | None = None) -> Last:
     from dataclasses import replace
 
+    if trust is False:
+        return replace(last, ended=ended, status_trusted=False)
     return replace(last, ended=ended)
 
 
@@ -325,7 +437,7 @@ def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     try:
         state_dir, number, token, status, signal, at = args
-        write_ended(int(number), token, _number(status), _number(signal),
+        write_ended(int(number), token, _number(status), _signal(signal),
                     None if _number(at) is None else float(_number(at)),
                     state_dir=Path(state_dir))
     except Exception as exc:  # noqa: BLE001 -- the screen is no place for it; the log is
@@ -352,7 +464,7 @@ def _log_failure(args: list[str], exc: Exception) -> None:
 
 __all__ = ["HOOK", "LOCK_WAIT_S", "BOOT_ID", "WINDOW_S", "JOURNAL_TIMEOUT_S",
            "JOURNAL_RETRY_S", "HOOKS_LOG_BYTES", "new_token", "boot_id", "server_id",
-           "server_pid", "hook_command", "set_hook_args", "journal_end",
+           "server_pid", "tmux_quoted", "hook_command", "set_hook_args", "journal_end",
            "read_journal_first", "journal_closed", "server_end", "ended_by_itself",
            "crashed", "write_ended", "main"]
 

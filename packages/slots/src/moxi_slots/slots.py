@@ -12,12 +12,13 @@ slot it would not remove.
 from __future__ import annotations
 
 import os
-import shlex
 import time
 from collections.abc import Iterable
 from dataclasses import replace
 
-from . import panes, places, registry, server, tmux
+from moxi import times
+
+from . import backend, panes, places, registry, tmux  # noqa: F401 -- tmux tests read slots.panes
 from .errors import Refused, UsageError
 from .model import (ENDED, FREE, HIGHEST, HOLD_MAX, HOME_MARK, LOWEST, MISSING, OCCUPIED,
                     Hold, Listing, Removed, Slot, check_holder, check_name, check_number,
@@ -46,13 +47,13 @@ def resolve(slot: int | str, reg: Registry) -> int:
 
 
 def list_slots() -> Listing:
-    """Every slot, from one tmux call joined with the registry. Never raises: when the
-    slots can't be read the listing says so (`ok` False, `why`)."""
+    """Every slot, from one backend snapshot joined with the registry. Never raises: when
+    the slots can't be read the listing says so (`ok` False, `why`)."""
     from .errors import SlotsError
 
     try:
         reg = registry.read()
-        return panes.listing(reg)
+        return backend.current().snapshot(reg)
     except SlotsError as exc:
         return Listing(ok=False, why=str(exc))
 
@@ -65,18 +66,50 @@ def show(slot: int | str) -> Slot | None:
         number = resolve(slot, reg)
     except Refused:
         return None
-    return panes.listing(reg).find(number)
+    return backend.current().snapshot(reg).find(number)
 
 
 def _snapshot() -> tuple[Registry, Listing]:
     reg = registry.read()
-    return reg, panes.listing(reg)
+    return reg, backend.current().snapshot(reg)
 
 
 def _lowest_free(reg: Registry, listing: Listing, taken: Iterable[int] = ()) -> int | None:
     """The lowest number in neither the registry nor live tmux."""
     used = set(reg.rows) | {s.number for s in listing.unregistered} | set(taken)
     return next((n for n in range(LOWEST, HIGHEST + 1) if n not in used), None)
+
+
+def _cap_words(count: int, cap: int, adding: int, *, launch: bool) -> str:
+    """Why `adding` new slots are refused with `count` registered and `cap` the most
+    `max_slots` allows, with the setting that would let them in."""
+    if count == cap:
+        head = f"there are {count} slots, the most max_slots allows"
+    elif count > cap:
+        head = f"there are {count} slots, more than max_slots ({cap}) allows"
+    else:
+        head = (f"there are {count} slots, and {adding} more would pass max_slots "
+                f"({cap})")
+    raise_to = min(count + adding, HIGHEST)
+    fix = f"raise it with: moxi config set slots max_slots {raise_to}"
+    if launch:
+        return f"no slot is free and {head}; free a slot, or {fix}"
+    return f"{head}; remove a slot with `moxi slots remove N`, or {fix}"
+
+
+def refuse_past_cap(reg: Registry, adding: int, *, launch: bool) -> None:
+    """Refuse `no-free-slot` when adding `adding` new slot numbers to the registry would
+    put more slots in it than `max_slots` allows. Slots already registered, missing ones
+    included, count; a slot made again keeps its number and adds nothing. `launch` words
+    the refusal for a start that found no slot free. Call it under the lock."""
+    from .settings import max_slots
+
+    cap = max_slots()[0]
+    count = len(reg.rows)
+    if adding < 1 or count + adding <= cap or (cap == HIGHEST and count + adding > cap):
+        # At 999 the numbers themselves run out first, and that refusal says so.
+        return
+    raise Refused("no-free-slot", _cap_words(count, cap, adding, launch=launch))
 
 
 def make_session(number: int) -> None:
@@ -91,13 +124,43 @@ def make_session(number: int) -> None:
               ";", "set-option", "-w", "-t", target, "remain-on-exit", "on")
 
 
+#: Seconds `create` waits at most for a new slot's home pane to be past its start: the
+#: pane runs `moxi-slots-shell` (and, under the pane cap, `systemd-run` and the binder)
+#: before the shell.
+SHELL_WAIT = 2.0
+
+
+def _starting(pane: panes.Pane) -> bool:
+    """Whether a live pane's foreground program is still one of its start's steps
+    (Python running `moxi-slots-shell` or the binder, or `systemd-run`), in any case:
+    on macOS a framework build's Python reads `Python`."""
+    name = pane.command.lstrip("-").lower()
+    return not pane.dead and (name == "systemd-run" or name.startswith("python"))
+
+
+def await_shells(numbers: Iterable[int], *, wait: float = SHELL_WAIT) -> None:
+    """Return once the home pane of each slot in `numbers` is past its start (it runs its
+    shell, another program, or has died), or after `wait` seconds."""
+    names = {session_name(n) for n in numbers}
+    deadline = time.monotonic() + wait
+    while names:
+        names &= {p.session for p in panes.read()
+                  if p.home and p.session in names and _starting(p)}
+        if not names or time.monotonic() >= deadline:
+            return
+        time.sleep(0.02)
+
+
 def create(numbers: Iterable[int] | None = None, *, count: int = 1,
            name: str | None = None) -> list[int]:
     """Make slots: the given `numbers` (a missing one is made again), or the `count`
-    lowest free numbers. `name` names the one slot made. Returns the numbers made.
+    lowest free numbers. `name` names the one slot made. Returns the numbers made, once
+    their home panes run their shells (`await_shells`, on tmux).
 
     Refuses `in-use` for a number whose session is live, `name-taken` for a name another
-    slot has, and `no-free-slot` when no number from 1 to 999 is free."""
+    slot has, and `no-free-slot` when no number from 1 to 999 is free or the new numbers
+    would put more slots in the registry than `max_slots` allows (a missing slot made
+    again adds none)."""
     wanted = None if numbers is None else sorted({check_number(n) for n in numbers})
     if wanted == []:
         wanted = None
@@ -109,7 +172,8 @@ def create(numbers: Iterable[int] | None = None, *, count: int = 1,
         check_name(name)
         if (len(wanted) if wanted else count) != 1:
             raise UsageError("a name names one slot; create one slot to name it")
-    server.ensure()
+    active = backend.current()
+    active.ensure()
     made: list[int] = []
     with registry.locked():
         reg, listing = _snapshot()
@@ -120,6 +184,7 @@ def create(numbers: Iterable[int] | None = None, *, count: int = 1,
                                             "name, or `moxi slots rename "
                                             f"{other} --clear` first")
         if wanted is None:
+            refuse_past_cap(reg, count, launch=False)
             wanted = []
             for _ in range(count):
                 number = _lowest_free(reg, listing, wanted)
@@ -133,20 +198,28 @@ def create(numbers: Iterable[int] | None = None, *, count: int = 1,
             if found is not None and found.state != MISSING:
                 raise Refused("in-use", f"slot {number} already exists; attach with "
                                         f"`{_words_attach(number)}`")
+        refuse_past_cap(reg, sum(1 for number in wanted if number not in reg.rows),
+                        launch=False)
         try:
             for number in wanted:
-                make_session(number)
-                made.append(number)
                 row = reg.rows.get(number)
                 if row is None:
                     reg.rows[number] = Row(time.time())
-                else:
-                    row.created = time.time()
+                try:
+                    active.create_slot(number, reg)
+                except BaseException:
+                    if row is None:
+                        reg.rows.pop(number, None)
+                    raise
+                made.append(number)
+                reg.rows[number].created = time.time()
             if name is not None:
                 reg.rows[made[0]].name = name
         finally:
             if made:
                 registry.write(reg)
+    if active.name == "tmux":
+        await_shells(made)
     return made
 
 
@@ -170,16 +243,12 @@ def _remove_why(found: Slot | None, number: int, *, force: bool,
                       "removes it anyway")
 
 
-def _when(epoch: float) -> str:
-    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(epoch))
-
-
 def until_words(reservation: Hold) -> str:
     """How long a hold lasts, for a sentence: `until <time>`, or `until released by hand`
     for one with no `until`."""
     if reservation.until is None:
         return "until released by hand"
-    return f"until {_when(reservation.until)}"
+    return f"until {times.moment(reservation.until, show_seconds=True)}"
 
 
 def remove(numbers: Iterable[int | str] | None = None, *, all_free: bool = False,
@@ -221,10 +290,11 @@ def remove(numbers: Iterable[int | str] | None = None, *, all_free: bool = False
                     raise Refused(why[0], why[1], holder=_holder_of(found, why[0]))
                 if found not in targets:
                     targets.append(found)
+        active = backend.current()
         try:
             for found in targets:
                 if found.state != MISSING:
-                    tmux.call("kill-session", "-t", session_target(found.number))
+                    active.kill_slot(found.number, reg)
                 reg.rows.pop(found.number, None)
                 removed.append(found.number)
         finally:
@@ -379,33 +449,26 @@ def inside_this_server(env=None) -> bool:
 
 
 def attach_argv(slot: int | str) -> list[str]:
-    """The command that attaches a terminal to a slot: `tmux -S <socket> attach-session
-    -t =slot-<n>`, or `switch-client` from a pane of this same server. A slot with no
-    session (missing, or a number not yet a slot) is made first; an unknown name is
-    refused (`no-slot`)."""
-    from .settings import tmux_path
-
-    path = tmux_path()
+    """The command that attaches a terminal to a slot. A slot with no session (missing,
+    or a number not yet a slot) is made first, through `create`, so a new number is
+    refused at `max_slots` (`no-free-slot`); an unknown name is refused (`no-slot`)."""
+    active = backend.current()
     reg = registry.read()
     number = resolve(slot, reg)
-    found = panes.listing(reg).find(number)
+    found = active.snapshot(reg).find(number)
     if found is None or found.state == MISSING:
         try:
             create([number])
         except Refused as exc:
             if exc.reason != "in-use":
                 raise
-    verb = "switch-client" if inside_this_server() else "attach-session"
-    return [path, "-S", places.socket(), verb, "-t", session_target(number)]
+        reg = registry.read()
+    return active.attach_argv(number, reg)
 
 
 def attach_env(argv: list[str], env=None) -> dict[str, str]:
-    """The environment to exec `argv` in: a `switch-client` keeps `TMUX` (it names this
-    server, and tells tmux which client to switch); an attach drops it."""
-    env = dict(os.environ if env is None else env)
-    if "switch-client" in argv:
-        return env
-    return tmux.client_env(env)
+    """The environment to run the attach command in."""
+    return backend.current().attach_env(argv, env)
 
 
 def busy() -> list[str]:
@@ -415,7 +478,7 @@ def busy() -> list[str]:
     from .jobs import jobs
 
     reg = registry.read()
-    listing = panes.listing(reg)
+    listing = backend.current().snapshot(reg)
     lines = []
     for found in (*listing.slots, *listing.unregistered):
         if found.state == MISSING:
@@ -430,9 +493,10 @@ def busy() -> list[str]:
 
 
 def quoted(argv: list[str]) -> str:
-    return shlex.join(argv)
+    return backend.current().quote_argv(argv)
 
 
-__all__ = ["resolve", "list_slots", "show", "make_session", "create", "remove", "rename",
+__all__ = ["resolve", "list_slots", "show", "refuse_past_cap", "make_session", "SHELL_WAIT",
+           "await_shells", "create", "remove", "rename",
            "hold", "release", "until_words", "SETTLED_MAX", "settle", "inside_this_server",
            "attach_argv", "attach_env", "busy", "quoted"]

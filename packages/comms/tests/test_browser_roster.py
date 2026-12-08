@@ -29,6 +29,7 @@ from roster_kit import STANDING, holding, put_clock, wait_for
 from test_reply_enforcement import PLANNER, REVIEWER, P, R, indexed, send
 
 WAIT_S = pytest.importorskip("moxi_ui.testing", reason="ui is not installed").WAIT_S
+settled = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed").settled
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -39,6 +40,8 @@ OFFLINE = "The comms daemon isn't answering. moxi doctor comms says why."
 FAILED = "Can't reach the comms panel's server."
 #: The shell's modules view, which places the roster block.
 MODULES = "/m/ui/modules"
+#: The shell's Home.
+HOME = "/m/ui/"
 
 #: Places a roster in a host of its own in the shell's panel, and keeps every
 #: `data-state` it shows in `window.rosterStates` ("none" while it draws nothing).
@@ -111,6 +114,11 @@ def chip(roster, qualified, session_id):
 
 
 def place_roster(page) -> object:
+    """The roster placed in the panel, once the shell has drawn the panel, which would put
+    the host out of it."""
+    settled = pytest.importorskip("moxi_ui.testing.browser").settled
+
+    settled(page)
     assert page.evaluate(_PLACE), "the shell placed no roster"
     return page.locator("#placed moxi-comms-roster div.roster")
 
@@ -401,6 +409,9 @@ def test_the_page_the_roster_and_the_home_view_fit_a_phone(shell, rig, ui_contex
         put_clock(shell, shim.session_id, age=60)
     roster_kit.current(shell, holding([qualified, R]))
     page = ui_contexts().pages[0]
+    page.goto(HOME)
+    expect(page.locator("#moxi-panel > moxi-ui-page moxi-ui-home")).to_be_attached()
+    settled(page)
     ui_width_check(page)
     ui_width_check(page, module="comms")
     expect(page.locator("#moxi-panel > moxi-comms-page moxi-ui-row")).to_have_count(2)

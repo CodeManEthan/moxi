@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -20,7 +21,7 @@ from moxi_slots.errors import Refused, TryAgain, UsageError
 from moxi_slots.model import ENDED, OCCUPIED, Last
 from moxi_slots.trampoline import TERM_NAMES
 
-from slots_kit import kill, pane_field, start_server, wait_answer, wait_for
+from slots_kit import kill, pane_field, record, start_server, wait_answer, wait_for
 
 pytestmark = pytest.mark.touches("packages/slots/src/moxi_slots/launch.py",
                                  "packages/slots/src/moxi_slots/launchfile.py",
@@ -29,9 +30,10 @@ pytestmark = pytest.mark.touches("packages/slots/src/moxi_slots/launch.py",
                                  "packages/slots/src/moxi_slots/slots.py",
                                  "packages/slots/src/moxi_slots/cli.py")
 
-PY = sys.executable
-#: A child that writes its whole environment, as JSON, to the file named by its argument.
-DUMP = "import json, os, sys; json.dump(dict(os.environ), open(sys.argv[1], 'w'))"
+#: The system's `env` program, which prints exactly the environment it was given. Python
+#: would not do: on macOS it adds `__CF_USER_TEXT_ENCODING` (and `LC_CTYPE` under a C
+#: locale) to its own environment at start.
+ENV = shutil.which("env") or "env"
 
 
 @pytest.fixture
@@ -63,7 +65,7 @@ def test_start_places_a_launch_in_the_lowest_launchable_slot(server, base, tmp_p
     placed = go(None, "sleep", "60", env=base, cwd=tmp_path, label="first",
                 meta={"session": "s-1"})
     assert (placed.slot, placed.exec, placed.exec_line) == (1, "started", "exec")
-    assert placed.dead_status is None
+    assert placed.dead_status is None and placed.made_new is False
     assert pane_field(placed.pane_id, "@moxi_slot_run") == "on"
     assert pane_field(placed.pane_id, "remain-on-exit") == "on"
     assert pane_field(placed.pane_id, "window_name") == "first"
@@ -80,6 +82,19 @@ def test_start_places_a_launch_in_the_lowest_launchable_slot(server, base, tmp_p
     assert (third.slot, third.exec) == (3, "started")
     assert sorted(registry.read().rows) == [1, 2, 3]
     assert launch_files() == []
+
+
+def test_an_unnamed_start_skips_a_slot_whose_home_runs_another_program(server, base,
+                                                                       tmp_path):
+    slots.create()
+    home = next(p for p in slots.panes.read() if p.session == "slot-1" and p.home)
+    tmux.call("respawn-pane", "-k", "-t", home.pane_id, "sleep", "60")
+    wait_for(lambda: pane_field(home.pane_id, "pane_current_command") == "sleep",
+             what="sleep in the home pane")
+
+    placed = go(None, "sleep", "60", env=base, cwd=tmp_path, create=True)
+    assert (placed.slot, placed.made_new) == (2, True)
+    assert go(1, "sleep", "60", env=base, cwd=tmp_path).slot == 1
 
 
 def test_start_with_create_takes_the_lowest_slot_with_no_session_running(server, base,
@@ -144,9 +159,39 @@ def test_a_missing_slot_made_again_by_a_start_keeps_its_row(server, base, tmp_pa
     assert after.name == "kept" and after.created > before.created
 
 
+def test_a_start_that_would_pass_max_slots_is_refused_and_makes_nothing(server, base,
+                                                                         tmp_path):
+    record("max_slots", 2)
+    slots.create(count=2)
+    go(1, "sleep", "60", env=base, cwd=tmp_path)
+    go(2, "sleep", "60", env=base, cwd=tmp_path)
+    with pytest.raises(Refused) as caught:
+        go(None, "sleep", "60", env=base, cwd=tmp_path, create=True)
+    assert caught.value.reason == "no-free-slot"
+    assert caught.value.words == (
+        "no slot is free and there are 2 slots, the most max_slots allows; free a slot, "
+        "or raise it with: moxi config set slots max_slots 3")
+    assert sorted(registry.read().rows) == [1, 2]
+    assert slots.show(3) is None and launch_files() == []
+    record("max_slots", 3)
+    made = go(None, "sleep", "60", env=base, cwd=tmp_path, create=True)
+    assert (made.slot, made.made_new) == (3, True)
+    assert made.to_json()["made_new"] is True
+
+
+def test_a_missing_slot_is_made_again_at_the_cap(server, base, tmp_path):
+    record("max_slots", 2)
+    slots.create(count=2)
+    go(1, "sleep", "60", env=base, cwd=tmp_path)
+    tmux.call("kill-session", "-t", "=slot-2")
+    placed = go(None, "sleep", "60", env=base, cwd=tmp_path, create=True)
+    assert (placed.slot, placed.exec, placed.made_new) == (2, "started", False)
+    assert sorted(registry.read().rows) == [1, 2]
+
+
 def test_start_with_create_makes_the_first_slot(server, base, tmp_path):
     placed = go(None, "sleep", "60", env=base, cwd=tmp_path, create=True)
-    assert (placed.slot, placed.exec) == (1, "started")
+    assert (placed.slot, placed.exec, placed.made_new) == (1, "started", True)
     assert slots.show(1).state == OCCUPIED
 
 
@@ -264,22 +309,30 @@ def sentinel_server(tmux_path, monkeypatch):
         kill(tmux_path, places.socket(), proc)
 
 
+def printed_env(placed) -> dict[str, str]:
+    """The environment `ENV` printed in `placed`'s pane, once the pane has died: each
+    printed line joined back whole, split at its first `=`."""
+    ended(placed)
+    screen = tmux.call("capture-pane", "-p", "-J", "-S", "-", "-t", placed.pane_id).out
+    return dict(line.split("=", 1) for line in screen.splitlines() if "=" in line)
+
+
 def test_no_env_bleeds_into_a_launch(sentinel_server, base, tmp_path):
     """The server starts with a sentinel and later gets a global one; launch A sets A=1;
     the respawned launch B, whose env carries a foreign TMUX_PANE, sees exactly B's env
-    plus the pane's terminal names, with tmux's own TMUX_PANE."""
+    plus the pane's terminal names, with tmux's own TMUX_PANE. The env program is the
+    run's argv itself, so what it prints is only what slots set."""
     tmux.call("set-environment", "-g", "LATER_SECRET", "global")
     slots.create()
-    out_a, out_b = tmp_path / "a.json", tmp_path / "b.json"
     env_a = {**base, "A": "1"}
-    a = go(1, PY, "-c", DUMP, str(out_a), env=env_a, cwd=tmp_path)
+    a = go(1, ENV, env=env_a, cwd=tmp_path)
     assert a.exec == "started"
-    ended(a)
+    seen_a = printed_env(a)
+    tmux.call("clear-history", "-t", a.pane_id)
     env_b = {**base, "B": "b-secret-value", "TMUX_PANE": "%999"}
-    b = again(1, PY, "-c", DUMP, str(out_b), env=env_b, cwd=tmp_path)
+    b = again(1, ENV, env=env_b, cwd=tmp_path)
     assert (b.exec, b.pane_id) == ("started", a.pane_id)
-    ended(b)
-    seen_a, seen_b = json.loads(out_a.read_text()), json.loads(out_b.read_text())
+    seen_b = printed_env(b)
     for seen, env in ((seen_a, env_a), (seen_b, env_b)):
         assert {k: v for k, v in seen.items() if k not in TERM_NAMES} == \
             {k: v for k, v in env.items() if k not in TERM_NAMES}
@@ -399,3 +452,29 @@ def test_the_jobs_verb(server, base, tmp_path, capsys):
 def test_the_doctor_finds_the_trampoline(server):
     row = doctor.trampoline_row()
     assert row.state == "ok", row
+
+
+def test_two_simultaneous_slots_with_space_and_non_ascii_cwd(server, base, tmp_path):
+    cwd1 = tmp_path / "slot one café"
+    cwd2 = tmp_path / "slot two 日本語"
+    cwd1.mkdir()
+    cwd2.mkdir()
+    out1 = tmp_path / "out1.txt"
+    out2 = tmp_path / "out2.txt"
+    code = "import os, sys, time; open(sys.argv[1], 'w', encoding='utf-8').write(os.getcwd()); time.sleep(0.15)"
+    slots.create([1, 2])
+    p1 = launch.start(1, [sys.executable, "-c", code, str(out1)], env=base, cwd=str(cwd1),
+                      label="one")
+    p2 = launch.start(2, [sys.executable, "-c", code, str(out2)], env=base, cwd=str(cwd2),
+                      label="two")
+    assert p1.exec == "started" and p2.exec == "started"
+    assert launch.wait_ended(1, pane_id=p1.pane_id, timeout_s=5.0).ended
+    assert launch.wait_ended(2, pane_id=p2.pane_id, timeout_s=5.0).ended
+    assert out1.read_text(encoding="utf-8") == str(cwd1)
+    assert out2.read_text(encoding="utf-8") == str(cwd2)
+    # Both slots return to their home window after run exit and keep a v2 registry.
+    wait_for(lambda: pane_field(p1.pane_id, "window_active") == "0",
+             what="slot 1 to return to home")
+    wait_for(lambda: pane_field(p2.pane_id, "window_active") == "0",
+             what="slot 2 to return to home")
+    assert json.loads(places.registry().read_text(encoding="utf-8"))["version"] == 2

@@ -151,8 +151,13 @@ def test_the_board_fits_its_shape_and_holds_every_kind_of_row(kit):
     assert {one["holder"] for one in waiting["questions"]} == {BUSY, "kestrel"}
     assert [one["id"] for one in waiting["decisions"]] == ["B1.M1"]
     assert [one["id"] for one in waiting["waits"]] == ["B1.W1"]
-    assert waiting["not_shown"][0]["rows"]
     assert [(one["stage"], one["act"]) for one in value["recent"]][0][0] == "B1"
+    assert all(set(one["on"]) == {"step", "state"} for one in value["recent"])
+    assert all("workers" in one for one in value["recent"])
+    dropped = next(one for one in value["recent"] if one["stage"] == "B2")
+    assert dropped["on"] == {"step": "dropped", "state": "done"}
+    assert all({"text", "code", "weight"} <= set(part)
+               for one in value["rounds"] for part in one["phrase"])
 
 
 def test_a_huge_question_is_cut_on_the_board(kit):
@@ -193,8 +198,7 @@ def _calls(value: dict) -> list[dict]:
     calls += [{"what": "wait", "round": one["round"], "id": one["id"]}
               for one in waiting["waits"]]
     calls += [{"what": what, "round": row["holder"], "id": row["id"]}
-              for back in waiting["not_shown"] for row in back["rows"]
-              for what in ("shown", "ruling")]
+              for what, row in [("ruling", {"holder": BUSY, "id": "C1"})]]
     return calls
 
 
@@ -339,7 +343,10 @@ def test_a_questions_record_holds_the_ruling_that_put_it_where_it_is(kit):
     assert q1["record"]["item"]["state"] == "ruled"
     assert q1["record"]["ruling"] == {"id": ruled.id, "text": ruled.text,
                                       "record": page_kit.PTR, "actor": "lead",
-                                      "at": ruled.event["at"], "shown": False}
+                                      "at": ruled.event["at"], "said": None,
+                                      "answers": {"id": "Q1",
+                                                  "text": "Which name does the export keep?",
+                                                  "chose": "new", "line": "the new name"}}
     assert (q2["record"]["item"]["state"], q2["record"]["ruling"]["id"]) == ("parked",
                                                                             parked.id)
     assert project["gone"] is False
@@ -349,7 +356,7 @@ def test_a_questions_record_holds_the_ruling_that_put_it_where_it_is(kit):
 def test_a_ruled_project_question_answers_from_the_projects_log(kit):
     from moxi_rounds import ruling
 
-    ruled = ruling.rule("kestrel", item="P1", text="The ledgers stay in kestrel.",
+    ruled = ruling.rule("kestrel", item="P1", text="The ledgers stay in kestrel.", said="the operator's words",
                         record=page_kit.PTR, by="lead")
     [_, (_, sent)] = run(("/api/rounds", None),
                          ("/api/record", {"what": "question", "round": "kestrel", "id": "P1"}))
@@ -374,73 +381,72 @@ def _ruling_records(holder: str, *ids: str) -> list[dict]:
     return [sent["record"] for _status, sent in answers]
 
 
-def _fields(ruled, *, by: str, shown: bool) -> dict:
+def _fields(ruled, *, by: str) -> dict:
     return {"id": ruled.id, "text": ruled.text, "record": ruled.event["record"],
-            "actor": by, "at": ruled.event["at"], "shown": shown}
+            "actor": by, "at": ruled.event["at"],
+            "said": ruled.said, "answers": ruled.answers}
 
 
-def test_a_rulings_record_holds_the_newest_ruling_that_replaces_it_in_any_shown_state(kit):
-    from moxi_rounds import ruling, shown
+def test_a_rulings_record_holds_the_newest_ruling_that_replaces_it(kit):
+    from moxi_rounds import ruling
 
     [first] = _ruling_records(BUSY, "C1")
     assert (first["what"], first["holder"], first["ruling"]["id"]) == ("ruling", BUSY, "C1")
-    assert (first["ruling"]["actor"], first["ruling"]["shown"]) == ("lead", False)
+    assert first["ruling"]["actor"] == "lead"
     assert first["replaced_by"] is None
-    second = ruling.rule(BUSY, text="Exports keep no header row.", supersedes="C1",
+    second = ruling.rule(BUSY, text="Exports keep no header row.", said="the operator's words", supersedes="C1",
                          record="comms:7000001", by="builder-1")
     [record] = _ruling_records(BUSY, "C1")
-    assert record["replaced_by"] == _fields(second, by="builder-1", shown=False)
-    # Read back elsewhere: the replacing ruling no longer waits to be shown, and the
-    # record still finds it, shown.
-    shown.mark(BUSY, second.id, by="lead", record="comms:7000002")
-    value = board_value(kit)
-    assert second.id not in [row["id"] for back in value["waiting"]["not_shown"]
-                             for row in back["rows"] if row["holder"] == BUSY]
-    [record] = _ruling_records(BUSY, "C1")
-    assert record["replaced_by"] == _fields(second, by="builder-1", shown=True)
-    assert record["ruling"]["shown"] is False
+    assert record["replaced_by"] == _fields(second, by="builder-1")
     # A correction of a ruling replaced already replaces the one in its place, and the
     # first ruling's record follows to the newest.
-    third = ruling.rule(BUSY, text="Exports keep a header row, named.", supersedes=second.id,
+    third = ruling.rule(BUSY, text="Exports keep a header row, named.", said="the operator's words", supersedes=second.id,
                         record="comms:7000003", by="atlas")
     first, middle, newest = _ruling_records(BUSY, "C1", second.id, third.id)
-    assert first["replaced_by"] == _fields(third, by="atlas", shown=False)
+    assert first["replaced_by"] == _fields(third, by="atlas")
     assert middle["replaced_by"] == first["replaced_by"]
     assert newest["replaced_by"] is None
 
 
 def test_a_project_rulings_record_answers_from_the_projects_log(kit):
-    from moxi_rounds import ruling, shown
+    from moxi_rounds import ruling
 
-    first = ruling.rule("kestrel", text="Ledgers stay in kestrel.", record=page_kit.PTR,
+    first = ruling.rule("kestrel", text="Ledgers stay in kestrel.", said="the operator's words", record=page_kit.PTR,
                         by="lead")
     [record] = _ruling_records("kestrel", first.id)
     assert (record["holder"], record["ruling"]["id"], record["replaced_by"]) == (
         "kestrel", first.id, None)
-    second = ruling.rule("kestrel", text="Ledgers move to osprey.", supersedes=first.id,
+    second = ruling.rule("kestrel", text="Ledgers move to osprey.", said="the operator's words", supersedes=first.id,
                          record="comms:7000004", by="builder-1")
-    shown.mark("kestrel", second.id, by="lead", record="comms:7000005")
     [record] = _ruling_records("kestrel", first.id)
-    assert record["replaced_by"] == _fields(second, by="builder-1", shown=True)
+    assert record["replaced_by"] == _fields(second, by="builder-1")
 
 
-def test_a_closed_rounds_ruling_reads_shown_once_a_project_read_back_covers_it(kit):
+def test_a_closed_rounds_ruling_record_keeps_its_replacement(kit):
     from moxi_rounds import opening, ruling
 
     spare = "kestrel/spare"
     opening.open_round(spare, description="a round that closes", by="planner")
-    ruling.rule(spare, text="Exports keep a header row.", record=page_kit.PTR, by="lead",
+    ruling.rule(spare, text="Exports keep a header row.", said="the operator's words", record=page_kit.PTR, by="lead",
                 at="2026-01-02T00:00:00Z")
-    second = ruling.rule(spare, text="Exports keep no header row.", supersedes="C1",
+    second = ruling.rule(spare, text="Exports keep no header row.", said="the operator's words", supersedes="C1",
                          record="comms:7000001", by="builder-1", at="2026-01-03T00:00:00Z")
     page_kit.append(kit / "spare", "round.closed")
     [record] = _ruling_records(spare, "C1")
-    assert record["replaced_by"] == _fields(second, by="builder-1", shown=False)
-    # In the project's log alone: the closed round's own log is not written.
-    ruling.rule("kestrel", item="readback=2026-01-03T00:00:00Z", record="comms:7000002",
-                by="lead")
-    [record] = _ruling_records(spare, "C1")
-    assert record["replaced_by"] == _fields(second, by="builder-1", shown=True)
+    assert record["replaced_by"] == _fields(second, by="builder-1")
+
+
+def test_an_older_ended_rounds_ruling_record_opens_outside_the_recent_strip(kit):
+    older = page_kit.seed_older_ended_round(kit)
+    [(status, value), (_, sent)] = run(
+        ("/api/rounds", None),
+        ("/api/record", {"what": "ruling", "round": older, "id": "C1"}))
+    assert status == 200
+    assert older not in [one["round"] for one in value["recent"]]
+    assert older not in ph.BOARD.held.parts
+    assert sent["gone"] is False
+    assert (sent["record"]["holder"], sent["record"]["ruling"]["text"]) == (
+        older, "Older rulings stay correctable.")
 
 
 def test_a_ruling_no_log_holds_is_gone(kit):
@@ -463,6 +469,20 @@ def test_a_prepared_answer_rides_on_the_question_and_its_record(kit, tmp_path):
             if one["holder"] == BUSY and one["id"] == "Q1"]
     assert (q1["prepared"]["recommend"], q1["prepared"]["current"]) == ("new", True)
     assert record["record"]["item"]["prepared"]["why"] == "the old name is read nowhere"
+
+
+def test_a_questions_references_ride_on_it_and_its_record_through_the_projection(kit):
+    from moxi_rounds import options
+
+    options.fill(BUSY, "Q1", see=["file:design.md#rule", "comms:41"], by="scout")
+    [(_, value), (_, record)] = run(("/api/rounds", None),
+                                    ("/api/record", {"what": "question", "round": BUSY,
+                                                     "id": "Q1"}))
+    listed = {(one["holder"], one["id"]): one for one in value["waiting"]["questions"]}
+    assert listed[(BUSY, "Q1")]["see"] == ["file:design.md#rule", "comms:41"]
+    assert all("see" not in one for key, one in listed.items() if key != (BUSY, "Q1"))
+    assert record["record"]["item"]["see"] == ["file:design.md#rule", "comms:41"]
+    assert page.ENTRY.items["see"].items.mark == "scrub"
 
 
 # -- the acts ----------------------------------------------------------------------------
@@ -538,8 +558,9 @@ def test_an_answers_post_fits_its_shape_and_a_repeat_is_answered_from_the_store(
 
     assert (status, again) == (200, 200), first
     assert conforms(first, shape) and conforms(second, shape)
-    assert [one["state"] for one in first["receipts"]] == ["recorded", "kept"]
-    assert first["receipts"][1]["fix"].startswith("moxi rounds rule kestrel/billing-export Q2")
+    # Words on a question are marked answered with nobody told when nothing can tell.
+    assert [one["state"] for one in first["receipts"]] == ["recorded", "recorded"]
+    assert first["receipts"][1]["answered"] == "Q2" and first["receipts"][1]["to"] is None
     assert second["receipts"][0]["repeat"]
 
 
@@ -569,8 +590,8 @@ def test_an_answers_post_with_comms_fits_its_shape_told_sent_and_not_told(
 
     assert (status, again) == (200, 200), (told, not_told)
     assert conforms(told, shape) and conforms(not_told, shape)
-    assert [one["state"] for one in told["receipts"]] == ["recorded", "sent"]
-    assert told["receipts"][0]["message"]["id"] and told["receipts"][1]["command"]
+    assert [one["state"] for one in told["receipts"]] == ["recorded", "recorded"]
+    assert told["receipts"][0]["message"]["id"] and told["receipts"][1]["to"] == "builder-1"
     assert [one.get("refused") for one in told["messages"]] == [None]
     assert [one["state"] for one in not_told["receipts"]] == ["recorded-not-told", "refused"]
     assert "the daemon is down" in not_told["messages"][0]["refused"]

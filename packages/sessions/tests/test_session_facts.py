@@ -22,8 +22,9 @@ from moxi_sessions.testing.codex import spawn_meta
 NOW = START + 600.0
 HOUR = 3600.0
 
-not_root = pytest.mark.skipif(os.geteuid() == 0,
-                              reason="root reads a folder without permission")
+not_root = pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0,
+                              reason="Windows has no POSIX modes to take a read away with, "
+                                     "and root reads a folder without permission")
 
 
 def sid(n: int) -> str:
@@ -66,22 +67,29 @@ def codex(roots, n: int, **kw) -> CodexRollout:
     return r
 
 
-def item(harness: str, session: str, name=None, work_dir=None, started=None) -> dict:
-    return {"harness": harness, "session": session, "name": name, "folder": work_dir,
-            "started": started}
+def item(harness: str, session: str, name=None, work_dir=None, started=None,
+         held_in: str = "live") -> dict:
+    return {"harness": harness, "session": session, "held_in": held_in, "name": name,
+            "folder": work_dir, "started": started}
 
 
 @pytest.fixture
 def turns_read(monkeypatch):
-    """The arguments of every turn read the catalog makes, in order."""
+    """Every turn read the catalog makes, in order: the reader (a row's `window` or a
+    name's `last_turn_title`) and its arguments."""
     reads = []
-    real = catalog_module.window
 
-    def counted(source, **kw):
-        reads.append(kw)
-        return real(source, **kw)
+    def counting(name):
+        real = getattr(catalog_module, name)
 
-    monkeypatch.setattr(catalog_module, "window", counted)
+        def counted(source, **kw):
+            reads.append((name, kw))
+            return real(source, **kw)
+
+        monkeypatch.setattr(catalog_module, name, counted)
+
+    counting("window")
+    counting("last_turn_title")
     return reads
 
 
@@ -149,7 +157,7 @@ def test_the_name_is_the_one_a_list_row_carries(roots):
 
     assert len(rows) == 3
     assert answer["sessions"] == [
-        {key: row[key] for key in ("harness", "session", "name", "folder", "started")}
+        {key: row[key] for key in ("harness", "session", "held_in", "name", "folder", "started")}
         for row in rows]
 
 
@@ -305,7 +313,7 @@ def test_one_turn_is_read_of_each_session_and_none_before_it(roots, turns_read):
 
     name_sessions(cat, [(CLAUDE, sid(1)), (CLAUDE, sid(2)), (CODEX, tid(4))])
 
-    assert turns_read == [{"turns": 1}, {"turns": 1}]
+    assert turns_read == [("last_turn_title", {}), ("last_turn_title", {})]
     assert (heads, cat.head_reads, cat.name_reads, cat.tail_reads) == (0, 3, 2, 0)
 
 
@@ -352,10 +360,10 @@ def test_a_session_a_list_read_first_is_named_with_no_further_read(roots, turns_
 # --- the name other modules call -----------------------------------------------------------------
 
 def test_interface_5_adds_session_facts_and_nothing_it_is_built_from():
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7})
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8})
     modules.reset()
     assert modules.load("sessions", interface=5).ok
-    assert not modules.load("sessions", interface=8).ok
+    assert not modules.load("sessions", interface=9).ok
     assert "session_facts" in api.__all__
     assert api.session_facts is lists.session_facts
     assert list(inspect.signature(api.session_facts).parameters) == ["keys"]

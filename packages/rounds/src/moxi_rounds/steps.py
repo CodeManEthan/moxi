@@ -14,8 +14,10 @@ nothing reads it as done.
 
 **The order.** The steps a flow lists, in its order, with the ones it has without
 listing them put beside the step each comes with: the questions step after the step that
-verifies the design, `commission` before `build`, `check` after it, and `ratify` after
-`finish`. A step done once for each build is given once for each stage of the plan, in
+verifies the design, `commission` before `build`, `check` after it, `render` after
+`check`, and `ratify` after `finish`. A step a flow has without listing it carries its
+default entry where it has one (`flows.entry_of`): `render`'s says who does it and at
+which tiers. A step done once for each build is given once for each stage of the plan, in
 the order the stages were declared; with no stage in the plan it is given once, for no
 stage.
 
@@ -45,7 +47,8 @@ other, so its row says when the stage reads as skipped.
 - `commission` of a stage: done once the stage has a build that is open or finished.
   Until then it waits for a frozen design where the flow has a design step, a
   verified one where it verifies the design (each step skipped counts as done), no
-  question holding the stage, every stage in its `after` finished, where the trace
+  question holding the stage, every stage in its `after` finished, every build of
+  another round in its `needs` finished (`needs.waits`), where the trace
   check was asked for a row for every ruling that applies to the stage, and, in a
   flow that does not verify its design, no other stage of its repo with a build that
   is open or finished. Of a stage that stands for a child round it is not built.
@@ -59,14 +62,16 @@ other, so its row says when the stage reads as skipped.
   then ready until the build has work, which is when git reads it `building` or
   `merged`, and done from then on, and once the build is finished. It is read from
   what `Asked.seen` says of the stage's build.
-- `check` of a stage: done once the newest run of the repo's check passed at the
-  build's tip, with the argv the check gives now (`checking.passes`), or, where the
-  repo declares `ci`, once CI's form of the gate is met there apart from the target
-  (`ci.why_not`), and once the build is finished. Where neither is met in a repo with
-  `ci`, `Step.owes` says what each still owes. Until then it waits for the build to have work and for its
-  worktree to be clean. It is read from what `Asked.seen` says of the stage's build;
-  where that is not given the step waits on a read of git. A stage whose repo declares
-  no check has no `check` step, where `Asked.seen` says so.
+- `check` of a stage: done with no open finding once the newest run of the repo's check
+  passed at the build's tip, with the argv the check gives now (`checking.passes`), or,
+  where the repo declares `ci`, once CI's form of the gate is met there apart from the
+  target (`ci.why_not`), and once the build is finished. A report that leaves a finding
+  open after a run makes the check wait for its settlement. Where neither check form is
+  met in a repo with `ci`, `Step.owes` says what each still owes. Until then it waits for
+  the build to have work and for its worktree to be clean. It is read from what
+  `Asked.seen` says of the stage's build; where that is not given the step waits on a
+  read of git. A stage whose repo declares no check has no `check` step, where
+  `Asked.seen` says so.
 
 - `verify-build` of a stage: done once the build's verification counts at its tip
   (`findings.why_not_counted`): its newest build verdict is `publishable` and every
@@ -75,7 +80,16 @@ other, so its row says when the stage reads as skipped.
   waits for the build to have work, and `Step.owes` says why a re-check is owed, with
   the range to read. It is read from what `Asked.seen` says of the stage's build.
 
-**What git says.** The `build`, `check`, `verify-build` and `finish` rows, and a
+- `render` of a stage: done once the build is finished, and while the owed rule
+  (`render_step`) reads it not owed at the tip (`Seen.render`; a build commissioned
+  with no render settings, with `render.enabled` false or with no `render.command` is
+  never owed it). While owed it waits, as `check` does, for the build to have work and
+  for its worktree to be clean, and for the project's `render.command` while that is
+  not set now; else it is ready, and `Step.owes` says why. It is read from what
+  `Asked.seen` says of the stage's build, and waits on a read of git where that holds
+  no `render`.
+
+**What git says.** The `build`, `check`, `render`, `verify-build` and `finish` rows, and a
 step's of the user's own, read a stage's open build as the caller read it from git (`Asked.seen`,
 which `checking.seen_of` gives). Every reader of a step passes it. A caller that read nothing of git gets such a step as `WAITING`
 on that read, with `Step.unread` set, and is to read git before it says the step: the
@@ -135,7 +149,8 @@ from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 
 from . import (brake, builds, checking, decisions, findings, finish_actions, finish_gates,
-               flows, holds, queue_log, questions, skips, stages, tracing, versions)
+               flows, holds, needs, queue_log, questions, render_step, skips, stages,
+               tracing, versions)
 from . import ci as ci_reads
 from . import settings as own
 from . import state as states
@@ -164,7 +179,8 @@ HELD = ("commission", "finish")
 #: step it comes with)`.
 _BEFORE, _AFTER = "before", "after"
 _UNLISTED = ((QUESTIONS, _AFTER, VERIFIES), ("commission", _BEFORE, "build"),
-             ("check", _AFTER, "build"), ("ratify", _AFTER, "finish"))
+             ("check", _AFTER, "build"), ("render", _AFTER, "check"),
+             ("ratify", _AFTER, "finish"))
 
 
 @dataclass(frozen=True)
@@ -190,14 +206,21 @@ class Seen:
     when that could not be read; `tree`, the worktree as `finish` reads it: None where
     it no longer exists, else `clean`, `changed` (a tracked change or an untracked path)
     or `elsewhere` (made on another machine); `check_on` and `land`, the repo's settings
-    of those names; `actions`, the repo's finish actions, each with its `id`; `shares`, a
-    `builds.Share` for each build it shares commits with; `ratify`, the project's
+    of those names; `has_generated_files`, whether the repo names `generated_files`;
+    `actions`, the repo's finish actions, each with its `id`; `shares`, a `builds.Share`
+    for each build it shares commits with; `ratify`, the project's
     setting of that name; `design`, what `commission` refuses on while `design.md`
     holds other bytes than its current version was frozen from (`versions.unchanged`),
     None when it holds the same or that was not read; `private`, each private file of
     the repo some commit finish would bring holds (`private_files.held`);
-    `problem`, what kept the build from being read, in which case nothing else is
-    known. What was read for the round's own steps is kept under no stage (`None`),
+    `first_commit_at`, when the build's first commit past its base was committed;
+    `head_at`, when `head` was; and `check_from_at`, when the first commit after the
+    newest check run at an older tip was committed, each as the log writes a time and
+    None where git did not give it (`checking.first_commit_at`); `problem`, what kept
+    the build from being read, in which case nothing else is known; `render`, what the
+    render step's owed rule reads of the build at `head` (`render_step.Owed`), None where
+    the round's flow has no such step or it was not read. What was read for
+    the round's own steps is kept under no stage (`None`),
     with `ratify` and `design` alone filled, so it is there with no build open."""
 
     state: str | None = None
@@ -217,12 +240,17 @@ class Seen:
     tree: str | None = None
     check_on: str = "merged"
     land: str = "finish"
+    has_generated_files: bool = False
     actions: tuple[Mapping, ...] = ()
     shares: tuple[builds.Share, ...] = ()
     ratify: str = "majors"
     design: Unmet | None = None
     private: tuple = ()
+    first_commit_at: str | None = None
+    head_at: str | None = None
+    check_from_at: str | None = None
     problem: Unmet | None = None
+    render: render_step.Owed | None = None
 
 
 @dataclass(frozen=True)
@@ -253,7 +281,8 @@ class Step:
     - `questions`: for the questions step, the ids of the questions that make it due.
     - `asked`: for the step that verifies the design, which pass is asked for.
     - `entry`: the step's entry in the flow, which says who does it, at which tier
-      and what they read; None for a step the flow has without listing it.
+      and what they read; for a step the flow has without listing it, its default
+      entry (`flows.entry_of`), else None.
     - `unread`: its state is read from git, which the caller did not read, so the
       state given is no answer.
     - `owes`: for a gate that more than one thing meets, what each still owes, in
@@ -367,6 +396,7 @@ def _commission(state: states.State, about: Asked) -> Step:
     waits += [Unmet(f"{stage.id} waits for {other}, which is not finished",
                     f"moxi rounds next {name}")
               for other in stages.waits_for(state, stage.id)]
+    waits += needs.waits(state, stage.id, name=name)
     fold = f"moxi rounds fold {name}"
     waits += [Unmet(f"{one.id} holds {stage.id} until a version of the design has a "
                     f"row for it: {one.text}",
@@ -448,6 +478,11 @@ def _check(state: states.State, about: Asked) -> Step:
                          about.name)
     if seen.problem is not None:
         return Step(CHECK, WAITING, stage=stage, waits=(seen.problem,))
+    build = builds.current(state, stage)
+    finding_waits = (() if build is None else
+                     checking.finding_waits(state, build, name=about.name))
+    if finding_waits:
+        return Step(CHECK, WAITING, stage=stage, waits=finding_waits)
     # Read at the head: the tip, or the build's head once its branch is gone, which is
     # where a finish reads it.
     # In a queue project the newest run passing with the full check's argv meets it too.
@@ -516,6 +551,38 @@ def _before_a_run(stage: str, seen: Seen, what: str) -> tuple[Unmet, ...]:
                            "commit or put away what is not committed, in the build's "
                            "worktree on the machine that made it"))
     return tuple(waits)
+
+
+RENDER = render_step.RENDER
+
+
+def _render(state: states.State, about: Asked) -> Step:
+    stage = about.stage
+    built = None if stage is None else stages.build_of(state, stage)
+    if built is None:
+        return Step(RENDER, NOT_DUE, stage=stage)
+    if built == stages.FINISHED:
+        return Step(RENDER, DONE, stage=stage)
+    seen = (about.seen or {}).get(stage)
+    if seen is not None and seen.problem is not None:
+        return Step(RENDER, WAITING, stage=stage, waits=(seen.problem,))
+    if seen is None or seen.render is None:
+        return _not_read(RENDER, stage,
+                         f"whether {stage} owes the render step at its tip", about.name)
+    owed = seen.render
+    if not owed.owed:
+        return Step(RENDER, DONE, stage=stage)
+    waits = list(_before_a_run(stage, seen, "render"))
+    if not owed.command:
+        build = builds.current(state, stage)
+        key = "<key>" if build is None else build.repo
+        waits.append(Unmet(
+            f"{stage} owes the render step and projects.{key}.render.command is not "
+            "set, so no set can be taken",
+            f"set projects.{key}.render.command again, or the operator's skip: moxi "
+            f"rounds rule {about.name} {skips.item(RENDER, stage)} --record PTR"))
+    return Step(RENDER, WAITING if waits else READY, stage=stage, waits=tuple(waits),
+                owes=(owed.why,))
 
 
 FINISH = findings.FINISH
@@ -706,8 +773,8 @@ def command_row(step: str) -> Row:
 #: no row here: `row_of` gives it its own.
 ROWS: dict[str, Row] = {DESIGN: _design, VERIFIES: _verify_design, QUESTIONS: _docket,
                         COMMISSION: _commission, BUILD: _build, CHECK: _check,
-                        VERIFY_BUILD: _verify_build, FINISH: _finish, RATIFY: _ratify,
-                        RETRO: _retro}
+                        RENDER: _render, VERIFY_BUILD: _verify_build, FINISH: _finish,
+                        RATIFY: _ratify, RETRO: _retro}
 
 
 def row_of(step: str, entry: Mapping | None) -> Row | None:
@@ -729,7 +796,7 @@ def answer(name: str, question: states.Question) -> str:
     `name`: the operator chooses a key where the question offers options, and says a
     sentence where it offers none. Everything that prints the command for a question asks
     here, so the line is one that runs once its placeholders are filled."""
-    how = "--chose K" if question.options else "--text TEXT"
+    how = "--chose K" if question.options else "--text TEXT --said SAID"
     return f"moxi rounds rule {name} {question.id} {how} --record PTR"
 
 
@@ -775,7 +842,8 @@ def order(steps) -> tuple[tuple[str, Mapping | None], ...]:
         names = [name for name, _entry in found]
         if step in names or beside not in names or not flows.has(steps, step):
             continue
-        found.insert(names.index(beside) + (side == _AFTER), (step, None))
+        found.insert(names.index(beside) + (side == _AFTER),
+                     (step, flows.entry_of(steps, step)))
     return tuple(found)
 
 
@@ -910,7 +978,8 @@ def said(step: Mapping | None) -> str:
 
 
 __all__ = ["NOT_DUE", "WAITING", "READY", "DONE", "SKIPPED", "STATES", "NOT_BUILT",
-           "SETTLED", "HELD", "COMMISSION", "BUILD", "CHECK", "FINISH", "RATIFY",
+           "SETTLED", "HELD", "COMMISSION", "BUILD", "CHECK", "RENDER", "FINISH",
+           "RATIFY",
            "RATIFY_OFF", "RETRO", "Seen", "Asked",
            "Step", "Row",
            "ROWS", "report_row", "command_row", "row_of", "answer",

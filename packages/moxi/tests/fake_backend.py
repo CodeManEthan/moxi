@@ -20,7 +20,8 @@ and `wrap` with no supervisor and no file outside its tmp:
 
 The texts are not the systemd backend's: they carry the mark, the command, the schedule
 and a tagged home's `env = MOXI_HOME=<path>` in a form this module reads back, and nothing
-else. Names follow the home as systemd's do: `moxi-<tag>-<module>-<name>` and
+else. The PATH source is the test's `path_source` parameter. Names follow the home as
+systemd's do: `moxi-<tag>-<module>-<name>` and
 `50-moxi-<tag>-<module>.conf` for a home given by `MOXI_HOME`.
 
 It lives beside the core's tests, not in the installed package, so a test imports it by
@@ -32,13 +33,14 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from moxi.units import write_fix
 from moxi.units._backend import (
     ApplyIO, ReadError, Rendered, Spec, UnitRef, enabled_by_socket, listen_address,
     socket_name, socket_place, socket_state)
 from moxi.units._fence import Fence, Ran
 from moxi.units._home import unit_env, home_tag
 from moxi.units._systemd import SocketStarts, dropin_name
-from moxi.units._types import Acted, UnitChange, UnitState, Wrapped
+from moxi.units._types import Acted, PathSource, UnitChange, UnitState, Wrapped
 
 MARK = "# moxi unit: "
 DISABLED = "# moxi: enabled = false"
@@ -49,7 +51,8 @@ _SUFFIXES = (".service", ".timer", ".socket")
 class FakeSupervisor:
     """A runner for the systemd fence that simulates a user manager over `root`.
 
-    `units` maps a unit id to `{"active", "enabled"}`; `loaded` is what the last
+    `units` maps a unit id to `{"active", "enabled"}`; `shown_env` is the output of
+    `show-environment`; `loaded` is what the last
     `daemon-reload` found in `root` (plus `extra`, units a test declares outside it, such
     as a foreign timer's service). `triggers` maps a timer id to the unit it triggers
     (default `<stem>.service`; several separated by spaces, or none). `props` maps a unit
@@ -73,6 +76,7 @@ class FakeSupervisor:
         self.triggers: dict[str, str] = {}
         self.props: dict[str, dict] = {}
         self.version = "256.7-1"
+        self.shown_env = "PATH=/usr/bin:/bin\n"
         self.fail: dict[tuple[str, str | None], str] = {}
         self.calls: list[tuple[str, ...]] = []
         self.linger = linger
@@ -120,6 +124,10 @@ class FakeSupervisor:
             if (verb, None) in self.fail:
                 return subprocess.CompletedProcess(cmd, 1, "", self.fail[(verb, None)])
             return subprocess.CompletedProcess(cmd, 0, self._show(rest), "")
+        if verb == "show-environment":
+            if (verb, None) in self.fail:
+                return subprocess.CompletedProcess(cmd, 1, "", self.fail[(verb, None)])
+            return subprocess.CompletedProcess(cmd, 0, self.shown_env, "")
         now = bool(rest) and rest[0] == "--now"
         names = rest[1:] if now else rest
         for unit in names:
@@ -206,13 +214,49 @@ class FakeBackend:
     sockets = "units"
 
     def __init__(self, root: Path, *, gate: str = "/opt/moxi/bin/moxi",
-                 runner: FakeSupervisor | None = None):
+                 runner: FakeSupervisor | None = None,
+                 path_source: PathSource | None = None):
         self.root = Path(root)
         self.gate = gate
         #: The runner the core's fence uses when a call passes none.
         self.runner = runner if runner is not None else FakeSupervisor(self.root)
+        self._path_source = path_source
 
     # -- writing -----------------------------------------------------------------------------
+
+    def path_source(self) -> PathSource | None:
+        return self._path_source
+
+    def split_path(self, text: str) -> tuple[str | None, str]:
+        value = None
+        rest = []
+        for line in text.splitlines(keepends=True):
+            if line.startswith("env = PATH="):
+                value = line.rstrip("\r\n")[len("env = PATH="):]
+            else:
+                rest.append(line)
+        return value, "".join(rest)
+
+    def search_path(self, module: str, name: str, kind: str, fence: Fence):
+        from moxi.units import SearchPath
+        from moxi.units import _path
+        from moxi.units._systemd import shown_env_value
+
+        path = self.files(module, name, kind)[0]
+        if not path.exists():
+            return SearchPath(None, "", _path.NOT_INSTALLED)
+        text = path.read_text(encoding=self.encoding, errors="replace")
+        value = self.split_path(text)[0]
+        fix = f"moxi install {module}"
+        if value is not None:
+            return SearchPath(value, "the unit file, from your terminal record", None, fix)
+        ran = fence.run("show-environment")
+        if not ran.ok:
+            return SearchPath(None, "the user manager", ran.failure())
+        value = shown_env_value(ran.stdout, "PATH")
+        if value is None:
+            return SearchPath(None, "the user manager", "the user manager has no PATH")
+        return SearchPath(value, "the user manager", None, fix)
 
     def _stem(self, module: str, name: str) -> str:
         tag = home_tag()
@@ -335,7 +379,7 @@ class FakeBackend:
                 ran = fence.run("disable", "--now", unit)
                 if not ran.ok:
                     io.fail(change, ran, "the unit is left in place; fix the cause and run "
-                                         f"`moxi install {change.module}` again")
+                                         f"`{write_fix(change.module)}`")
         for change in writes:
             for path in change.dropped:
                 ran = fence.run("disable", "--now", path.name)

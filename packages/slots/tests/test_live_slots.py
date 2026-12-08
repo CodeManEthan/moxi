@@ -15,11 +15,11 @@ import time
 import pytest
 
 from moxi.modules import Refused as UninstallRefused
-from moxi_slots import cli, doctor, places, registry, setup, slots, tmux
-from moxi_slots.errors import Refused, UsageError
+from moxi_slots import backend, cli, doctor, places, registry, setup, slots, tmux
+from moxi_slots.errors import Refused, TmuxError, UsageError
 from moxi_slots.model import ENDED, FREE, MISSING, OCCUPIED, Last
 
-from slots_kit import pane_field, run_window, wait_for
+from slots_kit import pane_field, record, run_window, wait_for
 
 pytestmark = pytest.mark.touches("packages/slots/src/moxi_slots/slots.py",
                                  "packages/slots/src/moxi_slots/panes.py",
@@ -92,6 +92,63 @@ def test_create_makes_a_missing_slot_again(server):
     assert slots.create([3]) == [3]
     found = slots.show(3)
     assert found.state == FREE and found.name == "keep"
+
+
+def test_a_failed_remake_keeps_the_slots_created_time(server, monkeypatch):
+    slots.create([2])
+    tmux.call("kill-session", "-t", "=slot-2")
+    before = registry.read().rows[2].created
+    made = type(backend.current()).create_slot
+
+    def fail_two(self, number, reg):
+        if number == 2:
+            raise TmuxError("slot 2 could not be made")
+        made(self, number, reg)
+
+    monkeypatch.setattr(type(backend.current()), "create_slot", fail_two)
+    time.sleep(0.01)
+    with pytest.raises(TmuxError):
+        slots.create([1, 2])
+    rows = registry.read().rows
+    assert rows[2].created == before
+    assert rows[1].created > before
+
+
+def test_create_and_attach_stop_at_max_slots(server):
+    record("max_slots", 3)
+    assert slots.create(count=2) == [1, 2]
+    with pytest.raises(Refused) as caught:
+        slots.create(count=2)
+    assert caught.value.reason == "no-free-slot"
+    assert caught.value.words == (
+        "there are 2 slots, and 2 more would pass max_slots (3); remove a slot with "
+        "`moxi slots remove N`, or raise it with: moxi config set slots max_slots 4")
+    assert slots.create([5]) == [5]
+    with pytest.raises(Refused) as caught:
+        slots.create()
+    assert "there are 3 slots, the most max_slots allows" in caught.value.words
+    with pytest.raises(Refused) as caught:
+        slots.attach_argv(6)
+    assert caught.value.reason == "no-free-slot"
+    assert sorted(registry.read().rows) == [1, 2, 5]
+    tmux.call("kill-session", "-t", "=slot-5")
+    assert slots.create([5]) == [5]
+    assert slots.attach_argv(1)[-1] == "=slot-1"
+
+
+def test_lowering_max_slots_removes_no_slot(server):
+    slots.create(count=3)
+    record("max_slots", 1)
+    assert [s.number for s in slots.list_slots().slots] == [1, 2, 3]
+    with pytest.raises(Refused) as caught:
+        slots.create()
+    assert caught.value.words.startswith("there are 3 slots, more than max_slots (1) "
+                                         "allows; ")
+    slots.remove([2, 3])
+    with pytest.raises(Refused):
+        slots.create()
+    record("max_slots", 2)
+    assert slots.create() == [2]
 
 
 def test_one_listing_is_one_tmux_call(server, socket_fence):

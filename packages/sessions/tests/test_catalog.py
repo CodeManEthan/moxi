@@ -9,6 +9,7 @@ import threading
 import time
 
 import pytest
+from moxi_dev.testing import toml_string
 
 from moxi_sessions import catalog as catalog_module
 from moxi_sessions.catalog import (ACTIVITY_BYTES, Catalog, Details, Said, Unread,
@@ -219,6 +220,8 @@ def home(tmp_path, monkeypatch):
     home = tmp_path / "bare-home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    if os.name == "nt":
+        monkeypatch.setenv("USERPROFILE", str(home))
     for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_DATA_HOME"):
         monkeypatch.delenv(name, raising=False)
     return home
@@ -257,7 +260,7 @@ def test_a_root_the_env_names_that_does_not_exist_is_absent(home, monkeypatch,
 def test_a_configured_root_that_does_not_exist_is_a_failure(home, own_config, tmp_path,
                                                             harness, key):
     table, name = key.split(".")
-    write_config(own_config, f'[{table}]\n{name} = "{tmp_path / "nowhere"}"\n')
+    write_config(own_config, f'[{table}]\n{name} = {toml_string(tmp_path / "nowhere")}\n')
 
     gathered = Catalog().gather()
 
@@ -281,7 +284,9 @@ def test_a_default_root_that_exists_and_cannot_be_read_is_a_failure(home):
     assert gathered.listed == ()
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a folder without permission")
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0,
+                    reason="Windows has no POSIX modes to take a read away with, "
+                           "and root reads a folder without permission")
 def test_a_default_root_without_permission_is_a_failure(home):
     locked = home / ".codex" / "sessions"
     locked.mkdir(parents=True)
@@ -295,8 +300,9 @@ def test_a_default_root_without_permission_is_a_failure(home):
     assert failure.harness == CODEX and "unreadable" in failure.reason
 
 
-not_root = pytest.mark.skipif(os.geteuid() == 0,
-                              reason="root lists a folder without permission")
+not_root = pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0,
+                              reason="Windows has no POSIX modes to take a read away with, "
+                                     "and root lists a folder without permission")
 
 
 @pytest.fixture
@@ -440,7 +446,7 @@ def test_a_claude_session_gives_every_detail(roots):
     assert details(roots) == Details(
         work_dir="/work/proj-a", started=START, by_program=False, name="fix the tests",
         model="claude-model-y", activity=Said(START + 1, "agent", "All fixed."),
-        prompt=Said(START, "you", "please fix them"))
+        prompt=Said(START, "you", "please fix them"), prompts=1)
 
 
 def test_a_session_whose_record_says_nothing_gives_no_detail(roots):
@@ -448,7 +454,7 @@ def test_a_session_whose_record_says_nothing_gives_no_detail(roots):
     t.other("mode", mode="default")
     t.write()
 
-    assert details(roots) == Details()
+    assert details(roots) == Details(prompts=0)
 
 
 def test_a_codex_session_gives_its_work_dir_start_and_model_and_no_name(roots):
@@ -881,7 +887,7 @@ def test_a_failed_last_turn_read_gives_nulls_and_is_tried_again(roots, monkeypat
     monkeypatch.setattr(catalog_module, "window", broken)
     failed = cat.details(only(cat))
     assert failed == Details(work_dir="/work/proj-a", started=START, by_program=False,
-                             prompt=Said(START, "you", "one"))
+                             prompt=Said(START, "you", "one"), prompts=1)
 
     monkeypatch.setattr(catalog_module, "window", real)
     assert cat.details(only(cat)).activity.text == "one"

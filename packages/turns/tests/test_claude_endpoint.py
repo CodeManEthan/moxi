@@ -18,11 +18,14 @@ import moxi_turns as turns
 from claude_runner import FakeRunner, pipe_pair, post
 from conftest import bare, end_endpoint, opener, write_config
 from moxi_turns import claude_leg as leg
-from moxi_turns import client, listeners, protocol
+from moxi_turns import claude_endpoint, claude_stale, client, listeners, protocol
 from moxi_turns.claude_endpoint import ClaudeHarness
 from moxi_turns import endpoint as endpoint_mod
 from moxi_turns.endpoint import Endpoint
 from moxi_turns.listeners import Listener, Registry
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32",
+                                reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 
 
 @pytest.fixture
@@ -372,14 +375,15 @@ def test_agents_maps_the_runners_list(claude):
     assert a.busy() == 3
 
 
-def _stale_transcripts(runner, root, *agent_ids):
-    """A record under `root`, named at a ready, with a transcript two hours silent for each
-    of `agent_ids`, its last record an `end_turn`."""
+def _transcripts(root, *agent_ids, session="s-1"):
+    """The record `<root>/<session>.jsonl`, with a transcript two hours silent for each of
+    `agent_ids`, its last record an `end_turn`. Returns (the record, the silent time)."""
     import json
     from datetime import datetime, timezone
-    record = root / "s-1.jsonl"
+    record = root / f"{session}.jsonl"
+    record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text("")
-    sub_dir = root / "s-1" / "subagents"
+    sub_dir = root / session / "subagents"
     sub_dir.mkdir(parents=True)
     old = time.time() - 2 * 3600
     for agent_id in agent_ids:
@@ -389,9 +393,104 @@ def _stale_transcripts(runner, root, *agent_ids):
             "timestamp": datetime.fromtimestamp(old, timezone.utc).isoformat(),
             "message": {"stop_reason": "end_turn", "content": []}}) + "\n")
         os.utime(path, (old, old))
+    return record, old
+
+
+def _stale_transcripts(runner, root, *agent_ids):
+    """`_transcripts` under `root`, the record named at a ready."""
+    record, old = _transcripts(root, *agent_ids)
     runner.post(leg.PATH_CONTEXT, {"event": "ready", "source": "startup",
                                    "session_id": "s-1", "transcript_path": str(record)})
     return old
+
+
+STALE = {"id": "old", "type": "general-purpose", "description": "d", "status": "waiting"}
+
+
+def _projects_dir():
+    """The `projects` folder of the Claude Code folder the test's environment places."""
+    from moxi import paths
+    return paths.claude_home() / "projects"
+
+
+def test_a_reload_in_an_open_session_judges_on_the_new_endpoint_from_the_kept_path(
+        claude, tmp_path):
+    # The first endpoint learns the path at the ready, and judges.
+    ep, runner = claude()
+    s = turns.find(session_id="s-1")
+    runner.agent_list = [STALE]
+    _stale_transcripts(runner, tmp_path, "old")
+    first = s.agents()
+    assert (first.judged, first.entries[0].state) == (True, "idle")
+    # The plugin is loaded again: a new endpoint, no SessionStart, so no ready. The runner
+    # sends the path it kept on its session report.
+    end_endpoint(ep)
+    ep2, runner2 = claude(session=None)
+    runner2.session("s-1", transcript_path=str(tmp_path / "s-1.jsonl"))
+    ep2.open()
+    assert ep2.harness.record_path == str(tmp_path / "s-1.jsonl")
+    runner2.agent_list = [STALE]
+    a = turns.find(session_id="s-1").agents()
+    assert (a.judged, a.entries[0].state, a.busy()) == (True, "idle", 0)
+    assert a.entries[0].last_write_at is not None
+
+
+def test_a_new_endpoint_with_no_path_takes_the_one_record_its_session_id_names(claude):
+    # The first reload after the install: the runner that was loaded never kept the path.
+    record, _ = _transcripts(_projects_dir() / "-work-p", "old")
+    ep, runner = claude()
+    assert ep.harness.record_path is None
+    runner.agent_list = [STALE]
+    a = turns.find(session_id="s-1").agents()
+    assert (a.judged, a.entries[0].state, a.busy()) == (True, "idle", 0)
+    assert ep.harness.record_path == str(record)
+
+
+@pytest.mark.parametrize("records", [0, 2])
+def test_with_no_path_and_no_single_record_the_list_is_unjudged_and_never_read(
+        claude, records, monkeypatch):
+    for project in ("-work-a", "-work-b")[:records]:
+        _transcripts(_projects_dir() / project, "old")
+    read = []
+    real = claude_stale._silent
+    monkeypatch.setattr(claude_stale, "_silent",
+                        lambda *args, **kw: read.append(args) or real(*args, **kw))
+    looked = []
+    real_find = claude_endpoint.find_record
+    monkeypatch.setattr(claude_endpoint, "find_record",
+                        lambda *args, **kw: looked.append(args) or real_find(*args, **kw))
+    ep, runner = claude()
+    s = turns.find(session_id="s-1")
+    runner.agent_list = [STALE, {"id": "r", "type": "x", "description": "d",
+                                 "status": "running"}]
+    runner.agents = runner.agent_list            # the live facts read the same list
+    for _ in range(2):
+        a = s.agents()
+        assert a.judged is False and a.complete
+        assert [(e.state, e.last_write_at) for e in a.entries] == [("waiting", None),
+                                                                   ("running", None)]
+        assert a.busy() == 2 and s.facts().agents == 2
+    assert ep.harness.record_path is None and read == []
+    assert len(looked) == 1                      # once per session id
+
+
+def test_a_list_with_no_waiting_subagent_reads_judged_with_no_path(claude):
+    ep, runner = claude()
+    runner.agent_list = [{"id": "r", "type": "x", "description": "d", "status": "running"}]
+    a = turns.find(session_id="s-1").agents()
+    assert a.judged is True and ep.harness.record_path is None
+
+
+def test_the_lookup_takes_only_a_plain_file_name_under_projects_dir(tmp_path):
+    env = {"CLAUDE_CONFIG_DIR": str(tmp_path)}
+    (tmp_path / "projects" / "p").mkdir(parents=True)
+    (tmp_path / "projects" / "p" / "s-1.jsonl").write_text("")
+    (tmp_path / "projects" / "q").mkdir()
+    (tmp_path / "projects" / "q" / "s-1.jsonl").mkdir()        # a folder is no record
+    assert claude_endpoint.find_record("s-1", env) == [tmp_path / "projects" / "p" / "s-1.jsonl"]
+    assert claude_endpoint.find_record("../p/s-1", env) == []
+    assert claude_endpoint.find_record("s-2", env) == []
+    assert claude_endpoint.find_record("s-1", {"CLAUDE_CONFIG_DIR": str(tmp_path / "none")}) == []
 
 
 def test_agents_judges_the_waiting_subagents_beside_the_ready_transcript(claude, tmp_path):
@@ -399,7 +498,7 @@ def test_agents_judges_the_waiting_subagents_beside_the_ready_transcript(claude,
     s = turns.find(session_id="s-1")
     runner.agent_list = [
         {"id": "old", "type": "general-purpose", "description": "d", "status": "waiting"},
-        {"id": "fork", "type": "fork", "description": "subconscious", "status": "waiting"},
+        {"id": "fork", "type": "fork", "description": "recall", "status": "waiting"},
         {"id": "new", "type": "general-purpose", "description": "d", "status": "running"}]
     a = s.agents()                               # no transcript path yet: none judged
     assert [e.state for e in a.entries] == ["waiting", "waiting", "running"]
@@ -504,8 +603,49 @@ def test_holding_answers_the_stop_ask_within_hold_wait(claude, turns_env):
     slow.close()
 
 
+def test_a_stop_listener_holds_claude_once_and_the_handler_answers_the_second_try(claude):
+    listener_calls = []
+    handler_calls = []
+
+    def answer(event):
+        listener_calls.append((event.event, event.turn_id))
+        return "write the hand-off"
+
+    registry = Registry((Listener(
+        "sample", frozenset({"stop"}), "sample:answer", _fn=answer,
+    ),))
+    ep, runner = claude(registry=registry)
+    session = turns.find(session_id="s-1")
+    hold = session.handle_stops(lambda facts: handler_calls.append(facts) or "handler")
+    time.sleep(0.1)
+    stop = {"turn_id": "T", "session_id": "s-1", "stop_hook_active": False,
+            "task_types": [], "crons": 0}
+    try:
+        assert runner.post(leg.PATH_STOP, stop)["reason"] == "write the hand-off"
+        assert handler_calls == []
+        # The second try ignores the listener's hold, and the handler still answers it.
+        assert runner.post(leg.PATH_STOP, {**stop, "stop_hook_active": True})["reason"] \
+            == "handler"
+        assert listener_calls == [("stop", "T"), ("stop", "T")]
+        assert [facts.stop_hook_active for facts in handler_calls] == [True]
+    finally:
+        hold.close()
+
+
 def _ctx(event):
     return f"{event.event}:{event.source}:{event.session_id}"
+
+
+SLOW_CONTEXT_STARTED = threading.Event()
+SLOW_CONTEXT_RELEASE = threading.Event()
+SLOW_CONTEXT_CALLS = []
+
+
+def _slow_ctx(event):
+    SLOW_CONTEXT_CALLS.append(event.event)
+    SLOW_CONTEXT_STARTED.set()
+    SLOW_CONTEXT_RELEASE.wait(2)
+    return "slow context"
 
 
 def test_context_asks_reach_the_listeners_and_a_clear_follows_the_id(claude):
@@ -525,6 +665,78 @@ def test_context_asks_reach_the_listeners_and_a_clear_follows_the_id(claude):
     assert turns.find(session_id="s-2").dir == ep.dir
     assert [(type(e).__name__, e.source) for e in drain(events)] == [
         ("Ready", "startup"), ("Ready", "clear")]
+
+
+def test_a_late_ready_sends_a_childs_duty_line_with_the_first_prompt(claude, monkeypatch):
+    from moxi_turns import report as turns_report
+
+    duty = turns_report.Duty(child="recall", parent=None, invocation="i7", target="caller")
+    monkeypatch.setenv(turns_report.REPORT_ENV, duty.stamp())
+    _, runner = claude()
+    late = runner.post(leg.PATH_CONTEXT, {"event": "ready", "source": "startup",
+                                          "session_id": "s-1", "late": True})
+    assert "moxi turns report" not in (late.get("context") or "")
+    prompt = runner.post(leg.PATH_CONTEXT, {"event": "prompt", "text": "find it"})
+    assert "moxi turns report" in prompt["context"]
+
+
+def test_a_fork_start_answers_one_note_with_guard_notes_after_it(claude, monkeypatch):
+    from moxi_turns import tool_list
+    from moxi_turns.fork_context import FORK_OF_ENV
+    from moxi_turns.guards.run import load_line
+
+    monkeypatch.setenv(FORK_OF_ENV, "p-1")
+    monkeypatch.setenv(tool_list.TOOLS_ENV, tool_list.stamp(["read"], None))
+    registry = Registry((Listener("comms", frozenset({"start", "prompt"}),
+                                  f"{__name__}:_ctx"),), order=("comms",))
+    ep, runner = claude(registry=registry, session="f-1")
+    ep.harness.guards._note("sample.guard", "it is missing")
+    context = runner.post(leg.PATH_CONTEXT, {"event": "ready", "source": "fork",
+                                             "session_id": "f-1"})["context"]
+    assert context == listeners.JOIN.join([
+        endpoint_mod.fork_note("f-1", ep.env, None),
+        load_line("sample.guard", "it is missing")])
+    assert context.startswith("[turns: fork of session p-1. This fork is session f-1;")
+
+
+def test_a_long_context_ask_runs_once_while_the_runner_polls(claude):
+    SLOW_CONTEXT_STARTED.clear()
+    SLOW_CONTEXT_RELEASE.clear()
+    SLOW_CONTEXT_CALLS.clear()
+    registry = Registry((Listener("slow", frozenset({"prompt"}),
+                                  f"{__name__}:_slow_ctx"),))
+    ep, runner = claude(registry=registry)
+    try:
+        first = runner.post(leg.PATH_CONTEXT, {"event": "prompt", "wait_ms": 1})
+        assert SLOW_CONTEXT_STARTED.wait(1)
+        assert first["pending"] is True and isinstance(first["ask"], int)
+        again = runner.post(leg.PATH_CONTEXT, {"ask": first["ask"], "wait_ms": 1})
+        assert again == first
+        SLOW_CONTEXT_RELEASE.set()
+        assert runner.post(leg.PATH_CONTEXT,
+                           {"ask": first["ask"], "wait_ms": 1000})["context"] \
+            == "slow context"
+        assert SLOW_CONTEXT_CALLS == ["prompt"]
+    finally:
+        SLOW_CONTEXT_RELEASE.set()
+
+
+def test_an_abandoned_context_ask_is_forgotten_at_its_bound(claude):
+    SLOW_CONTEXT_STARTED.clear()
+    SLOW_CONTEXT_RELEASE.clear()
+    registry = Registry((Listener("slow", frozenset({"prompt"}),
+                                  f"{__name__}:_slow_ctx"),))
+    ep, runner = claude(registry=registry)
+    try:
+        first = runner.post(leg.PATH_CONTEXT,
+                            {"event": "prompt", "wait_ms": 1, "abandon_ms": 20})
+        assert first["pending"] is True
+        deadline = time.monotonic() + 1
+        while ep.harness._context_tasks and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ep.harness._context_tasks == {}
+    finally:
+        SLOW_CONTEXT_RELEASE.set()
 
 
 #: The `load` and `ready` rows' calls: (event, session id, harness, env, cwd).
@@ -741,6 +953,38 @@ def test_a_fork_report_for_no_open_fork_changes_nothing(claude):
     # A second end for a settled fork changes nothing.
     runner.report(leg.R_FORK_LOST, delivery=d.id, reason="gone: late")
     assert d.wait_ended(2).answer == "first"
+
+
+def test_a_checked_fork_decision_replays_and_retry_waits_for_hook_release(
+        claude, tmp_path):
+    ep, runner = claude()
+    spec = {"invocation": "checked-1", "child": "reviewer", "fields": ["found"],
+            "references": [], "tries": 1, "nothing_found": "NOTHING",
+            "deliver_nothing_found": False, "cwd": str(tmp_path)}
+    ep.register_child("checked-1", "reviewer", delivery="while-running", launch_s=30)
+    d = ep.fork("check it", by="launcher", name="reviewer", fresh=True, report=spec)
+    ep.invocations.launched("checked-1", d.id)
+    assert runner.next_line()["delivery"] == d.id
+    runner.report(leg.R_FORK_STARTED, delivery=d.id, agent_id="agent-1")
+    body = {"seq": 20, "kind": leg.R_FORK_DONE, "delivery": d.id,
+            "answer": "missing", "reason": "answer", "is_aborted": False}
+    first = runner.post(leg.PATH_REPORT, body)
+    assert first["fork"] == {"delivery": d.id, "decision": "retry"}
+    assert runner.no_line()
+    assert runner.post(leg.PATH_REPORT, body) == first
+    assert runner.no_line()
+    runner.report(leg.R_FORK_RELEASED, seq=21, delivery=d.id)
+    retry = runner.next_line()
+    assert retry["op"] == leg.LINE_FORK_CONTINUE
+    assert retry["agent_id"] == "agent-1" and "missing field" in retry["text"]
+    runner.report(leg.R_FORK_STARTED, seq=22, delivery=retry["delivery"],
+                  agent_id="agent-1")
+    accepted = runner.report(leg.R_FORK_DONE, seq=23, delivery=retry["delivery"],
+                             answer="found: yes", reason="answer", is_aborted=False)
+    assert accepted["fork"] == {"delivery": retry["delivery"],
+                                 "decision": "accepted"}
+    runner.report(leg.R_FORK_RELEASED, seq=24, delivery=retry["delivery"])
+    assert ep.wait(d.id, "ended", 2).answer == "found: yes"
 
 
 def test_a_fork_started_with_no_agent_id_is_a_bad_report(claude):

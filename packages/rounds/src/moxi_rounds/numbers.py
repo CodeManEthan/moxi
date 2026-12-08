@@ -53,8 +53,11 @@ import time
 from collections import Counter
 from collections.abc import Iterable, Mapping
 
-from . import (brake, builds, checking, corrections, decisions, findings, model_tiers,
-               pointers, report_block, stepping, steps, versions)
+from moxi import times
+
+from . import (brake, builds, checking, corrections, decisions, findings, flows,
+               model_tiers, pointers, render_step, report_block, stepping, steps,
+               versions)
 from . import state as states
 
 #: The flags a report may be recorded with that the numbers count.
@@ -85,7 +88,7 @@ def _key(step: steps.Step) -> str:
 
 #: The kinds of event that name a commit of a build, and the field that names it.
 _NAMES_A_COMMIT = {"check.ran": "commit", "ci.read": "commit", "verdict.recorded": "head",
-                   "finish.action": "tip", "finish.done": "tip"}
+                   "finish.action": "tip", "finish.done": "tip", "render.ran": "tip"}
 
 
 def _named(state: states.State, build: builds.Build) -> list[tuple[int, str]]:
@@ -129,7 +132,9 @@ def logged(state: states.State) -> dict[str, steps.Seen]:
     run passed at the tip, the run's own argv standing for the filled one (`commands`);
     the commits since a verdict are the ones the log names after
     it, so a lead's mark of them, or a later publishable report, settles the
-    verification. The worktree is taken as clean, which only says ready for waiting."""
+    verification. The render step is owed while a render finding is open or a set at
+    the tip waits for its judge (`render_step.logged`). The worktree is taken as clean,
+    which only says ready for waiting."""
     found = {}
     for build in builds.builds(state):
         if build.ended is not None or builds.current(state, build.stage) != build:
@@ -145,7 +150,9 @@ def logged(state: states.State) -> dict[str, steps.Seen]:
                       if (ran := checking.newest(state, build.stage, step)) is not None},
             since=_since(state, build, named, findings.VERIFY_BUILD),
             reported={step: (_since(state, build, named, step), None)
-                      for step in checking.report_steps(state)})
+                      for step in checking.report_steps(state)},
+            render=(render_step.logged(state, build)
+                    if flows.has(state.steps, render_step.RENDER) else None))
     return found
 
 
@@ -418,7 +425,7 @@ def _clock_lines(numbers: Mapping) -> list[str]:
                   f"while {due[0]} was due" if len(due) == 1 else
                   f"while {', '.join(due)} were due")
         found.append(f"longest stretch with nothing logged: {_duration(length)}, since "
-                     f"{gap.get('since')}, {while_}")
+                     f"{times.moment(gap.get('since'))}, {while_}")
     return found
 
 

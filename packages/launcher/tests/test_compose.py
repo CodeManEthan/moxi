@@ -4,11 +4,14 @@ and system prompt file, and what a launch records."""
 
 from __future__ import annotations
 
+import json
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from moxi import modules
+from moxi.paths import Layout
 
 from moxi_launcher import catalog, compose
 from moxi_launcher import first as first_mod
@@ -16,7 +19,7 @@ from moxi_launcher import store
 from moxi_launcher.compose import Additions, Context, claude, codex, common
 
 SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
-PF = "/state/runs/r1.prompt.md"
+PF = str(Path("/state/runs") / "r1.prompt.md")
 HOST = "/env/bin/moxi-turns-codex-host"
 CLAUDE_HEAD = ["--session-id", SID, "--append-system-prompt-file", PF]
 CLAUDE_TAIL = ["--permission-mode", "default"]
@@ -55,6 +58,9 @@ CLAUDE_ROWS = [
     ({"disallowed_tools": ["WebFetch"]}, ["--disallowedTools", "WebFetch"]),
     ({"mcp_config": ["/m/a.json", "/m/b.json"]},
      ["--mcp-config", "/m/a.json", "--mcp-config", "/m/b.json"]),
+    # A settings file's name is given as the system spells the path.
+    ({"settings": "/s/role.json"}, ["--settings", str(Path("/s/role.json"))]),
+    ({"strict_mcp_config": True}, ["--strict-mcp-config"]),
     ({"add_dir": ["/a", "/b"]}, ["--add-dir", "/a", "--add-dir", "/b"]),
     ({"native_name": "planner"}, ["-n", "planner"]),
 ]
@@ -98,7 +104,8 @@ def test_every_claude_row_composed_at_once_in_its_order():
     values = claude_values(
         agent="reviewer", model="opus", effort="high", tools=["Bash"],
         allowed_tools=["Read"], disallowed_tools=["WebFetch"], mcp_config=["/m.json"],
-        add_dir=["/a"], native_name="lead", remote_control=True,
+        settings="/s/role.json", strict_mcp_config=True, add_dir=["/a"],
+        native_name="lead", remote_control=True,
         permission_mode="acceptEdits", extra_flags=["--verbose", "--debug", "api"])
     additions = Additions(argv=("--plugin-dir", "/p/runner", "--plugin-dir", "/p/gate"),
                           env={"MOXI_TURNS_COMMANDS": "exit"})
@@ -109,7 +116,8 @@ def test_every_claude_row_composed_at_once_in_its_order():
         "--agent", "reviewer", "--model", "opus", "--effort", "high", "--tools", "Bash",
         "--allowedTools", "Read", "--disallowedTools", "WebFetch",
         "--plugin-dir", "/p/runner", "--plugin-dir", "/p/gate", "--mcp-config", "/m.json",
-        "--add-dir", "/a", "-n", "lead", "--remote-control",
+        "--settings", str(Path("/s/role.json")), "--strict-mcp-config", "--add-dir", "/a",
+        "-n", "lead", "--remote-control",
         "--permission-mode", "acceptEdits", "--verbose", "--debug", "api"]
     # With turns the brief is the first turn, not the opening prompt.
     assert got.prompt is None and got.first == "Brief from launcher, launched by ann\n\nb"
@@ -157,6 +165,35 @@ def test_an_identity_without_comms_is_ignored_with_a_warning():
     assert "identity:" not in got.prompt_file.text
 
 
+@pytest.mark.parametrize("target", ["terminal", "headless"])
+def test_compaction_off_applies_claudes_env_and_run_settings(target):
+    values = claude_values(target=target)
+    got = claude.compose(values, ctx(brief="b", compaction_enabled=False))
+    assert got.env[claude.DISABLE_AUTO_COMPACT_ENV] == "1"
+    assert got.settings_file is not None
+    assert json.loads(got.settings_file.text) == {
+        "autoCompactEnabled": False,
+        "idleCompaction": False,
+    }
+    assert list(got.argv).count("--settings") == 1
+    assert got.compaction_controlled
+
+
+def test_compaction_settings_override_the_launches_settings_and_merge_the_skip_key():
+    values = claude_values(target="slot", permission_mode="bypassPermissions",
+                           extra_flags=["--settings", '{"autoCompactEnabled":true,"x":1}'])
+    got = claude.compose(values, ctx(compaction_enabled=False,
+                                     user_settings={"autoCompactEnabled": True, "x": 1}))
+    assert got.settings_file is not None
+    assert json.loads(got.settings_file.text) == {
+        "autoCompactEnabled": False,
+        "idleCompaction": False,
+        "skipDangerousModePermissionPrompt": True,
+        "x": 1,
+    }
+    assert list(got.argv).count("--settings") == 1
+
+
 def test_a_headless_claude_launch_with_an_identity_waits_on_comms():
     with pytest.raises(common.NotYet, match="headless wrapper flags"):
         claude.compose(claude_values(identity="planner", target="headless"),
@@ -179,6 +216,29 @@ def test_a_headless_claude_launch_with_an_identity_runs_the_wrapper_where_comms_
     assert "-p" not in got.argv and first_mod.on_argv(got.argv)
 
 
+FORKED = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+
+
+@pytest.mark.parametrize("fields, passthrough", [
+    ({"resume": True}, ["--resume", SID]),
+    ({"fork_of": FORKED}, ["--resume", FORKED, "--fork-session"]),
+], ids=["continued", "forked"])
+def test_a_continued_or_forked_headless_claude_launch_passes_its_resume_to_the_wrapper(
+        fields, passthrough):
+    values = claude_values(identity="planner", target="headless")
+    got = claude.compose(values, ctx(modules=frozenset({"comms"}), comms_headless=True,
+                                     brief="b", **fields))
+    assert got.mode == "print"
+    at = got.argv.index("--")
+    wrapper, tail = list(got.argv[:at]), list(got.argv[at + 1:])
+    assert wrapper[wrapper.index("--session-id") + 1] == SID, \
+        "the wrapper names the session; comms puts the id on turns' host"
+    assert tail[:len(passthrough)] == passthrough
+    assert "--session-id" not in tail
+    assert not {"-p", "--print", "--output-format", "--input-format"} & set(got.argv), \
+        "nothing turns' Claude host owns"
+
+
 @pytest.mark.parametrize("target", ["terminal", "slot"])
 def test_claude_is_interactive_in_this_terminal_and_a_slot(target):
     assert claude.compose(claude_values(target=target), ctx()).mode == "interactive"
@@ -199,6 +259,102 @@ def test_a_claude_launch_needs_its_session_id_and_an_absolute_dir():
 
 
 # -- Codex ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("mode_name", ["interactive", "exec", "host"])
+def test_compaction_off_raises_codex_to_its_cached_full_window(mode_name):
+    fields = {"mode": mode_name, "compaction_enabled": False,
+              "codex_context_window": 872_000, "brief": "b"}
+    if mode_name == "host":
+        fields["host"] = HOST
+    got = codex.compose(codex_values(target="headless" if mode_name == "exec" else "terminal"),
+                        ctx(**fields))
+    flag = "--option" if mode_name == "host" else "-c"
+    assert _pairs(got.argv, flag) >= {
+        "model_context_window=872000",
+        "model_auto_compact_token_limit=872000",
+    }
+    assert got.compaction_controlled and got.warnings == ()
+
+
+def test_compaction_off_without_a_cached_window_sets_only_the_far_limit():
+    got = codex.compose(codex_values(model="future"),
+                        ctx(compaction_enabled=False, codex_context_window=None))
+    assert "model_context_window=872000" not in got.argv
+    assert f"model_auto_compact_token_limit={codex.COMPACTION_LIMIT}" in got.argv
+    assert got.warnings == (
+        "Codex window not raised: model future is not in Codex's models cache",)
+
+
+def test_the_codex_window_reader_prefers_the_maximum_and_falls_back(tmp_path):
+    home = tmp_path / "codex"
+    home.mkdir()
+    cache = home / codex.MODELS_CACHE
+    cache.write_text(json.dumps({"models": [
+        {"slug": "maximum", "context_window": 272_000, "max_context_window": 872_000},
+        {"slug": "ordinary", "context_window": 300_000},
+        {"slug": "bad", "context_window": True},
+    ]}), encoding="utf-8")
+    env = {"CODEX_HOME": str(home)}
+    assert codex.context_window("maximum", env) == 872_000
+    assert codex.context_window("ordinary", env) == 300_000
+    assert codex.context_window("bad", env) is None
+    assert codex.context_window("missing", env) is None
+    cache.write_text("not json", encoding="utf-8")
+    assert codex.context_window("maximum", env) is None
+    cache.unlink()
+    assert codex.context_window("maximum", env) is None
+    assert codex.context_window(None, env) is None
+
+
+@pytest.mark.parametrize("harness", ["antigravity", "grok"])
+def test_compaction_off_warns_when_a_harness_has_no_known_per_run_control(harness):
+    got = compose.compose({"harness": harness, "cwd": "/work"},
+                          ctx(session_id=None, compaction_enabled=False))
+    assert got.warnings[-1] == (
+        f"compaction stays on: {harness} has no per-run control Moxi knows")
+    assert not got.compaction_controlled
+
+
+def test_context_reads_the_models_cache_from_the_launch_env(
+        tmp_path, monkeypatch):
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    seen = {}
+
+    def window(model, env):
+        seen.update(model=model, env=dict(env))
+        return 872_000
+
+    monkeypatch.setattr(codex, "context_window", window)
+    got = compose.context(
+        codex_values(cwd=str(tmp_path), model="m", profile_dir=str(profile)),
+        request_id="r1", env={"CODEX_HOME": "/outer"},
+        modules=frozenset())
+    assert not got.compaction_enabled and got.codex_context_window == 872_000
+    assert seen["model"] == "m" and seen["env"]["CODEX_HOME"] == str(profile)
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "muse"])
+def test_compaction_on_keeps_each_harness_existing_composition(harness, tmp_path):
+    config = Layout("launcher").config_file()
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("[compaction]\nenabled = true\n", encoding="utf-8")
+    values = {"harness": harness, "cwd": str(tmp_path)}
+    context = compose.context(values, request_id="r1",
+                              session_id=SID if harness == "claude" else None,
+                              modules=frozenset())
+    got = compose.compose(values, context)
+    assert context.compaction_enabled and not got.compaction_controlled
+    assert got.settings_file is None
+    assert claude.DISABLE_AUTO_COMPACT_ENV not in got.env
+    assert not [word for word in got.argv if "compact_token_limit" in word
+                or "model_context_window" in word or "context_compaction" in word]
+    assert not [warning for warning in got.warnings if "compaction" in warning]
+
+
+def _pairs(argv, flag):
+    return {argv[i + 1] for i, word in enumerate(argv[:-1]) if word == flag}
 
 
 CODEX_ROWS = {
@@ -292,6 +448,20 @@ def test_the_codex_orders_cover_every_row():
     assert set(codex.ORDER) == names
     assert set(codex.HOST_ORDER) == {row.name for row in catalog.load("codex")
                                      if "host" in row.modes}
+
+
+@pytest.mark.parametrize("mode", ["interactive", "exec", "host"])
+def test_a_codex_mcp_server_switch_composes_in_every_mode(mode):
+    links = frozenset({"turns"}) if mode == "host" else frozenset()
+    target = "headless" if mode == "exec" else "terminal"
+    got = codex.compose(
+        codex_values(target=target, config=["mcp_servers.memory.enabled=false"]),
+        ctx(session_id=None, modules=links, host=HOST, brief="b"))
+    flag = "--option" if mode == "host" else "-c"
+    at = got.argv.index(flag)
+    while got.argv[at + 1] != "mcp_servers.memory.enabled=false":
+        at = got.argv.index(flag, at + 1)
+    assert got.argv[at:at + 2] == (flag, "mcp_servers.memory.enabled=false")
 
 
 def test_every_codex_row_composed_at_once_in_each_mode():
@@ -544,10 +714,40 @@ def test_a_headless_codex_launch_with_an_identity_needs_turns_host():
                       ctx(**{**HEADLESS_CODEX, "host": None}, brief="b"))
 
 
-def test_a_headless_codex_launch_without_an_identity_is_still_exec():
+@pytest.mark.skipif(sys.platform == "win32", reason=(
+    "Windows: Python has no Unix sockets, so a headless Codex launch is exec there "
+    "(the no-Unix-sockets row covers it)"))
+def test_a_headless_codex_launch_without_an_identity_runs_the_host_with_no_window():
     got = codex.compose(codex_values(target="headless"),
                         ctx(**HEADLESS_CODEX, brief="b"))
+    assert got.mode == "host" and got.argv[0] == HOST and got.argv[-1] == "--no-window"
+    assert got.prompt is None and got.first is not None and got.first.endswith("b")
+
+
+def test_a_headless_codex_launch_where_the_host_cant_start_is_exec_and_says_so():
+    got = codex.compose(codex_values(target="headless"),
+                        ctx(**{**HEADLESS_CODEX, "host": None}, brief="b"))
     assert got.mode == "exec" and got.argv[:2] == ("codex", "exec")
+    assert got.warnings == (codex.HOST_MISSING,)
+    plain = codex.compose(codex_values(target="headless"),
+                          ctx(session_id=None, brief="b"))
+    assert plain.mode == "exec" and plain.warnings == ()
+
+
+def test_a_headless_codex_launch_where_python_has_no_unix_sockets_is_exec(monkeypatch):
+    """turns' Codex host reaches Codex's app-server by a Unix socket, which Python has
+    none of on Windows."""
+    import socket
+
+    monkeypatch.delattr(socket, "AF_UNIX", raising=False)
+    got = codex.compose(codex_values(target="headless"), ctx(**HEADLESS_CODEX, brief="b"))
+    assert got.mode == "exec" and got.argv[:2] == ("codex", "exec")
+    assert got.warnings == (codex.HOST_MISSING,)
+
+
+def test_a_headless_codex_launch_under_the_host_needs_a_first_turn():
+    with pytest.raises(common.NoBrief):
+        codex.compose(codex_values(target="headless"), ctx(**HEADLESS_CODEX))
 
 
 def test_the_headless_brief_on_the_argv_counts_toward_its_size_limits():
@@ -658,30 +858,72 @@ def test_a_handoff_alone_owes_a_first_turn():
 
 
 def test_the_identity_block_shows_only_lines_with_values():
-    assert common.identity_block(session_id=SID, cwd="/work", posture="") == (
-        f"{common.HEADER}\nsession id:    {SID}\nproject cwd:   /work")
-    full = common.identity_block(session_id=SID, cwd="/work", posture="with:lead",
-                                 project_key="moxi", identity="planner", scope="moxi",
-                                 handoff_dir="/h", agent_role="reviewer")
+    assert common.identity_block(cwd="/work") == f"{common.HEADER}\nproject cwd:   /work"
+    full = common.identity_block(cwd="/work", project_key="moxi", identity="planner",
+                                 scope="moxi", handoff_dir="/h", agent_role="reviewer")
     assert full.splitlines()[1:] == [
-        f"session id:    {SID}", "project cwd:   /work", "project key:   moxi",
-        "identity:      planner@moxi", "handoff dir:   /h", "start posture: with:lead",
-        "agent role:    reviewer"]
+        "project cwd:   /work", "project key:   moxi", "identity:      planner@moxi",
+        "handoff dir:   /h", "agent role:    reviewer"]
 
 
-def test_the_claude_prompt_file_holds_the_block_then_the_instructions():
+def test_the_launch_lines_hold_the_session_id_then_the_posture():
+    assert common.launch_lines(session_id=SID, posture="with:lead").splitlines() == [
+        common.LAUNCH_HEADER, f"session id:    {SID}", "start posture: with:lead"]
+    assert common.launch_lines(session_id=SID, posture="") == (
+        f"{common.LAUNCH_HEADER}\nsession id:    {SID}")
+    assert common.launch_lines(session_id=None, posture="") == ""
+
+
+def test_the_claude_prompt_file_holds_the_block_the_instructions_then_the_launch():
     got = claude.compose(
         claude_values(identity="planner", scope="moxi", posture="go", agent="reviewer"),
         ctx(modules=frozenset({"comms"}), project_key="moxi", handoff_dir="/h",
             role_found=False, instructions="\nYou plan.\n"))
     assert got.prompt_file.path == PF
     assert got.prompt_file.text == "\n".join([
-        common.HEADER, f"session id:    {SID}", "project cwd:   /work",
-        "project key:   moxi", "identity:      planner@moxi", "handoff dir:   /h",
-        "start posture: go", "agent role:    reviewer, requested, did not resolve", "",
-        "You plan."])
+        common.HEADER, "project cwd:   /work", "project key:   moxi",
+        "identity:      planner@moxi", "handoff dir:   /h",
+        "agent role:    reviewer, requested, did not resolve", "",
+        "You plan.", "",
+        common.LAUNCH_HEADER, f"session id:    {SID}", "start posture: go"])
     # Neither the block nor the instructions is on the argv.
     assert not any("You plan." in word or common.HEADER in word for word in got.argv)
+
+
+def test_the_session_id_reads_back_from_the_prompt_file_by_its_label():
+    text = claude.compose(claude_values(), ctx(instructions="You plan.")).prompt_file.text
+    found = [line.removeprefix("session id:").strip() for line in text.splitlines()
+             if line.startswith("session id:")]
+    assert found == [SID]
+
+
+def test_two_launches_of_one_seat_share_their_prompt_file_up_to_the_launch_lines():
+    # A harness's prompt cache reuses a prefix only while every byte matches, so what
+    # changes from launch to launch closes the file.
+    seat = claude_values(identity="planner", scope="moxi", posture="go", keep_warm="on")
+    seat_ctx = {"modules": frozenset({"comms"}), "project_key": "moxi",
+                "handoff_dir": "/h", "instructions": "You plan.\n" * 50}
+    one = claude.compose(seat, ctx(**seat_ctx)).prompt_file.text
+    two = claude.compose(seat, ctx(**seat_ctx, request_id="r2",
+                                   session_id="0e1d2c3b-4a59-4687-9a0b-c1d2e3f40516",
+                                   posture="relaunched (handoff: /h/one.md)",
+                                   relaunched=True)).prompt_file.text
+    assert one != two
+    tail = one.index(common.LAUNCH_HEADER)
+    assert two.index(common.LAUNCH_HEADER) == tail and one[:tail] == two[:tail]
+    assert one[:tail].endswith("You plan.\n\n")
+
+
+def test_a_stable_prefix_moves_launch_facts_into_the_first_turn():
+    got = claude.compose(
+        claude_values(target="headless", posture="go"),
+        ctx(brief="Check it.", stable_prefix=True))
+    assert "project cwd:" not in got.prompt_file.text
+    assert "session id:" not in got.prompt_file.text
+    assert "start posture:" not in got.prompt_file.text
+    assert "project cwd:   /work" in got.prompt
+    assert f"session id:    {SID}" in got.prompt
+    assert "start posture: go" in got.prompt
 
 
 def test_the_codex_listener_loads_no_composer_until_it_holds_a_launch():
@@ -718,7 +960,8 @@ def test_the_recorded_values_carry_the_mode_and_what_was_not_applied():
     assert got.values["mode"] == "exec" and got.values["not_applied"] == ["approval"]
     assert got.values["off_posture"] is True and got.values["sandbox"] == "workspace-write"
     # Rows the launcher owns are not values a user set.
-    assert "update_check" not in got.values and "skip_git_check" not in got.values
+    assert not {"model_auto_compact_token_limit", "model_context_window", "skip_git_check",
+                "update_check"} & set(got.values)
     host = codex.compose(codex_values(),
                          ctx(session_id=None, modules=frozenset({"turns"}), host=HOST))
     assert host.values["mode"] == "host"
@@ -730,4 +973,4 @@ def test_the_dispatcher_picks_the_harness():
     assert compose.compose(claude_values(), ctx()).harness == "claude"
     assert compose.compose(codex_values(), ctx(session_id=None)).harness == "codex"
     with pytest.raises(ValueError):
-        compose.compose({"harness": "opencode", "cwd": "/work"}, ctx())
+        compose.compose({"harness": "kilo", "cwd": "/work"}, ctx())

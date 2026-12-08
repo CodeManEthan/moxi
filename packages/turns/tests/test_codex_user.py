@@ -1,0 +1,920 @@
+"""turns' guards hook in the user's Codex config: where setup writes it and its trust, how
+it keeps every user hook's trust through install, a rewrite and removal, the doctor's row
+that asks Codex, and the host's answer that keeps a hosted call to one judge.
+
+A user hook's trust is read by Codex's rule (the `hooks.state` entry at the group's key
+against the hash of its event, handler and matcher), through the stub's `hooks/list`, and,
+where a Codex program is on this machine, through that Codex's own `hooks/list`."""
+
+from __future__ import annotations
+
+import json
+import os
+import queue
+import shlex
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import tomllib
+from pathlib import Path
+
+import pytest
+
+import fake_codex
+from conftest import write_config
+from moxi import paths as core_paths
+from moxi_dev.testing import PROC_WAIT_S, toml_string
+from moxi_turns import codex, codex_appserver, codex_hooks, codex_shell, codex_user
+from moxi_turns import codex_protocol, codex_ws, guards_ping, harness_setup
+from moxi_turns.codex_user import CONFIG_FILE, HOOKS_FILE
+from test_codex_shell import stand_in_ping
+
+PING = ["/opt/moxi/bin/moxi-turns-ping", "--guards-only", "--harness", "codex"]
+MOVED = ["/srv/other/bin/moxi-turns-ping", "--guards-only", "--harness", "codex"]
+SH = codex_shell.HookShell(codex_shell.POSIX, "/bin/sh", ("-c",))
+PWSH = codex_shell.HookShell(
+    codex_shell.POWERSHELL, "pwsh", ("-NoProfile", "-Command")
+)
+CMD = codex_shell.HookShell(codex_shell.CMD, "cmd.exe", ("/c",))
+_FOUND_CODEX = shutil.which("codex")
+REAL_CODEX = codex_appserver.native_program(_FOUND_CODEX) if _FOUND_CODEX else None
+needs_codex = pytest.mark.skipif(REAL_CODEX is None, reason="no Codex program on PATH")
+#: The tests that reach an app-server or the host's hook server by a Unix socket.
+needs_unix_sockets = pytest.mark.skipif(sys.platform == "win32",
+                                        reason="no Unix socket paths on Windows")
+RM = "cd /tmp/x && rm -rf *"
+#: A guard file of the user's own, data-only, covering Codex's patches.
+PATCH_GUARD = ('[[guard]]\nname = "patch"\ndeny = "no patches"\n'
+               '[guard.calls]\ncodex = ["apply_patch"]\n')
+
+
+def config_dir() -> Path:
+    return codex_user.codex_dir()
+
+
+def config() -> dict:
+    path = config_dir() / CONFIG_FILE
+    return tomllib.loads(path.read_text()) if path.exists() else {}
+
+
+def state() -> dict:
+    return (config().get("hooks") or {}).get("state") or {}
+
+
+def hooks_json() -> dict:
+    return json.loads((config_dir() / HOOKS_FILE).read_text())
+
+
+def user_group(command: str, matcher: str = "Bash") -> dict:
+    return {"matcher": matcher, "hooks": [{"type": "command", "command": command,
+                                           "timeout": 5}]}
+
+
+def entry_line(path: Path, index: int, hash_value: str, **extra) -> str:
+    fields = "".join(f"{k} = {json.dumps(v)}\n" for k, v in extra.items())
+    return (f'[hooks.state.{toml_string(codex_user.trust_key(path, index))}]\n'
+            f"trusted_hash = {json.dumps(hash_value)}\n{fields}\n")
+
+
+def by_command(listed: list[dict], groups: list[dict], path: Path) -> dict[str, str]:
+    """Each user command's trust status, from a `hooks/list` listing of `path`'s groups."""
+    status = {h["key"]: h["trustStatus"] for h in listed}
+    return {g["hooks"][0]["command"]: status.get(codex_user.trust_key(path, i))
+            for i, g in enumerate(groups)}
+
+
+def stub_trust() -> dict[str, str]:
+    """Every `PreToolUse` command's trust by Codex's rule, from the stub's reading."""
+    out = {}
+    listed = {h["key"]: h["trustStatus"] for h in fake_codex.user_hooks()}
+    for path, groups in _all_groups():
+        for i, g in enumerate(groups):
+            out[g["hooks"][0]["command"]] = listed.get(codex_user.trust_key(path, i))
+    return out
+
+
+def _all_groups():
+    out = []
+    if (config_dir() / HOOKS_FILE).exists():
+        out.append((config_dir() / HOOKS_FILE,
+                    hooks_json().get("hooks", {}).get("PreToolUse", [])))
+    out.append((config_dir() / CONFIG_FILE, (config().get("hooks") or {}).get("PreToolUse", [])))
+    return out
+
+
+def hooks_list_stdio(program: str, cwd: Path, flags=()) -> list[dict]:
+    """`hooks/list` through an app-server's cross-platform standard input protocol."""
+    proc = subprocess.Popen(
+        [program, "app-server", *flags], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+    )
+    answers: queue.Queue[dict] = queue.Queue()
+
+    def read_answers():
+        for line in proc.stdout:
+            try:
+                answers.put(json.loads(line))
+            except ValueError:
+                continue
+
+    threading.Thread(target=read_answers, daemon=True).start()
+    deadline = time.monotonic() + 60
+
+    def send(frame):
+        proc.stdin.write(json.dumps(frame) + "\n")
+        proc.stdin.flush()
+
+    def answer(rid):
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                pytest.fail(f"Codex did not answer request {rid} within 60 s")
+            try:
+                item = answers.get(timeout=left)
+            except queue.Empty:
+                pytest.fail(f"Codex did not answer request {rid} within 60 s")
+            if item.get("id") != rid:
+                continue
+            if "error" in item:
+                pytest.fail(f"Codex answered request {rid} with an error: {item['error']}")
+            return item.get("result") or {}
+
+    try:
+        send(codex_protocol.request(
+            1, "initialize",
+            codex_protocol.initialize_params(codex_ws.CLIENT_NAME, codex_ws.CLIENT_VERSION),
+        ))
+        answer(1)
+        send(codex_protocol.notification("initialized"))
+        send(codex_protocol.request(2, "hooks/list", {"cwds": [str(cwd)]}))
+        result = answer(2)
+        return [hook for entry in result.get("data") or []
+                for hook in entry.get("hooks") or []]
+    finally:
+        if proc.stdin is not None:
+            proc.stdin.close()
+        proc.terminate()
+        try:
+            proc.wait(PROC_WAIT_S)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(PROC_WAIT_S)
+
+
+def real_trust(tmp_path) -> dict[str, str]:
+    listed = {h["key"]: h["trustStatus"] for h in hooks_list_stdio(REAL_CODEX, tmp_path)}
+    out = {}
+    for path, groups in _all_groups():
+        for i, g in enumerate(groups):
+            out[g["hooks"][0]["command"]] = listed.get(codex_user.trust_key(path, i))
+    return out
+
+
+# -- where and what ------------------------------------------------------------------------
+
+
+def test_codex_dir_is_codex_home_canonicalised_else_dot_codex(monkeypatch, tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real)
+    assert codex_user.codex_dir({"CODEX_HOME": str(tmp_path / "link")}) == real
+    home_env = {"USERPROFILE" if core_paths._WINDOWS else "HOME": str(tmp_path)}
+    assert codex_user.codex_dir(home_env) == tmp_path / ".codex"
+
+
+def test_the_matcher_names_every_available_guards_codex_patterns_and_the_stand_ins():
+    group = codex_user.wanted(ping=PING)
+    for tool in ("Bash", "spawn_agent", "collaborationspawn_agent"):
+        assert codex_hooks.selects(group["matcher"], tool), tool
+    assert not codex_hooks.selects(group["matcher"], "apply_patch")
+    [one] = group["hooks"]
+    # Codex's timeout is above the ping's own wall, so the ping answers first.
+    assert one["timeout"] > guards_ping.WAIT_S
+    assert codex_user.is_ours(group)
+
+
+@pytest.mark.parametrize("kind", [
+    codex_shell.POWERSHELL,
+    codex_shell.CMD if os.name == "nt" else codex_shell.POSIX,
+])
+def test_turns_group_is_found_in_each_form_it_writes(kind, tmp_path):
+    suffix = ".exe" if os.name == "nt" else ""
+    path = tmp_path / "it's dir ü" / f"moxi-turns-ping{suffix}"
+    argv = [str(path), "--guards-only", "--harness", "codex"]
+    group = {"matcher": "Bash", "hooks": [
+        codex_hooks.handler(codex_shell.command_line(argv, kind), 30)
+    ]}
+    assert codex_user.is_ours(group)
+    assert not codex_user.ping_present(group)
+    path.parent.mkdir(parents=True)
+    path.touch()
+    assert codex_user.ping_present(group)
+
+
+@pytest.mark.parametrize("kind", [
+    codex_shell.POWERSHELL,
+    codex_shell.CMD if os.name == "nt" else codex_shell.POSIX,
+])
+def test_a_users_group_that_names_the_ping_as_an_argument_is_not_turns(kind, tmp_path):
+    suffix = ".exe" if os.name == "nt" else ""
+    path = tmp_path / "it's dir ü" / f"moxi-turns-ping{suffix}"
+    argv = ["/usr/bin/env", str(path), "--guards-only", "--harness", "codex"]
+    group = {"matcher": "Bash", "hooks": [
+        codex_hooks.handler(codex_shell.command_line(argv, kind), 30)
+    ]}
+    assert not codex_user.is_ours(group)
+
+
+def test_a_change_of_shell_rewrites_turns_group_where_it_stands(monkeypatch):
+    config_dir().mkdir(parents=True)
+    mine = user_group("mine")
+    (config_dir() / HOOKS_FILE).write_text(json.dumps({
+        "hooks": {"PreToolUse": [mine]}
+    }))
+    monkeypatch.setattr(codex_shell, "hook_shell", lambda env=None, **kw: SH)
+    codex_user.place(ping=PING)
+    first = codex_user.find()
+    assert first.index == 1
+    assert first.group["hooks"][0]["command"] == shlex.join(PING)
+    first_hash = first.hash
+
+    monkeypatch.setattr(codex_shell, "hook_shell", lambda env=None, **kw: PWSH)
+    codex_user.place(ping=PING)
+    placed = codex_user.find()
+    assert placed.index == 1
+    assert placed.group["hooks"][0]["command"].startswith("& '")
+    assert state()[placed.key]["trusted_hash"] == placed.hash
+    assert placed.hash != first_hash
+    groups = [group for _path, values in _all_groups() for group in values]
+    assert sum(codex_user.is_ours(group) for group in groups) == 1
+    assert hooks_json()["hooks"]["PreToolUse"][0] == mine
+
+
+def test_a_word_the_shell_cant_carry_is_refused_at_place(monkeypatch):
+    monkeypatch.setattr(codex_shell, "hook_shell", lambda env=None, **kw: CMD)
+    argv = ["C:\\50%\\moxi-turns-ping.exe", "--guards-only", "--harness", "codex"]
+    with pytest.raises(codex_user.CodexConfigError) as caught:
+        codex_user.place(ping=argv)
+    assert "50%" in str(caught.value)
+    assert codex_user.find() is None
+    assert not (config_dir() / HOOKS_FILE).exists()
+
+
+def test_setup_names_the_word_it_cannot_place(monkeypatch, some_codex, capsys):
+    monkeypatch.setattr(codex_shell, "hook_shell", lambda env=None, **kw: CMD)
+    argv = ["C:\\50%\\moxi-turns-ping.exe", "--guards-only", "--harness", "codex"]
+    monkeypatch.setattr(codex_user, "ping_argv", lambda: argv)
+    assert harness_setup.setup() == 1
+    err = capsys.readouterr().err
+    assert "cannot place the Codex guards hook" in err
+    assert "50%" in err
+
+
+def test_a_guard_file_on_the_list_adds_its_codex_patterns(turns_env, tmp_path):
+    guard = tmp_path / "patch.toml"
+    guard.write_text(PATCH_GUARD)
+    write_config(turns_env, f"[guards]\nrun = [{json.dumps(str(guard))}]\n")
+    assert codex_hooks.selects(codex_user.wanted(ping=PING)["matcher"], "apply_patch")
+
+
+# -- setup's write -------------------------------------------------------------------------
+
+
+def test_with_no_user_hooks_it_writes_hooks_json_and_its_trust():
+    config_dir().mkdir(parents=True)
+    (config_dir() / CONFIG_FILE).write_text('model = "m"  # mine\n\n[tui]\nx = 1\n')
+    codex_user.place(ping=PING)
+    [group] = hooks_json()["hooks"]["PreToolUse"]
+    assert group == codex_user.wanted(ping=PING)
+    key = codex_user.trust_key(config_dir() / HOOKS_FILE, 0)
+    assert state() == {key: {"trusted_hash": codex_user.group_hash(group)}}
+    text = (config_dir() / CONFIG_FILE).read_text()
+    assert text.startswith('model = "m"  # mine\n\n[tui]\nx = 1\n')
+    assert stub_trust() == {codex_user.command_line(PING): "trusted"}
+
+
+def test_with_user_hooks_in_config_toml_it_writes_there_after_them():
+    config_dir().mkdir(parents=True)
+    mine = user_group("mine")
+    hash_value = codex_user.group_hash(mine)
+    (config_dir() / CONFIG_FILE).write_text(
+        '[[hooks.PreToolUse]]\nmatcher = "Bash"\n[[hooks.PreToolUse.hooks]]\n'
+        'type = "command"\ncommand = "mine"\ntimeout = 5\n\n'
+        + entry_line(config_dir() / CONFIG_FILE, 0, hash_value))
+    codex_user.place(ping=PING)
+    assert not (config_dir() / HOOKS_FILE).exists()
+    groups = config()["hooks"]["PreToolUse"]
+    assert groups[0] == mine and codex_user.is_ours(groups[1])
+    assert stub_trust() == {"mine": "trusted", codex_user.command_line(PING): "trusted"}
+
+
+def test_a_rewrite_with_a_new_matcher_rewrites_its_trust_where_it_stands(turns_env,
+                                                                         tmp_path):
+    codex_user.place(ping=PING)
+    before = state()
+    guard = tmp_path / "patch.toml"
+    guard.write_text(PATCH_GUARD)
+    write_config(turns_env, f"[guards]\nrun = [{json.dumps(str(guard))}]\n")
+    codex_user.place(ping=PING)
+    [group] = hooks_json()["hooks"]["PreToolUse"]
+    assert codex_hooks.selects(group["matcher"], "apply_patch")
+    key = codex_user.trust_key(config_dir() / HOOKS_FILE, 0)
+    assert list(state()) == list(before) == [key]
+    assert state()[key]["trusted_hash"] == codex_user.group_hash(group) \
+        != before[key]["trusted_hash"]
+    assert stub_trust() == {codex_user.command_line(PING): "trusted"}
+
+
+def test_a_second_place_with_nothing_new_writes_nothing():
+    codex_user.place(ping=PING)
+    stamps = {p: p.stat().st_mtime_ns for p in config_dir().iterdir()}
+    time.sleep(0.01)
+    assert "in place" in codex_user.place(ping=PING)
+    assert {p: p.stat().st_mtime_ns for p in config_dir().iterdir()} == stamps
+
+
+def test_a_config_toml_that_wont_read_refuses_and_changes_nothing():
+    config_dir().mkdir(parents=True)
+    (config_dir() / CONFIG_FILE).write_text("[broken\n")
+    with pytest.raises(codex_user.CodexConfigError):
+        codex_user.place(ping=PING)
+    assert (config_dir() / CONFIG_FILE).read_text() == "[broken\n"
+    assert not (config_dir() / HOOKS_FILE).exists()
+
+
+def test_removal_takes_its_group_and_entry_and_leaves_the_users():
+    config_dir().mkdir(parents=True)
+    mine = user_group("mine")
+    (config_dir() / HOOKS_FILE).write_text(json.dumps({"hooks": {"PreToolUse": [mine]}}))
+    (config_dir() / CONFIG_FILE).write_text(entry_line(config_dir() / HOOKS_FILE, 0,
+                                                   codex_user.group_hash(mine)))
+    codex_user.place(ping=PING)
+    assert codex_user.remove() == [f"removed the Codex hook from {config_dir() / HOOKS_FILE}"]
+    assert hooks_json() == {"hooks": {"PreToolUse": [mine]}}
+    assert list(state()) == [codex_user.trust_key(config_dir() / HOOKS_FILE, 0)]
+    assert codex_user.remove() == []
+
+
+def test_removal_of_the_only_hook_leaves_no_hooks_file():
+    codex_user.place(ping=PING)
+    codex_user.remove()
+    assert not (config_dir() / HOOKS_FILE).exists()
+    assert "hooks" not in config()
+
+
+def _user_layout(form: str):
+    """Two user groups before turns' (one trusted, one untrusted), turns placed, then a
+    user group after it whose entry is stale (modified)."""
+    config_dir().mkdir(parents=True)
+    path = config_dir() / (HOOKS_FILE if form == "json" else CONFIG_FILE)
+    a, b, c = user_group("trusted-a"), user_group("untrusted-b", "Edit"), \
+        user_group("modified-c", "Read")
+    trust = entry_line(path, 0, codex_user.group_hash(a), enabled=True)
+    if form == "json":
+        (config_dir() / HOOKS_FILE).write_text(json.dumps({"hooks": {"PreToolUse": [a, b]}}))
+        (config_dir() / CONFIG_FILE).write_text('model = "m"\n\n' + trust)
+    else:
+        (config_dir() / CONFIG_FILE).write_text(
+            'model = "m"\n\n' + "".join(
+                f'[[hooks.PreToolUse]]\nmatcher = "{g["matcher"]}"\n'
+                f'[[hooks.PreToolUse.hooks]]\ntype = "command"\n'
+                f'command = "{g["hooks"][0]["command"]}"\ntimeout = 5\n\n' for g in (a, b))
+            + trust)
+    codex_user.place(ping=PING)
+    # The user adds a group after turns', with a stale entry of its own.
+    if form == "json":
+        data = hooks_json()
+        data["hooks"]["PreToolUse"].append(c)
+        (config_dir() / HOOKS_FILE).write_text(json.dumps(data))
+    else:
+        text = (config_dir() / CONFIG_FILE).read_text()
+        (config_dir() / CONFIG_FILE).write_text(
+            text + '\n[[hooks.PreToolUse]]\nmatcher = "Read"\n[[hooks.PreToolUse.hooks]]\n'
+            'type = "command"\ncommand = "modified-c"\ntimeout = 5\n')
+    with open(config_dir() / CONFIG_FILE, "a") as fh:
+        fh.write("\n" + entry_line(path, 3, "sha256:stale", note="mine"))
+    return path
+
+
+USERS = {"trusted-a": "trusted", "untrusted-b": "untrusted", "modified-c": "modified"}
+
+
+@pytest.mark.parametrize("form", ["json", "toml"])
+def test_install_rewrite_and_removal_keep_every_user_hooks_trust(form, turns_env, tmp_path):
+    path = _user_layout(form)
+    ours = codex_user.command_line(PING)
+    assert stub_trust() == {**USERS, ours: "trusted"}
+    # A rewrite (a moved interpreter) rewrites turns' group where it stands.
+    codex_user.place(ping=MOVED)
+    moved = codex_user.command_line(MOVED)
+    assert stub_trust() == {**USERS, moved: "trusted"}
+    assert codex_user.find().index == 2
+    codex_user.remove()
+    assert stub_trust() == USERS
+    # The stale entry moved down one index with its fields as they were.
+    assert state()[codex_user.trust_key(path, 2)] == {"trusted_hash": "sha256:stale",
+                                                      "note": "mine"}
+    assert codex_user.trust_key(path, 3) not in state()
+    assert config()["model"] == "m"
+
+
+@needs_codex
+@needs_unix_sockets
+@pytest.mark.parametrize("form", ["json", "toml"])
+def test_codex_itself_reads_every_user_hooks_trust_as_before(form, tmp_path):
+    _user_layout(form)
+    ours = codex_user.command_line(PING)
+    assert real_trust(tmp_path) == {**USERS, ours: "trusted"}
+    codex_user.place(ping=MOVED)
+    assert real_trust(tmp_path) == {**USERS, codex_user.command_line(MOVED): "trusted"}
+    codex_user.remove()
+    assert real_trust(tmp_path) == USERS
+
+
+def test_a_user_group_put_ahead_gets_turns_a_new_entry_and_keeps_the_old():
+    codex_user.place(ping=PING)
+    data = hooks_json()
+    data["hooks"]["PreToolUse"].insert(0, user_group("ahead"))
+    (config_dir() / HOOKS_FILE).write_text(json.dumps(data))
+    old = codex_user.trust_key(config_dir() / HOOKS_FILE, 0)
+    assert stub_trust()[codex_user.command_line(PING)] == "untrusted"
+    codex_user.place(ping=PING)
+    assert codex_user.find().index == 1
+    assert old in state() and codex_user.trust_key(config_dir() / HOOKS_FILE, 1) in state()
+    assert stub_trust()[codex_user.command_line(PING)] == "trusted"
+
+
+@pytest.fixture
+def some_codex(monkeypatch):
+    """A Codex program found here, so setup counts Codex as installed. Nothing runs it."""
+    monkeypatch.setattr(codex_user, "find_program", lambda env=None: "/x/codex")
+
+
+@pytest.fixture
+def no_opencode(monkeypatch):
+    from moxi_turns import opencode
+
+    monkeypatch.setattr(opencode, "resolve_binary", lambda path=None: None)
+
+
+def test_setup_and_teardown_place_and_remove_the_hook(some_codex, capsys):
+    assert harness_setup.setup() == 0
+    assert "starts the ping there" in capsys.readouterr().out
+    placed = codex_user.find()
+    assert placed is not None and placed.path == config_dir() / HOOKS_FILE
+    assert harness_setup.teardown() == 0, capsys.readouterr()
+    assert codex_user.find() is None
+
+
+def test_setup_without_codex_skips_its_step_and_makes_no_config_dir(no_opencode, capsys):
+    assert not config_dir().exists()
+    assert harness_setup.setup() == 0
+    out = capsys.readouterr().out
+    assert f"turns: {codex_user.SKIPPED}" in out
+    assert "moxi install turns again once Codex is installed" in codex_user.SKIPPED
+    assert not config_dir().exists()
+
+
+def test_a_codex_program_named_but_missing_counts_as_installed(monkeypatch):
+    from moxi_turns.codex_appserver import ProgramMissing
+
+    def missing(env=None):
+        raise ProgramMissing("codex.program names /no/codex, which is not a program here")
+
+    monkeypatch.setattr(codex_user, "find_program", missing)
+    assert codex_user.installed()
+
+
+def test_teardown_removes_the_hook_once_codex_is_gone(monkeypatch, capsys):
+    monkeypatch.setattr(codex_user, "find_program", lambda env=None: "/x/codex")
+    codex_user.place(ping=PING)
+    monkeypatch.setattr(codex_user, "find_program", lambda env=None: None)
+    assert not codex_user.installed()
+    assert harness_setup.teardown() == 0, capsys.readouterr()
+    assert codex_user.find() is None
+    assert "removed the Codex hook" in capsys.readouterr().out
+
+
+def test_setup_that_cannot_place_the_hook_fails(some_codex, capsys):
+    config_dir().mkdir(parents=True)
+    (config_dir() / CONFIG_FILE).write_text("[broken\n")
+    assert harness_setup.setup() == 1
+    assert "cannot place the Codex guards hook" in capsys.readouterr().err
+
+
+def _no_home(monkeypatch):
+    def nowhere(env=None):
+        raise LookupError("nothing places the home folder")
+
+    monkeypatch.delenv(codex_user.CODEX_HOME_ENV, raising=False)
+    monkeypatch.setattr("moxi.paths.home", nowhere)
+
+
+def test_with_no_home_setup_says_so_and_teardown_has_nothing_to_remove(monkeypatch,
+                                                                         some_codex, capsys):
+    _no_home(monkeypatch)
+    assert harness_setup.setup() == 1
+    err = capsys.readouterr().err
+    assert "cannot place the Codex guards hook: nothing places the home folder" in err
+    assert "Traceback" not in err
+    assert codex_user.remove() == []
+
+
+def test_teardown_that_cannot_read_the_codex_config_stops(capsys):
+    codex_user.place(ping=PING)
+    with open(config_dir() / CONFIG_FILE, "a") as fh:
+        fh.write("[broken\n")
+    assert harness_setup.teardown() == 1
+    assert "--skip-teardown" in capsys.readouterr().err
+
+
+def test_the_announcement_names_the_setup_and_teardown():
+    from moxi_turns import module
+
+    assert module.SETUP == "moxi_turns.harness_setup:setup"
+    assert module.TEARDOWN == "moxi_turns.harness_setup:teardown"
+
+
+# -- the doctor ----------------------------------------------------------------------------
+
+
+@pytest.fixture
+def stub_codex(monkeypatch, tmp_path):
+    """The stub Codex program as the one the doctor asks."""
+    program = fake_codex.install(tmp_path / "stub-bin")
+    monkeypatch.setattr(codex_user, "find_program", lambda env=None: str(program))
+    return program
+
+
+@pytest.fixture
+def here_ping(tmp_path) -> list[str]:
+    """A guards-only ping command whose program is there."""
+    program = tmp_path / "ping-bin" / "moxi-turns-ping"
+    program.parent.mkdir(parents=True)
+    program.write_text("")
+    return [str(program), "--guards-only", "--harness", "codex"]
+
+
+def doctor_row(**kwargs):
+    return codex_user.row(cwd=config_dir().parent, **kwargs)
+
+
+def test_the_run_row_passes_with_the_ping_at_a_spaced_path(some_codex, tmp_path):
+    codex_user.place(ping=stand_in_ping(tmp_path))
+    row = codex_user.run_row()
+    assert row.state == "ok", row
+    assert codex_shell.hook_shell().program in row.detail
+
+
+def test_the_run_row_fails_when_the_hook_names_a_missing_program(some_codex, tmp_path):
+    name = "moxi-turns-ping.exe" if os.name == "nt" else "moxi-turns-ping"
+    argv = [str(tmp_path / "dir with space" / name), "--guards-only", "--harness", "codex"]
+    codex_user.place(ping=argv)
+    row = codex_user.run_row()
+    assert row.state == "fail", row
+    assert row.fix == "moxi install turns"
+    assert codex_shell.hook_shell().program in row.detail
+    assert "runs the call" in row.detail
+
+
+def test_the_run_row_is_off_without_codex_or_without_a_group(monkeypatch):
+    row = codex_user.run_row()
+    assert row.state == "off"
+    assert row.detail.startswith(codex_user.NOT_INSTALLED)
+
+    monkeypatch.setattr(codex_user, "find_program", lambda env=None: "/x/codex")
+    row = codex_user.run_row()
+    assert row.state == "off"
+    assert codex_user.ROW in row.detail
+
+    config_dir().mkdir(parents=True)
+    (config_dir() / CONFIG_FILE).write_text("[broken\n")
+    row = codex_user.run_row()
+    assert row.state == "off"
+
+
+def test_the_run_row_follows_the_hook_row(monkeypatch):
+    names = [row.name for row in codex.rows()]
+    assert names.index(codex_user.RUN_ROW) == names.index(codex_user.ROW) + 1
+
+
+def test_setup_fails_when_the_written_hook_doesnt_run(monkeypatch, some_codex, tmp_path,
+                                                       capsys):
+    name = "moxi-turns-ping.exe" if os.name == "nt" else "moxi-turns-ping"
+    argv = [str(tmp_path / "dir with space" / name), "--guards-only", "--harness", "codex"]
+    monkeypatch.setattr(codex_user, "ping_argv", lambda: argv)
+    assert harness_setup.setup() == 1
+    err = capsys.readouterr().err
+    assert "is written but doesn't run" in err
+    assert codex_shell.hook_shell().program in err
+    assert codex_user.find() is not None
+
+
+def test_setup_passes_when_the_written_hook_runs(monkeypatch, some_codex, tmp_path, capsys):
+    monkeypatch.setattr(codex_user, "ping_argv", lambda: stand_in_ping(tmp_path))
+    assert harness_setup.setup() == 0
+    assert "starts the ping there" in capsys.readouterr().out
+
+
+@needs_unix_sockets
+def test_the_row_passes_when_codex_lists_the_hook_trusted(stub_codex, here_ping):
+    codex_user.place(ping=here_ping)
+    row = doctor_row()
+    assert row.state == "ok", row
+    assert "trusted" in row.detail
+
+
+def test_the_row_fails_on_a_hook_missing_from_the_files(stub_codex):
+    row = doctor_row()
+    assert (row.state, row.fix) == ("fail", "moxi install turns")
+    assert "missing" in row.detail
+
+
+def test_the_row_is_off_with_no_hook_and_no_codex():
+    row = doctor_row()
+    assert (row.state, row.fix) == ("off", None), row
+    assert row.detail.startswith("Codex is not installed here")
+
+
+@pytest.mark.parametrize("files", ["as placed", "modified", "unreadable"])
+def test_a_hook_left_from_before_reads_off_while_codex_is_not_installed(files):
+    codex_user.place(ping=PING)
+    if files == "modified":
+        data = hooks_json()
+        data["hooks"]["PreToolUse"][0]["matcher"] = "Bash"
+        (config_dir() / HOOKS_FILE).write_text(json.dumps(data))
+    elif files == "unreadable":
+        (config_dir() / HOOKS_FILE).write_text("{broken")
+    row = doctor_row()
+    assert (row.state, row.fix) == ("off", None), row
+    assert row.detail.startswith("Codex is not installed here")
+    if files != "unreadable":
+        assert "from before" in row.detail and str(config_dir() / HOOKS_FILE) in row.detail
+
+
+@needs_unix_sockets
+def test_the_row_fails_on_a_stale_hash_from_hooks_list(stub_codex, here_ping):
+    codex_user.place(ping=here_ping)
+    data = hooks_json()
+    data["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 12
+    (config_dir() / HOOKS_FILE).write_text(json.dumps(data))
+    row = doctor_row()
+    assert row.state == "fail" and "'modified'" in row.detail, row
+
+
+@needs_unix_sockets
+def test_the_row_fails_on_a_user_group_put_ahead_from_hooks_list(stub_codex, here_ping):
+    codex_user.place(ping=here_ping)
+    data = hooks_json()
+    data["hooks"]["PreToolUse"].insert(0, user_group("ahead"))
+    (config_dir() / HOOKS_FILE).write_text(json.dumps(data))
+    row = doctor_row()
+    assert row.state == "fail" and "'untrusted'" in row.detail, row
+
+
+@needs_unix_sockets
+def test_the_row_fails_when_codex_lists_the_hook_disabled(stub_codex, here_ping):
+    codex_user.place(ping=here_ping)
+    key = codex_user.trust_key(config_dir() / HOOKS_FILE, 0)
+    text = (config_dir() / CONFIG_FILE).read_text()
+    (config_dir() / CONFIG_FILE).write_text(text.replace(
+        f'[hooks.state.{toml_string(key)}]\n',
+        f'[hooks.state.{toml_string(key)}]\nenabled = false\n'))
+    row = doctor_row()
+    assert row.state == "fail" and "disabled" in row.detail, row
+    assert "moxi install turns turns it back on" in row.detail
+
+
+@needs_unix_sockets
+def test_install_turns_its_own_disabled_hook_back_on_and_no_users(stub_codex, here_ping):
+    config_dir().mkdir(parents=True)
+    mine = user_group("mine")
+    (config_dir() / HOOKS_FILE).write_text(json.dumps({"hooks": {"PreToolUse": [mine]}}))
+    (config_dir() / CONFIG_FILE).write_text(entry_line(
+        config_dir() / HOOKS_FILE, 0, codex_user.group_hash(mine), enabled=False))
+    codex_user.place(ping=here_ping)
+    users, ours = (codex_user.trust_key(config_dir() / HOOKS_FILE, i) for i in (0, 1))
+    text = (config_dir() / CONFIG_FILE).read_text()
+    (config_dir() / CONFIG_FILE).write_text(text.replace(
+        f'[hooks.state.{toml_string(ours)}]\n',
+        f'[hooks.state.{toml_string(ours)}]\nenabled = false\n'))
+    assert codex_user.files_status()[1] == codex_user.DISABLED
+    assert "wrote" in codex_user.place(ping=here_ping)
+    assert "enabled" not in state()[ours]
+    assert state()[users]["enabled"] is False
+    assert doctor_row().state == "ok"
+    assert "in place" in codex_user.place(ping=here_ping)
+
+
+def test_the_row_fails_on_a_hook_whose_ping_isnt_there(stub_codex):
+    # A hook written by an environment that has since moved: Codex still trusts it, but
+    # can't start it.
+    codex_user.place(ping=PING)
+    row = doctor_row()
+    assert (row.state, row.fix) == ("fail", "moxi install turns"), row
+    assert "isn't there" in row.detail and PING[0] in row.detail
+
+
+def test_without_unix_sockets_the_row_says_it_cannot_ask_codex(monkeypatch, stub_codex,
+                                                               here_ping):
+    monkeypatch.setattr(codex_user, "unix_sockets", lambda: False)
+    codex_user.place(ping=here_ping)
+    row = doctor_row()
+    assert row.state == "warn", row
+    assert codex_user.NO_UNIX_SOCKETS in row.detail and "trusted" in row.detail
+    data = hooks_json()
+    data["hooks"]["PreToolUse"][0]["matcher"] = "Bash"
+    (config_dir() / HOOKS_FILE).write_text(json.dumps(data))
+    row = doctor_row()
+    assert row.state == "fail" and "modified" in row.detail, row
+
+
+def test_with_no_home_the_row_fails_saying_so(monkeypatch, some_codex):
+    _no_home(monkeypatch)
+    row = codex_user.row(cwd=Path.cwd())
+    assert row.state == "fail" and "nothing places the home folder" in row.detail, row
+
+
+def test_the_row_fails_on_a_matcher_that_misses_a_guard_on(turns_env, tmp_path, stub_codex,
+                                                           here_ping):
+    codex_user.place(ping=here_ping)
+    guard = tmp_path / "patch.toml"
+    guard.write_text(PATCH_GUARD)
+    write_config(turns_env, f"[guards]\nrun = [{json.dumps(str(guard))}]\n")
+    row = doctor_row()
+    assert row.state == "fail" and "apply_patch" in row.detail, row
+
+
+@pytest.mark.parametrize("how", ["never answers", "errs"])
+def test_with_codex_unasked_it_warns_on_trusted_files_and_fails_on_untrusted(
+        how, monkeypatch, tmp_path, here_ping):
+    program = fake_codex.install(tmp_path / "stub-bin")
+    monkeypatch.setattr(codex_user, "find_program", lambda env=None: str(program))
+    monkeypatch.setenv("FAKE_CODEX_SILENT" if how == "never answers"
+                       else "FAKE_CODEX_HOOKS_ERROR", "1")
+    codex_user.place(ping=here_ping)
+    row = doctor_row(timeout_s=3.0)
+    assert row.state == "warn" and "could not ask Codex" in row.detail, row
+    # The trust entry's hash goes stale: the files show the hook modified.
+    data = hooks_json()
+    data["hooks"]["PreToolUse"][0]["matcher"] = "Bash"
+    (config_dir() / HOOKS_FILE).write_text(json.dumps(data))
+    row = doctor_row(timeout_s=3.0)
+    assert row.state == "fail" and "modified" in row.detail, row
+
+
+# -- one judge per call --------------------------------------------------------------------
+
+
+class _Host:
+    """A host's answers to the user-level hook's question, on a real hook server."""
+
+    def __init__(self, thread: str, matcher: str | None):
+        self.session_id = thread
+        self.thread = thread
+        self.matcher = matcher
+
+    def answers_for(self, session_id, tool):
+        return session_id == self.thread and codex_hooks.selects(self.matcher, tool)
+
+    def foreign_hook(self, *a):
+        pass
+
+
+@pytest.fixture
+def host_server(short_runtime):
+    servers = []
+
+    def make(thread="T1", matcher="Bash|spawn_agent"):
+        path = Path(short_runtime) / f"h{len(servers)}.sock"
+        Path(short_runtime).mkdir(parents=True, exist_ok=True)
+        server = codex_hooks.HookServer(_Host(thread, matcher), path).start()
+        servers.append(server)
+        return path
+
+    yield make
+    for server in servers:
+        server.stop()
+
+
+def _payload(tool, given, session="T1"):
+    return {"tool_name": tool, "tool_input": given, "session_id": session,
+            "tool_use_id": "u1", "cwd": "/"}
+
+
+def _ping(data, env=None):
+    import io
+
+    out = io.StringIO()
+    guards_ping.run("codex", stream=io.StringIO(json.dumps(data)), out=out, env=env)
+    return out.getvalue().strip() or None
+
+
+def _config(turns_env, text):
+    write_config(turns_env, text)
+
+
+@needs_unix_sockets
+def test_a_call_the_hosts_matcher_names_is_left_to_the_host(turns_env, host_server):
+    _config(turns_env, "[guards]\nremoval = true\n")
+    sock = host_server()
+    env = {**os.environ, codex_hooks.HOST_ENV: str(sock)}
+    # The host judges it: the user-level hook passes at once.
+    assert _ping(_payload("Bash", {"command": RM}), env) is None
+
+
+@needs_unix_sockets
+def test_a_tool_the_hosts_matcher_doesnt_name_is_judged_by_the_ping(turns_env, tmp_path,
+                                                                     host_server):
+    sock = host_server(matcher="Bash")
+    # A guard turned on after the host's launch, for a tool its matcher doesn't name.
+    guard = tmp_path / "patch.toml"
+    guard.write_text(PATCH_GUARD)
+    _config(turns_env, f"[guards]\nrun = [{json.dumps(str(guard))}]\n")
+    env = {**os.environ, codex_hooks.HOST_ENV: str(sock)}
+    out = _ping(_payload("apply_patch", {"command": "*** Begin Patch"}), env)
+    assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+@needs_unix_sockets
+@pytest.mark.parametrize("case", ["other thread", "no answer", "no socket"])
+def test_a_host_that_doesnt_answer_for_the_call_leaves_it_to_the_ping(case, turns_env,
+                                                                      host_server,
+                                                                      short_runtime):
+    _config(turns_env, "[guards]\nremoval = true\n")
+    if case == "other thread":
+        sock = host_server(thread="T-other")
+    elif case == "no answer":
+        import socket
+
+        sock = Path(short_runtime) / "mute.sock"
+        Path(short_runtime).mkdir(parents=True, exist_ok=True)
+        mute = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        mute.bind(str(sock))
+        mute.listen(1)
+    else:
+        sock = Path(short_runtime) / "none.sock"
+    env = {**os.environ, codex_hooks.HOST_ENV: str(sock)}
+    started = time.monotonic()
+    out = _ping(_payload("Bash", {"command": RM}), env)
+    assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert time.monotonic() - started < guards_ping.WAIT_S
+
+
+def test_the_host_answers_only_for_the_thread_it_holds_and_its_matcher(short_runtime):
+    from moxi_turns.codex import CodexHarness, Generation
+
+    h = CodexHarness(short_runtime, window=False)
+    h.pre_matcher = "Bash"
+    assert not h.answers_for("T1", "Bash")          # no thread loaded yet
+    generation = Generation(1)
+    generation.thread_id = "T1"
+    h.generation, h.session_id = generation, "T1"
+    assert not h.answers_for("T1", "Bash")          # its load isn't accepted yet
+    generation.ready.set()
+    assert h.answers_for("T1", "Bash")
+    assert not h.answers_for("T1", "apply_patch")
+    assert not h.answers_for("T2", "Bash")
+    generation.ended.set()
+    assert not h.answers_for("T1", "Bash")          # its connection ended
+
+
+@needs_unix_sockets
+def test_the_host_names_its_socket_to_the_hooks_on_its_app_server(short_runtime):
+    from moxi_turns.codex import CodexHarness
+
+    seen = {}
+
+    class Server:
+        def __init__(self, sock, *, env, cwd, argv):
+            seen["env"] = env
+
+    h = CodexHarness(short_runtime, window=False, binary="codex", ping=["ping"],
+                     app_server_factory=Server)
+    endpoint = type("E", (), {"dir": Path(short_runtime) / "ep", "env": dict(os.environ),
+                              "stop_wait_s": 1, "listen_wait_s": 1, "prompt_wait_s": None,
+                              "after_tool_wait_s": 1,
+                              "floors": type("F", (), {"rows": ()})()})()
+    h.attach(endpoint)
+    assert seen["env"][codex_hooks.HOST_ENV] == str(h.hook_server.socket_path)
+    assert codex_hooks.HOST_ENV not in h.env
+
+
+# -- the host's trust key on each system ---------------------------------------------------
+
+
+@needs_codex
+def test_the_host_trust_key_is_the_key_codex_reports(tmp_path):
+    """The host trusts its hooks by `codex_hooks.key_source()` keys; this Codex lists
+    those same keys on this system as trusted."""
+    config_dir().mkdir(parents=True)     # Codex starts only with its folder there
+    flags, keys = codex_hooks.session_flags(["ping"], tmp_path / "h.sock",
+                                            pre_matcher="Bash")
+    assert all('"' not in word for word in flags)
+    listed = {h["key"]: h for h in hooks_list_stdio(REAL_CODEX, tmp_path, flags)
+              if h.get("source") == "sessionFlags"}
+    assert set(listed) == set(keys)
+    assert {h["trustStatus"] for h in listed.values()} == {"trusted"}

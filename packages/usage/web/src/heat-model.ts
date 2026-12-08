@@ -8,7 +8,8 @@
 import type { Table } from "./chart-model.ts";
 import { costWords, rangeDays, sumRows } from "./cost-model.ts";
 import type { Range, Sum } from "./cost-model.ts";
-import { addDays, daysOf } from "./days.ts";
+import { addDays, daysFrom, daysOf, monthName } from "./days.ts";
+import type { Clock } from "./days.ts";
 import type { DayRow, Report } from "./feed.ts";
 import { fmtTokens } from "./views.ts";
 
@@ -83,6 +84,9 @@ export function heatStep(value: number, thresholds: number[]): number {
   return Math.min(5, 1 + thresholds.filter((bound) => value > bound).length);
 }
 
+/** A day known to be a Sunday, which a day's row on the map counts from. */
+const A_SUNDAY = "1970-01-04";
+
 /**
  * The heat map of a daily report by day over the 53 weeks to `today`, drawn whether or
  * not any day of them was used. Each day's hover says its cost and tokens, and names its
@@ -110,7 +114,7 @@ export function heatModel(report: Report<DayRow>, today: string, range: Range = 
       .join("\n");
     return { day, step: heatStep(sum.cost ?? 0, thresholds), used, aria, hover };
   });
-  const first = new Date(`${since}T00:00:00Z`).getUTCDay();
+  const first = ((daysFrom(A_SUNDAY, since) % 7) + 7) % 7;
   return {
     aria: "Estimated cost per day, trailing 53 weeks", title: HEAT_TITLE,
     days, offset: Number.isNaN(first) ? 0 : first, sentence: heatSentence(report.tz),
@@ -137,15 +141,18 @@ export interface HeatDraw {
   weekdays: { y: number; text: string }[];
 }
 
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** The columns a month's name takes over the heat map. */
+const HEAT_NAME_COLUMNS = 2;
+
 
 /**
  * The heat map laid out at its pitch, 13 px a week; where the page is narrower its box
  * scrolls. M, W and F name their rows. Each month is named over the column its first
- * day falls in (the first day's month over the first column), unless the last name is
- * already over that column.
+ * day falls in, and the first day's month over the first column; a name takes two
+ * columns, so where a month starts within a column of the first, the first's partial
+ * month gives way to it.
  */
-export function heatDraw(model: HeatModel): HeatDraw {
+export function heatDraw(model: HeatModel, clock: Clock): HeatDraw {
   const size = HEAT_SIZE;
   const columns = Math.ceil((model.days.length + model.offset) / 7);
   const { pitch, cell } = size;
@@ -154,13 +161,13 @@ export function heatDraw(model: HeatModel): HeatDraw {
     return { ...day, x: size.weekdays + Math.floor(slot / 7) * pitch, y: size.months + (slot % 7) * pitch };
   });
   const months: HeatDraw["months"] = [];
-  let lastColumn = -1;
+  let lastColumn = -HEAT_NAME_COLUMNS;
   model.days.forEach((day, i) => {
     if (i > 0 && !day.day.endsWith("-01")) return;
     const column = Math.floor((i + model.offset) / 7);
-    if (column === lastColumn) return;
+    if (column - lastColumn < HEAT_NAME_COLUMNS) months.pop();
     lastColumn = column;
-    months.push({ x: size.weekdays + column * pitch, text: MONTHS[Number(day.day.slice(5, 7)) - 1] ?? "" });
+    months.push({ x: size.weekdays + column * pitch, text: monthName(day.day.slice(0, 7), clock) });
   });
   return {
     width: size.weekdays + columns * pitch, height: size.months + 7 * pitch, cell, cells, months,

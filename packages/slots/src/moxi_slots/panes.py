@@ -3,8 +3,8 @@
 `read()` runs the one call and returns a `Pane` per pane of the server (an empty list
 when no server answers, so every registered slot reads `missing`). `join()` turns the
 panes and the registry into a `Listing`: each slot's state, live hold, launchability,
-idleness and crashed reading, the live `slot-<n>` sessions with no row, and the drift
-between the two.
+idleness, whether its home pane runs its shell, and crashed reading, the live
+`slot-<n>` sessions with no row, and the drift between the two.
 
 Each pane also carries the server's pid and start time, so the one call says which server
 answers; a server with no session at all is asked with one more call (`read_server`).
@@ -59,11 +59,13 @@ class Pane:
 
 @dataclass(frozen=True)
 class ServerNow:
-    """The tmux server that answers now: its pid and start time (epoch seconds, None
-    when tmux gave none)."""
+    """The multiplexer server that answers now: its pid, start time (epoch seconds, None
+    when unknown) and optional explicit `server_id` (used where server identity includes
+    process start time)."""
 
     pid: int
     start_time: float | None
+    server_id: str | None = None
 
 
 def _int(text: str) -> int | None:
@@ -157,6 +159,7 @@ class Facts:
     number: int
     state: str
     idle: bool
+    home_runs_shell: bool
     attached: int
     run: Pane | None
     run_windows: int
@@ -166,7 +169,8 @@ def facts(number: int, panes: list[Pane]) -> Facts:
     """The state and idleness of slot `number` from its session's panes ([] when there is
     no session)."""
     if not panes:
-        return Facts(number, MISSING, idle=False, attached=0, run=None, run_windows=0)
+        return Facts(number, MISSING, idle=False, home_runs_shell=False, attached=0,
+                     run=None, run_windows=0)
     windows: dict[str, list[Pane]] = {}
     for pane in panes:
         windows.setdefault(pane.window_id, []).append(pane)
@@ -175,6 +179,8 @@ def facts(number: int, panes: list[Pane]) -> Facts:
     ordered = sorted(windows.values(), key=lambda g: g[0].window_index)
     runs = [g for g in ordered if g[0].run]
     homes = [g for g in ordered if g[0].home and not g[0].run]
+    home_runs_shell = (len(homes) == 1 and len(homes[0]) == 1
+                       and _runs_shell(homes[0][0]))
     attached = panes[0].attached
     run = runs[0][0] if runs else None
     if not runs:
@@ -184,11 +190,10 @@ def facts(number: int, panes: list[Pane]) -> Facts:
         run = next(g[0] for g in runs if not all(p.dead for p in g))
     else:
         state = ENDED
-    idle = (attached == 0
-            and len(homes) == 1 and len(homes[0]) == 1 and _runs_shell(homes[0][0])
+    idle = (attached == 0 and home_runs_shell
             and len(homes) + len(runs) == len(ordered)
             and all(p.dead for g in runs for p in g))
-    return Facts(number, state, idle, attached, run, len(runs))
+    return Facts(number, state, idle, home_runs_shell, attached, run, len(runs))
 
 
 def sessions(panes: list[Pane]) -> dict[int, list[Pane]]:
@@ -225,7 +230,8 @@ def slot(number: int, f: Facts, row, now: float,
                 dead_status=run.dead_status if run and run.dead else None,
                 last=last,
                 created=row.created if row is not None else None,
-                crashed=row is not None and runs.crashed(f.state, last, server))
+                crashed=row is not None and runs.crashed(f.state, last, server),
+                home_runs_shell=f.home_runs_shell)
 
 
 def join(registry: Registry, panes: list[Pane], now: float | None = None,

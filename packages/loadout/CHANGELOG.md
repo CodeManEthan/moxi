@@ -2,6 +2,133 @@
 
 ## Unreleased
 
+- The push's scan reads every line it judges through repo's shared reader of what a push
+  adds (`read_added`, repo's interface 3), which the push now reaches repo through, and
+  keeps no git reader of its own. What it refuses, allows and advises is unchanged.
+- `moxi loadout push [--json]` commits the loadout folder and pushes its branch to the
+  remote `push.remote` (default `origin`), through repo's committer, on demand only.
+  Before anything is sent, secrets scans every commit the remote lacks, your own
+  commits included (the lines each adds, its author and committer lines at `@author`,
+  its message at `@message` and the paths of the files it adds at `@path`), and what
+  the pass stages, with the sets `push.sets`
+  (default `credentials` and `private-names`). A hit refuses the push and names its
+  commit (or `staged`), path, line and rule, never the matched text (a line with several
+  matches once, with their count), and says what to do: fix the file, rewrite a commit
+  that still holds it (keeping merges, with another identity for a name in an author or
+  committer line, and from `--root` for a commit with no parent), or keep a hit that is
+  no secret in the repo's
+  private allowlist. A push the remote rejects because it has commits this clone lacks
+  says to pull them first. It prints `pushed`, `clean`, `refused` or `failed`, exiting
+  0, 0, 3 or 1, and keeps the last result in `STATE/loadout/push.json`. It needs repo
+  and secrets: the new `secrets` extra beside `repo`, and without either the push
+  refuses with the `moxi install loadout --with ...` line that adds it. The `repo` extra
+  asks for moxi-repo 0.1.3 or later and the `secrets` extra for moxi-secrets 0.1.1 or
+  later, the first versions with the calls the push makes; neither is released yet.
+- loadout has an API, interface 1 (`moxi_loadout.api`): `push()`, `push_state()` (on, or
+  off with what is missing; never pushed; commits ahead of the remote and behind it; the
+  last result) and `reads(harness)` (the global text files a harness reads through
+  loadout). `moxi doctor loadout` gains a `push` row from `push_state()`: `off` without
+  repo or secrets, `warn` after a refused or failed push or while the remote's branch
+  has commits this clone lacks. After a refusal the row counts the hits by commit and
+  kind and its fix says what clears them.
+- `moxi loadout copy-back <kind>:<name>@<harness> [--user | --project P]` copies a hand
+  edit in a harness's copy of an item (where the item is copied, not linked), or a file
+  saved over loadout's link, into the item's source in the loadout folder. It acts only
+  on a row that reads `blocked` because loadout's own placement was edited, runs under
+  install's locks, keeps each of the folder's files it writes over or takes out under the
+  core's `displaced/` folder first (`<stamp>/folder/<file name>`, named in `kept`), and
+  refuses, writing nothing, when the row reads otherwise, the item's source isn't in the
+  folder, the copy can't be read, or the copy holds a link the folder doesn't hold alike.
+- A placement of loadout's edited where it stands that holds what its source holds now,
+  as one does after `copy-back`, reads `stale`, not `blocked`: install moves it aside
+  under `displaced/` and places the item again, with no `--replace`.
+- On Windows each way back a run names (`kept`, each `back`) is one PowerShell line that
+  ends `# PowerShell`: `Copy-Item`, `Move-Item`, `New-Item -ItemType Directory` for a
+  folder to make first, and `; if ($?) { ... }` after a disable, in place of cmd's
+  `copy /y`, `move /y` and `&&`, which PowerShell, the shell Windows Terminal opens,
+  can't run.
+- The page's `changed` problem for an edited copy offers `Copy your edit into the
+  folder` beside Replace, through `/api/copy-back` (`{id, user, project, job}`), and
+  names where each of the folder's files it wrote over is kept.
+
+- Three doctor rows that are `off` because a module is not installed now say which in
+  a field of its own, `needs`, which `moxi doctor --json` writes: `projects` (needing
+  projects), `git hook` while repo is absent (needing repo), and `module <name>` for an
+  adopted skill whose module is not installed (needing that module; one installed but
+  broken needs none). Their words are unchanged. loadout needs moxi 0.1.10 or later.
+
+- Lines and the page name harnesses from the core harness table, including names added
+  or changed in Moxi's settings.
+- The page declares its harness names as a table whose keys are data, so the `ui`
+  extra asks for moxi-ui 0.2.9 or later.
+- Claude Code, Codex and OpenCode home-variable handling comes from the core harness
+  table. Their files now follow `USERPROFILE` when a Windows environment has no `HOME`,
+  and configured `~` paths expand under the supplied environment's home. For Codex this
+  includes a quoted `CODEX_HOME="~/x"`, an edge where Codex itself does not expand the
+  tilde. OpenCode's XDG fallback remains loadout's adapter rule.
+- `moxi loadout status --json` gives the skills Codex brings itself as `codex_skills`:
+  each folder holding a `SKILL.md` under `skills/.system` in Codex's home
+  (`$CODEX_HOME`, else `.codex` in the home folder, on every system), with `name`,
+  `path` and `description` (null when its `SKILL.md` gives none that reads). A folder
+  that is absent, empty or laid out another way gives none, and an entry that isn't a
+  folder holding `SKILL.md` is left out. The text and the exit code don't change, and a
+  status scoped to a project section or to one item gives none. `/api/status` and
+  `/api/view` give them too; a path is marked `path` and a description `redact`.
+
+
+- A global block saved with CRLF line endings is loadout's still, as written. A Windows
+  editor or git's autocrlf turns LF into CRLF without the text changing, and loadout read
+  the block as "edited since loadout wrote it", so every later install left it and the
+  run ended refused.
+- Codex's rules file saved with CRLF line endings is loadout's still too, for the same
+  reason: it no longer reads as edited, so install leaves it as it is and removes it
+  when no item writes rules.
+- A global block written into a file whose every line ends in CRLF is written in CRLF,
+  and taking it out leaves the file's own endings. It went in as LF, so the file was
+  left with mixed line endings, and taking it out left stray line breaks.
+- The page no longer reads a link someone put over loadout's copy of a folder as an
+  edit of the copy. On Windows a skill folder is placed as a copy, so a link to another
+  skill there showed as loadout's copy edited; it is in the way, as a link over
+  loadout's link already was.
+- On Windows, where the account can make symbolic links, loadout reads its own links again:
+  a link's target is read through `moxi.paths.link_target`, without the `\\?\` prefix
+  Windows reads one back with. A global file's link loadout made read as a user's, and a
+  link into a loadout folder that moved read as not loadout's.
+- On Windows the preview reads the files of a folder it compares. It took every file
+  for one swapped since it was listed, so it read none: a folder listing's stat holds no
+  device or file id there, and the preview compared those with the opened file's. Each
+  entry is now read again whole on Windows.
+- `status`'s line for a failed automatic reinstall shows its time in the core's time
+  settings (`time.zone`, `time.clock`) through `moxi.times`; `--json` keeps the record's
+  UTC stamp. loadout requires `moxi>=0.1.12`.
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
+- A project's Codex skills go to `.codex/skills` by default (`project_folders.codex.skills`),
+  in place of `.agents/skills`, which other harnesses (Antigravity among them) read too.
+  At user scope they follow the core's Codex row, now `$CODEX_HOME/skills`, else
+  `~/.codex/skills`. The next `moxi loadout install` (or `moxi install`) places them in
+  the new folders and removes loadout's own placements, and the ignore file it wrote,
+  from the old ones; a file there loadout didn't place is left alone, and a
+  `project_folders` entry you set yourself is kept.
+- An agent can be a Codex agent's own file, `agents/<name>.toml` in the loadout folder
+  (or an item's `source` ending in `.toml`). Codex gets it as it is, at user scope and in
+  a project's `.codex/agents`; no other harness gets it, and its row for each reads `off`
+  with `<name>.toml is a Codex agent; <harness> doesn't read a .toml agent`, so a
+  Markdown form of the agent placed there before is removed. An agent found in both
+  forms, a `.toml` file that isn't TOML, or one whose `name` isn't the item's is
+  `bad-source`. `moxi loadout list` names the `.toml` source, and the page's Not listed
+  shows a `.toml` agent no section lists, and its empty-state hint names
+  `agents/<name>.toml`.
+- An item's `[agent.<name>.codex]` keys apply to a `.toml` agent too: Codex gets a
+  generated copy of the file with those keys laid over its top-level keys (a key the file
+  has is replaced whole, comments and order kept), and the source file is never written.
+- In a project section, a project's own `.codex/agents/<name>.toml` is found as the
+  agent's source and read where it is, as a project's own Markdown agent in
+  `.claude/agents` is; no other harness gets it, and its `[agent.<name>.codex]` keys
+  aren't used, with a note. A project holding its own agent in both forms reads
+  `bad-source` (clash).
+- `moxi loadout take` takes a `.toml` agent from a Codex agents folder, copying it to
+  `agents/<name>.toml`; it refuses one in another harness's agents folder, and a name
+  the folder holds in either form.
 - `moxi loadout status` lists, after its rows and under `not loadout's:`, each entry of
   a harness's skills or agents folder that no placement holds (not loadout's, not any
   module's, not tracked by git, not a dotted name), as information that changes no exit

@@ -42,9 +42,9 @@ import pytest
 from conftest import (assistant_line, cache_absent, cache_api, projects_root, put_cursor,
                       raw_connection,
                       record_rows, send_turn, settle, store_rows, synced, wait_for_queue,
-                      wait_until, write_transcript)
+                      unreadable, wait_until, write_transcript)
 
-from moxi import exit as moxi_exit
+from moxi import exit as moxi_exit, paths as core_paths
 from moxi_comms.store import books as books_mod
 from moxi_comms import cache, cli, machine_line, paths
 from moxi_comms.adapters.claude_shim import ACTIVITY_METHODS, ClaudeShim
@@ -92,6 +92,10 @@ HELD_LAST = held_last()
 
 # ------------------------------------------------------------------------ the guard
 
+#: How a Windows named pipe's address starts; such an address is a name, not a file.
+PIPE_PREFIX = "\\\\.\\pipe\\"
+
+
 def _live_paths():
     return {
         "socket": paths.daemon_socket(),
@@ -103,13 +107,25 @@ def _live_paths():
     }
 
 
-def assert_all_under(paths, roots, when):
-    """Fails unless every path in `paths` (a name -> path mapping) resolves under one of
+def assert_all_under(found, roots, when):
+    """Fails unless every path in `found` (a name -> path mapping) resolves under one of
     `roots`. The guard's check, kept apart from the fixture so a test can drive it
     (a test-temp guard accepts the run's own pytest base temp
-    or `tempfile.gettempdir()`, and nothing else)."""
+    or `tempfile.gettempdir()`, and nothing else).
+
+    A Windows pipe address is checked by its name and never resolved, since resolving
+    one opens the pipe: it passes only as the address `moxi.ipc` gives comms' daemon
+    under the current environment, whose runtime folder is then checked as a path."""
+    from moxi import ipc
+
     roots = [Path(root).resolve() for root in roots]
-    for what, path in paths.items():
+    for what, path in found.items():
+        if str(path).startswith(PIPE_PREFIX):
+            expected = ipc.address("comms", "daemon")
+            assert str(path) == expected, (
+                f"{when}: the {what} pipe {path} is not {expected}, the daemon's pipe "
+                "under this test's runtime folder; this test could reach live comms state")
+            what, path = f"{what} pipe's runtime", paths.runtime_dir()
         resolved = Path(path).resolve()
         assert any(resolved.is_relative_to(root) for root in roots), (
             f"{when}: the {what} path {resolved} is under neither "
@@ -147,6 +163,47 @@ def test_the_guard_fails_a_path_outside_both_roots_and_names_both(tmp_path_facto
     said = str(raised.value)
     assert "probe: the socket path" in said
     assert str(base) in said and str(gettemp) in said
+
+
+@pytest.fixture
+def a_pipe(monkeypatch):
+    """The daemon's address as a Windows pipe, on every system, and a `resolve` that
+    fails the test if it is ever asked to resolve a pipe."""
+    from moxi import ipc
+
+    pipe = PIPE_PREFIX + "moxi-comms-daemon-0123abcd"
+    monkeypatch.setattr(ipc, "address", lambda module, name, env=None: pipe)
+    resolve = Path.resolve
+
+    def resolve_no_pipe(self, *args, **kwargs):
+        assert not str(self).startswith(PIPE_PREFIX), f"the guard resolved {self}"
+        return resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve_no_pipe)
+    return pipe
+
+
+def test_the_guard_passes_the_daemons_pipe_by_name_without_resolving_it(
+        tmp_path_factory, a_pipe):
+    roots = (tmp_path_factory.getbasetemp(), tempfile.gettempdir())
+    assert_all_under({"socket": a_pipe}, roots, "probe")
+
+
+def test_the_guard_fails_a_pipe_of_another_name(tmp_path_factory, a_pipe):
+    roots = (tmp_path_factory.getbasetemp(), tempfile.gettempdir())
+    other = PIPE_PREFIX + "moxi-comms-daemon-ffffffff"
+    with pytest.raises(AssertionError) as raised:
+        assert_all_under({"socket": other}, roots, "probe")
+    assert f"probe: the socket pipe {other} is not {a_pipe}" in str(raised.value)
+
+
+def test_the_guard_fails_the_pipe_when_its_runtime_dir_is_outside(
+        tmp_path_factory, a_pipe, monkeypatch):
+    base = tmp_path_factory.getbasetemp()
+    with monkeypatch.context() as patched, pytest.raises(AssertionError) as raised:
+        patched.setattr(paths, "runtime_dir", lambda env=None: Path("/proc/self/x"))
+        assert_all_under({"socket": a_pipe}, (base, tempfile.gettempdir()), "probe")
+    assert "probe: the socket pipe's runtime path" in str(raised.value)
 
 
 # --------------------------------------------------------------------------- helpers
@@ -339,8 +396,7 @@ def _hold_state(rig, adapters, state, tmp_path=None):
         rig.shim(**REVIEWER, session_id=None)
         return "reviewer@proj-a"
     if state == "unreadable":
-        path = write_transcript(SESS_A, 60)
-        path.chmod(0)
+        unreadable(write_transcript(SESS_A, 60))
         shim(rig, SESS_A)
         return "reviewer@proj-a"
     if state == "no evidence":
@@ -493,15 +549,16 @@ def test_an_unbound_recipient_waits_and_is_told_what_releases_it(rig):
 
 
 def test_held_reads_the_cache_and_a_cold_recipient_waits_as_flagged(rig):
-    """`--held` reads the recipient's cache like any send: a cold read posts
-    and the message waits as flagged, with the `--held` NOTE and no `held:` line (the
-    flag, not the read, makes the row), so no usage run."""
+    """`--held` reads the recipient's cache like any send: a cold read posts and the
+    message waits as flagged (the flag, not the read, makes the row), with the cold
+    recipient's `held:` line and the `--held` NOTE."""
     s = shim(rig, SESS_A, age=9 * HOUR)
     code, out = send(rig, REVIEWER_Q, "later", "--held")
     assert code == 0, out
     (msg,) = posted(rig)
     assert cli.HELD_NOTE.format(name=REVIEWER_Q) in out.splitlines()
-    assert not any(line.startswith("held: ") for line in out.splitlines())
+    assert [line for line in out.splitlines() if line.startswith("held: ")] == [
+        out.splitlines()[1]], out
     assert wait_until(lambda: msg.id in held_of(rig))
     time.sleep(0.1)
     assert s.queue == []
@@ -1192,7 +1249,9 @@ def test_projects_root_comes_from_the_shims_own_env(monkeypatch, tmp_path):
     assert s.projects_root == str(tmp_path / "cfg" / "projects")
     monkeypatch.delenv("CLAUDE_CONFIG_DIR")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    assert cache.projects_root(os.environ) == str(tmp_path / "home" / ".claude" / "projects")
+    if core_paths._WINDOWS:
+        monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    assert Path(cache.projects_root(os.environ)) == tmp_path / "home" / ".claude" / "projects"
 
 
 def test_with_cache_absent_the_shim_states_no_root(monkeypatch, tmp_path):

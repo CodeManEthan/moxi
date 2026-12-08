@@ -52,18 +52,6 @@ home = "proj-b"
 
 
 @pytest.fixture(scope="module")
-def harness(tmp_path_factory):
-    return kit.Harness(tmp_path_factory.mktemp("fake-harness"))
-
-
-@pytest.fixture(scope="module")
-def on_path(harness):
-    """The fake harnesses first on `PATH` for every shell this module starts."""
-    with kit.first_on_path(harness.bin):
-        yield
-
-
-@pytest.fixture(scope="module")
 def module_fake(tmp_path_factory):
     return kit.FakeSlots(tmp_path_factory.mktemp("fake-slots"))
 
@@ -78,18 +66,34 @@ def add_project(shell, key: str) -> Path:
 
 
 @pytest.fixture(scope="module")
-def shell(ui_shells, module_fake, on_path):
-    """A shell with the projects `proj-a` and `proj-b`, `proj-a` among the places, and the
-    two seats above."""
-    module_fake.script(placed=2, slots=kit.free(2, 3))
-    shell = ui_shells(**module_fake.options())
-    root = add_project(shell, "proj-a")
-    add_project(shell, "proj-b")
-    file = presets.path(env=shell.env)
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(PRESETS)
-    kit.place(shell, "place-project", cwd=str(root), project_key="proj-a", at="2001-01-01T09:00:00.000000Z")
-    return shell
+def setups(ui_shells, module_fake, tmp_path_factory):
+    """In each time arrangement, fake harnesses and a shell started with them first on
+    `PATH`: the projects `proj-a` and `proj-b`, `proj-a` among the places, and the two
+    seats above."""
+    def make(clock):
+        harness = kit.Harness(tmp_path_factory.mktemp(f"fake-harness-{clock}"))
+        module_fake.script(placed=2, slots=kit.free(2, 3))
+        with kit.first_on_path(harness.bin):
+            shell = ui_shells(**module_fake.options())
+        root = add_project(shell, "proj-a")
+        add_project(shell, "proj-b")
+        file = presets.path(env=shell.env)
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(PRESETS)
+        kit.place(shell, "place-project", cwd=str(root), project_key="proj-a",
+                  at="2001-01-01T09:00:00.000000Z")
+        return harness, shell
+    return kit.PerArrangement(make)
+
+
+@pytest.fixture
+def harness(setups, ui_times):
+    return setups(ui_times)[0]
+
+
+@pytest.fixture
+def shell(setups, ui_times):
+    return setups(ui_times)[1]
 
 
 @pytest.fixture
@@ -105,8 +109,8 @@ def work_dir_fixture(shell):
 
 
 @pytest.fixture
-def page(shell, fake, work_dir, ui_contexts):
-    return ui_contexts(shell).pages[0]
+def page(shell, fake, work_dir, ui_times, ui_contexts):
+    return ui_times.context(shell).pages[0]
 
 
 def item(piece):
@@ -121,10 +125,14 @@ def open_list(piece):
     return listed
 
 
-def note(whose: str, *, them: bool = False) -> re.Pattern:
-    """The sentence under the item's list."""
-    return re.compile(rf"^Filled from {re.escape(whose)} last launch, today .+\. "
-                      rf"The preset sets nothing for {'them' if them else 'it'}\.$")
+def note(whose: str, when: str, *, them: bool = False) -> str:
+    """The sentence under the item's list, for a last launch made `when`."""
+    return f"Filled from {whose} last launch, {when}. The preset sets nothing for {'them' if them else 'it'}."
+
+
+def today_at(at, times) -> str:
+    """When a launch made today at `at` was made, as the fill's lines say it under `times`."""
+    return f"today {kit.clock_text(at, times)}"
 
 
 def open_options(piece):
@@ -183,17 +191,20 @@ def flagged(argv: list[str], flag: str) -> list[str]:
 
 def pick_project(piece, key: str) -> None:
     piece.locator(".where .face").click()
-    piece.locator('[data-menu="where"] .places .row').filter(has_text=key).click()
+    piece.locator('[data-menu="where"] [data-tab="project"]').click()
+    piece.locator(f'[data-menu="where"] .prow[data-place="key:{key}"]').click()
     expect(piece.locator(".where .face")).to_have_text(f"{key}▾")
 
 
 def pick_seat(piece, name: str) -> None:
-    piece.locator('.where [data-item="preset"] > button').click()
-    piece.locator(f'[data-menu="preset"] button[data-preset="seat:{name}"]').click()
-    expect(piece.locator('.where [data-item="preset"] > button')).to_have_text(f"{name}▾")
+    """The seat `name` picked in the Seat palette; "" picks none."""
+    face = piece.locator('.where [data-item="seat-preset"] button.pre')
+    face.click()
+    piece.locator(f'[data-menu="seats"] .pr[data-preset="{f"seat:{name}" if name else ""}"]').click()
+    expect(face).to_have_text(f"{name or 'none'}▾")
 
 
-def test_a_value_the_last_launch_typed_fills_its_row_and_clear_puts_the_forms_back(page, harness, shell):
+def test_a_value_the_last_launch_typed_fills_its_row_and_clear_puts_the_forms_back(page, harness, shell, ui_times):
     piece = kit.open_home(page)
     pick_project(piece, "proj-a")
     extra = str(Path(shell.env["HOME"]) / "work" / "proj-b")
@@ -206,21 +217,23 @@ def test_a_value_the_last_launch_typed_fills_its_row_and_clear_puts_the_forms_ba
     expect(piece.locator('[data-line="changed"] b')).to_have_text(["Extra folders", "Native name"])
     body = launch(page, piece, "say the word first")
     assert "filled" not in body, body
+    when = today_at(kit.newest_launch(shell).created_at, ui_times)
     # Opened again on the project: what that launch typed fills, and is no change.
     piece = kit.open_home(page)
     expect(item(piece)).to_have_count(0)
     pick_project(piece, "proj-a")
     expect(item(piece)).to_have_text("2 settings▾")
-    expect(piece.locator(".where .k")).to_have_text(["Project", "Preset", "From last launch"])
-    kit.assert_colour(piece.locator(".where .k").last, "text-dim")
+    expect(piece.locator(".where .k")).to_have_text(["Project", "From last launch", "Seat preset"])
+    kit.assert_colour(piece.locator(".where .k").nth(1), "text-dim")
     kit.assert_colour(item(piece).locator("span").first, "text")
     expect(piece.locator(".opt")).to_have_text("Options")
     expect(piece.locator('[data-line="changed"]')).to_have_count(0)
     listed = open_list(piece)
     # A folder under the home folder is written from `~`.
     expect(listed.locator("[data-fill]")).to_have_text(["Extra folders~/work/proj-bClear", "Native namehelper-1Clear"])
-    expect(listed.locator(".fnote")).to_have_text(note("this project's", them=True))
+    expect(listed.locator(".fnote")).to_have_text(note("this project's", when, them=True))
     kit.assert_colour(listed.locator(".fnote"), "text-dim")
+    ui_times.check(piece)
     item(piece).click()
     expect(listed).to_have_count(0)
     # In the panel each value is under its row with where it came from and Clear.
@@ -228,8 +241,9 @@ def test_a_value_the_last_launch_typed_fills_its_row_and_clear_puts_the_forms_ba
     open_sub(panel, "access", "Reach")
     expect(panel.locator('[data-row="add_dir"] li')).to_have_text([f"{extra}Remove"])
     came = panel.locator('[data-from="add_dir"]')
-    expect(came).to_have_text(re.compile(r"^from the last launch, today .+Clear$"))
+    expect(came).to_have_text(f"from the last launch, {when}Clear")
     kit.assert_colour(came.locator("span"), "text-dim")
+    ui_times.check(piece)
     expect(panel.locator('button[data-group="seat"] .sum')).to_have_text("Native name helper-1")
     # Edited, a filled value is the user's change and leaves the item.
     open_sub(panel, "seat", "Name & notes")
@@ -253,9 +267,10 @@ def test_a_value_the_last_launch_typed_fills_its_row_and_clear_puts_the_forms_ba
     body = press(page, piece)
     assert "filled" not in body and "add_dir" not in body["values"], body
     expect(piece.locator('.said [data-line="started"]')).to_be_visible()
+    ui_times.check(piece)
 
 
-def test_two_seats_with_one_home_do_not_fill_from_each_other(page, shell):
+def test_two_seats_with_one_home_do_not_fill_from_each_other(page, shell, ui_times):
     piece = kit.open_home(page)
     pick_seat(piece, "planner")
     expect(piece.locator(".where .face")).to_have_text("proj-b▾")
@@ -266,6 +281,7 @@ def test_two_seats_with_one_home_do_not_fill_from_each_other(page, shell):
     add_dir(panel, extra)
     body = launch(page, piece, "say the word planner")
     assert body["seat"] == "planner" and body["values"]["add_dir"] == [extra], body
+    when = today_at(kit.newest_launch(shell).created_at, ui_times)
     piece = kit.open_home(page)
     # The other seat, in the same project, fills nothing from the planner's launch.
     pick_seat(piece, "scout")
@@ -273,21 +289,21 @@ def test_two_seats_with_one_home_do_not_fill_from_each_other(page, shell):
     expect(piece.locator(".go")).to_be_enabled()
     expect(item(piece)).to_have_count(0)
     # Neither does the project the seats share: a seat's launch is the seat's alone.
-    piece.locator('.where [data-item="preset"] > button').click()
-    piece.locator('[data-menu="preset"] button[data-preset=""]').click()
+    pick_seat(piece, "")
     expect(piece.locator(".go")).to_be_enabled()
     expect(item(piece)).to_have_count(0)
     # The planner's own.
     pick_seat(piece, "planner")
     expect(item(piece)).to_have_text("Extra folders▾")
     listed = open_list(piece)
-    expect(listed.locator(".fnote")).to_have_text(note("this agent's"))
+    expect(listed.locator(".fnote")).to_have_text(note("this agent's", when))
+    ui_times.check(piece)
     body = press(page, piece)
     assert body["seat"] == "planner" and body["filled"] == ["add_dir"], body
 
 
 def test_a_value_that_can_do_harm_filled_from_the_last_launch_is_in_the_warning_colour_and_launches_with_its_flag(
-        page, harness):
+        page, shell, harness, ui_times):
     piece = kit.open_home(page)
     panel = open_options(piece)
     open_sub(panel, "access", "Mode")
@@ -295,13 +311,15 @@ def test_a_value_that_can_do_harm_filled_from_the_last_launch_is_in_the_warning_
     panel.locator('[data-ask="permission_mode"]').get_by_role("button", name="Turn on").click()
     body = launch(page, piece, "say the word harm")
     assert body["off_posture"] is True and "filled" not in body, body
+    when = today_at(kit.newest_launch(shell).created_at, ui_times)
     # Opened again on the same folder: filled, in the warning colour, and nothing asked.
     piece = kit.open_home(page)
     expect(item(piece)).to_have_text("Permission mode▾")
     kit.assert_colour(item(piece).locator("span").first, "danger")
     listed = open_list(piece)
     kit.assert_colour(listed.locator('[data-fill="permission_mode"] .d'), "danger")
-    expect(listed.locator(".fnote")).to_have_text(note("this folder's"))
+    expect(listed.locator(".fnote")).to_have_text(note("this folder's", when))
+    ui_times.check(piece)
     item(piece).click()
     expect(piece.locator('[data-line="changed"]')).to_have_count(0)
     expect(piece.locator(".opt")).to_have_text("Options")
@@ -321,19 +339,20 @@ def test_a_value_that_can_do_harm_filled_from_the_last_launch_is_in_the_warning_
     # A filled value is not one turned on by hand: it stays after the launch.
     expect(item(piece)).to_have_text("Permission mode▾")
     expect(mode).to_have_value("bypassPermissions")
+    ui_times.check(piece)
 
 
-def test_another_harness_the_last_launch_ran_fills_first_and_clear_takes_the_form_back(page, harness):
+def test_another_harness_the_last_launch_ran_fills_first_and_clear_takes_the_form_back(page, harness, ui_times):
     piece = kit.open_home(page)
     chip = piece.locator(".chip")
     chip.click()
     piece.locator('[data-menu="chip"] [data-list="harness"] .row', has_text="Codex").click()
-    expect(chip).to_have_text(re.compile(r"^codex · default model\s*▾$"))
+    kit.expect_chip(chip, re.compile(r"^codex · default model\s*▾$"))
     page.keyboard.press("Escape")
     body = launch(page, piece, "say the word codex")
     assert body["values"]["harness"] == "codex", body
     piece = kit.open_home(page)
-    expect(chip).to_have_text(re.compile(r"^codex · default model\s*▾$"))
+    kit.expect_chip(chip, re.compile(r"^codex · default model\s*▾$"))
     expect(item(piece)).to_have_text("Harness▾")
     listed = open_list(piece)
     expect(listed.locator("[data-fill]")).to_have_text(["HarnesscodexClear"])
@@ -342,14 +361,15 @@ def test_another_harness_the_last_launch_ran_fills_first_and_clear_takes_the_for
     expect(piece.locator('.said [data-line="started"]')).to_be_visible()
     open_list(piece).get_by_role("button", name="Clear Harness").click()
     expect(item(piece)).to_have_count(0)
-    expect(chip).to_have_text(re.compile(r"^claude · default model\s*▾$"))
+    kit.expect_chip(chip, re.compile(r"^claude · default model\s*▾$"))
+    ui_times.check(piece)
 
 
 def pick_harness(piece, label: str) -> None:
     chip = piece.locator(".chip")
     chip.click()
     piece.locator('[data-menu="chip"] [data-list="harness"] .row', has_text=label).click()
-    expect(chip).to_have_text(re.compile(rf"^{label.lower()} · default model\s*▾$"))
+    kit.expect_chip(chip, re.compile(rf"^{label.lower()} · default model\s*▾$"))
     piece.page.keyboard.press("Escape")
 
 
@@ -364,7 +384,7 @@ def comms_shown(route) -> None:
     route.fulfill(response=answer, json=data)
 
 
-def test_a_harness_picked_by_hand_fills_its_comms_identity_with_comms_refusal_and_a_namesakes_note(page):
+def test_a_harness_picked_by_hand_fills_its_comms_identity_with_comms_refusal_and_a_namesakes_note(page, ui_times):
     at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     held = {"code": "identity-taken", "row": "identity", "problem": "identity cdx is held by slot 1",
             "hint": "pick another identity, or wait until that session ends"}
@@ -386,7 +406,7 @@ def test_a_harness_picked_by_hand_fills_its_comms_identity_with_comms_refusal_an
     # comms' refusal and the live namesake's note go beside it.
     pick_harness(piece, "Codex")
     expect(item(piece)).to_have_text("Comms identity▾")
-    expect(piece.locator(".where .k").last).to_have_text("From last launch")
+    expect(piece.locator(".where .k").nth(1)).to_have_text("From last launch")
     listed = open_list(piece)
     expect(listed.locator("[data-fill]")).to_have_count(1)
     filled = listed.locator('[data-fill="identity"]')
@@ -398,7 +418,8 @@ def test_a_harness_picked_by_hand_fills_its_comms_identity_with_comms_refusal_an
     panel = open_options(piece)
     open_sub(panel, "seat", "Comms")
     expect(control(panel, "identity")).to_have_value("cdx")
-    expect(panel.locator('[data-from="identity"]')).to_have_text(re.compile(r"^from the last launch, today .+Clear$"))
+    expect(panel.locator('[data-from="identity"]')).to_have_text(f"from the last launch, {today_at(at, ui_times)}Clear")
+    ui_times.check(piece)
     expect(panel.locator('[data-refused="identity-taken"]')).to_have_count(1)
     expect(panel.locator("[data-namesake]")).to_have_text(namesake + ".")
     # Back to Claude: Claude's identity, still none of the launch's values, nothing beside it.
@@ -414,9 +435,10 @@ def test_a_harness_picked_by_hand_fills_its_comms_identity_with_comms_refusal_an
     expect(control(panel, "identity")).to_have_value("mine")
     expect(item(piece)).to_have_count(0)
     expect(panel.locator("[data-refused], [data-namesake]")).to_have_count(0)
+    ui_times.check(piece)
 
 
-def test_a_harness_picked_by_hand_fills_its_comms_identity_when_the_opening_form_filled_nothing(page):
+def test_a_harness_picked_by_hand_fills_its_comms_identity_when_the_opening_form_filled_nothing(page, ui_times):
     at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     last = {"state": "up", "detail": None, "at": at, "harness": "codex",
             "values": [{"name": "native_name", "value": "helper-1", "items": None}],
@@ -433,3 +455,4 @@ def test_a_harness_picked_by_hand_fills_its_comms_identity_when_the_opening_form
     expect(item(piece)).to_have_text("Comms identity▾")
     listed = open_list(piece)
     expect(listed.locator("[data-fill]")).to_have_text(["Comms identitycdxClear"])
+    ui_times.check(piece)

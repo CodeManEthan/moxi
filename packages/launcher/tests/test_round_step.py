@@ -1,0 +1,493 @@
+"""A launch for a round's step: `run`, `preview` and `queue add` with `--round`,
+`--step` and `--stage` take the step's folder, work, lead and tier model from rounds'
+`step_launch`; the refusals; the launch row's `round_step`; the pick passing over an
+entry whose harness the tier names no model for; and the tick's pull of round work, its
+matching, its removals and its refused pulls told once."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from types import SimpleNamespace
+
+import pytest
+from moxi import exit as codes
+
+import launcher_fake_turns as fake_turns
+from moxi_launcher import (api, cli, queue, queue_store, round_pull, round_step, store,
+                           tick)
+from test_tick import Launcher, Teller, Usage, write_rotation
+
+
+class Rounds:
+    """rounds' read API at interface 2: `step_launch` answers from `steps`, or raises."""
+
+    def __init__(self, step_dir) -> None:
+        self.step_dir = str(step_dir)
+        self.models = {"claude": "opus", "codex": "sol"}
+        self.default_model: str | None = None
+        self.refuse: Exception | None = None
+        self.asked: list[tuple] = []
+        self.rows: list[dict] = []
+
+    def queue_work(self):
+        return [dict(row) for row in self.rows]
+
+    def round_data(self, name):
+        return {"name": name, "lead": "the-lead"}
+
+    def step_launch(self, name, step, stage=None):
+        self.asked.append((name, step, stage))
+        if self.refuse is not None:
+            raise self.refuse
+        return {"round": name, "stage": stage, "step": step, "cwd": self.step_dir,
+                "branch": "b" if stage else None, "tier": "second",
+                "models": dict(self.models), "default_model": self.default_model,
+                "role": "builder" if stage else "verifier", "lead": "the-lead",
+                "work": "build" if step == "build" else "check"}
+
+
+class Unmet:
+    def __init__(self, reason: str, fix: str) -> None:
+        self.reason, self.fix = reason, fix
+
+
+class Refused(Exception):
+    """rounds' own refusal: the unmet conditions, its text a header and two lines each."""
+
+    def __init__(self, *unmet: Unmet) -> None:
+        self.unmet = unmet or (Unmet("B9 of p/r is not commissioned",
+                                     "moxi rounds next p/r"),)
+        lines = ["refused, with nothing written:"]
+        for one in self.unmet:
+            lines += [f"  - {one.reason}", f"    run: {one.fix}"]
+        super().__init__("\n".join(lines))
+
+
+@pytest.fixture(autouse=True)
+def quiet(monkeypatch):
+    fake_turns.hide(monkeypatch)
+    monkeypatch.setattr(queue, "_comms_installed", lambda comms: False)
+    monkeypatch.setattr(tick, "_settings", lambda: {"queue.enabled": True})
+    monkeypatch.setattr(tick, "claude_stable_prefix_supported", lambda: True)
+
+
+@pytest.fixture
+def worktree(tmp_path):
+    path = tmp_path / "worktree"
+    path.mkdir()
+    return path
+
+
+@pytest.fixture
+def rounds(monkeypatch, worktree):
+    found = Rounds(worktree)
+    monkeypatch.setattr(round_step, "rounds_api", lambda: found)
+    return found
+
+
+@pytest.fixture
+def brief(tmp_path):
+    path = tmp_path / "b.md"
+    path.write_text("Build it.\n")
+    return path
+
+
+def run(argv, capsys) -> tuple[int, str, str]:
+    code = cli.main(argv)
+    seen = capsys.readouterr()
+    return code, seen.out, seen.err
+
+
+# -- run and preview --------------------------------------------------------------------
+
+
+def test_preview_runs_in_the_worktree_on_the_tiers_model(rounds, worktree, capsys,
+                                                         monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    code, out, err = run(["preview", "--round", "p/r", "--stage", "B2", "--step", "build",
+                          "--harness", "codex", "--target", "headless", "--brief", "go",
+                          "--json"], capsys)
+    assert code == codes.OK, err
+    shown = json.loads(out)
+    assert shown["values"]["model"] == "sol"
+    assert shown["values"]["cwd"] == str(worktree)
+    assert rounds.asked == [("p/r", "build", "B2")]
+
+
+def test_a_typed_model_wins_and_run_records_the_steps_mark(rounds, capsys, monkeypatch,
+                                                           tmp_path):
+    monkeypatch.chdir(tmp_path)
+    seen = {}
+    monkeypatch.setattr(api, "launch", lambda request, **kw: (
+        seen.setdefault("request", request),
+        SimpleNamespace(exit_code=codes.OK, line="started", outcome=None))[1])
+    code, _, err = run(["run", "--round", "p/r", "--step", "verify-design",
+                        "--harness", "claude", "--model", "haiku"], capsys)
+    assert code == codes.OK, err
+    request = seen["request"]
+    assert request.typed["model"] == "haiku"
+    assert request.round_step == {"round": "p/r", "stage": None, "step": "verify-design",
+                                  "role": "verifier"}
+
+
+def test_the_launch_row_keeps_round_step_and_a_replay_drops_it():
+    request = api.LaunchRequest(round_step={"round": "p/r", "stage": "B1", "step": "build",
+                                            "role": "builder"})
+    resolved = SimpleNamespace(children=(), sources={})
+    values = api._recorded(request, resolved, {"model": "sol"})
+    assert values["round_step"] == {"round": "p/r", "stage": "B1", "step": "build",
+                                    "role": "builder"}
+    assert "round_step" in api._NOT_REPLAYED
+
+
+@pytest.mark.parametrize("argv, short", [
+    (["--cwd", "."], "round-cwd"),
+    (["--scratch"], "round-cwd"),
+    (["--harness", "grok"], "no-tier-model"),
+])
+def test_preview_refuses_a_place_and_a_harness_the_tier_lacks(rounds, argv, short, capsys,
+                                                               monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    code, out, err = run(["preview", "--round", "p/r", "--stage", "B2", "--step", "build",
+                          "--target", "headless", "--brief", "go", *argv], capsys)
+    assert code != codes.OK
+    assert err.splitlines()[0].endswith(f"[{short}]"), err
+    assert out == ""
+
+
+def test_refusals_without_rounds_or_its_step_or_its_worktree(monkeypatch, rounds, worktree):
+    monkeypatch.setattr(round_step, "rounds_api", lambda: None)
+    with pytest.raises(round_step.StepRefused) as caught:
+        round_step.facts("p/r", "build", "B2")
+    assert caught.value.code == "needs-rounds"
+    with pytest.raises(round_step.StepRefused) as caught:
+        round_step.facts("p/r", None, api=rounds)
+    assert caught.value.code == "needs-round-and-step"
+    rounds.refuse = Refused()
+    with pytest.raises(round_step.StepRefused) as caught:
+        round_step.facts("p/r", "build", "B9", api=rounds)
+    assert (caught.value.code, caught.value.problem, caught.value.hint) == (
+        "round-refused", "B9 of p/r is not commissioned", "moxi rounds next p/r")
+    rounds.refuse = Refused(Unmet("the first", "fix one"), Unmet("the second", "fix two"))
+    with pytest.raises(round_step.StepRefused) as caught:
+        round_step.facts("p/r", "build", "B9", api=rounds)
+    assert (caught.value.problem, caught.value.hint) == ("the first", "fix one")
+    rounds.refuse = RuntimeError("one line\nand a second")
+    with pytest.raises(round_step.StepRefused) as caught:
+        round_step.facts("p/r", "build", "B9", api=rounds)
+    assert (caught.value.problem, caught.value.hint) == ("one line", "moxi rounds next p/r")
+    rounds.refuse = None
+    worktree.rmdir()
+    with pytest.raises(round_step.StepRefused) as caught:
+        round_step.facts("p/r", "build", "B2", api=rounds)
+    assert caught.value.code == "no-worktree"
+
+
+def test_the_cli_tells_rounds_refusal_in_one_line(rounds, capsys, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    rounds.refuse = Refused()
+    code, out, err = run(["preview", "--round", "p/r", "--stage", "B9", "--step", "build",
+                          "--target", "headless", "--brief", "go"], capsys)
+    assert code != codes.OK and out == ""
+    first = err.splitlines()[0]
+    assert "B9 of p/r is not commissioned" in first and first.endswith("[round-refused]")
+    assert "with nothing written" not in err and "  - " not in err
+
+
+def test_a_tier_written_as_one_model_serves_every_harness(rounds):
+    rounds.models, rounds.default_model = {}, "one-model"
+    found = round_step.facts("p/r", "build", "B2", api=rounds)
+    assert round_step.tier_model(found, "grok") == "one-model"
+
+
+# -- queue add --------------------------------------------------------------------------
+
+
+def add(brief, tmp_path, **flags) -> queue_store.Job:
+    said = queue.add(queue.Asked(brief_file=str(brief), caller_cwd=str(tmp_path), **flags))
+    conn = store.connect()
+    try:
+        return queue_store.find(conn, said.data["job"]["job_id"])
+    finally:
+        conn.close()
+
+
+def test_queue_add_takes_the_steps_place_work_lead_and_tier(rounds, worktree, brief,
+                                                             tmp_path):
+    write_rotation(("c1", "claude", 1), ("x1", "codex", 1))
+    job = add(brief, tmp_path, round="p/r", stage="B2", step="build",
+              harness="claude,codex")
+    assert (job.cwd, job.work, job.notify) == (str(worktree), "build", "the-lead")
+    assert job.settings["one_per"] == "repo"
+    assert job.settings["round_step"] == {"round": "p/r", "stage": "B2", "step": "build",
+                                          "role": "builder"}
+    assert job.settings["round_tier"]["models"] == {"claude": "opus", "codex": "sol"}
+
+
+def test_a_rounds_own_step_holds_its_place_alone_and_typed_values_win(rounds, brief,
+                                                                       tmp_path):
+    write_rotation(("c1", "claude", 1))
+    job = add(brief, tmp_path, round="p/r", step="verify-design", harness="claude")
+    assert (job.settings["one_per"], job.work) == (queue.ONE_PER[1], "check")
+    typed = add(brief, tmp_path, job_id="t", round="p/r", step="verify-design",
+                harness="claude", work="build", notify="someone")
+    assert (typed.work, typed.notify) == ("build", "someone")
+    again = add(brief, tmp_path, job_id="x", round="p/r", step="verify-design",
+                harness="claude", one_per="repo")
+    assert again.settings["one_per"] == "repo"
+
+
+def test_queue_add_refuses_a_cwd_and_a_harness_the_tier_lacks(rounds, brief, tmp_path):
+    write_rotation(("c1", "claude", 1), ("g1", "grok", 1))
+    with pytest.raises(round_step.StepRefused) as caught:
+        add(brief, tmp_path, round="p/r", stage="B2", step="build", cwd=str(tmp_path))
+    assert caught.value.code == "round-cwd"
+    with pytest.raises(round_step.StepRefused) as caught:
+        add(brief, tmp_path, round="p/r", stage="B2", step="build",
+            harness="claude,grok,muse")
+    assert caught.value.code == "no-tier-model"
+    assert "grok" in caught.value.problem and "second" in caught.value.problem
+    kept = add(brief, tmp_path, round="p/r", stage="B2", step="build", harness="grok",
+               model="grok-4")
+    assert kept.settings["model"] == "grok-4"
+
+
+def test_any_is_checked_against_the_harnesses_in_rotation_at_add(rounds, brief, tmp_path):
+    write_rotation(("c1", "claude", 1), ("g1", "grok", 1))
+    with pytest.raises(round_step.StepRefused) as caught:
+        add(brief, tmp_path, round="p/r", stage="B2", step="build")
+    assert caught.value.code == "no-tier-model" and "grok" in caught.value.problem
+    write_rotation(("c1", "claude", 1), ("x1", "codex", 1))
+    assert add(brief, tmp_path, round="p/r", stage="B2", step="build").harnesses is None
+
+
+def test_an_again_copy_reads_its_step_from_rounds_again(rounds, brief, tmp_path):
+    write_rotation(("c1", "claude", 1), ("x1", "codex", 1))
+    job = add(brief, tmp_path, job_id="s", round="p/r", stage="B2", step="build",
+              harness="claude", notify="someone")
+    queue.remove("s")
+    moved = tmp_path / "moved"
+    moved.mkdir()
+    rounds.step_dir = str(moved)
+    rounds.asked.clear()
+    copy = add(brief, tmp_path, job_id="s2", again="s")
+    assert rounds.asked == [("p/r", "build", "B2")]
+    assert (copy.cwd, copy.work, copy.notify) == (str(moved), job.work, "someone")
+    assert copy.settings["round_step"] == job.settings["round_step"]
+    with pytest.raises(round_step.StepRefused) as caught:
+        add(brief, tmp_path, job_id="s3", again="s", cwd=str(tmp_path))
+    assert caught.value.code == "round-cwd"
+    rounds.models = {"claude": "opus"}
+    with pytest.raises(round_step.StepRefused) as caught:
+        add(brief, tmp_path, job_id="s4", again="s", harness="codex")
+    assert caught.value.code == "no-tier-model" and "codex" in caught.value.problem
+    assert add(brief, tmp_path, job_id="s5", again="s").settings["round_tier"][
+        "models"] == {"claude": "opus"}
+
+
+# -- the pick ---------------------------------------------------------------------------
+
+
+def test_the_pick_passes_over_an_entry_the_tier_has_no_model_for(rounds, brief, tmp_path):
+    write_rotation(("c1", "claude", 1), ("x1", "codex", 1))
+    job = add(brief, tmp_path, round="p/r", stage="B2", step="build",
+              harness="claude,codex")
+    rounds.models = {"codex": "sol"}
+    launcher = Launcher()
+    done = tick.tick(room_api=Usage(), teller=None, launch=launcher, rounds_api=rounds)
+    assert launcher.harnesses() == ["codex"], done.lines
+    request = launcher.requests[0]
+    assert request.typed["model"] == "sol"
+    assert request.typed["cwd"] == job.cwd
+    assert request.round_step["step"] == "build"
+    conn = store.connect()
+    try:
+        kept = queue_store.find(conn, job.job_id)
+    finally:
+        conn.close()
+    assert kept.settings["round_tier"]["models"] == {"codex": "sol"}
+
+
+def test_a_job_no_entry_can_carry_waits_with_each_no_tier_model(rounds, brief, tmp_path):
+    write_rotation(("c1", "claude", 1), ("x1", "codex", 1))
+    job = add(brief, tmp_path, round="p/r", stage="B2", step="build",
+              harness="claude,codex")
+    rounds.models = {}
+    launcher = Launcher()
+    tick.tick(room_api=Usage(), teller=None, launch=launcher, rounds_api=rounds)
+    assert launcher.requests == []
+    conn = store.connect()
+    try:
+        events = queue_store.events(conn, queue_store.find(conn, job.job_id).seq)
+    finally:
+        conn.close()
+    waits = [e.detail["reason"] for e in events if e.kind == "waits"]
+    assert waits == ["no-tier-model c1; no-tier-model x1"]
+    assert tick._stall_words("no-tier-model c1") == "c1: no-tier-model"
+
+
+# -- the pull ---------------------------------------------------------------------------
+
+
+def row_for(brief, *, stage="B2", step="build", harness=None) -> dict:
+    data = brief.read_bytes()
+    return {"round": "p/r", "stage": stage, "step": step, "role": "builder",
+            "brief": str(brief), "brief_sha256": hashlib.sha256(data).hexdigest(),
+            "harness": harness}
+
+
+def pulled_jobs() -> list[queue_store.Job]:
+    conn = store.connect()
+    try:
+        return [j for j in queue_store.jobs(conn) if j.settings.get(queue.PULLED)]
+    finally:
+        conn.close()
+
+
+def step_events(kind: str) -> list[queue_store.QueueEvent]:
+    conn = store.connect()
+    try:
+        return [e for e in reversed(queue_store.events_log(conn)) if e.kind == kind]
+    finally:
+        conn.close()
+
+
+def pull_tick(rounds, teller=None) -> tick.Ticked:
+    return tick.tick(room_api=Usage(), teller=teller, launch=Launcher(), rounds_api=rounds)
+
+
+@pytest.fixture
+def off(monkeypatch):
+    monkeypatch.setattr(tick, "_settings", lambda: {"queue.enabled": False})
+
+
+def test_the_pull_queues_a_ready_step_once_and_its_added_event_keeps_the_key(
+        rounds, worktree, brief, off):
+    write_rotation(("c1", "claude", 1))
+    rounds.rows = [row_for(brief, harness="claude")]
+    for _ in range(3):
+        pull_tick(rounds)
+    [job] = pulled_jobs()
+    key = round_pull.step_key(rounds.rows[0])
+    assert tuple(job.settings[queue.PULLED]) == key
+    assert (job.job_id, job.cwd, job.notify, job.work) == (
+        "r-B2-build-1", str(worktree), "the-lead", "build")
+    assert job.harnesses == ["claude"]
+    [added] = [e for e in step_events("added") if e.job_seq == job.seq]
+    assert added.step_key == key
+
+
+def test_a_step_leaving_the_list_removes_its_unlaunched_job_and_queues_again_on_return(
+        rounds, brief, off):
+    write_rotation(("c1", "claude", 1))
+    rounds.rows = [row_for(brief)]
+    pull_tick(rounds)
+    rounds.rows = []
+    done = pull_tick(rounds)
+    [gone] = pulled_jobs()
+    assert (gone.state, gone.reason) == ("removed", round_pull.PULL_REMOVED), done.lines
+    rounds.rows = [row_for(brief)]
+    pull_tick(rounds)
+    assert [j.state for j in pulled_jobs()] == ["removed", "waiting"]
+    brief.write_text("Build it again.\n")
+    rounds.rows = [row_for(brief)]
+    pull_tick(rounds)
+    assert [j.state for j in pulled_jobs()] == ["removed", "removed", "waiting"]
+
+
+def test_a_launched_job_is_neither_removed_nor_queued_again(rounds, brief):
+    write_rotation(("c1", "claude", 1))
+    rounds.rows = [row_for(brief, harness="claude")]
+    pull_tick(rounds)
+    [job] = pulled_jobs()
+    assert job.state == "running"
+    rounds.rows = []
+    pull_tick(rounds)
+    assert [j.state for j in pulled_jobs()] == ["running"]
+
+
+def test_a_refused_pull_queues_nothing_and_is_told_once_until_its_cause_changes(
+        rounds, brief, tmp_path, off):
+    write_rotation(("c1", "claude", 1))
+    teller = Teller()
+    rounds.rows = [row_for(brief, harness="grok")]
+    rounds.models = {"claude": "opus"}
+    for _ in range(3):
+        pull_tick(rounds, teller)
+    assert pulled_jobs() == []
+    [refused] = step_events("pull-refused")
+    assert (refused.job_seq, refused.detail["code"]) == (None, "no-tier-model")
+    assert refused.step_key == round_pull.step_key(rounds.rows[0])
+    told = [text for _, to, text in teller.sent if to == ["the-lead"]]
+    assert len(told) == 1 and told[0].startswith("queue: p/r build B2 not queued "
+                                                 "(no-tier-model): ")
+    assert told[0].endswith(". It stays queued in rounds.")
+    rounds.rows = [row_for(brief, harness="nope")]
+    pull_tick(rounds, teller)
+    pull_tick(rounds, teller)
+    codes_seen = [e.detail["code"] for e in step_events("pull-refused")]
+    assert len(codes_seen) == 2 and codes_seen[0] != codes_seen[1], codes_seen
+    brief.write_text("A new brief.\n")
+    rounds.rows = [row_for(brief, harness="nope")]
+    pull_tick(rounds, teller)
+    assert len(step_events("pull-refused")) == 3
+    assert len([t for _, to, t in teller.sent if to == ["the-lead"]]) == 3
+    rounds.rows = [row_for(brief, harness="claude")]
+    pull_tick(rounds, teller)
+    assert [j.state for j in pulled_jobs()] == ["waiting"]
+
+
+def test_a_pull_rounds_refuses_is_told_in_one_line(rounds, brief, off):
+    write_rotation(("c1", "claude", 1))
+    teller = Teller()
+    rounds.refuse = Refused()
+    rounds.rows = [row_for(brief, stage="B9", harness="claude")]
+    pull_tick(rounds, teller)
+    [refused] = step_events("pull-refused")
+    assert refused.detail["words"] == "B9 of p/r is not commissioned"
+    [told] = [text for _, to, text in teller.sent if to == ["the-lead"]]
+    assert "\n" not in told and "with nothing written" not in told
+    assert told == ("queue: p/r build B9 not queued (round-refused): B9 of p/r is not "
+                    "commissioned. It stays queued in rounds.")
+
+
+def test_a_brief_changed_after_its_mark_is_refused(rounds, brief, off):
+    write_rotation(("c1", "claude", 1))
+    row = row_for(brief)
+    brief.write_text("Edited in place.\n")
+    rounds.rows = [row]
+    pull_tick(rounds)
+    assert pulled_jobs() == []
+    [refused] = step_events("pull-refused")
+    assert refused.detail["code"] == round_pull.BRIEF_CHANGED
+
+
+def test_a_refused_notice_is_logged_and_the_step_not_told_again_for_its_code(
+        rounds, brief, off):
+    write_rotation(("c1", "claude", 1))
+    teller = Teller()
+    teller.refuse = {"the-lead"}
+    rounds.rows = [row_for(brief, harness="grok")]
+    for _ in range(3):
+        pull_tick(rounds, teller)
+    [refused] = step_events("notice-refused")
+    [pulled] = step_events("pull-refused")
+    [notice] = [e for e in step_events("notice") if e.detail.get("event") == pulled.id]
+    assert refused.detail["event"] == notice.id and refused.step_key is None
+    assert len(teller.calls) == 1
+
+
+def test_without_rounds_or_its_list_the_pull_adds_and_removes_nothing(rounds, brief, off):
+    write_rotation(("c1", "claude", 1))
+    rounds.rows = [row_for(brief)]
+    pull_tick(rounds)
+    pull_tick(None)
+
+    class Broken(type(rounds)):
+        def queue_work(self):
+            raise OSError("unreadable")
+
+    done = pull_tick(Broken(rounds.step_dir))
+    assert [j.state for j in pulled_jobs()] == ["waiting"]
+    assert any("can't be read" in line for line in done.lines)

@@ -64,15 +64,28 @@ handoff written since the session began, checked as a self arm's is but against 
 target's launch and session; with neither it is refused `handoff`. The quiet read must
 pass now, or the call ends `held` (exit 75) with nothing written; its words name each
 live subagent (`quiet.agents_words`), and say whether keep-warm is on for the session.
-A call held only by Claude subagents listed `waiting`, on a session whose turns endpoint
-doesn't judge them (`stale-agents`), is refused `old-endpoint` instead, since trying
-again won't help. The run records the cache kind the call read (`first.CACHE_EVENT`),
-which the first turn's words come from. The call then follows the run for
-`relaunch.follow_s` and prints its outcome; past that it exits 75 naming `--status`. A relaunch that came back says the identity, the slot, the
+A call held only by Claude subagents listed `waiting` that turns did not judge is refused
+instead, since trying again won't help: `old-endpoint` when the session's turns endpoint
+doesn't offer the judgment (`stale-agents`), `unjudged` when it offers it but could not
+run it on this list (`Agents.judged` false). An entry turns judged stale reads `idle` and
+holds nothing: the call goes past it with no flag, and the run records each one it went
+past as a `passed-stale` event (`quiet.passed_detail`), which `--status` lists; a self
+run's job records the ones its wait went past the same way. The run records the cache
+kind the call read (`first.CACHE_EVENT`), which the first turn's words come from. The
+call then follows the run for `relaunch.follow_s` and prints its outcome; past that it
+exits 75 naming `--status`. A relaunch that came back says the identity, the slot, the
 new session, the posture, the model and whether comms has bound the name within 60 s, or
 could not be read. An agent runs the call with a Bash timeout of at least
 `relaunch.follow_s` plus 30 s. `--status` exits as the call would: by the run's end, 75
 while it runs, and 1 for an open run whose job is gone, which no end will come to.
+
+**Every refusal names a next step** the caller can take: never waking the session, and
+never asking anyone to wake it. Where the caller can't fix it, the step is to send the
+refusal as printed, with its session or run id, to the launcher's owner (whoever runs the
+launcher on this machine, `OWNER`). A director's held call prints
+`held: <word>: <detail>; nothing was done. Next: <step>`, the step by the hold's word and
+case (`held_next`), and a run that ends `held` or `not-exited` says its next step on its
+`--status` line (`run_next`). A self arm's refusals name steps the session takes itself.
 
 **A stop** (`--stop`) sends the job of an open relaunch or repair run SIGTERM: before the
 exit the run ends `stopped` and a self run's session is told by a note; from the exit on,
@@ -106,6 +119,7 @@ from typing import Any
 
 from moxi import exit as exits
 from moxi import modules, paths
+from moxi import times
 from moxi import store as core_store
 from moxi.paths import Layout
 
@@ -463,9 +477,10 @@ def call_director(which: str, *, handoff: str | None = None, dry_run: bool = Fal
             path = director_handoff(handoff, c, row, sid, sessions=sessions, env=env)
             from . import keepwarm
 
+            keep_warm = keepwarm.on(c, row, sid)
             reading = quiet.read(found.session, slot=row.slot, slots_api=api,
                                  person_s=float(current["relaunch.person_s"]),
-                                 keep_warm=keepwarm.on(c, row, sid))
+                                 keep_warm=keep_warm)
             chosen = _pin(row, sid, sessions, env)
             data = {"session_id": sid, "request_id": row.request_id, "slot": row.slot,
                     "director": caller, "handoff": str(path), "model": chosen.model,
@@ -473,10 +488,11 @@ def call_director(which: str, *, handoff: str | None = None, dry_run: bool = Fal
             if not reading.quiet:
                 _old_endpoint(found.session, sid, reading)
                 hold = reading.first
-                return Result(exits.TEMPFAIL, (f"held: {hold}; nothing was done, try again "
-                                               "later",),
+                step = held_next(hold, keep_warm=keep_warm)
+                return Result(exits.TEMPFAIL, (f"held: {hold}; nothing was done. Next: "
+                                               f"{step}",),
                               data={**data, "outcome": "held", "word": hold.word,
-                                    "detail": hold.detail})
+                                    "detail": hold.detail, "next": step})
             _launch_check(row, sid, chosen, check, mode="director", handoff=str(path),
                           by=caller, env=env)
             if dry_run:
@@ -493,6 +509,8 @@ def call_director(which: str, *, handoff: str | None = None, dry_run: bool = Fal
                 gone=lambda j: job.gone(j, slots_api=api), run_id=run_id)
             store.add_run_event(c, run.run_id, first.CACHE_EVENT,
                                 {"kind": getattr(cached, "kind", None)})
+            for entry in reading.passed_stale:
+                store.add_run_event(c, run.run_id, PASSED_STALE, quiet.passed_detail(entry))
             failed = start_job(c, run, "relaunch", api, env)
             if failed is not None:
                 return failed
@@ -528,7 +546,9 @@ def _session_of(conn: sqlite3.Connection, which: str, comms: Any, turns: Any | N
         offline = type(exc).__name__ == "DaemonOffline"
         raise Refused("comms-offline" if offline else "comms-failed",
                       f"comms could not say which session {which} is bound to: {exc}",
-                      "start comms' daemon" if offline else "check moxi doctor",
+                      "start comms' daemon" if offline
+                      else (f"check moxi doctor, then try again; if it repeats, "
+                            f"{OWNER_DOCTOR}"),
                       exits.TEMPFAIL if offline else exits.ERROR) from None
     if not sid:
         raise Refused("not-bound", f"{which} is no comms name bound to a live session",
@@ -587,7 +607,8 @@ def _check_director(comms: Any, caller: str, row: store.LaunchRow) -> None:
         return
     raise Refused("not-director", f"{caller} is not a director of launch {row.request_id}",
                   "only a director the launch named, or a policy director in comms' "
-                  "config that directs it, may relaunch it; mail its session")
+                  "config that directs it, may relaunch it: ask one of them to relaunch "
+                  f"it, and if none can, {OWNER}")
 
 
 def not_warm(row: store.LaunchRow, session_id: str, cache: Any) -> Any | None:
@@ -607,13 +628,99 @@ def not_warm(row: store.LaunchRow, session_id: str, cache: Any) -> Any | None:
 #: The turns capability of an endpoint that judges which `waiting` subagents are stale.
 STALE_AGENTS = "stale-agents"
 
+#: The next step where the caller can't fix what refused or held: words that hold for any
+#: install, naming no one.
+OWNER = "send this, with its session or run id, to the launcher's owner"
+#: The same, for a read that failed: `moxi doctor`'s output goes with it.
+OWNER_DOCTOR = ("send this, with its session or run id and `moxi doctor`'s output, to the "
+                "launcher's owner")
+
+#: What a step for subagents that may still be working adds: either act wakes them.
+NO_MESSAGE = "Don't message the session or end its shells: either wakes it"
+
+
+def subagents_next(case: str | None, act: str = "relaunch") -> str:
+    """The next step of a call held by subagents, by the hold's case (`quiet.INCOMPLETE`,
+    `quiet.UNJUDGED`; None: judged live), where `act` is what to run again: the relaunch's
+    (`HELD_NEXT`) and exit-session's (`exits.held_next`) words, kept in one place. Each
+    says once not to wake the session."""
+    if case == quiet.UNJUDGED:
+        return (f"turns could not judge these waiting subagents, so trying again won't "
+                f"help: {OWNER}. Don't wake the session or ask anyone to")
+    if case == quiet.INCOMPLETE:
+        return f"run the {act} again in a moment; if it repeats, {OWNER}. {NO_MESSAGE}"
+    return (f"run the {act} again once they finish, or after the stale time each one "
+            f"names. {NO_MESSAGE}")
+
+
+#: A director's held call's next step, by the hold's word (`quiet.WORDS`) and, for
+#: `subagents`, its case (`quiet.INCOMPLETE`, `quiet.UNJUDGED`; None: judged live).
+HELD_NEXT: dict[Any, str] = {
+    "turn": ("the session is mid-turn, so it is working, not cold: wait for the turn to "
+             "end. Message it if it is warm; run the relaunch again once it is cold"),
+    "subagents": subagents_next(None),
+    ("subagents", quiet.INCOMPLETE): subagents_next(quiet.INCOMPLETE),
+    ("subagents", quiet.UNJUDGED): subagents_next(quiet.UNJUDGED),
+    "draft": (f"text sits in the session's prompt box: run the relaunch again later, and "
+              f"if the draft stays, {OWNER}. Clearing a draft is not a wake"),
+    "person": ("someone is using the session's pane: run the relaunch again once they've "
+               "left it"),
+    "unreadable": (f"run the relaunch again in a moment; if it repeats, run moxi doctor, "
+                   f"then {OWNER_DOCTOR}"),
+}
+#: What a director's held call adds for subagents judged live where keep-warm is on: a
+#: session that went cold while they still wrote is keep-warm's failure.
+KEEP_WARM_NEXT = (f"; if the session went cold while one of these was still writing, "
+                  f"{OWNER} too")
+
+#: A run that ended `held` or `not-exited`: its next step by the run's word, else the
+#: outcome's own.
+RUN_NEXT = {
+    "warm": "the session's cache is warm, so it can take a message: mail it",
+    "busy-turn": HELD_NEXT["turn"],
+    "busy-agents": HELD_NEXT["subagents"],
+    "draft": HELD_NEXT["draft"],
+    "stale-turn": "a turn ran while the run waited: run the relaunch again",
+}
+#: The next step of a run that ended `held` with a word `RUN_NEXT` doesn't name.
+RUN_HELD_NEXT = f"run the relaunch again in a moment; if it repeats, {OWNER}"
+#: The next step of a run that ended `not-exited`.
+RUN_NOT_EXITED_NEXT = (f"the launcher could not exit this session: {OWNER}. Don't wake the "
+                       "session or ask anyone to")
+
+
+def held_next(hold: quiet.Hold, *, keep_warm: bool | None = None) -> str:
+    """A director's held call's next step for `hold` (`HELD_NEXT`); for subagents judged
+    live with keep-warm on, the keep-warm line too (`KEEP_WARM_NEXT`)."""
+    step = HELD_NEXT.get((hold.word, hold.case)) or HELD_NEXT.get(hold.word)
+    if step is None:
+        return f"run the relaunch again later; if it repeats, {OWNER}"
+    if hold.word == "subagents" and hold.case is None and keep_warm is True:
+        step += KEEP_WARM_NEXT
+    return step
+
+
+def run_next(run: store.Run) -> str | None:
+    """The next step of a run that ended `held` or `not-exited` (`RUN_NEXT`), else None."""
+    if run.open or run.outcome not in ("held", "not-exited"):
+        return None
+    if run.outcome == "not-exited":
+        return RUN_NOT_EXITED_NEXT
+    return RUN_NEXT.get(run.word or "", RUN_HELD_NEXT)
+
+
+#: The run event naming an entry turns judged stale that the relaunch went past.
+PASSED_STALE = "passed-stale"
+
 
 def _old_endpoint(session: Any, session_id: str, reading: quiet.Reading) -> None:
-    """Refuse `old-endpoint` a call held first by subagents that are all Claude subagents
-    listed `waiting`, on a session whose turns endpoint doesn't judge them
-    (`STALE_AGENTS`): it can't tell a stale one from a working one, so trying again won't
-    help. Only a list read whole counts; one read in part keeps the held words, since the
-    next read may pass. The launcher judges no entry itself."""
+    """Refuse a call held first by subagents that are all Claude subagents listed
+    `waiting` that turns did not judge: `old-endpoint` on a session whose turns endpoint
+    doesn't offer the judgment (`STALE_AGENTS`), `unjudged` on one whose endpoint offers it
+    but could not run it on this list (`quiet.judged`). Either way it can't tell a stale
+    one from a working one, so trying again won't help. Only a list read whole counts; one
+    read in part keeps the held words, since the next read may pass. The launcher judges
+    no entry itself."""
     hold = reading.first
     if (hold is None or hold.word != "subagents" or reading.agents is None
             or not reading.agents.complete):
@@ -626,15 +733,22 @@ def _old_endpoint(session: Any, session_id: str, reading: quiet.Reading) -> None
     except Exception:  # noqa: BLE001  (capabilities not read: the held words stand)
         return
     if judges:
-        return
+        if hold.case != quiet.UNJUDGED:
+            return
+        waiting = len(quiet.unjudged_waiting(live))
+        count = f"{waiting} waiting subagent{'s' if waiting != 1 else ''}"
+        raise Refused("unjudged",
+                      f"session {session_id}'s turns endpoint could not judge its {count} "
+                      "(it knows no transcript for the session), so it can't tell a stale "
+                      "one from a working one, and trying again won't change that",
+                      f"{OWNER}; don't wake the session or ask anyone to")
     raise Refused("old-endpoint",
                   f"session {session_id}'s turns endpoint started before the stale-subagent "
                   f"judgment was installed, so it can't tell its {len(live)} waiting "
                   f"subagent{'s' if len(live) != 1 else ''} from working ones, and trying "
                   "again won't change that",
-                  "wait until its subagents' waits end and it relaunches itself, or wake it "
-                  "with a message so it can stop them and relaunch itself; a relaunch then "
-                  "starts its new session on an endpoint that judges")
+                  f"{OWNER}: reloading turns' plugin in the session gives it an endpoint "
+                  "that judges, with no turn; don't wake the session or ask anyone to")
 
 
 # -- status ------------------------------------------------------------------------------
@@ -670,8 +784,10 @@ def status(run_id: str, *, conn: sqlite3.Connection | None = None,
                      "once a person has answered the dialog and the session has exited")
     if latest is not None and not stale:
         lines.append(f"waiting on: {latest.detail.get('word')}: "
-                     f"{latest.detail.get('detail')} (since {latest.at})")
-    lines += [f"{e.at} {e.kind}{_detail(e.detail)}" for e in events]
+                     f"{latest.detail.get('detail')} "
+                     f"(since {times.moment(latest.at, show_seconds=True)})")
+    lines += [f"{times.moment(e.at, show_seconds=True)} {e.kind}{_detail(e.detail)}"
+              for e in events]
     data = {"run": run.as_json(), "outcome": run.outcome or run.state,
             "wait": None if latest is None else {"at": latest.at, **latest.detail},
             "events": [{"at": e.at, "kind": e.kind, "detail": e.detail} for e in events],
@@ -751,6 +867,9 @@ def run_line(run: store.Run, ended: Mapping[str, Any] | None = None) -> str:
         said += f", new launch {run.new_request_id}"
     if run.detail:
         said += f": {run.detail}"
+    step = run_next(run)
+    if step is not None:
+        said += f". Next: {step}"
     return said
 
 
@@ -829,8 +948,8 @@ def _refuse_live(row: store.LaunchRow, session_id: str, turns: Any) -> None:
     if live is None:
         raise Refused("liveness-unread", f"whether session {session_id} is live can't be "
                                          f"read: {unread}",
-                      "check `moxi doctor`, then try again; nothing was launched",
-                      exits.ERROR)
+                      "check `moxi doctor`, then try again; nothing was launched. If it "
+                      f"repeats, {OWNER_DOCTOR}", exits.ERROR)
     if live:
         raise Refused("live", f"session {session_id} is live: the run did not take it "
                               "down", "nothing was launched; relaunch it again if it still "
@@ -945,7 +1064,9 @@ def from_record(run_id: str, *, follow: bool = True,
 def offered(found: target.Target, slots_api: Any | None = None) -> Any:
     """Refuse a target relaunch is not offered for: slots not installed or not running
     here, a launch not in a slot, a session not live, or one whose turns session offers
-    no `exit`. Returns slots' API."""
+    no `exit`, and a plain harness's launch first (`catalog.PlainHarness`). Returns
+    slots' API."""
+    catalog.refuse_plain(found.row.harness, "relaunch")
     api = slots_api if slots_api is not None else slots.api()
     if api is None:
         raise Refused("no-slots", "relaunch needs slots, which is not installed",
@@ -954,7 +1075,8 @@ def offered(found: target.Target, slots_api: Any | None = None) -> Any:
     if not support.ok:
         raise Refused("no-slots", f"relaunch needs slots, which does not run here: "
                                   f"{support.why or 'slots says so'}",
-                      "relaunch runs on Linux, macOS and WSL2")
+                      "relaunch runs only where slots runs, so the launcher can't "
+                      f"relaunch this session here: {OWNER} rather than waking it")
     row = found.row
     if row.target != "slot" or not row.slot:
         raise Refused("not-slot", f"launch {row.request_id} runs in its {row.target}; only a "
@@ -969,7 +1091,9 @@ def offered(found: target.Target, slots_api: Any | None = None) -> Any:
         raise target.TurnsFailed(exc) from exc
     if not offers:
         raise Refused("no-exit", f"the {row.harness} session does not offer exit through "
-                                 "turns", "relaunch needs a harness turns can exit")
+                                 "turns", "relaunch needs a harness turns can exit, so the "
+                                          "launcher can't relaunch this session: "
+                                          f"{OWNER} rather than waking it")
     return api
 
 
@@ -1094,4 +1218,4 @@ __all__ = ["ARMED", "HANDOFF_CAP", "JOB_SCRIPT", "LOOK", "REACHABLE",
            "began", "call_director", "check_handoff", "director_handoff", "follow_run",
            "from_record", "is_director", "job_argv",
            "may_recycle", "model_words", "not_warm", "offered",
-           "outcome_result", "run_line", "start_job", "status", "stop_run"]
+           "outcome_result", "run_line", "start_job", "status", "stop_run", "subagents_next"]

@@ -16,3 +16,55 @@ doc = "A tmux config file for the slots server. Empty means your own usual tmux 
 read = "start"
 label = "tmux config file"
 line = "For the slots server. Not set: your own usual tmux config, so your bindings work when you attach."
+
+[max_slots]
+type = "int"
+default = 999
+doc = "The most slots there may be; a launch or `moxi slots create` that would make one more is refused. Lowering it removes no slot. From 1 to 999: a value below 1 is read as 1, and one above 999 as 999."
+read = "use"
+label = "Most slots"
+line = "A launch or moxi slots create that would make one more is refused. Lowering it removes no slot."
+
+[wezterm]
+type = "string"
+default = "wezterm"
+doc = "The WezTerm binary on native Windows. `moxi install slots` looks a bare name up on your PATH and writes the absolute path back here; an absolute path you set is kept. Ignored on Linux, macOS and WSL2."
+read = "use"
+label = "WezTerm"
+line = "The WezTerm binary on native Windows. moxi install slots writes a bare name's full path here; a full path you set is kept."
+
+[wezterm_mux_server]
+type = "string"
+default = ""
+doc = "The wezterm-mux-server.exe beside the WezTerm binary on native Windows, recorded by `moxi install slots`; the slots server starts only this path. Empty uses the one beside the recorded WezTerm binary. Ignored on Linux, macOS and WSL2."
+read = "start"
+label = "WezTerm mux server"
+line = "Recorded by moxi install slots: the wezterm-mux-server.exe beside the WezTerm binary, on native Windows."
+
+[windows_shell]
+type = "path"
+default = ""
+doc = "The home shell for slots on native Windows: an absolute executable path. Empty uses COMSPEC, then cmd.exe. Ignored on Linux, macOS and WSL2."
+read = "start"
+label = "Windows home shell"
+line = "Optional absolute executable path for the home shell on native Windows. Not set: COMSPEC, then cmd.exe."
+
+[memory.pane_max_mib]
+type = "int"
+default = 0
+doc = "The MemoryMax, in MiB, of the job scope each slots pane runs in, while memory.pane_swap_mib turns the scopes on; past it the kernel ends the scope's largest process. 0 sets none."
+read = "use"
+label = "A pane's cap"
+line = "In MiB; past it the kernel ends the pane's largest process. 0 sets none."
+group = "Memory caps"
+unit = "MiB"
+
+[memory.pane_swap_mib]
+type = "int"
+default = 0
+doc = "The MemorySwapMax, in MiB, of the job scope each slots pane runs in, a slot's shell windows and jobs included; above 0 it turns the scopes on, Linux with a systemd user manager only. 0 runs panes as before."
+read = "use"
+label = "A pane's swap cap"
+line = "In MiB; above 0 every pane runs in a capped scope of its own. 0 runs panes as before."
+group = "Memory caps"
+unit = "MiB"

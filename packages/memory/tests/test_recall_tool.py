@@ -8,22 +8,23 @@ from __future__ import annotations
 import asyncio
 import os
 import time
-import types
 
 import pytest
+from connector_kit import call as call_tool
+from memory_fake_launcher import FakeLauncher, install, needs_interface
 from moxi import modules
 
-from moxi_memory import (connector, doctor, links, recall_chat, recall_fence, recalls,
-                         records)
+from moxi_memory import connector, doctor, recall_chat, recalls
 from moxi_memory.connector import recall as recall_tool
 from moxi_memory.connector.redaction import Gate
 
 HOST = modules.load("connector", interface=1).api
+pytestmark = needs_interface
 #: The schema checker the host validates a call's arguments with.
 jsonschema = pytest.importorskip("jsonschema")
 CONV = "kiosk-approver-1530"
 KEY = recall_chat.KEY_PREFIX + CONV
-ON = "[subconscious.chat]\nenabled = true\n"
+ON = "[recall.chat]\nenabled = true\n"
 
 
 class Secrets:
@@ -37,24 +38,6 @@ class Secrets:
         return out if between is None else between(out)
 
 
-class Launcher:
-    """The launcher at interface 4, as far as the start checks ask it."""
-
-    Refusal = RuntimeError
-
-    def __init__(self, refusals=()):
-        self.refusals = list(refusals)
-
-    def settable_rows(self, harness):
-        return ()
-
-    def LaunchRequest(self, **fields):  # noqa: N802 -- stands in for the class
-        return types.SimpleNamespace(**fields)
-
-    def check(self, req, env=None):
-        return self.refusals
-
-
 @pytest.fixture(autouse=True)
 def nothing_held():
     recall_chat._held.clear()
@@ -63,17 +46,23 @@ def nothing_held():
 
 
 @pytest.fixture
-def spawned():
-    return []
+def fake(monkeypatch):
+    """The launcher at interface 5, faked, as memory reaches it: through moxi.modules."""
+    found = FakeLauncher()
+    install(monkeypatch, found)
+    return found
 
 
 @pytest.fixture
-def can_start(monkeypatch):
-    """Every start check passes: the launcher finds claude, and the fence holds."""
-    monkeypatch.setattr(links, "launcher_headless",
-                        lambda: links.Link(links.READY, Launcher()))
-    monkeypatch.setattr(recall_fence, "verdict",
-                        lambda launcher, spec, env=None: recall_fence.Verdict(None))
+def spawned(fake):
+    """The chat recalls the fake launcher launched."""
+    return fake.launched
+
+
+@pytest.fixture
+def can_start(fake):
+    """Every start check passes: the launcher offers interface 5."""
+    return fake
 
 
 def write_config(text):
@@ -85,12 +74,8 @@ def write_config(text):
 
 
 def build(spawned, *, secrets=None, budget_s=recall_tool.CALL_BUDGET_S, start=True):
-    def spawn(session_id, recall_id):
-        spawned.append(recall_id)
-        return 4242
-
     memory, prov = connector.build(gate=Gate(load=lambda: secrets or Secrets()),
-                                   recaller={"budget_s": budget_s, "spawn": spawn})
+                                   recaller={"budget_s": budget_s})
     if start:
         asyncio.run(memory.start(dict(os.environ)))
     return memory, prov
@@ -104,7 +89,7 @@ def tool(prov):
 def call(prov, args, *, written=None):
     """Call the tool; with `written` given, run its `after_answer` callbacks with it."""
     ctx = HOST.Ctx(grant_id=None, grant_label=None, request_id="r1")
-    result = asyncio.run(tool(prov).call(args, ctx))
+    result = call_tool(prov, "recall", args, ctx)
     if written is not None:
         async def settle():
             for fn in ctx._after:
@@ -115,13 +100,17 @@ def call(prov, args, *, written=None):
     return result, ctx._fields
 
 
-def a_piece(recall_id, *texts, call=1, head="the kiosk approver"):
+def a_piece(launch, *texts, call=1, head="the kiosk approver"):
+    """Reports back from a launch's chat recalls, one per text, `<launch>:<n>`."""
+    now = time.time()
     with recalls.session_lock(KEY):
-        recalls.put_line(KEY, {
-            "recall": recall_id, "state": recalls.BACK, "harness": "claude",
-            "start": recalls.CHAT, "route": recalls.HEADLESS, "call": call, "head": head,
-            "rounds": [{"round": i + 1, "text": t, "at": time.time()}
-                       for i, t in enumerate(texts)]})
+        state = recall_chat.read_state(CONV)
+        for i, text in enumerate(texts):
+            piece_id = f"{launch}:{i + 1}"
+            state["reports"][piece_id] = {"at": now, "call": call, "head": head,
+                                          "text": text}
+            state["started"][piece_id] = now
+        recall_chat.write_state(CONV, state, now=now)
 
 
 def piece_ids(result):
@@ -159,7 +148,7 @@ def test_the_schema_and_the_tool_refuse_a_bad_label_long_text_and_unknown_input(
     _memory, prov = build(spawned)
     result, logged = call(prov, args)
     assert result.refusal == "bad-input" and logged["refusal"] == "bad-input"
-    assert spawned == [] and records.session_ids() == []
+    assert spawned == [] and recall_chat.read_state(CONV)["launches"] == {}
 
 
 def test_the_longest_inputs_fit():
@@ -200,12 +189,17 @@ def test_a_call_with_words_starts_one_recall_and_returns_at_once(spawned, can_st
     assert time.monotonic() - began < 2
     assert not result.is_error
     started = result.structured["started"]
-    assert started and spawned == [started] and result.structured["skipped"] is None
-    (record,) = records.session_records(KEY)
-    assert record["recall"] == started and record["start"] == recalls.CHAT
-    assert record["route"] == recalls.HEADLESS and record["text"] == "the kiosk approver"
-    assert record["context"] == "talking about the kiosk" and record["call"] == 1
+    assert started and [s.request_id for s in spawned] == [started]
+    assert result.structured["skipped"] is None
+    (launched,) = spawned
+    assert launched.name == "chat-recall" and launched.parent is None
+    assert launched.text.startswith("the kiosk approver\n")
+    assert launched.text.endswith("talking about the kiosk")
+    entry = recall_chat.read_state(CONV)["launches"][started]
+    assert entry["call"] == 1 and entry["head"] == "the kiosk approver"
     assert result.structured["running"] == 1 and result.structured["pieces"] == []
+    assert result.structured["source"] == recall_tool.SOURCE_LINE
+    assert result.structured["unscanned"] == 0
     assert "Started a recall." in result.text and "No new pieces." in result.text
     assert logged["started"] is True and logged["skipped"] is None
     assert "kiosk" not in str(logged) and CONV not in str(logged)
@@ -222,7 +216,7 @@ def test_no_words_or_common_words_only_start_none_and_say_why(spawned, can_start
                                                          "words": words}
     result, _ = call(prov, args)
     assert result.structured["started"] is None and result.structured["skipped"] == reason
-    assert spawned == [] and records.session_records(KEY) == []
+    assert spawned == [] and recall_chat.read_state(CONV)["launches"] == {}
 
 
 # -- test 3: each check, failing, gives its reason and the call still collects ----------------
@@ -234,30 +228,24 @@ def test_off_the_tool_is_still_listed_still_collects_and_answers_skipped_off(spa
     result, _ = call(prov, {"conversation": CONV, "words": "the kiosk approver"})
     assert result.structured["skipped"] == "off" and spawned == []
     assert piece_ids(result) == ["a:1"]
-    assert "subconscious.chat.enabled true" in result.text
+    assert "recall.chat.enabled true" in result.text
+    assert any("recall.chat.enabled true" in note
+               for note in result.structured["notes"])
 
 
 def _no_launcher(monkeypatch):
-    monkeypatch.setattr(links, "launcher_headless",
-                        lambda: links.Link(links.NONE, None, "launcher not installed"))
+    install(monkeypatch, None)
 
 
-def _no_harness(monkeypatch):
-    monkeypatch.setattr(links, "launcher_headless",
-                        lambda: links.Link(links.READY, Launcher(["no claude on PATH"])))
-
-
-def _fence(monkeypatch):
-    monkeypatch.setattr(links, "launcher_headless",
-                        lambda: links.Link(links.READY, Launcher()))
-    monkeypatch.setattr(recall_fence, "verdict", lambda launcher, spec, env=None:
-                        recall_fence.Verdict(recall_fence.FENCE, "tools: extra Bash"))
+def _refused(monkeypatch, problem="a launcher row is refused"):
+    refusing = FakeLauncher()
+    refusing.refuse = problem
+    install(monkeypatch, refusing)
 
 
 @pytest.mark.parametrize("fail, reason, noted", [
-    (_no_launcher, "no-launcher", "launcher not installed"),
-    (_no_harness, "no-harness", "no claude on PATH"),
-    (_fence, "fence", "tools: extra Bash"),
+    (_no_launcher, "no-launcher", "launcher is not installed"),
+    (_refused, "refused", "the launcher refused the chat recall: a launcher row is refused"),
 ])
 def test_each_start_check_failing_gives_its_reason_and_the_call_still_collects(
         monkeypatch, spawned, fail, reason, noted):
@@ -309,7 +297,7 @@ def test_with_the_conversations_lock_held_the_call_answers_busy_within_its_budge
     assert result.structured["notes"] and spawned == []
 
 
-# -- pieces: the text part, the settle -------------------------------------------------------
+# -- pieces: the rendered text, the settle ---------------------------------------------------
 
 def test_a_piece_reads_aloud_and_a_stale_one_says_earlier(spawned):
     recall_chat.collect(CONV, has_words=True, drop_after_s=900)     # call 1's words
@@ -319,9 +307,28 @@ def test_a_piece_reads_aloud_and_a_stale_one_says_earlier(spawned):
     result, _ = call(prov, {"conversation": CONV})
     (piece,) = result.structured["pieces"]
     assert piece["stale"] is True and piece["for_words"] == "the kiosk approver"
+    assert piece["line"] in result.text
     assert "1 new piece." in result.text
     assert 'From the recall for "the kiosk approver",' in result.text
     assert "ago, earlier: the approver is Dana" in result.text
+
+
+def test_a_piece_s_joined_line_is_redacted_whole(spawned):
+    secret = "Qm7vXk2pLr9sTb4w"
+
+    class Joined(Secrets):
+        def chat_redact(self, text, *, between=None):
+            out = super().chat_redact(text, between=between)
+            if out.startswith('From the recall for "api_key",') and secret in out:
+                return out.replace(secret, "[REDACTED:joined]")
+            return out
+
+    a_piece("a", secret, head="api_key")
+    _memory, prov = build(spawned, secrets=Joined())
+    result, _ = call(prov, {"conversation": CONV})
+    (piece,) = result.structured["pieces"]
+    assert secret not in piece["line"] and "[REDACTED:joined]" in piece["line"]
+    assert piece["line"] in result.text
 
 
 def test_a_piece_is_handed_once_when_written_and_again_when_not(spawned):
@@ -359,6 +366,7 @@ def test_a_piece_the_redaction_cant_scan_is_held_back_with_a_note(spawned):
     assert "hidden-value" not in result.text and "unscannable" not in result.text
     assert any("1 piece couldn't be checked for secrets" in n
                for n in result.structured["notes"])
+    assert result.structured["unscanned"] == 1
     assert logged["held_back"] == 1 and logged["redactions"] >= 1
     assert "a:1" not in recall_chat.read_state(CONV)["pieces"]
     again, _ = call(prov, {"conversation": CONV})
@@ -374,9 +382,7 @@ def test_a_piece_its_words_and_notes_go_out_with_local_paths_cut(spawned, can_st
     a_piece("a", f"the plan is in {home}/notes/kiosk/plan.md, served on "
                  "http://127.0.0.1:8765/approve, and ~/work/approver.txt",
             head="what ~/kiosk/plan.md says")
-    refusal = f"{home}/bin/claude isn't there"
-    monkeypatch.setattr(links, "launcher_headless",
-                        lambda: links.Link(links.READY, Launcher([refusal])))
+    _refused(monkeypatch, f"{home}/bin/claude isn't there")
     _memory, prov = build(spawned)
     result, _ = call(prov, {"conversation": CONV, "words": "the kiosk approver"},
                      written=True)
@@ -384,8 +390,9 @@ def test_a_piece_its_words_and_notes_go_out_with_local_paths_cut(spawned, can_st
     assert piece["text"] == ("the plan is in plan.md, served on local, and "
                              "approver.txt")
     assert piece["for_words"] == "what plan.md says"
-    assert result.structured["skipped"] == recall_chat.NO_HARNESS
+    assert result.structured["skipped"] == recall_chat.REFUSED
     assert any("claude isn't there" in n for n in result.structured["notes"])
+    assert "No recall started: refused." in result.text
     sent = result.text + repr(result.structured)
     for leak in (home, "127.0.0.1", "8765", "~/", "/notes/", "/bin/"):
         assert leak not in sent
@@ -396,15 +403,14 @@ def test_without_the_sessions_cut_pieces_wait_with_a_note(spawned, can_start,
     write_config(ON)
     home = os.environ["HOME"].rstrip("/")
     a_piece("a", f"the plan is in {home}/notes/plan.md")
-    monkeypatch.setattr(links, "launcher_headless",
-                        lambda: links.Link(links.READY, Launcher([f"{home}/bin/claude"])))
+    _refused(monkeypatch, f"{home}/bin/claude")
 
     def no_sessions():
         raise RuntimeError("sessions offers no interface 7")
 
     memory, prov = connector.build(
         gate=Gate(load=Secrets),
-        recaller={"spawn": lambda session_id, recall_id: 4242, "sessions": no_sessions})
+        recaller={"sessions": no_sessions})
     asyncio.run(memory.start(dict(os.environ)))
     result, logged = call(prov, {"conversation": CONV, "words": "the kiosk approver"},
                           written=True)
@@ -428,48 +434,31 @@ def test_the_recall_row_says_off_on_and_why_not_with_recalls_today(spawned, monk
     row = rows(memory)["recall"]
     assert row.level == "ok" and row.text.startswith("off:") and "0 recalls today" in row.text
     write_config(ON)
-    _no_harness(monkeypatch)
-    row = rows(memory)["recall"]
-    assert row.level == "warn" and "no-harness" in row.text
-    _fence(monkeypatch)
-    monkeypatch.setattr(recall_fence, "verdict",
-                        lambda launcher, spec, env=None: recall_fence.Verdict(None))
     a_piece("a", "a point")
     row = rows(memory)["recall"]
     assert row.level == "ok" and row.text == "on; 1 recall today"
+    _no_launcher(monkeypatch)
+    row = rows(memory)["recall"]
+    assert row.level == "warn" and "no-launcher" in row.text
     write_config("this is = = not toml\n")
     assert rows(memory)["recall"].level == "fail"
 
 
-def _chat_part():
+def _recall_row():
     from moxi_memory import settings
 
-    return doctor._chat(settings.read())
+    (row,) = doctor._recall(settings.read())
+    return row
 
 
-def test_the_doctor_says_off_on_and_the_fence_outcome(monkeypatch):
-    monkeypatch.setattr(doctor, "live_subconscious", lambda: [])
-    text, warn = _chat_part()
-    assert text.startswith("the chat recall is off") and not warn
+def test_the_doctor_says_off_on_and_why_none_can_start(monkeypatch, fake):
+    row = _recall_row()
+    assert row.detail.startswith("the chat recall is off") and row.state == "ok"
     write_config(ON)
+    row = _recall_row()
+    assert row.state == "ok" and "the launcher's chat-recall child preset" in row.detail
     _no_launcher(monkeypatch)
-    text, warn = _chat_part()
-    assert warn and "no-launcher" in text
-    binary = recall_fence.Binary("/opt/claude", 1, 1)
-    passed = recall_fence.Outcome(binary, "2.1.332", passed=True)
-    failed = recall_fence.Outcome(binary, "2.1.332", passed=False, part="tools",
-                                  detail="extra Bash")
-    monkeypatch.setattr(links, "launcher_headless",
-                        lambda: links.Link(links.READY, Launcher()))
-    for verdict, said, warns in (
-            (recall_fence.Verdict(None, "", binary, None), "isn't probed yet", False),
-            (recall_fence.Verdict(None, "", binary, passed), "passed for claude 2.1.332",
-             False),
-            (recall_fence.Verdict(recall_fence.FENCE, "tools: extra Bash", binary, failed),
-             "part tools: extra Bash", True)):
-        monkeypatch.setattr(recall_fence, "verdict",
-                            lambda launcher, spec, env=None, v=verdict: v)
-        text, warn = _chat_part()
-        assert said in text and warn is warns
-    row = {r.name: r for r in doctor.rows()}["subconscious"]
-    assert row.state == "warn" and "part tools: extra Bash" in row.detail
+    row = _recall_row()
+    assert row.state == "warn" and "no-launcher" in row.detail
+    row = {r.name: r for r in doctor.rows()}["recall"]
+    assert row.state == "warn" and "no-launcher" in row.detail

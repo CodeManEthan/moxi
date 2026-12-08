@@ -75,6 +75,120 @@ def test_a_section_runs_to_the_next_heading_of_its_level():
     assert tags.changelog_section(text, "0.3.0") is None
 
 
+# -- the CHANGELOG reader -------------------------------------------------------------------
+
+def versions(headings):
+    return [h.version for h in headings]
+
+
+def test_the_changelog_reader_reads_a_swept_changelog():
+    text = ("# Changelog\n\n## Unreleased\n\n- Newer.\n\n### Fixed\n\n- A fix.\n\n"
+            "## 0.1.4 (2026-11-08)\n\n- Released.\n")
+    read = tags.read_changelog(text)
+    assert read.unreleased == (3,)
+    assert read.section == "- Newer.\n\n### Fixed\n\n- A fix."
+    assert read.undated == ()
+    assert (read.newest.version, read.newest.date) == ("0.1.4", "2026-11-08")
+    assert read.dated("0.1.4") is read.newest
+
+
+def test_the_changelog_reader_reads_an_unswept_changelog():
+    text = ("# Changelog\n\n## 0.1.6 (unreleased)\n\n- Six.\n\n## 0.1.5 (unreleased)\n\n"
+            "- Five.\n\n## 0.1.4 (2026-11-08)\n\n- Released.\n")
+    read = tags.read_changelog(text)
+    assert read.unreleased == () and read.section is None
+    assert versions(read.undated) == ["0.1.6", "0.1.5"]
+    assert read.newest.version == "0.1.4"
+    assert read.dated("0.1.6") is None
+
+
+def test_the_changelog_reader_reads_a_changelog_with_no_unreleased_heading():
+    text = "# Changelog\n\n## [Unreleased]\n\n- Spelled another way.\n\n```\n## Unreleased\n```\n"
+    read = tags.read_changelog(text)
+    assert read.unreleased == () and read.section is None
+    assert read.undated == () and read.newest is None
+
+
+def test_the_changelog_reader_names_each_of_two_unreleased_headings():
+    text = ("## Unreleased\n\n- One side.\n\n## Unreleased\n\n- The other side.\n\n"
+            "## 0.2.0 (2026-01-06)\n\n- Two.\n")
+    read = tags.read_changelog(text)
+    assert read.unreleased == (1, 5)
+    assert read.section == "- One side."
+
+
+def test_the_changelog_reader_finds_an_unreleased_heading_below_a_version_heading():
+    text = ("## 0.2.1 (unreleased)\n\n- Old style.\n\n## Unreleased \n\n- New style.\n\n"
+            "## 0.2.0 (2026-01-06)\n\n- Two.\n")
+    read = tags.read_changelog(text)
+    assert read.unreleased == (5,)
+    assert read.section == "- New style."
+    assert [h.number for h in read.undated] == [1]
+    assert read.undated[0].number < read.unreleased[0] < read.newest.number
+
+
+def test_the_changelog_reader_with_no_dated_heading_takes_every_version_heading():
+    text = "## Unreleased\n\n## 0.1.1\n\n- One.\n\n## 0.1.0 (unreleased)\n\n- Zero.\n"
+    read = tags.read_changelog(text)
+    assert read.section == ""
+    assert versions(read.undated) == ["0.1.1", "0.1.0"]
+    assert read.newest is None
+
+
+def test_the_changelog_reader_leaves_history_below_the_newest_dated_heading():
+    text = ("## Unreleased\n\n- New.\n\n## 0.2.5 (2026-02-01)\n\n- Five.\n\n"
+            "## 0.2.0 to 0.2.4 (2026-01-01)\n\n- Several.\n\n## 0.1.7\n\n- Old undated.\n\n"
+            "## 0.1.6 (2025-12-01)\n\n- Six.\n")
+    read = tags.read_changelog(text)
+    assert read.undated == ()
+    assert read.newest.version == "0.2.5"
+    assert versions(read.headings) == ["0.2.5", "0.2.0", "0.1.7", "0.1.6"]
+    assert read.dated("0.1.6").number == 17
+    assert read.dated("0.1.7") is None
+
+
+# -- the floor reader -----------------------------------------------------------------------
+
+@pytest.mark.parametrize("text, floor, other", [
+    ("proj-a>=0.1.4", "0.1.4", False),
+    ("proj-a>0.1.4", "0.1.4", True),
+    ("proj-a==0.1.4", "0.1.4", True),
+    ("proj-a==0.2.*", "0.2", True),
+    ("proj-a~=0.1.4", "0.1.4", True),
+    ("proj-a>=0.1.2,>0.1.4,<0.2", "0.1.4", True),
+    ("proj-a>=0.1.10,>=0.1.9,<0.2", "0.1.10", False),
+    ("proj-a<0.2", None, False),
+    ("proj-a", None, False),
+    ("proj-a[extra]>=0.1.4,<0.2; python_version >= '3.12'", "0.1.4", False),
+    ("proj-a!=0.1.5", None, True),
+    ("proj-a<=0.2", None, True),
+])
+def test_the_floor_reader_takes_the_highest_floor_clause(text, floor, other):
+    assert tags.requirement_floor(text) == tags.Floor(floor, has_other_clause=other)
+
+
+def test_the_floor_reader_takes_a_parsed_requirement_and_refuses_bad_text():
+    from packaging.requirements import Requirement
+
+    assert tags.requirement_floor(Requirement("proj-a>=1.0")).version == "1.0"
+    with pytest.raises(tags.ReleaseError, match="can't be read"):
+        tags.requirement_floor("proj-a>=>1")
+
+
+@pytest.mark.parametrize("before, after, raised", [
+    ("proj-a>=0.1.4", "proj-a>=0.1.5", True),
+    ("proj-a>=0.1.4", "proj-a>=0.1.10", True),
+    ("proj-a", "proj-a>=0.1", True),
+    ("proj-a<0.2", "proj-a>=0.1,<0.2", True),
+    ("proj-a>=0.1.5", "proj-a>=0.1.4", False),
+    ("proj-a>=0.1.4", "proj-a>=0.1.4,<0.3", False),
+    ("proj-a>=0.1.4", "proj-a", False),
+    ("proj-a", "proj-a", False),
+])
+def test_a_floor_raises_another_only_when_higher_and_none_is_lowest(before, after, raised):
+    assert tags.requirement_floor(after).raises(tags.requirement_floor(before)) is raised
+
+
 # -- the workspace at a commit --------------------------------------------------------------
 
 def test_the_workspace_is_read_at_the_commit_not_the_work_tree(repo):
@@ -113,6 +227,50 @@ def test_a_bad_not_ready_list_is_an_error(repo):
     ws = tags.workspace(tags.repo_git(str(repo)), head(repo))
     with pytest.raises(tags.ReleaseError, match="not-ready"):
         ws.not_ready()
+
+
+# -- the release reader ---------------------------------------------------------------------
+
+@pytest.fixture
+def tagged_repo(repo):
+    """`repo` with `proj-a` and `proj-a-extra` committed, `proj-a` tagged at 0.1.0."""
+    release_files(repo)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "The workspace")
+    git(repo, "tag", "-a", "-m", "proj-a 0.1.0", "proj-a-v0.1.0")
+    return repo
+
+
+def test_the_release_reader_gives_the_commit_of_the_tag_at_the_version(tagged_repo):
+    tagged = head(tagged_repo)
+    git(tagged_repo, "commit", "-q", "--allow-empty", "-m", "Later")
+    run = tags.repo_git(str(tagged_repo))
+    assert tags.release_commit(run, "proj-a", "0.1.0") == tagged != head(tagged_repo)
+    assert tags.release_commit(run, "Proj_A", "0.1.0.0") is None
+    assert tags.release_commit(run, "proj-a", "0.1") is None
+
+
+def test_the_release_reader_finds_no_release_at_another_version(tagged_repo):
+    assert tags.release_commit(tags.repo_git(str(tagged_repo)), "proj-a", "0.1.1") is None
+
+
+def test_the_release_reader_does_not_take_a_member_whose_name_prefixes_anothers(tagged_repo):
+    git(tagged_repo, "tag", "-a", "-m", "extra", "proj-a-extra-v0.2.0")
+    run = tags.repo_git(str(tagged_repo))
+    assert tags.release_commit(run, "proj-a-extra", "0.2.0") == head(tagged_repo)
+    assert tags.release_commit(run, "proj-a", "extra-v0.2.0") is None
+    assert tags.release_commit(run, "proj-a", "0.2.0") is None
+    assert tags.release_commit(run, "proj-a-extra", "0.1.0") is None
+
+
+def test_the_release_reader_finds_nothing_without_a_tag_or_with_a_lightweight_one(repo):
+    release_files(repo)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "Dated, never tagged")
+    run = tags.repo_git(str(repo))
+    assert tags.release_commit(run, "proj-a", "0.1.0") is None
+    git(repo, "tag", "proj-a-v0.1.0")
+    assert tags.release_commit(run, "proj-a", "0.1.0") is None
 
 
 # -- the gate -------------------------------------------------------------------------------
@@ -168,6 +326,21 @@ def test_check_2_says_to_date_by_hand_a_changelog_bump_can_not_date(repo, remote
     failed(run_gate(repo, fake, "proj-a-v0.1.0"), 2,
            "must be ## 0.1.0 (YYYY-MM-DD), dated (date it by hand: "
            "packages/a/CHANGELOG.md has no ## Unreleased heading")
+
+
+def test_check_2_refuses_the_version_headed_twice(repo, remote, fake):
+    # A merge kept both sides' heading for the version, each over its own lines.
+    release_files(repo)
+    path = repo / "packages" / "a" / "CHANGELOG.md"
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "## 0.0.9", "## 0.1.0 (2026-01-05)\n\n- Theirs.\n\n## 0.0.9"), encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "Twice")
+    git(repo, "push", "-q", "origin", "main")
+    fake.green(head(repo))
+    failed(run_gate(repo, fake, "proj-a-v0.1.0"), 2,
+           "packages/a/CHANGELOG.md heads 0.1.0 on lines 5, 13; join them into one "
+           "section, or the release notes carry only the first")
 
 
 def test_check_3_wants_main_and_its_check_green(released_repo, fake):
@@ -397,6 +570,40 @@ def test_check_4_passes_a_member_on_the_ready_list_only(repo, remote, fake):
     ready_lists(repo, fake, ["proj-a-extra"], ["proj-a"])
     verdict = run_gate(repo, fake, "proj-a-v0.1.0")
     assert verdict.passed, verdict.lines()
+
+
+def check_4(verdict):
+    return next(c for c in verdict.checks if c.number == 4)
+
+
+@pytest.mark.parametrize("not_ready, ready, passed", [
+    (["proj-a"], None, False),
+    ([], None, True),
+    ([], ["proj-a-extra"], False),
+    (["proj-a"], ["proj-a", "proj-a-extra"], False),
+    (["proj-a-extra"], ["proj-a"], True),
+])
+def test_the_ready_reader_says_what_check_4_says(repo, remote, fake, not_ready, ready,
+                                                  passed):
+    if ready is None:
+        release_files(repo, not_ready=not_ready)
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "Not ready")
+    else:
+        ready_lists(repo, fake, not_ready, ready)
+    check = check_4(run_gate(repo, fake, "proj-a-v0.1.0"))
+    why = tags.why_not_ready(tags.workspace(tags.repo_git(str(repo)), head(repo)), "proj-a")
+    assert check.passed is passed
+    assert why == (None if passed else check.said)
+
+
+def test_the_ready_reader_names_the_work_tree_and_reads_any_spelling(repo):
+    release_files(repo, not_ready=["proj-a"])
+    ws = tags.work_tree_workspace(str(repo))
+    assert tags.why_not_ready(ws, "Proj_A") == (
+        "proj-a is on [tool.moxi-publishing] not-ready in the work tree; it leaves the list "
+        "once confirmed")
+    assert tags.why_not_ready(ws, "proj-a-extra") is None
 
 
 def test_unlisted_names_members_on_neither_or_both_and_nothing_without_ready(repo):

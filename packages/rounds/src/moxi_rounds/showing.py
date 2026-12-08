@@ -11,8 +11,9 @@ it, the checklist marks it made and where they come from (the opening or a froze
 version, `checklist.marks_of`) when it marked any or a project it is weighed against has
 a checklist (`checklist.is_said`), the skips that stand, the newest frozen version of its
 design with what that version took away, and its stages; then its records, a section
-for each kind: its questions by state, each with who asked it and when; its own rulings, each with its pointer and whether
-the operator was shown it; and its history, every event, oldest first.
+for each kind: its questions by state, each with who asked it and when; its own rulings,
+each with its pointer, the operator's words kept with it, and the question or decision it
+answers with the option it chose; and its history, every event, oldest first.
 
 A round that is open is shown with what its close waits for, since no verb closes a
 round: it closes on the write that leaves nothing waited for. A round that has ended
@@ -30,15 +31,20 @@ says so.
 
 A project is not shown: its rounds are listed.
 
-Its builds are shown each with what its commission recorded, the newest run of its
+Its builds are shown each with what its commission recorded, where it was started and
+its workers, each with its role, its agent or that it is not known and, when its record
+ended, why (`workers`; another open round's claim can move a worker, so those rounds'
+logs are read when one of this round's claims has a known agent), the newest run of its
 repo's check, of each command step of the user's own and of the local part of a check by
 CI, its newest read of CI, and, while it is open, its state as read from git now (`open_builds`):
 whether it is idle, the builds it shares commits with, or what kept it from being read;
 and, once a report of it is recorded, how far the target moved under it since and
-whether that owes a re-check (`drift`). Each build carries its stage's slices, each
-with the sized brief that counts for it, and the verifications a brief was sized for
-(`sizing`); the lines say which slices of an open build have a sized brief and which
-have none. Each of the lead's repairs is shown with what
+whether that owes a re-check (`drift`). Each build lists what its finish left behind
+(`finish_actions.kept_of`): its worktree, scratch folder or branch, and a checkout of
+the target its merge added and kept, each with where it is and why. Each build carries
+its stage's slices, each with the sized brief that counts for it, and the verifications
+a brief was sized for (`sizing`); the lines say which slices of an open build have a
+sized brief and which have none. Each of the lead's repairs is shown with what
 it derived again and the old and new value of each field it changed.
 
 **A later kind of record** (a stage, a build, a waiting item) is a row of `SECTIONS`:
@@ -55,13 +61,13 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from moxi import store
+from moxi import store, times
 
-from . import (builds, checking, checklist, ci, closing, decisions, drift, findings,
-               finish_actions, folders,
+from . import (answering, builds, checking, checklist, ci, closing, decisions, drift,
+               findings, finish_actions, folders,
                index, leads, log, numbers,
-               open_builds, places, questions, shown, sizing, skips, steps, tracing,
-               versions, waits)
+               open_builds, places, queue_log, questions, sizing, skips, step_workers,
+               steps, tracing, versions, waits, workers)
 from . import settings as own
 from . import state as states
 from .errors import (BadArgument, NoLog, NoRound, Refused, RoundsError, Unmet,
@@ -76,7 +82,7 @@ _STATES = (questions.OPEN, questions.PARKED, questions.LEFT, questions.RULED,
 @dataclass(frozen=True)
 class Shown:
     """One round as read: its name and folder, the state of its log, and the state of
-    its project's log, which says what the operator has read back. `notice` is the
+    its project's log. `notice` is the
     line to show while the log is known to have changed outside this machine.
 
     A round whose log can't be read has its error in `unreadable` and no `state`. When
@@ -187,7 +193,8 @@ def _questions(found: Shown) -> list:
         more = {"until": question.until,
                 "options": [{"key": key, "text": line}
                             for key, line in question.options],
-                "retired": list(question.retired), "chose": question.chose,
+                "retired": list(question.retired), "see": list(question.see),
+                "chose": question.chose,
                 "ruling": question.ruling, "record": question.record,
                 "moved_from": question.moved_from,
                 "held": None if question.held is None else questions.stored(question.held),
@@ -211,14 +218,14 @@ def _question_lines(listed: list) -> list[str]:
             said = [f"from: {one['from']}", f"blocks: {_blocks(one['blocks'])}",
                     f"state: {questions.called(state)}",
                     f"by: {questions.asker(one['by'], one.get('builder'))}",
-                    f"at: {one['at']}"]
+                    f"at: {times.moment(one['at'])}"]
             if "left_as" in one:
                 said.append(f"reads as {one['left_as']}, and the round has ended")
             if "recorded" in one:
-                said.append(f"recorded as {one['recorded']} until {one.get('until')}, "
+                said.append(f"recorded as {one['recorded']} until {one.get('until')}, "  # noqa: MX7 -- until is a stage
                             "which has come")
             elif "until" in one:
-                said.append(f"until: {one['until']}")
+                said.append(f"until: {one['until']}")  # noqa: MX7 -- until is a stage
             said += [f"{called}: {one[key]}" for key, called in (
                 ("ruling", "ruling"), ("chose", "chose"), ("record", "record"),
                 ("moved_from", "moved from"), ("moved_to", "moved to")) if key in one]
@@ -229,6 +236,7 @@ def _question_lines(listed: list) -> list[str]:
                       for option in one.get("options", ())]
             if "retired" in one:
                 lines.append(f"    retired: {', '.join(one['retired'])}")
+            lines += [f"    see: {pointer}" for pointer in one.get("see", ())]
             lines += [f"    {line}" for line in questions.prepared_lines(
                 one.get("prepared"))]
     return lines
@@ -239,50 +247,31 @@ def _blocks(value) -> str:
 
 
 def _rulings(found: Shown) -> list:
-    read = None if found.register is None else shown.through(found.register)
-    listed = []
-    for ruling in found.state.rulings:
-        if ruling.shown is not None or (read is not None and ruling.at <= read):
-            was_shown = True
-        else:
-            # With the project's log unreadable the operator's read-backs are not
-            # known, so a ruling with no mark is neither shown nor not.
-            was_shown = None if found.register is None else False
-        listed.append({
+    return [{
             "id": ruling.id, "text": ruling.text, "record": ruling.record,
             "reason": ruling.reason, "kind": ruling.kind, "rules": ruling.rules,
             "stages": (list(ruling.stages) if isinstance(ruling.stages, tuple)
                        else ruling.stages),
             "chose": ruling.chose, "by": ruling.actor, "at": ruling.at,
+            "said": ruling.said, "answers": answering.of(ruling, found.state),
             "supersedes": ruling.supersedes, "revokes": ruling.revokes,
-            "replaced_by": ruling.replaced_by, "revoked_by": ruling.revoked_by,
-            "shown": was_shown,
-            # Where the operator was shown it, when a mark says; a read-back names
-            # no place.
-            "shown_record": ruling.shown,
-            "read_back": read if was_shown and ruling.shown is None else None})
-    return listed
+            "replaced_by": ruling.replaced_by, "revoked_by": ruling.revoked_by}
+            for ruling in found.state.rulings]
 
 
 def _ruling_lines(listed: list) -> list[str]:
     lines = [f"rulings: {len(listed) or 'none'}"]
     for one in listed:
         said = [f"record: {one['record']}", f"kind: {one['kind']}",
-                f"by: {one['by']}", f"at: {one['at']}"]
+                f"by: {one['by']}", f"at: {times.moment(one['at'])}"]
         said += [f"{called}: {_blocks(one[key])}" for key, called in (
             ("rules", "rules"), ("chose", "chose"), ("stages", "stages"),
             ("supersedes", "replaces"), ("revokes", "takes back"),
             ("replaced_by", "replaced by"), ("revoked_by", "taken back by"))
             if one[key] is not None]
-        if one["shown_record"] is not None:
-            said.append(f"shown: {one['shown_record']}")
-        elif one["shown"]:
-            said.append(f"shown: read back through {one['read_back']}")
-        elif one["shown"] is None:
-            said.append("shown: not known")
-        else:
-            said.append("not shown")
         lines += [f"  {one['id']}: {one['rules'] if one['text'] is None else one['text']}",
+                  *(f"    {line}".replace("\n", "\n      ")
+                    for line in answering.lines(one["said"], one["answers"])),
                   f"    {'   '.join(said)}"]
         if one["reason"] is not None:
             lines.append(f"    reason: {one['reason']}")
@@ -290,14 +279,27 @@ def _ruling_lines(listed: list) -> list[str]:
 
 
 def _history(found: Shown) -> list:
-    return list(found.state.history)
+    def without_act(value):
+        if isinstance(value, Mapping):
+            return {key: without_act(item) for key, item in value.items() if key != "act"}
+        if isinstance(value, list):
+            return [without_act(item) for item in value]
+        return value
+
+    return [without_act(event) for event in found.state.history]
 
 
-def history_of(event: dict) -> str | None:
+def history_of(event: dict, *, here: bool = False) -> str | None:
     """What an event of the history is of, in a word or a few: the id it gave or
     names, its stage, for a change of flow the flow left and the one taken up, for a
     change of lead the lead before and the new one, or for a change to a stage what
-    changed."""
+    changed. A folder a finish left is given as the record holds it (`~` for the home
+    folder), or with `here` as the place it names on this machine, as the build's own
+    lines give it."""
+
+    def place(where: object) -> object:
+        return places.expand_home(where) if here and isinstance(where, str) else where
+
     of = event.get("id") or ",".join(event.get("ids") or ()) or event.get("stage")
     if event.get("type") == "flow.changed":
         of = f"{event.get('was')} to {event.get('flow')}, by {event.get('by')}"
@@ -311,6 +313,9 @@ def history_of(event: dict) -> str | None:
         more = event.get("after")
         if isinstance(more, list) and more:
             of += f", also after {', '.join(map(str, more))}"
+        needed = event.get("needs")
+        if isinstance(needed, list) and needed:
+            of += f", also needs {', '.join(map(str, needed))}"
     if event.get("type") == "design.frozen":
         of = f"v{event.get('version')}"
     if event.get("type") == "thread.decided":
@@ -320,12 +325,33 @@ def history_of(event: dict) -> str | None:
     if event.get("type") == finish_actions.ACTION:
         landed = ("" if event.get("landing") is None
                   else f", landing {str(event.get('landing'))[:12]}")
-        of = (f"{event.get('stage')} {event.get('id')}: {event.get('state')}{landed}")
+        kept = event.get("kept")
+        kept = (f", kept {place(kept.get('where'))}: {kept.get('why')}"
+                if isinstance(kept, Mapping) else "")
+        of = (f"{event.get('stage')} {event.get('id')}: {event.get('state')}{landed}"
+              f"{kept}")
+    if event.get("type") == finish_actions.KEPT:
+        where = (event.get("where") if event.get("what") == finish_actions.BRANCH
+                 else place(event.get("where")))
+        of = f"{event.get('stage')} {event.get('what')} {where}: {event.get('why')}"
     if event.get("type") == "lock.cleared":
         of = f"{event.get('ref')}, held by {event.get('holder')}"
     if event.get("type") == sizing.SIZED:
         piece = sizing.piece_of(event.get("slice"), event.get("verify"))
         of = f"{event.get('stage')} {piece}, {event.get('brief')}"
+    if event.get("type") == step_workers.EVENT:
+        prefix = (f"{event['stage']} {event.get('step')}" if event.get("stage")
+                  else str(event.get("step")))
+        if event.get("queued"):
+            harness = f", harness {event['harness']}" if event.get("harness") else ""
+            of = f"{prefix}: queued, brief {event.get('brief')}{harness}"
+        elif event.get("worker"):
+            of = f"{prefix}: worker {event['worker']}"
+        else:
+            of = f"{prefix}: none"
+    if event.get("type") == "step.claimed":
+        launch = f", launch {event['launch']}" if event.get("launch") else ""
+        of = f"{event.get('step')} as {event.get('role')}{launch}"
     if event.get("type") == "verdict.recorded" and event.get("design") is not None:
         of = f"{event.get('verdict')} for v{event.get('design')}"
     if event.get("type") == "verdict.recorded" and event.get("stage") is not None:
@@ -337,8 +363,8 @@ def history_of(event: dict) -> str | None:
 def _history_lines(events: list) -> list[str]:
     lines = [f"history: {len(events)} event{'' if len(events) == 1 else 's'}"]
     for event in events:
-        of = history_of(event)
-        lines.append(f"  {event.get('n')}  {event.get('at')}  {event.get('actor')}  "
+        of = history_of(event, here=True)
+        lines.append(f"  {event.get('n')}  {times.moment(event.get('at'), show_seconds=True)}  {event.get('actor')}  "
                      f"{event.get('type')}{f'  {of}' if of else ''}")
     return lines
 
@@ -369,7 +395,7 @@ def verdict_lines(listed: list) -> list[str]:
         lines += [f"  {one['verdict']} for v{one['version']}: {one['pass']} pass by "
                   f"{one['by']}, model {one['model']}{flags}",
                   f"    report: {one['report']}   sha256: {one['sha256']}   "
-                  f"recorded: {one['at']} by {one['recorded_by']}"]
+                  f"recorded: {times.moment(one['at'])} by {one['recorded_by']}"]
         lines += [f"    finding {finding.get('id')}: {finding.get('severity')}, "
                   f"{finding.get('state')}: {finding.get('text')}"
                   for finding in one["findings"]]
@@ -428,30 +454,65 @@ def repair_line(one: dict) -> str:
 
 def _repair_lines(listed: list) -> list[str]:
     lines = [f"repairs: {len(listed) or 'none'}"]
-    lines += [f"  {one['n']}  {one['at']}  {one['actor']}  {repair_line(one)}"
+    lines += [f"  {one['n']}  {times.moment(one['at'])}  {one['actor']}  {repair_line(one)}"
               for one in listed]
     return lines
 
 
 #: The kinds of record a round is shown with, in the order they are shown.
+def _other_logs(found: Shown) -> dict[str, list[dict]]:
+    """The history of every other open round of every project, by name, for the
+    claims that move a worker off one of this round's builds. Read only when one of
+    this round's claims has a known agent, since only such a claim's agent can move;
+    a round that can't be read is left out."""
+    if not any(one.known for one in workers.claims(found.name, found.state.history)):
+        return {}
+    made: dict[str, list[dict]] = {}
+    try:
+        homes, _failed = folders.homes(found.settings)
+    except (RoundsError, OSError, ValueError):
+        return made
+    for home in homes:
+        try:
+            summaries = index.rounds(home.project, home.rounds_dir)
+        except (RoundsError, OSError, sqlite3.Error):
+            continue
+        for summary in summaries:
+            if (summary.name == found.name or summary.unreadable is not None
+                    or summary.status != states.OPEN):
+                continue
+            try:
+                made[summary.name] = log.read(log.round_log(summary.log_dir))
+            except (RoundsError, OSError):
+                continue
+    return made
+
+
 def _builds(found: Shown) -> list:
     """Each build of the round in the order commissioned: what its commission
-    recorded, how it ended when it did, and for an open build its state as read from
-    git now, whether it is idle and the builds it shares commits with, or the problem
-    that kept it from being read."""
+    recorded, where it was started and its workers (`workers`), how it ended when it
+    did, and for an open build its state as read from git now, whether it is idle and
+    the builds it shares commits with, or the problem that kept it from being read; for
+    the stage's current build, its standing in its queue (`queue`) and who marked it
+    urgent while the mark holds (`urgent_by`)."""
     every = builds.builds(found.state)
     if not every:
         return []
+    known = workers.read({found.name: found.state.history, **_other_logs(found)})
     events = {event["n"]: event for event in found.state.history}
     read = open_builds.of_round(found.name, [one.repo for one in every if one.ended is None],
                                 settings=found.settings)
     listed = []
     for one in every:
         event = events.get(one.n, {})
+        bw = step_workers.build_worker(found.state, one)
         row = {"stage": one.stage, "repo": one.repo, "branch": one.branch,
                "base": one.base, "target": one.target, "n": one.n,
-               **{key: event.get(key) for key in ("builder", "record", "worktree",
+               **{key: event.get(key) for key in ("record", "worktree",
                                                   "scratch", "host", "build", "at")},
+               "builder": bw.builder, "queued": bw.queued,
+               **({"brief": bw.brief, "brief_sha256": bw.brief_sha256,
+                   "harness": bw.harness} if bw.queued else {}),
                "ended": one.ended, "state": one.ended, "by": None, "why": None,
                "head": None, "idle": False, "shares": [], "problem": None,
                "drop_by": None, "drop": None, "credit": None,
@@ -466,7 +527,15 @@ def _builds(found: Shown) -> list:
                             for finding in findings.of_build(found.state, one)],
                "slices": sizing.slices_of(found.state, one),
                "briefs": sizing.verifications_of(found.state, one),
-               "drift": None, "finish": []}
+               "drift": None, "finish": [], "kept": kept_of(found.state, one),
+               "queue": None, "urgent_by": None}
+        if builds.current(found.state, one.stage) == one:
+            standing = queue_log.standing(found.state, one.stage)
+            row["queue"] = None if standing is None else standing.line()
+            row["urgent_by"] = queue_log.urgent_by(found.state, one.stage)
+        build_id = workers.build_id(found.state, one)
+        row["started_in"] = known.started_in(found.name, build_id)
+        row["workers"] = known.of(found.name, build_id)
         # A folder is shown as the place it names here, whichever form the record has.
         row.update({key: places.expand_home(row[key]) for key in ("worktree", "scratch")
                     if isinstance(row[key], str)})
@@ -501,6 +570,24 @@ def finish_actions_of(state: states.State, build: builds.Build,
             for event in finish_actions.records(state, build, head).values()]
 
 
+def kept_of(state: states.State, build: builds.Build) -> list[dict]:
+    """What the finishes of `build` left behind (`finish_actions.kept_of`), each folder
+    shown as the place it names here."""
+    return [{**one, "where": (one["where"] if one["what"] == finish_actions.BRANCH
+                              or not isinstance(one["where"], str)
+                              else places.expand_home(one["where"]))}
+            for one in finish_actions.kept_of(state, build)]
+
+
+def kept_line(one: dict) -> str:
+    """A thing a finish left behind in words: `kept worktree /home/you/w: B3: it holds
+    work that is not committed (line 14)`; the checkout of the target a merge added is
+    `kept merge checkout`."""
+    what = ("merge checkout" if one["what"] == finish_actions.CHECKOUT
+            else str(one["what"]))
+    return f"kept {what} {one['where']}: {one['why']} (line {one['n']})"
+
+
 def finish_action_line(one: dict) -> str:
     """A finish action's newest record in words: `finish: merge ok, landing 1a2b3c4d5e6f
     (line 12)`."""
@@ -523,11 +610,12 @@ def _drift(found: Shown, build: builds.Build, status: builds.Status | None) -> d
     return None if read is None else read.data()
 
 
-def drift_line(stage: str, one: dict) -> str:
-    """A build's drift in words, or what kept it from being read."""
+def drift_line(stage: str, one: dict, *, format_times: bool = False) -> str:
+    """A build's drift in words, or what kept it from being read; its trial's time stays
+    UTC ISO unless format_times."""
     if "problem" in one:
         return f"drift not read: {one['problem']['reason']}"
-    return drift.line(stage, one)
+    return drift.line(stage, one, format_times=format_times)
 
 
 def build_verdict(state: states.State, build: builds.Build) -> dict | None:
@@ -588,8 +676,8 @@ def command_steps(state: states.State) -> list[str]:
 def check_run(state: states.State, build: builds.Build,
                step: str = checking.CHECK) -> dict | None:
     """The newest run of `step` (the repo's check unless named) recorded for `build`, as
-    data: the step, its commit, exit code, duration, output file and when it was
-    recorded; None with no run."""
+    data: the step, its commit, exit code, duration, output file, when it was recorded
+    and the lane it ran on (None for a run on this machine); None with no run."""
     found = None
     for event in state.history:
         if (event["n"] > build.n and event["type"] == checking.RAN
@@ -602,28 +690,31 @@ def check_run(state: states.State, build: builds.Build,
     if found is None:
         return None
     run = {key: found.get(key) for key in ("step", "commit", "exit_code", "duration_s",
-                                           "output", "at")}
+                                           "output", "at", "lane")}
     if isinstance(run["output"], str):
         run["output"] = places.expand_home(run["output"])
     return run
 
 
 def check_line(run: dict) -> str:
-    """The newest run of a step for a build in words: `check passed at 81c7f5b` or
-    `staging failed (exit 1) at 81c7f5b`."""
+    """The newest run of a step for a build in words: `check passed at 81c7f5b`,
+    `staging failed (exit 1) at 81c7f5b`, or for a run on a lane `check passed at
+    81c7f5b on lane far`."""
     code = run["exit_code"]
     how = ("passed" if code == 0 else "ended at its time limit" if code is None
            else f"failed (exit {code})")
-    return f"{run.get('step') or checking.CHECK} {how} at {str(run['commit'])[:7]}"
+    on = f" on lane {run['lane']}" if run.get("lane") else ""
+    return f"{run.get('step') or checking.CHECK} {how} at {str(run['commit'])[:7]}{on}"
 
 
 def build_line(one: dict) -> str:
     """A build in a line: `B1: proj-a on work, base 81c7f5b, target main, builder
     coder; building, idle, inside proj-a/b-round B2 (finishes first)`, each build it
-    shares commits with worded by its relation (`builds.share_words`)."""
+    shares commits with worded by its relation (`builds.share_words`). A build marked
+    for the queue says `queued` in place of `builder NAME`."""
+    who = "queued" if one.get("queued") else f"builder {one['builder']}"
     line = (f"{one['stage']}: {one['repo']} on {one['branch']}, base "
-            f"{(one['base'] or '')[:7]}, target {one['target']}, builder "
-            f"{one['builder']}; ")
+            f"{(one['base'] or '')[:7]}, target {one['target']}, {who}; ")
     if one["problem"] is not None:
         return line + f"not read: {one['problem']['reason']}"
     line += str(one["state"])
@@ -637,10 +728,28 @@ def build_line(one: dict) -> str:
     return line
 
 
+def queued_line(one: Mapping) -> str:
+    """A queued build's brief and optional harness list in words."""
+    harness = f", harness {one['harness']}" if one.get("harness") else ""
+    return f"queued: brief {one.get('brief')}{harness}"
+
+
+def step_worker_line(one: Mapping) -> str:
+    """A non-build step's worker record in words."""
+    prefix = (f"{one['stage']} {one['step']}" if one.get("stage")
+              else str(one["step"]))
+    if one.get("queued"):
+        harness = f", harness {one['harness']}" if one.get("harness") else ""
+        return f"{prefix}: queued, brief {one.get('brief')}{harness}"
+    return f"{prefix}: {one.get('worker')}"
+
+
 def _build_lines(listed: list) -> list[str]:
     lines = [f"builds: {len(listed)}"]
     for one in listed:
         lines.append(f"  {build_line(one)}")
+        if one.get("queued"):
+            lines.append(f"    {queued_line(one)}")
         lines += [f"    {key}: {one[key]}" for key in ("worktree", "scratch")
                   if one[key] is not None]
         for run in [one.get("check"), *one.get("step_runs", ())]:
@@ -655,15 +764,56 @@ def _build_lines(listed: list) -> list[str]:
             lines.append(f"    {build_verdict_line(one['verdict'])}")
             lines.append(f"      report: {one['verdict']['report']}")
         if one.get("drift") is not None:
-            lines.append(f"    {drift_line(one['stage'], one['drift'])}")
+            lines.append(f"    {drift_line(one['stage'], one['drift'], format_times=True)}")
+        if one.get("queue") is not None:
+            urgent = (f" (marked urgent by {one['urgent_by']})"
+                      if one.get("urgent_by") else "")
+            lines.append(f"    queue: {one['queue']}{urgent}")
         lines += [f"    {finish_action_line(action)}" for action in one.get("finish", ())]
+        lines += [f"    {kept_line(kept)}" for kept in one.get("kept", ())]
         lines += [f"    {finding_line(finding)}" for finding in one.get("findings", ())]
         if one["ended"] is None:
+            lines += [f"    {line}" for line in worker_lines(one)]
             lines += [f"    {line}" for line in briefs_lines(one)]
         lines += [f"    {line}" for line in drop_lines(one)]
         if one["record"] is not None:
             lines.append(f"    go: {one['record']}")
     return lines
+
+
+def agent_words(one: Mapping) -> str:
+    """Who a worker or a start is, as a line names it: `claude 4f1c..., agent a7a1`,
+    `..., main loop`, `..., agent not known`, or `no session`."""
+    if one.get("session") is None:
+        return "no session"
+    agent = ("agent not known" if not one.get("known")
+             else "main loop" if one.get("agent") is None else f"agent {one['agent']}")
+    return f"{one.get('harness')} {one['session']}, {agent}"
+
+
+def worker_lines(one: dict) -> list[str]:
+    """Where an open build was started and its workers, newest first:
+    `started in: claude 4f1c..., main loop, at ...` and `worker builder: claude 4f1c...,
+    agent a7a1, claimed at ...; ended: superseded at ...`."""
+    lines = []
+    if one.get("started_in") is not None:
+        start = one["started_in"]
+        lines.append(f"started in: {agent_words(start)}, at {times.moment(start['at'])}")
+    for worker in one.get("workers") or ():
+        launch = f", launch {worker['launch']}" if worker.get("launch") else ""
+        line = (f"worker {worker['role']}: {agent_words(worker)}, claimed at "
+                f"{times.moment(worker['at'])}{launch}")
+        if worker["ended"] is not None:
+            line += f"; ended: {worker['ended']['why']} at {times.moment(worker['ended']['at'])}"
+        lines.append(line)
+    return lines
+
+
+def step_claim_line(one: Mapping, *, format_times: bool = False) -> str:
+    """One round-step claim in words; its time stays UTC ISO unless format_times."""
+    launch = f", launch {one['launch']}" if one.get("launch") else ""
+    at = times.moment(one["at"]) if format_times else one["at"]
+    return f"{one['step']} ({one['role']}): {agent_words(one)}, claimed at {at}{launch}"  # noqa: MX7 -- at is formatted or retained record text
 
 
 def drop_lines(one: dict) -> list[str]:
@@ -712,12 +862,17 @@ def wait_line(one: dict) -> str:
     return f"waiting item {one['id']}, {one['state']}: {one['text']}"
 
 
-def wait_facts(one: dict) -> list[str]:
+def wait_facts(one: dict, *, format_times: bool = False) -> list[str]:
     """What is known of a waiting item beyond its line: the report that declared it,
-    and how it was marked done or the command that marks it."""
-    said = [waits.origin_line(one)]
+    the lead's mark that it is agents' work, if any, and how it was marked done or the
+    command that marks it."""
+    shown = times.moment if format_times else str
+    said = [waits.origin_line(one, format_times=format_times)]
+    if waits.is_misfiled(one):
+        said.append(f"{waits.AGENTS_WORK}   record: {one['misfiled']}   by: "
+                    f"{one['misfiled_by']}   at: {shown(one['misfiled_at'])}")
     if one["state"] == waits.DONE:
-        said.append(f"done: {one['done_at']} by {one['done_by']}   record: "
+        said.append(f"done: {shown(one['done_at'])} by {one['done_by']}   record: "
                     f"{one['record']}")
     else:
         said.append(f"once done: {one['once_done']}")
@@ -728,7 +883,7 @@ def _wait_lines(listed: list) -> list[str]:
     lines = [f"waiting items: {len(listed) or 'none'}"]
     for one in listed:
         lines.append(f"  {wait_line(one)}")
-        lines += [f"    {line}" for line in wait_facts(one)]
+        lines += [f"    {line}" for line in wait_facts(one, format_times=True)]
     return lines
 
 
@@ -767,11 +922,12 @@ def decision_line(one: dict) -> str:
     return f"decision {one['id']}: {weight}, {one['state']}: {one['text']}"
 
 
-def decision_facts(one: dict) -> list[str]:
+def decision_facts(one: dict, *, format_times: bool = False) -> list[str]:
     """What is known of a decision beyond its line: where it came from, and the
     operator's ruling, the lead's settlement, or whose it is and the command that
     records that."""
-    said = [f"from: {one['from']}   by: {one['by']}   at: {one['at']}"]
+    at = times.moment(one["at"]) if format_times else one["at"]
+    said = [f"from: {one['from']}   by: {one['by']}   at: {at}"]  # noqa: MX7 -- generated notes keep UTC ISO
     if one["ruling"] is not None:
         said.append(f"ruled: {one['chose']} by {one['ruling']}   record: "
                     f"{one['record']}")
@@ -786,7 +942,7 @@ def _decision_lines(listed: list) -> list[str]:
     lines = [f"decisions: {len(listed) or 'none'}"]
     for one in listed:
         lines.append(f"  {decision_line(one)}")
-        lines += [f"    {line}" for line in decision_facts(one)]
+        lines += [f"    {line}" for line in decision_facts(one, format_times=True)]
     return lines
 
 
@@ -830,6 +986,8 @@ def _head(found: Shown) -> dict:
                           state, on_closed=found.on_closed,
                           ratify=closing.ratify_of(settings, found.name), seen=seen))}),
             "skips": _skips(state), "stages": _stages(state),
+            "step_workers": [one.data() for one in step_workers.of_round(state)],
+            "step_claims": workers.step_claims(state.history),
             "versions": _versions(state), "standing": str(versions.standing(state)),
             "trace": tracing.shown(state, found.register),
             "threads": _threads(state),
@@ -930,14 +1088,16 @@ def _threads(state: states.State) -> list[dict]:
              "at": one.at} for one in state.threads]
 
 
-def thread_line(one: dict) -> str:
+def thread_line(one: dict, *, format_times: bool = False) -> str:
     """A decision on a thread in a line."""
+    at = times.moment(one["at"]) if format_times else one["at"]
     return (f"thread {one['thread']}: {one['decision']} at v{one['version']}, "
-            f"{one['at']} by {one['by']}   record: {one['record']}")
+            f"{at} by {one['by']}   record: {one['record']}")  # noqa: MX7 -- generated notes keep UTC ISO
 
 
 def version_lines(listed: list[dict], standing: str | None = None,
-                  threads: Sequence[dict] = (), trace: dict | None = None) -> list[str]:
+                  threads: Sequence[dict] = (), trace: dict | None = None, *,
+                  format_times: bool = False) -> list[str]:
     """The design's versions in lines: the newest with its digest, each version
     frozen as a change of records only with its pointer, the design's `standing`
     when one is given, what the check of the newest version's trace rows found
@@ -945,17 +1105,18 @@ def version_lines(listed: list[dict], standing: str | None = None,
     decisions on `threads`, and what the newest version took away and still waits."""
     if not listed:
         return []
+    shown = times.moment if format_times else str
     newest = listed[-1]
     restamped = newest.get("restamped")
-    lines = [f"design: v{newest['version']}, frozen {newest['at']} by {newest['by']}, "
+    lines = [f"design: v{newest['version']}, frozen {shown(newest['at'])} by {newest['by']}, "
              + (f"sha256 {newest['digest']}" if restamped is None else
                 f"sha256 {restamped} (re-stamped from {str(newest['digest'])[:12]})")]
-    lines += [f"records only: v{one['version']}, {one['at']} by {one['by']}   "
+    lines += [f"records only: v{one['version']}, {shown(one['at'])} by {one['by']}   "
               f"record: {one['record']}" for one in listed if one["records_only"]]
     if standing is not None:
         lines.append(f"standing: {standing}")
     lines += tracing.lines(trace)
-    lines += [thread_line(one) for one in threads]
+    lines += [thread_line(one, format_times=format_times) for one in threads]
     lines += [f"pending in v{newest['version']}: {one['said']}"
               for one in newest["outstanding"]]
     return lines
@@ -1020,15 +1181,16 @@ def _ended(state: states.State, *,
             "left_open": list(left)}
 
 
-def ended_line(ended: dict) -> str:
+def ended_line(ended: dict, *, format_times: bool = False) -> str:
     """How a round ended, in a line: `closed at <time>`, or `dropped by operator at
     <time>, record <pointer>` and where its questions went."""
+    at = times.moment(ended["at"]) if format_times else ended["at"]
     if ended["how"] == states.CLOSED:
         # Closing is nobody's act and carries no pointer.
-        return f"{ended['how']} at {ended['at']}"
+        return f"{ended['how']} at {at}"  # noqa: MX7 -- generated notes keep UTC ISO
     went = ", ".join(f"{one} {'withdrawn' if where == 'withdrawn' else 'to ' + where}"
                      for one, where in ended["questions"].items())
-    return (f"{ended['how']} by {ended['by']} at {ended['at']}, record "
+    return (f"{ended['how']} by {ended['by']} at {at}, record "  # noqa: MX7 -- generated notes keep UTC ISO
             f"{ended['record']}{f'; questions: {went}' if went else ''}")
 
 
@@ -1077,8 +1239,12 @@ def as_text(found: Shown) -> str:
         lines.append(closing.said(shown_as["close"]["waits"]))
     lines += [f"skipped: {skip_line(one)}" for one in shown_as["skips"]]
     lines += version_lines(shown_as["versions"], shown_as["standing"],
-                           shown_as["threads"], shown_as["trace"])
+                           shown_as["threads"], shown_as["trace"], format_times=True)
     lines += [f"stage {stage_line(one)}" for one in shown_as["stages"]]
+    lines += [f"step worker {step_worker_line(one)}"
+              for one in shown_as["step_workers"]]
+    lines += [f"step claim {step_claim_line(one, format_times=True)}"
+              for one in shown_as["step_claims"]]
     if shown_as["parent"] is not None:
         lines.append(f"parent: {shown_as['parent']}")
     if shown_as["inherits"]:
@@ -1086,7 +1252,7 @@ def as_text(found: Shown) -> str:
     if shown_as["checklist"] is not None:
         lines.append(f"checklist: {marks_line(shown_as['checklist'])}")
     if shown_as["ended"] is not None:
-        lines.append(f"ended: {ended_line(shown_as['ended'])}")
+        lines.append(f"ended: {ended_line(shown_as['ended'], format_times=True)}")
         lines += [f"  {decisions.left_open_line(one)}"
                   for one in shown_as["ended"]["left_open"]]
         if shown_as["ended"]["numbers"] is not None:
@@ -1095,7 +1261,8 @@ def as_text(found: Shown) -> str:
     if found.notice is not None:
         lines.append(found.notice)
     if found.register_unreadable is not None:
-        lines.append("what the operator has read back is not known: "
+        lines.append("the project's log cannot be read, so its standing rulings and "
+                     f"the round's trace cannot be checked: "
                      f"{found.register_unreadable.reason}")
     for section in SECTIONS:
         lines += ["", *section.lines(shown_as[section.key])]
@@ -1103,7 +1270,8 @@ def as_text(found: Shown) -> str:
 
 
 __all__ = ["ci_line", "Shown", "Section", "SECTIONS", "show", "data", "as_json", "as_text",
-           "ended_line", "lead_line", "skip_line", "marks_line", "stage_line", "build_line", "build_verdict_line",
+           "ended_line", "lead_line", "agent_words", "worker_lines", "step_claim_line", "skip_line", "marks_line", "stage_line", "build_line", "queued_line", "step_worker_line", "build_verdict_line",
            "finding_line", "drift_line", "step_lines", "version_lines", "thread_line",
            "verdict_lines", "history_of", "repair_of", "repair_line", "check_run",
-           "ci_read", "build_verdict", "command_steps", "finish_actions_of"]
+           "ci_read", "build_verdict", "command_steps", "finish_actions_of", "kept_of",
+           "kept_line"]

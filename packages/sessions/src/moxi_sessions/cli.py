@@ -10,10 +10,10 @@ the newest sessions, and one session's turns.
 
 `find` prints where the session's records are (a Claude Code transcript, every rollout
 file of a Codex thread, or the OpenCode database that holds the session), or every root it
-probed and why each held none, and exits 1 then. It asks the live root, then the archive
-folders sessions' config names for the harness (`claude.archives`, `codex.archives`), then
-each `--root`. Asking for a session this way is asking the archives: when the live root
-doesn't hold it, the archive folders are tested together first, waiting at most
+probed and why each held none, and exits 1 then. It asks every non-archive root, then the
+archive folders sessions' config names for the harness (`claude.archives`,
+`codex.archives`), then each `--root`. Asking for a session this way is asking the
+archives: when no non-archive root holds it, the archive folders are tested together first, waiting at most
 `archives.answer_wait_s`. When no folder holds the session and one didn't answer, the session is
 unknown, not absent: it says so, names that folder, and exits 1. `root` prints the root
 each harness is read from when a caller names none, where that root came from, and its
@@ -21,7 +21,7 @@ archive folders, testing none. With `--json`, each
 prints one JSON object whose first key is `shape`, the shape version, as every JSON
 document sessions writes has.
 
-`list` prints the main sessions of the three harnesses, newest change first, 30 unless
+`list` prints the main sessions of every harness, newest change first, 30 unless
 `--limit` asks for another number: one line a session, with when it started, when it last
 changed, its harness, the name typed for it (else its folder) and its id; `-` stands for
 a fact that was not read. `--harness`, `--since TIME` (changed at or after it, in the
@@ -54,9 +54,9 @@ input names a secret path, or whose call is not among the records read, prints w
 output is withheld instead. `--results` needs the redaction: without the secrets module
 (or with one that offers no `secret_path`) it refuses, exit 3, naming why and
 `moxi install secrets`. Without `--harness`, `read` asks each
-harness's live root for the session, the way `find` does, and reads the one that holds it;
-only when no live root holds it does it test every harness's archive folders together (one
-wait) and ask them. With `--harness`, it asks that harness's live root, then its archive
+harness's non-archive roots for the session, the way `find` does, and reads the one that
+holds it; only when none holds it does it test every harness's archive folders together
+(one wait) and ask them. With `--harness`, it asks that harness's non-archive roots, then its archive
 folders. When more than one harness holds the session, it names them and exits 2 for
 `--harness` to choose. When one harness holds it and another harness's archive folder
 didn't answer, it reads the one it found and names the folder it couldn't ask. A session
@@ -70,19 +70,18 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-import time
 from collections.abc import Sequence
 from datetime import datetime
 
 from moxi.config import ConfigError
 
-from . import claude, view
+from . import claude, cowork, view
 from .archives import archive_dirs
 from .errors import Unreadable
 from .find import Found, find
 from .locate import locate
-from .shape import CLAUDE, CODEX, HARNESSES, document
-from .source import root, root_origin
+from .shape import CLAUDE, CODEX, GROK, HARNESSES, document
+from .source import ARCHIVE, COWORK, LIVE, root, root_origin, roots as harness_roots
 
 #: The turns `read` shows unless asked, and the most it shows without `--all`.
 TURNS_DEFAULT = 5
@@ -92,7 +91,9 @@ TURNS_MAX = 50
 LIST_DEFAULT = 30
 
 #: What `find` calls a harness's record when it finds none.
-RECORD = {CLAUDE: "transcript", CODEX: "rollout", "opencode": "session row"}
+RECORD = {CLAUDE: "transcript", CODEX: "rollout", "opencode": "session row",
+          "muse": "session file", GROK: "updates file",
+          "antigravity": "transcript file"}
 
 
 def main(argv: Sequence[str] | None = None, *, prog: str = "moxi sessions") -> int:
@@ -119,7 +120,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi sessions") -> i
 
     lister = verbs.add_parser(
         "list", help="print the newest sessions",
-        description="Print the main sessions of the three harnesses, newest change "
+        description="Print the main sessions of every harness, newest change "
                     "first: when each started and last changed, its harness, its name "
                     "or folder and its id. No message text without --text.")
     lister.add_argument("--harness", choices=HARNESSES,
@@ -192,11 +193,12 @@ def _find(args, prog: str) -> int:
         found = Found(args.harness, session, found.probes + more.probes)
     paths = [hit.source.path for hit in found.hits]
     if args.json:
-        probes = [{"root": probe.root, "outcome": probe.outcome,
+        probes = [{"root": probe.root, "outcome": probe.outcome, "held_in": probe.held_in,
                    "paths": [hit.source.path for hit in probe.hits]}
                   for probe in found.probes]
         print(json.dumps(document(harness=args.harness, session=session,
-                                  found=found.found, unknown=found.unknown, paths=paths,
+                                  found=found.found, unknown=found.unknown,
+                                  held_in=found.held_in, paths=paths,
                                   compressed=[hit.source.path for hit in found.hits
                                               if hit.compressed],
                                   probes=probes), indent=2))
@@ -217,21 +219,70 @@ def _find(args, prog: str) -> int:
 
 # --- root -----------------------------------------------------------------------------
 
+def _cowork_from() -> str:
+    from .settings import current
+
+    return ("cowork.desktop_dirs" if current()["cowork.desktop_dirs"]
+            else "Claude Desktop data folders")
+
+
+def _root_entries(harness: str, origin) -> list[dict]:
+    entries: list[dict] = []
+    for position, hr in enumerate(harness_roots(harness)):
+        if hr.held_in == LIVE:
+            source = (origin.detail if position == 0 else
+                      "claude.account_dirs" if harness == CLAUDE else origin.detail)
+            entries.append({"root": str(hr.path), "held_in": LIVE, "from": source})
+        elif hr.held_in == COWORK:
+            summary = cowork.summarize_root(hr.path)
+            item: dict = {"root": str(hr.path), "held_in": COWORK, "from": _cowork_from()}
+            if summary.ok:
+                item.update(sessions=summary.sessions, transcripts=summary.transcripts,
+                            audit_logs=summary.audit_logs, unreadable=summary.unreadable)
+            else:
+                item["reason"] = summary.reason
+            entries.append(item)
+        elif hr.held_in == ARCHIVE:
+            entries.append({"root": str(hr.path), "held_in": ARCHIVE,
+                            "from": f"{harness}.archives"})
+        else:
+            entries.append({"root": str(hr.path), "held_in": hr.held_in, "from": hr.held_in})
+    return entries
+
+
 def _root(args) -> int:
     origins = [root_origin(harness) for harness in HARNESSES]
     kept = {origin.harness: list(archive_dirs(origin.harness)) for origin in origins}
+    all_entries = {origin.harness: _root_entries(origin.harness, origin) for origin in origins}
     if args.json:
         print(json.dumps(document(**{origin.harness: {"root": str(origin.path),
                                                       "source": origin.source,
                                                       "detail": origin.detail,
-                                                      "archives": kept[origin.harness]}
+                                                      "archives": kept[origin.harness],
+                                                      "roots": all_entries[origin.harness]}
                                      for origin in origins}), indent=2))
         return 0
     for origin in origins:
-        print(f"{origin.harness}: {origin.path}")
+        entries = all_entries[origin.harness]
+        print(f"{origin.harness}: {origin.path} ({LIVE})")
         print(f"  from: {origin.detail}")
-        for archive_dir in kept[origin.harness]:
-            print(f"  archive: {archive_dir}")
+        for item in entries[1:]:
+            kind = item["held_in"]
+            if kind == COWORK:
+                if "reason" in item:
+                    detail = f" (unreadable: {item['reason']})"
+                else:
+                    total = item["sessions"]
+                    word = "session" if total == 1 else "sessions"
+                    parts = [f"{item['transcripts']} from transcript",
+                             f"{item['audit_logs']} from audit log"]
+                    if item["unreadable"]:
+                        parts.append(f"{item['unreadable']} unreadable")
+                    detail = f" ({total} {word}: {', '.join(parts)})"
+                print(f"  {kind}: {item['root']}{detail}")
+            else:
+                print(f"  {kind}: {item['root']}")
+            print(f"    from: {item['from']}")
     return 0
 
 
@@ -282,8 +333,12 @@ def _list(args, prog: str) -> int:
                   f"and files under {where} could not be listed; the sessions in them "
                   "are not counted", file=sys.stderr)
     for row in rows:
+        label = row["name"] or row["folder"] or "-"
+        held_in = row.get("held_in")
+        if held_in in ("cowork", "uploaded"):
+            label = f"{label} · {held_in}"
         print("  ".join((_when(row["started"]), _when(row["changed"]), row["harness"],
-                         row["name"] or row["folder"] or "-", row["session"])))
+                         label, row["session"])))
         said = row["activity"]
         if args.text and said is not None:
             who = f"{said['who']}: " if said["who"] else ""
@@ -321,8 +376,7 @@ def parse_time(text: str) -> float:
     value = text.strip()
     try:
         seconds = float(value) if value.replace(".", "", 1).isdigit() else _iso(value)
-        if time.gmtime(seconds).tm_year > 9999:
-            raise ValueError(value)
+        view.stamp(seconds)             # raises past the end of year 9999
         return seconds
     except (ValueError, OverflowError, OSError):
         raise ValueError(f"{text!r} is not a time: give ISO 8601 "
@@ -352,18 +406,18 @@ def _source(harness: str | None, session: str, prog: str):
             print(f"{prog} read: {at.harness} holds session {session}; "
                   f"{'; '.join(offline)} didn't answer, so whether another harness holds "
                   "it too is not known", file=sys.stderr)
-        return at.harness, at.source, None, 0
+        return at.harness, at.source, at.held_in, None, 0
     if len(at.held) > 1:
         names = " and ".join(at.held)
-        return None, None, (f"{prog} read: session {session} is held by {names}; give "
-                            "--harness to say which to read"), 2
+        return None, None, None, (f"{prog} read: session {session} is held by {names}; give "
+                                  "--harness to say which to read"), 2
     if offline:
-        return None, None, _unknown(prog, session, offline), 1
+        return None, None, None, _unknown(prog, session, offline), 1
     if harness is not None:
-        return None, None, (f"{prog} read: no {harness} session {session} was found "
-                            f"({at.probed})"), 1
-    return None, None, (f"{prog} read: no session {session} was found in any harness "
-                        f"({at.probed})"), 1
+        return None, None, None, (f"{prog} read: no {harness} session {session} was found "
+                                  f"({at.probed})"), 1
+    return None, None, None, (f"{prog} read: no session {session} was found in any harness "
+                              f"({at.probed})"), 1
 
 
 def _shown_line(shown: view.Shown, count: int) -> str:
@@ -416,7 +470,7 @@ def _read(args, prog: str) -> int:
                   "run moxi install secrets", file=sys.stderr)
             return 3
         outputs = view.Outputs(redactor.secret_path)
-    harness, source, why, code = _source(args.harness, session, prog)
+    harness, source, held_in, why, code = _source(args.harness, session, prog)
     if source is None:
         print(why, file=sys.stderr)
         return code
@@ -433,7 +487,7 @@ def _read(args, prog: str) -> int:
         else:
             shown = view.last(source, turns, redactor.redact, outputs=outputs)
         if args.json:
-            _read_json(args, session, source, shown, redactor)
+            _read_json(args, session, source, shown, redactor, held_in=held_in)
         else:
             _read_text(args, session, source, shown, redactor)
     except Unreadable as exc:
@@ -442,9 +496,12 @@ def _read(args, prog: str) -> int:
     return 0
 
 
-def _read_json(args, session: str, source, shown: view.Shown, redactor) -> None:
+def _read_json(args, session: str, source, shown: view.Shown, redactor, *,
+               held_in: str | None = None) -> None:
     rows = list(shown.rows)
     header = view.header_row(shown.header_of(), rows, redact=redactor.redact)
+    if held_in is not None:
+        header["held_in"] = held_in
     print(json.dumps(document(
         harness=args.harness, session=session, path=str(source.path), header=header,
         redacted=redactor.redact is not None, mode=shown.mode, turns=shown.turns,
@@ -479,11 +536,10 @@ def _read_text(args, session: str, source, shown: view.Shown, redactor) -> None:
 
 def _header_lines(out, harness: str, session: str, source, header: dict) -> None:
     title = header.get("title")
-    out.write(f"{view.HARNESS_LABELS.get(harness, harness)} session {session}"
+    out.write(f"{view.harness_label(harness)} session {session}"
               + (f": {title}" if isinstance(title, str) and title else "") + "\n")
     if isinstance(header.get("cwd"), str):
         out.write(f"directory: {header['cwd']}\n")
     if isinstance(header.get("parent"), str):
         out.write(f"parent session: {header['parent']}\n")
     out.write(f"read from: {source.path}\n")
-

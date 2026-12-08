@@ -23,6 +23,7 @@ from moxi_dev.testing import PROC_WAIT_S, wait_for
 from playwright.sync_api import expect
 
 import launcher_page_kit as kit
+from moxi_launcher import store
 
 _copying = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
 
@@ -33,8 +34,6 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
 PREVIEW = "/m/launcher/api/preview"
 RECENT = "/m/launcher/api/recent?"
 COPIED = "Copied. Paste it in your terminal."
-#: When a launch was made, as the card says it: today and a time of day in the browser's locale.
-TODAY = r"today \d{1,2}[:.]\d{2}.*"
 
 
 @pytest.fixture(scope="module")
@@ -54,17 +53,18 @@ def module_fake(tmp_path_factory):
     return kit.FakeSlots(tmp_path_factory.mktemp("fake-slots"))
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def shell(ui_shells, module_fake, on_path):
     """A shell with the project `proj-a` among the places."""
     module_fake.script(placed=2, slots=kit.free(2, 3))
-    shell = ui_shells(**module_fake.options())
-    root = Path(shell.env["HOME"]) / "work" / "proj-a"
-    root.mkdir(parents=True, exist_ok=True)
-    done = shell.moxi("projects", "add", "proj-a", "--root", str(root))
-    assert done.returncode == 0, done.stdout + done.stderr
-    kit.place(shell, "place-project", cwd=str(root), project_key="proj-a", at="2001-01-01T09:00:00.000000Z")
-    return shell
+    with kit.for_the_test(ui_shells(**module_fake.options())) as shell:
+        root = Path(shell.env["HOME"]) / "work" / "proj-a"
+        root.mkdir(parents=True, exist_ok=True)
+        done = shell.moxi("projects", "add", "proj-a", "--root", str(root))
+        assert done.returncode == 0, done.stdout + done.stderr
+        kit.place(shell, "place-project", cwd=str(root), project_key="proj-a",
+                  at="2001-01-01T09:00:00.000000Z")
+        yield shell
 
 
 @pytest.fixture
@@ -81,13 +81,20 @@ def work_dir_fixture(shell):
 
 
 @pytest.fixture
-def context(shell, fake, work_dir, ui_contexts):
-    return ui_contexts(shell)
+def context(shell, fake, work_dir, ui_times, ui_contexts):
+    return ui_times.context(shell)
 
 
 @pytest.fixture
 def page(context):
     return context.pages[0]
+
+
+def made_at(shell, brief: str) -> str:
+    """When the one launch of `brief` in the shell's launch log was made."""
+    with kit.launch_log(shell) as conn:
+        [row] = [row for row in store.log(conn, before=kit.AHEAD) if row.brief == brief]
+    return row.created_at
 
 
 def recents(piece):
@@ -149,7 +156,8 @@ def control(panel, name: str):
 
 def pick_project(piece, key: str) -> None:
     piece.locator(".where .face").click()
-    piece.locator('[data-menu="where"] .places .row').filter(has_text=key).click()
+    piece.locator('[data-menu="where"] [data-tab="project"]').click()
+    piece.locator(f'[data-menu="where"] .prow[data-place="key:{key}"]').click()
     expect(piece.locator(".where .face")).to_have_text(f"{key}▾")
 
 
@@ -160,7 +168,7 @@ def started(fake, count: int) -> dict:
     return fake.starts()[count - 1]
 
 
-def test_a_launch_in_a_project_runs_again_in_the_same_dir_from_one_click(page, fake, shell):
+def test_a_launch_in_a_project_runs_again_in_the_same_dir_from_one_click(page, fake, shell, ui_times):
     piece = kit.open_home(page)
     pick_project(piece, "proj-a")
     expect(piece.locator("[data-recents]")).to_have_count(0)
@@ -172,7 +180,8 @@ def test_a_launch_in_a_project_runs_again_in_the_same_dir_from_one_click(page, f
     expect(piece.locator("[data-recents] > .k")).to_have_text("Run again")
     expect(recents(piece)).to_have_count(1)
     expect(recents(piece).first.locator("b")).to_have_text("Read the design and start")
-    expect(recents(piece).first.locator(".t")).to_have_text(re.compile(r"^\d{1,2}[:.]\d{2}"))
+    at = made_at(shell, brief)
+    expect(recents(piece).first.locator(".t")).to_have_text(kit.clock_text(at, ui_times))
     kit.assert_colour(piece.locator("[data-recents] > .k"), "text-dim")
     kit.assert_colour(recents(piece).first.locator("b"), "text")
     # The card: the prompt whole, what runs, where and when it ran, and what a click does.
@@ -180,7 +189,8 @@ def test_a_launch_in_a_project_runs_again_in_the_same_dir_from_one_click(page, f
     expect(shown.locator("[data-prompt]")).to_have_text(brief)
     expect(shown.locator("[data-runs]")).to_have_text("claude · default model")
     expect(shown.locator("[data-ran]")).to_have_text("Ran headless")
-    expect(shown).to_contain_text(re.compile(TODAY))
+    expect(shown).to_contain_text(f"today {kit.clock_text(at, ui_times)}")
+    ui_times.check(piece)
     expect(shown.locator("[data-place]")).to_have_count(0)
     expect(shown.locator("[data-posture]")).to_have_count(0)
     expect(shown.locator("[data-act]")).to_have_text("Click to run again in slot 2")
@@ -194,16 +204,21 @@ def test_a_launch_in_a_project_runs_again_in_the_same_dir_from_one_click(page, f
     assert body["values"]["target"] == "slot" and body["values"]["slot"] == "2", body
     assert body["values"]["brief"] == brief and "filled" not in body, body
     expect(piece.locator('.said [data-line="started"]')).to_have_text(re.compile(r"^Started in slot 2 · "))
+    expect(piece.locator('.said [data-line="started"]')).to_have_text(
+        kit.started_line(shell, ui_times, "Started in slot 2"))
+    ui_times.check(piece)
     start = started(fake, before + 1)
     assert start["slot"] == 2 and start["cwd"] == root, start
     expect(piece.locator("textarea")).to_have_value("a draft that stays")
 
 
-def test_the_card_names_the_slot_it_ran_in_when_that_slot_is_in_use(page, fake):
+def test_the_card_names_the_slot_it_ran_in_when_that_slot_is_in_use(page, fake, shell, ui_times):
     piece = kit.open_home(page)
     piece.locator("textarea").fill("say the word slot")
     piece.locator(".go").click()
     expect(piece.locator('.said [data-line="started"]')).to_have_text(re.compile(r"^Started in slot 2 · "))
+    expect(piece.locator('.said [data-line="started"]')).to_have_text(
+        kit.started_line(shell, ui_times, "Started in slot 2"))
     # The fake left slot 2 taken: the button's default is slot 3 now.
     expect(piece.locator(".go")).to_have_text("Launch in slot 3")
     shown = point(page, piece)
@@ -212,10 +227,12 @@ def test_the_card_names_the_slot_it_ran_in_when_that_slot_is_in_use(page, fake):
     expect(shown.locator("[data-beside]")).to_have_text("slot 2 is in use")
     kit.assert_colour(shown.locator("[data-beside]"), "text-dim")
     kit.assert_colour(shown.locator("[data-act]"), "text")
+    expect(shown).to_contain_text(f"today {kit.clock_text(made_at(shell, 'say the word slot'), ui_times)}")
+    ui_times.check(piece)
 
 
 def test_a_recent_with_a_value_that_can_do_harm_shows_it_in_the_warning_colour_and_runs_with_its_flag(
-        page, fake):
+        page, fake, shell, ui_times):
     piece = kit.open_home(page)
     panel = open_options(piece)
     open_sub(panel, "access", "Mode")
@@ -228,21 +245,26 @@ def test_a_recent_with_a_value_that_can_do_harm_shows_it_in_the_warning_colour_a
     expect(piece.locator('[data-line="changed"]')).to_have_count(0)
     shown = point(page, piece)
     word = shown.locator('[data-posture="off"] b')
-    expect(shown.locator('[data-posture="off"]')).to_have_text("Off your defaultsPermission mode bypassPermissions")
+    expect(shown.locator('[data-posture="off"]')).to_have_text("Off your defaults Permission mode bypassPermissions")
     kit.assert_colour(word, "danger")
     kit.assert_colour(shown.locator('[data-posture="off"] .k'), "text-dim")
     expect(shown.locator("[data-act]")).to_have_text("Click to run again in slot 2")
+    expect(shown).to_contain_text(f"today {kit.clock_text(made_at(shell, 'say the word harm again'), ui_times)}")
+    ui_times.check(piece)
     # One click runs it, with nothing asked, and the flag.
     before = len(fake.starts())
     body = run_again(page, piece)
     assert body["values"]["permission_mode"] == "bypassPermissions" and body["off_posture"] is True, body
     expect(piece.locator('.said [data-line="started"]')).to_have_text(re.compile(r"^Started in slot 2 · "))
+    expect(piece.locator('.said [data-line="started"]')).to_have_text(
+        kit.started_line(shell, ui_times, "Started in slot 2"))
+    ui_times.check(piece)
     argv = started(fake, before + 1)["argv"]
     assert argv[argv.index("--permission-mode") + 1] == "bypassPermissions", argv
     expect(piece.locator(".opt")).to_have_text("Options")
 
 
-def test_the_changed_line_sits_above_the_recents(page):
+def test_the_changed_line_sits_above_the_recents(page, ui_times):
     piece = kit.open_home(page)
     launch(page, piece, "say the word order")
     expect(recents(piece)).to_have_count(1)
@@ -253,9 +275,10 @@ def test_the_changed_line_sits_above_the_recents(page):
     changed = piece.locator('[data-line="changed"]')
     expect(changed).to_be_visible()
     assert changed.bounding_box()["y"] < piece.locator("[data-recents]").bounding_box()["y"]
+    ui_times.check(piece)
 
 
-def test_where_the_default_is_the_terminal_a_click_copies_the_recents_command(context, fake, shell):
+def test_where_the_default_is_the_terminal_a_click_copies_the_recents_command(context, fake, shell, ui_times):
     _copying.ready_copying(context)
     page = context.pages[0]
     fake.script(supported={"ok": False, "why": "tmux is not on PATH"})
@@ -272,9 +295,10 @@ def test_where_the_default_is_the_terminal_a_click_copies_the_recents_command(co
     command = _copying.copied(page)
     assert command.startswith("moxi launcher run ") and brief in command, command
     assert len(fake.starts()) == before
+    ui_times.check(piece)
 
 
-def test_a_recent_that_cant_run_again_says_why_and_its_click_does_nothing(page, work_dir):
+def test_a_recent_that_cant_run_again_says_why_and_its_click_does_nothing(page, work_dir, shell, ui_times):
     piece = kit.open_home(page)
     launch(page, piece, "say the word gone")
     launch(page, piece, "say the word gone twice")
@@ -287,7 +311,8 @@ def test_a_recent_that_cant_run_again_says_why_and_its_click_does_nothing(page, 
     expect(shown.locator("[data-prompt]")).to_have_count(0)
     expect(shown.locator("[data-runs]")).to_have_count(0)
     expect(shown).to_contain_text("say the word gone")
-    expect(shown).to_contain_text(re.compile(TODAY))
+    expect(shown).to_contain_text(f"today {kit.clock_text(made_at(shell, 'say the word gone'), ui_times)}")
+    ui_times.check(piece)
     previews = []
     page.on("request", lambda request: previews.append(request) if request.url.endswith(PREVIEW) else None)
     recents(piece).nth(1).click()

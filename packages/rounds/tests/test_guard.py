@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from moxi_dev.testing import need_symlinks
 
 HERE = Path(__file__).parent
 
@@ -34,7 +35,8 @@ def test_a_run_without_the_fence_fails_every_test_at_setup(tmp_path):
     (copy / "test_probe.py").write_text(PROBE, encoding="utf-8")
     done = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-rE", str(copy)],
-        cwd=copy, capture_output=True, text=True, timeout=120, check=False)
+        cwd=copy, env={**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"},
+        capture_output=True, text=True, timeout=120, check=False)
     out = done.stdout + done.stderr
     assert done.returncode != 0, out
     assert "2 errors" in out, out
@@ -54,7 +56,9 @@ def test_a_config_path_outside_the_tests_tmp_fails_the_test(fixture, monkeypatch
 
 def test_the_config_file_is_the_tests_own(write_config, config_file, fence):
     assert write_config("x = 1\n") == config_file
-    assert config_file.resolve().is_relative_to(fence.short.resolve())
+    # Under the fence's rounds home: in its short directory, or on Windows in the test's
+    # own profile.
+    assert config_file.resolve().is_relative_to(fence.module_home("rounds").resolve())
 
 
 def _conftest():
@@ -92,10 +96,8 @@ def test_a_home_behind_a_link_into_the_tests_roots_is_in_force(tmp_path):
     real = tmp_path / "real"
     real.mkdir()
     link = tmp_path.parent / f"{tmp_path.name}-link"
-    try:
-        link.symlink_to(real, target_is_directory=True)
-    except OSError:
-        pytest.skip("this system makes no symbolic links for this user")
+    need_symlinks()
+    link.symlink_to(real, target_is_directory=True)
     try:
         env = {"MOXI_ROUNDS_HOME": str(link / "rounds"),
                "MOXI_PROJECTS_HOME": str(real / "projects")}
@@ -179,8 +181,12 @@ def test_borrows_write_config(write_config):
 #: and opens its index.
 WRITES_ON_ITS_OWN = '''
 import pytest
+from moxi.paths import UnfencedTest as CoreUnfencedTest
 
 from moxi_rounds import index, paths
+from moxi_rounds.errors import UnfencedTest
+
+assert UnfencedTest is CoreUnfencedTest
 
 
 @pytest.fixture
@@ -234,7 +240,10 @@ def test_a_borrowed_or_unfenced_test_elsewhere_writes_nothing_of_rounds(fence, t
 
     def run(name: str, text: str, *options: str, pythonpath: bool = True) -> str:
         (away / name).write_text(text, encoding="utf-8")
-        child_env = {**env, "PYTHONPATH": str(HERE)} if pythonpath else env
+        child_env = dict(env)
+        child_env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+        if pythonpath:
+            child_env["PYTHONPATH"] = str(HERE)
         done = subprocess.run(
             [sys.executable, "-m", "pytest", "-q", "-rE", "-p", "no:cacheprovider",
              "--basetemp", str(tmp_path / f"basetemp-{name[:-3]}"), *options,

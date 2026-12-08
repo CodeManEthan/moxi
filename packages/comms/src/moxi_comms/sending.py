@@ -18,9 +18,11 @@ import time
 from dataclasses import dataclass, field
 
 from moxi import exit as moxi_exit
+from moxi import modules
 
 from . import (attribution, cache, claimfile, claimhold, config, constants, directory,
                machine_line, policy, wire)
+from . import asks as asks_mod
 from .membership import sessions_of
 from .claimhold import AdapterMismatch, ClaimUnreachable
 from .envelope import scrub
@@ -136,7 +138,9 @@ _ENDS = {_REFUSED: (OUTCOME_REFUSED, moxi_exit.REFUSED),
          _COLD: (OUTCOME_CACHE_UNREAD, moxi_exit.TEMPFAIL)}
 
 #: How a posted message reaches one recipient:
-#:   live       delivered now (a warm, fresh or no-cache read);
+#:   live       delivered now (a warm or fresh read, a person, or a free model);
+#:   unchecked  delivered now as `live` is, but comms has no clock to read the cache by
+#:              (`cache.NO_CLOCK_CODES`), so the delivery may wake a cold session;
 #:   held-cold  held for the recipient's next release point, its cache read cold;
 #:   held-flag  held because the send carried `[held]`;
 #:   waiting    the recipient is bound and its session has no endpoint, so its adapter
@@ -145,8 +149,13 @@ _ENDS = {_REFUSED: (OUTCOME_REFUSED, moxi_exit.REFUSED),
 #:   operator   the operator, who has no session to hold for.
 DELIVERY_LIVE, DELIVERY_HELD_COLD, DELIVERY_HELD_FLAG = "live", "held-cold", "held-flag"
 DELIVERY_WAITING, DELIVERY_UNBOUND, DELIVERY_OPERATOR = "waiting", "unbound", "operator"
-DELIVERIES = (DELIVERY_LIVE, DELIVERY_HELD_COLD, DELIVERY_HELD_FLAG, DELIVERY_WAITING,
-              DELIVERY_UNBOUND, DELIVERY_OPERATOR)
+DELIVERY_UNCHECKED = "unchecked"
+DELIVERIES = (DELIVERY_LIVE, DELIVERY_UNCHECKED, DELIVERY_HELD_COLD, DELIVERY_HELD_FLAG,
+              DELIVERY_WAITING, DELIVERY_UNBOUND, DELIVERY_OPERATOR)
+
+#: An `unchecked` recipient's reason.
+UNCHECKED_NOTE = ("delivered now, unchecked: comms can't read {name}'s cache ({why}), so "
+                  "this may wake a cold session.")
 
 
 @dataclass(frozen=True)
@@ -161,8 +170,8 @@ class Refusal:
 class Recipient:
     """One resolved name of a send. `cold_at` is line zero's value for it, the time (epoch
     seconds) its cache goes or went cold, None when it is delivered live without a
-    clock or the send carried `[held]`. `reason` says why the mail waits, None when it
-    does not."""
+    clock or the send carried `[held]`. `reason` says why the mail waits, or for an
+    `unchecked` one why its cache was not read; None when there is nothing to say."""
 
     qualified: str
     delivery: str
@@ -210,6 +219,9 @@ class _Capture:
     plan: object = None
     operator_lane: bool = False
     message_id: str | None = None
+    #: The send's exit code when it posted but something after the post failed (its
+    #: questions weren't recorded); None reads the outcome's.
+    code: int | None = None
 
 
 # --------------------------------------------------------------------------- the sender
@@ -972,7 +984,8 @@ def _send_resolved(args, ctx: Context, *, sender, operator_id, tags, reply_to,
                   else math.floor(ctx.clock()) + plan.expires_in)
     bodies = _bodies(args, ctx, plan.resolved, reply_to, plan.audience,
                      next_turn=plan.flagged, cold_at=plan.cold_at, posture=plan.posture,
-                     interrupt=plan.interrupt, expires_at=expires_at, **plan.marks)
+                     interrupt=plan.interrupt, expires_at=expires_at, tail=plan.tail,
+                     **plan.marks)
     if bodies is None:
         return _REFUSED             # over the cap; _bodies said why
     token = None
@@ -1005,11 +1018,11 @@ def _send_resolved(args, ctx: Context, *, sender, operator_id, tags, reply_to,
     _keep(ctx, message_id=message_id)
     ctx.say(f"sent {message_id} to {', '.join(plan.resolved)} in {channel_room}")
     held, tiers = plan.held, plan.tiers
-    if held:
-        # Posted, and queued by the daemon for each cold one's next release point: one
-        # line each, right after the `sent` line, which scripts read for the id.
-        for state in held:
-            ctx.say(cache.hold_line(state))
+    # Posted, and queued by the daemon for each cold one's next release point (a flagged
+    # send's too): its lines right after the `sent` line, which scripts read for the id.
+    _say_cold(ctx, plan)
+    _say_unchecked(ctx, plan)
+    _after_post(ctx, plan, message_id=message_id, sender=sender, reply_to=reply_to)
     # What an open thread's sender learns from its own send: none of these opens with a
     # caller's line marker or carries an id.
     for line in plan.sent_lines:
@@ -1245,14 +1258,34 @@ def _post_as_operator(ctx: Context, user_id: str, token: str, content: str):
 
 def _say_would_send(ctx: Context, plan, count: int) -> None:
     """What a passing `--check` prints: `would send <N> message(s) to <names>`, then the
-    `held:` line the post would print for each recipient the daemon would hold, then
+    `held:` lines the post would print for each cold recipient, then
     every NOTE the post would print, in the post's order. Not the post's outcome lines
     ("Sent. Open thread …", "Sent and held …"): nothing was sent."""
     ctx.say(f"{WOULD_SEND} {count} message(s) to {', '.join(plan.resolved)}")
-    if plan.held:
-        for state in plan.held:
-            ctx.say(cache.hold_line(state))
+    _say_cold(ctx, plan)
+    _say_unchecked(ctx, plan)
     _say_notes(ctx, plan)
+
+
+def _say_cold(ctx: Context, plan) -> None:
+    """Each cold recipient's lines, on a flagged send too: its `held:` line, then any
+    line a `moxi.comms.hold_lines` entry added. The same text its `Recipient` carries."""
+    for lines in plan.cold.values():
+        ctx.say(lines)
+
+
+def _say_unchecked(ctx: Context, plan) -> None:
+    """One line per recipient delivered with no clock to read its cache by, after the
+    `held:` lines: the same reason its `Recipient` carries. A flagged send holds them
+    all, so it says none."""
+    if plan.flagged:
+        return
+    unbound = {q for q, _tier in plan.deferred}
+    held = {state.target for state in plan.held}
+    for qualified, state in plan.unchecked.items():
+        if qualified in unbound or qualified in held or qualified in plan.waiting:
+            continue
+        ctx.say(unchecked_line(state))
 
 
 def _say_notes(ctx: Context, plan) -> None:
@@ -1319,9 +1352,25 @@ class SendPlan:
     waiting: dict = field(default_factory=dict)
     #: Line zero carries `[interrupt]` (`--interrupt`, to a non-operator).
     interrupt: bool = False
+    #: The recipients delivered with no clock to read their cache by, each with its read
+    #: (`DELIVERY_UNCHECKED`).
+    unchecked: dict = field(default_factory=dict)
+    #: Each cold recipient's lines, on a flagged send too: its `cache.hold_line`, then a
+    #: line for each `moxi.comms.hold_lines` entry that answered (`_cold_lines`).
+    cold: dict = field(default_factory=dict)
     #: Seconds from the post to the message's expiry (`--expires`, else the config's
     #: default); None: it never expires.
     expires_in: int | None = None
+    #: What the questions step adds after the sender's text: the provider's block, or a
+    #: plain `Question:` line per `--ask`, and a `See:` line for `--see`, where no
+    #: target keeps questions.
+    tail: str = ""
+    #: The provider that records the send's questions after the post, and what its
+    #: `prepare` handed back; None when nothing is recorded.
+    asks_provider: object = None
+    asks_plan: object = None
+    #: The person's reply is handed to this provider after the post (`replied`).
+    replied_to: object = None
 
 
 def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, project,
@@ -1343,9 +1392,15 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
       4. the reply checks: read the referent, then a reply to `[no reply]`, `--posture
          open` on a reply to a once ask, the open-thread
          check and the rest of the `--cap` refusals;
-      5. the cache reads: refused for a read comms cannot make, held for a cold one,
-         and the send's cold-at for each recipient;
-      6. the audience table, on the referent read in step 4.
+      5. the cache reads: refused for a read comms cannot make, held for a cold one
+         (its lines asked of each `moxi.comms.hold_lines` entry), and the send's cold-at
+         for each recipient;
+      6. the audience table, on the referent read in step 4;
+      7. the questions (`_question_checks`): `--see` with no `--ask`, `--ask` and
+         `--asks` with nothing that records them, a sentence that isn't one line, the
+         provider's own checks, a prepare failure (nothing is posted), a provider that
+         doesn't read `--see`, and the gate on a message to a person that wants an
+         answer and names no question.
 
     A posture refusal never applies to the exempt sender (`_exempt`): the operator.
     """
@@ -1440,6 +1495,7 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
     # lifetime the send's cold-at is computed from.
     held_typed = bool(getattr(args, "held", False))
     targets = []            # a cache.Target for each bound recipient, with its verdict
+    answers = {}            # qualified -> its resolve answer
     t_ask = {}              # qualified -> the verb's clock just before it read the name
     tiers = {}              # qualified -> its tier, from the resolve answer
     # The single-reply check: a plain send only -- no `--reply-to`
@@ -1490,6 +1546,7 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
                 _refuse(ctx, "never-bound", _never_bound_refusal(tag, r, tool=_tool(ctx)))
                 return _REFUSED, None
             resolved.append(r["qualified"])
+            answers[r["qualified"]] = r
             tiers[r["qualified"]] = r.get("tier")
             if r["deferred"]:
                 deferred.append((r["qualified"], r["tier"]))
@@ -1584,6 +1641,12 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
     states = [cache.kind_of(target) for target in targets]
     refused = [state for state in states
                if state.kind not in cache.PASSING and state.kind != cache.COLD]
+    absent = [state for state in states
+              if state.kind == cache.NO_CACHE and state.code == cache.MODULE_ABSENT]
+    if absent and config.load(env=ctx.env).cache.required:
+        # The box asks for the hold (`[cache] required`), and the cache module is gone
+        # under a running daemon: refused as an unread cache is, never pushed unread.
+        refused += absent
     if refused:
         _refuse(ctx, "cache-unread", _hold_text(refused,
                            others=len(set(resolved)) > len({s.target for s in refused})))
@@ -1597,7 +1660,9 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
     if interrupt_typed and OPERATOR in resolved:
         notes.append(INTERRUPT_IGNORED_OPERATOR_TOOL if _tool(ctx)
                      else INTERRUPT_IGNORED_OPERATOR)
-    held = [] if flagged else [state for state in states if state.kind == cache.COLD]
+    colds = [state for state in states if state.kind == cache.COLD]
+    held = [] if flagged else colds
+    cold = {state.target: _cold_lines(ctx, sender, state) for state in colds}
     # The send's cold-at, which the daemon reads when its own read is unknown: on every
     # line zero without `[held]`, never beside it. One value per tag, in line zero's tag order.
     read = {state.target: state for state in states}
@@ -1611,11 +1676,246 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
             _refuse(ctx, "audience-differs", refusal)
             return _REFUSED, None
     waiting = {t.label: t.endpoint_for for t in targets if t.endpoint is False}
-    return None, SendPlan(resolved=resolved, deferred=deferred, tiers=tiers, held=held,
-                          audience=audience, posture=posture, flagged=flagged,
-                          cold_at=cold_at, marks=marks, sent_lines=sent_lines,
-                          notes=notes, ask_notes=ask_notes, waiting=waiting,
-                          interrupt=interrupt, expires_in=expires_in)
+    unchecked = {state.target: state for state in states
+                 if state.kind == cache.NO_CACHE and state.code in cache.NO_CLOCK_CODES}
+    plan = SendPlan(resolved=resolved, deferred=deferred, tiers=tiers, held=held,
+                    audience=audience, posture=posture, flagged=flagged,
+                    cold_at=cold_at, marks=marks, sent_lines=sent_lines,
+                    notes=notes, ask_notes=ask_notes, waiting=waiting,
+                    interrupt=interrupt, expires_in=expires_in,
+                    unchecked=unchecked, cold=cold)
+
+    # ---- 7. the questions -------------------------------------------------------------
+    code = _question_checks(args, ctx, plan, sender=sender, exempt=exempt, typed=typed,
+                            answers=answers, reply_to=reply_to)
+    if code is not None:
+        return code, None
+    return None, plan
+
+
+# --------------------------------------------------------------------------- questions
+
+#: The gate's refusal: a message to a person that wants an answer and names no question.
+ASKS_REQUIRED = (
+    "{name} is a person, and a message that wants an answer (posture once, open or "
+    "optional) names the questions it asks, so they're kept in rounds. Add --ask "
+    "\"<sentence>\" for each new question, or --asks <round>:Q<n> for one already "
+    "recorded. A message that asks nothing takes --posture none. A reply with no "
+    "--posture is never checked. Nothing was sent.")
+ASKS_REQUIRED_TOOL = (
+    "{name} is a person, and a message that wants an answer (posture once, open or "
+    "optional) names the questions it asks, so they're kept in rounds. Put each new "
+    "question in ask, as one sentence, or one already recorded in asks as "
+    "<round>:Q<n>. A message that asks nothing takes posture none. A reply with no "
+    "posture is never checked. Nothing was sent.")
+ASKS_OFF = "{option}: {why}. Nothing was sent."
+ASK_SHAPE = ("{option} takes one sentence on one line; {what}. Nothing was sent.")
+#: `--see` on a send that asks no new question.
+SEE_WITHOUT_ASK = ("{see} gives references to the questions this message asks with "
+                   "{ask}, and it asks none. A question already recorded gains them "
+                   "with moxi rounds ask <round> Q<n> --see PTR. Nothing was sent.")
+#: `--see` where the module that records questions answers without reading it.
+SEE_UNREAD = ("{see}: the module that records questions doesn't take references yet; "
+              "update it, or leave {see} out. Nothing was sent.")
+#: A failure after the post.
+NOT_RECORDED = "NOT recorded: {why}"
+NOT_MARKED = "not marked: {why}"
+
+
+def _listed(args, field_name) -> list:
+    value = getattr(args, field_name, None)
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value]
+    return [str(v) for v in value]
+
+
+def _refs(args) -> list:
+    """`--asks` refs, each comma-separated value split."""
+    out = []
+    for value in _listed(args, "asks"):
+        out += [part.strip() for part in value.split(",") if part.strip()]
+    return out
+
+
+def _chat_names(ctx) -> set:
+    """The chat's names: comms' `[connector] identity`."""
+    return {config.load(env=ctx.env).connector.identity}
+
+
+def _is_chat(qualified, answer, chat) -> bool:
+    from .kinds import CONNECTOR_KIND
+
+    return qualified in chat or (answer or {}).get("kind") == CONNECTOR_KIND
+
+
+def _is_person(qualified, answer) -> bool:
+    """The user's own name (bound as `speech` or not), or a live binding of a person
+    kind."""
+    return qualified == OPERATOR or bool((answer or {}).get("person"))
+
+
+def _sender_is_person(ctx, sender, *, exempt: bool) -> bool:
+    """Is the sender a person: the user, the chat, or a live binding of a person kind?
+    A daemon that can't be asked reads no."""
+    if exempt or sender.qualified in _chat_names(ctx):
+        return True
+    try:
+        client = ctx.daemon()
+    except (DaemonOffline, VersionMismatch):
+        return False
+    try:
+        r = client.call("resolve", {"name": sender.qualified})
+    except DaemonError:
+        return False
+    finally:
+        client.close()
+    return bool(r.get("person"))
+
+
+def _work_dir_of(args) -> str | None:
+    """The sender's own working folder: what the caller handed in (comms' tools: the
+    folder the session registered from), else this process's."""
+    if hasattr(args, "work_dir"):
+        return str(args.work_dir) if args.work_dir else None
+    try:
+        return os.getcwd()
+    except OSError:
+        return None
+
+
+def _question_checks(args, ctx: Context, plan: SendPlan, *, sender, exempt: bool,
+                     typed, answers: dict, reply_to) -> int | None:
+    """Step 7 of `_send_checks`: the questions a send names, and the gate. Fills
+    `plan`'s `tail`, `asks_provider`, `asks_plan` and `replied_to`; answers an exit code
+    once a refusal is said, else None.
+
+      * `--see` with no `--ask` is refused first: references go with the new questions
+        the message asks;
+      * `--ask` or `--asks` with no provider (or `[asks] person_answers = "off"`) is
+        refused, as is a sentence that is empty or runs over a line;
+      * the gate: a message to a person other than the chat, whose typed posture wants
+        an answer and that names no question, from a sender who isn't a person, asks the
+        provider for its target; one that keeps questions refuses it;
+      * a send that names questions asks the provider to check them; its refusal is the
+        send's. With a target that keeps questions, its block goes after the text and
+        `record` runs after the post; a send with `--see` whose answer doesn't say
+        `see: true` is refused, so no reference is dropped unseen. With none, each
+        sentence goes as a `Question:` line, then one `See:` line of the references,
+        and the send carries the no-target note. A prepare failure refuses the send,
+        whether it names questions or the gate asked for the check, and nothing is posted.
+    A person's reply is marked for the provider's `replied` after the post.
+    """
+    tool = _tool(ctx)
+    ask, refs, see = _listed(args, "ask"), _refs(args), _listed(args, "see")
+    if see and not ask:
+        _refuse(ctx, "ask-shape", SEE_WITHOUT_ASK.format(
+            see="see" if tool else "--see", ask="ask" if tool else "--ask"))
+        return _USAGE
+    naming = bool(ask or refs)
+    provider = asks_mod.active(ctx.env)
+    if naming and provider is None:
+        option = ("ask" if ask else "asks") if tool else ("--ask" if ask else "--asks")
+        _refuse(ctx, "asks-off", ASKS_OFF.format(option=option, why=asks_mod.NO_PROVIDER))
+        return _USAGE
+    for sentence in ask:
+        what = ("it is empty" if not sentence.strip() else
+                "it runs over more than one line"
+                if "\n" in sentence or "\r" in sentence else None)
+        if what:
+            _refuse(ctx, "ask-shape", ASK_SHAPE.format(option="ask" if tool else "--ask",
+                                                       what=what))
+            return _USAGE
+    if provider is None:
+        return None
+    person = None
+    if reply_to is not None:
+        person = _sender_is_person(ctx, sender, exempt=exempt)
+        if person:
+            plan.replied_to = provider
+    chat = _chat_names(ctx)
+    asked = [q for q in dict.fromkeys(plan.resolved)
+             if _is_person(q, answers.get(q)) and not _is_chat(q, answers.get(q), chat)]
+    gate = (not naming and typed in asks_mod.WANTS_ANSWER and bool(asked))
+    if gate:
+        if person is None:
+            person = _sender_is_person(ctx, sender, exempt=exempt)
+        gate = not person
+    if not (naming or gate):
+        return None
+    request = {"sender": sender.qualified, "ask": [a.strip() for a in ask], "asks": refs,
+               "on": getattr(args, "on", None) or None, "folder": _work_dir_of(args)}
+    if see:
+        request["see"] = [one.strip() for one in see]
+    try:
+        answer = provider.prepare(request)
+    except Exception as exc:  # noqa: BLE001 - a provider's failure is said, never raised
+        log.exception("the asks provider's prepare failed")
+        _refuse(ctx, "asks-failed", f"the questions couldn't be checked "
+                f"({type(exc).__name__}: {exc}). Nothing was sent.")
+        return _FAILED
+    refusal, uses_rounds, block, notes, asks_plan = asks_mod.prepared(answer)
+    if refusal is not None:
+        _refuse(ctx, "asks-refused", f"{refusal.rstrip()} Nothing was sent."
+                if "Nothing was sent" not in refusal else refusal)
+        return _REFUSED
+    if gate and uses_rounds:
+        _refuse(ctx, "asks-required", (ASKS_REQUIRED_TOOL if tool else ASKS_REQUIRED)
+                .format(name=asked[0]))
+        return _REFUSED
+    if see and uses_rounds and not asks_mod.reads_see(answer):
+        _refuse(ctx, "asks-refused", SEE_UNREAD.format(see="see" if tool else "--see"))
+        return _REFUSED
+    plan.notes.extend(notes)
+    if not uses_rounds:
+        plan.tail = "".join(f"\n\nQuestion: {a.strip()}" if i == 0 else
+                            f"\nQuestion: {a.strip()}" for i, a in enumerate(ask))
+        if see:
+            plan.tail += "\nSee: " + " ".join(request["see"])
+        plan.notes.append(asks_mod.NO_TARGET_NOTE_TOOL if tool else
+                          asks_mod.NO_TARGET_NOTE)
+        return None
+    if block:
+        plan.tail = "\n\n" + block.strip("\n")
+    if naming:
+        plan.asks_provider, plan.asks_plan = provider, asks_plan
+    return None
+
+
+def _after_post(ctx: Context, plan: SendPlan, *, message_id: str, sender, reply_to) -> None:
+    """What runs once the message is posted: its questions recorded, and a person's reply
+    handed to the provider. A failure is said, never raised; one that leaves a question
+    unrecorded makes the send exit 1."""
+    if plan.asks_provider is not None:
+        try:
+            answer = plan.asks_provider.record(plan.asks_plan, str(message_id))
+        except Exception as exc:  # noqa: BLE001
+            log.exception("the asks provider's record failed")
+            answer = {"failed": f"{type(exc).__name__}: {exc}"}
+        lines, failed, commands = asks_mod.outcome(answer)
+        for line in lines:
+            ctx.say(line)
+        if failed is not None:
+            ctx.say(NOT_RECORDED.format(why=failed))
+            for command in commands:
+                ctx.say(command)
+            _keep(ctx, code=moxi_exit.ERROR)
+    if plan.replied_to is not None and reply_to is not None:
+        try:
+            answer = plan.replied_to.replied({"reply_id": str(message_id),
+                                              "referent_id": str(reply_to),
+                                              "by": sender.qualified})
+        except Exception as exc:  # noqa: BLE001
+            log.exception("the asks provider's replied failed")
+            answer = {"failed": f"{type(exc).__name__}: {exc}"}
+        lines, failed, commands = asks_mod.outcome(answer)
+        for line in lines:
+            ctx.say(line)
+        if failed is not None:
+            ctx.say(NOT_MARKED.format(why=failed))
+            for command in commands:
+                ctx.say(command)
 
 
 #: A `moxi comms send` to an identity comms has never seen bound, without `--new-name`.
@@ -2239,7 +2539,8 @@ def _cure_flags(args, *, tool: bool = False) -> str:
     if tool:
         params = ["interrupt: true"] if getattr(args, "interrupt", False) else []
         if getattr(args, "expires", None) is not None:
-            params.append(f"expires: {args.expires}")
+            params.append(
+                f"expires: {args.expires}")  # noqa: MX7 -- a typed --expires echoed
         typed = getattr(args, "posture", None)
         if typed in (machine_line.POSTURE_NONE, machine_line.POSTURE_OPTIONAL,
                      machine_line.POSTURE_ONCE):
@@ -2249,7 +2550,7 @@ def _cure_flags(args, *, tool: bool = False) -> str:
     if getattr(args, "interrupt", False):
         flags.append("--interrupt")
     if getattr(args, "expires", None) is not None:
-        flags.append(f"--expires {args.expires}")
+        flags.append(f"--expires {args.expires}")  # noqa: MX7 -- a typed --expires echoed
     if getattr(args, "standing", False):
         flags.append("--standing")
     typed = getattr(args, "posture", None)
@@ -2378,6 +2679,10 @@ def _refusal_reason(state) -> str:
     q = state.target
     if state.reason == cache.NOT_BOUND:
         return f"{q} unbound while comms was checking it"
+    if state.kind == cache.NO_CACHE and state.code == cache.MODULE_ABSENT:
+        return (f"comms could not read {q}'s cache: the cache module is not installed "
+                f"or does not load, and comms' config sets [cache] required = true "
+                f"(install it: {cache.INSTALL})")
     if state.adapter is None:
         return (f"comms could not ask the daemon about {q} "
                 f"({state.reason or 'no reason given'})")
@@ -2470,14 +2775,15 @@ def _bodies(args, ctx: Context, resolved, reply_to, audience=None, *,
             next_turn: bool = False, cold_at=None, posture: str | None = None,
             open_mark: bool = False, cap: int | None = None, no_cap: bool = False,
             thread_mark: str | None = None, interrupt: bool = False,
-            expires_at: int | None = None) -> list[str] | None:
+            expires_at: int | None = None, tail: str = "") -> list[str] | None:
     """The postable body for one `send`, as a one-item list, or None when it is over
     the cap and refused; the refusal is printed here.
 
     The record seam declares `max_content_length`, the one cap on one message
     (`record.MAX_CONTENT_LENGTH`). Comms does not split: over the cap, nothing is sent.
 
-    Only `args.text` is read off `args`. `[held]` (`next_turn`), the cold-at, `posture`,
+    Only `args.text` is read off `args`; `tail` is added after it (the questions a send
+    names). `[held]` (`next_turn`), the cold-at, `posture`,
     `[open]`, the cap tokens, the thread mark, `[interrupt]` and the expiry are keywords the verb decided on its
     checks; None is the open posture with no explicit token, exactly as `format_line`
     has it.
@@ -2487,7 +2793,7 @@ def _bodies(args, ctx: Context, resolved, reply_to, audience=None, *,
                                     open_mark=open_mark, cap=cap, no_cap=no_cap,
                                     thread_mark=thread_mark, interrupt=interrupt,
                                     expires_at=expires_at)
-    body = f"{line}\n{args.text}"
+    body = f"{line}\n{args.text}{tail}"
     limit = ctx.record.max_content_length
     if len(body) <= limit:
         return [body]
@@ -2632,7 +2938,46 @@ def _result(code: int, capture: _Capture, ctx, *, check: bool) -> SendResult:
                           said=said)
     message_id = None if capture.message_id is None else str(capture.message_id)
     return SendResult(outcome=OUTCOME_SENT, message_id=message_id, recipients=recipients,
-                      notes=notes, said=said)
+                      notes=notes, said=said, code=capture.code)
+
+
+def unchecked_line(state) -> str:
+    """An `unchecked` recipient's reason: comms delivered it with no clock to read its
+    cache by, and says which."""
+    return UNCHECKED_NOTE.format(name=state.target,
+                                 why=state.reason or state.code or "no clock to count by")
+
+
+#: The extension group whose entries add a line under a cold recipient's hold line. comms
+#: calls each as `hold_line(by, recipient, session, *, env) -> str | None`: `by` the
+#: sender's qualified name, `recipient` the cold name, `session` its session id.
+HOLD_LINES = "moxi.comms.hold_lines"
+
+
+def _cold_lines(ctx, sender, state) -> str:
+    """A cold recipient's lines: `cache.hold_line`, then each answer of a
+    `moxi.comms.hold_lines` entry, one line each, in the entries' name order. An entry
+    that raises or answers anything but text or None is logged and adds nothing, so a
+    send never fails on one."""
+    lines = [cache.hold_line(state)]
+    by = getattr(sender, "qualified", None) or OPERATOR
+    for entry in modules.extensions(HOLD_LINES):
+        name = getattr(entry, "name", "?")
+        try:
+            got = entry.load()(by, state.target, state.session_id, env=ctx.env)
+        except Exception as exc:  # noqa: BLE001 - an entry's fault costs only its line
+            log.warning("hold line entry %s raised %s: %s; its line is left out", name,
+                        type(exc).__name__, exc)
+            continue
+        if got is None:
+            continue
+        if not isinstance(got, str):
+            log.warning("hold line entry %s answered %s, not text; its line is left out",
+                        name, type(got).__name__)
+            continue
+        if got.strip():
+            lines.append(got.strip())
+    return "\n".join(lines)
 
 
 def _recipients(plan, ctx) -> tuple:
@@ -2642,7 +2987,8 @@ def _recipients(plan, ctx) -> tuple:
 
     `waiting` is a bound recipient whose session has no turns endpoint, as the daemon
     reports it for a binding whose adapter says so (a Claude session's); a held recipient
-    reads held, since its mail waits for a release point either way."""
+    reads held, since its mail waits for a release point either way. A cold recipient's
+    reason is its lines (`SendPlan.cold`), after the `--held` NOTE on a flagged send."""
     unbound = {q for q, _tier in plan.deferred}
     held = {state.target: state for state in plan.held}
     cold_at = {}
@@ -2660,11 +3006,15 @@ def _recipients(plan, ctx) -> tuple:
                       + _session_only_sentence([qualified])
                       if plan.tiers.get(qualified) == TIER_EPHEMERAL
                       else HELD_NOTE.format(name=qualified))
+            if qualified in plan.cold:
+                reason += "\n" + plan.cold[qualified]
         elif qualified in held:
-            delivery, reason = DELIVERY_HELD_COLD, cache.hold_line(held[qualified])
+            delivery, reason = DELIVERY_HELD_COLD, plan.cold[qualified]
         elif qualified in plan.waiting:
             delivery, reason = DELIVERY_WAITING, _waiting_note(
                 qualified, plan.waiting[qualified], ctx)
+        elif qualified in plan.unchecked:
+            delivery, reason = DELIVERY_UNCHECKED, unchecked_line(plan.unchecked[qualified])
         else:
             delivery, reason = DELIVERY_LIVE, None
         at = cold_at.get(qualified)

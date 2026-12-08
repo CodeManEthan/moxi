@@ -15,7 +15,7 @@ code. From a `Page` this module derives:
 
 Paths are literal and matched exactly on the raw path as received. A path holds no
 pattern or parameter; arguments are query keys. The method comes from the kind, GET for
-a read and POST for an act, so the table cannot declare a GET that acts.
+a read and POST for an act or an upload, so the table cannot declare a GET that acts.
 
 This module imports only the standard library.
 """
@@ -79,8 +79,8 @@ CONTENT_TYPES = MappingProxyType({
     ".txt": "text/plain; charset=utf-8",
 })
 
-_METHODS = MappingProxyType({"read": "GET", "act": "POST"})
-_ENTRY_KINDS = ("read", "act", "asset", "builtin")
+_METHODS = MappingProxyType({"read": "GET", "act": "POST", "upload": "POST"})
+_ENTRY_KINDS = ("read", "act", "upload", "asset", "builtin")
 
 # Every pattern anchors with `\A` and `\Z`, never `^` and `$`: Python's `$` matches
 # before a trailing newline.
@@ -96,6 +96,11 @@ _ASSET_DIR = re.compile(r"\A[A-Za-z0-9_][A-Za-z0-9._-]*\Z")
 _ASSET_NAME = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 _SIZE = re.compile(r"\A([0-9]+)([KMG]?)\Z")
 _QUERY_INT = re.compile(r"\A-?[0-9]{1,18}\Z")
+#: An upload route's folder: one segment of lower-case words joined by `-`.
+_UPLOAD_DIR = re.compile(r"\A[a-z0-9]+(-[a-z0-9]+)*\Z")
+#: Names Windows keeps for its devices, in any folder; an upload folder takes none.
+_DEVICE_NAMES = frozenset({"con", "prn", "aux", "nul", *(f"com{n}" for n in range(10)),
+                           *(f"lpt{n}" for n in range(10))})
 
 _SCALARS = ("string", "int", "float", "bool", "enum")
 _QUERY_TYPES = ("string", "int", "bool", "enum")
@@ -241,8 +246,9 @@ class Out:
     """One value of a response or a stream event: its type, mark and contents.
 
     `type` is `string`, `int`, `float`, `bool`, `list` or `table`. `items` says what a
-    `list` holds (one `Out`) or a `table` holds (a key map of `Out`s), nested to any
-    depth; a list of rows is `Out("list", items=Out("table", items={...}))`. `mark` is
+    `list` holds (one `Out`) or a `table` holds (a key map of `Out`s, or one `Out` for a
+    table whose keys are data), nested to any depth; a list of rows is
+    `Out("list", items=Out("table", items={...}))`. `mark` is
     `path` (the gateway sends a handle in its place), `redact` (the gateway cuts it) or
     `scrub` (the gateway sends the text with each path that starts a word, or follows `:`
     or `=`, with `/` or `~` cut to its last folder name); only the gateway acts on a mark,
@@ -270,7 +276,9 @@ class Out:
                 raise PageError("a list Out needs items, one Out")
         elif self.type == "table":
             if items is None:
-                raise PageError("a table Out needs items, a key map of Outs")
+                raise PageError("a table Out needs items, a key map of Outs or one Out")
+            if isinstance(items, Out):
+                return
 
             def check(key: str, item: object) -> None:
                 if not isinstance(item, Out):
@@ -285,7 +293,8 @@ class Out:
 class Route:
     """One literal path, its kind and handler, and the shapes it takes and returns.
 
-    `kind` is `read` (GET) or `act` (POST). `handler` is a `"pkg.mod:fn"` target,
+    `kind` is `read` (GET), `act` (POST) or `upload` (POST, its body a file). `handler`
+    is a `"pkg.mod:fn"` target,
     resolved once at start. `query` and `body` map key names to `Field`s; a body belongs
     to an act. `returns` maps key names to `Out`s and is required on every route but a
     stream (`returns={}` always sends `{}`). A `stream` route is a read that answers with
@@ -293,6 +302,15 @@ class Route:
     to, and no `returns`, and `topics` is then a reserved query key. `gateway` says
     whether the gateway may reach the route. `body_cap` is an act's body cap in bytes, up
     to 1 MiB.
+
+    An `upload` route takes a body of any bytes, streamed to a new file the handler gets
+    as `call.upload`. It declares `upload_cap_bytes`, the largest body it takes (a whole
+    number of at least 1, with no default and no ceiling), and `upload_dir`, the one
+    folder its files are written to, named by one segment of lower-case words joined by
+    `-`; the base makes that folder under the module's own state directory. It takes a
+    query and `returns` like an act, and no `body` fields or `body_cap`. It is never
+    confirmed, never streams, and the gateway never reaches it. No other kind declares
+    either upload field.
 
     `confirmed=True` makes an act a confirmed act: one the user confirms a second time and
     that runs at most once per `Idempotency-Key`. It names `status`, the path of a read of
@@ -314,6 +332,8 @@ class Route:
     body_cap: int = BODY_CAP
     confirmed: bool = False
     status: str | None = None
+    upload_cap_bytes: int | None = None
+    upload_dir: str | None = None
     shape: Out | None = field(init=False, repr=False, compare=False, default=None)
 
     def __post_init__(self) -> None:
@@ -323,7 +343,7 @@ class Route:
         if self.path in _RESERVED:
             raise PageError(f"{self.path} is reserved for the base")
         if self.kind not in _METHODS:
-            raise PageError(f"{where}: kind is 'read' or 'act', not {self.kind!r}")
+            raise PageError(f"{where}: kind is 'read', 'act' or 'upload', not {self.kind!r}")
         if not isinstance(self.handler, str) or not _TARGET.match(self.handler):
             raise PageError(f"{where}: handler is a 'pkg.mod:fn' target")
         if not isinstance(self.gateway, bool) or not isinstance(self.stream, bool):
@@ -341,6 +361,7 @@ class Route:
                 raise PageError(f"{where}: status is a route path, not {self.status!r}")
         elif self.confirmed:
             raise PageError(f"{where}: a confirmed act names its status route")
+        self._check_upload(where)
 
         def query_field(key: str, item: object) -> None:
             if not isinstance(item, Field) or item.type not in _QUERY_TYPES:
@@ -363,7 +384,7 @@ class Route:
 
         object.__setattr__(self, "query", _frozen_map(self.query, f"{where}: query", query_field))
         object.__setattr__(self, "body", _frozen_map(self.body, f"{where}: body", body_field))
-        if self.body and self.kind != "act":
+        if self.body and self.kind == "read":
             raise PageError(f"{where}: only an act takes a body")
         if self.stream:
             if self.kind != "read":
@@ -382,9 +403,32 @@ class Route:
             object.__setattr__(self, "returns", returns)
             object.__setattr__(self, "shape", Out("table", items=returns))
 
+    def _check_upload(self, where: str) -> None:
+        if self.kind != "upload":
+            if self.upload_cap_bytes is not None or self.upload_dir is not None:
+                raise PageError(f"{where}: only an upload route declares upload_cap_bytes "
+                                "and upload_dir")
+            return
+        if not _is_int(self.upload_cap_bytes) or self.upload_cap_bytes < 1:
+            raise PageError(f"{where}: an upload route declares upload_cap_bytes, a whole "
+                            "number of bytes of at least 1")
+        if (not isinstance(self.upload_dir, str) or not _UPLOAD_DIR.match(self.upload_dir)
+                or self.upload_dir in _DEVICE_NAMES):
+            raise PageError(f"{where}: an upload route names its folder in upload_dir, one "
+                            "segment of lower-case words joined by -")
+        if self.gateway:
+            raise PageError(f"{where}: an upload route is never reached through the gateway")
+        if self.body:
+            raise PageError(f"{where}: an upload route's body is a file, so it declares no "
+                            "body fields")
+        if self.body_cap != BODY_CAP:
+            raise PageError(f"{where}: an upload route's cap is upload_cap_bytes, not body_cap")
+        if self.confirmed:
+            raise PageError(f"{where}: an upload route is never confirmed")
+
     @property
     def method(self) -> str:
-        """GET for a read, POST for an act."""
+        """GET for a read, POST for an act or an upload."""
         return _METHODS[self.kind]
 
 
@@ -528,7 +572,7 @@ def _entry_problem(method: object, raw_path: object, kind: object, stream: objec
 class Entry:
     """One row of a `Table`: a method and a literal raw path, and what is there.
 
-    `kind` is `read`, `act`, `asset` or `builtin`. `stream` marks a read that answers
+    `kind` is `read`, `act`, `upload`, `asset` or `builtin`. `stream` marks a read that answers
     with server-sent events.
     """
 
@@ -626,7 +670,7 @@ def _export_entries(prefix: str, data: Mapping[str, Any]) -> list[Entry]:
             raise ValueError("an export's route is a mapping")
         path, kind, stream = route.get("path"), route.get("kind"), route.get("stream", False)
         if not isinstance(path, str) or not _PATH.match(path) or kind not in _METHODS:
-            raise ValueError("an export's route has a literal path and a read or act kind")
+            raise ValueError("an export's route has a literal path and a read, act or upload kind")
         entries.append(Entry(_METHODS[kind], prefix + path, kind, stream))
     for name in assets:
         if not isinstance(name, str) or not _ASSET_NAME.match(name):
@@ -735,6 +779,7 @@ def _route_data(route: Route) -> dict[str, Any]:
         "body_cap": route.body_cap,
         "confirmed": route.confirmed,
         "status": route.status,
+        "upload_cap_bytes": route.upload_cap_bytes,
     }
 
 
@@ -742,8 +787,9 @@ def export(page: Page) -> dict[str, Any]:
     """The page's table as JSON-able data: `{"format": 1, "routes": [...], "assets":
     [...], "budget": {...}}`.
 
-    Each route carries its kind, its declared fields and shapes, its topics, and whether
-    it is a confirmed act with the path of its status route (`confirmed`, `status`). The
+    Each route carries its kind, its declared fields and shapes, its topics, whether it is
+    a confirmed act with the path of its status route (`confirmed`, `status`), and an
+    upload route's cap (`upload_cap_bytes`, null on every other kind). The
     asset names come from `build_table`, and the budget has its defaults filled in.
     Handler targets and the built-ins `/api/health` and `/api/prove` are left out, so no
     browser reaches a built-in through the shell. Raises `PageError` as `build_table`
@@ -967,7 +1013,8 @@ def _cut(value: Any, shape: Out, path: str, *, strict: bool,
         out = {}
         for key, sub in value.items():
             where = _join(path, str(key))
-            declared = shape.items.get(key) if isinstance(key, str) else None
+            declared = (shape.items if isinstance(shape.items, Out) else shape.items.get(key)) \
+                if isinstance(key, str) else None
             if declared is None:
                 if strict:
                     raise ProjectionError(where, "a key the shape does not declare")

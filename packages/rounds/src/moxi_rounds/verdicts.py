@@ -89,6 +89,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from moxi import times
+
 from . import (brake, builds, checking, decisions, ending, findings, finish_gates, flows,
                folders, model_tiers, open_builds, places, questions, report_block, stages,
                stepping, tracing, versions, waits, write)
@@ -182,17 +184,17 @@ def _still_made(state: states.State, one: states.Pending, n: int
     stays = f"a pass that read version {n} does not take out what the design says now"
     if one.what == states.QUESTION:
         if one.id in said[states.QUESTION]:
-            return None, one, f"{since} asks {one.id} again, and {stays}"
+            return None, one, f"{since} asks {one.id} again, and {stays}"  # noqa: MX7 -- since is a version
     elif one.what == states.STAGE:
         if one.id in said[states.STAGE]:
-            return None, one, f"{since} plans {one.id} again, and {stays}"
+            return None, one, f"{since} plans {one.id} again, and {stays}"  # noqa: MX7 -- since is a version
     elif one.what == states.AFTER:
         waits = (said[states.STAGE].get(one.id) or {}).get("after") or ()
         back = tuple(stage for stage in one.gone if stage in waits)
         if back:
             rest = tuple(stage for stage in one.gone if stage not in waits)
             return (replace(one, gone=rest) if rest else None, replace(one, gone=back),
-                    f"{since} has {one.id} wait for {', '.join(back)} again, and "
+                    f"{since} has {one.id} wait for {', '.join(back)} again, and "  # noqa: MX7 -- since is a version
                     f"{stays}")
     else:
         asked = said[states.QUESTION].get(one.id)
@@ -201,7 +203,7 @@ def _still_made(state: states.State, one: states.Pending, n: int
                      if entry.get("id") == one.id), None)
         if asked is not None and then is not None and not questions.holds_every(
                 _hold(then), _hold(asked)):
-            return None, one, (f"{since} has {one.id} hold up more than version {n} "
+            return None, one, (f"{since} has {one.id} hold up more than version {n} "  # noqa: MX7 -- since is a version
                                f"did, and {stays}")
     return one, None, ""
 
@@ -238,7 +240,7 @@ def _again(state: states.State, block: report_block.ReportBlock,
     again = next((one for one in state.verdicts if one.sha256 == block.sha256), None)
     if again is None:
         return []
-    return [Unmet(f"a report with these bytes was recorded already, at {again.at} by "
+    return [Unmet(f"a report with these bytes was recorded already, at {times.moment(again.at)} by "
                   f"{again.actor} as {again.report}: its verdict is in the record and "
                   "is not recorded twice", shown)]
 
@@ -266,7 +268,9 @@ def _of_build(state: states.State, block: report_block.ReportBlock, *, name: str
             f"the report is for the step {step}, and the flow {flow} of {name} has no "
             f'step {step} with does = "{flows.REPORT}": nothing would read its verdict',
             f"give step the name of a report step of the flow ({shown})"))
-    builder = checking.commission_of(state, build).get("builder")
+    from . import step_workers
+
+    builder = step_workers.build_worker(state, build).builder
     if block.by == builder:
         unmet.append(Unmet(
             f"the report is by {block.by}, who built {stage}: a builder's own report "
@@ -462,6 +466,8 @@ def _of_majors(state: states.State, block: report_block.ReportBlock, *, name: st
     shown = f"moxi rounds show {name}"
     unmet = []
     builders = {}
+    from . import step_workers
+
     for stage in block.stages:
         build = builds.current(state, stage)
         if build is None:
@@ -471,7 +477,7 @@ def _of_majors(state: states.State, block: report_block.ReportBlock, *, name: st
             continue
         for one in builds.builds(state):
             if one.stage == stage:
-                builders[checking.commission_of(state, one).get("builder")] = stage
+                builders[step_workers.build_worker(state, one).builder] = stage
     if block.by in builders:
         unmet.append(Unmet(
             f"the report is by {block.by}, who built {builders[block.by]}: a majors "
@@ -634,10 +640,12 @@ def finish_waits(state: states.State, stage: str, *, name: str,
                  settings) -> tuple[str, ...]:
     """What the finish of `stage` still waits for, a line each: every gate of
     `finish_gates` that does not hold at the build's tip, with its number, or what
-    kept the build from being read. Empty once every gate holds. Reads git."""
+    kept the build from being read. Empty once every gate holds. Reads git, running
+    the trial merge a build's drift asks for as finish would (`checking.seen_of` with
+    `run_trial`)."""
     from . import steps
 
-    seen = checking.seen_of(state, name, settings=settings)
+    seen = checking.seen_of(state, name, settings=settings, run_trial=True)
     found = steps.one(state, findings.FINISH, stage, name=name, seen=seen)
     if found is None or found.settled:
         return ()

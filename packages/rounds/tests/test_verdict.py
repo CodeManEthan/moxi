@@ -7,9 +7,10 @@ import hashlib
 import json
 
 import pytest
+from moxi import times as moxi_times
 
 from moxi_rounds import (dropping, freezing, index, log, opening, questions, ruling,
-                         stages, state, verdicts, versions)
+                         stages, state, step_workers, verdicts, versions)
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadBlock, NoRound, Refused
 
@@ -266,7 +267,8 @@ def test_a_report_recorded_already_is_refused_under_any_name(round_dir):
         with pytest.raises(Refused) as refused:
             record(again)
         [unmet] = refused.value.unmet
-        assert (f"a report with these bytes was recorded already, at {AT} by critic "
+        assert (f"a report with these bytes was recorded already, at "
+                f"{moxi_times.moment(AT)} by critic "
                 "as report.md") in unmet.reason
         assert unmet.fix == f"moxi rounds show {ROUND}"
     assert raw(round_dir) == before
@@ -519,7 +521,7 @@ def test_a_stage_whose_build_was_dropped_is_taken_out(round_dir):
 
 def test_only_what_still_stands_is_applied(round_dir):
     taken_away(round_dir)
-    ruling.rule(ROUND, item="Q1", text="They follow the settings.",
+    ruling.rule(ROUND, item="Q1", text="They follow the settings.", said="the operator's words",
                 record="comms:1234567", by="planner")
     ruling.rule(ROUND, item="unstage:B4", record="comms:1234567", by="planner")
     ruling.rule(ROUND, item="unafter:B3=B1", record="comms:1234567", by="planner")
@@ -551,7 +553,7 @@ def test_a_hold_a_verdict_made_smaller_stays_so_when_an_earlier_ruling_is_taken_
 def test_a_question_a_design_declared_reads_as_open_again_when_its_answer_is_taken_back(
         round_dir):
     fold(round_dir, question("Q1", blocks='["B1"]'), stage("B1"))
-    ruling.rule(ROUND, item="Q1", text="They follow the settings.",
+    ruling.rule(ROUND, item="Q1", text="They follow the settings.", said="the operator's words",
                 record="comms:1234567", by="planner")
     assert questions.find(folded(round_dir), "Q1").state == questions.RULED
 
@@ -779,7 +781,8 @@ def test_verdicts_and_the_standing_are_shown_and_in_the_note(round_dir, capsys):
     assert "verdicts: 2\n" in shown
     assert "  fold-first for v1: full pass by critic, model a-model\n" in shown
     assert "    finding L1: major, open: a gate reads prose\n" in shown
-    assert (f"    report: report.md   sha256: {digest}   recorded: {AT} by critic\n"
+    assert (f"    report: report.md   sha256: {digest}   recorded: "
+            f"{moxi_times.moment(AT)} by critic\n"
             in shown)
     assert "    applied: the question Q1 is gone from the block\n" in shown
     assert ("    not applied: the stage B4 is gone from the block: B4 has an open "
@@ -1032,6 +1035,26 @@ def test_a_build_report_is_recorded_against_the_head_it_read(built):
     assert "gate 2, findings: finding B1.L1: major, open: a line is unclear" in done.waits
 
 
+def test_a_publishable_build_report_with_open_notes_is_refused_at_each_note(built):
+    round_dir, _repo, tree = built
+    path = of_build(round_dir, tree.rev(), "publishable", findings=[
+        finding("L1", "note"),
+        finding("L2", "note", text="an explanation is missing"),
+    ])
+
+    with pytest.raises(BadBlock) as refused:
+        record(path)
+
+    assert [one.what for one in refused.value.problems] == [
+        "the publishable build report leaves the note L1 open",
+        "the publishable build report leaves the note L2 open",
+    ]
+    assert {one.fix for one in refused.value.problems} == {
+        "have the checker mark it no-action and give the reason in the report, mark it "
+        "fixed, or raise its severity"
+    }
+
+
 def test_a_head_under_the_tip_is_recorded_after_the_branch_moved(built):
     round_dir, _repo, tree = built
     read = tree.rev()
@@ -1063,6 +1086,18 @@ def test_the_builder_s_own_report_is_refused(built):
     said = refusal(of_build(round_dir, tree.rev(), by="coder"))
 
     assert "the report is by coder, who built B1" in said
+
+
+def test_a_later_build_worker_mark_controls_who_may_verify_the_build(built):
+    round_dir, _repo, tree = built
+    step_workers.mark(ROUND, "build", stage="B1", worker="next-builder", by="planner")
+
+    said = refusal(of_build(round_dir, tree.rev(), by="next-builder"))
+    recorded = record(of_build(round_dir, tree.rev(), by="coder",
+                               name="former-builder-report.md"))
+
+    assert "the report is by next-builder, who built B1" in said
+    assert recorded.verdict.by == "coder"
 
 
 def test_a_report_of_a_stage_with_no_open_build_is_refused(built):
@@ -1203,7 +1238,7 @@ def traced(opened, write_config):
         """)
     round_dir = opened()
     ruling.rule(ROUND, record="comms:1234567", by="planner",
-                text="Agent-read times follow the settings.")
+                text="Agent-read times follow the settings.", said="the operator's words")
     fold(round_dir)
     return round_dir
 

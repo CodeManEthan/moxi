@@ -9,7 +9,7 @@ An internal entry, spawned and never typed: a launcher spawns it (or execs it in
 terminal pane), and comms' Codex wrapper execs it once it has bound its name and forked
 its adapter, so every Codex launch takes this one path. It runs `turns.codex.launch()`
 with the keywords `launch_args` reads from the flags, and the session is the host
-process itself: a caller finds it with `turns.wait_ready(pid=<the host's pid>)`, which
+process itself: a caller finds it with `turns.wait_ready(harness_pid=<the host's pid>)`, which
 returns the `Session` once the first load is accepted, with Codex's thread id as its
 `session_id`. With `--fork` that thread is a new one, forked from THREAD_ID with
 `thread/fork`: a copy of its conversation, live or not, which every later load resumes.
@@ -286,8 +286,10 @@ class _Life:
         _thread.interrupt_main(signal.SIGTERM)
 
 
-def _log_to(*, window: bool) -> None:
-    fmt = f"{PROG}[%(process)d] %(asctime)s %(levelname)s %(name)s %(message)s"
+def _log_to(*, window: bool, prog: str = PROG, log_file: str = LOG_FILE) -> None:
+    """The host's log: stderr without a window, else `log_file` in turns' state
+    folder, since the terminal belongs to the window."""
+    fmt = f"{prog}[%(process)d] %(asctime)s %(levelname)s %(name)s %(message)s"
     if not window:
         logging.basicConfig(stream=sys.stderr, level=logging.INFO, format=fmt)
         return
@@ -298,7 +300,7 @@ def _log_to(*, window: bool) -> None:
     try:
         state_dir = Layout(MODULE).state_dir()
         state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        logging.basicConfig(filename=str(state_dir / LOG_FILE), level=logging.INFO,
+        logging.basicConfig(filename=str(state_dir / log_file), level=logging.INFO,
                             format=fmt)
     except OSError:
         # No log is better than one written over the window.

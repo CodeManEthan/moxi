@@ -13,7 +13,7 @@ import pytest
 from moxi import cli
 
 from moxi_rounds import (actors, asking, builds, commissioning, decisions, dropping, log,
-                         moving, opening, ruling, shown, state, verdicts, waits, write)
+                         moving, opening, places, ruling, state, verdicts, waits, write)
 from moxi_rounds import options as choices
 from moxi_rounds.errors import BadArgument, Locked, NoRound, Refused, UnknownProject
 
@@ -26,13 +26,9 @@ WAIT_S = 5.0
 HELD_WAIT_S = 0.2
 CHOICE = ["a=export nightly", "b=export on each close"]
 SAID = "comms:1234567"
-EARLY = "2026-01-02T03:04:05Z"
-#: Times in the past the kit's rulings are recorded at, so a read-back can name them and
-#: no list leaves one out for falling in the second it is computed in.
+#: Times in the past the kit's rulings are recorded at.
 LEDGER_AT, S1_AT, C1_AT = ("2026-01-02T03:04:04Z", "2026-01-02T03:04:06Z",
                            "2026-01-02T03:04:07Z")
-#: The second a test holds the clock at, later than every time the kit records at.
-NOW_AT = "2026-01-02T03:05:00Z"
 
 
 def minted(at: str | None = None) -> str:
@@ -72,7 +68,7 @@ def kit(git_repo, tmp_path, write_config, capsys):
                blocks="B2")
     asking.ask(PROJECT, "Which zone are times shown in?", by="atlas-lead", origin=SAID,
                options=["a=the reader's", "b=UTC"])
-    ruling.rule(PROJECT, text="Times are shown in the reader's zone.", record=SAID,
+    ruling.rule(PROJECT, text="Times are shown in the reader's zone.", said="the operator's words", record=SAID,
                 by="atlas-lead", at=S1_AT)
     made = commissioning.commission(ROUND, "B1", builder="builder-1", by="atlas-lead")
     tree = type(git_repo)(made.worktree)
@@ -91,7 +87,7 @@ def kit(git_repo, tmp_path, write_config, capsys):
                        flow="fix")
     asking.ask(ENDED, "Is the ledger closed monthly?", by="atlas-lead", origin=SAID,
                options=CHOICE)
-    ruling.rule(ENDED, text="The ledger closes on the first.", record=SAID,
+    ruling.rule(ENDED, text="The ledger closes on the first.", said="the operator's words", record=SAID,
                 by="atlas-lead", at=LEDGER_AT)
     dropping.drop(ENDED, by="operator", record=SAID, run_by="atlas-lead",
                   withdraw_questions=True)
@@ -111,6 +107,12 @@ def raw(round_dir) -> bytes:
     return log.round_log(round_dir).read_bytes()
 
 
+def placed(event: dict, key: str) -> Path:
+    """The place `event` records under `key`, read as rounds reads it: a record holds a
+    place under the home folder from `~` (on Windows rounds' own folders are under it)."""
+    return Path(places.expand_home(event[key]))
+
+
 def own(event: dict) -> dict:
     """An event's own fields, the envelope's `n`, `v` and `at` left out."""
     return {key: value for key, value in event.items() if key not in ("v", "n", "at")}
@@ -125,6 +127,8 @@ def refused(call, *args, **more) -> list:
 
 def pick(target=ROUND, item="Q1", *, record=None, **more):
     """The page's call for an answer: an option picked, or the operator's own words."""
+    if more.get("text") is not None:
+        more.setdefault("said", "the operator's words")
     return ruling.rule(target, item=item, record=minted() if record is None else record,
                        by=actors.default(), wait_s=more.pop("wait_s", WAIT_S), **more)
 
@@ -285,96 +289,6 @@ def test_an_accept_the_round_cant_take_is_refused(kit):
     assert everything_logged(kit) == before
 
 
-# -- read back one ruling ----------------------------------------------------------------
-
-def test_a_read_back_marks_the_ruling_shown_once(kit):
-    made = pick(chose="a")
-    pointer = minted()
-
-    marked = shown.mark(ROUND, made.id, record=pointer, by=actors.default(),
-                        wait_s=WAIT_S)
-
-    assert marked.marked == ("C1",)
-    assert own(last(kit)) == {"actor": actors.default(), "type": "ruling.shown",
-                              "ids": ["C1"], "record": pointer}
-    before = raw(kit)
-    again = shown.mark(ROUND, made.id, record=minted(), by=actors.default(),
-                       wait_s=WAIT_S)
-    assert (again.marked, again.already, again.event) == ((), ("C1",), None)
-    assert raw(kit) == before
-
-
-def test_a_read_back_of_a_register_entry_is_marked_in_the_projects_log(kit):
-    shown.mark(PROJECT, "S1", record=minted(), by=actors.default(), wait_s=WAIT_S)
-
-    assert log.read(log.project_log(kit.parent))[-1]["ids"] == ["S1"]
-
-
-def test_a_read_back_the_page_cant_make_is_refused(kit):
-    said = minted()
-    pick(chose="a", record=said)
-    before = everything_logged(kit)
-
-    def mark(target, ids, record):
-        return shown.mark(target, ids, record=record, by=actors.default(),
-                          wait_s=WAIT_S)
-
-    assert "has no ruling C9" in refused(mark, ROUND, "C9", minted())[0].reason
-    assert "is the pointer of C1 itself" in refused(mark, ROUND, "C1", said)[0].reason
-    assert "a page can only show a ruling on record" in refused(
-        mark, ROUND, "C1", minted(EARLY))[0].reason
-    assert "is of the project's register" in refused(
-        mark, ROUND, "S1", minted())[0].reason
-    assert everything_logged(kit) == before
-
-
-def test_a_read_back_is_itself_never_marked(kit):
-    through = shown.unshown(PROJECT).through
-    pick(PROJECT, f"readback={through}")
-
-    [unmet] = refused(shown.mark, PROJECT, "S2", record=minted(), by=actors.default())
-
-    assert "S2 is a read-back" in unmet.reason
-
-
-def test_a_round_that_ended_still_takes_a_read_back(kit):
-    marked = shown.mark(ENDED, "C1", record=minted(), by=actors.default(),
-                        wait_s=WAIT_S)
-
-    assert marked.marked == ("C1",)
-
-
-# -- read back the whole list ------------------------------------------------------------
-
-def test_a_read_back_of_the_list_is_a_ruling_of_the_project_through_its_heading(kit):
-    pick(chose="a", at=C1_AT)
-    listed = shown.unshown(PROJECT)
-    pointer = minted()
-
-    pick(PROJECT, f"readback={listed.through}", record=pointer)
-
-    event = log.read(log.project_log(kit.parent))[-1]
-    assert (event["rules"], event["record"]) == (f"readback={listed.through}", pointer)
-    assert shown.unshown(PROJECT).rows == ()
-
-
-def test_a_read_back_through_a_time_that_is_no_rulings_is_refused(kit):
-    unmet = refused(pick, PROJECT, f"readback={EARLY}")
-
-    assert any(EARLY in one.reason for one in unmet)
-
-
-def test_a_read_back_through_the_second_it_is_made_in_is_refused(kit, monkeypatch):
-    monkeypatch.setattr(log, "stamp", lambda when_s=None: NOW_AT)
-    ruling.rule(PROJECT, text="Exports are kept a year.", record=SAID, by="atlas-lead")
-    before = everything_logged(kit)
-
-    [unmet] = refused(pick, PROJECT, f"readback={NOW_AT}")
-
-    assert f"{NOW_AT} is not yet past" in unmet.reason
-    assert everything_logged(kit) == before
-
-
 # -- mark a job done ---------------------------------------------------------------------
 
 def test_a_job_done_is_one_mark_and_a_second_writes_nothing(kit):
@@ -456,7 +370,7 @@ def test_a_drop_is_the_operators_drop_with_the_pages_pointer_and_removes_the_kit
         "actor": actors.default(), "type": "build.dropped", "stage": "B1",
         "by": "operator", "record": pointer,
         "tips": [{"stage": "B1", "repo": PROJECT, "branch": "work-b1", "tip": tip}]}
-    assert dropped.removed == (Path(event["worktree"]), Path(event["scratch"]))
+    assert dropped.removed == (placed(event, "worktree"), placed(event, "scratch"))
     assert dropped.kept == ()
     assert git_repo.rev("work-b1") == tip
     assert builds.current(folded(kit), "B1").ended == builds.DROPPED
@@ -466,15 +380,15 @@ def test_a_drop_is_the_operators_drop_with_the_pages_pointer_and_removes_the_kit
 def test_a_drop_keeps_a_worktree_with_work_in_it_and_says_why(kit):
     event = next(one for one in log.read(log.round_log(kit))
                  if one["type"] == "build.commissioned")
-    (Path(event["worktree"]) / "draft.txt").write_text("not committed\n",
+    (placed(event, "worktree") / "draft.txt").write_text("not committed\n",
                                                         encoding="utf-8")
 
     dropped = drop()
 
-    assert dropped.removed == (Path(event["scratch"]),)
+    assert dropped.removed == (placed(event, "scratch"),)
     [kept] = dropped.kept
-    assert kept.place == Path(event["worktree"]) and "draft.txt" in kept.work
-    assert (Path(event["worktree"]) / "draft.txt").is_file()
+    assert kept.place == placed(event, "worktree") and "draft.txt" in kept.work
+    assert (placed(event, "worktree") / "draft.txt").is_file()
 
 
 def test_a_drop_the_round_cant_take_is_refused(kit):
@@ -494,27 +408,24 @@ def test_a_drop_the_round_cant_take_is_refused(kit):
 
 # -- a held lock -------------------------------------------------------------------------
 
-@pytest.mark.parametrize("act", ["pick", "accept", "read back", "done", "park", "drop"])
+@pytest.mark.parametrize("act", ["pick", "accept", "done", "park", "drop"])
 def test_a_round_held_by_another_verb_gives_locked_and_writes_nothing(kit, holder, act):
     calls = {
         "pick": lambda: pick(chose="a", wait_s=HELD_WAIT_S),
         "accept": lambda: pick(item="B1.M1=accept", wait_s=HELD_WAIT_S),
-        "read back": lambda: shown.mark(PROJECT, "S1", record=minted(),
-                                        by=actors.default(), wait_s=HELD_WAIT_S),
         "done": lambda: waits.done(ROUND, "B1.W1", record=minted(), by=actors.default(),
                                    wait_s=HELD_WAIT_S),
         "park": lambda: pick(item="park:Q2", wait_s=HELD_WAIT_S),
         "drop": lambda: drop(wait_s=HELD_WAIT_S),
     }
-    lock = (write.project_lock(PROJECT) if act == "read back"
-            else write.round_lock(PROJECT, "billing-export"))
+    lock = write.round_lock(PROJECT, "billing-export")
     held = holder(lock)
     before = everything_logged(kit)
 
     with pytest.raises(Locked) as stopped:
         calls[act]()
 
-    assert stopped.value.holder == held.pid
+    assert stopped.value.holder == held.own_pid
     assert everything_logged(kit) == before
 
 

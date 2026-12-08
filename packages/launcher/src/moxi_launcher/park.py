@@ -11,8 +11,9 @@ Park holds the park lock for its whole run, and runs reconcile and crash discove
    launcher did not launch is listed `not launched by the launcher; left alone`; a launch
    with no session id to resume, `no session id to resume; left alone`. A live launch the
    launcher started outside a slot is listed `not in a slot; left running`: restore brings
-   back slot sessions only. A recall's slot fork (`fork.recall_fork`) is listed `a
-   recall's fork, which memory ends; left alone`: it is neither reserved nor exited.
+   back slot sessions only. A child session's launch (`fork.child_launch`) is listed `a
+   child session, which the launcher ends; left alone`: it is neither reserved nor
+   exited.
 2. **Reserve first.** A slot that already has an open entry for the same session (a park
    before this one left it `not-exited`) keeps it, and its exit is tried again. Any other
    is held `park-<park id>` with no end and `expect` set to the found launch, and then
@@ -63,8 +64,12 @@ NO_EXIT = ("codex",)
 OUTCOMES = ("exited", "not-exited", "left-running", "left-alone", "failed")
 #: The reason recorded for the session park runs in.
 OWN = "the session running park"
-#: What park says of a recall's slot fork: memory ends it, and nothing brings it back.
-RECALL_FORK = "a recall's fork, which memory ends; left alone"
+#: What park says of a plain harness's launch (`catalog.plain`): the launcher knows no
+#: session of it, so restore could not bring one back.
+PLAIN = "a {harness} session, which the launcher doesn't resume; left alone"
+#: What park says of a child session's slot: the launcher ends the child (at its turn's
+#: end, or with its parent), and nothing brings it back.
+CHILD = "a child session, which the launcher ends; left alone"
 #: The reason recorded for a session of a harness park leaves running (`NO_EXIT`).
 LEFT_RUNNING = ("park leaves Codex sessions running and the reboot ends them; "
                 "moxi launcher exit-session stops one under turns' Codex host")
@@ -198,6 +203,11 @@ def _find(conn: sqlite3.Connection, api: Any) -> tuple[list[_Found], list[Parked
                 said.append(Parked(int(slot.number), "left-alone",
                                    "not launched by the launcher; left alone"))
                 continue
+            if catalog.plain(row.harness):
+                said.append(Parked(int(slot.number), "left-alone", PLAIN.format(
+                    harness=row.harness), None, row.request_id, row.harness,
+                    row.identity))
+                continue
             known = store.session_ids(conn, row.request_id)
             sid = known[-1][0] if known else row.session_id
             if not sid:
@@ -205,8 +215,8 @@ def _find(conn: sqlite3.Connection, api: Any) -> tuple[list[_Found], list[Parked
                                    "no session id to resume; left alone", None,
                                    row.request_id, row.harness, row.identity))
                 continue
-            if fork.recall_fork(row):
-                said.append(Parked(int(slot.number), "left-alone", RECALL_FORK, sid,
+            if fork.child_launch(row):
+                said.append(Parked(int(slot.number), "left-alone", CHILD, sid,
                                    row.request_id, row.harness, row.identity))
                 continue
             found.append(_Found(slot, row, sid))
@@ -395,4 +405,4 @@ def _would(conn: sqlite3.Connection, api: Any, turns: Any, env: Mapping[str, str
     return one.parked("exited", "would exit now")
 
 
-__all__ = ["LEFT_RUNNING", "NO_EXIT", "OUTCOMES", "OWN", "RECALL_FORK", "Parked", "park"]
+__all__ = ["CHILD", "LEFT_RUNNING", "NO_EXIT", "OUTCOMES", "OWN", "Parked", "park"]

@@ -126,7 +126,8 @@ def _parser(prog: str) -> argparse.ArgumentParser:
         "list", help="every repo with clean history, push approval or the public flag",
         description="Every repo repo has indexed that keeps a clean history, has push "
                     "approval, is marked public or is left out of project add: its "
-                    "choices, then each piece's state and settings.")
+                    "choices, whether its next push owes a full scan, then each piece's "
+                    "state and settings.")
     p.add_argument("--json", action="store_true", help="print JSON")
     p = verbs.add_parser(
         "scan", help="scan a commit's whole tree for text a public repo can't hold",
@@ -146,16 +147,28 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                    help="leave out the private names list and the private allowlist, "
                         "which only your machine has")
     p = verbs.add_parser(
-        "bump", help="set the next version of packages, for one commit",
-        description="For each PACKAGE: set its project.version to the next one, date its "
-                    "CHANGELOG's ## Unreleased section and open a new one above it, move "
-                    "its README's links into the repository to the new release tag; then "
-                    "run uv lock. The edits are left unstaged. Refuses, changing nothing, "
-                    "a CHANGELOG with no ## Unreleased heading, or a requirement another "
-                    "package places on one that the new version would not meet.")
+        "bump", help="set the release version of packages, for one commit",
+        description="For each PACKAGE: set its project.version to the release's and its "
+                    "floors on the other packages it requires, date its CHANGELOG's "
+                    "## Unreleased section and open a new one above it, move its README's "
+                    "links into the repository to the new release tag; then run uv lock, "
+                    "and print the order to tag the packages in. The edits are left "
+                    "unstaged. The version comes from the CHANGELOG: one its newest dated "
+                    "heading names is raised by --part; an undated one is released as it "
+                    "stands, unless the raise is higher. A floor in dependencies rises to "
+                    "the version the run leaves in the tree; one in an extra does so only "
+                    "when that package is in the run or released at that version. Refuses, "
+                    "changing nothing, a run that leaves out a package its packages' "
+                    "dependencies need, directly or through others, that has unreleased "
+                    "changes (it prints the command that takes them along), a version "
+                    "below the newest dated one, a package the tag gate's ready check would "
+                    "refuse, a CHANGELOG with no ## Unreleased heading, more than one or an "
+                    "empty one, a floor to set on a requirement written with a clause other "
+                    "than >= and <, a requirement whose ceiling the new version would not "
+                    "meet, and a cycle in the packages' dependencies.")
     p.add_argument("packages", metavar="PACKAGE", nargs="+")
     p.add_argument("--part", choices=("patch", "minor", "major"), default="patch",
-                   help="the part of the version to raise (default: patch)")
+                   help="the part of the newest dated version to raise (default: patch)")
     p.add_argument("--path", default=".", metavar="PATH",
                    help="a path inside the work tree, or a project key (default: here)")
     p = verbs.add_parser(
@@ -308,6 +321,9 @@ def _print_listing(repos: list[dict]) -> None:
         print(f"  public: {'yes' if repo['public'] else 'no'}; clean history: "
               f"{'yes' if repo['clean'] else 'no'}; push approval: {approval}"
               + ("; project add: left out" if repo["left_out"] else ""))
+        if repo["full_scan_owed"]:
+            print("  full scan owed at the next push: the private names changed since a "
+                  "branch's last whole-tree scan passed here, or none has run yet")
         for piece, state in repo["pieces"].items():
             if state is None:
                 print(f"  {piece}: missing")

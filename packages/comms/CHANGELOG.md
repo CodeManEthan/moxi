@@ -2,6 +2,323 @@
 
 ## Unreleased
 
+- On Windows a `ProcView` read through `/proc` no longer sends Ctrl-C. Where it found
+  no `/proc/<pid>` it asked whether the process runs with `os.kill(pid, 0)`, and on
+  Windows signal 0 is `CTRL_C_EVENT`, which interrupts every process sharing the
+  console. It asks the system's process table there instead. The default view on
+  Windows is psutil's and never reached this read.
+- On Windows a claim file's write is no longer lost while something reads the file. It
+  went in by a plain replace, which Windows refuses while another reader holds the file
+  open, so an adapter whose daemon connection closed while a sender or a doctor read its
+  file never marked it offline. It goes in through the core's `moxi.files.replace`, which
+  tries again for up to a second.
+- On Windows the session hook finds comms' daemon. Given the session's environment, it
+  looked for the daemon at a socket path in the runtime folder, where Windows has none,
+  so every Claude session there read comms as offline at its start and got no roster
+  updates. It now asks the core for the daemon's address under that environment (the
+  pipe on Windows; on POSIX also the short path a long runtime folder gets).
+- On Windows `ClaimServer.spawn` starts its child. It started a gate process that took
+  the pipe by `pass_fds` and exec'd the program, which Windows lacks; there the program
+  now starts suspended, is written to the claim file as a `tree` root and is then
+  resumed, so the root is still in place before the program runs and the process
+  returned is the program itself.
+- On Windows `moxi comms opencode` says it doesn't run there yet and exits 2. Its window
+  takes a POSIX terminal and stops on SIGHUP and SIGQUIT, so it died with a traceback
+  before the adapter started. The adapter's own stop of its server, and of a model-list
+  refresh that runs past its bound, no longer raises there (it signalled a process group
+  with `os.killpg`, which Windows lacks); it ends that process alone, not a child it
+  started.
+- On Windows the daemon stops cleanly on Ctrl+Break, as it does on SIGTERM elsewhere: it
+  closes its custody intervals and its pipe and exits 0. Windows has no SIGHUP, and a
+  SIGTERM sent there ends the process with no handler run. A daemon that had finished
+  starting waited to be stopped with no timeout, and Windows runs a signal's handler only
+  when the main thread runs Python code, so it took the break and went on; it now wakes
+  twice a second to let the handler run.
+- On Windows comms reads cards again. The read opened a card with `O_NOFOLLOW`, which
+  Windows lacks; there it now refuses a card that is a link or another reparse point by
+  its own `lstat`, and reads only the file that `lstat` saw.
+- On Windows the send-only verbs (`send-only add --take`, `renew`, `remove`), a send
+  under a send-only name and the connector's sign-in code mint work from your own
+  terminal. Windows never gives an orphan a new parent, so comms' strict walk up a
+  process's ancestors met an exited parent for nearly every process and refused it; it
+  now ends there, and at a pid a later process took, as at a process with no parent. A
+  process comms can't read is still refused. Linux and macOS are unchanged.
+- On Windows a claim socket is a `moxi.ipc` pipe throughout: comms tells whether a
+  holder serves one by its lock, takes one stamped in `MOXI_COMMS_CLAIM_SOCKET` when it
+  is named for this comms' runtime folder, refuses any other pipe stamped there by its
+  name without opening it, and removes its lock file from that folder.
+- A headless Claude session's adapter writes the launcher's turn record, as the Codex
+  adapter does: the brief's turn and each later turn that ends `answer` or `error`, with
+  the harness's error, keeping the first error. The launcher no longer has to read a
+  Claude launch's turn from its run log. The writer is `HeadlessEnding`'s, shared by
+  both adapters.
+- Layer one uses bare `moxi comms` only when the agent shell positively resolves this
+  install. A different or unavailable lookup gets this install's absolute command in
+  POSIX, PowerShell or cmd syntax and a line saying which case it is. Older Claude
+  wrappers keep their generic line, and tools-only sessions keep no shell line.
+- A teller alert can name a heads-up: `api.tell(..., heads_up="<subject>")` (comms API
+  interface 6) sends one line to the new `[policy] heads_up_to`, else the queue owner,
+  for each named recipient whose delivery reads `held-cold`, `unbound` or `waiting`,
+  naming the recipient, the module and the subject and never the alert's text. It goes
+  once per alert and recipient, under the alert's key plus `heads-up`, is tried again
+  as any teller key, and is not sent to the recipient itself or to a name the alert
+  reached. `retry_told` sends the heads-up of a send it posts.
+- `moxi comms claude --headless` runs a Claude Code session nobody sits in, which holds
+  its name until its exit rule ends it, as `moxi comms codex --headless` does: the same
+  `--exit WHEN`, `--brief TEXT` or `--brief-file F`, `moxi comms exit-session` and end
+  line. The wrapper binds the name and execs Moxi turns' Claude host
+  (`moxi-turns-claude-host`), which runs each turn as one `claude -p` run on the
+  session, holding a lifeline only the session's adapter holds. The session id is the
+  host's flag; `-- --resume <id>` continues a session and `-- --resume <id>
+  --fork-session` forks one. A resume that names no id, and every line the host would
+  refuse (`-p`, `--bare`, `--worktree`, a `--session-id` after `--`, a `--settings` that
+  turns hooks off, among others), exit 2 before anything starts; a host that isn't
+  installed exits 1. The adapter hands the brief in first and mail after its turn, feeds
+  every turn to the exit watch (one Claude Code starts itself for a background subagent's
+  or monitor's report included), and waits for the work the host lists. A headless
+  session's adapter that dies is not replaced, by the daemon or the listener: the session
+  ends with it, and the listener says so. `HEADLESS` names `claude` and `codex`.
+  It needs the moxi-turns release that ships `moxi-turns-claude-host`.
+- A headless adapter's exit watch, Codex's and Claude's alike, is one shared piece
+  (`headless.HeadlessEnding`); the Codex wrapper's behaviour is unchanged.
+- `store.schema`'s `__all__` is kept one per line in sorted order, between
+  `keep-sorted` marks; `tests/test_keep_sorted.py` checks it. Nothing it does changes.
+- `send` and `reply` take `--see PTR`, repeatable (`see` on the agent tools, `api.send`
+  and `api.check`): references for the new questions the message asks with `--ask`,
+  handed to the module that records them. `--see` without `--ask` is refused, as is a
+  send whose recording module answers without reading the references; with no target
+  that keeps questions they go as a plain `See:` line.
+
+- Every time comms shows follows the core's time zone and clock settings: the CLI's
+  history and wrapper rows, the held and frame lines, the lowering and listener
+  notices, mail status and the teller's words, and the page's times, which now go
+  through ui's shared formatter (moxi-ui 0.2.9 or later). Days on the page are cut
+  in the shown zone. The MCP history rows keep ISO UTC, as ruled.
+
+- Mail status names a session's harness from the core harness table. Its Claude adapter
+  now reads `Claude Code`, matching the product's display name.
+
+- The Codex adapter resolves its rollout folder through the core harness table using the
+  agent's environment. On Windows it follows `USERPROFILE` when `HOME` is absent. A
+  quoted `CODEX_HOME="~/x"` now expands under that environment's home, an edge where
+  Codex itself does not expand the tilde.
+
+- Questions a message puts to the user: `moxi comms send` and `reply`, `api.send` and the
+  `send` and `reply` tools take `--ask "<sentence>"` (`ask`), `--asks REF,...` (`asks`)
+  and `--on ROUND|PROJECT` (`on`). A module that keeps questions plugs into the new
+  entry-point group `moxi.comms.asks`, checks them before the post and records them after
+  it; comms records none itself. While one answers and the new `[asks] person_answers` is
+  `require` (the default), a message to a person other than the chat whose typed posture
+  wants an answer and that names no question is refused where its project keeps
+  questions, and comms' context block, the two tools' descriptions and `--help` carry
+  the line that teaches the options. Every adapter's `bind` names `folder`, the folder
+  its session was launched in, which the tools hand on as the sender's own. The tool
+  list's bound is now 7,000 characters.
+- The package metadata records why its operating-system support remains Linux-only.
+- Queue notices can name one generic owner with `[policy] queue_owner`, whose shipped
+  default is empty. Comms API interface 5 adds `api.queue_owner` and the teller's
+  `to_queue_owner`: the configured standing identity is always included, named copies
+  remain, duplicates collapse, and the owner's copy never expires. `moxi comms doctor`
+  reports an empty, invalid, unprovisioned or ready owner without naming one in Moxi's
+  defaults.
+- Every recipient copy dropped as expired now creates one durable, owner-only obligation
+  in the same store transaction. The recoverable consumer sends it under
+  `comms-notices` without expiry and records `pending`, `queued`, `delivered` or
+  `refused`; `moxi comms notices` and the page list unresolved rows newest first, and
+  `notices --resolve MESSAGE-ID RECIPIENT --as NAME` timestamps a resolution without
+  deleting history. `comms.db` moves to schema step 8 at its next write; an older comms
+  cannot open it afterwards, so a downgrade needs the store's backup.
+- The group `moxi.turns.report_routes` has comms' entry `session`, the object
+  `moxi_comms.grants:ROUTE`, the route a granted sender's report is posted through.
+  Its `claim(grant)` answers one string carrying the grant id and the credential, and
+  its `deliver(claim, invocation, text)` answers None when posted, else the reason.
+  A post that got no answer answers its reason as a refusal does.
+- `revoke_grant` revokes a granted sender and frees its name. An unknown id does
+  nothing. The daemon's start, the reconcile of send-only names, and `moxi doctor`
+  revoke a grant whose claiming process is gone, whose launch has ended, or which
+  stayed unclaimed past the bound it was given. A launch the launcher does not list
+  is left alone, including one that failed before it had a process.
+- `deliver` posts one message from a granted sender to its recipient, with
+  `[no reply]`, and hands the invocation id to the recipient with the message. It
+  answers once the daemon has accepted the post, with the reason nothing was posted,
+  or that the post left and no answer came back. A revoked grant, a wrong credential,
+  or a send aimed at anyone else is refused `grant-refused` before the post. The
+  daemon's hello lists `granted-senders`, and a refusal of such a send is
+  `grant-refused` (1117).
+- The first `claim` of a granted sender returns its credential once. comms stores only
+  the hash, and the credential is left out of the result's representation. A second
+  claim, an unknown grant, a revoked grant, or one still unclaimed past the bound it
+  was given is refused `grant-refused`. The late one is revoked, which frees the name.
+- Granted senders: `grant_sender` records a launch's sender name, formed as a scoped
+  sender's name is (`builder-subconscious@acme` for `builder@acme` and the word
+  `subconscious`), and returns the grant's id. A name a live session holds, a send-only
+  name, a word a module declares for a scoped sender, or a name an unrevoked grant
+  already holds is refused `grant-conflict`, and the reason names what holds it. While
+  the grant stands, no session binds the name, no program registers it and nobody mails
+  it. comms.db moves to schema step 7 at its next write; a comms older than this one
+  can't open it afterwards, so a downgrade needs the store's backup.
+- A comms launch nested under another harness session waits for its own turns endpoint
+  instead of taking the ancestor's. If its Codex adapter fails during startup, its
+  adapter log names the cause before the host stops.
+- The keychain credential step now runs only from the account's default comms home, so
+  a test, probe or other moved home cannot replace the installed comms tokens. Renewing
+  a reserved name or scoped sender word also removes old copies from every reachable
+  credential step before writing the new token.
+- If your comms home was already moved for good, upgrading can leave its tokens in a
+  keychain that comms no longer reads. Run `moxi comms reserved renew NAME` once for
+  each reserved name, `moxi comms reserved renew --word NAME` for each word, and
+  `moxi comms send-only renew NAME` for each program name. Instead, you can set
+  `[credentials] keychain_home` to that home's state directory to keep using the
+  keychain. Keychain entries carry no home in their key, so the opted-in home shares
+  entries with the account's default home; use `[credentials] keychain_home` only when
+  that home is the comms home in use.
+- On Windows, a shell outside every session can run `moxi comms send-only add --take`,
+  `moxi comms send-only renew` and `moxi comms send-only remove`, and the connector can
+  mint a sign-in code.
+- On Windows, an exited parent no longer makes comms refuse a send under a reserved name
+  from outside every session. An exited parent, or a newer process reusing its pid, is
+  now the top of the ancestry walk on every system.
+- With launcher installed, a closed row whose top case is mail and that no session holds
+  links `Launch`, which opens Home's box on that name and applies no preset, or on the
+  seat whose identity that name is, with its preset. Without
+  launcher, and on the phone, where Home seats no box, the link is absent. `Message`
+  stays.
+- Rings. With the connector 0.1.2, when a verified agent's mail reaches comms' name in the
+  Claude apps and a chat has passed its session id to `startup`, comms starts a turn in
+  that chat with the mail: one `claude -p --cloud` run, at most one a minute per chat,
+  that loads none of your hooks, plugins, MCP servers, skills or `CLAUDE.md` and writes no
+  local transcript. The mail rides in comms' frame, redacted, each body indented and at
+  most 1,500 characters, the ring at most 6,000; what doesn't fit is counted and waits
+  for `check_messages`. A ring the CLI accepts marks its messages read; any other end
+  leaves them for `check_messages`, and none is rung twice into the chat. Refused rings
+  back off to one every 30 minutes. The last attempt shows in the `comms ring` row of
+  `moxi connector status`, and every attempt in the connector's log. A ring is a turn of
+  the chat, counted toward your usage: at most 60 an hour per chat. The README's
+  "Rings" section has the whole of it.
+- Three settings in `[connector]`: `ring_chat` (on by default), `ring_text` (on: a ring
+  carries the mail's text; off: only a fixed notice) and `claude` (the command a ring
+  runs; empty: `claude` on PATH). **Upgrading:** ringing is on by default, so once a chat
+  passes its session id to `startup`, which asks every chat to, agents' mail starts turns
+  in it with no change from you. To keep mail waiting for `check_messages` as before, run
+  `moxi config set comms connector.ring_chat false`.
+- `startup`'s `[comms]` line, that a turn opening with a `[comms]` line was sent by Moxi
+  and is never the user's word, shows only while `ring_chat` is on.
+- `ring_chat(*, by, what, identity=None)`, its answer `Ringing` and `RINGING_STATES` in
+  comms' API (`moxi_comms.api`, interface 3): another module rings the chat with one line of its own
+  fixed words, sharing the address, the setting and the once-a-minute limit with the
+  mail's rings. It runs `claude` in the caller's process and writes its attempt's row to
+  the connector's log when called in the connector's process (elsewhere the row is
+  dropped unless that process logs `moxi.connector.comms`). It answers `failed` with why
+  when comms' config or the ring state can't be read or written, and raises only for a
+  bad `by` or `what`. Importing the API still loads nothing of the connector.
+- The `connector` extra needs the connector 0.1.2 (`moxi-connector>=0.1.2,<0.2`).
+
+- A delivered message body and a `whois` card now break a line on every character a
+  reader could take for one, not only on `\n`: `\r\n`, a lone `\r`, U+000B, U+000C,
+  U+001C to U+001E, U+0085, U+2028 and U+2029. Each starts a new indented line, so no
+  text of somebody else's can start a line at column zero. A body or card that uses only
+  `\n` renders as before; a lone `\r`, which the scrub used to delete and so joined two
+  lines, now breaks the line, and a card with lone `\r`s or U+2028s counts more lines
+  toward its cap.
+- With the connector 0.1.2 (its interface 3), comms takes the session id a chat passes
+  to `startup` and keeps it as the connector identity's chat address, in
+  `chat-address.json` in comms' state folder, one locked write per call; the newest call
+  wins. `startup` shows comms' fixed line saying that a turn opening with a `[comms]` line
+  is mail Moxi sent, never the user's word. `moxi connector status` gains a
+  `comms chat address` row: whether an address is recorded, when, when it last changed and
+  whether it is stale, never the id. A connector that offers interface 2 gets comms as
+  before.
+- The teller, comms' interface 4: `api.tell` sends a module's message under its
+  reserved send-only name once per key the caller gives (a tuple of whole segments), to
+  named names, live agents and policy directors, in one send or one per name. Each try is
+  recorded before its send and its outcome after, in `STATE/comms/told/<module>.jsonl`,
+  so a send goes at most once per try. `offline` and `cache-unread` are tried again until
+  `bound_s` (an hour by default) after the key's first line, `name-reserved` too when the
+  caller asks; `hold_s` keeps one call trying, and `api.retry_told` carries on what a
+  call left. `api.told_records` reads the record, a dry run checks each send through
+  comms' own check path and records nothing, and `moxi doctor` gains a `told: <module>`
+  row per module. No schema step, setting or verb.
+- The connector's `agents`, `send`, `check_messages` and `send_and_wait` text now renders
+  from their structured values. Agent rows carry their tier, wait answers carry `wait_s`,
+  and a reply that will arrive later is named in `notes`.
+- `docs/adapters.md` says Moxi places no skills in `~/.agents/skills`, so the skills an
+  OpenCode session finds there are the person's own.
+- `Keep warm` is gone from the agent rows: a waiting session nothing keeps warm is a
+  plain warning with `Message` alone, and keep-warm is set at launch. The page no longer
+  posts to launcher's `/api/keep-warm`.
+- The connector's message tools answer a read comms refuses with the code `refused` again,
+  not `on_refused`, which a rename of callback names had put there by mistake.
+- With the connector 0.1.1, comms gives the connector's `startup` tool its `mail`
+  section: one line naming comms' name in the Claude apps, how many messages wait for
+  it, how old the oldest is and who sent them, with no message text or id. It reads the
+  mail the connector's binding already holds and marks nothing read. The line goes
+  through secrets' chat redaction: a new `secrets` extra brings secrets with its
+  personal-data set, and the `connector` extra brings that extra and python-stdnum, so
+  `moxi install comms --with connector` alone gives the section. While the redaction can't run the
+  section is off and `moxi connector status` says why. A connector that offers only its interface 1 gets comms'
+  tools as before, with no section.
+- Session spans: the daemon keeps which session id each binding served and when, from
+  the bind (or the moment the bound session id changed, as on a `/clear`) to the release
+  or the next change, in a new table `spans` apart from the binding history. They are
+  kept 90 days after they end, at most 10,000, whatever `retain_days` says. comms.db
+  moves to schema step 6 at its next write; a comms older than this one can't open it
+  afterwards, so a downgrade needs the store's backup.
+- The page serves `/api/name-of?session=`, the names comms bound to a session id, one per
+  span, newest first, and `/api/senders?name=&since=&until=`, who mailed an address over a
+  span with a count and newest time each, and how many messages it wrote then. Neither
+  carries a mark, and neither is the gateway's.
+- A `send` block any page can place with `to` (and `session`): the page's send box for
+  one address, desk only. The Comms page now draws its box with the same block.
+- `moxi comms status [--session ID] [--json]` shows one session's mail: the name it
+  holds and its state, how many messages are queued for the name and the oldest one's
+  time, each reply it owes and why, and the last refusal its adapter was given. With no
+  `--session` it is this process's own session; `--session ID` finds the session whose
+  claim file records that launch or harness session id. A gone adapter or a stopped
+  daemon reads unknown where it matters, and the verb still exits 0; it exits 3 when no
+  adapter is known for the session, an empty `--session` included. Only an adapter with
+  no `mail` method reads as older than this comms; one whose `mail` answer fails says so,
+  and one gone after `state` reads gone. `--json` carries `mail_known` and
+  `adapter_note`, so an unknown reads apart from an empty value. `claimhold.call` raises
+  `MethodUnknown`, a `ClaimUnreachable`, for a method the socket doesn't have.
+- A session's claim socket answers a new op, `mail`, to any local caller: the replies
+  the session owes (each message id, its author, when it was delivered and why it owes:
+  the operator's, a director's or a peer's ask) and the last refusal the daemon gave its
+  adapter, with its time. It carries ids, names and times, never a message body or the
+  token. Every adapter, the Claude shim, `moxi-comms-codex` and `moxi-comms-opencode`,
+  keeps its last refusal in its claim holder, and each answers its owed replies from its
+  ledger; a module's own binding keeps no ledger and answers `owed` null.
+- A digest whose turn had started when its Claude session's turns endpoint went away (a
+  plugin reload, a crash) is no longer settled `unhandled` at the loss, so it is not
+  handed to the session a second time. It stays open, a steered one too, and the new
+  endpoint's end of that turn settles it. When the first look after the loss finds no
+  turn open, or another one, it is settled `unhandled` there and goes again. A digest
+  handed in but not yet started is still settled `unhandled` at the loss.
+- The adapter's look after such a loss that finds the session idle sends a new activity
+  notification, `relook`: a release point for unflagged mail only, since a reload is not
+  a turn. The first look still sends `look`. A daemon older than `relook` drops it.
+- A warm send is pushed to its session at once even when a digest of that name was left
+  unhandled: it no longer waits behind the returned rows, which go at the next release
+  point. A newer message can now reach a session before an older one.
+- A new delivery, `unchecked`, for a recipient whose cache comms has no clock to read
+  (the cache module missing or not loading, an agent kind or harness with no clock, a
+  model with no lifetime row). Its mail goes at once as `live` mail does, and the send
+  says why its cache went unread, since it may wake a cold session. Before, these read
+  `live`. It is a new value of `sending.DELIVERIES` and of the `send`, `reply` and
+  connector tools' `delivery` enum, so a client that checks the enum strictly needs it.
+  The connector's `send_and_wait` waits on it as on `live`; `moxi comms help unchecked`
+  explains it. With `[cache] required = true` a send whose read finds the cache module
+  missing is refused `cache-unread` (exit 75) instead.
+- The `send` and `reply` tools' results, and the connector's, give each recipient a
+  `reason`: the text the verb prints for it, null where it prints none.
+- A `--held` send to a cold recipient prints its `held:` line too, and the recipient's
+  reason carries it after the `--held` NOTE.
+- A new extension group, `moxi.comms.hold_lines`: for each cold recipient comms calls
+  every entry as `hold_line(by, recipient, session, *, env)` (the sender's name, the cold
+  name, its session id) and prints any text answered under the `held:` line, in the
+  recipient's reason too. An entry that raises or answers anything but text or None is
+  logged and adds nothing. With launcher installed, a sender that directs the cold
+  session's launch reads how to relaunch it.
+- The `history` and `remove` tool descriptions are a little shorter.
 - With launcher, a warm `Cache` line on an opened agent ends in the session's next
   keep-alive where launcher gives one (`next_keep_alive_at`): `kept warm while 1 agent
   works, next keep-alive 19:49`, or `next keep-alive due` once that time has come. A null
@@ -14,7 +331,7 @@
   fails, neither shows.
 - The launched sessions on the page read launcher's `holds` wait as launcher's Home row
   does: a session whose open holds alone keep it waiting reads `waiting on 1 open hold`,
-  or `kept warm while 1 hold is open`, and gets `Keep warm` where a press would cover it.
+  or `kept warm while 1 hold is open`.
 - Scoped senders, under a new interface of comms' API, 3 (interface 2 plus them): a
   send-only name comms forms from one parent comms name and a word a module declares by
   an entry point in the group `moxi.comms.scoped_senders` (`builder-digest@acme` for

@@ -1,10 +1,13 @@
-"""Writing a module's files safely: whole-file writes, locks, and append-only records.
+"""Reading and writing module files safely: checked reads, writes, locks and records.
 
 Every helper here is standard library only, but for `edit_toml`'s vendored tomlkit, and
 imports nothing heavy at module level, so a hook can import `moxi.files` cheaply.
 
 - `atomic_write` replaces a file in one step: a reader sees the old text or the new,
   never half of either.
+- `replace` renames one file over another, as `os.replace` does, trying again for up to
+  a second on Windows while something holds the target open.
+- `read_checked` reads one bounded regular-file descriptor and refuses a changed file.
 - `lock` holds an exclusive lock on a lock file for the length of a `with` block. The
   lock dies with its process, so a crashed holder frees it at once. With `nested=True`
   it serves the core lock, which code under an install finds already held.
@@ -12,17 +15,22 @@ imports nothing heavy at module level, so a hook can import `moxi.files` cheaply
   core lock that its parent handed it.
 - `update` reads a file, changes it and writes it back under that file's lock.
 - `edit_toml` does the same for a TOML file, keeping its comments and order (it imports
-  the core's vendored tomlkit inside the call).
+  the core's vendored tomlkit inside the call). `toml_item` makes a value to set in the
+  document it gives, a table inside a list written inline.
 - `append_record` and `read_records` keep a log of JSON lines that rolls to one older
   generation at a size cap (or never, with no cap); a durable append is on disk when it
   returns. Its options refuse records that hold given field names, and collapse a busy
   class of records into one summary row a minute or an hour (`Collapse`).
 - `private_dir` makes a directory only its owner can enter.
+- `writable` says whether this account can write a file or folder, on Windows by trying.
+- `is_private` reads back whether a path is owned by this user and grants access to
+  no one else.
 """
 
 from __future__ import annotations
 
 import os
+import stat
 import sys
 import threading
 import time
@@ -38,7 +46,12 @@ POLL = 0.05
 #: On Windows, `msvcrt.locking` locks this one byte, past the pid text at offset 0, so a
 #: waiting process can still read the holder's pid.
 LOCK_OFFSET = 2 ** 30
-#: How long `atomic_write` retries a replace that meets a sharing violation (Windows).
+#: On Windows an append holds this one byte of the log while it writes, far past any end
+#: a log reaches (`_append_held`).
+APPEND_LOCK_OFFSET = 2 ** 62
+#: How often a waiting append on Windows tries the byte again, in seconds.
+_APPEND_POLL_S = 0.002
+#: How long `replace` retries a replace that meets a sharing violation (Windows).
 REPLACE_RETRY = 1.0
 #: The block size `read_records` reads backwards in.
 BLOCK = 64 * 1024
@@ -58,6 +71,72 @@ class LockTimeout(Exception):
         self.holder = holder
         who = f"pid {holder}" if holder else "another process"
         super().__init__(f"{path} is locked by {who}")
+
+
+# -- checked reads -------------------------------------------------------------------------
+
+class ReadError(Exception):
+    """A checked file read refused the descriptor for `reason`."""
+
+    def __init__(self, reason: str):
+        self.reason = reason
+        super().__init__(reason)
+
+
+def _read_stamp(st: os.stat_result) -> tuple[int, int, int, int, int, int, int]:
+    return (st.st_dev, st.st_ino, st.st_mode, st.st_nlink, st.st_size, st.st_mtime_ns,
+            st.st_ctime_ns)
+
+
+def read_checked(path: str | os.PathLike, *, cap_bytes: int,
+                 expected: os.stat_result | None = None, follow_symlinks: bool = True,
+                 link_count: int | None = None) -> tuple[bytes, os.stat_result]:
+    """Read one stable, bounded regular-file descriptor.
+
+    `expected`, when given, must name the same device and file as the opened descriptor.
+    `follow_symlinks=False` uses the platform's no-follow flag when available; the
+    descriptor check against `expected` still applies on platforms without that flag.
+    `link_count` requires that exact count. An open error passes through as `OSError`;
+    descriptor, size and stability refusals raise `ReadError` with a fixed `reason`.
+    """
+    flags = (os.O_RDONLY | getattr(os, "O_BINARY", 0) |
+             getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) |
+             getattr(os, "O_NOINHERIT", 0))
+    if not follow_symlinks:
+        flags |= getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags)
+    try:
+        try:
+            before = os.fstat(fd)
+            if not stat.S_ISREG(before.st_mode):
+                raise ReadError("not-regular")
+            if expected is not None and (before.st_dev, before.st_ino) != (
+                    expected.st_dev, expected.st_ino):
+                raise ReadError("changed")
+            if link_count is not None and before.st_nlink != link_count:
+                raise ReadError("changed")
+            if before.st_size > cap_bytes:
+                raise ReadError("too-large")
+            chunks, size = [], 0
+            while size <= cap_bytes:
+                chunk = os.read(fd, min(BLOCK, cap_bytes + 1 - size))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                size += len(chunk)
+            data = b"".join(chunks)
+            after = os.fstat(fd)
+        except ReadError:
+            raise
+        except OSError as exc:
+            raise ReadError("read-failed") from exc
+    finally:
+        os.close(fd)
+    if len(data) > cap_bytes:
+        raise ReadError("too-large")
+    if _read_stamp(before) != _read_stamp(after):
+        raise ReadError("changed")
+    return data, before
 
 
 # -- whole-file writes -------------------------------------------------------------------
@@ -86,7 +165,7 @@ def atomic_write(path: str | os.PathLike, data: bytes | str, *, mode: int = 0o60
             os.fsync(fd)
         finally:
             os.close(fd)
-        _replace(tmp, path)
+        replace(tmp, path)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -97,12 +176,14 @@ def atomic_write(path: str | os.PathLike, data: bytes | str, *, mode: int = 0o60
         _fsync_dir(path.parent)
 
 
-def _replace(src: Path, dst: Path) -> None:
+def replace(src: str | os.PathLike, dst: str | os.PathLike) -> None:
+    """`os.replace(src, dst)`, which on Windows is tried again for up to `REPLACE_RETRY`
+    seconds while it raises `PermissionError`: another process holding `dst` open without
+    delete sharing (a reader, a virus scanner, another write of the same file) makes a
+    replace fail there for a moment. Elsewhere one `os.replace`; its errors are raised."""
     if not _WINDOWS:
         os.replace(src, dst)
         return
-    # Another process holding the target open without delete sharing (a reader, a virus
-    # scanner) makes a replace fail for a moment; it is tried again for up to a second.
     deadline = time.monotonic() + REPLACE_RETRY
     while True:
         try:
@@ -507,6 +588,28 @@ def edit_toml(path: str | os.PathLike, *, timeout_s: float | None = 10.0,
         atomic_write(target, tomlkit.dumps(document), mode=mode)
 
 
+def toml_item(value: object, *, inline: bool = False):
+    """A value as an item to set in `edit_toml`'s document: a list as an array whose
+    tables are written inline (one per line when it holds any, unless the array is itself
+    inside an inline table, which TOML keeps on one line), and with `inline` a table as an
+    inline table; anything else as tomlkit makes it."""
+    from ._vendor import tomlkit
+
+    if isinstance(value, list):
+        array = tomlkit.array()
+        for v in value:
+            array.append(toml_item(v, inline=True))
+        if not inline and any(isinstance(v, dict) for v in value):
+            array.multiline(multiline=True)
+        return array
+    if isinstance(value, dict) and inline:
+        table = tomlkit.inline_table()
+        for k, v in value.items():
+            table[k] = toml_item(v, inline=True)
+        return table
+    return tomlkit.item(value)
+
+
 # -- records -----------------------------------------------------------------------------
 
 def append_record(path: str | os.PathLike, record: dict, *,
@@ -516,11 +619,12 @@ def append_record(path: str | os.PathLike, record: dict, *,
     """Append `record` to the log `path` as one JSON line.
 
     The line is written with one `write` on a descriptor opened for appending (the file
-    is created 0600), so lines from several writers never interleave. When the file and
-    the line together would pass `max_bytes`, the file first moves to `<path>.1` (one
-    older generation is kept; on Windows a move that meets a sharing violation is tried
-    again for up to a second, as `atomic_write`'s replace is) and the line starts a new
-    file. A line longer than `max_bytes` raises `ValueError`. With `max_bytes=None` the
+    is created 0600), so lines from several writers never interleave (on Windows the write
+    holds a byte of the file far past its end, since an append there is two steps). When
+    the file and the line together would pass `max_bytes`, the file first moves to
+    `<path>.1` (one older generation is kept; on Windows a move that meets a sharing
+    violation is tried again for up to a second, as `atomic_write`'s replace is) and the
+    line starts a new file. A line longer than `max_bytes` raises `ValueError`. With `max_bytes=None` the
     file never rolls and a line of any length is written.
 
     With `durable=True` the file is flushed to disk after the write, and so is its
@@ -581,7 +685,7 @@ def _write_line(path: Path, line: bytes, max_bytes: int | None, *, durable: bool
         # Another writer may have rolled the file while this one waited for the lock.
         if _size(path) + len(line) > max_bytes:
             try:
-                _replace(path, _older(path))
+                replace(path, _older(path))
             except FileNotFoundError:
                 pass
         _append(path, line, durable=durable)
@@ -693,7 +797,8 @@ def _key_path(path: str | os.PathLike) -> Path:
 def _stamp(when: float) -> str:
     """`when` as UTC to the millisecond: `2026-11-04T10:44:00.123Z`."""
     millis = int(when % 1 * 1000)
-    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(when)) + f".{millis:03d}Z"
+    return time.strftime(  # noqa: MX7 -- a stored UTC stamp
+        "%Y-%m-%dT%H:%M:%S", time.gmtime(when)) + f".{millis:03d}Z"
 
 
 def _size(path: Path) -> int:
@@ -718,13 +823,42 @@ def _append(path: Path, line: bytes, *, durable: bool = False) -> None:
     else:
         fd = os.open(path, flags, 0o600)
     try:
-        os.write(fd, line)
+        if _WINDOWS:
+            _append_held(fd, line)
+        else:
+            os.write(fd, line)
         if durable:
             os.fsync(fd)
     finally:
         os.close(fd)
     if made and not _WINDOWS:
         _fsync_dir(path.parent)
+
+
+def _append_held(fd: int, line: bytes) -> None:
+    """Write `line` at the end of `fd`'s file on Windows, holding the byte at
+    `APPEND_LOCK_OFFSET` meanwhile. The C runtime's append there is a seek to the end and
+    then a write, so without the byte two writers could land at one offset and one line
+    would overwrite the other. The byte goes when the write is done, or with the handle.
+    Only another holder of the byte (`EACCES`, `EDEADLOCK`) is waited out; any other error
+    is raised."""
+    import errno
+    import msvcrt
+
+    os.lseek(fd, APPEND_LOCK_OFFSET, os.SEEK_SET)
+    while True:
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            break
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EDEADLOCK):
+                raise
+            time.sleep(_APPEND_POLL_S)
+    try:
+        os.write(fd, line)
+    finally:
+        os.lseek(fd, APPEND_LOCK_OFFSET, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
 
 
 def _older(path: Path) -> Path:
@@ -803,6 +937,31 @@ def _lines_backwards(path: Path) -> Iterator[bytes]:
 
 
 # -- directories -------------------------------------------------------------------------
+
+def writable(path: str | os.PathLike) -> bool:
+    """Whether this account can write `path`, an existing file or folder.
+
+    On Linux and macOS it is `os.access(path, os.W_OK)`. On Windows `os.access` reads only
+    the read-only attribute, never the access list, so it says yes for nearly every folder;
+    there a file is opened for appending and a folder is asked to hold a new file (made
+    and removed at once), and a refusal is no."""
+    if not _WINDOWS:
+        return os.access(path, os.W_OK)
+    import secrets
+
+    target = os.fspath(path)
+    try:
+        if os.path.isdir(target):
+            probe = os.path.join(target, f".moxi-write-{secrets.token_hex(4)}")
+            os.close(os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            os.unlink(probe)
+        else:
+            with open(target, "ab"):
+                pass
+    except OSError:
+        return False
+    return True
+
 
 def private_dir(path: str | os.PathLike) -> Path:
     """Make directory `path` (and its parents) so that only its owner can use it.
@@ -894,6 +1053,30 @@ def _make_dirs(target_dir: str | os.PathLike, *, private: bool = True) -> None:
                 raise
 
 
+def is_private(path: str | os.PathLike) -> bool:
+    """Whether `path` is private: owned by this user and granting access to no one else.
+
+    POSIX: the owner is this process's user and no group or other permission bit is
+    set. Windows: the owner is this user's SID or this token's default owner, and
+    every entry of the effective access list that grants anything names this user;
+    inherited entries count, inherit-only and deny entries grant nothing and are
+    skipped, and no list or an entry of another type is not private. A path that
+    cannot be read answers False.
+    """
+    if _WINDOWS:
+        from . import _win
+
+        try:
+            return _win.is_private(path)
+        except OSError:
+            return False
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return st.st_uid == os.getuid() and not st.st_mode & 0o077
+
+
 def _owner(uid: int) -> str:
     try:
         import pwd
@@ -903,5 +1086,6 @@ def _owner(uid: int) -> str:
         return f"uid {uid}"
 
 
-__all__ = ["LockTimeout", "atomic_write", "lock", "adopt_core_claim", "update", "edit_toml",
-           "append_record", "Collapse", "read_records", "private_dir"]
+__all__ = ["LockTimeout", "atomic_write", "replace", "lock", "adopt_core_claim", "update",
+           "edit_toml", "toml_item", "append_record", "Collapse", "read_records", "writable",
+           "private_dir", "is_private", "read_checked"]

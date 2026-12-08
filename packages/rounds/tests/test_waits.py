@@ -203,7 +203,7 @@ def test_list_waiting_holds_each_open_waiting_item_with_its_round(built, capsys)
     assert main(["list", "--waiting", "--json"]) == 0
     found = json.loads(capsys.readouterr().out)
 
-    assert f"open waiting items:\n  {ROUND} B1.W1: {PAGE}\n" in out
+    assert f"jobs: waiting items only you can do:\n  {ROUND} B1.W1: {PAGE}\n" in out
     assert f"once done: moxi rounds mark {ROUND} B1.W1 --done --record PTR" in out
     [row] = found["waits"]
     assert {key: row[key] for key in ("round", "id", "stage", "text", "report", "by")} == {
@@ -327,3 +327,179 @@ def test_a_commit_the_build_s_repo_does_not_hold_is_refused(built):
     assert raw(round_dir) == before
     # Shorter than seven hex digits is no commit id, and no pointer either.
     assert "is not a pointer to what shows it done" in refusal(record="abc12")
+
+
+# -- misfiled -----------------------------------------------------------------------------
+
+MISFILED_AT = "comms:4242"
+
+
+def ended(round_dir):
+    """End B1's build: its drop is on record."""
+    log.append(log.round_log(round_dir), "build.dropped", {"stage": "B1"}, by="planner")
+
+
+def misfile(key="B1.W1", record=MISFILED_AT):
+    return waits.misfile(ROUND, key, record=record, by="planner")
+
+
+def test_the_verdict_notes_under_a_report_with_a_wait_that_a_wait_is_the_user_s(
+        built, capsys):
+    round_dir, tree = built
+
+    assert main(["verdict", ROUND, str(report(round_dir, tree.rev(), ("W1", PAGE)))]) == 0
+    with_a_wait = capsys.readouterr().out
+    assert main(["verdict", ROUND, str(report(round_dir, tree.rev(), name="none.md"))]) == 0
+    without = capsys.readouterr().out
+
+    assert (f"{waits.NOTE}\n" in with_a_wait and waits.NOTE
+            == "A wait is work only the user can do. An agent's own work is a finding.")
+    assert waits.NOTE not in without
+
+
+def test_a_wait_of_an_ended_build_is_marked_misfiled_in_one_event_and_stays_open(
+        built, capsys):
+    round_dir, tree = built
+    verify(round_dir, tree.rev(), ("W1", PAGE), ("W2", "read the page aloud"))
+    ended(round_dir)
+
+    assert main(["mark", ROUND, "B1.W1", "--misfiled", "--record", MISFILED_AT]) == 0
+
+    out = capsys.readouterr().out
+    assert f"{ROUND} B1.W1: open, misfiled: agents' work   record: {MISFILED_AT}" in out
+    assert f"it still holds the close: moxi rounds mark {ROUND} B1.W1 --done" in out
+    event = log.read(log.round_log(round_dir))[-1]
+    assert {key: event[key] for key in ("type", "id", "record", "actor")} == {
+        "type": "wait.misfiled", "id": "B1.W1", "record": MISFILED_AT,
+        "actor": event["actor"]}
+    [one, _two] = waits.of_round(folded(round_dir))
+    assert (one.state, one.misfiled) == ("open", MISFILED_AT)
+    # It still holds the round's close until it is done.
+    assert "waiting item B1.W1, open" in closing.waits(folded(round_dir))
+    summary = index.read("proj-a", round_dir.parent, "a-round")
+    assert [(item.id, item.body.get("misfiled")) for item in summary.of(index.WAIT)] == [
+        ("B1.W1", MISFILED_AT), ("B1.W2", None)]
+
+
+def test_a_misfiled_wait_is_listed_apart_as_agents_work_and_never_as_a_job(built, capsys):
+    from moxi_rounds import board
+
+    round_dir, tree = built
+    verify(round_dir, tree.rev(), ("W1", PAGE), ("W2", "read the page aloud"))
+    ended(round_dir)
+    misfile()
+
+    assert main(["list", "--waiting"]) == 0
+    out = capsys.readouterr().out
+    found = api.waiting()
+
+    assert [row["id"] for row in found["waits"]] == ["B1.W2"]
+    assert [(row["id"], row["misfiled"]) for row in found["misfiled"]] == [
+        ("B1.W1", MISFILED_AT)]
+    assert board.items_of(found, ROUND).jobs == ("B1.W2",)
+    yours, agents = out.split("Owed by agents, not you:")
+    assert f"{ROUND} B1.W1" not in yours
+    misfiled = agents.split("waiting items marked misfiled: agents' work:")[1]
+    assert f"{ROUND} B1.W1: {PAGE}" in misfiled
+    assert f"misfiled: agents' work   record: {MISFILED_AT}" in misfiled
+
+
+def test_list_waiting_shows_each_waits_time_in_the_settings_zone_and_clock(
+        built, capsys, monkeypatch):
+    from moxi_dev.testing import time_settings
+
+    at = "2026-11-08T19:12:30Z"
+    round_dir, tree = built
+    verdicts.record(ROUND, report(round_dir, tree.rev(), ("W1", PAGE),
+                                  ("W2", "read the page aloud")), by="critic", at=at)
+    ended(round_dir)
+    misfile()
+    real = log.stamp
+    monkeypatch.setattr(log, "stamp", lambda when_s=None: at if when_s is None
+                        else real(when_s))
+    time_settings("Asia/Kolkata", "12-hour")
+
+    assert main(["list", "--waiting"]) == 0
+    out = capsys.readouterr().out
+
+    origin = ("    from: report.md   by: critic   at: 2026-11-09 12:42 AM   "
+              "age: under a minute\n")
+    assert f"  {ROUND} B1.W2: read the page aloud\n{origin}" in out
+    assert f"  {ROUND} B1.W1: {PAGE}\n{origin}" in out
+    assert at not in out
+
+
+def test_show_and_the_note_say_a_misfiled_wait_is_agents_work(built, capsys):
+    round_dir, tree = built
+    verify(round_dir, tree.rev(), ("W1", PAGE))
+    ended(round_dir)
+    misfile()
+
+    assert main(["show", ROUND]) == 0
+    out = capsys.readouterr().out
+    note = (round_dir / rendering.NOTE_FILE).read_text(encoding="utf-8")
+
+    assert f"misfiled: agents' work   record: {MISFILED_AT}   by: planner" in out
+    assert f"misfiled: agents' work   record: {MISFILED_AT}   by: planner" in note
+    assert showing.data(showing.show(ROUND))["waits"][0]["misfiled"] == MISFILED_AT
+
+
+def test_a_misfiled_wait_marked_done_leaves_every_list(built):
+    round_dir, tree = built
+    verify(round_dir, tree.rev(), ("W1", PAGE))
+    ended(round_dir)
+    misfile()
+
+    done()
+
+    found = api.waiting()
+    assert found["waits"] == [] and found["misfiled"] == []
+    assert not any("B1.W1" in line for line in closing.waits(folded(round_dir)))
+
+
+def test_a_wait_of_an_open_build_is_not_marked_misfiled(built):
+    round_dir, tree = built
+    verify(round_dir, tree.rev(), ("W1", PAGE))
+    before = raw(round_dir)
+
+    with pytest.raises(Refused) as refused:
+        misfile()
+
+    assert "B1.W1 is a waiting item of B1's open build" in str(refused.value)
+    assert raw(round_dir) == before
+
+
+def test_misfiled_is_refused_without_a_pointer_on_a_done_item_and_on_a_fix(built, capsys):
+    round_dir, tree = built
+    verify(round_dir, tree.rev(), ("W1", PAGE), ("W2", "read the page aloud"))
+    ended(round_dir)
+    done(key="B1.W2")
+    before = raw(round_dir)
+
+    with pytest.raises(Refused) as no_pointer:
+        misfile(record=None)
+    with pytest.raises(Refused) as no_shape:
+        misfile(record="the phone")
+    with pytest.raises(Refused) as is_done:
+        misfile(key="B1.W2")
+    with pytest.raises(BadArgument):
+        misfile(key="B1.M1")
+
+    assert "marked misfiled with a pointer" in str(no_pointer.value)
+    assert "is not a pointer to where the lead wrote why" in str(no_shape.value)
+    assert "B1.W2 is done already" in str(is_done.value)
+    assert main(["mark", ROUND, "B1.W1", "--misfiled"]) == 3
+    assert raw(round_dir) == before
+
+
+def test_a_misfiled_mark_run_again_writes_nothing(built, capsys):
+    round_dir, tree = built
+    verify(round_dir, tree.rev(), ("W1", PAGE))
+    ended(round_dir)
+    misfile()
+    before = raw(round_dir)
+
+    again = misfile(record="comms:99")
+
+    assert again.found and again.event is None and again.wait.misfiled == MISFILED_AT
+    assert raw(round_dir) == before

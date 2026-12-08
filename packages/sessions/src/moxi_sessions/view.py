@@ -48,10 +48,10 @@ as a labelled rule, a request as its model and token counts.
 
 from __future__ import annotations
 
-import time
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from .shape import CODEX, UNKNOWN, Record, squeezed_first, tool_summary
@@ -94,6 +94,7 @@ FIELDS: Mapping[str, tuple[tuple[str, str], ...]] = {
                 ("cost_usd", FLOAT), ("context_window", INT), ("sidechain", BOOL),
                 ("synthetic", BOOL), ("final", BOOL)),
     "limits": (("limit_id", STRING), ("limit_name", STRING), ("plan_type", STRING)),
+    "hook": (("event", STRING), ("label", STRING), ("outcome", STRING)),
     "malformed": (("why", STRING), ("unterminated", BOOL)),
     "other": (("recognised", BOOL),),
 }
@@ -101,7 +102,14 @@ FIELDS: Mapping[str, tuple[tuple[str, str], ...]] = {
 #: A marker's own fields the row carries, by the marker's name: (field, row key, type).
 MARKER_FIELDS: Mapping[str, tuple[tuple[str, str, str], ...]] = {
     "compaction": (("trigger", "trigger", STRING), ("pre_tokens", "pre_tokens", INT)),
-    "turn_end": (("duration_ms", "duration_ms", INT),),
+    "turn_end": (("duration_ms", "duration_ms", INT),
+                 ("input_tokens", "input_tokens", INT),
+                 ("cache_read_input_tokens", "cache_read_input_tokens", INT),
+                 ("cache_creation_input_tokens", "cache_creation_input_tokens", INT),
+                 ("output_tokens", "output_tokens", INT),
+                 ("reasoning_output_tokens", "reasoning_output_tokens", INT),
+                 ("cost_usd", "cost_usd", FLOAT), ("model_calls", "model_calls", INT),
+                 ("stop_reason", "stop_reason", STRING)),
     "title": (("title", "title", STRING), ("source", "title_source", STRING)),
     "settings": (("model", "model", STRING), ("provider", "provider", STRING),
                  ("service_tier", "service_tier", STRING)),
@@ -109,7 +117,7 @@ MARKER_FIELDS: Mapping[str, tuple[tuple[str, str, str], ...]] = {
 
 #: The row keys a None cannot fill: those the row declares not nullable.
 NOT_NULL = frozenset({"reasoning", "size_bytes", "request_id", "final", "why",
-                      "unterminated", "recognised", "summary"})
+                      "unterminated", "recognised", "summary", "outcome"})
 
 
 def fits(value: Any, kind: str) -> bool:
@@ -258,9 +266,10 @@ def view_row(record: Record, *, redact: Redact | None = None,
         elif kind == "tool_call" and name in ("name", "server"):
             value = _redacted(value, redact)
         put(row, unknown, name, value, typed)
-    if kind == "message":
+    if kind == "message" or kind == "hook":
         text = record.text if isinstance(record.text, str) else ""
         row["text"], row["text_bytes"], row["truncated"] = cut_text(_redacted(text, redact))
+    if kind == "message":
         row["flags"] = sorted(name for name, value in (record.flags or {}).items()
                               if value is True)
     elif kind == "marker":
@@ -493,18 +502,30 @@ def whole(source: Any, redact: Redact | None = None, *,
 
 # --- the text -------------------------------------------------------------------------------
 
-HARNESS_LABELS = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode"}
 ROLE_LABELS = {"user": "User", "assistant": "Assistant", "system": "System",
                "developer": "Developer"}
+
+
+def harness_label(name: str) -> str:
+    """Harness `name` as the core's harness table names it."""
+    from moxi.harnesses import display_name
+
+    return display_name(name)
 #: A synthetic message's first line is shown up to this many characters.
 SYNTHETIC_CUT = 200
 #: What a row with no time shows in the time's place.
 NO_TIME = "(no time)".ljust(20)
 
 
+#: Epoch second 0.
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+
 def stamp(epoch: float) -> str:
-    """Epoch seconds as UTC `YYYY-MM-DDTHH:MM:SSZ`, the form `--around` takes back."""
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
+    """Epoch seconds as UTC `YYYY-MM-DDTHH:MM:SSZ`, the form `--around` takes back, for
+    any time from year 1 to the end of year 9999 on every system (the system's `gmtime`
+    stops at year 3000 on Windows). Raises OverflowError outside those years."""
+    return (_EPOCH + timedelta(seconds=epoch)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _count(n: int | float) -> str:
@@ -573,6 +594,19 @@ def marker_line(row: Mapping[str, Any]) -> str:
     return f"Marker {marker or row.get('raw_kind')}"
 
 
+def hook_lines(row: Mapping[str, Any], when: str = "") -> list[str]:
+    """A hook row's lines: what the hook did and its label, then its text below."""
+    did = "Hook refused" if row.get("outcome") == "refused" else "Hook added"
+    label = row.get("label") or row.get("event")
+    out = [f"{when}  {did}" + (f" ({label})" if isinstance(label, str) else "")]
+    text = row.get("text") or ""
+    out += [f"  {line}" for line in text.split("\n")] if text else []
+    if row.get("truncated"):
+        out.append(f"  [cut: the text holds {_count(row.get('text_bytes', 0))} bytes; "
+                   f"the first {TEXT_MAX // 1024} KiB are shown]")
+    return out
+
+
 def _limits_line(row: Mapping[str, Any]) -> str:
     name = row.get("limit_name") or row.get("limit_id") or "limits"
     windows = [f"{w['name']} {w['used_percent']}%"
@@ -639,6 +673,8 @@ def lines(row: Mapping[str, Any]) -> list[str]:
         return [f"{when}  -- {marker_line(row)} --"]
     if kind == "request":
         return [f"{when}  {request_line(row)}"]
+    if kind == "hook":
+        return hook_lines(row, when)
     if kind == "limits":
         return [f"{when}  {_limits_line(row)}"]
     if kind == "malformed":

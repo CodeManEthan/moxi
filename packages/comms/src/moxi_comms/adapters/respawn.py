@@ -12,7 +12,7 @@ for the adapter: everything a new one needs outlives the old one.
     the identity    the claim file, which the new shim reads (`ClaudeShim._make_holder`),
                     and the session's stamps
     the tool token  the session's environment, which turns hands comms' listener
-    the endpoint    `turns.find(pid=<claude>)`, as any adapter finds it
+    the endpoint    `turns.find(harness_pid=<claude>)`, as any adapter finds it
 
 Two callers start one, through `respawn_adapter`:
 
@@ -55,6 +55,12 @@ the starter runs (no user manager reached, say), its stderr, cut to
 box without systemd. That adapter is in the daemon's cgroup, so a restart of the daemon's
 service ends it, and the sweep at the daemon's next start replaces it; the log line says
 so. The listener's starter is already in the session's cgroup and runs as it is.
+
+**Not a headless session.** A headless session's host holds a lifeline whose other end
+only its adapter held, so it ends when its adapter dies, and a name is free once its
+session has exited: a new adapter would bind the name to a host that is ending. Both
+starters leave a claim whose record says `headless` (`HeadlessEnded`), and the listener
+says that the session ended with its adapter (`listener.headless_ended_line`).
 
 **The session is told.** An adapter the daemon started leaves a one-shot note in the
 session's runtime directory (`NOTE`) with the line its word makes
@@ -116,6 +122,15 @@ class CannotRespawn(Exception):
     """No new adapter can take this session: its text says why."""
 
 
+class HeadlessEnded(CannotRespawn):
+    """The session is headless: it ends with its adapter, and none is put back."""
+
+
+#: Why no new adapter is started for a headless session.
+HEADLESS_ENDS = ("it is a headless session, which ends with its adapter: its host held a "
+                 "lifeline only that adapter held")
+
+
 def lock_path(key: str, env=None) -> Path:
     """The lock a respawned adapter for the session keyed `key` holds, beside its claim
     file."""
@@ -150,9 +165,11 @@ def respawn_adapter(env: dict, key: str, record: dict, *, wait_s: float,
     Answers the word, `(code, reason)`, `word.STARTING` among them when a new adapter
     already serves the session; None when it didn't come in time (the adapter goes on
     binding, or the starting process goes on to start it). Raises `CannotRespawn` when
-    none can be started."""
+    none can be started, `HeadlessEnded` for a headless session's claim."""
     if record.get("kind") != CLAUDE_KIND:
         raise CannotRespawn("its adapter was not one `moxi comms claude` started")
+    if (record.get("claim") or {}).get("headless"):
+        raise HeadlessEnded(HEADLESS_ENDS)
     root = claude_root(record)
     if root is None:
         raise CannotRespawn("its claude process could not be found")
@@ -565,7 +582,8 @@ def session_of(key: str, env: dict):
     return session
 
 
-__all__ = ["BUS_ENV", "CLAUDE_KIND", "CannotRespawn", "FIND", "GONE_POLL_S",
+__all__ = ["BUS_ENV", "CLAUDE_KIND", "CannotRespawn", "FIND", "GONE_POLL_S", "HEADLESS_ENDS",
+           "HeadlessEnded",
            "GONE_WAIT_S", "LOCK_PREFIX", "NOTE", "RESPAWN_CAP", "RESPAWN_WINDOW_S",
            "RUNTIME_DIR_ENV", "Respawner", "SYSTEMD_RUN_STDERR_CHARS", "UNIT_PREFIX",
            "USER_MANAGER_ENV", "WORD_WAIT_S", "claude_root", "in_service", "lock_path",
