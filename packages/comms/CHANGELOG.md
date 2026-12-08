@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `moxi comms opencode` (`moxi-comms-opencode`) runs on Windows. The OpenCode window is
+  a plain child in the wrapper's console, in a job that ends it and all it started if
+  the wrapper is killed. Ctrl-C goes to the window, not the wrapper; the console's
+  modes are put back after every window; closing the console ends the window, the
+  server and the wrapper.
 - A Claude session's adapter that dies while the session runs is replaced on macOS
   and Windows too. On macOS the daemon starts the new one as on Linux, reading the
   session's environment through the core's `moxi.proc.process_env`. On Windows the

@@ -1659,21 +1659,21 @@ def print_plan(agent, roster, *, binary, version, comms_path, tools_url=None,
     say(f"  log        {wrapper_log_file(agent.qualified)}")
 
 
-#: Why the wrapper doesn't run on Windows: the window it opens takes the terminal's
-#: foreground group and mode, and it stops on SIGHUP and SIGQUIT, none of which Windows has.
-WINDOWS_REFUSAL = ("the OpenCode window takes a POSIX terminal (its foreground group and "
-                   "mode), so it doesn't run on Windows yet")
+#: How long a closed Windows console's handler waits for the wrapper to stop (its window
+#: ended, the server stopped, the identity unbound) before it returns and the system
+#: ends the wrapper; inside the system's five seconds.
+CONSOLE_CLOSE_WAIT = 3.0
+#: The signals that stop the wrapper, those of them the system has.
+STOP_SIGNALS = ("SIGTERM", "SIGINT", "SIGQUIT", "SIGBREAK")
 
 
 def main(argv=None, prog: str = PROG) -> int:  # pragma: no cover - the window tests run it
-    if sys.platform == "win32":
-        print(f"{prog}: {WINDOWS_REFUSAL}.", file=sys.stderr)
-        return 2
     import signal
 
     from .opencode_window import EXIT_GAVE_UP, GaveUp, OpenCodeWindow
     from .session import tools_endpoint, tools_off
-    from .terminal import JOB_CONTROL_SIGNALS, Terminal, in_terminal_foreground, terminal_fd
+    from .terminal import (JOB_CONTROL_SIGNALS, WINDOWS, Terminal, in_terminal_foreground,
+                           on_console_close, terminal_fd)
 
     args = build_parser(prog).parse_args(argv)
     try:
@@ -1724,6 +1724,16 @@ def main(argv=None, prog: str = PROG) -> int:  # pragma: no cover - the window t
         print(f"{prog}: {note}", file=sys.stderr, flush=True)
     stopping = threading.Event()
     hangup = threading.Event()
+    stopped = threading.Event()
+    sessions = []
+
+    def _console_closed():
+        log.info("the console was closed: stopping")
+        if sessions:
+            sessions[0].console_closed()
+        hangup.set()
+        stopping.set()
+        stopped.wait(CONSOLE_CLOSE_WAIT)
 
     def _bye(signum, _frame):
         log.info("signal %d: stopping", signum)
@@ -1734,11 +1744,15 @@ def main(argv=None, prog: str = PROG) -> int:  # pragma: no cover - the window t
         hangup.set()
         stopping.set()
 
-    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGQUIT):
-        signal.signal(sig, _bye)
-    signal.signal(signal.SIGHUP, _hangup)
+    for name in STOP_SIGNALS:
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), _bye)
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, _hangup)
     for sig in JOB_CONTROL_SIGNALS:
         signal.signal(sig, signal.SIG_IGN)
+    if WINDOWS:
+        on_console_close(_console_closed)
     try:
         try:
             adapter.start()
@@ -1751,6 +1765,7 @@ def main(argv=None, prog: str = PROG) -> int:  # pragma: no cover - the window t
                                  log_path=log_path, stopping=stopping, hangup=hangup,
                                  ready_wait=args.ready_wait_s, env=adapter.window_env(),
                                  prog=prog)
+        sessions.append(session)
         try:
             return session.run()
         except GaveUp as exc:
@@ -1764,6 +1779,7 @@ def main(argv=None, prog: str = PROG) -> int:  # pragma: no cover - the window t
         adapter.stop()
         if not hangup.is_set():
             say_after(adapter, prog=prog)
+        stopped.set()
 
 
 def show_notice(adapter, hold: float, stopping=None, out=None, *,

@@ -27,7 +27,9 @@ driven by the environment:
 
     FAKE_OPENCODE_DIR      records: events.jsonl, sessions.json (kept across restarts)
     FAKE_OPENCODE_WINDOW   comma-separated window behaviours: alt, exit-after=S,
-                           quit-file (exit once FAKE_OPENCODE_DIR/quit appears)
+                           quit-file (exit once FAKE_OPENCODE_DIR/quit appears),
+                           console-mode=N (Windows: set the console's input mode to
+                           N and leave it so); a Ctrl-C ends the window with 130
     FAKE_OPENCODE_FREE     comma-separated provider/model ids offered free
                            (default: opencode/minimax-m3.1-flash-free,opencode/big-pickle)
     FAKE_OPENCODE_AUTO     "0" to leave turns running until a control call ends them
@@ -490,12 +492,47 @@ def window(url: str, session_id: str) -> int:
         return 1
     try:
         foreground = os.tcgetpgrp(0) == os.getpgrp()
-    except OSError:
+    except (OSError, AttributeError):        # Windows has no process groups
         foreground = None
+    console = console_mode(0)
     event("window", argv=sys.argv, url=url, session=session_id, foreground=foreground,
-          modes=modes)
+          modes=modes, console=console)
+    if "console-mode" in modes:
+        set_console_mode(0, int(modes["console-mode"], 0))
     if "alt" in modes:
         os.write(1, b"\x1b[?1049h\x1b[?25l")
+    try:
+        return window_loop(modes)
+    except KeyboardInterrupt:
+        event("window-exit", code=130, why="interrupt")
+        return 130
+
+
+def console_mode(fd: int):
+    """Windows: the mode of the console `fd` is, or None (and None off Windows)."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    mode = wintypes.DWORD()
+    handle = wintypes.HANDLE(msvcrt.get_osfhandle(fd))
+    if not ctypes.WinDLL("kernel32").GetConsoleMode(handle, ctypes.byref(mode)):
+        return None
+    return mode.value
+
+
+def set_console_mode(fd: int, mode: int) -> None:
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    ctypes.WinDLL("kernel32").SetConsoleMode(wintypes.HANDLE(msvcrt.get_osfhandle(fd)),
+                                             wintypes.DWORD(mode))
+
+
+def window_loop(modes: dict) -> int:
     started = time.monotonic()
     exit_after = float(modes["exit-after"]) if "exit-after" in modes else None
     while True:
