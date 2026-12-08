@@ -6,6 +6,7 @@ every system in `test_timed_gate.py`, `test_timed.py` and `test_timed_tick.py`.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -14,6 +15,7 @@ import sys
 import time
 from pathlib import Path
 
+import psutil
 import pytest
 
 from moxi import _win
@@ -191,6 +193,21 @@ def test_the_run_lock_is_free_once_its_holder_exits(tmp_path):
     assert hand_off(lock, token).returncode == 2
 
 
+@contextlib.contextmanager
+def normal_priority():
+    """This process at the normal priority class for the block, as a scheduled tick starts.
+    A CI runner may start the tests below normal, which the tick refuses to run under."""
+    me = psutil.Process()
+    before = me.nice()
+    if _win.is_below_normal():
+        me.nice(psutil.NORMAL_PRIORITY_CLASS)
+    try:
+        assert not _win.is_below_normal(), "Windows kept this process below normal priority"
+        yield
+    finally:
+        me.nice(before)
+
+
 #: The run a cut tick starts: it starts a grandchild that sleeps, writes both pids, and
 #: sleeps itself past the bound.
 SLEEPER = (
@@ -218,7 +235,8 @@ def test_a_real_tick_ends_its_run_and_the_runs_grandchild_at_the_bound(tmp_path,
     run = tick.Tick(settings, by_hand=True, slack=1)
     run.token = "0" * 32
     began = time.monotonic()
-    run.run()
+    with normal_priority():
+        run.run()
     assert time.monotonic() - began < 30
     assert run.cut and run.run_exit == 1
     started = json.loads(pids.read_text())
@@ -273,14 +291,18 @@ def test_a_run_tree_holding_a_loaded_image_is_removed_and_a_later_call_empties_t
     handle = load_image(loaded)
     trash = run_dir.parent / schedule.TRASH
     try:
-        with pytest.raises(PermissionError):
-            os.unlink(image)
+        if held == "a loaded copy":
+            with pytest.raises(PermissionError):
+                os.unlink(image)
         assert schedule.remove_run_dir(tmp_path, run_dir, has_git=False, git=None,
                                        env={}) is None
         assert not run_dir.exists()
-        [moved] = trash.iterdir()
+        # A link Windows refuses to unlink goes to the trash; one it allows (Windows
+        # Server 2025 does) is removed in place.
+        moved = list(trash.iterdir()) if trash.exists() else []
+        assert len(moved) == 1 if held == "a loaded copy" else len(moved) <= 1
         schedule.empty_trash({})                # still loaded: it stays, and nothing fails
-        assert moved.exists()
+        assert all(path.exists() for path in moved)
     finally:
         free_image(handle)
     schedule.empty_trash({})
