@@ -32,6 +32,12 @@ def _document(source: Path, kind: str) -> Path:
     return source / "SKILL.md" if kind == "skill" and source.is_dir() else source
 
 
+def _syntax(path: Path | None) -> str:
+    """How the text of the file at `path` reads: `toml` for a `.toml` file, else
+    `markdown`."""
+    return "toml" if path is not None and path.suffix.lower() == ".toml" else "markdown"
+
+
 def _source_of(done, scope: str, kind: str, name: str) -> Path | None:
     """The file or folder a skill or agent is read from; None for a hook, permission rule
     or MCP server, which is an entry in `loadout.toml` with no file of its own, so it gets
@@ -133,7 +139,9 @@ def detail(done, section: str, kind: str, name: str, git) -> dict | None:
     return {
         "section": section, "kind": kind, "name": name, "description": description,
         "description_chars": len(description or ""), "text": text,
-        "text_truncated": truncated, "files": files, "more_files": more_files,
+        "text_truncated": truncated,
+        "syntax": _syntax(_document(source, kind) if source is not None else None),
+        "files": files, "more_files": more_files,
         "forms": _forms(done, section, kind, name, source), "parts": [],
         "commits": [] if history is None else history.commits,
         "older_commits": 0 if history is None else history.older_commits,
@@ -157,12 +165,15 @@ def _forms(done, section: str, kind: str, name: str,
         want = wants.get((section, kind, name, harness))
         form_text = None
         form_truncated = False
+        form_syntax = "markdown"
         losses: list[str] = []
         if want is not None:
             if want.generated is not None and want.generated[1] is not None:
                 form_text, form_truncated = _bytes_text(want.generated[1], FORM_TEXT_BYTES)
+                form_syntax = _syntax(Path(want.generated[0]))
             elif source is not None:
                 form_text, form_truncated = _text(_document(source, kind), FORM_TEXT_BYTES)
+                form_syntax = _syntax(_document(source, kind))
             prefix = f"{harness} agent {name}: "
             losses = [note[len(prefix):] for note in want.notes if note.startswith(prefix)]
         out.append({
@@ -171,7 +182,7 @@ def _forms(done, section: str, kind: str, name: str,
             "reason": "codex agents are off" if harness == "codex" and agents_off
             else ("" if row is None else row["reason"]),
             "target": None if row is None else row["target"], "text": form_text,
-            "text_truncated": form_truncated, "losses": losses,
+            "text_truncated": form_truncated, "syntax": form_syntax, "losses": losses,
         })
     return out
 
@@ -205,7 +216,8 @@ def _stray_detail(done, harness: str, kind: str, name: str) -> dict | None:
         files, more_files = _files(source, stray.kind)
         return {"section": "stray", "kind": stray.kind, "name": name,
                 "description": description, "description_chars": len(description or ""),
-                "text": text, "text_truncated": truncated, "files": files,
+                "text": text, "text_truncated": truncated,
+                "syntax": _syntax(_document(source, stray.kind)), "files": files,
                 "more_files": more_files, "forms": [], "parts": [], "commits": [],
                 "older_commits": 0}
     return None
@@ -249,7 +261,7 @@ def _global_detail(done, git) -> dict:
     files = list(files_by_path.values())
     return {"section": "user", "kind": "global", "name": "global",
             "description": None, "description_chars": 0, "text": None,
-            "text_truncated": False, "files": files[:FILES_MAX],
+            "text_truncated": False, "syntax": "markdown", "files": files[:FILES_MAX],
             "more_files": max(0, len(files) - FILES_MAX), "forms": [], "parts": parts,
             "commits": commits[:COMMITS_MAX],
             "older_commits": older + max(0, len(commits) - COMMITS_MAX)}

@@ -273,6 +273,8 @@ export interface ItemForm {
   target: string | null;
   text: string | null;
   text_truncated: boolean;
+  /** `toml` for a Codex agent's `.toml` form, else `markdown`. */
+  syntax: string;
   losses: string[];
 }
 export interface ItemPart {
@@ -291,6 +293,8 @@ export interface ItemDetail {
   description_chars: number;
   text: string | null;
   text_truncated: boolean;
+  /** `toml` for a `.toml` source, else `markdown`. */
+  syntax: string;
   files: ItemFile[];
   more_files: number;
   forms: ItemForm[];
@@ -455,7 +459,7 @@ function isItemFile(value: unknown): value is ItemFile {
 function isItemForm(value: unknown): value is ItemForm {
   return isObj(value) && isStr(value.harness) && isStrOrNull(value.form) && isStr(value.state)
     && isStr(value.reason) && isStrOrNull(value.target) && isStrOrNull(value.text)
-    && isBool(value.text_truncated) && isStrings(value.losses);
+    && isBool(value.text_truncated) && isStr(value.syntax) && isStrings(value.losses);
 }
 
 function isItemPart(value: unknown): value is ItemPart {
@@ -471,7 +475,7 @@ function isItemCommit(value: unknown): value is ItemCommit {
 export function parseItem(data: unknown): ItemDetail | null {
   if (!isObj(data) || !isStr(data.section) || !isStr(data.kind) || !isStr(data.name)
       || !isStrOrNull(data.description) || !isInt(data.description_chars)
-      || !isStrOrNull(data.text) || !isBool(data.text_truncated)
+      || !isStrOrNull(data.text) || !isBool(data.text_truncated) || !isStr(data.syntax)
       || !isListOf(data.files, isItemFile) || !isInt(data.more_files)
       || !isListOf(data.forms, isItemForm) || !isListOf(data.parts, isItemPart)
       || !isListOf(data.commits, isItemCommit) || !isInt(data.older_commits)) return null;

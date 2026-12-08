@@ -1037,9 +1037,12 @@ export class LoadoutPage extends LitElement {
     const entry = at.piece === "item" && at.kind !== "skill" && at.kind !== "agent";
     const what = item === null ? [] : whatLines(item, ctx.view.home);
     const selected = at.as ?? "source";
-    const forms = [...detail.forms.map((form) => ({ key: form.harness, label: harnessWord(form.harness), text: form.text })),
-      ...detail.parts.map((part) => ({ key: part.harness, label: harnessWord(part.harness), text: part.text }))];
-    const documents = [{ key: "source", label: at.piece === "global" ? "Combined" : "Source", text: detail.text }, ...forms];
+    const forms = [...detail.forms.map((form) => ({ key: form.harness, label: harnessWord(form.harness), text: form.text,
+      syntax: form.syntax })),
+    ...detail.parts.map((part) => ({ key: part.harness, label: harnessWord(part.harness), text: part.text,
+      syntax: "markdown" }))];
+    const documents = [{ key: "source", label: at.piece === "global" ? "Combined" : "Source", text: detail.text,
+      syntax: detail.syntax }, ...forms];
     const document = documents.find((one) => one.key === selected) ?? documents[0];
     // In the window, an agent's and the global instructions' forms stand side by side.
     const sideBySide = inWindow() && forms.length > 1
@@ -1078,8 +1081,14 @@ export class LoadoutPage extends LitElement {
           ? html`<li>and ${detail.older_commits} older</li>` : nothing}</ul>` : nothing}
       ${entry ? nothing : sideBySide ? html`<div class="side" data-part="side-by-side">${forms.map((one) => html`<div
         class="form" data-form=${one.key}><h3>${one.label}</h3>${one.text !== null
-          ? html`<moxi-ui-markdown .text=${one.text}></moxi-ui-markdown>` : html`<p class="d">not given</p>`}</div>`)}</div>`
-        : html`<div class="reader"><moxi-ui-markdown show-contents .text=${document.text ?? ""}></moxi-ui-markdown></div>`}`;
+          ? this.#documentText(one.text, one.syntax, { contents: false }) : html`<p class="d">not given</p>`}</div>`)}</div>`
+        : html`<div class="reader">${this.#documentText(document.text ?? "", document.syntax, { contents: true })}</div>`}`;
+  }
+
+  /** A document or form: TOML (a Codex agent) as it is, in a code block; Markdown rendered. */
+  #documentText(text: string, syntax: string, { contents }: { contents: boolean }) {
+    return syntax === "toml" ? html`<pre data-syntax="toml">${text}</pre>`
+      : html`<moxi-ui-markdown ?show-contents=${contents} .text=${text}></moxi-ui-markdown>`;
   }
 
   #bytes(value: number): string {

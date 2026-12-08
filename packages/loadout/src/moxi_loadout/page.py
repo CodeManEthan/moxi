@@ -279,10 +279,13 @@ ITEMS = {"problem": _PROBLEM, "items": lb.Out("list", items=ITEM_SUMMARY),
          "strays": lb.Out("list", items=STRAY_SUMMARY)}
 
 ITEM_FILE = lb.Out("table", items={"path": _PATH, "size_bytes": lb.Out("int")})
+#: A document's or form's `syntax` is `toml` for a `.toml` file (a Codex agent), else
+#: `markdown`; the page shows TOML as it is and renders Markdown.
 ITEM_FORM = lb.Out("table", items={
     "harness": _TEXT, "form": _MAYBE, "state": _TEXT, "reason": _SAYS,
     "target": _MAYBE_PATH, "text": lb.Out("string", mark="redact", nullable=True),
-    "text_truncated": lb.Out("bool"), "losses": lb.Out("list", items=_SAYS),
+    "text_truncated": lb.Out("bool"), "syntax": _TEXT,
+    "losses": lb.Out("list", items=_SAYS),
 })
 ITEM_PART = lb.Out("table", items={
     "harness": _TEXT, "paths": lb.Out("list", items=_PATH),
@@ -293,7 +296,8 @@ ITEM_DETAIL = {
     "section": _SAYS, "kind": _TEXT, "name": _TEXT, "description": _MAYBE_SAYS,
     "description_chars": lb.Out("int"),
     "text": lb.Out("string", mark="redact", nullable=True),
-    "text_truncated": lb.Out("bool"), "files": lb.Out("list", items=ITEM_FILE),
+    "text_truncated": lb.Out("bool"), "syntax": _TEXT,
+    "files": lb.Out("list", items=ITEM_FILE),
     "more_files": lb.Out("int"), "forms": lb.Out("list", items=ITEM_FORM),
     "parts": lb.Out("list", items=ITEM_PART),
     "commits": lb.Out("list", items=ITEM_COMMIT), "older_commits": lb.Out("int"),
