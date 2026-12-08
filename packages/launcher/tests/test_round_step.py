@@ -47,9 +47,21 @@ class Rounds:
                 "work": "build" if step == "build" else "check"}
 
 
+class Unmet:
+    def __init__(self, reason: str, fix: str) -> None:
+        self.reason, self.fix = reason, fix
+
+
 class Refused(Exception):
-    reason = "B9 of p/r is not commissioned"
-    fix = "moxi rounds next p/r"
+    """rounds' own refusal: the unmet conditions, its text a header and two lines each."""
+
+    def __init__(self, *unmet: Unmet) -> None:
+        self.unmet = unmet or (Unmet("B9 of p/r is not commissioned",
+                                     "moxi rounds next p/r"),)
+        lines = ["refused, with nothing written:"]
+        for one in self.unmet:
+            lines += [f"  - {one.reason}", f"    run: {one.fix}"]
+        super().__init__("\n".join(lines))
 
 
 @pytest.fixture(autouse=True)
@@ -155,13 +167,32 @@ def test_refusals_without_rounds_or_its_step_or_its_worktree(monkeypatch, rounds
     rounds.refuse = Refused()
     with pytest.raises(round_step.StepRefused) as caught:
         round_step.facts("p/r", "build", "B9", api=rounds)
-    assert (caught.value.code, caught.value.problem) == (
-        "round-refused", "B9 of p/r is not commissioned")
+    assert (caught.value.code, caught.value.problem, caught.value.hint) == (
+        "round-refused", "B9 of p/r is not commissioned", "moxi rounds next p/r")
+    rounds.refuse = Refused(Unmet("the first", "fix one"), Unmet("the second", "fix two"))
+    with pytest.raises(round_step.StepRefused) as caught:
+        round_step.facts("p/r", "build", "B9", api=rounds)
+    assert (caught.value.problem, caught.value.hint) == ("the first", "fix one")
+    rounds.refuse = RuntimeError("one line\nand a second")
+    with pytest.raises(round_step.StepRefused) as caught:
+        round_step.facts("p/r", "build", "B9", api=rounds)
+    assert (caught.value.problem, caught.value.hint) == ("one line", "moxi rounds next p/r")
     rounds.refuse = None
     worktree.rmdir()
     with pytest.raises(round_step.StepRefused) as caught:
         round_step.facts("p/r", "build", "B2", api=rounds)
     assert caught.value.code == "no-worktree"
+
+
+def test_the_cli_tells_rounds_refusal_in_one_line(rounds, capsys, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    rounds.refuse = Refused()
+    code, out, err = run(["preview", "--round", "p/r", "--stage", "B9", "--step", "build",
+                          "--target", "headless", "--brief", "go"], capsys)
+    assert code != codes.OK and out == ""
+    first = err.splitlines()[0]
+    assert "B9 of p/r is not commissioned" in first and first.endswith("[round-refused]")
+    assert "with nothing written" not in err and "  - " not in err
 
 
 def test_a_tier_written_as_one_model_serves_every_harness(rounds):
@@ -229,6 +260,30 @@ def test_any_is_checked_against_the_harnesses_in_rotation_at_add(rounds, brief, 
     assert caught.value.code == "no-tier-model" and "grok" in caught.value.problem
     write_rotation(("c1", "claude", 1), ("x1", "codex", 1))
     assert add(brief, tmp_path, round="p/r", stage="B2", step="build").harnesses is None
+
+
+def test_an_again_copy_reads_its_step_from_rounds_again(rounds, brief, tmp_path):
+    write_rotation(("c1", "claude", 1), ("x1", "codex", 1))
+    job = add(brief, tmp_path, job_id="s", round="p/r", stage="B2", step="build",
+              harness="claude", notify="someone")
+    queue.remove("s")
+    moved = tmp_path / "moved"
+    moved.mkdir()
+    rounds.step_dir = str(moved)
+    rounds.asked.clear()
+    copy = add(brief, tmp_path, job_id="s2", again="s")
+    assert rounds.asked == [("p/r", "build", "B2")]
+    assert (copy.cwd, copy.work, copy.notify) == (str(moved), job.work, "someone")
+    assert copy.settings["round_step"] == job.settings["round_step"]
+    with pytest.raises(round_step.StepRefused) as caught:
+        add(brief, tmp_path, job_id="s3", again="s", cwd=str(tmp_path))
+    assert caught.value.code == "round-cwd"
+    rounds.models = {"claude": "opus"}
+    with pytest.raises(round_step.StepRefused) as caught:
+        add(brief, tmp_path, job_id="s4", again="s", harness="codex")
+    assert caught.value.code == "no-tier-model" and "codex" in caught.value.problem
+    assert add(brief, tmp_path, job_id="s5", again="s").settings["round_tier"][
+        "models"] == {"claude": "opus"}
 
 
 # -- the pick ---------------------------------------------------------------------------
@@ -381,6 +436,20 @@ def test_a_refused_pull_queues_nothing_and_is_told_once_until_its_cause_changes(
     rounds.rows = [row_for(brief, harness="claude")]
     pull_tick(rounds, teller)
     assert [j.state for j in pulled_jobs()] == ["waiting"]
+
+
+def test_a_pull_rounds_refuses_is_told_in_one_line(rounds, brief, off):
+    write_rotation(("c1", "claude", 1))
+    teller = Teller()
+    rounds.refuse = Refused()
+    rounds.rows = [row_for(brief, stage="B9", harness="claude")]
+    pull_tick(rounds, teller)
+    [refused] = step_events("pull-refused")
+    assert refused.detail["words"] == "B9 of p/r is not commissioned"
+    [told] = [text for _, to, text in teller.sent if to == ["the-lead"]]
+    assert "\n" not in told and "with nothing written" not in told
+    assert told == ("queue: p/r build B9 not queued (round-refused): B9 of p/r is not "
+                    "commissioned. It stays queued in rounds.")
 
 
 def test_a_brief_changed_after_its_mark_is_refused(rounds, brief, off):

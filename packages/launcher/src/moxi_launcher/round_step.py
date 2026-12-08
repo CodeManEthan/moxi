@@ -18,7 +18,8 @@ the session the step's holder.
 
 Refused: no rounds, or rounds without interface 2 (`needs-rounds`); a round, stage or
 step rounds does not know, or a build not commissioned or already finished, in rounds'
-own words (`round-refused`); a worktree that is gone (`no-worktree`).
+own words, the first condition it names (`round-refused`); a worktree that is gone
+(`no-worktree`).
 """
 
 from __future__ import annotations
@@ -124,9 +125,9 @@ def facts(round_name: str | None, step: str | None, stage: str | None = None, *,
     try:
         found = found_api.step_launch(round_name, step, stage)
     except Exception as exc:  # noqa: BLE001 -- rounds' refusal, in its own words
-        reason = getattr(exc, "reason", None) or str(exc) or type(exc).__name__
-        fix = getattr(exc, "fix", None) or f"moxi rounds next {round_name}"
-        raise StepRefused("round-refused", str(reason), str(fix)) from None
+        reason, fix = _refusal_words(exc)
+        raise StepRefused("round-refused", reason, fix or f"moxi rounds next {round_name}") \
+            from None
     found_step = from_json(found)
     if not found_step.cwd or not Path(found_step.cwd).is_dir():
         where = f"{found_step.round} {found_step.stage}" if found_step.stage \
@@ -135,6 +136,18 @@ def facts(round_name: str | None, step: str | None, stage: str | None = None, *,
                           f"{found_step.cwd or 'none'}, is gone",
                           f"moxi rounds next {found_step.round}")
     return found_step
+
+
+def _refusal_words(exc: Exception) -> tuple[str, str | None]:
+    """One line of rounds' refusal `exc` and its fix, if it names one: the first unmet
+    condition's reason and command when it lists them (rounds' `Refused`, whose own text
+    is a header and a pair of lines per condition), else its first line."""
+    unmet = getattr(exc, "unmet", None)
+    first = unmet[0] if isinstance(unmet, (list, tuple)) and unmet else exc
+    reason = getattr(first, "reason", None) or str(exc)
+    fix = getattr(first, "fix", None)
+    line = next((one.strip() for one in str(reason).splitlines() if one.strip()), "")
+    return line or type(exc).__name__, str(fix) if fix else None
 
 
 def tier_of(found: Step) -> dict[str, Any]:

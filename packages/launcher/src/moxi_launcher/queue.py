@@ -31,7 +31,9 @@ every setting before it writes anything:
   refused, `round-cwd`), held alone with `--one-per folder` for a round's own step
   unless `--one-per` is given; its work and its notify name, the round's lead, unless
   typed; and with no `--model`, its tier's model for every harness the job may run on,
-  else `no-tier-model` naming the tier and the first harness without one;
+  else `no-tier-model` naming the tier and the first harness without one. An `--again`
+  copy of a round step's job reads its step from rounds again, with the same checks; a
+  command job takes none of the three flags;
 - the wall clock: `--wall-clock-s`, a whole number of seconds from 60 to 86400, how long
   each of the job's runs may last before its waiter ends it; without it each run takes its
   entry's `wall_clock_s`. A job that sets a side of the pair (its `--wall-clock-s`, its
@@ -123,6 +125,7 @@ COMMAND_TAKES_NO = {
     "pre_merge": "--pre-merge", "preset": "--preset", "run_limit_s": "--run-limit-s",
     "run_limit_calls": "--run-limit-calls", "max_budget_usd": "--max-budget-usd",
     "keep_open": "--keep-open", "declaration": "--declaration", "reuse": "--no-reuse",
+    "round": "--round", "step": "--step", "stage": "--stage",
 }
 #: Settings an `--again` copy leaves behind: they belong to the job they were given to
 #: (`base` to the fork-base build a base job ran for, the wait clocks to its waits).
@@ -221,8 +224,18 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         if command:
             return _add_command(conn, asked, base, here, env=env, comms=comms,
                                 notify_default=notify_default)
+        # An `--again` copy of a round step's job reads its step from rounds again, so its
+        # folder and its tier's models are the step's now; its work and notify name are
+        # the copied job's, as with any copy.
+        kept_step = base.settings.get(round_step.ROUND_STEP) if base else None
+        copied_step = found_step is None and not (asked.round or asked.step or asked.stage) \
+            and isinstance(kept_step, Mapping)
         if found_step is None and (asked.round or asked.step or asked.stage):
             found_step = round_step.facts(asked.round, asked.step, asked.stage, api=rounds)
+        elif copied_step:
+            found_step = round_step.facts(kept_step.get("round"), kept_step.get("step"),
+                                          kept_step.get("stage"), api=rounds)
+        step_led = found_step is not None and not copied_step
         if found_step is not None and asked.cwd is not None:
             raise round_step.refuse_place("cwd")
         brief = _brief(asked.brief_file, here, base)
@@ -231,7 +244,7 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         harnesses = harness_list(asked.harness if asked.harness is not None
                                  else (base.harnesses if base else None))
         settings["harness"] = harnesses
-        work = asked.work or (found_step.work if found_step is not None else None) \
+        work = asked.work or (found_step.work if step_led else None) \
             or (base.work if base else rotation.WORKS[0])
         _name_ok("work", work)
         for name in TYPED_ROWS:
@@ -266,7 +279,7 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
             settings["keep_open"] = True
         # A round's own step runs in the round's folder, in a notes repository every
         # round of its project shares: it holds that folder alone.
-        own_step = found_step is not None and found_step.stage is None
+        own_step = step_led and found_step.stage is None
         one_per = asked.one_per or (ONE_PER[1] if own_step else None) \
             or settings.get("one_per") or ONE_PER[0]
         if one_per not in ONE_PER:
@@ -294,8 +307,9 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
             _preset_ok(preset, harnesses[0], env)
             settings["preset"] = preset
         _bound_over_run_limit(settings, harnesses, work, env)
-        notify = asked.notify or (found_step.lead if found_step is not None else None) \
-            or (base.notify if base else None) or notify_default
+        notify = asked.notify or (found_step.lead if step_led else None) \
+            or (base.notify if base else None) \
+            or (found_step.lead if found_step is not None else None) or notify_default
         if notify is None:
             notify = _notify_default()
         if not notify and _comms_installed(comms) and not _queue_owner(comms):
