@@ -928,6 +928,25 @@ def test_ci_local_s_workers_is_recorded_with_its_run(setup, stub):
     assert (event["step"], event["workers"]) == (ci.LOCAL, 3)
 
 
+@pytest.mark.parametrize("alone", [True, False])
+def test_ci_local_s_alone_and_the_worktree_go_into_its_ticket_and_holder_record(
+        setup, stub, monkeypatch, alone):
+    from test_queue_local import recorded
+
+    path, tree, made = setup(local_fields=f", alone = {json.dumps(alone)}")
+    green_at(stub, tree.rev())
+    tickets, holders = recorded(monkeypatch)
+
+    checking.check(ROUND, "B1", by="coder")
+
+    [event] = events(path, "check.ran")
+    assert event["step"] == ci.LOCAL and event["exit_code"] == 0
+    for one in [*tickets, *holders]:
+        assert one.get("alone", False) is alone
+        assert Path(one["cwd"]) == Path(made.worktree)
+    assert holders
+
+
 def test_ci_local_does_not_run_a_configured_check_pick(setup, stub, tmp_path):
     marker = tmp_path / "picked"
     command = shlex.join([PY, "-c", f"from pathlib import Path; "

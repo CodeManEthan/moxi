@@ -2453,7 +2453,8 @@ class _Pass:
         try:
             ran = self.ci.check(self.place, argv, values, timeout_s=timeout_s,
                                 memory_mib=own.memory_mib(table),
-                                workers=own.workers(table), wait_s=CARRY_WAIT_S)
+                                workers=own.workers(table), alone=own.alone(table),
+                                wait_s=CARRY_WAIT_S)
         except check_line.NotFree as exc:
             return ({"kind": SCOPED_CHECK, "same_tree": None, "argv": list(argv),
                      "ended": LINE_END},

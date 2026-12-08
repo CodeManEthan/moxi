@@ -1272,6 +1272,7 @@ def _config_change(op: str, argv: list[str]) -> int:
     else:
         value = None
     from . import config
+    from .units import unwritten_timers
 
     if config.table_of(args.module, args.key) is not None:
         return _table_change(args, op, value)
@@ -1293,7 +1294,7 @@ def _config_change(op: str, argv: list[str]) -> int:
         failed = op in ("set", "unset") and any(
             not a.ok for a in config.apply_units(args.module, args.key, say=units.append))
         if op in ("set", "unset"):
-            units += _unwritten_timers(args.module, args.key)
+            units += unwritten_timers(args.module, args.key)
         _change_json(changed=changed, problem=None, fix=None, units=units)
         return 1 if failed else 0
     if not changed and op == "unset":
@@ -1307,7 +1308,7 @@ def _config_change(op: str, argv: list[str]) -> int:
         print(f"{args.module}: {args.key} {op} (by {args.by})")
     if op in ("set", "unset"):
         applied = config.apply_units(args.module, args.key)
-        for line in _unwritten_timers(args.module, args.key):
+        for line in unwritten_timers(args.module, args.key):
             print(line)
         if any(not a.ok for a in applied):
             return 1
@@ -1339,6 +1340,7 @@ def _config_answer(argv: list[str]) -> int:
     from . import _questions, config, modules
     from . import exit as codes
     from ._settle import held
+    from .units import unwritten_timers
 
     value = "true" if args.answer == "on" else "false"
     refused = None
@@ -1370,48 +1372,14 @@ def _config_answer(argv: list[str]) -> int:
         units: list[str] = []
         failed = any(not a.ok for a in config.apply_units(args.module, args.key,
                                                           say=units.append))
-        units += _unwritten_timers(args.module, args.key)
+        units += unwritten_timers(args.module, args.key)
         _change_json(changed=changed, problem=None, fix=None, units=units)
         return 1 if failed else 0
     print(f"{args.module}: {args.key} answered {args.answer} (by {args.by})")
     applied = config.apply_units(args.module, args.key)
-    for line in _unwritten_timers(args.module, args.key):
+    for line in unwritten_timers(args.module, args.key):
         print(line)
     return 1 if any(not a.ok for a in applied) else 0
-
-
-def _unwritten_timers(module: str, key: str) -> list[str]:
-    """After a change of `module`'s `key`: one line for each timer `key` switches whose
-    switch now reads on and whose unit is not written (the plan adds it), naming the
-    command that writes it (`moxi.units.write_fix`, in its shared form when other units
-    use the switch too, since writing it then waits for the switch to read off). Empty
-    for the core's own settings, a key that switches no timer, and a module whose
-    settings or units can't be read: the change is made, and this only adds a line."""
-    if module == names.HARNESS:
-        return []
-    from . import config, units
-    from .units import _apply
-
-    timers = units.switched_timers(module, key)
-    if not timers:
-        return []
-    try:
-        settings = config.load(module, config._schema_of(module)[0])
-        changes = units.plan(module)
-    except Exception:  # noqa: BLE001 - the change is made; the line is only a pointer
-        return []
-    lines = []
-    for change in changes:
-        if (change.kind != "timer" or change.name not in timers or change.action != "add"
-                or not settings[change.switch]):
-            continue
-        if _apply.sharers(change, changes):
-            fix = units.write_fix(module, shared=change.switch)
-            lines.append(f"{change.unit} is not written yet; to write it: {fix}")
-        else:
-            lines.append(f"{change.unit} is not written yet; {units.write_fix(module)} "
-                         "writes it")
-    return lines
 
 
 def _timer_fence(module: str, key: str, op: str, value) -> str | None:

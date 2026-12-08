@@ -1,4 +1,4 @@
-"""The rounds read API, interfaces 1 and 2: what the rounds on this machine say, read in
+"""The rounds read API, interfaces 1 to 3: what the rounds on this machine say, read in
 process.
 
 A module that takes rounds as optional reaches this through the core, `available()`
@@ -35,6 +35,11 @@ Interface 2 adds two calls for launching round steps and pulling queued round wo
 - `step_launch(name, step, stage=None)`: what a launch for one step of a round needs
   (`cwd`, `branch`, `tier`, `models`, `default_model`, `role`, `lead` and `work`),
   reusing `next`'s reads and tier.
+
+Interface 3 adds one call for the core memory gate's count of running checks:
+
+- `check_runs()`: each run that holds a place of this machine's check lock, by its run
+  tag, with the peak the check line expects of it.
 
 A read never writes: no log, no generated file, and not the index either. Where the
 index is behind a log, or there is none, the read works the answer out from the log
@@ -280,5 +285,55 @@ def step_launch(name: str, step: str, stage: str | None = None) -> dict:
     return launch_reads.step_launch(name, step, stage)
 
 
-__all__ = ["rounds", "round_data", "waiting", "questions", "builds", "operator_items",
-           "queue_work", "step_launch"]
+def check_runs() -> list[dict]:
+    """Each run that holds a place of this machine's check lock and still lives (interface
+    3): a place whose holder record names a live rounds process (`check_line.holder`), or
+    whose rounds process is gone while its run still runs (`check_line.orphan`), as the
+    doctor's check lock row reads them. A record that names no run tag is left out.
+
+    Each row is `{"check_lock", "run_tag", "expect_mib", "orphan"}`: the place's number,
+    the run's `MOXI_RUN_TAG`, and the peak the check line expects of the run in MiB, by
+    the rule it keeps room for a held run to grow by (`check_line.growth_mib`): the
+    record's `expect_mib`, else `check_lock.need_mib` when above 0, else None. Settings
+    that can't be read count as none set. Reads files only, takes no lock and writes
+    nothing.
+    """
+    from moxi import config
+
+    from . import check_line, checking
+    from . import settings as own
+
+    try:
+        settings = own.load()
+    except config.ConfigError:
+        settings = {}
+    limits = checking.lock_limits(settings)
+    need = limits.need_mib if limits.need_mib > 0 else None
+    path = checking.lock_file()
+    found = []
+    for k in check_line.places(path, limits.at_once):
+        place = check_line.slot_path(path, k)
+        record, orphan = check_line.holder(place), False
+        if record is None:
+            record = check_line.orphan(place)
+            orphan = record is not None
+        tag = None if record is None else record.get("run_tag")
+        if not isinstance(tag, str) or not tag:
+            continue
+        expect = check_line.Held(k, record, orphan=orphan).expect_mib
+        found.append({"check_lock": k, "run_tag": tag,
+                      "expect_mib": need if expect is None else expect, "orphan": orphan})
+    return found
+
+
+__all__ = [
+    "builds",
+    "check_runs",
+    "operator_items",
+    "questions",
+    "queue_work",
+    "round_data",
+    "rounds",
+    "step_launch",
+    "waiting",
+]
