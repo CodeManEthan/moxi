@@ -88,6 +88,11 @@ All systems require Python 3.12 or later and [uv](https://docs.astral.sh/uv/).
   outside slots' own.
 - Each slot's home shell comes from `windows_shell` when set, else `COMSPEC`, else
   `cmd.exe`.
+- **Idle is read from the home tab's title.** slots reads a home shell as idle when its
+  tab's title shows only the shell. Under `cmd.exe`, the default, that read is exact.
+  Under any other `windows_shell` it is a guess: a program named like the shell, or one
+  whose title holds the shell's name, reads idle, so `remove` can end it without
+  `--force`.
 - **Server restart loses live windows.** Stopping or restarting `moxi-slots-server` stops
   the mux server and ends every open slot window. Registered slots then read `missing`,
   and any interrupted run reads `crashed`, until recreated or settled.
@@ -96,10 +101,11 @@ All systems require Python 3.12 or later and [uv](https://docs.astral.sh/uv/).
   `^`, `%`, `!`, `"`, `(`, `)`, `\r`, `\n`), slots refuses with `batch-argv` before
   starting anything so `cmd.exe` cannot split or expand arguments.
 - **Job-assignment interval.** Each launch runs under `moxi-slots-run`, which starts the
-  child process and assigns it to a kill-on-close Windows Job Object. There is a narrow
-  interval between child creation and job assignment where killing the worker can leave
-  the child outside the job; the watcher still records an untrusted run end and moves
-  attached GUIs back to `moxi-home`.
+  child process suspended, assigns it to a kill-on-close Windows Job Object and only then
+  lets it run, so the child never runs outside the job. If the worker is killed between
+  the child's creation and its assignment, the child is left suspended: it never runs,
+  and nothing ends it. The watcher still records an untrusted run end and moves attached
+  GUIs back to `moxi-home`.
 - **Client focus reading.** `wezterm cli list-clients` reports the pane a GUI client last
   chose rather than a pane selected by a server-side move. `pane_use` treats that
   conservatively: after a server-side move it may still consider a person present at the
