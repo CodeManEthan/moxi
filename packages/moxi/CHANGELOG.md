@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- New `moxi.owned`: the reads and removal steps for a folder a program made and owns.
+  `Processes(skip=, reads=).using(paths)` names each process of the user's whose working
+  folder, open files, mapped files, argument words or environment values reach a path
+  (on Windows the open files are read in a child process, bounded by
+  `OPEN_FILES_TIMEOUT_S`); `changed_since(place, since_s)` names the first entry that
+  changed after a moment; `move_to_trash(place, trash_dir, name)` renames a folder into a
+  trash folder and deletes it there, or gives `NotMoved`; `TrashLog(trash_dir, log_file)`
+  writes the lines around that move and `retry` deletes again an entry its log names with
+  no delete line; `delete` deletes a tree following no link and leaving an entry on
+  another device. Rounds' sweep and removal now call these.
 - New `moxi.units.is_listener(sock)`: whether a socket the supervisor passed (systemd,
   launchd) is listening. On macOS, which refuses `SO_ACCEPTCONN`, it reads the TCP state
   from `TCP_CONNECTION_INFO`; elsewhere `SO_ACCEPTCONN`. A read the system refuses, or an

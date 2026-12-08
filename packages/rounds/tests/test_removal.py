@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from moxi import files
+from moxi import files, owned
 from moxi.config import ConfigError
 
 from moxi_rounds import (builds, checking, commissioning, dropping, log, opening, places,
@@ -535,13 +535,13 @@ def test_an_entry_on_another_device_inside_keeps_the_dir(made, monkeypatch, kind
     # Ignored and disposable, so only the walk can keep it.
     (place / "node_modules").mkdir()
     (place / "node_modules" / "data.bin").write_bytes(b"\0")
-    real_entry_stat = removal._entry_stat
+    real_entry_stat = owned.entry_stat
 
     def entry_stat(entry):
         found = real_entry_stat(entry)
         return _on_another_device(found) if entry.name == "node_modules" else found
 
-    monkeypatch.setattr(removal, "_entry_stat", entry_stat)
+    monkeypatch.setattr(owned, "entry_stat", entry_stat)
     found = remove(event, kind)
     monkeypatch.undo()
 

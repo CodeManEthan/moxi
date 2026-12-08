@@ -57,7 +57,8 @@ For both kinds:
 settings and never `--force`, so git's own check refuses one that became dirty or
 locked. A scratch folder is renamed into `<cache dir>/trash/<build id>` and deleted
 there; a rename that fails, in use or across disks, keeps it. The delete follows no link
-and leaves an entry on another device. No branch is deleted here, and nothing in git
+and leaves an entry on another device; the rename and the delete are the core's
+(`moxi.owned`). No branch is deleted here, and nothing in git
 changes but the removed worktree's own entry.
 
 `checkout_removal` removes the checkout of the target a merge added, which has no marker
@@ -72,10 +73,12 @@ from __future__ import annotations
 import fnmatch
 import os
 import stat
-import sys
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
+
+from moxi import owned
+from moxi.owned import delete
 
 from . import folders, paths, places, private_files
 from . import settings as own
@@ -100,8 +103,6 @@ B1_STATUS = ("--no-optional-locks", "status", "--porcelain=v1", "-z",
 OWN_REFS = ("refs/worktree", "refs/bisect", "refs/rewritten")
 #: The refs that stay when a worktree goes.
 STAYING_REFS = ("refs/heads", "refs/tags", "refs/remotes")
-
-_REPARSE_POINT = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT
 
 
 @dataclass(frozen=True)
@@ -303,7 +304,7 @@ def _real_dirs(root: Path, place: Path):
             return _ABSENT
         except OSError as exc:
             return Kept(place, "A3", f"{at} can't be read: {exc.strerror}")  # noqa: MX7 -- at is a path
-        if stat.S_ISLNK(found.st_mode) or _reparse(found):
+        if stat.S_ISLNK(found.st_mode) or owned.is_reparse_point(found):
             return Kept(place, "A3", f"{at} is a link, not a folder rounds made")  # noqa: MX7 -- at is a path
         if not stat.S_ISDIR(found.st_mode):
             return Kept(place, "A3", f"{at} is not a folder")  # noqa: MX7 -- at is a path
@@ -542,12 +543,12 @@ def _walk(place: Path) -> Kept | None:
             return Kept(place, "B7", f"{walked_dir} can't be read: {exc.strerror}")
         for entry in listed:
             try:
-                found = _entry_stat(entry)
+                found = owned.entry_stat(entry)
             except OSError as exc:
                 return Kept(place, "B7", f"{entry.path} can't be read: {exc.strerror}")
             if found.st_dev != device:
                 return Kept(place, "B7", f"{entry.path} is on another device")
-            if stat.S_ISDIR(found.st_mode) and _reparse(found):
+            if stat.S_ISDIR(found.st_mode) and owned.is_reparse_point(found):
                 return Kept(place, "B7", f"{entry.path} is a junction or mount point")
             if stat.S_ISDIR(found.st_mode):
                 dirs_left.append(Path(entry.path))
@@ -595,17 +596,6 @@ def _unescape(field: str) -> str:
     return "".join(out)
 
 
-def _entry_stat(entry: os.DirEntry) -> os.stat_result:
-    """A folder entry's own stat, not following a link. On Windows a listing's stat holds
-    no device (0), so the entry is read again whole there."""
-    if sys.platform == "win32":
-        return os.lstat(entry.path)
-    return entry.stat(follow_symlinks=False)
-
-
-def _reparse(found: os.stat_result) -> bool:
-    return sys.platform == "win32" and bool(
-        getattr(found, "st_file_attributes", 0) & _REPARSE_POINT)
 
 
 # -- the removal -------------------------------------------------------------------------
@@ -638,64 +628,17 @@ def take(proven: Proven, *, env=None, on_rename: Callable[[Path], None] | None =
                         f"git did not remove it: {exc.reason}{_in_use(proven.place)}")
         return proven.place
     trash = trash_dir(env)
-    entry = trash / proven.build
-    try:
-        trash.mkdir(parents=True, exist_ok=True)
-        if os.path.lexists(entry):
-            raise FileExistsError(entry)
-        if on_rename is not None:
-            on_rename(entry)
-        os.rename(proven.place, entry)
-    except OSError as exc:
+    moved = owned.move_to_trash(proven.place, trash, proven.build, on_rename=on_rename,
+                                on_delete=on_delete)
+    if isinstance(moved, owned.NotMoved):
         return Kept(proven.place, "removal", f"it could not be moved into {trash}: "
-                    f"{exc.strerror or exc}")
-    delete(entry)
-    if on_delete is not None:
-        on_delete(entry, not os.path.lexists(entry))
+                    f"{moved.why}")
     return proven.place
 
 
 def trash_dir(env=None) -> Path:
     """The folder a scratch folder is renamed into before its delete."""
     return paths.cache_dir(env) / TRASH_DIR
-
-
-def delete(target_dir: Path) -> None:
-    """Delete the folder at `target_dir`, following no link and leaving an entry on another
-    device than the folder's, with the folders above it. What can't be deleted stays, and
-    so does a `target_dir` that is a link."""
-    try:
-        found = os.lstat(target_dir)
-    except OSError:
-        return
-    if not stat.S_ISDIR(found.st_mode) or _reparse(found):
-        return
-    _delete(target_dir, found.st_dev)
-
-
-def _delete(target_dir: Path, device: int) -> None:
-    """Delete the folder at `target_dir`, following no link and leaving an entry on another
-    device than `device`, with the folders above it. What can't be deleted stays."""
-    try:
-        with os.scandir(target_dir) as entries:
-            listed = list(entries)
-    except OSError:
-        return
-    for entry in listed:
-        try:
-            found = _entry_stat(entry)
-            if found.st_dev != device:
-                continue
-            if stat.S_ISDIR(found.st_mode) and not _reparse(found):
-                _delete(Path(entry.path), device)
-            else:
-                os.unlink(entry.path)
-        except OSError:
-            continue
-    try:
-        os.rmdir(target_dir)
-    except OSError:
-        pass
 
 
 __all__ = ["WORKTREE", "SCRATCH", "TRASH_DIR", "B1_CONFIG", "B1_STATUS", "OWN_REFS",
