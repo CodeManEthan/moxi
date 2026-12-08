@@ -8821,6 +8821,7 @@ cloud	packages/cloud/tests/test_script.py	env = {"PATH": f"{stubs}{os.pathsep}{o
 cloud	packages/cloud/tests/test_settings.py	config.change_table("cloud", 'repos.acme/api', "set",	keep	set	set
 cloud	packages/cloud/tests/test_settings.py	config.change_table("cloud", 'repos.acme/web', "set", '{ environment = "env_1" }',	keep	set	set
 cloud	packages/cloud/tests/test_settings.py	config.change_table("cloud", f"repos.{row}", "set", value, by="test")	keep	set	set
+cloud	packages/cloud/tests/test_setup.py	config.change_table("cloud", "repos.acme/api", "set",	keep	set	set
 comms	packages/comms/tests/test_cold_every_sender.py	monkeypatch.setenv("HOME", str(tmp_path / "home"))	keep	HOME	HOME
 comms	packages/comms/tests/test_harness_homes.py	home_env = {"USERPROFILE" if core_paths._WINDOWS else "HOME": str(home)}	keep	HOME	HOME
 launcher	packages/launcher/tests/test_codex_trust.py	home_env = {"USERPROFILE" if core_paths._WINDOWS else "HOME": str(tree)}	keep	HOME	HOME
