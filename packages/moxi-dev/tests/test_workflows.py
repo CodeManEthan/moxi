@@ -374,9 +374,11 @@ def matrix_include(block: str) -> list[dict[str, object]]:
         for key, value in list(row.items()):
             listed = re.fullmatch(r"\[([^]]*)\]", str(value))
             if listed:
-                row[key] = [one.strip() for one in listed.group(1).split(",")]
+                row[key] = [scalar(one) for one in listed.group(1).split(",")]
             elif key == "bound":
-                row[key] = int(str(value).strip("\"'"))
+                row[key] = int(scalar(str(value)))
+            else:
+                row[key] = scalar(str(value))
     return found
 
 
@@ -621,10 +623,38 @@ OS_MAPPING = re.compile(r"\$\{\{ matrix\.os == '([^']+)' && fromJSON\('(\[[^']*\
 #: A label GitHub gives its own hosted macOS runners: macos-latest, macos-15 and the like.
 HOSTED_MAC = re.compile(r"macos-\S+", re.IGNORECASE)
 
+#: The runners each job's legs resolve to where that isn't Linux on GitHub's runners
+#: alone; every leg of a job not named here runs on ubuntu-latest.
+RUNNERS = {
+    ("ci.yml", "browser-other"): {("windows-latest",), MAC_LABELS},
+    ("ci.yml", "every-os"): {("windows-latest",), MAC_LABELS},
+    ("ci.yml", "other"): {("windows-latest",), MAC_LABELS},
+    ("ci.yml", "rounds-macos"): {MAC_LABELS},
+    ("ci.yml", "rounds-windows"): {("windows-latest",)},
+    ("ci.yml", "secrets-windows"): {("windows-latest",)},
+    ("ci.yml", "web"): {("ubuntu-latest",), ("windows-latest",), MAC_LABELS},
+}
+
 
 def workflow_names() -> list[str]:
     return sorted(path.name for path in WORKFLOWS.iterdir()
                   if path.suffix in (".yml", ".yaml"))
+
+
+def scalar(value: str) -> str:
+    """A YAML scalar's value: one pair of matching quotes taken off, as YAML reads it. A
+    quoted value with its own quote or a backslash inside, or one a quote opens but
+    doesn't close, fails, since YAML may read it otherwise."""
+    value = value.strip()
+    quote = value[:1]
+    if quote in ("'", '"') and len(value) > 1 and value.endswith(quote):
+        inner = value[1:-1]
+        assert not any(one in inner for one in (quote, "\\")), (
+            f"a quoted value this test can't read: {value!r}")
+        return inner
+    assert not value.endswith(("'", '"')) and quote not in ("'", '"'), (
+        f"a quoted value this test can't read: {value!r}")
+    return value
 
 
 def matrix_lists(block: str) -> dict[str, list[str]]:
@@ -653,8 +683,9 @@ def matrix_lists(block: str) -> dict[str, list[str]]:
             continue
         assert name != "exclude", "a matrix exclude this test does not apply"
         listed = re.fullmatch(r"\[([^]]*)\]", value)
+        value = value if listed else scalar(value)
         if listed:
-            found[name] = [one.strip() for one in listed.group(1).split(",")]
+            found[name] = [scalar(one) for one in listed.group(1).split(",")]
         elif value.startswith("${{") and value.endswith("}}") and name != "os":
             found[name] = [value]
         elif value.startswith("${{") and value.endswith("}}"):
@@ -699,9 +730,10 @@ def runs_on(block: str, leg: dict[str, object]) -> tuple[tuple[str, ...], str | 
     assert value is not None, "a job with no runs-on this test can read"
     value = value.group(1).strip()
     listed = re.fullmatch(r"\[([^]]*)\]", value)
-    mapping = OS_MAPPING.fullmatch(value)
     if listed:
-        return tuple(one.strip() for one in listed.group(1).split(",")), None
+        return tuple(scalar(one) for one in listed.group(1).split(",")), None
+    value = scalar(value)
+    mapping = OS_MAPPING.fullmatch(value)
     if value == "${{ matrix.os }}" or mapping:
         system = leg.get("os")
         assert isinstance(system, str), ("a leg with no matrix.os", leg)
@@ -718,8 +750,10 @@ def test_every_macos_leg_runs_on_the_self_hosted_mac_and_nothing_else_moves():
     for name in workflow_names():
         self_hosted = False
         for job, block in jobs(name).items():
+            runners = set()
             for leg in legs(block):
                 labels, named = runs_on(block, leg)
+                runners.add(labels)
                 where = (name, job, leg, labels)
                 assert not any(HOSTED_MAC.fullmatch(one) for one in labels), where
                 if "self-hosted" in labels:
@@ -732,6 +766,7 @@ def test_every_macos_leg_runs_on_the_self_hosted_mac_and_nothing_else_moves():
                     assert labels == (named,), where
                 else:
                     assert "self-hosted" not in labels, where
+            assert runners == RUNNERS.get((name, job), {("ubuntu-latest",)}), (name, job)
         if self_hosted:
             assert not re.search(r"\bpull_request(_target)?\b", on_push(name)), name
     assert mac_legs
@@ -745,6 +780,10 @@ def test_every_macos_leg_runs_on_the_self_hosted_mac_and_nothing_else_moves():
      "|| matrix.os }}", {"os": "macos-latest"}, ("self-hosted", "x"), "macos-latest"),
     ("${{ matrix.os == 'macos-latest' && fromJSON('[\"self-hosted\",\"x\"]') "
      "|| matrix.os }}", {"os": "windows-latest"}, ("windows-latest",), "windows-latest"),
+    ('"macos-latest"', {}, ("macos-latest",), "macos-latest"),
+    ("[\"macos-latest\"]", {}, ("macos-latest",), None),
+    ("[\"self-hosted\", 'macOS']", {}, ("self-hosted", "macOS"), None),
+    ("'${{ matrix.os }}'", {"os": "macos-latest"}, ("macos-latest",), "macos-latest"),
 ])
 def test_runs_on_resolves_each_form_for_the_leg(value, leg, labels, named):
     assert runs_on(f"    runs-on: {value}", leg) == (labels, named)
@@ -805,3 +844,28 @@ def test_legs_read_include_rows_alone_an_os_expression_and_no_matrix():
 def test_legs_refuse_a_matrix_they_can_t_expand(matrix):
     with pytest.raises(AssertionError):
         legs(matrix)
+
+
+def test_legs_read_quoted_matrix_and_include_values_as_yaml_does():
+    block = """      matrix:
+        os: ["windows-latest", 'macos-latest']
+        include:
+          - os: "macos-latest"
+            engine: 'webkit'
+          - os: "ubuntu-latest"
+            packages: ["web", ui]"""
+    assert legs(block) == [{"os": "windows-latest"},
+                           {"os": "macos-latest", "engine": "webkit"},
+                           {"os": "ubuntu-latest", "packages": ["web", "ui"]}]
+
+
+@pytest.mark.parametrize("value", [
+    '"a\\"b"',
+    "'a'b'",
+    '"a\\\\b"',
+    '"macos-latest',
+    "macos-latest'",
+])
+def test_a_quoted_value_yaml_may_read_otherwise_is_refused(value):
+    with pytest.raises(AssertionError, match="quoted value"):
+        scalar(value)

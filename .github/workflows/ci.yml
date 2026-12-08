@@ -8,7 +8,9 @@
 # an operating-system classifier exception. Every macOS job runs on the repository's own
 # self-hosted macOS runners, labelled moxi-mac-1: a matrix keeps macos-latest as its
 # value, so the jobs' names stay, and runs-on maps that value to those labels; Windows
-# and Linux jobs run on GitHub's runners. On Windows and macOS the check runs in one
+# and Linux jobs run on GitHub's runners. A fork has no moxi-mac-1 runner, so on a fork
+# with Actions on each macOS job (web's on every branch push) waits for one until GitHub
+# gives up on it after 24 hours, and then fails. On Windows and macOS the check runs in one
 # job per package group, with rounds in separate legs on each system, all side by side
 # and inside their time limits. secrets' tests also run in a Windows job
 # of their own, on the same terms:
