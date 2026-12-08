@@ -98,12 +98,13 @@ monitor's report) included. While no turn runs, the watch asks for `done`'s read
 `cold` the daemon's `session` read of its own name, and, before an automatic cause
 fires, the session's busy count (`Session.agents()`), which the host offers while a run
 holds background work. The first cause ends the session: one log line, `headless session
-ended: <cause>`, and SIGTERM to the host through its pidfd (`headless.end`). The host
+ended: <cause>`, and the host ended through its handle (`headless.end`). The host
 holds a lifeline only this adapter holds, so it ends with the adapter too, by any death,
 and no new adapter is started for it (`respawn`).
 
-**What ends it.** `claude`'s exit, seen on the handle the wrapper took before it forked
-(a pidfd, so a reused pid cannot stand in for it). The adapter closes its binding, which
+**What ends it.** `claude`'s exit, seen on the adapter's handle on it (`moxi.proc.Handle`,
+taken after the fork and checked against the start time the wrapper read before it, so a
+reused pid cannot stand in for it). The adapter closes its binding, which
 deregisters the name, and removes its claim socket and claim file. An adapter that dies
 first leaves its claim file (an adapter whose watch on `claude` fails keeps it too): a
 socket that answers no one under a live `claude` (`claimfile.adapter_gone`). The daemon
@@ -119,9 +120,10 @@ from __future__ import annotations
 
 import logging
 import os
-import select
 import threading
 import time
+
+from moxi.proc import Handle, ProcId
 
 from .. import constants
 from . import headless as headless_mod
@@ -831,23 +833,37 @@ def _close(*things) -> None:
 
 # --------------------------------------------------------------------------- the process
 
-def wait_for_exit(fd: int, stop: threading.Event | None = None) -> None:
-    """Block until the process `fd` (a pidfd) refers to has ended, or `stop` is set."""
-    poller = select.poll()
-    poller.register(fd, select.POLLIN)
+def wait_for_exit(handle: Handle, stop: threading.Event | None = None) -> None:
+    """Block until the process `handle` names has ended, or `stop` is set."""
     while not (stop is not None and stop.is_set()):
-        if poller.poll(500):
+        if handle.wait(0.5):
             return
 
 
-def ended(fd: int) -> bool:
-    """Whether the process `fd` (a pidfd) refers to has ended, without waiting."""
-    poller = select.poll()
-    poller.register(fd, select.POLLIN)
-    return bool(poller.poll(0))
+def ended(handle: Handle) -> bool:
+    """Whether the process `handle` names has ended, without waiting."""
+    return handle.ended()
 
 
-def serve(shim: ClaudeShim, harness_pid: int, harness_fd: int, *, say=None,
+def watch_root(root: ProcId | None, ready_fd: int) -> Handle | None:
+    """The adapter's handle on the session's root, `root` as the wrapper read it before
+    the fork. It is taken here, after the fork, in the process that waits on it (macOS's
+    kqueue is not inherited across a fork), and the root's start time is checked after
+    it is taken, so a reused pid never stands in for the root. None, after the wrapper
+    is told `FAILED` on `ready_fd`, when it can't be taken: the root has ended, or the
+    system gives no handle."""
+    from .word import FAILED, teller
+
+    try:
+        if root is None:
+            raise ProcessLookupError("the wrapper could not read its own start time")
+        return Handle.open(root.pid, root.started)
+    except OSError as exc:
+        teller(ready_fd)(FAILED, f"its process could not be watched: {exc}")
+        return None
+
+
+def serve(shim: ClaudeShim, harness_pid: int, harness_fd: Handle, *, say=None,
           turns=None, respawned: bool = False, brief: str | None = None,
           exit_rule: headless_mod.ExitRule | None = None) -> int:
     """The adapter process's life: bind, give the wrapper its word, deliver until
@@ -860,8 +876,8 @@ def serve(shim: ClaudeShim, harness_pid: int, harness_fd: int, *, say=None,
     before `claude` starts. Once bound, the supervisor binds again whenever the daemon
     comes back from an outage.
 
-    `harness_fd` is a handle on the wrapper's own process, which becomes `claude` at its
-    exec. A wrapper that gave up waiting has ended, so this adapter serves nobody: it
+    `harness_fd` is a handle (`moxi.proc.Handle`) on the wrapper's own process, which
+    becomes `claude` at its exec. A wrapper that gave up waiting has ended, so this adapter serves nobody: it
     ends without binding when the wrapper is gone before the bind starts, and when its
     `BOUND` can't be delivered (`say` returns False) it lets go of the name and ends
     with `moxi.exit.TEMPFAIL`, before it delivers anything. A `say` that returns
@@ -876,7 +892,7 @@ def serve(shim: ClaudeShim, harness_pid: int, harness_fd: int, *, say=None,
     A headless launch (`exit_rule` and `brief`) starts its exit watch at the bind, hands
     the brief in at the first look, and ends the host on the first cause
     the watch fires (`headless.end`, on `harness_fd`): one log line, `headless session
-    ended: <cause>`, and SIGTERM to the host. A host that ends first gets the line with
+    ended: <cause>`, and the host ended through its handle. A host that ends first gets the line with
     cause `host-ended`.
 
     `respawned` is a new adapter for a session whose adapter is gone while `claude` runs
@@ -943,4 +959,4 @@ def serve(shim: ClaudeShim, harness_pid: int, harness_fd: int, *, say=None,
 
 
 __all__ = ["ClaudeAdapter", "Hand", "LOOK_INTERVAL", "WAIT_RETRY", "ended", "serve",
-           "wait_for_exit"]
+           "wait_for_exit", "watch_root"]

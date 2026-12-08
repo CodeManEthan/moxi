@@ -688,8 +688,10 @@ def start(launch: Launch, host, *, prog: str = PROG, ready_wait: float = READY_W
           exec_=os.execve, roster=None) -> int:
     """Fork the session's adapter, wait for its word, write layer one and exec the host.
 
-    As the Claude wrapper does: this process takes a pidfd on itself first (it becomes
-    the host at the exec, keeping its pid), and the adapter is forked twice over, in a
+    As the Claude wrapper does: this process reads its own start time first (it becomes
+    the host at the exec, keeping its pid), the adapter takes its handle on this pid
+    after the fork and checks it against that time (`claude_adapter.watch_root`), and
+    the adapter is forked twice over, in a
     session of its own, so it is never the host's child. A refusal the adapter reports
     ends the launch here, with its exit code. No word in `ready_wait` ends it too, with
     `TEMPFAIL`, and the host never starts; the wrapper says once that it is waiting when
@@ -697,7 +699,9 @@ def start(launch: Launch, host, *, prog: str = PROG, ready_wait: float = READY_W
     roster in layer one."""
     from ..context import layer_one_form
     from .codex import fetch_roster, layer_one_text
-    from .terminal import pidfd_open   # needs termios: not at the top
+    from moxi import proc as moxi_proc
+
+    from .claude_adapter import watch_root
 
     env = launch.env()
     # comms' tools: minted and stamped before the adapter forks, so the adapter and the
@@ -707,7 +711,7 @@ def start(launch: Launch, host, *, prog: str = PROG, ready_wait: float = READY_W
     if launch.headless:
         launch.write_brief()
     harness_pid = os.getpid()
-    handle = pidfd_open(harness_pid)
+    root = moxi_proc.identity(harness_pid)
     r, w = os.pipe()
     # A headless host's lifeline: the adapter keeps the write end (close-on-exec, so
     # nothing it starts holds it), the host the read end. The adapter's death closes it.
@@ -723,7 +727,9 @@ def start(launch: Launch, host, *, prog: str = PROG, ready_wait: float = READY_W
             if os.fork() == 0:
                 code = 70
                 try:
-                    code = _adapter_process(launch, env, harness_pid, handle, w)
+                    handle = watch_root(root, w)
+                    if handle is not None:
+                        code = _adapter_process(launch, env, harness_pid, handle, w)
                 finally:
                     os._exit(code)
             code = 0
@@ -733,7 +739,6 @@ def start(launch: Launch, host, *, prog: str = PROG, ready_wait: float = READY_W
     if life_w is not None:
         os.close(life_w)
     os.waitpid(child, 0)
-    os.close(handle)
     who = launch.agent.qualified
     word = await_word(r, ready_wait, notice=lambda: print(
         f"{prog}: waiting for the comms daemon to bind {who} (up to {ready_wait:g}s)",
@@ -766,8 +771,6 @@ def start(launch: Launch, host, *, prog: str = PROG, ready_wait: float = READY_W
                                              path_class=launch.comms_path_class))
     argv = launch.host_argv(host)
     if life_r is not None:
-        from moxi import proc as moxi_proc
-
         env = moxi_proc.exec_env(life_r, env)
     return exec_(str(host), argv, env)
 
@@ -776,7 +779,7 @@ class NobodyWaits(RuntimeError):
     """The wrapper stopped waiting for the adapter's word: no host will start."""
 
 
-def serve(adapter, handle: int, *, say=None) -> int:
+def serve(adapter, handle, *, say=None) -> int:
     """The adapter process's life: bind, say so, find the host's session and deliver
     until the session or the host ends. `say(code, reason)` gives the wrapper its word:
     `BOUND` once the bind has been answered and the claim socket listens, or why the
@@ -852,7 +855,7 @@ def _startup_failure(adapter, exc: BaseException, say) -> int:
     return exit_of(word)
 
 
-def _adapter_process(launch: Launch, env: dict, harness_pid: int, handle: int,
+def _adapter_process(launch: Launch, env: dict, harness_pid: int, handle,
                      word_fd: int) -> int:                 # pragma: no cover - forked
     """The forked adapter: the session's environment, standard streams to its log, then
     `serve` until the session has ended."""

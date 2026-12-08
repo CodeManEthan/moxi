@@ -107,13 +107,31 @@ POSIX_MODES = pytest.mark.skipif(
 CHECKS_MODE_BITS = sys.platform != "win32"
 
 #: The mark of a test that runs a wrapper's launch or an adapter's watch of its harness.
-#: The Claude and Codex wrappers fork their adapter (`os.fork`) and watch the harness
-#: through a pidfd, so neither launches on Windows.
+#: The Claude and Codex wrappers fork their adapter (`os.fork`), so neither launches
+#: that way on Windows.
 LAUNCHES = pytest.mark.skipif(
     sys.platform == "win32",
-    reason="Windows: the wrappers fork their adapter and watch the harness through a "
-           "pidfd (os.fork, pidfd_open, select.poll), which Windows lacks, so no launch "
-           "runs there")
+    reason="Windows: the wrappers fork their adapter (os.fork), which Windows lacks, so "
+           "no forked launch runs there")
+
+class WrapperHandle:
+    """A stand-in for an adapter's `moxi.proc.Handle` on its wrapper: it reads ended once
+    `gone` is set (`WrapperHandle(ended=True)` starts ended)."""
+
+    def __init__(self, *, ended: bool = False):
+        self.gone = threading.Event()
+        if ended:
+            self.gone.set()
+
+    def wait(self, timeout_s=None) -> bool:
+        return self.gone.wait(timeout_s)
+
+    def ended(self) -> bool:
+        return self.gone.is_set()
+
+    def close(self) -> None:
+        pass
+
 
 #: The mark of a test that makes a Unix socket of its own (a 0.2 daemon or holder, a
 #: stale socket file). Python has no `AF_UNIX` on Windows, where comms' sockets are

@@ -1,5 +1,5 @@
-"""The terminal a wrapper's window borrows, the children a wrapper spawns, and the pidfd a
-wrapper takes on a process and signals it through, shared by the wrappers.
+"""The terminal a wrapper's window borrows and the children a wrapper spawns, shared by the
+wrappers.
 
 A window is a CLI's own full-screen interface, run as the wrapper's child in the
 wrapper's terminal. The wrapper gives the window the terminal's foreground, takes it
@@ -53,56 +53,6 @@ def die_with_parent(parent_pid: int):
         if os.getppid() != parent_pid:
             os._exit(0)
     return _pre
-
-
-#: The `pidfd_open` system call's number: the same on x86_64 and aarch64 (asm-generic).
-SYS_PIDFD_OPEN = 434
-
-
-def pidfd_open(pid: int) -> int:
-    """A pidfd on `pid`, close-on-exec: `os.pidfd_open` where this Python has it, else on
-    Linux the system call itself (some Linux builds of Python lack the wrapper, such as
-    uv's managed 3.12). Elsewhere no pidfd exists, and this raises the AttributeError
-    `os.pidfd_open` would. A failed call raises OSError, as `os.pidfd_open` does."""
-    opener = getattr(os, "pidfd_open", None)
-    if opener is not None:
-        return opener(pid)
-    if not sys.platform.startswith("linux"):
-        raise AttributeError("module 'os' has no attribute 'pidfd_open'")
-    libc = ctypes.CDLL(None, use_errno=True)
-    syscall = libc.syscall
-    syscall.restype = ctypes.c_long
-    fd = syscall(ctypes.c_long(SYS_PIDFD_OPEN), ctypes.c_int(pid), ctypes.c_uint(0))
-    if fd == -1:
-        err = ctypes.get_errno()
-        raise OSError(err, os.strerror(err))
-    return fd
-
-
-#: The `pidfd_send_signal` system call's number: the same on x86_64 and aarch64.
-SYS_PIDFD_SEND_SIGNAL = 424
-
-
-def pidfd_send_signal(fd: int, sig: int) -> None:
-    """Send `sig` to the process the pidfd `fd` refers to: `signal.pidfd_send_signal`
-    where this Python has it, else on Linux the system call itself (the Pythons that
-    lack `os.pidfd_open` lack this too). Elsewhere this raises the AttributeError
-    `signal.pidfd_send_signal` would. A failed call raises OSError, as that function
-    does: ProcessLookupError when the process has ended."""
-    sender = getattr(signal, "pidfd_send_signal", None)
-    if sender is not None:
-        sender(fd, sig)
-        return
-    if not sys.platform.startswith("linux"):
-        raise AttributeError("module 'signal' has no attribute 'pidfd_send_signal'")
-    libc = ctypes.CDLL(None, use_errno=True)
-    syscall = libc.syscall
-    syscall.restype = ctypes.c_long
-    done = syscall(ctypes.c_long(SYS_PIDFD_SEND_SIGNAL), ctypes.c_int(fd),
-                   ctypes.c_int(int(sig)), ctypes.c_void_p(None), ctypes.c_uint(0))
-    if done == -1:
-        err = ctypes.get_errno()
-        raise OSError(err, os.strerror(err))
 
 
 def terminal_fd():
@@ -166,6 +116,6 @@ class Terminal:
 
 
 __all__ = ["ENTER_ALT_SCREEN", "LEAVE_ALT_SCREEN", "SHOW_CURSOR", "RESTORE_SCREEN",
-           "JOB_CONTROL_SIGNALS", "PR_SET_PDEATHSIG", "SYS_PIDFD_OPEN",
-           "SYS_PIDFD_SEND_SIGNAL", "TERM_GRACE", "Terminal", "die_with_parent",
-           "in_terminal_foreground", "pidfd_open", "pidfd_send_signal", "terminal_fd"]
+           "JOB_CONTROL_SIGNALS", "PR_SET_PDEATHSIG", "TERM_GRACE", "Terminal",
+           "die_with_parent",
+           "in_terminal_foreground", "terminal_fd"]

@@ -1060,7 +1060,7 @@ def test_an_end_asked_before_the_bind_ends_the_session_once_the_watch_starts(
 @pytest.fixture
 def served(headless, caplog):
     """A headless adapter run by the wrapper's `serve` on a thread, over a stand-in host
-    (a child process, `serve`'s handle a pidfd on it). `.ends()` reads the end lines
+    (a child process, `serve`'s handle a `moxi.proc.Handle` on it). `.ends()` reads the end lines
     logged so far."""
     import logging
     import os
@@ -1069,7 +1069,7 @@ def served(headless, caplog):
     import threading
 
     from moxi_comms.adapters import codex_wrapper
-    from moxi_comms.adapters.terminal import pidfd_open
+    from moxi import proc as moxi_proc
 
     caplog.set_level(logging.INFO)
     hosts: list = []
@@ -1078,7 +1078,7 @@ def served(headless, caplog):
     def build(*rule, find=None, **kwargs):
         host = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
         hosts.append(host)
-        handle = pidfd_open(host.pid)
+        handle = moxi_proc.Handle.open(host.pid, moxi_proc.identity(host.pid))
         handles.append(handle)
         adapter = headless(*rule, start=False, **kwargs)
         if find is not None:
@@ -1098,7 +1098,7 @@ def served(headless, caplog):
             host.kill()
         host.wait()
     for handle in handles:
-        os.close(handle)
+        handle.close()
 
 
 @LAUNCHES

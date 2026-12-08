@@ -91,8 +91,8 @@ turn runs, the reads it asks for: for `done`, a `look` (a release point of its o
 then the daemon's `agents` answer once the turn's settle window has closed; for `cold`,
 the daemon's `session` read of its own name; and, before an automatic cause fires, the
 session's busy count (`Session.agents()`) where the host offers `agents`. The first
-cause ends the session: one log line, `headless session ended: <cause>`, and SIGTERM to
-the host through its pidfd (`headless.end`, run by `serve`).
+cause ends the session: one log line, `headless session ended: <cause>`, and the host
+ended through its handle (`headless.end`, run by `serve`).
 
 The digest itself is `claude_shim`'s `render_digest` / `frame_line` -- one attributed
 frame line per message, the routing line already stripped by the daemon -- so the model

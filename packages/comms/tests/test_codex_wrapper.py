@@ -19,7 +19,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import LAUNCHES, wait_until
+from conftest import LAUNCHES, WrapperHandle, wait_until
 
 import bind_kit
 from moxi import exit as moxi_exit
@@ -426,7 +426,7 @@ def test_an_adapter_whose_bound_cant_be_delivered_lets_the_name_go(rig, tmp_path
     adapter = codex_adapter(rig, tmp_path)
     looked = []
     adapter.find_session = lambda: looked.append(1)
-    handle, alive = os.pipe()            # readable once `alive` closes: the wrapper runs
+    handle = WrapperHandle()              # the wrapper runs
     gone, w = os.pipe()
     os.close(gone)                        # the wrapper's end of the word pipe is closed
     tell = word.teller(w)
@@ -441,8 +441,7 @@ def test_an_adapter_whose_bound_cant_be_delivered_lets_the_name_go(rig, tmp_path
     try:
         assert codex_wrapper.serve(adapter, handle, say=say) == moxi_exit.TEMPFAIL
     finally:
-        os.close(alive)
-        os.close(handle)
+        handle.gone.set()
     assert bound_when_told == [True]
     assert looked == [], "no session is looked for, and nothing delivered"
     assert wait_until(lambda: "planner@proj-a" not in rig.daemon.bindings, PROC_WAIT_S), \
@@ -455,13 +454,9 @@ def test_an_adapter_whose_wrapper_is_gone_before_it_starts_never_binds(rig, tmp_
     adapter = codex_adapter(rig, tmp_path)
     started = []
     adapter.start = lambda: started.append(1)
-    handle, alive = os.pipe()
-    os.close(alive)                       # the wrapper has ended
-    try:
-        assert codex_wrapper.serve(adapter, handle,
-                                   say=lambda code, reason="": True) == moxi_exit.TEMPFAIL
-    finally:
-        os.close(handle)
+    handle = WrapperHandle(ended=True)    # the wrapper has ended
+    assert codex_wrapper.serve(adapter, handle,
+                               say=lambda code, reason="": True) == moxi_exit.TEMPFAIL
     assert started == []
     assert "planner@proj-a" not in rig.daemon.bindings
 
@@ -639,7 +634,7 @@ def test_the_host_holds_the_lifeline_and_ends_when_the_adapter_dies(
 
 
 @LAUNCHES
-def test_exit_session_ends_the_host_through_its_pidfd_and_releases_the_name(
+def test_exit_session_ends_the_host_through_its_handle_and_releases_the_name(
         rig, headless_host, capsys):
     proc = run_wrapper(headless_host, *HEADLESS, "--exit", "after=2h")
     try:

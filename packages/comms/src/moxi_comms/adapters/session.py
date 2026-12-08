@@ -5,8 +5,8 @@ It stamps the session's identity into the environment, makes the session's RUNTI
 directory, forks the session's adapter, and execs `claude`:
 
   * **The adapter** (`claude_adapter`) is a comms process, one per session. The wrapper
-    takes a handle on its own process (a pidfd: the pid `claude` keeps once this process
-    execs it), forks, and the child detaches (its own session, its standard streams to
+    reads its own start time (the pid `claude` keeps once this process execs it), forks,
+    the child takes its handle on that pid and start time, and detaches (its own session, its standard streams to
     comms' log) with the environment `claude` gets. Before `claude` starts it binds the
     name with the daemon and listens on the claim socket, `MOXI_COMMS_CLAIM_SOCKET`, with
     the `claude` process as the claim's root: the wrapper waits for its ready byte, so an
@@ -879,9 +879,10 @@ def launch(session: Session, binary: str, cmd: list[str], env: dict, *,
            exec_=os.execve):
     """Fork the session's adapter, wait for its word, and exec `claude`.
 
-    This process takes a pidfd on itself first: it becomes `claude` at the exec, keeping
-    its pid, so the handle is the adapter's watch on `claude`, and a reused pid cannot
-    stand in for it. The adapter is forked twice over (its first parent leaves at once),
+    This process reads its own start time first: it becomes `claude` at the exec,
+    keeping its pid, so the adapter takes its handle on this pid after the fork and
+    checks it against that start time (`claude_adapter.watch_root`), and a reused pid
+    cannot stand in for `claude`. The adapter is forked twice over (its first parent leaves at once),
     so it is never `claude`'s child and is not left a zombie under it, and it runs in a
     session of its own. The wrapper waits for its word (`adapters.word`), at most
     `ready_wait` seconds, and says once that it is waiting when the word hasn't come
@@ -898,13 +899,14 @@ def launch(session: Session, binary: str, cmd: list[str], env: dict, *,
     the adapter keeps (close-on-exec, so nothing it starts holds it) and whose read end
     the host gets (`moxi.proc.exec_env`). The host ends when the adapter does, by any
     death."""
-    from .terminal import pidfd_open   # not at the top: it needs termios, and the listener
-    #                                    imports this module
+    from moxi import proc as moxi_proc
+
+    from .claude_adapter import watch_root
 
     if session.headless:
         session.write_brief()
     harness_pid = os.getpid()
-    handle = pidfd_open(harness_pid)
+    root = moxi_proc.identity(harness_pid)
     r, w = os.pipe()
     life_r, life_w = os.pipe() if session.headless else (None, None)
     child = os.fork()
@@ -918,7 +920,9 @@ def launch(session: Session, binary: str, cmd: list[str], env: dict, *,
             if os.fork() == 0:
                 code = 70
                 try:
-                    code = _adapter_process(session, env, harness_pid, handle, w)
+                    handle = watch_root(root, w)
+                    if handle is not None:
+                        code = _adapter_process(session, env, harness_pid, handle, w)
                 finally:
                     os._exit(code)
             code = 0
@@ -928,7 +932,6 @@ def launch(session: Session, binary: str, cmd: list[str], env: dict, *,
     if life_w is not None:
         os.close(life_w)
     os.waitpid(child, 0)
-    os.close(handle)
     who = qualify(session.name, session.scope) if session.name else "the session"
     word = await_word(r, ready_wait, notice=lambda: print(
         f"{prog}: waiting for the comms daemon to bind {who} (up to {ready_wait:g}s)",
@@ -948,13 +951,11 @@ def launch(session: Session, binary: str, cmd: list[str], env: dict, *,
               f"{session.log_path()})", file=sys.stderr)
         return exit_of(code)
     if life_r is not None:
-        from moxi import proc as moxi_proc
-
         env = moxi_proc.exec_env(life_r, env)
     return exec_(binary, cmd, env)
 
 
-def _adapter_process(session: Session, env: dict, harness_pid: int, handle: int,
+def _adapter_process(session: Session, env: dict, harness_pid: int, handle,
                      ready_fd: int, *, respawned: bool = False,
                      on_word=None) -> int:                 # pragma: no cover - forked
     """The forked adapter: the session's environment, standard streams to its log, then

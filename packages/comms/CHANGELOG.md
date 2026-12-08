@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A wrapper's adapter watches its session's process through the core's process handle
+  (`moxi.proc.Handle`), taken in the adapter after it forks and checked against the
+  start time the wrapper read before it, on Linux (a pidfd, or a poll of the pid and its
+  start time where Python has no pidfds) and on macOS (a kqueue), where the adapter
+  used to fail at its start for want of a pidfd. A headless session's end sends its host
+  SIGTERM and, if it is still running 10 seconds later, SIGKILL.
 - When the keychain step fails because the keychain is locked, the error says how to
   unlock it: on macOS (a login keychain is locked over SSH until you unlock it) run
   `security unlock-keychain`; on Linux unlock the desktop keyring that holds the Secret

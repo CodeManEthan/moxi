@@ -11,7 +11,6 @@ exits. A name the daemon refuses ends the launch before `claude` starts.
 
 from __future__ import annotations
 
-import errno
 import json
 import os
 import subprocess
@@ -20,7 +19,7 @@ import textwrap
 import time
 
 import pytest
-from conftest import LAUNCHES, UNIX_SOCKETS, wait_until
+from conftest import LAUNCHES, UNIX_SOCKETS, WrapperHandle, wait_until
 
 import bind_kit
 from moxi import exit as moxi_exit
@@ -220,44 +219,43 @@ def test_a_launch_with_no_daemon_is_tempfail_before_claude_starts(rig, fake_clau
                       timeout=PROC_WAIT_S)
 
 
-# ------------------------------------------------------------- the wrapper's pidfd
+# ------------------------------------------------------------- the adapter's handle
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="pidfds are Linux's")
-def test_the_pidfd_comes_from_the_system_call_when_python_lacks_the_wrapper(monkeypatch):
-    """A Python built without `os.pidfd_open` still gets a working pidfd: it polls
-    unready while the process runs and ready once it has ended. A pid that names no
-    process raises OSError with the call's own errno, ESRCH, as the wrapper does."""
-    import select
+def test_the_adapter_watches_its_root_by_handle_and_start_time():
+    """`watch_root` takes the handle in the adapter and checks the start time the
+    wrapper read before the fork: a live root gives a handle that sees its end; a root
+    that ended, or a start time that isn't the pid's, tells the wrapper FAILED."""
+    from moxi import proc as moxi_proc
 
-    from moxi_comms.adapters import terminal
-    monkeypatch.delattr(os, "pidfd_open", raising=False)
+    from moxi_comms.adapters import claude_adapter
+    from moxi_comms.adapters.word import FAILED
+
     proc = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"],
                             stdin=subprocess.PIPE)
-    fd = terminal.pidfd_open(proc.pid)
     try:
-        assert os.get_inheritable(fd) is False
-        poller = select.poll()
-        poller.register(fd, select.POLLIN)
-        assert poller.poll(0) == [], "the process still runs"
-        proc.stdin.close()
-        proc.wait(timeout=30)
-        assert poller.poll(5000) != [], "the pidfd is ready once the process has ended"
+        root = moxi_proc.identity(proc.pid)
+        r, w = os.pipe()
+        handle = claude_adapter.watch_root(root, w)
+        os.close(w)
+        os.close(r)
+        assert handle is not None
+        with handle:
+            assert not claude_adapter.ended(handle)
+            proc.stdin.close()
+            proc.wait(timeout=30)
+            claude_adapter.wait_for_exit(handle)
+            assert claude_adapter.ended(handle)
+        for stale in (root, moxi_proc.ProcId(proc.pid, root.started - 100.0), None):
+            r, w = os.pipe()
+            try:
+                assert claude_adapter.watch_root(stale, w) is None
+                assert os.read(r, 4096).decode().startswith(FAILED)
+            finally:
+                os.close(r)
     finally:
-        os.close(fd)
         if proc.poll() is None:
             proc.kill()
             proc.wait()
-    with pytest.raises(OSError) as raised:
-        terminal.pidfd_open(2 ** 22 + 1)     # past the kernel's largest pid
-    assert raised.value.errno == errno.ESRCH
-
-
-def test_where_no_pidfd_exists_the_helper_fails_as_the_wrapper_would(monkeypatch):
-    from moxi_comms.adapters import terminal
-    monkeypatch.delattr(os, "pidfd_open", raising=False)
-    monkeypatch.setattr(sys, "platform", "darwin")
-    with pytest.raises(AttributeError):
-        terminal.pidfd_open(os.getpid())
 
 
 # ------------------------------------------------------------- the id the launch names
@@ -673,7 +671,7 @@ def test_an_adapter_whose_bound_cant_be_delivered_lets_the_name_go(rig):
     from moxi_comms.adapters import claude_adapter
 
     shim = rig.shim(name="reviewer", scope="proj-a", start=False)
-    handle, alive = os.pipe()            # readable once `alive` closes: the wrapper runs
+    handle = WrapperHandle()              # the wrapper runs
     gone, w = os.pipe()
     os.close(gone)                        # the wrapper's end of the word pipe is closed
     tell = word.teller(w)
@@ -690,8 +688,7 @@ def test_an_adapter_whose_bound_cant_be_delivered_lets_the_name_go(rig):
         assert claude_adapter.serve(shim, os.getpid(), handle, say=say,
                                     turns=turns) == moxi_exit.TEMPFAIL
     finally:
-        os.close(alive)
-        os.close(handle)
+        handle.gone.set()
     assert bound_when_told == [True]
     assert wait_until(lambda: binding(rig, "reviewer@proj-a") is None,
                       timeout=PROC_WAIT_S), \
@@ -707,13 +704,9 @@ def test_an_adapter_whose_wrapper_is_gone_before_it_starts_never_binds(rig, monk
     started = []
     monkeypatch.setattr(claude_adapter.ClaudeAdapter, "start",
                         lambda self, **kw: started.append(1))
-    handle, alive = os.pipe()
-    os.close(alive)                       # the wrapper has ended
-    try:
-        assert claude_adapter.serve(shim, os.getpid(), handle,
-                                    say=lambda code, reason="": True) == moxi_exit.TEMPFAIL
-    finally:
-        os.close(handle)
+    handle = WrapperHandle(ended=True)    # the wrapper has ended
+    assert claude_adapter.serve(shim, os.getpid(), handle,
+                                say=lambda code, reason="": True) == moxi_exit.TEMPFAIL
     assert started == []
     assert binding(rig, "reviewer@proj-a") is None
 
@@ -761,7 +754,7 @@ def kill_adapter(rig, pid):
     assert wait_until(lambda: binding(rig) is None, timeout=PROC_WAIT_S), "the binding went"
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="pidfds are Linux's")
+@LAUNCHES
 def test_a_killed_adapter_is_replaced_at_the_next_prompt_with_no_relaunch(
         rig, fake_claude, turns_plugins):
     """An MCP shim Claude Code spawned again bound its session again. A killed adapter
@@ -821,7 +814,7 @@ def test_a_killed_adapter_is_replaced_at_the_next_prompt_with_no_relaunch(
     assert wait_until(lambda: cf.read(sid) is None, timeout=PROC_WAIT_S)
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="pidfds are Linux's")
+@LAUNCHES
 def test_the_daemon_replaces_a_killed_adapter_at_once_with_no_prompt(
         rig, fake_claude, turns_plugins):
     """The daemon sees the dropped connection and starts a new adapter itself: it binds
@@ -867,7 +860,7 @@ def test_the_daemon_replaces_a_killed_adapter_at_once_with_no_prompt(
     assert wait_until(lambda: cf.read(sid) is None, timeout=PROC_WAIT_S)
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="pidfds are Linux's")
+@LAUNCHES
 def test_a_new_adapter_whose_bind_is_refused_says_mail_has_stopped_and_why(
         rig, fake_claude, turns_plugins):
     """A new adapter that can't bind (another session took the name meanwhile) keeps
@@ -909,7 +902,7 @@ def answer(env, event) -> str:
                                            session_id="s-1", env=dict(env))) or ""
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="pidfds are Linux's")
+@LAUNCHES
 def test_a_session_whose_adapter_is_gone_still_gets_layer_one_and_its_deltas(
         rig, fake_claude, turns_plugins):
     """A start (a resume, a `/clear`, a compaction) while the adapter is gone gets
@@ -962,7 +955,7 @@ def lock_free(sid) -> bool:
         return False
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="pidfds are Linux's")
+@LAUNCHES
 def test_a_refused_new_adapter_leaves_the_sessions_memory_while_claude_runs(
         rig, fake_claude, turns_plugins):
     """A new adapter whose bind is refused ends while `claude` runs: the session's
@@ -994,7 +987,7 @@ def test_a_refused_new_adapter_leaves_the_sessions_memory_while_claude_runs(
     proc.wait(timeout=PROC_WAIT_S)
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="pidfds are Linux's")
+@LAUNCHES
 def test_a_new_adapter_starts_isolated_in_the_sessions_runtime_dir(
         rig, fake_claude, turns_plugins, tmp_path):
     """The new adapter's interpreter reads no `PYTHONPATH` from the session's
@@ -1032,7 +1025,7 @@ def test_a_new_adapter_starts_isolated_in_the_sessions_runtime_dir(
     proc.wait(timeout=PROC_WAIT_S)
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="pidfds are Linux's")
+@LAUNCHES
 def test_a_respawn_waits_no_longer_than_its_bound_for_a_slow_starter(
         monkeypatch, tmp_path):
     """The starter's leaving and the new adapter's word share one wait, `wait_s`, which

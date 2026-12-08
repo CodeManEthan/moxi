@@ -6,7 +6,7 @@ that dies first (a crash, a kill, the OOM killer) leaves its claim file under a 
 Claude Code spawned again bound its session again from its claim file. This does the same
 for the adapter: everything a new one needs outlives the old one.
 
-    claude          the claim file's `tree` root: its pid and start time. A pidfd taken
+    claude          the claim file's `tree` root: its pid and start time. A handle taken
                     on that pid is the adapter's watch once the start time still matches,
                     so a reused pid cannot stand in for it
     the identity    the claim file, which the new shim reads (`ClaudeShim._make_holder`),
@@ -492,7 +492,7 @@ def session_dir(key: str, env: dict) -> Path:
 def main(argv=None) -> int:                               # pragma: no cover - forked
     """`python -m moxi_comms.adapters.respawn <key> <claude pid> <start> <ready fd>
     [<stopped at>]`: fork the adapter and leave. The adapter takes the session's respawn
-    lock, a pidfd on `claude` whose start time it checks, and serves the session as the
+    lock, a handle on `claude` (`moxi.proc.Handle`) whose start time it checks, and serves the session as the
     launch's adapter did. With `<stopped at>` it leaves the session's note at its first
     word (`note_writer`)."""
     args = argv if argv is not None else sys.argv[1:]
@@ -502,10 +502,10 @@ def main(argv=None) -> int:                               # pragma: no cover - f
     if os.fork() != 0:
         return 0
     from moxi import files
+    from moxi import proc as moxi_proc
 
     from ..membership import DEFAULT_PROC
     from .session import _adapter_process
-    from .terminal import pidfd_open
     from .word import FAILED, STARTING, teller
 
     with contextlib.ExitStack() as held:
@@ -514,8 +514,17 @@ def main(argv=None) -> int:                               # pragma: no cover - f
         except files.LockTimeout:
             teller(ready_fd)(STARTING)
             return 0
+        # The handle first, then the start time the claim recorded: a pid reused since
+        # never stands in for `claude`.
+        found = moxi_proc.identity(harness_pid)
+        if found is None:
+            teller(ready_fd)(FAILED, "its claude process has ended")
+            return 1
         try:
-            handle = pidfd_open(harness_pid)
+            handle = held.enter_context(moxi_proc.Handle.open(harness_pid, found))
+        except ProcessLookupError:
+            teller(ready_fd)(FAILED, "its claude process has ended")
+            return 1
         except OSError as exc:
             teller(ready_fd)(FAILED, f"claude could not be watched: {exc}")
             return 1
