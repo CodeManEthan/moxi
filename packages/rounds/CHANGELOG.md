@@ -7,6 +7,15 @@
   the run that takes the place makes its file, so the files never number more than the
   most runs that held places at once. Before, a waiter's polls added a file each time,
   and a later check under a low open-file limit could fail opening them all.
+- The check line reads a run's memory in PSS on Linux, so a page that several of the
+  run's processes map (uv's Python, a venv's libraries, the pages forked test workers
+  share) counts once; on macOS and Windows it stays RSS. The holder record names its
+  `measure`, `check.ran` names it beside `estimate_mib` or `reserved_mib`, and the
+  doctor's row names it. Peaks of each measure are kept in a file of their own:
+  `check.peaks.pss.json` and `check.package-peaks.pss.json` for PSS, the old names for
+  RSS. On Linux the RSS peaks stop counting, so a repo needs `check_lock.peak_min_runs`
+  PSS runs before its expected peak reads again. A process that refuses the PSS read
+  makes the sample give no figure (`use_mib` null) and the run records no peak.
 - `alone = true` in a project's `check` or `ci.local` keeps its run apart: it takes a
   place of the check lock only when none is held, and nothing starts beside it while it
   runs. `check_lock.disk_need_mib` (0, unread, by default) holds a run beside others

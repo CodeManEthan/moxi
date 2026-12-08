@@ -2516,10 +2516,22 @@ starts can overstate the room left. With `check_lock.reserve_growth = true` (and
 `need_mib` above 0), admission keeps room for the running checks to grow first: a run
 starts beside others only when the available memory, less what each running check is
 still expected to grow by, covers `need_mib`. The run holding a place samples its run's
-resident memory, its first process and every descendant, every 2 seconds, on every
-system, into its holder record (`use_mib`, `peak_mib`), and when the run ends adds the
-peak to `check.peaks.json` beside the check lock under its repo and step, the newest
-`check_lock.peak_runs` (20) kept. A running check is expected to reach the highest of its
+memory, its first process and every descendant, every 2 seconds, on every system, into
+its holder record (`use_mib`, `peak_mib`, and the `measure` they are in), and when the
+run ends adds the peak to its measure's peaks file beside the check lock under its repo
+and step, the newest `check_lock.peak_runs` (20) kept.
+
+The measure counts each page once where the system can say so. On Linux each process's
+PSS (its proportional set size, a shared page split between the processes that map it)
+is summed, and the peaks go to `check.peaks.pss.json`. On macOS and Windows, where no
+such figure is given, the reading is each process's RSS, which counts a shared page once
+per process that maps it, and the peaks go to `check.peaks.json`. Figures of the two
+measures are never mixed: a holder record in another measure than this system's (one
+older code wrote, which names none and is RSS) counts as a check with no figures. A
+process that refuses its PSS read (a setuid or non-dumpable one) makes the sample give no
+figure: `use_mib` is written as null, so the check counts as using nothing yet, the run
+records no peak, and the rounds process holding the place says so once on its
+error stream. A running check is expected to reach the highest of its
 repo and step's last `peak_runs` peaks, or `need_mib` while there are fewer than
 `check_lock.peak_min_runs` (5); one whose rounds process is gone counts as using
 nothing. The waiting line, the line that says where a run got in, a `--no-wait` refusal
@@ -2543,7 +2555,8 @@ directory, else to its parent's package, else to the run's own part. The sample'
 figure is credited to each package with a process in it, or to the run's own part when
 none has, so a package's figure counts whatever ran
 beside it and is too high, never too low. When the run ends, each part's peak is added to
-`check.package-peaks.json` beside the check lock under its repo, step and part (the run's
+its measure's package peaks file beside the check lock (`check.package-peaks.pss.json`
+for PSS, `check.package-peaks.json` for RSS) under its repo, step and part (the run's
 own part is `""`), the newest `peak_runs` kept, whether or not `by_package` is on.
 
 With `check_lock.by_package = true` (and `need_mib` above 0), a run's estimate is the
@@ -2794,7 +2807,7 @@ it is the same pick), the pick's `folder`, and the test workers the lane's table
 the check's, declares. The lane puts them on its ticket and holder record as a run typed
 there puts its own, so its own `[check_lock]` settings read them: its estimate by the
 pick with `by_package`, its workers within `workers_max`. Its samples teach that
-machine's own `check.package-peaks.json`, since a package's peak differs by machine. A
+machine's own package peaks file, in its own measure, since a package's peak differs by machine. A
 lane running an older Moxi ignores what it doesn't read and admits the run by the repo's
 figure; a request from an older Moxi names none, and the lane does the same.
 

@@ -524,9 +524,9 @@ def far_admits_by_package(lanes: Lanes, held) -> None:
     config.write_text("[check_lock]\nat_once = 2\nneed_mib = 64\nby_package = true\n"
                       "peak_min_runs = 1\n", encoding="utf-8")
     lock = lanes.lane.lock
-    check_line.peaks_file(lock).write_text(json.dumps({"proj-a": {"check": [64]}}),
+    check_line.peaks_file(lock, check_line.system_measure()).write_text(json.dumps({"proj-a": {"check": [64]}}),
                                            encoding="utf-8")
-    check_line.package_peaks_file(lock).write_text(
+    check_line.package_peaks_file(lock, check_line.system_measure()).write_text(
         json.dumps({"proj-a": {"check": {"a": [1_000_000_000]}}}), encoding="utf-8")
     check_line.write_holder(lock, {
         "pid": held.pid, "created": proc.identity(held.pid).started, write.ROUND: "p/held",

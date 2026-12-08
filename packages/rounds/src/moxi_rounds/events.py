@@ -214,7 +214,8 @@ TYPES = _types(
     # sum of each running check's expected peak less its use then, and how many places
     # were held then (`places_held`). A run whose need was
     # its own by its pick names its estimate (`estimate_mib`), what it was expected to
-    # reach. A run whose scoped check read a package pick names its packages (`pick`)
+    # reach. Beside either figure, the measure of the peaks it came from (`measure`:
+    # `pss` or `rss`). A run whose scoped check read a package pick names its packages (`pick`)
     # and the folder template that places each one in the run's root (`pick_folder`).
     # A run on a lane names the lane (`lane`), the name its machine gave (`lane_host`) and the
     # place of that machine's check lock it held (`lane_check_lock`) in their place.
@@ -233,7 +234,7 @@ TYPES = _types(
               ("stage", "step", "commit", "merge_base", "argv", "exit_code", "duration_s",
                "output", "pick", "pick_folder", "pushed", "candidate", "batch",
                "check_lock", "available_mib", "need_mib", "estimate_mib", "reserved_mib",
-               "places_held", "cap_mib", "cap_end", "lane", "lane_host", "lane_check_lock", "workers",
+               "measure", "places_held", "cap_mib", "cap_end", "lane", "lane_host", "lane_check_lock", "workers",
                "first_commit_at", "precheck", "fingerprint", "passed", "settings")),
     # CI was read for a build: the commit, its merge-base with the target, the argvs
     # that ran, each workflow by path with the id it read as, its reading and its
