@@ -1,4 +1,4 @@
-"""The rounds read API, interfaces 1 to 3: what the rounds on this machine say, read in
+"""The rounds read API, interfaces 1 to 4: what the rounds on this machine say, read in
 process.
 
 A module that takes rounds as optional reaches this through the core, `available()`
@@ -40,6 +40,12 @@ Interface 3 adds one call for the core memory gate's count of running checks:
 
 - `check_runs()`: each run that holds a place of this machine's check lock, by its run
   tag, with the peak the check line expects of it.
+
+Interface 4 adds one call for the launcher's queue, which queues a stage's check after a
+job that builds it ends:
+
+- `check_due(name, stage)`: whether the stage's check is due to be run now, or the first
+  reason it isn't, with the build's worktree, the round's lead and the branch's tip.
 
 A read never writes: no log, no generated file, and not the index either. Where the
 index is behind a log, or there is none, the read works the answer out from the log
@@ -285,6 +291,29 @@ def step_launch(name: str, step: str, stage: str | None = None) -> dict:
     return launch_reads.step_launch(name, step, stage)
 
 
+def check_due(name: str, stage: str) -> dict:
+    """Whether the check of `stage` in the round `name` is due to be run now (interface
+    4), as `moxi rounds next` and the check's own records read it.
+
+    Returns `{"round", "stage", "due", "reason", "detail", "cwd", "lead", "tip",
+    "run"}`. With `due` false, `reason` is the first that applies of, in this order,
+    `build-ended` (no open build), `check-passed-at-tip`, `check-failed-at-tip` (a run
+    at the tip failed and none passed there), `check-not-ready` (`next` reads the check
+    step as other than ready), `check-in-line` (a check of the stage waits in the
+    machine's check line or holds a place of its lock) and `check-step-owned` (the
+    check step has a worker record, a name or `queued`), and `detail` says it in a
+    line; both are None when due. `cwd` is the build's worktree, `lead` the round's
+    lead's name and `tip` the branch's tip, each None where it can't be read. `run` is
+    `{"n", "exit", "log"}` for the run a `-at-tip` reason names (its event number, exit
+    code, None when it was ended at its time limit, and output file), else None. Takes
+    no lock and writes nothing.
+
+    Raises `BadArgument` or `BadName` for invalid arguments, and `UnknownProject`,
+    `NoFolder`, `NoRound` or `Unreadable` for a round that can't be read.
+    """
+    return launch_reads.check_due(name, stage)
+
+
 def check_runs() -> list[dict]:
     """Each run that holds a place of this machine's check lock and still lives (interface
     3): a place whose holder record names a live rounds process (`check_line.holder`), or
@@ -328,6 +357,7 @@ def check_runs() -> list[dict]:
 
 __all__ = [
     "builds",
+    "check_due",
     "check_runs",
     "operator_items",
     "questions",

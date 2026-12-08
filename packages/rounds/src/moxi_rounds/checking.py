@@ -772,6 +772,71 @@ class Ran:
         return self.exit_code == 0
 
 
+@dataclass(frozen=True)
+class NotRun:
+    """What `check` with `if_due` did when it found the stage checked already: nothing
+    ran and nothing was recorded. `commit` is the tip it read (None where it read none),
+    `run` the `check.ran` it yielded to, the newest at the tip, or for a `finished`
+    build with none there its build's newest (None with none at all)."""
+
+    name: str
+    stage: str
+    step: str
+    commit: str | None
+    run: dict | None
+    finished: bool = False
+
+    @property
+    def exit_code(self) -> int | None:
+        """The exit code of the run yielded to at the tip, None for one ended at its time
+        limit; 0 for a finished build with no run at the tip."""
+        if self.run is None or self.run.get("commit") != self.commit:
+            return 0
+        return self.run.get("exit_code")
+
+    @property
+    def line(self) -> str:
+        """The line that says why nothing ran."""
+        where = f"not run: {self.name} {self.stage}"
+        if self.run is not None and self.run.get("commit") == self.commit:
+            code = self.run.get("exit_code")
+            exit_word = "none, ended at its time limit" if code is None else code
+            return (f"{where} already checked at {self.commit[:12]} (run "
+                    f"{self.run.get('n')}, exit {exit_word})")
+        if self.run is None:
+            return f"{where} is already finished, with no {self.step} run on record"
+        code = self.run.get("exit_code")
+        return (f"{where} is already finished; its newest {self.step} run was at "
+                f"{str(self.run.get('commit'))[:12]} (run {self.run.get('n')}, exit "
+                f"{'none' if code is None else code})")
+
+
+class _AlreadyChecked(Exception):
+    """Raised inside a check with `if_due` that finds the stage checked already, so that
+    nothing runs; `check` catches it and gives its `NotRun`."""
+
+    def __init__(self, found: NotRun) -> None:
+        super().__init__(found.line)
+        self.found = found
+
+
+def _checked_already(state: states.State, stage: str, step: str, *, name: str,
+                     tip: str | None) -> NotRun | None:
+    """What a check with `if_due` yields to: the newest `check.ran` of `step` recorded
+    at `tip` for the stage's build, of any result, or the build being finished; None
+    when neither holds."""
+    build = builds.current(state, stage)
+    every = runs(state, stage, step)
+    at_tip = [one for one in every if tip is not None and one.get("commit") == tip]
+    if at_tip:
+        return NotRun(name=name, stage=stage, step=step, commit=tip, run=at_tip[-1],
+                      finished=build is not None and build.ended == builds.FINISHED)
+    if build is not None and build.ended == builds.FINISHED:
+        return NotRun(name=name, stage=stage, step=step, commit=tip,
+                      run=every[-1] if every else None, finished=True)
+    return None
+
+
 @dataclass
 class _Look:
     unmet: list[Unmet]
@@ -1083,7 +1148,7 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
           full: bool = False, timeout_s: float | None = None, settings=None,
           wait_s: float = write.WAIT_S, at: str | None = None,
           env=None, wait: bool = True, say=None, urgent: bool = False,
-          lane: str | None = None) -> Ran | CiChecked:
+          lane: str | None = None, if_due: bool = False) -> Ran | CiChecked | NotRun:
     """Run the repo's check for the build of `stage` in the round `name` at its tip,
     and record the run; with `step`, run that command step of the user's own instead,
     and record the run under its name. In a repo that declares `ci`, with neither
@@ -1102,6 +1167,13 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     refused with `wait` false. `urgent` keeps it here and asks no lane; `lane` sends it to
     that lane, waiting in its line unless `wait` is false, and refuses it, with nothing
     recorded, when that lane gives no result. A run on a lane holds no place here.
+
+    With `if_due`, a run of `run_as` (the check, or `step`) recorded at the tip, of any
+    result, or the build being finished, makes it run nothing and record nothing and
+    give a `NotRun`: read under the round's lock before it takes its place in the line,
+    and read again once it holds a place of the check lock, or a lane it chose itself
+    has placed it (`_Held.on_held`), so a check that ran while it waited in line is
+    yielded to.
 
     Raises `BadArgument` for no stage, a time limit that is not above 0, `step` with
     `full`, `urgent` with `lane`, `step` with `lane`, and a `step` whose name no step of
@@ -1157,9 +1229,21 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
             lock_file(env), at_once=at_once, minutes=check_wait.minutes(settings),
             recipient=lambda fields: check_wait.lead_name(name, settings, env),
             say=say)
-    held = _Held(wait=wait, say=say, again=again, env=env, name=name, step=run_as,
-                 limits=LockLimits(settings), on_poll=alert)
     first: list[_Look] = []
+    where = write.Where(home.project, home.rounds_dir, slug)
+
+    def checked(state: states.State) -> None:
+        tip = first[0].tip if first else None
+        found = _checked_already(state, stage, run_as, name=name, tip=tip)
+        if found is not None:
+            raise _AlreadyChecked(found)
+
+    def on_held() -> None:
+        checked(write.look(where, wait_s=wait_s, env=env).state)
+
+    held = _Held(wait=wait, say=say, again=again, env=env, name=name, step=run_as,
+                 limits=LockLimits(settings), on_poll=alert,
+                 on_held=on_held if if_due else None)
     ran_argv: list = []
 
     gated: list[dict] = []
@@ -1217,14 +1301,18 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
         found = look(view)
         if not first:
             first.append(found)
+        if if_due:
+            checked(view.state)
         return found.unmet
 
     # The place a run takes is let go only once its record is appended or refused.
-    with ExitStack() as keep:
-        written = write.record(
-            write.Where(home.project, home.rounds_dir, slug), by=by,
-            gates=[gate_and_keep],
-            act=act, event=event, long_act=True, wait_s=wait_s, at=at, env=env)
+    try:
+        with ExitStack() as keep:
+            written = write.record(
+                where, by=by, gates=[gate_and_keep],
+                act=act, event=event, long_act=True, wait_s=wait_s, at=at, env=env)
+    except _AlreadyChecked as exc:
+        return exc.found
     if first[0].ci is not None:
         return _ci_checked(first[0], written, name=name, stage=stage)
     one = written.events[-1]
@@ -1247,9 +1335,11 @@ class _Held:
     file's place is read from, the round (`name`) and `step` its ticket and holder
     record name, the reader of the check lock's figures, called at every poll
     (`limits`, a `LockLimits`; one run at a time when not given), the free-memory
-    reader (`available`, `check_line.available_mib` when None), and the waiting run's
+    reader (`available`, `check_line.available_mib` when None), the waiting run's
     alert (`on_poll`, a `check_wait.Alert`), called at each poll of a wait, None for
-    none."""
+    none, and `on_held`, called with no argument once the run holds a place of the
+    check lock, or a lane has placed it, before its command starts (`_now_held`); it
+    may raise to run nothing, the place let go. None for none."""
 
     wait: bool = True
     say: object = None
@@ -1260,6 +1350,13 @@ class _Held:
     limits: Callable[[], check_line.Limits] = _one_at_a_time
     available: object = None
     on_poll: object = None
+    on_held: Callable[[], None] | None = None
+
+
+def _now_held(held: _Held) -> None:
+    """Call `held.on_held`, where one is given: the run now holds its place."""
+    if held.on_held is not None:
+        held.on_held()
 
 
 @contextmanager
@@ -1285,6 +1382,7 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
                              alone=alone, root=found.worktree,
                              limits=held.limits, wait=False, say=held.say,
                              available=held.available or check_line.available_mib) as taken:
+            _now_held(held)
             yield taken
         return
     try:
@@ -1293,6 +1391,7 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
                              limits=held.limits, wait=held.wait, say=held.say,
                              on_poll=held.on_poll,
                              available=held.available or check_line.available_mib) as taken:
+            _now_held(held)
             yield taken
     except check_line.NotFree as exc:
         fix = (f"run the check again: {held.again}" if exc.timed_out else
@@ -1399,6 +1498,7 @@ def _local_coordinated(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                  limits.reserve_growth, limits.by_memory, limits.workers_max,
                  limits.disk_need_mib, exc.need), exc.words)
         return None
+    _now_held(held)
     close()
     on_taken(taken)
     output = output or _output_file(found.scratch)
@@ -1573,6 +1673,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                                         on_wait=on_local_wait, on_taken=on_local_taken)
             if local is not None:
                 return local
+            _now_held(held)
             away = check_line.place_away(lock_path, ticket, lane)
             if away is None:
                 polls.pop(lane, None).close()
@@ -1662,6 +1763,7 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                                             on_taken=on_taken)
                 if local is not None:
                     return local
+                _now_held(held)
                 away = check_line.place_away(lock_path, ticket, lane)
                 if away is None:
                     why.append(f"lane {lane} lost its place before the bundle")

@@ -1850,6 +1850,13 @@ def _declare_check(verbs) -> None:
                             "[projects.<key>.lanes.NAME] names, waiting in that "
                             "machine's line; refused when it can't be reached or isn't "
                             "ready")
+    parser.add_argument("--if-due", action="store_true", dest="if_due",
+                        help="run nothing and record nothing when a run is already "
+                             "recorded at the tip, of any result, or the build is "
+                             "finished, read before it takes its place in the check "
+                             "line and again once it holds the check lock; it then says "
+                             "so and exits with that run's exit code (0 for a finished "
+                             "build with no run at the tip)")
     _writes(parser)
 
 
@@ -1869,9 +1876,13 @@ def _check(args, out) -> int:
     ran = checking.check(name, stage, by=_actor(args), step=args.step,
                          full=args.full, timeout_s=args.timeout_s, wait=not args.no_wait,
                          say=lambda line: print(line, file=sys.stderr, flush=True),
-                         urgent=args.urgent, lane=args.lane)
+                         urgent=args.urgent, lane=args.lane, if_due=args.if_due)
     if isinstance(ran, checking.CiChecked):
         return _ci_checked(ran, args, out)
+    if isinstance(ran, checking.NotRun):
+        print(ran.line, file=out)
+        code = ran.exit_code
+        return code if isinstance(code, int) and 0 <= code <= 255 else codes.ERROR
     code = ran.exit_code
     how = ("passed" if ran.passed else "was ended at its time limit" if code is None
            else f"failed: exit {code}")
