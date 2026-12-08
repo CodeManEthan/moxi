@@ -48,9 +48,15 @@ def terminal_fd():
 
 
 def in_terminal_foreground(fd) -> bool:
-    """True when the wrapper's process group is the terminal's foreground group."""
+    """True when the wrapper's process group is the terminal's foreground group. On
+    Windows, which has no process groups in a console, when `fd` is a console."""
     if fd is None:
         return False
+    if not hasattr(os, "tcgetpgrp"):
+        try:
+            return os.isatty(fd)
+        except OSError:
+            return False
     try:
         return os.tcgetpgrp(fd) == os.getpgrp()
     except OSError:

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `moxi comms codex` (`moxi-comms-codex`) runs on Windows, with a person and headless.
+  The wrapper stays for the session: it starts the adapter, waits for its bind, starts
+  turns' Codex host through its console-script launcher as a plain child in the same
+  console, in a job that ends it if the wrapper is killed, and exits with the host's
+  code. The adapter finds the host's session by its place just under that launcher. A
+  headless host ends when its adapter does. `moxi comms doctor` says, under its `codex`
+  row on Windows, that Codex's sandbox reaching comms' pipe is not proved yet.
 - `moxi comms claude` runs on Windows. The wrapper stays for the session: it starts the
   adapter, waits for its bind, starts `claude` (a `claude.cmd` shim included) as a plain
   child in the same console, in a job that ends it if the wrapper is killed, and exits

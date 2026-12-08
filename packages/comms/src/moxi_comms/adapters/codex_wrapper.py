@@ -69,6 +69,14 @@ What the wrapper does, in order:
      `turns.wait_ready(harness_pid=<that pid>)`. A headless launch's host gets the lifeline's
      read end in `MOXI_LIFELINE_FD`.
 
+On Windows, which has no fork and no pid-keeping exec, the wrapper stays for the session
+as its root (`spawn_and_wait`): it starts the adapter holding a stdin lifeline and reads
+its word from the adapter's stdout, then starts the host through its console-script
+launcher in a kill-on-close job in the same console, names that launched process on the
+adapter's stdin, and exits with the host's code. The adapter finds the host's endpoint
+under the launcher (`codex.by_launcher`). A headless host holds a lifeline the wrapper
+closes when the adapter ends.
+
 The host is this path's one caller of turns' launch additions: the wrapper calls none,
 and neither does a launcher that goes through it. The host also checks every load
 answer of a thread that names a sandbox against the sandbox it asked for. The host's
@@ -696,9 +704,7 @@ def start(launch: Launch, host, *, prog: str = PROG, ready_wait: float = READY_W
     ends the launch here, with its exit code. No word in `ready_wait` ends it too, with
     `TEMPFAIL`, and the host never starts; the wrapper says once that it is waiting when
     the word hasn't come after `word.NOTICE_AFTER`. `roster` stands in for the daemon's
-    roster in layer one."""
-    from ..context import layer_one_form
-    from .codex import fetch_roster, layer_one_text
+    roster in layer one. On Windows `spawn_and_wait` does it."""
     from moxi import proc as moxi_proc
 
     from .claude_adapter import watch_root
@@ -710,6 +716,9 @@ def start(launch: Launch, host, *, prog: str = PROG, ready_wait: float = READY_W
     launch.write()
     if launch.headless:
         launch.write_brief()
+    if sys.platform == "win32":
+        return spawn_and_wait(launch, host, env, prog=prog, ready_wait=ready_wait,
+                              roster=roster)
     harness_pid = os.getpid()
     root = moxi_proc.identity(harness_pid)
     r, w = os.pipe()
@@ -759,20 +768,177 @@ def start(launch: Launch, host, *, prog: str = PROG, ready_wait: float = READY_W
               f"{launch.log_path()})", file=sys.stderr)
         _remove(launch)
         return exit_of(code)
+    _write_layer_one(launch, env, roster)
+    argv = launch.host_argv(host)
+    if life_r is not None:
+        env = moxi_proc.exec_env(life_r, env)
+    return exec_(str(host), argv, env)
+
+
+def _write_layer_one(launch: Launch, env: dict, roster=None) -> None:
+    """Layer one into the session's directory. A launch carrying comms' tools gets its
+    tools form: the tools first, the CLI last as the fallback, or not at all when the
+    shell can't reach comms. The director sentence keys on the launch's own directors,
+    not the policy ones."""
+    from ..context import layer_one_form
+    from .codex import fetch_roster, layer_one_text
+
     info = roster if roster is not None else fetch_roster()
-    # A launch carrying comms' tools gets layer one's tools form: the tools first, the
-    # CLI last as the fallback, or not at all when the shell can't reach comms.
-    # The director sentence keys on the launch's own directors, not the policy ones.
     declared = directors_mod.launch_declared(launch.agent.directors,
                                              launch.agent.policy_directors)
     launch.write_instructions(layer_one_text(info, launch.comms_path or BARE_COMMS,
                                              directors=declared,
                                              form=layer_one_form(env),
                                              path_class=launch.comms_path_class))
-    argv = launch.host_argv(host)
-    if life_r is not None:
-        env = moxi_proc.exec_env(life_r, env)
-    return exec_(str(host), argv, env)
+
+
+# ------------------------------------------------------------- Windows: spawn and wait
+
+#: How the Windows wrapper starts the session's adapter: this interpreter, the spec as
+#: its one argument (`adapter_main`).
+ADAPTER_CODE = ("from moxi_comms.adapters.codex_wrapper import adapter_main; "
+                "raise SystemExit(adapter_main())")
+
+
+def launch_spec(launch: Launch) -> dict:
+    """What the Windows adapter needs of `launch`, as JSON can carry it (`launch_of`)."""
+    import dataclasses
+
+    agent = dataclasses.asdict(launch.agent)
+    agent["thread_file"] = None if launch.agent.thread_file is None \
+        else str(launch.agent.thread_file)
+    return {"agent": agent, "cwd": launch.cwd, "key": launch.key,
+            "comms_path": launch.comms_path, "comms_path_class": launch.comms_path_class,
+            "resume": launch.resume,
+            "exit": list(launch.exit_rule.values) if launch.headless else None}
+
+
+def launch_of(spec: dict) -> Launch:
+    """The launch `launch_spec` wrote, as far as its adapter reads it; a headless one's
+    brief from its file."""
+    agent = dict(spec["agent"])
+    if agent.get("thread_file") is not None:
+        agent["thread_file"] = Path(agent["thread_file"])
+    launch = Launch(agent=codex_roster.CodexAgent(**agent), source="", cwd=spec["cwd"],
+                    flags=[], options={}, window=False, key=spec["key"],
+                    comms_path=spec.get("comms_path"),
+                    comms_path_class=spec.get("comms_path_class"),
+                    resume=spec.get("resume"))
+    if spec.get("exit") is not None:
+        launch.exit_rule = headless_mod.parse_exit(spec["exit"], harness="codex")
+        launch.brief = launch.brief_path.read_text(encoding="utf-8")
+    return launch
+
+
+def spawn_and_wait(launch: Launch, host, env: dict, *, prog: str = PROG,
+                   ready_wait: float = READY_WAIT,
+                   roster=None) -> int:                         # pragma: no cover - Windows
+    """Windows: the wrapper stays for the session as its root, as the Claude wrapper's
+    `session.spawn_and_wait` does. It starts the adapter holding a stdin lifeline, waits
+    for its word on the adapter's stdout, writes layer one, then starts the host through
+    its console-script launcher as a plain child in the same console in a kill-on-close
+    job (`spawn(lifeline="watch")`), names that launched process on the adapter's stdin,
+    waits for the host and exits with its code. A headless host holds a lifeline of its
+    own (`lifeline="fd"`), which the wrapper closes when the adapter ends, so the host
+    stops then too. Ctrl-C and Ctrl-Break are the host's: the wrapper's handlers do
+    nothing."""
+    import json
+    import signal
+    import subprocess
+    import time
+
+    from moxi import proc as moxi_proc
+
+    from .session import _quiet
+
+    for name in ("SIGINT", "SIGBREAK"):
+        signal.signal(getattr(signal, name), _quiet)
+    root = moxi_proc.identity(os.getpid())
+    if root is None:
+        print(f"{prog}: {launch.agent.qualified} was not launched: this process could "
+              "not read its own start time", file=sys.stderr)
+        _remove(launch)
+        return moxi_exit.ERROR
+    spec = {"launch": launch_spec(launch), "root": [root.pid, repr(root.started)]}
+    log_path = launch.log_path()
+    moxi_files.private_dir(log_path.parent)
+    with open(log_path, "ab") as log_file:
+        adapter = moxi_proc.spawn([sys.executable, "-c", ADAPTER_CODE, json.dumps(spec)],
+                                  lifeline="stdin", stdout=subprocess.PIPE,
+                                  stderr=log_file, env=env)
+    who = launch.agent.qualified
+    word = await_word(adapter.stdout.fileno(), ready_wait, notice=lambda: print(
+        f"{prog}: waiting for the comms daemon to bind {who} (up to {ready_wait:g}s)",
+        file=sys.stderr, flush=True))
+    adapter.stdout.close()
+    if word is None or word[0] != BOUND:
+        adapter.lifeline.close()
+        if word is None:
+            print(f"{prog}: {who} was not launched: the comms daemon did not answer in "
+                  f"{ready_wait:g}s; try again, or run moxi comms doctor (its log: "
+                  f"{log_path})", file=sys.stderr)
+            return moxi_exit.TEMPFAIL
+        code, why = word
+        print(f"{prog}: {who} was not launched: "
+              f"{why or 'the adapter ended before it bound'} (its log: {log_path})",
+              file=sys.stderr)
+        _remove(launch)
+        return exit_of(code)
+    _write_layer_one(launch, env, roster)
+    try:
+        launched = moxi_proc.spawn(launch.host_argv(host),
+                                   lifeline="fd" if launch.headless else "watch", env=env)
+    except OSError as exc:
+        adapter.lifeline.close()
+        print(f"{prog}: turns' Codex host could not be started: {exc}", file=sys.stderr)
+        return moxi_exit.ERROR
+    started = moxi_proc.identity(launched.pid)
+    try:
+        adapter.stdin.write(f"{launched.pid} "
+                            f"{repr(started.started) if started else '-'}\n".encode())
+        adapter.stdin.flush()
+    except OSError:
+        pass                                    # the adapter has ended; the host runs on
+    try:
+        if launch.headless:
+            # The host ends when its adapter does, by any death.
+            while launched.poll() is None:
+                if adapter.poll() is not None:
+                    launched.lifeline.close()
+                    break
+                time.sleep(0.2)
+        return launched.wait()
+    finally:
+        launched.lifeline.close()
+        adapter.lifeline.close()
+
+
+def adapter_main(argv=None) -> int:                                 # pragma: no cover
+    """Windows: the session's adapter, started by `spawn_and_wait` with its spec (the
+    launch, the root's pid and start time) as its one argument. It leaves the console
+    first, so no console event reaches it, takes its stdout off fd 1 to tell its word
+    on, reads the launched process from its stdin, takes its handle on the root and
+    serves."""
+    import ctypes
+    import json
+
+    from moxi.proc import Handle
+
+    from .session import LaunchedLine, RootWatch, _started
+
+    spec = json.loads((argv if argv is not None else sys.argv[1:])[0])
+    ctypes.WinDLL("kernel32").FreeConsole()
+    ready_fd = os.dup(1)
+    launch = launch_of(spec["launch"])
+    line = LaunchedLine(0)
+    pid, started = int(spec["root"][0]), spec["root"][1]
+    try:
+        handle = Handle.open(pid, _started(started))
+    except (OSError, ValueError) as exc:
+        teller(ready_fd)(FAILED, f"its process could not be watched: {exc}")
+        return moxi_exit.ERROR
+    return _adapter_process(launch, dict(os.environ), pid, RootWatch(handle, line),
+                            ready_fd, launched=line.launched, stdin_lifeline=True)
 
 
 class NobodyWaits(RuntimeError):
@@ -856,9 +1022,13 @@ def _startup_failure(adapter, exc: BaseException, say) -> int:
 
 
 def _adapter_process(launch: Launch, env: dict, harness_pid: int, handle,
-                     word_fd: int) -> int:                 # pragma: no cover - forked
-    """The forked adapter: the session's environment, standard streams to its log, then
-    `serve` until the session has ended."""
+                     word_fd: int, *, launched=None,
+                     stdin_lifeline: bool = False) -> int:  # pragma: no cover - forked
+    """The adapter process: the session's environment, standard streams to its log, then
+    `serve` until the session has ended. `harness_pid` is the session's root.
+    `launched()` names the host's launcher the wrapper started (Windows; None: the host
+    is the root). With `stdin_lifeline` fd 0 is the wrapper's lifeline and is left as it
+    is."""
     from .codex import CodexAdapter
 
     os.environ.clear()
@@ -866,11 +1036,12 @@ def _adapter_process(launch: Launch, env: dict, harness_pid: int, handle,
     log_path = launch.log_path()
     log_path.parent.mkdir(parents=True, exist_ok=True)
     out = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    null = os.open(os.devnull, os.O_RDONLY)
-    os.dup2(null, 0)
+    if not stdin_lifeline:
+        null = os.open(os.devnull, os.O_RDONLY)
+        os.dup2(null, 0)
+        os.close(null)
     os.dup2(out, 1)
     os.dup2(out, 2)
-    os.close(null)
     os.close(out)
     sys.stdout = os.fdopen(1, "w", buffering=1)
     sys.stderr = os.fdopen(2, "w", buffering=1)
@@ -881,7 +1052,8 @@ def _adapter_process(launch: Launch, env: dict, harness_pid: int, handle,
                            claim_socket=launch.claim_socket, comms_path=launch.comms_path,
                            comms_path_class=launch.comms_path_class,
                            wait_when_held=False, resume=launch.resume,
-                           brief=launch.brief, exit_rule=launch.exit_rule)
+                           brief=launch.brief, exit_rule=launch.exit_rule,
+                           launched=launched)
     try:
         return serve(adapter, handle, say=say)
     finally:
@@ -897,10 +1069,11 @@ def _remove(launch: Launch) -> None:
     remove_socket(launch.claim_socket)
 
 
-__all__ = ["BRIEF_NAME", "HOST", "Launch", "MULTI_AGENT_OFF", "NobodyWaits", "PROG", "READY_WAIT",
-           "Refused", "build_parser", "comms_flags", "launch_args", "main", "option",
-           "headless_plan", "plan", "print_plan", "reach_note", "row_flags", "serve", "shell_reach_off",
-           "start", "toml_key", "toml_value"]
+__all__ = ["ADAPTER_CODE", "BRIEF_NAME", "HOST", "Launch", "MULTI_AGENT_OFF", "NobodyWaits",
+           "PROG", "READY_WAIT", "Refused", "adapter_main", "build_parser", "comms_flags",
+           "headless_plan", "launch_args", "launch_of", "launch_spec", "main", "option",
+           "plan", "print_plan", "reach_note", "row_flags", "serve", "shell_reach_off",
+           "spawn_and_wait", "start", "toml_key", "toml_value"]
 
 
 if __name__ == "__main__":  # pragma: no cover

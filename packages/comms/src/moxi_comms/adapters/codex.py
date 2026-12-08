@@ -8,10 +8,14 @@ The Codex session itself is turns': comms' Codex wrapper (`codex_wrapper`, `moxi
 codex`) binds the name through this adapter, forks it, and execs turns' Codex host,
 `moxi-turns-codex-host`, which spawns and supervises `codex app-server`, holds the
 WebSocket link, starts the thread, wires Codex's own hooks, opens the window and reaps
-every child when the session ends. The exec keeps the wrapper's pid, so the adapter
-finds the session with `turns.wait_ready(harness_pid=<that pid>)`, and that process is the root
-of the claim. comms reaches the session only through turns' public API. What this
-process owns:
+every child when the session ends. On Linux and macOS the exec keeps the wrapper's pid,
+so the adapter finds the session with `turns.wait_ready(harness_pid=<that pid>)`, and that
+process is the root of the claim. On Windows the wrapper stays as the root and starts the
+host through its console-script launcher; the host records its own pid, its launcher's
+child or grandchild (through the venv's redirector), and the adapter takes the endpoint
+whose harness is `codex` at that place under the launched process (`by_launcher`) before
+it waits for it to be ready. comms reaches the session only through turns' public API.
+What this process owns:
 
   * one registration on the daemon socket for the roster identity, and the claim socket
     it stamps into that environment;
@@ -202,6 +206,34 @@ def fetch_roster(socket_path=None, timeout: float = 2.0):
 
 
 # --------------------------------------------------------------------------- the session
+#: How far below the launched process the host may run on Windows: its console-script
+#: launcher's child, or the child of the venv's redirector under it.
+LAUNCHER_DEPTH = 2
+
+
+def by_launcher(sessions, launched: int, ancestry=None):
+    """Windows: the one endpoint among `sessions` whose harness is `codex` and whose pid
+    is `launched`'s child or grandchild, or None. turns' Codex host started through its
+    console-script launcher runs exactly there; a host the session itself starts runs
+    under `codex app-server` and a shell, deeper, and a Claude endpoint names harness
+    `claude`. `ancestry(pid)` is the walk up from `pid`, `pid` first (the core's process
+    reader by default). Every session not taken is closed."""
+    if ancestry is None:
+        from ..membership import DEFAULT_PROC
+
+        def ancestry(pid):
+            return [p for p, _ in DEFAULT_PROC.ancestry(pid)]
+    found = None
+    for s in sessions:
+        pid = s.pid
+        if (found is None and s.harness == "codex" and isinstance(pid, int)
+                and launched in ancestry(pid)[1:LAUNCHER_DEPTH + 1]):
+            found = s
+        else:
+            s.close()
+    return found
+
+
 def _turns_find(harness_pid: int, timeout: float):
     """turns' session of the host process `harness_pid`, once its first load is accepted.
     Imported at the call: `import moxi_turns` loads nothing."""
@@ -295,10 +327,20 @@ class CodexAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
                  find_step: float = FIND_STEP, wait_when_held: bool = True,
                  resume: str | None = None, brief: str | None = None,
                  exit_rule: headless_mod.ExitRule | None = None,
-                 watch_clock=time.monotonic, headless_tick_s: float = headless_mod.TICK_S):
-        #: The host process: turns' Codex host, the wrapper's pid kept across its exec.
-        #: The claim's root. None in a test that hands in its own `find`.
+                 watch_clock=time.monotonic, headless_tick_s: float = headless_mod.TICK_S,
+                 launched=None, sessions=None):
+        #: The session's root, the claim's root: on Linux and macOS turns' Codex host, the
+        #: wrapper's pid kept across its exec; on Windows the wrapper. None in a test that
+        #: hands in its own `find`.
         self.harness_pid = harness_pid
+        #: Windows: `launched()`, the pid of the host's launcher the wrapper started, None
+        #: until the wrapper names it. None where the exec kept the pid: the host is the
+        #: root.
+        self.launched = launched
+        #: `sessions()`: every live turns endpoint (turns' own), read for proof 3.
+        self._sessions = sessions
+        #: The host's pid as its endpoint records it, once known.
+        self.host_pid = None if launched is not None else harness_pid
         #: A headless launch's exit rule (`HeadlessEnding`), and its brief; None for a
         #: launch with a person. Set before the base builds the claim, which records them.
         self._init_headless(exit_rule, watch_clock=watch_clock, tick_s=headless_tick_s)
@@ -447,10 +489,33 @@ class CodexAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
                     self.log.warning("the Codex host of %s ended before it resumed thread "
                                      "%s", self.agent.qualified, self.resume)
                 raise HostGone("the Codex host ended before its session was ready")
+            if self.launched is not None and self.host_pid is None:
+                self.host_pid = self._host_by_launcher()
+                if self.host_pid is None:
+                    self._stop.wait(min(self.find_step, 1.0))
+                    continue
+                self.log.info("the Codex host of %s is pid %d, under its launcher %d",
+                              self.agent.qualified, self.host_pid, self.launched())
             try:
-                return self._find(self.harness_pid, self.find_step)
+                return self._find(self.host_pid, self.find_step)
             except TimeoutError:
                 continue
+
+    def _host_by_launcher(self) -> int | None:
+        """Windows: the host's pid by proof 3, once the wrapper has named the launched
+        process, or None."""
+        launched = self.launched()
+        if launched is None:
+            return None
+        if self._sessions is None:
+            import moxi_turns as turns
+
+            self._sessions = turns.sessions
+        found = by_launcher(self._sessions(), launched)
+        if found is None:
+            return None
+        found.close()
+        return found.pid
 
     def start_port(self) -> None:
         """Say bound, find the host's session, become its stop handler and watch it. A
@@ -1041,8 +1106,9 @@ def main(argv=None) -> int:
     return wrapper_main(argv)
 
 
-__all__ = ["ADAPTER_KIND", "CodexAdapter", "FIND_STEP", "HostGone", "MCP_TOKEN_CAPABILITY",
-           "RELOAD_WAIT", "layer_one_hash", "layer_one_text", "main"]
+__all__ = ["ADAPTER_KIND", "CodexAdapter", "FIND_STEP", "HostGone", "LAUNCHER_DEPTH",
+           "MCP_TOKEN_CAPABILITY",
+           "RELOAD_WAIT", "by_launcher", "layer_one_hash", "layer_one_text", "main"]
 
 
 if __name__ == "__main__":  # pragma: no cover

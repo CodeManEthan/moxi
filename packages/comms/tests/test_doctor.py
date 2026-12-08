@@ -259,3 +259,8 @@ def test_queue_owner_doctor_accepts_a_standing_identity(tmp_path):
 
     _code, out = doctor(socket_path=tmp_path / "none.sock")
     assert rows(out)["queue owner"] == "queue-lead, a standing identity"
+
+
+def test_on_windows_the_codex_row_says_its_sandbox_reaching_the_pipe_is_unproved(tmp_path):
+    _, out = doctor(env={"PATH": str(tmp_path)})
+    assert (cli.CODEX_SANDBOX_UNPROVED in out) is (sys.platform == "win32")
