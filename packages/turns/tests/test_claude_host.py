@@ -1271,7 +1271,7 @@ def test_a_host_ended_by_sigterm_leaves_no_endpoint_fifo_or_lock(proc_host, shor
         assert isinstance(delivery.wait_ended(WAIT_S), Ended), host.out.read_text()
     finally:
         session.close()
-    assert any(name.endswith(".in") for name in _left(short_runtime))
+    assert any(name.endswith(".in") for name in _left(short_runtime)), host.out.read_text()
     host.send_signal(signal.SIGTERM)
     assert _exit_code(host) == 0
     assert _left(short_runtime) == [], host.out.read_text()

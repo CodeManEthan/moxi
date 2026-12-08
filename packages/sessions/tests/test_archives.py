@@ -24,7 +24,9 @@ ONE = "0190b000-0000-7000-8000-0000000000a1"
 TWO = "0190b000-0000-7000-8000-0000000000a2"
 THREE = "0190b000-0000-7000-8000-0000000000a3"
 GONE = "0190b000-0000-7000-8000-0000000000ff"
-#: A short answer wait, so a folder that never answers costs a test little.
+#: A short answer wait for the rows whose folders never answer, so they cost a test
+#: little. A row whose folders answer keeps the product's wait: a slow machine can take
+#: longer than this to start the child that tests a folder.
 WAIT_S = 0.6
 #: What a call may take past one wait: starting the children and reading the folders.
 SLACK_S = 1.5
@@ -76,12 +78,15 @@ def home(tmp_path, monkeypatch, own_config) -> Path:
 
 
 def configure(own_config: Path, home: Path, *, claude=None, codex=None,
-              wait_s: float = WAIT_S) -> None:
+              wait_s: float | None = None) -> None:
+    """Write sessions' config with each harness's archive folders and, when `wait_s` is
+    given, the answer wait; otherwise the product's default wait holds."""
     claude = [str(home / "arch/claude-1"), str(home / "arch/claude-2")] if claude is None else claude
     codex = [str(home / "arch/codex-1"), str(home / "arch/codex-2")] if codex is None else codex
+    wait = "" if wait_s is None else f"[archives]\nanswer_wait_s = {wait_s}\n"
     write_config(own_config, (
         f"[claude]\narchives = {claude!r}\n[codex]\narchives = {codex!r}\n"
-        f"[archives]\nanswer_wait_s = {wait_s}\n").replace("'", '"'))
+        f"{wait}").replace("'", '"'))
     archives.forget()
 
 
@@ -222,7 +227,8 @@ def test_a_kept_answer_tests_each_dir_once(home, spawned):
 # --- offline ------------------------------------------------------------------------------
 
 def test_a_dir_that_never_answers_is_offline_within_the_wait_never_a_miss(
-        home, never_answers):
+        home, own_config, never_answers):
+    configure(own_config, home, wait_s=WAIT_S)
     session(live(home, "claude"), "claude", ONE)
     began = time.monotonic()
     found = find.find("claude", TWO, include_archives=True)
