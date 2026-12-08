@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- The queue's memory gate takes none of its room for a short moxi command: a command job
+  whose argv runs the `moxi` program (`moxi` or `moxi.exe`) with `rounds check`,
+  `rounds finish` or `rounds merge-target` is held only by the gate's pressure line.
+  Before, only `rounds check` was; a finish or merge-target needed the job figure. A
+  `moxi` wrapped in `env` or a shell still needs it. While such commands run, the tick
+  names their job scopes to the gate with their verbs, so a finish's or merge-target's
+  scope keeps no room from later launches, and a check's keeps none once its run has a
+  scope the gate counts. With rounds installed at interface 3, the tick hands the gate
+  one reader a pass of the running checks' expected peaks (rounds' `check_runs()`),
+  loaded only when the gate counts a run's or check's scope, and the gate counts a
+  check's scopes up to that peak where it is lower. Without rounds, or with an older
+  one, each check's scopes count up to their own bounds. This needs the core with the
+  gate's `commands` and `expect_tags` arguments.
 - The launcher no longer refuses slot targets on native Windows up front; it delegates
   platform availability to `slots.supported()` and uses backend-neutral wording for slot
   targets.

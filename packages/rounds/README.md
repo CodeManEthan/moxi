@@ -3291,6 +3291,15 @@ its command prints with `--json`:
 | `builds(repo=None)` | the open builds of every project or of one repo, each with its state read from git now, whether it is idle, and the builds it shares commits with; no command prints it |
 | `operator_items()` | what waits on the operator's answer, read with no git: open questions (with rulings made since and any unpaired reply), decisions put to the operator, the operator's jobs and answered questions as items; those jobs plus misfiled waits, agents' owed work and unreadable logs as counts; no command prints it |
 
+Interface 3, `moxi.modules.load("rounds", interface=3)`, adds `check_runs()` for the
+core memory gate, which the launcher's queue hands it. It gives each run that holds a
+place of this machine's check lock and still lives, a live holder or an orphan whose run
+still runs, as `{"check_lock", "run_tag", "expect_mib", "orphan"}`. `run_tag` is the
+run's `MOXI_RUN_TAG`. `expect_mib` is the peak the check line expects of the run: the
+holder record's `expect_mib`, else `check_lock.need_mib` when above 0, else None. The
+gate counts a running check's scopes up to that peak where it is below their own bounds.
+It reads the files the doctor's check lock row reads and takes no lock.
+
 A call never writes, the index included. A round whose log can't be read is returned as
 unreadable, with the file and the line, and is never left out. What a command refuses,
 its call raises as a `moxi_rounds.errors.RoundsError`, with `reason`, `fix` and
