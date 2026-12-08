@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- `run`, `preview` and `queue add` take `--round R --step S [--stage B<n>]`
+  to launch a round's step. rounds' read API (interface 2, `step_launch`) gives its
+  folder, the build's worktree or the round's folder, and its tier's model for the
+  harness under a typed `--model`; a typed place is refused `round-cwd`, and a tier with
+  no model for the harness `no-tier-model`. The launch row records `round_step`. A queued
+  step's job takes the step's work and tells the round's lead unless typed, a round's
+  own step holds its folder alone, an `--again` copy reads its step again, and a command
+  job takes none of the flags. Without rounds the flags are refused `needs-rounds`.
+- Each queue tick pulls round work: a job for each step rounds marks queued and ready
+  (`queue_work()`), matched by its round, stage, step and brief digest; an unlaunched
+  job whose step left the list is removed; a step add refuses is written as a
+  `pull-refused` event and told once to the round's lead.
 - The queue's memory gate takes none of its room for a short moxi command: a command job
   whose argv runs the `moxi` program (`moxi` or `moxi.exe`) with `rounds check`,
   `rounds finish` or `rounds merge-target` is held only by the gate's pressure line.

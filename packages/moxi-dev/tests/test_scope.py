@@ -906,7 +906,7 @@ class LineRig:
     def output(self, argv):
         if "kill" in argv:
             self.said_at_kill.append(list(self.said))
-            self.child.returncode = -signal.SIGKILL
+            self.child.returncode = -getattr(signal, "SIGKILL", 9)
         return self.calls(argv)
 
     def plan(self, cap):

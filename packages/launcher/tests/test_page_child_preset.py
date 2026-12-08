@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from test_page import get, post
@@ -105,9 +106,11 @@ def test_attachment_route_and_atomic_seat_payload_write_nested_tables():
 
 
 def test_preview_returns_the_resolved_child_after_leave_out_processing():
+    # A seat whose cwd is relative is refused whole, so the cwd is absolute on this system.
+    cwd = Path(Path.home().anchor) / "work"
     write("[child.reviewer]\ntarget = [\"slot\"]\ndelivery = \"with-prompt\"\n"
           "lifetime = \"until-report\"\ntool_limit = \"read-only\"\n"
-          "\n[seat.planner]\nharness = \"claude\"\ncwd = \"/work\"\n"
+          f"\n[seat.planner]\nharness = \"claude\"\ncwd = '{cwd}'\n"
           "\n[seat.planner.child.reviewer]\nname = \"review\"\n")
     status, preview = post("/api/preview", {"seat": "planner"})
     assert status == 200 and preview["children"] == [{
