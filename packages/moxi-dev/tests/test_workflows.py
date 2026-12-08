@@ -131,12 +131,35 @@ def test_the_scoped_matrix_runs_one_job_per_picked_package_and_skips_when_none()
     assert "BASE: ${{ needs.pick.outputs.base }}" in scoped
     assert ('run: uv run --locked moxi-dev check --with-dependents --base "$BASE" '
             "--package ${{ matrix.package }}") in scoped
+    assert ("        if: needs.pick.outputs.whole == 'true'\n"
+            "        run: uv run --locked moxi-dev check --full "
+            "--package ${{ matrix.package }}") in scoped
     assert "timeout-minutes: 60" in scoped
     # The slowest suites first, each a package of the workspace.
     first = scoped_first()
     assert first and len(set(first)) == len(first)
     for name in first:
         assert (REPO / "packages" / name / "pyproject.toml").is_file(), name
+
+
+def test_a_check_from_a_base_runs_only_when_the_pick_is_not_whole():
+    # A whole pick need not be the check's own pick from the base (a changed workflow
+    # makes it whole), so a job that checks from the base has a whole step beside it.
+    for name in ("ci.yml", "queue.yml"):
+        for key, block in jobs(name).items():
+            steps = re.split(r"^      - ", block, flags=re.MULTILINE)[1:]
+            based = [step for step in steps
+                     if re.search(r"moxi-dev check .*--base", step)]
+            if not based:
+                continue
+            for step in based:
+                assert "        if: needs.pick.outputs.whole != 'true'\n" in step, \
+                    (name, key)
+            whole = [step for step in steps
+                     if "        if: needs.pick.outputs.whole == 'true'\n" in step]
+            assert len(whole) == 1, (name, key)
+            assert "moxi-dev check --full" in whole[0] and "--base" not in whole[0], \
+                (name, key)
 
 
 def needs_of(job: str) -> list[str]:

@@ -9,12 +9,15 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+from moxi_dev import check
 from moxi_dev.testing import console_script
 
 REPO = Path(__file__).resolve().parents[3]
@@ -247,3 +250,64 @@ def test_another_branch_is_scoped_from_origin_main(scratch):
     assert status == 0, log
     assert called[0][-2:] == ["--base", base] and outputs["base"] == base
     names_every_pattern(log)
+
+
+def scoped_checks(outputs: dict[str, str], package: str) -> list[list[str]]:
+    """The `moxi-dev check` arguments queue.yml's scoped job runs for `package`, given
+    the pick's `outputs`: each step's `if` on a pick output read as GitHub would."""
+    block = (REPO / ".github" / "workflows" / "queue.yml").read_text(encoding="utf-8")
+    block = block[block.index("\n  scoped:\n"):]
+    block = block[:re.search(r"\n  [\w-]+:\n", block[1:]).start() + 1]
+    found = []
+    for step in re.split(r"^      - ", block, flags=re.MULTILINE)[1:]:
+        command = re.search(r"^(?:        )?run: uv run --locked moxi-dev check (.*)$", step,
+                            re.MULTILINE)
+        if command is None:
+            continue
+        condition = re.search(r"^        if: (.*)$", step, re.MULTILINE)
+        if condition is not None:
+            read = re.fullmatch(r"needs\.pick\.outputs\.(\w+) (==|!=) '([^']*)'",
+                                condition.group(1))
+            assert read is not None, condition.group(1)
+            name, sign, value = read.groups()
+            if (outputs[name] == value) != (sign == "=="):
+                continue
+        line = command.group(1).replace("${{ matrix.package }}", package)
+        found.append([outputs["base"] if word == "$BASE" else word
+                      for word in shlex.split(line)])
+    return found
+
+
+def test_a_candidate_that_changes_only_a_workflow_runs_every_package_whole(scratch):
+    # A workflow is read by moxi-dev alone, so the check's own pick from the base holds
+    # only moxi-dev. A scoped job that kept that pick (--with-dependents --base) would
+    # refuse every other package; each must check its package without it.
+    root, _bin = scratch
+    base = git(root, "rev-parse", "HEAD")
+    (root / ".github" / "workflows" / "ci.yml").write_text("jobs: {}\n", encoding="utf-8")
+    git(root, "commit", "-q", "-am", "workflow")
+    status, log, outputs, called = run(scratch, f"ci/queue-{base[:12]}-3",
+                                       pick=("moxi-dev",))
+    assert status == 0, log
+    assert outputs["whole"] == "true" and called == []
+    every = PICK.workspace(root)
+    scoped = json.loads(outputs["scoped"])
+    assert sorted(scoped) == sorted(every) and len(scoped) == len(every)
+    for package in scoped:
+        runs = scoped_checks(outputs, package)
+        assert len(runs) == 1, (package, runs)
+        args = check._parser().parse_args(runs[0])
+        # Without --with-dependents a --package names the package itself, and no pick
+        # from a base can refuse it.
+        assert args.full and not args.with_dependents and args.base is None, runs[0]
+        assert args.package == [package], runs[0]
+
+
+def test_a_scoped_candidate_s_jobs_keep_the_pick_from_its_base(scratch):
+    root, _bin = scratch
+    base = git(root, "rev-parse", "HEAD~1")
+    status, log, outputs, _called = run(scratch, f"ci/queue-{base[:12]}-3")
+    assert status == 0 and outputs["whole"] == "false", log
+    assert json.loads(outputs["scoped"]) == ["remote"]
+    assert scoped_checks(outputs, "remote") == [
+        ["--with-dependents", "--base", base, "--package", "remote"]]

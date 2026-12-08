@@ -27,8 +27,8 @@ repository's tracker: [CodeManEthan/moxi/issues](https://github.com/CodeManEthan
 
 - Linux. The core also has macOS and Windows code (launchd and Task Scheduler for
   daemons, the Windows folders and consoles), and the repository's CI runs its tests on
-  both, but those runs gate nothing and nobody runs Moxi there yet: treat macOS and
-  Windows as untested.
+  both. Those runs gate each release, and will gate each landing too, but nobody runs
+  Moxi there yet: treat macOS and Windows as untested.
 - Python 3.12 or later, and [uv](https://docs.astral.sh/uv/), which `moxi install` uses
   to add modules.
 - One third-party package, psutil. The core also carries copies of two released

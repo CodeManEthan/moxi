@@ -18,7 +18,10 @@
 # and `moxi-dev check --static`, the steps of the check that read the whole tree. The
 # scoped jobs, one per picked package and named `scoped (<package>)`, each run
 # `moxi-dev check --with-dependents --base B --package <package>`: that package's sync,
-# import rules and tests. The matrix lists the slowest suites first: the packages of the
+# import rules and tests. When the pick is whole, each runs
+# `moxi-dev check --full --package <package>` instead, which reads no pick from B: a
+# change to a workflow makes the run whole, though the check's own pick from B may not
+# hold every package. The matrix lists the slowest suites first: the packages of the
 # pick's SCOPED_FIRST, in its order, then the rest in the workspace's order. No scoped
 # job waits for another. GitHub does not promise to start a matrix's jobs in its order,
 # so the list orders the queue and does not fix which job a runner takes first.
@@ -117,7 +120,11 @@ jobs:
           version: "0.12.19"
           python-version: "3.12"
       - run: uv sync --locked
+      - name: check the package whole
+        if: needs.pick.outputs.whole == 'true'
+        run: uv run --locked moxi-dev check --full --package ${{ matrix.package }}
       - name: check the package against main's head
+        if: needs.pick.outputs.whole != 'true'
         env:
           BASE: ${{ needs.pick.outputs.base }}
         run: uv run --locked moxi-dev check --with-dependents --base "$BASE" --package ${{ matrix.package }}
