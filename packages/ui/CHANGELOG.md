@@ -27,6 +27,16 @@
 - For module authors: `moxi_ui.testing.browser.tab(page, back=False)` moves the focus by
   the key a keyboard user of the page's engine and system presses: Option-Tab in WebKit
   on macOS, whose plain Tab skips links and buttons, Tab elsewhere.
+- `/m/ui/client.js` defines `<moxi-ui-harness name label model size>`, the harness mark:
+  two letters on a rounded square, in the harness's kind colour on a 10% tint for the
+  five shipped harnesses, a monogram from the name alone in the dim colour for any other,
+  `>_` for `command` and an outlined `*` for `any`. Its accessible name and tooltip are
+  `<label> · <model>`. A shipped harness's colour reads `--moxi-harness-<name>` first, so
+  a theme changes it in one line. `HarnessElement` is in `client.d.ts`, and the contrast
+  test holds each kind colour at 4.5:1 on its tint in every colour set.
+- The band of pages takes room under the top line while it is open, and the page moves
+  down under it. It was a layer over the page, and its lower edge cut through whatever
+  the page showed first, such as the Rounds page's `Go through in order`.
 - For module authors: when one of `moxi_ui.testing`'s own calls to Playwright runs past its
   bound, the fixture now waits (up to `WAIT_S`) for the browser's processes it killed to
   end before the call fails or goes on. On Windows a killed process ends a moment after
