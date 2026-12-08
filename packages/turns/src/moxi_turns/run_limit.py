@@ -271,8 +271,8 @@ def _mark(call) -> None:
             return
         path.parent.mkdir(parents=True, exist_ok=True)
         line = json.dumps({"at": _clock(), "session_id": session}, separators=(",", ":"))
-        with open(path, "a", encoding="utf-8") as out:
-            out.write(line + "\n")
+        with open(path, "a", encoding="utf-8") as marks_fh:
+            marks_fh.write(line + "\n")
     except Exception:  # noqa: BLE001 - the refusal stands without its mark
         import logging
 
@@ -294,11 +294,11 @@ def run_limit_reached(harness: str, session_id: str, *,
         path = _mark_path(harness, session_id, env)
         if path.is_file():
             return True
-        folder = path.parent
-        if folder.exists() and not folder.is_dir():
+        harness_dir = path.parent
+        if harness_dir.exists() and not harness_dir.is_dir():
             return None
-        if folder.is_dir():
-            os.listdir(folder)
+        if harness_dir.is_dir():
+            os.listdir(harness_dir)
         return False
     except OSError:
         return None

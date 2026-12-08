@@ -162,7 +162,7 @@ unit = "seconds"
 [run_limit.warn_percent]
 type = "int"
 default = 80
-doc = "The percent of a launch's run limit (its calls or seconds in a turn) at which the call that crosses it runs with one warning line, once a turn; 0 gives no warning."
+doc = "The percent of either of a launch's run limits for a turn at which the call that crosses it runs with one warning line, once a turn; 0 gives no warning."
 read = "use"
 label = "Run limit warning at"
 line = "The call that crosses this percent of either run limit gets one warning. 0 is no warning."
