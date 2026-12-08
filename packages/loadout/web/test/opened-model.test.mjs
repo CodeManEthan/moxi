@@ -188,3 +188,22 @@ test("a hook, rule or server shows what it writes, a line per key it has", () =>
   assert.deepEqual(whatLines(rule, HOME), [{ label: "Allow", text: "git status, git diff" }]);
   assert.deepEqual(whatLines(view.items[0], HOME), []);
 });
+
+test("a lane whose copy was edited offers Copy your edit beside Replace, and no other lane does", () => {
+  const edited = { state: "blocked", edited: true, form: "copy", replaceable: true };
+  let view = withRow(fullView(), { name: "tidy-notes", harness: "codex" }, edited);
+  let opened = openedItem(view, "user", "skill", "tidy-notes");
+  assert.deepEqual(line(opened, "codex").copyBack, { id: "skill:tidy-notes@codex", section: "user" });
+  assert.equal(line(opened, "codex").replace.id, "skill:tidy-notes@codex");
+  assert.equal(line(opened, "claude").copyBack, null);
+  // Each edited copy's lane names its own harness, so two copies each offer their own.
+  view = withRow(view, { name: "tidy-notes", harness: "opencode" }, edited);
+  opened = openedItem(view, "user", "skill", "tidy-notes");
+  assert.equal(line(opened, "opencode").copyBack.id, "skill:tidy-notes@opencode");
+  for (const fields of [{ state: "blocked", replaceable: true },
+                        { state: "blocked", edited: true, form: "generated", replaceable: true },
+                        { state: "modified", form: "entry", replaceable: true }]) {
+    opened = openedItem(withRow(fullView(), { name: "tidy-notes", harness: "codex" }, fields), "user", "skill", "tidy-notes");
+    assert.equal(line(opened, "codex").copyBack, null, JSON.stringify(fields));
+  }
+});

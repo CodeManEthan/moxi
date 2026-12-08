@@ -3,8 +3,9 @@
 Each check starts the real shell and page servers against a seeded, fenced home
 (`page_kit`): what needs you and the folder's lines, the shelf's notes, lens and filters,
 the reading pane and its pop-out, Add with the folder's unlisted files, the confirm sheets
-and Esc's order, a kept line and Dismiss, Move in, every address the page writes and the
-retired ones, and every control off while a job runs.
+and Esc's order, a kept line and Dismiss, Copy your edit in the needs row and the lane,
+Move in, every address the page writes and the retired ones, and every control off while a
+job runs.
 """
 
 from __future__ import annotations
@@ -380,3 +381,87 @@ def test_every_control_is_off_while_a_job_runs_and_after_a_reload(world):
         ": running", timeout=60_000)
     for at in range(controls.count()):
         expect(controls.nth(at)).to_be_enabled()
+
+
+def needs_problem(panel, sentence: str):
+    return panel.locator('[data-group="placed"] .prob').filter(has_text=sentence)
+
+
+def test_copy_your_edit_copies_an_edited_copy_into_the_folder_and_keeps_its_file(world):
+    # Skills are copied on this machine; Codex's copy of review-diff is edited there.
+    kit.moxi(world.shell, "config", "set", "moxi", "skills.form", "copy")
+    kit.moxi(world.shell, "loadout", "install", check=False)
+    target = kit.target_of(world.shell, "skill", "review-diff", "codex")
+    assert target.is_dir() and not target.is_symlink()
+    source = world.dir / "skills" / "review-diff" / "SKILL.md"
+    was = source.read_bytes()
+    with (target / "SKILL.md").open("a", encoding="utf-8") as fh:
+        fh.write("Read the whole diff first.\n")
+    edited = (target / "SKILL.md").read_bytes()
+    panel = kit.open_page(world.page)
+    changed = needs_problem(panel, "The skill review-diff was changed by hand")
+    expect(changed.locator('[data-line="fix"]')).to_have_text(
+        "Copy your edit into the folder to keep it, or put the folder's version back")
+    expect(changed.locator('[data-action="replace"]')).to_be_visible()
+    # The act is on that problem alone, beside its Replace.
+    expect(panel.locator('[data-group="placed"] [data-action="copy-back"]')).to_have_count(1)
+    act = changed.locator('[data-action="copy-back"]')
+    expect(act).to_have_text("Copy your edit into the folder")
+    act.click()
+    expect(world.page.locator("moxi-ui-toasts .said")).to_have_text(
+        "moxi loadout copy-back skill:review-diff@codex --user: done", timeout=70_000)
+    assert source.read_bytes() == edited
+    [copy] = [p for p in kit.displaced(world.home, "SKILL.md") if p.parent.name == "folder"]
+    assert copy.read_bytes() == was
+    kept = panel.locator('[data-part="kept"] .kept-line')
+    expect(kept.locator('[data-line="kept"]')).to_have_text(
+        "~/my-loadout/skills/review-diff/SKILL.md as it was is kept at "
+        f"~/{copy.relative_to(world.home).as_posix()}", timeout=70_000)
+    expect(kept.locator('[data-line="back"]')).to_contain_text("cp ")
+    # The row is no longer changed: out of date, and Install places it again.
+    expect(needs_problem(panel, "The skill review-diff is out of date")).to_be_visible()
+    expect(panel.locator('[data-action="copy-back"]')).to_have_count(0)
+    assert (target / "SKILL.md").read_bytes() == edited
+
+
+def save_over_the_link(world) -> None:
+    target = kit.target_of(world.shell, "agent", "code-reviewer", "claude")
+    text = target.read_text(encoding="utf-8")
+    target.unlink()
+    target.write_text(text + "Answer briefly.\n", encoding="utf-8")
+
+
+def test_copy_your_edit_is_on_an_edited_copys_problem_and_no_other(world):
+    panel = kit.open_page(world.page)
+    expect(needs_problem(panel, "The agent code-reviewer was changed by hand")).to_be_visible()
+    expect(panel.locator('[data-action="copy-back"]')).to_have_count(0)
+    # A file saved over loadout's link offers it, on its problem alone.
+    save_over_the_link(world)
+    panel = kit.open_page(world.page)
+    saved = needs_problem(panel, "The agent code-reviewer was changed by hand").filter(
+        has_text="a file now stands where loadout's link was")
+    expect(saved.locator('[data-action="copy-back"]')).to_have_count(1)
+    expect(panel.locator('[data-group="placed"] [data-action="copy-back"]')).to_have_count(1)
+
+
+def test_copy_your_edit_sits_in_the_edited_lane_beside_replace_and_runs_there(world):
+    save_over_the_link(world)
+    panel = kit.open_page(world.page, "item/user/agent/code-reviewer")
+    opened = panel.locator('[slot="pane"] [data-part="opened"]')
+    lane = opened.locator('.r[data-harness="claude"]')
+    expect(lane.locator('[data-action="copy-back"]')).to_have_text("Copy your edit into the folder")
+    expect(lane.locator('[data-action="replace"]')).to_be_visible()
+    expect(opened.locator('[data-action="copy-back"]')).to_have_count(1)
+    lane.locator('[data-action="copy-back"]').click()
+    expect(world.page.locator("moxi-ui-toasts .said")).to_have_text(
+        "moxi loadout copy-back agent:code-reviewer@claude --user: done", timeout=70_000)
+    assert (world.dir / "agents" / "code-reviewer.md").read_text(encoding="utf-8").endswith(
+        "Answer briefly.\n")
+
+
+def test_the_pop_out_offers_no_copy_your_edit(world):
+    save_over_the_link(world)
+    world.page.goto("/w/loadout/item/user/agent/code-reviewer")
+    windowed = world.page.locator("#moxi-panel > moxi-loadout-page")
+    expect(windowed.locator('[slot="pane"]').get_by_role("heading", name="code-reviewer")).to_be_visible()
+    expect(windowed.locator('[slot="pane"] [data-action="copy-back"]')).to_have_count(0)

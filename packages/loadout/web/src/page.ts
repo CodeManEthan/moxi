@@ -203,6 +203,9 @@ const STYLES = css`
   .det .r .f .sub { display: block; color: var(--moxi-text-dim); }
   .det .r .x { color: var(--moxi-text-dim); }
   .det .r .x.act { color: var(--moxi-text); }
+  /* A lane's acts: Copy your edit beside Replace, taking a second line when squeezed. */
+  .det .r .acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px 14px; white-space: normal; }
+  .det .r .acts .act + .act { margin-left: 0; }
   .det .r .f .cmd { padding-top: 4px; }
   .det .foot { display: flex; flex-wrap: wrap; gap: 4px 18px; padding: 9px 0 0 106px; }
   .det .foot + .foot { padding-top: 4px; }
@@ -897,7 +900,7 @@ export class LoadoutPage extends LitElement {
     const canAct = !gateway() && !inWindow();
     const shownHarness = this.#at.show;
     const globalOpen = this.#at.piece === "global";
-    const kept = keptView(this.#keptLines?.value?.kept ?? [], view.home);
+    const kept = keptView(this.#keptLines?.value?.kept ?? [], view.home, view.folder);
     const empty = state === "empty" ? emptyLines(view) : null;
     return html`
       ${note !== null ? html`<section class="grp" data-group="note"><div class="gk">${note.label}</div><div class="gl">
@@ -1045,7 +1048,7 @@ export class LoadoutPage extends LitElement {
     const summary = [owner, changedAt !== null ? this.#changedWords(changedAt, { start: true }) : null,
       detail.description_chars > 0 ? `${detail.description_chars.toLocaleString()} description characters` : null]
       .filter((part): part is string => part !== null).join(". ");
-    const kept = at.piece !== "item" ? [] : keptView(this.#keptLines?.value?.kept ?? [], ctx.view.home)
+    const kept = at.piece !== "item" ? [] : keptView(this.#keptLines?.value?.kept ?? [], ctx.view.home, ctx.view.folder)
       .filter((line) => line.kind === at.kind && line.name === at.name);
     return html`${this.#paneHeader(detail.name)}<p class="facts" data-line="facts">${summary}.</p>
       ${detail.description !== null ? html`<h3>When agents load it</h3><p>${detail.description}</p>` : nothing}
@@ -1184,9 +1187,9 @@ export class LoadoutPage extends LitElement {
 
   /** `Copy your edit into the folder`, beside the problem's Replace: it runs at once,
    * since what it writes over in the folder is kept. */
-  #copyBackButton(copyBack: CopyBack | null, typed: boolean, place: string) {
+  #copyBackButton(copyBack: CopyBack | null, typed: boolean, place: string | null, classes = "act") {
     if (copyBack === null || typed) return nothing;
-    return html`<button type="button" class="act" data-action="copy-back" ?disabled=${this.#busy}
+    return html`<button type="button" class=${classes} data-action="copy-back" ?disabled=${this.#busy}
       @click=${() => void this.#act(copyBackAct(copyBack.id, sectionOf(copyBack.section), freshJob()), place)}>${
       COPY_BACK}</button>`;
   }
@@ -1307,7 +1310,7 @@ export class LoadoutPage extends LitElement {
     const heavy = line.word !== null && line.word !== "placed" && line.word !== "off";
     const sub = [line.why, ...line.notes].filter((text): text is string => text !== null && text !== "");
     // A line that can be replaced offers Replace, which opens its confirm under the line;
-    // else its toggle.
+    // else its toggle. An edited copy offers Copy your edit into the folder before either.
     const replace = line.replace;
     const toggle = replace === null ? line.toggle : null;
     const argv = line.replace !== null ? replaceArgv(line.replace) : toggle?.act.argv ?? null;
@@ -1315,12 +1318,15 @@ export class LoadoutPage extends LitElement {
       line.word !== null ? html`<span class=${heavy ? "h" : ""} data-line="word">${line.word}</span>` : nothing}${
       line.where !== null ? html` <span class="d" data-line="where">· ${line.where}</span>` : nothing}${
       sub.length > 0 ? html`<span class="sub" data-line="why">${sub.join(" ")}</span>` : nothing}${
-      typed && argv !== null ? this.#typed(argv, `${line.harness}:act`) : nothing}</span>${
-      replace !== null && !typed ? html`<button type="button" class="x act" data-action="replace"
+      typed && argv !== null ? this.#typed(argv, `${line.harness}:act`) : nothing}${
+      typed && line.copyBack !== null ? this.#typed(copyBackAct(line.copyBack.id, sectionOf(line.copyBack.section), "").argv,
+                                                    `${line.harness}:copy-back`) : nothing}</span>${
+      typed ? html`<span></span>` : html`<span class="acts">${this.#copyBackButton(line.copyBack, typed,
+        this.#openedPlace(), "x act")}${replace !== null ? html`<button type="button" class="x act" data-action="replace"
         @click=${() => void this.#replaceDialog(replace.section, replace.id, ctx, this.#openedPlace())}>Replace</button>`
-      : toggle !== null && !typed ? html`<button type="button" class="x" data-action=${toggle.label === "Turn on" ? "turn-on" : "turn-off"}
+      : toggle !== null ? html`<button type="button" class="x" data-action=${toggle.label === "Turn on" ? "turn-on" : "turn-off"}
         ?disabled=${this.#busy} @click=${() => void this.#act(toggle.act, this.#openedPlace())}>${toggle.label}</button>`
-        : html`<span></span>`}</div>`;
+        : nothing}</span>`}</div>`;
   }
 
   /** The place of the item open now. */

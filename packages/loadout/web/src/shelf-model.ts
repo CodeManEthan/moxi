@@ -186,11 +186,24 @@ export interface KeptView {
   harness: string | null;
 }
 
-export function keptView(kept: readonly KeptCopy[], home: string | null): KeptView[] {
+/** Whether `path` is the loadout folder `folder` or lies in it. */
+function inFolder(path: string, folder: string | null): boolean {
+  if (folder === null || folder === "") return false;
+  const base = folder.replace(/[\\/]+$/, "");
+  return path === base || path.startsWith(`${base}/`) || path.startsWith(`${base}\\`);
+}
+
+/** Each kept copy's line. A copy of a file in the loadout folder `folder` is the folder's
+ * version that Copy your edit wrote over, so it reads `<file> as it was is kept at <copy>`;
+ * any other copy is the user's edit in a harness's file. */
+export function keptView(kept: readonly KeptCopy[], home: string | null, folder: string | null = null): KeptView[] {
   const lines = keptLines(kept, home);
   return kept.map((copy, at) => {
     const id = parseId(copy.id);
-    return { ...lines[at], text: `Your edit to ${homeForm(copy.target, home)} is kept at ${homeForm(copy.copy, home)}`,
+    const text = inFolder(copy.target, folder)
+      ? `${homeForm(copy.target, home)} as it was is kept at ${homeForm(copy.copy, home)}`
+      : `Your edit to ${homeForm(copy.target, home)} is kept at ${homeForm(copy.copy, home)}`;
+    return { ...lines[at], text,
              kind: id?.kind ?? null, name: id?.name ?? null, harness: id?.harness ?? null };
   });
 }

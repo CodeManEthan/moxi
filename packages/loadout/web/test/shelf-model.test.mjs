@@ -81,4 +81,13 @@ test("a kept line names the edit, the copy and the way back, and the harness it 
   assert.deepEqual([line.kind, line.name, line.harness], ["agent", "code-reviewer", "codex"]);
   const [file] = keptView([{ target: "/t", copy: "/c", how: "copied", id: null, back: "cp /c /t" }], null);
   assert.equal(file.harness, null);
+  // Copy your edit keeps the folder's file as it was: that line names no edit.
+  const [folder] = keptView([{ target: "/home/me/my-loadout/skills/tidy/SKILL.md",
+    copy: "/home/me/.local/share/moxi/displaced/1/folder/SKILL.md", how: "copied", id: null,
+    back: "cp a b" }], "/home/me", "/home/me/my-loadout/");
+  assert.equal(folder.text, "~/my-loadout/skills/tidy/SKILL.md as it was is kept at "
+    + "~/.local/share/moxi/displaced/1/folder/SKILL.md");
+  const [outside] = keptView([{ target: "/home/me/my-loadout-old/x", copy: "/c", how: "copied", id: null,
+    back: "cp /c /t" }], "/home/me", "/home/me/my-loadout");
+  assert.match(outside.text, /^Your edit to /);
 });

@@ -7,7 +7,8 @@ import type { View, ViewGlobalFile, ViewItem, ViewRow } from "./feed.ts";
 import { globalModeAct, removeAct, sectionOf, toggleAct } from "./acts-model.ts";
 import type { PageAct } from "./acts-model.ts";
 import { cellsOf, indexRows, refusedNames } from "./items-model.ts";
-import { actScope, scopeFlags } from "./placed-model.ts";
+import { actScope, copiesBack, scopeFlags } from "./placed-model.ts";
+import type { CopyBack } from "./placed-model.ts";
 import { harnessesLine, harnessWord, homeForm, sectionWord, stateWord } from "./words.ts";
 
 /** What a Replace on a harness line opens: the confirm for that row. */
@@ -33,6 +34,9 @@ export interface HarnessLine {
   /** `Turn off`, `Turn on` or none. */
   toggle: { label: string; act: PageAct } | null;
   replace: ReplaceOpen | null;
+  /** `Copy your edit into the folder` beside Replace: on a row that is loadout's copy, or a
+   * file saved over its link, edited where it stands; else null. */
+  copyBack: CopyBack | null;
 }
 
 export interface OpenedItem {
@@ -203,7 +207,9 @@ export function openedItem(view: View, scope: string, kind: string, name: string
     const id = row === null ? null : `${kind}:${name}@${cell.harness}`;
     const replace = row !== null && row.replaceable && id !== null && row.applies !== null
       ? { id, section: scope, row } : null;
-    lines.push({ harness: cell.harness, label: harnessWord(cell.harness), ...words, notes: own, toggle, replace });
+    const copyBack = row !== null && id !== null && copiesBack(row) ? { id, section: scope } : null;
+    lines.push({ harness: cell.harness, label: harnessWord(cell.harness), ...words, notes: own, toggle, replace,
+                 copyBack });
   }
   let enableAll: OpenedItem["enableAll"] = null;
   if (allOff) {
