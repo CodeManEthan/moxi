@@ -837,6 +837,7 @@ def test_a_go_posture_from_a_seat_needs_the_brief_too():
 ])
 def test_the_mode(monkeypatch, harness, target, links, mode, turns):
     monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    monkeypatch.setattr(presets, "unix_sockets", lambda: True)
     assert presets.mode_of(harness, target, available=only(*links)) == (mode, turns, [])
 
 
@@ -940,6 +941,7 @@ def test_a_headless_codex_launch_without_an_identity_runs_under_the_host_where_i
         monkeypatch):
     monkeypatch.setattr(presets, "comms_api", lambda: headless_comms("codex"))
     monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    monkeypatch.setattr(presets, "unix_sockets", lambda: True)
     assert resolve(typed={"harness": "codex", "target": "headless"},
                    available=only("comms", "turns")).mode == "host"
     monkeypatch.setattr(presets, "_host_installed", lambda: False)
