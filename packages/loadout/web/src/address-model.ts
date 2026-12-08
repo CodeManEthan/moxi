@@ -149,18 +149,6 @@ export function itemAddress(section: string, kind: string, name: string): Addres
   return { piece: "item", section, kind, name };
 }
 
-/** Whether `address` opens the item `kind` `name` of section `section`. */
-export function opensItem(address: Address, section: string, kind: string, name: string): boolean {
-  return address.piece === "item" && address.section === section && address.kind === kind && address.name === name;
-}
-
-/** The kind a folded group of section `section` shows open: the kind `address` opens there,
- * or the kind of the item it opens there, since that item is drawn among its kind's rows. */
-export function openKind(address: Address, section: string): string | null {
-  if ((address.piece === "kind" || address.piece === "item") && address.section === section) return address.kind;
-  return null;
-}
-
 /** What `Close` leaves open: an item opened inside its kind closes to the kind, anything
  * else to nothing. */
 export function closed(address: Address, folded: boolean): Address {
@@ -280,8 +268,6 @@ export function sectionsFor(project: Project, view: { sections: readonly Section
 /** The filter line's fixed words. */
 export const PROJECT_LABEL = "Project";
 export const ALL_OF_LOADOUT = "All of loadout";
-/** The link under the project's own group, to the project on the Projects page. */
-export const PROJECT_LINK = "Project";
 
 /** `view` cut to what sessions in a project load: Your items (the global file and the
  * skills modules took over among them) and the project's sections `sections`. Verdict,

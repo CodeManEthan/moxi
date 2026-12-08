@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  addressPath, closed, filteredView, goneLine, goneLineOf, itemAddress, NOTHING_OPEN, openKind, opensItem, parseRoute,
+  addressPath, closed, filteredView, goneLine, goneLineOf, itemAddress, NOTHING_OPEN, parseRoute,
   pathToWrite, projectChoices, projectNamed, routeOf, sameAddress, sectionFor, sectionsFor, unfilteredLine,
 } from "../src/address-model.ts";
 import { problemsOf } from "../src/placed-model.ts";
@@ -186,14 +186,6 @@ test("Open and Close: an item, a kind, and an item opened inside its kind", () =
   assert.equal(routeOf(item), "item/user/agent/code-reviewer");
   assert.ok(sameAddress(item, parseRoute("item/user/agent/code-reviewer")));
   assert.ok(!sameAddress(item, itemAddress("atlas-api", "agent", "code-reviewer")));
-  assert.ok(opensItem(item, "user", "agent", "code-reviewer"));
-  assert.ok(!opensItem(item, "user", "skill", "code-reviewer"));
-  assert.ok(!opensItem({ piece: "global" }, "user", "agent", "code-reviewer"));
-  // A folded group shows open the kind the address opens, or the kind of the item it opens.
-  assert.equal(openKind({ piece: "kind", section: "user", kind: "skill" }, "user"), "skill");
-  assert.equal(openKind(item, "user"), "agent");
-  assert.equal(openKind(item, "atlas-api"), null);
-  assert.equal(openKind({ piece: "global" }, "user"), null);
   // Close on an item inside its kind leaves the kind open; anything else closes to nothing.
   assert.deepEqual(closed(item, true), { piece: "kind", section: "user", kind: "agent" });
   assert.deepEqual(closed(item, false), NOTHING_OPEN);
