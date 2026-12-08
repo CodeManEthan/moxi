@@ -379,6 +379,18 @@ def test_a_register_before_the_launch_reports_a_new_session(rig, launch):
     assert adapter.session_report(register=True)["new_session"] is True
 
 
+def test_the_default_exit_hook_sets_the_stop_event_and_signals_nothing(tmp_path):
+    """The default ends nothing by signal: on Windows a signal to its own process is
+    TerminateProcess, which skips every `finally`. It sets the event the wrapper waits on."""
+    agent = CodexAgent(qualified=IDENTITY, name="planner", scope="proj-a",
+                       cwd=str(tmp_path), thread_file=codex_threads.path(IDENTITY))
+    adapter = CodexAdapter(agent, find=fake_find(FakeSession()), harness_pid=4242,
+                           autoreconnect=False)
+    assert not adapter.exit_requested.is_set()
+    adapter.exit_hook()
+    assert adapter.exit_requested.is_set()
+
+
 def test_the_session_going_away_ends_the_launch(rig, launch):
     adapter = launch()
     send(rig, "open when it went")

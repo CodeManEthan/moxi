@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- On Windows the daemon's start-up warning about custody left open says the last daemon
+  was ended by its supervisor or crashed, since Windows gives it no clean stop, instead
+  of guessing. A Codex session that ends on its harness's side now stops its wrapper
+  through the wrapper's stop event on every system, where it used to send its own
+  process SIGTERM, which on Windows ends it without running any cleanup.
 - The token store's privacy rule is the same on every system: comms reads a stored
   credential only when the file and the store's folder are owned by you and grant
   access to no one else. On Windows this replaces the rule that the store sits under

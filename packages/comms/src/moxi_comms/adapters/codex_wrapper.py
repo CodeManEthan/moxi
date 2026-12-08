@@ -810,7 +810,7 @@ def serve(adapter, handle: int, *, say=None) -> int:
     if adapter.tool_token is None:
         adapter.layer_form = layer_one_form(os.environ)
         adapter.tool_token = ToolToken.from_env()
-    stopping = threading.Event()
+    stopping = adapter.exit_requested
     adapter.exit_hook = stopping.set
     adapter._on_bound = bound
     adapter._alive = lambda: not ended(handle)

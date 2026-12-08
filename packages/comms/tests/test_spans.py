@@ -108,6 +108,16 @@ def test_the_release_ends_the_span(rig):
     assert wait_until(lambda: rows(shim.session_id)[0][3] is not None)
 
 
+def test_the_fence_warning_names_windows_lack_of_a_clean_stop():
+    """On Windows the supervisor ends the daemon by ending its job, so the fence's warning
+    says no stop there is clean; elsewhere it keeps its old words."""
+    from moxi_comms import daemon
+    assert daemon.unclean_end("nt") == (
+        "the last daemon, which was ended by its supervisor or crashed; Windows gives no "
+        "clean stop")
+    assert daemon.unclean_end("posix") == "a daemon that did not shut down cleanly"
+
+
 def test_the_boot_fence_ends_every_open_span_and_keeps_the_bindings_rows(tmp_path):
     target = tmp_path / "comms.db"
     history = bindings.BindingHistory(target, clock=lambda: T0)
