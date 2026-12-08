@@ -1,6 +1,10 @@
 """The gateway's listener in process: the hold on both endpoints, the off answer, the
 provider check on real connections, the address rule and the mount at each tick, the
-signal owner and the idle exit."""
+signal owner and the idle exit.
+
+On Linux the provider check on TCP reads the real `/proc/net/tcp`. Elsewhere there is no
+`/proc`, so the test gateway reads a stand-in that each request writes with its own
+connection's rows, as Linux's would hold them, and the check runs at the same strictness."""
 
 from __future__ import annotations
 
@@ -13,10 +17,12 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import pytest
 from gateway_kit import windows_profile_env
+from shell_kit import connection_rows, record_proc
 from moxi.paths import Layout
 from moxi_ui.loopback.api import Table
 from moxi_ui import listen
@@ -29,6 +35,9 @@ from moxi_ui.serve import Shell
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX endpoints and /proc")
 
 HOST = "gw.example.test"
+
+#: Whether the provider check on TCP reads the system's own `/proc` (module doc).
+REAL_PROC = sys.platform == "linux"
 
 
 @dataclass(frozen=True)
@@ -170,6 +179,8 @@ def address(world, *, state="on", change="r1.1", host=HOST, port=443, provider="
 def _gateway(world, hooks, env, **kwargs) -> Gateway:
     kwargs.setdefault("kind", "tcp")
     kwargs.setdefault("system", "linux")
+    if not REAL_PROC:
+        kwargs.setdefault("proc", os.path.join(os.path.dirname(env["HOME"]), "proc"))
     gw = Gateway(Layout("ui"), parts=hooks.parts(), settings=world.settings,
                  extra=lambda: world.extra, tunnel=world.tunnel,
                  find_uid=lambda name: world.uid, remove=world.remove, env=env,
@@ -188,6 +199,9 @@ def _request(gw, path="/m/ui/api/read", lines=(), host=HOST):
         sock.connect(gw.path)
     else:
         sock = socket.create_connection(("127.0.0.1", gw.port), timeout=10)
+        if gw.proc != "/proc":      # this connection's rows, before the gateway reads them
+            record_proc(Path(gw.proc), tcp=connection_rows(sock.getsockname()[:2],
+                                                           ("127.0.0.1", gw.port), os.getuid()))
     with sock:
         sock.sendall(head)
         data = b""
