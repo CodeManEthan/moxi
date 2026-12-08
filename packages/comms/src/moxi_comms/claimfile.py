@@ -26,8 +26,6 @@ from __future__ import annotations
 import json
 import os
 import threading
-import socket
-import sys
 from pathlib import Path
 
 from moxi import files
@@ -135,25 +133,19 @@ def socket_answers(record: dict) -> bool:
 
 
 def serves(address) -> bool:
-    """Whether a holder serves the claim socket at `address` now. On Linux and macOS: a
-    connect and a close, nothing sent. On Windows, where a connect would take one of
-    the pipe's instances: whether its server holds the address's lock
-    (`moxi.ipc.sweep`, which there only reads). Any failure reads as no."""
-    if sys.platform == "win32":
-        from moxi import ipc
+    """Whether a holder serves the claim socket at `address` now: a `moxi.ipc.connect`
+    within `PROBE_TIMEOUT` and a close, nothing sent (a socket connect on Linux and
+    macOS, a pipe open on Windows). A server too busy to take the connect in that time
+    serves; any other failure reads as no."""
+    from moxi import ipc
 
-        try:
-            return ipc.sweep(str(address)) == "live"
-        except Exception:                                       # noqa: BLE001
-            return False
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(PROBE_TIMEOUT)
     try:
-        s.connect(str(Path(address)))
+        client = ipc.connect(str(address), timeout_s=PROBE_TIMEOUT)
+    except ipc.Timeout:
+        return True
     except Exception:                                           # noqa: BLE001
         return False
-    finally:
-        s.close()
+    client.close()
     return True
 
 
