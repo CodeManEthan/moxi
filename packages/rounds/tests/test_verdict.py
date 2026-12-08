@@ -1331,6 +1331,29 @@ def test_an_old_defect_is_set_no_action_once_the_base_is_shot_and_a_wait_names_i
     assert not [line for line in done.waits if line.startswith("gate 2,")]
 
 
+def test_a_re_check_that_leaves_before_out_still_needs_the_base_and_a_wait(built):
+    round_dir, _repo, tree = built
+    record(of_render(round_dir, tree.rev(), findings=[
+        shown_on("rounds", "L1", before=True)]))
+    dropped = [shown_on("rounds", "L1", state_="no-action")]
+
+    said = refusal(of_render(round_dir, tree.rev(), "publishable", pass_="re-check",
+                             findings=dropped, name="dropped.md"))
+
+    assert ("the render finding B1.L1 was raised marked before = true and set "
+            "\"no-action\", and no set of its page shot at the build's base is "
+            "recorded since it was raised") in said
+    assert "no [[wait]] of the report names L1" in said
+
+    shot_at_base(round_dir, tree.rev())
+    wait = ("W1", "rounds: the run button is cut at 390 px, as at the base (B1.L1)")
+    done = record(of_render(round_dir, tree.rev(), "publishable", pass_="re-check",
+                            findings=dropped, waits=[wait], name="re-check.md"))
+
+    assert [(one.key, one.state) for one in done.findings] == [("B1.L1", "no-action")]
+    assert [(one.key, one.text) for one in done.opened] == [("B1.W1", wait[1])]
+
+
 def test_a_new_finding_marked_before_is_not_set_no_action_in_the_report_that_raises_it(
         built):
     round_dir, _repo, tree = built

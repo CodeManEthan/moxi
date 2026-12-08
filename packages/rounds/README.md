@@ -817,10 +817,10 @@ differs from a report step's in what it carries and what it may set:
   render finding in the state the newest render report (or the lead's mark of a minor or
   a note) gave it, and `verdict` refuses it in any other;
 - a defect the page already had does not fail the build, but that is shown by a
-  picture, never taken on the judge's word. A finding marked `before = true` may be set
-  `no-action` only once a set of its page shot at the build's merge base is recorded
-  since the finding was raised, and only by a report with a `[[wait]]` whose text names
-  the finding's id. That waiting item, `B<n>.W<k>`, lets the build finish and holds the
+  picture, never taken on the judge's word. A finding marked `before = true`, by the
+  report that raised it or by the one that sets it, may be set `no-action` only once a
+  set of its page shot at the build's merge base is recorded since the finding was
+  raised, and only by a report with a `[[wait]]` whose text names the finding's id. That waiting item, `B<n>.W<k>`, lets the build finish and holds the
   round's close until it is marked done, so the old defect is the operator's to have
   fixed or to let stand.
 

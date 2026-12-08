@@ -51,8 +51,9 @@
   finding with no page, `page` or `before` on any other report's finding, a waiting item
   in another step's report, a `fold-first` render report that leaves no blocker or major
   open, a report of the build that lists a render finding in another state than the one
-  on record, and a render report that sets a `before = true` finding `no-action` with no
-  set of the build's base shot since the finding was raised or no `[[wait]]` naming it.
+  on record, and a render report that sets `no-action` a finding raised or listed with
+  `before = true`, with no set of the build's base shot since the finding was raised or
+  no `[[wait]]` naming it.
   `finish`'s gate 8 waits for the render step where the flow has it, and the commission
   block's finish line names it for a build that may owe it.
 - A flow with `build` has a new step, `render`, after `check`: the judge looks at the
