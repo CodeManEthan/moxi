@@ -1247,13 +1247,14 @@ class Keeper:
 
     def say(self, text: str) -> None:
         """One line in the session's log, in the adapter's format."""
-        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")  # noqa: MX7 -- the log's asctime form
+        line = f"{stamp} {WRAPPER_LOG} INFO {text}\n"  # noqa: MX7 -- the log's asctime form
         try:
             out = _open_log(self.log_path)
         except OSError:
             return
         try:
-            os.write(out, f"{stamp} {WRAPPER_LOG} INFO {text}\n".encode())
+            os.write(out, line.encode())
         except OSError:
             pass
         finally:
