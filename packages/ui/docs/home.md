@@ -287,7 +287,9 @@ name. With no fact for a thing it draws what it would without facts.
 
 The shell's own row. It reads the doctor run the shell keeps (`GET /m/ui/api/checks`, the
 topic `ui.checks`) and says `All checks pass`, how many checks warn, or how many fail; a
-failing check gives it `needs: 30`. Opened, it lists only the checks that fail or warn,
+failing check gives it `needs: 30`. Once a run that worked is read, its report carries two
+count figures, `failing` and `warnings`. It sends no items: while a check fails, its line
+is what needs the user, and opening it is how to act on it. Opened, it lists only the checks that fail or warn,
 each with its fix to copy, the way to the full list on the modules view, and `Check
 again`. On the phone it shows the counts and each check's module and name, and no text
 of the check's own. Each path in the name that starts a word, or follows `:` or `=`, with
