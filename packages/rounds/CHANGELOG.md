@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- With `check_lock.by_memory` on, a run waiting for the check lock no longer makes a
+  new `check-<k>.lock` at each poll. A missing place file reads as a free place, and only
+  the run that takes the place makes its file, so the files never number more than the
+  most runs that held places at once. Before, a waiter's polls added a file each time,
+  and a later check under a low open-file limit could fail opening them all.
 - A flow with `build` has a new step, `render`, after `check`: the judge looks at the
   pages a build draws. Its row reads `done` unless the build's commission recorded render
   settings with a `render.command`; then it is owed by an open render finding, or by a
