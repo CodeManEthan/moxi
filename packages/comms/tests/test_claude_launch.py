@@ -215,6 +215,83 @@ def test_on_windows_the_wrapper_starts_claude_through_its_cmd_shim_and_waits(
                       timeout=PROC_WAIT_S)
 
 
+#: A stand-in for turns' Claude host on Windows: run through its console-script
+#: launcher, it writes its arguments, holds its lifeline, and when the lifeline closes
+#: says so and exits 5.
+WINDOWS_HEADLESS_HOST = """\
+import os, sys, time
+from moxi import proc
+out = {out!r}
+def closed():
+    with open(out, "a") as fh:
+        fh.write("lifeline-closed\\n")
+    os._exit(5)
+with open(out, "a") as fh:
+    fh.write("args " + " ".join(sys.argv[1:]) + "\\n")
+proc.lifeline(on_close=closed)
+while True:
+    time.sleep(0.05)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32",
+                    reason="Windows' spawn and wait; Linux and macOS exec the host, "
+                           "test_claude_headless")
+@pytest.mark.parametrize("ending", ["killed", "exit-session"])
+def test_on_windows_a_headless_hosts_lifeline_closes_when_its_adapter_ends(
+        rig, tmp_path, turns_plugins, ending):
+    """A headless launch's host runs through its real console-script launcher holding
+    the wrapper's `fd` lifeline. The adapter holds the session open while it runs; when
+    it ends, killed or asked to by `exit-session` (its root watch's `end`), the wrapper
+    closes the lifeline, the host ends, and the wrapper exits with the host's code."""
+    from conftest import ADDITIONS_COMMS_ONLY_PATCH
+
+    from moxi_comms import claimhold
+    from moxi_dev.testing import console_script
+
+    sid = "5e55a1d0-0000-4000-8000-0000000000f3"
+    out = tmp_path / "host.out"
+    (tmp_path / "bin").mkdir()
+    script = console_script(tmp_path / "bin", session.HOST,
+                            WINDOWS_HEADLESS_HOST.format(out=str(out)))
+    code = (ADDITIONS_COMMS_ONLY_PATCH +
+            "import moxi.paths as _mp, pathlib as _pl; _real = _mp.script; "
+            f"_mp.script = lambda name: (_pl.Path({str(script)!r}) "
+            f"if name == {session.HOST!r} else _real(name)); "
+            "from moxi_comms.adapters import session; raise SystemExit(session.main("
+            f"['--name', {NAME!r}, '--session-id', {sid!r}, '--headless', "
+            "'--brief', 'summarise the open branches', '--exit', 'after=2h']))")
+    proc = subprocess.Popen([sys.executable, "-c", code], env=dict(os.environ),
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    log = session.log_dir() / f"claude-{sid}.log"
+    try:
+        assert wait_until(lambda: out.exists() and "args" in out.read_text(),
+                          timeout=PROC_WAIT_S), \
+            proc.stderr.read() if proc.poll() is not None else "the host did not start"
+        assert f"--session-id {sid} " in out.read_text()
+        assert wait_until(lambda: binding(rig) is not None, timeout=PROC_WAIT_S)
+        assert wait_until(lambda: log.exists() and "is up (pid" in log.read_text(),
+                          timeout=PROC_WAIT_S)
+        time.sleep(0.3)
+        assert "lifeline-closed" not in out.read_text(), "the adapter holds it open"
+        assert proc.poll() is None
+        if ending == "killed":
+            line = next(x for x in log.read_text().splitlines() if "is up (pid" in x)
+            kill_adapter(rig, int(line.rsplit("(pid ", 1)[1].rstrip(")")))
+        else:
+            record = claimfile.read(sid)
+            assert claimhold.call(record["socket"], "end") == {"ok": True, "ending": True}
+        proc.wait(timeout=PROC_WAIT_S)
+        assert "lifeline-closed" in out.read_text(), "the host ended on its lifeline"
+        assert proc.returncode == 5, proc.stderr.read()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    assert wait_until(lambda: binding(rig) is None,
+                      timeout=PROC_WAIT_S), "the name deregisters"
+
+
 def test_on_windows_an_unnamed_resume_is_refused_before_anything_starts(
         monkeypatch, capsys):
     with monkeypatch.context() as patched:
