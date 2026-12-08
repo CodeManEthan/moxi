@@ -28,6 +28,10 @@ pytestmark = pytest.mark.skipif(not (WORKFLOWS / "queue.yml").is_file(),
 #: A candidate's branch: main's head's first 12 hex digits, then the batch's number.
 CANDIDATE = "ci/queue-0123456789ab-1"
 
+#: The labels of the repository's self-hosted macOS runners, as a job's `runs-on` lists
+#: them: every macOS job runs there.
+MAC_RUNNER = "[self-hosted, macOS, ARM64, moxi-mac-1]"
+
 
 def text(name: str) -> str:
     return (WORKFLOWS / name).read_text(encoding="utf-8")
@@ -525,7 +529,7 @@ def test_rounds_jobs_run_on_other_s_terms_and_system_setup():
     ci = jobs("ci.yml")
     other = ci["other"]
     for job, system in (("rounds-windows", "windows-latest"),
-                        ("rounds-macos", "macos-latest")):
+                        ("rounds-macos", MAC_RUNNER)):
         block = ci[job]
         for key in ("if", "continue-on-error", "timeout-minutes"):
             assert setting(block, key) == setting(other, key)
@@ -535,7 +539,7 @@ def test_rounds_jobs_run_on_other_s_terms_and_system_setup():
         assert any("actions/checkout@" in step for step in before_check)
         assert any("astral-sh/setup-uv@" in step for step in before_check)
         assert any("uv sync --locked" in step for step in before_check)
-        if system == "macos-latest":
+        if system == MAC_RUNNER:
             tmux = "brew install tmux"  # noqa: MX6 -- the macOS runner's command
             assert any(tmux in step for step in before_check)
             assert any('echo "TMPDIR=/tmp"' in step for step in before_check)
