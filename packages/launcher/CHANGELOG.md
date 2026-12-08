@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- The queue's memory gate takes none of its room for a short moxi command: a command job
+  whose argv runs the `moxi` program (`moxi` or `moxi.exe`) with `rounds check`,
+  `rounds finish` or `rounds merge-target` is held only by the gate's pressure line.
+  Before, only `rounds check` was; a finish or merge-target needed the job figure. A
+  `moxi` wrapped in `env` or a shell still needs it. While such commands run, the tick
+  names their job scopes to the gate with their verbs, so a finish's or merge-target's
+  scope keeps no room from later launches, and a check's keeps none once its run has a
+  scope the gate counts. With rounds installed at interface 3, the tick hands the gate
+  one reader a pass of the running checks' expected peaks (rounds' `check_runs()`),
+  loaded only when the gate counts a run's or check's scope, and the gate counts a
+  check's scopes up to that peak where it is lower. Without rounds, or with an older
+  one, each check's scopes count up to their own bounds. This needs the core with the
+  gate's `commands` and `expect_tags` arguments.
+- Every headless queue run, marked or not, is stamped with its job id,
+  `MOXI_LAUNCHER_QUEUE_JOB`, through the launch request's new `queue_job` field; a slot
+  run is not. The stamp is a session stamp, so a launch from inside a queue session
+  drops it.
+- The queue-foreground guard, `launcher.queue-foreground`: in a stamped session it
+  refuses Claude Code's `Bash` or `PowerShell` with `run_in_background` true, every
+  `Monitor`, and `Agent` or `Task` unless `run_in_background` is false, each refusal
+  saying what to do instead, since the session ends with its turn and background work
+  dies with it. The new setting `foreground_guard.enabled` (on by default) turns it off
+  from each session's next start.
+- A job's first run records how many paths its git folder held uncommitted, before any
+  `--pre-merge`; when its folder was clean then, each run's end records the paths
+  uncommitted, and a job that ends `done` with any tells its notify name once, naming
+  the count, the folder and the first five paths. It changes no state.
 - The launcher no longer refuses slot targets on native Windows up front; it delegates
   platform availability to `slots.supported()` and uses backend-neutral wording for slot
   targets.

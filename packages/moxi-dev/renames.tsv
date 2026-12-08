@@ -8946,3 +8946,4 @@ directories	packages/directories/tests/test_kinds.py	assert rows["media.root"]["
 directories	packages/directories/tests/test_kinds.py	assert any("command is not run" in line for line in kinds.clashes(kinds.read()))	keep	any	any
 directories	packages/directories/tests/test_lookup.py	monkeypatch.setenv("HOME", str(linked_home))	keep	HOME	HOME
 directories	packages/directories/tests/test_lookup.py	store.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+launcher	packages/launcher/src/moxi_launcher/queue_foreground.py	__all__ = ["CALLS", "DEADLINE_MS", "GUARD_ID", "MONITOR", "NAME", "QUEUE_JOB_ENV",	keep	NAME	NAME

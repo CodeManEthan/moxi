@@ -261,6 +261,44 @@ def test_a_waiting_far_run_s_ticket_carries_the_requests_pick_and_workers(
     assert ticket["from_host"] == serving.host_name()
 
 
+def test_a_polling_far_side_names_its_run_tree_as_the_root_of_its_place(
+        lane, work, tmp_path):
+    output = tmp_path / "check-1.log"
+    poll = sending.PollSession("far", lane.table, request(work, [PY, "-c", "pass"]))
+    try:
+        poll.ask()
+        assert read_answer(poll)[0] == "placed"
+        placed = check_line.holder(check_line.slot_path(lane.lock, 1))
+        done = poll.finish(worktree=work.root, output=output)
+    finally:
+        poll.close()
+
+    assert done.exit_code == 0
+    assert placed is not None and placed["cwd"] == placed["tree_dir"]
+    assert Path(placed["cwd"]).parent == lane.trees
+
+
+def test_a_waiting_far_run_names_its_run_tree_as_the_root_of_its_ticket(
+        lane, work, tmp_path, holder):
+    held = holder(lane.lock)
+    tickets: list[dict] = []
+
+    def say(line: str) -> None:
+        if not tickets:
+            tickets.extend(dict(one.fields) for one in check_line.tickets(lane.lock))
+            held.stdin.close()
+
+    done = sending.send("far", lane.table, {
+        **request(work, [PY, "-c", "pass"]), "version": frames.VERSION,
+        "poll": False, "wait": True},
+        worktree=work.root, output=tmp_path / "check-1.log", say=say)
+
+    assert done.exit_code == 0
+    [ticket] = tickets
+    assert ticket["cwd"] == ticket["tree_dir"]
+    assert Path(ticket["cwd"]).parent == lane.trees
+
+
 def test_polling_names_a_held_shared_lock_and_releases_the_check_place(
         lane, work, tmp_path, holder):
     shared = tmp_path / "scheduled.lock"
