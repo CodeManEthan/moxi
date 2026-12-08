@@ -16,6 +16,17 @@ episodes:
   with one cleared line; failing again inside that window keeps the same episode. A row
   that stops failing before it was told is dropped with no line.
 
+The rows failing in a pass come from three places:
+
+- `moxi doctor --json`, run as a child with the pass's own interpreter and bounded at
+  `DOCTOR_TIMEOUT_S`: each `fail` row. A child that exits other than 0 or 1, overruns the
+  bound or prints no list of rows gives the row `moxi doctor run` instead.
+- services' views: each timer (of any module, a user or adopted row) whose verdict cause
+  is `last-run`, as the row `services <id> last run`. Doctor gives such a run as `warn`,
+  so the two never name one failure twice.
+- the pass's own previous run line: one whose exit is not 0, or that reads `not-started`
+  or `unreadable`, gives the row `services alerts pass`, confirmed on sight.
+
 An owed line is an `Owed` entry: its section (`new`, `reminder` or `cleared`), its row,
 the episode's `since` and `due` (the reminder number, 0 for a new or cleared line). The
 fold leaves each episode untold; `mark_told` marks the entries the pass's send took.
@@ -29,12 +40,15 @@ by hand never runs beside the timer's.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping
+import os
+import subprocess
+import sys
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from moxi import files
+from moxi import files, proc, times
 from moxi.paths import Layout
 
 from . import silence
@@ -49,6 +63,15 @@ CONFIRM_GAP_S = 30 * 60.0
 REMIND_S = 24 * 3600.0
 #: The order of a message's sections.
 SECTIONS = ("new", "reminder", "cleared")
+#: The bound on the doctor child, in seconds.
+DOCTOR_TIMEOUT_S = 300.0
+#: The pass's own timer, whose run lines show a pass that crashed.
+TIMER = "alerts"
+#: The row a doctor child that gave no rows is told as, and its fix.
+DOCTOR_ROW = ("moxi", "doctor run")
+DOCTOR_FIX = "run moxi doctor by hand to see it"
+#: The row a crashed previous pass is told as.
+PASS_ROW = (MODULE, "alerts pass")
 
 
 @dataclass(frozen=True)
@@ -284,6 +307,119 @@ def mark_told(episodes: Mapping[tuple[str, str], Episode], owed: Iterable[Owed],
     return after
 
 
+# -- the failing set ----------------------------------------------------------------------
+
+def interpreter(executable: str | None = None) -> str:
+    """The interpreter the doctor child runs with: the pass's own, apart from a Windows
+    `pythonw.exe`, which gives a child no output to read, for the `python.exe` beside it
+    when there is one."""
+    found = executable or sys.executable
+    head, tail = os.path.split(found)
+    if tail.lower().startswith("pythonw"):
+        console = os.path.join(head, "python" + tail[len("pythonw"):])
+        if os.path.exists(console):
+            return console
+    return found
+
+
+def doctor_argv(executable: str | None = None) -> list[str]:
+    """The doctor child's command line."""
+    return [interpreter(executable), "-I", "-m", "moxi", "doctor", "--json"]
+
+
+def _last_line(text: object) -> str:
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", "replace")
+    lines = [one.strip() for one in str(text or "").splitlines() if one.strip()]
+    return lines[-1] if lines else ""
+
+
+def _doctor_failed(what: str, stderr: object) -> Failing:
+    last = _last_line(stderr)
+    return Failing(*DOCTOR_ROW, f"{what}: {last}" if last else what, DOCTOR_FIX)
+
+
+def doctor_rows(*, timeout_s: float = DOCTOR_TIMEOUT_S,
+                run: Callable[..., subprocess.CompletedProcess] = proc.run,
+                argv: Sequence[str] | None = None
+                ) -> tuple[list[dict], Failing | None]:
+    """Run `moxi doctor --json` as a child bounded at `timeout_s`, and give its rows. A
+    child that exits other than 0 or 1, overruns the bound, can't start, or prints
+    anything but a list of rows gives no rows and the failing row `moxi doctor run`."""
+    try:
+        done = run(list(argv or doctor_argv()), timeout_s=timeout_s, end_tree=True)
+    except subprocess.TimeoutExpired as exc:
+        return [], _doctor_failed(f"no answer in {timeout_s:g} s", exc.stderr)
+    except OSError as exc:
+        return [], Failing(*DOCTOR_ROW, f"it did not start: {exc}", DOCTOR_FIX)
+    if done.returncode not in (0, 1):
+        return [], _doctor_failed(f"exit {done.returncode}", done.stderr)
+    out = done.stdout.decode("utf-8", "replace") if isinstance(done.stdout, bytes) else done.stdout
+    try:
+        rows = json.loads(out or "")
+    except ValueError:
+        rows = None
+    if not isinstance(rows, list) or not all(
+            isinstance(row, dict) and isinstance(row.get("module"), str)
+            and isinstance(row.get("name"), str) and isinstance(row.get("state"), str)
+            for row in rows):
+        return [], _doctor_failed(f"exit {done.returncode} with no list of rows",
+                                  done.stderr)
+    return rows, None
+
+
+def failing_rows(rows: Iterable[Mapping]) -> list[Failing]:
+    """The doctor rows that read `fail`, as failing rows; `warn` and `off` are never told."""
+    out = []
+    for row in rows:
+        if row.get("state") != "fail":
+            continue
+        fix = row.get("fix")
+        out.append(Failing(row["module"], row["name"], str(row.get("detail") or ""),
+                           None if fix is None else str(fix)))
+    return out
+
+
+def failing_views(views: Iterable) -> list[Failing]:
+    """Each services view whose timer's newest run failed (verdict cause `last-run`), as
+    the row `services <id> last run` with the verdict's reason and fix."""
+    return [Failing(MODULE, f"{view.row.id} last run", view.verdict.reason,
+                    view.verdict.fix)
+            for view in views if view.verdict.cause == "last-run"]
+
+
+def pass_failed(lines: Sequence[Mapping]) -> Failing | None:
+    """The row `services alerts pass` when the pass's previous run line (the last of
+    `lines`) shows it did not complete: an exit other than 0, `not-started` or
+    `unreadable`. A completed pass and a busy lock both exit 0."""
+    if not lines:
+        return None
+    line = lines[-1]
+    result, code = line.get("result"), line.get("exit")
+    if result in ("not-started", "unreadable"):
+        what = f"its last run read {result}"
+    elif result == "ran" and code != 0:
+        what = f"its last run exited {code}"
+    else:
+        return None
+    at = line.get("at")
+    if isinstance(at, str):
+        what += f" at {times.moment(at)}"
+    return Failing(*PASS_ROW, what, f"moxi services show {MODULE}/{TIMER}", on_sight=True)
+
+
+def failing_set(doctor: Iterable[Mapping], doctor_failed: Failing | None,
+                views: Iterable, last_pass: Sequence[Mapping]) -> list[Failing]:
+    """Every row failing in this pass, once each by `(module, name)`, in row order."""
+    found: dict[tuple[str, str], Failing] = {}
+    extra = [one for one in (doctor_failed, pass_failed(last_pass)) if one is not None]
+    for one in [*failing_rows(doctor), *failing_views(views), *extra]:
+        found.setdefault(one.row, one)
+    return [found[row] for row in sorted(found)]
+
+
 __all__ = ["CONFIRM_GAP_S", "REMIND_S", "SECTIONS", "Episode", "Failing", "Owed",
-           "Record", "due", "epoch", "fold", "gap_s", "iso", "lock_path", "mark_told",
-           "path", "read_record", "write_record"]
+           "DOCTOR_FIX", "DOCTOR_ROW", "DOCTOR_TIMEOUT_S", "PASS_ROW", "Record", "TIMER",
+           "doctor_argv", "doctor_rows", "due", "epoch", "failing_rows", "failing_set",
+           "failing_views", "fold", "gap_s", "interpreter", "iso", "lock_path",
+           "mark_told", "pass_failed", "path", "read_record", "write_record"]

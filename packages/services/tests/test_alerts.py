@@ -4,6 +4,9 @@ cleared on two clear passes) and their record."""
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -138,3 +141,95 @@ def test_the_record_is_alerts_json_beside_its_lock():
     assert alerts.lock_path().parent == alerts.path().parent
     alerts.write_record(Record(at=alerts.iso(T0)))
     assert json.loads(alerts.path().read_text(encoding="utf-8"))["v"] == alerts.VERSION
+
+
+# --- the failing set ---------------------------------------------------------------------
+
+def done(code=1, stdout="[]", stderr=""):
+    def run(argv, *, timeout_s, end_tree):
+        return subprocess.CompletedProcess(argv, code, stdout, stderr)
+    return run
+
+
+ROWS = [{"module": "notes", "name": "snapshot push", "state": "fail",
+         "detail": "origin did not answer within 120 s", "fix": "moxi notes push"},
+        {"module": "loadout", "name": "hook", "state": "warn", "detail": "d", "fix": None},
+        {"module": "cache", "name": "watch", "state": "off", "detail": "d", "fix": None},
+        {"module": "moxi", "name": "units", "state": "ok", "detail": "d", "fix": None}]
+
+
+def test_the_doctor_child_runs_with_the_pass_interpreter_under_the_bound():
+    seen = {}
+
+    def run(argv, *, timeout_s, end_tree):
+        seen.update(argv=argv, timeout_s=timeout_s, end_tree=end_tree)
+        return subprocess.CompletedProcess(argv, 1, json.dumps(ROWS), "")
+
+    rows, failed = alerts.doctor_rows(run=run)
+    assert failed is None and rows == ROWS
+    assert seen["argv"][1:] == ["-I", "-m", "moxi", "doctor", "--json"]
+    assert seen["timeout_s"] == 300 and seen["end_tree"] is True
+
+
+def test_only_fail_rows_are_failing():
+    assert [(f.row, f.detail, f.fix) for f in alerts.failing_rows(ROWS)] == [
+        (("notes", "snapshot push"), "origin did not answer within 120 s",
+         "moxi notes push")]
+
+
+def test_a_child_that_exits_2_overruns_or_prints_junk_is_the_doctor_run_row():
+    _, failed = alerts.doctor_rows(run=done(2, "", "Traceback\nKeyError: 'x'\n"))
+    assert failed.row == ("moxi", "doctor run")
+    assert failed.detail == "exit 2: KeyError: 'x'"
+    assert failed.fix == "run moxi doctor by hand to see it"
+
+    def sleeps(argv, *, timeout_s, end_tree):
+        raise subprocess.TimeoutExpired(argv, timeout_s, stderr=b"slow\n")
+
+    _, failed = alerts.doctor_rows(run=sleeps)
+    assert failed.detail == "no answer in 300 s: slow"
+    for junk in ("not json", '{"rows": []}', '[{"module": "m"}]'):
+        rows, failed = alerts.doctor_rows(run=done(1, junk))
+        assert rows == [] and failed.row == ("moxi", "doctor run")
+
+
+def test_a_real_sleeping_child_is_ended_at_the_bound():
+    argv = [sys.executable, "-c", "import time; time.sleep(30)"]
+    rows, failed = alerts.doctor_rows(argv=argv, timeout_s=0.5)
+    assert rows == [] and failed.detail.startswith("no answer in 0.5 s")
+
+
+def test_pythonw_runs_the_child_with_the_console_python_beside_it(tmp_path):
+    (tmp_path / "python.exe").write_text("", encoding="utf-8")
+    assert alerts.interpreter(str(tmp_path / "pythonw.exe")) == str(tmp_path / "python.exe")
+    assert alerts.interpreter("/usr/bin/python3") == "/usr/bin/python3"
+
+
+def view(row_id, cause, reason="last run failed (exit 1)", fix="journalctl --user -u x"):
+    verdict = SimpleNamespace(cause=cause, reason=reason, fix=fix)
+    return SimpleNamespace(row=SimpleNamespace(id=row_id), verdict=verdict)
+
+
+def test_a_timer_whose_last_run_failed_is_its_own_row_and_a_fail_view_is_not_doubled():
+    views = [view("moxi-dev/timed", "last-run"), view("phone", "not-running"),
+             view("notes/snapshot", "armed")]
+    doctor = [{"module": "services", "name": "phone", "state": "fail",
+               "detail": "not running", "fix": "moxi services start phone"}]
+    found = alerts.failing_set(doctor, None, views, [])
+    assert [(f.row, f.detail) for f in found] == [
+        (("services", "moxi-dev/timed last run"), "last run failed (exit 1)"),
+        (("services", "phone"), "not running")]
+
+
+def test_a_previous_pass_that_did_not_complete_is_told_on_sight():
+    at = "2026-12-08T10:00:00Z"
+    for line in ({"result": "ran", "exit": 1, "at": at}, {"result": "not-started"},
+                 {"result": "unreadable", "exit": 3}):
+        found = alerts.pass_failed([line])
+        assert found.row == ("services", "alerts pass") and found.on_sight
+    for line in ({"result": "ran", "exit": 0}, {"result": "off", "exit": 0}):
+        assert alerts.pass_failed([line]) is None
+    assert alerts.pass_failed([]) is None
+    _, owed = alerts.fold({}, [alerts.pass_failed([{"result": "ran", "exit": 1}])],
+                          now=T0, gap_s=None)
+    assert [o.row for o in owed] == [("services", "alerts pass")]
