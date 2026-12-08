@@ -840,6 +840,7 @@ comms	packages/comms/tests/test_claude_adapter.py	assert rig.send(REVIEWER, "fro
 comms	packages/comms/tests/test_claude_adapter.py	send(rig, "refused")	keep	refused	refused
 comms	packages/comms/tests/test_claude_launch.py	-	name	test_turns_endpoint_command_reaches_the_environment_claude_starts_with	test_turns_endpoint_command_reaches_the_env_claude_starts_with
 comms	packages/comms/tests/test_claude_launch.py	shim.notify_endpoint(present=True)	keep	present	present
+comms	packages/comms/tests/test_clean_home.py	"HOME": str(home),	keep	HOME	HOME
 comms	packages/comms/tests/test_clean_home.py	_project	name	directory	project_dir
 comms	packages/comms/tests/test_clean_home.py	_project	name	f	fh
 comms	packages/comms/tests/test_clean_home.py	installed	name	directory	source_dir
