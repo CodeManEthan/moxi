@@ -1318,7 +1318,7 @@ def test_an_old_defect_is_set_no_action_once_the_base_is_shot_and_a_wait_names_i
 
     shot_at_base(round_dir, tree.rev())
     unnamed = refusal(of_render(round_dir, tree.rev(), "publishable", pass_="re-check",
-                                findings=settled, waits=[("W1", "see L10")],
+                                findings=settled, waits=[("W1", "see the legend")],
                                 name="unnamed.md"))
     assert ("no [[wait]] of the report names L1: the defect the page already had waits "
             "on the operator as a waiting item") in unnamed

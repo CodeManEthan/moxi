@@ -106,8 +106,8 @@ from pathlib import Path
 from moxi import times
 
 from . import (brake, builds, checking, decisions, ending, findings, finish_gates, flows,
-               folders, model_tiers, open_builds, places, questions, report_block, stages,
-               stepping, tracing, versions, waits, write)
+               folders, model_tiers, open_builds, places, questions, render_step,
+               report_block, stages, stepping, tracing, versions, waits, write)
 from . import settings as own
 from . import state as states
 from .errors import BadBlock, NoLog, NoRound, Problem, Refused, RoundsError, Unmet
@@ -420,8 +420,6 @@ def _before_unmet(state: states.State, build: builds.Build,
     """What refuses a render report that sets a finding it marks `before = true`
     `no-action`: no set shot at the build's base recorded since the finding was raised,
     or no `[[wait]]` of the report whose text names the finding's id."""
-    from . import render_step
-
     raised = {one.id: one.raised for one in held}
     based = [event["n"] for event in render_step.runs(state, build)
              if render_step.is_base_set(event)]
@@ -452,8 +450,8 @@ def _before_unmet(state: states.State, build: builds.Build,
 
 
 def _names(text: str, id_: str) -> bool:
-    """Whether `text` names the id `id_` as a word of its own: `L3` or `B2.L3`, never
-    `L30`."""
+    """Whether `text` names the id `id_` as a word of its own, alone or after its stage
+    and a dot, and not as the start of a longer number."""
     return re.search(rf"(?<![A-Za-z0-9]){re.escape(id_)}(?![0-9])", text) is not None
 
 
