@@ -320,7 +320,7 @@ def _module_units(found, by_unit: Mapping) -> list[Row]:
     except units.DeclarationError as exc:
         decl = None
         rows.append(Row(module, "UNITS_FROM", "fail", f"UNITS_FROM failed: {exc.text}",
-                        f"fix {found.units_from}, then: moxi install {module}"))
+                        f"fix {found.units_from}, then: {units.write_fix(module)}"))
     if decl is not None:
         for (kind, key), reason in sorted(decl.rejected.items()):
             if kind == "health":
@@ -356,9 +356,10 @@ def _module_units(found, by_unit: Mapping) -> list[Row]:
 
 def _shared_fix(found, change, changes) -> str | None:
     """The fix for a new or changed switched timer whose switch other units also use, when
-    that switch reads on: an install holds it then, so the fix turns the key off for the
-    install and on again after. None for every other unit."""
-    from .. import config
+    that switch reads on: writing its unit holds it then, so the fix turns the key off for
+    the write and on again after (`moxi.units.write_fix`'s shared form). None for every
+    other unit."""
+    from .. import config, units
     from ..units import _apply
 
     if change.kind != "timer" or change.action not in ("add", "change"):
@@ -372,24 +373,25 @@ def _shared_fix(found, change, changes) -> str | None:
         return None
     if not on:
         return None
-    return (f"moxi config set {module} {switch} false, then: moxi install {module}, then: "
-            f"moxi config set {module} {switch} true")
+    return units.write_fix(module, shared=switch)
 
 
 def _unit_row(change, state, install: str | None = None, *, socket=None,
               socket_row: bool = True) -> Row:
     """The row for one planned unit, with the supervisor's state folded in where a unit
-    is written. `install` replaces the plain `moxi install <module>` fix of a unit that is
-    not installed or stale. `socket` is a daemon's socket state, None for a daemon with
+    is written. A unit the plan adds, changes or removes is fixed by writing the module's
+    units alone (`moxi.units.write_fix`), or by `install` when given. `socket` is a daemon's socket state, None for a daemon with
     no `socket` and for every other kind; `socket_row` is False where the plan gives the
     socket no change of its own (launchd), so its state shows in the daemon's row
     (`_daemon_seen`).
 
     A change whose IPv6 addresses `plan` left out keeps that note in its row, and a
     socket change names the units it drops."""
+    from .. import units
+
     module = change.module
     label = f"{change.kind} {change.name}"
-    install = install or f"moxi install {module}"
+    install = install or units.write_fix(module)
     action, cause = change.action, change.cause
     note = _left_out(change)
     if action == "keep":
@@ -408,7 +410,7 @@ def _unit_row(change, state, install: str | None = None, *, socket=None,
     elif action == "refuse" and cause == "foreign":
         what = change.foreign.name if change.foreign is not None else "its file"
         planned = ("warn", f"{what} exists and was not written by moxi",
-                   f"moxi install {module} --replace")
+                   units.write_fix(module, replace=True))
     elif action == "refuse":
         planned = ("fail", change.reason, _fix_in(change.reason))
     elif action == "skip" and cause == "declaration":
@@ -1553,13 +1555,13 @@ def units_path_row() -> Row | None:
         return Row("moxi", "units PATH", "ok", detail)
     default = ("launchd's default PATH" if impl.name == "launchd"
                else "the user manager's PATH")
+    each = f"{units.write_fix('<module>')} for each module that has units"
     fixes = {
-        "record": (f"type {RECORD_COMMAND} in your own terminal, then moxi install each "
-                   "module that has units"),
+        "record": f"type {RECORD_COMMAND} in your own terminal, then {each}",
         "unreadable": ("fix the record's permissions or remove it, then type "
                        f"{RECORD_COMMAND} in your own terminal"),
         "path": ("give your terminal a PATH of full folder paths, then type "
-                 f"{RECORD_COMMAND} there and moxi install each module that has units"),
+                 f"{RECORD_COMMAND} there, then {each}"),
     }
     return Row("moxi", "units PATH", "warn",
                f"no PATH is written into units, so they start with {default}: {taken.problem}",

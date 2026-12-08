@@ -17,7 +17,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from os import PathLike
 
-from . import launchfile, registry, server, shell, tmux
+from . import backend, launchfile, registry, server, shell, tmux
 from .errors import Refused, TmuxError
 from .launch import tmux_text
 from .model import HOME_MARK, Job, check_job_name
@@ -67,10 +67,15 @@ def _job(window: _Window) -> Job:
                None if window.dead else window.pid)
 
 
-def jobs() -> list[Job]:
-    """Every job in session `moxi-jobs`, by window order. Raises `TmuxError` or
-    `TryAgain` when the server can't be read."""
+def jobs_tmux() -> list[Job]:
+    """Every job in tmux session `moxi-jobs`, by window order."""
     return [_job(w) for w in sorted(_read() or [], key=lambda w: w.index) if w.name]
+
+
+def jobs() -> list[Job]:
+    """Every job in `moxi-jobs`. Raises `TmuxError` or `TryAgain` when the server can't
+    be read."""
+    return backend.current().list_jobs()
 
 
 def job(name: str) -> Job | None:
@@ -88,14 +93,9 @@ def _make_session() -> None:
               ";", "set-option", "-w", "-t", target, "remain-on-exit", "on")
 
 
-def run_job(name: str, argv: Sequence[str], *, env: Mapping[str, str],
-            cwd: str | PathLike) -> Job:
-    """Run `argv` with exactly `env` (and the pane's terminal names) in `cwd`, as job
-    `name`, detached from the caller; return once it has started, or has not
-    (`Job.exec`, as `start`'s). Refuses `job-running` when a live job has the name;
-    raises `PaneCapError` when the pane cap can't be made, before any window is."""
-    check_job_name(name)
-    argv, env, cwd = launchfile.check(argv, env, cwd)
+def run_job_tmux(name: str, argv: list[str], *, env: dict[str, str],
+                 cwd: str) -> Job:
+    """Run job `name` on the tmux backend."""
     script = launchfile.trampoline()
     argv = shell.launch_argv(argv, env, cwd, server_pid=server.ensure())
     with registry.locked():
@@ -128,4 +128,15 @@ def run_job(name: str, argv: Sequence[str], *, env: Mapping[str, str],
                verdict.exec, verdict.line, verdict.dead_status)
 
 
-__all__ = ["SESSION", "JOB_MARK", "jobs", "job", "run_job"]
+def run_job(name: str, argv: Sequence[str], *, env: Mapping[str, str],
+            cwd: str | PathLike) -> Job:
+    """Run `argv` with exactly `env` (and the pane's terminal names) in `cwd`, as job
+    `name`, detached from the caller; return once it has started, or has not
+    (`Job.exec`, as `start`'s). Refuses `job-running` when a live job has the name;
+    raises `PaneCapError` when the pane cap can't be made, before any window is."""
+    check_job_name(name)
+    argv_list, env_map, cwd_str = launchfile.check(argv, env, cwd)
+    return backend.current().run_job(name, argv_list, env=env_map, cwd=cwd_str)
+
+
+__all__ = ["SESSION", "JOB_MARK", "jobs_tmux", "jobs", "job", "run_job_tmux", "run_job"]

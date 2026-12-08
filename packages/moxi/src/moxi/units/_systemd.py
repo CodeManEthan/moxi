@@ -733,8 +733,9 @@ class SystemdBackend:
         except ValueError as exc:
             return SearchPath(None, "the unit file", f"its PATH line can't be read: {exc}")
         if value is not None:
+            from . import write_fix
             return SearchPath(value, "the unit file, from your terminal record", None,
-                              f"moxi install {module}")
+                              write_fix(module))
         fix = self._path_fix(module, kind)
         ran = fence.run("show-environment")
         if not ran.ok:
@@ -749,6 +750,7 @@ class SystemdBackend:
 
     def _path_fix(self, module: str, kind: str) -> str:
         from ..terminal._lines import RECORD_COMMAND
+        from . import write_fix
         source = self.path_source()
         if source is not None and source.problem is None:
             fix = (f"add the folder to {source.file} (PATH=<folder>:$PATH), then run "
@@ -759,8 +761,8 @@ class SystemdBackend:
         if source is not None:
             return f"make {source.file} readable"
         if _path.recorded_path().value is not None:
-            return f"moxi install {module}"
-        return f"type {RECORD_COMMAND} in your own terminal, then moxi install {module}"
+            return write_fix(module)
+        return f"type {RECORD_COMMAND} in your own terminal, then {write_fix(module)}"
 
     def _stem(self, module: str, name: str) -> str:
         """`moxi-<module>-<name>`, or `moxi-<tag>-<module>-<name>` for a tagged home."""
@@ -1011,8 +1013,9 @@ class SystemdBackend:
         """Disable and stop a removed unit (a timer's run in progress too; every unit of
         a socket set; a service with no install section only stopped); False, with the
         files left in place, when the supervisor refuses."""
-        remedy = (f"the unit is left in place; fix the cause and run `moxi install "
-                  f"{change.module}` again")
+        from . import write_fix
+        remedy = (f"the unit is left in place; fix the cause and run "
+                  f"`{write_fix(change.module)}`")
         if change.kind == "socket":
             units = [path.name for path in change.paths]
         else:
@@ -1036,6 +1039,7 @@ class SystemdBackend:
         """Disable and stop each socket unit a set drops; the ones the supervisor let go,
         whose files are then deleted. One it refuses keeps its file, so the next plan
         drops it again."""
+        from . import write_fix
         out = []
         for path in change.dropped:
             ran = io.fence.run("disable", "--now", path.name)
@@ -1043,7 +1047,7 @@ class SystemdBackend:
                 out.append(path)
             else:
                 io.fail(change, ran, f"{path.name} is left in place; fix the cause and run "
-                                     f"`moxi install {change.module}` again")
+                                     f"`{write_fix(change.module)}`")
         return tuple(out)
 
     def _unlink_login(self, io: ApplyIO, change: UnitChange) -> None:

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from moxi.doctor import Row
 
-from . import places, server, support, tmux
+from . import backend, places, server, support, tmux
 from .errors import TmuxError
 
 NAME = "health server"
@@ -29,10 +29,8 @@ def expected_pid() -> tuple[int | None, str]:
     return server.recorded_pid(), "the one the wrapper recorded"
 
 
-def check() -> Row:
-    """One row: ok when the server answers with the expected pid."""
-    if not support.system_ok():
-        return Row(places.MODULE, NAME, "off", support.unsupported_words())
+def check_tmux() -> Row:
+    """One row for the tmux server: ok when the server answers with the expected pid."""
     socket = places.socket()
     try:
         pid = tmux.ping(tmux.PING_TIMEOUT)
@@ -53,4 +51,11 @@ def check() -> Row:
     return Row(places.MODULE, NAME, "ok", f"tmux (pid {pid}) answers on {socket}")
 
 
-__all__ = ["NAME", "expected_pid", "check"]
+def check() -> Row:
+    """One row: ok when the server answers with the expected pid."""
+    if not support.system_ok():
+        return Row(places.MODULE, NAME, "off", support.unsupported_words())
+    return backend.current().health_row()
+
+
+__all__ = ["NAME", "expected_pid", "check_tmux", "check"]

@@ -324,7 +324,9 @@ def test_an_unmarked_file_is_refused_and_moved_aside_only_with_replace(w):
     old.write_text("[Service]\nExecStart=/old\n")
     change = w.plan()[("relay", "daemon")]
     assert (change.action, change.cause, change.foreign) == ("refuse", "foreign", old)
-    assert "--replace" in change.reason
+    assert change.reason == ("moxi-demo-relay.service exists and was not written by moxi; "
+                             "`moxi install demo --units-only --replace` moves it to "
+                             "DATA/moxi/displaced/")
     [done] = w.apply([change])
     assert not done.ok and old.read_text() == "[Service]\nExecStart=/old\n"
     [done] = w.apply([change], replace=True)
@@ -414,6 +416,7 @@ def test_an_editable_module_refuses_every_unit(w):
     assert {(k, c.action, c.cause) for k, c in plan.items()} == {
         (("relay", "daemon"), "refuse", "editable"), (("old", "daemon"), "refuse", "editable")}
     assert "moxi install demo" in plan[("relay", "daemon")].reason
+    assert "--units-only" not in plan[("relay", "daemon")].reason
     assert all(a.ok for a in w.apply(plan.values()))
     assert w.sup.calls == []
 
@@ -522,7 +525,8 @@ def test_config_set_with_a_failing_units_from_says_the_key_was_not_checked(w, ca
     assert config.set_value("demo", "relay.enabled", value=True, by="test") == []
     out = capsys.readouterr().out
     assert ("demo: UNITS_FROM failed (OSError: rows missing), so relay.enabled was not "
-            "checked as a daemon switch") in out
+            "checked as a daemon switch; `moxi install demo --units-only` applies the units "
+            "once it is fixed") in out
 
 
 def test_the_config_verb_exits_1_when_the_units_fail(w, capsys):

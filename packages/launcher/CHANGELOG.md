@@ -15,6 +15,14 @@
   check's scopes up to that peak where it is lower. Without rounds, or with an older
   one, each check's scopes count up to their own bounds. This needs the core with the
   gate's `commands` and `expect_tags` arguments.
+- The launcher no longer refuses slot targets on native Windows up front; it delegates
+  platform availability to `slots.supported()` and uses backend-neutral wording for slot
+  targets.
+- A queued run's waiter counts the queue as switched off only when the launcher's config
+  reads cleanly with `queue.enabled` not true. A read that fails (a config holding a key
+  the waiter's code doesn't know, as after an update the waiter began before, or a file
+  that doesn't parse) leaves the switch as it was: the run is not asked to wrap up, and
+  the run log gets one line naming the error, once for each distinct error.
 - A `skills` launcher row keeps a set of skills on a Claude or Codex launch and switches
   every other skill the session would see off for that launch only (for Claude, the
   skills of the folders it adds with `add_dir` or `--add-dir` too). Claude gets one

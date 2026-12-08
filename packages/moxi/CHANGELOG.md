@@ -17,6 +17,21 @@
   `change` it doesn't name is left as it is, silently.
 - The held lines of a switched timer (`is new`, `changed`, and a shared switch reading on)
   name `moxi install <module> --units-only` in place of `moxi install <module>`.
+- `moxi doctor` names `moxi install <module> --units-only` (with `--replace` where it
+  named `--replace`) for a unit that is not installed, stale, or no longer declared, in
+  the shared-switch fix, after a failed `UNITS_FROM`, and in the units PATH rows, in
+  place of `moxi install <module>`.
+- `moxi config set` and `config answer` that leave a timer's switch on while its unit is
+  not written yet print `<module>/<timer> is not written yet; moxi install <module>
+  --units-only writes it` (the shared form for a shared switch); under `--json` the line
+  is added to `units`.
+- Every units remedy for a unit the plan would add, change or remove names `moxi install
+  <module> --units-only` (through `write_fix`): `status`'s detail for a missing unit or
+  socket and launchd's plist with no `Sockets`, a start or stop of a name with no unit
+  written, a foreign file's `--units-only --replace`, the PATH fix of systemd and launchd
+  units, and the line after a removal, a dropped socket or a launchd boot-out that the
+  supervisor refused, and `moxi config set`'s line when `UNITS_FROM` failed. A remedy for a
+  unit whose text is already written stays as it was.
 - The full install's question about a new timer's switch is asked only when someone is at
   the keyboard (`moxi._settle.keyboard`): an agent holding a terminal is not asked, and
   the timer is installed off.
