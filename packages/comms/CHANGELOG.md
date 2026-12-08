@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A Claude session's adapter that dies while the session runs is replaced on macOS
+  and Windows too. On macOS the daemon starts the new one as on Linux, reading the
+  session's environment through the core's `moxi.proc.process_env`. On Windows the
+  session's wrapper replaces it, at most three times in ten minutes, writing what it
+  did to the session's log; past that the session's note says mail has stopped and to
+  relaunch. The daemon and the listener start none there.
 - `moxi comms codex` (`moxi-comms-codex`) runs on Windows, with a person and headless.
   The wrapper stays for the session: it starts the adapter, waits for its bind, starts
   turns' Codex host through its console-script launcher as a plain child in the same

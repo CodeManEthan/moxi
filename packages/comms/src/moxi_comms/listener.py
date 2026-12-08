@@ -50,9 +50,12 @@ from __future__ import annotations
 
 from .constants import NAME_ENV
 
+import logging
 import os
 import time
 from pathlib import Path
+
+log = logging.getLogger("comms.listener")
 
 #: The harnesses this listener answers for.
 HARNESSES = ("claude",)
@@ -169,7 +172,9 @@ def respawn_gone_adapter(env, *, wait_s: float = QUERY_TIMEOUT) -> str | None:
     start and its word are waited for at most `wait_s` together, inside turns' bound;
     one that comes later still binds. A respawn that can't run or whose bind fails leaves the claim file, so the
     next start or prompt tries again and says the same. A headless session's adapter is
-    not replaced: the line says the session ends with it (`headless_ended_line`)."""
+    not replaced: the line says the session ends with it (`headless_ended_line`). On
+    Windows the session's wrapper replaces its adapter itself (`session.Keeper`), so
+    none is started here and the gone adapter is only logged at info."""
     from . import claimfile
     from .adapters import respawn
     from .claimhold import CLAIM_SOCKET_ENV
@@ -180,6 +185,9 @@ def respawn_gone_adapter(env, *, wait_s: float = QUERY_TIMEOUT) -> str | None:
     for key, record in claimfile.all_records(env):
         if record.get("socket") != str(value) or not claimfile.adapter_gone(record):
             continue
+        if respawn.WRAPPER_REPLACES:
+            log.info(respawn.WRAPPER_REPLACES_LINE, key)
+            return None
         who = (record.get("claim") or {}).get("qualified") or "this session"
         try:
             word = respawn.respawn_adapter(env, key, record, wait_s=wait_s)
@@ -222,15 +230,30 @@ def headless_ended_line(who: str) -> str:
             f"with it and {who} is released; no new adapter is started for it.")
 
 
-def mail_stopped_line(who: str, why: str) -> str:
-    """The line for a session whose adapter is gone and could not be replaced."""
+#: How `mail_stopped_line` ends where the next prompt tries again.
+TRIES_AGAIN = ("the next prompt tries a new adapter again, or relaunch the session to "
+               "get its mail back")
+
+
+def mail_stopped_line(who: str, why: str, then: str = TRIES_AGAIN) -> str:
+    """The line for a session whose adapter is gone and could not be replaced. `then`
+    says what gets its mail back."""
     return (f"comms: mail has stopped for {who}. This session's comms adapter is gone, "
             f"and {why}. No message reaches this session and a send from it is refused; "
-            "the next prompt tries a new adapter again, or relaunch the session to get "
-            "its mail back.")
+            f"{then}.")
 
 
-__all__ = ["HARNESSES", "MEMORY", "QUERY_TIMEOUT", "answer", "headless_ended_line",
-           "mail_stopped_line",
-           "memory_path", "respawn_gone_adapter", "respawn_line", "session_dir_of",
-           "take_note"]
+__all__ = [
+    "HARNESSES",
+    "MEMORY",
+    "QUERY_TIMEOUT",
+    "TRIES_AGAIN",
+    "answer",
+    "headless_ended_line",
+    "mail_stopped_line",
+    "memory_path",
+    "respawn_gone_adapter",
+    "respawn_line",
+    "session_dir_of",
+    "take_note",
+]

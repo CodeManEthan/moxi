@@ -115,7 +115,7 @@ from ..paths import claim_socket, log_dir, runtime_root
 from ..scoping import GLOBAL, NAME_RE, project_key, qualify
 from . import headless as headless_mod
 from .cmdline import batch_refusal
-from .word import BOUND, FAILED, await_word, exit_of, teller
+from .word import BOUND, FAILED, STARTING, await_word, exit_of, teller
 
 #: The old wrapper stamp, scrubbed from a child's environment so a nested session
 #: does not inherit its parent's (no comms code reads it).
@@ -1052,9 +1052,10 @@ def spawn_and_wait(session: Session, binary: str, cmd: list[str], env: dict, *,
     holding a stdin lifeline, waits for its word on the adapter's stdout as `launch`
     waits on its pipe, then starts the program as a plain child in the same console in
     a kill-on-close job (`spawn(lifeline="watch")`), names that launched process on the
-    adapter's stdin, waits for it and exits with its code. A headless launch's host
-    holds a lifeline of its own (`lifeline="fd"`), which the wrapper closes when the
-    adapter ends, so the host stops then too. Ctrl-C and Ctrl-Break go to the program:
+    adapter's stdin, waits for it and exits with its code. An adapter that ends while
+    the program runs is replaced (`Keeper`). A headless launch's host holds a lifeline
+    of its own (`lifeline="fd"`), which the wrapper closes when the adapter ends, so the
+    host stops then too. Ctrl-C and Ctrl-Break go to the program:
     the wrapper's own handlers do nothing, and a Python handler isn't passed to a
     child."""
     import json
@@ -1076,10 +1077,14 @@ def spawn_and_wait(session: Session, binary: str, cmd: list[str], env: dict, *,
             "exit": list(session.exit_rule.values) if session.headless else None}
     log_path = session.log_path()
     moxi_files.private_dir(log_path.parent)
-    with open(log_path, "ab") as log_file:
-        adapter = moxi_proc.spawn([sys.executable, "-c", ADAPTER_CODE, json.dumps(spec)],
-                                  lifeline="stdin", stdout=subprocess.PIPE,
-                                  stderr=log_file, env=env)
+
+    def start_adapter(**extra):
+        with open(log_path, "ab") as log_file:
+            return moxi_proc.spawn(
+                [sys.executable, "-c", ADAPTER_CODE, json.dumps({**spec, **extra})],
+                lifeline="stdin", stdout=subprocess.PIPE, stderr=log_file, env=env)
+
+    adapter = start_adapter()
     who = qualify(session.name, session.scope) if session.name else "the session"
     word = await_word(adapter.stdout.fileno(), ready_wait, notice=lambda: print(
         f"{prog}: waiting for the comms daemon to bind {who} (up to {ready_wait:g}s)",
@@ -1106,24 +1111,136 @@ def spawn_and_wait(session: Session, binary: str, cmd: list[str], env: dict, *,
         print(f"{prog}: {binary} could not be started: {exc}", file=sys.stderr)
         return moxi_exit.ERROR
     started = moxi_proc.identity(launched.pid)
+    named = f"{launched.pid} {repr(started.started) if started else '-'}\n".encode()
+
+    def name_launched(proc) -> None:
+        try:
+            proc.stdin.write(named)
+            proc.stdin.flush()
+        except OSError:
+            pass                                # the adapter has ended; the program runs on
+
+    def respawn(stopped_at: str):
+        new = start_adapter(respawn=stopped_at)
+        name_launched(new)
+        return new
+
+    name_launched(adapter)
+    keeper = Keeper(session.id, respawn, log_path=log_path, note_dir=session.dir)
+    adapters = [adapter]
     try:
-        adapter.stdin.write(f"{launched.pid} "
-                            f"{repr(started.started) if started else '-'}\n".encode())
-        adapter.stdin.flush()
-    except OSError:
-        pass                                    # the adapter has ended; the program runs on
-    try:
-        if session.headless:
-            # The host ends when its adapter does, by any death.
-            while launched.poll() is None:
-                if adapter.poll() is not None:
+        while launched.poll() is None:
+            if adapter is not None and adapter.poll() is not None:
+                if session.headless:
+                    # The host ends when its adapter does, by any death.
                     launched.lifeline.close()
                     break
-                time.sleep(0.2)
+                adapter = keeper.lost(f"{time.time():.0f}")
+                if adapter is not None:
+                    adapters.append(adapter)
+            time.sleep(WRAPPER_POLL_S)
         return launched.wait()
     finally:
         launched.lifeline.close()
-        adapter.lifeline.close()
+        for each in adapters:
+            each.lifeline.close()
+
+
+#: How often the Windows wrapper reads whether its program or its adapter has ended.
+WRAPPER_POLL_S = 0.2
+#: The logger name of the Windows wrapper's lines in the session's log.
+WRAPPER_LOG = "comms.claude.wrapper"
+
+
+class Keeper:
+    """Windows: the wrapper replaces its session's adapter when it is lost while the
+    program runs. The wrapper is the session's root, outside the daemon's job, and holds
+    the session's environment, its root, the launched process and the named id in
+    memory, so `start(stopped_at)` starts a new adapter as the launch's (a `Popen` with
+    the word's pipe on its stdout), marked a respawn: it holds the session's respawn
+    lock and leaves the session's note at its first word. The wrapper writes its lines
+    and the new adapter's word to the session's log (`log_path`) and prints nothing:
+    the program owns the console. `note_dir` is the session's directory, where its note
+    goes.
+
+    No new one is started when the adapter let its claim go (the claim file is gone,
+    or is another kind's). At most `RESPAWN_CAP` start in `RESPAWN_WINDOW_S`, counted
+    here; past that the wrapper leaves the note that mail has stopped and replaces it
+    no more."""
+
+    def __init__(self, key: str, start, *, log_path, note_dir, clock=time.monotonic,
+                 word_wait_s: float | None = None):
+        from .respawn import WORD_WAIT_S
+
+        self.key = key
+        self.start = start
+        self.log_path = Path(log_path)
+        self.note_dir = Path(note_dir)
+        self.clock = clock
+        self.word_wait_s = WORD_WAIT_S if word_wait_s is None else word_wait_s
+        self._times: list[float] = []
+        self.done = False
+
+    def lost(self, stopped_at: str):
+        """The adapter ended while the program runs, at `stopped_at` (epoch seconds): a
+        new one, or None when none is started (then or ever again)."""
+        from .. import claimfile, listener
+        from .respawn import CLAUDE_KIND, RESPAWN_CAP, RESPAWN_WINDOW_S, write_note
+
+        if self.done:
+            return None
+        record = claimfile.read(self.key)
+        if record is None or record.get("kind") != CLAUDE_KIND:
+            self.done = True
+            self.say(f"the comms adapter of claim {self.key} ended and let its claim go; "
+                     "no new one is started")
+            return None
+        who = (record.get("claim") or {}).get("qualified") or "this session"
+        now = self.clock()
+        recent = [t for t in self._times if now - t < RESPAWN_WINDOW_S]
+        why = None
+        if len(recent) >= RESPAWN_CAP:
+            why = (f"it was replaced {RESPAWN_CAP} times in "
+                   f"{RESPAWN_WINDOW_S / 60:.0f} minutes, so its wrapper starts no more")
+        else:
+            self._times = [*recent, now]
+            self.say(f"the comms adapter of claim {self.key} is gone while the session "
+                     "runs; this wrapper starts a new one")
+            try:
+                new = self.start(stopped_at)
+            except OSError as exc:
+                why = f"a new one can't be started: {exc}"
+        if why is not None:
+            self.done = True
+            line = listener.mail_stopped_line(
+                who, why, then="relaunch the session to get its mail back")
+            self.say(line)
+            from moxi import files as moxi_files
+
+            moxi_files.private_dir(self.note_dir)
+            write_note(self.note_dir, line)
+            return None
+        if getattr(new, "stdout", None) is not None:
+            threading.Thread(target=self._hear, args=(new,), daemon=True,
+                             name="comms-claude-respawn-word").start()
+        return new
+
+    def _hear(self, proc) -> None:
+        try:
+            word = await_word(proc.stdout.fileno(), self.word_wait_s)
+        finally:
+            proc.stdout.close()
+        self.say("the new comms adapter gave no word in time" if word is None else
+                 f"the new comms adapter says {word[0]!r} {word[1]}".rstrip())
+
+    def say(self, text: str) -> None:
+        """One line in the session's log, in the adapter's format."""
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            with open(self.log_path, "a", encoding="utf-8") as out:
+                out.write(f"{stamp} {WRAPPER_LOG} INFO {text}\n")
+        except OSError:
+            pass
 
 
 class LaunchedLine:
@@ -1197,13 +1314,18 @@ def adapter_main(argv=None) -> int:                                 # pragma: no
     session's key, the id the launch named, the root's pid and start time, a headless
     launch's exit rule) as its one argument. It leaves the console first, so no console
     event reaches it, takes its stdout off fd 1 to tell its word on, reads the launched
-    process from its stdin, takes its handle on the root and serves."""
+    process from its stdin, takes its handle on the root and serves. A spec with
+    `respawn` (the old adapter's stop, epoch seconds) is a new adapter the wrapper
+    started for a lost one (`Keeper`): it holds the session's respawn lock for its life,
+    remakes the session's directory and leaves the session's note at its first word."""
+    import contextlib
     import ctypes
     import json
 
+    from moxi import files as moxi_files
     from moxi.proc import Handle
 
-    from .respawn import session_of
+    from .respawn import lock_path, note_writer, session_of
 
     spec = json.loads((argv if argv is not None else sys.argv[1:])[0])
     ctypes.WinDLL("kernel32").FreeConsole()
@@ -1214,15 +1336,27 @@ def adapter_main(argv=None) -> int:                                 # pragma: no
     if spec.get("exit") is not None:
         session.exit_rule = headless_mod.parse_exit(spec["exit"], harness="claude")
         session.brief = session.brief_path.read_text(encoding="utf-8")
+    stopped_at = spec.get("respawn")
     line = LaunchedLine(0)
     pid, started = int(spec["root"][0]), spec["root"][1]
-    try:
-        handle = Handle.open(pid, _started(started))
-    except (OSError, ValueError) as exc:
-        teller(ready_fd)(FAILED, f"its process could not be watched: {exc}")
-        return moxi_exit.ERROR
-    return _adapter_process(session, env, pid, RootWatch(handle, line), ready_fd,
-                            launched=line.launched, stdin_lifeline=True)
+    with contextlib.ExitStack() as held:
+        if stopped_at is not None:
+            try:
+                held.enter_context(moxi_files.lock(lock_path(spec["key"]), timeout_s=0))
+            except moxi_files.LockTimeout:
+                teller(ready_fd)(STARTING)
+                return 0
+            session.write()
+        try:
+            handle = Handle.open(pid, _started(started))
+        except (OSError, ValueError) as exc:
+            teller(ready_fd)(FAILED, f"its process could not be watched: {exc}")
+            return moxi_exit.ERROR
+        on_word = (None if stopped_at is None
+                   else note_writer(spec["key"], session.dir, stopped_at))
+        return _adapter_process(session, env, pid, RootWatch(handle, line), ready_fd,
+                                respawned=stopped_at is not None, on_word=on_word,
+                                launched=line.launched, stdin_lifeline=True)
 
 
 def _started(text: str):
