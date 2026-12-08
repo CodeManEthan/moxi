@@ -318,6 +318,7 @@ def test_exports_shows_the_last_push_in_the_setting(tmp_path, monkeypatch, clock
     no_projects(monkeypatch)
     time_settings("Asia/Kolkata", clock)
     _, _, clone = world(tmp_path)
+    configure(export__auto_land=False)
     export_state.update("api", made="2026-11-08T19:12:30Z")
     found = rows()["exports"]
     assert found.state == "ok" and found.detail.endswith(f"last pushed {at}, never landed")
