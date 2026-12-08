@@ -5,6 +5,7 @@ time, and a log line for each removal and each trash rename and delete."""
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import json
 import os
@@ -313,6 +314,37 @@ def test_where_open_files_are_read_apart_a_child_reads_them_and_this_process_nev
     assert read_here == []
     assert [one.split(" (")[0] for one in users] == [f"pid {own_pid}"]
     assert users[0].endswith(str(place / "held.txt"))
+
+
+def test_in_these_tests_the_read_apart_reads_only_the_test_s_own_processes(
+        own_processes_only, tmp_path, monkeypatch):
+    import psutil
+
+    place = tmp_path / "place"
+    place.mkdir()
+    # The holder's parent ends once the holder is up, so it runs under no process of this
+    # test's, as another xdist worker's processes do.
+    holder = ("import os, sys, time; held = open(sys.argv[1], 'w'); "
+              "print('up', os.getpid(), flush=True); time.sleep(60)")
+    starter = ("import subprocess, sys; held = subprocess.Popen([sys.executable, '-c', "
+               "sys.argv[1], sys.argv[2]], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, "
+               "stderr=subprocess.DEVNULL, text=True); "
+               "print(held.stdout.readline().strip(), flush=True)")
+    started = subprocess.run([sys.executable, "-c", starter, holder, str(place / "held.txt")],
+                             capture_output=True, text=True, timeout=60, check=True)
+    said, own_pid = started.stdout.split()
+    assert said == "up"
+    try:
+        monkeypatch.setattr(sweeping, "_OPEN_FILES_APART", True)
+        own = sweeping._Processes(reads=(sweeping._open_files,)).using([place])
+        monkeypatch.setattr(sweeping, "_OPEN_FILES_READ", own_processes_only)
+        every = sweeping._Processes(reads=(sweeping._open_files,)).using([place])
+    finally:
+        with contextlib.suppress(psutil.NoSuchProcess):
+            psutil.Process(int(own_pid)).kill()
+
+    assert own == []
+    assert [one.split(" (")[0] for one in every] == [f"pid {own_pid}"]
 
 
 def test_an_open_files_read_apart_that_outlasts_its_time_counts_as_nothing(
