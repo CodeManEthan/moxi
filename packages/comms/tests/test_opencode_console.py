@@ -40,7 +40,7 @@ BOOT = textwrap.dedent("""\
     runpy.run_module("moxi_comms.adapters.opencode", run_name="__main__", alter_sys=True)
     """)
 
-#: Run in the wrapper's console by `console_event`: Ctrl-C to every process there, or
+#: Run in the wrapper's console by `Console.event`: Ctrl-C to every process there, or
 #: the console's window closed.
 HELPER = textwrap.dedent("""\
     import ctypes, sys

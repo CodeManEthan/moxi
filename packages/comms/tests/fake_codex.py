@@ -138,7 +138,7 @@ def app_server(socket_path: str) -> int:
     os._exit(0)
 
 
-#: The longest Unix socket path every system binds: macOS caps `sun_path` at 104 bytes.
+#: The longest Unix socket path every system binds: macOS caps a socket address at 104 bytes.
 SOCKET_PATH_MAX_BYTES = 100
 
 
