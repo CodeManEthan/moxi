@@ -580,6 +580,26 @@ def test_on_windows_the_fence_moves_the_user_s_dirs_and_keeps_the_system_s(
     assert ntpath.expanduser("~\\x") == "D:\\t\\home\\x"      # from HOMEDRIVE + HOMEPATH
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX symlink stands for macOS's /tmp")
+def test_on_macos_every_directory_the_fence_gives_is_its_real_path(monkeypatch, tmp_path):
+    # macOS's /tmp is a link to /private/tmp; a link in tmp_path stands for it.
+    monkeypatch.setattr(testing, "MACOS", True)
+    real = tmp_path / "private" / "tmp"
+    real.mkdir(parents=True)
+    tmp = tmp_path / "tmp"
+    tmp.symlink_to(real)
+    home, short = tmp / "pytest-of-r" / "t0" / "home", tmp / "mx-abcdef" / "a"
+    for made in (home, short / "run"):
+        made.mkdir(parents=True)
+    env = testing._fenced_env({}, home, short / "run", short, ["comms"])
+    assert env["HOME"] == str(real / "pytest-of-r" / "t0" / "home")
+    assert env["XDG_RUNTIME_DIR"] == str(real / "mx-abcdef" / "a" / "run")
+    assert env["MOXI_COMMS_HOME"] == str(real / "mx-abcdef" / "a" / "comms")
+    assert testing._spelled_long(short) == real / "mx-abcdef" / "a"
+    monkeypatch.setattr(testing, "MACOS", False)        # Linux: as given
+    assert testing._spelled_long(short) == short
+
+
 def test_on_windows_every_module_home_is_in_the_tests_profile_spelled_long(monkeypatch):
     # The runner's TEMP, which the short directory inherits, spelled with an 8.3 name;
     # Windows's realpath gives each part's long name.

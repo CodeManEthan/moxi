@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- On macOS the test fence gives every directory by its real path (`/private/tmp/mx-...`,
+  not `/tmp/mx-...`), as it gives Windows' long spelling there. The products resolve the
+  paths they are given, so a test that built its expectation from the fence's spelling
+  failed against a right answer.
 - The test fence sets `PYTHON_KEYRING_BACKEND` to keyring's null backend on every system,
   and clears a backend keyring already chose in the test's process, so no test and no
   child it starts reaches the user's keychain. On macOS a write to the login Keychain

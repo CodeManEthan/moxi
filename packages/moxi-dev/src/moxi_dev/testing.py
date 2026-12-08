@@ -74,7 +74,9 @@ fixture returns its value):
   test compares the fence's directories with paths Windows hands back resolved. `TEMP`
   and `TMP` point where `TMPDIR` does. The system's own variables a process needs
   (`SYSTEMROOT`, `PATHEXT`, `COMSPEC` and the rest of `WINDOWS_KEPT_ENV`) are kept.
-  Off Windows none of these is set or kept.
+  Off Windows none of these is set or kept. On macOS too every directory the fence gives
+  is its real path: `/tmp` is a link to `/private/tmp`, the products resolve the paths
+  they are given, and a test builds what it expects from the fence's directories.
   `MOXI_ANCHOR_HOME` stands in for the account's own folder, which the core reads from
   the user database or the shell and no other variable moves: it is the test's home (on
   Windows the test's `LOCALAPPDATA`), so the core's anchor, and the record of the
@@ -633,6 +635,10 @@ KEPT_ENV = ("PATH", "LANG", "LANGUAGE", "PYTEST_CURRENT_TEST", "PYTEST_VERSION",
 #: it.
 WINDOWS = os.name == "nt"
 
+#: Whether this is macOS, where the fence spells its directories by their real paths
+#: (`_spelled_long`); tests replace it.
+MACOS = sys.platform == "darwin"
+
 #: The prefixes of the variables a harness keeps in an agent's session, which the
 #: run-level clear removes (module doc, The run-level clear): Claude Code's (`CLAUDECODE`,
 #: `CLAUDE_CODE_*`, `CLAUDE_CONFIG_DIR` and the rest), Codex's, OpenCode's, Grok's
@@ -1031,8 +1037,14 @@ def _modules() -> list[str]:
 def _spelled_long(path: _P) -> _P:
     """On Windows, `path` in its long form: its real path, each part spelled in full
     (`C:\\Users\\RUNNER~1` reads `C:\\Users\\runneradmin`; noqa: MX6 -- GitHub's
-    Windows runner profile). Elsewhere `path` as it is."""
-    return type(path)(ntpath.realpath(path)) if WINDOWS else path
+    Windows runner profile). On macOS its real path (`/tmp/mx-...` reads
+    `/private/tmp/mx-...`), 8 bytes longer, which the socket budget allows for.
+    Elsewhere `path` as it is."""
+    if WINDOWS:
+        return type(path)(ntpath.realpath(path))
+    if MACOS:
+        return type(path)(os.path.realpath(path))
+    return path
 
 
 def _module_home(home: _P, short: _P, module: str) -> _P:
