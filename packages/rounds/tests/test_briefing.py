@@ -254,6 +254,26 @@ def test_a_check_is_one_brief_of_the_verification_with_no_stop_line(built):
         ("build", "check-brief.md")]
 
 
+def test_every_role_keeps_to_the_foreground_and_all_but_check_commit_first(
+        built, tmp_path):
+    texts = {
+        "build": write("build", slices=slices_file(tmp_path, "the log")).briefs[0],
+        "fix": write("fix", report=report(built, ("L1", "major", "open"))).briefs[0],
+        "merge": write("merge").briefs[0],
+        "check": write("check", out="check-brief.md").briefs[0],
+    }
+    texts = {role: path.read_text(encoding="utf-8") for role, path in texts.items()}
+
+    for role, text in texts.items():
+        assert briefing.FOREGROUND_LINE in text, role
+        assert (briefing.COMMIT_LINE in text) is (role != "check"), role
+    assert "## The foreground\n\n" + briefing.FOREGROUND_LINE in texts["check"]
+    assert (f"{briefing.STOP_LINE}\n\n{briefing.FOREGROUND_LINE} {briefing.COMMIT_LINE}"
+            in texts["build"])
+    for word in ("Claude", "Codex", "Bash", "Monitor", "run_in_background"):
+        assert word not in briefing.FOREGROUND_LINE + briefing.COMMIT_LINE
+
+
 def test_out_is_refused_for_a_build_and_a_fix_outside_the_round_and_over_a_file(
         built, tmp_path):
     with pytest.raises(BadArgument, match="--out is given for a build"):

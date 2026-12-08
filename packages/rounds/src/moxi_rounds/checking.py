@@ -131,7 +131,7 @@ the need is the run's own estimate, from the peaks the packages it picked reache
 `reserve_mib` and `growth_mib`. A command step of the user's own declares no
 `memory_mib`, so it runs only alone. The run that holds
 a place keeps a holder record naming its round, stage, step, repo, output file, the
-place, its `memory_mib` and `workers` when declared, a scoped run's pick when present,
+place, its `memory_mib`, `workers` and `alone` when declared, a scoped run's pick when present,
 and its command's tag and
 first process, which the doctor's check lock row reads. The command runs with that tag
 (`moxi.proc.run`'s `tag`,
@@ -152,17 +152,22 @@ above 0) no number of places is fixed: a run starts beside any number of others 
 every held check's expected peak and its own need fit the memory there is, the room for
 growth always kept. With `check_lock.workers_max` above 0, at `at_once` or by memory, the
 test workers of the runs holding places and its own come to at most that, a run that
-declares none counting as every logical CPU. With `by_memory` on and the core memory
-gate's pressure figure above 0 (the core's `memory_gate.psi_some_avg60_max`, read at
-every poll with the rest, `settings.core_pressure_max`), a run starts beside others only while the
-gate's pressure reading is at or under it; where the gate reads none the limit passes.
-While the core's config can't be read the figure read last stands; before one is read,
-no run starts beside others and its line says why.
+declares none counting as every logical CPU. A run whose table (the check, or
+`ci.local`) says `alone` starts only with no place held, and nothing starts beside it
+while it runs. With `check_lock.disk_need_mib` above 0, at `at_once` or by memory, a run
+starts beside others only when the filesystem holding its worktree has that much free.
+With `by_memory` on and the core memory gate's pressure figure above 0 (the core's
+`memory_gate.psi_some_avg60_max`, read at every poll with the rest,
+`settings.core_pressure_max`), a run starts beside others only while the gate's pressure
+reading is at or under it; where the gate reads none the limit passes. While the core's
+config can't be read the figure read last stands; before one is read, no run starts
+beside others and its line says why.
 A wait that a tip moved during is caught by step 3. A waiting run reads the `check_lock` figures
 (`at_once`, `need_mib`, `reserve_growth`, `by_package`, `reserve_mib`, `growth_mib`,
-`peak_runs`, `peak_min_runs`, `by_memory` and `workers_max`) again at every poll (`LockLimits`, which loads rounds' settings
-only when the file has changed), so an edit reaches runs already waiting; while the
-file can't be read, it keeps the figures read last and says so once. A run's own
+`peak_runs`, `peak_min_runs`, `by_memory`, `workers_max` and `disk_need_mib`) again at
+every poll (`LockLimits`, which loads rounds' settings only when the file has changed),
+so an edit reaches runs already waiting; while the file can't be read, it keeps the
+figures read last and says so once. A run's own
 `memory_mib` is read once, when it starts.
 
 **Lanes.** A project may send its check to lanes, machines of the machines record its
@@ -784,6 +789,7 @@ class _Look:
     first_commit_at: str | None = None
     memory_mib: int | None = None
     workers: int | None = None
+    alone: bool = False
     full: bool = False
     given_timeout_s: float | None = None
     own_timeout_s: float | None = None
@@ -885,9 +891,9 @@ _LOCK_DEFAULTS = {field.name: field.default for field in dataclasses.fields(chec
 
 def lock_setting(settings, key: str) -> int | bool:
     """The machine's `check_lock.<key>` as the settings give it: `at_once`, `need_mib`,
-    `reserve_mib`, `growth_mib`, `peak_runs`, `peak_min_runs` or `workers_max`, a whole
-    number, or `reserve_growth`, `by_package` or `by_memory`, a bool; each its default where the settings hold
-    no such key."""
+    `reserve_mib`, `growth_mib`, `peak_runs`, `peak_min_runs`, `workers_max` or
+    `disk_need_mib`, a whole number, or `reserve_growth`, `by_package` or `by_memory`, a
+    bool; each its default where the settings hold no such key."""
     default = _LOCK_DEFAULTS[key]
     if isinstance(default, bool):
         try:
@@ -1181,8 +1187,8 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
             return _choose(found, fix, held=held, keep=keep, settings=settings,
                            lane=lane)
         return _run(found, found.argv, found.timeout_s, fix, held=held,
-                    memory_mib=found.memory_mib, workers=found.workers, keep=keep,
-                    env=_run_env(found))
+                    memory_mib=found.memory_mib, workers=found.workers,
+                    alone=found.alone, keep=keep, env=_run_env(found))
 
     def event(view, result):
         before = first[0]
@@ -1258,13 +1264,14 @@ class _Held:
 
 @contextmanager
 def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
-                workers: int | None = None,
+                workers: int | None = None, alone: bool = False,
                 now: bool = False) -> Iterator[check_line.Taken]:
     """Hold a place of the machine's check lock for the block, taken in the order the
     runs asked for it (`check_line.slot`), or refused at once where `held.wait` is false
     and no place can be taken now. `memory_mib` is what the run declares it holds at
-    most, and `workers` the test workers it declares it uses. With `now`, it takes a place only when one can be taken now, and raises
-    `check_line.NotFree` otherwise, having taken nothing. The block gets the place
+    most, `workers` the test workers it declares it uses, and `alone` whether it must run
+    alone; its root, whose free disk is read, is the build's worktree. With `now`, it
+    takes a place only when one can be taken now, and raises `check_line.NotFree` otherwise, having taken nothing. The block gets the place
     taken, to name its output and its command in the holder record
     (`check_line.update_holder`, `check_line.name_first`)."""
     path = lock_file(held.env)
@@ -1275,12 +1282,14 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
               **_pick_fields(found)}
     if now:
         with check_line.slot(path, fields, memory_mib=memory_mib, workers=workers,
+                             alone=alone, root=found.worktree,
                              limits=held.limits, wait=False, say=held.say,
                              available=held.available or check_line.available_mib) as taken:
             yield taken
         return
     try:
         with check_line.slot(path, fields, memory_mib=memory_mib, workers=workers,
+                             alone=alone, root=found.worktree,
                              limits=held.limits, wait=held.wait, say=held.say,
                              on_poll=held.on_poll,
                              available=held.available or check_line.available_mib) as taken:
@@ -1294,7 +1303,7 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
 
 def _run(found: _Look, argv: Sequence[str], timeout_s: float | None,
          fix: str, *, held: _Held, memory_mib: int | None = None,
-         workers: int | None = None, keep: ExitStack | None = None,
+         workers: int | None = None, alone: bool = False, keep: ExitStack | None = None,
          env: Mapping[str, str] | None = None) -> tuple:
     """Run `argv` in the build's worktree, holding a place of the machine's check lock,
     its output to a new file in the scratch folder: its exit code (None when ended at
@@ -1310,7 +1319,7 @@ def _run(found: _Look, argv: Sequence[str], timeout_s: float | None,
                           f"{found.worktree}: {exc}", fix) from None
     with ExitStack() as own_stack:
         taken = (own_stack if keep is None else keep).enter_context(
-            _check_lock(held, found, memory_mib=memory_mib, workers=workers))
+            _check_lock(held, found, memory_mib=memory_mib, workers=workers, alone=alone))
         output = _output_file(found.scratch)
         code, duration_s = run_held(taken, argv, cwd=found.worktree, output=output,
                                     timeout_s=timeout_s, fix=fix, cap=plan, env=env)
@@ -1339,7 +1348,8 @@ def _choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack, settings,
                           f"{found.worktree}: {exc}", fix) from None
     try:
         taken = keep.enter_context(_check_lock(held, found, memory_mib=found.memory_mib,
-                                               workers=found.workers, now=True))
+                                               workers=found.workers, alone=found.alone,
+                                               now=True))
     except check_line.NotFree as exc:
         why = [exc.words]
     else:
@@ -1381,12 +1391,13 @@ def _local_coordinated(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     try:
         taken = keep.enter_context(check_line.coordinated_place(
             lock_file(held.env), ticket, _coordinated_fields(found, held),
-            memory_mib=found.memory_mib, workers=found.workers, limits=lambda: limits,
+            memory_mib=found.memory_mib, workers=found.workers, alone=found.alone,
+            root=found.worktree, limits=lambda: limits,
             available=held.available or check_line.available_mib))
     except check_line.NotFree as exc:
         on_wait((exc.reason or exc.words, limits.at_once, limits.need_mib,
-                 limits.reserve_growth, limits.by_memory, limits.workers_max, exc.need),
-                exc.words)
+                 limits.reserve_growth, limits.by_memory, limits.workers_max,
+                 limits.disk_need_mib, exc.need), exc.words)
         return None
     close()
     on_taken(taken)
@@ -1919,7 +1930,7 @@ def _by_ci(found: _Look, *, again: str, held: _Held) -> _ByCi:
         local = _run(found, found.local_argv, found.timeout_s,
                      f"fix ci.local in the settings, then {again}", held=held,
                      memory_mib=found.ci.local_memory_mib,
-                     workers=found.ci.local_workers)
+                     workers=found.ci.local_workers, alone=found.ci.local_alone)
         if local[0] != 0:
             # A failed local run stops the check there: CI is not read.
             return _ByCi(pushed, local, ref=ref, already=already)
@@ -2130,6 +2141,7 @@ def _look(view, *, name: str, stage: str, step: str | None, settings, again: str
     if step is None:
         table = own.build_setting(settings, build.repo, "check")
         found.memory_mib, found.workers = own.memory_mib(table), own.workers(table)
+        found.alone = own.alone(table)
         _gate_look(found, state, settings, root=root, name=name, stage=stage)
         _passing_look(found, state, settings, root=root)
     if step is None and queued(settings, build.repo):
