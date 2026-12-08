@@ -26,6 +26,10 @@
   is read while the figure is 0. While the core's config can't be read the figure read
   last stands; before one is read a run beside others waits, as the core gate refuses
   its launches then, and its line says the limit can't be read.
+- The lander releases every member held at one comparison head when a later full run
+  there settles them, not only the first: a pass reads each held head's full run once
+  and judges every hold at that head on the same read, each on its own failures. A run
+  recorded in an earlier pass still releases nothing again.
 - `ci.reach`'s command takes a word `{ignore}`, which becomes `--ignore PATH` for each
   bookkeeping path of the member the lander ranks, or nothing when there is none; the
   config check refuses it inside a longer word. A member that only bumped versions in

@@ -6,6 +6,8 @@
     moxi install <module> ...    installs a module, sets it up, offers its extras
     moxi install <module> --setup-only
                                  runs an installed module's setup again, installing nothing
+    moxi install <module> --units-only
+                                 writes an installed module's units, installing nothing
     moxi uninstall <module>      runs its teardown, removes its units, skills and package
     moxi shortcut [<module>]     the opt-in bare command for a module
     moxi config <module> ...     a module's settings and its config file
@@ -51,6 +53,9 @@ commands:
   modules --available [--refresh]    list the first-party modules, installed or not
   install <module> [options]         install a module and offer its optional extras
   install <module> --setup-only      run an installed module's setup again, installing
+                                     nothing
+  install <module> --units-only [--replace]
+                                     write an installed module's units, installing
                                      nothing
   uninstall <module> [--purge [--yes]] [--skip-teardown]
                                      uninstall a module; its config is kept, and its
@@ -1287,6 +1292,8 @@ def _config_change(op: str, argv: list[str]) -> int:
         units: list[str] = []
         failed = op in ("set", "unset") and any(
             not a.ok for a in config.apply_units(args.module, args.key, say=units.append))
+        if op in ("set", "unset"):
+            units += _unwritten_timers(args.module, args.key)
         _change_json(changed=changed, problem=None, fix=None, units=units)
         return 1 if failed else 0
     if not changed and op == "unset":
@@ -1300,6 +1307,8 @@ def _config_change(op: str, argv: list[str]) -> int:
         print(f"{args.module}: {args.key} {op} (by {args.by})")
     if op in ("set", "unset"):
         applied = config.apply_units(args.module, args.key)
+        for line in _unwritten_timers(args.module, args.key):
+            print(line)
         if any(not a.ok for a in applied):
             return 1
     return 0
@@ -1361,11 +1370,48 @@ def _config_answer(argv: list[str]) -> int:
         units: list[str] = []
         failed = any(not a.ok for a in config.apply_units(args.module, args.key,
                                                           say=units.append))
+        units += _unwritten_timers(args.module, args.key)
         _change_json(changed=changed, problem=None, fix=None, units=units)
         return 1 if failed else 0
     print(f"{args.module}: {args.key} answered {args.answer} (by {args.by})")
     applied = config.apply_units(args.module, args.key)
+    for line in _unwritten_timers(args.module, args.key):
+        print(line)
     return 1 if any(not a.ok for a in applied) else 0
+
+
+def _unwritten_timers(module: str, key: str) -> list[str]:
+    """After a change of `module`'s `key`: one line for each timer `key` switches whose
+    switch now reads on and whose unit is not written (the plan adds it), naming the
+    command that writes it (`moxi.units.write_fix`, in its shared form when other units
+    use the switch too, since writing it then waits for the switch to read off). Empty
+    for the core's own settings, a key that switches no timer, and a module whose
+    settings or units can't be read: the change is made, and this only adds a line."""
+    if module == names.HARNESS:
+        return []
+    from . import config, units
+    from .units import _apply
+
+    timers = units.switched_timers(module, key)
+    if not timers:
+        return []
+    try:
+        settings = config.load(module, config._schema_of(module)[0])
+        changes = units.plan(module)
+    except Exception:  # noqa: BLE001 - the change is made; the line is only a pointer
+        return []
+    lines = []
+    for change in changes:
+        if (change.kind != "timer" or change.name not in timers or change.action != "add"
+                or not settings[change.switch]):
+            continue
+        if _apply.sharers(change, changes):
+            fix = units.write_fix(module, shared=change.switch)
+            lines.append(f"{change.unit} is not written yet; to write it: {fix}")
+        else:
+            lines.append(f"{change.unit} is not written yet; {units.write_fix(module)} "
+                         "writes it")
+    return lines
 
 
 def _timer_fence(module: str, key: str, op: str, value) -> str | None:
@@ -1445,7 +1491,9 @@ def _json_problem(exc, module: str, key: str) -> str:
 def _change_json(*, changed: bool, problem, fix, units: list[str]) -> None:
     """The one object `moxi config set --json` and `unset --json` print: whether the file
     changed, the refusal's `problem` and `fix` (null when there was none), and the lines
-    applying the module's units said (`units`; empty when the key switches nothing)."""
+    applying the module's units said, then one for each timer the key switches that now
+    reads on and whose unit is not written yet (`units`; empty when there is nothing to
+    say)."""
     import json
 
     print(json.dumps({"changed": changed, "problem": problem, "fix": fix, "units": units}))

@@ -2,6 +2,59 @@
 
 ## Unreleased
 
+- New `moxi install <module> --units-only [--replace]`: writes an installed module's
+  units alone, in a settle child under the core lock, skipping the catalogue gate and the
+  index, with no home move, `SETUP`, `setup.json` write, skills, questions or listeners.
+  It restarts a daemon only when its own unit text changes, and says when the units are
+  current. A timer whose switch reads off is written and recorded by anyone; one whose
+  switch reads on, or that has no switch, is written only when the person at the
+  keyboard says yes, and is otherwise held with one line naming the command (exit 3). A
+  kept timer with no `units.json` entry has its entry written. Any other option with it
+  is refused (exit 2), and so is a module not installed here (exit 3).
+- `moxi.units.write_fix(module, replace=False, shared=None)` builds that command, or with
+  `shared` the three commands that turn a shared switch off, write the units and turn it
+  on again. `apply` takes `cleared`, the timers `--units-only` cleared: a timer `add` or
+  `change` it doesn't name is left as it is, silently.
+- The held lines of a switched timer (`is new`, `changed`, and a shared switch reading on)
+  name `moxi install <module> --units-only` in place of `moxi install <module>`.
+- `moxi doctor` names `moxi install <module> --units-only` (with `--replace` where it
+  named `--replace`) for a unit that is not installed, stale, or no longer declared, in
+  the shared-switch fix, after a failed `UNITS_FROM`, and in the units PATH rows, in
+  place of `moxi install <module>`.
+- `moxi config set` and `config answer` that leave a timer's switch on while its unit is
+  not written yet print `<module>/<timer> is not written yet; moxi install <module>
+  --units-only writes it` (the shared form for a shared switch); under `--json` the line
+  is added to `units`.
+- Every units remedy for a unit the plan would add, change or remove names `moxi install
+  <module> --units-only` (through `write_fix`): `status`'s detail for a missing unit or
+  socket and launchd's plist with no `Sockets`, a start or stop of a name with no unit
+  written, a foreign file's `--units-only --replace`, the PATH fix of systemd and launchd
+  units, and the line after a removal, a dropped socket or a launchd boot-out that the
+  supervisor refused, and `moxi config set`'s line when `UNITS_FROM` failed. A remedy for a
+  unit whose text is already written stays as it was.
+- The full install's question about a new timer's switch is asked only when someone is at
+  the keyboard (`moxi._settle.keyboard`): an agent holding a terminal is not asked, and
+  the timer is installed off.
+- The memory gate counts what running scopes can really take. A scope whose starter
+  declares a line (`Cap(..., line=True)`, a run cap with a `high_mib`) counts up to its
+  MemoryHigh, not its MemoryMax, where its `memory.high` is set; the gate reads the
+  Descriptions in one `systemctl --user show` call, and a failed call counts every scope
+  to its MemoryMax as before. `admit` takes `commands`, the job scopes of running short
+  moxi commands by verb (`check`, `finish`, `merge-target`): a `finish` or
+  `merge-target` scope counts no room. It takes `expect_tags`, a reader of the running
+  checks' expected peaks by run tag, called at most once a reading and only when a run
+  scope or a `check` command's scope is counted: a check's run scopes, matched by the
+  `MOXI_RUN_TAG` of their processes, count once, by the lower of their rooms and the
+  expected peak less their use, and its `check` command scope counts nothing while the
+  run has a scope. A scope no peak matches counts by its own bound. `expect_mib` is now
+  the lowest bound, never above MemoryMax. New `kept_mib`, `VERBS`, `PeakReader`, and
+  `Room.run_tag` and `Room.peak_mib`. The count is never above the old one for the same
+  readings, and the gate still ships off.
+- A scope's Description is `moxi cap; ` and its fields: a lined scope's is
+  `moxi cap; line; waiter <pid>:<ticks>` or `moxi cap; line; no waiter`, the waiter
+  field last, and an unlined scope's is unchanged. The reaper reads it through one parser
+  (`moxi._cap.described`), shared with the gate, and ends a lined scope whose waiter is
+  gone; an older reaper reads a lined scope as one with no waiter and leaves it alone.
 - `paths`'s `__all__` is kept one per line in sorted order, between `keep-sorted` marks;
   `tests/test_keep_sorted.py` checks it. Nothing it does changes.
 - New public module `moxi.archives`: archive folders a module reads after its live

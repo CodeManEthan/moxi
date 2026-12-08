@@ -17,7 +17,7 @@ from test_finish import ignored_file_in, kept_write_locked
 
 from moxi_rounds import (batching, check_line, checking, ci, commissioning, dropping,
                          finishing, joining, log, opening, places, queue_ci, queue_file,
-                         queue_log, queue_view, verdicts)
+                         queue_log, queue_view, verdicts, write)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
 from moxi_rounds.errors import Refused
@@ -2285,9 +2285,7 @@ def test_a_beside_batch_lands_in_the_pass_the_hunts_last_batch_ends_and_the_hunt
     assert not any(one.why == batching.MOVED_WHY for one in queue().batches)
 
 
-@pytest.mark.parametrize("holds", [1, pytest.param(2, marks=pytest.mark.xfail(
-    strict=True, reason="the run that releases one hold reads as seen for a second hold "
-    "at the same comparison head, which stays held"))])
+@pytest.mark.parametrize("holds", [1, 2])
 def test_a_released_hold_counts_as_a_hunt_and_lands_without_waiting_for_beside_trees(
         repo, ready, fake, lander_pass, holds):
     head = repo.rev("main")
@@ -2351,6 +2349,87 @@ def test_a_released_hold_counts_as_a_hunt_and_lands_without_waiting_for_beside_t
     assert all(queue().batch(one.id).why == batching.LANDED_WHY for one in released)
     assert all(state_of(name) == queue_file.LANDED for name in names[:holds])
     assert running_in(beside_id) and running_in(second_beside)
+
+
+NEW_IN_LINUX = {"job": "linux", "test": "tests/test_c.py::test_three"}
+
+
+def two_held_at_one_head(repo, ready, fake, lander_pass, failed: list[list[dict]]):
+    """Two rounds, batched, halved and each held alone at the target's head, the first
+    failing `failed[0]` and the second `failed[1]`: the head, the rounds' names and the
+    clock after."""
+    head = repo.rev("main")
+    names = [join_round(ready, 1), join_round(ready, 2)]
+    fake.word, fake.failed = ci.RED, [IN_SCOPED]
+    fake.words[head] = ci.RED
+    fake.failed_at[head] = [{"job": "setup", "test": None}]
+    lander_pass(0.0)
+    root = queue().running()
+    fake.word = ci.PENDING
+    fake.words[str(root.candidate)] = ci.RED
+    now = run_until(lander_pass, 0.0, lambda: queue().batch(root.id).ended)
+    assert queue().batch(root.id).why == batching.HALVED_WHY
+    for half in running_in(root.id):
+        (name, _stage, _tip) = half.members[0]
+        fake.words[str(half.candidate)] = ci.RED
+        fake.failed_at[str(half.candidate)] = failed[names.index(name)]
+    now = run_until(lander_pass, now, lambda: not running_in(root.id))
+    assert {one.name for one in queue().held()} == set(names)
+    holds = [one for one in queue().events if one.get("event") == queue_file.HOLD]
+    assert {one["comparison"] for one in holds} == {head}
+    return head, names, now
+
+
+def full_runs_at(head: str) -> list[list[str]]:
+    """The runs of every full-run read the queue recorded at `head`, oldest first."""
+    return [list(one.get("run") or ()) for one in queue().events
+            if one.get("event") in (queue_file.RED, queue_file.GREEN)
+            and one.get("head") == head]
+
+
+def test_a_full_run_read_in_an_earlier_pass_is_not_recorded_again_or_released_on(
+        repo, ready, fake, lander_pass):
+    head, names, now = two_held_at_one_head(repo, ready, fake, lander_pass,
+                                            [[IN_SCOPED], [IN_SCOPED]])
+    before = full_runs_at(head)
+    fake.full_run_ids[head] = "999"
+    lander_pass(now)
+    now += STEP_S
+    assert full_runs_at(head) == [*before, ["999"]]
+    assert {one.name for one in queue().held()} == set(names)
+
+    lander_pass(now)
+    now += STEP_S
+    assert full_runs_at(head) == [*before, ["999"]]
+    assert {one.name for one in queue().held()} == set(names)
+    assert not any(one.get("event") == queue_file.RELEASED for one in queue().events)
+
+    fake.failed_at[head] = [IN_LINUX]
+    fake.full_run_ids[head] = "1000"
+    lander_pass(now)
+    assert full_runs_at(head) == [*before, ["999"], ["1000"]]
+    released = [one for one in queue().events if one.get("event") == queue_file.RELEASED]
+    assert sorted(one[write.ROUND] for one in released) == sorted(names)
+    assert {one["role"] for one in released} == {"released"}
+    assert queue().held() == []
+
+
+def test_two_holds_at_one_head_are_each_judged_on_their_own_failures_by_one_read(
+        repo, ready, fake, lander_pass):
+    head, (own, new), now = two_held_at_one_head(repo, ready, fake, lander_pass,
+                                                 [[IN_SCOPED], [NEW_IN_LINUX]])
+    reads = len(fake.full_reads)
+    fake.failed_at[head] = [IN_LINUX]
+    fake.full_run_ids[head] = "999"
+    lander_pass(now)
+    assert fake.full_reads[reads:] == [head]
+    assert full_runs_at(head)[-1] == ["999"]
+    released = {one[write.ROUND]: one for one in queue().events
+                if one.get("event") == queue_file.RELEASED}
+    assert set(released) == {own, new}
+    assert released[own]["role"] == "released"
+    assert released[new]["role"] == batching.CONFIRMATION
+    assert queue().held() == []
 
 
 def test_two_holds_at_two_heads_released_in_one_pass_count_as_one_hunt_and_land_first(

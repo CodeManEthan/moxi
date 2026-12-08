@@ -176,7 +176,7 @@ typed_with = "comms"
 type = "enum"
 default = "terminal"
 values = ["terminal", "headless", "slot"]
-doc = "Where the session runs: this terminal, headless, or a tmux slot."
+doc = "Where the session runs: this terminal, headless, or a slot."
 fork = "own"
 label = "Where it runs"
 carry = false
@@ -185,7 +185,7 @@ carry = false
 type = "string"
 default = ""
 requires = "slots"
-doc = "The tmux slot a slot launch goes into, made again when missing; when unset, the lowest slot with no session running."
+doc = "The slot a slot launch goes into, made again when missing; when unset, the lowest slot with no session running."
 fork = "own"
 label = "Slot"
 carry = false
@@ -322,7 +322,7 @@ requires = ["slots"]
 condition = "slots-here"
 target = "slot"
 refused = "relaunch at limit needs slots and a slot launch"
-hint = "launch it in a slot (--target slot) where tmux slots run, or set recycle_at_limit off"
+hint = "launch it in a slot (--target slot) where slots run, or set recycle_at_limit off"
 
 [limit_at]
 retired = "the launcher no longer compacts at a context mark; remove limit_at (the relaunch line comes at warn_at)"

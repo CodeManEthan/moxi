@@ -399,31 +399,45 @@ def test_a_stage_name_sits_beside_the_rail_never_on_its_line(ui_shells, ui_shell
 
 
 #: The unreadable round's reason and the board, each as its left and right edge, and
-#: whether the board scrolls.
+#: how far the board's grid runs past its shown width.
 REASON_EDGES = """(page) => {
   const board = page.shadowRoot.querySelector(".board").getBoundingClientRect();
   const reason = page.shadowRoot.querySelector(".line.unreadable .phrase").getBoundingClientRect();
   const scroller = page.shadowRoot.querySelector(".board");
   return { left: reason.left, right: reason.right, boardLeft: board.left, boardRight: board.right,
-           scrolls: scroller.scrollWidth > scroller.clientWidth };
+           overflow: scroller.scrollWidth - scroller.clientWidth };
 }"""
+
+#: How far past its shown width the board runs at each width the reason's test sets. The
+#: board's least width moves by several pixels with the text it shows: its ages narrow
+#: from `<1m` to `2m` as the seeded rounds age, so a width at the board's edge scrolls on
+#: a fresh shell and not on one a test reaches minutes later.
+REASON_OVERFLOW_PX = 40
 
 
 def test_an_unreadable_rounds_reason_wraps_inside_the_board_when_it_scrolls(install_shell,
                                                                              times_page):
-    page = times_page(install_shell, viewport={"width": 1000, "height": 900})
+    page = times_page(install_shell, viewport={"width": 900, "height": 900})
     panel = open_panel(page)
     expect(panel.locator(".line.unreadable")).to_have_count(1)
-    for width in (1000, 900):
+    for width in (900, 800):
         page.set_viewport_size({"width": width, "height": 900})
+        seen = []
 
-        def inside():
+        def settled():
+            # The board refits on the next frame after its width changes, and the
+            # reason's room follows the board's width.
             edges = panel.evaluate(REASON_EDGES)
-            return edges if edges["right"] <= edges["boardRight"] + 0.5 else None
+            seen.append(edges)
+            return edges if (edges["right"] <= edges["boardRight"] + 0.5
+                             and edges["overflow"] >= REASON_OVERFLOW_PX) else None
 
-        edges = page_kit.wait_for(inside, 5, what=f"the reason inside the board at {width} px")
+        what = f"the board scrolling with the reason inside it at {width} px"
+        try:
+            edges = page_kit.wait_for(settled, 5, what=what)
+        except AssertionError as exc:
+            raise AssertionError(f"{exc}: {seen[-1]}") from None
         # The board scrolls here, yet the whole reason reads in its shown width.
-        assert edges["scrolls"], edges
         assert edges["left"] >= edges["boardLeft"], edges
 
 

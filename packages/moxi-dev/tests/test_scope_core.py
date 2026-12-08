@@ -1,4 +1,5 @@
-"""The outer's own wait and ends on the core's watch backend, with real processes.
+"""The outer's own wait and ends on the core's watch backend, with real processes, and
+the line the outer's core cap declares.
 
 The plan is the core's real watch plan, made here on every system with no scope backend
 (a host with no systemd), so the outer follows work that has no unit, as it does under a
@@ -40,6 +41,15 @@ def watch_outer(command, said) -> scope.Outer:
                        host=scope.Host(client=999, manager=999, line_figures=False),
                        system=no_systemd({}), description="test", plan=plan,
                        say=said.append)
+
+
+def test_the_outers_core_cap_declares_its_line_and_a_timed_run_declares_none():
+    found = scope.figures({}, 1)
+    assert scope.core_cap(found, name="run").line is False
+    plan, _host = scope.choose(found, no_systemd({}), proc.Policy(required=True),
+                               name="check")
+    assert plan.cap.line is True
+    assert (plan.cap.high_mib, plan.cap.max_mib) == (found.high_mib, found.max_mib)
 
 
 @pytest.fixture

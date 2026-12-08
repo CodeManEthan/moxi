@@ -579,8 +579,11 @@ class _Pass:
         return True
 
     def holds(self) -> None:
-        """Apply member and later-comparison exits to every presence hold."""
+        """Apply member and later-comparison exits to every presence hold. Each
+        comparison head is read once, and every hold at it is judged on that read: a
+        run the pass records is new to all of them, not only the first."""
         queue = queue_file.read(self.repo, self.env)
+        heads: dict[str, dict | None] = {}
         for member in queue.held():
             hold = next((one for one in reversed(queue.events)
                          if one.get("event") == queue_file.HOLD
@@ -598,7 +601,9 @@ class _Pass:
             head = str(hold.get("comparison") or "")
             if not head:
                 continue
-            known = self.read_hold_head(head)
+            if head not in heads:
+                heads[head] = self.read_hold_head(head)
+            known = heads[head]
             if known is None:
                 continue
             own = list(known.get("failures") or [])

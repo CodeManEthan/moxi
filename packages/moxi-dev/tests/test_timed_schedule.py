@@ -728,6 +728,10 @@ def test_windows_schedule_registers_one_task_and_writes_the_tick_files(
     assert (where / "tick.py").read_bytes() == Path(tick.__file__).read_bytes()
     assert (where / "tick_win.py").read_bytes() == CORE_WIN_PY.read_bytes()
     assert tick.read_settings(where).machine == "host-a"
+    sync = [row for row in fakes.calls("uv") if row["args"][:1] == ["sync"]]
+    assert [(row["args"], row["cwd"]) for row in sync] == [
+        (["sync", "--locked", "--link-mode", "copy", "--python",
+          str(fakes.bin_dir / "python3.12")], str(where / "tree"))]
     assert f"schtasks /run /tn {TASK}" in out
     assert str(where / "tick.log") in out
     assert f"schtasks /query /tn {TASK} /v /fo list" in out
@@ -1067,8 +1071,9 @@ def test_schedule_removes_every_kind_of_leftover_and_makes_the_run_dir(
     assert (where / tick.SCHEDULE_JSON).exists()
     assert (tree / "a.txt").read_text() == "alpha\n"
     sync = [row for row in git_log.calls("uv") if row["args"][:1] == ["sync"]]
+    copies = ["--link-mode", "copy"] if schedule._is_windows() else []
     assert [row["args"] for row in sync] == [
-        ["sync", "--locked", "--python", str(git_log.bin_dir / "python3.12")]]
+        ["sync", "--locked", *copies, "--python", str(git_log.bin_dir / "python3.12")]]
     if kind != "copy":
         assert listed_count(clone, tree) == 1
     assert no_force(git_log)
@@ -1116,20 +1121,74 @@ def test_a_read_only_tree_dir_does_not_stop_a_removal(clone, synced, env, tmp_pa
     assert stayed == [] and not other.exists()
 
 
+def test_remove_tree_moves_a_refused_path_into_the_trash_unless_its_rename_is_refused(
+        tmp_path, refuse, refuse_rename):
+    from moxi_dev import temp
+    tree, trash = tmp_path / "tree", tmp_path / "trash"
+    (tree / "sub").mkdir(parents=True)
+    (tree / "sub" / "held.pyd").write_bytes(b"image")
+    (tree / "other").write_text("x\n")
+    refuse("held.pyd")
+    stayed = []
+    temp._remove_tree(tree, stayed=stayed, trash=trash)
+    assert stayed == [] and not tree.exists()
+    [moved] = trash.iterdir()
+    assert is_trash_name(moved.name) and moved.read_bytes() == b"image"
+    (tree / "sub").mkdir(parents=True)
+    (tree / "sub" / "held.pyd").write_bytes(b"image")
+    refuse_rename("held.pyd")
+    temp._remove_tree(tree, stayed=stayed, trash=trash)
+    assert [(path, type(exc)) for path, exc in stayed][:1] == [
+        (tree / "sub" / "held.pyd", PermissionError)]
+    assert (tree / "sub" / "held.pyd").exists() and len(list(trash.iterdir())) == 1
+
+
+def _refused(held, path):
+    name = held["name"]
+    return name(Path(path).name) if callable(name) else name == Path(path).name
+
+
 @pytest.fixture
 def refuse(monkeypatch):
-    """`refuse(name)`: every `os.unlink` of a file named `name` raises PermissionError,
-    the read-only step's second try included; `refuse(None)` lifts it."""
+    """`refuse(name)`: every `os.unlink` of a file named `name` (or whose name `name`,
+    a callable, says yes to) raises PermissionError, the read-only step's second try
+    included; `refuse(None)` lifts it."""
     real = os.unlink
     held = {"name": None}
 
     def unlink(path, *args, **kw):
-        if held["name"] is not None and Path(path).name == held["name"]:
+        if held["name"] is not None and _refused(held, path):
             raise PermissionError(13, "Permission denied", str(path))
         return real(path, *args, **kw)
 
     monkeypatch.setattr(os, "unlink", unlink)
     return lambda name: held.update(name=name)
+
+
+@pytest.fixture
+def refuse_rename(monkeypatch):
+    """`refuse_rename(name)`: every `os.rename` of a file named `name` raises
+    PermissionError; `refuse_rename(None)` lifts it."""
+    real = os.rename
+    held = {"name": None}
+
+    def rename(src, dst, *args, **kw):
+        if held["name"] is not None and _refused(held, src):
+            raise PermissionError(13, "Access is denied", str(src))
+        return real(src, dst, *args, **kw)
+
+    monkeypatch.setattr(os, "rename", rename)
+    return lambda name: held.update(name=name)
+
+
+def trashed(env):
+    """The names the trash beside the run directories holds; None when there is none."""
+    trash = schedule.timed_root(env) / schedule.TRASH
+    return sorted(path.name for path in trash.iterdir()) if trash.exists() else None
+
+
+def is_trash_name(name):
+    return re.fullmatch(r"[0-9a-f]{16}", name) is not None
 
 
 def test_a_removal_that_leaves_a_file_says_so_and_the_next_finishes_it(
@@ -1145,6 +1204,7 @@ def test_a_removal_that_leaves_a_file_says_so_and_the_next_finishes_it(
             f"schedule again once nothing holds it, or remove it") in err
     assert not (where / tick.SCHEDULE_JSON).exists()
     assert tree.exists() and listed_count(clone, tree) == 1
+    assert trashed(env) is None
     refuse(None)
     fakes.answer("uv", {"sync": {"exit": 0}})
     assert do_schedule(clone, env) == 0
@@ -1152,13 +1212,14 @@ def test_a_removal_that_leaves_a_file_says_so_and_the_next_finishes_it(
 
 
 @pytest.mark.parametrize("system", ["linux", "windows"])
-def test_unschedule_removes_schedule_json_first(request, clone, env, refuse, capsys,
-                                                system):
+def test_unschedule_removes_schedule_json_first(request, clone, env, refuse, refuse_rename,
+                                                capsys, system):
     if system == "windows":
         env = request.getfixturevalue("windows")[2]
     assert do_schedule(clone, env) == 0
     where = run_dir(clone, env)
     refuse("a.txt")
+    refuse_rename("a.txt")      # on Windows, a refused path whose rename is refused too
     capsys.readouterr()
     assert schedule.unschedule_main([], env=env, start=clone) == 2
     err = capsys.readouterr().err
@@ -1166,9 +1227,77 @@ def test_unschedule_removes_schedule_json_first(request, clone, env, refuse, cap
     assert ("removed the task; " if system == "windows" else
             f"removed {schedule.TIMER}, {schedule.SERVICE}; ") in err
     assert not (where / tick.SCHEDULE_JSON).exists()
+    assert trashed(env) in (None, [])
     refuse(None)
     assert do_schedule(clone, env) == 0
     assert (where / tick.SCHEDULE_JSON).exists()
+
+
+def test_on_windows_a_refused_path_goes_to_the_trash_and_a_later_call_empties_it(
+        clone, windows, refuse, capsys):
+    tasks, local, env = windows
+    assert do_schedule(clone, env) == 0
+    where = run_dir(clone, env)
+    refuse("a.txt")
+    capsys.readouterr()
+    assert schedule.unschedule_main([], env=env, start=clone) == 0
+    assert f"removed the task and {where}" in capsys.readouterr().out
+    assert not where.exists()
+    names = trashed(env)
+    assert len(names) == 1 and is_trash_name(names[0])
+    trash = where.parent / schedule.TRASH
+    assert (trash / names[0]).read_text() == "alpha\n"
+    # Still refused: the next schedule leaves it and goes on.
+    refuse(is_trash_name)
+    assert do_schedule(clone, env) == 0
+    assert trashed(env) == names
+    # The hold ends: the next call empties the trash.
+    refuse(None)
+    assert schedule.unschedule_main([], env=env, start=clone) == 0
+    assert trashed(env) is None and not where.exists()
+
+
+def test_on_linux_a_refused_path_stays_and_nothing_goes_to_the_trash(clone, env, refuse,
+                                                                     capsys):
+    assert do_schedule(clone, env) == 0
+    where = run_dir(clone, env)
+    refuse("a.txt")
+    capsys.readouterr()
+    assert schedule.unschedule_main([], env=env, start=clone) == 2
+    assert f"{where / 'tree' / 'a.txt'}: Permission denied" in capsys.readouterr().err
+    assert trashed(env) is None
+
+
+@pytest.mark.parametrize("verb", ["schedule", "unschedule"])
+def test_schedule_and_unschedule_empty_a_trash_on_every_system(clone, verb, system_env):
+    env = system_env
+    trash = schedule.timed_root(env) / schedule.TRASH
+    (trash / "0123456789abcdef" / "deep").mkdir(parents=True)
+    (trash / "0123456789abcdef" / "deep" / "x.pyd").write_bytes(b"x")
+    (trash / "fedcba9876543210").write_bytes(b"y")
+    if verb == "schedule":
+        assert do_schedule(clone, env) == 0
+    else:
+        assert schedule.unschedule_main([], env=env, start=clone) == 0
+    assert not trash.exists()
+
+
+def test_emptying_the_trash_never_fails(monkeypatch, windows):
+    tasks, local, env = windows
+    trash = schedule.timed_root(env) / schedule.TRASH
+    trash.mkdir(parents=True)
+
+    def refused(*args, **kw):
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(schedule.temp, "_remove_tree", refused)
+    schedule.empty_trash(env)
+
+    def no_known_place():
+        raise OSError("no profile loaded")
+
+    monkeypatch.setattr(schedule, "_local_app_data", no_known_place)
+    schedule.empty_trash(env)
 
 
 def test_a_schedule_json_that_refuses_removal_stops_the_removal(clone, env, refuse,

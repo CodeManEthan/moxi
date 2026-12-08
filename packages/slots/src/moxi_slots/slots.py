@@ -12,14 +12,13 @@ slot it would not remove.
 from __future__ import annotations
 
 import os
-import shlex
 import time
 from collections.abc import Iterable
 from dataclasses import replace
 
 from moxi import times
 
-from . import panes, places, registry, server, tmux
+from . import backend, panes, places, registry, tmux  # noqa: F401 -- tmux tests read slots.panes
 from .errors import Refused, UsageError
 from .model import (ENDED, FREE, HIGHEST, HOLD_MAX, HOME_MARK, LOWEST, MISSING, OCCUPIED,
                     Hold, Listing, Removed, Slot, check_holder, check_name, check_number,
@@ -48,13 +47,13 @@ def resolve(slot: int | str, reg: Registry) -> int:
 
 
 def list_slots() -> Listing:
-    """Every slot, from one tmux call joined with the registry. Never raises: when the
-    slots can't be read the listing says so (`ok` False, `why`)."""
+    """Every slot, from one backend snapshot joined with the registry. Never raises: when
+    the slots can't be read the listing says so (`ok` False, `why`)."""
     from .errors import SlotsError
 
     try:
         reg = registry.read()
-        return panes.listing(reg)
+        return backend.current().snapshot(reg)
     except SlotsError as exc:
         return Listing(ok=False, why=str(exc))
 
@@ -67,12 +66,12 @@ def show(slot: int | str) -> Slot | None:
         number = resolve(slot, reg)
     except Refused:
         return None
-    return panes.listing(reg).find(number)
+    return backend.current().snapshot(reg).find(number)
 
 
 def _snapshot() -> tuple[Registry, Listing]:
     reg = registry.read()
-    return reg, panes.listing(reg)
+    return reg, backend.current().snapshot(reg)
 
 
 def _lowest_free(reg: Registry, listing: Listing, taken: Iterable[int] = ()) -> int | None:
@@ -156,7 +155,7 @@ def create(numbers: Iterable[int] | None = None, *, count: int = 1,
            name: str | None = None) -> list[int]:
     """Make slots: the given `numbers` (a missing one is made again), or the `count`
     lowest free numbers. `name` names the one slot made. Returns the numbers made, once
-    their home panes run their shells (`await_shells`).
+    their home panes run their shells (`await_shells`, on tmux).
 
     Refuses `in-use` for a number whose session is live, `name-taken` for a name another
     slot has, and `no-free-slot` when no number from 1 to 999 is free or the new numbers
@@ -173,7 +172,8 @@ def create(numbers: Iterable[int] | None = None, *, count: int = 1,
         check_name(name)
         if (len(wanted) if wanted else count) != 1:
             raise UsageError("a name names one slot; create one slot to name it")
-    server.ensure()
+    active = backend.current()
+    active.ensure()
     made: list[int] = []
     with registry.locked():
         reg, listing = _snapshot()
@@ -202,19 +202,24 @@ def create(numbers: Iterable[int] | None = None, *, count: int = 1,
                         launch=False)
         try:
             for number in wanted:
-                make_session(number)
-                made.append(number)
                 row = reg.rows.get(number)
                 if row is None:
                     reg.rows[number] = Row(time.time())
-                else:
-                    row.created = time.time()
+                try:
+                    active.create_slot(number, reg)
+                except BaseException:
+                    if row is None:
+                        reg.rows.pop(number, None)
+                    raise
+                made.append(number)
+                reg.rows[number].created = time.time()
             if name is not None:
                 reg.rows[made[0]].name = name
         finally:
             if made:
                 registry.write(reg)
-    await_shells(made)
+    if active.name == "tmux":
+        await_shells(made)
     return made
 
 
@@ -285,10 +290,11 @@ def remove(numbers: Iterable[int | str] | None = None, *, all_free: bool = False
                     raise Refused(why[0], why[1], holder=_holder_of(found, why[0]))
                 if found not in targets:
                     targets.append(found)
+        active = backend.current()
         try:
             for found in targets:
                 if found.state != MISSING:
-                    tmux.call("kill-session", "-t", session_target(found.number))
+                    active.kill_slot(found.number, reg)
                 reg.rows.pop(found.number, None)
                 removed.append(found.number)
         finally:
@@ -443,34 +449,26 @@ def inside_this_server(env=None) -> bool:
 
 
 def attach_argv(slot: int | str) -> list[str]:
-    """The command that attaches a terminal to a slot: `tmux -S <socket> attach-session
-    -t =slot-<n>`, or `switch-client` from a pane of this same server. A slot with no
-    session (missing, or a number not yet a slot) is made first, through `create`, so a
-    new number is refused at `max_slots` (`no-free-slot`); an unknown name is refused
-    (`no-slot`)."""
-    from .settings import tmux_path
-
-    path = tmux_path()
+    """The command that attaches a terminal to a slot. A slot with no session (missing,
+    or a number not yet a slot) is made first, through `create`, so a new number is
+    refused at `max_slots` (`no-free-slot`); an unknown name is refused (`no-slot`)."""
+    active = backend.current()
     reg = registry.read()
     number = resolve(slot, reg)
-    found = panes.listing(reg).find(number)
+    found = active.snapshot(reg).find(number)
     if found is None or found.state == MISSING:
         try:
             create([number])
         except Refused as exc:
             if exc.reason != "in-use":
                 raise
-    verb = "switch-client" if inside_this_server() else "attach-session"
-    return [path, "-S", places.socket(), verb, "-t", session_target(number)]
+        reg = registry.read()
+    return active.attach_argv(number, reg)
 
 
 def attach_env(argv: list[str], env=None) -> dict[str, str]:
-    """The environment to exec `argv` in: a `switch-client` keeps `TMUX` (it names this
-    server, and tells tmux which client to switch); an attach drops it."""
-    env = dict(os.environ if env is None else env)
-    if "switch-client" in argv:
-        return env
-    return tmux.client_env(env)
+    """The environment to run the attach command in."""
+    return backend.current().attach_env(argv, env)
 
 
 def busy() -> list[str]:
@@ -480,7 +478,7 @@ def busy() -> list[str]:
     from .jobs import jobs
 
     reg = registry.read()
-    listing = panes.listing(reg)
+    listing = backend.current().snapshot(reg)
     lines = []
     for found in (*listing.slots, *listing.unregistered):
         if found.state == MISSING:
@@ -495,7 +493,7 @@ def busy() -> list[str]:
 
 
 def quoted(argv: list[str]) -> str:
-    return shlex.join(argv)
+    return backend.current().quote_argv(argv)
 
 
 __all__ = ["resolve", "list_slots", "show", "refuse_past_cap", "make_session", "SHELL_WAIT",
