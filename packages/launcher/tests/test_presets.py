@@ -837,6 +837,7 @@ def test_a_go_posture_from_a_seat_needs_the_brief_too():
 ])
 def test_the_mode(monkeypatch, harness, target, links, mode, turns):
     monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    monkeypatch.setattr(presets, "unix_sockets", lambda: True)
     assert presets.mode_of(harness, target, available=only(*links)) == (mode, turns, [])
 
 
@@ -940,6 +941,7 @@ def test_a_headless_codex_launch_without_an_identity_runs_under_the_host_where_i
         monkeypatch):
     monkeypatch.setattr(presets, "comms_api", lambda: headless_comms("codex"))
     monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    monkeypatch.setattr(presets, "unix_sockets", lambda: True)
     assert resolve(typed={"harness": "codex", "target": "headless"},
                    available=only("comms", "turns")).mode == "host"
     monkeypatch.setattr(presets, "_host_installed", lambda: False)
@@ -2297,7 +2299,7 @@ def test_check_warns_of_a_defaults_value_a_bare_launch_refuses(monkeypatch):
     assert found == [("defaults", "recycle_at_limit", presets.WARNING,
                       "a launch with no preset is refused: relaunch at limit needs slots "
                       "and a slot launch",
-                      "launch it in a slot (--target slot) where tmux slots run, or "
+                      "launch it in a slot (--target slot) where slots run, or "
                       "set recycle_at_limit off")]
     # A seat that launches in a slot meets no refusal, so only the warning is said.
     assert not errors('[defaults]\nrecycle_at_limit = "relaunch"\n'

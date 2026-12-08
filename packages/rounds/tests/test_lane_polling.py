@@ -209,7 +209,7 @@ def test_a_far_side_holds_the_requests_pick_and_workers_and_admits_by_its_worker
 
 def far_peaks(lane: Lane, parts: dict) -> None:
     """Write the far side's package peaks for proj-a's check."""
-    path = check_line.package_peaks_file(lane.lock)
+    path = check_line.package_peaks_file(lane.lock, check_line.system_measure())
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"proj-a": {"check": parts}}), encoding="utf-8")
 
@@ -259,6 +259,44 @@ def test_a_waiting_far_run_s_ticket_carries_the_requests_pick_and_workers(
     [ticket] = tickets
     assert {key: ticket[key] for key in WHAT_IT_IS} == WHAT_IT_IS
     assert ticket["from_host"] == serving.host_name()
+
+
+def test_a_polling_far_side_names_its_run_tree_as_the_root_of_its_place(
+        lane, work, tmp_path):
+    output = tmp_path / "check-1.log"
+    poll = sending.PollSession("far", lane.table, request(work, [PY, "-c", "pass"]))
+    try:
+        poll.ask()
+        assert read_answer(poll)[0] == "placed"
+        placed = check_line.holder(check_line.slot_path(lane.lock, 1))
+        done = poll.finish(worktree=work.root, output=output)
+    finally:
+        poll.close()
+
+    assert done.exit_code == 0
+    assert placed is not None and placed["cwd"] == placed["tree_dir"]
+    assert Path(placed["cwd"]).parent == lane.trees
+
+
+def test_a_waiting_far_run_names_its_run_tree_as_the_root_of_its_ticket(
+        lane, work, tmp_path, holder):
+    held = holder(lane.lock)
+    tickets: list[dict] = []
+
+    def say(line: str) -> None:
+        if not tickets:
+            tickets.extend(dict(one.fields) for one in check_line.tickets(lane.lock))
+            held.stdin.close()
+
+    done = sending.send("far", lane.table, {
+        **request(work, [PY, "-c", "pass"]), "version": frames.VERSION,
+        "poll": False, "wait": True},
+        worktree=work.root, output=tmp_path / "check-1.log", say=say)
+
+    assert done.exit_code == 0
+    [ticket] = tickets
+    assert ticket["cwd"] == ticket["tree_dir"]
+    assert Path(ticket["cwd"]).parent == lane.trees
 
 
 def test_polling_names_a_held_shared_lock_and_releases_the_check_place(
@@ -503,7 +541,7 @@ def test_a_coordinated_wait_says_its_line_again_when_its_estimate_changes(
         "stage": "B1", "step": "check", "repo": "p", "check_lock": 1,
         "memory_mib": 1024})
     far = holder(lanes.lane.lock)
-    peaks = check_line.package_peaks_file(checking.lock_file())
+    peaks = check_line.package_peaks_file(checking.lock_file(), check_line.system_measure())
 
     def estimate(mib: int) -> None:
         peaks.write_text(json.dumps({"proj-a": {"check": {"": [64], "a": [mib]}}}),

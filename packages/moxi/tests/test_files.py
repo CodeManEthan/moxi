@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
@@ -13,7 +14,9 @@ import threading
 import time
 from pathlib import Path
 
+import psutil
 import pytest
+from moxi_dev.testing import PROC_WAIT_S
 
 from moxi import _win, files
 
@@ -226,7 +229,11 @@ def test_a_killed_holder_frees_the_lock_at_once(tmp_path, holder):
     except ProcessLookupError:
         pass
     proc.wait()
-    with files.lock(path, timeout_s=0):
+    # On Windows a venv's python.exe is a launcher: the interpreter holding the lock ends
+    # a moment after it.
+    with contextlib.suppress(psutil.NoSuchProcess):
+        psutil.Process(proc.own_pid).wait(PROC_WAIT_S)
+    with files.lock(path, timeout_s=PROC_WAIT_S):
         pass
 
 

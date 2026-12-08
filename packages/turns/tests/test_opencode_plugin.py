@@ -148,7 +148,7 @@ def run_plugin(tmp_path, cases, *, ping, record=None, hook_results=None, setting
     if mode is not None:
         argv.append(mode)
     done = subprocess.run(argv,
-                          capture_output=True, text=True, timeout=timeout,
+                          capture_output=True, encoding="utf-8", timeout=timeout,
                           env=dict(os.environ), cwd=tmp_path)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout.strip().splitlines()[-1])

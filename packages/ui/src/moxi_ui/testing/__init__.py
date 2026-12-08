@@ -458,7 +458,8 @@ class _Driver:
 
     def call(self, what: str, run: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         """`run(*args, **kwargs)`, bounded at `CALL_S`. Past the bound a call that fails
-        raises a `RuntimeError` naming the call; one that returns gives a `BoundWarning`."""
+        raises a `RuntimeError` naming the call; one that returns gives a `BoundWarning`.
+        Either comes once `end` has returned, so the processes it killed have ended."""
         timer = threading.Timer(CALL_S, self.end, args=(what,))
         timer.daemon = True
         armed = self.ended is None
@@ -469,11 +470,16 @@ class _Driver:
         except Exception as exc:
             if self.ended is None:
                 raise
+            if armed:
+                # The kill closed the driver's pipe, which failed the call while `end`
+                # still waits for the processes to end.
+                timer.join()
             raise RuntimeError(f"the browser stopped answering: {self.ended} took more than "
                                f"{CALL_S:g} s, so its processes were ended") from exc
         finally:
             timer.cancel()
         if armed and self.ended is not None:
+            timer.join()
             # Recorded as a warning whatever the run's filters say: the bound has done its
             # work, and the test it ran in stands on its own outcome.
             with warnings.catch_warnings():
@@ -484,8 +490,12 @@ class _Driver:
         return returned
 
     def end(self, what: str) -> None:
-        """Kill the processes and every process under them; `what` is the call that ran
-        past `CALL_S`."""
+        """Kill the processes and every process under them, and wait up to `WAIT_S` for
+        them to end, so that on return they have ended on every system (Windows ends a
+        killed process a moment after the kill); `what` is the call that ran past
+        `CALL_S`. A child of this process counts as ended once it has exited: its exit
+        status is left for the code that started it (asyncio's child watcher, for
+        Playwright's driver) to read."""
         import psutil
 
         self.ended = what
@@ -495,11 +505,30 @@ class _Driver:
                 doomed += [*process.children(recursive=True), process]
             except psutil.Error:
                 pass
+        ours = {found.pid for found in psutil.Process().children()}
         for process in doomed:
             try:
                 process.kill()
             except psutil.Error:
                 pass
+        deadline = time.monotonic() + WAIT_S
+        # `wait_procs` reaps a child of this process, so it waits only for the others.
+        psutil.wait_procs([found for found in doomed if found.pid not in ours], timeout=WAIT_S)
+        mine = [found for found in doomed if found.pid in ours]
+        while mine and time.monotonic() < deadline:
+            mine = [found for found in mine if not _exited(found)]
+            if mine:
+                time.sleep(0.05)
+
+
+def _exited(process: Any) -> bool:
+    """Whether `process` has exited, read without reaping it: a zombie has."""
+    import psutil
+
+    try:
+        return not process.is_running() or process.status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return True
 
 
 @pytest.fixture(scope="session")

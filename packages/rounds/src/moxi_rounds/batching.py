@@ -339,7 +339,7 @@ GAVE_UP = "gave up"
 #: the machine's check lock the run held and the test workers it declared
 #: (`checking.lock_fields`).
 LOCK_FIELDS = ("check_lock", "available_mib", "need_mib", "estimate_mib",
-               "reserved_mib", "places_held", "cap_mib", "cap_end", "workers")
+               "reserved_mib", "measure", "places_held", "cap_mib", "cap_end", "workers")
 #: Why a head is given up with no push: the `ci` setting names no ref to push it to.
 NO_REF_WHY = "no ref"
 #: Why a pushed head is given up quietly: its push showed no run and nothing still
@@ -2453,7 +2453,8 @@ class _Pass:
         try:
             ran = self.ci.check(self.place, argv, values, timeout_s=timeout_s,
                                 memory_mib=own.memory_mib(table),
-                                workers=own.workers(table), wait_s=CARRY_WAIT_S)
+                                workers=own.workers(table), alone=own.alone(table),
+                                wait_s=CARRY_WAIT_S)
         except check_line.NotFree as exc:
             return ({"kind": SCOPED_CHECK, "same_tree": None, "argv": list(argv),
                      "ended": LINE_END},

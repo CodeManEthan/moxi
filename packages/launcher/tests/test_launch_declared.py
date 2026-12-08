@@ -44,7 +44,7 @@ def no_exec(monkeypatch):
     seen = []
     monkeypatch.setattr(targets, "_execve", lambda command, argv, env: seen.append(argv))
     if sys.platform == "win32":
-        def start_child(self, launch):
+        def start_child(self, launch, made=None):
             targets._on_started(launch.conn, launch.request_id, os.getpid())
             seen.append(list(launch.argv))
             return targets.Started("started", exits.OK, pid=os.getpid())

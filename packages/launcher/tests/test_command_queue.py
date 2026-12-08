@@ -4,6 +4,7 @@ execution and ends, dependencies, presentation and tree-ending wall clocks."""
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import uuid
 from pathlib import Path
@@ -94,6 +95,9 @@ def run_tick(**kwargs):
     ("max_budget_usd", 1.0, "command-takes-no-max-budget-usd"),
     ("keep_open", True, "command-takes-no-keep-open"),
     ("declaration", "d1", "command-takes-no-declaration"),
+    ("round", "p/r", "command-takes-no-round"),
+    ("step", "build", "command-takes-no-step"),
+    ("stage", "B2", "command-takes-no-stage"),
 ])
 def test_a_command_refuses_every_agent_only_row(tmp_path, field, value, code):
     with pytest.raises(queue.QueueRefused) as refused:
@@ -318,6 +322,28 @@ def test_a_relative_path_entry_preserves_symlink_parent_components(tmp_path, mon
     run_tick(env={**os.environ, "PATH": "link/.."})
     ended = wait_ended("symlink-path")
     assert ended.state == "done" and (work_dir / "marker.txt").read_text() == "intended"
+
+
+def test_a_command_that_leaves_paths_uncommitted_is_not_read_or_told(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    for args in (("init", "-q", "-b", "main"),
+                 ("-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                  "commit", "-q", "--allow-empty", "-m", "start")):
+        subprocess.run(["git", "-C", str(work), *args], check=True, capture_output=True)
+    program = script(tmp_path, "import pathlib\npathlib.Path('left.txt').write_text('x')\n")
+    add_command(tmp_path, "leaves", program, cwd=work)
+    run_tick()
+    ended = wait_ended("leaves")
+    assert ended.state == "done" and (work / "left.txt").exists()
+    assert "dirty_at_start" not in ended.runs[0] and "uncommitted" not in ended.runs[0]
+    conn = store.connect()
+    try:
+        texts = [event.detail["text"] for event in queue_store.events(conn, ended.seq)
+                 if event.kind == "notice"]
+    finally:
+        conn.close()
+    assert texts and not any("uncommitted" in text for text in texts)
 
 
 def test_nonzero_fails_and_keeps_a_notice_with_argv_status_and_log(tmp_path):
@@ -576,6 +602,31 @@ def test_command_jobs_and_agent_entries_take_no_room_from_each_other(
     finally:
         queue.remove("command-job", end=True)
         wait_ended("command-job")
+
+
+def test_a_remove_whose_own_end_is_settled_first_is_not_refused(tmp_path, monkeypatch):
+    sleeper = script(tmp_path, "import time\ntime.sleep(60)\n")
+    add_command(tmp_path, "settled-first", sleeper)
+    run_tick()
+    assert find("settled-first").state == "running"
+    real_end_run = queue.end_run
+
+    def end_run_then_settle(conn, job, *, env=None):
+        how = real_end_run(conn, job, env=env)
+        wait_ended(job.job_id)
+        return how
+
+    monkeypatch.setattr(queue, "end_run", end_run_then_settle)
+    said = queue.remove("settled-first", end=True)
+    assert said.data["outcome"] == "removed" and "removed settled-first" in said.lines
+    ended = find("settled-first")
+    assert ended.state == "removed" and ended.reason == "removed by hand"
+    conn = store.connect()
+    try:
+        kinds = [event.kind for event in queue_store.events(conn, ended.seq)]
+    finally:
+        conn.close()
+    assert kinds.count("notice") == 1
 
 
 def test_show_and_list_print_command_argv_status_and_log(tmp_path):

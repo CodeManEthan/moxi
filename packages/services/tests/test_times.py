@@ -5,6 +5,7 @@ the process's own, by exact text and by `assert_no_raw_times`."""
 from __future__ import annotations
 
 import io
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -19,7 +20,7 @@ from moxi_services.verdict import judge
 from fake_units import Unit
 from services_kit import add, written
 
-PY = "/usr/bin/python3"
+PY = sys.executable
 AT = 1_794_146_589.0  # 2026-11-08T14:03:09Z; 19:33:09 in Asia/Kolkata
 ISO = "2026-11-08T14:03:09Z"
 #: The moment and the clock time of `AT` in Asia/Kolkata, by clock.

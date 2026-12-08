@@ -261,10 +261,12 @@ def test_binary_content_ignores_textconv_and_external_diff(repo):
     os.name == "nt", reason="Windows paths cannot hold undecodable bytes"
 )
 def test_a_non_utf8_git_path_keeps_its_bytes(repo):
+    # The commit is made through git's index, with no file of that name on disk: some
+    # file systems (APFS) refuse the name, but a clone there can still hold it.
     path = os.fsdecode(b"raw-\xff.md")
-    with open(repo / path, "wb") as fh:
-        fh.write(b"line\n")
-    raw_git(repo, "add", "-A", check=True)
+    blob = raw_git(repo, "hash-object", "-w", "--stdin", stdin_data=b"line\n", check=True)
+    cacheinfo = f"100644,{blob.stdout.decode().strip()},{path}"
+    raw_git(repo, "update-index", "--add", "--cacheinfo", cacheinfo, check=True)
     raw_git(repo, "commit", "-q", "-m", "raw path", check=True)
     [batch] = added.read_added(
         reader(repo), commits=(oid(repo),), want=("lines", "paths", "files")
@@ -384,9 +386,14 @@ def test_names_alone_read_every_first_parent_diff_in_one_log(repo):
     commits.append(odd)
     branch(repo, "side", commits[1])
     side = commit(repo, "side", {"s-side.md": b"s\n"})
-    branch(repo, "main", odd)
-    raw_git(repo, "merge", "-q", "--no-ff", side, "-m", "merge", check=True)
-    commits.append(oid(repo))
+    # The merge is made without the work tree too: no Windows checkout holds the name.
+    merged = raw_git(repo, "merge-tree", "--write-tree", odd, side, check=True).stdout
+    merged_tree = merged.decode("ascii").split()[0]
+    parents = ("-p", odd, "-p", side)
+    made = raw_git(repo, "commit-tree", merged_tree, *parents, "-m", "merge", check=True)
+    merge = made.stdout.decode("ascii").strip()
+    raw_git(repo, "update-ref", "refs/heads/main", merge, check=True)
+    commits.append(merge)
 
     commands: list[tuple[str, ...]] = []
     names = added.read_added(reader(repo, commands), commits=commits, want=("paths",))

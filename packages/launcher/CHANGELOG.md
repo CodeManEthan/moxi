@@ -2,6 +2,63 @@
 
 ## Unreleased
 
+- `queue remove --end` no longer refuses a running job as busy when the job's run,
+  ended by that remove, is settled `removed` by its waiter before the remove writes;
+  it reports the job removed.
+- A job of a stage's build step (`round_step`) that ends `done` is read once at the next
+  tick: when rounds' `check_due` (interface 4) says the stage's check is due and no job
+  not ended is `--after` the build or carries the stage's check step, the tick queues one
+  command job, `moxi rounds check ROUND B<n> --if-due`, in the stage's worktree, telling
+  the round's lead of a failure, in a chain of its own. The ended job gets a
+  `check-queued` event naming it, or `check-not-queued` with the first reason. A build
+  that ends `done` with a failed run at its tip tells the lead once per tip
+  (`check-failed-at-tip`).
+- `queue add --notify-on failed`: the notify name is told of the job's failure or cut-off
+  only; while comms names a queue owner, a `done` end goes to the owner alone.
+- A stall notice passes its subject as `heads_up` where comms offers interface 6, so a
+  cold notify name's alert gets the heads-up name a line.
+- `run`, `preview` and `queue add` take `--round R --step S [--stage B<n>]`
+  to launch a round's step. rounds' read API (interface 2, `step_launch`) gives its
+  folder, the build's worktree or the round's folder, and its tier's model for the
+  harness under a typed `--model`; a typed place is refused `round-cwd`, and a tier with
+  no model for the harness `no-tier-model`. The launch row records `round_step`. A queued
+  step's job takes the step's work and tells the round's lead unless typed, a round's
+  own step holds its folder alone, an `--again` copy reads its step again, and a command
+  job takes none of the flags. Without rounds the flags are refused `needs-rounds`.
+- Each queue tick pulls round work: a job for each step rounds marks queued and ready
+  (`queue_work()`), matched by its round, stage, step and brief digest; an unlaunched
+  job whose step left the list is removed; a step add refuses is written as a
+  `pull-refused` event and told once to the round's lead.
+- The queue's memory gate takes none of its room for a short moxi command: a command job
+  whose argv runs the `moxi` program (`moxi` or `moxi.exe`) with `rounds check`,
+  `rounds finish` or `rounds merge-target` is held only by the gate's pressure line.
+  Before, only `rounds check` was; a finish or merge-target needed the job figure. A
+  `moxi` wrapped in `env` or a shell still needs it. While such commands run, the tick
+  names their job scopes to the gate with their verbs, so a finish's or merge-target's
+  scope keeps no room from later launches, and a check's keeps none once its run has a
+  scope the gate counts. With rounds installed at interface 3, the tick hands the gate
+  one reader a pass of the running checks' expected peaks (rounds' `check_runs()`),
+  loaded only when the gate counts a run's or check's scope, and the gate counts a
+  check's scopes up to that peak where it is lower. Without rounds, or with an older
+  one, each check's scopes count up to their own bounds. This needs the core with the
+  gate's `commands` and `expect_tags` arguments.
+- Every headless queue run, marked or not, is stamped with its job id,
+  `MOXI_LAUNCHER_QUEUE_JOB`, through the launch request's new `queue_job` field; a slot
+  run is not. The stamp is a session stamp, so a launch from inside a queue session
+  drops it.
+- The queue-foreground guard, `launcher.queue-foreground`: in a stamped session it
+  refuses Claude Code's `Bash` or `PowerShell` with `run_in_background` true, every
+  `Monitor`, and `Agent` or `Task` unless `run_in_background` is false, each refusal
+  saying what to do instead, since the session ends with its turn and background work
+  dies with it. The new setting `foreground_guard.enabled` (on by default) turns it off
+  from each session's next start.
+- A job's first run records how many paths its git folder held uncommitted, before any
+  `--pre-merge`; when its folder was clean then, each run's end records the paths
+  uncommitted, and a job that ends `done` with any tells its notify name once, naming
+  the count, the folder and the first five paths. It changes no state.
+- The launcher no longer refuses slot targets on native Windows up front; it delegates
+  platform availability to `slots.supported()` and uses backend-neutral wording for slot
+  targets.
 - A queued run's waiter counts the queue as switched off only when the launcher's config
   reads cleanly with `queue.enabled` not true. A read that fails (a config holding a key
   the waiter's code doesn't know, as after an update the waiter began before, or a file

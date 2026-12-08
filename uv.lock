@@ -1544,6 +1544,7 @@ turns = [
 dev = [
     { name = "moxi-dev" },
     { name = "moxi-turns" },
+    { name = "psutil" },
     { name = "pytest" },
 ]
 
@@ -1559,6 +1560,7 @@ provides-extras = ["turns"]
 dev = [
     { name = "moxi-dev", editable = "packages/moxi-dev" },
     { name = "moxi-turns", editable = "packages/turns" },
+    { name = "psutil", specifier = ">=5.9" },
     { name = "pytest" },
 ]
 

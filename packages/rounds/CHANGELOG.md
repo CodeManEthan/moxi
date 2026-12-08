@@ -2,6 +2,49 @@
 
 ## Unreleased
 
+- The read API offers interface 4, which adds `check_due(name, stage)`: whether a
+  stage's check is due to be run now, or the first reason it isn't (`build-ended`,
+  `check-passed-at-tip`, `check-failed-at-tip`, `check-not-ready`, `check-in-line`,
+  `check-step-owned`), with the build's worktree, the round's lead, the branch's tip and
+  the run at the tip a reason names. It takes no lock and writes nothing.
+- `moxi rounds check --if-due` runs nothing and records nothing when a run is already
+  recorded at the tip, of any result, or the build is finished, read again once it holds
+  the check lock. It prints `not run: ROUND B<n> already checked at TIP (run N, exit E)`
+  and exits with that run's exit code, so a check queued behind a build yields to one
+  that ran while it waited.
+- With `check_lock.by_memory` on, a run waiting for the check lock no longer makes a
+  new `check-<k>.lock` at each poll. A missing place file reads as a free place, and only
+  the run that takes the place makes its file, so the files never number more than the
+  most runs that held places at once. Before, a waiter's polls added a file each time,
+  and a later check under a low open-file limit could fail opening them all.
+- The check line reads a run's memory in PSS on Linux, so a page that several of the
+  run's processes map (uv's Python, a venv's libraries, the pages forked test workers
+  share) counts once; on macOS and Windows it stays RSS. The holder record names its
+  `measure`, `check.ran` names it beside `estimate_mib` or `reserved_mib`, and the
+  doctor's row names it. Peaks of each measure are kept in a file of their own:
+  `check.peaks.pss.json` and `check.package-peaks.pss.json` for PSS, the old names for
+  RSS. On Linux the RSS peaks stop counting, so a repo needs `check_lock.peak_min_runs`
+  PSS runs before its expected peak reads again. A process that refuses the PSS read
+  makes the sample give no figure (`use_mib` null) and the run records no peak.
+- `alone = true` in a project's `check` or `ci.local` keeps its run apart: it takes a
+  place of the check lock only when none is held, and nothing starts beside it while it
+  runs. `check_lock.disk_need_mib` (0, unread, by default) holds a run beside others
+  while the filesystem it runs on has less free than that, read with `at_once` above 1
+  as well as with `by_memory`. The waiting lines and a `--no-wait` refusal name each,
+  and the doctor's row gives the free disk against the figure and names a holder that
+  runs alone.
+- The read API offers interface 3, which adds `check_runs()`: each run that holds a place
+  of this machine's check lock and still lives (a live holder, or an orphan whose run
+  still runs), as `{"check_lock", "run_tag", "expect_mib", "orphan"}`. `expect_mib` is
+  the peak the check line expects of the run: its holder record's `expect_mib`, else
+  `check_lock.need_mib` when above 0, else None. It reads files only and takes no lock.
+  The launcher's queue hands it to the core memory gate, which counts a running check's
+  scopes up to that peak.
+- Every brief `moxi rounds brief` writes carries a foreground line: run every command in
+  the foreground and wait for its result, give a long run a longer timeout or split it,
+  and never end the turn while a shell runs, since the session ends with the turn. A
+  build, fix or merge brief adds "Commit what this brief has you commit before you
+  report."; a check brief, which commits nothing, carries the line alone.
 - A flow with `build` has a new step, `render`, after `check`: the judge looks at the
   pages a build draws. Its row reads `done` unless the build's commission recorded render
   settings with a `render.command`; then it is owed by an open render finding, or by a
