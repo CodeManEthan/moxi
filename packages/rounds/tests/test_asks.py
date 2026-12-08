@@ -331,8 +331,9 @@ def test_a_record_that_fails_gives_the_command_with_the_references(rounds, monke
 
     answer = asks.record(plan, "4251")
 
-    assert answer["commands"] == [f"moxi rounds ask {PROJECT} 'Is the export signed?' "
-                                  "--from comms:4251 --see comms:41"]
+    assert answer["commands"] == [f"moxi rounds ask {PROJECT} "
+                                  f"{asks._quote('Is the export signed?')} "
+                                  f"--from comms:4251 --see {asks._quote('comms:41')}"]
 
 
 # -- a person's reply ------------------------------------------------------------------------

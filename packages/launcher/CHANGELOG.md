@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- A job of a stage's build step (`round_step`) that ends `done` is read once at the next
+  tick: when rounds' `check_due` (interface 4) says the stage's check is due and no job
+  not ended is `--after` the build or carries the stage's check step, the tick queues one
+  command job, `moxi rounds check ROUND B<n> --if-due`, in the stage's worktree, telling
+  the round's lead of a failure, in a chain of its own. The ended job gets a
+  `check-queued` event naming it, or `check-not-queued` with the first reason. A build
+  that ends `done` with a failed run at its tip tells the lead once per tip
+  (`check-failed-at-tip`).
+- `queue add --notify-on failed`: the notify name is told of the job's failure or cut-off
+  only; while comms names a queue owner, a `done` end goes to the owner alone.
+- A stall notice passes its subject as `heads_up` where comms offers interface 6, so a
+  cold notify name's alert gets the heads-up name a line.
 - `run`, `preview` and `queue add` take `--round R --step S [--stage B<n>]`
   to launch a round's step. rounds' read API (interface 2, `step_launch`) gives its
   folder, the build's worktree or the round's folder, and its tier's model for the

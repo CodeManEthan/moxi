@@ -1729,6 +1729,7 @@ The settings, each a flag of `queue add`:
 | `--one-per repo\|folder` | `repo` | what one unfinished job holds: its folder's git repository, or only its folder |
 | `--chain C` | the job's id | the chain name its notices carry (`queue: C: ...`) |
 | `--notify NAME` | `queue.notify_default` | who is told of the job's end and a cut-off; where comms is installed one is required (`no-notify`) |
+| `--notify-on failed` | unset | the notify name is told of a failure or a cut-off only; while comms names a queue owner, a `done` end goes to the owner alone |
 | `--preset P` | the rotation entry's | `seat.NAME` or `project.NAME`; one whose posture rows differ from `[defaults]` only as an entry's own preset with `off_posture` (`off-posture-preset`) |
 | `--max-budget-usd N` | the preset's | Claude's own dollar stop for a headless run |
 | `--run-limit-s N`, `--run-limit-calls N` | the preset's | turns' run limit for each of the run's turns: past either, turns refuses the turn's further tool calls (0 is no limit); a harness turns can't hold to one is refused (`not-yet`) |
@@ -1776,6 +1777,27 @@ A step `queue add` refuses queues nothing and stays queued in rounds: the refusa
 new brief. A brief whose bytes changed after the step was marked is refused
 `brief-changed`. Without rounds, or when its list can't be read, the tick adds and removes
 nothing.
+
+A job whose round step is a stage's `build` step (any role) and that ends `done` is read
+once at the next tick: the queue's check of the stage follows it only if no check of the
+stage's tip has run, is running or is arranged by anyone else. rounds answers the first
+part (its read API interface 4, `check_due`): the check step ready in `moxi rounds next`,
+no run of any result at the tip, no ticket in the check line naming the stage, and no
+worker record on the step. The queue answers the rest from its own jobs: no job not
+ended is `--after` the build job or carries the stage's check step. When all hold, the
+tick adds one command job, `moxi rounds check ROUND B<n> --if-due`, in the stage's
+worktree, with the round step `{round, stage, step: "check"}`, `--one-per folder`,
+`--notify` the round's lead with `--notify-on failed`, in a chain of its own; the build
+job's chain ends and is told as it would be without it. The build job gets one event:
+`check-queued`, naming the job added, or `check-not-queued` with the first reason (rounds' `build-ended`,
+`check-passed-at-tip`, `check-failed-at-tip`, `check-not-ready`, `check-in-line`,
+`check-step-owned`, or the queue's `job-after-build`, `job-checks-stage`, `no-worktree`,
+`no-rounds`, `rounds-refused`), which `queue show` lists. A build that ends `done` with a
+failed run already at its tip tells the round's lead once per tip (`check-failed-at-tip`):
+`ROUND B<n>: its build ended, but the check at its tip TIP failed (exit N): LOG`, or
+`was ended at its time limit` in place of `failed (exit N)` for a run that hit it. A chain
+that should wait on the check uses `--after` the job `check-queued` names. A job without a
+round step is never read as a build, and without rounds nothing is queued.
 
 ### Command jobs
 
@@ -2178,6 +2200,8 @@ the launch log as it leaves (when, its outcome and whether the switch was on), t
 
 1. settles each run that ended and was not settled by its waiter, and, with the switch
    on, launches again, with the same request id, a job whose launch never got its row;
+   then reads, once, for each job of a stage's build step that ended `done`, whether the
+   stage's check follows it (see "A round's step");
 2. sweeps ended jobs past `queue.keep_days` and sends the notices not yet sent;
 3. with the switch on, picks: `continuing` jobs first, then waiting ones. Within each
    group, ranked jobs come first by rank, then unranked jobs in added order. A command
@@ -2205,7 +2229,9 @@ the launch log as it leaves (when, its outcome and whether the switch was on), t
    told a stall. A job waiting `no-entry-accepts` (an entry taken out of rotation after it
    was added, say) is told sooner, whatever else holds it: once it has waited on it 5
    minutes, then once an hour while it still does, naming the entries out of rotation
-   that would take its work.
+   that would take its work. Where comms offers a tell's `heads_up` (its interface 6),
+   a stall notice passes its subject as one, so a notify name whose session is cold
+   gets the heads-up name a line saying so.
 
 **Wrap-up.** A running job other than a fork-base build is asked to wrap up once per run:
 when its rotation entry's rule has `wrap_marks` and usage answers `wrap` (the tick asks

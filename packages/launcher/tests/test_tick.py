@@ -58,7 +58,7 @@ class Usage:
 
 class Teller:
     """comms' teller: every tell sent, unless a name is in `refuse` or `raise_with`
-    says what to raise."""
+    says what to raise; each call keeps the names it was given and its `heads_up`."""
 
     def __init__(self) -> None:
         self.sent: list[tuple[str, list[str], str]] = []
@@ -69,12 +69,13 @@ class Teller:
         self.owner = ""
 
     def tell(self, module_name, name, key, to, text, *, split, to_queue_owner,
-             retry_reserved, why_nobody):
+             retry_reserved, why_nobody, heads_up=None):
         if self.raise_with is not None:
             raise self.raise_with
         self.calls.append({"module": module_name, "key": key, "split": split,
                            "to_queue_owner": to_queue_owner,
-                           "retry_reserved": retry_reserved})
+                           "retry_reserved": retry_reserved, "to": list(to or []),
+                           "heads_up": heads_up})
         sends = []
         recipients = list(dict.fromkeys(([self.queue_owner()]
                                          if to_queue_owner and self.queue_owner() else [])
@@ -2145,6 +2146,73 @@ def test_owner_delivery_controls_resolution_while_named_failures_stay_history(
     assert notice.told["resolved"] is resolved
 
 
+@pytest.mark.parametrize(("status", "owner", "told"), [
+    (0, "owner", [["owner"]]),
+    (3, "owner", [["owner"], ["lead"]]),
+    (0, "", [["lead"]]),
+])
+def test_notify_on_failed_tells_a_done_end_to_the_owner_alone_while_one_is_set(
+        usage, brief, tmp_path, status, owner, told):
+    job = launched(usage, brief, tmp_path, "--notify-on", "failed")
+    assert job.settings[queue.NOTIFY_ON] == "failed"
+    end_row(job.request_id, status)
+    teller = Teller()
+    teller.owner = owner
+    run_tick(usage, comms=teller)
+    [notice] = [event for event in queue_store_events(job.seq) if event.kind == "notice"]
+    assert notice.detail["to"] == ["lead"]
+    assert notice.detail.get(tick.OWNER_ALONE) is (True if status == 0 else None)
+    assert [to for _, to, _ in teller.sent] == told
+    assert all(text == notice.detail["text"] for _, _, text in teller.sent)
+
+
+def test_a_job_without_notify_on_tells_its_done_end_to_the_owner_and_its_name(
+        usage, brief, tmp_path):
+    job = launched(usage, brief, tmp_path)
+    end_row(job.request_id, 0)
+    teller = Teller()
+    teller.owner = "owner"
+    run_tick(usage, comms=teller)
+    [notice] = [event for event in queue_store_events(job.seq) if event.kind == "notice"]
+    assert tick.OWNER_ALONE not in notice.detail
+    assert [to for _, to, _ in teller.sent] == [["owner"], ["lead"]]
+
+
+@pytest.mark.parametrize("offered", [True, False])
+def test_a_stall_tell_passes_its_heads_up_only_where_comms_takes_one(
+        usage, brief, tmp_path, monkeypatch, offered):
+    monkeypatch.setattr(tick, "heads_up_offered", lambda teller: offered)
+    write_rotation(("a1", HARNESS_A, 1))
+    usage.full = {HARNESS_A}
+    add(brief, tmp_path, "--id", "j", "--notify", "lead")
+    start = datetime.now(timezone.utc)
+    comms = Comms()
+    run_tick(usage, comms=comms, at=start)
+    run_tick(usage, comms=comms, at=start + timedelta(minutes=61))
+    [stall] = [event for event in queue_store_events(find("j").seq)
+               if event.kind == "notice" and event.once_key.startswith("stall:")]
+    assert stall.detail["heads_up"] == "queue job j waiting on no-room a1"
+    [call] = comms.calls
+    assert call["to"] == ["lead"]
+    assert call["heads_up"] == (stall.detail["heads_up"] if offered else None)
+
+
+def test_an_end_notice_carries_no_heads_up_even_where_comms_takes_one(
+        usage, brief, tmp_path, monkeypatch):
+    monkeypatch.setattr(tick, "heads_up_offered", lambda teller: True)
+    job = launched(usage, brief, tmp_path)
+    end_row(job.request_id, 3)
+    teller = Teller()
+    run_tick(usage, comms=teller)
+    [call] = teller.calls
+    assert call["heads_up"] is None
+
+
+def test_a_teller_that_is_not_comms_at_its_heads_up_interface_takes_none():
+    assert tick.heads_up_offered(None) is False
+    assert tick.heads_up_offered(Teller()) is False
+
+
 def test_the_cause_holds_codes_and_names_not_words():
     assert tick.cause(["no-room a1: 5h at 93% (room expected 14:20)", "full b1",
                        "row-refused c1: effort"]) == ["no-room a1", "full b1",
@@ -2251,7 +2319,7 @@ def test_each_notice_is_told_once_through_the_teller_keyed_by_its_event(usage, b
         assert call == {"module": "launcher",
                         "key": ("queue", str(notice.id), notice.at),
                         "split": True, "to_queue_owner": True,
-                        "retry_reserved": True}
+                        "retry_reserved": True, "to": ["lead"], "heads_up": None}
         assert notice.told == {
             "key": ["queue", str(notice.id), notice.at], "state": "sent",
             "resolved": True,

@@ -9,8 +9,9 @@ from pathlib import Path
 import pytest
 from moxi import modules
 
-from moxi_rounds import (api, checking, commissioning, dropping, freezing, leads, log,
-                         opening, paths, step_workers, verdicts)
+from moxi_rounds import (api, check_line, checking, commissioning, dropping, freezing,
+                         leads, log, opening, paths, places, step_launch, step_workers,
+                         verdicts)
 from moxi_rounds.errors import BadArgument, NoRound, Refused
 
 ROUND = "proj-a/a-round"
@@ -69,6 +70,12 @@ def test_rounds_announces_interfaces_1_and_2_with_queue_work_and_step_launch():
     assert found1.ok and found2.ok
     assert found2.api.queue_work is api.queue_work
     assert found2.api.step_launch is api.step_launch
+
+
+def test_rounds_announces_interface_4_with_check_due():
+    found = modules.load("rounds", interface=4)
+    assert found.ok
+    assert found.api.check_due is api.check_due
 
 
 # -- queue_work() ------------------------------------------------------------------------
@@ -289,3 +296,177 @@ def test_step_launch_refuses_unknown_round_step_stage_and_uncommissioned_build(
         api.step_launch(ROUND, "build", "B1")
     with pytest.raises(Refused, match="takes no stage"):
         api.step_launch(ROUND, "ratify", "B1")
+
+
+# -- check_due() -------------------------------------------------------------------------
+
+@pytest.fixture
+def checked_build(project_env, tmp_path, capsys):
+    """The round in the `fix` flow with B1 commissioned on `work` and one commit made on
+    it, so its check is due. Returns `(round log, worktree, tip)`."""
+    git_repo, notes_dir = project_env
+    opening.open_round(ROUND, description="a fix round", by="planner", flow="fix")
+    path = log.round_log(notes_dir / "rounds" / "a-round")
+    log.append(path, "stage.declared",
+               {"id": "B1", "repo": "proj-a", "branch": "work", "after": []},
+               by="planner")
+    made = commissioning.commission(ROUND, "B1", builder="coder", by="planner")
+    (made.worktree / "work.txt").write_text("work\n", encoding="utf-8")
+    git_repo.git("-C", str(made.worktree), "add", "work.txt")
+    git_repo.git("-C", str(made.worktree), "commit", "-m", "work")
+    capsys.readouterr()
+    return path, made.worktree, git_repo.rev("work")
+
+
+def ran_at(path: Path, tip: str, exit_code: int | None, output: Path) -> dict:
+    """Record a run of the check of B1 at `tip`, as a check run elsewhere would."""
+    return log.append(path, "check.ran", {
+        "stage": "B1", "step": "check", "commit": tip, "merge_base": tip,
+        "argv": CHECK_OK, "exit_code": exit_code, "duration_s": 0.1,
+        "output": places.contract_home(str(output))}, by="coder")
+
+
+def reason_of(found: dict) -> tuple:
+    return found["due"], found["reason"]
+
+
+def test_check_due_reads_due_with_the_worktree_the_lead_and_the_tip_and_writes_nothing(
+        checked_build, tmp_path):
+    _path, worktree, tip = checked_build
+    before = snapshot(tmp_path)
+
+    found = api.check_due(ROUND, "B1")
+
+    assert snapshot(tmp_path) == before
+    assert found == {"round": ROUND, "stage": "B1", "due": True, "reason": None,
+                     "detail": None, "cwd": str(worktree), "lead": "proj-lead",
+                     "tip": tip, "run": None}
+
+
+def test_check_due_names_its_reasons_in_their_order():
+    assert step_launch.DUE_REASONS == (
+        "build-ended", "check-passed-at-tip", "check-failed-at-tip", "check-not-ready",
+        "check-in-line", "check-step-owned")
+
+
+def test_check_due_reads_build_ended_for_a_stage_with_no_open_build(project_env, capsys):
+    _git_repo, notes_dir = project_env
+    opening.open_round(ROUND, description="a fix round", by="planner", flow="fix")
+    log.append(log.round_log(notes_dir / "rounds" / "a-round"), "stage.declared",
+               {"id": "B1", "repo": "proj-a", "branch": "work", "after": []},
+               by="planner")
+    capsys.readouterr()
+
+    found = api.check_due(ROUND, "B1")
+
+    assert reason_of(found) == (False, "build-ended")
+    assert "never commissioned" in found["detail"]
+    assert (found["cwd"], found["tip"], found["run"], found["lead"]) == (
+        None, None, None, "proj-lead")
+
+
+def test_check_due_reads_a_pass_at_the_tip_with_its_run(checked_build):
+    path, worktree, tip = checked_build
+    done = checking.check(ROUND, "B1", by="coder")
+
+    found = api.check_due(ROUND, "B1")
+
+    assert reason_of(found) == (False, "check-passed-at-tip")
+    assert found["run"] == {"n": done.event["n"], "exit": 0, "log": str(done.output)}
+    assert (found["cwd"], found["tip"]) == (str(worktree), tip)
+    assert tip[:12] in found["detail"]
+
+
+def test_check_due_reads_a_failed_run_at_the_tip_with_its_exit_and_log(
+        checked_build, tmp_path):
+    path, _worktree, tip = checked_build
+    output = tmp_path / "check-1.log"
+    first = ran_at(path, tip, 1, output)
+    newest = ran_at(path, tip, 4, output)
+
+    found = api.check_due(ROUND, "B1")
+
+    assert reason_of(found) == (False, "check-failed-at-tip")
+    assert found["run"] == {"n": newest["n"], "exit": 4, "log": str(output)}
+    assert newest["n"] > first["n"] and "exit 4" in found["detail"]
+
+    # A run that passed at the tip reads first, whatever failed there.
+    ran_at(path, tip, 0, output)
+    assert reason_of(api.check_due(ROUND, "B1")) == (False, "check-passed-at-tip")
+
+
+def test_a_run_at_an_older_commit_leaves_the_check_due(checked_build, tmp_path):
+    path, _worktree, _tip = checked_build
+    ran_at(path, "0" * 40, 1, tmp_path / "check-1.log")
+
+    assert reason_of(api.check_due(ROUND, "B1")) == (True, None)
+
+
+def test_check_due_reads_not_ready_while_next_holds_the_check_step(checked_build):
+    _path, worktree, _tip = checked_build
+    (worktree / "left.txt").write_text("not committed\n", encoding="utf-8")
+
+    found = api.check_due(ROUND, "B1")
+
+    assert reason_of(found) == (False, "check-not-ready")
+    assert found["detail"].startswith("the check step of B1 is waiting: ")
+
+
+def test_check_due_reads_in_line_for_a_waiting_ticket_or_a_held_place_of_the_stage(
+        checked_build):
+    lock = checking.lock_file()
+    other = check_line.take(lock, {**check_line.me(), "round": ROUND, "stage": "B2",
+                                   "step": "check"})
+    assert reason_of(api.check_due(ROUND, "B1")) == (True, None)
+
+    ticket = check_line.take(lock, {**check_line.me(), "round": ROUND, "stage": "B1",
+                                    "step": "check"})
+    found = api.check_due(ROUND, "B1")
+    assert reason_of(found) == (False, "check-in-line")
+    assert "waits in the machine's check line" in found["detail"]
+    check_line.leave(lock, ticket)
+    check_line.leave(lock, other)
+    assert reason_of(api.check_due(ROUND, "B1")) == (True, None)
+
+    check_line.write_holder(lock, {**check_line.me(), "round": ROUND, "stage": "B1",
+                                   "step": "check", "check_lock": 1})
+    try:
+        found = api.check_due(ROUND, "B1")
+    finally:
+        check_line.remove_holder(lock)
+    assert reason_of(found) == (False, "check-in-line")
+    assert "holds place 1" in found["detail"]
+
+
+def test_check_due_reads_owned_for_a_check_step_with_a_worker_record(checked_build):
+    step_workers.mark(ROUND, "check", stage="B1", worker="checker-1", by="planner")
+
+    found = api.check_due(ROUND, "B1")
+
+    assert reason_of(found) == (False, "check-step-owned")
+    assert found["detail"] == "the check step of B1 is held by checker-1"
+
+
+def test_check_due_gives_the_first_reason_that_applies(checked_build, tmp_path):
+    path, worktree, tip = checked_build
+    step_workers.mark(ROUND, "check", stage="B1", worker="checker-1", by="planner")
+    lock = checking.lock_file()
+    ticket = check_line.take(lock, {**check_line.me(), "round": ROUND, "stage": "B1",
+                                    "step": "check"})
+    try:
+        assert api.check_due(ROUND, "B1")["reason"] == "check-in-line"
+        (worktree / "left.txt").write_text("not committed\n", encoding="utf-8")
+        assert api.check_due(ROUND, "B1")["reason"] == "check-not-ready"
+        ran_at(path, tip, 2, tmp_path / "check-1.log")
+        assert api.check_due(ROUND, "B1")["reason"] == "check-failed-at-tip"
+    finally:
+        check_line.leave(lock, ticket)
+
+
+def test_check_due_refuses_bad_arguments_and_unknown_rounds(checked_build):
+    with pytest.raises(BadArgument):
+        api.check_due("", "B1")
+    with pytest.raises(BadArgument):
+        api.check_due(ROUND, "not-a-stage")
+    with pytest.raises(NoRound):
+        api.check_due("proj-a/no-such-round", "B1")

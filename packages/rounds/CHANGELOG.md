@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The read API offers interface 4, which adds `check_due(name, stage)`: whether a
+  stage's check is due to be run now, or the first reason it isn't (`build-ended`,
+  `check-passed-at-tip`, `check-failed-at-tip`, `check-not-ready`, `check-in-line`,
+  `check-step-owned`), with the build's worktree, the round's lead, the branch's tip and
+  the run at the tip a reason names. It takes no lock and writes nothing.
+- `moxi rounds check --if-due` runs nothing and records nothing when a run is already
+  recorded at the tip, of any result, or the build is finished, read again once it holds
+  the check lock. It prints `not run: ROUND B<n> already checked at TIP (run N, exit E)`
+  and exits with that run's exit code, so a check queued behind a build yields to one
+  that ran while it waited.
 - With `check_lock.by_memory` on, a run waiting for the check lock no longer makes a
   new `check-<k>.lock` at each poll. A missing place file reads as a free place, and only
   the run that takes the place makes its file, so the files never number more than the
