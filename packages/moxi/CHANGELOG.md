@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Windows: `moxi.proc.spawn(..., cap=)` starts the child suspended and lets it run only
+  once it is in the cap's job, as `run` does, for every lifeline and `detached=True`. A
+  child that ran first could start a process outside the job, so a venv's `python.exe`
+  could leave the real interpreter neither limited by the cap nor ended with the job.
 - New `moxi.units.is_listener(sock)`: whether a socket the supervisor passed (systemd,
   launchd) is listening. On macOS, which refuses `SO_ACCEPTCONN`, it reads the TCP state
   from `TCP_CONNECTION_INFO`; elsewhere `SO_ACCEPTCONN`. A read the system refuses, or an
