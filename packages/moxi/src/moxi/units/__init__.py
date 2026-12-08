@@ -39,6 +39,7 @@ file it did not mark unless told to move it aside (`replace=True`).
     wrap(ref, module=, key=, name=) and unwrap(ref, module=)
                                    a foreign systemd timer's runs behind a switch
     wraps(module)                  the module's wraps, read back
+    is_listener(sock)              whether a socket the supervisor passed is listening
     has_session()                  whether the user's desktop session runs here (launchd)
     start_in_session(name, argv, env=, cwd=, output=)
                                    one job run once in that session (`SessionJob`)
@@ -87,6 +88,7 @@ from ._apply import apply, apply_held, core_lock, remove
 from ._backend import Backend, backend
 from ._declare import UNITS_FROM_SECONDS, declarations, digest, switch_problem
 from ._home import unit_env, home_tag
+from ._listener import is_listener
 from ._path import NOT_INSTALLED, NO_SUPERVISOR, recorded_path
 from ._fence import TASK_REFS_ENV
 from ._plan import plan
@@ -305,7 +307,9 @@ __all__ = [
     "SearchPath", "SessionJob", "SessionStartFailed", "SessionUnavailable", "Stopped", "TakenPath", "NOT_INSTALLED", "NO_SUPERVISOR",
     "TASK_REFS_ENV", "TASK_STATUS_CODES", "TIMER_ON_REFUSED", "UNITS_FROM_SECONDS", "UnitChange", "UnitState", "Wrapped",
     "apply", "apply_switch", "backend", "core_lock", "declarations", "digest", "disable",
-    "enable", "has_session", "unit_env", "home_tag", "ids", "last_runs", "path_source", "plan", "recorded_path",
+    "enable", "has_session", "unit_env", "home_tag", "ids",
+    "is_listener",
+    "last_runs", "path_source", "plan", "recorded_path",
     "register_task", "remove", "remove_task", "restart", "search_path",
     "resume", "start", "start_in_session", "starts", "status", "stop", "switch_problem", "switched_daemons",
     "switched_timers", "timer_turned_on", "unwrap", "wrap", "wraps", "write_fix"]
