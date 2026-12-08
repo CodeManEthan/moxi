@@ -31,6 +31,7 @@ members = [
     "packages/statusline",
     "packages/directories",
     "packages/fleet",
+    "packages/cloud",
     "packages/machines",
     "packages/remote",
 ]
@@ -60,6 +61,7 @@ moxi-memory = { workspace = true }
 moxi-statusline = { workspace = true }
 moxi-directories = { workspace = true }
 moxi-fleet = { workspace = true }
+moxi-cloud = { workspace = true }
 moxi-machines = { workspace = true }
 moxi-remote = { workspace = true }
 
@@ -103,6 +105,7 @@ not-ready = [
     "moxi-statusline",
     "moxi-directories",
     "moxi-fleet",
+    "moxi-cloud",
     "moxi-machines",
     "moxi-remote",
 ]

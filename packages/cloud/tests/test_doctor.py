@@ -1,0 +1,274 @@
+"""`moxi doctor cloud`: one test or more per row, and the rows in order."""
+
+from __future__ import annotations
+
+import os
+import stat
+import subprocess
+import sys
+import types
+
+import pytest
+from moxi import config, modules, proc
+from moxi.paths import Layout
+
+from moxi_cloud import doctor
+
+IDENTITY = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+POSIX_ONLY = pytest.mark.skipif(
+    os.name == "nt", reason="the stand-in claude is a script run by its #! line, which "
+                            "Windows doesn't read")
+
+
+@pytest.fixture(autouse=True)
+def _no_keyring(monkeypatch):
+    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "keyring.backends.null.Keyring")
+
+
+def git(*args, cwd):
+    subprocess.run(["git", *IDENTITY, *args], cwd=cwd, check=True, capture_output=True)
+
+
+def write_config(module, text):
+    path = Layout(module).config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def clone_of(path, url):
+    path.mkdir(parents=True)
+    git("init", "-q", cwd=path)
+    git("remote", "add", "origin", url, cwd=path)
+    return path
+
+
+def stand_in_claude(tmp_path, monkeypatch, body="sys.exit(0)\n"):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    script = bin_dir / "claude"
+    script.write_text(f"#!{sys.executable}\nimport sys, time\n"
+                      "assert sys.argv[1:] == ['auth', 'status']\n" + body)
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+
+def push_state_stub(monkeypatch, state):
+    stub = types.SimpleNamespace(ok=True, reason="", state="present",
+                                 api=types.SimpleNamespace(push_state=lambda **kw: state))
+    real = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, **kw: stub if name == "loadout"
+                        and kw.get("interface") == 1 else real(name, **kw))
+
+
+# -- settings --------------------------------------------------------------------------------
+
+def test_settings_ok():
+    config.change_table("cloud", "repos.acme/api", "set",
+                        '{ memory_repo = "acme/api-memory" }', by="test")
+    row = doctor.settings_row()
+    assert row.state == "ok" and "1 repos row;" in row.detail and "120 s" in row.detail
+
+
+def test_settings_refused_by_hand():
+    write_config("cloud", "cli_wait_s = 0\n")
+    row = doctor.settings_row()
+    assert row.state == "fail" and "cli_wait_s" in row.detail
+
+
+def test_a_repos_row_refused_by_hand():
+    path = Layout("cloud").config_dir() / "repos.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('["acme/api"]\nmemory_repo = "not a repo"\n')
+    row = doctor.settings_row()
+    assert row.state == "fail" and row.detail.startswith("repos rows refused: acme/api ")
+
+
+# -- loadout folder --------------------------------------------------------------------------
+
+def test_loadout_dir_ok(tmp_path):
+    loadout_dir = clone_of(tmp_path / "loadout", "git@github.com:acme/loadout.git")
+    config.set_value("loadout", "source", str(loadout_dir), by="test")
+    write_config("cloud", 'loadout_repo = "acme/loadout"\n')
+    row = doctor.loadout_dir_row()
+    assert row.state == "ok" and row.detail.endswith("remote origin is acme/loadout")
+
+
+def test_loadout_dir_without_a_remote_for_the_repo(tmp_path):
+    loadout_dir = clone_of(tmp_path / "loadout", "https://github.com/acme/other.git")
+    config.set_value("loadout", "source", str(loadout_dir), by="test")
+    write_config("cloud", 'loadout_repo = "acme/loadout"\n')
+    row = doctor.loadout_dir_row()
+    assert row.state == "warn" and row.detail.endswith("has no remote for acme/loadout")
+    assert "remote add origin https://github.com/acme/loadout.git" in row.fix
+
+
+def test_loadout_dir_outside_git(tmp_path):
+    (tmp_path / "plain").mkdir()
+    config.set_value("loadout", "source", str(tmp_path / "plain"), by="test")
+    write_config("cloud", 'loadout_repo = "acme/loadout"\n')
+    row = doctor.loadout_dir_row()
+    assert row.state == "warn" and "is in no git work tree" in row.detail
+
+
+def test_loadout_dir_without_loadout_repo():
+    row = doctor.loadout_dir_row()
+    assert row.state == "warn" and row.detail.startswith("loadout_repo is not set")
+
+
+# -- loadout push ----------------------------------------------------------------------------
+
+def test_loadout_push_off_is_a_warning_naming_the_install_line(monkeypatch):
+    push_state_stub(monkeypatch, types.SimpleNamespace(
+        enabled=False, why="the push needs repo and secrets, and secrets is not installed",
+        fix="moxi install loadout --with secrets"))
+    row = doctor.loadout_push_row()
+    assert row.state == "warn" and row.fix == "moxi install loadout --with secrets"
+    assert row.detail == ("off: the push needs repo and secrets, and secrets is not "
+                          "installed; the loadout folder reaches GitHub only by your own "
+                          "push, which no secrets scan checks")
+
+
+def test_loadout_push_on(monkeypatch):
+    push_state_stub(monkeypatch, types.SimpleNamespace(
+        enabled=True, last=None, line=lambda: "2 commits ahead of origin main"))
+    row = doctor.loadout_push_row()
+    assert row.state == "ok" and row.detail == "2 commits ahead of origin main"
+
+
+def test_a_refused_last_push_names_path_line_and_rule(monkeypatch):
+    last = types.SimpleNamespace(
+        status="refused", fix=None,
+        line=lambda: "refused: abc123 skills/x.md line 3 aws-access-key",
+        next_step=lambda: "rewrite the commits that hold them, then moxi loadout push")
+    push_state_stub(monkeypatch, types.SimpleNamespace(
+        enabled=True, last=last, line=lambda: "never pushed to origin main; the last push "
+                                              "(today): refused: 1 hit"))
+    row = doctor.loadout_push_row()
+    assert row.state == "warn" and row.detail.endswith(
+        "; refused: abc123 skills/x.md line 3 aws-access-key")
+    assert row.fix.startswith("rewrite the commits")
+
+
+def test_loadout_push_through_the_real_interface():
+    row = doctor.loadout_push_row()
+    assert row.name == "loadout push" and row.state in ("ok", "warn")
+
+
+# -- notes -----------------------------------------------------------------------------------
+
+def test_notes_is_an_information_row():
+    row = doctor.notes_row()
+    assert row.state == "ok" and row.fix is None
+    assert row.detail == ("off: a cloud session gets notes only through notes' per-project "
+                          "export, which notes doesn't have yet")
+
+
+# -- memory export ---------------------------------------------------------------------------
+
+def test_memory_export_without_memory(monkeypatch):
+    monkeypatch.setattr(modules, "available", lambda name: name != "memory")
+    row = doctor.memory_export_row()
+    assert row.state == "off" and row.needs == "memory"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="memory runs on Linux and macOS only")
+def test_memory_export_dirs(tmp_path):
+    config.change_table("cloud", "repos.acme/api", "set",
+                        '{ memory_repo = "acme/api-memory" }', by="test")
+    config.change_table("cloud", "repos.acme/web", "set",
+                        '{ memory_repo = "acme/web-memory" }', by="test")
+    api_out = clone_of(tmp_path / "exports" / "api", "https://github.com/acme/api-memory")
+    write_config("memory", f'[export.dirs]\n"{tmp_path / "api"}" = "{api_out}"\n')
+    row = doctor.memory_export_row()
+    assert row.state == "warn" and "has a remote for acme/web-memory," in row.detail
+    clone_of(tmp_path / "exports" / "web", "git@github.com:acme/web-memory.git")
+    write_config("memory", f'[export.dirs]\n"{tmp_path / "api"}" = "{api_out}"\n'
+                           f'"{tmp_path / "web"}" = "{tmp_path / "exports" / "web"}"\n')
+    row = doctor.memory_export_row()
+    assert row.state == "ok"
+    assert row.detail == (f"acme/api-memory in {api_out}; acme/web-memory in "
+                          f"{tmp_path / 'exports' / 'web'}")
+
+
+def test_memory_export_with_no_memory_repo():
+    if os.name == "nt":
+        assert doctor.memory_export_row().state == "off"
+        return
+    row = doctor.memory_export_row()
+    assert row.state == "ok" and row.detail == "no repos row sets a memory_repo"
+
+
+# -- terminal start --------------------------------------------------------------------------
+
+def test_terminal_start_without_claude(tmp_path, monkeypatch):
+    (tmp_path / "empty").mkdir()
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    row = doctor.terminal_start_row()
+    assert row.state == "warn"
+    assert row.detail == ("claude is not on PATH, so start --cli can't run here; the link "
+                          "still works")
+
+
+@POSIX_ONLY
+def test_terminal_start_ok(tmp_path, monkeypatch):
+    stand_in_claude(tmp_path, monkeypatch)
+    row = doctor.terminal_start_row()
+    assert row.state == "ok" and "attaches each data repo with a person's approval" in \
+        row.detail and "must be trusted in Claude Code first" in row.detail
+
+
+@POSIX_ONLY
+def test_terminal_start_not_signed_in(tmp_path, monkeypatch):
+    stand_in_claude(tmp_path, monkeypatch, "sys.exit(1)\n")
+    row = doctor.terminal_start_row()
+    assert row.state == "warn" and row.detail == (
+        "claude auth status exited 1: Claude Code is not signed in, so start --cli can't "
+        "run here; the link still works")
+
+
+@POSIX_ONLY
+def test_terminal_start_bounds_claude_auth_status(tmp_path, monkeypatch):
+    stand_in_claude(tmp_path, monkeypatch, "time.sleep(30)\n")
+    monkeypatch.setattr(doctor, "AUTH_TIMEOUT_S", 1.0)
+    row = doctor.terminal_start_row()
+    assert row.state == "warn" and row.detail.startswith(
+        "claude auth status did not answer in 1 s")
+
+
+@POSIX_ONLY
+def test_terminal_start_without_a_private_terminal(tmp_path, monkeypatch):
+    stand_in_claude(tmp_path, monkeypatch)
+    monkeypatch.setattr(proc, "terminal_here", lambda: "this Windows has no pseudo-console "
+                                                       "(Windows 10 1809 or later has one)")
+    row = doctor.terminal_start_row()
+    assert row.state == "warn" and row.detail.endswith(
+        "so start --cli runs only from your own terminal here")
+
+
+# -- install_from ----------------------------------------------------------------------------
+
+@pytest.mark.parametrize(("text", "state", "words"), [
+    ("", "ok", "empty: a session installs Moxi from the package index"),
+    ('install_from = "git+https://github.com/acme/moxi@main"\n', "ok",
+     "a session installs Moxi from git+https://github.com/acme/moxi@main"),
+    ('install_from = "https://github.com/acme/moxi"\n', "fail", "does not start with git+"),
+])
+def test_install_from(text, state, words):
+    write_config("cloud", text)
+    row = doctor.install_from_row()
+    assert row.state == state and words in row.detail
+
+
+# -- the rows --------------------------------------------------------------------------------
+
+def test_the_rows_in_order(tmp_path, monkeypatch):
+    (tmp_path / "empty").mkdir()
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    assert [row.name for row in doctor.rows()] == [
+        "settings and repos", "loadout folder", "loadout push", "notes", "memory export",
+        "terminal start", "install_from"]
+
+
+def test_the_announcement_names_the_rows():
+    found = modules.load("cloud")
+    assert found.ok and found.doctor == "moxi_cloud.doctor:rows"

@@ -6,12 +6,18 @@
 # with its release tag): `moxi install` then wants `--from`. The core release after a
 # module's first release drops its mark. Every module on the workspace's not-ready list is
 # marked.
-version = 11
+version = 12
 
 [[module]]
 name = "cache"
 distribution = "moxi-cache"
 summary = "Know when a session's prompt cache goes cold, and act before it does"
+unreleased = true
+
+[[module]]
+name = "cloud"
+distribution = "moxi-cloud"
+summary = "Set up a Claude Code cloud session with your chosen Moxi modules and the project's data"
 unreleased = true
 
 [[module]]

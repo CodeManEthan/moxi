@@ -5,7 +5,13 @@
   or written to a file, and on timeout the whole tree it started is killed, not only the
   first process (with `end_tree=True`, what it left running is ended once it exits too).
   A caller may tag the run, hear its first process once it starts, and have everything
-  the run started ended on every end, not only a timeout.
+  the run started ended on every end, not only a timeout. With `terminal=True` the
+  command runs on a pseudo-terminal of its own instead (a pseudo-console on Windows),
+  nothing is ever written to its input, and `run` returns a `TerminalRun`: the exit code,
+  the output as plain text, and whether it ended by itself, by a `watch` callback or at
+  the deadline (`ENDED_EXIT`, `ENDED_WATCH`, `ENDED_DEADLINE`). `terminal_here` says
+  whether this system can open one (`NoTerminal` where it can't), and `plain_text`
+  makes plain text of what a terminal was sent.
 - `Handle` names one process by a system handle taken on it, so a reused pid can
   never stand in for it: it waits on the process, says whether it has ended, and ends it.
 - `tie` starts a child with whatever `Popen` options the caller needs and ties it to
@@ -96,13 +102,65 @@ def last_interrupt() -> dict | None:
 
 # -- run ---------------------------------------------------------------------------------
 
+#: How a terminal run ended (`TerminalRun.ended`): its first process exited by itself,
+#: `watch` said to end it, or the deadline passed.
+ENDED_EXIT = "exit"
+ENDED_WATCH = "watch"
+ENDED_DEADLINE = "deadline"
+
+
+@dataclass(frozen=True)
+class TerminalRun:
+    """What `run(..., terminal=True)` gives back.
+
+    `code` is the first process's exit code. When `run` ended it (`ended` is
+    `ENDED_WATCH` or `ENDED_DEADLINE`) it is what that end left: on POSIX the negative
+    number of the signal that ended it, as `Popen.returncode` has (`-15` for SIGTERM), or
+    the code it exited with on that signal; on Windows 1, the code terminating the job
+    gives. So read `ended` before `code`. `output` is the plain text of all the terminal
+    showed (`plain_text`), `ended` is `ENDED_EXIT`, `ENDED_WATCH` or `ENDED_DEADLINE`, and
+    `elapsed_s` the seconds the run took."""
+
+    code: int
+    output: str
+    ended: str
+    elapsed_s: float
+
+
+class NoTerminal(OSError):
+    """`run(..., terminal=True)` on a system that can't open a private terminal: a
+    Windows with no pseudo-console. `terminal_here()` says so beforehand."""
+
+
+def terminal_here() -> str | None:
+    """None when this system can open the private terminal `run(..., terminal=True)` runs
+    on; else one line saying why not, for the doctor."""
+    from . import _pty
+
+    return _pty.here()
+
+
+def plain_text(data: bytes | str) -> str:
+    """The plain text of what a terminal was sent: escape sequences removed (an OSC 8
+    hyperlink's whole, so its visible text stays), carriage returns resolved per line
+    (what follows one overwrites the line from column 0, so `\\r\\n` is `\\n`), and the
+    cursor moves and erases a terminal renders with applied to the text. Bytes are read
+    as UTF-8, an undecodable byte as U+FFFD. `moxi._pty.Screen` makes the same text from
+    pieces, as `run(..., terminal=True)` reads them."""
+    from . import _pty
+
+    return _pty.plain_text(data)
+
+
 def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
         env: Mapping[str, str] | None = None, cwd: str | os.PathLike | None = None,
         capture: bool = True, output: str | os.PathLike | None = None,
         first_signal: str = "SIGTERM", grace_s: float | None = None,
         end_tree: bool = False, tag: str | None = None,
         on_start: Callable[[ProcId], None] | None = None,
-        end_leftovers: bool = False, cap=None) -> subprocess.CompletedProcess:
+        end_leftovers: bool = False, cap=None, terminal: bool = False,
+        watch: Callable[[str], bool] | None = None
+        ) -> subprocess.CompletedProcess | TerminalRun:
     """Run `argv` to its end, or kill everything it started once `timeout_s` seconds pass.
 
     stdin is closed (`/dev/null`), or a pipe fed `stdin_data` and then closed. A str is
@@ -172,7 +230,49 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
     command: no backend for its kind here, a group figure that can't be set, or a scope
     or watch that ended before the command started (systemd-run's message is in the
     error when output is captured).
+
+    With `terminal=True` the command runs on a terminal of its own and `run` returns a
+    `TerminalRun`, at the deadline too, never raising `subprocess.TimeoutExpired`:
+
+    - Its stdin, stdout and stderr are one new pseudo-terminal of 120 columns and 40
+      rows, opened for this run and closed after it. POSIX: the standard library's pty;
+      the child leads a new session with that terminal as its controlling one. Windows: a
+      pseudo-console (`CreatePseudoConsole`, through `moxi._win.PseudoConsole`), the
+      child started suspended and put in the run's Job Object before it runs, as above;
+      a Windows with none raises `NoTerminal`, which `terminal_here()` says beforehand.
+    - Nothing is ever written to the terminal's input. A child that asks the terminal
+      something (a cursor position report, its device attributes) gets no answer from
+      this side, and one that waits for it, or for a key, ends at the deadline.
+    - `watch`, when given, is called with the plain text read so far after each read
+      while the first process runs; when it returns true the run is ended at once, as at
+      the deadline, and `ended` is `ENDED_WATCH`. What the command writes after that
+      moment is not waited for: a watch that matches part of a line the command writes
+      in two pieces may end it before the rest is written. One that raises ends the run
+      as an interrupt does, and its exception is raised. What is read once the first
+      process has exited is not shown to it.
+    - The deadline and `watch` end the tree as a timeout does above (POSIX: the group
+      gets `first_signal`, up to `grace_s` while the terminal is still read, then
+      SIGKILL; Windows: the job is terminated). When the first process exits by itself,
+      what it left in its group (POSIX) or job (Windows) is ended at once, as `end_tree`
+      does, whatever `end_tree` says, and what the terminal still holds is read.
+    - `env`, `cwd`, `tag`, `on_start` and `end_leftovers` work as above. `stdin_data`,
+      `capture=False`, `output` and `cap` raise `ValueError`, and so does `watch` without
+      `terminal=True`.
     """
+    if terminal:
+        for refused, given in (("stdin_data", stdin_data is not None),
+                               ("capture=False", not capture),
+                               ("output", output is not None), ("cap", cap is not None)):
+            if given:
+                raise ValueError(f"run(..., terminal=True) takes no {refused}: the command "
+                                 "runs on a terminal of its own, its output read as text")
+        from . import _pty
+
+        return _pty.run(argv, timeout_s=timeout_s, watch=watch, env=env, cwd=cwd,
+                        first_signal=first_signal, grace_s=grace_s, tag=tag,
+                        on_start=on_start, end_leftovers=end_leftovers)
+    if watch is not None:
+        raise ValueError("run takes watch only with terminal=True")
     plan = None if cap is None else _cap_plan_for(cap)
     started_r = started_w = -1
     if plan is not None and plan.backend in ("scope", "watch"):
@@ -2064,7 +2164,9 @@ def __getattr__(name: str):
     return getattr(importlib.import_module(f".{where}", __package__), name)
 
 
-__all__ = ["LIFELINE_ENV", "RUN_TAG_ENV", "CODES_KEPT", "CAP_START_S", "ProcId", "run",
+__all__ = ["LIFELINE_ENV", "RUN_TAG_ENV", "CODES_KEPT", "CAP_START_S", "ENDED_EXIT",
+           "ENDED_WATCH", "ENDED_DEADLINE", "TerminalRun", "NoTerminal", "terminal_here",
+           "plain_text", "ProcId", "run",
            "spawn", "tie", "Handle", "exec_env", "lifeline", "lifeline_kind",
            "last_interrupt", "identity",
            "alive", "end_tree", "process_env", "cmdline", "status", "parent", "Cap",
