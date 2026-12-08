@@ -33,11 +33,21 @@ The git calls of a pass:
 | ours | the same `diff-index` with `-M` in place of `--no-renames`; a path staged and not read back as ours is unstaged as below |
 | drop, unstage | `reset -q --pathspec-from-file=- --pathspec-file-nul`, then the `diff-index` again to verify |
 | commit | `rev-parse -q --verify HEAD^{commit}`; `commit -q -F <file> [--trailer k=v]... --pathspec-from-file=- --pathspec-file-nul`; `rev-list -1 --parents HEAD` (when `HEAD`'s parent isn't the `HEAD` read before, `rev-list --reverse --parents --basic-regexp --author=<anchored> HEAD ^<old HEAD>`); `diff-tree -r -z --no-renames --raw --root --no-commit-id <new commit>` |
-| push | `symbolic-ref -q HEAD`; `remote`; per branch `rev-parse -q --verify refs/heads/<b>`, `rev-list --count refs/remotes/<r>/<b>..refs/heads/<b>`, `push -q <r> refs/heads/<b>:refs/heads/<b>` (before it, `config --get core.sshCommand`) |
+| push | `symbolic-ref -q HEAD`; `remote`; per branch `rev-parse -q --verify refs/heads/<b>`, `rev-list --count refs/remotes/<r>/<b>..refs/heads/<b>`, `rev-parse -q --verify refs/remotes/<r>/<b>`, `rev-list --reverse --first-parent --ancestry-path <base>..refs/heads/<b>`, `push -q <r> <piece>:refs/heads/<b>` (before it, `config --get core.sshCommand`); after a piece too big, `rev-list --count` of it and of the next |
 
 The push part keeps, per branch, the sha its last successful push sent. A branch whose
 remote-tracking ref is missing (a push-only remote) reads as not ahead while
 `refs/heads/<b>` is still that sha, so it is pushed once per new commit, not every pass.
+
+A branch ahead of its remote-tracking ref goes up in pieces, one per branch per pass. The
+candidates are the commits on its first-parent line that descend from the tracking ref,
+oldest first, each a fast-forward from it; the piece is the candidate the spec's state
+entry's `push_step` names (its `step`, counted in candidates), or the tip when it names
+none. A piece short of the tip is pushed as `<sha>:refs/heads/<b>`, the tip as
+`refs/heads/<b>:refs/heads/<b>`. With no candidates (no tracking ref, or one that is not
+an ancestor of the branch) the push is the whole branch. A piece of several candidates
+that runs out of time halves the step; the failure is written for the backoff and the
+doctor's warn row, and no record opens. A branch level with its remote drops its step.
 """
 
 from __future__ import annotations
@@ -78,6 +88,10 @@ CONCLUSIVE = ("committed", "clean", "refused", "error")
 STALE_INDEX_PASSES = 5
 COMMIT_TIMEOUT = 300.0
 PUSH_TIMEOUT = 120.0
+#: How many times the limit of a push that can't be cut doubles, at most: from
+#: `PUSH_TIMEOUT` up to `MAX_PUSH_TIMEOUT`.
+MAX_SLOW = 4
+MAX_PUSH_TIMEOUT = PUSH_TIMEOUT * 2 ** MAX_SLOW
 #: How many left-out or unjudged paths a result's line names before "and N more".
 NAMED = 5
 
@@ -604,6 +618,8 @@ class _Pass:
         self.push_lines: list[str] = []
         #: branch -> the sha a push of it sent, or None to forget it
         self.pushed_sha: dict[str, str | None] = {}
+        #: branch -> its piece size entry (`{"step": n, "slow": k}`), or None to drop it
+        self.push_step: dict[str, dict | None] = {}
         #: True once git commit has made the commit
         self.landed = False
 
@@ -1124,16 +1140,16 @@ def _push_part(spec: Spec, p: _Pass, state: dict) -> None:
             continue
         count = _g(p, "rev-list", "--count", f"refs/remotes/{r}/{b}..refs/heads/{b}")
         if count.returncode == 0 and count.stdout.strip() == "0":
-            _push_clear(p, b, state)
+            _push_clear(p, b, state, level=True)
             continue
         if count.returncode != 0 and tip_sha and pushed_sha.get(b) == tip_sha:
             # No tracking ref (a push-only remote): the last push sent this very commit.
-            _push_clear(p, b, state)
+            _push_clear(p, b, state, level=True)
             continue
         failed_at = ((state.get("push") or {}).get(b) or {}).get("failed_at")
         if failed_at is not None and _now() - failed_at < spec.push_backoff_s:
             continue
-        _push_one(spec, p, r, b, tip_sha)
+        _push_one(spec, p, _piece(p, state, r, b, tip_sha))
 
 
 def _pushable(spec: Spec) -> bool:
@@ -1145,31 +1161,124 @@ def _pushable(spec: Spec) -> bool:
             and isinstance(backoff, (int, float)) and not isinstance(backoff, bool))
 
 
-def _push_clear(p: _Pass, branch: str, state: dict) -> None:
+def _push_clear(p: _Pass, branch: str, state: dict, *, level: bool = False) -> None:
+    """Forget a branch's failed push and its record; with `level` (the branch is level with
+    its remote) its piece size goes and a raised limit stays, else its whole entry goes."""
     if branch in (state.get("push") or {}):
         p.push_state[branch] = None
     p.push_records[branch] = None
+    if branch in (state.get("push_step") or {}):
+        p.push_step[branch] = _step_entry(None, _steps(state, branch)[1]) if level else None
 
 
-def _push_one(spec: Spec, p: _Pass, remote: str, branch: str, tip: str) -> None:
+def _steps(state: dict, branch: str) -> tuple[int | None, int]:
+    """A branch's piece size in candidates (None: the whole branch), and how many times
+    the limit of a piece that can't be cut has been doubled."""
+    entry = (state.get("push_step") or {}).get(branch)
+    if not isinstance(entry, dict):
+        return None, 0
+    step, slow = entry.get("step"), entry.get("slow")
+    step = step if type(step) is int and step >= 1 else None
+    slow = min(slow, MAX_SLOW) if type(slow) is int and slow > 0 else 0
+    return step, slow
+
+
+def _step_entry(step: int | None, slow: int) -> dict | None:
+    """The state entry of a piece size and a raised limit; None when it holds neither."""
+    out: dict = {}
+    if step is not None:
+        out["step"] = step
+    if slow:
+        out["slow"] = slow
+    return out or None
+
+
+@dataclass
+class _Piece:
+    """What one push of a branch sends: `sha`, the `n`-th of the `candidates` that can each
+    be pushed as a fast-forward from `base` (the remote-tracking ref's sha), or the tip
+    when there are none."""
+
+    remote: str
+    branch: str
+    tip: str
+    base: str | None
+    candidates: list[str]
+    step: int | None
+    slow: int
+    n: int
+    sha: str
+
+    @property
+    def whole(self) -> bool:
+        """Whether the piece is the branch's tip, pushed as `refs/heads/<b>`."""
+        return not self.candidates or self.sha == self.candidates[-1]
+
+    @property
+    def limit_s(self) -> float:
+        return PUSH_TIMEOUT
+
+
+def _piece(p: _Pass, state: dict, remote: str, branch: str, tip: str) -> _Piece:
+    step, slow = _steps(state, branch)
+    base = _g(p, "rev-parse", "-q", "--verify", f"refs/remotes/{remote}/{branch}")
+    base_sha = base.stdout.strip() if base.returncode == 0 else ""
+    candidates = _candidates(p, base_sha, branch) if base_sha else []
+    n = (min(step, len(candidates)) if step else len(candidates)) if candidates else 1
+    return _Piece(remote, branch, tip, base_sha or None, candidates, step, slow, n,
+                  candidates[n - 1] if candidates else tip)
+
+
+def _candidates(p: _Pass, base: str, branch: str) -> list[str]:
+    """The commits on the branch's first-parent line that descend from `base`, oldest
+    first, each a fast-forward from it; empty when `base` is not an ancestor."""
+    done = _g(p, "rev-list", "--reverse", "--first-parent", "--ancestry-path",
+              f"{base}..refs/heads/{branch}")
+    return done.stdout.split() if done.returncode == 0 else []
+
+
+def _count(p: _Pass, *revs: str) -> int | None:
+    done = _g(p, "rev-list", "--count", *revs)
     try:
-        done = _g(p, "push", "-q", remote, f"refs/heads/{branch}:refs/heads/{branch}",
-                  timeout_s=PUSH_TIMEOUT)
+        return int(done.stdout.strip()) if done.returncode == 0 else None
+    except ValueError:
+        return None
+
+
+def _commits(n: int | None) -> str:
+    """`1 commit`, `3 commits`; `its commits` when the count isn't known."""
+    if n is None:
+        return "its commits"
+    return f"{n} commit" if n == 1 else f"{n} commits"
+
+
+def _push_one(spec: Spec, p: _Pass, piece: _Piece) -> None:
+    remote, branch = piece.remote, piece.branch
+    src = f"refs/heads/{branch}" if piece.whole else piece.sha
+    try:
+        done = _g(p, "push", "-q", remote, f"{src}:refs/heads/{branch}",
+                  timeout_s=piece.limit_s)
         code, out = done.returncode, done.stdout + done.stderr
     except subprocess.TimeoutExpired as exc:
         code, out = None, _text(exc.stdout) + _text(exc.stderr)
     lines = [line.rstrip() for line in out.splitlines() if line.strip()]
     if code == 0:
-        p.pushed.append(branch)
         p.push_state[branch] = None
         p.push_records[branch] = None
-        if tip:
-            p.pushed_sha[branch] = tip
         said = [x for x in lines if not x.startswith("remote:")]
         p.hook_lines += said
         p.push_lines += said
+        if piece.whole:
+            p.pushed.append(branch)
+            if piece.tip:
+                p.pushed_sha[branch] = piece.tip
+            if piece.step is not None:
+                p.push_step[branch] = _step_entry(None, piece.slow)
         return
-    error = (f"{remote} did not answer within {int(PUSH_TIMEOUT)} s" if code is None
+    if code is None and piece.n > 1:
+        _too_big(p, piece, lines)
+        return
+    error = (f"{remote} did not answer within {int(piece.limit_s)} s" if code is None
              else _push_reason(lines, code))
     p.push_errors.append(f"{branch}: {error}" if branch else error)
     p.push_state[branch] = {"failed_at": _now(), "error": error, "lines": lines[-20:]}
@@ -1178,6 +1287,20 @@ def _push_one(spec: Spec, p: _Pass, remote: str, branch: str, tip: str) -> None:
         + "".join(f"\n  {x}" for x in lines[-20:]),
         f"fix the remote or what refused the push; the first pass after "
         f"{_plain(spec.push_backoff_s)} s tries again (moxi repo commit {quote_arg(p.where.top)})")
+
+
+def _too_big(p: _Pass, piece: _Piece, lines: list[str]) -> None:
+    """A piece of several candidates that ran out of time: the next try sends half as many.
+    The failure is written for the backoff and the doctor's warn row; no record opens."""
+    step = max(1, piece.n // 2)
+    sent = _count(p, piece.sha, f"^{piece.base}")
+    then = _count(p, piece.candidates[step - 1], f"^{piece.base}")
+    error = (f"{piece.remote} did not answer within {int(piece.limit_s)} s while sending "
+             f"{_commits(sent)} of {piece.branch}; the next try sends {_commits(then)}")
+    p.push_errors.append(f"{piece.branch}: {error}")
+    p.push_state[piece.branch] = {"failed_at": _now(), "error": error, "lines": lines[-20:]}
+    p.push_records[piece.branch] = None
+    p.push_step[piece.branch] = _step_entry(step, piece.slow)
 
 
 def _push_reason(lines: list[str], code: int) -> str:
@@ -1233,6 +1356,16 @@ def _record_part(p: _Pass, spec: Spec | None, old: dict) -> None:
                 value = {**push[branch], **value}
             push[branch] = value
     entry["push"] = push
+    steps = dict(entry.get("push_step") or {})
+    for branch, value in p.push_step.items():
+        if value:
+            steps[branch] = value
+        else:
+            steps.pop(branch, None)
+    if steps:
+        entry["push_step"] = steps
+    else:
+        entry.pop("push_step", None)
     pushed_sha = dict(entry.get("pushed_sha") or {})
     for branch, sha in p.pushed_sha.items():
         if sha is None:
