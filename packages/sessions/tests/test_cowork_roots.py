@@ -6,6 +6,7 @@ from __future__ import annotations
 import builtins
 import json
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -43,6 +44,16 @@ def env_dirs(tmp_path, monkeypatch, own_config):
     monkeypatch.setenv("XDG_DATA_HOME", str(xdg_data))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.delenv("CODEX_HOME", raising=False)
+    # The home and Claude Desktop's folder are where the product looks on each system: on
+    # Windows the home is USERPROFILE and the folder is under the roaming folder the core
+    # gives (its override); on macOS the folder is under Library.
+    desktop = xdg_config / "Claude"
+    if sys.platform == "win32":
+        monkeypatch.setenv("USERPROFILE", str(home))
+        monkeypatch.setenv("WIN_PD_OVERRIDE_APPDATA", str(xdg_config))
+        monkeypatch.setenv("WIN_PD_OVERRIDE_LOCAL_APPDATA", str(home / "AppData" / "Local"))
+    elif sys.platform == "darwin":
+        desktop = home / "Library" / "Application Support" / "Claude"
     catalog.reset()
     try:
         yield {
@@ -50,7 +61,7 @@ def env_dirs(tmp_path, monkeypatch, own_config):
             "claude_projects": claude_home / "projects",
             "codex_sessions": codex_home / "sessions",
             "opencode_db": xdg_data / "opencode" / "opencode.db",
-            "desktop": xdg_config / "Claude",
+            "desktop": desktop,
             "config": own_config,
             "tmp": tmp_path,
         }
@@ -139,7 +150,7 @@ def test_cowork_desktop_dirs_replaces_table(env_dirs):
     custom = env_dirs["tmp"] / "custom-desktop"
     custom_cw = _make_cowork_root(custom)
     write_config(env_dirs["config"],
-                 f'[cowork]\nenabled = true\ndesktop_dirs = ["{custom}"]\n')
+                 f"[cowork]\nenabled = true\ndesktop_dirs = [{json.dumps(str(custom))}]\n")
     assert cowork.cowork_dirs() == (custom_cw,)
     assert roots(CLAUDE) == (
         HarnessRoot(env_dirs["claude_projects"], LIVE),
@@ -175,7 +186,8 @@ def test_roots_order_and_shadowing_across_live_cowork_and_archive(env_dirs):
     archive_root = env_dirs["tmp"] / "archive"
     archive_root.mkdir()
     write_config(env_dirs["config"],
-                 f'[claude]\narchives = ["{archive_root}"]\n[cowork]\nenabled = true\n')
+                 f"[claude]\narchives = [{json.dumps(str(archive_root))}]\n"
+                 "[cowork]\nenabled = true\n")
 
     # Same session in live, cowork, and archive -> live wins.
     t_live = ClaudeTranscript(live_root, session_id=SID_LIVE, cwd="/work/live")

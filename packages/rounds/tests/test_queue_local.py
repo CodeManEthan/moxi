@@ -31,7 +31,7 @@ VALUES = {"round": "queue/proj-a", "stage": "b7", "repo": "proj-a"}
 
 
 def local_ci(tmp_path: Path, code: str, *, memory_mib: int | None = None,
-             workers: int | None = None, at_once: int = 1,
+             workers: int | None = None, alone: bool = False, at_once: int = 1,
              say=None) -> queue_ci.QueueCi:
     """A `QueueCi` whose `ci.local` runs a script holding `code`, saying its lines to
     `say`."""
@@ -39,7 +39,8 @@ def local_ci(tmp_path: Path, code: str, *, memory_mib: int | None = None,
     script.write_text(code, encoding="utf-8")
     found = ci.Declared(workflows=(), local=(PY, str(script)), local_timeout_s=60,
                         remote=None, status=(), ids=(), status_timeout_s=1,
-                        local_memory_mib=memory_mib, local_workers=workers)
+                        local_memory_mib=memory_mib, local_workers=workers,
+                        local_alone=alone)
     return queue_ci.QueueCi(found, local_log=tmp_path / "local.log", at_once=at_once,
                             say=say)
 
@@ -134,6 +135,53 @@ def test_the_local_run_carries_its_workers_into_its_ticket_holder_and_place(
     # The lander copies every field the place names into the check.ran it writes.
     assert {key: done.held[key] for key in batching.LOCK_FIELDS if key in done.held} == (
         done.held)
+
+
+def recorded(monkeypatch) -> tuple[list[dict], list[dict]]:
+    """The fields of every ticket taken and every holder record written from here on."""
+    tickets: list[dict] = []
+    holders: list[dict] = []
+    original_take, original_write = check_line.take, check_line.write_holder
+
+    def take(lock_path, fields):
+        tickets.append(dict(fields))
+        return original_take(lock_path, fields)
+
+    def write_holder(lock_path, fields):
+        holders.append(dict(fields))
+        return original_write(lock_path, fields)
+
+    monkeypatch.setattr(check_line, "take", take)
+    monkeypatch.setattr(check_line, "write_holder", write_holder)
+    return tickets, holders
+
+
+def test_a_local_run_that_must_run_alone_says_so_and_names_its_place_as_its_root(
+        fenced, tmp_path, monkeypatch):
+    tickets, holders = recorded(monkeypatch)
+    place = tmp_path / "place"
+    place.mkdir()
+
+    done = local_ci(tmp_path, "pass", alone=True).local(place, VALUES)
+
+    assert done.exit_code == 0
+    assert (tickets[0]["alone"], tickets[0]["cwd"]) == (True, str(place))
+    assert (holders[0]["alone"], holders[0]["cwd"]) == (True, str(place))
+
+
+def test_a_local_run_that_must_run_alone_waits_until_no_place_is_held(
+        fenced, holder, tmp_path, monkeypatch, before_wait_s):
+    held = hold(holder, 1, memory_mib=100)
+    monkeypatch.setattr(check_line, "available_mib", lambda: 1_000_000)
+    said: list[str] = []
+    say = free_when(held, "check lock 2 of 2 is free", said)
+
+    done = local_ci(tmp_path, "pass", memory_mib=100, alone=True, at_once=2,
+                    say=say).local(tmp_path, VALUES)
+
+    assert done.held["check_lock"] == 1
+    assert said[0] == ("check lock 2 of 2 is free; waiting: this check runs alone, so it "
+                       "starts once no place is held")
 
 
 def lock_config(write_config, need_mib: int) -> None:

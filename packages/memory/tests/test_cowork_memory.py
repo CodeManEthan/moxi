@@ -6,6 +6,7 @@ question."""
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,9 @@ from moxi_memory import cli, doctor, index, ingest, links, module, roots, search
 
 ClaudeTranscript = sessions_api.testing.ClaudeTranscript
 CoworkAudit = sessions_api.testing.CoworkAudit
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32",
+                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 SID_LIVE = "0190b000-0000-7000-8000-00000000a001"
 SID_CW_TRANS = "0190b000-0000-7000-8000-00000000a002"
@@ -39,7 +43,12 @@ def cowork_env(tmp_path, monkeypatch):
     home = tmp_path / "own-home"
     home.mkdir()
     xdg_config = home / ".config"
-    cw_root = xdg_config / "Claude" / "local-agent-mode-sessions"
+    # Claude Desktop's folder is where the product looks for it: under the XDG config
+    # folder on Linux, and under Library on macOS.
+    desktop = xdg_config / "Claude"
+    if sys.platform == "darwin":
+        desktop = home / "Library" / "Application Support" / "Claude"
+    cw_root = desktop / "local-agent-mode-sessions"
     cw_root.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg_config))

@@ -151,6 +151,8 @@ def check(settings):
     _check_peaks(settings)
     _check_workers_max(settings.file, "check_lock.workers_max",
                        settings["check_lock.workers_max"])
+    _check_disk_need(settings.file, "check_lock.disk_need_mib",
+                     settings["check_lock.disk_need_mib"])
     _check_stall_notice(settings.file, "check_lock.stall_notice_minutes",
                         settings["check_lock.stall_notice_minutes"])
     _check_director(settings.file, "defaults.director", settings["defaults.director"])
@@ -408,6 +410,13 @@ def workers(table) -> int | None:
         return None
     value = table.get("workers")
     return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def alone(table) -> bool:
+    """Whether a check's table (the project's `check`, or `ci.local`) says its run must
+    have the check lock to itself (`alone`): it starts only with no place held, and
+    nothing starts beside it. False when it says nothing."""
+    return isinstance(table, Mapping) and table.get("alone") is True
 
 
 def fill_figures(words, table) -> list[str]:
@@ -815,6 +824,13 @@ def _check_workers_max(file, where, value) -> None:
         raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 0",
                           "give how many test workers the running checks may use "
                           "together, or 0 for no budget")
+
+
+def _check_disk_need(file, where, value) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 0",
+                          "give the free disk, in MiB, a run beside others needs where it "
+                          "runs, or 0 to read no disk")
 
 
 def _check_stall_notice(file, where, value) -> None:
@@ -1272,11 +1288,12 @@ def _private_file_problem(entry: str) -> str:
 
 
 def _check_check(file, where, value, *,
-                 keys=("command", "timeout_s", "memory_mib", "workers")) -> None:
+                 keys=("alone", "command", "timeout_s", "memory_mib", "workers")) -> None:
     """The repo's check: a command line that splits into a command, its time limit, the
     most memory one run holds (`memory_mib`, which `{memory_mib}` in the command line is
-    filled with), and how many test workers one run uses (`workers`, which fills
-    `{workers}`). The project's own check also takes `scoped`, the command line
+    filled with), how many test workers one run uses (`workers`, which fills
+    `{workers}`), and whether a run must have the check lock to itself (`alone`, a
+    bool). The project's own check also takes `scoped`, the command line
     a queue project's build is checked by, `{base}` in it filled in at each run
     (`_check_project_check`); `ci.local` takes the others alone."""
     if not isinstance(value, dict):
@@ -1295,10 +1312,15 @@ def _check_check(file, where, value, *,
         _check_memory_mib(file, f"{where}.memory_mib", value["memory_mib"])
     if "workers" in value:
         _check_workers(file, f"{where}.workers", value["workers"])
+    if "alone" in value and not isinstance(value["alone"], bool):
+        raise ConfigError(file, f"{where}.alone", f"is {value['alone']!r}, not true or false",
+                          "give true where a run must have the check lock to itself, or "
+                          "leave it out")
 
 
 #: The keys of a project's own check table.
 PROJECT_CHECK_KEYS = (
+    "alone",
     "command",
     "memory_mib",
     "pick",
@@ -1969,6 +1991,7 @@ __all__ = [
     "STAGE_CAPS",
     "STALL_NOTICE_MINUTES",
     "WORKERS_FIELD",
+    "alone",
     "build_setting",
     "check",
     "check_cap_policy",

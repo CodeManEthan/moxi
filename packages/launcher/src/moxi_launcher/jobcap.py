@@ -30,8 +30,22 @@ where a job has no kill count, the job's memory limit ends every process in the 
 
 **The memory gate.** Each queue launch, a lost job's again included, asks
 `moxi.memgate.admit` for its need (`need_mib`): the job figure, `memory.job_max_mib`
-when set, else `memory_gate.job_need_mib`; a `moxi rounds check` command job takes none
-of the gate's room, only its pressure line, since the check line admits its run.
+when set, else `memory_gate.job_need_mib`. A short moxi command takes none of the gate's
+room, only its pressure line: a command job whose argv's first word is the `moxi` program
+(by base name, `moxi` or `moxi.exe`) and whose next two words are `rounds check`,
+`rounds finish` or `rounds merge-target` (`SHORT_VERBS`, read by `short_verb`). The check
+line admits a check's run; a finish or a merge-target, its finish action and its rebuild
+of generated files included, stays under its own job scope's MemoryMax. Any other
+command job, a `moxi` wrapped in `env` or a shell included, needs the job figure.
+
+While they run, the tick names the job scopes of its short moxi commands to the gate,
+each with its verb (`commands`): a finish's or merge-target's scope counts no room, and
+a check's counts none once the gate matches it to its run. The gate matches a check by
+its run tag to the peak the check line expects of it, read through `CheckPeaks`, a
+reader the tick makes once a pass. It loads rounds' read API at interface 3 only when the
+gate first asks, reads `check_runs()` once and keeps the answer for the pass. Without
+rounds, with a rounds too old for interface 3, or with a read that fails, it gives None,
+and the gate counts each check's scopes up to their own bounds.
 """
 
 from __future__ import annotations
@@ -41,7 +55,7 @@ import os
 import select
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -64,6 +78,16 @@ WAITER_GONE = "waiter-gone"
 JOB_MEMORY_EXIT = 0xC0000017
 #: The settings, per kind: the max figure and the swap figure.
 KEYS = {kind: (f"memory.{kind}_max_mib", f"memory.{kind}_swap_mib") for kind in GROUPS}
+
+#: The short moxi commands, by the two words after `moxi`: each takes none of the
+#: gate's room, and its verb is the one `moxi.memgate.admit` reads in `commands`.
+SHORT_VERBS = {
+    ("rounds", "check"): "check",
+    ("rounds", "finish"): "finish",
+    ("rounds", "merge-target"): "merge-target",
+}
+#: rounds' interface with `check_runs()`.
+ROUNDS_INTERFACE = 3
 
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 MIB = 1 << 20
@@ -174,17 +198,22 @@ def required_cap(env: Mapping[str, str] | None = None) -> bool:
         return _core_value("memory_cap.required", exc, env)
 
 
-def admit(need: int | None, *, env: Mapping[str, str] | None = None):
+def admit(need: int | None, *, env: Mapping[str, str] | None = None,
+          commands: Mapping[str, str] | None = None,
+          expect_tags: Callable[[], Mapping[str, int] | None] | None = None):
     """The memory gate's answer for a queue launch that needs `need` MiB, now, without
-    waiting for its lock (`moxi.memgate.admit`). A cap or gate figure the core refuses,
-    below 0 or of the wrong type, which a gate that is off (`memory_gate.reserve_mib` 0)
-    never reads, leaves that gate admitting. `moxi.config.ConfigError` otherwise when the
+    waiting for its lock (`moxi.memgate.admit`), with `commands` the running short moxi
+    commands' job scopes, unit to verb, and `expect_tags` the reader of the running
+    checks' expected peaks (`CheckPeaks`). A cap or gate figure the core refuses, below
+    0 or of the wrong type, which a gate that is off (`memory_gate.reserve_mib` 0) never
+    reads, leaves that gate admitting. `moxi.config.ConfigError` otherwise when the
     settings can't be read."""
     from moxi import memgate
     from moxi.config import ConfigError
 
     try:
-        return memgate.admit(need, wait_s=0, env=env)
+        return memgate.admit(need, wait_s=0, env=env, commands=commands,
+                             expect_tags=expect_tags)
     except ConfigError as exc:
         if not (_other_cap_figure(exc) or _other_gate_figure(exc)):
             raise
@@ -437,25 +466,120 @@ def scope_left(row, *, root: Path = CGROUP_ROOT) -> str | None:
     return str(cap.get("unit") or cgroup) if lives(cgroup, root=root) else None
 
 
+def short_verb(command: Sequence[str]) -> str | None:
+    """The verb of a command job's argv when it runs a short moxi command (`SHORT_VERBS`):
+    its first word is the `moxi` program, by base name `moxi` or `moxi.exe`, and its next
+    two words name the command; else None."""
+    if len(command) < 3:
+        return None
+    name = os.path.basename(str(command[0])).lower()
+    if name not in ("moxi", "moxi.exe"):
+        return None
+    return SHORT_VERBS.get((str(command[1]), str(command[2])))
+
+
 def is_check(command: Sequence[str]) -> bool:
     """Whether a command job's argv runs `moxi rounds check`, whose run the check line
     admits."""
-    if len(command) < 3:
-        return False
-    name = os.path.basename(str(command[0])).lower()
-    return name in ("moxi", "moxi.exe") and list(command[1:3]) == ["rounds", "check"]
+    return short_verb(command) == "check"
 
 
 def need_mib(job, *, settings: Mapping[str, Any], gate_need: int) -> int | None:
-    """The gate's room a queue launch of `job` needs: None for a check command job, else
-    `memory.job_max_mib` when set, else `gate_need` (`memory_gate.job_need_mib`)."""
-    if job.is_command and is_check(job.command):
+    """The gate's room a queue launch of `job` needs: None for a short moxi command job
+    (`short_verb`), else `memory.job_max_mib` when set, else `gate_need`
+    (`memory_gate.job_need_mib`)."""
+    if job.is_command and short_verb(job.command) is not None:
         return None
     return figures(JOB, settings).max_mib or gate_need
 
 
-__all__ = ["CAP", "GROUPS", "JOB", "JOB_MEMORY_EXIT", "KEYS", "MEMORY", "PEAK", "SESSION",
-           "WAITER_GONE", "Figures", "Kills", "Refused", "admit", "cap_of", "cgroup_of",
-           "described", "figures", "is_check", "job_limit_ended", "keep_peak", "lives",
-           "need_mib", "oom_kills", "peak_of", "plan", "reap_scopes", "required_cap",
-           "scope_left", "unit_for", "use_mib", "words"]
+def command_scope(job, row) -> tuple[str, str] | None:
+    """The job scope of a running short moxi command job `job`, launched as `row`, with
+    its verb: `(unit, verb)` from the row's cap and the job's argv; None for any other
+    job, or a launch with no job scope."""
+    verb = short_verb(job.command) if job.is_command else None
+    cap = cap_of(row) if verb is not None else None
+    if cap is None or cap.get("backend") != "scope":
+        return None
+    unit = cap.get("unit")
+    return (unit, verb) if isinstance(unit, str) and unit else None
+
+
+class CheckPeaks:
+    """The reader of the running checks' expected peaks the tick hands the gate, one a
+    pass: called with no arguments, it gives each running check's run tag to the peak in
+    MiB the check line expects of it, leaving out a check it expects none of, or None.
+    Its first call loads rounds at `ROUNDS_INTERFACE` (`moxi.modules`, `available` then
+    `load`) and reads `check_runs()`; every later call gives that first answer. None
+    without rounds, with a rounds that offers no interface 3, or when the read fails."""
+
+    def __init__(self) -> None:
+        self._read = False
+        self._found: dict[str, int] | None = None
+
+    def __call__(self) -> dict[str, int] | None:
+        if not self._read:
+            self._read = True
+            self._found = _check_peaks()
+        return self._found
+
+
+def _check_peaks() -> dict[str, int] | None:
+    from moxi import modules
+
+    try:
+        if not modules.available("rounds"):
+            return None
+        found = modules.load("rounds", interface=ROUNDS_INTERFACE)
+        if not found.ok:
+            return None
+        runs = found.api.check_runs()
+        peaks: dict[str, int] = {}
+        for run in runs:
+            tag, expect = run.get("run_tag"), run.get("expect_mib")
+            if (isinstance(tag, str) and tag and isinstance(expect, int)
+                    and not isinstance(expect, bool)):
+                peaks[tag] = max(expect, peaks.get(tag, expect))
+        return peaks
+    except Exception:  # noqa: BLE001 -- rounds unread: each check counts by its bounds
+        return None
+
+
+__all__ = [
+    "CAP",
+    "CheckPeaks",
+    "Figures",
+    "GROUPS",
+    "JOB",
+    "JOB_MEMORY_EXIT",
+    "KEYS",
+    "Kills",
+    "MEMORY",
+    "PEAK",
+    "ROUNDS_INTERFACE",
+    "Refused",
+    "SESSION",
+    "SHORT_VERBS",
+    "WAITER_GONE",
+    "admit",
+    "cap_of",
+    "cgroup_of",
+    "command_scope",
+    "described",
+    "figures",
+    "is_check",
+    "job_limit_ended",
+    "keep_peak",
+    "lives",
+    "need_mib",
+    "oom_kills",
+    "peak_of",
+    "plan",
+    "reap_scopes",
+    "required_cap",
+    "scope_left",
+    "short_verb",
+    "unit_for",
+    "use_mib",
+    "words",
+]
