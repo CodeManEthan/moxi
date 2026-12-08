@@ -445,6 +445,35 @@ before them is the same each time, so Claude's prompt cache reuses it instead of
 it again. A Codex seat under turns gets the same lines in its start context, with the
 launch lines ahead of the instructions, since turns cuts a long answer from its end.
 
+A launch with a stable prefix (`stable_prefix`, set on the queue's headless Claude runs)
+keeps the system prompt file byte for byte the same for every launch of one preset, so
+a fork reads its base's cached prefix: the block names no directory, comms name or
+scope, and the lines new at each launch, the comms name among them, open the first turn
+instead:
+
+```text
+--- LAUNCH IDENTITY (stamped at launch) ---
+project key:   site
+handoff dir:   ...
+
+<the seat's instructions>
+```
+
+```text
+Brief from launcher, launched by you
+--- THIS LAUNCH (new at each launch) ---
+project cwd:   /home/you/work/site
+session id:    5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f
+identity:      site-worker-2
+forked from:   session 0d9e...; any THIS LAUNCH block, comms name, roster or ...
+start posture: go
+```
+
+The `forked from:` line shows only on a fork. It disowns what the fork inherits that was
+written for the session it forks: that session's id, always, and the comms name it ran
+as when that name differs from the fork's own. An interactive launch with a stable
+prefix loses its name at a `/clear`, as it loses its directory and session id.
+
 **Policy directors.** comms' config names policy directors (`[policy] directors`) that
 direct every comms session on the box, on top of the directors its launch names. A seat
 or project preset opts its sessions out with `takes_policy_directors = false` (needs comms;
@@ -870,8 +899,11 @@ Interface 5 adds headless conversation reuse. `LaunchRequest.reuse` takes
 launcher resolves the request as a fresh launch, then takes only the named conversation.
 `reuse_mismatch(request, parent_request_id)` lists the non-job rows that differ from the
 parent; `launch`, `check`, and `preview` refuse reuse before writing a row when that list
-is not empty. A reused request must also set `stable_prefix = true`, and its parent row
-must record the same value. `launch_env(row)` reconstructs the environment recorded by a
+is not empty. A comms name drawn from a preset's name sequence compares as that
+sequence, which the row records when the name is drawn: two launches that drew from one
+sequence match whatever free names they got, a drawn name never matches a fixed one, and
+a row recorded before sequences were compares by name. A reused request must also set
+`stable_prefix = true`, and its parent row must record the same value. `launch_env(row)` reconstructs the environment recorded by a
 launch, and `session_roots(row)` gives that Claude launch's transcript root. Interface 5
 also lets `fork` launch headless with a brief or brief file, hand-off destination, usage
 warning, and wall-clock bound.

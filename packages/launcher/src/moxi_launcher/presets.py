@@ -2487,6 +2487,9 @@ class Resolved:
     warnings: tuple[str, ...] = ()
     #: The children on for the launch (`moxi_launcher.children.Child`), in name order.
     children: tuple = ()
+    #: The key of the name sequence a filled `identity` was drawn from
+    #: (`agent_names.sequence_key`), None when the launch drew no name.
+    name_sequence: str | None = None
 
     def values_json(self) -> dict:
         """The values the launch row records: every resolved value, with `mode` and
@@ -2758,7 +2761,7 @@ def resolve(request, *, presets: Presets | None = None,
         identity = scope = None
         values["identity"], values["scope"] = "", ""
 
-    mode, turns, more = _settle_identity_and_mode(
+    mode, turns, more, name_sequence = _settle_identity_and_mode(
         harness, target, identity, preset=preset, project=project, values=values,
         sources=sources, warnings=warnings, env=env, available=avail)
     warnings += more
@@ -2799,7 +2802,7 @@ def resolve(request, *, presets: Presets | None = None,
         agents=tuple(project.agents) if project is not None else (),
         identity=identity, scope=scope, posture=str(posture), target=target,
         off_posture=off_posture, links=frozenset(links), warnings=tuple(warnings),
-        children=tuple(kids))
+        children=tuple(kids), name_sequence=name_sequence)
 
 
 def _children_on(request, *, found: Presets | None, preset: Preset | None, harness: str,
@@ -2826,9 +2829,11 @@ def _settle_identity_and_mode(
         harness: str, target: str, identity: str | None, *, preset: Preset | None,
         project: object | None, values: dict, sources: dict, warnings: list[str],
         env: Mapping[str, str] | None, available: Callable[[str], bool],
-) -> tuple[str, bool, list[str]]:
+) -> tuple[str, bool, list[str], str | None]:
     """Fill the next free comms name for a fresh project preset launch that sets none,
-    checked in the scope the launch binds it in, then compute `mode_of`.
+    checked in the scope the launch binds it in, then compute `mode_of`; with it, the
+    key of the sequence the name was drawn from (`agent_names.sequence_key`), None when
+    no name was filled.
     A plain harness (`catalog.plain`) takes no name: its launches carry no comms name.
     When `mode_of` refuses a launch under that sequence name
     (Codex without comms' Codex wrapper or turns' host; headless for a harness comms'
@@ -2846,22 +2851,20 @@ def _settle_identity_and_mode(
         own = (project if project is not None
                and str(getattr(project, "key", "")).casefold() == key.casefold() else None)
         if key and own is None:
-            candidate, _ = agent_names.next_name(preset, env=env, available=available,
-                                                 scope=scope)
-        else:
-            candidate, _ = agent_names.next_name(preset, project=own, env=env,
-                                                 available=available, scope=scope)
+            own = agent_names.named_project(preset, available)
+        candidate, _ = agent_names.next_name(preset, project=own, env=env,
+                                             available=available, scope=scope)
         if candidate is not None:
             try:
                 mode, turns, more = mode_of(harness, target, identity=candidate,
                                             available=available)
             except NotYet as exc:
                 warnings.append(f"agent name {candidate} is not filled: {exc.problem}")
-                return mode_of(harness, target, identity=None, available=available)
+                return (*mode_of(harness, target, identity=None, available=available), None)
             values["identity"] = candidate
             sources["identity"] = FILLED
-            return mode, turns, more
-    return mode_of(harness, target, identity=identity, available=available)
+            return mode, turns, more, agent_names.sequence_key(preset, own)
+    return (*mode_of(harness, target, identity=identity, available=available), None)
 
 
 def _settings_left_out() -> list[str]:

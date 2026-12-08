@@ -40,6 +40,15 @@ A fork (`Context.fork_of`, the session it forks) passes `--session-id <U>`, the 
 for it, then `--resume <parent> --fork-session`: Claude Code starts the new session from a
 copy of the parent's conversation and leaves the parent as it is.
 
+**A stable prefix** (`Context.stable_prefix`) keeps the system prompt file the same for
+every launch of one seat: its identity block names no directory, comms name or scope,
+and the launch lines go in the first turn's `THIS LAUNCH` block instead, with the comms
+name as an `identity:` line. A fork's first turn adds a `forked from:` line
+(`common.forked_from`) that disowns the inherited text written for the session it forks,
+and that session's comms name when it differs from the fork's own. Without a stable
+prefix the identity block names them all, the launch lines end the system prompt, and
+the first turn carries neither line.
+
 **Per-run settings.** With automatic compaction off, every launch carries
 `autoCompactEnabled: false` and `idleCompaction: false` in a run file of its own,
 `<runs>/<request id>.settings.json`, passed as `--settings <file>` after the rows. A slot
@@ -153,9 +162,15 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                              handoff_text=ctx.handoff_text, relaunched=ctx.relaunched,
                              handoff_to=values.get("handoff_to") or None,
                              context_handoff=ctx.context_handoff)
-    launch = common.launch_lines(cwd=cwd if ctx.stable_prefix else None,
-                                 session_id=ctx.session_id,
-                                 posture=ctx.posture_of(values))
+    shown = common.shown_identity(identity, scope)
+    launch = common.launch_lines(
+        cwd=cwd if ctx.stable_prefix else None, session_id=ctx.session_id,
+        posture=ctx.posture_of(values),
+        # The name, and a fork's correction, are new at each launch: under a stable
+        # prefix they go in the first turn, never in the system prompt.
+        identity=shown if ctx.stable_prefix else None,
+        fork=(common.forked_from(ctx.fork_of, ctx.fork_of_name, shown)
+              if ctx.stable_prefix and ctx.fork_of else None))
     if ctx.stable_prefix:
         text = common.with_launch_lines(text, launch)
     on_argv = mode_ == "print" or not turns
@@ -166,7 +181,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
 
     block = common.identity_block(
         cwd="" if ctx.stable_prefix else cwd, project_key=ctx.project_key,
-        identity=identity, scope=scope,
+        identity=None if ctx.stable_prefix else identity,
+        scope=None if ctx.stable_prefix else scope,
         handoff_dir=ctx.handoff_dir,
         agent_role=common.agent_role(str(values.get("agent") or ""), found=ctx.role_found),
         keep_warm=values.get("keep_warm") == "on")

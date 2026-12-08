@@ -926,6 +926,84 @@ def test_a_stable_prefix_moves_launch_facts_into_the_first_turn():
     assert "start posture: go" in got.prompt
 
 
+def _pool(identity: str, **fields):
+    """A headless Claude launch under the comms name `identity`, composed as the queue
+    composes one."""
+    return claude.compose(
+        claude_values(identity=identity, target="headless", posture="go"),
+        ctx(modules=frozenset({"comms"}), comms_headless=True, brief="Check it.",
+            **fields))
+
+
+def _brief_of(got) -> str:
+    return got.argv[got.argv.index("--brief") + 1]
+
+
+def test_a_stable_prefix_keeps_the_pool_name_out_of_the_system_prompt():
+    one = _pool("pool-helper", stable_prefix=True)
+    two = _pool("pool-worker-2", stable_prefix=True)
+    assert one.prompt_file.text == two.prompt_file.text
+    for got, name in ((one, "pool-helper"), (two, "pool-worker-2")):
+        assert name not in got.prompt_file.text
+        assert "identity:" not in got.prompt_file.text
+        assert f"identity:      {name}" in _brief_of(got)
+        assert "forked from:" not in _brief_of(got)
+
+
+def test_without_a_stable_prefix_the_system_prompt_keeps_the_name():
+    got = _pool("pool-helper")
+    assert "identity:      pool-helper" in got.prompt_file.text
+    assert "identity:" not in _brief_of(got)
+
+
+def test_a_scoped_name_shows_with_its_scope_in_the_first_turn():
+    got = claude.compose(
+        claude_values(identity="planner", scope="moxi", target="headless"),
+        ctx(modules=frozenset({"comms"}), comms_headless=True, brief="b",
+            stable_prefix=True))
+    assert "identity:      planner@moxi" in _brief_of(got)
+    assert "moxi" not in got.prompt_file.text.replace("project key", "")
+
+
+BASE_SID = "0d9e8f7a-6b5c-4d3e-9f2a-1b0c9d8e7f6a"
+
+
+def test_a_fork_under_another_name_disowns_the_bases_session_and_name():
+    got = _pool("pool-worker-2", stable_prefix=True, fork_of=BASE_SID,
+                fork_of_name="pool-helper")
+    brief = _brief_of(got)
+    assert "identity:      pool-worker-2\nforked from:   " in brief
+    assert (f"forked from:   session {BASE_SID}, which ran as pool-helper; any THIS LAUNCH "
+            f"block, comms name, roster or recent-sessions list written for {BASE_SID} or "
+            "pool-helper is that session's, not yours") in brief
+    at = got.argv.index("--")
+    assert got.argv[got.argv.index("--name") + 1] == "pool-worker-2"
+    # The base's name is in the argv only inside the first turn's forked-from line.
+    assert [w for w in got.argv if "pool-helper" in w] == [brief]
+    assert brief.count("pool-helper") == 2
+    assert "pool-helper" not in " ".join(got.argv[at + 1:])
+    assert "pool-helper" not in got.prompt_file.text
+    assert not any("pool-helper" in f"{k}={v}" for k, v in got.env.items())
+
+
+@pytest.mark.parametrize("base_name", ["pool-helper", None])
+def test_a_fork_under_the_bases_name_or_of_a_nameless_base_disowns_the_session_only(
+        base_name):
+    got = _pool("pool-helper", stable_prefix=True, fork_of=BASE_SID,
+                fork_of_name=base_name)
+    assert (f"forked from:   session {BASE_SID}; any THIS LAUNCH block or recent-sessions "
+            f"list written for {BASE_SID} is that session's, not yours") in _brief_of(got)
+    assert "which ran as" not in _brief_of(got)
+
+
+def test_a_fork_without_a_stable_prefix_composes_as_before():
+    got = _pool("pool-worker-2", fork_of=BASE_SID, fork_of_name="pool-helper")
+    plain = _pool("pool-worker-2", fork_of=BASE_SID)
+    assert got.argv == plain.argv and got.prompt_file.text == plain.prompt_file.text
+    assert "forked from:" not in _brief_of(got) + got.prompt_file.text
+    assert "identity:      pool-worker-2" in got.prompt_file.text
+
+
 def test_the_codex_listener_loads_no_composer_until_it_holds_a_launch():
     # turns imports the listener at the first start of every session, Claude's too, so
     # its import leaves the composer and the presets for the launch it holds.
