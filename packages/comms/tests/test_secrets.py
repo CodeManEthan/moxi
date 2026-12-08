@@ -296,6 +296,11 @@ class BrokenKeychain(FakeKeychain):
         raise keyring.errors.KeyringError("the keychain is locked")
 
 
+class LockedKeychain(FakeKeychain):
+    def get_password(self, service, username):
+        raise keyring.errors.KeyringLocked("the collection is locked")
+
+
 class ObservedKeychain(FakeKeychain):
     """The fake backend with each attempted operation counted."""
 
@@ -477,6 +482,51 @@ def test_a_keychain_backend_that_raises_is_a_failure_naming_the_step(profile):
                           keychain=BrokenKeychain())
     with pytest.raises(secrets.SecretStepFailed, match="the keychain step failed"):
         chain.get(SECRET_ID, owner=OWNER)
+
+
+@pytest.mark.parametrize(("platform", "hint"), [
+    ("darwin", "run `security unlock-keychain`"),
+    ("linux", "unlock the desktop keyring that holds the Secret Service collection"),
+])
+def test_a_locked_keychain_says_how_to_unlock_it(profile, monkeypatch, platform, hint):
+    monkeypatch.setattr(secrets.sys, "platform", platform)
+    chain = secrets.build(secrets.DEFAULT_CHAIN, env={}, store=TokenStore(profile / "tokens"),
+                          keychain=LockedKeychain())
+    with pytest.raises(secrets.SecretStepFailed) as raised:
+        chain.get(SECRET_ID, owner=OWNER)
+    assert "the keychain step failed (KeyringLocked: the collection is locked)." in str(
+        raised.value)
+    assert hint in str(raised.value)
+
+
+def test_only_a_locked_keychain_gets_the_unlock_line(profile, monkeypatch):
+    monkeypatch.setattr(secrets.sys, "platform", "darwin")
+    chain = secrets.build(secrets.DEFAULT_CHAIN, env={}, store=TokenStore(profile / "tokens"),
+                          keychain=BrokenKeychain())
+    with pytest.raises(secrets.SecretStepFailed) as raised:
+        chain.get(SECRET_ID, owner=OWNER)
+    assert "unlock" not in str(raised.value)
+    monkeypatch.setattr(secrets.sys, "platform", "win32")
+    chain = secrets.build(secrets.DEFAULT_CHAIN, env={}, store=TokenStore(profile / "tokens"),
+                          keychain=LockedKeychain())
+    with pytest.raises(secrets.SecretStepFailed) as raised:
+        chain.get(SECRET_ID, owner=OWNER)
+    assert "unlock" not in str(raised.value)
+
+
+def test_no_comms_test_reaches_the_real_keychain():
+    # A test that reached the real backend would write the box's own keychain (on a
+    # Windows runner, its Credential Manager). The suite's fence hands every test, and
+    # every child it starts, keyring's null backend, which the step reads as no keychain.
+    import keyring.backends.null
+
+    assert isinstance(keyring.get_keyring(), keyring.backends.null.Keyring)
+    assert secrets.KeychainResolver().backend() is None
+    assert os.environ["PYTHON_KEYRING_BACKEND"] == "keyring.backends.null.Keyring"
+    child = subprocess.run(
+        [sys.executable, "-c", "import keyring; print(type(keyring.get_keyring()).__module__)"],
+        capture_output=True, text=True, timeout=60, check=True)
+    assert child.stdout.strip() == "keyring.backends.null"
 
 
 def test_the_old_secrets_table_is_refused_naming_the_new_one():

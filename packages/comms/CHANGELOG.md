@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- When the keychain step fails because the keychain is locked, the error says how to
+  unlock it: on macOS (a login keychain is locked over SSH until you unlock it) run
+  `security unlock-keychain`; on Linux unlock the desktop keyring that holds the Secret
+  Service collection. Windows' Credential Manager has no lock and gets no such line.
 - On Windows a Claude launch whose program is a `.cmd` or `.bat` (npm's `claude.cmd`) is
   refused before anything starts, exit 2, when one of your pass-through arguments or the
   `--native-name` holds a character `cmd.exe` reads differently from how it is written
