@@ -15,10 +15,12 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 import loadout_kit as kit
@@ -628,7 +630,10 @@ def test_items_give_descriptions_changes_and_an_uncommitted_mark(site, tree):
     assert item["description"] == "First sentence."
     assert item["description_chars"] == len("First sentence. More detail.")
     assert item["uncommitted"] is True
-    assert "T" in item["changed_at"] and item["changed_at"][-6] in "+-"
+    # git's strict ISO 8601: `Z` for a commit made at +00:00, a numeric offset otherwise.
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(Z|[+-]\d{2}:\d{2})",
+                        item["changed_at"])
+    assert abs(datetime.fromisoformat(item["changed_at"]).timestamp() - time.time()) < 600
 
 
 def test_item_gives_the_document_files_forms_and_commits(site, tree):
