@@ -102,6 +102,8 @@ INTERNAL_ENV = {
     "MOXI_LAUNCHER_REQUEST": "launcher stamp: the request id of the launch that started "
                              "this session, read where a session finds its own launch; "
                              "cache's timer asks without it",
+    "MOXI_LAUNCHER_QUEUE_JOB": "launcher stamp: the queued job a headless queue run "
+                               "belongs to, read by the queue-foreground guard",
     "MOXI_LAUNCHER_RELAUNCH": "launcher stamp: the session is a relaunch, whose handoff "
                               "comes in its first turn",
     "MOXI_LAUNCHER_KEEP_WARM": "launcher stamp: the launch keeps its session warm; "
@@ -237,6 +239,7 @@ DOCTOR = "moxi_launcher.doctor:rows"
 #: are never scrubbed.
 SESSION_ENV = {
     "MOXI_LAUNCHER_REQUEST": "the request id of the launch that started the session",
+    "MOXI_LAUNCHER_QUEUE_JOB": "the job id of a headless queue run",
     "MOXI_LAUNCHER_RELAUNCH": "set on a relaunch, so the session's start shows no handoff "
                               "pointer",
     "MOXI_LAUNCHER_KEEP_WARM": "set when the launch keeps its session warm",

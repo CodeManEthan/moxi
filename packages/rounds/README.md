@@ -667,9 +667,13 @@ Each worker's brief holds, in order: the data block `stage = "B<n>"` (a check's 
 that reaches the stage; the role's paragraph; the numbered slice list with its own
 slice marked, and past the first slice the base commit the slices before it are
 committed on; for a check, in place of the list, what `next` prints for the stage's
-verification step; the stop line, for every role but check; the repo's `role_brief`
+verification step; the stop line, for every role but check; the foreground line, with
+the ask to commit before the report for every role but check; the repo's `role_brief`
 lines for the role; and the `--note`. The stop line names no figure: a run's mark lives
-in its own settings, and its session says when it is passed. A build's base brief,
+in its own settings, and its session says when it is passed. The foreground line tells
+the worker to run every command in the foreground and wait for it, since its session
+ends when its turn ends and every shell still running dies with it; it names no
+harness, tool or model. A build's base brief,
 `base-<b>-<n>.md`, holds the commission block, the text of each `--base-read` file of
 the round folder and, for each `--base-read` path in the repo, the ask to read it at
 the build's base commit; it hands out no task and is not sized.

@@ -16,6 +16,11 @@
   `check_lock.need_mib` when above 0, else None. It reads files only and takes no lock.
   The launcher's queue hands it to the core memory gate, which counts a running check's
   scopes up to that peak.
+- Every brief `moxi rounds brief` writes carries a foreground line: run every command in
+  the foreground and wait for its result, give a long run a longer timeout or split it,
+  and never end the turn while a shell runs, since the session ends with the turn. A
+  build, fix or merge brief adds "Commit what this brief has you commit before you
+  report."; a check brief, which commits nothing, carries the line alone.
 - A flow with `build` has a new step, `render`, after `check`: the judge looks at the
   pages a build draws. Its row reads `done` unless the build's commission recorded render
   settings with a `render.command`; then it is owed by an open render finding, or by a
