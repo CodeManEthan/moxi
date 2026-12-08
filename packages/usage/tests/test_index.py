@@ -15,9 +15,9 @@ from moxi_dev.testing import toml_string
 
 import moxi.files
 from moxi_sessions import api as sessions
-from moxi_usage import accounts, cli, harnesses, index, store
+from moxi_usage import cli, index, store
 
-from conftest import write_config
+from conftest import stored, write_config
 
 ClaudeTranscript = sessions.testing.ClaudeTranscript
 CodexRollout = sessions.testing.CodexRollout
@@ -93,17 +93,6 @@ def run(readings, **kw):
     finally:
         conn.close()
     return result
-
-
-def stored(path) -> str:
-    """`path` as the index stores it: its lane's root in `accounts.normalize`'s spelling
-    (on Windows, in folded case), and the rest as the folder lists it."""
-    text = os.fspath(path)
-    for name in harnesses.SESSIONS:
-        root = os.fspath(sessions.root(name))
-        if text == root or text.startswith(root.rstrip(os.sep) + os.sep):
-            return accounts.normalize(root) + text[len(root):]
-    return accounts.normalize(text)
 
 
 def rows(sql, *args):
