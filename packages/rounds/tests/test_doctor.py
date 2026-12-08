@@ -15,7 +15,7 @@ from moxi_dev.testing import console_script, toml_string
 from moxi import cli, config, modules, units
 from moxi.doctor import Row
 
-from test_check_slots import POSIX, a_tag, hold, record, started  # noqa: F401 -- fixture
+from test_check_slots import POSIX, a_tag, hold, never, record, started  # noqa: F401 -- fixture
 
 from moxi_rounds import asking, check_line, checking, doctor, index, log, opening, paths
 from moxi_rounds.cli import main
@@ -556,6 +556,61 @@ def test_the_doctor_names_a_wait_for_test_workers(write_config, holder, monkeypa
 
     assert detail.endswith("; test workers: 12 of 16 in use (check_lock.workers_max); the "
                            "first in line waits for test workers: 12 of 16 in use, its 8")
+
+
+def test_the_doctor_gives_the_free_disk_where_the_first_in_line_runs(
+        write_config, holder, monkeypatch, tmp_path):
+    write_config("[check_lock]\nat_once = 2\nneed_mib = 2048\ndisk_need_mib = 2048\n")
+    read: list = []
+
+    def disk_free_mib(path) -> int:
+        read.append(path)
+        return 1536
+
+    monkeypatch.setattr(check_line, "disk_free_mib", disk_free_mib)
+    monkeypatch.setattr(check_line, "available_mib", lambda: 8192)
+    held = hold(holder, 1, memory_mib=1024)
+    with_fields(1, cwd=str(tmp_path / "held"))
+    running = by_name()["check lock"].detail
+    wait_in_line("proj-a/w", "B1", memory_mib=1024, cwd=str(tmp_path / "waits"))
+
+    detail = by_name()["check lock"].detail
+    held.stdin.close()
+
+    assert running.endswith("; disk: 1.5G free where the running checks run, a check "
+                            "needs 2.0G (check_lock.disk_need_mib)")
+    assert detail.endswith("; disk: 1.5G free where the first in line runs, a check needs "
+                           "2.0G (check_lock.disk_need_mib); the first in line waits for "
+                           "disk: 1.5G free where it runs, a check needs 2.0G")
+    assert read[0] == tmp_path / "held" and set(read[1:]) == {tmp_path / "waits"}
+
+
+def test_the_doctor_reads_no_disk_with_one_run_at_a_time(write_config, monkeypatch):
+    write_config("[check_lock]\ndisk_need_mib = 2048\n")
+    monkeypatch.setattr(check_line, "disk_free_mib", never)
+    assert by_name()["check lock"].detail.endswith(
+        "; check_lock.disk_need_mib is not read while one run holds the lock at a time")
+
+
+def test_the_doctor_names_a_holder_that_runs_alone_and_the_wait_on_it(
+        write_config, holder, monkeypatch):
+    write_config("[check_lock]\nat_once = 3\nneed_mib = 2048\n")
+    monkeypatch.setattr(check_line, "available_mib", never)
+    held = hold(holder, 1, memory_mib=1024)
+    with_fields(1, alone=True)
+    wait_in_line("proj-a/w", "B1", memory_mib=1024)
+    detail = by_name()["check lock"].detail
+    with_fields(1, alone=False)
+    for one in check_line.tickets(checking.lock_file()):
+        check_line.remove(one.path)
+    wait_in_line("proj-a/w", "B1", memory_mib=1024, alone=True)
+    own = by_name()["check lock"].detail
+    held.stdin.close()
+
+    assert ", runs alone) for " in detail
+    assert detail.endswith("; the first in line waits: proj-a/other B1 runs alone")
+    assert own.endswith("; the first in line waits: it runs alone, so it starts once no "
+                        "place is held")
 
 
 def test_the_doctor_says_the_check_lock_is_free():

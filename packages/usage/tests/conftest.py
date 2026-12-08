@@ -30,6 +30,8 @@ from pathlib import Path
 import pytest
 
 from moxi.paths import Layout
+from moxi_sessions import api as sessions
+from moxi_usage import accounts, harnesses
 from moxi_usage.module import STORES
 
 MODULE = "usage"
@@ -149,6 +151,17 @@ def usage_guard(fence, tmp_path):
 
 
 # --- helpers --------------------------------------------------------------------------
+
+def stored(path) -> str:
+    """`path` as the index stores it: its lane's root in `accounts.normalize`'s spelling
+    (on Windows, in folded case), and the rest as the folder lists it."""
+    text = os.fspath(path)
+    for name in harnesses.SESSIONS:
+        root = os.fspath(sessions.root(name))
+        if text == root or text.startswith(root.rstrip(os.sep) + os.sep):
+            return accounts.normalize(root) + text[len(root):]
+    return accounts.normalize(text)
+
 
 def write_config(text: str) -> Path:
     """Write usage's config file, in the test's tmp, and return its path."""

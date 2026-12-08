@@ -12,6 +12,7 @@ from pathlib import Path
 
 import loadout_kit as kit
 import pytest
+from moxi_dev.testing import toml_string
 
 from moxi_loadout import cli, copyback, displaced, install, stores, view
 from moxi_loadout.manifest import ManifestError
@@ -88,7 +89,7 @@ def test_an_edited_copy_is_copied_into_its_source_and_what_it_writes_over_is_kep
     (copied / "SKILL.md").write_text("---\nname: review\ndescription: A skill.\n---\nMine.\n")
     (copied / "notes.md").unlink()
     (copied / "refs").mkdir()
-    (copied / "refs" / "more.md").write_text("new\n")
+    (copied / "refs" / "more.md").write_text("new\n", newline="\n")
     assert (facts()["state"], facts()["edited"]) == ("blocked", True)
 
     out = copyback.copy_back("skill:review@claude")
@@ -326,7 +327,7 @@ def test_a_source_outside_the_loadout_dir_is_refused(lo, tmp_path):
 
     elsewhere = kit.skill(tmp_path / "elsewhere", "review")
     config.set_value("moxi", "skills.form", "copy", by="test")
-    kit.manifest(lo, f'[user]\nskills = ["review"]\n[skill.review]\nsource = "{elsewhere}"\n')
+    kit.manifest(lo, f'[user]\nskills = ["review"]\n[skill.review]\nsource = {toml_string(elsewhere)}\n')
     assert install.install().code == 0
     (kit.claude() / "review" / "SKILL.md").write_text(EDITED)
     before = tree(elsewhere)
