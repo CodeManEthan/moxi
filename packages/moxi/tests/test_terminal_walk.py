@@ -20,6 +20,8 @@ from moxi.terminal import Evidence, Run, Undecided, walk
 from moxi.terminal import _view, _walk
 from moxi.terminal._view import Gone, Proc, Unread
 
+import walk_probe
+
 RUN = 100
 VENV = "/home/ada/.local/share/uv/tools/moxi/bin"
 WIN_SCRIPTS = r"C:\Users\ada\.local\bin"
@@ -1318,6 +1320,8 @@ def test_the_terminal_exports_the_cores_copy_of_the_kits_name():
 
 
 _PRINT_AGENT = "import moxi.terminal as t; print(t.agent())"
+#: What the asking child's view reads up its tree, on stderr for the row's message.
+_PRINT_CHAIN = "import sys; print(chain(), file=sys.stderr)\n"
 _START = textwrap.dedent("""\
     import subprocess, sys
     sys.exit(subprocess.run(sys.argv[1:], timeout=120).returncode)
@@ -1334,10 +1338,10 @@ def test_live_a_script_named_pytest_under_a_harness_passes_nothing(tmp_path):
     claude = os.path.join(os.path.dirname(sys.executable), "claude")
     done = subprocess.run(
         [claude, "-c", _START, sys.executable, str(pytest_script), sys.executable, "-c",
-         _PRINT_AGENT], executable=sys.executable, env=dict(os.environ),
-        capture_output=True, text=True, timeout=150)
+         walk_probe.SOURCE + _PRINT_CHAIN + _PRINT_AGENT], executable=sys.executable,
+        env=dict(os.environ), capture_output=True, text=True, timeout=150)
     assert done.returncode == 0, done.stderr
-    assert done.stdout.strip().splitlines()[-1] == "claude", done.stdout
+    assert done.stdout.strip().splitlines()[-1] == "claude", done.stdout + done.stderr
 
 
 # -- the programs a process tree holds ---------------------------------------------------------
