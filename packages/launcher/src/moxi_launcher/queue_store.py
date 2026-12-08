@@ -484,15 +484,18 @@ class NewEvent:
     kind: str
     detail: Mapping[str, Any] = field(default_factory=dict)
     once_key: str | None = None
+    #: The round step key `(round, stage, step, brief_sha256)` the pull matched it by.
+    step_key: Sequence[str | None] | None = None
 
 
 def _add_event(conn: sqlite3.Connection, job: Job | None, event: NewEvent, at: str) -> bool:
     """Insert one event; False, adding nothing, when its `once_key` is already kept."""
     cursor = conn.execute(
         "INSERT OR IGNORE INTO queue_events (at, job_seq, job_id, kind, detail_json, "
-        "once_key) VALUES (?, ?, ?, ?, ?, ?)",
+        "once_key, step_key) VALUES (?, ?, ?, ?, ?, ?, ?)",
         (at, job.seq if job else None, job.job_id if job else None, event.kind,
-         _encode(dict(event.detail)), event.once_key))
+         _encode(dict(event.detail)), event.once_key,
+         _encode(list(event.step_key)) if event.step_key is not None else None))
     return cursor.rowcount == 1
 
 
@@ -502,8 +505,10 @@ def _encode(value: Any) -> str:
 
 def add(conn: sqlite3.Connection, *, job_id: str, by: str, work: str, harness: str,
         chain: str, notify: str | None, cwd: str, brief: str,
-        settings: Mapping[str, Any], at: str | None = None) -> Job:
-    """Add a waiting job and its `added` event. Raises `IdInUse` when a job not yet ended
+        settings: Mapping[str, Any], at: str | None = None,
+        step_key: Sequence[str | None] | None = None) -> Job:
+    """Add a waiting job and its `added` event, carrying `step_key` for a job the pull
+    made. Raises `IdInUse` when a job not yet ended
     holds `job_id` in any case (its hand-off folder is named by its id, and Windows and
     macOS name folders without case), and `store.TooLarge` for a brief past the store's
     cap."""
@@ -525,7 +530,8 @@ def add(conn: sqlite3.Connection, *, job_id: str, by: str, work: str, harness: s
                  _encode(kept_settings), when))
             job = get(conn, int(cursor.lastrowid))
             _add_event(conn, job, NewEvent("added", {"by": by, "work": work,
-                                                     "harness": harness}), when)
+                                                     "harness": harness},
+                                           step_key=step_key), when)
     except sqlite3.IntegrityError as exc:
         if "queue_jobs" in str(exc) or "UNIQUE" in str(exc):
             raise IdInUse(job_id) from None

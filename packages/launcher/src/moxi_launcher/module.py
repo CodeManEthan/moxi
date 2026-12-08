@@ -82,8 +82,10 @@ OPTIONAL = {
                "when that setting still points at a folder a person-only harness reads. "
                "Without it the doctor still warns about the stale placement but gives no repair.",
     "rounds": "Round leads for the cold-lead alert: the watch reads the open rounds' "
-              "leads and tells one whose launched session went cold with work out. "
-              "Without it the watch tells no lead.",
+              "leads and tells one whose launched session went cold with work out; and "
+              "a launch or queued job for a round's step (--round, --step, --stage) runs "
+              "in the step's folder on its tier's model. Without it the watch tells no "
+              "lead and --round is refused.",
     "machines": "Other machines: run, show, log and signins take --machine NAME, a launch "
                 "handed to the launcher on that recorded machine over ssh, and log "
                 "--all-machines lists every machine's launches together. Without it "

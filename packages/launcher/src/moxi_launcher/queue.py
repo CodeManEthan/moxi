@@ -26,6 +26,12 @@ every setting before it writes anything:
 - who is told: where comms is installed, a configured comms queue owner, `--notify` or
   `queue.notify_default` (`no-notify`);
 - the declaration: one the launcher's declaration check takes;
+- a round's step (`--round`, `--step`, `--stage`; `moxi_launcher.round_step`): rounds'
+  facts for it, the job's folder its worktree or the round's folder (a typed `--cwd`
+  refused, `round-cwd`), held alone with `--one-per folder` for a round's own step
+  unless `--one-per` is given; its work and its notify name, the round's lead, unless
+  typed; and with no `--model`, its tier's model for every harness the job may run on,
+  else `no-tier-model` naming the tier and the first harness without one;
 - the wall clock: `--wall-clock-s`, a whole number of seconds from 60 to 86400, how long
   each of the job's runs may last before its waiter ends it; without it each run takes its
   entry's `wall_clock_s`. A job that sets a side of the pair (its `--wall-clock-s`, its
@@ -100,7 +106,7 @@ from typing import Any
 from moxi import exit as codes
 from moxi import proc, times
 
-from . import catalog, queue_store, rotation, run_limit, store
+from . import catalog, queue_store, rotation, round_step, run_limit, store
 
 #: What one unfinished job holds: its folder's git repository, or only its folder.
 ONE_PER = ("repo", "folder")
@@ -183,14 +189,23 @@ class Asked:
     caller_cwd: str | None = None
     by: str | None = None
     urgent: bool = False
+    #: A round's step (`--round`, `--step`, `--stage`): the job runs in its folder, on
+    #: its tier's model, with its work, telling the round's lead.
+    round: str | None = None  # noqa: A003 -- the flag's own name
+    step: str | None = None
+    stage: str | None = None
 
 
 # -- add ----------------------------------------------------------------------------------
 
 
 def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
-        notify_default: str | None = None) -> Said:
-    """Check `asked` and add its job, waiting. Raises a refusal with nothing written."""
+        notify_default: str | None = None, rounds: Any = ...,
+        found_step: round_step.Step | None = None,
+        step_key: Sequence[str] | None = None) -> Said:
+    """Check `asked` and add its job, waiting. Raises a refusal with nothing written.
+    `rounds` is rounds' read API (found as installed when left out); the pull passes the
+    step's facts it read (`found_step`) and the step key its `added` event carries."""
     here = asked.caller_cwd or os.getcwd()
     conn = store.connect(env=env)
     try:
@@ -202,13 +217,18 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         if command:
             return _add_command(conn, asked, base, here, env=env, comms=comms,
                                 notify_default=notify_default)
+        if found_step is None and (asked.round or asked.step or asked.stage):
+            found_step = round_step.facts(asked.round, asked.step, asked.stage, api=rounds)
+        if found_step is not None and asked.cwd is not None:
+            raise round_step.refuse_place("cwd")
         brief = _brief(asked.brief_file, here, base)
         settings = {k: v for k, v in (base.settings if base else {}).items()
                     if k not in NOT_COPIED}
         harnesses = harness_list(asked.harness if asked.harness is not None
                                  else (base.harnesses if base else None))
         settings["harness"] = harnesses
-        work = asked.work or (base.work if base else rotation.WORKS[0])
+        work = asked.work or (found_step.work if found_step is not None else None) \
+            or (base.work if base else rotation.WORKS[0])
         _name_ok("work", work)
         for name in TYPED_ROWS:
             value = getattr(asked, name)
@@ -228,19 +248,29 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         for name in TYPED_ROWS:
             if settings.get(name) is not None:
                 settings[name] = check_row(may_run_on, name, settings[name])
+        if found_step is not None:
+            _tier_ok(found_step, may_run_on, own_model=settings.get("model"))
+            settings[round_step.ROUND_STEP] = found_step.mark()
+            settings[round_step.ROUND_TIER] = round_step.tier_of(found_step)
         target = asked.target if asked.target is not None else settings.get("target")
         settings["target"] = _target(target)
         if asked.wall_clock_s is not None:
             settings["wall_clock_s"] = _wall_clock(asked.wall_clock_s)
         if asked.keep_open:
             settings["keep_open"] = True
-        one_per = asked.one_per or settings.get("one_per") or ONE_PER[0]
+        # A round's own step runs in the round's folder, in a notes repository every
+        # round of its project shares: it holds that folder alone.
+        own_step = found_step is not None and found_step.stage is None
+        one_per = asked.one_per or (ONE_PER[1] if own_step else None) \
+            or settings.get("one_per") or ONE_PER[0]
         if one_per not in ONE_PER:
             raise QueueRefused("bad-value", f"--one-per is {one_per!r}",
                                f"give {' or '.join(ONE_PER)}", row="one_per",
                                exit_code=codes.USAGE)
         settings["one_per"] = one_per
-        if asked.cwd is not None:
+        if found_step is not None:
+            settings["cwd"] = _cwd_dir(found_step.cwd, here)
+        elif asked.cwd is not None:
             settings["cwd"] = _cwd_dir(asked.cwd, here)
         elif settings.get("cwd"):
             settings["cwd"] = _cwd_dir(str(settings["cwd"]), here)
@@ -258,7 +288,8 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
             _preset_ok(preset, harnesses[0], env)
             settings["preset"] = preset
         _bound_over_run_limit(settings, harnesses, work, env)
-        notify = asked.notify or (base.notify if base else None) or notify_default
+        notify = asked.notify or (found_step.lead if found_step is not None else None) \
+            or (base.notify if base else None) or notify_default
         if notify is None:
             notify = _notify_default()
         if not notify and _comms_installed(comms) and not _queue_owner(comms):
@@ -284,7 +315,8 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         job = queue_store.add(conn, job_id=job_id, by=asked.by or _actor(env),
                               work=work, harness=harness_column(harnesses),
                               chain=asked.chain or job_id, notify=notify or None,
-                              cwd=job_dir, brief=brief, settings=settings)
+                              cwd=job_dir, brief=brief, settings=settings,
+                              step_key=step_key)
         ahead = _ahead(conn, job)
     finally:
         conn.close()
@@ -556,6 +588,17 @@ def _entries_ok(work: str, harnesses: Sequence[str] | None,
             "is put back in rotation")
     return [{"code": "only-out-of-rotation", "said": said,
              "entries": [{"name": item.name, "harness": item.harness} for item in mine]}]
+
+
+def _tier_ok(found: round_step.Step, may_run_on: Sequence[str], *,
+             own_model: object) -> None:
+    """Refuse a round step whose tier has no model for a harness the job may run on,
+    naming the first; a job with its own `--model` takes that."""
+    if own_model is not None:
+        return
+    for harness in may_run_on:
+        if found.model_for(harness) is None:
+            raise round_step.no_tier_model(found, harness)
 
 
 def _rotation_harnesses(work: str, env: Mapping[str, str] | None) -> list[str]:

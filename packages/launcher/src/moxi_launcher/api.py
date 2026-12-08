@@ -480,6 +480,9 @@ class LaunchRequest:
     #: The mark of a launch asked from another machine (`Remote`); None for one typed or
     #: asked on this machine.
     remote: Remote | None = None
+    #: A launch for a round's step: `{round, stage, step, role}`, recorded on its row as
+    #: `round_step`; None for every other launch.
+    round_step: Mapping[str, object] | None = None
 
 
 @dataclass(frozen=True)
@@ -1116,10 +1119,11 @@ LAST = "last"
 MODEL_PIN = "model-pin"
 #: What a replay does not take from the stored values as values: the composer's own
 #: record of the mode and the rows it left out, `--off-posture`, which goes back on
-#: its own field, a fresh launch's record of what its request gave, and a new inbox
-#: one-off's slug, whose folder the row's directory already is.
+#: its own field, a fresh launch's record of what its request gave, a new inbox
+#: one-off's slug, whose folder the row's directory already is, and a round step's mark,
+#: which belongs to the launch made for the step.
 _NOT_REPLAYED = ("mode", "not_applied", "off_posture", "sources", "filled", "stamps",
-                 presets.INBOX)
+                 presets.INBOX, "round_step")
 #: What a child's fork does not take from the stored values besides: the children the
 #: session's launch turned on, so a child never fires children. A fork made by hand
 #: keeps them.
@@ -1171,6 +1175,9 @@ def _recorded(request, resolved, values: Mapping[str, object]) -> Mapping[str, o
     bound = getattr(request, "wall_clock_s", None)
     if bound is not None:
         kept[waiter.BOUND] = int(bound)
+    round_step = getattr(request, "round_step", None)
+    if round_step:
+        kept["round_step"] = dict(round_step)
     return {**values, "sources": sources, "filled": filled, **kept}
 
 
