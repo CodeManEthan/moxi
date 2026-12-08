@@ -263,6 +263,37 @@ def test_after_binds_to_the_job_holding_the_id_then(brief, capsys):
         {"id": "later", "seq": None, "end": None}]
 
 
+def test_notify_on_failed_is_kept_for_an_agent_and_a_command_job(brief, tmp_path, capsys):
+    job = added(capsys, "--brief-file", str(brief), "--id", "a-1", "--notify", "lead",
+                "--notify-on", "failed")
+    assert job["settings"][queue.NOTIFY_ON] == "failed"
+    assert run("add", "--json", "--command", "--id", "c-1", "--cwd", str(tmp_path),
+               "--notify", "lead", "--notify-on", "failed", "--", "true") == codes.OK
+    command = json.loads(capsys.readouterr().out)["job"]
+    assert command["settings"][queue.NOTIFY_ON] == "failed"
+    plain = added(capsys, "--brief-file", str(brief), "--id", "p-1")
+    assert queue.NOTIFY_ON not in plain["settings"]
+    assert run("remove", "a-1") == codes.OK
+    capsys.readouterr()
+    again = added(capsys, "--again", "a-1", "--id", "a-2")
+    assert again["settings"][queue.NOTIFY_ON] == "failed"
+
+
+def test_a_bad_notify_on_is_refused_with_nothing_written(brief, tmp_path, capsys):
+    with pytest.raises(SystemExit) as caught:
+        run("add", "--brief-file", str(brief), "--notify-on", "always")
+    assert caught.value.code == codes.USAGE
+    assert "--notify-on" in capsys.readouterr().err
+    for asked in (queue.Asked(brief_file=str(brief), caller_cwd=str(tmp_path),
+                              notify_on="always"),
+                  queue.Asked(command=True, argv=("true",), caller_cwd=str(tmp_path),
+                              notify_on="done")):
+        with pytest.raises(queue.QueueRefused) as refusal:
+            queue.add(asked)
+        assert (refusal.value.code, refusal.value.exit_code) == ("bad-value", codes.USAGE)
+    assert jobs() == []
+
+
 def test_again_copies_an_ended_job_under_the_flags_given(brief, tmp_path, capsys):
     added(capsys, "--brief-file", str(brief), "--harness", "claude", "--effort", "high",
           "--cwd", str(tmp_path), "--id", "trial-1")

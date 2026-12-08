@@ -53,7 +53,8 @@ launched.
                       [--harness H[,H...]|any]
                       [--model M] [--effort E] [--cwd DIR] [--add-dir DIR ...] [--target T]
                       [--work W] [--after ID ...] [--one-per repo|folder] [--chain C]
-                      [--notify NAME] [--preset P] [--max-budget-usd N] [--keep-open]
+                      [--notify NAME] [--notify-on failed] [--preset P]
+                      [--max-budget-usd N] [--keep-open]
                       [--wall-clock-s N] [--round R --step S [--stage B<n>]]
                       [--again JOB] [--declaration ID] [--no-reuse] [--urgent] [--json]
     moxi launcher queue tick [--json]
@@ -122,6 +123,8 @@ and keep-warm state, and whether it needs a look.
 `queue add` queues an agent launch, or with `--command -- ARGV` a command run as given
 without a shell, to wait its turn. The brief or argv and settings are kept beside it.
 `--urgent` marks the job urgent: it is taken ahead of every job in its group that is not.
+`--notify-on failed` tells the job's notify name of its failure or cut-off only: while comms
+names a queue owner, a done end is told to the owner alone.
 `queue first` puts the jobs named ahead of the others that wait, in that order, among the
 urgent jobs or among the rest, and `--clear` puts them back in added order. `queue show` shows one job, `queue hold` and
 `release` hold a waiting job by hand and let it go, and `queue remove` takes a job out
@@ -1222,7 +1225,7 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
             add_dir=tuple(args.add_dir or ()), target=args.target, work=args.work,
             after=tuple(args.after or ()), pre_merge=tuple(args.pre_merge or ()),
             one_per=args.one_per, chain=args.chain, notify=args.notify,
-            preset=args.preset, run_limit_s=args.run_limit_s,
+            notify_on=args.notify_on, preset=args.preset, run_limit_s=args.run_limit_s,
             run_limit_calls=args.run_limit_calls, max_budget_usd=args.max_budget_usd,
             keep_open=True if args.keep_open else None,
             wall_clock_s=args.wall_clock_s, again=args.again,
@@ -1883,6 +1886,9 @@ def _queue_parsers(verbs) -> None:
                      "default the job's id")
     add.add_argument("--notify", metavar="NAME", help="the comms name told of its end and "
                      "a cut-off; default queue.notify_default")
+    add.add_argument("--notify-on", metavar="failed", choices=("failed",),
+                     help="tell the --notify name of a failure or a cut-off only; a done "
+                          "end goes to the queue owner alone, while one is set")
     add.add_argument("--preset", metavar="P", help="seat.NAME or project.NAME; default the "
                      "rotation entry's")
     add.add_argument("--run-limit-s", metavar="N", type=int,
