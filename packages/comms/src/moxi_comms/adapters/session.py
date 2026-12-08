@@ -989,7 +989,7 @@ def _adapter_process(session: Session, env: dict, harness_pid: int, handle,
     os.environ.update(env)
     log_path = session.log_path()
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    out = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    out = _open_log(log_path)
     if not stdin_lifeline:
         null = os.open(os.devnull, os.O_RDONLY)
         os.dup2(null, 0)
@@ -1045,6 +1045,15 @@ def _quiet(*_args) -> None:
     program's, never the wrapper's."""
 
 
+def _open_log(path) -> int:
+    """A descriptor on an adapter's log `path`, opened to append and created 0600. The
+    adapter's standard streams go to it, and so do its wrapper's own lines; on Windows it
+    is also the adapter's stderr from its start. A log a person reads, written by a
+    child's streams, is not a record `moxi.files` writes, so the Claude and Codex
+    adapters open theirs here alone."""
+    return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+
+
 def spawn_and_wait(session: Session, binary: str, cmd: list[str], env: dict, *,
                    prog: str = "moxi-comms-claude",
                    ready_wait: float = READY_WAIT) -> int:     # pragma: no cover - Windows
@@ -1079,10 +1088,13 @@ def spawn_and_wait(session: Session, binary: str, cmd: list[str], env: dict, *,
     moxi_files.private_dir(log_path.parent)
 
     def start_adapter(**extra):
-        with open(log_path, "ab") as log_file:
+        log_fd = _open_log(log_path)
+        try:
             return moxi_proc.spawn(
                 [sys.executable, "-c", ADAPTER_CODE, json.dumps({**spec, **extra})],
-                lifeline="stdin", stdout=subprocess.PIPE, stderr=log_file, env=env)
+                lifeline="stdin", stdout=subprocess.PIPE, stderr=log_fd, env=env)
+        finally:
+            os.close(log_fd)
 
     adapter = start_adapter()
     who = qualify(session.name, session.scope) if session.name else "the session"
@@ -1237,10 +1249,15 @@ class Keeper:
         """One line in the session's log, in the adapter's format."""
         stamp = time.strftime("%Y-%m-%d %H:%M:%S")
         try:
-            with open(self.log_path, "a", encoding="utf-8") as out:
-                out.write(f"{stamp} {WRAPPER_LOG} INFO {text}\n")
+            out = _open_log(self.log_path)
+        except OSError:
+            return
+        try:
+            os.write(out, f"{stamp} {WRAPPER_LOG} INFO {text}\n".encode())
         except OSError:
             pass
+        finally:
+            os.close(out)
 
 
 class LaunchedLine:

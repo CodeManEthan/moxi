@@ -121,8 +121,14 @@ def terminal_fd():
             if os.isatty(fd):
                 return fd
     with contextlib.suppress(OSError):
-        return os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
+        return _open_device("/dev/tty", os.O_NOCTTY)
     return None
+
+
+def _open_device(path: str, flags: int = 0) -> int:
+    """The terminal or console device `path` (`/dev/tty`, `CONIN$`, `CONOUT$`), opened to
+    read and write with `flags` added. A device is not a file `moxi.files` writes."""
+    return os.open(path, os.O_RDWR | flags)
 
 
 def in_terminal_foreground(fd) -> bool:
@@ -163,9 +169,9 @@ class Terminal:
     def console(self) -> tuple:
         """Windows: the console's input and output (`CONIN$`, `CONOUT$`), opened once."""
         if self._console is None:
-            conin = os.open("CONIN$", os.O_RDWR)
+            conin = _open_device("CONIN$")
             try:
-                conout = os.open("CONOUT$", os.O_RDWR)
+                conout = _open_device("CONOUT$")
             except OSError:
                 os.close(conin)
                 raise

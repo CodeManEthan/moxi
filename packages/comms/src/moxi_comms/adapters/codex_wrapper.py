@@ -136,7 +136,7 @@ from . import codex_roster
 from . import headless as headless_mod
 from .cmdline import batch_refusal
 from .harness import plan_comms, plan_head
-from .session import stamp_tools, tools_endpoint, tools_off
+from .session import _open_log, stamp_tools, tools_endpoint, tools_off
 from .word import BOUND, FAILED, await_word, exit_of, teller, word_for
 
 PROG = "moxi-comms-codex"
@@ -862,10 +862,13 @@ def spawn_and_wait(launch: Launch, host, env: dict, *, prog: str = PROG,
     spec = {"launch": launch_spec(launch), "root": [root.pid, repr(root.started)]}
     log_path = launch.log_path()
     moxi_files.private_dir(log_path.parent)
-    with open(log_path, "ab") as log_file:
+    log_fd = _open_log(log_path)
+    try:
         adapter = moxi_proc.spawn([sys.executable, "-c", ADAPTER_CODE, json.dumps(spec)],
                                   lifeline="stdin", stdout=subprocess.PIPE,
-                                  stderr=log_file, env=env)
+                                  stderr=log_fd, env=env)
+    finally:
+        os.close(log_fd)
     who = launch.agent.qualified
     word = await_word(adapter.stdout.fileno(), ready_wait, notice=lambda: print(
         f"{prog}: waiting for the comms daemon to bind {who} (up to {ready_wait:g}s)",
@@ -1035,7 +1038,7 @@ def _adapter_process(launch: Launch, env: dict, harness_pid: int, handle,
     os.environ.update(env)
     log_path = launch.log_path()
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    out = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    out = _open_log(log_path)
     if not stdin_lifeline:
         null = os.open(os.devnull, os.O_RDONLY)
         os.dup2(null, 0)

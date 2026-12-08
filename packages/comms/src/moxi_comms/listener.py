@@ -50,12 +50,12 @@ from __future__ import annotations
 
 from .constants import NAME_ENV
 
-import logging
 import os
 import time
-from pathlib import Path
 
-log = logging.getLogger("comms.listener")
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from pathlib import Path
 
 #: The harnesses this listener answers for.
 HARNESSES = ("claude",)
@@ -186,7 +186,11 @@ def respawn_gone_adapter(env, *, wait_s: float = QUERY_TIMEOUT) -> str | None:
         if record.get("socket") != str(value) or not claimfile.adapter_gone(record):
             continue
         if respawn.WRAPPER_REPLACES:
-            log.info(respawn.WRAPPER_REPLACES_LINE, key)
+            # Imported here: turns imports this module at every start and prompt, and
+            # logging would weigh on each.
+            import logging
+
+            logging.getLogger("comms.listener").info(respawn.WRAPPER_REPLACES_LINE, key)
             return None
         who = (record.get("claim") or {}).get("qualified") or "this session"
         try:
