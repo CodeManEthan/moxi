@@ -37,7 +37,7 @@ def test_the_launcher_offers_its_queue_observation_on_interface_5(found):
 
 def test_it_declares_its_optional_links_as_extras(found):
     assert set(found.optional) == {"turns", "comms", "slots", "projects", "ui", "notes",
-                                   "cache", "usage", "sessions", "connector", "secrets",
+                                   "cache", "usage", "sessions", "cloud", "connector", "secrets",
                                    "fleet", "loadout", "rounds", "machines"}
     extras = set(metadata.distribution("moxi-launcher").metadata.get_all("Provides-Extra"))
     assert set(found.optional) == extras

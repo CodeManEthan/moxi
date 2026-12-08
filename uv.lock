@@ -1153,6 +1153,9 @@ dependencies = [
 cache = [
     { name = "moxi-cache" },
 ]
+cloud = [
+    { name = "moxi-cloud" },
+]
 comms = [
     { name = "moxi-comms" },
 ]
@@ -1211,6 +1214,7 @@ dev = [
 requires-dist = [
     { name = "moxi", editable = "packages/moxi" },
     { name = "moxi-cache", marker = "extra == 'cache'", editable = "packages/cache" },
+    { name = "moxi-cloud", marker = "extra == 'cloud'", editable = "packages/cloud" },
     { name = "moxi-comms", marker = "extra == 'comms'", editable = "packages/comms" },
     { name = "moxi-connector", marker = "extra == 'connector'", editable = "packages/connector" },
     { name = "moxi-fleet", marker = "extra == 'fleet'", editable = "packages/fleet" },
@@ -1229,7 +1233,7 @@ requires-dist = [
     { name = "psutil", specifier = ">=5.9" },
     { name = "python-stdnum", marker = "extra == 'connector'", specifier = ">=2.2" },
 ]
-provides-extras = ["turns", "comms", "projects", "slots", "ui", "notes", "cache", "usage", "sessions", "connector", "secrets", "fleet", "loadout", "rounds", "machines"]
+provides-extras = ["turns", "comms", "projects", "slots", "ui", "notes", "cache", "usage", "sessions", "cloud", "connector", "secrets", "fleet", "loadout", "rounds", "machines"]
 
 [package.metadata.requires-dev]
 dev = [

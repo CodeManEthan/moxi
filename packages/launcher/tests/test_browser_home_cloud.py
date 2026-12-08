@@ -137,7 +137,7 @@ def test_the_parts_a_cloud_session_takes_nothing_from_are_off_while_cloud_is_pic
     options.click()
     expect(piece.locator("[data-panel]")).to_be_visible()
     controls = [piece.locator(".chip"), options, piece.locator(".plus"),
-                piece.locator('.where [data-item="preset"] > button')]
+                piece.locator('[data-item="seat-preset"] button.pre')]
     for control in controls:
         expect(control).to_be_enabled()
     pick_cloud(piece)
@@ -157,7 +157,7 @@ def test_the_cloud_row_is_dim_with_scratch_on_the_line(page):
     piece = kit.open_home(page)
     pick_cloud(piece)
     piece.locator(".where .face").click()
-    piece.locator('.others .row[data-place="scratch"]').click()
+    piece.locator('[data-menu="where"] .prow[data-place="scratch"]').click()
     expect(piece.locator(".go")).to_have_text("Copy command")
     row = run_menu(piece).locator('[data-run="Cloud"]')
     expect(row).to_have_class(re.compile(r"\btaken\b"))

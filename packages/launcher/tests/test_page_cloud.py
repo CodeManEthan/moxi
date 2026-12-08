@@ -1,6 +1,6 @@
 """A session started in the cloud from the launcher's page: `/api/targets`' `cloud_offered`
-and `/api/cloud-start`, with cloud's start API stood in for through the handlers' seam, since
-no cloud is installed where these tests run."""
+and `/api/cloud-start`, with cloud's start API stood in for through the handlers' seam, so no
+test starts a session in the cloud."""
 
 from __future__ import annotations
 
@@ -81,8 +81,17 @@ def test_without_cloud_targets_offer_none_and_a_start_is_refused_no_cloud():
                     "lines": [], "link": None, "project": None}
 
 
+def test_installed_cloud_loads_at_the_interface_the_launcher_reads(monkeypatch):
+    monkeypatch.setattr(slots, "links", lambda name: name == "cloud")
+    cloud, reason = pagehandlers._load_cloud()
+    assert reason is None
+    assert callable(cloud.start)
+
+
 def test_cloud_that_does_not_load_offers_none_and_says_why(monkeypatch):
     monkeypatch.setattr(slots, "links", lambda name: name == "cloud")
+    # Installed cloud offers interface 1 only, so asking for another is a load that fails.
+    monkeypatch.setattr(pagehandlers, "CLOUD_INTERFACE", 99)
     _, reason = pagehandlers._load_cloud()
     assert reason
     assert targets()["cloud_offered"] is False

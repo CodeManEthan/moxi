@@ -68,6 +68,9 @@ OPTIONAL = {
              "still launch without observations.",
     "sessions": "The latest thing said in each running session, on Home's Sessions row. "
                 "Without it a row shows when it was launched.",
+    "cloud": "The Cloud choice on Home's launch box: a Claude Code session started on "
+             "claude.ai from a link, through cloud's start. Without it the box offers no "
+             "Cloud choice.",
     "connector": "The work section of the connector's startup tool: a new chat in the "
                  "Claude apps is told which agent sessions run now, in which projects, "
                  "each line through secrets' chat redaction; it brings the secrets "

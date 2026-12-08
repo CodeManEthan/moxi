@@ -530,6 +530,15 @@ def home_prompt(page: Any) -> Any:
 REVIEW = "/m/ui/api/settings/review"
 
 
+def without_cloud(page: Any) -> None:
+    """Answers the page's reads of `/api/targets` with `cloud_offered` false, so a test of
+    the button's menu lists the same places whether cloud is installed or not."""
+    def targets(route: Any) -> None:
+        answer = route.fetch()
+        route.fulfill(response=answer, json={**answer.json(), "cloud_offered": False})
+    page.route("**/m/launcher/api/targets", targets)
+
+
 def open_home(page: Any) -> Any:
     """Home opened anew in `page`; returns the launcher's piece once its button can be
     pressed, so the places, the launch form and where a launch may run are all read, and
