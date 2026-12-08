@@ -320,13 +320,89 @@ def test_tree_bytes_arrive_with_the_same_sha256_under_each_login_shell(tmp_path,
     done = invoke("prepare", tail=data.getvalue(), login=login, work_dir=str(work),
                   job="sha", from_name="near; $x `y`", age_hours=24,
                   tar_bytes=len(data.getvalue()))
-    assert done.returncode == 0, said(done)
+    assert done.returncode == 0, said(done) + ("" if POSIX else tar_probe(tmp_path))
     run_dir = Path(done.stdout.decode().strip().splitlines()[-1])
     blob = run_dir / "tree" / "dir with spaces" / "blob ☃.bin"
     assert hashlib.sha256(blob.read_bytes()).hexdigest() == hashlib.sha256(body).hexdigest()
     assert not (run_dir / "tree.tar").exists()
     assert "#< CLIXML" not in said(done)
     invoke("remove", work_dir=str(work), run_dir=str(run_dir))
+
+
+GIT_TAR = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git/usr/bin/tar.exe"
+
+
+@pytest.mark.skipif(POSIX, reason="the far PowerShell's tar is Windows only")
+@pytest.mark.parametrize("first", ["git-tar", "stand-in"])
+def test_prepare_extracts_with_windows_own_tar_whatever_path_finds_first(tmp_path, monkeypatch,
+                                                                         first):
+    if first == "git-tar":
+        if not GIT_TAR.exists():
+            pytest.skip("no Git tar on this host")
+        found_first = GIT_TAR.parent
+    else:
+        # A tar.exe that extracts nothing and exits non-zero.
+        found_first = tmp_path / "stand-in"
+        found_first.mkdir()
+        system_dir = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+        shutil.copy(system_dir / "whoami.exe", found_first / "tar.exe")
+    monkeypatch.setenv("PATH", f"{found_first};{os.environ['PATH']}")
+    work = tmp_path / "moxi-work"
+    data = io.BytesIO()
+    with tarfile.TarFile(fileobj=data, mode="w") as archive:
+        info = tarfile.TarInfo("shipped")
+        info.size = 7
+        archive.addfile(info, io.BytesIO(b"payload"))
+    done = invoke("prepare", tail=data.getvalue(), work_dir=str(work), job="tar",
+                  from_name="near", age_hours=24, tar_bytes=len(data.getvalue()))
+    assert done.returncode == 0, said(done)
+    run_dir = Path(done.stdout.decode().strip().splitlines()[-1])
+    assert (run_dir / "tree" / "shipped").read_bytes() == b"payload"
+    invoke("remove", work_dir=str(work), run_dir=str(run_dir))
+
+
+def tar_probe(tmp_path: Path) -> str:
+    """What this host's tar.exe does with a name outside its code page: its version, the
+    code pages, each trial archive's header bytes, and what extracting each one gives."""
+    system_dir = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+    tar = system_dir / "tar.exe"
+    lines = ["", "", f"tar probe, {tar}:"]
+    facts = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+         "& (Join-Path ([Environment]::SystemDirectory) 'tar.exe') --version; "
+         "'file version ' + (Get-Item (Join-Path ([Environment]::SystemDirectory) "
+         "'tar.exe')).VersionInfo.FileVersion; "
+         "'ANSI code page ' + [Text.Encoding]::Default.CodePage; "
+         "'OEM code page ' + [Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage; "
+         "'culture ' + (Get-Culture).Name + ', UI culture ' + (Get-UICulture).Name; "
+         "'OS ' + [Environment]::OSVersion.VersionString"],
+        capture_output=True, timeout=30)
+    lines += [facts.stdout.decode(errors="replace").rstrip(),
+              facts.stderr.decode(errors="replace").rstrip()]
+    trials = [("pax, name outside the code page", "blob \u2603.bin", tarfile.PAX_FORMAT),
+              ("pax, name inside cp1252", "blob \u00e9.bin", tarfile.PAX_FORMAT),
+              ("gnu, raw UTF-8 name", "blob \u2603.bin", tarfile.GNU_FORMAT)]
+    for index, (what, name, kind) in enumerate(trials):
+        data = io.BytesIO()
+        with tarfile.TarFile(fileobj=data, mode="w", format=kind) as archive:
+            info = tarfile.TarInfo(name)
+            info.size = 1
+            archive.addfile(info, io.BytesIO(b"x"))
+        archive_path = tmp_path / f"probe-{index}.tar"
+        archive_path.write_bytes(data.getvalue())
+        out_dir = tmp_path / f"probe-{index}"
+        out_dir.mkdir()
+        done = subprocess.run([str(tar), "-xf", str(archive_path), "-C", str(out_dir)],
+                              capture_output=True, timeout=30)
+        made = [ascii(path.name) for path in out_dir.iterdir()]
+        raw = data.getvalue()
+        lines += [f"- {what}: name {name.encode().hex()} (UTF-8), exit {done.returncode}, "
+                  f"made {made}",
+                  f"  stderr: {done.stderr.decode(errors='replace').strip()!r}",
+                  f"  first header name field: {raw[:100].rstrip(bytes(1)).hex()}",
+                  f"  first header type {raw[156:157]!r}, first data block: "
+                  f"{raw[512:1024].rstrip(bytes(1))!r}"]
+    return "\n".join(lines)
 
 
 def test_prepare_writes_the_marker_first_and_receives_a_tree(tmp_path):
@@ -479,6 +555,28 @@ def test_lifeline_ends_the_whole_tree_and_removes_the_run_dir(tmp_path, end):
         kill_all(pids)
         if run.child.poll() is None:
             run.child.kill()
+
+
+@pytest.mark.skipif(POSIX, reason="Windows refuses to rename a folder a process is in")
+def test_run_end_removes_the_run_dir_once_a_late_holder_lets_go(tmp_path):
+    work = tmp_path / "moxi-work"
+    run_dir = prepare(work, job="late")
+    ran = tmp_path / "ran"
+    # A process outside the run's job holds the run dir past the command's end.
+    holder = subprocess.Popen([sys.executable, "-c", "import time;time.sleep(120)"],
+                              cwd=run_dir / "tree")
+    try:
+        run = FarRun(tmp_path, work, run_dir,
+                     [sys.executable, "-c", "import sys;open(sys.argv[1],'w').write('ran\\n')",
+                      str(ran)])
+        wait_file(ran, run)
+        time.sleep(3)
+    finally:
+        holder.kill()
+        holder.wait()
+    run.wait()
+    assert run.exit_line() == 0, run.stderr()
+    assert not run_dir.exists()
 
 
 @pytest.mark.skipif(POSIX, reason="the far PowerShell's job is Windows only")

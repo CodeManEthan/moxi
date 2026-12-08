@@ -19,3 +19,7 @@
   so a far session never searches every module on `PSModulePath` for a cmdlet. On a
   host with many modules and no module cache that search spun for over 30 s before the
   session did anything.
+- Extract a shipped tree on Windows with Windows' own `tar.exe`, not the first one on
+  `PATH`: Git's GNU tar, first under its `sh`, read the drive letter as a remote host.
+- Retry the removal of a Windows run's directory at the run's end for up to 15 s, so a
+  process the run's job is still ending no longer leaves the directory behind.

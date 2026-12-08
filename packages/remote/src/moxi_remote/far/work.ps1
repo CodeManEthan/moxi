@@ -134,6 +134,22 @@ function Remote-Take([string]$RunDir) {
   try { Remote-RemoveTree $Taken; return $true } catch { return $false }
 }
 
+# A run's own removal at its end. A process the closed job is still ending can hold the run
+# dir for a moment, so the removal is tried again until it succeeds or $WithinSeconds pass.
+function Remote-TakeWithin([string]$RunDir, [double]$WithinSeconds) {
+  $Taken = $RunDir + '.moxi-sweep'
+  $Waited = [Diagnostics.Stopwatch]::StartNew()
+  while ($true) {
+    if ([IO.Directory]::Exists($RunDir)) {
+      if (Remote-Take $RunDir) { return $true }
+    } elseif ([IO.Directory]::Exists($Taken) -and -not (Remote-IsReparse $Taken)) {
+      if (Remote-Take $Taken) { return $true }
+    } else { return $true }
+    if ($Waited.Elapsed.TotalSeconds -ge $WithinSeconds) { return $false }
+    Start-Sleep -Milliseconds 100
+  }
+}
+
 function Remote-MarkerEpoch([string]$Made) {
   if ([string]::IsNullOrEmpty($Made)) { return $null }
   try {
@@ -305,7 +321,11 @@ function Remote-Prepare([string]$WorkRaw, [string]$Job, [string]$FromName,
           $Output.Write($Buffer, 0, $Read); $Left -= $Read
         }
       } finally { $Output.Dispose() }
-      & tar.exe -xf $TarPath -C $Tree
+      # Windows' own tar, whatever PATH finds first: a GNU tar there (Git's, under its sh)
+      # reads the drive letter in the archive path as a remote host.
+      $TarExe = [IO.Path]::Combine([Environment]::SystemDirectory, 'tar.exe')
+      if (-not [IO.File]::Exists($TarExe)) { $TarExe = 'tar.exe' }
+      & $TarExe -xf $TarPath -C $Tree
       if ($LASTEXITCODE -ne 0) { Remote-Fail 'tar could not extract the shipped tree' }
       [IO.File]::Delete($TarPath)
     }
@@ -509,7 +529,7 @@ function Remote-Run([string]$WorkRaw, [string]$RunDir, [string]$Cwd,
   } finally {
     [MoxiRemote.Native]::CloseHandle($Job) | Out-Null
     if (-not $Process.HasExited) { $Process.WaitForExit(5000) | Out-Null }
-    Remote-Take $FullRun | Out-Null
+    Remote-TakeWithin $FullRun 15 | Out-Null
   }
   $global:LASTEXITCODE = $Code
 }
