@@ -415,6 +415,27 @@ export interface TabEvent {
 export interface MeterElement extends HTMLElement {
 }
 /**
+ * `<moxi-ui-harness>`, the mark of a harness: a rounded square with two letters in the
+ * harness's colour on a light tint of it, defined by this script. It draws what its
+ * attributes carry:
+ *
+ * - `name` is the harness's name. The five Moxi ships draw their own letters in a kind
+ *   colour: claude `Cl` (`--moxi-kind-4`), codex `Cx` (`--moxi-kind-1`), grok `Gk`
+ *   (`--moxi-kind-2`), muse `Mu` (`--moxi-kind-3`), antigravity `Ag` (`--moxi-kind-5`).
+ *   Each reads `--moxi-harness-<name>` first, so a theme sets a harness's colour in one
+ *   line. Any other name draws letters from the name alone (its first letter upper case and
+ *   its second lower case; if those are a shipped harness's, the first and last; if those
+ *   are too, the first and `x`) in `--moxi-text-dim`; `command` draws `>_` in the same, and
+ *   `any` a `*` in an outline. Names separated by commas draw a mark each, side by side.
+ * - the tint is 10% of the colour over `--moxi-bg-raised`.
+ * - `label` is the display name the page passes; ui holds none. `model` is the model.
+ *   The mark is an image to assistive tech named `<label> · <model>` (`label` unset, the
+ *   name; `model` unset, the name alone), and the same words are its tooltip.
+ * - `size`: `small` (16px), `large` (28px) or `xlarge` (36px); unset, 20px, a row's.
+ */
+export interface HarnessElement extends HTMLElement {
+}
+/**
  * `<moxi-ui-spark>`, a sparkline, defined by this script: `values`, numbers separated by
  * commas or spaces, drawn evenly from left to right with a dot on the last. An entry that
  * is not a number is a gap in the line. `min` and `max` fix the scale, else it is the
@@ -488,6 +509,7 @@ declare global {
         "moxi-ui-tabs": TabsElement;
         "moxi-ui-tab": TabElement;
         "moxi-ui-meter": MeterElement;
+        "moxi-ui-harness": HarnessElement;
         "moxi-ui-spark": SparkElement;
         "moxi-ui-popover": PopoverElement;
         "moxi-ui-switch": SwitchElement;

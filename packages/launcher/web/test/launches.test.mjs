@@ -44,8 +44,21 @@ test("a launch reads its time, name, preset, harness, model and effort", () => {
   // What it doesn't set is left out.
   const bare = homeLaunch(item({ preset_kind: null, preset_name: null, model: null, effort: null, identity: null,
                                  target: "headless", slot: null, name: "kestrel 09:30" }), TIMES, NOW);
-  assert.deepEqual([bare.how, bare.where, bare.name], ["claude", "headless", "kestrel 09:30"]);
+  assert.deepEqual([bare.how, bare.where, bare.name], ["claude", "headless", `kestrel · ${hhmm(at(26))}`]);
   assert.equal(homeLaunch(item({ preset_kind: "seat", preset_name: "ui lead" }), TIMES, NOW).how, "seat preset ui lead · claude · opus · high");
+});
+
+test("a launch names its harness as the route sends it, and is named as a running session is", () => {
+  const shown = homeLaunch(item({ harness_name: "Claude Code", identity: null, name: "20261201-1614-hd-draft" }), TIMES, NOW);
+  assert.deepEqual([shown.harness, shown.harnessName, shown.model], ["claude", "Claude Code", "opus"]);
+  assert.equal(shown.how, "project preset kestrel · Claude Code · opus · high");
+  assert.equal(shown.name, "hd-draft");
+  assert.equal(shown.title, "20261201-1614-hd-draft · launch r1");
+  // A comms name comes first; a launch name that is only a date and time gives the folder and time.
+  assert.equal(homeLaunch(item({ name: "20261201-1614-x" }), TIMES, NOW).name, "kestrel-lead");
+  assert.equal(homeLaunch(item({ identity: null, name: "20261201-1614", cwd: "C:\\work\\moxi" }), TIMES, NOW).name,
+               `moxi · ${hhmm(at(26))}`);
+  assert.equal(homeLaunch(item({ model: null }), TIMES, NOW).model, null);
 });
 
 test("a launch made before today shows its date, with the year when that isn't this one", () => {

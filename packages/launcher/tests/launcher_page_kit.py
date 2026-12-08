@@ -544,6 +544,16 @@ def open_home(page: Any) -> Any:
     return piece
 
 
+def expect_chip(chip: Any, words: str | re.Pattern[str]) -> None:
+    """The box's harness and model chip `chip` reads `words` (its words and the `▾`), read
+    again until it does. The chip's words are its text as the page renders it: the harness
+    mark that leads the chip draws its letters in its own shadow root, so they are left out,
+    as the mark is decorative there and the words already name the harness."""
+    from playwright.sync_api import expect
+
+    expect(chip).to_have_text(words, use_inner_text=True)
+
+
 def hold_next_presets_read(page: Any) -> None:
     """Hold the page's next presets read until `release_presets_read`, and mark the turn after
     its answer is read."""

@@ -306,12 +306,13 @@ FORM = {**STANDING, "harness": _text(), "rows": Out("list", items=FORM_ROW),
 
 #: One launch log row, cut to what the page shows: none of its argv, environment or brief,
 #: none of its process facts, and of its recorded values only three. `name` is what the
-#: launch is called wherever it is listed (`names.shown`); `model` and `effort` are the
+#: launch is called wherever it is listed (`names.shown`); `harness_name` is the name a
+#: person knows its harness by (`moxi.harnesses.display_name`); `model` and `effort` are the
 #: values it was launched with, as `/api/running` sends them, null where it set none.
 LAUNCH = _table(
     request_id=_text(), created_at=_text(), updated_at=_text(), actor=_text(),
-    harness=_text(), target=_text(), state=_text(), reason=_text(nullable=True),
-    posture=_text(), stale=Out("bool"),
+    harness=_text(), harness_name=_text(), target=_text(), state=_text(),
+    reason=_text(nullable=True), posture=_text(), stale=Out("bool"),
     preset_kind=_text(nullable=True), preset_name=_text(nullable=True),
     slot=_text(nullable=True), cwd=_text(mark="path"), project_key=_text(nullable=True),
     identity=_text(nullable=True), scope=_text(nullable=True), name=_text(),
@@ -401,7 +402,8 @@ WAITS = _table(nullable=True, kind=_text(), count=Out("int"))
 #: or null) and its first line, which the gateway cuts.
 ACTIVITY = _table(nullable=True, at=_text(), by=_text(nullable=True),
                   text=_text(nullable=True, mark="redact"))
-#: One launch running now. `started_at` is when its row was written; `model` and `effort`
+#: One launch running now. `harness_name` is the name a person knows its harness by
+#: (`moxi.harnesses.display_name`); `started_at` is when its row was written; `model` and `effort`
 #: are the values it was launched with, null where it set none; `seat` is the name of the
 #: seat preset it was made from, null for none. `next_keep_alive_at` is
 #: when keep-warm's next nudge is due, set only while `covered` is true: `cache.until`
@@ -410,8 +412,9 @@ ACTIVITY = _table(nullable=True, at=_text(), by=_text(nullable=True),
 #: `activity` and `next_keep_alive_at` are null and `covered` false while
 #: nothing was read of them.
 RUNNING_LAUNCH = _table(
-    request_id=_text(), harness=_text(), session_id=_text(nullable=True), name=_text(),
-    identity=_text(nullable=True), seat=_text(nullable=True), where=WHERE, started_at=_text(),
+    request_id=_text(), harness=_text(), harness_name=_text(), session_id=_text(nullable=True),
+    name=_text(), identity=_text(nullable=True), seat=_text(nullable=True), where=WHERE,
+    started_at=_text(),
     model=_text(nullable=True), effort=_text(nullable=True), cache=CACHE,
     waits=WAITS, covered=Out("bool"), activity=ACTIVITY,
     next_keep_alive_at=_text(nullable=True),
@@ -435,13 +438,15 @@ QUEUE_ENTRY = _table(
     has_rule=Out("bool"), pulled=Out("bool"), answer=QUEUE_ANSWER,
     refused=_texts(), warnings=_texts(), wrap_marks_note=_text(nullable=True),
 )
-#: One run-queue job. `summary` is a command job's first three argv words, quoted for
-#: this system, and null for an agent job. `group` is `running`, `waiting` or `ended`,
+#: One run-queue job. `harness` is `command` for a command job; `harness_name` is the name
+#: a person knows it by (`moxi.harnesses.display_name`), the harness itself for a name no
+#: harness has. `summary` is a command job's first three argv words, quoted for this
+#: system, and null for an agent job. `group` is `running`, `waiting` or `ended`,
 #: kept in `queue list`'s order. `notices` holds each terminal and hold notice's owner,
 #: copies and resolution state.
 QUEUE_JOB = _table(
     seq=Out("int"), job_id=_text(), group=_text(), state=_text(),
-    reason=_text(nullable=True), work=_text(), harness=_text(),
+    reason=_text(nullable=True), work=_text(), harness=_text(), harness_name=_text(),
     harnesses=Out("list", items=Out("string"), nullable=True),
     summary=_text(nullable=True, mark="redact"),
     cwd=_text(mark="path"), entry=_text(nullable=True),

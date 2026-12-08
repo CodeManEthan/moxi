@@ -313,6 +313,41 @@ by `--moxi-meter-height` (6px).
 The line is `--moxi-text-dim`, and the spark is `--moxi-spark-width` (70px) by
 `--moxi-spark-height` (18px).
 
+## The harness mark
+
+`<moxi-ui-harness>` marks which harness a session runs on: a rounded square with two
+letters in the harness's colour on a light tint of it. `/m/ui/client.js` defines it, so a
+page places it with attributes and bundles nothing. It draws what its attributes carry and
+reads nothing; ui holds no harness's display name, so the page passes it.
+
+```html
+<moxi-ui-harness name="claude" label="Claude Code" model="opus"></moxi-ui-harness>
+```
+
+| `<moxi-ui-harness>` | draws |
+|---|---|
+| `name` | The harness. claude draws `Cl`, codex `Cx`, grok `Gk`, muse `Mu` and antigravity `Ag`, each in its kind colour. Any other name draws two letters from the name alone, in `--moxi-text-dim`: its first letter upper case and its second lower case; if those are one of the five, the first and last letters; if those are too, the first letter and `x`. So two names can share letters, and a name shows the same letters on every page. `command` draws `>_` in `--moxi-text-dim`, and `any` a `*` in an outline. Names separated by commas (`claude,codex`) draw a mark each, side by side, as one image. Unset or blank, nothing is drawn. |
+| `label` | The display name, such as the `harness_name` a module's route sends. Unset, the name stands in. |
+| `model` | The model, added to the mark's name. |
+| `size` | `small` (16px, a chip's), `large` (28px) or `xlarge` (36px, a card's head); unset or any other word, 20px, a row's. |
+
+The mark is an image to assistive tech named `<label> · <model>` (`Claude Code · opus`;
+without a model, the label alone), and the same words are its tooltip, so the letters are
+never the only sign of the harness.
+
+| harness | colour |
+|---|---|
+| claude | `--moxi-harness-claude`, else `--moxi-kind-4` |
+| codex | `--moxi-harness-codex`, else `--moxi-kind-1` |
+| grok | `--moxi-harness-grok`, else `--moxi-kind-2` |
+| muse | `--moxi-harness-muse`, else `--moxi-kind-3` |
+| antigravity | `--moxi-harness-antigravity`, else `--moxi-kind-5` |
+
+No theme sets a `--moxi-harness-<name>` property, so each harness takes its kind colour;
+a theme that sets one gives that harness its own colour. The tint is
+`color-mix(in srgb, <colour> 10%, var(--moxi-bg-raised))`, and ui's contrast test holds
+each kind colour and `--moxi-text-dim` at 4.5:1 on its tint in every colour set.
+
 ## The popover and the switch
 
 `<moxi-ui-popover>` is a box of the page's own content that hangs beside a control, such as

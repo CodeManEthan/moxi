@@ -30,7 +30,8 @@ import pytest
 
 import moxi.modules
 from moxi import modules, paths
-from moxi_dev.testing import PROC_WAIT_S, console_script, need_symlinks, wait_for
+from moxi_dev.testing import (PROC_WAIT_S, console_script, need_symlinks, timed_slack,
+                              wait_for)
 from moxi_projects import (acts, api, cli, page, pagecheck, pagehandlers, pagestat, rules,
                            store)
 
@@ -595,7 +596,10 @@ def test_a_path_stat_that_hangs_reads_null_inside_the_bound_and_is_not_asked_aga
         let_go.set()
 
 
-def test_a_typed_tree_whose_every_stat_hangs_is_never_looked_up(tmp_path, monkeypatch):
+def _read_a_typed_tree_on_a_hung_mount(tmp_path, monkeypatch) -> float:
+    """Read a typed path under a mount whose every stat hangs 30 s, and assert what the
+    read gives and that only the pool's two stats reached the mount. Gives the read's
+    seconds."""
     root = tmp_path / "mount" / "proj"
     (root / "src").mkdir(parents=True)
     _register(("proj", root))
@@ -619,13 +623,30 @@ def test_a_typed_tree_whose_every_stat_hangs_is_never_looked_up(tmp_path, monkey
         monkeypatch.setattr(os, "lstat", hanging(os.lstat))
         start = time.monotonic()
         body = at_path(root / "src")
-        assert time.monotonic() - start < 2
+        took = time.monotonic() - start
         assert (body["exists"], body["project"], body["how"]) == (None, None, None)
         assert (body["key"], body["taken"]) == ("src", False)
         # Only the pool's two stats reached the mount; nothing else waited on it.
         assert sorted(touched) == sorted([str(root / "src"), str(root / "src" / ".git")])
     finally:
         let_go.set()
+    return took
+
+
+def test_a_typed_tree_whose_every_stat_hangs_is_never_looked_up(tmp_path, monkeypatch):
+    took = _read_a_typed_tree_on_a_hung_mount(tmp_path, monkeypatch)
+    # Far under the 30 s a stat on the mount waits.
+    assert took < 10, took
+
+
+@pytest.mark.timed
+def test_a_typed_tree_whose_every_stat_hangs_is_never_looked_up_in_time(tmp_path,
+                                                                       monkeypatch,
+                                                                       timed_reading):
+    """As above, with the read within 2 s."""
+    took = _read_a_typed_tree_on_a_hung_mount(tmp_path, monkeypatch)
+    timed_reading(took, 2, "s")
+    assert took < 2 * timed_slack(), took
 
 
 def test_the_path_read_writes_nothing(golden_copy, store_path, tmp_path, own_pool):

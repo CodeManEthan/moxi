@@ -178,7 +178,7 @@ def test_a_job_whose_path_has_no_git_is_refused_when_the_terminals_had_it(
     line = refused("j1", lo)
     assert ("git isn't on PATH here, but the last run in a terminal found it, so nothing "
             "can check what git would commit") in line
-    assert "PATH, with git's folder on it," in line
+    assert kit.GIT_PATH_STEP in line
 
 
 def test_a_job_with_git_runs_when_the_terminal_had_none(lo, monkeypatch, terminal_record):

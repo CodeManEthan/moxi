@@ -287,7 +287,13 @@ def test_three_failed_starts_in_a_row_turn_the_servers_row_to_fail(ui_shells, fi
                                                                   ui_contexts):
     shell = ui_shells(site=[fixture_site], failed_for=SHORT_WINDOW)
     fixture_kit.fail_start(shell)
-    page = ui_contexts(shell).pages[0]
+    context = ui_contexts(shell)
+    # The page asks the fixture's server for its block's script too, and a request of the
+    # page's that comes after a window has passed starts the server once more: on a slow
+    # machine that request can come after the third failed start. The page's requests
+    # for the fixture's files are refused here, so only this test's requests start it.
+    context.route("**/m/fixture/**", lambda route: route.abort())
+    page = context.pages[0]
     page.goto("/m/ui/modules")
     row = _servers_row(page)
     session = shell.session()
@@ -296,10 +302,14 @@ def test_three_failed_starts_in_a_row_turn_the_servers_row_to_fail(ui_shells, fi
     # is the servers block test's.
     for n in (1, 2, 3):
         # One start each window at most: a request inside the window gets the same 502 at
-        # once, and the first one after it starts the server again.
+        # once, and the first one after it starts the server again. The count is read
+        # before each request, so no request goes out once it reaches n.
         def failed_again(n=n) -> bool:
+            server = shell.server("fixture")
+            if server is not None and server["failed_in_row"] >= n:
+                return True
             session.get("/m/fixture/api/summary")
-            return shell.server("fixture")["failed_in_row"] >= n
+            return False
 
         wait_for(failed_again, PROC_WAIT_S, interval=0.1, what=f"failed start {n}")
     expect(row).to_contain_text("the last 3 starts failed")

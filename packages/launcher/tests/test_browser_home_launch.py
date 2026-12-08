@@ -149,8 +149,11 @@ def test_the_chip_says_the_harness_the_model_and_the_effort_as_its_menu_sets_the
     with ui_page.expect_response(lambda answer: answer.url.endswith(CATALOG)) as read:
         piece = kit.open_home(ui_page)
     chip = piece.locator(".chip")
-    expect(chip).to_have_text(re.compile(r"^claude · default model\s*▾$"))
+    kit.expect_chip(chip, re.compile(r"^claude · default model\s*▾$"))
     expect(chip).to_have_css("font-family", re.compile("mono", re.I))
+    # The chip is led by the harness's mark, named as the catalog names the harness.
+    expect(chip.get_by_role("img", name=harnesses.display_name("claude", env=ui_shell.env),
+                            exact=True)).to_have_text("Cl")
     chip.click()
     menu = piece.locator('[data-menu="chip"]')
     lists = menu.locator("[data-list]")
@@ -169,6 +172,10 @@ def test_the_chip_says_the_harness_the_model_and_the_effort_as_its_menu_sets_the
     [offered] = [found["values"] for found in claude["fields"] if found["name"] == "harness"]
     assert offered[0] == "claude", offered
     assert rows("harness") == [harnesses.display_name(value, env=ui_shell.env) for value in offered]
+    # Each harness is led by its mark.
+    marks = menu.locator('[data-list="harness"] .row moxi-ui-harness')
+    expect(marks).to_have_count(len(offered))
+    assert marks.evaluate_all("marks => marks.map((mark) => mark.getAttribute('name'))") == offered
     assert rows("model") == ["Default", "fable", "opus", "sonnet", "older…"]
     assert rows("effort") == ["Default", "low", "medium", "high", "xhigh", "max"]
     current = menu.locator('.row[data-current="true"] .name')
@@ -179,11 +186,11 @@ def test_the_chip_says_the_harness_the_model_and_the_effort_as_its_menu_sets_the
         menu.locator(f'[data-list="{name}"] .row', has_text=re.compile(f"^\\W*{label}$")).click()
 
     pick("model", "sonnet")
-    expect(chip).to_have_text(re.compile(r"^claude · sonnet\s*▾$"))
+    kit.expect_chip(chip, re.compile(r"^claude · sonnet\s*▾$"))
     pick("effort", "medium")
-    expect(chip).to_have_text(re.compile(r"^claude · sonnet · medium\s*▾$"))
+    kit.expect_chip(chip, re.compile(r"^claude · sonnet · medium\s*▾$"))
     pick("model", "Default")
-    expect(chip).to_have_text(re.compile(r"^claude · default model · medium\s*▾$"))
+    kit.expect_chip(chip, re.compile(r"^claude · default model · medium\s*▾$"))
     # The menu stays open through the picks; the launch carries them.
     expect(menu).to_be_visible()
     pick("model", "opus")
@@ -206,10 +213,10 @@ def test_a_typed_model_name_and_another_harness_show_on_the_chip(fake, ui_page):
     expect(field).to_be_focused()
     field.fill("claude-test-model-1")
     field.press("Enter")
-    expect(chip).to_have_text(re.compile(r"^claude · claude-test-model-1\s*▾$"))
+    kit.expect_chip(chip, re.compile(r"^claude · claude-test-model-1\s*▾$"))
     # Codex has no effort and offers no model names: `Default`, and the field.
     menu.locator('[data-list="harness"] .row', has_text="Codex").click()
-    expect(chip).to_have_text(re.compile(r"^codex · default model\s*▾$"))
+    kit.expect_chip(chip, re.compile(r"^codex · default model\s*▾$"))
     expect(menu.locator('[data-list="effort"]')).to_have_count(0)
     assert menu.locator('[data-list="model"] .row .name').all_inner_texts() == ["Default", "older…"]
     expect(menu.locator('[data-list="harness"] .row[data-current="true"] .name')).to_have_text("Codex")
@@ -217,6 +224,37 @@ def test_a_typed_model_name_and_another_harness_show_on_the_chip(fake, ui_page):
     body = press(ui_page, piece)
     assert body["values"]["harness"] == "codex" and "effort" not in body["values"], body
     expect(said(piece, "started")).to_be_visible()
+
+
+#: Each harness name in the chip's menu: its text, the width it needs and the width it has,
+#: and whether its box lies inside the menu's.
+HARNESS_NAMES = """(menu) => {
+  const edge = menu.getBoundingClientRect();
+  return [...menu.querySelectorAll('[data-list="harness"] .row .name')].map((name) => {
+    const box = name.getBoundingClientRect();
+    return {text: name.textContent, needs: name.scrollWidth, has: name.clientWidth,
+            inside: box.left >= edge.left && box.right <= edge.right};
+  });
+}"""
+
+
+@pytest.mark.parametrize("width", [390, 1280, 1440, 1920])
+def test_the_chip_menu_shows_each_harness_name_whole(fake, ui_page, ui_shell, width):
+    ui_page.set_viewport_size({"width": width, "height": 900})
+    piece = kit.open_home(ui_page)
+    piece.locator(".chip").click()
+    menu = piece.locator('[data-menu="chip"]')
+    expect(menu.locator('[data-list="harness"] .row moxi-ui-harness').first).to_be_visible()
+    names = menu.evaluate(HARNESS_NAMES)
+    assert [name["text"] for name in names][0] == harnesses.display_name("claude", env=ui_shell.env)
+    # Nothing of a name is hidden: it fits its column, wrapping if it must.
+    assert all(name["needs"] <= name["has"] and name["inside"] for name in names), names
+    lists = {key: menu.locator(f'[data-list="{key}"]').bounding_box() for key in ("harness", "model")}
+    if width < 720:
+        # On a narrow window the harness list runs the menu's width, above the other lists.
+        assert lists["harness"]["y"] + lists["harness"]["height"] <= lists["model"]["y"], lists
+    else:
+        assert lists["harness"]["y"] == lists["model"]["y"], lists
 
 
 # --- the button's words and its menu --------------------------------------------------------

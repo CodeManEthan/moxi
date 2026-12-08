@@ -604,6 +604,31 @@ def test_command_jobs_and_agent_entries_take_no_room_from_each_other(
         wait_ended("command-job")
 
 
+def test_a_remove_whose_own_end_is_settled_first_is_not_refused(tmp_path, monkeypatch):
+    sleeper = script(tmp_path, "import time\ntime.sleep(60)\n")
+    add_command(tmp_path, "settled-first", sleeper)
+    run_tick()
+    assert find("settled-first").state == "running"
+    real_end_run = queue.end_run
+
+    def end_run_then_settle(conn, job, *, env=None):
+        how = real_end_run(conn, job, env=env)
+        wait_ended(job.job_id)
+        return how
+
+    monkeypatch.setattr(queue, "end_run", end_run_then_settle)
+    said = queue.remove("settled-first", end=True)
+    assert said.data["outcome"] == "removed" and "removed settled-first" in said.lines
+    ended = find("settled-first")
+    assert ended.state == "removed" and ended.reason == "removed by hand"
+    conn = store.connect()
+    try:
+        kinds = [event.kind for event in queue_store.events(conn, ended.seq)]
+    finally:
+        conn.close()
+    assert kinds.count("notice") == 1
+
+
 def test_show_and_list_print_command_argv_status_and_log(tmp_path):
     program = script(tmp_path, "raise SystemExit(4)\n")
     add_command(tmp_path, "shown", program, "an argument")
