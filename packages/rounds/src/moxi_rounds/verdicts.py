@@ -31,11 +31,13 @@ it, and is refused for any other.
 Each of its findings names its `page`, and its verdict event keeps each finding's `page`
 and `before` (`report_block`). A finding the judge marks `before = true`, the page
 having had the defect before the build, in the report that raised it or in the one that
-sets it, may be set `no-action` only once a set of the pages shot at the build's base (a
-`render.ran` with `shot_at = "base"`, exit 0 and no problem) is recorded for the build
-since the finding was raised, and only by a report whose `[[wait]]` text names the
-finding's id: the defect then waits on the operator as that waiting item, and the build
-finishes. A defect the base pictures do not show is new, and the report keeps it open.
+sets it, may be set `no-action` only once a set of its page shot at the build's base (a
+`render.ran` with `shot_at = "base"`, exit 0, no problem, some pages and not the
+finding's among its missing ones) is recorded for the build since the finding was
+raised, and only by a report whose `[[wait]]` text names the finding's id: the defect
+then waits on the operator as that waiting item, and the build finishes. A defect the
+base pictures do not show, or on a page the base could not shoot, is new, and the report
+keeps it open.
 
 **A majors report** declares the decisions no build report will carry, each with its
 stage, and names in `stages` the builds it covers, so it can say a build has none. Each
@@ -418,13 +420,12 @@ def _render_states(block: report_block.ReportBlock, held, *,
 def _before_unmet(state: states.State, build: builds.Build,
                   block: report_block.ReportBlock, held, *, name: str) -> list[Unmet]:
     """What refuses a render report that sets `no-action` a finding marked
-    `before = true`, by this report or by the one that raised it: no set shot at the
-    build's base recorded since the finding was raised, or no `[[wait]]` of the report
-    whose text names the finding's id."""
+    `before = true`, by this report or by the one that raised it: no set of the page it
+    names shot at the build's base recorded since the finding was raised, or no
+    `[[wait]]` of the report whose text names the finding's id."""
     raised = {one.id: one.raised for one in held}
     raised_before = _raised_before(state, build, raised)
-    based = [event["n"] for event in render_step.runs(state, build)
-             if render_step.is_base_set(event)]
+    ran = render_step.runs(state, build)
     unmet = []
     for one in block.findings:
         if not ((one.before or one.id in raised_before)
@@ -434,7 +435,9 @@ def _before_unmet(state: states.State, build: builds.Build,
         marked = ("is marked before = true" if one.before
                   else "was raised marked before = true")
         since = raised.get(one.id)
-        if since is None or not any(n > since for n in based):
+        if since is None or not any(event["n"] > since
+                                    and render_step.is_base_set(event, one.page)
+                                    for event in ran):
             when = ("it is raised by this report" if since is None
                     else "it was raised")
             unmet.append(Unmet(

@@ -5779,7 +5779,7 @@ rounds	packages/rounds/tests/test_trace.py	test_the_set_holds_the_standing_rulin
 rounds	packages/rounds/tests/test_trace.py	test_what_replaced_an_inherited_ruling_after_the_freezing_holds_the_stage	name	folder	round_dir
 rounds	packages/rounds/tests/test_trace.py	test_what_replaced_an_inherited_ruling_is_owed_before_the_rounds_own_rulings	name	folder	round_dir
 rounds	packages/rounds/tests/test_trace.py	test_where_the_check_is_off_only_the_stale_rows_are_shown	name	folder	round_dir
-rounds	packages/rounds/tests/test_verdict.py	"exit_code": exit_code, "folder": "shots", "pages": 1, "missing": [],	keep	folder	folder
+rounds	packages/rounds/tests/test_verdict.py	"exit_code": exit_code, "folder": "shots", "pages": pages,	keep	folder	folder
 rounds	packages/rounds/tests/test_verdict.py	"rules": "unstage:B4"}, actor="planner")	use	actor=	by=
 rounds	packages/rounds/tests/test_verdict.py	-	name	folder	round_dir_fixture
 rounds	packages/rounds/tests/test_verdict.py	-	name	test_a_report_outside_the_rounds_folder_is_named_by_its_whole_path	test_a_report_outside_the_rounds_dir_is_named_by_its_whole_path
