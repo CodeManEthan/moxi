@@ -138,6 +138,69 @@ What Home does with it:
 Declare `open` among the component's `attributes` (`{"open": {"type": "bool"}}`) when it
 opens.
 
+### Items and figures
+
+A report may carry two more lists, both optional. A report that sends neither is read as
+before, and today Home still draws every row from its `parts`.
+
+```js
+detail: {
+  parts: [{ text: "1 session uncovered", heavy: true }],
+  needs: 20,
+  items: [{ key: "20261201-1614-planner", title: "planner", words: "goes cold at 05:07 PM",
+            harness: "claude", harness_label: "Claude Code", model: "opus", detail: "slot 4" }],
+  figures: [{ label: "Claude Code", value: 9, harness: "claude" },
+            { label: "Codex weekly", value: 92, unit: "%", max: 100, tick: 61, harness: "codex" }],
+}
+```
+
+| field | what it means |
+|---|---|
+| `items` | One per thing that needs the user. Read only while the report's `needs` is above 0, and then every one: there is no cap. |
+| `figures` | The row's numbers. Home reads the first 6 good ones and no more. |
+
+An item:
+
+| field | what it means |
+|---|---|
+| `key` | What the item is about, unique in the report: a launch id, `questions`, a plan window's id. A second item with a key already taken is left out. |
+| `title` | The thing, on one line: a session's name, `3 questions`, `Codex weekly`. |
+| `words` | The need in words, such as `goes cold at 05:07 PM`. |
+| `needs` | Optional. A number on the scale below; absent or not above 0, the item takes the report's `needs`. |
+| `harness`, `harness_label`, `model` | Optional. The harness's name, its display name and the model, for the harness mark. |
+| `detail` | Optional. One dim line: a slot, an excerpt the component wrote, a reset time. |
+| `href` | Optional. Where the item links: a path on the shell, or an `http` or `https` address. Any other kind of address is left out. |
+
+A figure:
+
+| field | what it means |
+|---|---|
+| `label` | What is counted or measured, on one line: `running`, `Codex weekly`. |
+| `value` | A number: the count, or the used part of a meter. |
+| `unit` | Optional: `%`, `jobs`. |
+| `max` | Optional, a number above 0. With it the figure is a meter of `value` out of `max`; without it, a count. |
+| `tick` | Optional, with `max`: one mark on the meter, on the same scale, such as the part of a window's time gone. |
+| `harness`, `harness_label` | Optional. The harness the figure belongs to, and its display name. |
+
+Home leaves out an item without a `key`, a one-line `title` or `words`, and a figure
+without a one-line `label` or a number for `value`, as it leaves out a part without a
+text. An optional field of the wrong type reads as absent, the rest of the item or figure
+is kept. Figures never take a state colour: say what is wrong in an item's words.
+
+### `needs-drawn`
+
+`needs-drawn` is the boolean attribute Home sets on a row component whose items it draws,
+each once, in a group of what needs the user. While it is set the component leaves out of
+its own drawing every thing it sent as an item, by key, and draws the rest as before.
+Declare it among the component's `attributes`, as `open` is:
+
+```python
+"attributes": {"open": {"type": "bool"}, "needs-drawn": {"type": "bool"}},
+```
+
+This Home draws no such group and sets the attribute on no component, so a component
+that declares it draws as it does without it.
+
 ### The `needs` scale
 
 | `needs` | when |

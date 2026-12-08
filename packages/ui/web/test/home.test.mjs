@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { anyNeeds, inOrder, readReport, readSide, rowMode, rowOpen, shownRows, SIDE_FROM_PX, sideMargin } from "../src/home-model.ts";
+import { anyNeeds, FIGURES_MAX, inOrder, readReport, readSide, rowMode, rowOpen, shownRows, SIDE_FROM_PX, sideMargin } from "../src/home-model.ts";
 
 const entry = (key, order, detail) => ({ key, order, report: readReport(detail) });
 const keys = (entries) => shownRows(entries).map((item) => item.key);
@@ -16,8 +16,9 @@ test("a report: its parts in order, the heavy ones, the time, and what it leaves
   assert.deepEqual(readReport({ parts: [{ text: "2 running", heavy: true }, { text: " · one goes cold" }, { text: 3 }, {}, null],
                                 time: "read 19:08" }),
                    { parts: [{ text: "2 running", heavy: true }, { text: " · one goes cold", heavy: false }],
-                     time: "read 19:08", needs: 0, opens: false, open: false, bare: false });
-  assert.deepEqual(readReport({ parts: [] }), { parts: [], time: "", needs: 0, opens: false, open: false, bare: false });
+                     time: "read 19:08", needs: 0, opens: false, open: false, bare: false, items: [], figures: [] });
+  assert.deepEqual(readReport({ parts: [] }),
+                   { parts: [], time: "", needs: 0, opens: false, open: false, bare: false, items: [], figures: [] });
 });
 
 test("needs counts only as a number above 0, and open only with opens", () => {
@@ -32,6 +33,73 @@ test("bare counts only on a row held open", () => {
   assert.equal(readReport({ parts: [], opens: true, bare: true }).bare, false);
   assert.equal(readReport({ parts: [], bare: true }).bare, false);
   assert.equal(readReport({ parts: [], opens: true, open: true, bare: "yes" }).bare, false);
+});
+
+const item = (extra = {}) => ({ key: "20261201-1614-x", title: "planner", words: "goes cold at 05:07 PM", ...extra });
+const figure = (extra = {}) => ({ label: "running", value: 3, ...extra });
+
+test("an item keeps its fields, and its needs is its own above 0, else the report's", () => {
+  const report = readReport({ parts: [], needs: 20, items: [
+    item({ needs: 10, harness: "claude", harness_label: "Claude Code", model: "opus", detail: "slot 4",
+           href: "/m/launcher/sessions/x" }),
+    item({ key: "two", needs: 0 }), item({ key: "three", needs: "10" }), item({ key: "four" }),
+  ] });
+  assert.deepEqual(report.items[0], {
+    key: "20261201-1614-x", title: "planner", words: "goes cold at 05:07 PM", needs: 10, harness: "claude",
+    harness_label: "Claude Code", model: "opus", detail: "slot 4", href: "/m/launcher/sessions/x" });
+  assert.deepEqual(report.items.slice(1).map((one) => [one.key, one.needs]), [["two", 20], ["three", 20], ["four", 20]]);
+  assert.deepEqual(report.items[3], { key: "four", title: "planner", words: "goes cold at 05:07 PM", needs: 20,
+                                      harness: null, harness_label: null, model: null, detail: null, href: null });
+});
+
+test("items are read only while the report needs the user, every one of them", () => {
+  const many = Array.from({ length: 40 }, (_, at) => item({ key: `k${at}` }));
+  assert.equal(readReport({ parts: [], needs: 30, items: many }).items.length, 40);
+  for (const needs of [undefined, 0, -5, "20"]) assert.deepEqual(readReport({ parts: [], needs, items: many }).items, []);
+  assert.deepEqual(readReport({ parts: [], needs: 20, items: "x" }).items, []);
+  assert.deepEqual(readReport({ parts: [], needs: 20 }).items, []);
+});
+
+test("an item that breaks its type is left out, and a second item with a key already taken", () => {
+  const items = [null, "x", item({ key: "" }), item({ key: 3 }), item({ title: "" }), item({ title: "two\nlines" }),
+                 item({ title: 7 }), item({ words: "" }), item({ words: null }), item(), item({ title: "again" })];
+  const read = readReport({ parts: [], needs: 20, items }).items;
+  assert.deepEqual(read.map((one) => [one.key, one.title]), [["20261201-1614-x", "planner"]]);
+});
+
+test("an item's optional field of the wrong type reads as none, and so does an href that is no web address", () => {
+  const wrong = readReport({ parts: [], needs: 20, items: [item({ harness: 3, harness_label: "", model: [], detail: {},
+                                                                   href: "javascript:alert(1)" })] }).items[0];
+  assert.deepEqual([wrong.harness, wrong.harness_label, wrong.model, wrong.detail, wrong.href], [null, null, null, null, null]);
+  const href = (value) => readReport({ parts: [], needs: 20, items: [item({ href: value })] }).items[0].href;
+  for (const kept of ["/m/comms/", "https://example.com/x", "http://example.com", "page?x=1"]) assert.equal(href(kept), kept);
+  for (const dropped of ["data:text/html,x", "mailto:a@b.c", "", 4]) assert.equal(href(dropped), null);
+});
+
+test("figures: a count, a meter with its tick, and what each leaves out", () => {
+  const read = readReport({ parts: [], figures: [
+    figure(), figure({ label: "Codex weekly", value: 92, unit: "%", max: 100, tick: 61, harness: "codex",
+                       harness_label: "Codex" }),
+    figure({ label: "jobs", value: 2, tick: 5 }), figure({ label: "zero", value: 0, max: 0, unit: 3 }),
+  ] }).figures;
+  assert.deepEqual(read, [
+    { label: "running", value: 3, unit: null, max: null, tick: null, harness: null, harness_label: null },
+    { label: "Codex weekly", value: 92, unit: "%", max: 100, tick: 61, harness: "codex", harness_label: "Codex" },
+    { label: "jobs", value: 2, unit: null, max: null, tick: null, harness: null, harness_label: null },
+    { label: "zero", value: 0, unit: null, max: null, tick: null, harness: null, harness_label: null },
+  ]);
+  assert.deepEqual(readReport({ parts: [], needs: 30, figures: [figure()] }).figures.length, 1, "with needs too");
+});
+
+test("a figure without a one-line label or a finite value is left out, and past six no more are read", () => {
+  const broken = [null, figure({ label: "" }), figure({ label: "a\nb" }), figure({ value: "3" }), figure({ value: NaN }),
+                  figure({ value: Infinity }), figure({ label: 5 })];
+  assert.deepEqual(readReport({ parts: [], figures: broken }).figures, []);
+  const many = Array.from({ length: 9 }, (_, at) => figure({ label: `f${at}` }));
+  const read = readReport({ parts: [], figures: [broken[1], ...many] }).figures;
+  assert.equal(FIGURES_MAX, 6);
+  assert.deepEqual(read.map((one) => one.label), ["f0", "f1", "f2", "f3", "f4", "f5"]);
+  assert.deepEqual(readReport({ parts: [], figures: "x" }).figures, []);
 });
 
 test("a row shows only once its component has reported", () => {
