@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
+import faulthandler
 import hashlib
 import io
 import json
@@ -11,10 +13,14 @@ import signal
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
+from typing import NoReturn
 
+import psutil
 import pytest
 from moxi import proc
 
@@ -50,9 +56,83 @@ def far_argv(login: list[str] | None = None) -> list[str] | str:
 def invoke(action: str, *, tail: bytes = b"", timeout_s: float = 30,
            login: list[str] | None = None, env: dict[str, str] | None = None, **values):
     script = far.script(SYSTEM, action, **values)
-    return subprocess.run(far_argv(login), shell=login is None,
-                          input=far.packet(script, tail), capture_output=True,
-                          timeout=timeout_s, env=env)
+    return run_far(far_argv(login), shell=login is None, data=far.packet(script, tail),
+                   timeout_s=timeout_s, env=env)
+
+
+# Where a row waits. A wait on a far session that runs past its bound fails the row with
+# every thread's stack in this process and each process under it, then kills those
+# processes.
+
+def where_it_waits(why: str) -> str:
+    """`why`, every thread's stack in this process (faulthandler), and each process under
+    this one with its parent, state, age, CPU time, threads and command line."""
+    with tempfile.TemporaryFile("w+", encoding="utf-8") as fh:
+        faulthandler.dump_traceback(file=fh, all_threads=True)
+        fh.seek(0)
+        stacks = fh.read().rstrip()
+    lines = [why, "", f"Threads of this process ({os.getpid()}):", stacks, "",
+             "Processes under this one:"]
+    now = time.time()
+    for child in psutil.Process().children(recursive=True):
+        def read(what, child=child):
+            try:
+                return what(child)
+            except psutil.Error as exc:
+                return type(exc).__name__
+        cpu = read(lambda c: f"{sum(c.cpu_times()[:2]):.2f} s")
+        age = read(lambda c: f"{now - c.create_time():.1f} s")
+        argv = read(lambda c: subprocess.list2cmdline(c.cmdline()))
+        lines.append(f"  pid {child.pid} parent {read(psutil.Process.ppid)} "
+                     f"{read(psutil.Process.status)} age {age} cpu {cpu} "
+                     f"threads {read(psutil.Process.num_threads)}: {argv}")
+    if lines[-1] == "Processes under this one:":
+        lines.append("  none")
+    return "\n".join(lines)
+
+
+def kill_children() -> None:
+    for child in psutil.Process().children(recursive=True):
+        with contextlib.suppress(psutil.Error):
+            child.kill()
+
+
+def give_up(why: str, said: Callable[[], str] | None = None) -> NoReturn:
+    """Fail the row with where it waits, and what `said` reads of the far side's stderr,
+    once every process under this one is killed."""
+    report = where_it_waits(why)
+    kill_children()
+    if said is not None:
+        report += f"\n\nIts stderr:\n{said()}"
+    pytest.fail(report)
+
+
+def run_far(argv, *, shell: bool, data: bytes, timeout_s: float,
+            env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    child = subprocess.Popen(argv, shell=shell, stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    try:
+        out, err = child.communicate(data, timeout=timeout_s)
+        return subprocess.CompletedProcess(argv, child.returncode, out, err)
+    except subprocess.TimeoutExpired:
+        pass
+    report = where_it_waits(f"{argv!r} still running after {timeout_s} s")
+    kill_children()
+    try:
+        out, err = child.communicate(timeout=10)
+    except subprocess.TimeoutExpired:
+        out, err = b"", b"(its output stayed open after its processes were killed)"
+    pytest.fail(f"{report}\n\nIts stdout:\n{out.decode(errors='replace')}\n"
+                f"Its stderr:\n{err.decode(errors='replace')}")
+
+
+def wait_far(child: subprocess.Popen, timeout_s: float,
+             said: Callable[[], str] | None = None) -> int:
+    try:
+        return child.wait(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        pass
+    give_up(f"{child.args!r} still running after {timeout_s} s", said)
 
 
 def said(done) -> str:
@@ -133,7 +213,7 @@ class FarRun:
                 self.child.stdin.flush()
 
     def wait(self, timeout_s: float = 60) -> int:
-        code = self.child.wait(timeout=timeout_s)
+        code = wait_far(self.child, timeout_s, said=self.stderr)
         if self.child.stdin and not self.child.stdin.closed:
             self.child.stdin.close()
         return code
@@ -157,7 +237,7 @@ def wait_file(path: Path, run: FarRun, timeout_s: float = 30) -> str:
         if run.child.poll() is not None:
             break
         time.sleep(0.05)
-    pytest.fail(f"{path.name} never written: {run.stderr()}")
+    give_up(f"{path.name} never written in {timeout_s} s", run.stderr)
 
 
 def wait_gone(identities, timeout_s: float = 20) -> list:
@@ -285,7 +365,7 @@ def test_prepare_removes_its_run_dir_when_the_tree_stalls_or_ends_short(tmp_path
         child.stdin.close()
     started = time.monotonic()
     try:
-        child.wait(timeout=30)
+        wait_far(child, 30)
     finally:
         if not child.stdin.closed:
             child.stdin.close()
@@ -304,8 +384,7 @@ def test_prepare_never_takes_over_an_existing_run_dir(tmp_path):
                         age_hours=24, tar_bytes=0)
     script = script.replace(b"\nremote_prepare ",
                             b"\nremote_random() { printf 'deadbeef\\n'; }\nremote_prepare ", 1)
-    done = subprocess.run(far.command(SYSTEM), shell=True, input=far.packet(script),
-                          capture_output=True, timeout=30)
+    done = run_far(far.command(SYSTEM), shell=True, data=far.packet(script), timeout_s=30)
     assert done.returncode == 125
     assert (taken / "theirs").read_text() == "keep"
     assert not (taken / "moxi-work.marker").exists()
@@ -752,7 +831,7 @@ def test_two_sweeps_at_once_write_no_wrong_line(tmp_path):
         child.stdin.write(far.packet(script))
         child.stdin.close()
     for child in sweeps:
-        child.wait(timeout=60)
+        wait_far(child, 60)
         child.stdout.close(); child.stderr.close()
     rows = seen_lines(work)
     assert set(rows) <= {f"unread-{index}" for index in range(4)}
@@ -827,3 +906,32 @@ def test_remove_ends_no_process_whose_pid_was_reused(tmp_path):
     finally:
         stranger.kill()
         stranger.wait()
+
+
+# The harness's own bounds.
+
+SLEEPER = [sys.executable, "-c", "import time; time.sleep(120)"]
+
+
+def test_a_far_wait_past_its_bound_fails_with_stacks_and_processes():
+    child = subprocess.Popen(SLEEPER)
+    try:
+        with pytest.raises(pytest.fail.Exception) as failed:
+            wait_far(child, 0.5)
+        assert child.wait(timeout=30) is not None
+    finally:
+        child.kill()
+        child.wait()
+    text = str(failed.value)
+    assert " in wait_far" in text
+    assert f"pid {child.pid} parent {os.getpid()} " in text and "time.sleep(120)" in text
+
+
+def test_a_far_run_past_its_bound_fails_with_what_it_said():
+    code = "import sys,time; print('far side here', flush=True); time.sleep(120)"
+    with pytest.raises(pytest.fail.Exception) as failed:
+        run_far([sys.executable, "-c", code], shell=False, data=b"", timeout_s=2)
+    text = str(failed.value)
+    assert " in run_far" in text and "time.sleep(120)" in text
+    assert "Its stdout:\nfar side here" in text.replace("\r\n", "\n")
+    assert psutil.Process().children(recursive=True) == []
