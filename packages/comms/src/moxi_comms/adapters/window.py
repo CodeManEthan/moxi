@@ -12,10 +12,11 @@ on still answers, was closed by the person, and the wrapper then stops, so the i
 goes offline. A window opens only on the current generation, once that generation is
 ready. Every wait has a deadline, and every give-up exits loudly with its reason.
 
-Everything here runs on the main thread. The kernel's parent-death signal follows the
-thread that spawned a child, so the thread that spawns windows is the one that lives as
-long as the wrapper; and with one thread both recording causes and sending signals,
-the cause is always recorded before the signal is sent.
+Everything here runs on the main thread, so with one thread both recording causes and
+sending signals, the cause is always recorded before the signal is sent. A window is
+started through the core's `moxi.proc.tie`: it and everything it starts end when the
+wrapper does, by any death, and once a window has ended its lifeline is closed, so
+nothing it left runs on.
 """
 
 from __future__ import annotations
@@ -29,9 +30,11 @@ import sys
 import threading
 import time
 
+from moxi import proc as moxi_proc
+
 from . import terminal
+from .opencode_server import release
 from .terminal import TERM_GRACE
-from .terminal import die_with_parent as _die_with_parent
 from .terminal import (ENTER_ALT_SCREEN, JOB_CONTROL_SIGNALS, LEAVE_ALT_SCREEN,
                        RESTORE_SCREEN, SHOW_CURSOR, in_terminal_foreground, terminal_fd)
 
@@ -210,7 +213,6 @@ class WindowSession:
         argv = self.argv(generation)
         fd = self.terminal.fd
         self.terminal.save()
-        die_with_parent = _die_with_parent(os.getpid())
 
         def preexec():
             os.setpgid(0, 0)
@@ -220,12 +222,10 @@ class WindowSession:
                 os.tcsetpgrp(fd, os.getpid())
             for sig in JOB_CONTROL_SIGNALS:
                 signal.signal(sig, signal.SIG_DFL)
-            if die_with_parent is not None:
-                die_with_parent()
 
         env = self._env if self._env is not None else self.agent.env()
-        proc = subprocess.Popen(argv, cwd=self.agent.cwd, env=env, stdin=fd, stdout=fd,
-                                stderr=fd, preexec_fn=preexec, close_fds=True)
+        proc = moxi_proc.tie(argv, cwd=self.agent.cwd, env=env, stdin=fd, stdout=fd,
+                             stderr=fd, preexec_fn=preexec, close_fds=True)
         with contextlib.suppress(OSError):
             os.setpgid(proc.pid, proc.pid)
         self.terminal.give(proc.pid)
@@ -264,9 +264,16 @@ class WindowSession:
         return True
 
     def end(self, window: Window) -> None:
-        """SIGTERM to the window's group, then SIGKILL after the grace period. The cause
-        is recorded before this is called."""
+        """SIGTERM to the window's group, then SIGKILL after the grace period, then its
+        lifeline is closed, which ends what it started outside its group. The cause is
+        recorded before this is called."""
         log.info("ending window pid %s: %s", window.proc.pid, window.cause)
+        try:
+            self._end_group(window)
+        finally:
+            release(window.proc)
+
+    def _end_group(self, window: Window) -> None:
         for sig in (signal.SIGTERM, signal.SIGKILL):
             if window.exited and not self._group_alive(window):
                 return
@@ -282,9 +289,12 @@ class WindowSession:
                 time.sleep(0.02)
 
     def reap_group(self, window: Window) -> None:
-        """After the window's leader exits, end anything left in its group."""
+        """After the window's leader exits, end anything left in its group, then close
+        its lifeline."""
         if self._group_alive(window):
             self.end(window)
+        else:
+            release(window.proc)
 
     @staticmethod
     def _group_alive(window: Window) -> bool:

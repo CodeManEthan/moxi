@@ -508,7 +508,9 @@ def test_a_stranger_installs_and_two_agents_talk(installed):
     audit = installed["base"] / "audit.tsv"
     events = [line.split("\t") for line in audit.read_text().splitlines()]
     assert len(events) > 20, "the hook ran in the installed processes"
-    allowed = (str(home) + os.sep, "/dev/")
+    # The home at its real path too: on macOS /tmp leads to /private/tmp, and a private
+    # folder is made where its path leads.
+    allowed = (str(home) + os.sep, os.path.realpath(home) + os.sep, "/dev/")
     outside = sorted({(e[0], e[2], e[3]) for e in events
                       if not e[3].startswith(allowed) and e[3] != os.devnull})
     assert outside == [], json.dumps(outside, indent=1)

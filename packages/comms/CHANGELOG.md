@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The OpenCode adapter's `opencode serve` and its window end with the wrapper that
+  started them, with everything they started, however the wrapper ends, on Linux,
+  macOS and Windows: they are started through the core's `moxi.proc.tie`. They used to
+  outlive a killed wrapper on macOS and Windows, and on Linux anything they started
+  outlived it. The model-list refresh runs through the core's `moxi.proc.run`, which
+  kills what it started on timeout on every system.
 - A wrapper's adapter watches its session's process through the core's process handle
   (`moxi.proc.Handle`), taken in the adapter after it forks and checked against the
   start time the wrapper read before it, on Linux (a pidfd, or a poll of the pid and its

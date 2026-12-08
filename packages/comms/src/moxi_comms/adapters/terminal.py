@@ -9,11 +9,9 @@ back when the window ends, and puts the screen back the way a person expects it.
 from __future__ import annotations
 
 import contextlib
-import ctypes
 import logging
 import os
 import signal
-import sys
 
 log = logging.getLogger("comms.terminal")
 
@@ -36,23 +34,6 @@ JOB_CONTROL_SIGNALS = tuple(getattr(signal, name) for name in ("SIGTSTP", "SIGTT
 
 #: How long a child (a CLI server, a window) gets after SIGTERM before SIGKILL.
 TERM_GRACE = 5.0
-PR_SET_PDEATHSIG = 1                  # linux/prctl.h
-
-
-def die_with_parent(parent_pid: int):
-    """preexec_fn: ask the kernel to SIGTERM the child when the spawning thread exits,
-    and close the race where it already did before we asked. Linux only, by name;
-    elsewhere it is None and the child outlives a wrapper that dies without stopping
-    it."""
-    if not sys.platform.startswith("linux"):
-        return None
-
-    def _pre():
-        libc = ctypes.CDLL(None, use_errno=True)
-        libc.prctl(PR_SET_PDEATHSIG, int(signal.SIGTERM), 0, 0, 0)
-        if os.getppid() != parent_pid:
-            os._exit(0)
-    return _pre
 
 
 def terminal_fd():
@@ -116,6 +97,5 @@ class Terminal:
 
 
 __all__ = ["ENTER_ALT_SCREEN", "LEAVE_ALT_SCREEN", "SHOW_CURSOR", "RESTORE_SCREEN",
-           "JOB_CONTROL_SIGNALS", "PR_SET_PDEATHSIG", "TERM_GRACE", "Terminal",
-           "die_with_parent",
-           "in_terminal_foreground", "terminal_fd"]
+           "JOB_CONTROL_SIGNALS", "TERM_GRACE", "Terminal", "in_terminal_foreground",
+           "terminal_fd"]

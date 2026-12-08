@@ -101,7 +101,7 @@ from ..context import (BARE_COMMS, MOXI_COMMS_PATH_LINE, comms_command, layer_on
 from . import opencode_roster
 from .harness import (REQUEUE, SOURCE_CLEAR, SOURCE_COMPACT, SOURCE_STARTUP, TURN_COMPLETED,
                       HarnessAdapter, TurnLedger, launch_stamp, plan_comms, plan_head)
-from .opencode_server import (EventStream, Http, NoAnswer, Server, Unreachable, end_group,
+from .opencode_server import (EventStream, Http, NoAnswer, Server, Unreachable,
                               parse_stream_line)
 
 log = logging.getLogger("comms.opencode")
@@ -883,34 +883,30 @@ class OpenCodeAdapter(HarnessAdapter):
         notice, with why and the age of the list the launch then chooses from.
 
         It refreshed when the command exits 0 in time with no `MODELS_FETCH_FAILED`
-        line on stderr. It runs in a process group of its own, so an overrun is killed
-        whole (on Windows, the command itself). The list is the person's own model cache, which OpenCode rewrites itself
-        hourly; a server started within 5 minutes of the write skips its own refresh."""
-        import signal
+        line on stderr. It runs through the core's `moxi.proc.run`, so an overrun is
+        killed whole, with everything it started, on every system. The list is the
+        person's own model cache, which OpenCode rewrites itself hourly; a server
+        started within 5 minutes of the write skips its own refresh."""
         import subprocess
+
+        from moxi import proc as moxi_proc
 
         env = self.server_env(self._probe_model())
         argv = [self.binary, *MODELS_REFRESH_ARGS]
         reason = None
         try:
-            proc = subprocess.Popen(argv, cwd=self.agent.cwd, env=env,
-                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.PIPE, text=True,
-                                    start_new_session=True)
+            done = moxi_proc.run(argv, timeout_s=MODELS_REFRESH_TIMEOUT, env=env,
+                                 cwd=self.agent.cwd, first_signal="SIGKILL")
+        except subprocess.TimeoutExpired:
+            reason = f"no answer within {MODELS_REFRESH_TIMEOUT:g}s"
         except OSError as exc:
             reason = f"opencode did not run: {exc}"
         else:
-            try:
-                _out, err = proc.communicate(timeout=MODELS_REFRESH_TIMEOUT)
-            except subprocess.TimeoutExpired:
-                end_group(proc, getattr(signal, "SIGKILL", signal.SIGTERM))
-                proc.communicate()
-                reason = f"no answer within {MODELS_REFRESH_TIMEOUT:g}s"
-            else:
-                if proc.returncode != 0:
-                    reason = f"exit {proc.returncode}"
-                elif MODELS_FETCH_FAILED in (err or ""):
-                    reason = MODELS_FETCH_FAILED
+            err = (done.stderr or b"").decode(errors="replace")
+            if done.returncode != 0:
+                reason = f"exit {done.returncode}"
+            elif MODELS_FETCH_FAILED in err:
+                reason = MODELS_FETCH_FAILED
         if reason is None:
             log.info("OpenCode's model list refreshed for %s", self.agent.qualified)
             return None
