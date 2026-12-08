@@ -75,8 +75,11 @@ dev = ["moxi-dev"]
 # check-workflow and check-job name the CI job whose success on a push to main the gate
 # wants at the tagged commit. check-job is also the check GitHub requires before main
 # moves (moxi publishing github apply), so that job runs on pushes to every branch.
-# full-jobs names, each by its exact job name, the Windows and macOS jobs that must also
-# have concluded success in that run before a tag releases.
+# full-jobs names, each by its exact job name, the other jobs that must also have
+# concluded success in that run before a tag releases: every job of a whole run of
+# check-workflow but its pick job and check-job, on Linux, Windows and macOS. The jobs a
+# whole run schedules come from tools/ci/pick.py's table, and moxi-dev's tests hold this
+# list equal to it.
 [tool.moxi-publishing]
 not-ready = [
     "moxi",
@@ -110,21 +113,57 @@ ready = []
 check-workflow = "ci.yml"
 check-job = "linux"
 full-jobs = [
+    "browser (ui, chromium)",
+    "browser (ui, firefox)",
+    "browser (cache, chromium)",
+    "browser (cache, firefox)",
+    "browser (comms, chromium)",
+    "browser (comms, firefox)",
+    "browser (launcher, chromium)",
+    "browser (launcher, firefox)",
+    "browser (usage, chromium)",
+    "browser (usage, firefox)",
+    "browser (loadout, chromium)",
+    "browser (loadout, firefox)",
+    "browser (projects, chromium)",
+    "browser (projects, firefox)",
+    "browser (sessions, chromium)",
+    "browser (sessions, firefox)",
+    "browser (turns, chromium)",
+    "browser (turns, firefox)",
+    "browser (services, chromium)",
+    "browser (services, firefox)",
+    "browser (connector, chromium)",
+    "browser (connector, firefox)",
+    "browser (rounds, chromium)",
+    "browser (rounds, firefox)",
+    "browser (repo, chromium)",
+    "browser (repo, firefox)",
+    "browser (statusline, chromium)",
+    "browser (statusline, firefox)",
+    "web (ubuntu-latest)",
+    "web (macos-latest)",
+    "web (windows-latest)",
     "other (windows-latest, group-1)",
     "other (windows-latest, group-2)",
     "other (windows-latest, group-3)",
-    "rounds-windows (first)",
-    "rounds-windows (rest)",
     "other (macos-latest, group-1)",
     "other (macos-latest, group-2)",
     "other (macos-latest, group-3)",
+    "rounds-windows (first)",
+    "rounds-windows (rest)",
     "rounds-macos (first)",
     "rounds-macos (rest)",
-    "web (macos-latest)",
-    "web (windows-latest)",
-    "browser-other (windows-latest, chromium)",
-    "browser-other (macos-latest, chromium)",
-    "browser-other (macos-latest, webkit)",
+    "every-os (windows-latest, moxi)",
+    "every-os (windows-latest, cache)",
+    "every-os (macos-latest, moxi)",
+    "every-os (macos-latest, cache)",
+    "browser-other (ui, windows-latest, chromium)",
+    "browser-other (ui, macos-latest, chromium)",
+    "browser-other (ui, macos-latest, webkit)",
+    "browser-other (cache, windows-latest, chromium)",
+    "browser-other (cache, macos-latest, chromium)",
+    "browser-other (cache, macos-latest, webkit)",
     "secrets-windows",
 ]
 

@@ -1,5 +1,6 @@
-"""The repository's two check workflows: ci.yml, the full check, and queue.yml, the
-scoped check of a merge queue's candidate on a `ci/queue-` branch.
+"""The repository's two check workflows: ci.yml, the check of every push but a merge
+queue candidate's, and queue.yml, the check of a candidate on a `ci/queue-` branch; and
+the table of their shared pick, `tools/ci/pick.py`, which maps packages to jobs.
 
 The files are read as text, a job by its two-space key under `jobs:`, so no YAML
 library is needed. The tests need the repository; an sdist has no `.github`.
@@ -7,10 +8,10 @@ library is needed. The tests need the repository; an sdist has no `.github`.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
-import shutil
-import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -27,6 +28,29 @@ pytestmark = pytest.mark.skipif(not (WORKFLOWS / "queue.yml").is_file(),
 
 #: A candidate's branch: main's head's first 12 hex digits, then the batch's number.
 CANDIDATE = "ci/queue-0123456789ab-1"
+
+
+def load_pick():
+    """The shared pick program, `tools/ci/pick.py`, as a module."""
+    program = REPO / "tools" / "ci" / "pick.py"
+    spec = importlib.util.spec_from_file_location("moxi_ci_pick", program)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault("moxi_ci_pick", module)
+    spec.loader.exec_module(module)
+    return module
+
+
+PICK = load_pick() if (REPO / "tools" / "ci" / "pick.py").is_file() else None
+
+#: Each per-package Windows and macOS job, the same in both workflows, with the pick's
+#: output its matrix reads.
+SYSTEM_JOBS = {"other": "other", "rounds-windows": "rounds_windows",
+               "rounds-macos": "rounds_macos", "every-os": "every_os",
+               "browser-other": "browser_other", "secrets-windows": "secrets"}
+
+#: Every job of ci.yml's whole run: its pick, its check job, and the picked and unpicked
+#: rest.
+CI_JOBS = {"pick", "linux", "web", "browser", *SYSTEM_JOBS}
 
 
 def text(name: str) -> str:
@@ -58,19 +82,6 @@ def on_push(name: str) -> str:
     return re.search(r"^on:\n((?:  .*\n)+)", text(name), re.MULTILINE).group(1)
 
 
-def browser_packages_of_ci() -> list[str]:
-    """The packages ci.yml's browser jobs run, in its order."""
-    line = re.search(r"^        package: \[([^\]]*)\]$", jobs("ci.yml")["browser"],
-                     re.MULTILINE).group(1)
-    return [one.strip() for one in line.split(",")]
-
-
-def browser_packages_of_queue() -> list[str]:
-    line = re.search(r"^          BROWSER: (.*)$", jobs("queue.yml")["pick"],
-                     re.MULTILINE).group(1)
-    return line.split()
-
-
 def test_ci_runs_on_every_branch_but_a_candidate_s():
     assert on_push("ci.yml") == '  push:\n    branches-ignore: ["ci/queue-*"]\n'
 
@@ -82,32 +93,32 @@ def test_queue_runs_only_on_a_candidate_s_branch():
 
 def test_no_job_of_queue_is_named_linux():
     found = jobs("queue.yml")
-    assert set(found) == {"pick", "scoped-tree", "scoped", "web", "browser"}
+    assert set(found) == {"pick", "scoped-tree", "scoped", "web", "browser", *SYSTEM_JOBS}
     for key, block in found.items():
         assert not key.startswith("linux")
         named = re.search(r"^    name: (.*)$", block, re.MULTILINE)
         assert named is None or "linux" not in named.group(1)
 
 
-def test_the_pick_job_reads_the_base_from_the_branch_and_prints_the_pick():
-    pick = jobs("queue.yml")["pick"]
-    assert '"${GITHUB_REF_NAME#ci/queue-}"' in pick and "[0-9a-f]{12}" in pick
-    assert "moxi-dev check --pick --with-dependents --base \"$BASE\"" in pick
-    assert 'echo "picked: $picked"' in pick
-    # What the pick hands the browser jobs, under their name pattern, so a reader of the
-    # run tells a browser job the pick left out from one that never started.
-    assert 'echo "picked for browser (*): $browser"' in pick
-    # And what it hands the scoped jobs, the slowest suites first.
-    assert "scoped: ${{ steps.pick.outputs.scoped }}" in pick
-    assert re.search(r"^          SCOPED_FIRST: rounds comms repo turns launcher$", pick,
-                     re.MULTILINE)
-    assert 'echo "picked for scoped (*): $scoped"' in pick
-    assert 'echo "scoped=$scoped" >> "$GITHUB_OUTPUT"' in pick
+def test_both_workflows_run_the_same_pick_program():
+    ci, queue = jobs("ci.yml")["pick"], jobs("queue.yml")["pick"]
+    assert ci == queue
+    assert "    if: ${{ !github.event.deleted }}" in ci
+    assert "needs:" not in ci
+    assert "    runs-on: ubuntu-latest" in ci and "    timeout-minutes: 15" in ci
+    assert "          fetch-depth: 0" in ci
+    assert "run: uv run --no-project --python 3.12 python tools/ci/pick.py" in ci
+    outputs = ["whole", "base", "scoped", "browser", *PICK.OUTPUTS]
+    for name in outputs:
+        assert f"      {name}: ${{{{ steps.pick.outputs.{name} }}}}" in ci, name
+    assert len(re.findall(r"^      \w+: \$\{\{ steps\.pick\.outputs\.", ci, re.MULTILINE)) \
+        == len(outputs)
+    assert set(PICK.OUTPUTS.values()) == set(SYSTEM_JOBS)
+    assert all(SYSTEM_JOBS[job] == output for output, job in PICK.OUTPUTS.items())
 
 
 def scoped_first() -> list[str]:
-    return re.search(r"^          SCOPED_FIRST: (.*)$", jobs("queue.yml")["pick"],
-                     re.MULTILINE).group(1).split()
+    return list(PICK.SCOPED_FIRST)
 
 
 def test_the_scoped_matrix_runs_one_job_per_picked_package_and_skips_when_none():
@@ -167,26 +178,6 @@ def test_no_scoped_job_waits_for_another_and_a_failed_pick_skips_them():
         assert "always()" not in found[key] and "cancelled()" not in found[key], key
 
 
-def test_the_pick_lists_every_picked_slow_suite_first_in_the_scoped_matrix():
-    if shutil.which("jq") is None:
-        pytest.skip("jq is not installed")
-    program = re.search(r'scoped="\$\(jq -nc --argjson picked "\$picked" '
-                        r'--arg first "\$SCOPED_FIRST" \\\n\s*\'(.*?)\'\)"',
-                        jobs("queue.yml")["pick"], re.DOTALL).group(1)
-    first = scoped_first()
-    # The workspace's order, with every slow suite picked and two others among them.
-    picked = sorted(first + ["cache", "ui"])
-
-    def order(names: list[str]) -> list[str]:
-        out = subprocess.run(["jq", "-nc", "--argjson", "picked", json.dumps(names),
-                              "--arg", "first", " ".join(first), program],
-                             capture_output=True, text=True, check=True).stdout
-        return json.loads(out)
-
-    assert order(picked) == first + ["cache", "ui"]
-    assert order(["ui", first[-1], "cache"]) == [first[-1], "ui", "cache"]
-    assert order([]) == []
-
 def test_the_scoped_tree_job_runs_the_lock_and_static_steps_without_the_pick():
     tree = jobs("queue.yml")["scoped-tree"]
     assert "needs:" not in tree
@@ -198,40 +189,77 @@ def test_the_scoped_tree_job_runs_the_lock_and_static_steps_without_the_pick():
 
 def test_a_pushed_branch_checks_with_the_dependents_and_the_full_check_takes_no_flag():
     linux = jobs("ci.yml")["linux"]
-    assert "run: uv run --locked moxi-dev check --with-dependents --base origin/main" in linux
+    assert "    needs: pick\n" in linux
+    assert ('run: uv run --locked moxi-dev check --with-dependents --base "$BASE"'
+            in linux)
+    assert "BASE: ${{ needs.pick.outputs.base }}" in linux
+    assert "if: needs.pick.outputs.whole != 'true'" in linux
+    assert "if: needs.pick.outputs.whole == 'true'" in linux
     full = {name: [line for line in block.splitlines() if "moxi-dev check --full" in line]
             for name, block in jobs("ci.yml").items()}
     full = {name: lines for name, lines in full.items() if lines}
     assert {name: len(lines) for name, lines in full.items()} == {
         "linux": 1,
         "other": 1,
-        "rounds-windows": len(matrix_values(jobs("ci.yml")["rounds-windows"], "leg")),
-        "rounds-macos": len(matrix_values(jobs("ci.yml")["rounds-macos"], "leg")),
+        "rounds-windows": len(PICK.ROUNDS_LEGS),
+        "rounds-macos": len(PICK.ROUNDS_LEGS),
     }
     assert not any("--with-dependents" in line for lines in full.values() for line in lines)
 
 
-def test_the_browser_jobs_run_the_picked_packages_ci_runs_and_skip_when_none():
-    assert browser_packages_of_queue() == browser_packages_of_ci()
-    browser = jobs("queue.yml")["browser"]
+def test_the_browser_jobs_run_the_picked_packages_and_skip_when_none():
+    browser = jobs("ci.yml")["browser"]
+    assert "    needs: pick\n" in browser
     assert "package: ${{ fromJSON(needs.pick.outputs.browser) }}" in browser
     assert "needs.pick.outputs.browser != '[]'" in browser
-    assert "engine: [chromium, firefox]" in browser
+    assert matrix_values(browser, "engine") == list(PICK.BROWSER_ENGINES)
+    for name in PICK.BROWSER:
+        assert (REPO / "packages" / name / "pyproject.toml").is_file(), name
 
 
-def test_the_browser_and_web_steps_are_ci_s():
+def test_queue_s_shared_jobs_are_ci_s_line_for_line():
     ci, queue = jobs("ci.yml"), jobs("queue.yml")
+    for key in ("pick", "web", "browser", *SYSTEM_JOBS):
+        assert queue[key] == ci[key], key
+    # web needs no pick and runs on all three systems.
+    assert "needs:" not in ci["web"]
+    assert "        os: [ubuntu-latest, macos-latest, windows-latest]" in ci["web"]
 
-    def steps(block: str) -> list[str]:
-        lines = block.split("\n")
-        start = lines.index("    steps:")
-        return [line for line in lines[start:]
-                if line.strip() and not line.strip().startswith("#")]
 
-    assert steps(queue["browser"]) == steps(ci["browser"])
-    assert steps(queue["web"]) == steps(ci["web"])
-    # ci.yml's web job runs on Linux alone on a ci/ branch; so does the candidate's.
-    assert "os: [ubuntu-latest]" in queue["web"]
+def test_each_per_package_job_reads_the_pick_and_none_may_fail():
+    for name in ("ci.yml", "queue.yml"):
+        found = jobs(name)
+        for key, output in {"browser": "browser", **SYSTEM_JOBS}.items():
+            block = found[key]
+            assert needs_of(block) == ["pick"], (name, key)
+            assert (f"    if: ${{{{ !github.event.deleted && needs.pick.outputs.{output} "
+                    f"!= '[]' }}}}") in block, (name, key)
+            assert f"fromJSON(needs.pick.outputs.{output})" in block, (name, key)
+            assert "always()" not in block and "cancelled()" not in block
+        for key, block in found.items():
+            assert "continue-on-error" not in block, (name, key)
+            assert "github.ref" not in block, (name, key)
+
+
+def test_each_system_job_is_named_as_the_table_names_its_runs():
+    ci = jobs("ci.yml")
+    named = {"other": "other (${{ matrix.os }}, ${{ matrix.group }})",
+             "rounds-windows": "rounds-windows (${{ matrix.leg }})",
+             "rounds-macos": "rounds-macos (${{ matrix.leg }})",
+             "every-os": "every-os (${{ matrix.os }}, ${{ matrix.part }})",
+             "browser-other": "browser-other (${{ matrix.package }}, ${{ matrix.os }}, "
+                              "${{ matrix.engine }})",
+             "secrets-windows": "secrets-windows"}
+    rows = PICK.rows(PICK.workspace(REPO))
+    for job, name in named.items():
+        assert setting(ci[job], "name") == name, job
+        for row in rows[SYSTEM_JOBS[job]]:
+            expected = re.sub(r"\$\{\{ matrix\.(\w+) \}\}",
+                              lambda key: str(row[key.group(1)]), name)
+            assert PICK.job_name(job, row) == expected
+    for system, job in PICK.ROUNDS_JOBS.items():
+        assert setting(ci[job], "runs-on") == system
+    assert setting(ci["secrets-windows"], "runs-on") == "windows-latest"
 
 
 def test_the_browser_install_retries_only_an_apt_failure():
@@ -290,10 +318,11 @@ def _main_ci(monkeypatch, job_names: list[str]) -> list[str]:
 
 
 def test_a_candidate_s_run_does_not_let_main_move(monkeypatch):
-    names = ["pick", "scoped-tree", "web (ubuntu-latest)",
-             *(f"scoped ({package})" for package in scoped_first()),
-             *(f"browser ({package}, {engine})" for package in browser_packages_of_queue()
-               for engine in ("chromium", "firefox"))]
+    every = PICK.workspace(REPO)
+    names = ["pick", "scoped-tree",
+             *(f"web ({system})" for system in matrix_values(jobs("queue.yml")["web"], "os")),
+             *(f"scoped ({package})" for package in PICK.scoped(every)),
+             *PICK.whole_jobs(every)]
     [why] = _main_ci(monkeypatch, names)
     assert "has linux concluded success" in why
     # The same run with ci.yml's linux job lets it move: the gate reads the job alone.
@@ -340,118 +369,32 @@ def matrix_values(block: str, key: str) -> list[str]:
     return [one.strip() for one in line.group(1).split(",")]
 
 
-def matrix_include(block: str) -> list[dict[str, object]]:
-    """A matrix's plain `include` rows, independent of the keys' order. Blank and
-    comment lines are passed over; the rows end at the next line indented no further
-    than `include:`; any other line there that isn't a plain `key: value` fails, so no
-    row goes unread."""
-    found: list[dict[str, object]] = []
-    inside = False
-    for line in block.splitlines():
-        if line == "        include:":
-            inside = True
-            continue
-        if not inside or not line.strip() or line.strip().startswith("#"):
-            continue
-        if len(line) - len(line.lstrip(" ")) <= 8:
-            break
-        first = re.fullmatch(r"          - ([a-z]+): (.+)", line)
-        more = re.fullmatch(r"            ([a-z]+): (.+)", line)
-        if first:
-            found.append({first.group(1): first.group(2)})
-        elif more and found:
-            found[-1][more.group(1)] = more.group(2)
-        else:
-            raise AssertionError(f"an include line this test can't read: {line!r}")
-    for row in found:
-        for key, value in list(row.items()):
-            listed = re.fullmatch(r"\[([^]]*)\]", str(value))
-            if listed:
-                row[key] = [one.strip() for one in listed.group(1).split(",")]
-            elif key == "bound":
-                row[key] = int(str(value).strip("\"'"))
-    return found
-
-
-def group_rows(block: str | None = None) -> dict[str, dict[str, object]]:
-    """The other matrix's include rows by group, with their package lists and bounds."""
-    block = jobs("ci.yml")["other"] if block is None else block
-    found: dict[str, dict[str, object]] = {}
-    for row in matrix_include(block):
-        if "packages" not in row:
-            continue
-        group = str(row.get("group") or "")
-        assert group and group not in found, row
-        found[group] = row
-    assert list(found) == matrix_values(block, "group")
-    assert all("packages" in row for row in found.values())
-    return found
+def group_rows() -> dict[str, dict[str, object]]:
+    """The table's package groups, each with its packages, in the table's order."""
+    return {group: {"group": group, "packages": list(packages)}
+            for group, packages in PICK.GROUPS.items()}
 
 
 def group_packages() -> dict[str, list[str]]:
-    """The other matrix's packages by group, in matrix order."""
+    """The table's packages by group, in its order."""
     return {group: row["packages"] for group, row in group_rows().items()}
 
 
-def group_bounds(block: str | None = None) -> dict[tuple[str | None, str], int]:
-    """The bounds set for a group or one system/group pair; others use the default."""
-    block = jobs("ci.yml")["other"] if block is None else block
-    found: dict[tuple[str | None, str], int] = {}
-    for row in matrix_include(block):
-        if "bound" not in row:
-            continue
-        key = (None if "os" not in row else str(row["os"]), str(row.get("group") or ""))
-        assert key[1] and key not in found, row
-        found[key] = int(row["bound"])
-    return found
+def group_bounds() -> dict[tuple[str | None, str], int]:
+    """The bounds the table sets for a group or one system/group pair; others use the
+    default."""
+    return dict(PICK.GROUP_BOUNDS)
 
 
-def test_include_rows_read_an_os_first_bound_without_losing_the_group_packages():
-    block = """      matrix:
-        os: [windows-latest, macos-latest]
-        group: [group-1, group-2]
-        include:
-          - group: group-1
-            packages: [moxi, cache]
-          - group: group-2
-            packages: [turns]
-          - os: windows-latest
-            group: group-2
-            bound: 1800
-    """
-    assert group_packages()  # the repository's rows remain readable too
-    assert group_rows(block)["group-2"]["packages"] == ["turns"]
-    assert group_bounds(block) == {("windows-latest", "group-2"): 1800}
-
-
-INCLUDE_HEAD = """      matrix:
-        os: [windows-latest, macos-latest]
-        group: [group-1, group-2]
-        include:
-          - group: group-1
-            packages: [moxi, cache]
-          - group: group-2
-            packages: [turns]
-"""
-
-
-def test_include_rows_read_a_bound_after_a_comment_line():
-    block = INCLUDE_HEAD + """          # raised for Windows
-          - os: windows-latest
-            group: group-2
-            bound: 3500
-    steps:
-"""
-    assert group_bounds(block) == {("windows-latest", "group-2"): 3500}
-
-
-@pytest.mark.parametrize("row", [
-    "          - {os: windows-latest, group: group-2, bound: 3500}",
-    "          - os: windows-latest\n              group: group-2",
-], ids=["flow-mapping", "deeper-key"])
-def test_include_rows_refuse_a_line_they_can_t_read(row):
-    with pytest.raises(AssertionError, match="an include line this test can't read"):
-        matrix_include(INCLUDE_HEAD + row + "\n")
+def test_a_bound_in_the_table_reaches_its_leg_s_row(monkeypatch):
+    monkeypatch.setattr(PICK, "GROUP_BOUNDS", {("windows-latest", "group-2"): 1800,
+                                               (None, "group-1"): 1500})
+    bounds = {(row["os"], row["group"]): row.get("bound")
+              for row in PICK.rows(PICK.workspace(REPO))["other"]}
+    assert bounds[("windows-latest", "group-2")] == 1800
+    assert bounds[("macos-latest", "group-2")] is None
+    assert bounds[("windows-latest", "group-1")] == bounds[("macos-latest", "group-1")] == 1500
+    assert "MOXI_TEST_SUITE_BOUND_S: ${{ matrix.bound || '' }}" in jobs("ci.yml")["other"]
 
 
 def rounds_args(job: str) -> dict[str, list[str]]:
@@ -468,13 +411,20 @@ def rounds_args(job: str) -> dict[str, list[str]]:
 def test_each_package_runs_in_exactly_one_group_or_rounds_job_per_system():
     ci = jobs("ci.yml")
     other = ci["other"]
-    assert matrix_values(other, "os") == ["windows-latest", "macos-latest"]
+    assert PICK.SYSTEMS == ("windows-latest", "macos-latest")
+    assert set(PICK.ROUNDS_JOBS) == set(PICK.SYSTEMS)
     assert "    name: other (${{ matrix.os }}, ${{ matrix.group }})" in other
     groups = group_packages()
     grouped = [name for names in groups.values() for name in names]
     workspace = [package.dir for package in check.load_workspace(REPO)]
-    assert set(grouped) | {"rounds"} == set(workspace)
-    assert len(grouped) == len(set(grouped)) and "rounds" not in grouped
+    assert PICK.workspace(REPO) == workspace
+    assert set(grouped) | {PICK.ROUNDS} == set(workspace)
+    assert len(grouped) == len(set(grouped)) and PICK.ROUNDS not in grouped
+    assert sorted(PICK.placed()) == sorted(workspace)
+    # Every group leg of a whole pick, on each system, runs the group's packages.
+    assert [(row["os"], row["group"], row["packages"])
+            for row in PICK.rows(workspace)["other"]] == [
+        (system, group, names) for system in PICK.SYSTEMS for group, names in groups.items()]
     for names in groups.values():
         assert names == [name for name in workspace if name in names]
     [group_step] = [step for step in steps(other) if check_args(step) is not None]
@@ -484,7 +434,7 @@ def test_each_package_runs_in_exactly_one_group_or_rounds_job_per_system():
                 & set(check_args(group_step)))
     for job in ("rounds-windows", "rounds-macos"):
         assert f"    name: {job} (${{{{ matrix.leg }}}})" in ci[job]
-        assert list(rounds_args(job)) == matrix_values(ci[job], "leg")
+        assert list(rounds_args(job)) == list(PICK.ROUNDS_LEGS)
         for args in rounds_args(job).values():
             assert args[:3] == ["--full", "--package", "rounds"]
 
@@ -495,7 +445,7 @@ def test_each_rounds_job_s_legs_partition_its_test_files_without_fixing_the_legs
     assert all_files
     for job in ("rounds-windows", "rounds-macos"):
         by_leg = rounds_args(job)
-        legs = matrix_values(jobs("ci.yml")[job], "leg")
+        legs = list(PICK.ROUNDS_LEGS)
         assert list(by_leg) == legs and "rest" in legs
         named: set[str] = set()
         for leg in legs:
@@ -516,19 +466,19 @@ def test_each_rounds_job_s_legs_partition_its_test_files_without_fixing_the_legs
         assert named < all_files
 
 
-def test_other_runs_every_os_group_pair_without_an_exclude():
+def test_other_runs_only_the_pick_s_rows_without_an_exclude():
     other = jobs("ci.yml")["other"]
     assert not re.search(r"^        exclude:", other, re.MULTILINE)
+    assert "        include: ${{ fromJSON(needs.pick.outputs.other) }}" in other
 
 
 def test_rounds_jobs_run_on_other_s_terms_and_system_setup():
     ci = jobs("ci.yml")
     other = ci["other"]
-    for job, system in (("rounds-windows", "windows-latest"),
-                        ("rounds-macos", "macos-latest")):
+    for system, job in PICK.ROUNDS_JOBS.items():
         block = ci[job]
-        for key in ("if", "continue-on-error", "timeout-minutes"):
-            assert setting(block, key) == setting(other, key)
+        assert setting(block, "timeout-minutes") == setting(other, "timeout-minutes")
+        assert needs_of(block) == needs_of(other) == ["pick"]
         assert setting(block, "runs-on") == system
         before_check = steps(block)[:next(
             at for at, step in enumerate(steps(block)) if check_args(step) is not None)]
@@ -551,7 +501,7 @@ def test_every_group_and_rounds_leg_bound_fits_inside_its_job_limit():
     other = ci["other"]
     other_max = int(setting(other, "timeout-minutes")) * 60 - OUTSIDE_TESTS_S
     bounds = group_bounds()
-    systems = matrix_values(other, "os")
+    systems = list(PICK.SYSTEMS)
     groups = group_packages()
     assert all(system is None or system in systems for system, _group in bounds)
     assert all(group in groups for _system, group in bounds)
@@ -585,20 +535,23 @@ def test_every_group_and_rounds_job_uploads_a_cut_run_s_evidence():
         assert "if-no-files-found: ignore" in upload
 
 
-def test_the_release_gate_names_exactly_the_group_and_rounds_legs():
+def test_the_release_gate_names_every_job_of_a_whole_run_but_pick_and_linux():
     ci = jobs("ci.yml")
-    split_names = {
-        *(f"other ({system}, {group})"
-          for system in matrix_values(ci["other"], "os")
-          for group in matrix_values(ci["other"], "group")),
-        *(f"{job} ({leg})"
-          for job in ("rounds-windows", "rounds-macos")
-          for leg in matrix_values(ci[job], "leg")),
-    }
+    # A job ci.yml gains is one this test, and the table, must place.
+    assert set(ci) == CI_JOBS
+    workspace = [package.dir for package in check.load_workspace(REPO)]
+    whole = [*PICK.whole_jobs(workspace),
+             *(f"web ({system})" for system in matrix_values(ci["web"], "os"))]
+    assert len(whole) == len(set(whole))
     settings = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))
-    full_jobs = set(settings["tool"]["moxi-publishing"]["full-jobs"])
-    listed_split = {name for name in full_jobs
-                    if name.startswith(("other (", "rounds-windows (", "rounds-macos ("))}
-    assert listed_split == split_names
-    assert "other (windows-latest)" not in full_jobs
-    assert "other (macos-latest)" not in full_jobs
+    publishing = settings["tool"]["moxi-publishing"]
+    full_jobs = publishing["full-jobs"]
+    assert len(full_jobs) == len(set(full_jobs))
+    assert set(full_jobs) == set(whole)
+    assert publishing["check-job"] == "linux" and publishing["check-workflow"] == "ci.yml"
+    assert not {"pick", "linux"} & set(full_jobs)
+    # Each package's Windows and macOS check is in one of the jobs the gate names.
+    for system in PICK.SYSTEMS:
+        assert f"{PICK.ROUNDS_JOBS[system]} (rest)" in full_jobs
+        for group in PICK.GROUPS:
+            assert f"other ({system}, {group})" in full_jobs
