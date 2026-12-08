@@ -294,13 +294,24 @@ def test_a_run_tree_holding_a_loaded_image_is_removed_and_a_later_call_empties_t
         if held == "a loaded copy":
             with pytest.raises(PermissionError):
                 os.unlink(image)
+            refused = True
+        else:
+            # Whether this system refuses to unlink a link to a loaded image (Windows
+            # Server 2025 allows it), read on a second link so the run tree is untouched.
+            probe = loaded.with_name("probe.pyd")
+            os.link(loaded, probe)
+            try:
+                os.unlink(probe)
+                refused = False
+            except PermissionError:
+                refused = True
         assert schedule.remove_run_dir(tmp_path, run_dir, has_git=False, git=None,
                                        env={}) is None
         assert not run_dir.exists()
-        # A link Windows refuses to unlink goes to the trash; one it allows (Windows
-        # Server 2025 does) is removed in place.
+        # What Windows refuses to unlink goes to the trash; what it allows is removed
+        # in place.
         moved = list(trash.iterdir()) if trash.exists() else []
-        assert len(moved) == 1 if held == "a loaded copy" else len(moved) <= 1
+        assert len(moved) == (1 if refused else 0)
         schedule.empty_trash({})                # still loaded: it stays, and nothing fails
         assert all(path.exists() for path in moved)
     finally:
