@@ -15,6 +15,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import unicodedata
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -331,9 +332,11 @@ def test_tree_bytes_arrive_with_the_same_sha256_under_each_login_shell(tmp_path,
     assert done.returncode == 0, said(done) + ("" if POSIX else tar_probe(tmp_path))
     run_dir = Path(done.stdout.decode().strip().splitlines()[-1])
     tree = run_dir / "tree"
-    found = sorted(path.relative_to(tree).as_posix() for path in tree.rglob("*")
-                   if path.is_file())
-    assert found == sorted(TREE_NAMES)
+    # A macOS far host's tar writes a decomposable name decomposed (NFD), and its file
+    # system finds the file by either form, so names compare in NFC.
+    found = sorted(unicodedata.normalize("NFC", path.relative_to(tree).as_posix())
+                   for path in tree.rglob("*") if path.is_file())
+    assert found == sorted(unicodedata.normalize("NFC", name) for name in TREE_NAMES)
     for name, body in bodies.items():
         assert hashlib.sha256((tree / name).read_bytes()).digest() == hashlib.sha256(body).digest()
     assert not (run_dir / "tree.tar").exists()

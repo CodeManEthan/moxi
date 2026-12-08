@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -187,8 +188,12 @@ def test_tree_names_outside_ascii_arrive_intact_on_the_far_side(tmp_path, capfd)
                      "for p in pathlib.Path('.').rglob('*') if p.is_file())))"])
     out, err = capfd.readouterr()
     assert code == 0, err
-    found = json.loads(out.strip().splitlines()[-1])
-    assert found == sorted([name, body(name).hex()] for name in names)
+    # A macOS far host's tar writes a decomposable name decomposed (NFD), and its file
+    # system finds the file by either form, so names compare in NFC.
+    found = sorted([unicodedata.normalize("NFC", name), data]
+                   for name, data in json.loads(out.strip().splitlines()[-1]))
+    assert found == sorted([unicodedata.normalize("NFC", name), body(name).hex()]
+                           for name in names)
 
 def test_prepare_failure_never_opens_the_run_session(tmp_path, monkeypatch):
     configured(tmp_path)
