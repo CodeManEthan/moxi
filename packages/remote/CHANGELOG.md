@@ -15,3 +15,7 @@
   `moxi-sweep.seen` never ages a folder early.
 - Add a turns start row naming `moxi remote run` for a live check on a test machine,
   with turns as an optional link.
+- Load the far Windows PowerShell's Management and Utility modules from its own folder,
+  so a far session never searches every module on `PSModulePath` for a cmdlet. On a
+  host with many modules and no module cache that search spun for over 30 s before the
+  session did anything.

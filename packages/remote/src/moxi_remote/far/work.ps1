@@ -2,6 +2,12 @@
 
 # Progress records would reach the near side's stderr as CLIXML.
 $ProgressPreference = 'SilentlyContinue'
+# The cmdlets these functions call come from Windows PowerShell's own two modules, loaded
+# by path. Left to autoload, the first such call searches every module on PSModulePath,
+# which spends tens of seconds of CPU on a host with many modules and no module analysis
+# cache, and loads whichever module there claims the name first.
+Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Management\Microsoft.PowerShell.Management.psd1"
+Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1"
 
 function Remote-Decode([string]$Value) {
   [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Value))
@@ -382,6 +388,8 @@ function Remote-Wrapper([string]$RunDir, [string]$Here, [string]$Mode, [string]$
   # runtime's rules, so an empty word, a quote or a space arrives as it was sent.
   $Body = @'
 $ProgressPreference = 'SilentlyContinue'
+Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Management\Microsoft.PowerShell.Management.psd1"
+Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1"
 function D([string]$v) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($v)) }
 function Q([string]$a) {
   if ($a.Length -gt 0 -and $a -notmatch '[\s"]') { return $a }

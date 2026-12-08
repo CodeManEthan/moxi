@@ -492,6 +492,52 @@ def test_far_powershell_stopped_by_force_ends_every_process_of_the_job(tmp_path)
         run.child.kill()
 
 
+# Every cmdlet the far scripts call, the run's wrapper included, but those of the core
+# that PowerShell loads at start.
+FAR_CMDLETS = ["Add-Content", "Add-Type", "Get-Content", "Get-FileHash", "Get-Location",
+               "Invoke-Expression", "Join-Path", "New-Object", "Select-Object", "Set-Location",
+               "Start-Sleep"]
+CORE_CMDLETS = {"Get-Command", "Import-Module", "Out-Null"}
+
+
+def test_far_cmdlets_names_every_cmdlet_the_far_scripts_call():
+    text = (Path(far.__file__).parent / "far" / "work.ps1").read_text(encoding="utf-8")
+    called = set(re.findall(r"\b[A-Z][a-z]+-[A-Z][A-Za-z]+\b", text))
+    assert {name for name in called if not name.startswith("Remote-")} - CORE_CMDLETS == set(
+        FAR_CMDLETS)
+
+
+@pytest.mark.skipif(POSIX, reason="Windows PowerShell autoloads cmdlets from PSModulePath")
+def test_far_powershell_loads_no_module_from_psmodulepath(tmp_path, monkeypatch):
+    # A module first on PSModulePath claims each cmdlet. Autoloading one loads it, and it
+    # writes the cmdlet's name and ends the session.
+    trap_dir = tmp_path / "modules" / "MoxiTrap"
+    trap_dir.mkdir(parents=True)
+    sprung = trap_dir / "sprung"
+    (trap_dir / "MoxiTrap.psm1").write_text("".join(
+        f"function {name} {{ [IO.File]::AppendAllText("
+        f"[IO.Path]::Combine($PSScriptRoot, 'sprung'), '{name} '); exit 97 }}\n"
+        for name in FAR_CMDLETS), encoding="utf-8")
+    exported = ", ".join(f"'{name}'" for name in FAR_CMDLETS)
+    (trap_dir / "MoxiTrap.psd1").write_text(
+        "@{ RootModule = 'MoxiTrap.psm1'; ModuleVersion = '1.0'; "
+        "GUID = '0d6f3c2a-5b4e-4f1d-9a8c-7e6b5d4c3b2a'; "
+        f"FunctionsToExport = @({exported}) }}\n", encoding="utf-8")
+    monkeypatch.setenv("PSModulePath",
+                       f"{trap_dir.parent};{os.environ.get('PSModulePath', '')}")
+    work = tmp_path / "moxi-work"; work.mkdir()
+    sweep(work)
+    run_dir = prepare(work)
+    run = FarRun(tmp_path, work, run_dir, [sys.executable, "-c", "raise SystemExit(23)"])
+    run.wait()
+    assert run.exit_line() == 23, run.stderr()
+    line_dir = prepare(work)
+    line = FarRun(tmp_path, work, line_dir, mode="line", line="exit 24")
+    line.wait()
+    assert line.exit_line() == 24, line.stderr()
+    assert not sprung.exists(), sprung.read_text()
+
+
 # The end of a run ends what holds its run directory.
 
 HOLDERS = r"""
