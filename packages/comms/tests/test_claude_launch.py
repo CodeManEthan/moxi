@@ -120,7 +120,6 @@ def test_a_word_that_never_comes_ends_the_launch_and_starts_no_claude(tmp_path):
     assert session.READY_WAIT == 15.0
 
 
-@LAUNCHES
 def test_the_wrapper_reads_the_adapters_word_in_a_bounded_time():
     """A refusal comes with its reason, an adapter that ended without a word reads as
     failed, and only the first word is said. A word the wrapper's end can't take any
@@ -148,7 +147,6 @@ def test_the_wrapper_reads_the_adapters_word_in_a_bounded_time():
     assert word.teller(w)(word.BOUND) is False
 
 
-@LAUNCHES
 def test_the_waiting_notice_comes_once_and_only_when_the_word_is_late():
     notices = []
     r, w = os.pipe()
@@ -162,6 +160,31 @@ def test_the_waiting_notice_comes_once_and_only_when_the_word_is_late():
         assert notices == [1], "a word already there says nothing of waiting"
     finally:
         os.close(r)
+
+
+def test_the_word_is_read_from_a_childs_output_pipe():
+    """The pipe Windows' wrapper reads, the adapter's stdout, carries the word as a
+    forked adapter's pipe does: a late word is read once it comes, and one that never
+    comes leaves the wait at its deadline."""
+    late = subprocess.Popen(
+        [sys.executable, "-c",
+         "import sys, time; time.sleep(0.3); sys.stdout.write('Rheld'); sys.stdout.flush()"],
+        stdout=subprocess.PIPE)
+    try:
+        assert word.await_word(late.stdout.fileno(), PROC_WAIT_S) == (word.REFUSED, "held")
+    finally:
+        late.stdout.close()
+        late.wait(PROC_WAIT_S)
+    silent = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"], stdout=subprocess.PIPE)
+    try:
+        started = time.monotonic()
+        assert word.await_word(silent.stdout.fileno(), 0.3) is None
+        assert time.monotonic() - started < 0.3 + 1.0
+    finally:
+        silent.kill()
+        silent.wait(PROC_WAIT_S)
+        silent.stdout.close()
 
 
 def run_wrapper(script, name, sid, *extra):

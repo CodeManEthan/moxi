@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A wrapper reads its adapter's first word on a thread with the same deadline on every
+  system, so the wait works on Windows, whose `select` takes no pipes.
 - The OpenCode adapter's `opencode serve` and its window end with the wrapper that
   started them, with everything they started, however the wrapper ends, on Linux,
   macOS and Windows: they are started through the core's `moxi.proc.tie`. They used to
