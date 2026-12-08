@@ -9,7 +9,8 @@ import os
 import pytest
 
 from moxi_rounds import (board, checking, closing, drift, events, freezing, listing, log,
-                         next_step, opening, ruling, showing, steps, verdicts, workers)
+                         next_step, opening, render_step, ruling, showing, steps,
+                         step_workers, verdicts, workers)
 from moxi_rounds import settings as own
 from moxi_rounds.errors import Unmet
 
@@ -108,6 +109,8 @@ def ran(round_dir, stage_id: str = "B1", *, step: str = "check", code: int = 0) 
 
 
 def seen_of(*stages_, check=("true",), **more) -> dict:
+    """Each stage read from git as building at `TIP`, owing no render step."""
+    more.setdefault("render", render_step.Owed(owed=False, why="no page changed"))
     return {one: steps.Seen(state="building", tip=TIP, clean=True, check=check, head=TIP,
                             since=(), values={}, **more) for one in stages_}
 
@@ -132,8 +135,8 @@ def test_columns_hold_the_round_s_own_then_each_stage_s_then_the_end_steps():
             {"step": "finish"}]
     found = board.columns([flow, flow])
     assert [one["id"] for one in found] == [
-        "design", "verify-design", "docket", "commission", "build", "check", "staging",
-        "verify-build", "finish", "ratify", "retro", "close"]
+        "design", "verify-design", "docket", "commission", "build", "check", "render",
+        "staging", "verify-build", "finish", "ratify", "retro", "close"]
     assert [one["label"] for one in found][:2] == ["design", "verify"]
     assert {one["id"]: one["part"] for one in found}["staging"] == "stage"
 
@@ -703,6 +706,18 @@ def test_a_record_fills_its_step_s_lines_on_demand(kit):
     assert found["state"] == "owed"
 
 
+def test_a_commission_record_names_a_builder_set_by_a_later_mark(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1"))
+    commission(round_dir)
+    step_workers.mark(ROUND, "build", stage="B1", worker="builder-2", by="lead")
+
+    found = board.record(part(), "commission", "B1", board.Items())
+    facts = {one["key"]: one["value"] for one in found["facts"]}
+
+    assert facts["builder"] == "builder-2"
+
+
 def test_a_retro_s_record_has_no_numbers(kit, monkeypatch):
     from moxi_rounds import numbers as counted
 
@@ -819,6 +834,10 @@ def test_every_type_of_event_rounds_writes_has_a_place_in_the_table():
     ({"type": "wait.marked", "id": "B1.W1"}, ("close", None)),
     ({"type": "finish.done", "stage": "B1"}, ("finish", "B1")),
     ({"type": "finish.kept", "stage": "B1"}, ("finish", "B1")),
+    ({"type": "step.claimed", "step": "verify-design"}, ("verify-design", None)),
+    ({"type": "step.worker", "step": "build", "stage": "B1"}, ("build", "B1")),
+    ({"type": "step.worker", "step": "verify-design", "stage": None},
+     ("verify-design", None)),
     ({"type": "repair"}, (None, None)),
 ])
 def test_an_event_belongs_to_the_step_its_fields_say(event, expected):

@@ -1,59 +1,71 @@
-"""The launcher's page: the routes its page server answers, declared as data.
+"""The launcher's page server: the routes it answers, declared as data.
 
-    GET  /api/catalog   the rows a launch may set on this install, per harness, as the
-                        UI shell's form reads them
-    GET  /api/presets   seats, project presets, child summaries and attachments, checked
     GET  /api/agent-names
                         each project preset's comms name sequence in order through one
                         past the next, and each seat preset's held state, from one comms
                         read; empty without comms. With `project` or `name`, the names of
                         a project preset as the side sheet has it, saved or not
-    GET  /api/form      the value of each row a launch takes from the shipped defaults,
-                        `[defaults]` and at most one preset, for one harness: what the
-                        launch form shows when a preset is chosen; and the command a
-                        launch of that harness composes in each place it may run
-    GET  /api/launches  the launch log, newest first, paged by `limit` and `before`; with
-                        `request`, the one launch a page launch's 202 points to
-    GET  /api/sessions  the past-sessions list, as `moxi launcher sessions` gives it;
-                        with `session` or `request`, each asked alone, the one entry
-                        that session id or launch belongs to
-    GET  /api/state     a session's state, or the state of every live launch
-    GET  /api/runs      runs and their events: one run, one launch's, or the newest
-    GET  /api/places    where this user last launched: a project or a folder each, newest
-                        first, and whether a launch here may name a project; with
-                        projects every projects row and its kind, with notes every inbox
-                        one-off
-    GET  /api/targets   where a launch may run now: each slot with whether it is free and
-                        which launch took it, whether a new slot can be made, and the
-                        choice a launch starts with
-    GET  /api/last      what the newest launch of a seat, a project or a folder was
-                        asked for beyond its preset and the defaults: the values a
-                        new launch there starts filled with
-    GET  /api/recents   the launches of a seat, a project or a folder that can be run
-                        again, newest first, one for each request
-    GET  /api/recent    one of those launches' request, resolved as a launch of it would
-                        be now: what it would run, or why it can't run again
-    GET  /api/name      the session name a launch of the form would take from its name
-                        template, or from a template being edited, with what saving
-                        that template would write
-    POST /api/preview   what a launch would start, its refusals, and a ticket to launch it
-    POST /api/launch    the launch a ticket was issued for, run as a detached job (202)
-    POST /api/resume    a past session resumed: a slot one as a detached job (202), a
-                        terminal one answered with the command to copy
-    POST /api/preset    one seat or project preset written: the rows set and cleared,
-                        refused when the table changed on disk since the page read it
-    POST /api/preset-remove
-                        one seat or project preset taken out of the presets file
+    GET  /api/catalog   the rows a launch may set on this install, per harness, as the
+                        UI shell's form reads them
+    POST /api/child-attachment
+                        one defaults, seat or project attachment saved or detached
     POST /api/child-preset
                         one top-level user child definition written
     POST /api/child-preset-remove
                         one top-level user child definition removed
-    POST /api/child-attachment
-                        one defaults, seat or project attachment saved or detached
+    GET  /api/events    the stream; topics `sessions`, `launches`, `running` and `queue`
+    GET  /api/form      the value of each row a launch takes from the shipped defaults,
+                        `[defaults]` and at most one preset, for one harness: what the
+                        launch form shows when a preset is chosen; and the command a
+                        launch of that harness composes in each place it may run
+    GET  /api/last      what the newest launch of a seat, a project or a folder was
+                        asked for beyond its preset and the defaults: the values a
+                        new launch there starts filled with
+    POST /api/launch    the launch a ticket was issued for, run as a detached job (202)
+    GET  /api/launches  the launch log, newest first, paged by `limit` and `before`; with
+                        `request`, the one launch a page launch's 202 points to
+    GET  /api/name      the session name a launch of the form would take from its name
+                        template, or from a template being edited, with what saving
+                        that template would write
+    GET  /api/places    where this user last launched: a project or a folder each, newest
+                        first, and whether a launch here may name a project; with
+                        projects every projects row and its kind, with notes every inbox
+                        one-off
+    POST /api/preset    one seat or project preset written: the rows set and cleared,
+                        refused when the table changed on disk since the page read it
+    POST /api/preset-remove
+                        one seat or project preset taken out of the presets file
+    GET  /api/presets   seats, project presets, child summaries and attachments, checked
+    POST /api/preview   what a launch would start, its refusals, and a ticket to launch it
+    GET  /api/queue     the run queue's rotation entries and jobs (running, waiting in pick
+                        order, last ended), from `queue list`'s data, with each job's
+                        terminal and hold notices' owner, copies and resolution state
+    POST /api/queue-hold
+                        hold a waiting or continuing queued job by hand
+    GET  /api/queue-job one queued job's settings, brief, runs, hand-offs and events
+    POST /api/queue-release
+                        release a held queued job back to its waiting group
+    POST /api/queue-remove
+                        remove a waiting, continuing or held queued job
+    POST /api/queue-tick
+                        run one queue tick now, asking every eligible entry afresh
+    GET  /api/recent    the request of one launch `/api/recents` lists, resolved as a
+                        launch of it would be now: what it would run, or why it can't
+                        run again
+    GET  /api/recents   the launches of a seat, a project or a folder that can be run
+                        again, newest first, one for each request
+    POST /api/resume    a past session resumed: a slot one as a detached job (202), a
+                        terminal one answered with the command to copy
     GET  /api/running   the launches running now, as Home's Sessions row reads them; the
                         one route the gateway reaches
-    GET  /api/queue     the run queue's unfinished jobs and last ten ended
-    GET  /api/events    the stream; topics `sessions`, `launches`, `running` and `queue`
+    GET  /api/runs      runs and their events: one run, one launch's, or the newest
+    GET  /api/sessions  the past-sessions list, as `moxi launcher sessions` gives it;
+                        with `session` or `request`, each asked alone, the one entry
+                        that session id or launch belongs to
+    GET  /api/state     a session's state, or the state of every live launch
+    GET  /api/targets   where a launch may run now: each slot with whether it is free and
+                        which launch took it, whether a new slot can be made, and the
+                        choice a launch starts with
 
 **The page server only translates requests.** Every key a body may carry and every key an
 answer sends is declared here at every depth, so loopback refuses an undeclared key coming
@@ -72,13 +84,13 @@ carry no recorded value and no brief. `/api/running` is the gateway's, so the ph
 can read it: it sends no path (a launch's folder goes as its last segment, a name) and
 marks the text of a session's latest message `redact`.
 
-The page's assets are what the repository's web build writes from `packages/launcher/web/`
-into this package's `web/` folder: the panel and the four components the announcement
-declares (`page.js`, `prompt.js`, `running.js`, `sessions.js`, `state.js`), committed
-with their sources.
+The page server's assets are what the repository's web build writes from
+`packages/launcher/web/` into this package's `web/` folder: the script of each component
+the announcement declares, committed with their sources. The launcher has no panel of its
+own: its components are placed on Home and on other modules' pages.
 
-The browser UI shell starts the page server on the first request for the launcher's page,
-and loopback stops it when it has been idle. Only that server and loopback's export command
+The browser UI shell starts the page server on the first request for one of the launcher's
+scripts or routes, and loopback stops it when it has been idle. Only that server and loopback's export command
 import this module, each in a process of its own: nothing in the launcher's announcement,
 API, CLI or console scripts does. The launcher's distribution doesn't require ui, which
 comes with the `ui` extra, so this module reaches loopback, ui's page-server base, only
@@ -89,11 +101,15 @@ from __future__ import annotations
 
 from moxi import modules
 
-from . import catalog, children, names
+# keep-sorted start
+from . import catalog
+from . import children
+from . import names
+# keep-sorted end
 
 _ui = modules.load("ui", interface=3)
 if not _ui.ok:
-    raise ImportError(f"the launcher's page needs the ui module: {_ui.reason}")
+    raise ImportError(f"the launcher's page server needs the ui module: {_ui.reason}")
 lb = _ui.api.loopback
 
 Out, Field = lb.Out, lb.Field
@@ -169,7 +185,7 @@ CHILD_FIELDS = _table(
 #: (null when the catalog can't be read).
 CATALOG = {**STANDING,
            "harness_names": Out("table", items={name: _text() for name in (
-               "claude", "codex", "grok", "muse", "antigravity")}),
+               "claude", "codex", "grok", "muse", "antigravity", "opencode")}),
            "harnesses": Out("list", items=_table(
                name=_text(), person_only=Out("bool"),
                fields=Out("list", items=FIELD), child=CHILD_FIELDS)),
@@ -406,15 +422,98 @@ RUNNING_LAUNCH = _table(
 #: The launches running now, newest first: `count` of them, every one in `sessions`.
 RUNNING = {**STANDING, "count": Out("int"), "sessions": Out("list", items=RUNNING_LAUNCH)}
 
+#: usage's last room answer for one rotation entry, from `queue-room.json`.
+QUEUE_ANSWER = _table(
+    nullable=True, has_room=Out("bool"), wrap=Out("bool"), reason=_text(), why=_text(),
+    window=_text(nullable=True), used_percent=Out("float", nullable=True),
+    room_at=_text(nullable=True), room_expected=_text(nullable=True),
+    at=_text(nullable=True),
+)
+#: One rotation entry, in rotation order, from `queue list`'s data.
+QUEUE_ENTRY = _table(
+    name=_text(), harness=_text(), in_rotation=Out("bool"),
+    preset=_text(nullable=True), max_running=Out("int"), running=Out("int"),
+    wall_clock_s=Out("int"), target=_text(),
+    accepts=Out("list", items=Out("string"), nullable=True),
+    has_rule=Out("bool"), pulled=Out("bool"), answer=QUEUE_ANSWER,
+    refused=_texts(), warnings=_texts(), wrap_marks_note=_text(nullable=True),
+)
 #: One run-queue job. `harness` is `command` for a command job; `harness_name` is the name
 #: a person knows it by (`moxi.harnesses.display_name`), the harness itself for a name no
 #: harness has. `summary` is a command job's first three argv words, quoted for this
-#: system, and null for an agent job.
-QUEUE_JOB = _table(job_id=_text(), state=_text(), reason=_text(nullable=True),
-                   work=_text(), harness=_text(), harness_name=_text(), summary=_text(nullable=True, mark="redact"),
-                   cwd=_text(mark="path"), entry=_text(nullable=True), created_at=_text(),
-                   updated_at=_text(), ended_at=_text(nullable=True))
-QUEUE = {**STANDING, "jobs": Out("list", items=QUEUE_JOB)}
+#: system, and null for an agent job. `group` is `running`, `waiting` or `ended`,
+#: kept in `queue list`'s order. `notices` holds each terminal and hold notice's owner,
+#: copies and resolution state.
+QUEUE_JOB = _table(
+    seq=Out("int"), job_id=_text(), group=_text(), state=_text(),
+    reason=_text(nullable=True), work=_text(), harness=_text(), harness_name=_text(),
+    harnesses=Out("list", items=Out("string"), nullable=True),
+    summary=_text(nullable=True, mark="redact"),
+    cwd=_text(mark="path"), entry=_text(nullable=True),
+    position=Out("int", nullable=True), moved_first=Out("bool"),
+    model=_text(nullable=True), run_harness=_text(nullable=True),
+    since=_text(nullable=True), ends_by=_text(nullable=True),
+    bound_s=Out("int", nullable=True), bound_from=_text(nullable=True),
+    request_id=_text(nullable=True), session_id=_text(nullable=True),
+    ended_by_hand=Out("bool"),
+    created_at=_text(), updated_at=_text(), ended_at=_text(nullable=True),
+    notices=Out("list", items=_table(kind=_text(), state=_text(), resolved=Out("bool"),
+                                     owner=_table(name=_text(nullable=True),
+                                                  state=_text(nullable=True)),
+                                     copies=Out("list", items=_table(name=_text(),
+                                                                     state=_text())))),
+)
+QUEUE = {**STANDING, "entries": Out("list", items=QUEUE_ENTRY),
+         "presets_error": _text(nullable=True), "walked": Out("int"),
+         "jobs": Out("list", items=QUEUE_JOB)}
+
+#: One setting of an opened queued job.
+QUEUE_SETTING = _table(name=_text(), value=_text(mark="redact"))
+#: One run of an opened queued job, with its bound and hand-off summary.
+QUEUE_RUN = _table(
+    n=Out("int", nullable=True), request_id=_text(nullable=True),
+    session_id=_text(nullable=True), entry=_text(nullable=True),
+    harness=_text(nullable=True), model=_text(nullable=True),
+    target=_text(nullable=True), bound_s=Out("int", nullable=True),
+    bound_from=_text(nullable=True), ends_by=_text(nullable=True),
+    bound_words=_text(nullable=True), outcome=_text(nullable=True),
+    end_reason=_text(nullable=True), exit_status=_text(nullable=True),
+    ended_by_hand=Out("bool"),
+    run_log=_text(nullable=True, mark="path"),
+    handoff_path=_text(nullable=True, mark="path"),
+    handoff_first_line=_text(nullable=True, mark="redact"),
+    handoff_note=_text(nullable=True),
+)
+#: One event of an opened queued job.
+QUEUE_EVENT = _table(id=Out("int"), at=_text(), kind=_text(),
+                     line=_text(mark="redact"), detail=_text(mark="redact"))
+#: One opened queued job: its settings, brief text, runs, hand-offs and events. This is the
+#: one page answer that may carry a brief; launch list answers never carry one.
+QUEUE_JOB_DETAIL = _table(
+    nullable=True, seq=Out("int"), job_id=_text(), state=_text(),
+    reason=_text(nullable=True), work=_text(), harness=_text(),
+    harnesses=Out("list", items=Out("string"), nullable=True),
+    chain=_text(), notify=_text(nullable=True), cwd=_text(mark="path"),
+    actor=_text(), entry=_text(nullable=True),
+    created_at=_text(), updated_at=_text(), ended_at=_text(nullable=True),
+    position=Out("int", nullable=True), walked=Out("int"),
+    moved_first=Out("bool"), first_rank=Out("int", nullable=True),
+    wall_clock_note=_text(),
+    argv=Out("list", items=Out("string", mark="redact"), nullable=True),
+    settings=Out("list", items=QUEUE_SETTING),
+    brief=_text(nullable=True, mark="redact"),
+    runs=Out("list", items=QUEUE_RUN),
+    events=Out("list", items=QUEUE_EVENT),
+)
+QUEUE_DETAIL = {**STANDING, "item": QUEUE_JOB_DETAIL,
+                "refused": Out("table", items=REFUSAL.items, nullable=True)}
+#: The answer of a queue job act (`hold`, `release`, `remove`).
+QUEUE_ACTED = {"refused": Out("table", items=REFUSAL.items, nullable=True),
+               "lines": _texts()}
+#: The answer of `POST /api/queue-tick`.
+QUEUE_TICKED = {"refused": Out("table", items=REFUSAL.items, nullable=True),
+                "outcome": _text(), "enabled": Out("bool", nullable=True),
+                "lines": _texts()}
 
 #: One place the user launched in: a project's key, or null for a folder, with the folder
 #: and the time of the newest launch there.
@@ -634,12 +733,25 @@ def _target(name: str) -> str:
 
 PAGE = lb.Page(
     routes=(
-        lb.Route("/api/catalog", "read", _target("read_catalog"), returns=CATALOG),
-        lb.Route("/api/presets", "read", _target("read_presets"), returns=PRESETS),
+        # keep-sorted start
         lb.Route("/api/agent-names", "read", _target("read_agent_names"),
                  query={"project": Field("string", required=False, max=QUERY_MAX),
                         "name": Field("string", required=False, max=QUERY_MAX)},
                  returns=AGENT_NAMES),
+        lb.Route("/api/catalog", "read", _target("read_catalog"), returns=CATALOG),
+        lb.Route("/api/child-attachment", "act", _target("save_child_attachment"),
+                 body=CHILD_ATTACHMENT_SAVE, returns=CHILD_PRESET_SAVED),
+        lb.Route("/api/child-preset", "act", _target("save_child_preset"),
+                 body=CHILD_PRESET_SAVE, returns=CHILD_PRESET_SAVED),
+        lb.Route("/api/child-preset-remove", "act", _target("remove_child_preset"),
+                 body=CHILD_PRESET_REMOVE, returns=CHILD_PRESET_REMOVED),
+        lb.Route("/api/events", "read", _target("events"), stream=True,
+                 topics={"sessions": _table(**STANDING,
+                                            sessions=Out("list", items=SESSION_STATE)),
+                         "launches": _table(**STANDING,
+                                            launches=Out("list", items=LAUNCH)),
+                         "running": _table(**RUNNING),
+                         "queue": _table(**QUEUE)}),
         lb.Route("/api/form", "read", _target("read_form"),
                  query={"seat": Field("string", required=False, max=QUERY_MAX),
                         "project_preset": Field("string", required=False, max=QUERY_MAX),
@@ -647,31 +759,12 @@ PAGE = lb.Page(
                                          values=catalog.HARNESSES),
                         "identity": Field("string", required=False, max=QUERY_MAX)},
                  returns=FORM),
+        lb.Route("/api/last", "read", _target("read_last"), query=_WHOSE, returns=LAST),
+        lb.Route("/api/launch", "act", _target("launch"),
+                 body={**REQUEST, "ticket": Field("string", max=1024)}, returns=LAUNCHED),
         lb.Route("/api/launches", "read", _target("read_launches"),
                  query={**_PAGED, "request": Field("string", required=False, max=QUERY_MAX)},
                  returns=LAUNCHES),
-        lb.Route("/api/sessions", "read", _target("read_sessions"),
-                 query={**_PAGED,
-                        "request": Field("string", required=False, max=QUERY_MAX),
-                        "session": Field("string", required=False, max=QUERY_MAX)},
-                 returns=SESSIONS),
-        lb.Route("/api/state", "read", _target("read_state"),
-                 query={"session": Field("string", required=False, max=QUERY_MAX)},
-                 returns=STATE),
-        lb.Route("/api/runs", "read", _target("read_runs"),
-                 query={**_PAGED, "run": Field("string", required=False, max=QUERY_MAX),
-                        "request": Field("string", required=False, max=QUERY_MAX)},
-                 returns=RUNS),
-        lb.Route("/api/places", "read", _target("read_places"), returns=PLACES),
-        lb.Route("/api/targets", "read", _target("read_targets"), returns=TARGETS),
-        lb.Route("/api/last", "read", _target("read_last"), query=_WHOSE, returns=LAST),
-        lb.Route("/api/recents", "read", _target("read_recents"), query=_WHOSE,
-                 returns=RECENTS),
-        lb.Route("/api/recent", "read", _target("read_recent"),
-                 query={"request": Field("string", max=QUERY_MAX),
-                        "target": Field("enum", values=catalog.launcher()["target"].values),
-                        "slot": Field("string", required=False, max=QUERY_MAX)},
-                 returns=RECENT),
         lb.Route("/api/name", "read", _target("read_name"),
                  query={**{key: Field("string", required=False, max=QUERY_MAX)
                            for key in ("seat", "project", "model", "identity", "scope",
@@ -682,9 +775,37 @@ PAGE = lb.Page(
                         "keep": Field("enum", required=False,
                                       values=(names.PROJECT, names.GLOBAL))},
                  returns=NAME),
+        lb.Route("/api/places", "read", _target("read_places"), returns=PLACES),
+        lb.Route("/api/preset", "act", _target("save_preset"), body=PRESET_SAVE,
+                 returns=PRESET_SAVED),
+        lb.Route("/api/preset-remove", "act", _target("remove_preset"), body=PRESET_REMOVE,
+                 returns=PRESET_REMOVED),
+        lb.Route("/api/presets", "read", _target("read_presets"), returns=PRESETS),
         lb.Route("/api/preview", "act", _target("preview"), body=REQUEST, returns=PREVIEW),
-        lb.Route("/api/launch", "act", _target("launch"),
-                 body={**REQUEST, "ticket": Field("string", max=1024)}, returns=LAUNCHED),
+        lb.Route("/api/queue", "read", _target("read_queue"), returns=QUEUE),
+        lb.Route("/api/queue-hold", "act", _target("hold_queue_job"),
+                 body={"job_id": Field("string", max=QUERY_MAX),
+                       "reason": Field("string", required=False, max=QUERY_MAX)},
+                 returns=QUEUE_ACTED),
+        lb.Route("/api/queue-job", "read", _target("read_queue_job"),
+                 query={"job_id": Field("string", required=False, max=QUERY_MAX),
+                        "seq": Field("int", required=False)},
+                 returns=QUEUE_DETAIL),
+        lb.Route("/api/queue-release", "act", _target("release_queue_job"),
+                 body={"job_id": Field("string", max=QUERY_MAX)},
+                 returns=QUEUE_ACTED),
+        lb.Route("/api/queue-remove", "act", _target("remove_queue_job"),
+                 body={"job_id": Field("string", max=QUERY_MAX)},
+                 returns=QUEUE_ACTED),
+        lb.Route("/api/queue-tick", "act", _target("tick_queue"),
+                 body={}, returns=QUEUE_TICKED),
+        lb.Route("/api/recent", "read", _target("read_recent"),
+                 query={"request": Field("string", max=QUERY_MAX),
+                        "target": Field("enum", values=catalog.launcher()["target"].values),
+                        "slot": Field("string", required=False, max=QUERY_MAX)},
+                 returns=RECENT),
+        lb.Route("/api/recents", "read", _target("read_recents"), query=_WHOSE,
+                 returns=RECENTS),
         lb.Route("/api/resume", "act", _target("resume"),
                  body={"session": Field("string", max=QUERY_MAX),
                        "slot": Field("string", required=False, max=QUERY_MAX),
@@ -692,38 +813,89 @@ PAGE = lb.Page(
                        "brief_file": Field("string", required=False, max=PATH_MAX),
                        "plain": Field("bool", required=False)},
                  returns={**ACTED, "command": _text(nullable=True)}),
-        lb.Route("/api/preset", "act", _target("save_preset"), body=PRESET_SAVE,
-                 returns=PRESET_SAVED),
-        lb.Route("/api/preset-remove", "act", _target("remove_preset"), body=PRESET_REMOVE,
-                 returns=PRESET_REMOVED),
-        lb.Route("/api/child-preset", "act", _target("save_child_preset"),
-                 body=CHILD_PRESET_SAVE, returns=CHILD_PRESET_SAVED),
-        lb.Route("/api/child-preset-remove", "act", _target("remove_child_preset"),
-                 body=CHILD_PRESET_REMOVE, returns=CHILD_PRESET_REMOVED),
-        lb.Route("/api/child-attachment", "act", _target("save_child_attachment"),
-                 body=CHILD_ATTACHMENT_SAVE, returns=CHILD_PRESET_SAVED),
         lb.Route("/api/running", "read", _target("read_running"), returns=RUNNING,
                  gateway=True),
-        lb.Route("/api/queue", "read", _target("read_queue"), returns=QUEUE),
-        lb.Route("/api/events", "read", _target("events"), stream=True,
-                 topics={"sessions": _table(**STANDING,
-                                            sessions=Out("list", items=SESSION_STATE)),
-                         "launches": _table(**STANDING,
-                                            launches=Out("list", items=LAUNCH)),
-                         "running": _table(**RUNNING),
-                         "queue": _table(**QUEUE)}),
+        lb.Route("/api/runs", "read", _target("read_runs"),
+                 query={**_PAGED, "run": Field("string", required=False, max=QUERY_MAX),
+                        "request": Field("string", required=False, max=QUERY_MAX)},
+                 returns=RUNS),
+        lb.Route("/api/sessions", "read", _target("read_sessions"),
+                 query={**_PAGED,
+                        "request": Field("string", required=False, max=QUERY_MAX),
+                        "session": Field("string", required=False, max=QUERY_MAX)},
+                 returns=SESSIONS),
+        lb.Route("/api/state", "read", _target("read_state"),
+                 query={"session": Field("string", required=False, max=QUERY_MAX)},
+                 returns=STATE),
+        lb.Route("/api/targets", "read", _target("read_targets"), returns=TARGETS),
+        # keep-sorted end
     ),
     assets="web",
 )
 
-__all__ = ["ACTED", "ACTIVITY", "AGENT_NAME", "AGENT_NAMES", "CACHE", "CATALOG",
-           "FIELD", "FORM", "FORM_MODE", "FORM_ROW", "HANDED", "INBOX", "LAST", "LAUNCH",
-           "LAUNCHED", "LAUNCHES", "LIMIT", "LIMIT_MAX", "LISTED",
-           "NAME", "PAGE", "PAST", "PATH_MAX", "PLACE", "PLACES", "PRESET", "PRESETS",
-           "PRESET_REMOVE", "PRESET_REMOVED", "PRESET_ROWS_MAX", "PRESET_SAVE",
-           "PRESET_SAVED", "PRESET_VALUES", "PREVIEW",
-           "PROBLEM", "PROJECT_NAMES", "QUEUE", "QUEUE_JOB", "RECENT", "RECENTS", "RECENT_LAUNCH", "RECENT_REQUEST",
-           "RECENT_SHOWS",
-           "REFUSAL", "REQUEST", "RUN", "RUNNING", "RUNNING_LAUNCH", "RUNS", "RUN_EVENT",
-           "RUN_LINE", "SEAT_NAME", "SESSIONS", "SESSION_STATE", "SLOT",
-           "STANDING", "STATE", "TARGETS", "TEMPLATE_MAX", "VALUES", "WAITS", "WHERE"]
+__all__ = [
+    # keep-sorted start
+    "ACTED",
+    "ACTIVITY",
+    "AGENT_NAME",
+    "AGENT_NAMES",
+    "CACHE",
+    "CATALOG",
+    "FIELD",
+    "FORM",
+    "FORM_MODE",
+    "FORM_ROW",
+    "HANDED",
+    "INBOX",
+    "LAST",
+    "LAUNCH",
+    "LAUNCHED",
+    "LAUNCHES",
+    "LIMIT",
+    "LIMIT_MAX",
+    "LISTED",
+    "NAME",
+    "PAGE",
+    "PAST",
+    "PATH_MAX",
+    "PLACE",
+    "PLACES",
+    "PRESET",
+    "PRESETS",
+    "PRESET_REMOVE",
+    "PRESET_REMOVED",
+    "PRESET_ROWS_MAX",
+    "PRESET_SAVE",
+    "PRESET_SAVED",
+    "PRESET_VALUES",
+    "PREVIEW",
+    "PROBLEM",
+    "PROJECT_NAMES",
+    "QUEUE",
+    "QUEUE_JOB",
+    "RECENT",
+    "RECENTS",
+    "RECENT_LAUNCH",
+    "RECENT_REQUEST",
+    "RECENT_SHOWS",
+    "REFUSAL",
+    "REQUEST",
+    "RUN",
+    "RUNNING",
+    "RUNNING_LAUNCH",
+    "RUNS",
+    "RUN_EVENT",
+    "RUN_LINE",
+    "SEAT_NAME",
+    "SESSIONS",
+    "SESSION_STATE",
+    "SLOT",
+    "STANDING",
+    "STATE",
+    "TARGETS",
+    "TEMPLATE_MAX",
+    "VALUES",
+    "WAITS",
+    "WHERE",
+    # keep-sorted end
+]

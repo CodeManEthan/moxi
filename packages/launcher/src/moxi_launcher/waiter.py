@@ -26,12 +26,26 @@ start time, so a pid used again is never ended), reads the exit and writes the `
 event with `cause = "wall-clock"`, the bound and who ended it, `waiter`. A launch with no
 bound is waited on for as long as it runs.
 
+A queued run's waiter also watches its run while it runs (`wrapup.watch`): at the
+queue's switch-off it asks the run to wrap up once, or lets it finish, as
+`queue.on_switch_off` says; a slot run's waiter exits its session once its first turn has
+ended, unless its job set `--keep-open`.
+
 A queued slot run has a waiter too (`moxi launcher wait REQUEST_ID --slot`,
 `tick.follow_slot`), started by the tick beside the slot launch. It is not the harness's
 parent, so it watches the row's pid and start time, and when it sees the harness gone
-while the slot's tmux server still answers it writes the run's `ended` event with no
+while the slot's server still answers it writes the run's `ended` event with no
 status; with the server gone too it writes nothing, and the run reads lost. It ends a run
 at its bound as this waiter does.
+
+The waiter starts the harness in a job scope of its own, bound to the waiter, when its
+kind's figures are on (`jobcap`): a queued run's at `memory.job_*`, any other launch's at
+`memory.session_*`. The scope keeps the harness's pid, so the row is unchanged; its values
+gain the cap. A cap that is on and can't be made, or that refuses the launch, ends the
+row `failed`, `spawn-failed`, saying why, and nothing starts. The `ended` event of a run
+in a scope names how many processes the kernel killed there at its MemoryMax
+(`oom_kills`), and `cause = "memory"` when the harness was one of them; on Windows,
+`cause = "memory"` when the job's memory limit ended the job.
 
 A queued command job uses the headless path unchanged: its argv is the child command, so
 the waiter provides the same detached no-shell spawn, log, pid, exit event, wall clock and
@@ -42,6 +56,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -49,6 +64,7 @@ from pathlib import Path
 
 from moxi import exit as exits
 from moxi import paths, proc
+from moxi.config import ConfigError
 
 from . import store
 
@@ -102,27 +118,62 @@ def begin(conn, request_id: str, command: Sequence[str], *, cwd: str,
           output: str | os.PathLike, env: Mapping[str, str] | None = None) -> int | None:
     """Start the harness detached, its output appended to `output`, and write its
     `started`; or end the row `failed`, `spawn-failed`, and return None. A row no longer
-    `spawning` (its target gave up waiting) gets no harness: one started is ended."""
-    from . import targets
+    `spawning` (its target gave up waiting) gets no harness: one started is ended.
 
+    The harness starts in a job scope bound to this process when its kind's figures are
+    on (`jobcap.plan`): a queued run's at `memory.job_*`, any other's at
+    `memory.session_*`; the row keeps the cap. A cap that is on and can't be made, or
+    that refuses the launch, ends the row `failed`, `spawn-failed`, and nothing starts."""
+    from . import jobcap, targets
+
+    try:
+        made = jobcap.plan(_kind(conn, request_id), request_id)
+    except (jobcap.Refused, ConfigError) as exc:
+        words = exc.words if isinstance(exc, jobcap.Refused) else str(exc)
+        targets.fail(conn, request_id, targets.SPAWN_FAILED,
+                     f"{command[0]} was not started: {words}")
+        return None
+    capped = {} if made is None else {"cap": made}
+    if made is not None:
+        store.add_values(conn, request_id, **{jobcap.CAP: jobcap.described(made)})
     start_exc = None
     pid = None
     moved = False
-    with store._writing(conn):
+
+    def spawn() -> None:
+        nonlocal pid, start_exc
+        try:
+            pid = targets._spawn(list(command), detached=True, output=output,
+                                 env=dict(os.environ if env is None else env), cwd=cwd,
+                                 **capped)
+        except OSError as exc:
+            start_exc = exc
+
+    def mark_started() -> bool:
+        ident = proc.identity(pid)
+        return store._move_state(
+            conn, request_id, "started", reason=None, leaving=("spawning",),
+            at=store.now(), pid=pid,
+            pid_started=ident.started if ident is not None else None)
+
+    if made is None:
+        with store._writing(conn):
+            row = store.get(conn, request_id)
+            if row is None or row.state != "spawning":
+                return None
+            spawn()
+            moved = pid is not None and mark_started()
+    else:
+        # A capped start waits for its scope (up to the core's CAP_START_S), so it is
+        # made outside the launch log's write lock; the move to `started` still leaves
+        # only `spawning`, and a harness whose row left it meanwhile is ended below.
         row = store.get(conn, request_id)
         if row is None or row.state != "spawning":
             return None
-        try:
-            pid = targets._spawn(list(command), detached=True, output=output,
-                                 env=dict(os.environ if env is None else env), cwd=cwd)
-        except OSError as exc:
-            start_exc = exc
-        else:
-            ident = proc.identity(pid)
-            moved = store._move_state(
-                conn, request_id, "started", reason=None, leaving=("spawning",),
-                at=store.now(), pid=pid,
-                pid_started=ident.started if ident is not None else None)
+        spawn()
+        if pid is not None:
+            with store._writing(conn):
+                moved = mark_started()
     if start_exc is not None:
         targets.fail(conn, request_id, targets.SPAWN_FAILED,
                      f"{command[0]} could not be started: {start_exc}")
@@ -134,7 +185,22 @@ def begin(conn, request_id: str, command: Sequence[str], *, cwd: str,
         elif pid is not None:
             targets._end_process(pid)
         return None
+    if made is not None and (cgroup := jobcap.cgroup_of(pid)):
+        store.add_values(conn, request_id,
+                         **{jobcap.CAP: {**jobcap.described(made), "cgroup": cgroup}})
     return pid
+
+
+def _kind(conn, request_id: str) -> str:
+    """The job-scope kind of launch `request_id`: a queued run's (one the run queue made)
+    or any other session's."""
+    from . import jobcap, queue_store
+
+    try:
+        queued = queue_store.of_request(conn, request_id) is not None
+    except sqlite3.Error:
+        queued = False
+    return jobcap.JOB if queued else jobcap.SESSION
 
 
 def ended_detail(code: int) -> dict[str, object]:
@@ -176,14 +242,24 @@ def bound_detail(row, by: str) -> dict[str, object]:
 
 def follow(conn, request_id: str, pid: int, *,
            status: Callable[[int], int | None] = proc.status,
-           clock: Callable[[], float] = time.time) -> dict[str, object]:
+           clock: Callable[[], float] = time.time,
+           watch: Callable[[object], None] | None = None,
+           kills=None) -> dict[str, object]:
     """Wait for the harness `pid` this process started to end, and write its `ended`
-    event; end its tree first when it runs past the row's wall-clock bound. Returns the
+    event; end its tree first when it runs past the row's wall-clock bound. `watch`, when
+    given, is called with the row at each poll while the harness runs. `kills`, when
+    given (`jobcap.Kills`), reads how many processes the kernel has killed in the run's
+    job scope at its MemoryMax, and the wait between polls wakes at each change of it: a
+    count above 0 goes in the event as `oom_kills`, and a harness ended by SIGKILL while
+    it rose ended by its cap (`cause = "memory"`). On Windows a harness whose job its
+    memory limit ended (`jobcap.job_limit_ended`) ended by its cap too. Returns the
     event's detail."""
     row = store.get(conn, request_id)
     bounded = row is not None and row.pid == pid and bound_of(row) is not None
     cut: dict[str, object] = {}
     while True:
+        if watch is not None and not cut:
+            watch(store.get(conn, request_id))
         if bounded and not cut and past_bound(row, now=clock()):
             end_at_bound(row, reap=False)
             cut = bound_detail(row, WAITER)
@@ -200,7 +276,19 @@ def follow(conn, request_id: str, pid: int, *,
         if code is not None:
             detail = ended_detail(code)
             break
-        time.sleep(WAIT_POLL_S)
+        if kills is not None:
+            kills.wait(WAIT_POLL_S)
+        else:
+            time.sleep(WAIT_POLL_S)
+    from . import jobcap
+
+    killed = kills.read() if kills is not None else 0
+    if killed:
+        detail["oom_kills"] = killed
+        if detail.get("signal") == 9 and not cut:
+            detail["cause"] = jobcap.MEMORY
+    elif not cut and jobcap.job_limit_ended(row, detail.get("status")):
+        detail["cause"] = jobcap.MEMORY
     detail.update(cut)
     detail["at"] = store.now()
     store.add_event(conn, ENDED, detail, request_id=request_id)
@@ -208,10 +296,13 @@ def follow(conn, request_id: str, pid: int, *,
 
 
 def run(request_id: str, *, db: str, log: str, cwd: str, command: Sequence[str],
-        after: Callable[[object, str, dict], None] | None = None) -> int:
+        after: Callable[[object, str, dict], None] | None = None,
+        watch: Callable[[object, str], Callable[[object], None] | None] | None = None
+        ) -> int:
     """`moxi launcher wait`: record this waiter, start the harness, wait for its end and
-    write it; then `after(conn, request_id, detail)`, when given. Returns 0, or 1 when the
-    harness could not be started."""
+    write it; then `after(conn, request_id, detail)`, when given. `watch(conn,
+    request_id)`, when given, makes the watch `follow` calls at each poll (None: none).
+    Returns 0, or 1 when the harness could not be started."""
     if not command:
         print("moxi launcher wait: no command to run", file=sys.stderr)
         return exits.USAGE
@@ -223,12 +314,31 @@ def run(request_id: str, *, db: str, log: str, cwd: str, command: Sequence[str],
         pid = begin(conn, request_id, command, cwd=cwd, output=log)
         if pid is None:
             return exits.ERROR
-        detail = follow(conn, request_id, pid)
+        kills = _kills(store.get(conn, request_id))
+        try:
+            detail = follow(conn, request_id, pid,
+                            watch=watch(conn, request_id) if watch is not None else None,
+                            kills=kills)
+        finally:
+            if kills is not None:
+                kills.close()
         if after is not None:
             after(conn, request_id, detail)
         return exits.OK
     finally:
         conn.close()
+
+
+def _kills(row):
+    """The reading of launch `row`'s job scope's kernel kills (`jobcap.Kills`), when it
+    has a scope whose cgroup it recorded."""
+    from . import jobcap
+
+    cap = jobcap.cap_of(row)
+    cgroup = cap.get("cgroup") if cap is not None else None
+    if not isinstance(cgroup, str) or not cgroup:
+        return None
+    return jobcap.Kills(cgroup)
 
 
 def waiter_of(row) -> Mapping[str, object] | None:

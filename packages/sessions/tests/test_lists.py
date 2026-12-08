@@ -40,7 +40,21 @@ def tid(n: int) -> str:
     return f"0190c000-0000-7000-8000-{n:012x}"
 
 
+#: Why a test that needs another local zone skips where Python can't move it.
+NO_TZSET = ("Windows: time.tzset is POSIX-only, so a test can't move the local zone there; "
+            "these run there only where the zone already is UTC")
+
+
+def in_utc() -> bool:
+    """Whether this process's local time is UTC (winter and summer alike)."""
+    return all(time.localtime(t)[:6] == time.gmtime(t)[:6] for t in (0, 15_552_000))
+
+
 def set_zone(zone: str | None) -> None:
+    if not hasattr(time, "tzset"):
+        if zone != "UTC" or not in_utc():
+            pytest.skip(NO_TZSET)
+        return
     if zone is None:
         os.environ.pop("TZ", None)
     else:
@@ -55,7 +69,8 @@ def zone():
     before = os.environ.get("TZ")
     set_zone("UTC")
     yield set_zone
-    set_zone(before)
+    if hasattr(time, "tzset"):
+        set_zone(before)
 
 
 @pytest.fixture
@@ -155,6 +170,23 @@ def test_a_work_dir_is_the_same_work_dir_with_or_without_a_slash_at_its_end(root
     work_dirs = {f["folder"]: f["count"] for f in list_work_dirs(catalog(roots))["folders"]}
     assert work_dirs == {"/work/proj-a": 4, "/work/proj-b": 1}
     assert listed(roots, work_dir="/work/proj-A")["total"] == 0     # nothing else is folded
+
+
+def test_a_work_dir_in_windows_form_drops_its_end_slashes(roots):
+    claude(roots, 1, NOW - 10, cwd="C:\\work\\proj-a")
+    claude(roots, 2, NOW - 20, cwd="C:\\work\\proj-a\\")
+    claude(roots, 3, NOW - 30, cwd="C:\\")
+    claude(roots, 4, NOW - 40, cwd="\\\\srv\\share\\proj-b")
+
+    assert listed(roots, work_dir="C:\\work\\proj-a")["total"] == 2
+    assert listed(roots, work_dir="C:\\work\\proj-a\\/")["total"] == 2
+    assert listed(roots, work_dir="C:\\")["total"] == 1
+    assert listed(roots, work_dir="\\\\srv\\share\\proj-b\\")["total"] == 1
+    assert listed(roots, work_dir="C:/work/proj-a")["total"] == 0   # nothing else is folded
+    assert ids(group(listed(roots, find="proj-b"), "found")["rows"]) == [sid(4)]
+    for relative in ("work\\proj-a", "C:work", "\\work\\proj-a"):
+        with pytest.raises(ValueError, match="absolute path"):
+            listed(roots, work_dir=relative)
 
 
 def test_a_harness_filter_leaves_the_harness_counts_as_they_were(roots):
@@ -928,13 +960,16 @@ def test_a_command_that_needs_the_sessions_dir_is_not_given_without_it(roots):
     assert thread["resume"] == {"command": f"codex resume {tid(1)}", "folder": None}
 
 
-def test_a_harness_left_out_of_the_table_has_no_resume_command(roots, monkeypatch):
+def test_a_harness_left_out_of_the_table_is_rejected(roots, monkeypatch):
     monkeypatch.delitem(resume_module.LINES, CODEX)
     codex(roots, 1, NOW - 10)
 
-    assert resume(CODEX, "abc") is None
-    assert resume("other", "abc") is None
-    assert opened(roots, tid(1), CODEX)["resume"] is None
+    with pytest.raises(ValueError):
+        resume(CODEX, "abc")
+    with pytest.raises(ValueError):
+        resume("other", "abc")
+    with pytest.raises(ValueError):
+        opened(roots, tid(1), CODEX)
 
 
 # --- the sessions as one run ----------------------------------------------------------------
@@ -974,6 +1009,8 @@ def bare_home(tmp_path, monkeypatch):
     home = tmp_path / "bare-home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    if os.name == "nt":
+        monkeypatch.setenv("USERPROFILE", str(home))
     for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_DATA_HOME"):
         monkeypatch.delenv(name, raising=False)
     return home
@@ -1010,8 +1047,9 @@ def test_a_root_that_failed_has_no_count_and_no_zero(roots, tmp_path):
     assert answer["unreadable"] is None
 
 
-not_root = pytest.mark.skipif(os.geteuid() == 0,
-                              reason="root lists a folder without permission")
+not_root = pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0,
+                              reason="Windows has no POSIX modes to take a read away with, "
+                                     "and root lists a folder without permission")
 
 
 @pytest.fixture

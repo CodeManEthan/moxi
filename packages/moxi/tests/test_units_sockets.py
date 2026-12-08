@@ -356,6 +356,8 @@ def test_a_socket_with_nothing_written_is_missing_and_off_with_its_daemon(w):
     w.module(shell("127.0.0.1"))
     sock = states()[("shell", "socket")]
     assert (sock.state, sock.epoch, sock.enabled) == ("missing", None, None)
+    assert sock.detail == ("demo/shell's socket is not installed; `moxi install demo "
+                           "--units-only` writes it")
     w.module(shell("127.0.0.1", more=", 'switch': 'shell.enabled'"))
     read = states()
     assert read[("shell", "daemon")].state == read[("shell", "socket")].state == "off"

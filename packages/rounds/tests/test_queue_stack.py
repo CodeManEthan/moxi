@@ -1,15 +1,16 @@
 """Stacked merge-queue batches: their base, landing order, cascade, red wait, cap,
-split halves, carry through a lower batch, records, refs, and queue view."""
+split halves, carry through a lower batch, records, refs, and queue view; and a batch
+beside a hunt: its carry, the stack on it, and the queue's beside line."""
 
 from __future__ import annotations
 
 import pytest
 from test_queue_batch import (  # noqa: F401 -- fixtures
-    DEPARTURES, OTHER, ROUND, Killed, back_from, configure, depart, fake, lander_pass, queue,
-    ready, repo)
-from test_queue_carry import install_reach, set_answers
+    DEPARTURES, OTHER, ROUND, STEP_S, Killed, back_from, batch_of, beside_hunt, beside_ids,
+    configure, depart, fake, join_round, lander_pass, queue, ready, repo, run_until,
+    running_in, state_of)
 
-from moxi_rounds import batching, ci, queue_ci, queue_file, queue_view
+from moxi_rounds import batching, ci, queue_ci, queue_file, queue_view, write
 from moxi_rounds import settings as own
 
 THIRD = "proj-a/c-round"
@@ -294,18 +295,10 @@ def test_a_red_stack_compares_its_recorded_base_after_main_moves_again(
 
 
 def test_a_green_stack_lands_through_the_lower_batchs_carry(
-        repo, ready, fake, lander_pass, configure, tmp_path):
-    log_path, answers = install_reach(
-        tmp_path, configure, extra="batches_at_once = 2")
+        repo, ready, fake, lander_pass, configure):
+    configure_cap(configure, 2)
     lower, upper = make_stack(ready, fake, lander_pass)
     repo.commit("hand.txt", "main moved")
-    head = repo.rev("main")
-    set_answers(answers, {
-        f"{lower.candidate} {lower.main}": ["lower-pkg"],
-        f"{head} {lower.main}": ["main-pkg"],
-        f"{upper.candidate} {upper.main}": ["upper-pkg"],
-        "*": [],
-    })
     fake.words[str(lower.candidate)] = ci.GREEN
     fake.words[str(upper.candidate)] = ci.GREEN
 
@@ -318,25 +311,21 @@ def test_a_green_stack_lands_through_the_lower_batchs_carry(
     upper_carry = next(one for one in queue().batch(upper.id).runs
                        if one.get("kind") == batching.CARRY and one.get("carried"))
     assert upper_carry["paths"] == ["hand.txt"]
-    assert upper_carry["reach"] == {"batch": ["upper-pkg"], "main": ["main-pkg"]}
+    assert upper_carry["ignored"] == {"batch": [], "main": []}
+    assert "reach" not in upper_carry
     assert upper_carry["onto"] == lower_carry["commit"]
     assert repo.rev("main") == upper_carry["commit"]
-    assert log_path.read_text(encoding="utf-8").splitlines()[-1] == \
-        f"{lower_carry['commit']} {lower_carry['commit']}"
+    assert [one["argv"][-1] for one in fake.checks] == [str(lower.main), str(upper.main)]
+    assert [one["values"]["tip"] for one in fake.checks] == [lower_carry["commit"],
+                                                             upper_carry["commit"]]
 
 
 def test_a_red_stack_ends_when_the_batch_below_lands_carried(
-        repo, ready, fake, lander_pass, configure, tmp_path):
-    _log_path, answers = install_reach(
-        tmp_path, configure, extra="batches_at_once = 2")
+        repo, ready, fake, lander_pass, configure):
+    configure_cap(configure, 2)
     lower, upper = make_stack(ready, fake, lander_pass)
     red_upper_while_lower_runs(lower, upper, fake, lander_pass)
     repo.commit("hand.txt", "main moved")
-    head = repo.rev("main")
-    set_answers(answers, {
-        f"{lower.candidate} {lower.main}": ["lower-pkg"],
-        f"{head} {lower.main}": ["main-pkg"],
-    })
     fake.words[str(lower.candidate)] = ci.GREEN
     fake.words[str(upper.candidate)] = ci.RED
 
@@ -348,3 +337,94 @@ def test_a_red_stack_ends_when_the_batch_below_lands_carried(
     assert queue().waiting_on is None
     assert not any(one.get("kind") == batching.CARRY for one in queue().batch(upper.id).runs)
     assert not any(ref == "ci/main" for _commit, ref in fake.pushes)
+
+
+@pytest.mark.parametrize("carried", [True, False], ids=["carried", "shared"])
+def test_a_beside_batch_the_hunt_landed_under_is_carried_or_rebuilt_and_no_hunt_group_is(
+        repo, ready, fake, configure, lander_pass, carried):
+    configure('ci = { workflows = ["ci.yml"], local = "none" }\n'
+              + ("" if carried else 'shared_paths = ["m1.txt"]\n'))
+    parent, (first, second), beside, now = beside_hunt(repo, ready, fake, lander_pass)
+    fifth = "proj-a/r5-round"
+    fake.words[str(first.candidate)] = ci.GREEN
+    fake.words[str(beside.candidate)] = ci.GREEN
+    lander_pass(now)
+    assert queue().batch(first.id).why == batching.LANDED_WHY
+    assert not queue().batch(beside.id).ended
+    fake.words[str(second.candidate)] = ci.RED
+    now = run_until(lander_pass, now + STEP_S, lambda: queue().batch(second.id).ended)
+    assert queue().batch(second.id).why == batching.HALVED_WHY
+    ended = queue().batch(beside.id)
+    halves = running_in(parent)
+    assert len(halves) == 2
+    hunt = [one for one in queue().batches if queue().trees().root(one).id == parent]
+    assert not any(one.why == batching.MOVED_WHY or any(
+        run.get("kind") == batching.CARRY for run in one.runs) for one in hunt)
+    if carried:
+        assert ended.why == batching.LANDED_WHY and state_of(fifth) == queue_file.LANDED
+        (carry,) = [run for run in ended.runs if run.get("kind") == batching.CARRY]
+        assert carry["carried"] is True and carry["check"]["kind"] == "scoped"
+        assert {one.main for one in halves} == {repo.rev("main")}
+    else:
+        assert ended.why == batching.MOVED_WHY
+        lander_pass(now)
+        assert batch_of(fifth).beside and batch_of(fifth).id != beside.id
+
+
+def test_nothing_stacks_on_a_beside_batch_while_a_hunt_runs_and_one_stacked_later_lands_after(
+        repo, ready, fake, lander_pass, configure):
+    configure_cap(configure, 3)
+    _parent, halves, beside, now = beside_hunt(repo, ready, fake, lander_pass)
+    sixth = join_round(ready, 6)
+    lander_pass(now)
+    assert state_of(sixth) == queue_file.QUEUED
+    assert not any(one.on == beside.id for one in queue().batches)
+    for name in ("proj-a/r1-round", "proj-a/r2-round", "proj-a/r3-round",
+                 "proj-a/r4-round"):
+        depart("leave", None, name)
+    run_until(lander_pass, now + STEP_S, lambda: state_of(sixth) != queue_file.QUEUED,
+              most=3)
+    stacked = batch_of(sixth)
+    assert stacked.on == beside.id and not stacked.beside
+    assert all(queue().batch(one.id).ended for one in halves)
+    fake.words[str(beside.candidate)] = ci.GREEN
+    fake.words[str(stacked.candidate)] = ci.GREEN
+    lander_pass(now + 4 * STEP_S)
+    assert [queue().batch(one).why for one in (beside.id, stacked.id)] == [
+        batching.LANDED_WHY, batching.LANDED_WHY]
+    assert repo.rev("main") == stacked.candidate
+
+
+def _built(n: int, **fields) -> dict:
+    return {"event": queue_file.BATCH, "state": queue_file.BUILT, "id": f"b-{n}", "n": n,
+            "main": "m" * 40, "branch": f"queue-b-{n}", "candidate": "c" * 40,
+            "members": [{write.ROUND: f"p/r{n}", "stage": "B1", "tip": "t" * 40}], **fields}
+
+
+def _ended(n: int, why: str) -> dict:
+    return {"event": queue_file.BATCH, "state": queue_file.ENDED, "id": f"b-{n}",
+            "why": why}
+
+
+def test_the_queue_names_what_keeps_waiting_members_from_a_beside_batch():
+    waits = {"event": queue_file.JOIN, write.ROUND: "p/waits", "stage": "B1",
+             "tip": "w" * 40}
+    hunt = [_built(1), _ended(1, batching.HALVED_WHY),
+            _built(2, source=["b-1", 0], role=batching.HALF),
+            _built(3, source=["b-1", 1], role=batching.HALF)]
+    two = hunt + [_built(4, beside=True), _ended(4, batching.HALVED_WHY),
+                  _built(5, source=["b-4", 0], role=batching.HALF), waits]
+    said = queue_view.lines(queue_file.fold("proj-a", two), lander_runs=False)
+    assert "beside: 2 hunts running (b-1, b-4); members wait until one ends" in said
+    unique = hunt + [_built(4, beside=True), _ended(4, batching.DIAGNOSING_WHY),
+                     _built(5, source=["b-4", 0], role=batching.REST), waits]
+    said = queue_view.lines(queue_file.fold("proj-a", unique), lander_runs=False)
+    assert ("beside: batch b-4's tree holds the beside place; members wait until it "
+            "ends") in said
+    open_place = queue_view.lines(queue_file.fold("proj-a", hunt + [waits]),
+                                  lander_runs=False)
+    plain = queue_view.lines(queue_file.fold("proj-a", [_built(1), waits]),
+                             lander_runs=False)
+    for lines in (open_place, plain):
+        assert not any(line.startswith("beside:") for line in lines)
+    assert "stack: 1/1 batches running; members wait at batches_at_once" in plain

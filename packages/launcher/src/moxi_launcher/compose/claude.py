@@ -40,13 +40,29 @@ A fork (`Context.fork_of`, the session it forks) passes `--session-id <U>`, the 
 for it, then `--resume <parent> --fork-session`: Claude Code starts the new session from a
 copy of the parent's conversation and leaves the parent as it is.
 
-**The bypass warning's skip key.** A slot launch in `bypassPermissions` (the mode its
-argv passes) carries `skipDangerousModePermissionPrompt: true` for that launch only, in a
-run file of its own, `<runs>/<request id>.settings.json`, passed as `--settings <file>`
-after the rows. When the launch passes a `--settings` of its own among its extra flags, the
-run file holds those settings with the key added (the user's file is read, never changed),
-and the run file's `--settings` takes the place of the user's, so the argv holds one. A
-terminal or headless launch, or one in another mode, carries no key.
+**Per-run settings.** With automatic compaction off, every launch carries
+`autoCompactEnabled: false` and `idleCompaction: false` in a run file of its own,
+`<runs>/<request id>.settings.json`, passed as `--settings <file>` after the rows. A slot
+launch in `bypassPermissions` also carries `skipDangerousModePermissionPrompt: true`.
+When the launch gives settings of its own, in its `settings` row or as a `--settings`
+among its extra flags, the run file holds those settings with the launcher's keys laid
+over them (the user's file is read, never changed), and the run file's `--settings` takes
+the place of the user's, so the argv holds one. A terminal or headless launch, or one in
+another mode, carries no bypass key.
+
+**Skills kept** (`skills`, `moxi_launcher.skills`). A launch with a `skills` row passes
+one settings file, `<state>/skills/<sha-256>.json`, named by the SHA-256 of its bytes: the
+per-run settings above with `skillOverrides` switching off by name every skill the session
+would see that the row does not keep, merged into the launch's own `skillOverrides`. It
+takes the place of the run file, so every session of a role with the same installed
+skills passes the same bytes. Unless the row keeps `bundled`, the file holds
+`disableBundledSkills: true` and the launch stamps `CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1`.
+A plugin's skills stay listed, which one warning line says. The launch records the digest
+as `skills_hash`.
+
+**Settings.** A launch gives its settings once: a `settings` row together with a passed-on
+`--settings` is refused in every target, since Claude reads only one. A `settings` row
+naming a file has its `~` expanded, which Claude does not do; inline JSON passes as written.
 
 **A tool limit** (`tool_limit`, `moxi_launcher.tool_limit`) composes `--permission-mode
 dontAsk` and `--allowedTools` with the tool names its list admits, over whatever the
@@ -64,11 +80,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from .. import catalog, run_limit, tool_limit
+from .. import catalog, run_limit, skills, tool_limit
 from . import common
-from .common import Composition, Context, NoBrief, NotYet, PromptFile
+from .common import Composition, Context, NoBrief, NotYet, PromptFile, SettingsFile
 
 HARNESS = "claude"
+DISABLE_AUTO_COMPACT_ENV = "DISABLE_AUTO_COMPACT"
 #: Where the launch additions go among the rows.
 ADDITIONS = "<launch additions>"
 #: The rows in the order they are composed. A launch sets one of `session_id` and
@@ -76,7 +93,8 @@ ADDITIONS = "<launch additions>"
 ORDER = ("session_id", "resume", "append_system_prompt_file", "agent", "model", "effort",
          "max_budget_usd", "tools",
          "allowed_tools", "disallowed_tools", "plugin_dir", ADDITIONS, "mcp_config",
-         "add_dir", "native_name", "remote_control", "permission_mode")
+         "settings", "strict_mcp_config", "add_dir", "native_name", "remote_control",
+         "permission_mode")
 #: Rows the comms wrapper sets itself: they leave the claude argv.
 WRAPPER_ROWS = frozenset({"session_id", "native_name"})
 #: The flag that makes a resume a fork: a new session from a copy of the conversation.
@@ -163,15 +181,36 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
             raise ValueError("a launch is a resume or a fork, not both")
         owned["resume"] = ctx.fork_of
     shown_as = display_name(values)
+    common.given_settings(values)
+    if values.get("settings"):
+        catalog.refuse_posture_settings(HARNESS, str(values["settings"]), mode_)
+        values = {**values, "settings": common.settings_arg(str(values["settings"]))}
     fit = catalog.fit(HARNESS, mode_, {**values, "native_name": shown_as, **owned},
                       ctx.chosen)
     additions = ctx.additions if (turns and not identity) else None
     extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
     catalog.refuse_passthrough(HARNESS, extra, mode_)
-    settings_file = None
+    managed_settings: dict[str, object] = {}
+    if not ctx.compaction_enabled:
+        managed_settings.update({"autoCompactEnabled": False, "idleCompaction": False})
     if mode_ == "interactive" and common.skip_key_owed(HARNESS, values):
+        managed_settings[common.SKIP_BYPASS_WARNING] = True
+    settings_file = None
+    keep = skills.kept_names(values)
+    skills_hash = None
+    if keep:
+        listing = ctx.skills or ()
+        text = skills.text_of(skills.claude_settings(ctx.user_settings, managed_settings,
+                                                     listing, keep))
+        settings_file = SettingsFile(skills.settings_path(ctx.skills_dir, text), text)
+        skills_hash = skills.digest(text)
+        extra = common.without_settings(extra)
+        left = skills.plugin_left(listing, keep)
+        if left is not None:
+            warnings.append(left)
+    elif managed_settings:
         settings_file = common.settings_file(ctx.runs_dir, ctx.request_id,
-                                             ctx.user_settings)
+                                             ctx.user_settings, managed_settings)
         extra = common.without_settings(extra)
 
     rows = catalog.load(HARNESS).rows
@@ -179,7 +218,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     for name in ORDER:
         if name == ADDITIONS:
             flags += list(additions.argv) if additions is not None else []
-        elif name in fit.applied and not (identity and name in WRAPPER_ROWS):
+        elif (name in fit.applied and not (identity and name in WRAPPER_ROWS)
+              and not (settings_file is not None and name == "settings")):
             flags += rows[name].tokens(mode_, fit.applied[name], cwd=cwd)
             if name == "resume" and ctx.fork_of:
                 flags.append(FORK_FLAG)
@@ -205,13 +245,20 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if additions is not None:
         warnings += list(additions.notes)
     env = common.stamps(ctx.request_id, turns=turns, additions=additions,
+                        fork_of=ctx.fork_of,
                         warn_at=str(values.get("warn_at") or "") or None,
                         notes_dir=str(values.get("notes_dir") or "") or None,
                         granted=common.commands(values),
                         options=ctx.options(values))
+    if not ctx.compaction_enabled:
+        env[DISABLE_AUTO_COMPACT_ENV] = "1"
+    if keep and skills.BUNDLED not in keep:
+        env[skills.BUNDLED_ENV] = "1"
     env.update(tool_limit.stamps(HARNESS, values, cwd))
     env.update(run_limit.stamps(values))
     recorded = common.recorded(HARNESS, asked, mode_, fit.not_applied)
+    if skills_hash is not None:
+        recorded[skills.DIGEST] = skills_hash
     common.check_sizes(argv, values=recorded, brief=ctx.brief, env=env, prompt=prompt,
                        is_windows=ctx.windows)
     return Composition(harness=HARNESS, mode=mode_,
@@ -219,9 +266,20 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                        env=env, values=recorded, prompt=prompt, first=first,
                        brief=ctx.brief, prompt_file=prompt_file,
                        settings_file=settings_file, not_applied=fit.not_applied,
-                       warnings=tuple(warnings))
+                       warnings=tuple(warnings),
+                       compaction_controlled=not ctx.compaction_enabled,
+                       skills_hash=skills_hash)
 
 
-__all__ = ["ADDITIONS", "FORK_FLAG", "HARNESS", "ORDER", "WRAPPER_ROWS", "comms_identity",
-           "compose",
-           "display_name", "mode"]
+__all__ = [
+    "ADDITIONS",
+    "DISABLE_AUTO_COMPACT_ENV",
+    "FORK_FLAG",
+    "HARNESS",
+    "ORDER",
+    "WRAPPER_ROWS",
+    "comms_identity",
+    "compose",
+    "display_name",
+    "mode",
+]

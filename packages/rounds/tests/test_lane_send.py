@@ -22,15 +22,17 @@ from moxi_dev.testing import PROC_WAIT_S, wait_for
 from moxi_rounds import check_line, checking, frames, paths, sending, serving
 from moxi_rounds.errors import RoundsError
 
+from lane_record import MachinesRecord, lane_of, machines_api
+
 POSIX = pytest.mark.skipif(sys.platform == "win32",
                            reason="POSIX signals: Windows ends the run's job at once")
 PY = sys.executable
 
-#: `serve`, with `checking.GRACE_S` set first when the first argument is not empty.
+#: `serve`, with `checking.GRACE_S` set first when the first argument is not `none`.
 SERVE = textwrap.dedent("""
     import sys
     from moxi_rounds import checking, cli
-    if sys.argv[1]:
+    if sys.argv[1] != "none":
         checking.GRACE_S = float(sys.argv[1])
     sys.exit(cli.main(["serve"]))
     """)
@@ -74,7 +76,8 @@ RELAY = textwrap.dedent("""
 FACTS = textwrap.dedent("""
     import json, os, subprocess, sys
     def git(*args):
-        return subprocess.run(["git", *args], capture_output=True, text=True).stdout.strip()
+        return subprocess.run(["git", *args], capture_output=True, text=True,
+                              encoding="utf-8").stdout.strip()
     brought = os.path.join("conf", "secret.env")
     print("the check ran")
     print(json.dumps({
@@ -87,9 +90,12 @@ FACTS = textwrap.dedent("""
 
 
 class Lane:
-    """A lane through the stand-in, its far side's folders under `home`."""
+    """A lane through the stand-in, its far side's folders under `home`: the machine
+    `name` of the test's machines record, whose `ssh` words are the stand-in's (or what
+    a test puts in `ssh`), recorded when `table` is read."""
 
-    def __init__(self, tmp_path: Path, grace_s: float | None = None):
+    def __init__(self, tmp_path: Path, grace_s: float | None = None, name: str = "far",
+                 host: str = "far-test"):
         self.home = tmp_path / "far"
         self.record = tmp_path / "relay.jsonl"
         env = {key: value for key, value in os.environ.items()
@@ -98,10 +104,14 @@ class Lane:
         self.env = env
         self.lock = checking.lock_file(env)
         self.trees = serving.trees_dir(env)
-        self.table = {"host": "far-test", "moxi": "moxi", "connect_timeout_s": 10,
-                      "shared_lock": None,
-                      "ssh": [PY, "-c", RELAY, str(self.home), str(self.record),
-                              "" if grace_s is None else str(grace_s)]}
+        self.name, self.host = name, host
+        self.ssh = [PY, "-c", RELAY, str(self.home), str(self.record),
+                    "none" if grace_s is None else str(grace_s)]
+
+    @property
+    def table(self) -> dict:
+        """The lane as rounds' settings give it, its machine recorded now."""
+        return lane_of(MachinesRecord().add(self.name, host=self.host, ssh=self.ssh))
 
     def relayed(self) -> list[dict]:
         if not self.record.exists():
@@ -150,25 +160,80 @@ def run(lane, repo, argv, tmp_path, name: str = "check-1.log", say=None, **over)
 
 # -- the session's words -----------------------------------------------------------------
 
-def test_the_session_opens_its_own_connection_and_keeps_each_ssh_word_whole():
-    words = sending.session_argv({"host": "far", "moxi": "C:\\Moxi\\moxi.exe",
-                                  "connect_timeout_s": 2.5,
-                                  "ssh": ["C:\\Windows\\System32\\OpenSSH\\ssh.exe"]})
+def test_the_session_is_machines_words_with_the_two_server_alive_settings(fenced):
+    machine = MachinesRecord().add(
+        "far", host="far", os="windows", shell="powershell", moxi="C:\\Moxi\\moxi.exe",
+        connect_timeout_s=2.5, ssh=["C:\\Windows\\System32\\OpenSSH\\ssh.exe"])
+    words = sending.session_argv(lane_of(machine))
     assert words[0] == "C:\\Windows\\System32\\OpenSSH\\ssh.exe"
     assert words[1] == "-T"
     options = [words[i + 1] for i, one in enumerate(words) if one == "-o"]
-    assert options == ["BatchMode=yes", "ConnectTimeout=3", "ServerAliveInterval=15",
-                       "ServerAliveCountMax=4", "ControlMaster=no", "ControlPath=none"]
+    assert options == ["BatchMode=yes", "ConnectTimeout=3", "ControlMaster=no",
+                       "ControlPath=none", "ServerAliveInterval=15", "ServerAliveCountMax=4"]
     assert words[-2:] == ["far", "C:\\Moxi\\moxi.exe rounds serve"]
+    assert words == machines_api().ssh_argv(machine, "C:\\Moxi\\moxi.exe rounds serve",
+                                            options=sending.SESSION_OPTIONS)
+    assert sending.probe_argv(lane_of(machine))[-1] == (
+        "C:\\Moxi\\moxi.exe rounds serve --probe")
 
 
 def test_a_brought_file_the_worktree_no_longer_holds_is_not_sent(work):
     (work.root / "conf" / "secret.env").unlink()
     assert sending.brought_files(work.root, BROUGHT) == []
-    (work.root / "conf" / "secret.env").write_text("X\n", encoding="utf-8")
+    (work.root / "conf" / "secret.env").write_bytes(b"X\n")
     [(meta, data)] = sending.brought_files(work.root, BROUGHT)
     assert meta == {"path": "conf/secret.env", "sha256": hashlib.sha256(b"X\n").hexdigest()}
     assert data == b"X\n"
+
+
+# -- what the run is ---------------------------------------------------------------------
+
+def plain_request(**over) -> dict:
+    return sending.request_of(
+        name="proj-a/lane", stage="B1", step="check", repo="proj-a", branch="work",
+        tip="a" * 40, into="main", into_head=None, argv=["run"], timeout_s=60,
+        memory_mib=None, preflight=[], wait=True, shared_lock=None, **over)
+
+
+def test_the_request_carries_the_runs_pick_and_its_workers(fenced):
+    sent = plain_request(pick=("a", "b"), pick_dir="packages/{name}", workers=2)
+    assert (sent["pick"], sent["pick_folder"], sent["workers"]) == (
+        ["a", "b"], "packages/{name}", 2)
+    read = serving.read_request(sent)
+    assert (read.pick, read.pick_dir, read.workers) == (
+        ("a", "b"), "packages/{name}", 2)
+    assert read.fields() == {"pick": ["a", "b"], "pick_folder": "packages/{name}"}
+
+    # A run with no pick sends none, and no folder either.
+    sent = plain_request(pick_dir="packages/{name}")
+    assert (sent["pick"], sent["pick_folder"], sent["workers"]) == (None, None, None)
+    read = serving.read_request(sent)
+    assert (read.pick, read.pick_dir, read.workers, read.fields()) == (
+        None, None, None, {})
+
+    # A near side of older Moxi names none of the three: read as a run with no pick.
+    older = {key: value for key, value in plain_request().items()
+             if key not in ("pick", "pick_folder", "workers")}
+    read = serving.read_request(older)
+    assert (read.pick, read.pick_dir, read.workers, read.fields()) == (
+        None, None, None, {})
+
+
+@pytest.mark.parametrize(("key", "value", "words"), [
+    ("pick", "a", "its pick is 'a', not a list of names"),
+    ("pick", ["a", ""], "its pick is ['a', ''], not a list of names"),
+    ("pick", [1], "its pick is [1], not a list of names"),
+    ("pick_folder", "", "its pick_folder is '', not text"),
+    ("pick_folder", 3, "its pick_folder is 3, not text"),
+    ("workers", 0, "its workers is 0, not a whole number of at least 1"),
+    ("workers", True, "its workers is True, not a whole number of at least 1"),
+    ("workers", 1.5, "its workers is 1.5, not a whole number of at least 1"),
+])
+def test_a_pick_or_workers_that_does_not_read_is_refused_naming_it(fenced, key, value,
+                                                                     words):
+    with pytest.raises(serving.Unreadable) as raised:
+        serving.read_request({**plain_request(pick=["a"], workers=2), key: value})
+    assert raised.value.words == words
 
 
 # -- a run -------------------------------------------------------------------------------
@@ -299,30 +364,67 @@ def test_a_held_shared_lock_makes_a_no_wait_run_busy(lane, work, tmp_path, holde
 
 # -- a lane that can't be reached --------------------------------------------------------
 
+def test_an_unreachable_poll_waits_for_the_exit_reached_after_input_closes(lane):
+    class Popen:
+        def __init__(self):
+            self.waited = []
+
+        def wait(self, timeout):
+            self.waited.append(timeout)
+            return sending.SSH_FAILED if timeout >= sending._EXIT_WAIT_S else None
+
+    class Session:
+        def __init__(self):
+            self.popen = Popen()
+            self.input_shut = False
+
+        def close_stdin(self):
+            self.input_shut = True
+
+        def stderr_words(self):
+            return "no route to host"
+
+    session = Session()
+
+    found = sending._unreachable(session, "far", lane.table, "no answer", wait_s=0)
+
+    assert session.input_shut and session.popen.waited == [sending._EXIT_WAIT_S]
+    assert "ssh could not reach far-test" in found.reason
+
+
 @pytest.mark.parametrize("code, err, words", [
     (255, "ssh: connect to host far-test port 22: Connection refused",
      "ssh could not reach far-test"),
     (127, "bash: line 1: moxi: command not found", "moxi rounds serve is missing"),
     (1, "ModuleNotFoundError: No module named 'moxi_rounds'", "failed to start")])
 def test_an_unreachable_lane_says_what_failed(lane, work, tmp_path, code, err, words):
-    lane.table["ssh"] = [PY, "-c", f"import sys; sys.stderr.write({err!r} + '\\n'); "
-                         f"sys.exit({code})"]
+    lane.ssh = [PY, "-c", f"import sys; sys.stderr.write({err!r} + '\\n'); "
+                f"sys.exit({code})"]
 
     with pytest.raises(sending.Unreachable) as caught:
         run(lane, work, [PY, "-c", "pass"], tmp_path)
 
+    assert caught.value.reason.startswith("lane far: ")
     assert words in caught.value.reason and err in caught.value.reason
-    if code != 255:
+    if code == 255:
+        found = machines_api().unreached(lane.table["machine"], stderr=err)
+        assert caught.value.reason == f"lane far: {found.reason}"
+        assert caught.value.fix == found.fix
+    elif code == 127:
+        assert caught.value.fix == ("install Moxi on far-test, or moxi machines set far "
+                                    "--moxi <the command that runs it there>")
+    else:
         assert caught.value.fix == serving.fix_line("far-test")
 
 
 def test_no_ssh_client_here_is_unreachable(lane, work, tmp_path):
-    lane.table["ssh"] = [str(tmp_path / "no-such-ssh")]
+    lane.ssh = [str(tmp_path / "no-such-ssh")]
 
     with pytest.raises(sending.Unreachable) as caught:
         run(lane, work, [PY, "-c", "pass"], tmp_path)
 
-    assert "could not start here" in caught.value.reason
+    assert caught.value.reason.startswith("lane far: no ssh client here: ")
+    assert caught.value.fix.endswith("or moxi machines set far --ssh <the client's path>")
 
 
 def test_a_far_side_of_another_version_is_unreachable_with_the_fix(lane, work, tmp_path):
@@ -357,7 +459,7 @@ GONE = textwrap.dedent("""
 
 
 def test_a_session_that_ends_with_no_result_after_its_place_is_lost(lane, work, tmp_path):
-    lane.table["ssh"] = [PY, "-c", GONE]
+    lane.ssh = [PY, "-c", GONE]
 
     with pytest.raises(sending.Lost) as caught:
         run(lane, work, [PY, "-c", "pass"], tmp_path)

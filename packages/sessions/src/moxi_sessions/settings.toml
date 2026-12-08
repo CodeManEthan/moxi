@@ -10,6 +10,15 @@ label = "Claude Code transcripts"
 line = "Not set: the folder Claude Code itself uses."
 common = true
 
+[claude.account_dirs]
+type = "list"
+items = "str"
+default = []
+doc = "The Claude Code account folders on this machine, each containing a projects folder. The reading process's own account is read first, then the other accounts in this order, then archive folders; an account named twice is read once. Empty keeps only the reading process's own account. sessions never writes, moves or deletes anything in them."
+read = "use"
+label = "Claude Code account folders"
+line = "Other signed-in Claude Code accounts whose sessions can be read; none by default."
+
 [codex.sessions]
 type = "path"
 default = ""
@@ -24,6 +33,30 @@ default = ""
 doc = "The OpenCode database read when no database is handed in; unset, it is ${XDG_DATA_HOME:-~/.local/share}/opencode/opencode.db in the reading process's environment."
 read = "use"
 label = "OpenCode database"
+common = true
+
+[muse.sessions]
+type = "path"
+default = ""
+doc = "Where Muse Code sessions are read when no root is handed in; unset, it is ${XDG_DATA_HOME:-~/.local/share}/muse/sessions in the reading process's environment."
+read = "use"
+label = "Muse Code sessions"
+common = true
+
+[grok.sessions]
+type = "path"
+default = ""
+doc = "Where Grok Build sessions are read when no root is handed in; unset, it is ${GROK_HOME:-~/.grok}/sessions on Linux and macOS, or ${GROK_HOME:-%USERPROFILE%/.grok}/sessions on Windows, in the reading process's environment."
+read = "use"
+label = "Grok Build sessions"
+common = true
+
+[antigravity.sessions]
+type = "path"
+default = ""
+doc = "Where Antigravity sessions are read when no root is handed in; unset, it is ~/.gemini/antigravity-cli in the reading process's environment."
+read = "use"
+label = "Antigravity sessions"
 common = true
 
 [claude.archives]
@@ -88,7 +121,6 @@ doc = "Read Claude Desktop's local Cowork sessions where Desktop keeps them."
 read = "use"
 label = "Claude Desktop Cowork sessions"
 line = "Read Claude Desktop's local Cowork sessions; off by default."
-common = true
 
 [cowork.desktop_dirs]
 type = "list"

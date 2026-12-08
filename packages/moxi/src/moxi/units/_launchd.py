@@ -178,7 +178,7 @@ class LaunchdBackend:
     def search_path(self, module: str, name: str, kind: str, fence: Fence) -> SearchPath:
         """The PATH the written plist starts with, or launchd's default."""
         from ..terminal._lines import RECORD_COMMAND
-        from . import _path
+        from . import _path, write_fix
 
         path = self.files(module, name, kind)[0]
         if not path.exists():
@@ -186,8 +186,8 @@ class LaunchdBackend:
         body = _load(path)
         if body is None:
             return SearchPath(None, "the unit file", "it can't be read as a plist")
-        fix = (f"moxi install {module}" if _path.recorded_path().value is not None else
-               f"type {RECORD_COMMAND} in your own terminal, then moxi install {module}")
+        fix = (write_fix(module) if _path.recorded_path().value is not None else
+               f"type {RECORD_COMMAND} in your own terminal, then {write_fix(module)}")
         variables = body.get("EnvironmentVariables")
         if isinstance(variables, dict) and "PATH" in variables:
             return SearchPath(variables["PATH"],
@@ -322,6 +322,8 @@ class LaunchdBackend:
         `connection`), is handled as a `keep` change whatever `upgrade` says: a loaded
         job is rewritten and not booted out, and runs with its old keys until its next
         load. With `restart=True` it is restarted as an unchanged daemon is."""
+        from . import write_fix
+
         fence = io.fence
         removes = [c for c in changes if c.action == "remove"]
         writes = [c for c in changes if c.action in ("add", "change")]
@@ -340,7 +342,7 @@ class LaunchdBackend:
         for change in removes:
             if self._bootout(self._label_of(change), fence, io, change,
                              "the unit is left in place; fix the cause and run "
-                             f"`moxi install {change.module}` again"):
+                             f"`{write_fix(change.module)}`"):
                 io.delete(change)
         for change in writes:
             self._write(change, io, read, reload=id(change) in reloads,
@@ -356,6 +358,8 @@ class LaunchdBackend:
 
     def _write(self, change: UnitChange, io: ApplyIO, read, *, reload: bool,
                login_only: bool = False) -> None:
+        from . import write_fix
+
         fence = io.fence
         label = self._label_of(change)
         if change.action == "change" and (_keeps(change) or login_only) and not reload \
@@ -370,7 +374,7 @@ class LaunchdBackend:
             return
         if change.action == "change" and not self._bootout(
                 label, fence, io, change, "the unit is left as it was; fix the cause and "
-                                          f"run `moxi install {change.module}` again"):
+                                          f"run `{write_fix(change.module)}`"):
             return
         io.write(change)
         if not change.enabled:
@@ -527,6 +531,8 @@ class LaunchdBackend:
         in the same call."""
         if not units:
             return []
+        from . import write_fix
+
         ran = fence.run("print", self.domain)
         services, disabled = _domain(ran.stdout) if ran.ok else ({}, {})
         out = []
@@ -541,7 +547,7 @@ class LaunchdBackend:
                 state, detail = "missing", f"no plist at {path}"
             elif unit.kind == "socket" and not (body and body.get("Sockets")):
                 state, detail = "missing", (f"the plist at {path} has no Sockets; "
-                                            f"`moxi install {unit.module}` writes them")
+                                            f"`{write_fix(unit.module)}` writes them")
             elif unit.kind == "socket":
                 state, detail = (("active", "loaded, listening") if label in services
                                  else ("inactive", "not loaded"))

@@ -77,11 +77,19 @@ config`.
   `More`, under its title and one line, and the foot names its file too. A row may carry
   the module's words for what its value meets, and a row the module can only remove shows
   its value with `Reset` alone. A file that can't be read locks only its own rows.
-- **Save.** Nothing is written until Save, which writes the shown module's changes, each
-  as its own `moxi config set` or `unset`, and says what was saved and when each change
-  applies. A change that can hurt is asked about first. A setting changed since the page
-  read it is not overwritten: the page says so, and Save again writes yours. Leaving with
-  changes not saved asks first.
+- **Install choices.** A module's pane opens with the questions `moxi install` asks once
+  per machine, each with its question and its value. One not answered yet shows the
+  suggested answer selected, On or Off, and `Confirm` answers it with `moxi config answer`,
+  after the confirm Save shows when the answer can hurt; an answered one is a toggle like
+  any setting. While any is unanswered, a line before the page says
+  `N install choices to review` and links to the first; it follows the pages band when the
+  band is shown. A page opened is drawn once that count is in, so the line never moves it.
+- **Save.** Nothing is written until Save, except an install choice's `Confirm`, which
+  answers it at once. Save writes the shown module's changes, each as its own
+  `moxi config set` or `unset`, and says what was saved and when each change applies. A
+  change that can hurt is asked about first. A setting changed since the page read it is
+  not overwritten: the page says so, and Save again writes yours. Leaving with changes not
+  saved asks first.
 - **Find**, above the list, searches every module's settings by name, key, description
   and value, and each result can be changed where it is.
 - **ui's Phone group**, while the gateway extra is installed: whether phones can reach the
@@ -94,6 +102,23 @@ A module's schema decides how its settings look on the page with page fields (`l
 the core's README lists them). [docs/settings.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/settings.md)
 says what each does on the page, what a save does, and the page's routes. The page is not
 on the phone.
+
+## The band of pages
+
+The band lists every page by name under the top line, the day's pages first and the
+setup pages after. While it is shown it takes room there and the page moves down under
+it, so none of the page is under it. Wider than a phone (above 720 px) it is shown until
+you hide it: the current page's name in the top line hides it and shows it again, the
+browser keeps that choice in its `localStorage` item `moxi-ui-band`, and a pick, Escape
+or a click on the page leaves it as it is. At a phone's width it starts hidden on every
+page: the page's name opens it and a pick hides it again, and that open and close is not
+kept. Wider than a phone, Escape, a click on the page and a focus moving away leave it as
+it is, the list keys stay with the page, and Tab walks it in the document's order, after
+the top line. At a phone's width the opened band closes on Escape, which gives the focus
+back to the page's name, on a click outside the top line and the band, and on a focus you
+move outside them; while it is open the list keys are quiet, and Tab goes from the page's
+name to the band's first name and from its last to Settings. The window form has no
+band.
 
 ## A module's page in the band
 
@@ -174,9 +199,10 @@ keyLine.textContent = keys.line;  // "j k move, Enter read, o pop out, / find, E
 - `listKeys(on)` takes `j`, `k`, Enter, `o`, `/` and Escape on the document, each calling
   the page's handler; a key with no handler is not taken. The keys are quiet while a field
   is typed in (Escape leaves the field), while the confirm sheet is open (Escape closes
-  the sheet alone), while the shell's band of pages is open (Escape closes the band
-  alone) and while a popover is open (Escape sends the popover's `moxi-popover-close`
-  alone; one that is `hidden` is not open). Call `keys.stop()` when the page leaves. On
+  the sheet alone), while the shell's band of pages is open at a phone's width (Escape
+  closes the band alone) and while a popover is open (Escape sends the popover's
+  `moxi-popover-close` alone; one that is `hidden` is not open). Wider than a phone the
+  shown band takes none of them. Call `keys.stop()` when the page leaves. On
   the phone and in the window form no key is taken.
 - `popOut(module, route)` opens the route in its own window in the shell's window form,
   at `/w/<module>/<route>`: the page alone, under one line naming the page and the item
@@ -642,9 +668,15 @@ is declared, and the runner's rules.
 beside it. Its `ui_*` fixtures start a real shell over the installed modules
 (`ui_shell`), open signed-in browser contexts (`ui_page`), and run the contract check
 (`ui_component_check`) and the 360 px width check (`ui_width_check`) on a module's own
-components, and the clipped-text check (`ui_clip_check`) on its page. The browser fixtures need the `testing` extra and a browser:
+components, the clipped-text check (`ui_clip_check`) on its page, and a render test's
+look at its page (`ui_render`). The browser fixtures need the `testing` extra and a browser:
 `pip install 'moxi-ui[testing]'`, then `playwright install chromium`. The plugin's
-docstring lists every fixture.
+docstring lists every fixture. The contract check holds every request made while the
+component is placed to the component's own module (and the modules it is allowed to
+place), except a fetch started by another module's script already in the page, such as
+a Home row reading its own module on a timer: the check tells those apart by the call
+stack that started each fetch. A fetch from an element of another module that the
+component placed itself still counts.
 
 A signed-in page opens on the shell's document at `LANDING_PATH` (`/m/ui/blank`), which
 places no module's component, so a test shell starts a module's page server only when a
@@ -660,6 +692,24 @@ a `dialog`, a `popover` element, or a dialog, menu, listbox, tooltip, status or 
 role may cover the page. An ellipsis or line clamp that hides a quarter of its text or
 less passes (`ellipsis_share`).
 
+A render test is a module's look at one of its pages over long, real-looking data, marked
+`render`, that calls `ui_render(page, module=..., route=...)` once the data is seeded. In
+every test run it runs the clipped-text check on that page. With `--ui-shots DIR` it shoots
+the page instead, for an agent to look at: at 390, 1280, 1440 and 1920 px
+(`--ui-shot-widths`), at device pixel ratio 1, 844 px high below 768 px wide, 900 below
+1920 and 1080 from there, with the page's clock fixed so times draw the same in every shot;
+with the shell's band of pages shown, hidden and shown again; top down in at most three
+viewport-high tiles; and again in the dark colour scheme at 1280 px
+(`--ui-shot-dark-widths`, empty for none), band shown and hidden. Shots with equal bytes
+are kept once. A file is named `<stem>-<width>-<band>[-dark][-t<n>].png`, its stem the
+page's name with each run of characters outside `[A-Za-z0-9._-]` made `_`, cut to 60
+characters, and given a 6-hex hash when either changed it. Beside the shots it writes the
+page's record, `<stem>.json`: its shots, and what the clipped-text check found at each,
+kept rather than failing the test. `--ui-shot-pages` names the pages to shoot; a render
+test of another page is skipped. Shots are taken under pytest's temp root and moved into
+`DIR` once the test's teardown is done, so a test fence that keeps a test's writes in its
+tmp still holds.
+
 A test presses a control through `ui_press(locator)`. While reads that decide a page's
 layout are out, `client.js` marks the page root (the shell's `#moxi-panel`) with
 `data-reading="<n>"`, their count: each `api` read until its answer has been drawn, each
@@ -667,6 +717,8 @@ layout are out, `client.js` marks the page root (the shell's `#moxi-panel`) with
 and each `readLater` read from when it is scheduled until its answer has been drawn.
 The press waits until the mark is gone, then clicks, so a late answer never moves a
 control under the click. A page that never settles fails the press with the mark's count.
+The two checks wait the same way before they place a component, so the shell's own draw of
+the panel never takes it out.
 
 The shell's pages allow no eval, so a `page.wait_for_function` predicate is a function,
 `"() => window.done"`, never a bare expression, `"window.done"`. Playwright evaluates a

@@ -430,7 +430,8 @@ def test_a_new_daemon_is_written_utf16_created_and_run(w):
     assert raw[:2] == b"\xff\xfe"
     assert ET.fromstring(raw).find("t:RegistrationInfo/t:Source", N).text == (
         "moxi unit: demo/relay")
-    assert oct(change.paths[0].stat().st_mode & 0o777) == "0o644"
+    if os.name == "posix":  # Windows keeps no mode bits
+        assert oct(change.paths[0].stat().st_mode & 0o777) == "0o644"
     assert (moxi.paths.Layout("demo").state_dir() / "logs").is_dir()
     assert w.plan()["relay"].action == "keep"
     [ref] = w.backend.marked("demo")
@@ -571,6 +572,8 @@ def test_a_failed_delete_leaves_the_task_and_its_xml(w):
     [done] = w.apply(w.plan().values())
     assert not done.ok and change.paths[0].exists()
     assert any("ERROR: Access is denied." in line for line in done.lines)
+    assert done.lines[-1] == ("the task is left in place; fix the cause and run "
+                              "`moxi install demo --units-only`")
 
 
 def test_a_failed_create_prints_the_command_its_text_and_a_remedy(w):

@@ -44,16 +44,24 @@ its clock is injected and it reads nothing itself.
 
 `end(handle, cause)` logs the cause and sends SIGTERM to the host through its pidfd, so
 a pid the system has given to another process since can't take it.
+
+`launch_plan` reads a wrapper's `--headless`, `--exit`, `--brief` and `--brief-file`, the
+same for every harness. `HeadlessEnding` is the adapter's half, the same for every
+harness too: the watch from the bind, the thread that asks it for a cause, the reads it
+asks for, and the end on the first cause.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import signal
 import time
+import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from pathlib import Path
 
 from .terminal import pidfd_send_signal
 
@@ -79,7 +87,7 @@ SHELLS_WAIT_S = 3600.0
 BRIEF_REF = "brief"
 #: The harnesses whose comms wrapper takes --headless, --exit and --brief: the ones a
 #: rule may be parsed for. comms' API publishes it.
-HEADLESS = frozenset({"codex"})
+HEADLESS = frozenset({"claude", "codex"})
 #: The rule with no `--exit`.
 DEFAULT_EXIT = ("done",)
 
@@ -165,6 +173,37 @@ def parse_exit(values: Iterable[str] | None, *, harness: str) -> ExitRule:
                              "install moxi-cache or leave cold out")
     return ExitRule(values=given or DEFAULT_EXIT, **({"done": True} if not given else {}),
                     **fields)
+
+
+def launch_plan(*, headless: bool, exit_values, brief: str | None, brief_file: str | None,
+                harness: str) -> tuple[ExitRule | None, str | None]:
+    """A wrapper's headless launch as (exit rule, brief) from its `--headless`, `--exit`
+    values, `--brief` and `--brief-file`, or (None, None) for a launch with a person.
+    Raises `ValueError` with the wrapper's words: `--exit`, `--brief` or `--brief-file`
+    without `--headless`; `--headless` with neither brief or both; anything `parse_exit`
+    refuses; a brief file that can't be read; and an empty brief."""
+    given = [flag for flag, value in (("--exit", exit_values or None),
+                                      ("--brief", brief),
+                                      ("--brief-file", brief_file))
+             if value is not None]
+    if not headless:
+        if given:
+            raise ValueError(f"{', '.join(given)} goes with --headless; add --headless for "
+                             "a session with no window that ends by its exit rule")
+        return None, None
+    if (brief is None) == (brief_file is None):
+        raise ValueError("--headless needs its brief, the session's first turn: give one "
+                         "of --brief TEXT or --brief-file F")
+    rule = parse_exit(exit_values, harness=harness)
+    if brief is None:
+        try:
+            brief = Path(brief_file).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ValueError(f"--brief-file {brief_file}: can't read it ({exc})") from None
+    if not brief.strip():
+        raise ValueError("the brief is empty; give the session's first turn with --brief "
+                         "or --brief-file")
+    return rule, brief
 
 
 class ExitWatch:
@@ -379,6 +418,214 @@ class ExitWatch:
         return f"not ready within {self.ready_wait_s:g}s"
 
 
+class HeadlessEnding:
+    """A headless session's ending, as its adapter runs it, the same for every harness.
+    An adapter mixes it in, calls `_init_headless` in its constructor and
+    `_start_headless()` once the name is bound, and feeds `exit_watch` the turn events
+    it watches; the claim socket's `end` and the host's own end come here
+    (`end_headless`, `note_host_ended`). The adapter hands `_record_turn_result` the
+    brief's turn and each later turn that ends `answer` or `error`, the record the
+    launcher reads a queued launch's turn from; a brief that fails is recorded here.
+
+    The adapter gives it `_lock`, `_stop`, `exit_rule`, `log` and five reads:
+    `_headless_who()` (the name for log lines), `_headless_identity()` (the bound
+    identity, or None), `_headless_look()` (a `look` activity on the binding's
+    connection; True when it went), `_headless_daemon()` (the binding's daemon client,
+    or None) and `_headless_session()` (the turns session, or None)."""
+
+    #: The thread name's harness word.
+    HEADLESS_KIND = "harness"
+
+    def _init_headless(self, exit_rule: ExitRule | None, *,
+                       watch_clock: Callable[[], float] = time.monotonic,
+                       tick_s: float = TICK_S) -> None:
+        #: A headless launch's exit rule; None for a launch with a person.
+        self.exit_rule = exit_rule
+        #: The watch, from the bind; the cause it ended on, once it has; what ends the
+        #: host (`headless.end` on the host's pidfd, which the adapter's `serve` sets).
+        self.exit_watch: ExitWatch | None = None
+        self.ended_cause: str | None = None
+        #: A cause asked for before the bind built the watch (`exit-session` while the
+        #: name was still binding): the watch ends the session on it as it starts.
+        self._end_asked: str | None = None
+        self.on_headless_end = None
+        self._watch_clock = watch_clock
+        self._headless_tick_s = tick_s
+        self._headless_wake = threading.Event()
+
+    def _start_headless(self) -> None:
+        """The watch, from the bind, and the thread that asks it for a cause. A cause
+        asked for before the watch existed ends the session now."""
+        watch = ExitWatch(self.exit_rule, self._watch_clock)
+        with self._lock:
+            self.exit_watch = watch
+            asked, self._end_asked = self._end_asked, None
+        threading.Thread(target=self._headless_loop, daemon=True,
+                         name=f"comms-{self.HEADLESS_KIND}-headless").start()
+        if asked is not None:
+            self.end_headless(asked)
+
+    def _headless_loop(self) -> None:
+        while not self._stop.is_set() and self.ended_cause is None:
+            self._headless_wake.clear()
+            try:
+                self.headless_step()
+            except Exception:                                  # noqa: BLE001
+                self.log.exception("the exit watch of %s failed a step",
+                                   self._headless_who())
+            self._headless_wake.wait(self._headless_tick_s)
+
+    def headless_step(self) -> str | None:
+        """Make the reads the watch asks for, then end the session on the cause that
+        fires now, if one does. Returns that cause."""
+        watch = self.exit_watch
+        if watch is None or self.ended_cause is not None:
+            return None
+        with self._lock:
+            mail, cache, shells = (watch.wants_mail_read(), watch.wants_cache_read(),
+                                   watch.wants_shells())
+        if mail:
+            self._read_mail(look=True)
+        if cache:
+            kind = self._read_cache_kind()
+            if kind is not None:
+                with self._lock:
+                    line = watch.note_cache_kind(kind)
+                if line:
+                    self.log.info("%s: %s", self._headless_who(), line)
+        if shells:
+            busy = self._read_busy()
+            with self._lock:
+                watch.note_shells(busy=busy)
+        with self._lock:
+            cause = watch.due()
+        if cause is not None:
+            self.end_headless(cause)
+        return cause
+
+    def _daemon_call(self, method: str, params: dict | None = None) -> dict | None:
+        """One read on the binding's own connection, or None when it is down or the read
+        failed."""
+        daemon = self._headless_daemon()
+        if daemon is None or not daemon.connected:
+            return None
+        try:
+            answer = daemon.call(method, params)
+        except Exception as exc:                              # noqa: BLE001
+            self.log.info("the %s read for the exit watch failed: %s", method, exc)
+            return None
+        return answer if isinstance(answer, dict) else None
+
+    def _read_mail(self, *, look: bool) -> int | None:
+        """`done`'s read: a `look` on the binding's connection (a release point: a read
+        that passes hands every row, which starts a turn), then the daemon's `agents`
+        answer on the same connection, fed to the watch as the binding's `handed` and the
+        name's `waiting`. Returns `waiting`, or None when the daemon did not answer."""
+        identity = self._headless_identity()
+        if not identity:
+            return None
+        if look and not self._headless_look():
+            return None
+        answer = self._daemon_call("agents")
+        if answer is None:
+            return None
+        handed = next((int(b.get("handed") or 0) for b in answer.get("bindings") or ()
+                       if b.get("qualified") == identity), 0)
+        waiting = int(((answer.get("waiting") or {}).get(identity) or {}).get("count") or 0)
+        if look:
+            with self._lock:
+                self.exit_watch.note_mail(handed=handed, waiting=waiting)
+        return waiting
+
+    def _read_cache_kind(self) -> str | None:
+        """The daemon's read of this name's cache (`session`), the one each send is
+        decided by; None when the daemon did not answer."""
+        identity = self._headless_identity()
+        if not identity:
+            return None
+        answer = self._daemon_call("session", {"identity": identity})
+        if answer is None or not answer.get("bound"):
+            return None
+        return answer.get("cache_kind") or "unknown"
+
+    def _read_busy(self) -> int | None:
+        """The session's busy count (`Session.agents().busy()`); None, which counts as
+        busy, when the list can't be read whole or the read failed."""
+        session = self._headless_session()
+        try:
+            return session.agents().busy()
+        except Exception as exc:                              # noqa: BLE001
+            self.log.info("the busy work of %s could not be listed: %s",
+                          self._headless_who(), exc)
+            return None
+
+    def end_headless(self, cause: str) -> bool:
+        """End this headless session on `cause`, once: the first cause wins. Logs the
+        end line with the rows left waiting for the name and ends the host
+        (`on_headless_end`). False when it had ended already, or is not headless.
+
+        Asked before the bind has built the watch (the claim socket answers `end` from
+        before the bind), the cause is kept and the session ends on it once the watch
+        starts: the name is held by then, and its holder must end."""
+        with self._lock:
+            if self.exit_rule is None or self.ended_cause is not None:
+                return False
+            if self.exit_watch is None:
+                self._end_asked = self._end_asked or cause
+                return True
+            self.ended_cause = cause
+            why = self.exit_watch.why(cause)
+        if cause == BRIEF_FAILED:
+            self._record_turn_result("error", why, phase="brief", brief_completed=False)
+        waiting = self._read_mail(look=False)
+        if waiting is None:
+            waiting = self.exit_watch.waiting
+        self._headless_wake.set()
+        if self.on_headless_end is not None:
+            self.on_headless_end(cause, waiting, why)
+        else:
+            self.log.info("%s", end_line(cause, waiting, why))
+        return True
+
+    def _record_turn_result(self, outcome: str, error: str | None = None, *,
+                            phase: str, brief_completed: bool) -> None:
+        """Write the launcher's turn record (`turn_result_path`, launcher interface 4)
+        for the launch this adapter belongs to, keeping its first error. Nothing when
+        the launcher is absent or this is no launcher's launch."""
+        from moxi import files, modules
+
+        found = modules.load("launcher", interface=4)
+        if found.state != "present" or found.api is None:
+            return
+        path = found.api.turn_result_path()
+        if path is None:
+            return
+        try:
+            previous = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            previous = None
+        if isinstance(previous, dict) and previous.get("outcome") in (
+                "aborted", "error", "refusal"):
+            return
+        record = {"outcome": outcome, "error": error, "turn": phase,
+                  "brief_completed": brief_completed}
+        try:
+            files.atomic_write(path, json.dumps(record, sort_keys=True) + "\n", mode=0o600)
+        except OSError as exc:
+            self.log.warning("the turn result for %s could not be written: %s",
+                             self._headless_who(), exc)
+
+    def note_host_ended(self) -> None:
+        """The host ended on its own: a headless session's end line, cause
+        `host-ended`, unless a cause had ended it already."""
+        with self._lock:
+            if self.exit_watch is None or self.ended_cause is not None:
+                return
+            self.ended_cause = HOST_ENDED
+        waiting = self._read_mail(look=False)
+        self.log.info("%s", end_line(HOST_ENDED, waiting))
+
+
 def end_line(cause: str, waiting: int | None, why: str = "") -> str:
     """The one log line a headless session's end writes."""
     rows = "" if waiting is None else f"; {waiting} row(s) left waiting for the name"
@@ -401,5 +648,5 @@ def end(handle: int, cause: str, *, waiting: int | None = None, why: str = "",
 __all__ = ["AFTER", "BRIEF_FAILED", "BRIEF_REF", "CACHE_READ_EVERY_S", "CACHE_UNREADABLE",
            "CAUSES", "COLD", "COLD_GAP", "DEFAULT_EXIT", "DONE", "DONE_READ_AFTER_S",
            "EXIT_SESSION", "ExitRule", "ExitWatch", "HEADLESS", "HEADLESS_READY_WAIT_S",
-           "HOST_ENDED", "IDLE", "SHELLS_WAIT_S", "TICK_S", "WAITS_FOR_SHELLS", "end",
-           "end_line", "parse_exit"]
+           "HOST_ENDED", "HeadlessEnding", "IDLE", "SHELLS_WAIT_S", "TICK_S",
+           "WAITS_FOR_SHELLS", "end", "end_line", "launch_plan", "parse_exit"]

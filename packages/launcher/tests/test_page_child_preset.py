@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from test_page import get, post
@@ -105,9 +106,11 @@ def test_attachment_route_and_atomic_seat_payload_write_nested_tables():
 
 
 def test_preview_returns_the_resolved_child_after_leave_out_processing():
+    # A seat whose cwd is relative is refused whole, so the cwd is absolute on this system.
+    cwd = Path(Path.home().anchor) / "work"
     write("[child.reviewer]\ntarget = [\"slot\"]\ndelivery = \"with-prompt\"\n"
           "lifetime = \"until-report\"\ntool_limit = \"read-only\"\n"
-          "\n[seat.planner]\nharness = \"claude\"\ncwd = \"/work\"\n"
+          f"\n[seat.planner]\nharness = \"claude\"\ncwd = '{cwd}'\n"
           "\n[seat.planner.child.reviewer]\nname = \"review\"\n")
     status, preview = post("/api/preview", {"seat": "planner"})
     assert status == 200 and preview["children"] == [{
@@ -241,3 +244,19 @@ def test_the_presets_read_answers_a_hand_edited_childs_problems_as_the_checker_w
         available=pagehandlers._available())]
     assert status == 200 and read["problems"] == expected
     assert [(p["code"], p["child"]) for p in expected] == [("child-key", "later")]
+
+
+def test_the_catalog_marks_the_keys_a_fork_leaves_unused_on_the_fork_form_only():
+    status, said, _ = get("/api/catalog")
+    assert status == 200
+    claude = next(h["child"] for h in said["harnesses"] if h["name"] == "claude")
+    keys = {entry["name"]: entry for entry in claude["definition_fields"]}
+    by_start = claude["rows_by_start"]
+    marked = {entry["name"]: entry for entry in by_start["fork"]
+              if entry["name"] in children.KEYS}
+    assert sorted(marked) == sorted(children.FORK_UNUSED) == ["context", "context_turns"]
+    for name, entry in marked.items():
+        assert entry["needs_absent"] is True and entry["note"] == "unused for a fork"
+        assert {**entry, "needs_absent": False, "note": None} == keys[name]
+        assert keys[name]["needs_absent"] is False
+    assert not any(entry["name"] in children.KEYS for entry in by_start["fresh"])

@@ -13,8 +13,9 @@ outside comms.
 
 * `send(sender, to, text, *, posture, ...)` sends one message and returns a
   `SendResult`. `check(...)`, with the same arguments, runs every check and posts
-  nothing (`moxi comms send --check`). Both take `ask`, `asks` and `on`, the questions
-  the message puts to the user (`moxi comms send --ask`, `--asks`, `--on`).
+  nothing (`moxi comms send --check`). Both take `ask`, `asks`, `see` and `on`, the
+  questions the message puts to the user and their references (`moxi comms send --ask`,
+  `--asks`, `--see`, `--on`).
 * `send_as(module, name, to, text, *, expires, interrupt)` sends under a send-only name
   reserved for `module`, from that module's own code, outside every session. Given a
   name a program registered, it is refused `not-reserved`.
@@ -197,10 +198,10 @@ every other refusal and comms' `unknown` end the send.
   harnesses whose comms wrapper ends the launch with exit 75 (`moxi.exit.TEMPFAIL`) when
   its bind isn't answered in the wrapper's wait, and never starts the harness without
   the name. A comms without it has wrappers that start the harness anyway.
-* `HEADLESS`: a frozenset of harness names, `{"codex"}`: the harnesses whose comms
-  wrapper takes `--headless`, `--exit WHEN` and `--brief`/`--brief-file`, a session with
-  no window that holds its name and ends by its exit rule. A comms without it has no
-  headless launch.
+* `HEADLESS`: a frozenset of harness names, `{"claude", "codex"}`: the harnesses whose
+  comms wrapper takes `--headless`, `--exit WHEN` and `--brief`/`--brief-file`, a session
+  with no window that holds its name and ends by its exit rule. A comms without it has
+  no headless launch; a comms whose set lacks a harness has none for that harness.
 * `parse_exit(values, *, harness)`: the one parser of a headless launch's exit rule (the
   `--exit` values, in order); raises `ValueError` with the wrapper's words for a value
   the wrapper would refuse, and for a harness `HEADLESS` doesn't name. Its `cold_gap` says whether the rule warns that mail sent
@@ -252,8 +253,8 @@ from ..ring import RINGING_STATES, Ringing
 from ..sending import (DELIVERIES, EXIT_CODES, OUTCOMES, DeleteResult, Recipient, Refusal,
                        Sender, SendResult)
 
-#: The newest interface this module is (it offers 2 through 5).
-INTERFACE = 5
+#: The newest interface this module is (it offers 2 through 6).
+INTERFACE = 6
 
 #: The Codex wrapper takes `--resume THREAD_ID` (with `--name`) and reports a resume.
 CODEX_RESUME = True
@@ -279,7 +280,7 @@ def send(sender: Sender, to, text: str, *, posture, reply_to=None, new: bool = F
          audience=None, held: bool = False, cap=None, no_cap: bool = False,
          timeout_s: float = 30.0, standing: bool = False,
          new_name: bool = False, interrupt: bool = False,
-         expires=None, ask=(), asks=(), on=None) -> SendResult:
+         expires=None, ask=(), asks=(), see=(), on=None) -> SendResult:
     """Send `text` to `to` as `sender`, with every check `moxi comms send` makes.
 
     `to` is a name, a comma-separated list of names, or a sequence of names. With `to`
@@ -290,11 +291,13 @@ def send(sender: Sender, to, text: str, *, posture, reply_to=None, new: bool = F
     `new_name` are the verb's `--standing` and `--new-name`. `interrupt` is
     `--interrupt`. `expires` is `--expires`: a duration (`30m`, `6h`, `3d`), `never`, a
     whole number of seconds, or None for the config's default. `ask` (sentences), `asks`
-    (refs of recorded questions) and `on` (a round or a project) are `--ask`, `--asks`
-    and `--on`: the questions this message puts to the user, recorded by the module that
-    answers `moxi.comms.asks`; with `on` None they go to the project of this process's
-    working folder. Refused `asks-off` when no module records questions, `asks-refused`
-    when it refuses them, and `asks-required` for a message to a person that wants an
+    (refs of recorded questions), `see` (references for the new questions, each a
+    pointer) and `on` (a round or a project) are `--ask`, `--asks`, `--see` and `--on`:
+    the questions this message puts to the user, recorded by the module that answers
+    `moxi.comms.asks`; with `on` None they go to the project of this process's working
+    folder. Refused `ask-shape` for `see` with no `ask`, `asks-off` when no module
+    records questions, `asks-refused` when it refuses them or doesn't read `see`, and
+    `asks-required` for a message to a person that wants an
     answer (`posture` once, open or optional) and names none, where its target keeps
     questions. A post whose questions weren't recorded is `sent` with `exit_code` 1. `timeout_s` is seconds,
     passed to every daemon call, to the claim socket and to the record's busy timeout.
@@ -305,25 +308,25 @@ def send(sender: Sender, to, text: str, *, posture, reply_to=None, new: bool = F
     return _run(sender, to, text, posture=posture, reply_to=reply_to, new=new,
                 audience=audience, held=held, cap=cap, no_cap=no_cap, deadline=timeout_s,
                 standing=standing, new_name=new_name, interrupt=interrupt,
-                expires=expires, ask=ask, asks=asks, on=on, check=False)
+                expires=expires, ask=ask, asks=asks, see=see, on=on, check=False)
 
 
 def check(sender: Sender, to, text: str, *, posture, reply_to=None, new: bool = False,
           audience=None, held: bool = False, cap=None, no_cap: bool = False,
           timeout_s: float = 30.0, standing: bool = False,
           new_name: bool = False, interrupt: bool = False,
-          expires=None, ask=(), asks=(), on=None) -> SendResult:
+          expires=None, ask=(), asks=(), see=(), on=None) -> SendResult:
     """`send`'s every check, stopping before the post: outcome `would-send`, with the
     recipients and notes the post would have, or the refusal the send would give.
     Posts, nudges and records nothing."""
     return _run(sender, to, text, posture=posture, reply_to=reply_to, new=new,
                 audience=audience, held=held, cap=cap, no_cap=no_cap, deadline=timeout_s,
                 standing=standing, new_name=new_name, interrupt=interrupt,
-                expires=expires, ask=ask, asks=asks, on=on, check=True)
+                expires=expires, ask=ask, asks=asks, see=see, on=on, check=True)
 
 
 def _run(sender, to, text, *, posture, reply_to, new, audience, held, cap, no_cap,
-         deadline, standing, new_name, interrupt, expires, ask, asks, on,
+         deadline, standing, new_name, interrupt, expires, ask, asks, see, on,
          check) -> SendResult:
     if not isinstance(sender, Sender):
         raise TypeError(f"sender must be an api.Sender, not {type(sender).__name__}")
@@ -337,6 +340,7 @@ def _run(sender, to, text, *, posture, reply_to, new, audience, held, cap, no_ca
                            standing=bool(standing), new_name=bool(new_name),
                            interrupt=bool(interrupt), expires=expires,
                            ask=_texts(ask, "ask"), asks=_texts(asks, "asks"),
+                           see=_texts(see, "see"),
                            on=None if on is None else str(on),
                            check=check, reply_to=None, message_id=None)
     tags = None
@@ -359,7 +363,7 @@ def _run(sender, to, text, *, posture, reply_to, new, audience, held, cap, no_ca
 
 
 def _texts(value, name: str) -> list:
-    """`ask` or `asks` as a list of strings: one string, or a sequence of them."""
+    """`ask`, `asks` or `see` as a list of strings: one string, or a sequence of them."""
     if value is None:
         return []
     if isinstance(value, str):
@@ -454,7 +458,7 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
          split: bool = False, expires=None,
          interrupt: bool = False, bound_s: float = TELL_BOUND_S, hold_s: float = 0.0,
          retry_reserved: bool = False, keep_days: float = TELL_KEEP_DAYS, fields=None,
-         why_nobody: str = "", dry_run: bool = False) -> Told:
+         why_nobody: str = "", heads_up: str | None = None, dry_run: bool = False) -> Told:
     """Send `text` under `name`, the send-only name reserved for `module`, once per
     `key`, as that module's own code outside every session (`send_as`), and return the
     key's record.
@@ -471,6 +475,15 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
     words recorded when no recipient resolves. `dry_run` writes nothing to the record
     and sends nothing: comms' check of each send, in state `would-send`.
 
+    `heads_up` (interface 6) is the alert's subject, one line with no counts or
+    commands in it. With it, each name in `to` whose delivery reads `held-cold`,
+    `unbound` or `waiting` gets one heads-up sent to
+    `[policy] heads_up_to`, else the queue owner, under `key` plus `("heads-up",
+    <name>)`: one line naming that recipient, `module`, the subject, the time it was
+    sent and why comms holds it, never `text`. None goes while
+    neither name is set, to the recipient itself, or to a name this tell already sent
+    to. A send posted by a later `retry_told` gets its heads-up there.
+
     Raises `ValueError` for an argument it refuses, and, before the key is recorded,
     `OSError` when the record can't be written or `moxi.files.LockTimeout` when another
     process holds it; nothing is then written or sent. Once the key is recorded it
@@ -480,7 +493,8 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
                         split=split, expires=expires,
                         interrupt=interrupt, bound_s=bound_s, hold_s=hold_s,
                         retry_reserved=retry_reserved, keep_days=keep_days,
-                        fields=fields, why_nobody=why_nobody, dry_run=dry_run)
+                        fields=fields, why_nobody=why_nobody, heads_up=heads_up,
+                        dry_run=dry_run)
 
 
 def queue_owner() -> str:
@@ -495,7 +509,9 @@ def retry_told(module: str, *, prefix=None, recheck=None, hold_s: float = 0.0
     `recheck(told, fields)` runs before a key's try with the record's lock free and may
     call `tell`: it returns why the message is no longer owed (the send ends `unsent`
     with that reason) or None to try it, and may change `fields`, which the try records.
-    `hold_s` keeps trying that long. Returns the record of each key it wrote to; raises
+    `hold_s` keeps trying that long. Then it sends each heads-up the keys it selects owe
+    (`tell`'s `heads_up`); a heads-up's own key is tried with no `recheck` and left out
+    of what it returns. Returns the record of each key it wrote to; raises
     `OSError` or `moxi.files.LockTimeout` when the record fails it."""
     return _teller.retry_told(module, prefix=prefix, recheck=recheck, hold_s=hold_s)
 

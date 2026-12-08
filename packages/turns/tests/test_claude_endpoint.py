@@ -24,6 +24,9 @@ from moxi_turns import endpoint as endpoint_mod
 from moxi_turns.endpoint import Endpoint
 from moxi_turns.listeners import Listener, Registry
 
+pytestmark = pytest.mark.skipif(sys.platform == "win32",
+                                reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
+
 
 @pytest.fixture
 def claude(turns_env):
@@ -600,6 +603,35 @@ def test_holding_answers_the_stop_ask_within_hold_wait(claude, turns_env):
     slow.close()
 
 
+def test_a_stop_listener_holds_claude_once_and_the_handler_answers_the_second_try(claude):
+    listener_calls = []
+    handler_calls = []
+
+    def answer(event):
+        listener_calls.append((event.event, event.turn_id))
+        return "write the hand-off"
+
+    registry = Registry((Listener(
+        "sample", frozenset({"stop"}), "sample:answer", _fn=answer,
+    ),))
+    ep, runner = claude(registry=registry)
+    session = turns.find(session_id="s-1")
+    hold = session.handle_stops(lambda facts: handler_calls.append(facts) or "handler")
+    time.sleep(0.1)
+    stop = {"turn_id": "T", "session_id": "s-1", "stop_hook_active": False,
+            "task_types": [], "crons": 0}
+    try:
+        assert runner.post(leg.PATH_STOP, stop)["reason"] == "write the hand-off"
+        assert handler_calls == []
+        # The second try ignores the listener's hold, and the handler still answers it.
+        assert runner.post(leg.PATH_STOP, {**stop, "stop_hook_active": True})["reason"] \
+            == "handler"
+        assert listener_calls == [("stop", "T"), ("stop", "T")]
+        assert [facts.stop_hook_active for facts in handler_calls] == [True]
+    finally:
+        hold.close()
+
+
 def _ctx(event):
     return f"{event.event}:{event.source}:{event.session_id}"
 
@@ -646,6 +678,25 @@ def test_a_late_ready_sends_a_childs_duty_line_with_the_first_prompt(claude, mon
     assert "moxi turns report" not in (late.get("context") or "")
     prompt = runner.post(leg.PATH_CONTEXT, {"event": "prompt", "text": "find it"})
     assert "moxi turns report" in prompt["context"]
+
+
+def test_a_fork_start_answers_one_note_with_guard_notes_after_it(claude, monkeypatch):
+    from moxi_turns import tool_list
+    from moxi_turns.fork_context import FORK_OF_ENV
+    from moxi_turns.guards.run import load_line
+
+    monkeypatch.setenv(FORK_OF_ENV, "p-1")
+    monkeypatch.setenv(tool_list.TOOLS_ENV, tool_list.stamp(["read"], None))
+    registry = Registry((Listener("comms", frozenset({"start", "prompt"}),
+                                  f"{__name__}:_ctx"),), order=("comms",))
+    ep, runner = claude(registry=registry, session="f-1")
+    ep.harness.guards._note("sample.guard", "it is missing")
+    context = runner.post(leg.PATH_CONTEXT, {"event": "ready", "source": "fork",
+                                             "session_id": "f-1"})["context"]
+    assert context == listeners.JOIN.join([
+        endpoint_mod.fork_note("f-1", ep.env, None),
+        load_line("sample.guard", "it is missing")])
+    assert context.startswith("[turns: fork of session p-1. This fork is session f-1;")
 
 
 def test_a_long_context_ask_runs_once_while_the_runner_polls(claude):

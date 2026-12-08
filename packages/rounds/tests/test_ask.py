@@ -4,11 +4,12 @@ recorded with, and what is refused."""
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 from moxi import cli
 
-from moxi_rounds import asking, index, log, opening, state, write
+from moxi_rounds import asking, index, log, opening, state, step_workers, write
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, BadName, NoRound, Refused
 
@@ -97,7 +98,8 @@ def test_a_question_is_asked_under_the_projects_stored_key(rounds):
     assert run("PROJ-A/a-round") == 0
 
     assert len(asked(round_log(rounds))) == 1
-    assert not write.round_lock("PROJ-A", "a-round").exists()
+    # By name: on Windows and macOS a folder name is matched without case.
+    assert "PROJ-A" not in os.listdir(write.round_lock("PROJ-A", "a-round").parent.parent)
 
 
 def test_help_says_what_ask_does(capsys):
@@ -264,6 +266,19 @@ def test_build_records_the_stage_and_its_tip_as_the_origin_and_the_builder(
     [question] = state.fold(log.read(building)).questions
     assert (question.origin, question.by, question.builder) == (
         f"build:B1@{tip}", "planner", "coder")
+
+
+def test_a_question_from_a_build_records_a_builder_set_by_a_later_mark(
+        building, capsys):
+    step_workers.mark("proj-b/a-round", "build", stage="B1", worker="next-builder",
+                      by="planner")
+
+    assert main(["ask", "proj-b/a-round", SAID, "--build", "B1", "--as",
+                 "planner"]) == 0
+
+    [event] = asked(building)
+    assert event["builder"] == "next-builder"
+    assert "by: planner for next-builder\n" in capsys.readouterr().out
 
 
 def test_a_question_from_a_build_is_listed_as_asked_by_the_lead_for_the_builder(

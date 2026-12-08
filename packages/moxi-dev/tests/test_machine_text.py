@@ -619,7 +619,7 @@ def test_the_static_steps_run_the_machine_step_after_a_failed_pronoun_step(
     result, static = steps(repo)
     assert static.static() is False
     assert result.pronouns == "fail" and result.machine == "fail"
-    assert "| pronouns fail | machine fail | stamps not run |" in result.line()
+    assert "| pronouns fail | machine fail | times pass | stamps not run |" in result.line()
     out = capsys.readouterr().out.splitlines()
     assert len(out) == 2 and "machine text" not in out[0]
     assert out[1] == f"moxi-dev check: {Hit('packages/a/README.md', 2, 'home', '/home/bob')}"

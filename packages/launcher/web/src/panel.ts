@@ -1,5 +1,6 @@
-// What the launcher's panel sends and what it shows, worked out with no DOM so the Node
-// tests can drive it. page.ts draws it.
+// What a launch form sends and what the launcher's views show of presets, launches and
+// past sessions, worked out with no DOM so the Node tests can drive it. Home's box, its
+// preset sheet, its Launches list and the Projects page's facts draw from it.
 //
 // The launch form is the UI shell's one form renderer over `/api/catalog`, filled from
 // `/api/form`: each field shows the value the shipped defaults, the user's `[defaults]` and
@@ -10,7 +11,7 @@
 //
 // Every string here goes into the page as text.
 
-import type { ApiResult, FieldDescriptor, FormValue } from "/m/ui/client.js";
+import type { ApiResult, FieldDescriptor, FormValue, Times } from "/m/ui/client.js";
 import { displayName, setHarnessNames } from "./harness-names.ts";
 
 import type { LaunchRow, Launches, Refusal, States } from "./feed.ts";
@@ -959,6 +960,7 @@ export function dropsShown(shown: Launches | null, next: Launches | null): boole
 /** The launch log's newest rows, then the `older` pages read after them, each launch once,
  * each live one marked so from the live launches' states. */
 export function launchesView(launches: FeedState<Launches>, states: FeedState<States> | null,
+                             times: Times,
                              mine: ReadonlySet<string> = new Set(),
                              older: readonly LaunchRow[] = []): LaunchesView {
   const live = new Set(states?.value?.state === "up" ? states.value.sessions.map((entry) => entry.request_id) : []);
@@ -969,7 +971,7 @@ export function launchesView(launches: FeedState<Launches>, states: FeedState<St
     label: launchLabel(row),
     state: row.stale ? `${row.state} (stale)` : row.state,
     started: row.state !== "spawning" && row.state !== "failed",
-    when: when(row.created_at),
+    when: when(row.created_at, times),
     at: row.created_at,
     cwd: row.cwd,
     preset: row.preset_kind && row.preset_name ? `${row.preset_kind} ${row.preset_name}` : null,
@@ -1081,7 +1083,7 @@ export interface PastItem {
   why: string | null;
 }
 
-export function pastItem(past: Past): PastItem {
+export function pastItem(past: Past, times: Times): PastItem {
   const where = past.target === "slot" && past.slot ? `slot ${past.slot}` : past.target;
   const why = !past.resumable ? [past.why, past.hint].filter((part) => part).join(". ") || null
     : past.unread;
@@ -1089,7 +1091,7 @@ export function pastItem(past: Past): PastItem {
     request: past.request_id,
     session: past.session_id,
     label: [past.harness, where, past.identity].filter((part) => part).join(" · "),
-    when: when(past.created_at),
+    when: when(past.created_at, times),
     cwd: past.cwd,
     live: past.live === null ? "unknown" : past.live ? "live" : "ended",
     resume: !past.resumable || !past.session_id ? "none" : past.target === "slot" ? "slot" : "terminal",
@@ -1103,10 +1105,10 @@ export interface PastView {
   detail: string | null;
 }
 
-export function pastView(pasts: FeedState<Pasts>, older: readonly Past[] = []): PastView {
+export function pastView(pasts: FeedState<Pasts>, times: Times, older: readonly Past[] = []): PastView {
   const kept = pasts.value?.state === "up" ? pasts.value.sessions : [];
   const seen = new Set(kept.map((item) => item.request_id));
-  const rows = [...kept, ...older.filter((item) => !seen.has(item.request_id))].map(pastItem);
+  const rows = [...kept, ...older.filter((item) => !seen.has(item.request_id))].map((past) => pastItem(past, times));
   if (pasts.gone) return { state: "gone", rows: [], detail: null };
   if (pasts.failure !== null) return { state: "failed", rows, detail: pasts.failure.why };
   if (pasts.loading || pasts.value === null) return { state: "loading", rows: [], detail: null };

@@ -52,8 +52,8 @@ def test_the_three_harness_lists_are_one():
 
 
 def test_a_name_no_catalog_ships_is_not_plain():
-    assert not catalog.plain("opencode")
-    assert catalog.linked("opencode") is None
+    assert not catalog.plain("kilo")
+    assert catalog.linked("kilo") is None
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex"])
@@ -149,11 +149,47 @@ def plain_text(mode_tables: str, command: str = 'command = "toy"') -> str:
     ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal", "slot"]\n'
      '[catalog.modes.two]\nwords = "toy x"\ntargets = ["slot"]\n', "names target slot"),
     ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\nhow = "x"\n',
-     "takes only words, args, targets, target_values, prompt, prompt_flag"),
+     "takes only args, compaction_off, prompt, prompt_flag, target_values, targets, "
+     "words"),
+    ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\ncompaction_off = 1\n',
+     "compaction_off is not a table of args and env"),
+    ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\n'
+     'compaction_off = { flags = ["-x"] }\n', "compaction_off is not a table"),
+    ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\n'
+     'compaction_off = { args = "-x" }\n', "compaction_off.args is not a list of words"),
+    ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\n'
+     'compaction_off = { args = ["-x", " "] }\n', "compaction_off.args is not a list"),
+    ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\n'
+     'compaction_off = { env = { "BAD NAME" = "1" } }\n',
+     "compaction_off.env is not a table of environment names"),
+    ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\n'
+     'compaction_off = { env = { TOY_COMPACT = 100 } }\n',
+     "compaction_off.env is not a table of environment names to strings"),
+    ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\n'
+     'compaction_off = { args = [], env = {} }\n', "sets neither args nor env"),
 ])
 def test_a_malformed_plain_mode_table_is_refused(tables, said):
     with pytest.raises(CatalogError, match=said):
         catalog.parse_text(plain_text(tables), harness="toy", source="toy.toml")
+
+
+def test_a_plain_modes_compaction_control_is_read_from_its_table():
+    cat = catalog.parse_text(plain_text(
+        '[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\n'
+        'compaction_off = { args = ["--compact", "never"], env = { TOY_COMPACT = "100" } }\n'
+        '[catalog.modes.two]\nwords = "toy x"\ntargets = ["headless"]\nprompt = "argv"\n'
+    ).replace('modes = ["one"]', 'modes = ["one", "two"]'), harness="toy")
+    control = cat.modes["one"].compaction_off
+    assert control == catalog.CompactionControl(args=("--compact", "never"),
+                                                env={"TOY_COMPACT": "100"})
+    assert cat.modes["two"].compaction_off is None
+
+
+def test_a_harness_with_its_own_composer_takes_no_compaction_control():
+    with pytest.raises(CatalogError, match="takes only words"):
+        catalog.parse_text(codex_text('[catalog.modes.interactive]\nwords = "codex"\n'
+                                      'compaction_off = { args = ["-x"] }\n'),
+                           harness="codex")
 
 
 def test_a_plain_harness_needs_its_command_and_its_modes():

@@ -1,6 +1,8 @@
 """memory's config: the keys and their defaults, the checks the schema can't make, a read
 at each use, and the folders memory keeps its files in."""
 
+from pathlib import Path
+
 import pytest
 from moxi.config import ConfigError
 from moxi.paths import Layout
@@ -39,6 +41,9 @@ def test_every_key_has_its_default():
     assert read["index.include_subagents"] is False
     assert read["index.tail_chars"] == 1000
     assert read["redact.sets"] == ["credentials", "broad"]
+    assert read["export.dirs"] == {}
+    assert read["export.sets"] == ["credentials", "broad", "private-names"]
+    assert read["import.from"] is None
     assert read["reminder.enabled"] is True
     assert read["ingest.timer.enabled"] is False
     assert read["recall.scope"] == "project-first"
@@ -58,9 +63,10 @@ def test_every_key_is_read_at_its_use_and_none_from_the_env():
     retired = [key for key in keys if key.retired is not None]
     assert {key.name for key in live} == {
         "harnesses", "index.include_subagents", "index.tail_chars", "redact.sets",
-        "reminder.enabled", "ingest.timer.enabled", "recall.chat.enabled",
-        "recall.chat.running_max", "recall.chat.drop_after_s", "recall.scope",
-        "recall.max_points", "recall.prefetch_hits"}
+        "export.dirs", "export.sets", "import.from", "reminder.enabled",
+        "ingest.timer.enabled", "recall.chat.enabled", "recall.chat.running_max",
+        "recall.chat.drop_after_s", "recall.scope", "recall.max_points",
+        "recall.prefetch_hits"}
     assert {key.name for key in retired} == set(RETIRED)
     assert all(key.read == "use" and key.env is None for key in live)
     assert not hasattr(module, "INTERNAL_ENV") and not hasattr(module, "SESSION_ENV")
@@ -78,6 +84,9 @@ def test_an_edit_takes_effect_at_the_next_read():
     ("[index]\ntail_chars = 0\n", "index.tail_chars"),
     ("[redact]\nsets = []\n", "redact.sets"),
     ('[redact]\nsets = [" "]\n', "redact.sets"),
+    ("[export]\nsets = []\n", "export.sets"),
+    ('[export.dirs]\n"relative/root" = "/home/you/out"\n', "export.dirs"),
+    ('[export.dirs]\n"~/api" = "out"\n', "export.dirs"),
     ("[recall]\nmax_points = 0\n", "recall.max_points"),
     ("[recall]\nprefetch_hits = -1\n", "recall.prefetch_hits"),
     ('[recall]\nscope = "near"\n', "recall.scope"),
@@ -110,8 +119,8 @@ def test_the_dirs_are_the_cores_for_memory():
     assert settings.state_dir() == layout.state_dir()
     assert settings.cache_dir() == layout.cache_dir()
     env = {"MOXI_HOME": "/somewhere"}
-    assert str(settings.state_dir(env)) == "/somewhere/state/memory"
-    assert str(settings.cache_dir(env)) == "/somewhere/cache/memory"
+    assert settings.state_dir(env) == Path("/somewhere/state/memory")
+    assert settings.cache_dir(env) == Path("/somewhere/cache/memory")
 
 
 @pytest.mark.parametrize("key", sorted(RETIRED))
@@ -127,4 +136,4 @@ def test_the_announcement_names_the_schema_and_its_check():
     assert module.SETTINGS == "settings.toml"
     assert module.CONFIG_CHECK == "moxi_memory.settings:check_text"
     assert set(module.OPTIONAL) == {"comms", "launcher", "connector", "secrets",
-                                     "notes"}
+                                     "notes", "repo"}

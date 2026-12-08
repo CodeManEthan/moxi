@@ -1,7 +1,36 @@
 # Changelog
 
-## 0.1.1 (unreleased)
+## Unreleased
 
+- The `__all__` of `links` and `table` is kept one per line in sorted order, between
+  `keep-sorted` marks; `tests/test_keep_sorted.py` checks it. Nothing it does changes.
+- `moxi memory export` writes one project's past sessions to a folder you keep as a clone
+  of a private repo (config `export.dirs`): the sessions whose working folder was inside
+  the project's root, never picked by label, one JSON-lines file per session and an
+  `export.json`. A session in a nested project goes to the nearest root; a session with
+  no folder recorded, or launched as scratch or child, is left out and counted. Every text
+  and name it writes is redacted again with `export.sets` (by default `credentials`,
+  `broad` and `private-names`): a hit is redacted and counted, and a set that can't run
+  stops the export before it writes anything. It refuses a folder that is the project's
+  own checkout, holds it, or is in a work tree of its repo (a linked worktree, of a
+  bare repo too). With the new `repo` extra (moxi-repo 0.1.2 or later) it commits and
+  pushes the folder through repo's committer; `--no-push` writes the files only. The API gains `export(root)` as interface 3, which
+  is interface 2 and `export`.
+- An export takes a fork's own turns: a session launched as a fork gives only its rows
+  and tails whose time is at or after the launcher's record of the fork's first launch,
+  so the parent's turns it copied stay out (a resumed fork keeps its first time). It
+  needs moxi-launcher 0.1.5, whose interface 6 gives that time. Without the launcher,
+  with an older one, or for a fork it no longer knows, the fork is left out whole and
+  counted, and the export still runs.
+- `moxi memory import DIR` builds the index from an export instead of from transcripts,
+  refusing an export format or a `redact` version it can't read, and sets the new
+  `import.from`; while that is set the ingest child does nothing, and `moxi memory ingest`
+  and `reindex` say why and exit 1. `moxi memory status` and the new doctor row `export`
+  show it.
+- The session table records each session's working folder (`cwd`) when memory reads the
+  session, and, for a session in a linked worktree, the same place in its main work tree,
+  which a later read keeps once the worktree is gone. A session read before has none
+  until `moxi memory reindex`.
 - The subconscious is only the `subconscious` child preset: memory runs no recall of its
   own. Gone: the subagent route, the detached recall starter and child, the stream, take,
   discard and guard pieces, memory's turns guards, its own check of whether a session
@@ -77,8 +106,9 @@
 - Setup names harnesses from the core harness table, including names added or changed in
   Moxi's settings.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
-- The recall brief tells a child to send its multi-line report as one single-quoted
-  argument and to leave apostrophes out of the report text.
+- The recall brief tells a child to send its multi-line report as one double-quoted
+  argument. Apostrophes need no escape; backslashes, dollar signs, backticks and
+  double quotes inside the report must be backslash-escaped.
 - memory no longer owns the `subconscious` scoped sender or runs recalls through its
   old slot route. The `subconscious` child preset owns that work now. A session that
   still carries a `slot` route stamp records `slot route moved to the subconscious

@@ -17,6 +17,9 @@ named options. The events:
 
 - `start` adds start context, at each session start, resume, clear and compaction. It is
   asked only for a module on the start list (below), and returns text or None.
+  A Claude Code fork's start (source `fork`, `FORK_SOURCE`) asks no start entry at all:
+  the fork carries its parent's conversation, start context included. Its `ready` rows
+  are still told.
 - `ready` is the same moment, observe only: every row naming it is called, on the list or
   not, and its answer is ignored. A module that only wants to know a session started
   needs no place on the list.
@@ -28,6 +31,10 @@ named options. The events:
 - `prompt` adds context at each prompt: the texts, joined in module-name order. A row
   that fires a child answers `results.Fired` in place of text (or a list holding text
   and `Fired`s): turns registers its invocation and holds the prompt as it asks.
+- `stop` is each main-loop Stop, after a reporting child's check and before the session's
+  stop handler. A text answer holds the Stop once with that text as its reason. On the
+  second try (`stop_hook_active`) turns still tells the rows but ignores their answers,
+  so a listener cannot loop the Stop; the stop handler is asked as at any Stop.
 - `turn` (a main-loop turn ended) and `gone` (the endpoint is ending); answers ignored.
 - `after-tool`: a tool call ran; the text answer is added to what the model reads after
   it.
@@ -142,16 +149,33 @@ log = logging.getLogger("moxi.turns.listeners")
 #: The entry-point group.
 GROUP = "moxi.turns.listeners"
 #: The events a listener may name.
-EVENTS = ("ready", "start", "prompt", "turn", "gone", "after-tool", "usage", "codex_limits",
-          "load", "invocation")
+EVENTS = (
+    "after-tool",
+    "codex_limits",
+    "gone",
+    "invocation",
+    "load",
+    "prompt",
+    "ready",
+    "start",
+    "stop",
+    "turn",
+    "usage",
+)
 #: Event names kept for a later turns; a registration naming one is refused.
 RESERVED = ("tool",)
 #: The options a row's third item may name.
 OPTIONS = ("floor", "wait_ms", "recent_turns")
 #: The events whose answers turns passes back.
-CONTEXT_EVENTS = ("start", "prompt")
+CONTEXT_EVENTS = (
+    "prompt",
+    "start",
+    "stop",
+)
 #: How listener texts are joined into one added context.
 JOIN = "\n\n"
+#: A Claude Code start's source when the session is a fork of another.
+FORK_SOURCE = "fork"
 #: The most threads one after-tool row runs on.
 AFTER_WORKERS = 4
 #: The after-tool event's name.
@@ -687,11 +711,12 @@ def ask(registry: Registry, event: SessionEvent, wait_s: float, *,
 
     A `ready` or `start` event is the start moment: every `ready` row is told, and the
     start list's entries are asked; the result is the start context, or None. For
-    `prompt`, the texts joined in module-name order, or None. For `load`, `turn` and
-    `gone` the answers are ignored and this returns None at once, the calls running on,
-    unless `wait` asks it to wait for them up to `wait_s` too (the endpoint's own end, so
-    a `gone` call is not cut off by the process exiting). `after`, when given, is called in
-    each listener's thread once its call returned (the endpoint reads floors there).
+    `prompt` or `stop`, the texts joined in module-name order, or None. For `load`,
+    `turn` and `gone` the answers are ignored and this returns None at once, the calls
+    running on, unless `wait` asks it to wait for them up to `wait_s` too (the endpoint's
+    own end, so a `gone` call is not cut off by the process exiting). `after`, when given,
+    is called in each listener's thread once its call returned (the endpoint reads floors
+    there).
     """
     if event.event in ("ready", "start"):
         return _start(registry, event, wait_s, after)
@@ -740,6 +765,8 @@ def _start(registry: Registry, event: SessionEvent, wait_s: float,
     ready = registry.naming("ready")
     if ready:
         _launch(ready, replace(event, event="ready"), after)
+    if is_claude_fork(event):
+        return None
     the_plan = plan(registry)
     for entry, why in the_plan.skipped:
         if is_file_entry(entry) or is_run_entry(entry):
@@ -774,6 +801,12 @@ def _start(registry: Registry, event: SessionEvent, wait_s: float,
             joined = JOIN.join(t for t in (texts[id(ls)] for ls in e.rows) if t)
             per_entry.append((e.entry, joined or None))
     return share_out(per_entry, total)
+
+
+def is_claude_fork(event: SessionEvent) -> bool:
+    """Whether `event` is a Claude Code fork's start: the session carries its parent's
+    conversation, so no start entry is asked."""
+    return event.harness == "claude" and event.source == FORK_SOURCE
 
 
 def _log_once(registry: Registry, entry: str, why: str) -> None:
@@ -838,7 +871,9 @@ def _past_bound(code: int | None, wait_s: float) -> str:
 
 def _kill_group(proc: subprocess.Popen) -> None:
     """Kill `proc`'s process group, and stop reading it: a child that left the group may
-    still hold its output open."""
+    still hold its output open. On Windows `communicate` reads stdout in a thread of its
+    own, which holds the pipe's lock until a read returns, so closing it here would wait
+    for the last process holding it; that thread closes it itself when the pipe ends."""
     try:
         if os.name == "posix":
             os.killpg(proc.pid, signal.SIGKILL)
@@ -847,7 +882,7 @@ def _kill_group(proc: subprocess.Popen) -> None:
     except OSError:
         pass
     proc.wait()
-    for pipe in (proc.stdin, proc.stdout):
+    for pipe in (proc.stdin, proc.stdout) if os.name == "posix" else (proc.stdin,):
         try:
             if pipe is not None:
                 pipe.close()
@@ -1203,4 +1238,4 @@ __all__ = ["GROUP", "EVENTS", "RESERVED", "OPTIONS", "CONTEXT_EVENTS", "JOIN",
            "Broken", "Notice", "Registry", "Entry", "Plan", "SessionEvent", "After",
            "default_order", "start_ceiling", "load", "plan", "is_file_entry", "cut",
            "share_out", "ask", "after_rows", "AfterTool", "Floors", "CYCLE_READY_SOURCES",
-           "prompt_wait_ms", "recent_turns_wanted"]
+           "FORK_SOURCE", "is_claude_fork", "prompt_wait_ms", "recent_turns_wanted"]

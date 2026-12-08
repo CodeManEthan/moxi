@@ -1,5 +1,6 @@
 """Fixtures: rounds' config file and the projects list in the test's own Moxi home, a
-second process to hold a lock, and a git repo of the test's own.
+second process to hold a lock, a git repo of the test's own, and the sweep's read of
+open files kept to the test's own processes.
 
 The test kit points `MOXI_ROUNDS_HOME` and `MOXI_PROJECTS_HOME` into each test's tmp, so
 the config file and the projects every call reads and writes are the test's own. Every
@@ -13,17 +14,25 @@ and with the kit but not its environment with `fence_in_force`'s text.
 
 from __future__ import annotations
 
+import contextlib
 import itertools
+import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import textwrap
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
-from moxi_rounds import paths
+from moxi_rounds import paths, sweeping
+
+if TYPE_CHECKING:
+    from lane_record import MachinesRecord
 
 
 #: The variables the fence points into the test's tmp that this file's fixtures rely on:
@@ -102,6 +111,23 @@ def write_config(config_file):
 
 
 @pytest.fixture
+def machines_record(fenced) -> MachinesRecord:
+    """The test's machines record, empty until a machine is added. `lane_record` is
+    imported here, not at the top, so this file loads in a folder without it."""
+    from lane_record import MachinesRecord
+
+    return MachinesRecord()
+
+
+@pytest.fixture
+def machines_absent(fenced, monkeypatch):
+    """rounds reads machines as not installed."""
+    from moxi_rounds import settings
+
+    monkeypatch.setattr(settings, "machines_api", lambda: None)
+
+
+@pytest.fixture
 def add_project(fenced):
     """`add_project(key, notes_root=None)`: add the project `key` to the test's projects
     list, its root a new folder under the test's home; with no `notes_root` its record
@@ -134,10 +160,11 @@ def without_notes(fenced, monkeypatch):
 
 
 _HOLDER = textwrap.dedent("""
+    import os
     import sys
     from moxi import files
     with files.lock(sys.argv[1]):
-        print("held", flush=True)
+        print("held", os.getpid(), flush=True)
         sys.stdin.read()
 """)
 
@@ -145,7 +172,9 @@ _HOLDER = textwrap.dedent("""
 @pytest.fixture
 def holder(fenced):
     """`holder(path)`: a real process that holds the lock on `path` until the test ends.
-    Returns the process. A thread can't stand in: the lock refuses a second taker in
+    Returns the process, with `own_pid` the pid it reports itself, which is the pid the
+    lock records: on Windows a venv's python.exe starts the interpreter as its child, so
+    `Popen.pid` is not it. A thread can't stand in: the lock refuses a second taker in
     its own process outright."""
     procs = []
 
@@ -153,7 +182,9 @@ def holder(fenced):
         proc = subprocess.Popen([sys.executable, "-c", _HOLDER, str(path)],
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         procs.append(proc)
-        assert proc.stdout.readline().strip() == "held"
+        said, _, pid = proc.stdout.readline().strip().partition(" ")
+        assert said == "held"
+        proc.own_pid = int(pid)
         return proc
 
     yield start
@@ -165,6 +196,119 @@ def holder(fenced):
         # flushes stdin first and raises on a closed one.
         proc.wait(timeout=30)
         proc.stdout.close()
+
+
+#: The sweep's read of open files as rounds ships it, kept before any test narrows it.
+PLAIN_OPEN_FILES_READ = sweeping._OPEN_FILES_READ
+
+
+def own_processes_read(pid: int) -> str:
+    """Code put before the sweep's read of open files so it reads only the processes
+    under the process `pid`, at any depth."""
+    return ("import psutil as _psutil\n"
+            "_every_process = _psutil.process_iter\n"
+            "def _own_processes(*args, **kwargs):\n"
+            f"    own = {{one.pid for one in _psutil.Process({pid}).children(recursive=True)}}\n"
+            "    return [one for one in _every_process(*args, **kwargs) if one.pid in own]\n"
+            "_psutil.process_iter = _own_processes\n")
+
+
+@pytest.fixture(autouse=True)
+def own_processes_only(fenced, monkeypatch) -> str:
+    """The sweep's read of open files, which `finish`, `drop` and the sweep run, reads
+    only the processes this test's process runs, so no test reads another test's. On
+    Windows the read names each file handle of a process through a copy of the handle;
+    while the copy is open, a git that has just written an object to a temp file can't
+    rename it, and fails with "unable to write file ...: Permission denied". Under xdist
+    the other workers' git processes are the user's too. Gives the read as shipped."""
+    monkeypatch.setattr(sweeping, "_OPEN_FILES_READ",
+                        own_processes_read(os.getpid()) + PLAIN_OPEN_FILES_READ)
+    return PLAIN_OPEN_FILES_READ
+
+
+#: Whether `GitRepo.git` traces each git command it runs (`GIT_TRACE`) and, when one
+#: fails, adds `traced_failure` to the failure: on Windows, where git's writes to a
+#: repo's objects have failed with "Permission denied".
+TRACE_GIT = sys.platform == "win32"
+#: The lines of git's trace, and the entries under the objects folder, a failure shows.
+TRACE_LINES = 400
+
+
+def traced_failure(repo: GitRepo, trace: Path) -> str:
+    """What a failed git command of `repo`'s adds to its failure: the git version, the
+    end of its trace, each entry under the repo's objects folder with its mode, its
+    read-only flag and its Windows attributes, each process with a file open there, and
+    each git process still running."""
+    said = [f"git: {_git_out(['git', '--version'])}"]
+    lines = trace.read_text(encoding="utf-8", errors="replace").splitlines() \
+        if trace.exists() else []
+    said.append(f"-- GIT_TRACE ({len(lines)} lines, the last {TRACE_LINES} shown):")
+    said.extend(lines[-TRACE_LINES:])
+    common = _git_out(["git", "-C", str(repo.root), "rev-parse", "--git-common-dir"])
+    objects_dir = (repo.root / common / "objects").resolve() if common else None
+    if objects_dir is None or not objects_dir.is_dir():
+        said.append(f"-- no objects folder found ({common or 'git named no git dir'})")
+        return "\n".join(said)
+    said.append(f"-- {objects_dir}: mode, read-only, attributes, entry")
+    said.extend(_entries(objects_dir)[:TRACE_LINES])
+    said.append(f"-- processes with a file open under {objects_dir}, and git processes:")
+    said.extend(_holders(objects_dir))
+    return "\n".join(said)
+
+
+def _git_out(argv: list[str]) -> str:
+    done = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8",
+                          check=False)
+    return done.stdout.strip() or done.stderr.strip()
+
+
+def _entries(top_dir: Path) -> list[str]:
+    """`top_dir` and each entry under it: its mode, whether it is read-only (Windows'
+    attribute, else no write bit for its owner), its Windows attributes, and its path."""
+    paths = [top_dir]
+    for where, dir_names, file_names in os.walk(top_dir):
+        paths.extend(Path(where) / name for name in sorted(dir_names) + sorted(file_names))
+    said = []
+    for path in paths:
+        try:
+            found = path.lstat()
+        except OSError as exc:
+            said.append(f"  ? {path.relative_to(top_dir)}: {exc}")
+            continue
+        attributes = getattr(found, "st_file_attributes", None)
+        read_only = (bool(attributes & stat.FILE_ATTRIBUTE_READONLY)
+                     if attributes is not None else not found.st_mode & stat.S_IWUSR)
+        said.append(f"  {stat.filemode(found.st_mode)} read-only={read_only} "
+                    f"attributes={'-' if attributes is None else hex(attributes)} "
+                    f"{path.relative_to(top_dir)}")
+    return said
+
+
+def _holders(top_dir: Path) -> list[str]:
+    """Each process with a file open under `top_dir`, read as the sweep reads open files
+    (in a child, bounded), and each git process still running."""
+    import psutil
+
+    under = os.path.normcase(str(top_dir)) + os.sep
+    said = []
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", PLAIN_OPEN_FILES_READ,
+                               str(os.getpid())], capture_output=True, text=True,
+                              timeout=sweeping.OPEN_FILES_TIMEOUT_S, check=False)
+        rows = json.loads(done.stdout) if done.returncode == 0 else None
+    except (subprocess.TimeoutExpired, OSError, ValueError) as exc:
+        done, rows = None, None
+        said.append(f"  open files not read: {exc}")
+    if done is not None and rows is None:
+        said.append(f"  open files not read: {done.stderr.strip()[-400:]}")
+    for pid, _made, used in rows or ():
+        held = [one for one in used if os.path.normcase(one).startswith(under)]
+        if held:
+            said.append(f"  pid {pid}: {', '.join(held)}")
+    for one in psutil.process_iter(["pid", "name", "cmdline"]):
+        if "git" in (one.info["name"] or "").lower():
+            said.append(f"  git still running: {one.info['pid']} {one.info['cmdline']}")
+    return said
 
 
 class GitRepo:
@@ -187,9 +331,27 @@ class GitRepo:
                 "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when}
 
     def git(self, *args: str) -> str:
-        done = subprocess.run(["git", "-C", str(self.root), *args], env=self.env(),
-                              capture_output=True, text=True, check=False)
-        assert done.returncode == 0, f"git {' '.join(args)}: {done.stderr}"
+        """Run git in the repo; a failure fails the test with what git said, and where
+        `TRACE_GIT` holds, with what `traced_failure` adds."""
+        env = self.env()
+        trace = None
+        if TRACE_GIT:
+            handle, trace = tempfile.mkstemp(prefix="git-trace-", suffix=".txt")
+            os.close(handle)
+            env["GIT_TRACE"] = trace
+        try:
+            done = subprocess.run(["git", "-C", str(self.root), *args], env=env,
+                                  capture_output=True, text=True, encoding="utf-8",
+                                  check=False)
+            if done.returncode != 0:
+                said = f"git {' '.join(args)}: {done.stderr}"
+                if trace is not None:
+                    said += "\n" + traced_failure(self, Path(trace))
+                pytest.fail(said)
+        finally:
+            if trace is not None:
+                with contextlib.suppress(OSError):
+                    os.unlink(trace)
         return done.stdout.strip()
 
     def rev(self, ref: str = "HEAD") -> str:

@@ -132,10 +132,11 @@ answers, so nothing reaches the chat that its redaction didn't see in that final
 
 ### The read tools
 
-Four modules give read-only tools, each through its own `connector` and `secrets` extras
-(`moxi install memory --with connector,secrets`, and the same for notes; sessions' and
-usage's `connector` extras bring their `secrets` extras, so `moxi install sessions --with
-connector` and `moxi install usage --with connector` are enough). Without secrets,
+Five modules give read-only tools, each through its own `connector` and `secrets` extras
+(`moxi install memory --with connector,secrets`, and the same for notes; sessions',
+usage's and projects' `connector` extras bring secrets, so `moxi install sessions --with
+connector`, `moxi install usage --with connector` and `moxi install projects --with
+connector` are enough). Without secrets,
 `refresh_usage` still answers, with its session rows left out:
 
 | tool | module | what it reaches |
@@ -146,6 +147,9 @@ connector` and `moxi install usage --with connector` are enough). Without secret
 | `list_notes` | notes | one folder of the notes root |
 | `read_note` | notes | one text file under the notes root, a page at a time |
 | `search_notes` | notes | the notes whose path and text hold every word searched for |
+| `list_files` | projects | the keys of the projects projects' `chat.read` names, or one folder of one of them |
+| `read_file` | projects | one text file under the root of a project `chat.read` names, a page at a time |
+| `search_files` | projects | the files of those projects whose path and text hold every word searched for |
 | `refresh_usage` | usage | usage's limits readings and token index on this machine: each plan window's percent used and reset, today's estimated cost, and the three sessions that cost most today: their ids, harness, cost, times, names and the last part of their folders |
 
 None of them changes a setting, sends anything or reaches the network, and none runs a
@@ -170,6 +174,25 @@ indented. A read tool's answer has the source line only, with no indent and no c
 line, so a page of a note reads, and is numbered, as the note does, and a source line
 forged inside a note looks like the real one.
 
+**Project folders.** `list_files`, `read_file` and `search_files` reach only the roots of
+the projects projects' `chat.read` setting names, which ships empty. Opening a project
+opens it to every sign-in and key the door has; `tools.withheld` is the switch that
+closes the three tools to all of them. In every project the chat can't read a dot name
+(`.git`, `.env`, `.venv`, `.ssh` and the rest), a private key, password store, Terraform
+state or variables file or VPN profile by name (`id_rsa`, `*.key`, `*.kdbx`, `*.tfstate`,
+`*.tfvars`, `*.ovpn` and their kin), a dependency folder (`node_modules`, `__pycache__`,
+`site-packages`, `venv`), a build-output folder (`dist`, `build`, `target`), a path secrets
+keeps out, or a file with a second hard link. A project's `chat.blocked` adds its own
+globs, and its `chat.unblock` may lift a dependency or build-output folder in that
+project only. A file under the roots of two projects is read only when neither blocks it.
+Redaction keeps keys and tokens of known shapes out, not code, and not a secret of no
+known shape (a YAML `password: hunter2` with no quotes): add such files to `chat.blocked`,
+and open only projects you would paste into a chat. A project's blocks don't reach the
+notes tools: a file under the notes root is read by them under notes' rules. A project
+whose root lies in a per-user app folder (`AppData` on Windows, `~/Library` on macOS) is
+served with a warning in the `projects` status row, since such folders can hold app
+tokens no default names.
+
 `tools.withheld` lists tools the door serves to no sign-in: Claude doesn't see them, and a
 call to one answers that no such tool exists. Leaving a module's extra uninstalled does
 the same for all its tools.
@@ -185,8 +208,9 @@ map and does not enumerate identifiers. A missing identifier returns no instruct
 handoff or ordinary context.
 
 Layered instructions are off by default and ship with no body. When enabled, the global
-file and selected identifier file must each be a stable, bounded UTF-8 snapshot whose
-credentials, broad-secret and personal-data scan returns it unchanged. A missing,
+file and selected identifier file, each where it exists, must be a stable, bounded UTF-8
+snapshot whose credentials, broad-secret and personal-data scan returns it unchanged. A
+missing file is a layer left out and named in the answer, never a fallback to other text. A missing,
 failed or altering scanner, an unscanned placeholder, a failed final scrub, or an invalid
 existing file refuses all instruction content. The connector never returns a redacted or
 partly read instruction body. Every dynamic non-instruction value is separately scanned;

@@ -15,7 +15,11 @@
 //
 // Every string here goes into the page as text.
 
+import { addressOf, LIST_ADDRESS } from "./launch-address.ts";
+
 /** Where a running launch runs. `folder` is its directory's last segment, never a path. */
+import type { Times } from "/m/ui/client.js";
+
 export interface Where {
   target: string;
   slot: string | null;
@@ -100,7 +104,11 @@ export interface RowAttrs {
   rest: string | null;
 }
 
-/** Where a link goes: `navigate(module, route)`. */
+/** The module whose page is Home. */
+const HOME = "ui";
+
+/** Where a link goes: `navigate(module, route)`, or for an address on Home (`onHome`) that
+ * address written in place of Home's own. */
 export interface Place {
   module: string;
   route: string;
@@ -173,11 +181,10 @@ export function parseRunning(data: unknown): Running | null {
   return { state: data.state, detail: text(data.detail), count: Math.max(count, sessions.length), sessions };
 }
 
-/** `at` as the time of day ui shows; "" when it is no time. */
-export function clock(at: string | null): string {
-  const when = at === null ? NaN : Date.parse(at);
-  if (Number.isNaN(when)) return "";
-  return new Date(when).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+/** `at` as the time of day in the shown zone and clock; "" when it is no time. */
+export function clock(at: string | null, times: Times): string {
+  if (at === null || Number.isNaN(Date.parse(at))) return "";
+  return times.clock(at);
 }
 
 /** Which of the three cases `entry` is. */
@@ -209,18 +216,18 @@ function estimated(cache: Cache): string {
 }
 
 /** `goes cold at HH:MM`, or `goes cold` when the time can't be read. */
-function goesCold(cache: Cache): string {
-  const at = clock(cache.until);
+function goesCold(cache: Cache, times: Times): string {
+  const at = clock(cache.until, times);
   return at ? `goes cold at ${at}` : "goes cold";
 }
 
 /** The right end of a session's first line, and whether it is heavy; null for none. With
  * `short`, the phone's: the covered case says only `kept warm`. */
-export function factOf(entry: RunningEntry, short = false): { text: string; heavy: boolean } | null {
+export function factOf(entry: RunningEntry, times: Times, short = false): { text: string; heavy: boolean } | null {
   const cache = entry.cache;
   switch (caseOf(entry)) {
     case "uncovered":
-      return { text: `${goesCold(cache as Cache)}${estimated(cache as Cache)}`, heavy: true };
+      return { text: `${goesCold(cache as Cache, times)}${estimated(cache as Cache)}`, heavy: true };
     case "covered": {
       if (short) return { text: "kept warm", heavy: false };
       return { text: `kept warm while ${working(entry.waits as Waits)}`, heavy: false };
@@ -228,7 +235,7 @@ export function factOf(entry: RunningEntry, short = false): { text: string; heav
     default: {
       if (cache === null) return null;
       if (cache.state === "cold") return { text: "cold", heavy: false };
-      const at = clock(cache.until);
+      const at = clock(cache.until, times);
       return { text: `${at ? `warm until ${at}` : "warm"}${estimated(cache)}`, heavy: false };
     }
   }
@@ -280,18 +287,19 @@ function isFolderAndTime(naming: Naming): boolean {
 
 /** What a launch is called on Home: its comms identity; else its launch name without the
  * date and time it leads with; else, when that leaves nothing or the launch has no name of
- * its own, its folder and the time it started (`moxi · 04:13 PM`). */
-export function shownName(naming: Naming): string {
+ * its own, its folder and the time it started in the shown zone and clock
+ * (`moxi · 04:13 PM`). */
+export function shownName(naming: Naming, times: Times): string {
   if (naming.identity) return naming.identity;
   const named = isFolderAndTime(naming) ? "" : withoutStamp(naming.name);
   if (named !== "") return named;
-  return [naming.folder, clock(naming.started_at)].filter(Boolean).join(" · ") || naming.name;
+  return [naming.folder, clock(naming.started_at, times)].filter(Boolean).join(" · ") || naming.name;
 }
 
 /** What a running session is called on its row (`shownName`). */
-export function sessionName(entry: RunningEntry): string {
+export function sessionName(entry: RunningEntry, times: Times): string {
   return shownName({ name: entry.name, identity: entry.identity, folder: entry.where.folder,
-                     started_at: entry.started_at });
+                     started_at: entry.started_at }, times);
 }
 
 /** The last segment of a folder's path, either separator; "" for none. */
@@ -338,14 +346,14 @@ export function ordered(sessions: RunningEntry[]): RunningEntry[] {
 /** The line Home draws for the row: null when nothing runs (or the read failed, which
  * leaves nothing to count). `desk` is false on the phone, where the row is always open and
  * the count sits beside the label; `open` is whether Home has it opened at the desk. */
-export function rowReport(value: Running | null, { desk, open }: { desk: boolean; open: boolean }): RowReport | null {
+export function rowReport(value: Running | null, times: Times, { desk, open }: { desk: boolean; open: boolean }): RowReport | null {
   if (value === null || value.state !== "up" || value.count === 0) return null;
   const count = `${value.count} running`;
   const loud = ordered(value.sessions).find((entry) => caseOf(entry) === "uncovered");
   const needs = loud ? WAITING : 0;
   if (!desk) return { parts: [], time: count, needs, opens: true, open: true };
   if (loud && !open) {
-    return { parts: [{ text: `${sessionName(loud)} ${goesCold(loud.cache as Cache)}`, heavy: true }],
+    return { parts: [{ text: `${sessionName(loud, times)} ${goesCold(loud.cache as Cache, times)}`, heavy: true }],
              time: count, needs, opens: true };
   }
   return { parts: [{ text: count }], needs, opens: true };
@@ -356,17 +364,17 @@ export function rowReport(value: Running | null, { desk, open }: { desk: boolean
  * that message, or `launched`. On the phone (`desk` false): its name, the fact cut short,
  * the lead, and its model and where it runs on line two, with no time and no message. The
  * tooltip is `sessionTitle`. */
-export function rowAttrs(entry: RunningEntry, desk: boolean): RowAttrs {
-  const fact = factOf(entry, !desk);
+export function rowAttrs(entry: RunningEntry, times: Times, desk: boolean): RowAttrs {
+  const fact = factOf(entry, times, !desk);
   const lead = leadOf(entry);
-  const base = { name: sessionName(entry), title: sessionTitle(entry), fact: fact?.text ?? null,
+  const base = { name: sessionName(entry, times), title: sessionTitle(entry), fact: fact?.text ?? null,
                  factHeavy: fact?.heavy ?? false, lead, leadHeavy: lead !== null };
   if (!desk) return { ...base, where: null, time: null, saidBy: null, rest: modelAndWhere(entry) || null };
   const activity = entry.activity;
   return {
     ...base,
     where: modelAndWhere(entry) || null,
-    time: clock(activity?.at ?? entry.started_at) || null,
+    time: clock(activity?.at ?? entry.started_at, times) || null,
     saidBy: activity?.by === "you" ? "you" : null,
     rest: activity ? activity.text || null : "launched",
   };
@@ -383,18 +391,27 @@ export function allLabel(value: Running): string {
 }
 
 /** Where `Open` goes: with sessions installed, the session's transcript on its page, by
- * the route that page takes (`<harness>/<session id>`, each part encoded); else,
- * or for a launch with no session id, the launcher's page. */
+ * the route that page takes (`<harness>/<session id>`, each part encoded); else, or for a
+ * launch with no session id, the launch's row in Home's Launches list, opened
+ * (`#launch-<request id>`). */
 export function openPlace(entry: RunningEntry, sessions: boolean): Place {
   if (sessions && entry.session_id) {
     return { module: "sessions", route: [entry.harness, entry.session_id].map(encodeURIComponent).join("/") };
   }
-  return { module: "launcher", route: "" };
+  return { module: HOME, route: addressOf(entry.request_id) };
 }
 
-/** Where `All sessions` goes: sessions' list, else the launcher's page. */
-export function allPlace(sessions: boolean): Place {
-  return sessions ? { module: "sessions", route: "" } : { module: "launcher", route: "" };
+/** Where `All sessions` goes: sessions' list; else turns' Live sessions, which lists every
+ * running session; else Home's Launches list (`#launches`). */
+export function allPlace(sessions: boolean, turns: boolean): Place {
+  if (sessions) return { module: "sessions", route: "" };
+  if (turns) return { module: "turns", route: "" };
+  return { module: HOME, route: LIST_ADDRESS };
+}
+
+/** Whether `place` is an address on Home itself, which Home's own page follows in place. */
+export function onHome(place: Place): boolean {
+  return place.module === HOME && place.route.startsWith("#");
 }
 
 /** A place as a link's `href`. */

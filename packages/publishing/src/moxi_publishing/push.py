@@ -32,9 +32,9 @@ Nothing leaves unless every ref the push moves follows these rules:
 And everything the push makes public for the first time passes what a commit would have
 had to pass. Already public means reachable from the remote's tracking refs or a ref
 line's remote tip; with no tracking refs, the remote is asked, and only an empty one is
-scanned whole. For each commit sent: its added lines and new path names, read as the
-content piece reads them (a merge by its own lines only), with the allowlists that commit
-holds; its message, through the message piece's sets and rules and the repo's
+scanned whole. For each commit sent, as repo's shared reader (`moxi_repo.api.read_added`)
+gives it: its added lines and new path names, read as the content piece reads them (a
+merge by its own lines only), with the allowlists that commit holds; its message, through the message piece's sets and rules and the repo's
 `repo/commit-rules` rules; its headers whole (author, committer, a merged signed tag),
 through secrets' sets at `@author`. A trailer still there whose key is on `drop-trailer`
 or `pass-trailer` means a commit-msg hook didn't run; it refuses a commit whose committer
@@ -146,6 +146,44 @@ def _shown_url(url: str) -> str:
     """`url` without its userinfo (the `user:token@` after the scheme), as it is printed
     and logged: a remote URL can carry a credential."""
     return _USERINFO.sub(r"\1", url)
+
+
+#: A scheme and its userinfo anywhere in a line, up to an `@` with no `/` or space before
+#: it: what `_shown_url` drops, read inside text.
+_USERINFO_IN = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/\s]*@")
+
+
+def _redacted(text: str, urls) -> str:
+    """`text` with no remote URL's secret, whichever program wrote it: each of `urls`'
+    userinfo that holds one, as written and percent-decoded, is taken out wherever it
+    stands (Git for Windows prints a file URL with a host as a local path,
+    `//user:token@host/...`), with the `@` after it, and so is its password alone; any
+    `scheme://userinfo@` left is cleaned as `_shown_url` cleans a URL. A userinfo holds a
+    secret when it has a password (`user:password`), or when it is an http(s) URL's alone,
+    where a token stands as the user. A bare login name (ssh's `git`) is no secret: taking
+    out every `git` would garble the line, so it is left in the text."""
+    from urllib.parse import unquote
+
+    for url in urls:
+        for form in _secrets(url or ""):
+            for spelled in dict.fromkeys((form, unquote(form))):
+                text = text.replace(spelled + "@", "").replace(spelled, "")
+    return _USERINFO_IN.sub(r"\1", text)
+
+
+def _secrets(url: str) -> tuple[str, ...]:
+    """The parts of `url`'s userinfo that are secret: the whole userinfo and its password
+    for `user:password`; the userinfo of an http(s) URL with no password; else none."""
+    found = _USERINFO.match(url)
+    if not found:
+        return ()
+    info = found.group(0)[len(found.group(1)):-1]
+    if ":" in info:
+        password = info.split(":", 1)[1]
+        return tuple(part for part in (info, password) if part)
+    if found.group(1).lower() in ("http://", "https://") and info:
+        return (info,)
+    return ()
 
 
 #: A good `standing-branch` value: a fixed prefix of one or more path parts, each ending
@@ -320,7 +358,7 @@ def judge_history(git, rev: str, from_rev: str | None, *, sets=None) -> list[str
     of its chain. `git(*args, stdin_data=)` runs git with bytes on stdout. Raises
     `content.ScanError`."""
     from moxi_publishing import message
-    from moxi_publishing.content import ScanError, _first_line, read_objects
+    from moxi_publishing.content import ScanError, added, read_objects
 
     reader = _Reader(sets)
     obj = rev
@@ -336,20 +374,12 @@ def judge_history(git, rev: str, from_rev: str | None, *, sets=None) -> list[str
         obj = dict(_headers(found[1])[0]).get("object", "").strip()
     if from_rev is None:
         return reader.reasons
-    done = git("rev-list", f"{from_rev}..{rev}", "--")
-    if done.returncode != 0:
-        raise ScanError(f"git rev-list failed: {_first_line(done.stderr)}")
-    commits = done.stdout.decode("ascii").split()
-    raw = read_objects(git, commits)
-    for sha in commits:
-        kind, data = raw[sha] or ("missing", b"")
-        if kind != "commit":
-            reader.reasons.append(f"{sha[:12]}: can't be read as a commit")
-            continue
-        headers, text = _headers(data)
-        reader.judge_headers(sha[:12], headers, skip=("tree", "parent"))
-        judged = message.judge(text, sets=reader.sets, whole=True)
-        reader.reasons += [f"{sha[:12]} message {line}" for _, line in judged.refusals]
+    for batch in added(git, revisions=(f"{from_rev}..{rev}", "--"),
+                       want=("headers", "message")):
+        short = batch.commit[:12]
+        reader.judge_headers(short, batch.headers, skip=("tree", "parent"))
+        judged = message.judge(batch.message, sets=reader.sets, whole=True)
+        reader.reasons += [f"{short} message {line}" for _, line in judged.refusals]
     return reader.reasons
 
 
@@ -381,6 +411,10 @@ class _Push(_Reader):
         #: The fingerprint and the branches to record it for once the push passes: set
         #: when whole trees were scanned and every one passed.
         self.names_scanned: tuple[str, list[str]] | None = None
+
+    def redacted(self, text: str) -> str:
+        """`text` as it may be printed or logged: without the push URL's userinfo."""
+        return _redacted(text, (self.remote, self.url))
 
     def fetch_fix(self) -> str:
         """How to bring the remote's refs here. git passes a push to a bare URL the URL as
@@ -654,21 +688,16 @@ class _Push(_Reader):
         if not commits:
             return
         from moxi_publishing import content, message
-        from moxi_publishing.content import read_objects
 
-        raw = read_objects(self.git, commits)
+        batches = content.added(self.git, commits=commits,
+                                want=("headers", "lines", "message", "paths"))
         drop = self.message_keys(message.DROP_TRAILER)
         passed = self.message_keys(message.PASS_TRAILER)
         own = _own_identity()
         from moxi_repo.api import commit_rules_problems
 
-        for sha in commits:
-            short = sha[:12]
-            kind, data = raw[sha] or ("missing", b"")
-            if kind != "commit":
-                self.reasons.append(f"{short}: can't be read as a commit")
-                continue
-            headers, text = _headers(data)
+        for batch in batches:
+            short, headers, text = batch.commit[:12], batch.headers, batch.message
             committer = _identity(dict(headers).get("committer", ""))
             self.judge_headers(short, headers, skip=("tree", "parent"))
             judged = message.judge(text, passed=passed, whole=True)
@@ -682,7 +711,7 @@ class _Push(_Reader):
                             "commit-msg hook didn't run on this commit; reword it")
             self.reasons += [f"{short} message: {problem}"
                              for problem in commit_rules_problems(self.ctx.root, text)]
-        self.judge_content(commits, content)
+        self.judge_content(batches, content)
 
     def message_keys(self, setting: str) -> set[str]:
         """The trailer keys of one of the message piece's settings in this repo, read from
@@ -697,40 +726,20 @@ class _Push(_Reader):
         values = done.stdout.decode("utf-8", "surrogateescape").split("\n")
         return {v.strip().lower() for v in values if v.strip()}
 
-    def judge_content(self, commits: list[str], content) -> None:
-        import re
-
-        flags = [f for f in content.DIFF_FLAGS if f != "-z"]
-        out = self.checked("log", "--no-walk=unsorted", "--stdin", "-p", "--root",
-                           "--no-show-signature", "--format=format:%x00%H %P",
-                           "--diff-merges=first-parent", *flags,
-                           stdin_data="\n".join(commits) + "\n")
-        per_commit: dict[str, tuple[list[str], list]] = {}
-        for chunk in re.split(rb"(?m)^\x00", out):
-            if not chunk.strip():
-                continue
-            first, _, patch = chunk.partition(b"\n")
-            sha, *parents = first.decode("ascii").split()
-            per_commit[sha] = (parents, content.parse_patch(patch))
+    def judge_content(self, batches, content) -> None:
+        """Each commit's added lines and new names, as repo's reader gives them, with the
+        allowlists of that commit's own tree."""
         public, residue = content.PUBLIC_ALLOW, content.RESIDUE_ALLOW
-        specs = [f"{sha}:{name}" for sha in commits for name in (public, residue)]
+        specs = [f"{batch.commit}:{name}" for batch in batches for name in (public, residue)]
         blobs = content.read_blobs(self.git, specs)
         private = os.path.join(self.ctx.common_dir, content.PRIVATE_ALLOW)
-        for sha in commits:
-            parents, files = per_commit.get(sha, ([], []))
-            lines = [(f.path, n, text) for f in files for n, text in f.lines]
-            names = [f.path for f in files if f.new]
-            for parent in parents[1:]:
-                patch = self.checked("diff", *flags, parent, sha, "--")
-                against = content.parse_patch(patch)
-                added = {(f.path, n) for f in against for n, _ in f.lines}
-                new = {f.path for f in against if f.new}
-                lines = [t for t in lines if (t[0], t[1]) in added]
-                names = [name for name in names if name in new]
+        for batch in batches:
+            sha = batch.commit
+            names = [name for _, name in batch.paths]
             allow, pairs = content.allowlists(blobs, f"{sha}:{public}", f"{sha}:{residue}",
                                               private)
             self.reasons += [f"{sha[:12]} {line}" for line in
-                             content.judge(lines, names, allow=allow, residue=pairs)]
+                             content.judge(batch.lines, names, allow=allow, residue=pairs)]
 
     def judge_tags(self, chains) -> None:
         for u in self.updates:
@@ -1042,10 +1051,12 @@ def pre_push(ctx):
     try:
         push.run()
     except Exception as exc:  # noqa: BLE001 - every failure to judge refuses, named
-        return Outcome.refuse(f"this push can't be checked, so it is refused: {exc}")
+        return Outcome.refuse(push.redacted(
+            f"this push can't be checked, so it is refused: {exc}"))
     if push.reasons:
+        # A reason may carry git's own message, which can name the push URL whole.
         return Outcome.refuse("this repo is public, and this push can't go:",
-                              *push.reasons, "Nothing was pushed.")
+                              *map(push.redacted, push.reasons), "Nothing was pushed.")
     try:
         _log(push.record())
     except (OSError, ValueError) as exc:

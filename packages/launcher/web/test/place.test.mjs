@@ -6,9 +6,11 @@ import {
   countWords, EMPTY_WORDS, emptyLine, INBOX_SLUG, inboxSlug, menuRows, missLine, newInboxWords, nextTab, placeLine, slugDate, tabCounts,
   tabOf, tabOfPick, tabRows, tabsShown,
 } from "../src/place-model.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
+const TIMES = timesFor({ zone: "UTC", clock: "24-hour" });
 
 const HOME = "/home/alice";
-const NOW = new Date(2026, 10, 26, 18, 0);
+const NOW = Date.parse("2026-11-26T18:00:00Z") / 1000;
 const at = (day, hour = 9) => new Date(2026, 10, day, hour, 0).toISOString();
 const LISTED = [
   { key: "kestrel", kind: "project", root: "/home/alice/code/kestrel" },
@@ -40,14 +42,14 @@ const ids = (rows) => rows.map((row) => row.id);
 
 test("each projects row falls in the tab of its kind, every other kind in Projects", () => {
   assert.deepEqual(["project", "website", "agent", "topic", ""].map(tabOf), ["project", "project", "agent", "topic", "project"]);
-  const rows = menuRows(facts(), CHOOSE, NOW);
+  const rows = menuRows(facts(), CHOOSE, TIMES, NOW);
   assert.deepEqual(ids(tabRows(rows, "project", "", CHOOSE, HOME)), ["key:atlas", "key:kestrel", "key:site"]);
   assert.deepEqual(ids(tabRows(rows, "agent", "", CHOOSE, HOME)), ["key:desk-agent", "key:career-strategist"]);
   assert.deepEqual(ids(tabRows(rows, "topic", "", CHOOSE, HOME)), ["key:gardening"]);
 });
 
 test("One-offs holds Scratch, a new inbox folder, the kept ones newest changed first, then folders no project holds", () => {
-  const rows = menuRows(facts(), CHOOSE, NOW);
+  const rows = menuRows(facts(), CHOOSE, TIMES, NOW);
   assert.deepEqual(ids(tabRows(rows, "oneoff", "", CHOOSE, HOME)),
                    ["scratch", "new-inbox", "inbox:2026-11-25-paint", "inbox:2026-11-20-tax-forms", "folder:~/scratchpad"]);
   const fresh = rows.find((row) => row.id === "new-inbox");
@@ -60,14 +62,14 @@ test("One-offs holds Scratch, a new inbox folder, the kept ones newest changed f
 });
 
 test("without notes there is no inbox row, and without the scratch row no Scratch", () => {
-  const rows = menuRows(facts({ inbox: null, scratch: false }), CHOOSE, NOW);
+  const rows = menuRows(facts({ inbox: null, scratch: false }), CHOOSE, TIMES, NOW);
   assert.deepEqual(ids(tabRows(rows, "oneoff", "", CHOOSE, HOME)), ["folder:~/notes/inbox/2026-11-20-tax-forms", "folder:~/scratchpad"]);
-  const noRow = menuRows(facts({ newInbox: false }), CHOOSE, NOW);
+  const noRow = menuRows(facts({ newInbox: false }), CHOOSE, TIMES, NOW);
   assert.ok(!ids(noRow).includes("new-inbox"));
 });
 
 test("without projects every place is a folder on One-offs", () => {
-  const rows = menuRows(facts({ listed: null, inbox: null }), CHOOSE, NOW);
+  const rows = menuRows(facts({ listed: null, inbox: null }), CHOOSE, TIMES, NOW);
   assert.ok(rows.every((row) => row.tab === "oneoff"));
   assert.deepEqual(ids(rows), ["scratch", "folder:/srv/atlas", "folder:~/notes/inbox/2026-11-20-tax-forms", "folder:~/scratchpad",
                                "folder:~/agents/desk-agent"]);
@@ -76,7 +78,7 @@ test("without projects every place is a folder on One-offs", () => {
 test("the place picked carries the tick, and a running agent home its holder", () => {
   const holder = running("desk-agent@moxi");
   const pick = { kind: "project", key: "atlas" };
-  const rows = menuRows(facts({ running: [holder, running("someone-else")] }), pick, NOW);
+  const rows = menuRows(facts({ running: [holder, running("someone-else")] }), pick, TIMES, NOW);
   assert.deepEqual(rows.filter((row) => row.current).map((row) => row.id), ["key:atlas"]);
   assert.equal(rows.find((row) => row.id === "key:desk-agent").holder, holder);
   assert.equal(rows.find((row) => row.id === "key:career-strategist").holder, null);
@@ -116,7 +118,7 @@ test("Tab moves round the tabs drawn, both ways", () => {
 // --- search, counts and the miss line ----------------------------------------------------------
 
 test("a search reads the open tab by key, root or slug, case folded, and each tab counts its matches", () => {
-  const rows = menuRows(facts(), CHOOSE, NOW);
+  const rows = menuRows(facts(), CHOOSE, TIMES, NOW);
   const shown = tabsShown(LISTED, INBOX);
   assert.deepEqual(ids(tabRows(rows, "project", "KEST", CHOOSE, HOME)), ["key:kestrel"]);
   assert.deepEqual(ids(tabRows(rows, "project", "/srv", CHOOSE, HOME)), ["key:atlas", "key:site"]);
@@ -128,7 +130,7 @@ test("a search reads the open tab by key, root or slug, case folded, and each ta
 });
 
 test("a typed folder path is offered first on One-offs", () => {
-  const rows = menuRows(facts(), CHOOSE, NOW);
+  const rows = menuRows(facts(), CHOOSE, TIMES, NOW);
   const found = tabRows(rows, "oneoff", "~/code/new", CHOOSE, HOME);
   assert.equal(found[0].id, "typed:~/code/new");
   assert.deepEqual(found[0].pick, { kind: "folder", path: "~/code/new" });
@@ -136,7 +138,7 @@ test("a typed folder path is offered first on One-offs", () => {
 });
 
 test("a search with no match on the open tab names the tabs that have one", () => {
-  const rows = menuRows(facts(), CHOOSE, NOW);
+  const rows = menuRows(facts(), CHOOSE, TIMES, NOW);
   const shown = tabsShown(LISTED, INBOX);
   const counts = tabCounts(rows, shown, "paint", CHOOSE, HOME);
   assert.deepEqual(missLine("project", counts, shown, "paint"),
@@ -183,9 +185,9 @@ test("a new inbox folder is named from the date and the brief's first three word
   }
 });
 
-test("a slug's date is the browser's day", () => {
-  assert.equal(slugDate(new Date(2026, 0, 5, 23, 59)), "2026-01-05");
-  assert.equal(slugDate(new Date(2026, 11, 31, 0, 0)), "2026-12-31");
+test("a slug's date is the shown zone's day", () => {
+  assert.equal(slugDate(TIMES, Date.parse("2026-01-05T23:59:00Z") / 1000), "2026-01-05");
+  assert.equal(slugDate(TIMES, Date.parse("2026-12-31T00:00:00Z") / 1000), "2026-12-31");
 });
 
 // --- the line under the box for the place picked ----------------------------------------------

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -616,7 +617,9 @@ def _fifo(tmp_path):
 @pytest.mark.parametrize("make, words", [
     (_missing, "can't be read"),
     (_handoff_dir, "is not a regular file"),
-    (_fifo, "is not a regular file"),
+    pytest.param(_fifo, "is not a regular file",
+                 marks=pytest.mark.skipif(sys.platform == "win32",
+                                          reason="Windows: no named pipe made by mkfifo")),
     (_empty, "is empty"),
     (_blank, "is blank"),
     (_not_utf8, "is not UTF-8 text"),
@@ -1192,7 +1195,7 @@ def test_the_warm_check_reads_the_cache_under_the_launchs_own_config_dir(tmp_pat
 
         @staticmethod
         def projects_root(env):
-            return env["CLAUDE_CONFIG_DIR"] + "/projects"
+            return str(Path(env["CLAUDE_CONFIG_DIR"]) / "projects")
 
     conn = store.connect(tmp_path / "rooted.db")
     try:
@@ -1201,7 +1204,7 @@ def test_the_warm_check_reads_the_cache_under_the_launchs_own_config_dir(tmp_pat
         with pytest.raises(relaunch.Refused) as caught:
             call(conn, cache=cache, slots_api=FakeSlots())
         assert caught.value.code == "warm"
-        assert cache.roots == [{"projects_root": "/seat/projects"}]
+        assert cache.roots == [{"projects_root": str(Path("/seat") / "projects")}]
     finally:
         conn.close()
 
@@ -1251,7 +1254,7 @@ def test_the_held_words_name_a_live_subagent_with_its_last_write_and_stale_time(
                                     last_write_at=wrote)])
     result = call(conn, session=session)
     assert result.exit_code == 75 and result.data["word"] == "subagents"
-    stale_at = relaunch.quiet._utc(wrote + 3600.0)
+    stale_at = relaunch.quiet._shown(wrote + 3600.0)
     line = result.lines[0]
     assert line.startswith('held: subagents: 1 still working: "build check" (subagent, '
                            'waiting, last wrote 25 min ago, reads stale at '
@@ -1612,9 +1615,9 @@ def test_status_shows_the_run_the_latest_wait_first_then_every_event(conn):
     assert result.lines[0] == f"run {run.run_id}: relaunch (self) of session {SID} in slot 3: " \
                               "armed"
     assert result.lines[1].startswith("waiting on: person: a client was active 40 s ago")
-    assert [line.split(" ", 1)[1] for line in result.lines[2:]] == [
-        "wait word turn, detail turn 4 is open",
-        "wait word person, detail a client was active 40 s ago"]
+    assert [line.split(" wait ", 1)[1] for line in result.lines[2:]] == [
+        "word turn, detail turn 4 is open",
+        "word person, detail a client was active 40 s ago"]
     assert result.data["outcome"] == "armed" and result.data["wait"]["word"] == "person"
     assert [e["kind"] for e in result.data["events"]] == ["wait", "wait"]
 
@@ -1784,7 +1787,9 @@ def test_a_stop_sends_the_runs_job_sigterm_and_says_what_it_does(conn, child):
     assert result.lines == (f"stop sent to run {run.run_id}: it ends stopped before the "
                             "exit; from the exit on, it ends after the relaunch is tried",)
     assert result.data == {"run_id": run.run_id, "outcome": "stop-sent", "pid": child.pid}
-    assert child.wait(PROC_WAIT_S) == -relaunch.STOP_SIGNAL
+    # Windows ends it outright, with the signal's number as its exit code.
+    assert child.wait(PROC_WAIT_S) == (relaunch.STOP_SIGNAL if sys.platform == "win32"
+                                       else -relaunch.STOP_SIGNAL)
 
 
 def test_a_repair_run_is_stopped_too(conn, child):

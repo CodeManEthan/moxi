@@ -7,7 +7,13 @@ extra it has a page in the browser UI shell: the live list of the sessions it ca
 read-only.
 """
 
-INTERFACES = frozenset({2})
+#: Interface 3 adds the fork-parent stamp; interface 4 adds the Codex and OpenCode
+#: agent-shell command lookups used by wrappers that must compare a bare command.
+INTERFACES = frozenset({
+    2,
+    3,
+    4,
+})
 API = "moxi_turns"
 CLI = "moxi_turns.cli:main"
 SUMMARY = ("Drive a coding-agent session's turns: deliver, steer, compact and read a turn "
@@ -24,6 +30,7 @@ INTERNAL_ENV = {
                            "when it names one",
     "MOXI_TURNS_ENDPOINT": "the absolute endpoint command a Claude launch names for "
                            "turns' runner plugin to spawn",
+    "MOXI_TURNS_FORK_OF": "the parent session id a launcher stamps for one fork launch",
     "MOXI_TURNS_GUARDS_SEEN": "the path of the record of the last guard table a Claude "
                               "launch names for turns' runner plugin to read",
     "MOXI_TURNS_TOOLS": "a launcher's tool list for one launch, which turns' tool-list "
@@ -35,6 +42,9 @@ INTERNAL_ENV = {
     "MOXI_TURNS_CODEX_HOST": "the hook socket a Codex host sets on its app-server, where "
                              "turns' user-level Codex guards hook asks whether the host "
                              "judges a call",
+    "MOXI_TURNS_CLAUDE_HOST": "the pid a headless Claude host sets in each run's "
+                              "environment, so the endpoint turns' runner spawns in the "
+                              "run serves the guards alone",
 }
 #: Per-launch stamps turns' launch additions render, so a launcher scrubs them from what
 #: it inherits and stamps its own. turns also reads them, so they stay in INTERNAL_ENV.
@@ -43,6 +53,8 @@ SESSION_ENV = {
                            "and bound to its session id when it names one",
     "MOXI_TURNS_ENDPOINT": "the endpoint command one Claude launch names, stamped per "
                            "launch",
+    "MOXI_TURNS_FORK_OF": "the parent session id one fork launch copies, stamped per "
+                          "launch",
     "MOXI_TURNS_GUARDS_SEEN": "the record of the last guard table one Claude launch "
                               "names, stamped per launch",
     "MOXI_TURNS_TOOLS": "the tool list one launch is limited to, stamped per launch",

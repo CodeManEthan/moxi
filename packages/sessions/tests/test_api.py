@@ -146,8 +146,10 @@ def test_the_list_answers_through_the_api_over_the_roots_the_process_names(
 
 def test_the_schema_holds_the_roots_the_guards_switch_and_escapes_and_the_recent_time():
     schema = Schema.from_resource("moxi_sessions", "settings.toml")
-    assert list(schema.keys) == ["claude.projects", "claude.archives", "codex.sessions",
-                                 "codex.archives", "opencode.database",
+    assert list(schema.keys) == ["claude.projects", "claude.account_dirs",
+                                 "claude.archives", "codex.sessions", "codex.archives",
+                                 "opencode.database", "muse.sessions", "grok.sessions",
+                                 "antigravity.sessions",
                                  "archives.answer_wait_s", "guard.transcript_read",
                                  "guard.transcript_read_escapes", "list.recent_s",
                                  "cowork.enabled", "cowork.desktop_dirs"]
@@ -158,7 +160,8 @@ def test_the_schema_holds_the_roots_the_guards_switch_and_escapes_and_the_recent
     assert (key.type, key.default, key.read, key.env) == ("float", 5.0, "use", None)
     key = schema.keys["list.recent_s"]
     assert (key.type, key.default, key.read, key.env) == ("int", 3600, "use", None)
-    for name in ("claude.projects", "codex.sessions", "opencode.database"):
+    for name in ("claude.projects", "codex.sessions", "opencode.database", "muse.sessions",
+                 "grok.sessions", "antigravity.sessions"):
         key = schema.keys[name]
         assert (key.type, key.default, key.read, key.env) == ("path", "", "use", None)
     key = schema.keys["guard.transcript_read"]

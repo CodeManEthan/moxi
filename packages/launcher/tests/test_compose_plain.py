@@ -13,13 +13,15 @@ from types import SimpleNamespace
 import launcher_plain_kit as kit
 import pytest
 from moxi import exit as exits
-from moxi_dev.testing import wait_for
+from moxi_dev.testing import console_script, wait_for
 
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import FAKE_HARNESS, Harness
 from moxi_launcher import api, catalog, cli, compose, presets, store, targets
 from moxi_launcher.api import LaunchRequest
 from moxi_launcher.compose import Composition, Context, common, plain
+
+from test_presets import NONE, write
 
 POSIX = pytest.mark.skipif(sys.platform == "win32",
                            reason="the fake harness is a script run by its #! line")
@@ -210,9 +212,7 @@ def test_make_files_writes_the_brief_file_private(tmp_path):
 @POSIX
 def test_a_headless_plain_launch_end_to_end(tmp_path, work, monkeypatch):
     rig = Harness.on_path(tmp_path, monkeypatch)
-    fake = rig.bin / "toy"
-    fake.write_text(FAKE_HARNESS.format(python=sys.executable))
-    fake.chmod(0o755)
+    console_script(rig.bin, "toy", FAKE_HARNESS)
     monkeypatch.setenv("TOY_KEY", "secret")
     req = LaunchRequest(typed={"harness": "toy", "target": "headless", "brief": "do it"},
                         cwd=str(work), request_id="r1", actor="ann")
@@ -304,3 +304,237 @@ def test_the_unset_field_is_checked(change, problem):
         return
     with pytest.raises(catalog.CatalogError, match=problem):
         kit.parse(rows=rows)
+
+
+# -- the per-launch rows of Muse, Grok and Antigravity --------------------------------
+
+CONFIG_ROW = """
+[config]
+type = "list"
+default = []
+repeatable = true
+doc = "A setting for this run, key=value."
+fork = "copy"
+flag = "-c"
+modes = ["interactive", "single"]
+"""
+
+
+def resolved_launch(work: Path, harness: str, *, off_posture: bool = False,
+                    brief: str | None = None, compaction: bool = True,
+                    extra: tuple[str, ...] = (), **typed) -> Composition:
+    found = presets.read(write(""))
+    resolved = presets.resolve(
+        presets.Request(typed={"harness": harness, **typed}, cwd=str(work),
+                        off_posture=off_posture),
+        presets=found, available=NONE)
+    launch = {**resolved.values, catalog.EXTRA: extra} if extra else resolved.values
+    return compose.compose(launch, ctx(mode=resolved.mode, brief=brief,
+                                       chosen=frozenset(resolved.chosen),
+                                       compaction_enabled=compaction))
+
+
+def test_a_config_rows_items_compose_and_its_held_and_posture_keys_are_refused(
+        monkeypatch, work):
+    kit.install(monkeypatch, rows=CONFIG_ROW)
+    monkeypatch.setitem(catalog.POSTURE_KEYS, "toy",
+                        (("-c",), {"perm*": "permission_mode"}))
+    monkeypatch.setitem(catalog.HELD_KEYS, "toy", (("-c",), ("keep*",)))
+    monkeypatch.setitem(catalog.HELD_WORDS, "toy", ("held", "leave it out"))
+    got = compose.compose(values(work, target="terminal", config=["a=1", 'b="x"']), ctx())
+    assert got.argv[-4:] == ("-c", "a=1", "-c", 'b="x"')
+    with pytest.raises(catalog.PostureKey) as caught:
+        compose.compose(values(work, target="terminal", config=["a=1", "Perm.x=2"]), ctx())
+    assert caught.value.row == "permission_mode" and caught.value.code == "owned"
+    with pytest.raises(catalog.HeldValue):
+        compose.compose(values(work, target="headless", config=["keep_it=0"]),
+                        ctx(brief="go"))
+
+
+def test_a_muse_config_row_composes_in_both_modes(work):
+    got = resolved_launch(work, "muse", target="terminal", config=["model_verbosity=1"])
+    assert got.argv[-2:] == ("-c", "model_verbosity=1")
+    got = resolved_launch(work, "muse", target="headless", brief="go",
+                          config=["a=1", 'b="x"'])
+    assert got.mode == "exec" and got.argv[-4:] == ("-c", "a=1", "-c", 'b="x"')
+
+
+def test_muse_takes_its_long_config_flag_as_the_row_and_passes_short_c_on():
+    # As on Codex: the launcher's parser reads the long spelling, and -c passes on,
+    # checked by the passed-on fence.
+    parsed = catalog.parse(["--config", "a=1", "--config=b=2"], "muse")
+    assert list(parsed.values["config"]) == ["a=1", "b=2"] and parsed.extra == ()
+    parsed = catalog.parse(["-c", "a=1"], "muse")
+    assert parsed.values.get("config") is None and parsed.extra == ("-c", "a=1")
+
+
+@pytest.mark.parametrize(("items", "error", "row"), [
+    (["permissions.x=1"], catalog.PostureKey, "permission_profile"),
+    (["a=1", "Sandbox.x=1"], catalog.PostureKey, "disable_sandbox"),
+    (["contributor_mode=false"], catalog.HeldValue, None),
+])
+def test_a_muse_config_item_is_fenced_as_a_passed_on_one(work, items, error, row):
+    with pytest.raises(error) as caught:
+        resolved_launch(work, "muse", target="terminal", config=items)
+    assert caught.value.code == "owned"
+    if row is not None:
+        assert caught.value.row == row
+
+
+def test_grok_takes_disallowed_tools_memory_and_minimal(work):
+    got = resolved_launch(work, "grok", target="terminal",
+                          disallowed_tools=["bash", "edit"], memory=False, minimal=True)
+    argv = list(got.argv)
+    assert argv[argv.index("--disallowed-tools") + 1] == "bash,edit"
+    assert "--no-memory" in argv and "--minimal" in argv
+    # File order: the tools rows, then the rendering row.
+    assert argv.index("--disallowed-tools") < argv.index("--no-memory") < argv.index(
+        "--minimal")
+    headless = resolved_launch(work, "grok", target="headless", brief="go",
+                               disallowed_tools=["bash"], memory=False)
+    assert "--disallowed-tools" in headless.argv and "--no-memory" in headless.argv
+    unset = resolved_launch(work, "grok", target="terminal")
+    assert not {"--disallowed-tools", "--no-memory", "--minimal"} & set(unset.argv)
+
+
+@pytest.mark.parametrize(("argv", "value"), [
+    (["--no-memory"], False), (["--memory"], True), ([], None)])
+def test_the_launcher_parses_grok_memory_both_ways(argv, value):
+    parsed = catalog.parse(argv, "grok")
+    assert parsed.values.get("memory") is value and parsed.extra == ()
+
+
+def test_grok_takes_disallowed_tools_and_minimal_as_rows_not_passed_on_flags():
+    parsed = catalog.parse(["--disallowed-tools", "bash", "--minimal"], "grok")
+    assert list(parsed.values["disallowed_tools"]) == ["bash"]
+    assert parsed.values["minimal"] is True and parsed.extra == ()
+
+
+def test_an_antigravity_settings_row_is_posture_and_composes_with_off_posture(work):
+    settings = '{"theme": "dark"}'
+    with pytest.raises(presets.OffPosture):
+        resolved_launch(work, "antigravity", target="terminal", settings=settings)
+    got = resolved_launch(work, "antigravity", target="terminal", off_posture=True,
+                          settings=settings)
+    assert got.argv[-2:] == ("--settings", settings)
+    unset = resolved_launch(work, "antigravity", target="terminal")
+    assert "--settings" not in unset.argv
+
+
+# -- the compaction control -------------------------------------------------------------
+
+#: The words every Muse launch adds while compaction is off.
+MUSE_CONTROL = ("-c", "context_compaction.soft_threshold=0.99",
+                "-c", "context_compaction.hard_threshold=1.0")
+TOY_CONTROL = catalog.CompactionControl(args=("--compact", "never"),
+                                        env={"TOY_COMPACT": "100"})
+
+
+def with_control(monkeypatch, cat: catalog.Catalog, **controls) -> None:
+    """The toy catalog `cat` with a compaction control on the modes named in
+    `controls`."""
+    modes = {name: dataclasses.replace(mode, compaction_off=controls.get(name))
+             for name, mode in cat.modes.items()}
+    patched = dataclasses.replace(cat, modes=modes)
+    real = catalog.load
+    monkeypatch.setattr(catalog, "load",
+                        lambda harness: patched if harness == "toy" else real(harness))
+
+
+def test_compaction_off_composes_a_modes_control_and_drops_the_warning(
+        monkeypatch, work, toy):
+    with_control(monkeypatch, toy, interactive=TOY_CONTROL)
+    got = compose.compose(values(work, target="terminal",
+                                 **{catalog.EXTRA: ["--verbose"]}),
+                          ctx(compaction_enabled=False))
+    # The control's words follow the rows and come before the flags passed on.
+    assert list(got.argv) == ["toy", "--permission-mode", "default", "--cwd", str(work),
+                              "--compact", "never", "--verbose"]
+    assert got.env == {"MOXI_LAUNCHER_REQUEST": "r1", "TOY_COMPACT": "100"}
+    assert got.compaction_controlled and got.warnings == ()
+
+
+def test_a_mode_without_a_control_keeps_the_warning(monkeypatch, work, toy):
+    with_control(monkeypatch, toy, interactive=TOY_CONTROL)
+    got = compose.compose(values(work, target="headless"),
+                          ctx(brief="go", compaction_enabled=False))
+    assert got.mode == "single" and not got.compaction_controlled
+    assert "--compact" not in got.argv and "TOY_COMPACT" not in got.env
+    assert got.warnings == ("compaction stays on: toy has no per-run control Moxi knows",)
+
+
+def test_compaction_on_composes_a_controlled_mode_as_before(monkeypatch, work, toy):
+    before = compose.compose(values(work, target="slot"), ctx(brief="go"))
+    with_control(monkeypatch, toy, interactive=TOY_CONTROL)
+    after = compose.compose(values(work, target="slot"), ctx(brief="go"))
+    assert after == before and not after.compaction_controlled
+
+
+@pytest.mark.parametrize(("target", "mode_name", "brief"), [
+    ("terminal", "interactive", None), ("headless", "exec", "go")])
+def test_compaction_off_moves_muses_thresholds_to_the_windows_edge(
+        work, target, mode_name, brief):
+    got = resolved_launch(work, "muse", target=target, brief=brief, compaction=False)
+    assert got.mode == mode_name and got.compaction_controlled
+    assert got.argv[-4:] == MUSE_CONTROL
+    assert not [warning for warning in got.warnings if "compaction" in warning]
+    on = resolved_launch(work, "muse", target=target, brief=brief)
+    assert not on.compaction_controlled
+    assert not [word for word in on.argv if "context_compaction" in word]
+    assert got.argv[:-4] == on.argv
+
+
+@pytest.mark.parametrize("harness", ["antigravity", "grok"])
+def test_a_harness_with_no_proven_control_keeps_the_warning(work, harness):
+    got = resolved_launch(work, harness, target="terminal", compaction=False)
+    assert not got.compaction_controlled
+    assert got.warnings[-1] == (
+        f"compaction stays on: {harness} has no per-run control Moxi knows")
+    assert got.argv == resolved_launch(work, harness, target="terminal").argv
+
+
+@pytest.mark.parametrize(("config", "extra"), [
+    (["context_compaction.hard_threshold=0.5"], ()),
+    (["a=1", " context_compaction.soft_threshold =0.5"], ()),
+    ([], ("-c", "context_compaction.soft_threshold=0.5")),
+    ([], ("--config=context_compaction.hard_threshold=0.5",)),
+])
+def test_a_key_the_control_sets_is_refused_while_compaction_is_off(work, config, extra):
+    with pytest.raises(plain.CompactionKey) as caught:
+        resolved_launch(work, "muse", target="terminal", config=config, extra=extra,
+                        compaction=False)
+    assert caught.value.code == "compaction-off" and caught.value.row == "config"
+    assert "compaction.enabled true" in caught.value.hint
+    # With compaction on, the setting is the user's to make.
+    got = resolved_launch(work, "muse", target="terminal", config=config, extra=extra)
+    assert not got.compaction_controlled
+
+
+@pytest.mark.parametrize("extra", [
+    ("--context-compaction-hard-threshold", "0.5"),
+    ("--context-compaction-hard-threshold=0.5",),
+    ("--context-compaction-soft-threshold", "0.5"),
+    ("--context-compaction-soft-threshold=0.5",),
+])
+def test_a_dedicated_flag_for_a_controlled_key_is_refused(work, extra):
+    with pytest.raises(plain.CompactionKey) as caught:
+        resolved_launch(work, "muse", target="headless", brief="go", extra=extra,
+                        compaction=False)
+    assert caught.value.code == "compaction-off" and caught.value.row == "config"
+    assert "compaction.enabled true" in caught.value.hint
+    # With compaction on, the setting is the user's to make.
+    got = resolved_launch(work, "muse", target="headless", brief="go", extra=extra)
+    assert not got.compaction_controlled
+
+
+def test_other_muse_settings_pass_beside_the_control(work):
+    strategy = 'context_compaction.strategy="summary-preserved-suffix/v1"'
+    got = resolved_launch(work, "muse", target="terminal", compaction=False,
+                          config=[strategy])
+    assert got.compaction_controlled and got.argv[-4:] == MUSE_CONTROL
+    assert ("-c", strategy) == got.argv[-6:-4]
+
+
+def test_config_items_reads_both_spellings():
+    words = ["-c", "a=1", "--config=b=2", "--config", "c=3", "-x", "d=4", "-c"]
+    assert plain.config_items(("-c", "--config"), words) == ["a=1", "b=2", "c=3"]

@@ -26,6 +26,10 @@ from playwright.sync_api import expect
 
 from tab_shells import DEAREST, SECOND, SESSIONS, SONNET, open_tab, run, seed_shell, session_id, view_of
 
+_browser = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
+press = _browser.press
+settled = _browser.settled
+
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
                                  reason="usage's page is checked in a browser on Linux; the "
@@ -101,6 +105,7 @@ def sessions(page, *, opened: bool = False):
         panel = open_tab(page, "sessions")
     tab = view_of(panel).locator("[data-part=sessions-tab]")
     expect(rows_of(tab).first).to_be_visible()
+    settled(page)
     return panel, tab
 
 
@@ -147,6 +152,16 @@ def names_of(tab) -> list[str]:
 
 def chip(tab, name: str):
     return tab.get_by_role("radiogroup", name="Which sessions").get_by_role("radio", name=re.compile(rf"^{name} \d+$"))
+
+
+def range_button_of(tab):
+    """The range menu's button, once every chip beside it holds its count. A chip whose
+    count, or the `Running now` chip itself, arrives later widens the chips and moves the
+    button along the row; a press whose down came before that and whose up came after it
+    lands on the chips, and the menu never opens."""
+    expect(tab.get_by_role("radiogroup", name="Which sessions").get_by_role("radio")).to_have_text(
+        [re.compile(rf"^{name} \d+$") for name in ("This window", "Running now", "Last 30 days")])
+    return tab.locator("[data-filter=range] button.pick")
 
 
 # --- the chips and the range -------------------------------------------------------------------
@@ -268,17 +283,18 @@ def test_a_next_page_that_failed_is_read_again_only_on_a_scroll_or_load_more(pag
 
 def test_a_range_from_the_menu_sets_the_list_and_lets_go_of_the_chip(page):
     _panel, tab = sessions(page)
-    range_button = tab.locator("[data-filter=range] button.pick")
+    range_button = range_button_of(tab)
     expect(range_button).to_contain_text("this window")
-    range_button.click()
+    press(range_button)
     menu = tab.get_by_role("menu", name="Range")
-    menu.get_by_role("menuitemradio", name=re.compile(r"Last 7 days")).click()
+    press(menu.get_by_role("menuitemradio", name=re.compile(r"Last 7 days")))
     expect(menu).to_have_count(0)
     expect(tab.locator("[data-part=sentence]")).to_have_text("5 sessions in the last 7 days, dearest first.")
     expect(chip(tab, "This window")).to_have_attribute("aria-checked", "false")
     expect(range_button).to_contain_text("last 7 days")
-    range_button.click()
-    tab.get_by_role("menu", name="Range").get_by_role("menuitemradio", name=re.compile(r"^.?Today")).click()
+    press(range_button)
+    press(tab.get_by_role("menu", name="Range").get_by_role(
+        "menuitemradio", name=re.compile(r"^.?Today")))
     expect(tab.locator("[data-part=sentence]")).to_have_text("3 sessions today, dearest first.")
 
 
@@ -291,7 +307,7 @@ def test_an_open_range_menu_keeps_its_element_and_focus_when_the_project_list_ar
                lambda route: route.continue_() if let_through else held.append(route))
     panel = open_tab(page, "sessions")
     tab = view_of(panel).locator("[data-part=sessions-tab]")
-    range_button = tab.locator("[data-filter=range] button.pick")
+    range_button = range_button_of(tab)
     range_button.click()
     menu = tab.get_by_role("menu", name="Range")
     first = menu.get_by_role("menuitemradio").first
@@ -326,7 +342,7 @@ def test_an_open_range_menu_keeps_its_element_and_focus_when_the_day_turns_over(
     page.route(re.compile(r"/m/usage/api/status(\?|$)"), status)
     panel, tab = sessions(page)
     expect(tab.locator("select[data-filter=place] option", has_text="proj-a")).to_have_count(1)
-    range_button = tab.locator("[data-filter=range] button.pick")
+    range_button = range_button_of(tab)
     range_button.click()
     menu = tab.get_by_role("menu", name="Range")
     first = menu.get_by_role("menuitemradio").first

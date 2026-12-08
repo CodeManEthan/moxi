@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.9 (unreleased)
+## Unreleased
 
 - `/m/ui/client.js` defines `<moxi-ui-harness name label model size>`, the harness mark:
   two letters on a rounded square, in the harness's kind colour on a 10% tint for the
@@ -12,6 +12,97 @@
 - The band of pages takes room under the top line while it is open, and the page moves
   down under it. It was a layer over the page, and its lower edge cut through whatever
   the page showed first, such as the Rounds page's `Go through in order`.
+- For module authors: when one of `moxi_ui.testing`'s own calls to Playwright runs past its
+  bound, the fixture now waits (up to `WAIT_S`) for the browser's processes it killed to
+  end before the call fails or goes on. On Windows a killed process ends a moment after
+  the kill, so a test that read the browser's processes as soon as the call failed could
+  find them still running.
+- The Settings page shows, beside a row it saved, the lines `moxi config set` gave about
+  the module's units: a daemon's units applied, or a timer turned on whose unit is not
+  written yet, with the `moxi install <module> --units-only` that writes it. A saved row
+  had shown none of them.
+
+- A page server's idle time now counts from when uvicorn has started serving, not from
+  before it imports uvicorn. A start that took longer than the page's `idle_s`, as one
+  that compiles uvicorn on a loaded machine can with a short test `--idle-s`, stopped
+  the server as idle before it read the request that started it.
+- The loopback server fills `platform` before uvicorn starts through the core's
+  `moxi.paths.uname`, the same WMI-free read, in place of its own copy of it.
+- For module authors: `moxi_ui.testing`'s phone bridge ends a connection on `cut` and
+  `stop` on Windows too. A shutdown there doesn't end a read another thread is waiting
+  in, so a connection whose browser side stayed open was never ended; its pumps now
+  also look every 50 ms whether their sockets were ended.
+- On Windows, a loopback connection whose own deadline ran out while the server was
+  still to prove itself could raise "no answer to /api/prove within 1.0 s" rather than
+  `TimeoutError`, since a timer there can fire a clock step before its time. The bound
+  that applied is now read from the bounds themselves, on every system.
+- On Windows, two sign-ins at the same moment could both spend one sign-in ticket or one
+  phone pairing code, since Windows lets two holders of a file each delete it. A ticket's
+  spend now takes turns with every other spend in the shell, on every system.
+- For module authors: a test shell that a module- or session-scoped fixture starts through
+  `ui_shells` (the `ui_shell` fixture among them) keeps the core's record of the
+  terminal's environment under its own home, as it did before moxi-dev's test kit gave
+  wider fixtures the run's environment; one a test starts still reads the test's.
+  `TestShell` and `shell_env` take `anchor_at_home` for the same choice.
+- For module authors, `ui_render(page, module=..., route=...)` is a render test's look at
+  a page, in a test marked `render`: the clipped-text check in every run, and with
+  `--ui-shots DIR` the page's shots for an agent to judge, at the widths of
+  `--ui-shot-widths` and, in the dark colour scheme, `--ui-shot-dark-widths`, with the
+  band shown, hidden and shown again, in up to three tiles, and a record per page,
+  `<stem>.json`, holding its shots and what the clipped-text check found at each.
+  `--ui-shot-pages` picks the pages. `read_clipped` returns what the clipped-text check
+  finds without raising; `check_clipped` raises on it as before, and untoggled it names
+  its read by the band's state as the page has it.
+- The contract check (`ui_component_check`) no longer counts against a component a fetch
+  another module's script in the page started while it was placed, such as comms' Home
+  row reading `/m/comms/api/mail` every 30 s, which failed cache's check now and then.
+  A fetch the component's own scripts or the shell's kit start still counts, and so does
+  one from another module's element the component placed without `allow`.
+- The modules view test reads its first boxes only once every block is placed and has its
+  answer.
+- For module authors, a page may declare an upload route, `Route(path, "upload", handler,
+  upload_cap_bytes=..., upload_dir=...)`, whose body is a file. The base streams the body
+  to a new owner-only file in a folder of that one name under the module's state
+  directory, never holding it whole, and the handler gets it as `call.upload` (an
+  `Upload` with `path` and `size_bytes`). The cap is required and has no 1 MiB ceiling; a
+  body past it is a 413. A refused body, a client gone mid-body, a short body and a
+  handler that raises leave no file. The request carries `Content-Type:
+  application/octet-stream`, and an upload route is never reached through the gateway.
+  The shell's proxy sends it as an act, its body streamed. The export carries
+  `upload_cap_bytes`, and `gate_matrix` sends upload routes their refusals.
+- The Settings page opens each module's pane with its install choices, the questions
+  `moxi install` asks once per machine (`install` on a key of `moxi config <module> show
+  --json`), under `Install choices`: each with its question; an answered one is the key's
+  own row, saved like any key; an unanswered one shows On and Off with the module's
+  suggested answer selected and `Confirm`, which runs `moxi config answer --by ui` through
+  the new `POST /api/settings/answer`. Nothing is written for a choice until Confirm, and
+  an answer that can hurt asks first with the confirm Save shows for the same change. The
+  choices leave the pane's other rows. A key set in the config file by hand counts as
+  answered.
+- The shell shows one line before the page at the desk while any module has an unanswered
+  install choice: `N install choices to review`, linking to the Settings page's first
+  module holding one. The line follows the pages band when it is shown. The new
+  `GET /api/settings/review` counts again after an answer or a save on the Settings page,
+  when the modules change and when the
+  browser signs in again, and goes when none is left. A page opened or drawn anew while
+  a count is out, from a link, Back or Forward too, waits for that count, so the line's
+  arrival never moves it.
+- `check_component` and `check_width` place a component only once the page has settled
+  (`settled`): the shell draws a page opened anew only once the install choices' count is
+  in, and that draw would take a host placed before it out of the panel.
+- The band of pages is shown by default wider than a phone (above 720 px), and stays
+  shown across a pick, Escape, a click on the page and a focus moving away. The page's
+  name in the top line hides it and shows it again, and the browser keeps that choice
+  (`localStorage` item `moxi-ui-band`) across moves and reloads. At a phone's width it
+  starts hidden on every page, opens from the page's name and hides again on a pick, and
+  nothing is kept; there it still closes on Escape, a click outside and a focus moving
+  away, quiets the list keys while open, and keeps Tab in the order it is seen. Wider
+  than a phone the list keys stay with the page, and Tab walks the band in the document's
+  order, after the top line.
+- The band of pages takes room under the top line while it is shown, at every width, and
+  the page moves down under it. It was a layer over the page, and its lower edge cut
+  through whatever the page showed first, such as the Rounds page's `Go through in
+  order`.
 - `moxi_ui.testing.browser.check_clipped`, the clipped-text check, and its fixture
   `ui_clip_check`: at 1280, 1440, 1920 and 390 px, with the band of pages hidden, shown,
   hidden again and shown again, no text or control is cut off by a box that clips it,
@@ -27,10 +118,10 @@
 - `<moxi-ui-meter>`'s `tick` takes several numbers, separated by commas or spaces, and
   draws a tick for each on the bar's scale, such as the marks a context passes on its way
   to the window. One number draws one tick, as before.
-- The open band of pages closes on a focus outside the top line and the band only when a
-  person's key or press moved that focus. A page that focuses itself as it arrives, such
-  as Home's launch box taking the caret, no longer closes a band opened in Home's first
-  moments; a Tab or a press out of the band still closes it.
+- The band of pages opened at a phone's width closes on a focus outside the top line and
+  the band only when a person's key or press moved that focus. A page that focuses itself
+  as it arrives, such as Home's launch box taking the caret, no longer closes a band
+  opened in Home's first moments; a Tab or a press out of the band still closes it.
 - Pages show times by the core's time settings. The shell's document carries
   `data-time-zone` and `data-clock` on its root, the zone and clock `moxi.times.read()`
   gives each time it is served, and the gateway's document carries them beside its own

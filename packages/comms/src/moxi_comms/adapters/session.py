@@ -42,6 +42,27 @@ directory, forks the session's adapter, and execs `claude`:
     endpoint command), the launch is refused before anything starts, with
     `moxi.exit.ERROR`.
 
+**A headless launch** (`--headless`) runs the session with nobody in it, through turns'
+Claude host: the wrapper execs `moxi-turns-claude-host --cwd <cwd> --session-id <U> --
+<turns' additions> <passthrough> -n <label>` (found by `moxi.paths.script`, never on
+PATH), which runs each turn as one `claude -p` run on the session. It hands the session
+its brief (`--brief TEXT`, or `--brief-file F`) as its first turn, writing it to
+`brief.md` (0600) in the session's runtime directory, and ends by its exit rule (`--exit
+WHEN`, repeatable: `done`, `cold`, `idle=<D>`, `after=<D>`; `done` when none is given;
+`headless.launch_plan` reads them as the Codex wrapper does), by `moxi comms
+exit-session`, or when its host or its adapter ends. The host holds a lifeline whose
+other end only the adapter holds (`moxi.proc.exec_env`). The session id is the host's
+own flag: a new session's, the one `launch_session_id` names; a continued one's, the
+`--resume U` the passthrough holds, which goes to the host whole; a fork's, the
+wrapper's, with the passthrough's `--resume R --fork-session` going to the host whole.
+The `--session-id U` the wrapper adds to a plain launch's passthrough is not added here.
+Refused with exit 2 before anything starts: `--exit`, `--brief` and `--brief-file`
+without `--headless`; `--headless` without a brief or with both; anything
+`headless.parse_exit` refuses; a resume with no session id; and every line turns' host
+would refuse (`turns.claude_host_refusal`). A host that `moxi.paths.script` can't find
+ends the launch with `moxi.exit.ERROR`. A rule with `idle=` or `after=` and no `cold`
+gets one warning line.
+
 It also passes the session's NATIVE LABEL: `-n`, rendered here by `native_name()`
 (see there for the spelling). Two flags, two namespaces -- `--agent` carries a ROLE file
 and is whoever launches the session's to pass, `-n` carries the label and is comms' to
@@ -58,10 +79,9 @@ The identity is stamped into the session's environment at launch (`MOXI_COMMS_NA
 beside the adapter's claim socket (`MOXI_COMMS_CLAIM_SOCKET`). `moxi comms send` inside that
 session reads who it is speaking as from the claim socket; the stamp alone sends nothing.
 
-The wrapper also stamps how its own comms is run, `MOXI_COMMS_COMMAND` (its `moxi`
-script by absolute path, `context.own_comms`). comms' listener names it in the session's
-layer one, so the agent runs this install's comms and not whatever `moxi` its shell's
-PATH finds first.
+The wrapper compares its own `moxi` script with the launching PATH and stamps the chosen
+`MOXI_COMMS_COMMAND` and `MOXI_COMMS_PATH_CLASS`. comms' listener renders their path line.
+When both paths identify the same script, the command is bare and the line is absent.
 
 `--director <name>` (repeatable) declares this session's directors. The names are
 qualified HERE -- bare -> the global identity, `name@scope` explicit, `name@global`
@@ -85,12 +105,13 @@ from pathlib import Path
 from moxi import exit as moxi_exit
 
 from .. import directors as directors_mod
-from ..constants import (CLAIM_SOCKET_ENV, COMMAND_ENV, GLOBAL_ENV, NAME_ENV, PROJECT_ENV,
-                         SCOPE_ENV, SHIM_SOCKET_ENV)
-from ..context import own_comms
+from ..constants import (CLAIM_SOCKET_ENV, COMMAND_ENV, GLOBAL_ENV, NAME_ENV,
+                         PATH_CLASS_ENV, PROJECT_ENV, SCOPE_ENV, SHIM_SOCKET_ENV)
+from ..context import POSIX, comms_command, own_script
 from ..mcp import additions as mcp_additions
 from ..paths import claim_socket, log_dir, runtime_root
 from ..scoping import GLOBAL, NAME_RE, project_key, qualify
+from . import headless as headless_mod
 from .word import BOUND, FAILED, await_word, exit_of, teller
 
 #: The old wrapper stamp, scrubbed from a child's environment so a nested session
@@ -103,6 +124,10 @@ SOCKET_ENV = SHIM_SOCKET_ENV
 READY_WAIT = 15.0
 #: The separator the native layer wears where the comms identity wears `@`.
 NATIVE_AT = "-at-"
+#: turns' Claude host, the console script a headless launch execs.
+HOST = "moxi-turns-claude-host"
+#: A headless launch's brief, in the session's runtime directory.
+BRIEF_NAME = "brief.md"
 
 
 def native_name(name: str, scope: str) -> str:
@@ -156,7 +181,7 @@ def sessions_dir(env=None) -> Path:
 #: as the outer identity.
 INHERITED_COMMS_ENV = (NAME_ENV, SCOPE_ENV, GLOBAL_ENV,
                        "MOXI_COMMS_DIRECTORS", "MOXI_COMMS_POLICY_DIRECTORS", SOCKET_ENV, "MOXI_COMMS_SOCKET",
-                       PROJECT_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV,
+                       PROJECT_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV, PATH_CLASS_ENV,
                        *mcp_additions.STAMPS)
 
 
@@ -217,11 +242,18 @@ class Session:
 
     def __init__(self, session_id: str, *, name=None, scope=None,
                  global_=False, project=None, directors=(), native=None, comms=None,
-                 policy_directors=()):
+                 path_class=None, policy_directors=(),
+                 exit_rule: headless_mod.ExitRule | None = None,
+                 brief: str | None = None):
         self.id = session_id
+        #: A headless launch's exit rule and brief; None for a launch with a person.
+        self.exit_rule = exit_rule
+        self.brief = brief
         #: How the launching install's comms is run (`context.own_comms`), stamped as
         #: `MOXI_COMMS_COMMAND` for the listener to name in layer one; None stamps none.
         self.comms = comms
+        #: How the agent shell's bare moxi lookup compared with `self.comms`.
+        self.path_class = path_class
         #: The session id this launch names to `claude`, or None for an
         #: unnamed resume, which states none until the adapter's first look.
         self.stated_id: str | None = None
@@ -247,6 +279,14 @@ class Session:
         #: The adapter's claim socket, keyed by the session id as its claim file is.
         self.claim_socket = claim_socket(session_id)
 
+    @property
+    def headless(self) -> bool:
+        return self.exit_rule is not None
+
+    @property
+    def brief_path(self) -> Path:
+        return self.dir / BRIEF_NAME
+
     # ------------------------------------------------------------------ pieces
     def env(self, base=None) -> dict:
         """The session's environment: the identity stamp, the claim socket and the
@@ -258,6 +298,8 @@ class Session:
         env[CLAIM_SOCKET_ENV] = str(self.claim_socket)   # scrubbed above; this session's
         if self.comms:
             env[COMMAND_ENV] = self.comms                # scrubbed above too
+            if self.path_class:
+                env[PATH_CLASS_ENV] = self.path_class
         return env
 
     def write(self) -> Path:
@@ -272,9 +314,26 @@ class Session:
             (self.dir / stale).unlink(missing_ok=True)
         return self.dir
 
+    def write_brief(self) -> Path:
+        """Write a headless launch's brief to its 0600 file in the session's directory."""
+        from moxi import files as moxi_files
+
+        moxi_files.atomic_write(self.brief_path, self.brief or "", mode=0o600)
+        return self.brief_path
+
     def log_path(self) -> Path:
         """Where the session's adapter writes its log."""
         return log_dir() / f"claude-{self.id}.log"
+
+    def host_argv(self, host, extra=(), *, cwd: str, claude: str = "claude") -> list[str]:
+        """A headless launch's line: turns' Claude host with the session's working
+        directory and id, then `--` and what each run of `claude` gets, the passthrough
+        and the native label as `claude_argv` renders them. The id is the host's own
+        flag, never a passthrough word: the host refuses `--session-id` there."""
+        line = [str(host), "--cwd", cwd, "--session-id", self.id]
+        if claude != "claude":
+            line += ["--claude", claude]
+        return [*line, "--", *self.claude_argv(extra)[1:]]
 
     def claude_argv(self, extra=(), claude: str = "claude") -> list[str]:
         """The `claude` argv, ending in the native ADDRESS this session answers to.
@@ -362,18 +421,11 @@ def _flag_value(passthrough, *names):
 
 
 def _claim_socket_is_live(path) -> bool:
-    """True when another launch of the same session id still serves its claim socket.
-    A stale socket file or none at all is False."""
-    import socket
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(0.5)
-    try:
-        s.connect(str(path))
-        return True
-    except OSError:
-        return False
-    finally:
-        s.close()
+    """True when another launch of the same session id still serves its claim socket
+    (`claimfile.serves`). A stale socket file or none at all is False."""
+    from .. import claimfile
+
+    return claimfile.serves(path)
 
 
 def launch_session_id(passthrough, own=None):
@@ -572,8 +624,25 @@ def directors_line(directors, policy=(), *, opted_out: bool = False) -> str | No
                                   opted_out=opted_out)
 
 
-def main(argv=None, prog: str = "moxi-comms-claude") -> int:
-    own, passthrough = split_passthrough(argv)
+def _claude_comms(env=None, *, find_script=None, which=shutil.which):
+    """This install's command and Claude Code's launching-PATH classification.
+
+    Claude Code may prepend another install through the user's shell snapshot after
+    launch; that residual is documented in comms' README. The wrapper changes no PATH.
+    """
+    effective = os.environ if env is None else env
+    path = own_script(find_script)
+    if path is None:
+        return None
+    try:
+        found = which("moxi", path=effective.get("PATH"))
+    except Exception:  # noqa: BLE001 -- lookup failures are the unavailable class
+        found = None
+    return comms_command(path, POSIX, found)
+
+
+def build_parser(prog: str = "moxi-comms-claude") -> argparse.ArgumentParser:
+    """The wrapper's own flags: everything before the first `--`."""
     ap = argparse.ArgumentParser(
         prog=prog,
         description="start a Claude Code session with a comms identity",
@@ -602,6 +671,26 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
     ap.add_argument("--claude", default="claude", help="the claude binary")
     ap.add_argument("--dry-run", action="store_true",
                     help="make the session directory and print the launch line; fork and exec nothing")
+    nobody = ap.add_argument_group("a headless launch",
+                                   "a session nobody sits in, ended by its exit rule")
+    nobody.add_argument("--headless", action="store_true",
+                        help="no window: turns' Claude host runs each turn as a claude -p "
+                             "run on the session, the brief is the first turn, mail "
+                             "starts turns while the cache is warm, and the session ends "
+                             "by --exit")
+    nobody.add_argument("--exit", action="append", default=[], metavar="WHEN",
+                        help="when the session ends (repeatable, the first to fire wins): "
+                             "done, cold, idle=<D>, after=<D>, D like 90m or 2h "
+                             "(default: done)")
+    nobody.add_argument("--brief", metavar="TEXT", help="the session's first turn")
+    nobody.add_argument("--brief-file", metavar="F",
+                        help="a file whose text is the session's first turn")
+    return ap
+
+
+def main(argv=None, prog: str = "moxi-comms-claude") -> int:
+    own, passthrough = split_passthrough(argv)
+    ap = build_parser(prog)
     args = ap.parse_args(own)
     from ..config import ConfigError, load
     try:
@@ -636,11 +725,24 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
               "half goes in --scope or --global, never in the name.", file=sys.stderr)
         return 2
 
+    try:
+        exit_rule, brief = headless_mod.launch_plan(
+            headless=args.headless, exit_values=args.exit, brief=args.brief,
+            brief_file=args.brief_file, harness="claude")
+    except ValueError as exc:
+        print(f"{prog}: {exc}", file=sys.stderr)
+        return 2
+
     import uuid
     try:
         stated, named_argv = launch_session_id(passthrough, args.session_id)
     except ValueError as exc:
         print(f"{prog}: {exc}", file=sys.stderr)
+        return 2
+    if exit_rule is not None and stated is None:
+        print(f"{prog}: --headless continues a session only by its id, and this "
+              "passthrough resumes one without naming it; give --resume <session id>",
+              file=sys.stderr)
         return 2
     # An unnamed resume states no id until the look; its runtime dir is still named, by
     # the wrapper's own --session-id when it has one, in lowercase as a stated id is.
@@ -650,11 +752,15 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
         # The box's policy directors join the launch's own here, once (`effective`).
         full, policy = directors_mod.effective(
             args.director, cfg, own=own, use_policy=not args.no_policy_directors)
+        choice = _claude_comms()
         session = Session(session_id, name=args.name,
                           scope=args.scope, global_=args.global_,
                           project=args.project,
                           directors=full, policy_directors=policy,
-                          native=args.native, comms=own_comms())
+                          native=args.native,
+                          comms=None if choice is None else choice.command,
+                          path_class=None if choice is None else choice.path_class,
+                          exit_rule=exit_rule, brief=brief)
     except directors_mod.BadDirector as exc:
         print(f"{prog}: {exc}", file=sys.stderr)
         return 2
@@ -685,11 +791,31 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
     for note in additions.notes:
         print(f"{prog}: {note}", file=sys.stderr)
     env.update(additions.env)
+    host = None
+    if session.headless:
+        # turns' Claude host takes the id as its own flag, so the `--session-id` this
+        # wrapper adds for a new or forked session is not a passthrough word; a resume
+        # or a fork in the passthrough goes to the host whole.
+        from moxi import paths as moxi_paths
+
+        try:
+            host = moxi_paths.script(HOST)
+        except FileNotFoundError:
+            host = None
+        cmd = session.host_argv(host or HOST, [*not_given(additions.argv, passthrough),
+                                               *passthrough],
+                                cwd=os.getcwd(), claude=args.claude)
+        refusal = moxi_turns.claude_host_refusal(cmd[1:], env=env)
+        if refusal is not None:
+            print(f"{prog}: turns' Claude host would refuse this launch: {refusal}",
+                  file=sys.stderr)
+            return 2
+    else:
+        # The named id goes first, ahead of any `--` in the passthrough; turns' additions
+        # follow the wrapper's own flags and come before the passthrough.
+        cmd = session.claude_argv([*named_argv, *not_given(additions.argv, passthrough),
+                                   *passthrough], claude=args.claude)
     session.write()
-    # The named id goes first, ahead of any `--` in the passthrough; turns' additions
-    # follow the wrapper's own flags and come before the passthrough.
-    cmd = session.claude_argv([*named_argv, *not_given(additions.argv, passthrough),
-                               *passthrough], claude=args.claude)
 
     print(f"session {session.id}")
     print(f"  identity   {session.name} @ {session.scope}")
@@ -705,13 +831,28 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
     if tools_url is not None:
         print(f"  tools      {tools_url} (token in {mcp_additions.TOKEN_ENV}, minted at "
               "launch)")
+    if session.headless:
+        print(f"  headless   no window; ends on {', '.join(session.exit_rule.values)}, "
+              "exit-session, or its host or adapter ending")
+        print(f"  brief      {session.brief_path} ({len(session.brief)} chars, the first "
+              "turn)")
     print("  launch     " + " ".join(cmd))
+    if session.headless and session.exit_rule.cold_gap:
+        print(f"{prog}: {headless_mod.COLD_GAP}", file=sys.stderr)
     if args.dry_run:
         return 0
-    binary = shutil.which(args.claude)
-    if binary is None:
-        print(f"{prog}: no {args.claude!r} on PATH", file=sys.stderr)
-        return 2
+    if session.headless:
+        if host is None:
+            print(f"{prog}: turns' Claude host ({HOST}) is not installed in this "
+                  "environment; install moxi-turns here, the turns that has it",
+                  file=sys.stderr)
+            return moxi_exit.ERROR
+        binary = str(host)
+    else:
+        binary = shutil.which(args.claude)
+        if binary is None:
+            print(f"{prog}: no {args.claude!r} on PATH", file=sys.stderr)
+            return 2
     sys.stdout.flush()
     sys.stderr.flush()
     return launch(session, binary, cmd, env, prog=prog)
@@ -736,18 +877,29 @@ def launch(session: Session, binary: str, cmd: list[str], env: dict, *,
     `TEMPFAIL`. No word in `ready_wait` ends it too, with `TEMPFAIL`: `claude` never
     starts under a name the daemon hasn't bound. The wrapper closes its end of the pipe
     and exits, so the adapter's `BOUND`, if it comes, reaches nobody, and the adapter
-    stops."""
+    stops.
+
+    A headless launch writes its brief first, and execs turns' Claude host (`binary`,
+    `cmd` its line) holding a lifeline: a pipe made before the fork whose write end only
+    the adapter keeps (close-on-exec, so nothing it starts holds it) and whose read end
+    the host gets (`moxi.proc.exec_env`). The host ends when the adapter does, by any
+    death."""
     from .terminal import pidfd_open   # not at the top: it needs termios, and the listener
     #                                    imports this module
 
+    if session.headless:
+        session.write_brief()
     harness_pid = os.getpid()
     handle = pidfd_open(harness_pid)
     r, w = os.pipe()
+    life_r, life_w = os.pipe() if session.headless else (None, None)
     child = os.fork()
     if child == 0:                                         # pragma: no cover - forked
         code = 70
         try:
             os.close(r)
+            if life_r is not None:
+                os.close(life_r)
             os.setsid()
             if os.fork() == 0:
                 code = 70
@@ -759,6 +911,8 @@ def launch(session: Session, binary: str, cmd: list[str], env: dict, *,
         finally:
             os._exit(code)
     os.close(w)
+    if life_w is not None:
+        os.close(life_w)
     os.waitpid(child, 0)
     os.close(handle)
     who = qualify(session.name, session.scope) if session.name else "the session"
@@ -766,6 +920,8 @@ def launch(session: Session, binary: str, cmd: list[str], env: dict, *,
         f"{prog}: waiting for the comms daemon to bind {who} (up to {ready_wait:g}s)",
         file=sys.stderr, flush=True))
     os.close(r)
+    if (word is None or word[0] != BOUND) and life_r is not None:
+        os.close(life_r)
     if word is None:
         print(f"{prog}: {who} was not launched: the comms daemon did not answer in "
               f"{ready_wait:g}s; try again, or run moxi comms doctor (its log: "
@@ -777,6 +933,10 @@ def launch(session: Session, binary: str, cmd: list[str], env: dict, *,
               f"{why or 'the adapter ended before it bound'} (its log: "
               f"{session.log_path()})", file=sys.stderr)
         return exit_of(code)
+    if life_r is not None:
+        from moxi import proc as moxi_proc
+
+        env = moxi_proc.exec_env(life_r, env)
     return exec_(binary, cmd, env)
 
 
@@ -825,7 +985,8 @@ def _adapter_process(session: Session, env: dict, harness_pid: int, handle: int,
     try:
         shim = adapter_shim(session, harness_pid)
         return claude_adapter.serve(shim, harness_pid, handle, say=say,
-                                    respawned=respawned)
+                                    respawned=respawned, brief=session.brief,
+                                    exit_rule=session.exit_rule)
     finally:
         say(FAILED, "the adapter ended")
         if not respawned or claude_adapter.ended(handle):
@@ -844,7 +1005,8 @@ def adapter_shim(session: Session, harness_pid: int, **extra):
     to `claude`, stated from the bind until the first look replaces it; an
     unnamed resume states none. Never an inherited `CLAUDE_CODE_SESSION_ID` (a wrapper
     run inside another session carries that session's). A name another session holds is
-    refused, not waited for: the wrapper ends that launch before `claude` starts."""
+    refused, not waited for: the wrapper ends that launch before `claude` starts. A
+    headless launch's claim records `headless` and its exit rule as `exit`."""
     from ..membership import TREE, root_of
     from .claude_shim import ClaudeShim
 
@@ -855,7 +1017,9 @@ def adapter_shim(session: Session, harness_pid: int, **extra):
                       policy_directors=session.policy_directors, autoreconnect=True,
                       session_id="", claim_key=session.id,
                       claim_socket=session.claim_socket,
-                      claim_roots=[root] if root else [], listen_claims=True, **extra)
+                      claim_roots=[root] if root else [], listen_claims=True,
+                      headless_exit=(session.exit_rule.values if session.headless
+                                     else None), **extra)
     shim.session_id = session.stated_id
     shim.WAIT_WHEN_HELD = False
     return shim

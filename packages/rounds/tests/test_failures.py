@@ -4,9 +4,11 @@ candidate's, and `QueueCi.failures` reading them with gh."""
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
+from moxi_dev.testing import console_script
 from moxi_rounds import ci, failures, queue_ci
 
 SCOPED_ONE = {"job": "scoped", "test": "tests/test_a.py::test_one"}
@@ -62,6 +64,24 @@ def test_a_runs_failures_hold_the_job_their_job_stands_for():
                            {"scoped": "linux"}) == [
         {"job": "scoped", "test": "t::a", "stands_for": "linux"},
         {"job": "web", "test": None}]
+
+
+def test_a_package_job_stands_for_the_job_its_pattern_names():
+    table = {"scoped-tree": "linux", "scoped (*)": "linux"}
+    found = failures.of_run(["scoped (rounds)", "scoped-tree", "web"], {}, table)
+    assert found == [{"job": "scoped (rounds)", "test": None, "stands_for": "linux"},
+                     {"job": "scoped-tree", "test": None, "stands_for": "linux"},
+                     {"job": "web", "test": None}]
+    # So a package job that fails whole is main's own where main's linux failed whole.
+    assert failures.new(found[:1], [{"job": "linux", "test": None}]) == []
+
+
+def test_an_exact_stands_for_key_wins_over_a_pattern():
+    table = {"scoped (*)": "linux", "scoped (rounds)": "rounds-linux"}
+    assert failures.of_run(["scoped (rounds)", "scoped (comms)"], {"scoped (rounds)":
+                                                                    ["t::a"]}, table) == [
+        {"job": "scoped (rounds)", "test": "t::a", "stands_for": "rounds-linux"},
+        {"job": "scoped (comms)", "test": None, "stands_for": "linux"}]
 
 
 def test_a_whole_tree_failure_is_mains_own_only_where_the_stood_for_job_names_no_test():
@@ -162,12 +182,10 @@ def test_queue_ci_reads_failures_from_the_jobs_and_the_failed_log(tmp_path, monk
     jobs = [{"name": "scoped", "status": "completed", "conclusion": "failure"},
             {"name": "lint", "status": "completed", "conclusion": "success"}]
     log = "scoped\tTest\t2026-11-22T10:00:00Z FAILED tests/test_a.py::test_one - boom\n"
-    gh = bin_dir / "gh"
-    gh.write_text(f"#!{sys.executable}\nimport sys\n"
-                  f"if '--log-failed' in sys.argv: print({log!r})\n"
-                  f"else: print({json.dumps(json.dumps(jobs))})\n", encoding="utf-8")
-    gh.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bin_dir}:{Path(sys.executable).parent}")
+    console_script(bin_dir, "gh", "import sys\n"
+                   f"if '--log-failed' in sys.argv: print({log!r})\n"
+                   f"else: print({json.dumps(json.dumps(jobs))})\n")
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{Path(sys.executable).parent}")
     found = ci.Declared(workflows=(ci.Workflow("ci.yml"),), local=None,
                         local_timeout_s=None, remote="origin", status=ci.STATUS,
                         ids=ci.IDS, status_timeout_s=10)
@@ -183,14 +201,11 @@ def test_queue_ci_gives_the_rerun_and_the_failed_log_the_settings_repo(tmp_path,
     bin_dir.mkdir()
     calls = tmp_path / "calls.jsonl"
     jobs = [{"name": "linux", "status": "completed", "conclusion": "failure"}]
-    gh = bin_dir / "gh"
-    gh.write_text(f"#!{sys.executable}\nimport json, sys\n"
-                  f"open({str(calls)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
-                  f"if '--log-failed' in sys.argv: print('')\n"
-                  f"elif 'rerun' not in sys.argv: print({json.dumps(json.dumps(jobs))})\n",
-                  encoding="utf-8")
-    gh.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bin_dir}:{Path(sys.executable).parent}")
+    console_script(bin_dir, "gh", "import json, sys\n"
+                   f"open({str(calls)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                   f"if '--log-failed' in sys.argv: print('')\n"
+                   f"elif 'rerun' not in sys.argv: print({json.dumps(json.dumps(jobs))})\n")
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{Path(sys.executable).parent}")
     found = ci.Declared(workflows=(ci.Workflow("ci.yml"),), local=None,
                         local_timeout_s=None, remote="origin",
                         status=(*ci.STATUS, "--repo", "owner/name"), ids=ci.IDS,
@@ -222,3 +237,50 @@ def test_queue_ci_gives_each_failure_the_job_it_stands_for(tmp_path, monkeypatch
         tmp_path, "a" * 40, read)
     assert got == [{**SCOPED_ONE, "stands_for": "linux"},
                    {"job": "web (ubuntu-latest)", "test": None}]
+
+
+# -- halving ------------------------------------------------------------------------------
+
+def test_halves_keep_order_with_the_first_half_the_larger():
+    assert failures.halves(["a", "b"]) == (["a"], ["b"])
+    assert failures.halves(["a", "b", "c"]) == (["a", "b"], ["c"])
+    members = [f"m{index}" for index in range(18)]
+    assert failures.halves(members) == (members[:9], members[9:])
+
+
+def test_a_split_with_no_member_implicated_or_every_member_is_the_halves():
+    for size in (2, 3, 18):
+        members = [[f"r{index}", "B1"] for index in range(size)]
+        assert failures.split(members, []) == failures.halves(members)
+        assert failures.split(members, members) == failures.halves(members)
+
+
+def test_a_split_deals_twelve_suspects_of_eighteen_six_to_each_half_of_nine():
+    members = [[f"r{index}", "B1"] for index in range(18)]
+    implicated = [one for index, one in enumerate(members) if index % 3 != 2]
+    first, second = failures.split(members, implicated)
+    assert (len(first), len(second)) == (9, 9)
+    assert [sum(one in implicated for one in half) for half in (first, second)] == [6, 6]
+    for half in (first, second):
+        assert half == [one for one in members if one in half]
+    assert sorted(first + second) == sorted(members)
+
+
+def test_every_split_keeps_order_and_sizes_within_one_and_no_half_empty():
+    for size in range(2, 12):
+        members = [[f"r{index}", "B1"] for index in range(size)]
+        for named in range(size + 1):
+            for implicated in (members[:named], members[size - named:]):
+                first, second = failures.split(members, implicated)
+                assert first and second and abs(len(first) - len(second)) <= 1
+                assert sorted(first + second) == sorted(members)
+                for half in (first, second):
+                    assert half == [one for one in members if one in half]
+
+
+def test_the_implicated_members_are_every_failures_candidates_in_first_named_order():
+    record = {"rank": "several", "failures": [
+        {"candidates": [["b", "B1"], ["a", "B1"]]}, {"candidates": []},
+        {"candidates": [["a", "B1"], ["c", "B2"]]}]}
+    assert failures.implicated(record) == [["b", "B1"], ["a", "B1"], ["c", "B2"]]
+    assert failures.implicated({"rank": "none", "failures": []}) == []

@@ -10,8 +10,10 @@ holds everything else a composer reads.
 
 `context(...)` gathers that `ctx` for one launch: the installed modules, the texts the
 launch names (its brief, handoff and instructions files are read here, and the settings
-its own `--settings` gives when it carries the bypass warning's skip key), a Codex
-launch's folder trust (`codex_trust`, which reads Codex's config), the handoff
+its own `--settings` gives when the launcher merges per-run settings), a Codex
+launch's folder trust (`codex_trust`, which reads Codex's config) and full model window
+from its models cache, the skills a launch with a `skills` row would see
+(`skills.installed`), the handoff
 folder, turns' Codex host, and, for a Claude launch without comms, turns' launch
 additions, which write nothing.
 
@@ -24,6 +26,7 @@ with what it adds: its posture, a resume, the relaunch's header and stamps.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import os
 import uuid
 from collections.abc import Iterable, Mapping
@@ -34,7 +37,7 @@ from moxi import modules as moxi_modules
 from moxi import paths
 from moxi.paths import Layout
 
-from .. import catalog, codex_trust, first, handoffs, presets, slots
+from .. import catalog, codex_trust, first, handoffs, presets, settings, skills, slots
 from . import claude, codex, common, plain
 from .common import (Additions, Composition, Context, NoBrief, NotYet, PromptFile,
                      SettingsFile, TooLong, TurnsAdditions, Unreadable, child_env, first_turn,
@@ -56,10 +59,16 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     harness."""
     harness = values.get("harness") or "claude"
     if catalog.plain(harness):
-        return plain.compose(values, ctx)
-    if harness not in COMPOSERS:
+        composition = plain.compose(values, ctx)
+    elif harness not in COMPOSERS:
         raise ValueError(f"no composer for harness {harness!r}")
-    return COMPOSERS[harness].compose(values, ctx)
+    else:
+        composition = COMPOSERS[harness].compose(values, ctx)
+    if not ctx.compaction_enabled and not composition.compaction_controlled:
+        warning = f"compaction stays on: {harness} has no per-run control Moxi knows"
+        composition = dataclasses.replace(
+            composition, warnings=(*composition.warnings, warning))
+    return composition
 
 
 def installed() -> frozenset[str]:
@@ -119,9 +128,15 @@ def context(values: Mapping[str, object], *, request_id: str,
     instructions = values.get("instructions") or _read(
         "instructions_file", values.get("instructions_file"))
 
+    compaction_enabled = bool(settings.current()["compaction.enabled"])
+    keeps = harness in skills.HARNESSES and bool(skills.kept_names(values))
+    listing = (skills.installed(harness, str(values.get("cwd") or ""), launch_env,
+                                skills.added_dirs(values) if harness == "claude" else ())
+               if keeps else None)
     user_settings = None
-    if common.skip_key_owed(harness, common.with_defaults(harness, values)):
-        given = common.settings_value(values.get(catalog.EXTRA) or ())
+    if (not compaction_enabled and harness == "claude") or common.skip_key_owed(
+            harness, common.with_defaults(harness, values)) or (keeps and harness == "claude"):
+        given = common.given_settings(values)
         if given is not None:
             user_settings = common.read_settings(given, str(values.get("cwd") or "."))
 
@@ -130,6 +145,9 @@ def context(values: Mapping[str, object], *, request_id: str,
         trust = codex_trust.settle(
             str(values["cwd"]), launch_env,
             trust_cwd=bool(common.with_defaults(harness, values).get("trust_cwd")))
+    codex_context_window = None
+    if harness == "codex" and not compaction_enabled:
+        codex_context_window = codex.context_window(values.get("model"), launch_env)
 
     comms = bool(values.get("identity")) and "comms" in links
     comms_api = presets.comms_api() if comms else None
@@ -165,8 +183,11 @@ def context(values: Mapping[str, object], *, request_id: str,
                    handoff_text=handoff_text,
                    instructions=str(instructions) if instructions else None,
                    handoff_dir=handoff_dir, role_found=role_found, additions=additions,
-                   user_settings=user_settings, codex_trust=trust,
+                   user_settings=user_settings, compaction_enabled=compaction_enabled,
+                   codex_context_window=codex_context_window, codex_trust=trust,
                    runs_dir=str(Layout(MODULE).state_dir(launch_env) / "runs"),
+                   skills=listing,
+                   skills_dir=str(Layout(MODULE).state_dir(launch_env) / skills.SETTINGS_DIR),
                    moxi=moxi_command(), host=host,
                    comms_codex=codex_comms and presets.comms_codex(),
                    comms_codex_resume=(codex_comms and bool((replay or {}).get("resume"))
@@ -281,15 +302,17 @@ def _replay(request) -> dict[str, object] | None:
 
 def _stamped(request) -> dict[str, object] | None:
     """The `Context` fields a fresh request sets: its `stamps`, a fresh child launch's
-    mark's stamps (`api.ChildMark`), and its reuse and prompt-layout fields, or None
-    when it gives none of them."""
+    mark's stamps (`api.ChildMark`), its reuse and prompt-layout fields, and a queued
+    run's hand-off words, stop file and job id, or None when it gives none of them."""
     stamped = {str(k): str(v) for k, v in dict(getattr(request, "stamps", None) or {}).items()}
     child = getattr(request, "child", None)
     if child is not None:
         stamped.update({str(k): str(v) for k, v in dict(child.stamps).items()})
     reuse = getattr(request, "reuse", None)
     if (not stamped and reuse is None and not getattr(request, "stable_prefix", False)
-            and not getattr(request, "context_handoff", None)):
+            and not getattr(request, "context_handoff", None)
+            and not getattr(request, "queue_stop", None)
+            and not getattr(request, "queue_job", None)):
         return None
     out: dict[str, object] = {"extra_stamps": stamped}
     if reuse is not None:
@@ -297,6 +320,8 @@ def _stamped(request) -> dict[str, object] | None:
         out["fork_of"] = reuse.session_id if reuse.kind == "fork" else None
     out["stable_prefix"] = bool(getattr(request, "stable_prefix", False))
     out["context_handoff"] = getattr(request, "context_handoff", None)
+    out["queue_stop"] = getattr(request, "queue_stop", None)
+    out["queue_job"] = getattr(request, "queue_job", None)
     return out
 
 

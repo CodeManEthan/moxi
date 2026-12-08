@@ -11,15 +11,20 @@
 // itself open and its rows carry no time, no message and no act.
 //
 // `Open` goes to the session's transcript on sessions' page, and `All sessions` to that
-// page's list; without sessions installed both go to the launcher's page. The row's words
-// are worked out in `running-model.ts`.
+// page's list. Without sessions installed, `Open` goes to the launch's row in Home's
+// Launches list, opened, and `All sessions` to turns' Live sessions, or with turns not
+// installed either to Home's Launches list, which the phone doesn't show: there the row
+// has no `All sessions`. The row's words are worked out in `running-model.ts`.
 
 import { css, html, LitElement, nothing } from "lit";
 import type { PropertyValues } from "lit";
 import { repeat } from "lit/directives/repeat.js";
-import { api, gateway, installed, navigate, subscribe } from "/m/ui/client.js";
+import { api, gateway, installed, navigate, setAddress, subscribe, times } from "/m/ui/client.js";
 
-import { allLabel, allPlace, hrefOf, openPlace, parseRunning, rowAttrs, rowReport, shownSessions } from "./running-model.ts";
+import { go } from "./go.ts";
+import {
+  allLabel, allPlace, hrefOf, onHome, openPlace, parseRunning, rowAttrs, rowReport, shownSessions,
+} from "./running-model.ts";
 import type { Place, Running, RunningEntry } from "./running-model.ts";
 
 const TAG = "moxi-launcher-running";
@@ -87,7 +92,7 @@ export class LauncherRunning extends LitElement {
   /** Tells Home the row's line. */
   #report(): void {
     this.dispatchEvent(new CustomEvent("moxi-home-row", {
-      detail: rowReport(this.value, { desk: !gateway(), open: this.open }), bubbles: true, composed: true,
+      detail: rowReport(this.value, times, { desk: !gateway(), open: this.open }), bubbles: true, composed: true,
     }));
   }
 
@@ -96,14 +101,15 @@ export class LauncherRunning extends LitElement {
     if (!this.open || value === null || value.state !== "up" || value.count === 0) return nothing;
     const desk = !gateway();
     const sessions = installed("sessions");
-    const all = allPlace(sessions);
+    const all = allPlace(sessions, installed("turns"));
     return html`
       ${repeat(shownSessions(value), (entry) => entry.request_id, (entry) => this.#row(entry, desk, sessions))}
-      <div class="foot"><a href=${hrefOf(all)} @click=${(event: MouseEvent) => this.#go(event, all)}>${allLabel(value)}</a></div>`;
+      ${desk || !onHome(all) ? html`<div class="foot"><a href=${hrefOf(all)}
+        @click=${(event: MouseEvent) => this.#go(event, all)}>${allLabel(value)}</a></div>` : nothing}`;
   }
 
   #row(entry: RunningEntry, desk: boolean, sessions: boolean) {
-    const row = rowAttrs(entry, desk);
+    const row = rowAttrs(entry, times, desk);
     const opens = openPlace(entry, sessions);
     return html`<div class="s"><moxi-ui-harness name=${entry.harness} label=${entry.harness_name}
         model=${entry.model ?? nothing}></moxi-ui-harness><moxi-ui-row data-request=${entry.request_id}
@@ -118,7 +124,7 @@ export class LauncherRunning extends LitElement {
   #go(event: MouseEvent, where: Place): void {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
-    navigate(where.module, where.route);
+    go(where, { navigate, setAddress });
   }
 }
 

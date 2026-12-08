@@ -1,0 +1,27 @@
+packages/usage/src/moxi_usage/cli.py: f"since {when}")
+packages/usage/src/moxi_usage/cli.py: f"fired {when}")
+packages/usage/src/moxi_usage/cli.py: f"{total['held']} held; last pass {when}; version {total['index_version']}")
+packages/usage/src/moxi_usage/connector/answer.py: return dt.datetime.fromtimestamp(now).astimezone()
+packages/usage/src/moxi_usage/doctor.py: return Row(MODULE, "index", "warn", "; ".join(problems) + f". {when}: {counts}",
+packages/usage/src/moxi_usage/doctor.py: return Row(MODULE, "index", "ok", f"{when}: {counts}")
+packages/usage/src/moxi_usage/marks.py: f"own numbers: S {found.s:,} at call {at}{settled}, P {found.p:,.0f}, "
+packages/usage/src/moxi_usage/notices.py: moment = (datetime.datetime.fromtimestamp(reset_at).astimezone()
+packages/usage/src/moxi_usage/reports.py: moment = dt.datetime.fromtimestamp(ts).astimezone()
+packages/usage/web/src/calendar.ts: ${cal.columns.map((column, k) => svg`<g class=${column.picked ? "col picked" : "col"} data-opened=${column.opened}>
+packages/usage/web/src/chart-model.ts: parts.push(`${total.charAt(0).toUpperCase()}${total.slice(1)} tokens in ${span}.`);
+packages/usage/web/src/opened-session.ts: ? ` at ${when(first)}`
+packages/usage/web/src/opened-session.ts: const at = dear.ts === null ? "" : ` at ${when(dear.ts)}`;
+packages/usage/web/src/overview.ts: line.when === null ? nothing : html`, ${line.when}`}${line.flat === null ? nothing
+packages/usage/web/src/page.ts: html`<td class=${table.columns[i]?.num ? "n" : ""}>${cell}${i === table.markAt ? this.#notWhole(row.why) : nothing}</td>`)}</tr>`)}</tbody>
+packages/usage/web/src/prices.ts: <label>${CUSTOM.split(" ")[0]} <input type="date" name="since" .value=${days.since} max=${today}></label>
+packages/usage/web/src/prices.ts: <label>to <input type="date" name="until" .value=${days.until} max=${today}></label>
+packages/usage/web/src/projects-model.ts: return `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
+packages/usage/web/src/projects.ts: <label>${CUSTOM.split(" ")[0]} <input type="date" name="since" .value=${days.since} max=${today}></label>
+packages/usage/web/src/projects.ts: <label>to <input type="date" name="until" .value=${days.until} max=${today}></label>
+packages/usage/web/src/row-model.ts: parts: [{ text: `${name} ${WINDOWS[lead.window]} limit fills ${when(lead.full_at as string)}`, heavy: true },
+packages/usage/web/src/row-model.ts: { text: `, resets ${when(lead.resets_at)}` },
+packages/usage/web/src/row-model.ts: ...rest.map((window) => ({ text: `, ${WINDOWS[window.window]} fills ${when(window.full_at as string)}` })),
+packages/usage/web/src/row-model.ts: ? `5-hour ${percentWords(window.used_percent)}, resets ${when(window.resets_at)}`
+packages/usage/web/src/window-model.ts: text: opened === null ? `resets ${when(resets)}` : `opened ${when(opened)}, resets ${when(resets)}`,
+packages/usage/web/src/window-model.ts: text: found.map((reading) => `${percentWords(reading.percent)} at ${when(reading.at)}`).join(", "),
+packages/usage/web/src/windows.ts: ${draw.bars.map((bar) => svg`<g class=${bar.picked ? "wb picked" : "wb"} data-opened=${bar.opened} tabindex="0"

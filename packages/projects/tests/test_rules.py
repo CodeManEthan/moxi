@@ -58,6 +58,7 @@ def test_absolutize_expands_home_and_joins_the_working_dir(tmp_path):
     assert rules.absolutize("a/./b", cwd=str(tmp_path)) == str(tmp_path / "a" / "b")
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_root_is_normalized_and_its_symlinks_kept(tmp_path):
     real = tmp_path / "real"
     real.mkdir()

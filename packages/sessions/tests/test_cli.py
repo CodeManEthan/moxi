@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 import time
 
 import pytest
+from moxi_dev.testing import toml_string
 from conftest import THREAD, assistant_line, write_config, write_rollout, write_transcript
 
 from moxi import cli as umbrella, modules
@@ -28,6 +30,7 @@ def env(monkeypatch, tmp_path):
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.delenv("CODEX_HOME", raising=False)
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.delenv("GROK_HOME", raising=False)
     return home
 
 
@@ -70,7 +73,7 @@ def test_both_json_documents_carry_the_shape_version_first(env, capsys, tmp_path
 def test_find_reads_the_configured_root(env, capsys, own_config, tmp_path):
     stated = tmp_path / "stated"
     path = write_transcript(stated, "p", SID, [assistant_line()])
-    write_config(own_config, f'[claude]\nprojects = "{stated}"\n')
+    write_config(own_config, f'[claude]\nprojects = {toml_string(stated)}\n')
     assert run(capsys, "find", SID)[:2] == (0, f"{path}\n")
 
 
@@ -113,7 +116,7 @@ def test_find_marks_a_compressed_rollout_in_json(env, capsys):
 def test_find_reads_the_configured_codex_root(env, capsys, own_config, tmp_path):
     stated = tmp_path / "stated-codex"
     path = write_rollout(stated)
-    write_config(own_config, f'[codex]\nsessions = "{stated}"\n')
+    write_config(own_config, f'[codex]\nsessions = {toml_string(stated)}\n')
     assert run(capsys, "find", THREAD, "--harness", "codex")[:2] == (0, f"{path}\n")
 
 
@@ -180,9 +183,13 @@ def test_root_names_codex_home_and_xdg_data_home(env, capsys, monkeypatch, tmp_p
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     data = json.loads(run(capsys, "root", "--json")[1])
-    assert set(data) == {"shape", "claude", "codex", "opencode"}
+    assert set(data) == {"shape", "claude", "codex", "opencode", "muse", "grok",
+                         "antigravity"}
     codex_root = str(tmp_path / "codex" / "sessions")
     oc_root = str(tmp_path / "data" / "opencode" / "opencode.db")
+    grok_root = str(env / ".grok" / "sessions")
+    grok_from = ("%USERPROFILE%" if sys.platform == "win32" else "~") \
+        + "/.grok/sessions (GROK_HOME is unset)"
     assert data["codex"] == {
         "root": codex_root,
         "source": "environment", "detail": "CODEX_HOME/sessions",
@@ -197,11 +204,18 @@ def test_root_names_codex_home_and_xdg_data_home(env, capsys, monkeypatch, tmp_p
         "roots": [{"root": oc_root, "held_in": "live",
                    "from": "XDG_DATA_HOME/opencode/opencode.db"}],
     }
+    assert data["grok"] == {
+        "root": grok_root,
+        "source": "default",
+        "detail": grok_from,
+        "archives": [],
+        "roots": [{"root": grok_root, "held_in": "live", "from": grok_from}],
+    }
 
 
 def test_root_names_the_config_file(env, capsys, own_config, tmp_path):
-    file = write_config(own_config, f'[claude]\nprojects = "{tmp_path / "stated"}"\n'
-                                    f'[opencode]\ndatabase = "{tmp_path / "oc.db"}"\n')
+    file = write_config(own_config, f'[claude]\nprojects = {toml_string(tmp_path / "stated")}\n'
+                                    f'[opencode]\ndatabase = {toml_string(tmp_path / "oc.db")}\n')
     code, out, _ = run(capsys, "root", "--json")
     data = json.loads(out)
     assert code == 0 and data["claude"]["root"] == str(tmp_path / "stated")
@@ -411,7 +425,7 @@ def test_list_without_secrets_says_so_once_when_it_prints_text(listed, capsys,
 def test_list_names_a_configured_root_it_could_not_list_and_lists_the_others(
         listed, capsys, own_config, tmp_path):
     claude_session(listed, 1, time.time() - HOUR)
-    write_config(own_config, f'[codex]\nsessions = "{tmp_path / "nowhere"}"\n')
+    write_config(own_config, f'[codex]\nsessions = {toml_string(tmp_path / "nowhere")}\n')
 
     code, out, err = run(capsys, "list")
 
@@ -452,7 +466,9 @@ def test_list_names_a_default_root_that_exists_and_cannot_be_read(listed, capsys
     assert f"codex: {sessions} could not be listed" in err
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root lists a folder without permission")
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0,
+                    reason="Windows has no POSIX modes to take a read away with, "
+                           "and root lists a folder without permission")
 def test_list_says_how_many_parts_of_a_root_it_could_not_list(listed, capsys):
     claude_session(listed, 1, time.time() - HOUR)
     unlisted = listed / ".claude" / "projects" / "-work-proj-c"

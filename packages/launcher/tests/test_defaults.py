@@ -52,7 +52,8 @@ def change(name, op, value=None, available=NONE):
 def conditions(monkeypatch):
     """Set the two conditions a row or a value may name: `cache-timer` and `slots-here`."""
     def hold(*, cache_timer: bool = True, slots_here: bool = True):
-        monkeypatch.setattr(catalog, "session_env_readable", lambda: cache_timer)
+        refused = None if cache_timer else "needs cache's timer here"
+        monkeypatch.setattr(catalog, "_cache_timer", lambda harness: refused)
         monkeypatch.setattr(catalog, "slots_here", lambda: slots_here)
     hold()
     return hold
@@ -72,7 +73,8 @@ def test_every_offered_row_is_listed_once_and_the_hook_names_itself(conditions):
 
 def test_owned_and_per_seat_rows_are_absent_unless_the_file_sets_them(conditions):
     listed = rows(ALL)
-    for name in ("session_id", "resume", "takes_policy_directors", "update_check"):
+    for name in ("model_auto_compact_token_limit", "model_context_window", "resume",
+                 "session_id", "takes_policy_directors", "update_check"):
         assert name not in listed
     write('[defaults]\nsession_id = "x"\ntakes_policy_directors = false\n')
     listed = rows(ALL)
@@ -97,8 +99,7 @@ def test_a_held_value_for_a_row_not_offered_is_kept_and_not_listed(conditions):
     assert presets.read().defaults == {"keep_warm": "on", "effort": "high"}
     with pytest.raises(ConfigError) as caught:
         change("keep_warm", "set", "off", here)
-    assert caught.value.problem == ("keep_warm needs cache to read session environments "
-                                    "on this system")
+    assert caught.value.problem == "keep_warm needs cache's timer here"
     # Not listed, so not cleared here: a hand edit can.
     with pytest.raises(ConfigError) as caught:
         change("keep_warm", "unset", None, here)
@@ -120,7 +121,7 @@ def test_a_held_relaunch_where_slots_cant_run_is_refused_not_warned(conditions):
     row = rows(only("turns", "usage", "slots"))["recycle_at_limit"]
     assert row["value"] == "relaunch" and not row.get("clear_only")
     assert row["refused"] == ("relaunch at limit needs slots and a slot launch; launch it "
-                              "in a slot (--target slot) where tmux slots run, or set "
+                              "in a slot (--target slot) where slots run, or set "
                               "recycle_at_limit off.")
     assert row["warning"] is None
     with pytest.raises(ConfigError) as caught:
@@ -172,17 +173,21 @@ def test_a_name_both_harnesses_have_is_one_row_with_each_doc():
         assert (claude.type, claude.default) == (grok.type, grok.default)
     listed = rows()
     assert listed["add_dir"]["line"] == (
-        "Claude, Codex, Grok and Antigravity launches all read it. Claude: Another "
-        "directory the "
+        "Claude Code, Codex, Grok Build and Antigravity launches all read it. Claude Code: "
+        "Another directory the "
         "session's tools may reach; may be given more than once. Codex: Another directory "
-        "the session may write to; may be given more than once. Grok: Another directory "
-        "the session's tools may reach; may be given more than once. Antigravity: Another "
-        "directory the session's tools may reach; may be given more than once.")
+        "the session may write to; may be given more than once. Grok Build: Another "
+        "directory the session's tools may reach; may be given more than once. "
+        "Antigravity: Another directory the session's tools may reach; may be given more "
+        "than once.")
+    # Each harness is named as a person knows it, OpenCode included.
     assert listed["model"]["line"].startswith(
-        defaults.read_by(["claude", "codex", "grok", "muse", "antigravity"])
-        + " Claude: The model: ")
+        "Claude Code, Codex, Grok Build, Muse Code, Antigravity and OpenCode launches all "
+        "read it. Claude Code: The model: ")
+    assert " OpenCode: The model, as provider/model." in listed["model"]["line"]
     # A name only Claude and Codex have keeps the line both read.
-    assert defaults.read_by(["claude", "codex"]) == "Claude and Codex launches both read it."
+    assert defaults.read_by(["claude", "codex"]) == (
+        "Claude Code and Codex launches both read it.")
 
 
 def test_the_seven_rows_with_no_group_sit_under_start(conditions):
@@ -367,7 +372,8 @@ LIMIT_AT_LEFT_OUT = ("limit_at is left out: the launcher no longer compacts at a
                      "mark; remove limit_at (the relaunch line comes at warn_at).")
 COMPACT_LEFT_OUT = ("recycle_at_limit compact is left out: compact at the context limit is "
                     "gone; set recycle_at_limit off or relaunch, and recycle_on_expiry = "
-                    "compact to compact before the cache expires.")
+                    "clear to clear the session once its cache expires (compact there needs "
+                    "compaction.enabled).")
 
 
 def test_a_retired_row_is_listed_to_clear_and_never_set(conditions):
@@ -408,7 +414,7 @@ def test_a_retired_value_is_refused_by_the_rows_own_check_alone(monkeypatch, con
 
 RECYCLES = only("turns", "usage", "slots")
 REFUSED_BARE = ("a launch with no preset is refused: relaunch at limit needs slots and a "
-                "slot launch; launch it in a slot (--target slot) where tmux slots run, or "
+                "slot launch; launch it in a slot (--target slot) where slots run, or "
                 "set recycle_at_limit off")
 
 
@@ -429,11 +435,12 @@ def test_relaunch_and_a_slot_target_save_in_either_order(order, conditions):
     assert presets.read().defaults == values
     row = rows(RECYCLES)["recycle_at_limit"]
     assert row["refused"] is None
-    # A Claude launch with no preset relaunches itself; a Codex one can't.
-    assert row["warning"] == ("recycle_at_limit relaunch does nothing on a Codex launch "
-                              "with no preset: it is a codex launch, and only a Claude "
-                              "session can be exited and relaunched; launch the seat on "
-                              "Claude.")
+    # A Claude launch with no preset relaunches itself; a Codex or an OpenCode one can't.
+    assert row["warning"] == " ".join(
+        f"recycle_at_limit relaunch does nothing on {who} launch with no preset: it is a "
+        f"{harness} launch, and only a Claude session can be exited and relaunched; launch "
+        "the seat on Claude." for who, harness in (("a Codex", "codex"),
+                                                  ("an OpenCode", "opencode")))
 
 
 def test_clearing_a_slot_target_answers_the_relaunch_line_it_brings_back(conditions):

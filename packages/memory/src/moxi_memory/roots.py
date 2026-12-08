@@ -1,7 +1,8 @@
 """Each folder of each harness as memory's last run found it, kept in the index's `meta`.
 
-A harness's folders are its live root and the archive folders sessions' config names for
-it, read through `moxi_sessions.api.corpus`. A run (one walk or one rebuild, in one ingest
+A harness's folders are its live roots and the archive folders sessions' config names for
+it, read through `moxi_sessions.api.corpus`. Claude's include every account in sessions'
+`claude.account_dirs`; memory keeps no account list of its own. A run (one walk or one rebuild, in one ingest
 child) records, for each folder it lists, one `Root` under the meta key
 `folders.<harness>`, a JSON list in the order sessions lists them.
 
@@ -107,10 +108,10 @@ class Root:
             where = (f": first {self.first_error[0]}: {self.first_error[1]}"
                      if self.first_error else "")
             many = "" if self.errors == 1 else f" ({self.errors} errors)"
-            return f"failed during the run{since}{many}{where}"
+            return f"failed during the run{since}{many}{where}"  # noqa: MX7 -- since is clock.show
         if self.why == EMPTY:
-            return f"{self.reason or 'lists nothing'}{since}"
-        return f"offline{since}: {self.reason or 'no answer'}"
+            return f"{self.reason or 'lists nothing'}{since}"  # noqa: MX7 -- since is clock.show
+        return f"offline{since}: {self.reason or 'no answer'}"  # noqa: MX7 -- since is clock.show
 
 
 def read(conn, harness: str) -> list[Root]:

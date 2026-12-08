@@ -25,10 +25,15 @@ the call run) or turns' `Deny(reason)`, whose reason names `moxi sessions read <
   judged as words; past `DEPTH` they are. Codex's list of words is written back into
   shell text (`shlex.join`) and read as `sh`.
 
+**On Windows** a path is absolute when it names a drive (`C:\\` or `C:/`) or a share, either
+separator divides it, `~` and `$HOME` take `HOME` (else `USERPROFILE`, as Git Bash does),
+paths are compared without regard to case, a word holding a `\\` is read as a path too, and
+a program is named with or without its `.exe`.
+
 The roots are each harness's roots in `source.roots()` over the launch's environment
-(`transcript_roots`) but its archive folders and Cowork roots: the live root (the
-configured root when a config key names one, else the harness's own rule) and any other
-root that is not one of those, compared by path text and by real path. Each archive folder
+(`transcript_roots`) but its archive folders and Cowork roots: every live root (the
+reading process's own and, for Claude, `claude.account_dirs`) and any other root that is
+not one of those, compared by path text and by real path. Each archive folder
 sessions' config names (`claude.archives`, `codex.archives`) is a transcript root too. An
 archive folder is compared by its path as written (normalized by its text alone, as
 `archives.archive_dirs` gives it), never resolved, and a path under it is
@@ -70,6 +75,7 @@ modules load at the first call that needs them.
 from __future__ import annotations
 
 import _thread
+import ntpath
 import os
 import posixpath
 import shlex
@@ -105,6 +111,11 @@ def _deny(what: str, path: str, harness: str, root: str) -> str:
     return DENY.format(what=what, path=path, harness=harness, root=root, flag=flag)
 
 _GLOB = "*?["
+#: Whether paths are read by Windows' rules, the separator a normalized path holds, and
+#: the characters that divide a path.
+_WINDOWS = os.name == "nt"
+_SEP = "\\" if _WINDOWS else "/"
+_SEPS = "/\\" if _WINDOWS else "/"
 _HOME_PREFIXES = ("${HOME}", "$HOME", "~")
 #: How the text after one of a word's substitutions starts when it is judged as a path.
 _TAIL_STARTS = ("/", *_HOME_PREFIXES)
@@ -156,7 +167,7 @@ def decide(call, *, roots: Iterable[tuple] | None = None,
         return None
     env = _env(getattr(call, "env", None))
     cwd = _absolute(getattr(call, "cwd", None))
-    home = _absolute(env.get("HOME"))
+    home = _absolute(env.get("HOME") or (env.get("USERPROFILE") if _WINDOWS else None))
     if roots is None:
         roots = transcript_roots(env)
     if archives is None:
@@ -186,9 +197,9 @@ def decide(call, *, roots: Iterable[tuple] | None = None,
     known = _known(plain_roots)
     kept = tuple((h, _normpath(archive_dir))
                  for h, archive_dir in (*archives, *extra_archives)
-                 if isinstance(archive_dir, str) and archive_dir.startswith("/"))
+                 if isinstance(archive_dir, str) and _isabs(archive_dir))
     cowork_kept = tuple((h, _normpath(croot)) for h, croot in extra_cowork
-                        if isinstance(croot, str) and croot.startswith("/"))
+                        if isinstance(croot, str) and _isabs(croot))
     if not known and not kept and not cowork_kept:
         return None
     for what, path, reaches_below in _named(tool, tool_input, cwd, home):
@@ -329,7 +340,7 @@ def _known(roots: Iterable[tuple[str, str]]) -> tuple[tuple[str, str, str], ...]
     its real path."""
     out = []
     for harness, r in roots:
-        if not isinstance(r, str) or not r.startswith("/"):
+        if not isinstance(r, str) or not _isabs(r):
             continue
         lexical = _normpath(r)
         out.append((harness, lexical, lexical))
@@ -343,7 +354,7 @@ def _under_written(path: str, kept) -> tuple[str, str] | None:
     """`(harness, folder)` of the first archive folder `path` is or lies under, both as
     written; nothing is resolved."""
     for harness, archive_dir in kept:
-        if path == archive_dir or path.startswith(archive_dir.rstrip("/") + "/"):
+        if _within(path, archive_dir):
             return harness, archive_dir
     return None
 
@@ -367,10 +378,10 @@ def _under_cowork(path: str, cowork_kept, *, reaches_below: bool) -> tuple[str, 
             if reaches_below:
                 return harness, root_dir
             continue
-        prefix = root_dir.rstrip("/") + "/"
+        prefix = root_dir.rstrip(_SEPS) + _SEP
         if not path.startswith(prefix):
             continue
-        parts = tuple(seg for seg in path[len(prefix):].split("/") if seg)
+        parts = tuple(seg for seg in path[len(prefix):].split(_SEP) if seg)
         session_idx = next(
             (idx for idx in range(min(len(parts), MAX_DEPTH))
              if LOCAL_SESSION_DIR.match(parts[idx]) is not None),
@@ -397,20 +408,41 @@ def _under_root(path: str, known) -> tuple[str, str] | None:
     its real path; None when none."""
     forms = {path, os.path.realpath(path)}
     for harness, named, form in known:
-        prefix = form.rstrip("/") + "/"
-        if any(p == form or p.startswith(prefix) for p in forms):
+        if any(_within(p, form) for p in forms):
             return harness, named
     return None
 
 
 # --- paths ------------------------------------------------------------------------------
 
+def _isabs(p: str) -> bool:
+    """Whether `p` is absolute by this system's rules: on Windows, a drive and its root
+    or a share."""
+    if not _WINDOWS:
+        return p.startswith("/")
+    drive, rest = ntpath.splitdrive(p)
+    return bool(drive) and (rest.startswith(("/", "\\")) or drive[:2] in ("//", "\\\\"))
+
+
 def _normpath(p: str) -> str:
+    if _WINDOWS:
+        return ntpath.normpath(p)
     return "/" + posixpath.normpath(p).lstrip("/")
 
 
+def _key(p: str) -> str:
+    """A normalized path as it is compared: on Windows in lower case, with `\\`."""
+    return ntpath.normcase(p) if _WINDOWS else p
+
+
+def _within(path: str, top_dir: str) -> bool:
+    """Whether `path` is `top_dir` or lies under it, both normalized."""
+    path, top_dir = _key(path), _key(top_dir)
+    return path == top_dir or path.startswith(top_dir.rstrip(_SEPS) + _SEP)
+
+
 def _absolute(p: object) -> str | None:
-    if isinstance(p, str) and p.startswith("/"):
+    if isinstance(p, str) and _isabs(p):
         return _normpath(p)
     return None
 
@@ -424,7 +456,7 @@ def _path(value: object, base: str | None, home: str | None) -> str | None:
         return None
     value = value.partition("\0")[0]
     for prefix in _HOME_PREFIXES:
-        if value == prefix or value.startswith(prefix + "/"):
+        if value == prefix or (value.startswith(prefix) and value[len(prefix)] in _SEPS):
             if home is None:
                 return None
             value = home + value[len(prefix):]
@@ -432,32 +464,36 @@ def _path(value: object, base: str | None, home: str | None) -> str | None:
     cut = min((i for i in (value.find(c) for c in _GLOB) if i >= 0), default=-1)
     if cut >= 0:
         value = value[:cut]
-        value = value[:value.rfind("/") + 1] if "/" in value else ""
-    if not value.startswith("/"):
+        value = value[:max(value.rfind(sep) for sep in _SEPS) + 1]
+    if not _isabs(value):
         if base is None:
             return None
-        value = base + "/" + value
+        value = base + _SEP + value
     return _normpath(value)
 
 
 def _pathlike(word: str) -> bool:
-    return (word.startswith(("/", "~", "$HOME", "${HOME}")) or "/" in word
+    return (word.startswith(("/", "~", "$HOME", "${HOME}")) or _divided(word)
             or word in (".", ".."))
+
+
+def _divided(text: str) -> bool:
+    return any(sep in text for sep in _SEPS)
 
 
 def _values(word: str) -> Iterator[str]:
     """The word, and the value of a `--name=value` or `NAME=value` word; for each that
     holds a substitution (a NUL), also the text after each one, up to the next, when that
     starts like an absolute path (`$(x)/<path>`, `$(x)$HOME/<path>`,
-    `$(x)/<path>$(y)`)."""
+    `$(x)/<path>$(y)`, and on Windows `$(x)C:/<path>`)."""
     found = [word]
     name, eq, value = word.partition("=")
-    if eq and value and "/" not in name:
+    if eq and value and not _divided(name):
         found.append(value)
     for each in found:
         yield each
         for piece in each.split("\0")[1:]:
-            if piece.startswith(_TAIL_STARTS):
+            if piece.startswith(_TAIL_STARTS) or _isabs(piece):
                 yield piece
 
 
@@ -535,15 +571,16 @@ def escaped(words: list[str], home: str | None = None,
     first = words[0]
     if first == "moxi":
         return True
-    if first.startswith("~/") and home is not None:
+    if first[:1] == "~" and first[1:2] and first[1:2] in _SEPS and home is not None:
         first = home + first[1:]
-    if not first.startswith("/") or "\0" in first:
+    if not _isabs(first) or "\0" in first:
         return False
     own = own_moxi()
     if own is None:
         return False
-    return (_normpath(first) == own
-            or os.path.realpath(first) == os.path.realpath(own))
+    return (_key(_normpath(first)) == _key(own)
+            or os.path.realpath(first) == os.path.realpath(own)
+            or (_WINDOWS and _key(_normpath(first)) == _key(own) + ".exe"))
 
 
 def own_moxi() -> str | None:

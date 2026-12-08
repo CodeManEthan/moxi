@@ -172,6 +172,9 @@ def test_a_name_typed_since_the_page_read_the_session_comes_when_its_row_is_open
     named = f"{SESSIONS_READ}?harness=claude&session={planner.session_id}"
     wait_for(lambda: page.evaluate(NAME_READ, named) == "parser fix", 10,
              what="sessions to give planner's session its name")
+    # The dry-run line fixes the opened row's height before the next row's button is clicked.
+    expect(root.locator('[data-part="opened"][data-to="planner"] [data-line="dry"]')).to_contain_text(
+        "If sent now")
     agent(root, R).locator('[data-action="message"]').click()
     expect(session_line("reviewer")).to_contain_text(re.compile(rf"kestrel-web · {STARTED} · claude"))
 

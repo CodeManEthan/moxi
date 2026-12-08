@@ -19,6 +19,9 @@ id = "B1"
 repo = "proj-a"
 branch = "search-index"
 after = []
+files = 6                  # optional: the files it adds or changes, as the design counts them
+packages = ["search"]      # optional: the packages it changes, as the design names them
+render_pages = ["search"]  # optional: pages its build's shots always take in
 
   [[stage.slice]]
   id = "1a"
@@ -36,18 +39,34 @@ as = "carried"
 [[commitment]]
 id = "R1"
 text = "A search never reads a note that was deleted."
+
+[[expect]]
+metric = "red-rate"        # landed, check-to-land, red-rate, runner-wait or run-length
+way = "down"               # up or down
 ```
 
 The top-level `checklist` lists the marks of the checklist items that apply, a bare id
 for an item of the home project and `<key>:<id>` for another project's; whether each
 names an item is checked when the design is frozen, against the config.
 
+An `[[expect]]` row names a build-throughput figure the work expects to move, and which
+way (`moxi rounds throughput --round`). Nothing requires one.
+
+A build stage may declare its size: `files`, how many files it adds or changes, and
+`packages`, the packages it changes. Both are the design's own count, by its own rule of
+what a file and a package are; rounds measures neither, and `fold` and `commission`
+warn of a stage over the project's `stage_files` or `stage_packages`.
+
+A build stage may name `render_pages`: one or more pages, each `<module>` or
+`<module>:<route>`, that the shots of its build always take in. An empty list, a name of
+another form and a page named twice are refused.
+
 A question may also carry `[question.prepared]`, an answer prepared for it, with one
 `[[question.prepared.option]]` for each of its options.
 
 **What is checked here** is what the block shows on its own: every key and its value,
 that an id is used once among the entries of its kind (a slice's among its stage's
-slices), that a stage is a build (`repo` and `branch`) or a round and not both, that a
+slices, an expected effect's metric among the expected effects), that a stage is a build (`repo` and `branch`) or a round and not both, that a
 stage does not wait for itself, that a question's options are two to four, and that a
 prepared answer recommends one of the options it speaks of and speaks of each once. A trace row and a commitment
 may share an id: the row is where the design says what became of that commitment.
@@ -63,7 +82,8 @@ import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import datablock, folders, options, pointers, questions
+from . import datablock, folders, needs, options, pointers, questions
+from . import settings as own
 from .datablock import Entry, Found, Table, count, ident, idents, line, word
 from .errors import BadBlock, Problem
 
@@ -80,6 +100,10 @@ CARRIED = "carried"
 AMENDED = "amended"
 CUT = "cut"
 TRACED = (CARRIED, AMENDED, CUT)
+
+#: The build-throughput figures an expected effect may name, and the ways it may move.
+METRICS = ("landed", "check-to-land", "red-rate", "runner-wait", "run-length")
+WAYS = ("up", "down")
 
 #: How sure a prepared answer is of what it recommends.
 SURE = ("low", "medium", "high")
@@ -158,6 +182,14 @@ class Stage(Entry):
     after: tuple[str, ...]
     why: str
     slices: tuple[Slice, ...]
+    #: The files it adds or changes, as the design counts them; None when not declared.
+    files: int | None = None
+    #: The packages it changes, as the design names them; None when not declared.
+    packages: tuple[str, ...] | None = None
+    #: The pages its build's shots always take in; empty when it names none.
+    render_pages: tuple[str, ...] = ()
+    #: The builds of other rounds finished before it starts, `<project>/<slug>:B<n>`.
+    needs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -183,6 +215,14 @@ class Commitment(Entry):
     where: str
 
 
+@dataclass(frozen=True, kw_only=True)
+class Expect(Entry):
+    """A build-throughput figure the work expects to move, and which way."""
+
+    metric: str
+    way: str
+
+
 @dataclass(frozen=True)
 class DesignBlock:
     """A design's data block as read: the `file`, the `line` its block opens on, the
@@ -199,6 +239,8 @@ class DesignBlock:
     checklist: tuple[str, ...] | None = None
     #: The line the `checklist` key is on, the block's own when it has none.
     checklist_line: int = 0
+    #: The expected effects on build throughput, in the block's order.
+    expects: tuple[Expect, ...] = ()
 
 
 # The schema.
@@ -256,6 +298,32 @@ def _token(name: str, says: str) -> datablock.Key:
 
 
 _STAGE_IDS = "the stages finished before this one starts; none when left out"
+_NEEDS = ("the builds of other rounds finished before this one starts; none when left "
+          "out")
+
+
+def _packages(value: object) -> str | None:
+    if not isinstance(value, list):
+        return f"is {datablock.shown(value)}, not a list"
+    for one in value:
+        if not isinstance(one, str) or not _TOKEN.fullmatch(one):
+            return f"holds {datablock.shown(one)}, which is not a package's name"
+    twice = [one for one in dict.fromkeys(value) if value.count(one) > 1]
+    return f"names {twice[0]} twice" if twice else None
+
+
+def _render_pages(value: object) -> str | None:
+    if not isinstance(value, list):
+        return f"is {datablock.shown(value)}, not a list"
+    if not value:
+        return "is empty; a stage that names no page leaves the key out"
+    for one in value:
+        problem = own.page_problem(one)
+        if problem is not None:
+            return f"holds a page that {problem}"
+    twice = [one for one in dict.fromkeys(value) if value.count(one) > 1]
+    return f"names {twice[0]} twice" if twice else None
+
 
 PREPARED_OPTION = Table("option", "one for each option of the question", (
     ident("key", options.KEY, "a short key, as a", "the option's key"),
@@ -302,8 +370,18 @@ STAGE = Table("stage", "one for each planned build, or round in place of a build
     datablock.Key("round", _round, '"<project>/<slug>"',
                   "the round that stands in place of a build", required=False),
     idents("after", questions.STAGE, "B<n>", _STAGE_IDS),
+    idents("needs", needs.NEED, "<project>/<slug>:B<n>", _NEEDS),
     line("why", "for a second stage in one repo: why it lands on its own",
          required=False),
+    count("files", "the files it adds or changes, as the design counts them",
+          required=False),
+    datablock.Key("packages", _packages, 'a list of names, as ["search"]',
+                  "the packages it changes, as the design names them", blank="[]",
+                  required=False),
+    datablock.Key("render_pages", _render_pages,
+                  f'a list of pages, each {own.PAGE_FORM}, as ["search"]',
+                  "the pages its build's shots always take in", blank="[]",
+                  required=False),
 ), (SLICE,))
 
 TRACE = Table("trace", "one for each ruling or commitment the design follows", (
@@ -327,6 +405,12 @@ COMMITMENT = Table("commitment", "one for each thing the design commits to", (
     line("where", "the section of the design that keeps it", required=False),
 ))
 
+EXPECT = Table("expect", "optional: one for each build-throughput figure the work expects "
+               "to move", (
+    word("metric", METRICS, "the figure it expects to move"),
+    word("way", WAYS, "which way it expects it to move"),
+))
+
 #: The schema of the block's top.
 def _marks(value: object) -> str | None:
     if not isinstance(value, list) or not all(
@@ -339,10 +423,11 @@ CHECKLIST = datablock.Key(
     "checklist", _marks, '["<item id>", "<key>:<item id>"], or [] for none',
     "the checklist items this work touches; [] for none", blank="[]", required=False)
 
-SCHEMA = Table("", keys=(CHECKLIST,), tables=(QUESTION, STAGE, TRACE, COMMITMENT))
+SCHEMA = Table("", keys=(CHECKLIST,), tables=(QUESTION, STAGE, TRACE, COMMITMENT, EXPECT))
 
 #: A stage's keys in each of its two forms: a build, and a round in place of one.
-_BUILD = ("id", "repo", "branch", "after", "why", "slice")
+_BUILD = ("id", "repo", "branch", "after", "needs", "why", "files", "packages",
+          "render_pages", "slice")
 _CHILD = ("id", "round", "after")
 
 
@@ -391,7 +476,10 @@ def read(file: Path | str) -> DesignBlock:
                        **_placed(found, ("commitment", number), one))
             for number, one in enumerate(data.get("commitment", ()))),
         checklist=None if "checklist" not in data else tuple(data["checklist"]),
-        checklist_line=found.line_of("checklist"))
+        checklist_line=found.line_of("checklist"),
+        expects=tuple(Expect(metric=one["metric"], way=one["way"],
+                             **_placed(found, ("expect", number), one))
+                      for number, one in enumerate(data.get("expect", ()))))
 
 
 def _between(found: Found) -> list[Problem]:
@@ -404,6 +492,7 @@ def _between(found: Found) -> list[Problem]:
                                 "twice", f"mark {mark} once"))
     for name in ("question", "stage", "trace", "commitment"):
         problems += _twice(found, (name,), data.get(name, ()), "id", f"`[[{name}]]`")
+    problems += _twice(found, ("expect",), data.get("expect", ()), "metric", "`[[expect]]`")
     for number, question in enumerate(data.get("question", ())):
         prepared = question.get("prepared")
         if prepared is not None:
@@ -446,13 +535,16 @@ def _form(found: Found, at: tuple, stage: dict) -> list[Problem]:
     or is written as both."""
     line_of = found.line_of
     if "round" in stage:
-        extra = [name for name in ("repo", "branch", "why", "slice") if name in stage]
+        extra = [name for name in ("repo", "branch", "why", "files", "packages",
+                                   "render_pages", "slice")
+                 if name in stage]
         if not extra:
             return []
         return [Problem(
             line_of(*at, extra[0]),
             f"the stage {stage['id']} names a round and has `{'`, `'.join(extra)}` "
-            "too: a round in place of a build has no repo, branch or slices of its own",
+            "too: a round in place of a build has no repo, branch, size, pages or slices "
+            "of its own",
             f"keep id, round and after for a round in place of a build, or take "
             "`round` out for a build")]
     missing = [name for name in ("repo", "branch") if name not in stage]
@@ -520,7 +612,10 @@ def _stage(found: Found, number: int, one: dict) -> Stage:
     return Stage(
         id=one["id"], repo=one.get("repo"), branch=one.get("branch"),
         round=one.get("round"), after=tuple(one.get("after", ())),
-        why=one.get("why", ""),
+        needs=tuple(one.get("needs", ())),
+        why=one.get("why", ""), files=one.get("files"),
+        packages=None if "packages" not in one else tuple(one["packages"]),
+        render_pages=tuple(one.get("render_pages", ())),
         slices=tuple(Slice(id=part["id"], what=part["what"], minutes=part["minutes"],
                            **_placed(found, at + ("slice", index), part))
                      for index, part in enumerate(one.get("slice", ()))),
@@ -535,7 +630,8 @@ def _trace(found: Found, number: int, one: dict) -> Trace:
 
 
 __all__ = ["WHAT", "NONE", "ALL", "CARRIED", "AMENDED", "CUT", "TRACED", "SURE",
-           "COMMITMENT_ID", "TRACE_ID", "SLICE_ID", "PreparedOption", "Prepared",
-           "Question", "Slice", "Stage", "Trace", "Commitment", "DesignBlock",
-           "QUESTION", "STAGE", "TRACE", "COMMITMENT", "CHECKLIST", "SCHEMA", "PREPARED",
+           "COMMITMENT_ID", "TRACE_ID", "SLICE_ID", "METRICS", "WAYS", "PreparedOption",
+           "Prepared", "Question", "Slice", "Stage", "Trace", "Commitment", "Expect",
+           "DesignBlock", "QUESTION", "STAGE", "TRACE", "COMMITMENT", "EXPECT", "CHECKLIST",
+           "SCHEMA", "PREPARED",
            "PREPARED_OPTION", "empty", "read", "prepared_between", "prepared_of"]

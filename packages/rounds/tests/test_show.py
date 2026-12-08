@@ -44,7 +44,8 @@ def rounds(tmp_path, add_project, capsys):
 #: What the close of a `fix` round just opened waits for: each step, and a stage.
 NONE = "a finished stage: the plan holds none"
 OPENED_WAITS = ("step commission, ready", "step build, not-due", "step check, not-due",
-                "step verify-build, not-due", "step finish, not-due", NONE)
+                "step render, not-due", "step verify-build, not-due",
+                "step finish, not-due", NONE)
 
 
 def ask(target=A, text=SAID, *, at=T2, by="scout", origin="comms:11", **more):
@@ -114,11 +115,12 @@ history: 1 event
                            "ended", "description", "lead", "parent", "inherits",
                            "flow",
                            "steps", "checklist", "step", "close", "skips",
-                           "stages", "versions", "standing", "trace", "threads",
+                           "stages", "step_workers", "step_claims", "versions",
+                           "standing", "trace", "threads",
                            "register_unreadable", "builds", "waits", "decisions",
                            "questions",
                            "rulings", "verdicts", "repairs", "history"]
-    assert {key: found[key] for key in list(found)[:23]} == {
+    assert {key: found[key] for key in list(found)[:25]} == {
         "name": B, "project": "proj-a", "slug": "b-round",
         "folder": str(rounds / "b-round"), "notice": None, "status": "open",
         "ended": None, "description": "a placeholder round", "lead": None,
@@ -128,7 +130,8 @@ history: 1 event
         "step": {"step": "commission", "stage": None, "state": "ready",
                  "waits": [], "questions": []},
         "close": {"waits": [*OPENED_WAITS]},
-        "skips": [], "stages": [], "versions": [],
+        "skips": [], "stages": [], "step_workers": [], "step_claims": [],
+        "versions": [],
         "standing": "none", "trace": None, "threads": [],
         "register_unreadable": None}
     assert found["questions"] == found["rulings"] == []
