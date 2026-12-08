@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- For module authors: a `ui_browser` whose browser has gone (it crashed, or something
+  outside the run ended it) is launched again, with Playwright, before the next test that
+  takes it. Before, Playwright's driver could close its whole connection when WebKit went
+  during a call, and every later browser test of that pytest worker failed.
 - On macOS the shell takes the sockets launchd holds for it, which it refused before as
   not listening: it reads a passed socket through the core's `moxi.units.is_listener`.
 - The gateway's worker loads each tab it takes again, when it first takes the tab and

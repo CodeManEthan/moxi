@@ -170,13 +170,28 @@ STILL_PLANTED = """async () => {
   }
   return true;
 }"""
+#: Checks the page's worker registration for an update now: `updated`, or `refused` when
+#: the check fails.
+UPDATE = """async () => {
+  try {
+    await (await navigator.serviceWorker.getRegistration()).update();
+    return "updated";
+  } catch {
+    return "refused";
+  }
+}"""
 
 
 class StoringSquatter(Squatter):
-    """The squatter, serving at the shell's URL a page that writes into Cache Storage."""
+    """The squatter, serving at the shell's URL a page that writes into Cache Storage, and
+    no worker: a script request gets a 404. An update check of the real worker's
+    registration that reaches it then fails, so the real worker stays, and no activation
+    of a worker tidies the written copies away."""
 
     def _answer(self, target: str, headers: dict) -> tuple[str, str, bytes, list[str]]:
-        if headers.get("service-worker") != "script" and urlsplit(target).path == "/m/ui/":
+        if headers.get("service-worker") == "script":
+            return "404 Not Found", "text/plain", b"", ["Cache-Control: no-store"]
+        if urlsplit(target).path == "/m/ui/":
             return "200 OK", "text/html; charset=utf-8", STORE_IN_CACHES.encode(), []
         return super()._answer(target, headers)
 
@@ -883,6 +898,9 @@ def test_an_offline_page_and_client_js_planted_in_cache_storage_never_run(
         holder = context.new_page()
         holder.goto("/offline")
         holder.evaluate("async () => { window.__held = await caches.open('planted'); }")
+        # Each engine checks for an update after a navigation, at a moment of its own; this
+        # one comes while the squatter answers, so every run takes that path.
+        assert page.evaluate(UPDATE) == "refused"
         answer(shell.gateway_port)
         page.goto("/m/ui/")
         page.locator("#moxi-panel > moxi-ui-page").wait_for(state="attached")

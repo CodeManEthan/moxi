@@ -751,6 +751,63 @@ def test_a_teardown_whose_browser_stops_answering_ends_at_the_bound(tmp_path, ui
     assert left == [], f"the plugin left stopped processes running: {left}"
 
 
+@pytest.mark.browser
+def test_a_browser_that_has_gone_is_launched_again_for_the_next_test(tmp_path, ui_browser):
+    # The first inner test ends every process of its browser, as a crash would, and
+    # passes; the next one still gets a browser that opens a page.
+    import psutil
+
+    inner = tmp_path / "inner"
+    ended = inner / "ended"
+    (tmp_path / "test_gone.py").write_text(textwrap.dedent("""
+        import psutil
+
+        from moxi_dev.testing import wait_for
+
+        def test_a_browser_ended_from_outside(ui_browser, tmp_path_factory):
+            # This process's one child is Playwright's driver; every process under it is
+            # the browser's.
+            browser = [found for driver in psutil.Process().children()
+                       for found in driver.children(recursive=True)]
+            with open(tmp_path_factory.getbasetemp() / "ended", "w") as fh:
+                fh.write("\\n".join(f"{p.pid} {p.create_time()}" for p in browser))
+            for found in browser:
+                found.kill()
+
+            def gone():
+                try:
+                    ui_browser.new_page().close()
+                except Exception:
+                    pass
+                return not ui_browser.is_connected()
+
+            wait_for(gone, 20, what="Playwright to see the browser gone")
+
+        def test_the_next_test_opens_a_page(ui_browser):
+            page = ui_browser.new_page()
+            assert page.evaluate("1 + 1") == 2
+            page.close()
+    """))
+    browsers_dir = _browsers_dir(ui_browser.browser_type.executable_path)
+    try:
+        done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                               "--basetemp", str(inner),
+                               "--ui-browser", ui_browser.browser_type.name, str(tmp_path)],
+                              cwd=tmp_path, capture_output=True, text=True,
+                              timeout=_INNER_RUN_S,
+                              env={**os.environ, "PLAYWRIGHT_BROWSERS_PATH": str(browsers_dir)})
+    finally:
+        for found in _stopped(ended):
+            try:
+                found.kill()
+            except psutil.Error:
+                pass
+    out = done.stdout + done.stderr
+    assert ended.read_text().split(), f"the inner test ended no browser process:\n{out}"
+    assert done.returncode == 0, out
+    assert "2 passed" in done.stdout, out
+
+
 def test_a_call_that_returns_past_its_bound_leaves_one_warning_naming_it(monkeypatch):
     import time
 
