@@ -24,7 +24,7 @@ from pathlib import Path
 import loadout_kit as kit
 import pytest
 from moxi_dev.testing import console_script, timed_slack, toml_string
-from test_displaced import spelled_mv
+from test_displaced import move_line
 
 from moxi import modules
 from moxi.paths import link_target
@@ -1170,7 +1170,11 @@ def test_a_job_names_what_its_run_kept_and_how_to_put_it_back(lo, spawned, termi
     [kept] = read("/api/job", f"job={job}")["outcome"]["kept"]
     assert (kept["target"], kept["how"], kept["id"]) == (str(target), "replaced",
                                                          "skill:review@claude")
-    assert kept["back"].endswith(spelled_mv(kept["copy"], target))
+    # A replaced row's move waits on the disable: after `&&` on POSIX, and in PowerShell
+    # (which has no `&&` in 5.1) inside `if ($?) { ... }`.
+    move = move_line(kept["copy"], target)
+    assert kept["back"].endswith(f"if ($?) {{ {move} }} # PowerShell" if os.name == "nt"
+                                 else f" && {move}")
     assert read("/api/status")["kept"] == []
 
 

@@ -575,7 +575,9 @@ def test_the_push_row_gives_a_slow_first_start_of_git_most_of_its_time(world, mo
     monkeypatch.setattr(push._Git, "__call__", cold_start)
     row = doctor._push()
     assert row.state == "ok", row.detail
-    assert len(given) == 2 and given[0] <= doctor.PUSH_GIT_SECONDS
+    # The first call gets the time left, the deadline less the clock; where the clock
+    # hasn't moved since the deadline was set, floating point can put that a hair over.
+    assert len(given) == 2 and given[0] <= doctor.PUSH_GIT_SECONDS + 1e-6
 
 
 # -- the first commit, and the names of the files a commit adds -----------------------------
