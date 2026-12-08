@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A queued run's unasked `state: left` hand-off counts toward `hand-off-loop` only when
+  the run made no commit on the job's folder's first-parent line: a run that committed
+  breaks the row, so a sliced build that commits a slice and hands off each run no longer
+  fails as a loop. A run whose commits can't be read still counts. The failure reads
+  `hand-off-loop: 3 runs in a row handed off without being asked, none with a known
+  commit`.
 - `queue remove --end` no longer refuses a running job as busy when the job's run,
   ended by that remove, is settled `removed` by its waiter before the remove writes;
   it reports the job removed.

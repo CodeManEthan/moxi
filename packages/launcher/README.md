@@ -1914,7 +1914,14 @@ first turn names it through the general `handoff_to` launch
 row and says its first line is `state: left`, `state: blocked: <why>`, or `state: done`.
 `blocked` fails and is told before any exit-status outcome; `left` continues after a
 completed turn, while an ordinary nonzero exit fails. Three unasked hand-offs in a row
-fail `hand-off-loop`. A continuation is a fresh launch with the original brief, the last
+from runs that made no commit fail `hand-off-loop`. A run's commits are those on the
+first-parent line from the HEAD it started on to the HEAD it ended on in the job's
+folder, read when it ends. A run that made one or more breaks the row, as a hand-off the
+queue asked for does, so a sliced build that commits a slice per run never loops; a run
+whose commits can't be read (a folder outside git, no starting HEAD, a failed read)
+counts, since no evidence of work is not work. The line is the folder's, not the
+session's: a commit another session makes in the job's folder during the run, or a
+fast-forward pull there, counts as the run's and breaks the row too. A continuation is a fresh launch with the original brief, the last
 run's hand-off when it wrote one, a new destination, and no declaration.
 
 Every queued Claude run, and every run of a `--work build` job on any harness, is meant
@@ -1951,7 +1958,7 @@ other outcomes in between don't reset; the one that reaches it fails the job
 `context-handoff-loop`. A `state: done` hand-off is `done` whatever fired. Off-branch,
 removal, a turn's failure or rate limit, a lost run, the wall-clock bound and `blocked`
 settle as before the marks are read. An unverified `state: left` keeps the
-three-in-a-row `hand-off-loop` behavior. The next run is a fresh session, or a fresh fork
+three-in-a-row `hand-off-loop` behavior, where a run that committed breaks the row. The next run is a fresh session, or a fresh fork
 of its clean fork base, with the last hand-off when one was written, and gets its own
 marks from its own restart point; a stopped session is never resumed. A fork base whose
 run would continue fails `base-not-done`, as before.
