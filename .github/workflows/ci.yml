@@ -85,7 +85,7 @@ jobs:
           - group: group-2
             packages: [turns, launcher, repo, slots, services, ui, notes]
           - group: group-3
-            packages: [usage, moxi-dev, secrets, projects, loadout, tunnel, publishing, memory, directories, fleet, machines, remote]
+            packages: [usage, moxi-dev, secrets, projects, loadout, tunnel, publishing, memory, directories, fleet, cloud, machines, remote]
     name: other (${{ matrix.os }}, ${{ matrix.group }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60

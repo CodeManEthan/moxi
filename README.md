@@ -15,6 +15,7 @@ repository holds all of them.
 |---|---|---|
 | `packages/moxi` | `moxi` | The core: names, paths, config, module discovery and the `moxi` command |
 | `packages/cache` | `moxi-cache` | The prompt cache clock: when a session's cache goes cold, with a watcher and a status line segment |
+| `packages/cloud` | `moxi-cloud` | Set up a Claude Code cloud session with your chosen Moxi modules and the project's data |
 | `packages/comms` | `moxi-comms` | Messages between agent sessions, delivered into their turns |
 | `packages/connector` | `moxi-connector` | An MCP server for the Claude apps: its sign-in, its address, and the tools other modules provide |
 | `packages/directories` | `moxi-directories` | Named directory kinds for every project, such as media: found for each session, named in its start context and backed up by a command you set |
