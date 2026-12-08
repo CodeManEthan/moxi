@@ -32,6 +32,8 @@
   units, and the line after a removal, a dropped socket or a launchd boot-out that the
   supervisor refused, and `moxi config set`'s line when `UNITS_FROM` failed. A remedy for a
   unit whose text is already written stays as it was.
+  is added to `units`. `moxi.units.unwritten_timers(module, key)` gives those lines to a
+  module that changes a switch itself, as `moxi services enable` does.
 - The full install's question about a new timer's switch is asked only when someone is at
   the keyboard (`moxi._settle.keyboard`): an agent holding a terminal is not asked, and
   the timer is installed off.

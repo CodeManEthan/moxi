@@ -437,12 +437,16 @@ export function movedWords(value: string): string {
 export const BUSY = "The settings file was busy. Save again.";
 export const NOT_FINISHED = "May not be saved: moxi config did not finish. The row shows what the file holds now.";
 
-/** The words beside a row for its result, or null for one written with nothing to say. */
+/** The words beside a row for its result, or null for one written with nothing to say. A
+ * written one says the lines `moxi config` gave about the module's units (a daemon's
+ * units applied, a timer whose unit is not written yet), one after another. */
 export function outcomeNote(module: string, keys: readonly Setting[], result: SaveResult): Note | null {
   switch (result.outcome) {
     case "saved":
-    case "unchanged":
-      return null;
+    case "unchanged": {
+      const lines = (Array.isArray(result.lines) ? result.lines : []).filter((line) => line.trim() !== "");
+      return lines.length > 0 ? { text: lines.join(" "), copy: null, still: false } : null;
+    }
     case "refused": {
       const parts = ["Not saved.", sentence(result.problem ?? ""), sentence(result.fix ?? "")].filter(Boolean);
       return { text: parts.join(" "), copy: null, still: true };
