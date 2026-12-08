@@ -41,6 +41,18 @@ def page(shell, ui_contexts):
     return ui_contexts(shell).pages[0]
 
 
+@pytest.fixture(scope="module")
+def times_shell(ui_shells, ui_shell_options):
+    """The same shell again, for the tests run in ui's time arrangements (`ui_times`),
+    which set its zone and clock."""
+    return seed_shell(ui_shells, SESSIONS, **ui_shell_options)
+
+
+@pytest.fixture
+def times_page(times_shell, ui_contexts, ui_times):
+    return ui_times.context(times_shell).pages[0]
+
+
 def windows(page):
     panel = open_tab(page, "windows")
     view = view_of(panel)
@@ -60,10 +72,11 @@ def local_day(page, hours_ago: float) -> str:
                          hours_ago)
 
 
-def test_the_heading_names_the_leading_windows_periods_and_a_bar_each(page):
+def test_the_heading_names_the_leading_windows_periods_and_a_bar_each(times_page, ui_times):
+    page = times_page
     _panel, view = windows(page)
     expect(view.locator("[data-part=heading]")).to_have_text(
-        re.compile(rf"^Weekly windows, [A-Z][a-z]+day to [A-Z][a-z]+day, cut at the {TIME} reset$"))
+        re.compile(rf"^Weekly windows, [A-Z][a-z]{{2}} to [A-Z][a-z]{{2}}, cut at the {TIME} reset$"))
     bars = bars_of(view)
     expect(bars).to_have_count(13)
     # The open period is picked and carries its plan percent; the others are not.
@@ -75,6 +88,7 @@ def test_the_heading_names_the_leading_windows_periods_and_a_bar_each(page):
     expect(view.locator("[data-part=percent-note]")).to_have_text(
         "Plan percent only for this window: readings are kept 8 days.")
     expect(view.locator(".wmain [data-part=legend] li")).to_have_text(["Claude"])
+    ui_times.check(page.locator("#moxi-panel"))
 
 
 def test_each_windows_column_uses_the_palettes_full_series_colours_and_the_picked_one_is_outlined_clear_of_its_words(page):
@@ -146,7 +160,9 @@ def test_the_bars_show_output_tokens_on_the_switch_and_their_table_on_table(page
     expect(bars_of(view)).to_have_count(13)
 
 
-def test_the_inspector_gives_the_open_periods_figures_models_and_dearest_sessions(page):
+def test_the_inspector_gives_the_open_periods_figures_models_and_dearest_sessions(
+        times_page, ui_times):
+    page = times_page
     _panel, view = windows(page)
     inspector = view.locator("[data-part=inspector]")
     panel_style = inspector.evaluate("""(node) => {
@@ -179,6 +195,7 @@ def test_the_inspector_gives_the_open_periods_figures_models_and_dearest_session
     sessions.first.get_by_role("link").click()
     expect(page).to_have_url(re.compile(rf"/m/usage/sessions/claude/{DEAREST}$"))
     expect(view.locator("[data-part=session-name]")).to_have_text("fix the tests")
+    ui_times.check(page.locator("#moxi-panel"))
 
 
 def test_a_bar_picks_its_period_for_the_inspector(page):

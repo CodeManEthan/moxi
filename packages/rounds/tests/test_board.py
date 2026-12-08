@@ -9,7 +9,8 @@ import os
 import pytest
 
 from moxi_rounds import (board, checking, closing, drift, events, freezing, listing, log,
-                         next_step, opening, ruling, showing, steps, verdicts)
+                         next_step, opening, render_step, ruling, showing, steps,
+                         step_workers, verdicts, workers)
 from moxi_rounds import settings as own
 from moxi_rounds.errors import Unmet
 
@@ -108,6 +109,8 @@ def ran(round_dir, stage_id: str = "B1", *, step: str = "check", code: int = 0) 
 
 
 def seen_of(*stages_, check=("true",), **more) -> dict:
+    """Each stage read from git as building at `TIP`, owing no render step."""
+    more.setdefault("render", render_step.Owed(owed=False, why="no page changed"))
     return {one: steps.Seen(state="building", tip=TIP, clean=True, check=check, head=TIP,
                             since=(), values={}, **more) for one in stages_}
 
@@ -132,8 +135,8 @@ def test_columns_hold_the_round_s_own_then_each_stage_s_then_the_end_steps():
             {"step": "finish"}]
     found = board.columns([flow, flow])
     assert [one["id"] for one in found] == [
-        "design", "verify-design", "docket", "commission", "build", "check", "staging",
-        "verify-build", "finish", "ratify", "retro", "close"]
+        "design", "verify-design", "docket", "commission", "build", "check", "render",
+        "staging", "verify-build", "finish", "ratify", "retro", "close"]
     assert [one["label"] for one in found][:2] == ["design", "verify"]
     assert {one["id"]: one["part"] for one in found}["staging"] == "stage"
 
@@ -703,6 +706,18 @@ def test_a_record_fills_its_step_s_lines_on_demand(kit):
     assert found["state"] == "owed"
 
 
+def test_a_commission_record_names_a_builder_set_by_a_later_mark(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1"))
+    commission(round_dir)
+    step_workers.mark(ROUND, "build", stage="B1", worker="builder-2", by="lead")
+
+    found = board.record(part(), "commission", "B1", board.Items())
+    facts = {one["key"]: one["value"] for one in found["facts"]}
+
+    assert facts["builder"] == "builder-2"
+
+
 def test_a_retro_s_record_has_no_numbers(kit, monkeypatch):
     from moxi_rounds import numbers as counted
 
@@ -819,6 +834,10 @@ def test_every_type_of_event_rounds_writes_has_a_place_in_the_table():
     ({"type": "wait.marked", "id": "B1.W1"}, ("close", None)),
     ({"type": "finish.done", "stage": "B1"}, ("finish", "B1")),
     ({"type": "finish.kept", "stage": "B1"}, ("finish", "B1")),
+    ({"type": "step.claimed", "step": "verify-design"}, ("verify-design", None)),
+    ({"type": "step.worker", "step": "build", "stage": "B1"}, ("build", "B1")),
+    ({"type": "step.worker", "step": "verify-design", "stage": None},
+     ("verify-design", None)),
     ({"type": "repair"}, (None, None)),
 ])
 def test_an_event_belongs_to_the_step_its_fields_say(event, expected):
@@ -870,6 +889,7 @@ def test_the_strip_holds_the_newest_acts_and_the_stage_as_it_reads_now(kit):
     assert [(one["stage"], one["act"]) for one in found] == [("B1", "check passed")]
     assert found[0]["on"] == {"step": "verify-build", "state": "ready"}
     assert found[0]["builder"] == "builder-1"
+    assert found[0]["workers"] == []
     assert [one["step_state"] for one in found[0]["cells"]][:2] == ["done", "done"]
     assert found[0]["steps"][:3] == ["commission", "build", "check"]
     assert len(found[0]["steps"]) == len(found[0]["cells"])
@@ -877,6 +897,22 @@ def test_the_strip_holds_the_newest_acts_and_the_stage_as_it_reads_now(kit):
     commissions = [event["n"] for event in made.state.history
                    if event["type"] == "build.commissioned"]
     assert [one["build"] for one in board.strip([made])] == commissions
+
+
+def test_the_strip_carries_the_exact_builds_workers(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1"))
+    commission(round_dir)
+    commissioned = next(one for one in board.acts(part())
+                        if one["build"].stage == "B1")["build"]
+    build = workers.build_id(showing.show(ROUND, refresh=False).state, commissioned)
+    append(round_dir, "build.claimed", stage="B1", build=build, role="builder",
+           harness="codex", session="session-1", act="a" * 16, sole=True)
+    append(round_dir, "act.agent", act="a" * 16, agent="thread-1")
+    [found] = board.strip([part()])
+    assert [(one["role"], one["harness"], one["session"], one["agent"],
+             one["known"], one["ended"]) for one in found["workers"]] == [
+        ("builder", "codex", "session-1", "thread-1", True, None)]
 
 
 def test_a_dropped_build_has_a_done_dropped_terminal_step_in_the_strip(kit):

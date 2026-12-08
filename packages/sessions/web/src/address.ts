@@ -69,7 +69,7 @@ export function isDay(text: string): boolean {
   if (found === null) return false;
   const [year, month, day] = [Number(found[1]), Number(found[2]), Number(found[3])];
   const d = new Date(Date.UTC(year, month - 1, day));
-  return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day;
+  return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day; // noqa: MX7 -- a parse check
 }
 
 /** Whether `group` may stand in `more`: the list's own group keys. */
@@ -186,7 +186,7 @@ function readItems(key: "more" | "program", text: string, allowed: (group: strin
  * line shows `Project` in `Folder`'s place.
  *
  * A value the list's own controls could have set is taken: a folder as an absolute path
- * without projects, a project's key of up to 256 characters with it, one of the three
+ * without projects, a project's key of up to 256 characters with it, one of the known
  * harnesses, a `when` of its forms (`..` is any time), find as given, since the field
  * shows it as typed and sends what it sends. Everything else is dropped and named as
  * written: a key the list does not know, a key given twice, a value of none of those

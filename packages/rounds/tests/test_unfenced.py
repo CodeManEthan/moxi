@@ -13,7 +13,8 @@ import sys
 from pathlib import Path
 
 import pytest
-from moxi.paths import Layout
+from moxi import paths as core_paths, terminal
+from moxi.paths import Layout, UnfencedTest as CoreUnfencedTest
 
 from moxi_rounds import (folders, index, opening, paths, places, queue_file, removal,
                          settings, sweeping, write)
@@ -29,15 +30,17 @@ ROUNDS_LOCATORS = ("MOXI_ROUNDS_HOME", "MOXI_ROUNDS_DATA_HOME", "MOXI_ROUNDS_STA
 
 # -- the signal and the rule, on given mappings -----------------------------------------
 
-@pytest.mark.parametrize("env, modules, found", [
-    ({"PYTEST_CURRENT_TEST": "t.py::test (call)"}, {}, "PYTEST_CURRENT_TEST is set"),
-    ({"PYTEST_VERSION": "9.1.1"}, {}, "PYTEST_VERSION is set"),
-    ({}, {"pytest": object()}, "pytest is imported"),
-    ({}, {}, None),
-    ({"PYTEST_XDIST_WORKER": "gw0"}, {"_pytest": object()}, None),
-])
-def test_each_sign_of_a_test_is_found_alone_and_none_gives_none(env, modules, found):
-    assert paths.running_under_pytest(env, modules) == found
+def test_rounds_uses_the_core_s_public_run_detector():
+    assert paths.running_under_pytest is core_paths.running_under_pytest
+    assert paths.running_under_pytest({"PYTEST_CURRENT_TEST": "t.py::test (call)"}) \
+        == "PYTEST_CURRENT_TEST is set"
+    assert paths.running_under_pytest({"PYTEST_VERSION": "9.1.1"}) \
+        == "PYTEST_VERSION is set"
+
+
+def test_rounds_reexports_the_core_refusal():
+    assert UnfencedTest is CoreUnfencedTest
+    assert issubclass(UnfencedTest, RuntimeError)
 
 
 @pytest.mark.parametrize("layout, module_home", [
@@ -98,6 +101,26 @@ def _moxi_dirs(env) -> list[Path]:
                         if ancestor.name == plain.namespace) for root in roots})
 
 
+def _strays(fence) -> list[Path]:
+    """What the default `moxi` folders (`_moxi_dirs`) hold that is no module home the
+    fence gave. On Windows the fence keeps each module's home in that folder under the
+    test's own profile, so a writer that lands in the fence's home makes the folder too;
+    elsewhere the folder is never the fence's, and its being there is the stray."""
+    def real(path):
+        return os.path.normcase(os.path.realpath(path))
+
+    found = []
+    for moxi_dir in _moxi_dirs(os.environ):
+        if not os.path.lexists(moxi_dir):
+            continue
+        if real(moxi_dir) != real(fence.module_home(paths.MODULE).parent):
+            found.append(moxi_dir)
+            continue
+        found += [entry for entry in moxi_dir.iterdir()
+                  if real(entry) != real(fence.module_home(entry.name))]
+    return found
+
+
 @pytest.mark.parametrize("writer", sorted(_writers()))
 def test_each_writer_is_refused_when_no_moxi_variable_places_rounds(writer, monkeypatch,
                                                                     fence):
@@ -115,7 +138,7 @@ def test_each_writer_lands_in_the_fences_home(writer, fence):
     found = _writers()[writer]()
     if isinstance(found, Path):
         assert os.path.realpath(found).startswith(home + os.sep)
-    assert [moxi_dir for moxi_dir in _moxi_dirs(os.environ) if os.path.lexists(moxi_dir)] == []
+    assert _strays(fence) == []
 
 
 def test_the_cli_prints_the_refusal_and_exits_1(monkeypatch, capsys):
@@ -127,7 +150,8 @@ def test_the_cli_prints_the_refusal_and_exits_1(monkeypatch, capsys):
 
 def test_a_run_that_is_not_a_test_writes_to_the_default_roots(fence, tmp_path):
     env = {key: value for key, value in fence.env.items()
-           if key not in ("PYTEST_CURRENT_TEST", "PYTEST_VERSION")
+              if key not in ("PYTEST_CURRENT_TEST", "PYTEST_VERSION",
+                             terminal.TEST_RUN_PID_ENV)
            and not (key.startswith("MOXI_") and key.endswith("_HOME")
                     and key != "MOXI_ANCHOR_HOME")}
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -149,7 +173,8 @@ def test_a_run_that_is_not_a_test_writes_to_the_default_roots(fence, tmp_path):
 
 def _without_signal(env) -> dict[str, str]:
     return {key: value for key, value in env.items()
-            if key not in ("PYTEST_CURRENT_TEST", "PYTEST_VERSION")}
+              if key not in ("PYTEST_CURRENT_TEST", "PYTEST_VERSION",
+                             terminal.TEST_RUN_PID_ENV)}
 
 
 @pytest.fixture

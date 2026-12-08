@@ -15,6 +15,8 @@ from __future__ import annotations
 import json
 import re
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 from moxi import modules
@@ -32,6 +34,8 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(90, method="thread")]
 DOCTOR_MS = 30_000
 
 SENTENCE = "Nothing needs you."
+# A clock time as Health words it, by the clock on the shell's root (`ui_times`).
+CLOCKS = {"12-hour": r"\d{1,2}:\d{2} [AP]M", "24-hour": r"\d{2}:\d{2}"}
 ONE, TWO, HEALTH = "fixture.row-one", "fixture.row-two", "ui.health"
 
 FAIL = {"module": "turns", "name": "guard", "state": "fail",
@@ -51,6 +55,26 @@ _SIDE = """(detail) => window.dispatchEvent(new CustomEvent("moxi-fixture-side",
 
 def _now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _checked(times, at: str) -> str:
+    """Health's time for a run kept at `at` (an ISO stamp), as `times`' zone and clock word
+    it."""
+    when = datetime.fromisoformat(at.replace("Z", "+00:00")).astimezone(ZoneInfo(times.zone))
+    if times.clock == "24-hour":
+        return f"checked {when.hour:02d}:{when.minute:02d}"
+    return f"checked {when.hour % 12 or 12}:{when.minute:02d} {'AM' if when.hour < 12 else 'PM'}"
+
+
+def _kept_at(shell) -> str:
+    """When the run `shell` kept was made."""
+    return json.loads((shell.state_dir("ui") / CHECKS_FILE).read_text())["at"]
+
+
+def _expect_checked(page, times, at: str) -> None:
+    """Health's row, closed, says when the run at `at` was made, and holds no other time."""
+    expect(_line(page, HEALTH).locator(".time")).to_have_text(_checked(times, at))
+    times.check(_line(page, HEALTH))
 
 
 def _home(page):
@@ -353,8 +377,9 @@ def test_tab_from_the_spot_reaches_a_risen_row_before_the_rows_under_it(ui_page)
     _expect_shown(ui_page, [ONE, TWO, HEALTH])
     _say(ui_page, "row-two", {"parts": [{"text": "waits for you"}], "needs": 20})
     _expect_shown(ui_page, [TWO, ONE, HEALTH])
-    # The spot holds nothing to stop on, so Tab from the top line's last stop enters the rows.
-    ui_page.locator("#moxi-settings").focus()
+    # The spot holds nothing to stop on, so Tab from the last stop above the page, the
+    # band's last name, enters the rows.
+    ui_page.locator("#moxi-pages a").last.focus()
     ui_page.keyboard.press("Tab")
     expect(_line(ui_page, TWO)).to_be_focused()
     ui_page.keyboard.press("Tab")
@@ -364,14 +389,16 @@ def test_tab_from_the_spot_reaches_a_risen_row_before_the_rows_under_it(ui_page)
 
 
 def test_a_row_that_rises_keeps_the_focus_inside_its_component_and_the_same_component(
-        kept_shell, ui_contexts):
-    page = ui_contexts(kept_shell).pages[0]
+        kept_shell, ui_contexts, ui_times):
+    ui_times.apply(kept_shell)
+    page = ui_contexts(kept_shell, **ui_times.context_args).pages[0]
     home = _home(page)
     quiet = {"parts": [{"text": "nothing much"}], "opens": True}
     _say(page, "row-one", quiet)
     _say(page, "row-two", quiet)
     # The failing check holds Health on top.
     _expect_shown(page, [HEALTH, ONE, TWO])
+    _expect_checked(page, ui_times, _kept_at(kept_shell))
     home.get_by_role("button", name=re.compile("Fixture two")).click()
     component = home.locator("moxi-fixture-row-two")
     before = component.element_handle()
@@ -464,22 +491,24 @@ def test_under_1100_px_of_window_a_side_panel_moves_nothing(main_shell, ui_conte
     _expect_centre(page, 1099 / 2)
 
 
-def test_with_the_core_and_ui_alone_home_is_the_sentence_and_health(ui_shells, ui_contexts,
-                                                                    tmp_path_factory):
+def test_with_the_core_and_ui_alone_home_is_the_sentence_and_health(
+        ui_shells, ui_contexts, ui_times, tmp_path_factory):
     home_dir = tmp_path_factory.mktemp("small")
-    _kept(home_dir, {"at": _now(), "rows": [PASS], "error": None})
-    page = ui_contexts(ui_shells(home=home_dir, leave_out=_others())).pages[0]
+    _kept(home_dir, {"at": "2026-12-01T13:12:30Z", "rows": [PASS], "error": None})
+    shell = ui_shells(home=home_dir, leave_out=_others())
+    ui_times.apply(shell)
+    page = ui_contexts(shell, **ui_times.context_args).pages[0]
     home = _home(page)
     expect(home.get_by_text(SENTENCE)).to_be_visible()
     _expect_shown(page, [HEALTH])
     line = _line(page, HEALTH)
     expect(line.locator(".fact")).to_have_text("All checks pass")
-    expect(line.locator(".time")).to_have_text(re.compile(r"^checked \d\d?:\d\d"))
+    stamp = "6:42 PM" if ui_times.clock == "12-hour" else "18:42"
+    expect(line.locator(".time")).to_have_text(f"checked {stamp}")
+    ui_times.check(home)
     # Nothing opens while every check passes: the row leads to the full list.
     expect(home.get_by_role("button")).to_have_count(0)
-    page.locator("#moxi-pages-button").click()
     expect(page.locator("#moxi-pages a")).to_have_text(["Home", "Modules"])
-    page.keyboard.press("Escape")
     home.get_by_role("link", name=re.compile("Health")).click()
     expect(page.locator("#moxi-panel > moxi-ui-page .card[data-module=ui]")).to_be_visible()
     assert page.url.endswith("/m/ui/modules")
@@ -488,8 +517,9 @@ def test_with_the_core_and_ui_alone_home_is_the_sentence_and_health(ui_shells, u
 # --- Health ------------------------------------------------------------------------------
 
 def test_health_says_what_fails_and_opens_to_only_the_failing_and_warning_checks(
-        kept_shell, ui_contexts):
-    page = ui_contexts(kept_shell).pages[0]
+        kept_shell, ui_contexts, ui_times):
+    ui_times.apply(kept_shell)
+    page = ui_contexts(kept_shell, **ui_times.context_args).pages[0]
     home = _home(page)
     _say(page, "row-one", {"parts": [{"text": "quiet"}]})
     # A failing check puts Health first, heavy, and the sentence goes.
@@ -498,7 +528,8 @@ def test_health_says_what_fails_and_opens_to_only_the_failing_and_warning_checks
     row = home.get_by_role("button", name=re.compile("Health"))
     expect(row.locator(".fact")).to_have_text(f"1 check failing, 1 warning · {FAIL['detail']}")
     expect(row.locator(".fact .heavy")).to_have_text("1 check failing")
-    expect(row.locator(".time")).to_have_text(re.compile(r"^checked \d\d?:\d\d"))
+    expect(row.locator(".time")).to_have_text(re.compile(rf"^checked {CLOCKS[ui_times.clock]}$"))
+    ui_times.check(home)
     health = home.locator("moxi-ui-health")
     expect(health).to_be_hidden()
     row.click()
@@ -519,19 +550,23 @@ def test_health_says_what_fails_and_opens_to_only_the_failing_and_warning_checks
     expect(health).not_to_contain_text(PASS["detail"])
     foot = health.locator(".foot")
     expect(foot).to_contain_text("Every other check passes")
-    expect(foot).to_contain_text(re.compile(r"checked \d\d?:\d\d"))
+    expect(foot).to_contain_text(re.compile(rf"checked {CLOCKS[ui_times.clock]}"))
+    ui_times.check(health)
     expect(foot.get_by_role("button", name="Check again")).to_be_visible()
     foot.get_by_role("link", name="All checks on Modules").click()
     expect(page.locator("#moxi-panel > moxi-ui-page .card[data-module=ui]")).to_be_visible()
     assert page.url.endswith("/m/ui/modules")
 
 
-def test_copy_puts_a_checks_fix_on_the_clipboard(kept_shell, ui_contexts, ui_browser):
+def test_copy_puts_a_checks_fix_on_the_clipboard(kept_shell, ui_contexts, ui_times, ui_browser):
     if ui_browser.browser_type.name != "chromium":
         pytest.skip("only Chromium grants a test the clipboard")
-    context = ui_contexts(kept_shell, permissions=["clipboard-read", "clipboard-write"])
+    ui_times.apply(kept_shell)
+    context = ui_contexts(kept_shell, permissions=["clipboard-read", "clipboard-write"],
+                          **ui_times.context_args)
     page = context.pages[0]
     home = _home(page)
+    _expect_checked(page, ui_times, _kept_at(kept_shell))
     home.get_by_role("button", name=re.compile("Health")).click()
     copy = home.locator("moxi-ui-health .check").nth(0).get_by_role("button")
     copy.click()
@@ -566,13 +601,15 @@ def test_a_failing_check_of_a_real_run_shows_on_health_and_check_again_runs_the_
 
 
 def test_check_again_keeps_the_focus_through_the_run_and_when_the_health_row_falls(
-        kept_shell, ui_contexts):
-    page = ui_contexts(kept_shell).pages[0]
+        kept_shell, ui_contexts, ui_times):
+    ui_times.apply(kept_shell)
+    page = ui_contexts(kept_shell, **ui_times.context_args).pages[0]
     home = _home(page)
     quiet = {"parts": [{"text": "nothing much"}]}
     blocked = {"parts": [{"text": "someone is blocked on you"}], "needs": 10}
     _say(page, "row-one", quiet)
     _expect_shown(page, [HEALTH, ONE])
+    _expect_checked(page, ui_times, _kept_at(kept_shell))
     home.get_by_role("button", name=re.compile("Health")).click()
     health = home.locator("moxi-ui-health")
     # The run is held until the test answers it.
@@ -589,9 +626,12 @@ def test_check_again_keeps_the_focus_through_the_run_and_when_the_health_row_fal
     expect(_line(page, ONE).locator(".fact")).to_have_text("someone is blocked on you")
     _expect_shown(page, [ONE, HEALTH])
     expect(checking).to_be_focused()
-    held[0].fulfill(json={"at": _now(), "running": False, "rows": [PASS, WARN, FAIL],
+    ran = "2026-12-01T13:12:30Z"
+    held[0].fulfill(json={"at": ran, "running": False, "rows": [PASS, WARN, FAIL],
                           "error": None})
     expect(again).to_be_focused()
+    expect(health.locator(".foot")).to_contain_text(_checked(ui_times, ran))
+    ui_times.check(health)
     # And rises and falls again with the focus on Check again.
     _say(page, "row-one", quiet)
     expect(_line(page, ONE).locator(".fact")).to_have_text("nothing much")
@@ -612,19 +652,21 @@ _SHOW = """(hidden) => {
 
 
 def test_health_asks_again_when_the_document_is_shown_and_an_old_run_starts_a_new_one(
-        ui_shells, ui_contexts, fixture_site, tmp_path_factory):
+        ui_shells, ui_contexts, ui_times, fixture_site, tmp_path_factory):
     home_dir = tmp_path_factory.mktemp("old")
     old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3600))
     _kept(home_dir, {"at": old, "rows": [PASS], "error": None})
     shell = ui_shells(home=home_dir, site=[fixture_site], checks=True)
     fixture_kit.fail_check(shell)
-    context = ui_contexts(shell, sign_in=False)
+    ui_times.apply(shell)
+    context = ui_contexts(shell, sign_in=False, **ui_times.context_args)
     # The read Health makes when it is placed does not arrive, so the old run stays kept.
     context.route("**/m/ui/api/checks", lambda route: route.abort())
     page = context.new_page()
     shell.sign_in(page)
     row = _line(page, HEALTH)
     expect(row.locator(".fact")).to_have_text("All checks pass")
+    _expect_checked(page, ui_times, old)
     context.unroute("**/m/ui/api/checks")
     # Hidden asks nothing; shown again asks, and the old run starts a new one.
     asked: list[str] = []
@@ -641,19 +683,24 @@ def test_health_asks_again_when_the_document_is_shown_and_an_old_run_starts_a_ne
         page.evaluate(_SHOW, arg=False)
     answer = second.value.json()
     assert answer["running"] is False and answer["at"] > old
+    _expect_checked(page, ui_times, answer["at"])
     status, kept = shell.session().get("/m/ui/api/checks")
     assert status == 200 and kept["at"] == answer["at"] and kept["running"] is False
 
 
 def test_a_run_that_could_not_run_says_why_and_offers_check_again(ui_shells, ui_contexts,
-                                                                  tmp_path_factory):
+                                                                  ui_times, tmp_path_factory):
     home_dir = tmp_path_factory.mktemp("failed")
     why = "the doctor gave no answer within 60 s"
-    _kept(home_dir, {"at": _now(), "rows": [], "error": why})
-    page = ui_contexts(ui_shells(home=home_dir, leave_out=_others())).pages[0]
+    at = _now()
+    _kept(home_dir, {"at": at, "rows": [], "error": why})
+    shell = ui_shells(home=home_dir, leave_out=_others())
+    ui_times.apply(shell)
+    page = ui_contexts(shell, **ui_times.context_args).pages[0]
     home = _home(page)
     row = home.get_by_role("button", name=re.compile("Health"))
     expect(row.locator(".fact")).to_have_text(f"The checks could not run · {why}")
+    _expect_checked(page, ui_times, at)
     expect(home.get_by_text(SENTENCE)).to_have_count(0)
     row.click()
     health = home.locator("moxi-ui-health")
@@ -685,9 +732,12 @@ _COLOURS = """() => {
 
 
 @pytest.mark.parametrize("scheme", ["light", "dark"])
-def test_home_takes_its_colours_from_the_theme_in_light_and_dark(kept_shell, ui_contexts, scheme):
-    page = ui_contexts(kept_shell, color_scheme=scheme).pages[0]
+def test_home_takes_its_colours_from_the_theme_in_light_and_dark(kept_shell, ui_contexts, ui_times,
+                                                                 scheme):
+    ui_times.apply(kept_shell)
+    page = ui_contexts(kept_shell, color_scheme=scheme, **ui_times.context_args).pages[0]
     expect(_line(page, HEALTH)).to_be_visible()
+    _expect_checked(page, ui_times, _kept_at(kept_shell))
     plain = page.evaluate(_COLOURS)
     assert plain["text"] == plain["textToken"]
     assert plain["label"] == plain["dimToken"] != plain["text"]
@@ -699,13 +749,17 @@ def test_home_takes_its_colours_from_the_theme_in_light_and_dark(kept_shell, ui_
 
 
 def test_at_360_px_the_label_and_time_share_a_line_and_the_fact_wraps_under(
-        kept_shell, ui_contexts, ui_width_check):
-    page = ui_contexts(kept_shell).pages[0]
+        kept_shell, ui_contexts, ui_times, ui_width_check):
+    ui_times.apply(kept_shell)
+    page = ui_contexts(kept_shell, **ui_times.context_args).pages[0]
     page.set_viewport_size({"width": 360, "height": 800})
     _say(page, "row-one", {"parts": [{"text": "a fact that runs on " * 6}], "time": "read 19:08"})
     home = _home(page)
+    _expect_checked(page, ui_times, _kept_at(kept_shell))
     home.get_by_role("button", name=re.compile("Health")).click()
-    expect(home.locator("moxi-ui-health .foot")).to_be_visible()
+    expect(home.locator("moxi-ui-health .foot")).to_contain_text(_checked(ui_times, _kept_at(kept_shell)))
+    # The fixture's row writes its own time ("read 19:08"), so only Health's text is checked.
+    ui_times.check(home.locator("moxi-ui-health"))
     ui_width_check(page)
     line = _line(page, ONE)
     label, when, fact = (line.locator(f".{part}").bounding_box() for part in ("label", "time", "fact"))

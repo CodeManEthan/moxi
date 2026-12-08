@@ -110,6 +110,7 @@ def test_the_home_dir_is_named_as_a_launch_there_is_named(tmp_path, monkeypatch)
     home = tmp_path / "shell"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))  # what `~` reads on Windows
     said = name(cwd="~")
     assert said["name"] == previewed_name("~") == "20261108-1245-shell", said
 
@@ -248,7 +249,7 @@ def test_a_keep_the_route_cant_take_is_refused(query, words):
 
 def test_a_query_outside_the_declared_ones_is_refused():
     assert get("/api/name", "keep=seat&template=x")[0] == 400
-    assert get("/api/name", "harness=opencode")[0] == 400
+    assert get("/api/name", "harness=kilo")[0] == 400
     assert get("/api/name", "branch=main")[0] == 400
     assert get("/api/name", "harness=codex&model=gpt&cwd=/work/proj-b")[1]["name"] == \
         "20261108-1245-proj-b"

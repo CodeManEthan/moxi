@@ -31,8 +31,8 @@ class PersonOnly(catalog.Refused):
             "harness",
             f"only you can start {name}: Google's consumer terms forbid agents, queues "
             f"and scripts launching {command}",
-            f"run moxi launcher run --harness {harness} in your own terminal, or press "
-            "launch on the launcher page",
+            f"run moxi launcher run --harness {harness} in your own terminal, or launch "
+            "it from Home's box",
         )
 
 

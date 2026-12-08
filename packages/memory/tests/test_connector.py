@@ -9,6 +9,7 @@ import asyncio
 import itertools
 import json
 import os
+import sys
 from datetime import datetime
 from importlib import metadata
 from pathlib import Path
@@ -24,6 +25,9 @@ from moxi_sessions import api as sessions_api
 from moxi_memory import cli, connector, index, ingest, rows, state
 from moxi_memory.connector import tool, walk
 from moxi_memory.connector.redaction import Gate
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32",
+                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 PACKAGE = Path(connector.__file__).parent
 HOST = modules.load("connector", interface=1).api
@@ -390,6 +394,7 @@ def test_each_hit_carries_its_fields_and_no_marks(db, clock):
     result, _ = search({"words": "deploy", "subagents": True})
     (hit,) = result.structured["hits"]
     assert hit == {"session": "s-9", "agent": "a-1", "harness": "codex",
+                   "held_in": "live",
                    "at": "2023-11-15T03:43:20+05:30",
                    "at_shown": moxi_times.moment(1_700_000_000.0),
                    "project": "widgets", "kind": "user", "writer": "unknown",
@@ -404,6 +409,25 @@ def test_each_hit_carries_its_fields_and_no_marks(db, clock):
     assert lines[1].startswith("1. ") and lines[1].endswith(
         "widgets user: deploy the widgets now")
     assert lines[-1] == "read_session opens a hit's session around its time."
+
+
+@pytest.mark.parametrize("clock_name", ["12-hour", "24-hour"])
+def test_a_hit_line_shows_its_time_in_the_time_settings(db, clock_name):
+    from moxi_dev.testing import assert_no_raw_times, far_zone, time_settings
+
+    zone = far_zone()
+    time_settings(zone, clock_name)
+    put(db, "deploy the widgets", at=1_700_000_000.0, label="widgets")
+    result, _ = search({"words": "deploy"})
+    shown = {("Asia/Kolkata", "12-hour"): "2023-11-15 3:43 AM",
+             ("Asia/Kolkata", "24-hour"): "2023-11-15 03:43",
+             ("America/St_Johns", "12-hour"): "2023-11-14 6:43 PM",
+             ("America/St_Johns", "24-hour"): "2023-11-14 18:43"}[(zone, clock_name)]
+    line = result.text.splitlines()[1]
+    assert line == f"1. {shown} widgets user: deploy the widgets"
+    assert_no_raw_times(line, clock_name)
+    assert result.structured["hits"][0]["at"] == datetime.fromtimestamp(
+        1_700_000_000.0, ZoneInfo(zone)).isoformat(timespec="seconds")
 
 
 def test_a_delivered_hit_s_line_says_who_delivered_it(db):
@@ -496,6 +520,25 @@ def test_project_since_and_harness_filter(db):
     assert snippets(search({"words": "deploy", "project": "a"})[0]) == ["deploy here"]
     assert snippets(search({"words": "deploy", "harness": "codex"})[0]) == ["deploy there"]
     assert snippets(search({"words": "deploy", "since": "7d"})[0]) == ["deploy there"]
+
+
+@pytest.mark.parametrize("clock_name", ["12-hour", "24-hour"])
+def test_since_reads_back_a_time_the_text_shows(db, clock_name):
+    from moxi import times
+    from moxi_dev.testing import far_zone, time_settings
+
+    time_settings(far_zone(), clock_name)
+    at = 1_700_000_000.0
+    put(db, "deploy before", at=at - 3600)
+    put(db, "deploy after", at=at + 60)
+    put(db, "deploy later", at=at + 2 * 86400)
+    for since in (times.moment(at), times.moment(at).lower()):
+        found = snippets(search({"words": "deploy", "since": since})[0])
+        assert sorted(found) == ["deploy after", "deploy later"]
+    since = times.day(at + 2 * 86400)
+    assert snippets(search({"words": "deploy", "since": since})[0]) == ["deploy later"]
+    result, _ = search({"words": "deploy", "since": "Wed 11:58 PM"})
+    assert result.refusal == "bad-since" and "Nov 4 19:12" in result.text
 
 
 # --- the snippet steps -------------------------------------------------------------------

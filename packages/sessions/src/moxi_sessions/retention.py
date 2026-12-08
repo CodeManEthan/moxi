@@ -1,8 +1,8 @@
 """How long each harness keeps the transcripts sessions reads: `retention()`.
 
-sessions reads transcripts where each harness keeps them, so nothing outlives a harness's
-own cleanup, and every reader of sessions loses what a harness deletes. `retention()` reads
-each harness's setting as it is set and changes nothing:
+sessions reads transcripts where each harness keeps them. Except for an ended Claude Code
+shell's kept output tail, every reader of sessions loses what a harness deletes.
+`retention()` reads each harness's setting as it is set and changes nothing:
 
 * Claude Code: `cleanupPeriodDays` in `settings.json` under `${CLAUDE_CONFIG_DIR:-~/.claude}`.
   Claude Code deletes transcripts older than that many days; unset, 30.
@@ -12,6 +12,8 @@ each harness's setting as it is set and changes nothing:
   lists those but reads none), and archiving a thread, which moves its rollout under
   `archived_sessions/` beside the sessions root, where sessions doesn't read.
 * OpenCode: sessions reads no retention setting for it.
+* Grok Build: `storage.cleanup_ttl_days` in `${GROK_HOME:-~/.grok}/config.toml`; unset
+  or zero keeps idle sessions, and a positive value deletes them after that many days.
 
 For Claude Code and Codex it also names the archive folders sessions' config gives
 (`claude.archives`, `codex.archives`) in `archive_dirs` and a line, without touching them:
@@ -36,7 +38,7 @@ from typing import Any
 
 from moxi import harnesses as harness_table
 
-from .shape import CLAUDE, CODEX, OPENCODE
+from .shape import ANTIGRAVITY, CLAUDE, CODEX, GROK, MUSE, OPENCODE
 
 #: Claude Code's setting, and the days it keeps transcripts when the setting is unset.
 CLAUDE_KEY = "cleanupPeriodDays"
@@ -45,16 +47,18 @@ CLAUDE_DEFAULT_DAYS = 30
 CODEX_KEY = "features.local_thread_store_compression"
 #: Where Codex moves an archived thread's rollout, under its home.
 CODEX_ARCHIVE = "archived_sessions"
+#: Grok Build's idle-session cleanup setting.
+GROK_KEY = "storage.cleanup_ttl_days"
 #: The line that comes before the harnesses' lines.
-HEAD = ("sessions reads transcripts where each harness keeps them, so nothing outlives a "
-        "harness's own cleanup.")
+HEAD = ("sessions reads transcripts where each harness keeps them; except an ended Claude "
+        "Code shell's kept output tail, nothing outlives a harness's own cleanup.")
 
 
 @dataclass(frozen=True)
 class Retention:
     """One harness's retention as set.
 
-    * `harness`: `claude`, `codex` or `opencode`.
+    * `harness`: `claude`, `codex`, `opencode` or `grok`.
     * `file`: the settings file read (None for OpenCode); `key`: the setting read there.
     * `value`: the setting as written, None when the file doesn't set it or doesn't exist.
     * `reason`: why the file could not be read or parsed, else None.
@@ -213,6 +217,43 @@ def _opencode() -> Retention:
                      brief="OpenCode: no setting read")
 
 
+def _no_setting(harness: str) -> Retention:
+    from moxi.harnesses import display_name
+
+    label = display_name(harness)
+    return Retention(harness, None, None, None, None, warn=False,
+                     lines=(f"{label}: sessions reads no retention setting for it.",),
+                     brief=f"{label}: no setting read")
+
+
+def _grok(env: Mapping[str, str]) -> Retention:
+    home = harness_table.own_dir(GROK, env)
+    assert home is not None
+    path = home / "config.toml"
+    file = str(path)
+    data, reason = _read(path, lambda b: tomllib.loads(b.decode("utf-8")))
+    if reason is not None:
+        return Retention(GROK, file, GROK_KEY, None, f"{file} {reason}", warn=True,
+                         lines=(f"Grok Build: {file} {reason}, so {GROK_KEY} is not known.",),
+                         brief=f"Grok Build: {file} {reason}")
+    storage = data.get("storage") if isinstance(data, dict) else None
+    value = storage.get("cleanup_ttl_days") if isinstance(storage, dict) else None
+    if value is None or value == 0:
+        said = "not set" if value is None else "0"
+        return Retention(GROK, file, GROK_KEY, value, None, warn=False,
+                         lines=(f"Grok Build: {GROK_KEY} is {said}; idle sessions are kept.",),
+                         brief=f"Grok Build: cleanup {said}, sessions kept")
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return Retention(GROK, file, GROK_KEY, value, None, warn=True,
+                         lines=(f"Grok Build: {GROK_KEY} is {value!r} in {file}, which is "
+                                "not a non-negative whole number of days.",),
+                         brief=f"Grok Build: {GROK_KEY} is invalid")
+    return Retention(GROK, file, GROK_KEY, value, None, warn=False,
+                     lines=(f"Grok Build: {GROK_KEY} is {value} in {file}; Grok Build "
+                            f"deletes sessions idle for {value} days.",),
+                     brief=f"Grok Build: cleanup after {value} days")
+
+
 def _with_archives(item: Retention, env: Mapping[str, str] | None = None) -> Retention:
     """`item` with the archive folders sessions' config names for its harness, named and
     never opened."""
@@ -241,12 +282,13 @@ def _with_archives(item: Retention, env: Mapping[str, str] | None = None) -> Ret
 
 
 def retention(env: Mapping[str, str] | None = None) -> tuple[Retention, ...]:
-    """Each harness's retention as set, Claude Code, Codex, OpenCode in that order, over
+    """Each harness's retention as set, Claude Code, Codex, OpenCode, Grok Build in order, over
     `env` (this process's when None), with the archive folders sessions' config names.
-    Reads two small files and lists one folder; opens no archive folder and writes
+    Reads three small files and lists one folder; opens no archive folder and writes
     nothing."""
     env = os.environ if env is None else env
-    return (_with_archives(_claude(env), env), _with_archives(_codex(env), env), _opencode())
+    return (_with_archives(_claude(env), env), _with_archives(_codex(env), env),
+            _opencode(), _no_setting(MUSE), _grok(env), _no_setting(ANTIGRAVITY))
 
 
 def lines(env: Mapping[str, str] | None = None) -> list[str]:
@@ -257,5 +299,5 @@ def lines(env: Mapping[str, str] | None = None) -> list[str]:
     return out
 
 
-__all__ = ["CLAUDE_DEFAULT_DAYS", "CLAUDE_KEY", "CODEX_ARCHIVE", "CODEX_KEY", "HEAD",
-           "Retention", "claude_settings", "codex_home", "lines", "retention"]
+__all__ = ["CLAUDE_DEFAULT_DAYS", "CLAUDE_KEY", "CODEX_ARCHIVE", "CODEX_KEY", "GROK_KEY",
+           "HEAD", "Retention", "claude_settings", "codex_home", "lines", "retention"]

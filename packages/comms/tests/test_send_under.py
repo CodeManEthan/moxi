@@ -75,6 +75,7 @@ def test_send_as_on_the_command_line_posts_under_the_name(ticker, posture):
     (["--no-cap"], "--as doesn't take --no-cap"),
     (["--new"], "--as doesn't take --new"),
     (["--new-name"], "--as doesn't take --new-name"),
+    (["--see", "comms:1"], "--as doesn't take --see"),
 ])
 def test_send_as_refuses_a_flag_that_shapes_a_reply_as_a_usage_error(ticker, flags,
                                                                       words):
@@ -195,9 +196,11 @@ def test_send_under_from_a_process_comms_cant_place_is_refused_before_the_token_
         ticker, monkeypatch):
     from moxi_comms import membership
 
+    seen = membership.DEFAULT_PROC
+
     class Blind(membership.ProcView):
         def stat(self, pid):
-            return None if pid == os.getppid() else super().stat(pid)
+            return None if pid == os.getppid() else seen.stat(pid)
 
     monkeypatch.setattr(membership, "DEFAULT_PROC", Blind())
     TokenStore().delete_secret(reserved.program_owner(),

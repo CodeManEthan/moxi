@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 from moxi.paths import Layout
 
+import launcher_starts as starts
 import launcher_fake_slots as fake
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
@@ -49,27 +50,10 @@ def work(tmp_path) -> Path:
 
 @pytest.fixture
 def no_exec(monkeypatch):
-    """Record the process invocation without starting the harness."""
+    """The terminal's start stood in for: records what it was handed."""
     seen = []
-
-    def execve(command, argv, env):
-        seen.append({"command": command, "argv": argv, "env": env, "cwd": os.getcwd()})
-
-    class Child:
-        pid = os.getpid()
-
-        def __init__(self, argv, env, cwd):
-            self.argv = argv
-            self.env = env
-            self.cwd = cwd
-
-        def wait(self):
-            seen.append({"command": self.argv[0], "argv": self.argv, "env": self.env,
-                         "cwd": self.cwd})
-            return 0
-
-    monkeypatch.setattr(targets, "_execve", execve)
-    monkeypatch.setattr(targets, "_popen", Child)
+    starts.stand_in(monkeypatch, lambda command, argv, env, cwd: seen.append(
+        {"command": command, "argv": argv, "env": env, "cwd": cwd}))
     here = os.getcwd()
     yield seen
     os.chdir(here)
@@ -175,6 +159,39 @@ def test_a_codex_resume_under_the_host_passes_the_thread_id():
                             host="/bin/moxi-turns-codex-host",
                             modules=frozenset({"turns"})))
     assert got.argv[-2:] == ("--resume", "thread-7")
+
+
+def test_every_replay_keeps_a_recorded_stable_prefix_layout(
+        work, harness, monkeypatch):
+    monkeypatch.setattr(targets, "_spawn", lambda *args, **kwargs: 999999)
+    flag = "--exclude-dynamic-system-prompt-sections"
+    api.launch(LaunchRequest(
+        typed={"target": "headless", "brief": "Start it.", "posture": "go"},
+        cwd=str(work),
+        request_id="r1", session_id=SID, actor="ann", append_flags=(flag,),
+        stable_prefix=True))
+    original = row("r1")
+    handoff = work / "handoff.md"
+    handoff.write_text("state: left\n\nContinue.\n")
+    requests = (
+        ReplayRequest(original, resume_of="r1", request_id="r2", actor="ann",
+                      brief="Resume it."),
+        ReplayRequest(original, relaunch_of="r1", request_id="r3", actor="ann",
+                      handoff=str(handoff), posture="relaunched"),
+        ReplayRequest(original, fork_of=SID, target="headless", request_id="r4",
+                      actor="ann", brief="Fork it."),
+    )
+    for replay in requests:
+        composition = api.preview(replay)
+        first_turn = composition.prompt or composition.first or ""
+        assert flag in composition.argv
+        assert "project cwd:" not in composition.prompt_file.text
+        assert "session id:" not in composition.prompt_file.text
+        assert "start posture:" not in composition.prompt_file.text
+        assert "project cwd:" in first_turn
+        assert "session id:" in first_turn
+        if replay.fork_of:
+            assert composition.env["MOXI_TURNS_FORK_OF"] == SID
 
 
 @pytest.mark.parametrize("fields, words", [
@@ -297,6 +314,8 @@ WINDOWS_CHILD = {
     "PATHEXT": ".COM;.EXE;.BAT", "USERPROFILE": "C:\\Users\\ann",
     "APPDATA": "C:\\Users\\ann\\AppData\\Roaming",
     "LOCALAPPDATA": "C:\\Users\\ann\\AppData\\Local", "TEMP": "C:\\Temp", "TMP": "C:\\Temp",
+    "WIN_PD_OVERRIDE_APPDATA": "C:\\Users\\ann\\AppData\\Roaming",
+    "WIN_PD_OVERRIDE_LOCAL_APPDATA": "C:\\Users\\ann\\AppData\\Local",
     "HOMEDRIVE": "C:", "HOMEPATH": "\\Users\\ann", "ProgramData": "C:\\ProgramData",
     "Path": "C:\\Windows\\system32", "SYSTEMDRIVE": "C:",
     "PROGRAMFILES": "C:\\Program Files", "ProgramFiles(x86)": "C:\\Program Files (x86)",
@@ -606,11 +625,11 @@ def test_a_token_seats_director_relaunch_with_none_passed_says_no_credentials(
 
 
 def test_a_row_with_no_base_takes_only_the_short_list_from_the_replaying_process(
-        work, harness, no_exec, monkeypatch):
+        work, harness, no_exec, monkeypatch, tmp_path):
     api.launch(request(work))
     old = row("r1")
     monkeypatch.setenv("ARMED_IN_SHELL", "1")
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/config/job")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config" / "job"))
     got = api.launch(ReplayRequest(dataclasses.replace(old, base_env_json=None),
                                    relaunch_of="r1", request_id="r2", actor="ann"))
     env = no_exec[-1]["env"]

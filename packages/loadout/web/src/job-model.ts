@@ -36,7 +36,7 @@ const notFine = (job: Job): Row[] => (job.outcome?.rows ?? []).filter((row) => !
 const sectionOfRow = (row: Row): string | null => row.kind === "section" ? row.name : row.scope;
 
 /** The item an act names, and its section: the id of `install --replace=<id>`, `enable
- * <id>` or `disable <id>`, with `--user` or `--project=<section>`; null for an act over
+ * <id>`, `disable <id>` or `copy-back <id>`, with `--user` or `--project=<section>`; null for an act over
  * whole sections (an Install). */
 function actTarget(argv: readonly string[]): { id: ParsedId; section: string | null } | null {
   let id: ParsedId | null = null;
@@ -45,7 +45,7 @@ function actTarget(argv: readonly string[]): { id: ParsedId; section: string | n
     if (word.startsWith("--replace=")) id = parseId(word.slice("--replace=".length));
     else if (word === "--user") section = "user";
     else if (word.startsWith("--project=")) section = word.slice("--project=".length);
-    else if (at === 1 && (argv[0] === "enable" || argv[0] === "disable")) id = parseId(word);
+    else if (at === 1 && (argv[0] === "enable" || argv[0] === "disable" || argv[0] === "copy-back")) id = parseId(word);
   }
   return id === null ? null : { id, section };
 }
@@ -72,7 +72,7 @@ function stillNeeds(rows: readonly Row[]): string {
 }
 
 /** The dim line under the act once its job is read. An act that names one item (Replace,
- * Turn off, Turn on) and whose own rows ended fine reads `done`, naming what else in its
+ * Turn off, Turn on, copy-back) and whose own rows ended fine reads `done`, naming what else in its
  * run still needs the user; it reads `refused` only when its own rows were refused. */
 export function jobLine(job: Job, view: View | null): JobLine {
   const command = commandOf((job.argv ?? []).filter((word) => word !== "--json"));

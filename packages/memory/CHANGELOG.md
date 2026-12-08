@@ -1,7 +1,101 @@
 # Changelog
 
-## 0.1.1 (unreleased)
+## Unreleased
 
+- The `__all__` of `links` and `table` is kept one per line in sorted order, between
+  `keep-sorted` marks; `tests/test_keep_sorted.py` checks it. Nothing it does changes.
+- `moxi memory export` writes one project's past sessions to a folder you keep as a clone
+  of a private repo (config `export.dirs`): the sessions whose working folder was inside
+  the project's root, never picked by label, one JSON-lines file per session and an
+  `export.json`. A session in a nested project goes to the nearest root; a session with
+  no folder recorded, or launched as scratch or child, is left out and counted. Every text
+  and name it writes is redacted again with `export.sets` (by default `credentials`,
+  `broad` and `private-names`): a hit is redacted and counted, and a set that can't run
+  stops the export before it writes anything. It refuses a folder that is the project's
+  own checkout, holds it, or is in a work tree of its repo (a linked worktree, of a
+  bare repo too). With the new `repo` extra (moxi-repo 0.1.2 or later) it commits and
+  pushes the folder through repo's committer; `--no-push` writes the files only. The API gains `export(root)` as interface 3, which
+  is interface 2 and `export`.
+- An export takes a fork's own turns: a session launched as a fork gives only its rows
+  and tails whose time is at or after the launcher's record of the fork's first launch,
+  so the parent's turns it copied stay out (a resumed fork keeps its first time). It
+  needs moxi-launcher 0.1.5, whose interface 6 gives that time. Without the launcher,
+  with an older one, or for a fork it no longer knows, the fork is left out whole and
+  counted, and the export still runs.
+- `moxi memory import DIR` builds the index from an export instead of from transcripts,
+  refusing an export format or a `redact` version it can't read, and sets the new
+  `import.from`; while that is set the ingest child does nothing, and `moxi memory ingest`
+  and `reindex` say why and exit 1. `moxi memory status` and the new doctor row `export`
+  show it.
+- The session table records each session's working folder (`cwd`) when memory reads the
+  session, and, for a session in a linked worktree, the same place in its main work tree,
+  which a later read keeps once the worktree is gone. A session read before has none
+  until `moxi memory reindex`.
+- The subconscious is only the `subconscious` child preset: memory runs no recall of its
+  own. Gone: the subagent route, the detached recall starter and child, the stream, take,
+  discard and guard pieces, memory's turns guards, its own check of whether a session
+  still runs, the `subconscious` and `subconscious_gone` listener rows, the on-demand
+  start line, the `moxi memory subconscious` commands (and exit code 3) and the
+  `moxi-memory-subconscious` script. An agent asks a recall on a topic with
+  `moxi launcher child subconscious "TOPIC"`. The old recall log is only read now, so
+  those recalls' forks stay out of search. The recall brief builder reads the firing
+  session's notes directory override (notes' `MOXI_NOTES_DIR`, set by the launcher's
+  `notes_dir` row) from the environment the launcher runs it in, as the old route did.
+- `subconscious.chat.enabled`, `.running_max` and `.drop_after_s` are renamed
+  `recall.chat.*`. `subconscious.trigger`, `.limit_s`, `.max_tools`, `.max_rounds`,
+  `.on_demand_per_prompt`, `.fork_commands` and `.chat.model` are retired; a config that
+  sets one is refused with what to set instead (the preset's run and tool limits, among
+  them).
+- A chat recall counts against its caps until the launcher's `alive` answers that its
+  child's session ended, so a conversation no call comes back to frees its places. A
+  launcher without `alive`, or one that can't answer, leaves the launch counted.
+- memory's API is interface 2: the three `MOXI_MEMORY_SUBCONSCIOUS` variable names are
+  gone, and memory reads no environment variable of its own. The doctor's
+  `subconscious` row is now `recall`, the chat recall's, and the store is named
+  `recall` (its folder, `subconscious/`, stays). Installing memory offers the launcher
+  as what runs the subconscious and chat recall.
+
+- A chat recall is the launcher's `chat-recall` child preset, which memory now ships
+  beside the subconscious: the recall tool launches it with the launcher's
+  `launch_child` (interface 5) and reads its checked report back with `wait_report`,
+  through turns. memory starts no session for it and reads no harness output. The
+  headless route, the fence and its probe (`recall_fence`, `subconscious/chat/fence.json`)
+  are gone; the tool's `skipped` reasons `no-harness` and `fence` with them. A piece's id
+  is the launch's request id. Change chat recall's tools, limits or model in
+  `[defaults.child.chat-recall]`; `subconscious.chat.model` is no longer read.
+- The subconscious preset runs headless where slots don't (`target = ["slot",
+  "headless"]`) and has run limits of its own, 60 seconds and 8 tool calls a turn.
+- Default search leaves out sessions of the launch kind `child` (the subconscious, a chat
+  recall) as it does forks; `--forks` finds them.
+- Reads sessions at interface 8: delegates path-to-session mapping to `sessions.session_of`,
+  records `held_in` on folder records and indexed rows/tails (schema 3), applies live-root
+  absent/first-read/retest rules to `live` roots only, keeps independent source keys
+  (`<audit log path>#<agent id>`) for subagents read from Cowork `audit.jsonl` logs, gives
+  Cowork sessions no project label, reports `held_in` on `Hit`, `moxi memory search`
+  (`--json` and text output) and `search_memory` hits, shows root kinds in `moxi doctor
+  memory`'s `folders` row, and its `ingest` timer's install question says that sessions
+  that run no hooks, such as Cowork's, are searched only after a walk (the switch,
+  `ingest.timer.enabled`, stays off by default).
+- Every time memory shows a person follows the core's time settings, `time.zone` and
+  `time.clock`: search's hit lines and its "rebuild running since" line, `status`, the
+  doctor's rows, the start lists and a recall's lines, as `2026-11-08 19:12` or
+  `2026-11-08 7:12 PM` in the setting's zone, where they were the process's local time in
+  24 hours. `clock.show` hands each to `moxi.times.moment`. `--json` and stored times
+  keep their form. memory now requires `moxi>=0.1.13`.
+- `moxi memory search --since` and the chat's `search_memory` `since` read a time back
+  through `moxi.times`, so a time memory or any Moxi command prints pastes back in either
+  clock: `2026-11-06 7:12 PM`, `2026-11-06 19:12`, `Nov 4 19:12`, `today 4:27 PM`, and a
+  day (`2026-11-06`, `Nov 5`, `today`) from its start. A time or day with no zone, and a
+  `datetime` with none handed to `search(since=...)`, is read in the zone of the time
+  setting, where it was the process's local time. A weekday with no date (`Wed 23:58`)
+  is refused with the fix to give the date. Ages, epoch seconds and ISO 8601 with a zone
+  read as before.
+- The chat recall's status row counts the recalls opened today from midnight in the zone
+  of the time setting, where it was the process's local midnight.
+- `search_memory`'s text part shows each hit's time in the zone and clock of the time
+  settings, as `moxi memory search` does, where it was the connector's local time in 24
+  hours. Each hit's `at` in the structured answer is ISO 8601 with the shown zone's
+  offset.
 - `moxi doctor memory`'s `links` row splits. Each link to a module that isn't installed
   (comms, the launcher or notes) is an `off` row of its own, `<m> link`, with the same
   words as before and `needs` naming the module, so a page that leaves out rows about
@@ -12,8 +106,9 @@
 - Setup names harnesses from the core harness table, including names added or changed in
   Moxi's settings.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
-- The recall brief tells a child to send its multi-line report as one single-quoted
-  argument and to leave apostrophes out of the report text.
+- The recall brief tells a child to send its multi-line report as one double-quoted
+  argument. Apostrophes need no escape; backslashes, dollar signs, backticks and
+  double quotes inside the report must be backslash-escaped.
 - memory no longer owns the `subconscious` scoped sender or runs recalls through its
   old slot route. The `subconscious` child preset owns that work now. A session that
   still carries a `slot` route stamp records `slot route moved to the subconscious

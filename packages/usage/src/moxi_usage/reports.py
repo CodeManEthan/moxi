@@ -23,6 +23,11 @@ tz)` that returns a `Report`:
 * `status`: the index itself, by lane: its state at the last pass, its files, excluded,
   held and duplicate counts, the held rows' reasons, the last pass and the schema
   version. It counts no tokens, so the sections below are about the others.
+* `skills`: the skill loads of the last 30 days (`moxi_usage.skills`): one row per
+  harness, skill name, folder and mechanism with its daily counts, loads, newest load and
+  main sessions; `total` holds the window's `days`, the `sessions` the rows index into,
+  `complete`, `missing` and `last_pass`. It takes only `tz`, and `skills_answer` gives
+  its answer in one object. It counts no tokens either.
 
 Beside the reports, `session_context` and `session_contexts` read how full a session's
 context was at its newest request, one session at a time, `session_resume` what a cold
@@ -37,8 +42,8 @@ path up in projects: the `projects` report and the `project` filter read only th
 pass stored, so a report never depends on a directory that may be gone.
 
 **Days.** Days and months are cut when the report runs, from each request's own time, in
-the zone `tz` names (an IANA name such as `"Europe/Paris"`, or `"UTC"`), local time when
-`tz` is None. The zone's offset is worked out in Python for each stretch between its
+the zone `tz` names (an IANA name such as `"Europe/Paris"`, or `"UTC"`), the shown zone
+(`moxi.times.zone()`) when `tz` is None. The zone's offset is worked out in Python for each stretch between its
 changes in the report's range, so a day across a daylight-saving change is still the
 zone's own day. `since` and `until` are dates in the same zone, both inclusive (a
 `YYYY-MM-DD` text, a `date`, a `datetime`, or epoch seconds, where `until` is then the end,
@@ -84,7 +89,7 @@ if TYPE_CHECKING:
     from .models import Table
 
 KINDS = ("daily", "monthly", "sessions", "models", "projects", "session", "terms",
-         "requests", "status")
+         "requests", "status", "skills")
 HARNESSES = harnesses.SESSIONS
 
 #: The model a request names: the one asked for, else the one that answered.
@@ -123,7 +128,7 @@ class Report:
 
     `kind` is the report; `rows` its rows (dicts, see the module's text); `total` the same
     sums over every row; `since` and `until` the range in epoch seconds (None for an open
-    end); `tz` the zone's name (`"local"` for local time); `filters` the filters given;
+    end); `tz` the zone's name (the shown zone's, by `moxi.times`, when none was named); `filters` the filters given;
     `unpriced_models` every model the report could not price; `rules` every provider rule
     that applied; `index` what the report knows of the index it read: `passed` (a pass ran
     first), `last_pass` (epoch seconds, or None), and `note`, set when the report read the
@@ -179,11 +184,14 @@ def _json(row: Mapping[str, Any]) -> dict[str, Any]:
 # --- zones and ranges -----------------------------------------------------------------
 
 class Zone:
-    """The zone days are cut in: an IANA name, `"UTC"`, or None for local time."""
+    """The zone days are cut in: an IANA name, `"UTC"`, or None for the shown zone."""
 
     def __init__(self, tz: Any = None):
         if tz is None or tz == "local":
-            self.name, self.tzinfo = "local", None
+            from moxi import times
+
+            self.tzinfo = times.zone()
+            self.name = getattr(self.tzinfo, "key", None) or times.read().zone_name
         elif isinstance(tz, dt.tzinfo):
             self.name, self.tzinfo = str(tz), tz
         elif isinstance(tz, str) and tz.upper() == "UTC":
@@ -283,7 +291,7 @@ def offset_sql(zone: Zone, lo: float | None, hi: float | None) -> str:
     arms = []
     current = first
     for when, after in changes:
-        arms.append(f"WHEN r.ts < {when} THEN {current}")
+        arms.append(f"WHEN r.ts < {when} THEN {current}")  # noqa: MX7 -- a day key for the SQL group
         current = after
     return f"(CASE {' '.join(arms)} ELSE {current} END)"
 
@@ -498,7 +506,7 @@ def explain(conn: sqlite3.Connection, *, since: Any = None, until: Any = None,
     line per step: the way to see which index its range read uses."""
     query = _query(since, until, None, None, None, tz)
     offset = offset_sql(query.zone, *_span(conn, query))
-    keys = {"day": f"strftime('%Y-%m-%d', r.ts + {offset}, 'unixepoch')"}
+    keys = {"day": f"strftime('%Y-%m-%d', r.ts + {offset}, 'unixepoch')"}  # noqa: MX7 -- a day key for the SQL group
     sql, args = _grouped_sql(query, keys, [200_000], [])
     return [row[-1] for row in conn.execute("EXPLAIN QUERY PLAN " + sql, args)]
 
@@ -1078,8 +1086,8 @@ def reader_calls(harness: str, session_id: str, *, agent: str = "main",
                  env: Mapping[str, str] | None = None) -> list | None:
     """One reader's calls as the index holds them, for the live restart point
     (`moxi_usage.thresholds.fold`): a `thresholds.Call` for each request row of the
-    reader's files with a whole prompt above 0, claimed or not, synthetic ones left out
-    and, for `main`, sidechain ones too. The files are the ones the `requests` report
+    reader's files with a whole prompt above 0, claimed or not, synthetic and carried
+    parent requests left out and, for `main`, sidechain ones too. The files are the ones the `requests` report
     reads for that agent (`main` is the session's main file), in their first request's
     order, and each file's rows in `seq` order; a request that two of them hold is read
     from the first. A row's 5-minute write is its whole write less its 1-hour one where
@@ -1089,40 +1097,117 @@ def reader_calls(harness: str, session_id: str, *, agent: str = "main",
     reader. Raises `moxi.store.StoreTooNew` for an index a newer usage wrote. One read,
     nothing written."""
     from . import store
-    from .thresholds import Call
 
     if not session_id or not readable(env):
         return None
     conn = store.connect(env=env, create=False)
     try:
-        cursor = conn.cursor()
-        cursor.row_factory = None
-        files = cursor.execute(
-            f"SELECT f.id FROM files f WHERE {_SESSION_SQL} = ? AND {_AGENT_SQL} = ?"
-            " AND f.harness = ? ORDER BY f.first_ts IS NULL, f.first_ts, f.id",
-            (session_id, agent, harness)).fetchall()
-        if not files:
-            return None
-        calls = []
-        seen: set[int] = set()
-        for (file_id,) in files:
-            for key, context, read, written, one_hour, model, sidechain in cursor.execute(
-                    "SELECT r.key, r.input, r.cache_read, r.cache_write, r.cache_write_1h,"
-                    " COALESCE(NULLIF(r.model, ''), r.response_model), r.sidechain"
-                    " FROM requests r"
-                    " WHERE r.file_id = ? AND r.synthetic = 0 ORDER BY r.seq, r.key",
-                    (file_id,)).fetchall():
-                if key in seen or agent == "main" and sidechain:
-                    continue
-                seen.add(key)
-                if not context or context < 0:
-                    continue
-                five_minutes = (written - one_hour
-                                if written is not None and one_hour is not None else None)
-                calls.append(Call(context, read, five_minutes, one_hour, model or None))
-        return calls
+        return _reader_calls(conn, harness, session_id, agent)
     finally:
         conn.close()
+
+
+def _reader_calls(conn: sqlite3.Connection, harness: str, session_id: str,
+                  agent: str) -> list | None:
+    """`reader_calls` over an open index."""
+    files = _reader_files(conn, [(harness, session_id)], agent).get((harness, session_id))
+    return None if not files else _file_calls(conn, files, agent)
+
+
+#: Session ids `_reader_files` asks for in one query, well under SQLite's least bound on
+#: a statement's parameters.
+_FILES_CHUNK = 400
+
+
+def _reader_files(conn: sqlite3.Connection, keys: Iterable[tuple[str, str]],
+                  agent: str) -> dict[tuple[str, str], list[int]]:
+    """The ids of the files of `agent`'s reader in each `(harness, session id)` of
+    `keys`, in their first request's order; a key the index holds no such file of is
+    left out. The files table is read once for every key (in chunks of `_FILES_CHUNK`
+    session ids), not once a key: the session and agent are worked out per file, so a
+    read scans the whole table."""
+    wanted = set(keys)
+    ids = list(dict.fromkeys(session_id for _, session_id in wanted))
+    out: dict[tuple[str, str], list[int]] = {}
+    cursor = conn.cursor()
+    cursor.row_factory = None
+    for start in range(0, len(ids), _FILES_CHUNK):
+        chunk = ids[start:start + _FILES_CHUNK]
+        marks = ", ".join("?" * len(chunk))
+        for file_id, session_id, harness in cursor.execute(
+                f"SELECT f.id, {_SESSION_SQL}, f.harness FROM files f"
+                f" WHERE {_AGENT_SQL} = ? AND {_SESSION_SQL} IN ({marks})"
+                " ORDER BY f.first_ts IS NULL, f.first_ts, f.id",
+                (agent, *chunk)).fetchall():
+            if (harness, session_id) in wanted:
+                out.setdefault((harness, session_id), []).append(file_id)
+    return out
+
+
+def _file_calls(conn: sqlite3.Connection, files: Iterable[int], agent: str) -> list:
+    """The calls of `files`, one reader's files in order, as `reader_calls` gives them."""
+    from .thresholds import Call
+
+    cursor = conn.cursor()
+    cursor.row_factory = None
+    calls = []
+    seen: set[int] = set()
+    for file_id in files:
+        for key, context, read, written, one_hour, model, sidechain in cursor.execute(
+                "SELECT r.key, r.input, r.cache_read, r.cache_write, r.cache_write_1h,"
+                " COALESCE(NULLIF(r.model, ''), r.response_model), r.sidechain"
+                " FROM requests r"
+                " WHERE r.file_id = ? AND r.synthetic = 0 AND r.carried = 0"
+                " ORDER BY r.seq, r.key",
+                (file_id,)).fetchall():
+            if key in seen or agent == "main" and sidechain:
+                continue
+            seen.add(key)
+            if not context or context < 0:
+                continue
+            five_minutes = (written - one_hour
+                            if written is not None and one_hour is not None else None)
+            calls.append(Call(context, read, five_minutes, one_hour, model or None))
+    return calls
+
+
+def session_points(keys: Iterable[tuple[str, str]], *,
+                   env: Mapping[str, str] | None = None, table: Table | None = None,
+                   ) -> dict[tuple[str, str], Any]:
+    """Each `(harness, session id)` of `keys`'s main reader's live restart point
+    (`moxi_usage.thresholds.point` over `reader_calls`' calls), from the index as it is:
+    one connection, one read of the files table for every key, one read of each key's
+    calls, no pass, and nothing written. A key is None when the index holds no main
+    file of that session; every key is None when there is no index or it is at another
+    version. `table` is the model table the points are priced with; left out, the table
+    in effect, read once. Raises `moxi.store.StoreTooNew` for an index a newer usage
+    wrote."""
+    from . import store, thresholds
+
+    wanted = list(dict.fromkeys(keys))
+    out: dict[tuple[str, str], Any] = dict.fromkeys(wanted)
+    if not wanted or not readable(env):
+        return out
+    if table is None:
+        from moxi.config import ConfigError
+
+        from . import models
+
+        try:
+            table = models.table(env)
+        except ConfigError:
+            table = None            # each point says why, as the route's does
+    conn = store.connect(env=env, create=False)
+    try:
+        held = _reader_files(conn, [key for key in wanted if key[1]], "main")
+        for key in wanted:
+            files = held.get(key)
+            if files:
+                out[key] = thresholds.point(thresholds.fold(_file_calls(conn, files, "main")),
+                                            table=table, env=env)
+    finally:
+        conn.close()
+    return out
 
 
 def session(conn: sqlite3.Connection, *, since: Any = None, until: Any = None,
@@ -1702,7 +1787,7 @@ def status(conn: sqlite3.Connection, *, since: Any = None, until: Any = None,
 
 def _status_args(since: Any, until: Any, harness: str | None, project: Keys,
                  model: str | None, work_dir: Keys = None) -> None:
-    given = [name for name, value in (("since", since), ("until", until),
+    given = [name for name, value in (("since", since), ("until", until),  # noqa: MX7 -- option names
                                       ("project", project), ("folder", work_dir),
                                       ("model", model))
              if value is not None]
@@ -1725,10 +1810,79 @@ def _status_total(rows: list[dict[str, Any]], held_rows: list[dict[str, Any]], *
     return total
 
 
+# --- skills ---------------------------------------------------------------------------
+
+def skills_report(conn: sqlite3.Connection, *, since: Any = None, until: Any = None,
+                  harness: str | None = None, project: Keys = None,
+                  model: str | None = None, tz: Any = None, table: Table | None = None,
+                  work_dir: Keys = None, env: Mapping[str, str] | None = None,
+                  now: float | None = None) -> Report:
+    """The skill loads of the last 30 days to `now` (the clock when None), cut in `tz`
+    (`moxi_usage.skills`). It covers a fixed window and every harness, so it refuses the
+    filters; `table` is not used. `env` is where sessions finds each harness's retention
+    setting."""
+    import time
+
+    from . import index, skills, store
+
+    _skills_args(since, until, harness, project, model, work_dir)
+    zone = Zone(tz)
+    now = time.time() if now is None else now
+    raw = store.get_meta(conn, store.META_LAST_PASS)
+    last_pass = None if raw is None else float(raw)
+    days, rows, sessions_in = skills.count(conn, zone, now=now)
+    missing = skills.missing(conn, zone, now=now, last_pass=last_pass,
+                             loads_version=index.loads_version(), env=env)
+    _days, lo, hi = skills.window(zone, now)
+    return Report(kind="skills", rows=rows, since=lo, until=hi, tz=zone.name, total={
+        "days": [day.isoformat() for day in days], "sessions": sessions_in,
+        "loads": sum(row["loads"] for row in rows), "complete": skills.complete(missing),
+        "missing": missing, "last_pass": last_pass})
+
+
+def _skills_args(since: Any, until: Any, harness: str | None, project: Keys,
+                 model: str | None, work_dir: Keys) -> None:
+    given = [name for name, value in (("since", since), ("until", until),  # noqa: MX7 -- option names
+                                      ("harness", harness),
+                                      ("project", project), ("folder", work_dir),
+                                      ("model", model))
+             if value is not None]
+    if given:
+        raise ReportError("skills covers the last 30 days of every harness; it takes no "
+                          + ", ".join(given))
+
+
+def _skills_empty(tz: Any, note: str) -> Report:
+    """The `skills` report with no index to read: no rows, and `missing` naming `index`
+    with usage's note."""
+    import time
+
+    from . import skills
+
+    zone = Zone(tz)
+    days, lo, hi = skills.window(zone, time.time())
+    return Report(kind="skills", rows=[], since=lo, until=hi, tz=zone.name, total={
+        "days": [day.isoformat() for day in days], "sessions": [], "loads": 0,
+        "complete": False, "missing": [skills.entry("index", note=note)],
+        "last_pass": None})
+
+
+def skills_answer(found: Report) -> dict[str, Any]:
+    """A `skills` report as one object: `{tz, days, rows, sessions, complete, missing,
+    last_pass}`."""
+    total = found.total
+    return {"tz": found.tz, "days": list(total.get("days") or ()),
+            "rows": [dict(row) for row in found.rows],
+            "sessions": list(total.get("sessions") or ()),
+            "complete": bool(total.get("complete")),
+            "missing": list(total.get("missing") or ()),
+            "last_pass": total.get("last_pass")}
+
+
 REPORTS: dict[str, Callable[..., Report]] = {
     "daily": daily, "monthly": monthly, "sessions": sessions, "models": models_report,
     "projects": projects, "session": session, "terms": terms, "requests": requests,
-    "status": status,
+    "status": status, "skills": skills_report,
 }
 
 #: The keywords beyond the filters that some reports read: per kind, the ones it takes
@@ -1828,11 +1982,15 @@ def read(kind: str, *, since: Any = None, until: Any = None, harness: str | None
     extra = _kind_args(kind, session=session, by=by, agent=agent)
     path = store.index_path(env)
     if not path.exists():
+        missing = "there is no index yet; run `moxi usage index` to build it"
+        if kind == "skills":
+            _skills_args(since, until, harness, project, model, work_dir)
+            return replace(_skills_empty(tz, missing), index={
+                "passed": passed, "last_pass": None, "note": missing})
         empty = _empty(kind, since, until, harness, project, model, tz, session=session,
                        agent=agent, work_dir=work_dir)
         return replace(empty, index={"passed": passed, "last_pass": None,
-                                     "note": "there is no index yet; run "
-                                             "`moxi usage index` to build it"})
+                                     "note": missing})
     conn = store.connect(env=env, create=False)
     try:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -1841,12 +1999,18 @@ def read(kind: str, *, since: Any = None, until: Any = None, harness: str | None
 
             if version > store.INDEX_VERSION:
                 raise moxi.store.StoreTooNew(str(path), version, store.INDEX_VERSION)
+            behind = (f"the index is at version {version}, before this usage's "
+                      f"{store.INDEX_VERSION}; run `moxi usage index` to bring it up")
+            if kind == "skills":
+                _skills_args(since, until, harness, project, model, work_dir)
+                return replace(_skills_empty(tz, behind), index={
+                    "passed": passed, "last_pass": None, "note": behind})
             empty = _empty(kind, since, until, harness, project, model, tz,
                            version=version, session=session, agent=agent, work_dir=work_dir)
-            return replace(empty, index={
-                "passed": passed, "last_pass": None,
-                "note": f"the index is at version {version}, before this usage's "
-                        f"{store.INDEX_VERSION}; run `moxi usage index` to bring it up"})
+            return replace(empty, index={"passed": passed, "last_pass": None,
+                                         "note": behind})
+        if kind == "skills":
+            extra["env"] = env
         result = fn(conn, since=since, until=until, harness=harness, project=project,
                     model=model, tz=tz, table=table, work_dir=work_dir, **extra)
         last = store.get_meta(conn, store.META_LAST_PASS)

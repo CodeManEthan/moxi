@@ -21,7 +21,6 @@ def without(*absent):
 
 @pytest.fixture
 def readable(monkeypatch):
-    monkeypatch.setattr(catalog, "session_env_readable", lambda: True)
     monkeypatch.setattr(catalog, "slots_here", lambda: True)
 
 
@@ -53,13 +52,15 @@ def test_the_cache_rows_are_offered_for_claude_only(readable):
     assert "cache times only claude sessions" in why
 
 
-def test_the_cache_rows_need_session_environments_read_here(monkeypatch):
-    monkeypatch.setattr(catalog, "session_env_readable", lambda: False)
-    row = catalog.launcher()["recycle_on_expiry"]
-    assert row.unoffered(everything, "claude")[0] == (
-        "recycle_on_expiry needs cache to read session environments on this system")
-    with pytest.raises(NeedsModule, match="read session environments"):
-        catalog.parse(["--recycle-on-expiry", "clear"], "claude", available=everything)
+@pytest.mark.parametrize("windows", [False, True])
+def test_the_cache_rows_are_offered_on_every_system(monkeypatch, windows):
+    """cache's timer reads no session's environment for the launcher's asks, so the
+    `cache-timer` condition holds for a Claude launch on native Windows as elsewhere."""
+    monkeypatch.setattr(catalog, "native_windows", lambda: windows)
+    for name in ("keep_warm", "recycle_on_expiry"):
+        assert catalog.launcher()[name].unoffered(everything, "claude") is None
+    assert catalog.parse(["--recycle-on-expiry", "clear"], "claude",
+                         available=everything)
 
 
 def test_relaunch_at_limit_needs_slots_and_a_slot_launch(readable):
@@ -174,18 +175,15 @@ def test_a_keep_warm_launch_has_its_identity_line():
     assert "keep warm" not in common.identity_block(cwd="/w")
 
 
-def test_the_subconscious_route_row():
-    row = catalog.launcher()["subconscious_route"]
-    assert row.values == ("subagent",) and row.default == "subagent"
-    assert row.required == ("turns", "memory") and not row.when
-    assert "subconscious child preset" in row.doc
-
-
-def test_the_slot_route_is_retired_with_a_pointer_to_the_child_preset():
-    row = catalog.launcher()["subconscious_route"]
+@pytest.mark.parametrize("name, flag, value", [
+    ("subconscious", "--subconscious", "automatic"),
+    ("subconscious_route", "--subconscious-route", "subagent")])
+def test_the_subconscious_rows_are_retired_with_a_pointer_to_the_child_preset(
+        name, flag, value):
+    row = catalog.launcher()[name]
+    assert row.retired and "child.subconscious" in row.retired and not row.settable
     with pytest.raises(catalog.Retired) as caught:
-        row.check("slot")
-    assert "child.subconscious" in caught.value.hint
-    values, warnings = catalog.drop_retired("claude", {"subconscious_route": "slot"})
-    assert values == {"subconscious_route": catalog.unset(row)}
-    assert warnings == [f"subconscious_route slot is not applied: {caught.value.hint}"]
+        catalog.parse([flag, value], "claude", available=everything)
+    assert caught.value.code == "retired" and caught.value.hint == row.retired
+    assert catalog.drop_retired("claude", {name: value, "model": "opus"}) == (
+        {"model": "opus"}, [])

@@ -1,9 +1,10 @@
 # The Muse Code CLI flag catalog. One table per row, keyed by the launcher's name for it;
 # moxi_launcher.catalog documents the fields. Muse is a plain harness: the general
-# composer launches it from this file alone. Modes: interactive (muse, in a terminal,
-# its first turn on the command line) and exec (muse exec --prompt-file, headless, its
-# first turn in a run file). `moxi doctor` checks the rows against the installed
-# muse --help and muse exec --help.
+# composer launches it from this file alone. Modes: interactive (muse, in a terminal or
+# slot, its first turn on the command line) and exec (muse exec --prompt-file, headless,
+# its first turn in a run file). A slot launch trusts its folder for that run, which keeps
+# Muse's workspace-trust screen from holding it. `moxi doctor` checks the rows against
+# the installed muse --help and muse exec --help.
 
 [model]
 type = "string"
@@ -113,6 +114,19 @@ label = "Trust the launch folder"
 flag = "--trust-workspace"
 modes = ["interactive", "exec"]
 
+[config]
+type = "list"
+default = []
+repeatable = true
+doc = "A Muse setting for this run, key=value with a JSON value; may be given more than once. Muse refuses the run on an unknown or clashing key."
+fork = "copy"
+group = "config"
+sub = "Layers"
+label = "Config overrides key=value"
+flag = "-c"
+aliases = ["--config"]
+modes = ["interactive", "exec"]
+
 [disable_request_user_input]
 type = "bool"
 default = false
@@ -154,11 +168,16 @@ links = ["slots", "projects"]
 # environment.
 env_remove = ["META_API_KEY"]
 
+# Muse has no off switch for its automatic compaction: its soft threshold must stay below
+# 1 and its hard threshold at most 1 (defaults 0.75 and 0.9). With compaction.enabled off,
+# every launch moves both to the context window's edge.
 [catalog.modes.interactive]
 words = "muse"
 args = []
-targets = ["terminal"]
+targets = ["terminal", "slot"]
+target_values = { slot = { trust_cwd = true } }
 prompt = "argv"
+compaction_off = { args = ["-c", "context_compaction.soft_threshold=0.99", "-c", "context_compaction.hard_threshold=1.0"] }
 
 [catalog.modes.exec]
 words = "muse exec"
@@ -166,16 +185,17 @@ args = ["exec"]
 targets = ["headless"]
 prompt = "file"
 prompt_flag = "--prompt-file"
+compaction_off = { args = ["-c", "context_compaction.soft_threshold=0.99", "-c", "context_compaction.hard_threshold=1.0"] }
 
 [catalog.help.muse]
 command = ["muse", "--help"]
 modes = ["interactive"]
 others = [
-  "--agents", "--base-url", "--config", "--contributor-mode", "--echo-delay-ms",
+  "--agents", "--base-url", "--contributor-mode", "--echo-delay-ms",
   "--help", "--image", "--no-parallel-tool-calls", "--no-session-log",
   "--parallel-tool-calls", "--preset", "--provider", "--subagent-worktree-isolation",
   "--version", "--workspace", "--worktree", "--worktree-base", "--worktree-existing",
-  "-V", "-c", "-h", "-w", "--disable-shell", "--disable-write", "--enable-shell-tool",
+  "-V", "-h", "-w", "--disable-shell", "--disable-write", "--enable-shell-tool",
   "--yolo",
 ]
 
@@ -183,13 +203,13 @@ others = [
 command = ["muse", "exec", "--help"]
 modes = ["exec"]
 others = [
-  "--allow-workspace-switch", "--api-key-stdin", "--base-url", "--config",
+  "--allow-workspace-switch", "--api-key-stdin", "--base-url",
   "--context-compaction-hard-threshold", "--context-compaction-soft-threshold",
   "--context-compaction-strategy", "--contributor-mode", "--disable-reminders",
   "--disable-web-tools", "--help", "--image", "--list-models", "--max-tool-output-bytes",
   "--no-foreign-personal-context", "--no-parallel-tool-calls", "--no-session-log",
   "--output-schema", "--parallel-tool-calls", "--preset", "--provider", "--session-id",
   "--subagent-worktree-isolation", "--user-input-auto-resolve", "--workspace",
-  "--worktree", "--worktree-base", "--worktree-existing", "-c", "-h", "-w",
+  "--worktree", "--worktree-base", "--worktree-existing", "-h", "-w",
   "--disable-shell", "--disable-write", "--enable-shell-tool", "--yolo",
 ]

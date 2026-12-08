@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 from moxi import modules, proc
 from moxi.paths import Layout
+from moxi_dev.testing import PROC_WAIT_S, wait_for
 
 from moxi_launcher import (handoffs, listen_codex, listen_handoff, listen_ready, listeners,
                            store)
@@ -98,6 +99,14 @@ def endpoint(monkeypatch):
     return use
 
 
+def ended(ident: proc.ProcId) -> None:
+    """Wait until the process `ident` names reads as ended. On Windows a process killed
+    and waited for can still read alive for a moment under load, until the system has let
+    it go."""
+    wait_for(lambda: not proc.alive(ident), PROC_WAIT_S,
+             what=f"pid {ident.pid} to read as ended")
+
+
 @pytest.fixture
 def dead() -> str:
     """An endpoint name whose process has ended: a child's pid and start time, read while
@@ -108,7 +117,8 @@ def dead() -> str:
     finally:
         child.kill()
         child.wait()
-    assert ident is not None and not proc.alive(ident)
+    assert ident is not None
+    ended(ident)
     return f"{ident.pid}@{ident.started:.6f}"
 
 
@@ -142,6 +152,7 @@ def sibling():
     def end():
         child.kill()
         child.wait()
+        ended(ident)
     yield SimpleNamespace(name=f"{ident.pid}@{ident.started:.6f}", end=end)
     end()
 
@@ -200,8 +211,10 @@ def test_the_registration_names_its_rows_in_answer_order():
         (("ready", "gone", "load"), "moxi_launcher.listen_ready:observe"),
         (("start",), "moxi_launcher.listen_codex:answer"),
         (("start",), "moxi_launcher.listen_handoff:answer"),
+        (("start",), "moxi_launcher.listen_children:start"),
         (("prompt",), "moxi_launcher.listen_children:prompt",
-         {"wait_ms": "moxi_launcher.listen_children:wait_ms"}),
+         {"wait_ms": "moxi_launcher.listen_children:wait_ms",
+          "recent_turns": "moxi_launcher.listen_children:recent_turns_wanted"}),
         (("turn",), "moxi_launcher.listen_children:turn"),
         (("invocation",), "moxi_launcher.listen_children:invocation"),
         (("gone",), "moxi_launcher.listen_children:gone"),

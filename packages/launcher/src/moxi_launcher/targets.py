@@ -1,4 +1,4 @@
-"""Where a launch starts its session: this terminal, headless, or a tmux slot.
+"""Where a launch starts its session: this terminal, headless, or a slot.
 
 A target is looked up by the name the launch's `target` row holds (`get`), and is asked
 three things, in this order:
@@ -31,15 +31,18 @@ run's end when it exits. The target returns once the waiter has written the star
 comms identity runs comms' wrapper with its headless flags instead, the brief on
 `--brief`; the detached deliverer then starts with the wrapper's pid, as for this
 terminal, to settle the bind (a name the wrapper could not take ends the row `failed`)
-and send nothing, since no first turn is owed. A deliverer that can't start ends the
-wrapper (SIGTERM), and with it the session, and the row `failed`.
+and send nothing, since no first turn is owed. A Codex launch under turns' host has no
+prompt on its argv: the host runs with no window, and the deliverer, started with the
+host's pid, sends the first turn through turns and ends the host once that turn ends. A
+deliverer that can't start ends the wrapper or host (SIGTERM), and with it the session,
+and the row `failed`.
 
-**A tmux slot** (`slot`; Linux, macOS and WSL2, with slots installed). A launch that names
+**A slot** (`slot`; with slots installed and supported). A launch that names
 a slot (a number or a name) goes only there, and `check` refuses it when slots says it is
 not launchable: as taken, naming who has it, when it is occupied or held (by a hold not
 the launch's own: a replay may come with the hold on its slot), and as missing
 when slots has no such slot (a session of its name with no registry row included). A
-named slot whose tmux session is gone, with no hold or the launch's own, is made again
+named slot whose session is gone, with no hold or the launch's own, is made again
 (`create`) just before the start. One that names none takes the lowest slot with nothing
 running in it, made again when it is missing, or a new one. A new one is recorded as a
 `slot-made` event with its number, the launch's line says "made slot N: no slot was
@@ -54,8 +57,9 @@ the command started, or `started` with reason `unconfirmed` when slots could not
 either way (the ready wait decides), or `failed` with slots' exec line. A slot taken since
 `check` ends the row `failed` with slots' reason, naming the holder (exit 3); slots' lock
 held too long ends it `try-again` (exit 75); any other slots error (its registry
-unreadable, tmux failing) ends it `spawn-failed` with slots' words (exit 1). Nothing
-retries. Native Windows, and an install without slots, are refused with a hint naming the
+unreadable, slots failing) ends it `spawn-failed` with slots' words (exit 1). Nothing
+retries. A system where slots' `supported()` says it can't run (not set up, or not a
+system slots runs on), and an install without slots, are refused with a hint naming the
 other two targets.
 
 **How a slot launch ends.** A Claude slot launch with `startup.trust_dialog` on first marks
@@ -81,7 +85,8 @@ session: it stays in its slot for a person to attach to. A session that died dur
 watch fails every kind of launch (`exited`).
 
 **The sweep.** A launch's run files (its run log, its system prompt file and its
-settings run file) are kept for `runs.keep_days` and then removed, and a run log past
+settings run file) and the hash-named settings files of launches that keep skills
+(`skills_dir`) are kept for `runs.keep_days` and then removed, and a run log past
 `LOG_CAP` is cut from the front to fit, by the sweep each launch runs before it starts its
 session. A file whose launch is
 still running is left for a later sweep, since its process is still writing to it.
@@ -91,6 +96,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import signal
 import sqlite3
@@ -104,10 +110,11 @@ from typing import Any
 
 from moxi import exit as exits
 from moxi import files, proc, terminal
+from moxi import times
 from moxi.config import ConfigError
 from moxi.paths import Layout
 
-from . import catalog, first, identity, seed, slots, startup, store
+from . import catalog, first, identity, seed, skills, slots, startup, store
 from .compose import Composition
 from .compose.common import SETTINGS_SUFFIX
 from .compose.plain import BRIEF_SUFFIX
@@ -117,12 +124,14 @@ log = logging.getLogger("moxi.launcher.targets")
 MODULE = "launcher"
 #: The folder under the launcher's state root that holds every launch's run files.
 RUNS = "runs"
+#: A hash-named settings file in the skills folder (`skills.settings_path`).
+_HELD_FILE = re.compile(r"[0-9a-f]{64}\.json")
 #: The largest a run log is kept, in bytes; the sweep cuts a longer one from the front.
 LOG_CAP = 8 * 1024 * 1024
 #: The line a cut run log starts with.
 CUT_LINE = "[the launcher cut {size} bytes from the front of this log]\n"
-#: The suffix of a page launch's request file, after its request id: what the page asked
-#: for, which the launch job reads, and deletes when it ends.
+#: The suffix of a page server launch's request file, after its request id: what the page
+#: server was asked for, which the launch job reads, and deletes when it ends.
 REQUEST_FILE = ".request.json"
 #: The suffix of a headless adapter's latest harness-turn result.
 TURN_RESULT_FILE = ".turn.json"
@@ -251,13 +260,13 @@ class NoSlots(catalog.Refused):
 
 
 class SlotsUnsupported(catalog.Refused):
-    """A slot launch where tmux slots can't run: native Windows, or what slots'
-    `supported()` says. Nothing is written."""
+    """A slot launch where slots can't run, as slots' `supported()` says. Nothing is
+    written."""
 
     code = "unsupported"
 
     def __init__(self, why: str):
-        super().__init__("target", f"tmux slots can't run here: {why}", OTHER_TARGETS)
+        super().__init__("target", f"slots can't run here: {why}", OTHER_TARGETS)
 
 
 class SlotTaken(catalog.Refused):
@@ -272,9 +281,9 @@ class SlotTaken(catalog.Refused):
 
 
 class SlotMissing(catalog.Refused):
-    """A named slot that slots has no slot for: none of that number or name, a tmux
-    session of that name with no registry row, or a registered slot whose session is
-    gone. Nothing is written."""
+    """A named slot that slots has no slot for: none of that number or name, a session
+    of that name with no registry row, or a registered slot whose session is gone.
+    Nothing is written."""
 
     code = "slot-missing"
 
@@ -325,6 +334,7 @@ class Launch:
     hold: str | None = None
     respawn: bool = False
     chain: str | None = None
+    desktop: bool = False
 
     @property
     def first_owed(self) -> bool:
@@ -387,9 +397,21 @@ class Terminal(Target):
         return command
 
     def start(self, launch: Launch) -> Started:
+        made, refused = _session_cap(launch)
+        if refused is not None:
+            return refused
         if WINDOWS:
-            return self._start_child(launch)
+            return self._start_child(launch, made)
         rid = launch.request_id
+        command, argv = launch.command, list(launch.argv)
+        if made is not None:
+            # It execs into its scope: no waiter, so nothing binds it but its own root.
+            try:
+                argv = proc.capped_argv(made, [launch.command, *launch.argv[1:]])
+            except OSError as exc:
+                return fail(launch.conn, rid, SPAWN_FAILED,
+                            f"{launch.argv[0]} was not started: {exc}")
+            command = shutil.which(argv[0], path=launch.env.get("PATH")) or argv[0]
         pid = os.getpid()
         _on_started(launch.conn, rid, pid)
         if launch.first_owed or _wrapped(launch.composition):
@@ -401,7 +423,7 @@ class Terminal(Target):
         sys.stderr.flush()
         try:
             os.chdir(launch.cwd)
-            _execve(launch.command, list(launch.argv), terminal.marked(launch.env))
+            _execve(command, argv, terminal.marked(launch.env))
         except OSError as exc:
             os.chdir(here)
             return fail(launch.conn, rid, SPAWN_FAILED,
@@ -409,11 +431,17 @@ class Terminal(Target):
         # Only a stand-in for exec returns.
         return Started("started", exits.OK, pid=pid)
 
-    def _start_child(self, launch: Launch) -> Started:
+    def _start_child(self, launch: Launch, made=None) -> Started:
         rid = launch.request_id
         try:
-            child = _popen([launch.command, *launch.argv[1:]],
-                           env=terminal.marked(launch.env), cwd=launch.cwd)
+            if made is None:
+                child = _popen([launch.command, *launch.argv[1:]],
+                               env=terminal.marked(launch.env), cwd=launch.cwd)
+            else:
+                # Its job, which this process holds, keeps this terminal as a plain
+                # child has it.
+                child = _spawn([launch.command, *launch.argv[1:]], lifeline="watch",
+                               env=terminal.marked(launch.env), cwd=launch.cwd, cap=made)
         except OSError as exc:
             return fail(launch.conn, rid, SPAWN_FAILED,
                            f"{launch.argv[0]} could not be started: {exc}")
@@ -436,15 +464,17 @@ class Headless(Target):
     """Headless: started detached, its output in the run log, and left. A launch under
     comms' wrapper also starts the detached deliverer with the wrapper's pid, which owes
     no first turn (the wrapper carries it on `--brief`) and settles the bind: a name the
-    wrapper could not take ends the row `failed` with comms' cause. When the deliverer
-    can't start, the wrapper gets SIGTERM, which ends its session before or after the
-    bind, and the row ends `failed`, `no-deliverer`."""
+    wrapper could not take ends the row `failed` with comms' cause. A launch under turns'
+    Codex host with no window owes its first turn: the deliverer, started with the host's
+    pid, sends it and ends the host once that turn ends (`first.deliver`). When the
+    deliverer can't start, the wrapper or host gets SIGTERM, which ends its session, and
+    the row ends `failed`, `no-deliverer`."""
 
     name = "headless"
 
     def prepare(self, composition: Composition, env: Mapping[str, str]) -> str:
         command = command_of(composition, env)
-        if _wrapped(composition):
+        if _wrapped(composition) or composition.first is not None:
             try:
                 first.deliverer_argv("-", 0)
             except FileNotFoundError:
@@ -471,22 +501,43 @@ class Headless(Target):
             why = whys[-1] if whys and whys[-1] else f"{launch.argv[0]} could not be started"
             return Started("failed", failed_exit(reason), reason=reason,
                            line=f"launch {rid} failed: {why}")
-        if _wrapped(launch.composition):
+        if _wrapped(launch.composition) or launch.first_owed:
             try:
                 first.start_deliverer(rid, pid=pid, env=launch.deliverer_env)
             except OSError as exc:
-                # Nothing would watch the bind, and the row can't say whether the name
-                # was taken: end the wrapper, which ends the session before or after
-                # its bind, so nothing runs under the name while the row says failed.
+                # Nothing would watch the bind or send the first turn, and the row can't
+                # say whether the name was taken: end the wrapper or host, which ends
+                # the session, so nothing runs with no first turn while the row says
+                # failed.
                 _end_process(pid)
+                what = ("watches its comms bind" if _wrapped(launch.composition)
+                        else "sends its first turn")
                 return replace(fail(
                     launch.conn, rid, NO_DELIVERER,
-                    f"the deliverer that watches its comms bind could not be started "
-                    f"({exc}), so the headless session was ended (SIGTERM to pid {pid})"),
-                    pid=pid)
+                    f"the deliverer that {what} could not be started ({exc}), so the "
+                    f"headless session was ended (SIGTERM to pid {pid})"), pid=pid)
         return Started("started", exits.OK, pid=pid,
                        line=f"launch {rid} started headless, pid {pid}; its output goes "
                             f"to {output}")
+
+
+def _session_cap(launch: Launch) -> tuple[Any, Started | None]:
+    """The job scope a terminal launch starts in (`jobcap.plan`, at `memory.session_*`,
+    with no waiter), kept on its row; or the `failed` start its refusal ends the row
+    with. `(None, None)`: it starts as today."""
+    from . import jobcap
+
+    try:
+        made = jobcap.plan(jobcap.SESSION, launch.request_id, waiter=False,
+                           env=launch.deliverer_env)
+    except (jobcap.Refused, ConfigError) as exc:
+        words = exc.words if isinstance(exc, jobcap.Refused) else str(exc)
+        return None, fail(launch.conn, launch.request_id, SPAWN_FAILED,
+                          f"{launch.argv[0]} was not started: {words}")
+    if made is not None:
+        store.add_values(launch.conn, launch.request_id,
+                         **{jobcap.CAP: jobcap.described(made)})
+    return made, None
 
 
 def _under_waiter(launch: Launch, argv: list[str], output: Path) -> int | None:
@@ -494,7 +545,28 @@ def _under_waiter(launch: Launch, argv: list[str], output: Path) -> int | None:
     harness's pid once the row is `started`, None once the waiter ended it `failed`."""
     from . import waiter
 
-    return waiter.start(launch, argv, output)
+    return waiter.start(launch, argv, output,
+                        spawn=in_desktop(launch.request_id) if launch.desktop else None)
+
+
+#: The name a launch's desktop-session job takes, after this prefix: its request id.
+DESKTOP_JOB = "launcher-"
+
+
+def in_desktop(request_id: str) -> Callable[..., int]:
+    """A spawn for `waiter.start` that starts the waiter as a one-off job in the user's
+    desktop session, its output the run log. Raises `OSError` when it can't."""
+    def spawn(argv, *, detached: bool = True, output, env, cwd) -> int:
+        from moxi import units
+
+        Path(output).parent.mkdir(parents=True, exist_ok=True)
+        try:
+            units.start_in_session(f"{DESKTOP_JOB}{request_id}", list(argv), env=dict(env),
+                                   cwd=cwd, output=str(output))
+        except ValueError as exc:
+            raise OSError(f"the desktop session job could not be written: {exc}") from None
+        return 0
+    return spawn
 
 
 #: The harnesses whose exit status in a slot says nothing of how they ended: slots is
@@ -503,16 +575,13 @@ UNTRUSTED_STATUS = ("codex",)
 
 
 class Slot(Target):
-    """A tmux slot, through slots: the launch claims a slot and starts there, its startup
+    """A slot, through slots: the launch claims a slot and starts there, its startup
     screens are watched and those it is set to answer are answered, it waits for ready,
     and the first turn is sent before the launch returns."""
 
     name = "slot"
 
     def check(self, resolved: Any) -> list[catalog.Refused]:
-        if WINDOWS:
-            return [SlotsUnsupported("native Windows has no tmux; slots runs on Linux, "
-                                     "macOS and WSL2")]
         api = slots.api()
         if api is None:
             return [NoSlots()]
@@ -618,7 +687,7 @@ class Slot(Target):
         except api.TryAgain as exc:
             return fail(conn, rid, TRY_AGAIN, f"slots' lock was not had in time: {exc}")
         except api.SlotsError as exc:
-            # Its registry unreadable or unwritable, tmux failing, or an argument slots
+            # Its registry unreadable or unwritable, slots failing, or an argument slots
             # does not take: the launch fails with slots' words.
             return fail(conn, rid, SPAWN_FAILED,
                         f"{launch.argv[0]} could not be started in a slot: "
@@ -763,6 +832,87 @@ def find(command: str, env: Mapping[str, str], *, cwd: str | None = None) -> str
         if cwd is not None else found
 
 
+@dataclass(frozen=True)
+class Located:
+    """Where `locate` found a harness's command: `path`, its full path, or None when
+    nothing has it; `search_dir`, the search folder it was found in (None when `PATH` had
+    it); `tried`, the search folders looked in, each expanded."""
+
+    path: str | None
+    search_dir: str | None = None
+    tried: tuple[str, ...] = ()
+
+    def where(self) -> str:
+        """Where it was found, for a person: `on PATH` or `in <folder>`."""
+        return "on PATH" if self.search_dir is None else f"in {self.search_dir}"
+
+
+#: The folders a harness's own installers use, per system, are read from its catalog's
+#: `[catalog.search]` under these names.
+SYSTEM = {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux")
+_VAR = re.compile(r"%([A-Za-z_][A-Za-z0-9_()]*)%|\$\{([A-Za-z_][A-Za-z0-9_]*)\}"
+                  r"|\$([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def search_dirs(harness: str, env: Mapping[str, str], *,
+                   system: str | None = None) -> tuple[str, ...]:
+    """The folders `harness`'s catalog names for this system (`system`, default
+    `SYSTEM`), each with its variables and `~` expanded from `env`; a folder whose
+    variable `env` lacks is left out."""
+    search_dirs = []
+    for search_dir in catalog.load(harness).search.get(system or SYSTEM, ()):
+        expanded = expand(search_dir, env)
+        if expanded is not None:
+            search_dirs.append(expanded)
+    return tuple(search_dirs)
+
+
+def expand(search_dir: str, env: Mapping[str, str]) -> str | None:
+    """`search_dir` with `%NAME%`, `$NAME` and `${NAME}` read from `env` and a leading `~`
+    the home folder `env` names (`HOME`, else `USERPROFILE`); None when one is unset."""
+    missing = []
+
+    def value(found: re.Match) -> str:
+        name = next(group for group in found.groups() if group)
+        if name in env:
+            return env[name]
+        # Windows reads its variable names in any case.
+        same = [key for key in env if key.upper() == name.upper()]
+        if sys.platform == "win32" and same:
+            return env[same[0]]
+        missing.append(name)
+        return ""
+
+    out = _VAR.sub(value, search_dir)
+    if out == "~" or out.startswith(("~/", "~\\")):
+        home = env.get("HOME") or env.get("USERPROFILE")
+        if not home:
+            return None
+        out = home + out[1:]
+    return None if missing else out
+
+
+def locate(command: str, env: Mapping[str, str], *,
+           search_dirs: tuple[str, ...] = ()) -> Located:
+    """Where `command` is found: on the child's `PATH` (`env`'s), else in the first of
+    `search_dirs` that holds it. Never raises; `path` is None when nothing has it."""
+    found = shutil.which(command, path=env.get("PATH", os.defpath))
+    if found is not None:
+        return Located(found, None, search_dirs)
+    for search_dir in search_dirs:
+        found = shutil.which(command, path=search_dir)
+        if found is not None:
+            return Located(found, search_dir, search_dirs)
+    return Located(None, None, search_dirs)
+
+
+def with_search_dir(env: Mapping[str, str], search_dir: str) -> dict[str, str]:
+    """`env` with `search_dir` first on its `PATH`, so a script beside a command found there
+    (npm's `.cmd` shims call `node`) is found too."""
+    path = env.get("PATH", "")
+    return {**env, "PATH": search_dir + (os.pathsep + path if path else "")}
+
+
 def run_log(request_id: str, env: Mapping[str, str] | None = None) -> Path:
     """A launch's run log, `STATE/runs/<request id>.log`: a headless session's output,
     and the deliverer's line for a launch in this terminal."""
@@ -771,6 +921,11 @@ def run_log(request_id: str, env: Mapping[str, str] | None = None) -> Path:
 
 def runs_dir(env: Mapping[str, str] | None = None) -> Path:
     return Layout(MODULE).state_dir(env) / RUNS
+
+
+def skills_dir(env: Mapping[str, str] | None = None) -> Path:
+    """The folder of the hash-named settings files a launch keeping skills passes."""
+    return Layout(MODULE).state_dir(env) / skills.SETTINGS_DIR
 
 
 def request_file(request_id: str, env: Mapping[str, str] | None = None) -> Path:
@@ -1011,7 +1166,7 @@ def _own_hold(found: Any, hold: str | None) -> bool:
 
 
 def _make_again(api: Any, named: int | str) -> None:
-    """Make the named slot's tmux session again when it is gone; its registry row, with
+    """Make the named slot's session again when it is gone; its registry row, with
     its hold and last launch, stays. slots' refusal (a session of that name with no row)
     is raised for the start to fail with."""
     found = api.show(named)
@@ -1055,7 +1210,7 @@ def _hold_words(holder: Any, until: Any) -> str | None:
     """A hold (its `holder` word, `until` in epoch seconds) in a few words."""
     if not holder:
         return None
-    when = (f" until {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(until))}"
+    when = (f" until {times.moment(until, show_seconds=True)}"
             if isinstance(until, (int, float)) and not isinstance(until, bool) else "")
     return f"{holder}{when}"
 
@@ -1227,7 +1382,8 @@ def sweep(conn: sqlite3.Connection | None = None, *, env: Mapping[str, str] | No
     still running (its row's process alive, by pid and start time) is left alone. A file
     that can't be read or removed is left for the next sweep."""
     run_dir = runs_dir(env)
-    if not run_dir.is_dir():
+    held_dir = skills_dir(env)
+    if not run_dir.is_dir() and not held_dir.is_dir():
         return Swept()
     if keep_days is None:
         from . import settings
@@ -1236,7 +1392,8 @@ def sweep(conn: sqlite3.Connection | None = None, *, env: Mapping[str, str] | No
     now = time.time() if now is None else now
     removed: list[str] = []
     cut: list[str] = []
-    for path in sorted(run_dir.iterdir()):
+    removed += _sweep_skills(held_dir, now - keep_days * 86400)
+    for path in sorted(run_dir.iterdir()) if run_dir.is_dir() else ():
         request_id = _request_of(path.name)
         if request_id is None or not path.is_file():
             continue
@@ -1259,6 +1416,28 @@ def sweep(conn: sqlite3.Connection | None = None, *, env: Mapping[str, str] | No
         except OSError:
             continue
     return Swept(tuple(removed), tuple(cut))
+
+
+def _sweep_skills(held_dir: Path, before: float) -> list[str]:
+    """Remove the hash-named settings files in `held_dir` last written before `before`,
+    each named `skills/<name>` in the list it returns. Every launch that passes one
+    writes it again before its sweep, so only a file no launch has passed since is old."""
+    removed: list[str] = []
+    try:
+        entries = sorted(held_dir.iterdir())
+    except OSError:
+        return removed
+    for path in entries:
+        if not _HELD_FILE.fullmatch(path.name):
+            continue
+        try:
+            if not path.is_file() or path.stat().st_mtime >= before:
+                continue
+            path.unlink()
+        except OSError:
+            continue
+        removed.append(f"{skills.SETTINGS_DIR}/{path.name}")
+    return removed
 
 
 def _request_of(name: str) -> str | None:
@@ -1302,4 +1481,4 @@ __all__ = ["BIND_MARGIN_S", "BIND_POLL_S", "BIND_WAIT_S", "COMMS_FAILED",
            "Terminal", "UNCONFIRMED", "BATCH_ENDINGS", "BatchPrompt",
            "bind_wait", "command_of", "ends_on_bind_timeout", "exit_of", "fail",
            "failed_exit", "find", "get", "named_slot",
-           "request_file", "run_log", "runs_dir", "settle_bind", "sweep"]
+           "request_file", "run_log", "runs_dir", "settle_bind", "skills_dir", "sweep"]

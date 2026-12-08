@@ -10,8 +10,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_the_readme_names_the_ports_and_the_idle_time():
-    schema = tomllib.loads((ROOT / "src" / "moxi_ui" / "settings.toml").read_text())
-    readme = (ROOT / "README.md").read_text()
+    schema = tomllib.loads((ROOT / "src" / "moxi_ui" / "settings.toml").read_text(
+        encoding="utf-8"))
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
     defaults = {
         "port": schema["port"]["default"],
         "idle_s": schema["idle_s"]["default"],

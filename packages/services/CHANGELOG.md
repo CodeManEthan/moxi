@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- A Moxi row whose unit is missing names `moxi install <module> --units-only` as its fix
+  when the core has that flag (`moxi.units.write_fix`), and `moxi install <module>` with
+  an older core. `moxi services enable` of a module's timer whose unit is not written
+  yet says so in one more line naming that command (with a core that has
+  `moxi.units.unwritten_timers`). services' moxi requirement is unchanged.
+
+- Every time services shows follows the core's time zone and clock settings: `list`'s
+  "since" and last run, `show`'s runs, stop and "added" lines, the verdicts' "stopped by
+  hand at" and "last run failed (... at ...)", `watch`'s lines, and the page's times,
+  which ui's shared formatter writes. A schedule's times show in the clock setting, with
+  "machine time" after them when the zone setting names another zone than the
+  machine's; `--at`, the add panel and `/api/add`'s `at` take a time in either clock
+  (`5:30 PM`, `17:30`).
+  The page's runs today are counted by the day in the shown zone, and `/api/rows` says
+  `in_machine_zone`. services now requires moxi 0.1.13 or later; the page needs moxi-ui
+  0.2.9.
+
 - The doctor's `project:<key>` rows, `off` while projects is not installed, now say so
   in a field of their own: `moxi doctor --json` writes `"needs": "projects"` on them.
   With a projects that is installed but won't load they carry none. Their words are

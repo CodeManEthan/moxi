@@ -61,7 +61,6 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import datetime as dt
 import logging
 import os
 import threading
@@ -71,10 +70,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from moxi import aio, modules
+from moxi import aio, modules, times
 
 from . import board, builds, by_name, checking, corrections, folders, index
-from . import listing, log
+from . import listing, log, notices, queue_file, telling
 from . import open_builds, pageacts, paths, questions, showing, waits, workers
 from . import settings as own
 from . import state as states
@@ -179,8 +178,16 @@ def take_token(memo: _Memo) -> Token:
             memo.settings = (config_stat, own.load())
         settings = memo.settings[1]
         homes, unresolved = folders.homes(settings)
-        stats: list[tuple[str, Stat]] = [(str(config), config_stat)]
-        listings, statuses = [], []
+        notice_record = notices.record_file()
+        queue_root = queue_file.queue_dir("placeholder").parent
+        stats: list[tuple[str, Stat]] = [(str(config), config_stat),
+                                        (str(notice_record), _stat(notice_record))]
+        listings, statuses = [(str(queue_root), _listed(queue_root))], []
+        for entry in sorted(queue_root.iterdir(), key=lambda path: path.name) \
+                if queue_root.is_dir() else ():
+            if entry.is_dir():
+                path = queue_file.queue_file(entry.name)
+                stats.append((str(path), _stat(path)))
         for home in homes:
             listings.append((str(home.rounds_dir), _listed(home.rounds_dir)))
             stats.append((str(log.project_log(home.rounds_dir)),
@@ -294,6 +301,7 @@ class Board:
 
     def _failed(self, exc: BaseException) -> dict:
         value = _empty(log.stamp())
+        value["notices"] = []
         value.update(state="error", detail=_detail(exc))
         self.value, self.token = value, None
         self.gathers += 1
@@ -305,6 +313,7 @@ class Board:
         now = log.stamp()
         settings = token.settings
         value = _empty(now)
+        value["notices"] = []
         try:
             reading = open_builds.read(settings=settings, now=now)
             given = listing.projects(settings=settings, now=now, refresh=False)
@@ -359,6 +368,8 @@ class Board:
                                 on_closed=on_closed)
         counts = {one.name: dict(one.counts) for one in listed.rounds
                   if one.unreadable is None}
+        stalls = {one.name: one.stalls for one in listed.rounds
+                  if one.unreadable is None}
         columns = board.columns([one.state.steps for one in open_parts])
         # A claim in any round read moves a worker off a build of another.
         known = board.known_workers([*open_parts, *(kept.part for kept in closed.values())])
@@ -368,6 +379,7 @@ class Board:
                 rounds.append(board.round_value(
                     kept.part, columns, board.items_of(waiting, name),
                     step=board.step_of(kept.part), counts=counts.get(name, {}),
+                    stalls=stalls.get(name, ()),
                     known=known))
             except UnfencedTest:
                 raise
@@ -377,7 +389,8 @@ class Board:
         value.update(
             columns=columns, waiting=waiting,
             recent=board.strip([*open_parts, *(kept.part for kept in closed.values())]),
-            rounds=board.ordered(rounds), closed=_closed(ended), unreadable=unreadable)
+            rounds=board.ordered(rounds), closed=_closed(ended), unreadable=unreadable,
+            notices=telling.unresolved_rows())
         self.parts = parts
         self.closed = closed
         self.held = Held(
@@ -564,7 +577,7 @@ def _closed_card(name: str, settings) -> board.Part | None:
 # -- the value ---------------------------------------------------------------------------
 
 def _empty(now: str) -> dict:
-    return {"today": dt.date.today().isoformat(), "home": _home(), "read_at": now,
+    return {"today": times.day(now), "home": _home(), "read_at": now,
             "state": "up", "detail": None, "columns": [],
             "waiting": {"questions": [], "parked_questions": [], "decisions": [],
                         "waits": [], "parked": 0},

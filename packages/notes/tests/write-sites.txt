@@ -1,5 +1,0 @@
-# The places in src/ that write a file themselves rather than through moxi.files or
-# moxi.store. `moxi-dev contract` (check 8) fails on a write site not listed here, and on a line
-# that no longer matches one. One line per site: <path> <enclosing scope> <call>.
-# search_notes' in-memory FTS5 table (`:memory:`), which folds words: no file is written.
-src/moxi_notes/connector/search.py _Folds._ask sqlite3.connect

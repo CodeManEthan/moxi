@@ -1,37 +1,11 @@
-// The page's words for a time, a day, a span, a lifetime and a session's name, with no
-// DOM. A day is worded against `today`, the page server's own date, which every answer
-// the page words a time from carries: the same date is the time alone, the day before or
-// after is `yesterday` or `tomorrow`, a day within six either side is its weekday, and
-// any other is its date. The clock is passed in, so the Node tests read the same words in
-// any zone and locale.
+// The page's words for a time, a span, a lifetime and a session's name, with no DOM. A
+// time is worded by ui's shared formatter, in the shown zone and clock, against `today`,
+// the page server's date in that zone, which every answer the page words a time from
+// carries: the same date is the time alone, the day before or after is `yesterday` or
+// `tomorrow`, a day within six either side is its weekday, and any other is its date. The
+// formatter is passed in, so the Node tests read the same words in any zone and locale.
 
-/** How the page reads a moment (epoch seconds): its time of day as shown, to the minute
- * and to the second, and its day. */
-export interface Clock {
-  /** The hour and minute, as ui shows a time. */
-  time(at: number): string;
-  /** The hour, minute and second. */
-  seconds(at: number): string;
-  /** The day, `YYYY-MM-DD`. */
-  day(at: number): string;
-}
-
-const pad = (n: number): string => String(n).padStart(2, "0");
-
-/** This browser's zone and its own way of writing a time. The page is read at the desk,
- * where the browser and the page server share a zone. */
-export const LOCAL: Clock = {
-  time: (at) => new Date(at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-  seconds: (at) => new Date(at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
-  day: (at) => {
-    const d = new Date(at * 1000);
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  },
-};
-
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const DAY_MS = 86_400_000;
+import type { Times } from "/m/ui/client.js";
 
 /** A day as milliseconds at its UTC midnight; NaN when it is not `YYYY-MM-DD`. */
 function stamp(day: string): number {
@@ -50,39 +24,31 @@ export function newestDay(...days: (string | null | undefined)[]): string | null
   return newest;
 }
 
-/** A date alone: `Oct 10`. */
-export function dateWord(day: string): string {
-  const at = stamp(day);
-  if (Number.isNaN(at)) return day;
-  const d = new Date(at);
-  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
-}
-
-/** A day against `today`: `today`, `yesterday`, `tomorrow`, the weekday within six days
- * either side (`Wed`), else the date (`Nov 3`). */
-export function dayWord(day: string, today: string): string {
-  const off = Math.round((stamp(day) - stamp(today)) / DAY_MS);
-  if (Number.isNaN(off)) return dateWord(day);
-  if (off === 0) return "today";
-  if (off === -1) return "yesterday";
-  if (off === 1) return "tomorrow";
-  if (Math.abs(off) <= 6) return WEEKDAYS[new Date(stamp(day)).getUTCDay()];
-  return dateWord(day);
+/** A moment the formatter reads as inside `day` in its zone, or null when `day` is not a
+ * day. Noon UTC is the next day in a zone at UTC+13 or +14, so the search steps out from
+ * it an hour at a time. */
+function inDay(day: string, times: Times): number | null {
+  const noon = stamp(day) / 1000 + 12 * 3600;
+  if (!Number.isFinite(noon)) return null;
+  for (let hours = 0; hours <= 26; hours += 1) {
+    for (const at of hours === 0 ? [noon] : [noon - hours * 3600, noon + hours * 3600]) {
+      if (times.day(at) === day) return at;
+    }
+  }
+  return null;
 }
 
 /**
  * A moment in words: `21:34` on `today`'s date, else `tomorrow 00:10`, `Wed 23:58`,
- * `Nov 3 08:52`. With `named`, a moment on today's date reads `today 11:00`, as a
+ * `Nov 3 08:52`, or in another year `2025-11-03 08:52`. With `named`, a moment on today's date reads `today 11:00`, as a
  * session's name carries it. With `exact`, the time is to the second. With no `today`
  * held the time stands alone, since no day can be said.
  */
-export function whenWord(at: number, today: string | null, clock: Clock = LOCAL,
+export function whenWord(at: number, today: string | null, times: Times,
                          { named = false, exact = false }: { named?: boolean; exact?: boolean } = {}): string {
-  const time = exact ? clock.seconds(at) : clock.time(at);
-  if (today === null) return time;
-  const day = clock.day(at);
-  const part = day === today ? (named ? "today" : null) : dayWord(day, today);
-  return part === null ? time : `${part} ${time}`;
+  const now = today === null ? null : inDay(today, times);
+  if (now === null) return times.clock(at, { showSeconds: exact });
+  return times.near(at, { now, showSeconds: exact, sayToday: named, words: true });
 }
 
 const unit = (n: number, one: string): string => `${n} ${n === 1 ? one : `${one}s`}`;
@@ -136,9 +102,22 @@ export function harnessWords(harness: string): string {
   return Object.hasOwn(HARNESS_WORDS, harness) ? HARNESS_WORDS[harness] : harness;
 }
 
-/** A folder's last segment: `proj-a` for `/work/proj-a/`. */
+/**
+ * Whether `path` is written as Windows writes one: a drive (`C:\\work`, `C:/work`) or a
+ * UNC share (`\\\\server\\share`). Such a path is shown with `/` and compared without case.
+ */
+function windowsPath(path: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
+}
+
+/** `path` with each backslash written `/`, when it is a Windows path; else as it is. */
+function slashed(path: string): string {
+  return windowsPath(path) ? path.replace(/\\/g, "/") : path;
+}
+
+/** A folder's last segment: `proj-a` for `/work/proj-a/` and for `C:\\work\\proj-a`. */
 export function lastSegment(folder: string): string {
-  const cut = folder.replace(/\/+$/, "");
+  const cut = slashed(folder).replace(/\/+$/, "");
   const last = cut.slice(cut.lastIndexOf("/") + 1);
   return last !== "" ? last : folder;
 }
@@ -146,14 +125,21 @@ export function lastSegment(folder: string): string {
 /**
  * A folder as it is drawn: one under the account's home folder starts with `~`
  * (`~/code/proj-a`, and `~` for the home folder itself). A folder that is not under
- * `home`, and any folder when `home` is not known, is shown as it is.
+ * `home`, and any folder when `home` is not known, is shown as it is. A Windows folder,
+ * on a drive or a UNC share, is drawn with `/` for each separator, and its home is matched
+ * without case, as Windows matches names.
  */
 export function folderWords(folder: string, home: string | null | undefined): string {
-  if (typeof home !== "string") return folder;
-  const base = home.replace(/\/+$/, "");
-  if (base === "" || !base.startsWith("/")) return folder;
-  if (folder === base || folder.replace(/\/+$/, "") === base) return "~";
-  return folder.startsWith(`${base}/`) ? `~${folder.slice(base.length)}` : folder;
+  const windows = windowsPath(folder);
+  const shown = slashed(folder);
+  if (typeof home !== "string") return shown;
+  const base = slashed(home).replace(/\/+$/, "");
+  if (base === "" || !(base.startsWith("/") || windowsPath(home))) return shown;
+  if (windows !== windowsPath(home)) return shown;
+  const same = (a: string, b: string): boolean =>
+    windows ? a.toLowerCase() === b.toLowerCase() : a === b;
+  if (same(shown.replace(/\/+$/, ""), base)) return "~";
+  return same(shown.slice(0, base.length + 1), `${base}/`) ? `~${shown.slice(base.length)}` : shown;
 }
 
 /** What a session is named from: the record's harness and what the names read gave. */
@@ -177,11 +163,11 @@ export interface SessionName {
  * <day> <time>`; with no start, the folder's last segment alone; with no folder,
  * `<harness> session` in its place. Never the id. Today's own start reads `today 11:00`.
  */
-export function sessionName(ref: Naming, today: string | null, clock: Clock = LOCAL): SessionName {
+export function sessionName(ref: Naming, today: string | null, times: Times): SessionName {
   const folder = typeof ref.folder === "string" && ref.folder.trim() !== "" ? lastSegment(ref.folder.trim()) : null;
   const typed = typeof ref.name === "string" ? ref.name.replace(/\s+/g, " ").trim() : "";
   if (typed !== "") return { name: typed, where: folder };
   const what = folder ?? `${harnessWords(ref.harness)} session`;
   if (typeof ref.started !== "number" || !Number.isFinite(ref.started)) return { name: what, where: null };
-  return { name: `${what} · started ${whenWord(ref.started, today, clock, { named: true })}`, where: null };
+  return { name: `${what} · started ${whenWord(ref.started, today, times, { named: true })}`, where: null };
 }

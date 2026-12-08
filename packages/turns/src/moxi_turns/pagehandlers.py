@@ -9,6 +9,9 @@ every watch is closed.
 - `GET /api/sessions` waits, on its worker thread, at most `FIRST_S` seconds for the
   reader's first scan and the first read of each session it found, then answers the list
   as it stands with the server's `now`. Later reads answer at once.
+- `GET /api/shells` asks the matching live Codex endpoint for its in-memory running
+  shell tails. A missing, mismatched, incapable or unreadable endpoint answers an empty,
+  complete list.
 - `GET /api/events` streams the `sessions` topic. Each change the reader reports asks the
   topic's `Snapshot` for one rebuild, which publishes only when the list differs from the
   last one sent; the first value goes out once the first scan has finished.
@@ -21,12 +24,14 @@ from __future__ import annotations
 import asyncio
 import atexit
 import logging
+import math
 import threading
 import time
 from typing import Any
 
 from moxi import modules
 
+from . import client
 from .page import TOPIC
 from .pagereader import Reader
 
@@ -74,6 +79,47 @@ def _named(value: dict[str, Any]) -> dict[str, Any]:
 
     names = dict.fromkeys(row["harness"] for row in value["sessions"])
     return {**value, "harness_names": {name: display_name(name) for name in names}}
+
+
+def shells(call: Any) -> dict[str, Any]:
+    """`GET /api/shells`: running Codex shell tails for one exact live session."""
+    empty = {"entries": [], "complete": True}
+    if call.query["harness"] != "codex":
+        return empty
+    session = None
+    try:
+        session = client.find(session_id=call.query["session"])
+        if (session is None or session.harness != "codex"
+                or session.session_id != call.query["session"]):
+            return empty
+        answer = session.shells()
+        return {"entries": answer["entries"], "complete": answer["complete"]}
+    except Exception as exc:  # noqa: BLE001 - a page read never exposes endpoint failure
+        log.debug("turns' page could not read shell tails: %s", exc, exc_info=exc)
+        return empty
+    finally:
+        if session is not None:
+            session.close()
+
+
+def hooks(call: Any) -> dict[str, Any]:
+    """`GET /api/hooks?harness=&session_id=&since=`: kept results for one session."""
+    from . import hookresults
+
+    harness = call.query.get("harness")
+    session_id = call.query.get("session_id")
+    if not isinstance(harness, str) or not isinstance(session_id, str) or not session_id:
+        return {"records": []}
+    raw_since = call.query.get("since")
+    since = None
+    if raw_since is not None:
+        try:
+            since = float(raw_since)
+        except (TypeError, ValueError):
+            return {"records": []}
+        if not math.isfinite(since):
+            return {"records": []}
+    return {"records": hookresults.read(harness, session_id, since=since)}
 
 
 async def events(call: Any) -> Any:
@@ -133,4 +179,12 @@ def _feed() -> _Feed:
     return _feed_now
 
 
-__all__ = ["FIRST_S", "events", "sessions"]
+__all__ = [
+    # keep-sorted start
+    "FIRST_S",
+    "events",
+    "hooks",
+    "sessions",
+    "shells",
+    # keep-sorted end
+]

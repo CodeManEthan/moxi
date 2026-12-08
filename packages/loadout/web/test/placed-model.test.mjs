@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { actArgv, actScope, placedView, problemsOf, verdictLine } from "../src/placed-model.ts";
+import { copyBackAct } from "../src/acts-model.ts";
+import { actArgv, actScope, COPY_BACK, copyBackOf, placedView, problemsOf, verdictLine } from "../src/placed-model.ts";
 import { ATLAS, FOLDER, fullView, HOME, row, USER, withRow } from "./fixtures.mjs";
 
 const one = (view) => {
@@ -252,4 +253,44 @@ test("no warning colour: nothing in the model names one", () => {
   const text = JSON.stringify(placedView(view));
   assert.ok(!/warn|danger|error/.test(text));
   assert.ok(!text.includes(FOLDER + "/"), "no folder path in a problem's words");
+});
+
+test("an edited copy, or a file saved over the link, offers the copy-back beside Replace", () => {
+  const copy = one(withRow(fullView(), { name: "tidy-notes", harness: "codex" },
+                           { state: "blocked", edited: true, form: "copy", replaceable: true }));
+  assert.deepEqual(copy.copyBack, { id: "skill:tidy-notes@codex", section: "user" });
+  assert.equal(copy.act.verb, "replace");
+  assert.equal(COPY_BACK, "Copy your edit into the folder");
+  const link = one(withRow(fullView(), { name: "tidy-notes", harness: "codex" },
+                           { state: "blocked", edited: true, form: "link", replaceable: true }));
+  assert.deepEqual(link.copyBack, { id: "skill:tidy-notes@codex", section: "user" });
+  const act = copyBackAct("skill:tidy-notes@codex", { project: "atlas-api" }, "f".repeat(32));
+  assert.deepEqual(act, { path: "api/copy-back",
+                          body: { id: "skill:tidy-notes@codex", project: "atlas-api", job: "f".repeat(32) },
+                          argv: ["copy-back", "skill:tidy-notes@codex", "--project=atlas-api"] });
+  assert.deepEqual(copyBackAct("skill:tidy-notes@codex", { user: true }, "").argv,
+                   ["copy-back", "skill:tidy-notes@codex", "--user"]);
+});
+
+test("no copy-back on any other problem, nor on two edited copies that could differ", () => {
+  const cases = [
+    { state: "blocked", replaceable: true },
+    { state: "blocked", edited: true, form: "generated", replaceable: true },
+    { state: "modified", form: "generated", replaceable: true },
+    { state: "modified", form: "entry", replaceable: true },
+    { state: "missing" },
+    { state: "stale" },
+    { state: "would-commit", replaceable: true },
+    { state: "bad-source" },
+  ];
+  for (const fields of cases) {
+    const p = one(withRow(fullView(), { name: "tidy-notes", harness: "codex" }, fields));
+    assert.equal(p.copyBack, null, JSON.stringify(fields));
+  }
+  let two = withRow(fullView(), { name: "tidy-notes", harness: "codex" },
+                    { state: "blocked", edited: true, form: "copy", replaceable: true });
+  two = withRow(two, { name: "tidy-notes", harness: "opencode" },
+                { state: "blocked", edited: true, form: "copy", replaceable: true });
+  assert.equal(one(two).copyBack, null);
+  assert.equal(copyBackOf([]), null);
 });

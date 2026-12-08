@@ -28,9 +28,9 @@
 // one dialog, which `confirm` and `confirmRun` show, `<moxi-ui-row>`, the two-line row of
 // a list, `<moxi-ui-rail>` with its `<moxi-ui-mark>` cells, a line of step markers,
 // `<moxi-ui-tabs>` with its `<moxi-ui-tab>` children, a strip of tabs, `<moxi-ui-meter>`,
-// a small bar with a tick, `<moxi-ui-spark>`, a sparkline, `<moxi-ui-popover>`, a box that
-// hangs beside a control, `<moxi-ui-switch>` with its `<moxi-ui-segment>` children, a
-// segmented switch, `<moxi-ui-frame>`, a list with a pane beside it, and
+// a small bar with one or more ticks, `<moxi-ui-spark>`, a sparkline, `<moxi-ui-popover>`,
+// a box that hangs beside a control, `<moxi-ui-switch>` with its `<moxi-ui-segment>`
+// children, a segmented switch, `<moxi-ui-frame>`, a list with a pane beside it, and
 // `<moxi-ui-markdown>`, the safe Markdown reader, so every page can use them.
 
 import { defineConfirm } from "./confirm.ts";
@@ -57,6 +57,7 @@ import { definePopover } from "./popover.ts";
 import { defineSwitch } from "./switch.ts";
 import { apiTarget, checkAttributes, checkName, panelTarget, scriptUrl } from "./rules.ts";
 import { boot, where } from "./shell.ts";
+import { reviewOf } from "./review-model.ts";
 import { duration as durationOf, times as timesOf, timesFor as timesForOf } from "./times.ts";
 import { POP_OUT_HEIGHT_PX, POP_OUT_WIDTH_PX, readBackInto, windowName, windowPath } from "./window-model.ts";
 
@@ -454,12 +455,13 @@ export interface TabEvent {
 }
 
 /**
- * `<moxi-ui-meter>`, a small bar with its used part, a tick and a label beside it, defined
- * by this script. It draws what its attributes carry:
+ * `<moxi-ui-meter>`, a small bar with its used part, one or more ticks and a label beside
+ * it, defined by this script. It draws what its attributes carry:
  *
  * - `value` of `max` (100 when unset) is the used part, held to the bar; unset, the bar is
- *   empty. `tick` is a mark across the bar on the same scale, such as how much of a
- *   window's time has passed, in `--moxi-text` edged in `--moxi-bg`; unset, none is drawn.
+ *   empty. `tick` is one or more numbers, separated by commas or spaces, each a mark
+ *   across the bar on the same scale, such as how much of a window's time has passed, in
+ *   `--moxi-text` edged in `--moxi-bg`; unset, none is drawn.
  * - `tone`: `warn`, `error` or `faint` draws the used part in `--moxi-warn`,
  *   `--moxi-error` or `--moxi-text-faint`; unset, it is `--moxi-text-dim`.
  * - its own children are the label, drawn after the bar, dim and small, cut with an
@@ -653,7 +655,7 @@ function heard(next: Reach): void {
   reach = next;
   const band = document.getElementById("moxi-band");
   if (band === null) return;
-  const text = bandText(reach, location.hostname, lastAnswered);
+  const text = bandText(reach, location.hostname, lastAnswered, times);
   band.textContent = text;
   band.hidden = text === "";
 }
@@ -1026,11 +1028,12 @@ export function inWindow(): boolean {
  * `k` walk the list, Enter reads (unless the focus is on a button or link, which Enter
  * presses), `o` pops out, `/` goes to find and Escape closes. They are quiet while a field
  * is typed in, where Escape leaves the field, while the kit's dialog is open, where
- * Escape closes the dialog alone, while the shell's band of pages is open, where Escape
- * closes the band alone, and while a `<moxi-ui-popover>` shows, where Escape is the
- * popover's alone; a key with Ctrl, Meta or Alt stays the browser's. On
- * the phone, through the gateway, and in the window form no key is taken and the line is
- * empty. Call `stop()` in `disconnectedCallback`.
+ * Escape closes the dialog alone, while the shell's band of pages is open at a phone's
+ * width, where Escape closes the band alone, and while a `<moxi-ui-popover>` shows, where
+ * Escape is the popover's alone; a key with Ctrl, Meta or Alt stays the browser's. Wider
+ * than a phone the shown band takes none of them. On the phone, through the gateway, and
+ * in the window form no key is taken and the line is empty. Call `stop()` in
+ * `disconnectedCallback`.
  */
 export function listKeys(on: ListKeyHandlers): ListKeys {
   if (here.gateway || inWindow()) return { line: "", stop: () => {} };
@@ -1262,5 +1265,9 @@ if (document.getElementById("moxi-shell") !== null) {
     state: (module) => push.hub.state(module),
     setNavigator: (fn) => { showPanel = fn; },
     gate,
+    review: async () => {
+      const answer = await api("ui", "api/settings/review");
+      return reviewOf(answer.status, answer.data);
+    },
   });
 }

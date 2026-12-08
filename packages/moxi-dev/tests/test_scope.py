@@ -7,6 +7,7 @@ user manager. The live tests in test_scope_live.py make real ones.
 from __future__ import annotations
 
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -14,12 +15,15 @@ import time
 from pathlib import Path
 
 import pytest
+from moxi import _cap, proc
 
 from moxi_dev import scope
 from moxi_dev.scope import (Figures, Host, Outer, Sample, ScopeError, System, Watch,
                             MIB)
 
 HOST = Host(client=258, manager=258, line_figures=True)
+pytestmark = pytest.mark.skipif(sys.platform == "win32",
+                                reason="systemd scopes and cgroups run on Linux, not Windows")
 
 
 # --- a platform with fewer signals -----------------------------------------------------
@@ -204,6 +208,14 @@ def test_no_user_manager_skips(tmp_path):
     assert scope.find_host(host_system(tmp_path, manager=None)) == "no systemd user manager"
 
 
+def test_the_skip_reasons_do_not_hang_on_the_planners_sentence(tmp_path, monkeypatch):
+    def reworded(cap, env=None, *, system=None):
+        return scope.proc.CapPlan(cap, "watch", "a reworded plan sentence")
+
+    monkeypatch.setattr(scope.proc, "cap_plan", reworded)
+    assert scope.find_host(host_system(tmp_path, manager=None)) == "no systemd user manager"
+
+
 @pytest.mark.parametrize("manager, client", [("unknown\n", "systemd 258 (x)\n"),
                                              ("258.11\n", "systemd version x\n"),
                                              ("258.11\n", "")])
@@ -351,13 +363,15 @@ def test_no_line_without_kernel_figures():
 def test_a_sample_reads_every_figure(tmp_path):
     (tmp_path / "memory.stat").write_text("anon 50\nshmem 10\nkernel 5\nslab_reclaimable 1\n")
     (tmp_path / "memory.events").write_text("low 0\nhigh 12\nmax 0\noom 0\noom_kill 2\n")
+    (tmp_path / "memory.events.local").write_text("low 0\nhigh 0\nmax 1\noom 1\noom_kill 1\n")
     (tmp_path / "memory.current").write_text("90\n")
     (tmp_path / "memory.peak").write_text("95\n")
     (tmp_path / "memory.pressure").write_text(
         "some avg10=0.00 avg60=0.00 avg300=0.00 total=2500000\n"
         "full avg10=0.00 avg60=0.00 avg300=0.00 total=100\n")
     assert scope.read_sample(tmp_path) == Sample(held=64, high_events=12, oom_kills=2,
-                                                 current=90, peak=95, stalled_us=2500000)
+                                                 current=90, peak=95, stalled_us=2500000,
+                                                 own_ooms=1, own_oom_kills=1)
 
 
 def test_a_sample_without_peak_or_pressure_reads_none(tmp_path):
@@ -533,18 +547,22 @@ def test_the_leftover_line():
 # --- the outer -------------------------------------------------------------------------
 
 class Child:
-    """systemd-run as the outer sees it: alive for `alive` polls, then `code`."""
+    """systemd-run as the outer sees it: alive for `alive` polls, then `code`; `on_end`
+    runs when a poll first sees it ended."""
 
-    def __init__(self, code=0, alive=0):
+    def __init__(self, code=0, alive=0, on_end=None):
         self.pid = 4242
         self.returncode = None
         self.code, self.alive = code, alive
+        self.on_end = on_end
         self.waited = 0
 
     def poll(self):
         if self.returncode is None:
             if self.alive <= 0:
                 self.returncode = self.code
+                if self.on_end is not None:
+                    self.on_end()
             self.alive -= 1
         return self.returncode
 
@@ -581,10 +599,11 @@ class Rig:
     """An outer with every machine call injected, and a fake scope cgroup under tmp."""
 
     def __init__(self, tmp_path, *, host=HOST, kind="check", started=True, child=None,
-                 steps=(), answers=None, found=None):
-        self.cgroup = tmp_path / "app.slice" / "u.scope"
+                 steps=(), answers=None, found=None, group="/app.slice/u.scope",
+                 unit="u.scope"):
+        self.cgroup = tmp_path / group.lstrip("/")
         self.cgroup.mkdir(parents=True)
-        self.calls = Calls({("--property=ControlGroup",): (0, "/app.slice/u.scope\n"),
+        self.calls = Calls({("--property=ControlGroup",): (0, group + "\n"),
                             **(answers or {})})
         self.said: list[str] = []
         self.clock = [0.0]
@@ -597,7 +616,8 @@ class Rig:
         self.outer = Outer(kind=kind, command=["work"], found=found or scope.figures({}, 8),
                            host=host, system=system, description="d", say=self.said.append,
                            spawn=self.spawn, waiter=lambda: self.waiter,
-                           clock=lambda: self.clock[0], pause=self.pause, unit="u.scope")
+                           clock=lambda: self.clock[0], pause=self.pause, unit=unit,
+                           wall=lambda: LOCATED_AT)
 
     def pause(self, seconds):
         self.clock[0] += seconds
@@ -609,8 +629,11 @@ class Rig:
         return self.child
 
     def stat(self, held_mib, high, *, oom_kill=0, current_mib=None, peak_mib=None,
-             stalled_us=None):
+             stalled_us=None, own=None):
         def write():
+            if own is not None:
+                (self.cgroup / "memory.events.local").write_text(
+                    f"low 0\nhigh 0\nmax {own[0]}\noom {own[0]}\noom_kill {own[1]}\n")
             (self.cgroup / "memory.stat").write_text(
                 f"anon {int(held_mib * MIB)}\nshmem 0\nkernel 0\nslab_reclaimable 0\n")
             (self.cgroup / "memory.events").write_text(f"high {high}\noom_kill {oom_kill}\n")
@@ -701,31 +724,283 @@ def test_a_read_that_fails_mid_run_stops_the_watch_with_no_error(tmp_path):
     assert outcome.code == 0 and rig.said == [] and rig.outer.cgroup_dir is None
 
 
-def killed_rig(tmp_path, result, memory_peak, *, host=HOST, oom_kill=0, kind="check"):
+# A memory kill's cap, named from the 22:02Z kill's records: the tests slice's cap ended
+# one check's scope; the kernel's line names both cgroups.
+LOCATED_AT = 1796680900.0
+TESTS_SLICE = "/user.slice/user-1000.slice/user@1000.service/moxi.slice/moxi-tests.slice"
+CHECK_UNIT = "moxi-check-5a184600f175.scope"
+CHECK_SCOPE = f"{TESTS_SLICE}/{CHECK_UNIT}"
+
+
+def oom_line(oom_memcg, task_memcg=CHECK_SCOPE, *, at="1796680920.465089", task="python3"):
+    """A kernel `oom-kill:` line as `journalctl -k -o short-unix` prints it; `oom_memcg`
+    None is the machine running out."""
+    where = ("constraint=CONSTRAINT_NONE,nodemask=(null),cpuset=/,mems_allowed=0,global_oom"
+             if oom_memcg is None else
+             f"constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset=user.slice,"
+             f"mems_allowed=0,oom_memcg={oom_memcg}")
+    return (f"{at} host kernel: oom-kill:{where},task_memcg={task_memcg},task={task},"
+            f"pid=950523,uid=1000\n")
+
+
+#: The 22:02Z kill as the kernel logged it.
+GROUP_KILL = (oom_line(TESTS_SLICE, task="chrome-headless")
+              + f"1796680920.465149 host kernel: Tasks in {CHECK_SCOPE} are going to be "
+                f"killed due to memory.oom.group set\n")
+#: What the user manager logs on a unit for any kernel kill, and for systemd-oomd's.
+KERNEL_KILLED = (f"1796680920.461000 host systemd[11101]: {CHECK_UNIT}: The kernel OOM "
+                 f"killer killed some processes in this unit.\n"
+                 f"1796680920.470000 host systemd[11101]: {CHECK_UNIT}: Failed with result "
+                 f"'oom-kill'.\n")
+OOMD_KILLED = (f"1796211482.023441 host systemd[11101]: {CHECK_UNIT}: systemd-oomd killed 62 "
+               f"process(es) in this unit.\n"
+               f"1796211482.421050 host systemd[11101]: {CHECK_UNIT}: Failed with result "
+               f"'oom-kill'.\n")
+#: A line `journalctl -k -b -n 1` prints where the kernel's log is readable.
+KERNEL_READABLE = "1796680999.000000 host kernel: usb 1-2: new device\n"
+
+
+def killed_rig(tmp_path, result, memory_peak, *, host=HOST, oom_kill=0, kind="check",
+               kernel=None, user=KERNEL_KILLED, own=None, slice_max="22548578304"):
+    """An outer whose check is SIGKILLed: the unit shows `result` and `memory_peak`; the
+    kernel's log holds `kernel` (None: not readable), the user journal `user` (None: not
+    readable); `own` is the scope's own (`oom`, `oom_kill`)."""
     show = (f"ActiveState=failed\nResult={result}\nMemoryPeak={memory_peak}\n"
             f"MemoryMax={9536 * MIB}\n")
+    answers = {("--property=ActiveState,Result,MemoryPeak,MemoryMax",): (0, show),
+               ("journalctl", "-k", "-b"): (0, KERNEL_READABLE if kernel is not None else ""),
+               ("journalctl", "-k", "short-unix"): (0, kernel or ""),
+               ("journalctl", "--user"): (0, user) if user is not None else (1, "")}
     rig = Rig(tmp_path, host=host, kind=kind, child=Child(code=-signal.SIGKILL, alive=2),
-              answers={("--property=ActiveState,Result,MemoryPeak,MemoryMax",): (0, show)})
+              answers=answers, group=CHECK_SCOPE, unit=CHECK_UNIT)
+    if slice_max is not None:
+        (tmp_path / TESTS_SLICE.lstrip("/") / "memory.max").write_text(slice_max + "\n")
     rig.waiter.steps = [rig.stat(5000, high=1, oom_kill=oom_kill, peak_mib=7000,
-                                 current_mib=6000)]
+                                 current_mib=6000, own=own)]
     return rig
 
 
-def test_a_kernel_kill_at_the_cap_is_named_and_reset(tmp_path):
-    rig = killed_rig(tmp_path, "oom-kill", 9500 * MIB)
+def journal_reads(rig, *words):
+    return [call for call in rig.calls.calls
+            if call[0] == "journalctl" and all(w in call for w in words)]
+
+
+def test_a_kernel_record_at_the_scope_is_its_own_cap_named_and_reset(tmp_path):
+    rig = killed_rig(tmp_path, "oom-kill", 9500 * MIB, kernel=oom_line(CHECK_SCOPE))
     outcome = rig.run()
     assert outcome.code == 1 and outcome.memory == "killed at its cap (max 9.3G, peak 9.3G)"
-    assert rig.said[0].startswith("moxi-dev check: killed for memory: u.scope reached its "
-                                  "cap, MemoryMax 9.3G (peak 9.3G; the default for 8 workers)")
-    assert ["systemctl", "--user", "reset-failed", "u.scope"] in rig.calls.calls
+    assert rig.said[0].startswith(f"moxi-dev check: killed for memory: {CHECK_UNIT} reached "
+                                  f"its cap, MemoryMax 9.3G (peak 9.3G; the default for 8 "
+                                  f"workers)")
+    assert ["systemctl", "--user", "reset-failed", CHECK_UNIT] in rig.calls.calls
+    assert journal_reads(rig, "-k", "--since=@1796680900.000000")
 
 
-def test_a_kill_below_95_percent_of_max_is_the_machine_running_short(tmp_path):
+def test_a_kernel_record_at_the_tests_slice_names_the_groups_cap(tmp_path):
+    rig = killed_rig(tmp_path, "oom-kill", 6300 * MIB, kernel=GROUP_KILL)
+    outcome = rig.run()
+    assert outcome.code == 1
+    assert outcome.memory == ("killed at its group's cap (moxi-tests.slice max 21.0G, own "
+                              "max 9.3G, peak 6.2G)")
+    assert rig.said == [f"moxi-dev check: killed for memory at its group's cap: "
+                        f"moxi-tests.slice reached its memory.max 21.0G (set by "
+                        f"memory_cap.tests_max_mib), not {CHECK_UNIT}'s own MemoryMax 9.3G; "
+                        f"the run held peak 6.2G. Every run in moxi-tests.slice counts "
+                        f"toward that cap."]
+    assert "machine" not in outcome.memory
+
+
+def test_a_group_not_moxis_or_gone_says_so(tmp_path):
+    above = "/user.slice/user-1000.slice/user@1000.service"
+    rig = killed_rig(tmp_path, "oom-kill", 6300 * MIB, kernel=oom_line(above))
+    (tmp_path / above.lstrip("/") / "memory.max").write_text("30000000000\n")
+    assert rig.run().memory.startswith("killed at its group's cap (user@1000.service max "
+                                       "27.9G,")
+    assert "(not set by Moxi)" in rig.said[0]
+    rig = killed_rig(tmp_path / "b", "oom-kill", 6300 * MIB, kernel=GROUP_KILL,
+                     slice_max=None)
+    assert rig.run().memory.startswith("killed at its group's cap (moxi-tests.slice max "
+                                       "figure unknown,")
+
+
+def test_a_global_oom_record_is_the_machine(tmp_path):
+    rig = killed_rig(tmp_path, "oom-kill", 3000 * MIB, kernel=oom_line(None))
+    outcome = rig.run()
+    assert outcome.memory == "killed while the machine ran out (max 9.3G, peak 2.9G)"
+    assert rig.said == [f"moxi-dev check: killed for memory: the machine ran out of memory "
+                        f"and the kernel ended {CHECK_UNIT} (max 9.3G, peak 2.9G)."]
+
+
+def test_only_a_record_whose_task_was_in_this_scope_counts_and_the_earliest_wins(tmp_path):
+    other = f"{TESTS_SLICE}/moxi-check-000000000000.scope"
+    kernel = (oom_line(TESTS_SLICE, other, at="1796680910.0")
+              + oom_line(CHECK_SCOPE, f"{CHECK_SCOPE}/inner", at="1796680920.0")
+              + oom_line(TESTS_SLICE, at="1796680921.0"))
+    rig = killed_rig(tmp_path, "oom-kill", 9500 * MIB, kernel=kernel)
+    assert rig.run().memory == "killed at its cap (max 9.3G, peak 9.3G)"
+    assert scope.tied_record(oom_line(TESTS_SLICE, other), CHECK_SCOPE) is None
+    assert scope.tied_record(oom_line(TESTS_SLICE, CHECK_SCOPE + "x"), CHECK_SCOPE) is None
+
+
+def test_a_late_kernel_record_is_looked_for_again_up_to_2s_in_total(tmp_path):
+    rig = killed_rig(tmp_path, "oom-kill", 6300 * MIB, kernel="")
+    reads = []
+    real = rig.calls.__call__
+
+    def calls(argv):
+        if "short-unix" in argv and "-k" in argv:
+            reads.append(rig.clock[0])
+            return 0, GROUP_KILL if len(reads) == 3 else ""
+        return real(argv)
+
+    rig.outer.system.output = calls
+    rig.calls.answers[("journalctl", "-k", "-b")] = (0, KERNEL_READABLE)
+    assert rig.run().memory.startswith("killed at its group's cap")
+    assert len(reads) == 3 and reads[2] - reads[0] == pytest.approx(0.4)
+
+    rig = killed_rig(tmp_path / "b", "oom-kill", 6300 * MIB, kernel="")
+    rig.calls.answers[("journalctl", "-k", "-b")] = (0, KERNEL_READABLE)
+    assert "could not be read" in rig.run().memory
+    assert len(journal_reads(rig, "short-unix", "-k")) == 11
+    assert scope.RECORD_WAIT_S == 2.0 and scope.RECORD_RETRY_S == 0.2
+
+
+def test_a_kernel_record_wins_over_an_oomd_line(tmp_path):
+    rig = killed_rig(tmp_path, "oom-kill", 9500 * MIB, kernel=oom_line(CHECK_SCOPE),
+                     user=OOMD_KILLED)
+    assert rig.run().memory.startswith("killed at its cap")
+    assert not journal_reads(rig, "--user")
+
+
+def test_the_user_managers_oomd_line_names_systemd_oomd(tmp_path):
+    rig = killed_rig(tmp_path, "oom-kill", 6700 * MIB, kernel="", user=OOMD_KILLED)
+    outcome = rig.run()
+    assert outcome.memory == "killed by systemd-oomd (max 9.3G, peak 6.5G)"
+    assert rig.said == [f"moxi-dev check: killed for memory: systemd-oomd ended {CHECK_UNIT} "
+                        f"(max 9.3G, peak 6.5G)."]
+    assert journal_reads(rig, "--user", f"--unit={CHECK_UNIT}")
+
+
+def test_an_oomd_line_needs_the_units_oom_kill_result(tmp_path):
+    rig = killed_rig(tmp_path, "success", 6700 * MIB, kernel="", user=OOMD_KILLED,
+                     oom_kill=1)
+    assert "could not be read" in rig.run().memory
+
+
+def test_the_managers_kernel_kill_line_names_no_cap(tmp_path):
+    rig = killed_rig(tmp_path, "oom-kill", 9500 * MIB, kernel="", user=KERNEL_KILLED)
+    assert rig.run().memory == ("killed for memory; which cap could not be read (max 9.3G, "
+                                "peak 9.3G)")
+
+
+def test_the_scopes_own_count_with_a_kill_is_its_own_cap(tmp_path):
+    rig = killed_rig(tmp_path, "oom-kill", 9500 * MIB, own=(1, 1))
+    assert rig.run().memory == "killed at its cap (max 9.3G, peak 9.3G)"
+    rig = killed_rig(tmp_path / "b", "oom-kill", 9500 * MIB, own=(1, 0))
+    assert "could not be read" in rig.run().memory
+
+
+def test_the_read_at_the_works_death_catches_the_own_count(tmp_path):
+    rig = killed_rig(tmp_path, "oom-kill", 9500 * MIB)
+
+    def dies():
+        (rig.cgroup / "memory.events.local").write_text("oom 1\noom_kill 3\n")
+
+    rig.child.on_end = dies
+    assert rig.run().memory == "killed at its cap (max 9.3G, peak 9.3G)"
+    assert rig.outer.read_after_end
+
+
+def test_a_low_peak_with_no_evidence_is_not_the_machine(tmp_path):
     rig = killed_rig(tmp_path, "oom-kill", 5100 * MIB)
     outcome = rig.run()
-    assert outcome.memory == "killed while the machine ran short (max 9.3G, peak 5.0G)"
-    assert rig.said[0].startswith("moxi-dev check: killed for memory while the machine ran "
-                                  "short, below its cap (peak 5.0G, MemoryMax 9.3G)")
+    assert outcome.memory == ("killed for memory; which cap could not be read (max 9.3G, "
+                              "peak 5.0G)")
+    assert "ran short" not in rig.said[0]
+
+
+def test_an_unread_cap_names_the_caps_that_could_have_and_why_the_reads_failed(tmp_path):
+    rig = killed_rig(tmp_path, "oom-kill", 9500 * MIB, user=None)
+
+    def gone():
+        for name in ("memory.stat", "memory.events"):
+            (rig.cgroup / name).unlink()
+
+    rig.child = Child(code=-signal.SIGKILL, alive=3)
+    rig.waiter.steps.append(gone)
+    outcome = rig.run()
+    assert outcome.code == 1
+    assert rig.said == [
+        f"moxi-dev check: killed for memory; which cap could not be read: {CHECK_UNIT} (max "
+        f"9.3G, peak 9.3G). It could have been its own MemoryMax 9.3G, moxi-tests.slice "
+        f"memory.max 21.0G, the machine running out, systemd-oomd. It could not be read "
+        f"because the kernel's log is not readable by this user (journalctl -k -b -n 1 gives "
+        f"no line; the groups adm, systemd-journal or wheel can read it); the user journal "
+        f"could not be read; the scope's files were gone before a read caught its own count."]
+    assert not journal_reads(rig, "short-unix", "-k")
+
+
+def test_an_unread_cap_with_every_log_read_rules_out_what_they_show(tmp_path):
+    rig = killed_rig(tmp_path, "oom-kill", 9500 * MIB, kernel="", own=(0, 0))
+    rig.run()
+    assert rig.outer.read_after_end
+    assert rig.said[0].endswith(
+        "It could have been moxi-tests.slice memory.max 21.0G, the machine running out. It "
+        f"could not be read because the kernel's log holds no record naming {CHECK_UNIT}.")
+
+
+def test_an_unread_cap_keeps_a_group_whose_slice_is_gone(tmp_path):
+    rig = killed_rig(tmp_path, "oom-kill", 9500 * MIB, own=(0, 0))
+    real = rig.calls.__call__
+
+    def calls(argv):
+        if "--property=ActiveState,Result,MemoryPeak,MemoryMax" in argv:
+            shutil.rmtree(tmp_path / TESTS_SLICE.lstrip("/"))
+        return real(argv)
+
+    rig.outer.system.output = calls
+    rig.run()
+    assert rig.outer.read_after_end
+    assert "It could have been moxi-tests.slice memory.max figure unknown, the machine " \
+           "running out. It could not be read" in rig.said[0]
+
+
+def test_an_unread_cap_never_names_the_machine_alone(tmp_path):
+    rig = killed_rig(tmp_path, "oom-kill", 9500 * MIB, own=(0, 0), slice_max=None)
+    rig.run()
+    assert rig.outer.read_after_end
+    assert "It could have been its own MemoryMax 9.3G, the machine running out, " \
+           "systemd-oomd. It could not be read because the kernel's log is not readable" \
+        in rig.said[0]
+
+
+def test_an_unread_cap_below_253_says_its_own_count_was_read_when_the_kill_was_seen(
+        tmp_path):
+    rig = killed_rig(tmp_path, "oom-kill", 9500 * MIB, oom_kill=1, own=(0, 0),
+                     host=Host(client=258, manager=252, line_figures=True))
+    rig.run()
+    assert ["systemctl", "--user", "kill", "--signal=SIGKILL", CHECK_UNIT] in rig.calls.calls
+    assert not rig.outer.read_after_end
+    assert rig.said[-1].endswith(
+        "It could have been its own MemoryMax 9.3G, moxi-tests.slice memory.max 21.0G, the "
+        "machine running out. It could not be read because the kernel's log is not readable "
+        "by this user (journalctl -k -b -n 1 gives no line; the groups adm, systemd-journal "
+        "or wheel can read it); the scope's own count was last read in the sample that saw "
+        "the kill (oom 0, oom_kill 0), before Moxi ended the scope; no read came after its "
+        "work ended.")
+
+
+def test_a_scope_never_found_says_so(tmp_path):
+    rig = killed_rig(tmp_path, "oom-kill", 9500 * MIB, kernel=oom_line(CHECK_SCOPE))
+    rig.calls.answers[("--property=ControlGroup",)] = (0, "")
+    rig.run()
+    assert "the scope's cgroup was never found, so no record could be tied to it" \
+        in rig.said[0]
+
+
+def test_kernel_records_read_each_form():
+    assert scope.kernel_records(GROUP_KILL + oom_line(None) + "noise\n") == [
+        scope.KernelRecord(TESTS_SLICE, CHECK_SCOPE), scope.KernelRecord(None, CHECK_SCOPE)]
 
 
 def test_the_peak_is_memory_peak_then_memory_peak_read_then_current(tmp_path):
@@ -740,7 +1015,7 @@ def test_the_peak_is_memory_peak_then_memory_peak_read_then_current(tmp_path):
 
 def test_an_oom_kill_count_names_a_memory_kill_whatever_the_result(tmp_path):
     rig = killed_rig(tmp_path, "success", 9500 * MIB, oom_kill=1)
-    assert rig.run().memory.startswith("killed at its cap")
+    assert rig.run().memory.startswith("killed for memory")
 
 
 def test_a_sigkill_not_for_memory_is_said_so(tmp_path):
@@ -756,11 +1031,12 @@ def test_below_253_the_outer_finishes_an_oom_kill_itself(tmp_path):
     rig = killed_rig(tmp_path, "oom-kill", 9500 * MIB, host=old, oom_kill=1)
     rig.child = Child(code=-signal.SIGKILL, alive=100)
     outcome = rig.run()
-    assert ["systemctl", "--user", "kill", "--signal=SIGKILL", "u.scope"] in rig.calls.calls
+    assert ["systemctl", "--user", "kill", "--signal=SIGKILL", CHECK_UNIT] in rig.calls.calls
     assert outcome.code == 1 and outcome.memory.startswith("killed ")
 
 
-@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP])
+@pytest.mark.parametrize("signum", [signal.SIGTERM, *([signal.SIGHUP]
+                                                       if hasattr(signal, "SIGHUP") else [])])
 def test_sigterm_and_sighup_say_the_state_and_queue_the_stop_at_once(tmp_path, signum):
     rig = Rig(tmp_path, child=Child(code=-signum, alive=100))
     rig.waiter.steps = [None,          # the wait for the started byte
@@ -848,3 +1124,113 @@ def test_the_cap_ends_its_leftovers_and_counts_them(tmp_path, monkeypatch):
     assert rig.said == ["moxi-dev cap: ended 2 processes the command left running"]
     assert outcome.memory == "peak 0.2G, held 0.1G, line 7.4G, high 7.8G, max 9.3G, " \
                              "stalled unknown"
+
+
+# --- a run another caller started through the core cap ----------------------------------
+
+class WaitedChild:
+    """A capped run as a caller that only waits on it sees it: each timed wait is one
+    second and runs the next step, until the steps run out and the run exits with `code`.
+    A kill of its scope (`LineRig`) makes it exit by SIGKILL."""
+
+    def __init__(self, code=0, steps=()):
+        self.pid = 4242
+        self.returncode = None
+        self.code, self.steps = code, list(steps)
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        if self.returncode is None and timeout is not None and self.steps:
+            self.steps.pop(0)()
+            raise subprocess.TimeoutExpired("run", timeout)
+        if self.returncode is None:
+            self.returncode = self.code
+        return self.returncode
+
+
+class LineRig:
+    """A run started through the core cap in `u.scope`, its cgroup a fake one under tmp:
+    the plan a caller gets for its cap, the systemd calls, and the waited-on child."""
+
+    def __init__(self, tmp_path, *, backend="scope", line_figures=True):
+        self.cgroup = tmp_path / "app.slice" / "u.scope"
+        self.cgroup.mkdir(parents=True)
+        self.backend, self.line_figures = backend, line_figures
+        self.calls = Calls({("--property=ControlGroup",): (0, "/app.slice/u.scope\n")})
+        self.said: list[str] = []
+        self.said_at_kill: list[list[str]] = []
+        self.child = WaitedChild()
+        self.system = System(env={}, platform="linux", output=self.output,
+                             which=lambda name: name, cgroup_root=tmp_path)
+
+    stat = Rig.stat
+
+    def output(self, argv):
+        if "kill" in argv:
+            self.said_at_kill.append(list(self.said))
+            self.child.returncode = -getattr(signal, "SIGKILL", 9)
+        return self.calls(argv)
+
+    def plan(self, cap):
+        if self.backend != "scope":
+            return proc.CapPlan(cap, self.backend, "test")
+        return proc.CapPlan(cap, "scope", "test", unit="u.scope",
+                            slice_name="moxi-tests.slice",
+                            host=_cap.Host(client=258, manager=258,
+                                           line_figures=self.line_figures))
+
+    def at_the_line(self, n, *, rising=True):
+        """`n` seconds held just past the line of the default 8-worker figures."""
+        return [self.stat(8000 * 0.95 + 10, high=k if rising else 3, current_mib=8008,
+                          peak_mib=8058) for k in range(1, n + 1)]
+
+    def follow(self, kind="test", found=None):
+        found = found or scope.figures({}, 8)
+        return scope.follow(self.child, self.plan(scope.core_cap(found, name=kind)), found,
+                            kind=kind, system=self.system, say=self.said.append)
+
+    def killed(self):
+        return [call for call in self.calls.calls if "kill" in call]
+
+
+def test_a_followed_runaway_is_ended_at_its_line_said_before_the_kill(tmp_path):
+    rig = LineRig(tmp_path)
+    rig.child.steps = rig.at_the_line(scope.LINE_HOLD_S)
+    assert rig.follow() == 1
+    assert rig.said_at_kill == [rig.said] and len(rig.said) == 1
+    assert rig.said[0].startswith(
+        "moxi-dev test: ended for memory: u.scope held 7.4G it can't give back (anonymous, "
+        "shared and kernel memory) for 5s, past its line 7.4G under MemoryHigh 7.8G (now "
+        "7.8G, peak 7.9G, MemoryMax 9.3G; the default for 8 workers). A test run that grows")
+    assert rig.killed() == [["systemctl", "--user", "kill", "--signal=SIGKILL", "u.scope"]]
+    assert ["systemctl", "--user", "reset-failed", "u.scope"] in rig.calls.calls
+
+
+@pytest.mark.parametrize("steps", [
+    pytest.param(lambda rig: rig.at_the_line(scope.LINE_HOLD_S - 1), id="too-short"),
+    pytest.param(lambda rig: rig.at_the_line(scope.LINE_HOLD_S + 3, rising=False),
+                 id="high-flat"),
+    pytest.param(lambda rig: [rig.stat(6000, high=k * 1000, current_mib=8000,
+                                       peak_mib=8000, stalled_us=k * 10**6)
+                              for k in range(12)], id="under-the-line"),
+])
+def test_a_followed_run_off_its_line_keeps_its_own_end(tmp_path, steps):
+    rig = LineRig(tmp_path)
+    rig.child.code = 3
+    rig.child.steps = steps(rig)
+    assert rig.follow() == 3
+    assert rig.said == [] and rig.killed() == []
+
+
+def test_a_followed_run_with_no_memory_high_has_no_line(tmp_path):
+    rig = LineRig(tmp_path, line_figures=False)
+    rig.child.steps = rig.at_the_line(scope.LINE_HOLD_S + 3)
+    assert rig.follow() == 0 and rig.said == [] and rig.killed() == []
+
+
+def test_a_followed_run_with_no_unit_only_waits(tmp_path):
+    rig = LineRig(tmp_path, backend="watch")
+    rig.child.steps = rig.at_the_line(scope.LINE_HOLD_S + 3)
+    assert rig.follow("timed") == 0 and rig.calls.calls == []

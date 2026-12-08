@@ -20,15 +20,20 @@ import re
 import subprocess
 import sys
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time as day_time, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import pytest
 from playwright.sync_api import expect
 
 import launcher_page_kit as kit
 from moxi_launcher import store
+Days = pytest.importorskip("moxi_ui.testing.days", reason="ui is not installed").Days
 
 pytest.importorskip("moxi_ui.testing", reason="ui is not installed")
+#: Clicks once no read that decides the page's layout is out: Home's parts move its rows
+#: while their first reads are out, and a click that straddles a move misses its target.
+press = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed").press
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(sys.platform == "win32",
@@ -61,6 +66,10 @@ def seed(shell, name: str, *, state: str = "started", live: bool = False, reason
         with kit.launch_log(shell) as conn:
             conn.execute("UPDATE launches SET preset_kind = 'project', preset_name = 'kestrel' "
                          "WHERE request_id = ?", (request_id,))
+            if at is not None:
+                stamp = _stamp(at)
+                conn.execute("UPDATE launches SET created_at = ?, updated_at = ? "
+                             "WHERE request_id = ?", (stamp, stamp, request_id))
         return request_id
     with kit.launch_log(shell) as conn:
         store.insert(conn, request_id=request_id, by="ann", harness="claude", target="slot",
@@ -129,7 +138,9 @@ def test_the_launches_row_keeps_the_contract_and_shows_a_failure_in_the_error_co
 
 # --- the row and its launches ---------------------------------------------------------------
 
-def test_the_row_is_last_held_open_under_its_own_heading_and_counts_today(ui_shell, ui_page, ended):
+def test_the_row_is_last_held_open_under_its_own_heading_and_counts_today(
+        ui_shell, ui_times, ui_browser, ended):
+    ui_page = ui_times.context(ui_shell).pages[0]
     seed(ui_shell, "counted")
     ui_page.goto("/m/ui/")
     heading = _component(ui_page).get_by_role("heading")
@@ -147,7 +158,8 @@ def test_the_row_is_last_held_open_under_its_own_heading_and_counts_today(ui_she
     assert shown[-1] == ROW and HEALTH in shown, shown
 
 
-def test_each_launch_shows_its_time_name_how_and_state_word(ui_shell, ui_page, ended):
+def test_each_launch_shows_its_time_name_how_and_state_word(ui_shell, ui_times, ui_browser, ended):
+    ui_page = ui_times.context(ui_shell).pages[0]
     running = seed(ui_shell, "kestrel-lead", live=True, identity="kestrel-lead")
     ended.append(running)
     gone = seed(ui_shell, "kestrel-helper")
@@ -158,6 +170,7 @@ def test_each_launch_shows_its_time_name_how_and_state_word(ui_shell, ui_page, e
     ui_page.goto("/m/ui/")
     row = _launch(ui_page, running)
     expect(row.locator(".time")).to_have_text(re.compile(f"^{HOUR}$"))
+    ui_times.check(_component(ui_page))
     expect(row.locator(".name")).to_have_text("kestrel-lead")
     expect(row.locator(".how")).to_have_text("project preset kestrel · claude · opus · high")
     expect(row.locator("[data-field='state']")).to_have_text("running")
@@ -170,6 +183,22 @@ def test_each_launch_shows_its_time_name_how_and_state_word(ui_shell, ui_page, e
     expect(_launch(ui_page, stale).locator("[data-field='state']")).to_have_text("spawning (stale)")
 
 
+def test_a_launchs_time_is_the_settings_exactly(ui_shell, ui_times, ui_browser, ended):
+    ui_page = ui_times.context(ui_shell).pages[0]
+    days = Days(zone=ui_times.zone)
+    at = datetime.combine(days.today(), day_time(19, 12), tzinfo=ZoneInfo(ui_times.zone))
+    fixed = seed(ui_shell, "fixed-at", state="spawning", at=at)
+    with kit.launch_log(ui_shell) as conn:
+        store.set_state(conn, fixed, "started")
+    # Past 19:12 in that zone, the other tests' launches may push it out of the newest
+    # five: its address shows it.
+    ui_page.goto(f"/m/ui/#launch-{fixed}")
+    row = _launch(ui_page, fixed)
+    expect(row.locator(".time")).to_have_text(
+        "7:12 PM" if ui_times.clock == "12-hour" else "19:12")
+    ui_times.check(_component(ui_page))
+
+
 def test_an_opened_launch_shows_where_it_ran_its_id_and_its_state_cell_going_red(
         ui_shell, ui_page, ended):
     running = seed(ui_shell, "opened", live=True, identity="kestrel-lead")
@@ -180,7 +209,7 @@ def test_an_opened_launch_shows_where_it_ran_its_id_and_its_state_cell_going_red
     line = row.locator("button.line")
     expect(line).to_have_attribute("aria-expanded", "false")
     expect(row.locator("[data-field='cwd']")).to_have_count(0)
-    line.click()
+    press(line)
     expect(line).to_have_attribute("aria-expanded", "true")
     expect(row.locator("[data-field='where']")).to_have_text("slot 3 · kestrel-lead")
     expect(row.locator("[data-field='cwd']")).to_have_text("/work/kestrel")
@@ -191,7 +220,7 @@ def test_an_opened_launch_shows_where_it_ran_its_id_and_its_state_cell_going_red
     expect(chip).to_have_attribute("data-red", "true")
     expect(chip).to_have_text("failed")
     kit.assert_colour(chip, "error")
-    line.click()
+    press(line)
     expect(row.locator("[data-field='cwd']")).to_have_count(0)
 
 
@@ -239,7 +268,7 @@ def test_an_address_older_than_the_rows_read_is_read_by_its_id_and_all_launches_
     expect(_launch(ui_page, newer[0])).to_have_count(0)
     reading = _component(ui_page).locator("button[data-act='all']:disabled")
     for _ in range(10):
-        button.click()
+        press(button)
         expect(reading).to_have_count(0)
         if _launch(ui_page, old).count():
             break
@@ -278,19 +307,21 @@ _CLEAR = """rows => rows.map((row) => {
 })"""
 
 
-@pytest.mark.parametrize("locale", ["en-US", "en-GB"])
 @pytest.mark.parametrize("width", [1280, 390])
-def test_the_time_never_runs_into_the_name_in_either_clock_or_with_a_date(ui_shell, ui_contexts, locale, width):
+def test_the_time_never_runs_into_the_name_in_either_clock_or_with_a_date(
+        ui_shell, ui_times, ui_browser, width):
     today = seed(ui_shell, "kestrel-lead")
     dated = seed(ui_shell, "kestrel-worker-2", state="spawning",
                  at=datetime.now(timezone.utc) - timedelta(days=400))
-    page = ui_contexts(locale=locale).pages[0]
+    page = ui_times.context(ui_shell).pages[0]
     page.set_viewport_size({"width": width, "height": 900})
     page.goto(f"/m/ui/#launch-{dated}")
     expect(_launch(page, today)).to_be_visible()
     expect(_launch(page, dated).locator(".time")).to_have_text(re.compile(r"\d{4}"))
-    if locale == "en-US":
+    if ui_times.clock == "12-hour":
         expect(_launch(page, today).locator(".time")).to_have_text(re.compile(r"[AP]M$"))
+    else:
+        expect(_launch(page, today).locator(".time")).to_have_text(re.compile(r"^\d{2}:\d{2}$"))
     clear = _component(page).locator("li").evaluate_all(_CLEAR)
     assert clear and all(ok for ok, _ in clear), clear
 
@@ -330,3 +361,181 @@ def test_a_small_install_shows_the_row_with_each_launch_and_its_live_state(small
         ui_width_check(page, width=width)
     finally:
         kit.end(small_shell, running)
+
+
+# --- Resume ---------------------------------------------------------------------------------
+
+def _launch_count(shell) -> int:
+    with kit.launch_log(shell) as conn:
+        return conn.execute("SELECT COUNT(*) FROM launches").fetchone()[0]
+
+
+def _resume_posts(page) -> list[str]:
+    sent: list[str] = []
+
+    def see(request) -> None:
+        if request.method == "POST" and request.url.endswith("/m/launcher/api/resume"):
+            sent.append(request.post_data or "")
+
+    page.on("request", see)
+    return sent
+
+
+def _expect_resume_after_request(row, sid: str) -> None:
+    # One stale live-session push can briefly redraw a newly ended row as running. Match
+    # the request line and following action in one retrying assertion, after that redraw.
+    link = row.locator(".open [data-field='request'] + .acts [data-act='resume']")
+    expect(link).to_be_visible()
+    expect(link).to_have_attribute("href", f"/m/ui/box/resume/{sid}")
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_resume_on_an_ended_row_opens_the_box_without_launching(ui_shell, ui_page, ui_width_check,
+                                                                ended, width):
+    sid = str(uuid.uuid4())
+    held_sid = str(uuid.uuid4())
+    running = seed(ui_shell, "res-live", live=True)
+    ended.append(running)
+    failed = seed(ui_shell, "res-failed", state="failed", reason="occupied")
+    headless = seed(ui_shell, "res-headless", target="headless")
+    older_held = seed(ui_shell, "res-older", session_id=held_sid)
+    newer_holder = seed(ui_shell, "res-holder", session_id=held_sid, resume_of=older_held)
+    resumable = seed(ui_shell, "res-ended", session_id=sid)
+    kit.published(ui_shell, "sessions", _live(running))
+    sent = _resume_posts(ui_page)
+    ui_page.set_viewport_size({"width": width, "height": 900})
+    ui_page.goto("/m/ui/")
+
+    # Closed row keeps its four cells and shows no Resume.
+    row = _launch(ui_page, resumable)
+    expect(row).to_be_visible()
+    expect(row.get_by_role("link", name="Resume")).to_have_count(0)
+    press(row.locator("button.line"))
+    _expect_resume_after_request(row, sid)
+    ui_width_check(ui_page, width=width)
+
+    # Non-resumable rows show no Resume when opened.
+    for req in (running, failed, headless, older_held):
+        ui_page.evaluate("(hash) => { location.hash = hash; }", f"#launch-{req}")
+        other = _launch(ui_page, req)
+        expect(other).to_have_attribute("data-open", "true")
+        expect(other.get_by_role("link", name="Resume")).to_have_count(0)
+    # The newer resume holding that session is resumable.
+    ui_page.evaluate("(hash) => { location.hash = hash; }", f"#launch-{newer_holder}")
+    _expect_resume_after_request(_launch(ui_page, newer_holder), held_sid)
+
+    # Pressing Resume opens Home's box in resume state with no /api/resume post and no new row.
+    press(row.locator("button.line"))
+    _expect_resume_after_request(row, sid)
+    before_rows = _launch_count(ui_shell)
+    press(row.get_by_role("link", name="Resume"))
+    expect(ui_page).to_have_url(re.compile(rf"/m/ui/box/resume/{re.escape(sid)}$"))
+    box = kit.home_prompt(ui_page)
+    expect(box.locator("[data-box='resume']")).to_be_visible()
+    expect(box.locator(".go")).to_be_enabled()
+    assert sent == []
+    assert _launch_count(ui_shell) == before_rows
+
+
+def test_addressed_and_older_page_launches_join_sessions_for_resume(ui_shell, ui_page):
+    old_sid = str(uuid.uuid4())
+    old = seed(ui_shell, "old-resumable", session_id=old_sid,
+               at=datetime.now(timezone.utc) - timedelta(days=400))
+    for n in range(PAGE):
+        seed(ui_shell, f"page-fill-{n}")
+    sent = _resume_posts(ui_page)
+
+    # Addressed off the first page: read via /api/sessions?request=.
+    ui_page.goto(f"/m/ui/#launch-{old}")
+    row = _launch(ui_page, old)
+    expect(row).to_have_attribute("data-open", "true")
+    _expect_resume_after_request(row, old_sid)
+
+    # Cross-page join via All launches: /api/sessions?before= matches /api/launches?before=.
+    sessions_before: list[str] = []
+    launches_before: list[str] = []
+
+    def track(request) -> None:
+        if "/m/launcher/api/sessions?before=" in request.url:
+            sessions_before.append(request.url.split("?", 1)[1])
+        elif "/m/launcher/api/launches?before=" in request.url:
+            launches_before.append(request.url.split("?", 1)[1])
+
+    ui_page.on("request", track)
+    ui_page.goto("/m/ui/")
+    button = _component(ui_page).get_by_role("button", name="All launches")
+    reading = _component(ui_page).locator("button[data-act='all']:disabled")
+    for _ in range(10):
+        press(button)
+        expect(reading).to_have_count(0)
+        if _launch(ui_page, old).count():
+            break
+    assert sessions_before and set(launches_before) <= set(sessions_before), (launches_before, sessions_before)
+    older_row = _launch(ui_page, old)
+    press(older_row.locator("button.line"))
+    _expect_resume_after_request(older_row, old_sid)
+    before_rows = _launch_count(ui_shell)
+    press(older_row.get_by_role("link", name="Resume"))
+    expect(ui_page).to_have_url(re.compile(rf"/m/ui/box/resume/{re.escape(old_sid)}$"))
+    expect(kit.home_prompt(ui_page).locator("[data-box='resume']")).to_be_visible()
+    assert sent == [] and _launch_count(ui_shell) == before_rows
+
+
+def test_resume_updates_when_a_launch_ends_or_is_resumed_and_hides_on_failed_read(
+        ui_shell, ui_page, ended):
+    sid = str(uuid.uuid4())
+    running = seed(ui_shell, "will-end", live=True, session_id=sid)
+    ended.append(running)
+    kit.published(ui_shell, "sessions", _live(running))
+    ui_page.goto(f"/m/ui/#launch-{running}")
+    row = _launch(ui_page, running)
+    expect(row.locator("[data-field='state']")).to_have_text("running")
+    expect(row.get_by_role("link", name="Resume")).to_have_count(0)
+
+    # Ending the process turns the row from running to ended and re-reads /api/sessions.
+    kit.end(ui_shell, running)
+    expect(row.locator("[data-field='state']")).to_have_text("ended")
+    _expect_resume_after_request(row, sid)
+
+    # A new launch resuming the same session makes the earlier launch held_by and drops its Resume.
+    resumed = seed(ui_shell, "resumed-it", session_id=sid, resume_of=running)
+    expect(_launch(ui_page, resumed)).to_be_visible()
+    expect(row.get_by_role("link", name="Resume")).to_have_count(0)
+
+    # A failed /api/sessions read draws no Resume and no error line.
+    ui_page.route("**/m/launcher/api/sessions*", lambda route: route.fulfill(status=500, body="{}"))
+    ui_page.goto(f"/m/ui/#launch-{resumed}")
+    newer_row = _launch(ui_page, resumed)
+    expect(newer_row).to_have_attribute("data-open", "true")
+    expect(newer_row.get_by_role("link", name="Resume")).to_have_count(0)
+    expect(_component(ui_page).locator("[data-line='error']")).to_have_count(0)
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_a_small_install_resumes_an_ended_launch_from_home(small_shell, ui_contexts,
+                                                           ui_width_check, width):
+    sid = str(uuid.uuid4())
+    ended_req = seed(small_shell, "small-ended", session_id=sid)
+    headless = seed(small_shell, "small-headless", target="headless")
+    page = ui_contexts(small_shell).pages[0]
+    sent = _resume_posts(page)
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(f"/m/ui/#launch-{ended_req}")
+    row = _launch(page, ended_req)
+    expect(row).to_have_attribute("data-open", "true")
+    _expect_resume_after_request(row, sid)
+    ui_width_check(page, width=width)
+
+    # Headless cannot be resumed on a small install either.
+    headless_row = _launch(page, headless)
+    press(headless_row.locator("button.line"))
+    expect(headless_row).to_have_attribute("data-open", "true")
+    expect(headless_row.get_by_role("link", name="Resume")).to_have_count(0)
+
+    before_rows = _launch_count(small_shell)
+    press(row.get_by_role("link", name="Resume"))
+    expect(page).to_have_url(re.compile(rf"/m/ui/box/resume/{re.escape(sid)}$"))
+    box = kit.home_prompt(page)
+    expect(box.locator("[data-box='resume']")).to_be_visible()
+    expect(box.locator(".go")).to_be_enabled()
+    assert sent == [] and _launch_count(small_shell) == before_rows

@@ -1,6 +1,6 @@
 """What the launcher's browser tests share: a fake harness on the test shell's `PATH`, the
 launch log the shell's page server reads, seeded as a launch would leave it, the shell's
-push channel, the panel's parts, slots for a shell (the fake, scripted, or slots' own
+push channel, a theme colour read, slots for a shell (the fake, scripted, or slots' own
 server on the shell's socket), and the launcher's piece on Home.
 
 A test shell keeps its files under a home of its own and hands its page servers only
@@ -24,22 +24,25 @@ import uuid
 import weakref
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from moxi import modules, proc
+from moxi_dev.testing import console_script
 
 from moxi_launcher import store
 
 #: The shell's push channel carrying the launcher's three topics.
 PUSH = "/m/ui/api/push?topics=launcher.launches,launcher.sessions,launcher.running"
-#: The panel's launch log read: the route alone, not a status path's read of it.
+#: The launch log read: the route alone, not a status path's read of it.
 LAUNCHES = "/m/launcher/api/launches"
 #: The harnesses the fake stands in for.
 HARNESSES = ("claude", "codex")
 
-FAKE = """#!{python}
+FAKE = """
 import json, os, sys, time
 record = {{"argv": sys.argv, "cwd": os.getcwd()}}
 tmp = os.path.join({seen!r}, ".%d.tmp" % os.getpid())
@@ -67,10 +70,8 @@ class Harness:
         self.bin.mkdir(parents=True, exist_ok=True)
         self.seen.mkdir(parents=True, exist_ok=True)
         for name in HARNESSES:
-            path = self.bin / name
-            path.write_text(FAKE.format(python=sys.executable, seen=str(self.seen),
-                                        stay_s=STAY_S if stay else 0))
-            path.chmod(0o755)
+            console_script(self.bin, name, FAKE.format(seen=str(self.seen),
+                                                       stay_s=STAY_S if stay else 0))
 
     def runs(self) -> list[dict]:
         """What each run recorded, in no set order."""
@@ -86,6 +87,18 @@ def first_on_path(bin_dir: Path) -> Iterator[None]:
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("PATH", str(bin_dir), prepend=os.pathsep)
         yield
+
+
+@contextmanager
+def for_the_test(shell: Any) -> Iterator[Any]:
+    """`shell`, stopped with its page servers when the block ends. `ui_shells` stops the
+    shells it started only when the module ends, so a function-scoped fixture yields its
+    shell from this block: a shell made for each test would otherwise stay up through the
+    module's later tests, on every worker the module's tests reach."""
+    try:
+        yield shell
+    finally:
+        shell.stop()
 
 
 # --- the launch log under the shell's home ------------------------------------------------
@@ -227,13 +240,7 @@ def holding_session(session_id: str, **want: Any) -> Callable[[dict], bool]:
         for row in data["sessions"])
 
 
-# --- the panel ----------------------------------------------------------------------------
-
-
-def open_panel(page: Any) -> Any:
-    """The launcher's panel, opened on the shell's document in `page`."""
-    page.goto("/m/launcher/")
-    return page.locator("#moxi-panel > moxi-launcher-page")
+# --- colours ------------------------------------------------------------------------------
 
 
 #: The colour a node shows, and the colour a theme token gives, read from a probe placed
@@ -264,16 +271,6 @@ def assert_colour(locator: Any, token: str, timeout: float | None = None) -> Non
         return seen[-1]["seen"] == seen[-1]["want"]
 
     wait_for(matches, timeout, interval=0.05, what=lambda: f"the {token} colour; last seen {seen[-1:]}")
-
-
-def control(form: Any, name: str) -> Any:
-    """The form's control for the field `name`, with the form's "More" opened when the
-    field is one of the rows it folds away."""
-    found = form.locator(f'[data-control="{name}"]')
-    found.wait_for(state="attached")
-    if not found.is_visible():
-        form.locator("details > summary", has_text=re.compile(r"^More$")).click()
-    return found
 
 
 # --- slots for a shell --------------------------------------------------------------------
@@ -426,18 +423,165 @@ def newest_launch(shell: Any) -> Any:
         return store.log(conn, limit=1, before=AHEAD)[0]
 
 
+def launched(shell: Any, request_id: str) -> Any:
+    """The row of the launch `request_id` in the shell's launch log."""
+    with launch_log(shell) as conn:
+        row = store.get(conn, request_id)
+    assert row is not None, request_id
+    return row
+
+
+# --- times as a time arrangement shows them -------------------------------------------------
+
+
+def _local(at: Any, times: Any) -> datetime:
+    """`at` (a UTC stamp as the store writes it, epoch seconds or an aware datetime) in the
+    zone of `times`, a `ui_times` arrangement."""
+    if isinstance(at, str):
+        at = datetime.fromisoformat(at.replace("Z", "+00:00"))
+    elif isinstance(at, (int, float)):
+        at = datetime.fromtimestamp(at, timezone.utc)
+    return at.astimezone(ZoneInfo(times.zone))
+
+
+def clock_text(at: Any, times: Any) -> str:
+    """`at`'s time of day as ui's `clock` writes it under the arrangement `times`:
+    `7:12 PM` under `12-hour`, `19:12` under `24-hour`, in its zone."""
+    local = _local(at, times)
+    if times.clock == "12-hour":
+        return f"{local.hour % 12 or 12}:{local.minute:02d} {'AM' if local.hour < 12 else 'PM'}"
+    return f"{local.hour:02d}:{local.minute:02d}"
+
+
+def moment_text(at: Any, times: Any) -> str:
+    """`at` in full as ui's `moment` writes it under `times`: `2026-11-08 7:12 PM`."""
+    return f"{_local(at, times).date().isoformat()} {clock_text(at, times)}"
+
+
+def moment_seconds_text(at: Any, times: Any) -> str:
+    """`at` in full with seconds as ui's `moment` writes it: `2026-11-08 7:12:30 PM`."""
+    local = _local(at, times)
+    if times.clock == "12-hour":
+        clock = f"{local.hour % 12 or 12}:{local.minute:02d}:{local.second:02d} " \
+                f"{'AM' if local.hour < 12 else 'PM'}"
+    else:
+        clock = f"{local.hour:02d}:{local.minute:02d}:{local.second:02d}"
+    return f"{local.date().isoformat()} {clock}"
+
+
+def started_line(shell: Any, times: Any, lead: str) -> str:
+    """The line under the box for the shell's newest launch under `times`: `lead`, then
+    its time, as `Started in slot 2 · 7:12 PM`."""
+    return f"{lead} · {clock_text(newest_launch(shell).created_at, times)}"
+
+
+def name_stamps(times: Any) -> str:
+    """A pattern for the `<date>-<time>` a launch name made about now carries in the zone
+    of `times`, `20261108-1912`: the minute before this one, this one or the next, for a
+    name made or read as the minute turns."""
+    now = datetime.now(timezone.utc)
+    return "(?:" + "|".join(f"{_local(now + timedelta(minutes=step), times):%Y%m%d-%H%M}"
+                            for step in (-1, 0, 1)) + ")"
+
+
+def day_stamps(times: Any) -> str:
+    """A pattern for the `<date>` a launch name made about now carries in the zone of
+    `times`, `20261108`, either side of a minute that turns the day."""
+    now = datetime.now(timezone.utc)
+    return "(?:" + "|".join(f"{_local(now + timedelta(minutes=step), times):%Y%m%d}"
+                            for step in (-1, 0, 1)) + ")"
+
+
+class PerArrangement:
+    """What a module-scoped fixture makes once for each time arrangement: `each(times)` is
+    `make(times.clock)`, made the first time a test in that arrangement asks and the same
+    thing after. A module's tests then share a shell in each arrangement, as they shared
+    one before they ran in two, and the arrangements never see each other's launches."""
+
+    def __init__(self, make: Callable[[str], Any]):
+        self._make = make
+        self._made: dict[str, Any] = {}
+
+    def __call__(self, times: Any) -> Any:
+        return self.of(times.clock)
+
+    def of(self, clock: str) -> Any:
+        """The thing made for the arrangement whose root's clock is `clock`."""
+        if clock not in self._made:
+            self._made[clock] = self._make(clock)
+        return self._made[clock]
+
+
+def context_for(request: Any, shell: Any, ui_contexts: Callable[..., Any]) -> Any:
+    """A browser context on `shell` for the test of `request`: in its time arrangement when
+    it takes `ui_times`, as a test that draws a time does, so it runs in each; else one
+    context as `ui_contexts` opens it, for a test that draws none and runs once."""
+    if "ui_times" in request.fixturenames:
+        return request.getfixturevalue("ui_times").context(shell)
+    return ui_contexts(shell)
+
+
 def home_prompt(page: Any) -> Any:
     """The launcher's piece in Home's main spot, on the shell's document in `page`."""
     return page.locator("#moxi-panel > moxi-ui-page moxi-ui-home .spot moxi-launcher-prompt")
 
 
+#: The shell's read of the install choices left to review, made at each boot.
+REVIEW = "/m/ui/api/settings/review"
+
+
 def open_home(page: Any) -> Any:
     """Home opened anew in `page`; returns the launcher's piece once its button can be
-    pressed, so the places, the launch form and where a launch may run are all read."""
-    page.goto("/m/ui/")
+    pressed, so the places, the launch form and where a launch may run are all read, and
+    once the shell's install-choices line is in its place, so nothing moves under a test
+    after it starts: the line comes after the review's answer, which can come late."""
+    with page.expect_response(lambda answer: answer.url.endswith(REVIEW)) as reviewed:
+        page.goto("/m/ui/")
+    count = reviewed.value.json().get("count") or 0
+    page.locator("#moxi-review").wait_for(state="visible" if count else "hidden")
     piece = home_prompt(page)
     piece.locator(".go:not([disabled])").wait_for()
     return piece
+
+
+def hold_next_presets_read(page: Any) -> None:
+    """Hold the page's next presets read until `release_presets_read`, and mark the turn after
+    its answer is read."""
+    page.evaluate("""
+        () => {
+          const fetchNow = window.fetch.bind(window);
+          let release;
+          const gate = new Promise(resolve => { release = resolve; });
+          window.__releasePresetsRead = release;
+          window.__presetsReadSettled = false;
+          let held = false;
+          window.fetch = async (input, init) => {
+            const request = input instanceof Request ? input : new Request(input, init);
+            if (!held && request.method === "GET"
+                && new URL(request.url, location.href).pathname.endsWith("/m/launcher/api/presets")) {
+              held = true;
+              await gate;
+              const answer = await fetchNow(input, init);
+              return {
+                status: answer.status,
+                headers: answer.headers,
+                text: async () => {
+                  const body = await answer.text();
+                  setTimeout(() => { window.__presetsReadSettled = true; }, 0);
+                  return body;
+                },
+              };
+            }
+            return fetchNow(input, init);
+          };
+        }
+    """)
+
+
+def release_presets_read(page: Any) -> None:
+    """Release the read `hold_next_presets_read` holds, and wait until its answer is taken."""
+    page.evaluate("() => window.__releasePresetsRead()")
+    page.wait_for_function("() => window.__presetsReadSettled === true")
 
 
 # --- Home's Sessions row ------------------------------------------------------------------

@@ -1,6 +1,69 @@
 # Changelog
 
-## 0.1.2 (unreleased)
+## Unreleased
+
+- On macOS a run ended by a signal is recorded with that signal again. tmux there prints
+  `#{pane_dead_signal}` as a name (`hup`, `term`) where Linux tmux prints the number, and
+  the run-end hook read only numbers, so such a run was recorded with no signal. The hook
+  now reads a name too, case-blind with or without `SIG`, and records its number.
+
+- Every pane slots makes can run in a memory-capped job scope of its own, off as shipped.
+  Two new settings, `memory.pane_swap_mib` and `memory.pane_max_mib` (MiB, both 0): with
+  the swap figure above 0, `start`, `respawn` and `run_job` write the launch under
+  `systemd-run --user --scope` in `moxi-sessions.slice` (unit `moxi-pane-*.scope`,
+  MemorySwapMax the swap figure, MemoryMax the max figure where it is above 0,
+  `OOMPolicy=continue`), so past its MemoryMax the kernel ends the pane's largest process.
+  The pane's pid is still the command's own. A cap that is on and can't be made (macOS,
+  Linux without a systemd user manager) refuses the launch with the new `PaneCapError`, a
+  `SlotsError`, before any pane is made; so does the core's `memory_cap.required` with the
+  pane figures at 0 and no cap above the server's panes, or with no max figure.
+- A new console script, `moxi-slots-shell`, is the server's `default-command`, so a pane
+  tmux makes with no command (a slot's shell window, `moxi-jobs`' shell, a window made by a
+  key binding) runs under the same cap. It runs the `default-command` your own tmux config
+  set (kept as `@moxi_user_command`), else your shell as a login shell, and plainly while
+  the figures are 0. Where its cap can't be made it prints why in the pane and starts
+  nothing. It reads only the pane figures, `tmux` and the core's `memory_cap.required`,
+  so another key a config file gets wrong leaves the shell starting. `moxi doctor slots` checks the option with the others. `create` returns once
+  each new slot's home pane is past this start (at most 2 s).
+- The server's unit runs in `moxi-sessions.slice` (announcement schema 4), where tmux also
+  puts each pane it makes.
+
+- A private multiplexer backend protocol separates slots' contract from tmux. Linux,
+  WSL2 and macOS continue on the tmux backend; native Windows uses a recorded stable
+  WezTerm release (`wezterm.exe` and sibling `wezterm-mux-server.exe`, version
+  `20240203-110809-5046fc22` or later, on ConPTY-capable Windows 10 build 17763+)
+  wrapped by `moxi-slots-server` on a reserved private Unix socket, with `moxi-slots-run`
+  hosting each launch and job over private per-user IPC.
+- Registry version 3 adds optional per-slot backend identity and Windows job records so
+  backend IDs and reused PIDs cannot cross a mux-server restart. Version 3 is written
+  only while a slot or job carries a backend record, so Linux, WSL2 and macOS registries
+  stay at version 2. Version 1, 2 and 3 registries are all read.
+- The `moxi_slots.api` surface stays compatible (`supported()`, `list_slots`, `show`,
+  `create`, `remove`, `rename`, `hold`, `release`, `settle`, `attach_argv`, `start`,
+  `respawn`, `wait_ended`, `job`, `jobs`, `run_job`, `read_screen`, `answer_screen`,
+  `pane_use`). `REASONS` gains `batch-argv`: on native Windows, a launch whose resolved
+  program is a `.cmd` or `.bat` script and whose arguments contain a batch special
+  character is refused before anything starts.
+- New settings `wezterm` and `wezterm_mux_server` (both recorded by `moxi install slots`
+  on native Windows) and `windows_shell` (optional absolute path for the Windows home
+  shell; defaults to `COMSPEC`, then `cmd.exe`), all ignored on Linux, macOS and WSL2.
+- On native Windows, `moxi install slots` refuses with concrete winget, Scoop and
+  portable zip instructions when WezTerm is absent and does not download executables.
+  `moxi doctor slots` checks the Windows build, WezTerm version and CLI features, sibling
+  mux server, server wrapper, reserved socket length, IPC endpoints, generated configs,
+  home shell, stale workers, held jobs, home tabs, registry drift, holds and run-end or
+  home-move failures. On macOS, missing-tmux setup guidance also names a user-level
+  Homebrew installation.
+- Return-to-home on run end on native Windows has been verified on Windows 10 build
+  19045 with WezTerm `20240203-110809-5046fc22`. Live macOS verification against tmux,
+  launchd and the GUI keychain is still pending, so package operating-system classifiers
+  remain Linux-only until that verification passes.
+- `Slot.home_runs_shell` is public and appears in `moxi slots list --json` and `show
+  --json`; it says whether the slot's one home pane runs its starting shell or has died.
+  An unnamed start now skips a free or ended slot whose home pane runs another program.
+  Named starts are unchanged.
+- When a run ends, its slot switches to its shell window instead of leaving the dead
+  run window selected.
 
 - The times slots shows follow the core's time settings (`time.zone`, `time.clock`)
   through `moxi.times`: `list`'s and `show`'s hold, last launch, end and creation, and a
@@ -20,7 +83,6 @@
   number for the launch, false when it took a registered slot (made again when it was
   missing) and for every `respawn`. `to_json()` carries it.
 
-## 0.1.1 (unreleased)
 
 - The registry moves to version 2 at the first change this version makes (a hold, a
   start, a create). An older slots refuses a version 2 registry, so restart every

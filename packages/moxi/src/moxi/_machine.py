@@ -199,7 +199,7 @@ class PosixZone:
             return self.offset_s()
         import time
 
-        return time.localtime().tm_gmtoff
+        return time.localtime().tm_gmtoff  # noqa: MX7 -- reads the machine zone for the shared formatter
 
     def _matched(self, own) -> str | None:
         """The zone whose file has `/etc/localtime`'s bytes, kept by size and time."""
@@ -364,7 +364,7 @@ class WindowsZone:
             return self.offset_s()
         import time
 
-        return time.localtime().tm_gmtoff
+        return time.localtime().tm_gmtoff  # noqa: MX7 -- reads the machine zone for the shared formatter
 
     def offsets(self) -> tuple | None:
         """The registry's zone as the C runtime loads it: `(standard offset east of UTC in

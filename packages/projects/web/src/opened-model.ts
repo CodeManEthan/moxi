@@ -2,12 +2,13 @@
 // folders that are not projects, worked out with no DOM so the Node tests can read them.
 // Every string here goes into the page as text.
 
+import type { Times } from "/m/ui/client.js";
+
 import { claimedBelow, inOrder, inTurn, partText, turnWord } from "./claims.ts";
 import type { Link, Report, Say } from "./facts.ts";
 import type { Listed, Refusal, RemoveStatus } from "./feed.ts";
 import { JOIN } from "./list-model.ts";
-import { homeForm, kindPhrase, lastActive, LOCAL } from "./words.ts";
-import type { Clock } from "./words.ts";
+import { homeForm, kindPhrase, lastActive } from "./words.ts";
 
 /** One phrase of an opened row's line, drawn in order and joined by ` · `. */
 export interface Shown {
@@ -380,9 +381,9 @@ export function folderAsk(row: FolderRow): { mode: "add"; folder: string; name: 
  * no report listed. A folder that is a held project's root (`roots`) is no row: an add
  * holds it before its module reports again. Null when no row shows.
  */
-export function folderGroup(reports: readonly Report[], { home, now, hasProjects, showAll, roots, clock = LOCAL }:
+export function folderGroup(reports: readonly Report[], { home, now, hasProjects, showAll, roots, times }:
                             { home: string | null; now: number; hasProjects: boolean; showAll: boolean;
-                              roots: readonly string[]; clock?: Clock }): FolderGroup | null {
+                              roots: readonly string[]; times: Times }): FolderGroup | null {
   const projects = new Set(roots);
   const held = new Map<string, { at: number | null; texts: string[] }>();
   let unlisted = 0;
@@ -405,7 +406,7 @@ export function folderGroup(reports: readonly Report[], { home, now, hasProjects
   for (const [folder, row] of held) {
     if (row.at === null || projects.has(folder)) continue;
     rows.push({ folder, name: homeForm(folder, home), where: row.texts.length === 0 ? null : row.texts.join(JOIN),
-                fact: lastActive(row.at, now, clock), at: row.at });
+                fact: lastActive(row.at, now, times), at: row.at });
   }
   if (rows.length === 0) return null;
   rows.sort((a, b) => b.at - a.at || (a.folder < b.folder ? -1 : a.folder > b.folder ? 1 : 0));

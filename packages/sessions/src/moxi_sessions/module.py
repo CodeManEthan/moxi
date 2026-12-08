@@ -1,11 +1,14 @@
 """The announcement of Moxi's sessions module, which moxi.modules reads.
 
-It offers interfaces 2 to 7, the read API in `moxi_sessions.api` (interface 3 is 2
+It offers interfaces 2 to 8, the read API in `moxi_sessions.api` (interface 3 is 2
 plus `retention()`; interface 4 is 3 plus the list of sessions, `sessions_list`;
 interface 5 is 4 plus `session_facts`, which names sessions asked for by key; interface 6
 is 5 plus the archive folders, `corpus` and `find`'s `include_archives`; interface 7 is 6
 plus `writer`, who wrote a message, `opening`, what it opens with, and `cut_local`,
-the local-path cut), the verb
+the local-path cut; interface 8 is 7 plus the ordered harness roots `roots()`,
+`HarnessRoot`, `cowork_dirs()`, `session_of()`, `held_in` on listings and rows,
+reading a root handed in by its kind, Grok Build's reader and test builder, and
+`SkillLoad` and `SKILL_LOAD_VERSION`), the verb
 `moxi sessions`, a setup that prints how long each harness keeps its transcripts, and,
 with the `ui` extra, a page in the browser UI shell that lists the sessions and shows one
 session's last turns, and a block other pages may place for that view. With the
@@ -17,7 +20,7 @@ page. With the `connector` extra, the public MCP host serves `list_sessions` and
 `read_session` to the Claude apps, every text through secrets' chat redaction.
 """
 
-INTERFACES = frozenset({2, 3, 4, 5, 6, 7})
+INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8})
 API = "moxi_sessions.api"
 CLI = "moxi_sessions.cli:main"
 SUMMARY = ("Read each harness's own session records in one shape: find a session and its "
@@ -44,22 +47,28 @@ OPTIONAL = {
 GATED = {}
 INTERNAL_ENV = {}
 SETTINGS = "settings.toml"
-#: The install question: the transcript-read guard's switch, asked as
-#: "sessions: <text>? [y/N]".
+#: The install questions, asked as "sessions: <text>? [y/N]".
 QUESTIONS = {
     "guard.transcript_read": "the transcript-read guard (refuse an agent's Read, Grep, "
                              "Glob or shell read of a harness transcript and point it to "
                              "moxi sessions read; turns enforces it)",
+    "cowork.enabled": "read Claude Desktop's local Cowork sessions where Desktop keeps "
+                      "them",
 }
 #: Prints each harness's transcript retention; asks nothing and changes nothing.
 SETUP = "moxi_sessions.setup:setup"
 SEGMENT = None
-# The announcement's version, and the optional names it declares. sessions keeps no state
-# of its own, so it declares no store; it runs no process, so no daemon, timer or health
-# check. Its doctor rows check each harness's root, report each harness's retention and
-# say whether the transcript-read guard is on and enforced.
+# The announcement's version, and the optional names it declares. sessions keeps one
+# bounded copy of ended Claude Code shell tails because their temporary output files can
+# disappear before the transcripts that name their end. It runs no process. Its doctor
+# rows check each harness's root, report retention and that store, and say whether the
+# transcript-read guard is on and enforced.
 ANNOUNCES = 1
-STORES = {}
+STORES = {
+    "shell-tails": {"root": "state", "path": "shell-tails.jsonl", "kind": "jsonl",
+                    "private": True, "retention": "8M", "rebuildable": False,
+                    "lazy": True},
+}
 DOCTOR = "moxi_sessions.doctor:rows"
 #: sessions' page server, which the browser UI shell starts. Nothing here imports it.
 PAGE = "moxi_sessions.page:PAGE"
@@ -76,7 +85,9 @@ COMPONENTS = {
                "doc": "One session's last turns, with a link that opens it in the sessions "
                       "page",
                "attributes": {
-                   "harness": {"type": "enum", "values": ["claude", "codex", "opencode"],
+                   "harness": {"type": "enum",
+                               "values": ["claude", "codex", "opencode", "muse", "grok",
+                                          "antigravity"],
                                "required": True, "doc": "the harness that wrote the session"},
                    "session": {"type": "string", "required": True,
                                "doc": "the harness's own session id (a Codex thread id)"},

@@ -320,6 +320,7 @@ def test_a_locator_that_moves_the_runtime_dir_is_refused_under_a_socket(monkeypa
     World(monkeypatch, [socket_unit("active")]).ensure(base)
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_tagged_home_opens_through_its_own_socket(monkeypatch, tmp_path):
     """The unit a tagged home wrote runs with that `MOXI_HOME`, so the shell it starts reads
     the runtime dir this shell does, under any spelling of the home."""
@@ -381,7 +382,8 @@ def test_the_shell_is_spawned_as_python_dash_p_from_its_runtime_dir(monkeypatch)
     ((argv, kw),) = seen
     assert argv == [str(python()), "-P", "-m", "moxi_ui.serve"]
     assert kw["cwd"] == Layout("ui").runtime_dir()
-    assert stat.S_IMODE(kw["cwd"].stat().st_mode) == 0o700
+    if os.name == "posix":  # Windows keeps no mode bits
+        assert stat.S_IMODE(kw["cwd"].stat().st_mode) == 0o700
     assert kw["output"] == log and kw["env"]["MOXI_LOG_FILE"] == str(log)
 
 
@@ -399,8 +401,9 @@ def test_off_linux_the_browser_gets_a_redirect_file_with_no_ticket(monkeypatch, 
     assert opened.startswith("file://") and "s" * 43 not in opened
     assert not stale.exists()
     (page,) = redirect_dir.iterdir()
-    assert stat.S_IMODE(page.stat().st_mode) == 0o600
-    assert stat.S_IMODE(redirect_dir.stat().st_mode) == 0o700
+    if os.name == "posix":  # Windows keeps no mode bits
+        assert stat.S_IMODE(page.stat().st_mode) == 0o600
+        assert stat.S_IMODE(redirect_dir.stat().st_mode) == 0o700
     assert url in page.read_text()
 
 
@@ -420,10 +423,18 @@ def test_on_linux_the_url_goes_to_the_browser(monkeypatch):
 # --- status -------------------------------------------------------------------------------
 
 
-def test_status_lists_each_page_server_from_the_servers_rows(monkeypatch, capsys):
+@pytest.mark.parametrize(("clock", "started"), [
+    ("12-hour", "2026-11-15 6:42 PM"),
+    ("24-hour", "2026-11-15 18:42"),
+])
+def test_status_lists_each_page_server_from_the_servers_rows(monkeypatch, capsys, clock, started):
     from types import SimpleNamespace
 
-    info = SimpleNamespace(pid=10, port=8460, server_id="s", version="1", started_at="t")
+    from moxi_dev.testing import assert_no_raw_times, time_settings
+
+    time_settings("Asia/Kolkata", clock)
+    info = SimpleNamespace(pid=10, port=8460, server_id="s", version="1",
+                           started_at="2026-11-15T13:12:30Z")
     data = {"shell": {"pid": 10}, "servers": [
         {"module": "notes", "state": "running", "pid": 42},
         {"module": "cache", "state": "idle", "pid": None}]}
@@ -433,7 +444,8 @@ def test_status_lists_each_page_server_from_the_servers_rows(monkeypatch, capsys
     monkeypatch.setattr(cli, "_units_status", lambda: [socket_unit()])
     assert cli.main(["status"]) == 0
     out = capsys.readouterr().out.splitlines()
-    assert out[0].startswith("shell: running, pid 10")
+    assert out[0] == f"shell: running, pid 10, http://127.0.0.1:8460/, since {started}"
+    assert_no_raw_times("\n".join(out), clock)
     assert out[-2:] == ["page notes: running, pid 42", "page cache: idle"]
     assert cli.main(["status", "--json"]) == 0
     report = json.loads(capsys.readouterr().out)
@@ -499,7 +511,13 @@ def test_open_print_starts_a_shell_and_its_ticket_signs_in(monkeypatch, capsys):
             deadline = time.monotonic() + PROC_WAIT_S
             while cli.lock_held() and time.monotonic() < deadline:
                 time.sleep(0.05)
-    assert read_runtime("ui") is None
+    assert not cli.lock_held()
+    # A shell ended by SIGTERM removes its runtime file; on Windows SIGTERM is
+    # TerminateProcess, which no process outlives to clean up.
+    if os.name == "posix":
+        assert read_runtime("ui") is None
+
+
 
 
 def test_serve_in_the_foreground_shows_times_by_the_settings_not_the_commands_tz(monkeypatch):

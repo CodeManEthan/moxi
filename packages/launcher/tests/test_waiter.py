@@ -18,7 +18,7 @@ from moxi import proc
 from moxi_dev.testing import wait_for
 
 import launcher_fake_turns as fake_turns
-from moxi_launcher import api, catalog, headless, live, store, targets, waiter
+from moxi_launcher import api, catalog, live, queue, store, targets, waiter
 from moxi_launcher.api import LaunchRequest
 
 REAL_UNDER_WAITER = targets._under_waiter
@@ -88,7 +88,7 @@ def test_the_tree_ender_ends_the_harness_and_the_waiter_writes_the_end(conn, tmp
         wait_for(lambda: store.get(conn, "r1").state == "started", timeout=30)
         row = store.get(conn, "r1")
         assert live.alive(row)
-        headless.end_tree(proc.ProcId(row.pid, row.pid_started))
+        proc.end_tree(proc.ProcId(row.pid, row.pid_started))
         wait_for(lambda: bool(done), timeout=30)
     finally:
         runner.join(timeout=30)
@@ -142,7 +142,7 @@ def test_a_headless_launch_runs_under_its_waiter_and_its_row_is_the_harness(
         assert held["pid"] not in (row.pid, os.getpid())
         assert proc.alive(proc.ProcId(held["pid"], held["started"]))
         assert [r.request_id for r in api.running()] == ["r1"]
-        assert api.end_headless("r1").outcome == "ended"
+        assert queue.end_tree(row) == "ended"
         wait_for(lambda: events(conn), timeout=30)
         [event] = events(conn)
         assert event.detail["signal"] in (signal.SIGTERM, signal.SIGKILL)
@@ -246,7 +246,7 @@ def test_a_run_under_its_bound_and_a_launch_with_none_are_not_touched(tmp_path, 
 def test_the_bound_goes_in_a_fresh_launchs_values_and_never_a_replays():
     from types import SimpleNamespace
 
-    resolved = SimpleNamespace(sources={}, model_pin=None)
+    resolved = SimpleNamespace(sources={}, model_pin=None, children=())
     fresh = api._recorded(LaunchRequest(wall_clock_s=900), resolved, {"cwd": "x"})
     assert fresh[waiter.BOUND] == 900
     assert waiter.BOUND not in api._recorded(LaunchRequest(), resolved, {"cwd": "x"})
@@ -264,3 +264,52 @@ def test_past_bound_reads_the_harness_start_and_the_bound():
     assert not waiter.past_bound(SimpleNamespace(values={}, pid_started=1000.0), now=9e9)
     assert not waiter.past_bound(SimpleNamespace(values={waiter.BOUND: 60},
                                                  pid_started=None), now=9e9)
+
+
+# -- the watch a queued run's waiter calls ------------------------------------------------
+
+
+def test_the_waiter_calls_its_watch_with_the_row_while_the_harness_runs(conn, tmp_path):
+    made, seen = [], []
+
+    def watch(db_conn, request_id):
+        made.append(request_id)
+
+        def call(row):
+            seen.append((row.request_id, live.alive(row)))
+            # Signalled once: on Windows a second kill of a process that is ending is
+            # refused (access denied), where POSIX takes it.
+            if len(seen) == 1:
+                os.kill(row.pid, signal.SIGTERM)
+        return call
+
+    code = waiter.run("r1", db=str(tmp_path / "launcher.db"), log=str(tmp_path / "r1.log"),
+                      cwd=str(tmp_path), command=child("import time; time.sleep(60)"),
+                      watch=watch)
+    assert code == exits.OK
+    assert made == ["r1"]
+    assert seen[0] == ("r1", True)
+    assert len(events(conn)) == 1
+
+
+def test_the_wait_verb_gives_each_waiter_the_queue_s_watch(tmp_path, monkeypatch):
+    """`moxi launcher wait` hands a headless waiter and a slot's waiter the watch
+    `wrapup.watch` makes, under the queue's lock beside the launch log."""
+    import argparse
+
+    from moxi_launcher import cli, tick, wrapup
+
+    made, given = [], {}
+    monkeypatch.setattr(wrapup, "watch", lambda conn, rid, *, lock, slot=False: made.append(
+        (conn, rid, lock, slot)) or "the watch")
+    monkeypatch.setattr(waiter, "run", lambda rid, **kw: given.update(headless=kw) or 0)
+    monkeypatch.setattr(tick, "follow_slot", lambda rid, **kw: given.update(slot=kw) or 0)
+    db = tmp_path / "launcher.db"
+    base = dict(request_id="r1", db=str(db), log=str(tmp_path / "r1.log"),
+                cwd=str(tmp_path), argv='["harness"]')
+    assert cli._wait(argparse.Namespace(**base, slot=False), "moxi launcher") == 0
+    assert cli._wait(argparse.Namespace(**base, slot=True), "moxi launcher") == 0
+    assert given["headless"]["watch"]("c", "r1") == "the watch"
+    assert given["slot"]["watch"]("c", "r1") == "the watch"
+    lock = tmp_path / tick.LOCK_NAME
+    assert made == [("c", "r1", lock, False), ("c", "r1", lock, True)]

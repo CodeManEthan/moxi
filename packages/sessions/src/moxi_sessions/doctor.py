@@ -1,6 +1,7 @@
 """sessions' doctor checks, `rows()`, which the announcement's `DOCTOR` names: one row per
-harness root, then `archives`, whether each archive folder answers, then `retention`, each
-harness's transcript retention as set, then `guard`.
+harness root, then `cowork`, Claude Desktop's local Cowork roots, then `archives`,
+whether each archive folder answers, then `retention`, each harness's transcript
+retention as set, `shell tails`, the bounded kept output, then `guard`.
 
 * `ok`: the root is readable. For Codex the imports file beside the sessions root is
   readable too, or absent (an absent one means the user never imported). For OpenCode the
@@ -9,6 +10,15 @@ harness's transcript retention as set, then `guard`.
   or parsed; a root a config key names is missing; the config file cannot be read.
 * `off`: the harness's root is absent and no config key names it, so the harness is not
   used here.
+
+The `cowork` row names each Claude Desktop Cowork root when `cowork.enabled` is true:
+
+* `off`: `cowork.enabled` is false.
+* `ok`: each existing Cowork root is readable and its sessions (from transcripts and from
+  audit logs) were counted with no unreadable parts.
+* `warn`: `cowork.enabled` is on and no Desktop folder is found (naming the folders looked
+  in and `cowork.desktop_dirs`), a Cowork root cannot be listed, an audit log names no
+  session in its head (or another part is unreadable), or the config file cannot be read.
 
 The `archives` row names each archive folder sessions' config gives (`claude.archives`,
 `codex.archives`), tested together within one `archives.answer_wait_s`:
@@ -21,6 +31,9 @@ The `retention` row (`retention.retention()`) is `ok` with each harness's settin
 detail, and `warn` when a harness's settings file can't be read, Codex's compression
 switch is on, or a setting holds a value that isn't one. It never changes a setting.
 
+The `shell tails` row is `off` before an ended Claude Code shell tail has been kept, and
+otherwise reports the bytes in the current and older generations of `shell-tails.jsonl`.
+
 The `guard` row is the transcript-read guard's (`moxi_sessions.readguard`):
 
 * `off`: neither `guard.transcript_read` nor turns' `guards.run` turns it on.
@@ -30,7 +43,7 @@ The `guard` row is the transcript-read guard's (`moxi_sessions.readguard`):
   reports a problem with it; or the switch or the roots can't be read. The guard lets
   every call through on a fault, so a fault shows here, not as a refusal.
 
-sessions writes nothing, so no check changes anything.
+No check changes anything.
 """
 
 from __future__ import annotations
@@ -41,8 +54,9 @@ from pathlib import Path
 
 from moxi.config import ConfigError
 from moxi.doctor import Row
+from moxi.paths import Layout
 
-from .shape import CLAUDE, CODEX, HARNESSES, OPENCODE
+from .shape import ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE
 
 from .source import ROOT_KEYS, root_origin
 
@@ -51,7 +65,10 @@ MODULE = "sessions"
 #: Each row's name and what it calls the root.
 NAMES = {CLAUDE: ("claude", "Claude Code projects root"),
          CODEX: ("codex", "Codex sessions root"),
-         OPENCODE: ("opencode", "OpenCode database")}
+         OPENCODE: ("opencode", "OpenCode database"),
+         MUSE: ("muse", "Muse Code sessions root"),
+         GROK: ("grok", "Grok Build sessions root"),
+         ANTIGRAVITY: ("antigravity", "Antigravity sessions root")}
 
 
 def _why(exc: OSError) -> str:
@@ -116,7 +133,10 @@ def _opencode(path: Path, detail: str) -> Row:
 
 def check(harness: str) -> Row:
     """The row for one harness's root."""
-    name, what = NAMES[harness]
+    try:
+        name, what = NAMES[harness]
+    except KeyError:
+        raise ValueError(f"{harness!r} is not a harness sessions reads") from None
     try:
         origin = root_origin(harness)
     except ConfigError as exc:
@@ -130,7 +150,42 @@ def check(harness: str) -> Row:
         return _dir_row(CLAUDE, origin.path, origin.detail)
     if harness == CODEX:
         return _codex(origin.path, origin.detail)
-    return _opencode(origin.path, origin.detail)
+    if harness == OPENCODE:
+        return _opencode(origin.path, origin.detail)
+    return _dir_row(harness, origin.path, origin.detail)
+
+
+def cowork_row(env=None) -> Row:
+    """Claude Desktop's Cowork roots: `off` while `cowork.enabled` is false, `ok` with
+    each Desktop folder found and its transcript/audit counts, `warn` when none is found,
+    a root can't be listed, an audit log names no session, or the config can't be read."""
+    from . import cowork
+    from .settings import current
+
+    try:
+        settings = current()
+        enabled = bool(settings["cowork.enabled"])
+        if not enabled:
+            return Row(MODULE, "cowork", "off",
+                       "Claude Desktop Cowork pickup is off; turn it on with: "
+                       "moxi config set sessions cowork.enabled true")
+        candidates = cowork.cowork_candidate_dirs(env)
+        found = cowork.cowork_dirs(env)
+    except ConfigError as exc:
+        return Row(MODULE, "cowork", "warn",
+                   f"the Cowork roots cannot be named: the config file cannot be read ({exc})",
+                   "moxi config sessions")
+    if not found:
+        looked = ", ".join(str(p) for p in candidates) if candidates else "none"
+        return Row(MODULE, "cowork", "warn",
+                   f"cowork.enabled is on, but no Desktop Cowork folder was found "
+                   f"(looked in: {looked}); set cowork.desktop_dirs if Desktop lives elsewhere",
+                   "moxi config set sessions cowork.desktop_dirs '[\"/path/to/Claude\"]'")
+    summaries = [cowork.summarize_root(root_dir) for root_dir in found]
+    detail = "; ".join(summary.describe() for summary in summaries)
+    if any(not summary.ok or summary.unreadable > 0 for summary in summaries):
+        return Row(MODULE, "cowork", "warn", detail)
+    return Row(MODULE, "cowork", "ok", detail)
 
 
 #: The fix the `archives` row's warning names.
@@ -143,7 +198,7 @@ def archives_row() -> Row:
     from .archives import ARCHIVE_KEYS, archive_answers, archive_dirs
 
     try:
-        named = [(harness, archive_dir) for harness in ARCHIVE_KEYS
+        named = [(harness, archive_dir) for harness, key in ARCHIVE_KEYS.items() if key is not None
                  for archive_dir in archive_dirs(harness)]
         said = archive_answers([archive_dir for _, archive_dir in named]) if named else {}
     except ConfigError as exc:
@@ -181,7 +236,8 @@ def guard_row(env=None) -> Row:
     on and nothing does, or on a fault."""
     import moxi.modules
 
-    from .readguard import GUARD_ID, SWITCH, archive_roots, transcript_roots
+    from .readguard import (GUARD_ID, SWITCH, archive_roots, guard_cowork_roots,
+                            transcript_roots)
     from .settings import current
 
     try:
@@ -210,6 +266,7 @@ def guard_row(env=None) -> Row:
                    f"reports: {problem}")
     try:
         roots = sorted({r for _, r in transcript_roots(env)})
+        roots += [croot for _, croot in guard_cowork_roots(env) if croot not in roots]
         roots += [archive_dir for _, archive_dir in archive_roots() if archive_dir not in roots]
     except ConfigError as exc:
         return Row(MODULE, "guard", "warn",
@@ -239,13 +296,37 @@ def _in_turns(guard_id: str, env) -> tuple[object | None, str | None]:
 
 def rows() -> Iterator[Row]:
     """One row per harness root, in the order Claude Code, Codex, OpenCode, then
-    `archives`, `retention` and `guard`."""
+    `cowork`, `archives`, `retention`, `shell tails` and `guard`."""
     for harness in HARNESSES:
         yield check(harness)
+    yield cowork_row()
     yield archives_row()
     yield retention_row()
+    yield shell_tails_row()
     yield guard_row()
 
 
-__all__ = ["rows", "check", "archives_row", "retention_row", "guard_row", "GUARD_FIX",
-           "ARCHIVES_FIX", "MODULE"]
+def shell_tails_row() -> Row:
+    """The size of the bounded kept-tail log and its older generation."""
+    from .shells import STORE_NAME
+
+    path = Layout(MODULE).state_dir() / STORE_NAME
+    sizes = []
+    for item in (path, path.with_name(path.name + ".1")):
+        try:
+            sizes.append(os.stat(item).st_size)
+        except FileNotFoundError:
+            sizes.append(0)
+        except OSError as exc:
+            return Row(MODULE, "shell tails", "warn",
+                       f"{item} cannot be read: {_why(exc)}")
+    total = sum(sizes)
+    if not total:
+        return Row(MODULE, "shell tails", "off", "no ended shell tail has been kept")
+    generations = " and its older generation" if sizes[1] else ""
+    return Row(MODULE, "shell tails", "ok",
+               f"{total:,} bytes in {STORE_NAME}{generations}")
+
+
+__all__ = ["rows", "check", "cowork_row", "archives_row", "retention_row",
+           "shell_tails_row", "guard_row", "GUARD_FIX", "ARCHIVES_FIX", "MODULE"]

@@ -35,7 +35,7 @@ def shell_refusal(entries=LISTED) -> str:
         elif entry == "search":
             forms.append("search (grep, ls)")
         elif entry.startswith("command:"):
-            forms.append(entry)
+            forms.append(entry.removeprefix("command:"))
     rule = ("plain pipelines only: start each command with the bare words shown, not "
             "an executable path; use only '|' between commands, never ';', with no "
             "redirection, substitution, comment, or background operator")
@@ -90,7 +90,7 @@ def test_a_plain_pipeline_of_admitted_commands_runs(command):
     assert denied(call("Bash", {"command": command})) is None
 
 
-def test_the_report_command_takes_one_single_quoted_argument_with_any_other_character():
+def test_the_report_command_keeps_the_single_quoted_form():
     report = "# Recall\n- `notes/handoff.md` costs $5; use $(nothing) & keep | text"
     command = f"moxi turns report '{report}'"
     entries = ["command:moxi turns report"]
@@ -98,10 +98,31 @@ def test_the_report_command_takes_one_single_quoted_argument_with_any_other_char
     assert denied(call("Bash", {"command": command}, entries=entries)) is None
 
 
+def test_the_report_command_takes_an_apostrophe_in_one_safe_double_quoted_argument():
+    command = 'moxi turns report "Found: the child\'s result"'
+    entries = ["command:moxi turns report"]
+    assert tl.shell_admits({"command": command}, entries)
+    assert denied(call("Bash", {"command": command}, entries=entries)) is None
+
+
+def test_a_copied_list_with_the_report_form_admits_the_report_command():
+    copied = ["read", "command:git status"]
+    command = 'moxi turns report "Found: the fork\'s result"'
+    assert denied(call("Bash", {"command": command}, entries=copied)) == \
+        shell_refusal(copied)
+    entries = [*copied, "command:moxi turns report"]
+    assert denied(call("Bash", {"command": command}, entries=entries)) is None
+    assert denied(call("Bash", {"command": "git status"}, entries=entries)) is None
+    assert denied(call("Bash", {"command": "git push"}, entries=entries)) == \
+        shell_refusal(entries)
+
+
 @pytest.mark.parametrize("command", [
     'moxi turns report "$(touch x)"',
     'moxi turns report "`touch x`"',
     "moxi turns report 'ok'; rm x",
+    'moxi turns report "child\'s result"; rm x',
+    'moxi turns report "child\'s result"\nrm x',
     "moxi turns report 'ok' extra",
     "moxi turns report 'can'\\''t'",
 ])
@@ -142,6 +163,13 @@ def test_a_shell_refusal_names_every_admitted_command_form():
     assert "plain pipelines only" in reason and "not an executable path" in reason
     assert "no redirection" in reason and "use only '|'" in reason
     assert "never ';'" in reason
+
+
+def test_the_admitted_forms_expand_each_kind_in_list_order_as_bare_words():
+    entries = ["edit", "command:moxi turns report", "read", "search", "command:git  log"]
+    assert tl.admitted_forms(entries) == ("moxi turns report; read (cat, head, tail, wc, "
+                                          "cut); search (grep, ls); git log")
+    assert tl.admitted_forms(["edit"]) == tl.admitted_forms([]) == "none"
 
 
 def test_a_shell_refusal_with_no_shell_entry_says_none_are_admitted():

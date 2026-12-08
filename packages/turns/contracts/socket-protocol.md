@@ -24,11 +24,15 @@ Each session turns can reach has one endpoint: one turns process, keyed by its l
   `MOXI_TURNS_RUNTIME_DIR`, `MOXI_TURNS_HOME` or `MOXI_HOME` move).
 - The endpoint keeps a directory, 0700, under version 2's own root:
   `RUNTIME/turns/v2/<harness>-<nonce>/`. It holds `hello.json` and the files of the
-  endpoint's internal legs, which no caller uses.
+  endpoint's internal legs, which no caller uses. On Linux and macOS the endpoint holds
+  the lock `RUNTIME/turns/v2/<harness>-<nonce>.lock` (`moxi.files.lock`) from before it
+  makes the directory until it has removed it, and then removes the lock file.
 - `hello.json` holds `address` (the caller address), `protocol: 2`, and every field of the
   `session` method's answer. It is written after the endpoint listens, and rewritten,
   atomically, when the session id changes.
-- A directory with no readable `hello.json` is an endpoint starting, and is left alone.
+- A directory with no readable `hello.json` is an endpoint starting, and is left alone
+  while its lock is held or has no file. When its lock is free, its endpoint ended before
+  it opened, and a caller removes the directory's files, the directory and the lock file.
 
 **By session id.** Read every `RUNTIME/turns/v2/*/hello.json`. An endpoint matches when
 its current `session_id` is the id, or else when `earlier` holds it. A match counts only if
@@ -40,8 +44,8 @@ an endpoint's `pid` matches. Never match on `endpoint_pid` (see `session`).
 
 **Sweeping.** A caller removes a version 2 directory only on `moxi.ipc.sweep(address)`'s
 word, never because a connect failed. When a connect to a directory's `address` fails, the
-caller calls `sweep(address)`: on `removed` or `absent` it removes the directory's files
-and then the directory; on `live` it leaves it. On Windows `sweep` only reports, `live` or
+caller calls `sweep(address)`: on `removed` or `absent` it removes the directory's files,
+then the directory, then the directory's lock file; on `live` it leaves it. On Windows `sweep` only reports, `live` or
 `absent`, since a pipe goes with its server; a caller acts on those two the same way.
 
 **Version 1 directories.** A directory directly under `RUNTIME/turns/` with a readable
@@ -96,6 +100,7 @@ The session's capabilities:
 | `exit` | yes | no | no | `command` `exit` |
 | `compact` | yes | yes | yes | `command` `compact` |
 | `agents` | yes | yes | yes | `agents` |
+| `shells` | no | yes | no | `shells` |
 | `stop-shells` | yes | yes | no | `command` `clear` or `compact` with `stop_shells: true` |
 | `guards` | yes | yes | no | the guard list runs at the session's tool calls |
 | `after-tool` | yes | yes | no | an `after-tool` listener row's text reaches the model after the tool |
@@ -359,9 +364,13 @@ adds `unanswered` for a command it wrote and got no answer to, and `not-exited` 
 - **Claude Code, `fork`.** The runner spawns a background fork of the main loop with a
   one-word warm-up task of its own, waits for the warm-up's answer (30 s at most), then
   sends `text` as the fork's first resumed round; that round's answer is the delivery's.
-  Claude Code announces a resumed round's answer to the main loop, which it does not do
-  for the first answer of a fork a plugin spawned, and the runner leaves that notice as
-  Claude Code sends it. A refused spawn reads `lost` `denied`. A warm-up with no answer in
+  The runner labels the fork with the line's `name`; a `fresh` line spawns a general
+  subagent with `text` as its prompt and no warm-up. Claude Code announces a resumed
+  round's answer to the main loop, which it does not do for the first answer of a fork
+  a plugin spawned, and the runner leaves that notice as Claude Code sends it, but for
+  a checked child fork (`drop_notice` on its line), whose notice it drops so the agent
+  reads the placed report once. A refused spawn reads `lost` `denied`. A warm-up with
+  no answer in
   30 s or one that ends other than with an answer, a task or round Claude Code does not
   deliver, and a round with no end within its bound (the asker's `round_timeout_ms`, or
   120 s when it set none) read `lost` `gone`. `fork.continue` sends
@@ -401,9 +410,10 @@ Params are an object; a missing optional param takes its default. In short:
 | `session` | `{}` | `<session>` |
 | `facts` | `{}` | `<facts>` |
 | `agents` | `{}` | `<agents>` |
-| `deliver` | `{text, ref?, only_if_idle?, if_turn_number?, refuse_draft?, refuse_agents?, keep?}` | `{delivery, ref, result?}` |
+| `shells` | `{}` | `{entries, complete, at}` |
+| `deliver` | `{text, ref?, only_if_idle?, if_turn_number?, refuse_draft?, refuse_agents?, keep?, invocation?}` | `{delivery, ref, result?}` |
 | `steer` | `{text, ref?}` | `{delivery, ref, result?}` |
-| `fork` | `{text, by, ref?, keep?, round_timeout_ms?}` | `{delivery, ref, result?}` |
+| `fork` | `{text, by, ref?, keep?, round_timeout_ms?, name?, fresh?, report?}` | `{delivery, ref, result?}` |
 | `fork.continue` | `{delivery, text, ref?, keep?, round_timeout_ms?}` | `{delivery, ref, result?}` |
 | `wait` | `delivery` or `ref`, `until`, `timeout_ms` | `{result}` or `{pending: true}`, with `delivery` when asked by `ref` |
 | `ack` | `{ref}` | `{ref, removed}` |
@@ -418,13 +428,14 @@ Params are an object; a missing optional param takes its default. In short:
 | `report.ended` | `{invocation, end, reason?, by?}` | `{taken, state, end}` |
 | `launched` | `{invocation, launch?, session_id?}` | `{taken, state, end}` |
 | `invocation` | `{invocation}` | `{state, end}` |
+| `invocation.register` | `{invocation, child, hold?, wait_s?, launch_s?, lifetime?, delivery?, late_report?}` | `{state, end}` |
 | `report` | `{text}` | `{held, reason, invocation}` |
 
 `text` is a non-empty string. `ref` is a string of at most 256 bytes as UTF-8, or absent
 or null.
 
-**No answer waits on the harness.** `session`, `deliver`, `steer`, `fork`, `fork.continue`, `environ`,
-`report.accepted`, `report.ended`, `launched`, `invocation`, `report` and a `wait`
+**No answer waits on the harness.** `session`, `shells`, `deliver`, `steer`, `fork`, `fork.continue`,
+`environ`, `report.accepted`, `report.ended`, `launched`, `invocation`, `report` and a `wait`
 with `timeout_ms` 0 answer from the endpoint's own record, at once, and `ack` from its
 record and turns' state folder. `facts` and `agents` answer
 within the harness's live bound (above) whatever the harness is doing. Only `wait` with a
@@ -465,6 +476,17 @@ again; `stale` says whether the ledger moved between.
 
 Result: `<agents>`, read from the harness's own record on each call. Needs `agents`.
 
+### `shells`
+
+Result: `{entries, complete, at}`, the running Codex terminals whose output this host has
+seen on its own thread. Each entry is `{id, tail, tail_cut, tail_at}`. `id` is Codex's
+process id. `tail` holds at most the last 4096 bytes, decoded as UTF-8 with bad bytes
+replaced. `tail_cut` says earlier output is absent, and `tail_at` is the wall-clock time of
+the last delta. A command with no output yet has `tail` and `tail_at` null. The host drops
+an entry when Codex completes the command. It keeps at most 64 entries in start order;
+`complete` is false once it drops the oldest at that bound. `at` is the read's wall-clock
+time. Needs `shells`, which only a Codex host offers.
+
 ### `deliver`
 
 Params: `text`; `ref`; `only_if_idle` (boolean, default false); `if_turn_number` (integer
@@ -472,7 +494,13 @@ or null), `refuse_draft` and `refuse_agents` (booleans), all three valid only be
 `only_if_idle: true`; `by` (a non-empty string, or null), the module that asked; `senders`
 (a list of non-empty strings, default empty), the names the text speaks for; `keep`
 (boolean, default false; true needs a `ref` and the `keep` capability): the delivery's end
-is kept until the caller acks its `ref` (see `ack`).
+is kept until the caller acks its `ref` (see `ack`); `invocation` (an invocation id), on a
+session stamped with a report duty (`MOXI_TURNS_REPORT`): the text is a later brief of a
+child that lives with its parent, for the firing that minted the id. The endpoint puts the
+child's duty line ahead of the text, and when the turn the delivery opens starts (its
+prompt, or its tie), the duty moves to that invocation, with a fresh candidate and tries;
+an earlier invocation still open then ends `failed`. A session with no report duty refuses
+it as invalid params.
 
 `by` and `senders` change nothing about how the delivery goes in. The endpoint hands them
 to the session's `prompt` listeners on the prompt the delivery raises, as `delivery_by`
@@ -530,11 +558,17 @@ required); `ref`; `keep`, as `deliver`'s; `round_timeout_ms`, a number of millis
 0 and at most 2147483647 (about 24.8 days, the longest timer a runner keeps), or null: how
 long the harness's half waits for the fork's answer to its task before the fork reads
 `lost` `gone`. Absent or null, the harness's half waits its own default (120 s on Claude
-Code). An endpoint of an older turns ignores it, as it ignores any param it does not know,
-and waits its default. Needs `fork`.
+Code). `name` labels the agent in the session's agent list (absent, Claude Code's runner
+labels it with its subagent type); `fresh` starts a subagent
+with no context instead of a fork; `report`, a child fork's check (`invocation`,
+`fields`, `references`, `tries`, `nothing_found`, `deliver_nothing_found`, `cwd`),
+makes the endpoint check each round's answer before it is returned, a refusal going
+back as the next round's text. An endpoint of an older turns ignores these, as it
+ignores any param it does not know, and waits its default. Needs `fork`.
 
-Starts a fork of the session's main loop: an agent that holds the session's conversation
-up to now and runs `text` as its task beside the main loop. It holds no slot and waits on
+Starts a fork of the session's main loop (or, `fresh`, a new subagent): an agent that
+holds the session's conversation up to now and runs `text` as its task beside the main
+loop. It holds no slot and waits on
 no turn: it is handed on at once, whatever turn runs, and a `deliver` or `steer` made
 while it runs goes as it would without it. The endpoint records it and answers as
 `deliver` does, `{delivery, ref, result?}`, with `result` present only when the session
@@ -707,12 +741,18 @@ caller hangs up to stop watching.
 `stops.handle {}` makes this connection the session's one stop handler. Result `{}`, or the
 `stop-handler-taken` error when another connection handles stops. Needs `stop-handler`.
 
-While the connection lives, each Stop of the main loop sends the notification
+At each Stop the endpoint first checks a reporting child's report, then asks every
+registered `stop` listener. A listener gets a `SessionEvent` whose `turn_id` is the
+Stop's turn and may answer with text to hold the Stop for that reason. Only then, while
+the connection lives, the Stop sends the notification
 `stop.asked {ask, facts: <stop>}` on it. The handler answers with the request
 `stops.answer {ask, reason}`, where `reason` is a string or null: a string holds the turn
 open with that text, null lets it end. Result `{taken: bool}`. `taken` is false for a late
 answer, past `stop_handler.wait_ms` (turns config, default 2000), which let the turn end,
-or for an unknown `ask`. Closing the connection gives the handler up.
+or for an unknown `ask`. The report check, listeners and handler share that one bound.
+On a second Stop whose `stop_hook_active` is true, listeners are told but their answers
+are ignored, so a listener holds a Stop once; the report check and the handler act on
+it as on any Stop. Closing the connection gives the handler up.
 
 ### `environ`
 
@@ -765,7 +805,7 @@ joins it; one that comes later waits for it and then for one more settle, which 
 until then joins. So a call answers within 10 s, or within 20 s when it waited; a caller's
 request timeout is above 20 s (the library's `Session.mcp_reload` uses 22 s).
 
-### `report.accepted`, `report.ended`, `launched` and `invocation`
+### `report.accepted`, `report.ended`, `launched`, `invocation` and `invocation.register`
 
 The calls between endpoints that keep a child's invocation. A session that fires a child
 (a launcher's child preset at a prompt) holds an **invocation** for each firing: an id
@@ -800,6 +840,9 @@ changes nothing.
   `launched`.
 - `invocation {invocation}`: reads the invocation's `state` and `end` and writes nothing,
   so the process firing a newer child can wait for an earlier one's flight to end.
+- `invocation.register {invocation, child, hold?, wait_s?, launch_s?, lifetime?,
+  delivery?, late_report?}`: registers an invocation for a firing made outside a
+  prompt, as a prompt row's `Fired` answer does, with its delivery and late report.
 
 The endpoint decides three ends itself. `undeliverable` comes when an invocation stays in
 flight past turns' `report.flight_s` (config, default 10 s). `no-word` comes when an
@@ -816,11 +859,13 @@ a turn of its own when none runs.
 
 `report {text}` hands a child session's report to its own endpoint, which keeps it as the
 candidate of the invocation it owes a report for, replacing an earlier one, for the check
-at the session's next Stop. It answers `{held: true, reason: "held for check",
-invocation}`, or `{held: false, reason: "no-report-owed", invocation}` when the session
-owes no report now (no `MOXI_TURNS_REPORT` stamp, or its report was already accepted or
-ended). Nothing is sent anywhere by this call. `text` is non-empty and at most 200000
-characters. `moxi turns report` calls it.
+at the session's next Stop. It answers `{held: true, reason, invocation}`, with `reason`
+`"report held: the check runs when you stop. Stop now."`, or, in a Claude Code fork,
+`"report held: the check runs when you stop. End with one word."`. It answers
+`{held: false, reason: "no-report-owed", invocation}` when the session owes no report now
+(no `MOXI_TURNS_REPORT` stamp, or its report was already accepted or ended). Nothing is
+sent anywhere by this call. `text` is non-empty and at most 200000 characters. The
+`moxi turns report` command calls it.
 
 ## Notifications
 

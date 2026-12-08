@@ -3,7 +3,8 @@
     GET  /api/status      every item's state for each harness, as `moxi loadout status
                           --json` prints it
     GET  /api/view        everything the page's items draw, from the one plan `status`
-                          builds: its rows, the sections, the items and the global file
+                          builds: its rows, the sections, the items, the global file and
+                          the skills Codex brings itself
     GET  /api/list        every item each section lists, and the sections, as `moxi
                           loadout list --json` gives the items
     GET  /api/global      the global mode, and what the next install makes of each global
@@ -32,6 +33,8 @@
     POST /api/global-remove  `moxi loadout global remove`, as the job the page names (202)
     POST /api/take        `moxi loadout take PATH`, as the job the page names (202)
     POST /api/kept-dismiss  forget one kept line without touching its copy
+    POST /api/copy-back   `moxi loadout copy-back ID [--user | --project P]`, as the job the
+                          page names (202)
 
 **An act from the page does what the same verb does in the user's terminal, or refuses
 before writing.** Every act starts a page job (`moxi_loadout.pagejob`), which runs the
@@ -40,8 +43,8 @@ job's status path, `/api/job?job=<id>`. The page server's threads never install.
 reads run here, take no lock and bound every git call as the doctor does.
 
 `global mode off` is the same command as `global remove`, so the page reaches it only
-through `/api/global-remove`. That act and `/api/replace` carry a `job`, the id the page
-mints for each press, so a repeat of the press finds the job it started.
+through `/api/global-remove`. That act, `/api/replace` and `/api/copy-back` carry a `job`,
+the id the page mints for each press, so a repeat of the press finds the job it started.
 
 Every value that can hold a path carries a mark: a file or a target is `path`, and a
 sentence, a section's name or an item's source that can name a path is `redact`. Only the
@@ -148,11 +151,18 @@ KEPT = lb.Out("table", items={
     "back": _SAYS,
 })
 
+#: One skill Codex brings itself, under `skills/.system` in Codex's home: its `name` (the
+#: folder's), the folder's `path`, and the `description` its `SKILL.md` gives, null when
+#: it gives none that reads.
+CODEX_SKILL = lb.Out("table", items={"name": _TEXT, "path": _PATH,
+                                     "description": _MAYBE_SAYS})
+
 #: What a run came to, as `--json` prints it: its rows, the lines said on the way, notes,
 #: the counts, the exit code, what it kept (none for `status`), and, for `status`, the
 #: git hook's record of a failed reinstall, `{at, text}`, while it stands (else null),
-#: and the strays, each entry of a harness folder loadout places into that no placement
-#: holds, with its `path`, `harness` and `kind` (none for an install).
+#: the strays, each entry of a harness folder loadout places into that no placement
+#: holds, with its `path`, `harness` and `kind`, and the skills Codex brings itself
+#: (none of either for an install that writes; a dry run gives both, as `status` does).
 OUTCOME = {
     "rows": lb.Out("list", items=ROW),
     "lines": _LINES,
@@ -163,6 +173,7 @@ OUTCOME = {
     "reinstall_failed": lb.Out("table", items={"at": _TEXT, "text": _SAYS}, nullable=True),
     "strays": lb.Out("list", items=lb.Out("table", items={"path": _PATH, "harness": _TEXT,
                                                           "kind": _TEXT})),
+    "codex_skills": lb.Out("list", items=CODEX_SKILL),
 }
 
 #: One item a section lists: `harnesses` null for every harness; `source` a path, `module
@@ -314,9 +325,10 @@ VIEW_GLOBAL = lb.Out("table", items={
 #: ones and any other something stands in), each in that order; `resolved_all`, whether
 #: every section resolved; the `sections` and `items` as
 #: `/api/list` gives them, with what the view adds; the notes on each item for each
-#: harness (`item_notes`); and `global` as `/api/global` gives it, with its source and
-#: forms. The paths are null only with `problem` set, and `home` when nothing places a
-#: home folder.
+#: harness (`item_notes`); `global` as `/api/global` gives it, with its source and
+#: forms; and the skills Codex brings itself (`codex_skills`), as `status` gives them.
+#: The paths are null only with `problem` set, and `home` when nothing places a home
+#: folder.
 VIEW = {
     "problem": _PROBLEM,
     "lines": _LINES,
@@ -336,6 +348,7 @@ VIEW = {
     "rows": lb.Out("list", items=VIEW_ROW),
     "item_notes": lb.Out("list", items=ITEM_NOTE),
     "global": VIEW_GLOBAL,
+    "codex_skills": lb.Out("list", items=CODEX_SKILL),
 }
 #: The loadout folder: `uncommitted`, the files under it git hasn't committed, relative
 #: to it (at most 20, `more` counting the rest), null when it is in no
@@ -462,6 +475,7 @@ PAGE = lb.Page(
               "project": _SECTION, "job": _JOB}),
         _act("/api/kept-dismiss", "kept_dismiss",
              {"copy": lb.Field("string", max=PATH_MAX)}),
+        _act("/api/copy-back", "copy_back", {**_ID_BODY, "job": _JOB}),
     ),
 )
 

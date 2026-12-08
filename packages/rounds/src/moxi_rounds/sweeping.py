@@ -25,6 +25,10 @@ the folder and is named in the account:
 - D, no process uses it: no process of the user's has its working folder, an open file,
   a mapped file, an argument word or an environment value at or under the place, read
   through psutil. A field that can't be read counts as nothing; E and B stand behind it.
+  On Windows the open files are read in a child process (`_OPEN_FILES_APART`), and a
+  read that outlasts `OPEN_FILES_TIMEOUT_S` counts as nothing too; a handle whose name
+  doesn't answer within half a second (a folder another process watches) counts as
+  nothing, and the child reads the rest.
 - E, it is quiet: its marker was written more than `sweep.grace_hours` ago, by the time it
   carries, and no entry under it changed since, by the latest of an entry's modified and
   change times (on Windows its modified and creation times; a program can set the
@@ -74,7 +78,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from moxi import exit as exits
-from moxi import files
+from moxi import files, proc, times
 
 from . import builds, checking, folders, log, paths, places, removal
 from . import settings as own
@@ -545,7 +549,7 @@ def _busy(found: removal.Proven, settings) -> removal.Kept | None:
         return removal.Kept(found.place, "E", f"its marker's time {marker.at!r} can't be "
                             "read")
     if written > since:
-        return removal.Kept(found.place, "E", f"its marker was written at {marker.at}, "
+        return removal.Kept(found.place, "E", f"its marker was written at {times.moment(marker.at)}, "
                             f"{within}")
     changed = _changed_since(found.place, since)
     if changed is not None:
@@ -729,6 +733,10 @@ def _process_table(*, skip: frozenset[int] = frozenset(), reads=None
 
     me = os.getpid()
     reads = _READS if reads is None else reads
+    if _OPEN_FILES_APART and _open_files in reads:
+        opened = _open_files_apart(skip | {me})
+        reads = tuple(_opened_in(opened) if read is _open_files else read
+                      for read in reads)
     try:
         user = psutil.Process(me).username()
     except (psutil.Error, OSError):
@@ -761,6 +769,181 @@ def _cwd(process) -> list[str]:
 
 def _open_files(process) -> list[str]:
     return [one.path for one in process.open_files()]
+
+
+#: Whether the open files are read in a child process rather than this one. On Windows
+#: psutil reads a process's open files on a thread it kills when a handle doesn't
+#: answer, and a thread killed so can leave a lock held, after which this process hangs
+#: for good, in that read or at its next thread start. A child that hangs is ended at
+#: `OPEN_FILES_TIMEOUT_S` and its read counts as nothing.
+_OPEN_FILES_APART = sys.platform == "win32"
+OPEN_FILES_TIMEOUT_S = 30.0
+
+# The child's read: each process of its user's but itself and the pids it is given, as
+# `[pid, create time, [path, ...]]`, one JSON list on stdout. On Windows it reads the
+# system's handle table once and names each handle to a disk file through a copy of the
+# handle; psutil walks the whole table again for each process, about 25 s for the lot on
+# a loaded machine, and asks each handle's name, the call that doesn't answer for some
+# pipes. A pipe is no disk file, so it is never named here. A handle's name doesn't
+# answer either while a synchronous call waits on that handle, as on a folder a watcher
+# watches, so each name (each process's files elsewhere) is asked on a thread of its own
+# for at most NAME_LIMIT_S: one that doesn't answer is left to its thread and the read
+# goes on, and the child ends with os._exit once it has printed, so a thread still
+# asking doesn't keep it.
+_OPEN_FILES_READ = r"""import json, os, queue, sys, threading
+import psutil
+NAME_LIMIT_S = 0.5
+asking = None
+
+
+def serve(asked, answered):
+    while True:
+        ask, arg = asked.get()
+        try:
+            answered.put((True, ask(arg)))
+        except Exception:
+            answered.put((False, None))
+
+
+def bounded(ask, arg):
+    # ask(arg) on the asking thread; TimeoutError when it doesn't answer in
+    # NAME_LIMIT_S, and that thread is left to its call and a new one asks next.
+    global asking
+    if asking is None:
+        asking = (queue.SimpleQueue(), queue.SimpleQueue())
+        threading.Thread(target=serve, args=asking, daemon=True).start()
+    asking[0].put((ask, arg))
+    try:
+        answered, value = asking[1].get(timeout=NAME_LIMIT_S)
+    except queue.Empty:
+        asking = None
+        raise TimeoutError from None
+    return value if answered else None
+
+
+me = os.getpid()
+skip = {int(one) for one in sys.argv[1:]}
+try:
+    user = psutil.Process(me).username()
+except (psutil.Error, OSError):
+    user = None
+made = {}
+for process in psutil.process_iter():
+    if process.pid == me or process.pid in skip:
+        continue
+    try:
+        if user is None or process.username() == user:
+            made[process.pid] = process.create_time()
+    except (psutil.Error, OSError):
+        continue
+opened = {}
+if sys.platform != "win32":
+    def files_of(pid):
+        return [one.path for one in psutil.Process(pid).open_files()]
+
+    for pid in made:
+        try:
+            got = bounded(files_of, pid)
+        except TimeoutError:
+            continue
+        if got is not None:
+            opened[pid] = got
+else:
+    import ctypes, msvcrt
+    from ctypes import wintypes as w
+
+    class Entry(ctypes.Structure):
+        _fields_ = [("object", ctypes.c_void_p), ("pid", ctypes.c_size_t),
+                    ("handle", ctypes.c_size_t), ("access", w.ULONG),
+                    ("trace", w.USHORT), ("kind", w.USHORT), ("attributes", w.ULONG),
+                    ("reserved", w.ULONG)]
+
+    ntdll = ctypes.WinDLL("ntdll")
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.OpenProcess.restype = w.HANDLE
+    kernel.GetCurrentProcess.restype = w.HANDLE
+    kernel.DuplicateHandle.argtypes = [w.HANDLE, w.HANDLE, w.HANDLE,
+                                       ctypes.POINTER(w.HANDLE), w.DWORD, w.BOOL, w.DWORD]
+    kernel.GetFileType.argtypes = [w.HANDLE]
+    kernel.GetFinalPathNameByHandleW.argtypes = [w.HANDLE, w.LPWSTR, w.DWORD, w.DWORD]
+    kernel.CloseHandle.argtypes = [w.HANDLE]
+
+    def named(copy):
+        if kernel.GetFileType(copy) != 1:
+            return None
+        name = ctypes.create_unicode_buffer(32768)
+        got = kernel.GetFinalPathNameByHandleW(copy, name, len(name), 0)
+        return name.value if 0 < got < len(name) else None
+
+    # Held open before the table is read, so the table's entry for it gives the type
+    # number a file's handles carry.
+    probe = open(sys.executable, "rb")
+    mine = msvcrt.get_osfhandle(probe.fileno())
+    size = 1 << 22
+    while True:
+        table = ctypes.create_string_buffer(size)
+        status = ntdll.NtQuerySystemInformation(64, table, size, None) & 0xFFFFFFFF
+        if status != 0xC0000004:
+            break
+        size *= 2
+    if status != 0:
+        raise SystemExit(f"the handle table: NTSTATUS {status:#x}")
+    count = ctypes.c_size_t.from_buffer(table).value
+    entries = (Entry * count).from_buffer(table, 2 * ctypes.sizeof(ctypes.c_size_t))
+    file_kind = next(one.kind for one in entries if one.pid == me and one.handle == mine)
+    here = kernel.GetCurrentProcess()
+    sources = {}
+    for one in entries:
+        if one.kind != file_kind or one.pid not in made:
+            continue
+        if one.pid not in sources:
+            sources[one.pid] = kernel.OpenProcess(0x40, False, one.pid) or 0
+        copy = w.HANDLE()
+        if not sources[one.pid] or not kernel.DuplicateHandle(
+                sources[one.pid], one.handle, here, ctypes.byref(copy), 0, False, 2):
+            continue
+        try:
+            path = bounded(named, copy.value)
+        except TimeoutError:
+            # The thread left asking still holds the copy, so it stays open.
+            continue
+        kernel.CloseHandle(copy)
+        if path is not None:
+            if path.startswith("\\\\?\\UNC\\"):
+                path = "\\\\" + path[8:]
+            elif path.startswith("\\\\?\\"):
+                path = path[4:]
+            opened.setdefault(one.pid, []).append(path)
+    for source in sources.values():
+        if source:
+            kernel.CloseHandle(source)
+print(json.dumps([[pid, made[pid], opened.get(pid, [])] for pid in made]), flush=True)
+os._exit(0)
+"""
+
+
+def _open_files_apart(skip: frozenset[int]) -> dict[tuple[int, float], list[str]]:
+    """The open files of each process of the user's but those in `skip`, read in a
+    child process, by pid and create time; empty where the child failed or outlasted
+    `OPEN_FILES_TIMEOUT_S`."""
+    import json
+    import subprocess
+
+    argv = [sys.executable, "-I", "-c", _OPEN_FILES_READ, *map(str, sorted(skip))]
+    try:
+        done = proc.run(argv, timeout_s=OPEN_FILES_TIMEOUT_S)
+        rows = json.loads(done.stdout) if done.returncode == 0 else []
+        return {(int(pid), float(made)): [str(one) for one in used]
+                for pid, made, used in rows}
+    except (subprocess.TimeoutExpired, OSError, ValueError, TypeError):
+        return {}
+
+
+def _opened_in(opened: Mapping[tuple[int, float], list[str]]):
+    """A read of a process's open files from the child's table (`_open_files_apart`)."""
+    def read(process) -> list[str]:
+        return opened.get((process.pid, process.create_time()), [])
+    return read
 
 
 def _mapped(process) -> list[str]:

@@ -4,14 +4,17 @@ rounds and projects: a small install. The tests of the board's layout run on it 
 again on a full install, every module this environment has. One test per job of the
 page: the contract check; no style the shell's policy refuses; what waits on the
 operator and the walk through it; a question with its options and passage from its
-marker; a failed check's red job, run and output file; a build in a git repo, on the
+marker; a question's references after its origin's passage; a failed check's red job, run and output file; a build in a git repo, on the
 small flow, with its state and its check failed at the tip; a build's verdict; a strip
 card and its stage's tabs; a strip card's step, or the step that failed, with no act
 word; the card staying open with its build when the strip moves; the folds of a
 many-stage round; a stage's name beside its line's rail, never on it; a long name and
 branch whole on two lines, with no ellipsis on the board, strip or phone; the full
-flow's board whole at desk width; an unreadable round's reason inside the board when it
-scrolls; a current step's ▼ clear of the line above; each round in one box; a round's
+flow's board whole at desk width, its column labels clear of each other; a busy operator's board with no text or control cut off
+at desk and phone widths, the band of pages hidden and shown; the busy board's branches
+whole in their 38 px lines at desk widths, and wrapped after their hyphens on a board too
+narrow for them, a wider font loaded after the draw included; an unreadable round's
+reason inside the board when it scrolls; a current step's ▼ clear of the line above; each round in one box; a round's
 card and the key; where-it-is codes with their words, and the key's list of them; an
 round card's newest rulings, each with the operator's words and what it answers; an
 address that opens its popover; a ruling of a round with no docket, under its line, its
@@ -19,20 +22,23 @@ words keeping their line break; a sent correction recorded with who recorded it;
 correction of a closed round's ruling finding what replaced it; an older ended round's
 ruling outside the recent strip, from its card and its older address, offering its
 correction; a new question without a reload; the strip's way back to a line a filter
-hides; a closed round's card; and the phone layout at 390 px."""
+hides; a closed round's card; the phone layout at 390 px; and each step's times, on the
+board, the strip, a step's record and the phone."""
 
 from __future__ import annotations
 
 import json
 import re
 import textwrap
+import time
 
 import pytest
 from playwright.sync_api import expect
 
 import page_kit
 from moxi import modules
-from moxi_rounds import asking, opening, ruling
+from moxi_rounds import (asking, freezing, log, notices, opening, options, queue_file, ruling,
+                         telling, verdicts)
 from page_kit import BUSY, SHUT
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
@@ -64,6 +70,26 @@ def full_shell(ui_shells):
     return full
 
 
+@pytest.fixture
+def times_page(ui_times, ui_contexts):
+    """Open pages with the browser and root in opposite time arrangements."""
+    opened = []
+
+    def open_(shell, **options):
+        page = ui_times.context(shell, **options).pages[0]
+        opened.append(page)
+        return page
+
+    yield open_
+    for page in opened:
+        ui_times.check(page)
+
+
+@pytest.fixture
+def ui_page(shell, times_page):
+    return times_page(shell)
+
+
 @pytest.fixture(params=["small", "full"])
 def install(request):
     """The install a test of the board's layout runs on: the small one, then the full."""
@@ -77,9 +103,9 @@ def install_shell(install, request):
 
 
 @pytest.fixture
-def install_page(install_shell, ui_contexts):
+def install_page(install_shell, times_page):
     """A page signed in on `install_shell`."""
-    return ui_contexts(install_shell).pages[0]
+    return times_page(install_shell)
 
 
 @pytest.fixture
@@ -150,6 +176,19 @@ def test_a_question_opens_from_its_marker_with_its_options_and_passage(shell, ui
     expect(pop).to_contain_text("1 of 2")
 
 
+def test_a_questions_references_show_after_its_origins_passage(shell, ui_page):
+    with page_kit.under(shell):
+        options.fill(BUSY, "Q1", by="scout", see=["file:design.md#rule", "comms:41"])
+    panel = open_panel(ui_page)
+    mark(panel, "docket").click()
+    pop = popover(panel)
+    see = pop.get_by_text("See: file:design.md#rule, comms:41.")
+    expect(see).to_be_visible()
+    expect(pop.locator(".passage")).to_contain_text("Q1 is asked here")
+    body = pop.locator(".body").inner_text()
+    assert body.index("From design.md") < body.index("Q1 is asked here") < body.index("See:")
+
+
 def test_the_page_sets_no_style_the_shells_policy_refuses(shell, ui_page):
     # The shell allows no inline style, so a style attribute is dropped with a policy
     # error: the popover kept no width of its own.
@@ -192,7 +231,8 @@ def test_a_build_in_git_shows_its_state_and_its_check_failed_at_the_tip(shell, u
     panel = open_panel(ui_page)
     check = mark(panel, "check|B1", round_=page_kit.SMALL)
     expect(check).to_have_attribute("state", "failed")
-    expect(check).to_have_attribute("label", "check of B1, nest: failed")
+    # Its name says how long it has been due since the seed, under a minute or a few.
+    expect(check).to_have_attribute("label", re.compile(r"^check of B1, nest: failed for (<1m|\d+m)$"))
     check.click()
     pop = popover(panel)
     expect(pop.locator(".title")).to_have_text("check of B1")
@@ -251,12 +291,12 @@ def test_a_strip_card_shows_the_step_its_build_is_on_or_the_step_that_failed(ins
 
 def test_an_open_strip_card_stays_with_its_build_when_the_strip_moves(ui_shells,
                                                                       ui_shell_options,
-                                                                      ui_contexts):
+                                                                      times_page):
     # A shell of its own, so the build it commissions changes no other test's strip.
     own = ui_shells(**ui_shell_options)
     with page_kit.under(own):
         rounds_dir = page_kit.seed(page_kit.shell_home(own) / "notes")
-    panel = open_panel(ui_contexts(own).pages[0])
+    panel = open_panel(times_page(own))
     cards = panel.locator(".strip .card")
     first = cards.filter(has_text="billing-export B1").first
     expect(cards.first).to_contain_text("B1")
@@ -299,7 +339,7 @@ FOCUSED_MARK = """() => {
 
 
 def test_a_stage_name_sits_beside_the_rail_never_on_its_line(ui_shells, ui_shell_options,
-                                                             ui_contexts):
+                                                             times_page):
     # A shell of its own, so the round it adds changes no other test's counts.
     own = ui_shells(**ui_shell_options)
     tally = "kestrel/tally"
@@ -309,15 +349,16 @@ def test_a_stage_name_sits_beside_the_rail_never_on_its_line(ui_shells, ui_shell
                            flow="staged")
         page_kit.design(rounds_dir / "tally", tally,
                         "\n".join(page_kit.stage(f"B{n}") for n in (1, 2, 3)))
-    page = ui_contexts(own).pages[0]
+    page = times_page(own)
     panel = open_panel(page)
     first = panel.locator(f'moxi-ui-rail[data-round="{tally}"][data-line="0"]')
     more = panel.get_by_role("button", name=re.compile(r"^(Show|Fold) 2 other stages of tally$"))
     expect(more).to_have_accessible_name("Show 2 other stages of tally")
     expect(more).to_have_text("+2")
-    # The keyboard goes from the round's name to its +N, then into the rail's markers.
-    panel.get_by_role("button", name="tally", exact=True).focus()
-    page.keyboard.press("Tab")
+    # The stage fold leads into the rail's markers in keyboard order. The round's name
+    # is plain text when there is no Sessions page; its where-it-is codes open the card.
+    expect(panel.locator(f'.box[data-box="{tally}"] .name').first).to_contain_text("tally")
+    more.focus()
     expect(more).to_be_focused()
     page.keyboard.press("Tab")
     assert page.evaluate(FOCUSED_MARK) == first.evaluate(
@@ -358,31 +399,45 @@ def test_a_stage_name_sits_beside_the_rail_never_on_its_line(ui_shells, ui_shell
 
 
 #: The unreadable round's reason and the board, each as its left and right edge, and
-#: whether the board scrolls.
+#: how far the board's grid runs past its shown width.
 REASON_EDGES = """(page) => {
   const board = page.shadowRoot.querySelector(".board").getBoundingClientRect();
   const reason = page.shadowRoot.querySelector(".line.unreadable .phrase").getBoundingClientRect();
   const scroller = page.shadowRoot.querySelector(".board");
   return { left: reason.left, right: reason.right, boardLeft: board.left, boardRight: board.right,
-           scrolls: scroller.scrollWidth > scroller.clientWidth };
+           overflow: scroller.scrollWidth - scroller.clientWidth };
 }"""
+
+#: How far past its shown width the board runs at each width the reason's test sets. The
+#: board's least width moves by several pixels with the text it shows: its ages narrow
+#: from `<1m` to `2m` as the seeded rounds age, so a width at the board's edge scrolls on
+#: a fresh shell and not on one a test reaches minutes later.
+REASON_OVERFLOW_PX = 40
 
 
 def test_an_unreadable_rounds_reason_wraps_inside_the_board_when_it_scrolls(install_shell,
-                                                                             ui_contexts):
-    page = ui_contexts(install_shell, viewport={"width": 1000, "height": 900}).pages[0]
+                                                                             times_page):
+    page = times_page(install_shell, viewport={"width": 900, "height": 900})
     panel = open_panel(page)
     expect(panel.locator(".line.unreadable")).to_have_count(1)
-    for width in (1000, 900):
+    for width in (900, 800):
         page.set_viewport_size({"width": width, "height": 900})
+        seen = []
 
-        def inside():
+        def settled():
+            # The board refits on the next frame after its width changes, and the
+            # reason's room follows the board's width.
             edges = panel.evaluate(REASON_EDGES)
-            return edges if edges["right"] <= edges["boardRight"] + 0.5 else None
+            seen.append(edges)
+            return edges if (edges["right"] <= edges["boardRight"] + 0.5
+                             and edges["overflow"] >= REASON_OVERFLOW_PX) else None
 
-        edges = page_kit.wait_for(inside, 5, what=f"the reason inside the board at {width} px")
+        what = f"the board scrolling with the reason inside it at {width} px"
+        try:
+            edges = page_kit.wait_for(settled, 5, what=what)
+        except AssertionError as exc:
+            raise AssertionError(f"{exc}: {seen[-1]}") from None
         # The board scrolls here, yet the whole reason reads in its shown width.
-        assert edges["scrolls"], edges
         assert edges["left"] >= edges["boardLeft"], edges
 
 
@@ -396,7 +451,7 @@ ELLIPSES = """(page) => [...page.shadowRoot.querySelectorAll("*")]
 
 
 def test_a_long_name_and_branch_show_whole_on_two_lines(ui_shells, install_options,
-                                                         ui_contexts):
+                                                         times_page):
     # A shell of its own, so the round it adds changes no other test's counts.
     own = ui_shells(**install_options)
     name = f"kestrel/{LONG_NAME}"
@@ -412,19 +467,19 @@ def test_a_long_name_and_branch_show_whole_on_two_lines(ui_shells, install_optio
                         repo="kestrel", branch=LONG_BRANCH, base=page_kit.BASE,
                         target="main", builder="builder-1", build="0123456789abcdef",
                         worktree="/w/long")
-    page = ui_contexts(own).pages[0]
+    page = times_page(own)
     panel = open_panel(page)
     line = panel.locator(".line").filter(
         has=page.locator(f'moxi-ui-rail[data-round="{name}"][data-line="0"]'))
-    named = line.get_by_role("button", name=LONG_NAME, exact=True)
+    named = line.locator(".name > .two")
     branch = line.locator(".branch")
     expect(named).to_have_text(LONG_NAME)
     expect(branch).to_have_text(LONG_BRANCH)
     box = line.bounding_box()
-    for cell in (named, branch):
+    for cell, lines in ((named, named.locator(":scope > span")),
+                        (branch, branch.locator(".two > span"))):
         # Whole, on two lines, inside its line's height.
         assert cell.evaluate("(one) => one.scrollWidth <= one.clientWidth")
-        lines = cell.locator(".two > span")
         expect(lines).to_have_count(2)
         assert lines.nth(1).bounding_box()["y"] > lines.nth(0).bounding_box()["y"]
         own_box = cell.bounding_box()
@@ -436,7 +491,7 @@ def test_a_long_name_and_branch_show_whole_on_two_lines(ui_shells, install_optio
     assert card.evaluate("(one) => one.scrollWidth <= one.clientWidth")
     assert panel.evaluate(ELLIPSES) == []
     # On the phone the round and its strip row wrap inside the width.
-    phone = ui_contexts(own, viewport={"width": 390, "height": 844}).pages[0]
+    phone = times_page(own, viewport={"width": 390, "height": 844})
     phone.goto("/m/rounds/")
     small = phone.locator("#moxi-panel > moxi-rounds-page")
     expect(small.locator(f'.round[data-name="{name}"] .slug')).to_have_text(LONG_NAME)
@@ -457,7 +512,20 @@ FULL_FLOW = {
 }
 
 
-def test_the_full_flow_fits_a_desk_width_page(ui_shells, install_options, ui_contexts):
+#: The room between each two neighbouring column labels' text, left to right.
+LABEL_GAPS = """(page) => {
+  const texts = [...page.shadowRoot.querySelectorAll(".board .labels .col")].map((col) => {
+    const range = document.createRange();
+    range.selectNodeContents(col);
+    const box = range.getBoundingClientRect();
+    return { text: col.textContent.trim(), left: box.left, right: box.right };
+  });
+  return texts.slice(1).map((one, i) => ({
+    between: `${texts[i].text} ${one.text}`, gap: one.left - texts[i].right }));
+}"""
+
+
+def test_the_full_flow_fits_a_desk_width_page(ui_shells, install_options, times_page):
     # A shell of its own, holding only full-flow rounds.
     own = ui_shells(**install_options)
     with page_kit.under(own):
@@ -477,10 +545,13 @@ def test_the_full_flow_fits_a_desk_width_page(ui_shells, install_options, ui_con
                                 branch=branch, base=page_kit.BASE, target="main",
                                 builder="builder-1", build="0123456789abcdef",
                                 worktree="/w/" + stage)
-    page = ui_contexts(own, viewport={"width": 1280, "height": 900}).pages[0]
+    page = times_page(own, viewport={"width": 1280, "height": 900})
     panel = open_panel(page)
     expect(panel.locator(".box")).to_have_count(len(FULL_FLOW))
-    expect(panel.locator(".labels .col")).to_have_count(11)
+    expect(panel.locator(".labels .col")).to_have_count(12)
+    # Every column label clears its neighbours, commission's spill over its cell included.
+    gaps = panel.evaluate(LABEL_GAPS)
+    assert [one for one in gaps if one["gap"] < 0] == [], gaps
     board = panel.locator(".board")
     # The whole board shows with no scroll: every line's codes and age inside it.
     assert board.evaluate("(one) => one.scrollWidth <= one.clientWidth"), board.evaluate(
@@ -491,6 +562,205 @@ def test_the_full_flow_fits_a_desk_width_page(ui_shells, install_options, ui_con
         box = cell.bounding_box()
         assert box["x"] + box["width"] <= shown["x"] + shown["width"] + 0.5, box
     assert panel.evaluate(ELLIPSES) == []
+
+
+#: Rounds on the full flow shaped as a busy operator's are, in three projects: names and
+#: branches of the length theirs run to and a little longer, rounds of four to six
+#: stages, and one round whose where it is holds four codes, its questions and builds in
+#: three states. Each round's stages, the last one not yet commissioned.
+BUSY_BOARD = {
+    "gardeners-plant-up/plant-up-schedule": {"B2": "schedule-plant-up-pages", "B3": "schedule-reminders",
+                                             "B4": "schedule-kit"},
+    "kestrel/lantern-ledgers-and-shelf": {"B1": "lantern-ledge-kinds", "B2": "lantern-ledge-rows",
+                                          "B3": "lantern-ledge-pickers", "B4": "lantern-ledge-tabs",
+                                          "B5": "lantern-ledge-list-screen-layout",
+                                          "B6": "lantern-ledge-docs"},
+    "kestrel/relay-unlisted-candle": {"B1": "relay-unlisted-start", "B2": "relay-unlisted-reads",
+                                      "B4": "relay-every-os-core-parts-now", "B5": "relay-unlisted-docs"},
+    "osprey/patrolling-release-jobs": {"B2": "patrolling-release-notes", "B3": "patrolling-tags",
+                                       "B5": "patrolling-release-full-jobs-all", "B6": "patrolling-docs"},
+    "kestrel/subterranean-parcel": {"B1": "parcel-reads", "B2": "gate-limits", "B3": "parcel-writes",
+                                    "B4": "unlisted-turns"},
+}
+#: The round whose where it is holds four codes.
+FOUR_CODES = "kestrel/subterranean-parcel"
+
+
+def seed_busy_board(own):
+    """`BUSY_BOARD` under `own`'s home."""
+    with page_kit.under(own):
+        home = page_kit.shell_home(own)
+        roots = {project: page_kit.add_project(project, home / f"{project}-notes")
+                 for project in ("kestrel", "osprey", "gardeners-plant-up")}
+        # The four-code round's B2 in git, so its check runs at its branch's tip.
+        page_kit.git(roots["kestrel"], "init", "-q", "-b", "main")
+        base = page_kit.commit(roots["kestrel"], "README")
+        page_kit.git(roots["kestrel"], "switch", "-q", "-c", "gate-limits")
+        tip = page_kit.commit(roots["kestrel"], "work")
+        page_kit.git(roots["kestrel"], "switch", "-q", "main")
+        for name, stages in BUSY_BOARD.items():
+            opening.open_round(name, description="a busy round on the full flow", by="planner",
+                               flow="full")
+            project, slug = name.split("/")
+            rounds_dir = home / f"{project}-notes" / "rounds" / slug
+            page_kit.design(rounds_dir, name, "\n".join(
+                f'[[stage]]\nid = "{stage}"\nrepo = "{project}"\nbranch = "{branch}"\n'
+                "after = []\n" for stage, branch in stages.items()))
+            for stage, branch in list(stages.items())[:-1]:
+                in_git = name == FOUR_CODES and stage == "B2"
+                page_kit.append(rounds_dir, "build.commissioned", stage=stage, repo=project,
+                                branch=branch, base=base if in_git else page_kit.BASE,
+                                target="main", builder="builder-1", build="0123456789abcdef",
+                                worktree="/w/" + stage)
+        four = home / "kestrel-notes" / "rounds" / "subterranean-parcel"
+        for question in ("Which gates does the parcel keep?", "Does a turn end at the limit?"):
+            asking.ask(FOUR_CODES, question, by="scout", origin=page_kit.PTR)
+        page_kit.append(four, "verdict.recorded", kind="build", verdict="fold-first", stage="B1",
+                        head=page_kit.TIP, by="checker", model="m", report="report-1.md",
+                        findings=[{"id": "F1", "severity": "major", "state": "open",
+                                   "text": "The parcel reads the wrong file."}])
+        page_kit.append(four, "check.ran", stage="B2", step="check", commit=tip,
+                        argv=["false"], exit_code=1, duration_s=2.5, output="/scratch/check-2.log")
+
+
+def test_a_busy_board_cuts_off_no_text_at_any_width(ui_shells, install_options, ui_contexts,
+                                                    ui_clip_check):
+    # A shell of its own, holding only the busy board's rounds.
+    own = ui_shells(**install_options)
+    seed_busy_board(own)
+    page = ui_contexts(own, viewport={"width": 1280, "height": 900}).pages[0]
+    panel = open_panel(page)
+    expect(panel.locator(".box")).to_have_count(len(BUSY_BOARD))
+    line = panel.locator(".line").filter(
+        has=page.locator(f'moxi-ui-rail[data-round="{FOUR_CODES}"][data-line="0"]'))
+    expect(line.locator(".phrase .code")).to_have_count(4)
+    # Every text and control whole at three desk widths and a phone's, with the shell's
+    # band of pages hidden, shown, and hidden and shown again.
+    ui_clip_check(page)
+    assert panel.evaluate(ELLIPSES) == []
+
+
+#: The busy board's shown width, its grid's least width with every branch whole, and
+#: whether the board lets its branches wrap.
+GRID_ROOM = """(page) => {
+  const board = page.shadowRoot.querySelector(".board");
+  const inner = board.querySelector(".inner");
+  const squeezed = board.classList.contains("squeezed");
+  board.classList.remove("squeezed");
+  inner.style.width = "min-content";
+  const least = inner.getBoundingClientRect().width;
+  inner.style.width = "";
+  board.classList.toggle("squeezed", squeezed);
+  return { shown: board.clientWidth, least, squeezed };
+}"""
+
+
+def test_a_busy_boards_columns_fit_a_desk_page_with_every_branch_whole(ui_shells, install_options,
+                                                                       ui_contexts):
+    # At the narrowest desk width the clip check walks, the busy board holds its grid with
+    # every branch whole, so it lets none wrap.
+    own = ui_shells(**install_options)
+    seed_busy_board(own)
+    page = ui_contexts(own, viewport={"width": 1280, "height": 900}).pages[0]
+    panel = open_panel(page)
+    expect(panel.locator(".box")).to_have_count(len(BUSY_BOARD))
+    room = panel.evaluate(GRID_ROOM)
+    assert room["least"] <= room["shown"], room
+    assert not room["squeezed"], room
+
+
+#: Each stage cell's branch: its text, its height, and whether it is drawn on two lines;
+#: and each board line's height, its stage cell's and its where-it-is cell's.
+STAGE_ROWS = """(page) => {
+  const board = page.shadowRoot.querySelector(".board");
+  const height = (one) => one.getBoundingClientRect().height;
+  return {
+    branches: [...board.querySelectorAll(".line .stagecell .branch")].map((branch) => ({
+      text: branch.textContent.trim(), height: height(branch), two: branch.querySelector(".two") !== null })),
+    lines: [...board.querySelectorAll(".line")].map((line) => ({
+      line: height(line), stage: height(line.querySelector(".stagecell")),
+      phrase: height(line.querySelector(".phrase")) })),
+  };
+}"""
+
+
+def test_a_busy_boards_branches_stay_whole_in_their_lines_at_desk_widths(ui_shells,
+                                                                        install_options,
+                                                                        ui_contexts):
+    # A branch of 40 characters or fewer is one row at every desk width, and every stage
+    # cell fits its line's 38 px: a line is taller only where its where-it-is codes wrap.
+    own = ui_shells(**install_options)
+    seed_busy_board(own)
+    page = ui_contexts(own, viewport={"width": 1280, "height": 900}).pages[0]
+    panel = open_panel(page)
+    expect(panel.locator(".box")).to_have_count(len(BUSY_BOARD))
+    for width in (1280, 1200, 1440, 1920):
+        page.set_viewport_size({"width": width, "height": 900})
+        expect(panel.locator(".board")).not_to_have_class(re.compile(r"\bsqueezed\b"))
+        rows = panel.evaluate(STAGE_ROWS)
+        shown = [one for one in rows["branches"] if one["text"]]
+        assert shown, rows
+        assert all(len(one["text"]) <= 40 and not one["two"] for one in shown), rows
+        assert [one for one in shown if one["height"] > 20] == [], (width, rows)
+        assert [one for one in rows["lines"] if one["stage"] > 38
+                or one["line"] > max(38, one["phrase"]) + 0.5] == [], (width, rows)
+
+
+def test_a_busy_board_too_narrow_for_its_whole_branches_wraps_them_and_still_fits(
+        ui_shells, install_options, ui_contexts):
+    # Below desk width the board can't hold its grid with every branch whole, so a branch
+    # wraps after its hyphens and the board fits, its age inside it, with no sideways scroll.
+    own = ui_shells(**install_options)
+    seed_busy_board(own)
+    page = ui_contexts(own, viewport={"width": 1100, "height": 900}).pages[0]
+    panel = open_panel(page)
+    expect(panel.locator(".box")).to_have_count(len(BUSY_BOARD))
+    board = panel.locator(".board")
+    expect(board).to_have_class(re.compile(r"\bsqueezed\b"))
+    room = panel.evaluate(GRID_ROOM)
+    assert room["least"] > room["shown"], room
+    assert board.evaluate("(board) => board.scrollWidth - board.clientWidth") <= 0
+    shown = board.bounding_box()
+    for age in panel.locator(".line .age").all():
+        box = age.bounding_box()
+        assert box["x"] + box["width"] <= shown["x"] + shown["width"] + 0.5, box
+    # Back at desk width, the branches are whole again.
+    page.set_viewport_size({"width": 1280, "height": 900})
+    expect(board).not_to_have_class(re.compile(r"\bsqueezed\b"))
+
+
+#: Adds a face of the shell's own fonts drawn at 130% of their size, sets the page's text
+#: in it, and loads it. A face from `local()` still loads, so the page's fonts finish
+#: loading after the board is drawn, and the board's width stays the same.
+WIDER_FONT = """() => {
+  const face = new FontFace("Moxi Wider",
+    'local("Adwaita Sans"), local("DejaVu Sans"), local("Arial"), local("Helvetica"), local("Segoe UI")',
+    { sizeAdjust: "130%" });
+  document.fonts.add(face);
+  document.documentElement.style.setProperty("--moxi-font-sans", '"Moxi Wider", sans-serif');
+  return face.load().then(() => face.status);
+}"""
+
+
+def test_a_busy_board_fits_again_when_a_wider_font_loads_after_it_is_drawn(ui_shells,
+                                                                           install_options,
+                                                                           ui_contexts):
+    # The board's width doesn't change when its font does, so the board looks again when
+    # the page's fonts finish loading: too narrow now for every branch whole, it lets them
+    # wrap.
+    own = ui_shells(**install_options)
+    seed_busy_board(own)
+    page = ui_contexts(own, viewport={"width": 1280, "height": 900}).pages[0]
+    panel = open_panel(page)
+    expect(panel.locator(".box")).to_have_count(len(BUSY_BOARD))
+    board = panel.locator(".board")
+    expect(board).not_to_have_class(re.compile(r"\bsqueezed\b"))
+    shown = board.evaluate("(board) => board.clientWidth")
+    page.evaluate(WIDER_FONT)
+    expect(board).to_have_class(re.compile(r"\bsqueezed\b"))
+    assert board.evaluate("(board) => board.clientWidth") == shown
+    room = panel.evaluate(GRID_ROOM)
+    assert room["least"] > room["shown"], room
 
 
 #: Each board line's top and bottom, its ▼ boxes and its step words' boxes, through each
@@ -509,7 +779,7 @@ CLEAR = 3
 
 
 def test_a_current_steps_mark_stays_clear_of_the_line_above(ui_shells, ui_shell_options,
-                                                            ui_contexts):
+                                                            times_page):
     # A shell of its own: three stages, each with its build open, are three lines in a
     # row that each mark a current step.
     own = ui_shells(**ui_shell_options)
@@ -525,7 +795,7 @@ def test_a_current_steps_mark_stays_clear_of_the_line_above(ui_shells, ui_shell_
                             repo="kestrel", branch=f"branch-b{n}", base=page_kit.BASE,
                             target="main", builder="builder-1", build=f"{n:016x}",
                             worktree=f"/w/tally-B{n}")
-    panel = open_panel(ui_contexts(own).pages[0])
+    panel = open_panel(times_page(own))
     expect(panel.locator(f'moxi-ui-rail[data-round="{tally}"]')).to_have_count(3)
     expect(panel.locator(f'moxi-ui-rail[data-round="{tally}"] .here')).to_have_count(3)
     lines = panel.locator(".line").evaluate_all(LINE_BOXES)
@@ -542,7 +812,7 @@ def test_a_current_steps_mark_stays_clear_of_the_line_above(ui_shells, ui_shell_
 
 def test_a_rounds_card_and_the_key_open(shell, ui_page):
     panel = open_panel(ui_page)
-    panel.get_by_role("button", name="billing-export", exact=True).click()
+    panel.locator(f'.cardlink[data-name="{BUSY}"]').click()
     pop = popover(panel)
     expect(pop.locator(".title")).to_have_text("billing-export")
     expect(pop).to_contain_text("billing export")
@@ -609,7 +879,7 @@ def test_each_round_sits_in_one_box(install_page):
 
 
 def test_a_round_cards_newest_rulings_carry_the_operators_words_and_what_each_answers(
-        ui_shells, ui_shell_options, ui_contexts):
+        ui_shells, ui_shell_options, times_page):
     # A shell of its own, so the rulings it adds change no other test's counts.
     own = ui_shells(**ui_shell_options)
     words = 'Asked: "What is the file named after?"\nSaid: "the account"'
@@ -619,9 +889,9 @@ def test_a_round_cards_newest_rulings_carry_the_operators_words_and_what_each_an
                     at="2026-01-03T00:00:00Z")
         ruling.rule(BUSY, text="Exports name the file after the account.", said=words,
                     record=page_kit.PTR, by="lead", at="2026-01-04T00:00:00Z")
-    page = ui_contexts(own).pages[0]
+    page = times_page(own)
     panel = open_panel(page)
-    panel.get_by_role("button", name="billing-export", exact=True).click()
+    panel.locator(f'.cardlink[data-name="{BUSY}"]').click()
     rulings = popover(panel).locator(".sec").filter(
         has=page.get_by_role("heading", name="Newest rulings"))
     rows = rulings.locator(".row")
@@ -646,12 +916,12 @@ def test_an_address_opens_its_popover_and_one_gone_says_so(shell, ui_page):
     expect(panel.locator(".foot")).to_contain_text("Question Q9 of kestrel/billing-export is no longer open")
 
 
-def test_a_new_question_appears_without_a_reload(ui_shells, ui_shell_options, ui_contexts):
+def test_a_new_question_appears_without_a_reload(ui_shells, ui_shell_options, times_page):
     # A shell of its own, so the question it adds changes no other test's counts.
     own = ui_shells(**ui_shell_options)
     with page_kit.under(own):
         page_kit.seed(page_kit.shell_home(own) / "notes")
-    panel = open_panel(ui_contexts(own).pages[0])
+    panel = open_panel(times_page(own))
     waiting = panel.locator(".waiting")
     expect(waiting).to_contain_text("3 questions in 2 rounds")
     with page_kit.under(own):
@@ -661,7 +931,7 @@ def test_a_new_question_appears_without_a_reload(ui_shells, ui_shell_options, ui
 
 def test_a_ruling_opens_from_a_cards_newest_rulings_and_offers_its_correction(shell, ui_page):
     panel = open_panel(ui_page)
-    panel.get_by_role("button", name="billing-export", exact=True).click()
+    panel.locator(f'.cardlink[data-name="{BUSY}"]').click()
     pop = popover(panel)
     expect(pop.locator(".title")).to_have_text("billing-export")
     pop.get_by_role("button", name="C1", exact=True).click()
@@ -678,12 +948,12 @@ def test_a_ruling_opens_from_a_cards_newest_rulings_and_offers_its_correction(sh
 
 
 def test_an_older_ended_rounds_ruling_opens_from_its_card_and_old_address(
-        ui_shells, ui_shell_options, ui_contexts):
+        ui_shells, ui_shell_options, times_page):
     own = ui_shells(**ui_shell_options)
     with page_kit.under(own):
         rounds_dir = page_kit.seed(page_kit.shell_home(own) / "notes")
         older = page_kit.seed_older_ended_round(rounds_dir)
-    page = ui_contexts(own).pages[0]
+    page = times_page(own)
     panel = open_panel(page)
     expect(panel.locator(f'.recent [data-round="{older}"]')).to_have_count(0)
     panel.get_by_role("button", name=re.compile(r"closed rounds?$")).click()
@@ -701,7 +971,7 @@ def test_an_older_ended_rounds_ruling_opens_from_its_card_and_old_address(
 
 
 def test_a_ruling_of_a_round_with_no_docket_opens_under_its_line(ui_shells, ui_shell_options,
-                                                                 ui_contexts):
+                                                                 times_page, ui_times):
     # A shell of its own, so the round it adds changes no other test's counts.
     own = ui_shells(**ui_shell_options)
     quick = "kestrel/quick"
@@ -719,7 +989,7 @@ def test_a_ruling_of_a_round_with_no_docket_opens_under_its_line(ui_shells, ui_s
         ruling.rule(quick, text="Quick rounds skip the docket.",
                     said="the operator's words,\nin two lines", record=page_kit.PTR, by="lead",
                     at="2026-01-02T00:00:00Z")
-    page = ui_contexts(own).pages[0]
+    page = times_page(own)
     panel = open_panel(page)
     expect(panel.locator(f'moxi-ui-rail[data-round="{quick}"][data-line="0"] '
                          'moxi-ui-mark[key="docket"]')).to_have_count(0)
@@ -728,6 +998,8 @@ def test_a_ruling_of_a_round_with_no_docket_opens_under_its_line(ui_shells, ui_s
     expect(pop.locator(".title")).to_have_text("Ruling C1")
     expect(pop).to_be_in_viewport()
     expect(pop.get_by_role("button", name="Not what I said…")).to_be_visible()
+    clock = "5:30 AM" if ui_times.clock == "12-hour" else "05:30"
+    expect(pop).to_contain_text(f"Ruled Jan 2 {clock}.")
     # Its older address opens the same view.
     panel = open_panel(page, f"shown/{quick}/C1")
     pop = popover(panel)
@@ -739,7 +1011,7 @@ def test_a_ruling_of_a_round_with_no_docket_opens_under_its_line(ui_shells, ui_s
 
 
 def test_a_sent_correction_reads_recorded_with_who_recorded_it(ui_shells, ui_shell_options,
-                                                               ui_contexts):
+                                                               times_page):
     # A shell of its own, so the rulings it adds change no other test's counts.
     own = ui_shells(**ui_shell_options)
     with page_kit.under(own):
@@ -754,7 +1026,7 @@ def test_a_sent_correction_reads_recorded_with_who_recorded_it(ui_shells, ui_she
             "receipt": {"act": act, "holder": BUSY, "item": "C1", "kind": "correct",
                         "state": "sent", "message": {"to": "atlas", "at": "2026-01-03T00:00:00Z",
                                                      "id": "7000001", "delivery": "delivered"}}}
-    page = ui_contexts(own).pages[0]
+    page = times_page(own)
     open_panel(page)
     page.evaluate("tray => localStorage.setItem(`moxi-rounds-tray:${location.origin}`, tray)",
                   json.dumps({"drafts": [], "sent": [sent], "messages": []}))
@@ -766,7 +1038,7 @@ def test_a_sent_correction_reads_recorded_with_who_recorded_it(ui_shells, ui_she
 
 
 def test_a_sent_correction_finds_a_closed_rounds_replacing_ruling(ui_shells, ui_shell_options,
-                                                                  ui_contexts):
+                                                                  times_page):
     # A shell of its own, so the round it adds changes no other test.
     own = ui_shells(**ui_shell_options)
     spare = "kestrel/spare"
@@ -785,7 +1057,7 @@ def test_a_sent_correction_finds_a_closed_rounds_replacing_ruling(ui_shells, ui_
             "receipt": {"act": act, "holder": spare, "item": "C1", "kind": "correct",
                         "state": "sent", "message": {"to": "atlas", "at": "2026-01-03T00:00:00Z",
                                                      "id": "7000001", "delivery": "delivered"}}}
-    page = ui_contexts(own).pages[0]
+    page = times_page(own)
     open_panel(page)
     page.evaluate("tray => localStorage.setItem(`moxi-rounds-tray:${location.origin}`, tray)",
                   json.dumps({"drafts": [], "sent": [sent], "messages": []}))
@@ -816,13 +1088,40 @@ def test_a_closed_rounds_name_opens_its_card(shell, ui_page):
     expect(pop).to_contain_text("Ended")
 
 
-def test_the_phone_layout_fits_390_px_and_opens_a_sheet(shell, ui_contexts, ui_width_check):
-    page = ui_contexts(viewport={"width": 390, "height": 844}).pages[0]
+def test_stalls_and_unresolved_queue_notices_are_visible(
+        ui_shells, ui_shell_options, times_page):
+    own = ui_shells(**ui_shell_options)
+    with page_kit.under(own):
+        page_kit.seed(page_kit.shell_home(own) / "notes")
+        key = [BUSY, "B1", "check"]
+        notices.append({"event": notices.SEEN, "obligation": key,
+                        "revision": "browser-stall"}, now=0)
+        notices.append({"event": notices.DUE, "obligation": key,
+                        "revision": "browser-stall"}, now=3600)
+        notices.append({"event": notices.SENT, "obligation": key,
+                        "revision": "browser-stall", "delivery": [{
+                            "to": "owner-a", "delivery": telling.ERROR, "owner": True,
+                            "why": "socket broke", "message_id": None}]}, now=3600)
+        queue_file.append("kestrel", {
+            "event": queue_file.TOLD, "key": "landed:lead", "to": "lead-a",
+            "about": "B1 landed", "text": "B1 landed on main.",
+            "delivery": telling.REFUSED, "why": "lead-a is unbound"})
+
+    panel = open_panel(times_page(own))
+    expect(panel.locator('[data-stall="B1:check"]')).to_contain_text(
+        "Stalled at B1 check; owner-a error (socket broke)")
+    unresolved = panel.get_by_role("region", name="Unresolved queue notices")
+    expect(unresolved).to_contain_text("kestrel line 1: B1 landed to lead-a")
+    expect(unresolved).to_contain_text("refused (lead-a is unbound)")
+
+
+def test_the_phone_layout_fits_390_px_and_opens_a_sheet(shell, times_page, ui_width_check):
+    page = times_page(shell, viewport={"width": 390, "height": 844})
     ui_width_check(page, module="rounds", width=390)
     panel = open_panel_phone(page)
     expect(panel.locator(".waiting")).to_contain_text(re.compile(r"\d+ wait on you in \d+ rounds"))
     expect(panel.get_by_role("button", name="Go through in order")).to_have_count(0)
-    panel.locator(f'.round[data-name="{BUSY}"]').click()
+    panel.locator(f'.roundbox[data-box="{BUSY}"] .sheetbtn').click()
     sheet = panel.locator(".sheet")
     expect(sheet).to_contain_text("billing export")
     expect(sheet.locator("moxi-ui-rail[vertical] moxi-ui-mark").first).to_be_visible()
@@ -835,3 +1134,245 @@ def open_panel_phone(page):
     panel = page.locator("#moxi-panel > moxi-rounds-page")
     expect(panel.get_by_text("Your turn")).to_be_visible()
     return panel
+
+
+#: A round whose steps happened at known times before now, in seconds: opened, its design
+#: frozen and verified, B1 commissioned, then B2; and a round opened `fresh` seconds ago,
+#: its design owed. Each is half a minute past its minute, so a read in the next half
+#: minute words it the same.
+TIMED = "kestrel/timed"
+FRESH_TIMED = "kestrel/fresh-timed"
+TIMED_AGO = {"opened": 2 * 86400 + 5 * 3600 + 30, "frozen": 2 * 86400 + 3600 + 30,
+             "verified": 2 * 86400 + 30, "B1": 3 * 3600 + 5 * 60 + 30, "B2": 14 * 60 + 30,
+             "fresh": 13 * 3600 + 59 * 60 + 30}
+
+
+def seed_timed(own) -> None:
+    """Seed `TIMED` under `own`'s home, each step at its time in `TIMED_AGO`."""
+    now = time.time()
+    at = {key: log.stamp(now - seconds) for key, seconds in TIMED_AGO.items()}
+    with page_kit.under(own):
+        home = page_kit.shell_home(own)
+        page_kit.add_project("kestrel", home / "kestrel-notes")
+        rounds_dir = home / "kestrel-notes" / "rounds" / "timed"
+        opening.open_round(TIMED, description="a round with step times", by="planner",
+                           flow="full", at=at["opened"])
+        opening.open_round(FRESH_TIMED, description="a round with its design owed",
+                           by="planner", flow="full", at=at["fresh"])
+        (rounds_dir / "design.md").write_text(
+            "# A design\n\n```toml rounds\n" + page_kit.stage("B1") + "\n"
+            + page_kit.stage("B2") + "```\n", encoding="utf-8")
+        freezing.freeze(TIMED, by="lead", at=at["frozen"])
+        report = rounds_dir / "report-1.md"
+        report.write_text('# Report\n\n```toml rounds\nverdict = "publishable"\npass = "full"\n'
+                          'by = "checker"\nmodel = "m"\nkind = "design"\ndesign = 1\n```\n',
+                          encoding="utf-8")
+        verdicts.record(TIMED, report, by="checker", at=at["verified"])
+        for stage in ("B1", "B2"):
+            log.append(log.round_log(rounds_dir), "build.commissioned",
+                       {"stage": stage, "repo": "kestrel", "branch": f"branch-{stage.lower()}",
+                        "base": page_kit.BASE, "target": "main", "builder": "builder-1",
+                        "build": "0123456789abcdef", "worktree": "/w/" + stage},
+                       by="lead", at=at[stage])
+
+
+def test_each_step_shows_how_long_it_took_and_how_long_ago(ui_shells, install_options,
+                                                           ui_contexts):
+    # A shell of its own, so the round it adds changes no other test's counts.
+    own = ui_shells(**install_options)
+    seed_timed(own)
+    page = ui_contexts(own).pages[0]
+    panel = open_panel(page)
+    round_line = panel.locator(".line").filter(
+        has=page.locator(f'moxi-ui-rail[data-round="{TIMED}"][data-line="0"]'))
+    b2_line = panel.locator(".line").filter(
+        has=page.locator(f'moxi-ui-rail[data-round="{TIMED}"][data-line="1"]'))
+    # A done mark's name and title give when it was done and how long it took.
+    design = mark(panel, "design", round_=TIMED)
+    expect(design).to_have_attribute("label", "design, timed: done 2d 1h ago, took 4h, v1")
+    expect(mark(panel, "verify-design", round_=TIMED)).to_have_attribute(
+        "label", re.compile(r"^verify, timed: done 2d ago, took 1h"))
+    expect(mark(panel, "commission|B1", round_=TIMED)).to_have_attribute(
+        "label", re.compile(r"^commission of B1, timed: done 3h 05m ago, took 1d 20h"))
+    # An owed here mark shows how long its line has been on it, in place of its word; a
+    # waiting one keeps its word, and its name says how long.
+    owed = mark(panel, "design", round_=FRESH_TIMED)
+    expect(owed).to_have_attribute("word", "13h")
+    expect(owed).to_have_attribute("label", "design, fresh-timed: owed by lead for 13h")
+    b1_build = mark(panel, "build|B1", round_=TIMED)
+    expect(b1_build).to_have_attribute("word", "waits")
+    expect(b1_build).to_have_attribute("label", "build of B1, timed: waiting for 3h 05m, waits")
+    expect(mark(panel, "build|B2", round_=TIMED, line=1)).to_have_attribute(
+        "label", "build of B2, timed: waiting for 14m, waits")
+    # The age column: the round line since its newest event, a build's since its commission.
+    expect(round_line.locator(".age")).to_have_text("14m")
+    expect(round_line.locator(".age")).to_have_attribute("title", "14m since the round's newest event")
+    expect(b2_line.locator(".age")).to_have_text("14m")
+    expect(b2_line.locator(".age")).to_have_attribute("title", "14m since B2 was commissioned")
+    # The strip says the time on the step each build is on.
+    card = panel.locator(".strip .card").filter(has_text="timed B1")
+    expect(card.locator(".on")).to_have_text("build waits")
+    expect(card).to_have_attribute("aria-label", re.compile(r"^timed B1, build waits for 3h 05m"))
+    # A step's record gives its times: due from, done at and took.
+    mark(panel, "commission|B1", round_=TIMED).click()
+    times = popover(panel).locator(".sec").filter(has=page.locator("h3", has_text="Times"))
+    expect(times).to_contain_text(re.compile(r"Due from (yesterday |\w{3} |Nov |Dec |\d)"))
+    expect(times).to_contain_text("Done at")
+    expect(times).to_contain_text("Took 1d 20h")
+    # On the phone, the round's age, the strip's rows and the sheet's names carry them too.
+    phone = ui_contexts(own, viewport={"width": 390, "height": 844}).pages[0]
+    phone.goto("/m/rounds/")
+    small = phone.locator("#moxi-panel > moxi-rounds-page")
+    row = small.locator(f'.round[data-name="{TIMED}"]')
+    expect(row.locator(".top .dim")).to_have_text("14m")
+    expect(small.locator(f'.round[data-name="{FRESH_TIMED}"] .top .dim')).to_have_text("13h")
+    small.locator(f'.roundbox[data-box="{TIMED}"] .sheetbtn').click()
+    sheet = small.locator(".sheet")
+    expect(sheet.locator('moxi-ui-mark[label="design: done 2d 1h ago, took 4h"]')).to_have_count(1)
+    expect(sheet.locator('moxi-ui-mark[label="build of B1: waiting for 3h 05m"]')).to_have_count(1)
+    assert phone.evaluate("document.documentElement.scrollWidth") <= 390
+
+
+#: Replaces selected shell-push topics with test readings before the page's subscribers
+#: see them. Route stubs alone are not enough: a real topic can follow the first read.
+HELD_TOPICS = r"""(() => {
+  const held = window.heldTopics = window.heldTopics || {};
+  const fetched = window.fetch.bind(window);
+  const frame = (text) => {
+    const found = text.match(/^event: ?(.+)$/m);
+    if (found === null || !Object.hasOwn(held, found[1].trim())) return text;
+    const name = found[1].trim();
+    return `event: ${name}\ndata: ${held[name]}\n\n`;
+  };
+  window.fetch = async (input, init) => {
+    const answer = await fetched(input, init);
+    const url = typeof input === "string" ? input : input.url;
+    if (!url.includes("/m/ui/api/push") || answer.body === null) return answer;
+    let rest = "";
+    const stream = answer.body.pipeThrough(new TextDecoderStream()).pipeThrough(new TransformStream({
+      transform(chunk, out) {
+        rest += chunk;
+        for (let end = rest.indexOf("\n\n"); end !== -1; end = rest.indexOf("\n\n")) {
+          out.enqueue(frame(rest.slice(0, end + 2)));
+          rest = rest.slice(end + 2);
+        }
+      },
+      flush(out) { if (rest !== "") out.enqueue(rest); },
+    })).pipeThrough(new TextEncoderStream());
+    return new Response(stream, answer);
+  };
+})()"""
+
+
+def attach_live_work(page):
+    """Give a full-install page one moving worker, one stalled worker and one live round lead."""
+    sessions = {"listed": True, "detail": None, "home": "/home/someone", "sessions": [{
+        "harness": "codex", "session_id": "thread-1", "facts": {"turn_open": True},
+        "agents": {"complete": True, "entries": [
+            {"id": "agent-1", "kind": "subagent", "state": "running", "final": False},
+            {"id": "agent-2", "kind": "subagent", "state": "idle", "final": False},
+        ]},
+        "read_error": None,
+    }]}
+    roster = {"state": "up", "rows": [{
+        "qualified": "atlas", "live": True, "harness": "claude", "session_id": "live-lead",
+    }]}
+    held = {"turns.sessions": json.dumps(sessions), "comms.roster": json.dumps(roster)}
+    page.add_init_script(f"window.heldTopics = {json.dumps(held)}")
+    page.add_init_script(HELD_TOPICS)
+    page.route("**/m/turns/api/sessions", lambda route: route.fulfill(
+        status=200, content_type="application/json", body=json.dumps(sessions)))
+    page.route("**/m/comms/api/roster", lambda route: route.fulfill(
+        status=200, content_type="application/json", body=json.dumps(roster)))
+
+
+def test_live_work_and_session_links_follow_the_installed_modules(install, install_shell,
+                                                                   ui_contexts):
+    motion = "osprey/motion"
+    if install == "full":
+        with page_kit.under(install_shell):
+            home = page_kit.shell_home(install_shell)
+            root = home / "roots" / "osprey"
+            base = page_kit.git(root, "rev-parse", "main")
+            page_kit.git(root, "branch", "motion-b1", "main")
+            page_kit.git(root, "branch", "motion-b2", "main")
+            rounds_dir = home / "osprey-notes" / "rounds"
+            opening.open_round(motion, description="one moving build", by="planner",
+                               flow="staged", lead="atlas")
+            round_dir = rounds_dir / "motion"
+            page_kit.design(round_dir, motion,
+                            page_kit.stage("B1", "osprey") + "\n" + page_kit.stage("B2", "osprey"))
+            page_kit.append(
+                round_dir, "build.commissioned", stage="B1", repo="osprey",
+                branch="motion-b1", base=base, target="main", builder="builder-1",
+                build="2222222222222222", worktree="/w/motion",
+                started_in={"harness": "claude", "session": "lead-start",
+                            "act": "1111111111111111", "sole": False})
+            page_kit.append(
+                round_dir, "build.claimed", stage="B1", build="2222222222222222",
+                role="builder", harness="codex", session="thread-1",
+                act="2222222222222222", sole=False)
+            page_kit.append(round_dir, "act.agent", act="1111111111111111", agent="lead-agent")
+            page_kit.append(round_dir, "act.agent", act="2222222222222222", agent="agent-1")
+            page_kit.append(
+                round_dir, "build.commissioned", stage="B2", repo="osprey",
+                branch="motion-b2", base=base, target="main", builder="builder-2",
+                build="3333333333333333", worktree="/w/motion-b2")
+            page_kit.append(
+                round_dir, "build.claimed", stage="B2", build="3333333333333333",
+                role="builder", harness="codex", session="thread-1",
+                act="3333333333333333", sole=False)
+            page_kit.append(round_dir, "act.agent", act="3333333333333333", agent="agent-2")
+
+    desk = ui_contexts(install_shell, viewport={"width": 1280, "height": 900}).pages[0]
+    phone = ui_contexts(install_shell, viewport={"width": 390, "height": 844}).pages[0]
+    if install == "full":
+        attach_live_work(desk)
+        attach_live_work(phone)
+        panel = open_panel(desk)
+        box = panel.locator(f'.box[data-box="{motion}"]')
+        expect(box.locator('.stagecell a[href="/m/sessions/codex/agent-1"]')).to_be_visible()
+        expect(box.locator('.stagecell a[href="/m/sessions/codex/agent-2"]')).to_be_visible()
+        expect(box.locator('moxi-ui-mark[key="build|B1"]')).to_have_attribute("moving", "")
+        expect(box.locator('moxi-ui-mark[key="build|B2"]')).to_have_attribute("stalled", "")
+        expect(panel.locator(".strip .card").filter(has_text="motion B1").locator("moxi-ui-mark[moving]")).to_have_count(1)
+        expect(panel.locator(".strip .card").filter(has_text="motion B2").locator("moxi-ui-mark[stalled]")).to_have_count(1)
+        expect(panel.locator(f'.box[data-box="{BUSY}"] .stagecell .buildplain')).to_have_attribute(
+            "title", "No session seen working on this build")
+        expect(box.locator('.name a[href="/m/sessions/claude/live-lead"]')).to_be_visible()
+        box.locator('moxi-ui-mark[key="build|B1"]').click()
+        pop = popover(panel)
+        expect(pop.get_by_text("Started in", exact=True)).to_be_visible()
+        expect(pop.locator('a[href="/m/sessions/claude/lead-start/lead-agent"]')).to_be_visible()
+        expect(pop.get_by_text("Worked on in", exact=True)).to_be_visible()
+        expect(pop.locator('a[href="/m/sessions/codex/agent-1"]')).to_be_visible()
+        desk.keyboard.press("Escape")
+        box.locator(".cardlink").click()
+        expect(popover(panel).locator(".title")).to_have_text("motion")
+
+        small = open_panel_phone(phone)
+        expect(small.locator('.recent moxi-ui-rail[aria-label^="motion B1"] moxi-ui-mark[moving]')).to_have_count(1)
+        expect(small.locator('.recent moxi-ui-rail[aria-label^="motion B2"] moxi-ui-mark[stalled]')).to_have_count(1)
+        phone_box = small.locator(f'.roundbox[data-box="{motion}"]')
+        expect(phone_box.locator('a.round[href="/m/sessions/claude/live-lead"]')).to_be_visible()
+        expect(phone_box.locator("moxi-ui-mark[moving]")).to_have_count(1)
+        phone_box.locator(".sheetbtn").click()
+        expect(small.locator('.sheet moxi-ui-mark[key="build|B1"]')).to_have_attribute("moving", "")
+        expect(small.locator('.sheet moxi-ui-mark[key="build|B2"]')).to_have_attribute("stalled", "")
+    else:
+        panel = open_panel(desk)
+        busy = panel.locator(f'.box[data-box="{BUSY}"]')
+        expect(busy.locator(".stagecell a.buildlink")).to_have_count(0)
+        expect(busy.locator(".stagecell .buildplain")).not_to_have_attribute("title", re.compile(r".+"))
+        expect(busy.locator(".name a.link")).to_have_count(0)
+        expect(panel.locator("moxi-ui-mark[moving], moxi-ui-mark[stalled]")).to_have_count(0)
+        busy.locator(".cardlink").click()
+        expect(popover(panel).locator(".title")).to_have_text("billing-export")
+
+        small = open_panel_phone(phone)
+        phone_box = small.locator(f'.roundbox[data-box="{BUSY}"]')
+        expect(phone_box.locator("a.round")).to_have_count(0)
+        expect(phone_box.locator("moxi-ui-mark[moving], moxi-ui-mark[stalled]")).to_have_count(0)
+        phone_box.locator(".sheetbtn").click()
+        expect(small.locator(".sheet")).to_be_visible()
+

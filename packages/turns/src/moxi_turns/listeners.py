@@ -17,6 +17,9 @@ named options. The events:
 
 - `start` adds start context, at each session start, resume, clear and compaction. It is
   asked only for a module on the start list (below), and returns text or None.
+  A Claude Code fork's start (source `fork`, `FORK_SOURCE`) asks no start entry at all:
+  the fork carries its parent's conversation, start context included. Its `ready` rows
+  are still told.
 - `ready` is the same moment, observe only: every row naming it is called, on the list or
   not, and its answer is ignored. A module that only wants to know a session started
   needs no place on the list.
@@ -28,6 +31,10 @@ named options. The events:
 - `prompt` adds context at each prompt: the texts, joined in module-name order. A row
   that fires a child answers `results.Fired` in place of text (or a list holding text
   and `Fired`s): turns registers its invocation and holds the prompt as it asks.
+- `stop` is each main-loop Stop, after a reporting child's check and before the session's
+  stop handler. A text answer holds the Stop once with that text as its reason. On the
+  second try (`stop_hook_active`) turns still tells the rows but ignores their answers,
+  so a listener cannot loop the Stop; the stop handler is asked as at any Stop.
 - `turn` (a main-loop turn ended) and `gone` (the endpoint is ending); answers ignored.
 - `after-tool`: a tool call ran; the text answer is added to what the model reads after
   it.
@@ -48,6 +55,9 @@ The options, each naming a function `"package.module:function"`:
   none. The session's prompt bound is the longest of `listen.wait_ms` and these
   (`prompt_wait_ms`); a function that raises or returns something other than a whole
   number of at least 0 adds nothing, logged.
+- `recent_turns`: called with the session's environment, it returns how many of the
+  session's recent turns the row wants on each prompt's event (0 for none); turns reads
+  them live from the harness and puts them on the event as `recent_turns`.
 
 An option this turns doesn't know is ignored and named in the doctor. A row grows
 only by optional trailing items; this turns reads a longer row as its first three items
@@ -139,16 +149,33 @@ log = logging.getLogger("moxi.turns.listeners")
 #: The entry-point group.
 GROUP = "moxi.turns.listeners"
 #: The events a listener may name.
-EVENTS = ("ready", "start", "prompt", "turn", "gone", "after-tool", "usage", "codex_limits",
-          "load", "invocation")
+EVENTS = (
+    "after-tool",
+    "codex_limits",
+    "gone",
+    "invocation",
+    "load",
+    "prompt",
+    "ready",
+    "start",
+    "stop",
+    "turn",
+    "usage",
+)
 #: Event names kept for a later turns; a registration naming one is refused.
 RESERVED = ("tool",)
 #: The options a row's third item may name.
-OPTIONS = ("floor", "wait_ms")
+OPTIONS = ("floor", "wait_ms", "recent_turns")
 #: The events whose answers turns passes back.
-CONTEXT_EVENTS = ("start", "prompt")
+CONTEXT_EVENTS = (
+    "prompt",
+    "start",
+    "stop",
+)
 #: How listener texts are joined into one added context.
 JOIN = "\n\n"
+#: A Claude Code start's source when the session is a fork of another.
+FORK_SOURCE = "fork"
 #: The most threads one after-tool row runs on.
 AFTER_WORKERS = 4
 #: The after-tool event's name.
@@ -173,6 +200,10 @@ class Listener:
     floor: str | None = None
     #: The row's prompt-wait function, `"package.module:function"`, or None for none.
     wait_ms: str | None = None
+    #: The row's recent-turns function, `"package.module:function"`, or None: called
+    #: with the session's environment, it returns how many recent turns the row wants
+    #: on each prompt's event (0 for none).
+    recent_turns: str | None = None
     _fn: Callable[[SessionEvent], object] | None = field(default=None, repr=False)
     _floor_fn: Callable[[SessionEvent], object] | None = field(default=None, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
@@ -288,8 +319,8 @@ def load(entries: Iterable | None = None, *, order: Iterable[str] | None = None,
             broken.append(Broken(name, f"its registration does not load: "
                                        f"{type(exc).__name__}: {exc}"))
             continue
-        listeners.extend(Listener(name, events, target, floor, wait_ms)
-                         for events, target, floor, wait_ms in rows)
+        listeners.extend(Listener(name, events, target, floor, wait_ms, recent)
+                         for events, target, floor, wait_ms, recent in rows)
         notices.extend(Notice(name, reason) for reason in said)
     for b in broken:
         log.warning("listeners of %s are off: %s", b.module, b.reason)
@@ -310,11 +341,12 @@ def _start_settings(env) -> tuple[tuple[str, ...] | None, int]:
     return tuple(settings["start.order"]), int(settings["start.limit_chars"])
 
 
-def _rows(module) -> tuple[list[tuple[frozenset[str], str, str | None, str | None]],
+def _rows(module) -> tuple[list[tuple[frozenset[str], str, str | None, str | None,
+                                      str | None]],
                           list[str]]:
-    """The rows of a `LISTENERS` as `(events, target, floor, wait_ms)`, and what the doctor should
-    say of what was ignored: options this turns doesn't know, and rows longer than
-    three items."""
+    """The rows of a `LISTENERS` as `(events, target, floor, wait_ms, recent_turns)`,
+    and what the doctor should say of what was ignored: options this turns doesn't
+    know, and rows longer than three items."""
     rows = getattr(module, "LISTENERS", None)
     if not isinstance(rows, (tuple, list)):
         raise ValueError("it defines no LISTENERS tuple")
@@ -327,7 +359,8 @@ def _rows(module) -> tuple[list[tuple[frozenset[str], str, str | None, str | Non
         if len(row) > 3:
             longer += 1
         events, target = row[0], row[1]
-        floor, wait_ms, unknown_options = _options(row, row[2] if len(row) > 2 else None)
+        floor, wait_ms, recent, unknown_options = _options(
+            row, row[2] if len(row) > 2 else None)
         said.extend(f"this turns doesn't know option {k!r} (row {target!r}); it is "
                     "ignored" for k in unknown_options)
         if isinstance(events, str):
@@ -344,7 +377,7 @@ def _rows(module) -> tuple[list[tuple[frozenset[str], str, str | None, str | Non
         if not isinstance(target, str) or not _TARGET.fullmatch(target):
             raise ValueError(f"the row {row!r} has target {target!r}; use "
                              '"package.module:function"')
-        out.append((events, target, floor, wait_ms))
+        out.append((events, target, floor, wait_ms, recent))
     if longer:
         said.append(f"{longer} of its rows carry more than (events, target, options); "
                     "this turns is older than the row and reads only its first three "
@@ -352,12 +385,12 @@ def _rows(module) -> tuple[list[tuple[frozenset[str], str, str | None, str | Non
     return out, said
 
 
-def _options(row, options) -> tuple[str | None, str | None, list[str]]:
-    """A row's floor and prompt-wait function from its options table, and the option names
-    this turns doesn't know. A table that isn't one, or an option that isn't a target,
-    refuses the row."""
+def _options(row, options) -> tuple[str | None, str | None, str | None, list[str]]:
+    """A row's floor, prompt-wait and recent-turns functions from its options table,
+    and the option names this turns doesn't know. A table that isn't one, or an option
+    that isn't a target, refuses the row."""
     if options is None:
-        return None, None, []
+        return None, None, None, []
     if not isinstance(options, Mapping):
         raise ValueError(f"the row {row!r} has a third item that is not a table of "
                          "options; use {\"floor\": \"package.module:function\"}")
@@ -369,8 +402,33 @@ def _options(row, options) -> tuple[str | None, str | None, list[str]]:
             raise ValueError(f"the row {row!r} has {key} {value!r}; use "
                              '"package.module:function"')
         named.append(value)
-    floor, wait_ms = named
-    return floor, wait_ms, sorted(str(k) for k in options if k not in OPTIONS)
+    floor, wait_ms, recent = named
+    return floor, wait_ms, recent, sorted(str(k) for k in options if k not in OPTIONS)
+
+
+def recent_turns_wanted(registry: Registry, env: Mapping[str, str]) -> int:
+    """How many recent turns the `prompt` rows want for this session: the most any
+    row's `recent_turns` function (called with `env`) asks for; 0 when none asks. A
+    function that does not import, raises, or answers something other than a whole
+    number of at least 0 adds nothing, logged. Never raises."""
+    wanted = 0
+    for ls in registry.naming("prompt"):
+        if ls.recent_turns is None:
+            continue
+        try:
+            value = _import(ls.recent_turns)(env)
+        except Exception as exc:  # noqa: BLE001 - one row's fault costs its own turns
+            log.warning("the recent_turns %s of row %s failed: %s: %s; it adds nothing",
+                        ls.recent_turns, ls.target, type(exc).__name__, exc)
+            continue
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            log.warning("the recent_turns %s of row %s answered %r, not a whole number; "
+                        "it adds nothing", ls.recent_turns, ls.target, value)
+            continue
+        wanted = max(wanted, value)
+    return wanted
 
 
 def prompt_wait_ms(registry: Registry, env: Mapping[str, str], listen_wait_ms: int) -> int:
@@ -653,11 +711,12 @@ def ask(registry: Registry, event: SessionEvent, wait_s: float, *,
 
     A `ready` or `start` event is the start moment: every `ready` row is told, and the
     start list's entries are asked; the result is the start context, or None. For
-    `prompt`, the texts joined in module-name order, or None. For `load`, `turn` and
-    `gone` the answers are ignored and this returns None at once, the calls running on,
-    unless `wait` asks it to wait for them up to `wait_s` too (the endpoint's own end, so
-    a `gone` call is not cut off by the process exiting). `after`, when given, is called in
-    each listener's thread once its call returned (the endpoint reads floors there).
+    `prompt` or `stop`, the texts joined in module-name order, or None. For `load`,
+    `turn` and `gone` the answers are ignored and this returns None at once, the calls
+    running on, unless `wait` asks it to wait for them up to `wait_s` too (the endpoint's
+    own end, so a `gone` call is not cut off by the process exiting). `after`, when given,
+    is called in each listener's thread once its call returned (the endpoint reads floors
+    there).
     """
     if event.event in ("ready", "start"):
         return _start(registry, event, wait_s, after)
@@ -706,6 +765,8 @@ def _start(registry: Registry, event: SessionEvent, wait_s: float,
     ready = registry.naming("ready")
     if ready:
         _launch(ready, replace(event, event="ready"), after)
+    if is_claude_fork(event):
+        return None
     the_plan = plan(registry)
     for entry, why in the_plan.skipped:
         if is_file_entry(entry) or is_run_entry(entry):
@@ -740,6 +801,12 @@ def _start(registry: Registry, event: SessionEvent, wait_s: float,
             joined = JOIN.join(t for t in (texts[id(ls)] for ls in e.rows) if t)
             per_entry.append((e.entry, joined or None))
     return share_out(per_entry, total)
+
+
+def is_claude_fork(event: SessionEvent) -> bool:
+    """Whether `event` is a Claude Code fork's start: the session carries its parent's
+    conversation, so no start entry is asked."""
+    return event.harness == "claude" and event.source == FORK_SOURCE
 
 
 def _log_once(registry: Registry, entry: str, why: str) -> None:
@@ -804,7 +871,9 @@ def _past_bound(code: int | None, wait_s: float) -> str:
 
 def _kill_group(proc: subprocess.Popen) -> None:
     """Kill `proc`'s process group, and stop reading it: a child that left the group may
-    still hold its output open."""
+    still hold its output open. On Windows `communicate` reads stdout in a thread of its
+    own, which holds the pipe's lock until a read returns, so closing it here would wait
+    for the last process holding it; that thread closes it itself when the pipe ends."""
     try:
         if os.name == "posix":
             os.killpg(proc.pid, signal.SIGKILL)
@@ -813,7 +882,7 @@ def _kill_group(proc: subprocess.Popen) -> None:
     except OSError:
         pass
     proc.wait()
-    for pipe in (proc.stdin, proc.stdout):
+    for pipe in (proc.stdin, proc.stdout) if os.name == "posix" else (proc.stdin,):
         try:
             if pipe is not None:
                 pipe.close()
@@ -1169,4 +1238,4 @@ __all__ = ["GROUP", "EVENTS", "RESERVED", "OPTIONS", "CONTEXT_EVENTS", "JOIN",
            "Broken", "Notice", "Registry", "Entry", "Plan", "SessionEvent", "After",
            "default_order", "start_ceiling", "load", "plan", "is_file_entry", "cut",
            "share_out", "ask", "after_rows", "AfterTool", "Floors", "CYCLE_READY_SOURCES",
-           "prompt_wait_ms"]
+           "FORK_SOURCE", "is_claude_fork", "prompt_wait_ms", "recent_turns_wanted"]

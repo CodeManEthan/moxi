@@ -2,16 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  CALENDAR_LABEL, calendarModel, calendarPath, PERIODS_SHOWN, periodDays, periodSpan, pickColumn,
+  CALENDAR_LABEL, calendarModel, calendarPath, dayClock, PERIODS_SHOWN, periodDays, periodSpan, pickColumn,
 } from "../src/calendar-model.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
 
 // Every time is read in UTC here, whatever the machine's zone.
 const pad = (n) => String(n).padStart(2, "0");
-const UTC = {
-  time: (at) => { const d = new Date(at * 1000); return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`; },
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-  noon: (day) => Date.parse(`${day}T12:00:00Z`) / 1000,
-};
+const UTC = dayClock(timesFor({ zone: "UTC", clock: "24-hour" }));
 const WEEK_S = 7 * 86_400;
 const OPENED = Date.parse("2026-11-13T23:00:00Z") / 1000;    // a Friday, 23:00
 const TODAY = "2026-11-16";
@@ -42,6 +39,24 @@ test("a day falls in the period that holds its local noon", () => {
   assert.deepEqual(periodDays(morning, UTC).at(-1), "2026-11-20");
   assert.deepEqual(periodDays({ opened: "nope", resets_at: "nope" }, UTC), []);
   assert.equal(periodSpan(open, UTC), "Nov 14 to Nov 20");
+});
+
+test("a reset between a day's noon and its evening leaves the day in the period it closes", () => {
+  // Tue Dec 1 15:00 UTC: Dec 1's noon is before it, so Dec 1 belongs to the period before.
+  const afternoon = { opened: "2026-12-01T15:00:00Z", resets_at: "2026-12-08T15:00:00Z" };
+  assert.deepEqual(periodDays(afternoon, UTC),
+                   ["2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07", "2026-12-08"]);
+  // 01:00 in Tokyo is 16:00 UTC the day before: the window holds Tokyo's Dec 1 to Dec 7.
+  const tokyo = dayClock(timesFor({ zone: "Asia/Tokyo", clock: "24-hour" }));
+  const early = { opened: "2026-11-30T16:00:00Z", resets_at: "2026-12-07T16:00:00Z" };
+  assert.deepEqual(periodDays(early, tokyo),
+                   ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07"]);
+  assert.equal(periodSpan(early, tokyo), "Dec 1 to Dec 7");
+  // Auckland at +13: a reset at 13:00 there (00:00 UTC) is after Dec 1's noon.
+  const auckland = dayClock(timesFor({ zone: "Pacific/Auckland", clock: "12-hour" }));
+  const midday = { opened: "2026-12-01T00:00:00Z", resets_at: "2026-12-08T00:00:00Z" };
+  assert.deepEqual(periodDays(midday, auckland).slice(0, 1), ["2026-12-02"]);
+  assert.deepEqual(periodDays(midday, auckland).at(-1), "2026-12-08");
 });
 
 test("the calendar reads every day since the oldest period opened", () => {

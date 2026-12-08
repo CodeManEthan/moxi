@@ -154,6 +154,10 @@ ASK_INDEX_SLACK = constants.RESCAN_LIMIT // 10
 TRIM_INTERVAL = 24 * 3600
 #: How often the trim loop wakes to check `TRIM_INTERVAL`.
 TRIM_TICK = 5.0
+#: How often `main` wakes from waiting to be stopped. Windows runs a signal's handler only
+#: when the main thread runs Python code, and a wait with no timeout never returns to it
+#: there, so a started daemon took Ctrl+Break and never stopped.
+STOP_TICK = 0.5
 #: How long durable pending expiry notices wait between owner-send attempts.
 EXPIRY_NOTICE_RETRY_S = 60.0
 
@@ -3323,8 +3327,9 @@ class Daemon:
     @staticmethod
     def _lowering_text(binding: Binding, lowered: dict) -> str:
         at = lowered.get("at")
-        when = time.strftime("%H:%M", time.localtime(at)) if isinstance(at, (int, float)) \
-            else "?"
+        from moxi import times
+
+        when = times.clock(at) if isinstance(at, (int, float)) else "?"
         cached, inp = lowered.get("cached"), lowered.get("input")
         tokens = (f"cached {cached:,} of {inp:,} tokens" if isinstance(cached, int)
                   and isinstance(inp, int) else "cached tokens not known")
@@ -4077,10 +4082,12 @@ def main(argv=None) -> int:  # pragma: no cover - exercised by the CLI smoke run
     # `finally`, every restart left its custody intervals open for the next boot's
     # fence, and the fence's warning could not tell a crash from a restart. Installed
     # before `start()` binds the socket, so no stop can land in a window the handler
-    # does not cover.
+    # does not cover. Windows has no SIGHUP, and a SIGTERM sent there ends the process
+    # with no handler run; its stop that reaches one is Ctrl+Break (SIGBREAK), which
+    # Windows sends to a daemon started in a process group of its own.
     stopping = threading.Event()
-    # SIGHUP does not exist on Windows.
-    for sig in (signal.SIGTERM, getattr(signal, "SIGHUP", None)):
+    for sig in (signal.SIGTERM, getattr(signal, "SIGHUP", None),
+                getattr(signal, "SIGBREAK", None)):
         if sig is not None:
             signal.signal(sig, lambda *_: stopping.set())
     # A daemon on the local backend provisions an empty directory itself, so an install
@@ -4104,7 +4111,8 @@ def main(argv=None) -> int:  # pragma: no cover - exercised by the CLI smoke run
         raise SystemExit(str(exc)) from None
     log.info("comms daemon listening on %s", daemon.socket_path)
     try:
-        stopping.wait()
+        while not stopping.wait(STOP_TICK):
+            pass
     except KeyboardInterrupt:
         pass
     finally:

@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 
 import pytest
-from moxi import cli
+from moxi import cli, times as moxi_times
 
 from moxi_rounds import (answering, asking, dropping, export, index, listing, log, opening,
                          options, paths, preparing, ruling)
@@ -24,6 +24,10 @@ RULED = "Usage is not calculated in the status line; it may be shown there."
 #: computed.
 T1, T2, T3, T4, T5, T6 = (f"2026-01-02T03:04:0{second}Z" for second in range(1, 7))
 NOW = "2026-01-05T03:04:01Z"
+
+
+def shown(at):
+    return moxi_times.moment(at)
 
 #: The fields every question has, as data.
 BARE = {"holder", "id", "text", "from", "blocks", "state", "by", "at"}
@@ -115,20 +119,23 @@ def test_the_rounds_as_data_are_the_rounds_as_lines(rounds, capsys):
     assert found["rounds"] == [
         {"name": A, "project": "proj-a", "folder": str(rounds / "a-round"),
          "status": "open", "flow": "fix", "lead": None,
-         "step": {"step": "commission", "stage": "B1", "state": "waiting"},
-         "counts": {"open": 1, "parked": 0}, "standing": None,
-         "ended": None},
+             "step": {"step": "commission", "stage": "B1", "state": "waiting"},
+             "counts": {"open": 1, "parked": 0}, "standing": None,
+             "stalls": [],
+             "ended": None},
         {"name": B, "project": "proj-a", "folder": str(rounds / "b-round"),
          "status": "open", "flow": "fix", "lead": None,
-         "step": {"step": "commission", "stage": None, "state": "ready"},
-         "counts": {"open": 0, "parked": 0}, "standing": None,
-         "ended": None},
+             "step": {"step": "commission", "stage": None, "state": "ready"},
+             "counts": {"open": 0, "parked": 0}, "standing": None,
+             "stalls": [],
+             "ended": None},
         {"name": C, "project": "proj-b",
          "folder": str(rounds.parent.parent / "notes-b" / "rounds" / "c-round"),
          "status": "open", "flow": "fix", "lead": None,
-         "step": {"step": "commission", "stage": None, "state": "ready"},
-         "counts": {"open": 0, "parked": 0}, "standing": None,
-         "ended": None}]
+             "step": {"step": "commission", "stage": None, "state": "ready"},
+             "counts": {"open": 0, "parked": 0}, "standing": None,
+             "stalls": [],
+             "ended": None}]
 
 
 def test_a_project_named_keeps_the_rounds_to_its_own(rounds, capsys):
@@ -175,7 +182,7 @@ def test_a_dropped_round_is_listed_only_among_the_ended_with_how_and_when(
                               "at": T6, "numbers": numbers_of(rounds, "b-round")}
     assert found["counts"] == {"open": 0, "parked": 0}
     assert printed(capsys, "--closed") == printed(capsys, "proj-a", "--closed") == (
-        f"{B}   dropped by operator at {T6}, record comms:30   flow fix   "
+        f"{B}   dropped by operator at {shown(T6)}, record comms:30   flow fix   "
         "open questions: 0   parked: 0\n")
     assert printed(capsys, "proj-b", "--closed") == "no round of proj-b has ended\n"
 
@@ -307,21 +314,21 @@ def test_what_waits_is_every_open_and_parked_question(rounds, capsys):
     waiting_setup()
 
     assert printed(capsys, "--waiting") == f"""\
-waiting on the operator, computed {NOW}
+waiting on the operator, computed {shown(NOW)}
 
 Waiting on you:
 
 open questions:
   proj-a P1: {THIRD}
-    from: comms:11   blocks: none   state: open   by: critic   at: {T3}   \
+    from: comms:11   blocks: none   state: open   by: critic   at: {shown(T3)}   \
 age: 2 days   options: none   prepared: none
   {A} Q1: {SAID}
-    from: comms:11   blocks: all   state: open   by: scout   at: {T1}   \
+    from: comms:11   blocks: all   state: open   by: scout   at: {shown(T1)}   \
 age: 3 days   options: a, b   prepared: none
     ruled since it was asked: a-round C2, C1
   {C} Q1: {SAID}
     from: https://example.test/q   blocks: all   state: open   by: helper   \
-at: {T2}   age: 2 days   options: none   prepared: none
+at: {shown(T2)}   age: 2 days   options: none   prepared: none
     ruled since it was asked: proj-b S1
 
 decisions to rule:
@@ -346,7 +353,7 @@ decisions not put to you:
 
 parked questions, not put to you:
   {A} Q2: {OTHER}
-    from: comms:11   blocks: B2   state: parked   by: scout   at: {T2}   until: B2
+    from: comms:11   blocks: B2   state: parked   by: scout   at: {shown(T2)}   until: B2
 
 builds idle, gone, empty, unclear, sharing or not read:
   none
@@ -382,7 +389,7 @@ def test_every_question_that_waits_says_who_asked_it_and_when(rounds, capsys):
 
     for one in (*found["open"], *found["parked"]):
         assert BARE <= set(one)
-        assert f"by: {one['by']}   at: {one['at']}" in out
+        assert f"by: {one['by']}   at: {shown(one['at'])}" in out
     assert {(one["by"], one["at"]) for one in found["open"]} == {
         ("critic", T3), ("scout", T1), ("helper", T2)}
 
@@ -417,14 +424,14 @@ def test_a_project_named_keeps_what_waits_to_its_own(rounds, capsys):
     assert [(one["holder"], one["id"]) for one in found["open"]] == [(C, "Q1")]
     assert found["parked"] == []
     out = printed(capsys, "proj-b", "--waiting")
-    assert out.startswith(f"waiting on the operator in proj-b, computed {NOW}\n")
+    assert out.startswith(f"waiting on the operator in proj-b, computed {shown(NOW)}\n")
     assert "parked questions, not put to you:\n  none\n" in out
     assert "proj-a" not in out
 
 
 def test_with_nothing_waiting_each_kind_says_none(rounds, capsys):
     assert printed(capsys, "--waiting") == f"""\
-waiting on the operator, computed {NOW}
+waiting on the operator, computed {shown(NOW)}
 
 Waiting on you:
 

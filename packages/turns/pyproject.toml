@@ -31,10 +31,13 @@ Issues = "https://github.com/CodeManEthan/moxi/issues"
 
 # Only the core declares the `moxi` script.
 [project.scripts]
-# Internal entry points, spawned by the Claude runner or a Codex host, never typed.
+# Internal entry points, spawned by the Claude runner, a Codex host or a launcher, never
+# typed.
 moxi-turns-endpoint = "moxi_turns.claude_endpoint:main"
+moxi-turns-opencode-host = "moxi_turns.opencode_host:main"
 moxi-turns-ping = "moxi_turns.codex_hooks:main"
 moxi-turns-codex-host = "moxi_turns.codex_host:main"
+moxi-turns-claude-host = "moxi_turns.claude_host:main"
 
 # The module's one announcement, read by moxi.modules.
 [project.entry-points."moxi.modules"]

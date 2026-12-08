@@ -48,7 +48,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
-from moxi import units
+from moxi import times, units
 
 from . import state, store
 from .rows import ModuleRow, UserRow
@@ -82,8 +82,8 @@ CAUSES = ("elsewhere", "no-supervisor", "removing", "switched-off", "unknown", "
 class Verdict:
     """A row's verdict. `state` is `ok`, `warn`, `fail` or `off`; `unknown` is True when
     the verdict is `warn` because a value could not be read; `reason` says why in a few
-    words; `fix` is one command, or where the log is, or None; `cause` one of `CAUSES`,
-    or None."""
+    words, a time in it in the core's shown zone and clock (`moxi.times`); `fix` is one
+    command, or where the log is, or None; `cause` one of `CAUSES`, or None."""
 
     state: str
     reason: str
@@ -308,7 +308,10 @@ def _state_verdict(row: Row, st, is_enabled, *, socket, supervisor, booted, unre
 
 def _missing(row: Row, *, is_enabled: bool) -> Verdict:
     if isinstance(row, ModuleRow):
-        fix = f"moxi install {row.module}"
+        # A core without `write_fix` has no `--units-only` either, so it gets the bare
+        # install it takes.
+        write_fix = getattr(units, "write_fix", None)
+        fix = write_fix(row.module) if write_fix is not None else f"moxi install {row.module}"
     elif row.form == "written":
         fix = _cmd("enable" if is_enabled else "disable", row)
     else:
@@ -330,8 +333,8 @@ def _daemon(row: Row, st, *, is_enabled: bool, socket, booted, module_stop) -> V
         if not running:
             stopped = stop_recorded(row, booted, module_stop)
             if stopped is not None:
-                return Verdict("warn", f"stopped by hand at {stopped}", _cmd("start", row),
-                               cause="stopped")
+                return Verdict("warn", f"stopped by hand at {times.moment(stopped)}",
+                               _cmd("start", row), cause="stopped")
             why = f" (failed: {st.detail})" if st.state == "failed" and st.detail else (
                 " (failed)" if st.state == "failed" else "")
             return Verdict("fail", f"not running{why}", _cmd("start", row),
@@ -381,9 +384,9 @@ def _timer(row: Row, st, *, is_enabled: bool) -> Verdict:
                        cause="schedule-failed")
     last = last_run(st)
     if last is not None and last.failed:
-        at = f" at {last.at}" if last.at else ""
+        ran = f" at {times.moment(last.at)}" if last.at else ""
         hint = f"; {AS_TIMER}" if _adopted_task(row, st) else ""
-        return Verdict("warn", f"last run failed ({last.text}{at}){hint}", st.log,
+        return Verdict("warn", f"last run failed ({last.text}{ran}){hint}", st.log,
                        cause="last-run")
     if last is None:
         return Verdict("ok", "armed, no run yet", cause="armed")

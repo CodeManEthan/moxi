@@ -4,6 +4,7 @@ secrets built at run time, and a call context that records what a tool logs."""
 from __future__ import annotations
 
 import asyncio
+import os
 import random
 import string
 import sys
@@ -27,6 +28,18 @@ def make_root(tmp_path: Path) -> Path:
     return root
 
 
+#: Windows has no FIFOs, so a test of one runs elsewhere.
+FIFOS = pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="Windows has no FIFOs")
+
+
+def make_fifo(path: Path) -> bool:
+    """A FIFO at `path` where the system has them, and whether one was made."""
+    if not hasattr(os, "mkfifo"):
+        return False
+    os.mkfifo(path)
+    return True
+
+
 def token(seed: int = 1) -> str:
     """A made-up GitHub token, of the shape the chat redaction finds."""
     pick = random.Random(seed)
@@ -47,7 +60,7 @@ def write(root: Path, rel: str, text: str | bytes) -> Path:
     if isinstance(text, bytes):
         path.write_bytes(text)
     else:
-        path.write_text(text, encoding="utf-8")
+        path.write_text(text, encoding="utf-8", newline="")
     return path
 
 

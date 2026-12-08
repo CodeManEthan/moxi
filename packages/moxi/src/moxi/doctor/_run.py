@@ -1,6 +1,6 @@
 """The doctor's runner: every check `moxi doctor` makes, and the command itself.
 
-    moxi doctor [MODULE...] [--json] [--costs]
+    moxi doctor [MODULE...] [--json] [--costs] [--fix]
     moxi doctor --clear MODULE KEY
 
 `run(modules)` makes the checks in this order and returns their rows:
@@ -39,9 +39,16 @@
     13. the time row, on module `moxi`: the zone and clock times are shown in and where
         each came from, failing on a setting that can't be used and warning on a
         fallback, an ignored `TZ` or a macOS clock forced against its locale (`time_row`);
-    14. each `moxi.doctor` extension entry's rows;
-    15. each module's `DOCTOR` rows;
-    16. with `costs=True`, each module's active daemons against its `BUDGETS`. On
+    14. the memory cap rows, on module `moxi`: the backend this machine's caps get and
+        what it measures, `memory_cap.required` and which caps are on, failing on a
+        setting that can't be used; on the scope backend the `tests` group's figure and
+        use, and each Moxi scope whose waiter is gone, ended with `fix=True`
+        (`moxi._cap.doctor_rows`); then the memory gate's figures and last reading, and
+        each present module's daemon that declares a `slice`, with it, or that this
+        system's supervisor ignores it (`moxi.memgate.doctor_rows`);
+    15. each `moxi.doctor` extension entry's rows;
+    16. each module's `DOCTOR` rows;
+    17. with `costs=True`, each module's active daemons against its `BUDGETS`. On
         Windows their open handles are shown and never compared with the `fds` budget,
         a POSIX fd limit: a handle count also holds events, threads and registry keys.
 
@@ -51,9 +58,10 @@ each, a `HEALTH` target with `HEALTH_SECONDS`; one that overruns, raises or retu
 another type is a `fail` row naming it, and a thread that overran is left to finish on
 its own (a daemon thread, its result dropped).
 
-The checks only read (the placements too: the doctor never places or removes one), with one
-exception: `--costs` appends one sample per measured
-daemon to `STATE/moxi/costs.jsonl`, the history its idle CPU rate is taken against.
+The checks only read (the placements too: the doctor never places or removes one), with two
+exceptions: `--costs` appends one sample per measured
+daemon to `STATE/moxi/costs.jsonl`, the history its idle CPU rate is taken against, and
+`--fix` ends each Moxi memory scope whose waiter is gone.
 """
 
 from __future__ import annotations
@@ -97,18 +105,20 @@ _SIZES = {"": 1, "K": 1024, "M": 1024 ** 2, "G": 1024 ** 3}
 # -- the run -----------------------------------------------------------------------------------
 
 def run(modules: Iterable[str] | None = None, *, costs: bool = False,
-        runner=None) -> list[Row]:
+        runner=None, fix: bool = False) -> list[Row]:
     """Every check, in order, for `modules` (every module and the core when None).
 
     `runner` is the supervisor runner `moxi.units.status` is given (tests pass a fake).
+    With `fix`, the memory cap check ends each Moxi scope whose waiter is gone.
     """
     ctx = _Context(modules, runner)
+    ctx.fix = fix
     rows: list[Row] = []
     failed: list[Row] = []
     checks = [_check_modules, _check_settings, _check_extensions, _check_units,
               _check_stores, _check_home, _check_strays, _check_setup, _check_records,
-              _check_placements, _check_terminal, _check_units_path, _check_time, _check_entries,
-              _check_doctors]
+              _check_placements, _check_terminal, _check_units_path, _check_time,
+              _check_memory_cap, _check_entries, _check_doctors]
     if costs:
         checks.append(_check_costs)
     for check in checks:
@@ -135,6 +145,7 @@ class _Context:
         self.present = [found for found in self.scan
                         if found.state == modules.PRESENT and self.wanted(found.name)]
         self.states: list = []
+        self.fix = False
 
     def wanted(self, module: str) -> bool:
         return self.selected is None or module in self.selected
@@ -309,7 +320,7 @@ def _module_units(found, by_unit: Mapping) -> list[Row]:
     except units.DeclarationError as exc:
         decl = None
         rows.append(Row(module, "UNITS_FROM", "fail", f"UNITS_FROM failed: {exc.text}",
-                        f"fix {found.units_from}, then: moxi install {module}"))
+                        f"fix {found.units_from}, then: {units.write_fix(module)}"))
     if decl is not None:
         for (kind, key), reason in sorted(decl.rejected.items()):
             if kind == "health":
@@ -345,9 +356,10 @@ def _module_units(found, by_unit: Mapping) -> list[Row]:
 
 def _shared_fix(found, change, changes) -> str | None:
     """The fix for a new or changed switched timer whose switch other units also use, when
-    that switch reads on: an install holds it then, so the fix turns the key off for the
-    install and on again after. None for every other unit."""
-    from .. import config
+    that switch reads on: writing its unit holds it then, so the fix turns the key off for
+    the write and on again after (`moxi.units.write_fix`'s shared form). None for every
+    other unit."""
+    from .. import config, units
     from ..units import _apply
 
     if change.kind != "timer" or change.action not in ("add", "change"):
@@ -361,24 +373,25 @@ def _shared_fix(found, change, changes) -> str | None:
         return None
     if not on:
         return None
-    return (f"moxi config set {module} {switch} false, then: moxi install {module}, then: "
-            f"moxi config set {module} {switch} true")
+    return units.write_fix(module, shared=switch)
 
 
 def _unit_row(change, state, install: str | None = None, *, socket=None,
               socket_row: bool = True) -> Row:
     """The row for one planned unit, with the supervisor's state folded in where a unit
-    is written. `install` replaces the plain `moxi install <module>` fix of a unit that is
-    not installed or stale. `socket` is a daemon's socket state, None for a daemon with
+    is written. A unit the plan adds, changes or removes is fixed by writing the module's
+    units alone (`moxi.units.write_fix`), or by `install` when given. `socket` is a daemon's socket state, None for a daemon with
     no `socket` and for every other kind; `socket_row` is False where the plan gives the
     socket no change of its own (launchd), so its state shows in the daemon's row
     (`_daemon_seen`).
 
     A change whose IPv6 addresses `plan` left out keeps that note in its row, and a
     socket change names the units it drops."""
+    from .. import units
+
     module = change.module
     label = f"{change.kind} {change.name}"
-    install = install or f"moxi install {module}"
+    install = install or units.write_fix(module)
     action, cause = change.action, change.cause
     note = _left_out(change)
     if action == "keep":
@@ -397,7 +410,7 @@ def _unit_row(change, state, install: str | None = None, *, socket=None,
     elif action == "refuse" and cause == "foreign":
         what = change.foreign.name if change.foreign is not None else "its file"
         planned = ("warn", f"{what} exists and was not written by moxi",
-                   f"moxi install {module} --replace")
+                   units.write_fix(module, replace=True))
     elif action == "refuse":
         planned = ("fail", change.reason, _fix_in(change.reason))
     elif action == "skip" and cause == "declaration":
@@ -621,18 +634,18 @@ def _last_row(module: str, label: str, line: Mapping | None, log: str | None) ->
     if result == "ran" and code == 0:
         seconds = line.get("seconds")
         took = f" in {seconds} s" if isinstance(seconds, (int, float)) else ""
-        return Row(module, name, "ok", f"ran at {at}, exit 0{took}")
+        return Row(module, name, "ok", f"ran at {at}, exit 0{took}")  # noqa: MX7 -- at is shared-formatter output
     if result == "ran":
-        return Row(module, name, "warn", f"ran at {at}, exit {code}", log)
+        return Row(module, name, "warn", f"ran at {at}, exit {code}", log)  # noqa: MX7 -- at is shared-formatter output
     if result == "off":
-        return Row(module, name, "ok", f"at {at}: switched off, so it did not run")
+        return Row(module, name, "ok", f"at {at}: switched off, so it did not run")  # noqa: MX7 -- at is shared-formatter output
     if result == "unreadable":
         return Row(module, name, "fail",
-                   f"at {at}: its config file could not be read, so it did not run",
+                   f"at {at}: its config file could not be read, so it did not run",  # noqa: MX7 -- at is shared-formatter output
                    f"moxi config {module} check")
     if result == "not-started":
-        return Row(module, name, "fail", f"at {at}: the command did not start", log)
-    return Row(module, name, "warn", f"at {at}: result {result!r}, exit {code}", log)
+        return Row(module, name, "fail", f"at {at}: the command did not start", log)  # noqa: MX7 -- at is shared-formatter output
+    return Row(module, name, "warn", f"at {at}: result {result!r}, exit {code}", log)  # noqa: MX7 -- at is shared-formatter output
 
 
 def _wrap_rows(module: str, ref: str, wrapped, state) -> list[Row]:
@@ -904,7 +917,7 @@ def _check_records(ctx: _Context) -> list[Row]:
 
                 at = times.moment(at)
             rows.append(Row(module, f"record {key}", "fail",
-                            str(record.get("text", "")) + (f" (at {at})" if at else ""),
+               str(record.get("text", "")) + (f" (at {at})" if at else ""),  # noqa: MX7 -- at is shared-formatter output
                             f"{fix}, then: {clear}" if fix else clear))
     return rows
 
@@ -1415,7 +1428,8 @@ def _started(pid: int) -> float | None:
 
 
 def _stamp(when: float) -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when))
+    return time.strftime(  # noqa: MX7 -- a stored UTC stamp
+        "%Y-%m-%dT%H:%M:%SZ", time.gmtime(when))
 
 
 def _parse_stamp(text) -> float | None:
@@ -1483,6 +1497,15 @@ def time_row() -> Row:
     return Row(names.HARNESS, "time", "ok", detail)
 
 
+def _check_memory_cap(ctx: _Context) -> list[Row]:
+    from .. import _cap, memgate, names
+
+    if not ctx.wanted(names.HARNESS):
+        return []
+    present = [found for found in ctx.scan if ctx.is_present(found.name)]
+    return [*_cap.doctor_rows(fix=ctx.fix), *memgate.doctor_rows(present)]
+
+
 def _check_terminal(ctx: _Context) -> list[Row]:
     from .. import names
 
@@ -1532,13 +1555,13 @@ def units_path_row() -> Row | None:
         return Row("moxi", "units PATH", "ok", detail)
     default = ("launchd's default PATH" if impl.name == "launchd"
                else "the user manager's PATH")
+    each = f"{units.write_fix('<module>')} for each module that has units"
     fixes = {
-        "record": (f"type {RECORD_COMMAND} in your own terminal, then moxi install each "
-                   "module that has units"),
+        "record": f"type {RECORD_COMMAND} in your own terminal, then {each}",
         "unreadable": ("fix the record's permissions or remove it, then type "
                        f"{RECORD_COMMAND} in your own terminal"),
         "path": ("give your terminal a PATH of full folder paths, then type "
-                 f"{RECORD_COMMAND} there and moxi install each module that has units"),
+                 f"{RECORD_COMMAND} there, then {each}"),
     }
     return Row("moxi", "units PATH", "warn",
                f"no PATH is written into units, so they start with {default}: {taken.problem}",
@@ -1608,11 +1631,13 @@ def _unwritable(record: Path) -> OSError | None:
     nearest folder above it that exists must be writable by this account."""
     import errno
 
+    from .. import files
+
     check_dir = record.parent
     while not check_dir.exists() and check_dir.parent != check_dir:
         check_dir = check_dir.parent
     for path in ((record,) if record.exists() else ()) + (check_dir,):
-        if not os.access(path, os.W_OK):
+        if not files.writable(path):
             return PermissionError(errno.EACCES, f"{path}: {os.strerror(errno.EACCES)}")
     return None
 
@@ -1638,9 +1663,11 @@ def main(argv: list[str]) -> int:
                         help="also measure each module's daemons against its BUDGETS")
     parser.add_argument("--clear", nargs=2, metavar=("MODULE", "KEY"),
                         help="remove the record KEY a program left for MODULE, and exit")
+    parser.add_argument("--fix", action="store_true",
+                        help="end each Moxi memory scope whose waiter is gone")
     args = parser.parse_args(argv)
     if args.clear is not None:
-        if args.modules or args.json or args.costs:
+        if args.modules or args.json or args.costs or args.fix:
             parser.error("--clear takes a module and a key and nothing else")
         module, key = args.clear
         try:
@@ -1653,7 +1680,7 @@ def main(argv: list[str]) -> int:
     for name in args.modules:
         if not names.is_module_name(name):
             parser.error(f"{name!r} is not a module name")
-    rows = run(args.modules or None, costs=args.costs)
+    rows = run(args.modules or None, costs=args.costs, fix=args.fix)
     if args.json:
         print(json.dumps([as_json(row) for row in rows], indent=2))
     else:

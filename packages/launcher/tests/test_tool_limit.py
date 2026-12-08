@@ -172,7 +172,9 @@ RUNS = {"target": ["slot"], "trigger": "prompt-submit", "hold": "until-report",
 
 
 def child(values, harness="claude"):
-    return children.check_child("probe", values, harness, available=every, conditions=every)
+    caller = (values.get("report") or {}).get("to") == "caller"
+    return children.check_child("probe", values, harness, available=every, conditions=every,
+                                parent=True, caller=caller)
 
 
 def test_a_reporting_child_s_empty_list_holds_its_report_command():
@@ -193,6 +195,66 @@ def test_a_child_with_no_report_runs_its_list_as_written():
     assert children.tool_rows(got.settings) == {"tool_limit": "read-only"}
 
 
+LIMITED_PARENT = {"harness": "claude", "model": "opus", "tool_limit": "listed",
+                  "tool_limit_list": ["read", "command:git status"]}
+
+
+@pytest.mark.parametrize("to", ["parent", "caller"])
+def test_a_reporting_fork_child_of_a_limited_parent_adds_the_report_command(to):
+    got = child({**RUNS, "report": {"to": to}})
+    assert children.tool_rows(got.settings, LIMITED_PARENT) == {
+        "tool_limit": "listed",
+        "tool_limit_list": ["read", "command:git status", tool_limit.REPORT_COMMAND]}
+
+
+def test_a_reporting_fork_child_of_a_read_only_parent_lists_its_forms_and_the_report():
+    got = child(RUNS)
+    assert children.tool_rows(got.settings, {"tool_limit": "read-only"}) == {
+        "tool_limit": "listed",
+        "tool_limit_list": ["read", "search", tool_limit.REPORT_COMMAND]}
+
+
+@pytest.mark.parametrize("parent", [{}, {"harness": "claude", "model": "opus"},
+                                    {"tool_limit": "none"}])
+def test_a_reporting_fork_child_of_an_unlimited_parent_stays_unlimited(parent):
+    got = child(RUNS)
+    assert not tool_limit.is_limited(children.tool_rows(got.settings, parent))
+
+
+def test_a_fork_child_with_no_report_copies_its_parent_s_list_unchanged():
+    got = child({"target": ["slot"], "lifetime": "until-report"})
+    assert children.tool_rows(got.settings, LIMITED_PARENT) == {
+        "tool_limit": "listed", "tool_limit_list": ["read", "command:git status"]}
+
+
+def test_a_fork_child_s_own_limit_is_used_over_its_parent_s():
+    got = child({**RUNS, "tool_limit": "listed", "tool_limit_list": ["search"]})
+    assert children.tool_rows(got.settings, LIMITED_PARENT)["tool_limit_list"] == [
+        "search", tool_limit.REPORT_COMMAND]
+
+
+def test_a_fresh_child_takes_no_limit_from_its_parent():
+    got = child({**RUNS, "start": "fresh"})
+    assert children.tool_rows(got.settings, LIMITED_PARENT) == {}
+
+
+def test_a_reporting_fork_child_s_stamp_admits_the_report_command():
+    got = child({**RUNS, "report": {"to": "caller"}})
+    values = {**catalog.forked("claude", LIMITED_PARENT),
+              **children.tool_rows(got.settings, LIMITED_PARENT)}
+    stamped = compose(**values)
+    assert json.loads(stamped.env[turns.TOOLS_ENV])["list"] == [
+        "read", "command:git status", tool_limit.REPORT_COMMAND]
+
+    def judged(command):
+        return turns.tool_list.judge(turns.ToolCall(
+            harness="claude", session_id="s1", agent_id=None,
+            tool="Bash", input={"command": command}, cwd="/work", env=dict(stamped.env)))
+
+    assert not isinstance(judged('moxi turns report "Found: it"'), turns.Deny)
+    assert isinstance(judged("git push"), turns.Deny)
+
+
 def test_a_fork_child_may_set_the_tool_limit_rows():
     got = child({**RUNS, "tool_limit": "read-only"})
     assert got.settings["rows"] == {"tool_limit": "read-only"}
@@ -209,10 +271,10 @@ def test_a_child_s_bad_tool_list_is_refused(values, code):
     assert caught.value.code == code and caught.value.row == "child.probe"
 
 
-def test_a_limited_child_on_codex_is_refused_not_yet():
+def test_a_limited_child_on_codex_is_refused_child_needs():
     with pytest.raises(children.ChildRefused) as caught:
         child({**RUNS, "tool_limit": "read-only"}, harness="codex")
-    assert caught.value.code == "not-yet"
+    assert caught.value.code == "child-needs"
 
 
 def test_a_limited_child_needs_turns():

@@ -9,8 +9,8 @@ project's repo as `git-hooks list --projects` does (`projects.with_projects`): o
 pieces is a repo with `indexed` false, one without is in `unindexed`. It cuts each to the
 route's declared keys and adds the command lines the page offers to copy, each one of `moxi
 repo`'s own commands with the repo's path quoted as a person pastes it, the pieces
-installed modules offer and the declarations refused (`api.available()`), and the server's
-local date.
+installed modules offer and the declarations refused (`api.available()`), and today's
+date in the shown zone.
 
 It never raises. A failure of repo's own (`api.Failure`, such as an index that can't be
 read) is a 200 with `state` `error` and that failure's text, which is what the command
@@ -31,7 +31,6 @@ Like `page`, this module reaches loopback only through `moxi.modules.load`.
 
 from __future__ import annotations
 
-import datetime as dt
 import logging
 import os
 import threading
@@ -39,6 +38,8 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+
+from moxi import times
 
 from . import api, committer, projects
 from .run import quote_arg
@@ -62,8 +63,8 @@ def _command(label: str, *words: str) -> dict[str, str]:
 
 
 def _today() -> str:
-    """The page server's local date, `YYYY-MM-DD`."""
-    return dt.date.today().isoformat()
+    """Today's date in the shown zone, `YYYY-MM-DD`."""
+    return times.day(time.time())
 
 
 def _home() -> str | None:

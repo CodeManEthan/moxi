@@ -2,8 +2,8 @@
 
     moxi usage prices [MODEL] [--provider P] [--json]
     moxi usage prices update [--dry-run] [--revert] [--json]
-    moxi usage limits [--harness H] [--no-pull] [--json]
-    moxi usage room HARNESS [--mark WINDOW=PERCENT]... [--pace WINDOW=PACE]...
+    moxi usage limits [--harness H] [--usage-account ID] [--no-pull] [--json]
+    moxi usage room HARNESS [--usage-account ID] [--mark WINDOW=PERCENT]... [--pace WINDOW=PACE]...
         [--wrap WINDOW=PERCENT]... [--when-unknown wait|go] [--no-pull] [--json]
     moxi usage context SESSION [--harness H] [--agent ID] [--json]
     moxi usage restart-point [SESSION [--agent ID] [--harness H]] [--json]
@@ -14,6 +14,7 @@
         [--until DATE] [--harness H] [--project P] [--model M] [--utc] [--no-pass] [--json]
     moxi usage requests SESSION [--agent ID] [--since DATE] [--until DATE] [--harness H]
         [--project P] [--model M] [--utc] [--no-pass] [--json]
+    moxi usage skills [--utc] [--no-pass] [--json]
     moxi usage index [--rebuild] [--force] [--no-wait] [--check] [--json]
 
 `prices MODEL` prints the model's facts and where each came from, and exits 1 when the
@@ -53,9 +54,11 @@ session's context cannot be read. `marks` alone prints each session's fired mark
 on disk, and each agent the worker ceiling has stopped.
 
 The report verbs run the index's pass first, unless `--no-pass`, and print tokens and cost
-from the index (`moxi_usage.reports`). Days are local time, or UTC with `--utc`; `--since`
-and `--until` are dates (`YYYY-MM-DD`), both included. A cost the model table cannot give
-is never printed as $0: the row is marked and the tokens are counted as unpriced.
+from the index (`moxi_usage.reports`). Days are cut in the shown zone, or UTC with
+`--utc`; `--since` and `--until` are days (`YYYY-MM-DD`, `YYYYMMDD`, `Nov 5`, `today`),
+both included, or times (`YYYY-MM-DDTHH:MM`) in the same zone. A cost the model table
+cannot give is never printed as $0: the row is marked and the tokens are counted as
+unpriced.
 
 `terms` prints every term of each cost: per price group, each token class's tokens, the
 price it paid and the dollars, adding up to the group's cost; then the total and the cost
@@ -68,6 +71,13 @@ it has, and why it is unpriced.
 window, its tokens by class and its cost, with a line where a compaction falls; first a
 header with the agent's requests, turns, compactions and window. It exits 1 when no
 request of that session and agent is in range, and 2 for an argument it can't use.
+
+`skills` prints one line per skill name loaded in the last 30 days, most loaded first:
+its loads, the main sessions that loaded it and its last load, then, when the count did
+not read every transcript in the window, a line for each thing it did not read. It runs
+the pass first, waiting for another pass up to `index.wait_s` and exiting 75 past it;
+`--no-pass` reads the index as it is. Days are cut in the shown zone, or UTC with
+`--utc`. `--json` prints the report as one object (`reports.skills_answer`).
 
 `index` runs the token index's pass (`moxi_usage.index`), prints what it did in one line,
 then the index's `status` report, lane by lane (with `--json`, both). It exits 75 when
@@ -118,6 +128,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi usage") -> int:
                               "readings kept in the last days.")
     limits.add_argument("--harness", choices=harnesses.LIMITS,
                         help="only this harness's windows")
+    limits.add_argument("--usage-account", help="only this stable usage-account id")
     limits.add_argument("--no-pull", dest="pull", action="store_false",
                         help="never ask Codex for a new reading, even when the newest is "
                              "stale")
@@ -127,6 +138,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi usage") -> int:
     _restart_parser(verbs)
     _marks_parser(verbs)
     _report_verbs(verbs)
+    _skills_parser(verbs)
     _index_parser(verbs)
     parsed = parser.parse_args(args)
     try:
@@ -142,6 +154,8 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi usage") -> int:
             return _marks_verb(parsed)
         if parsed.verb in REPORT_VERBS or parsed.verb in ("terms", "requests"):
             return _report(parsed, prog)
+        if parsed.verb == "skills":
+            return _skills(parsed, prog)
         if parsed.verb == "index":
             return _index(parsed, prog)
         return _prices(parsed)
@@ -319,10 +333,14 @@ def _limits(args: argparse.Namespace, prog: str, *, now: float | None = None) ->
     from . import limits
 
     try:
-        result = limits.limits(harness=args.harness, now=now, pull=args.pull)
+        result = limits.limits(harness=args.harness, now=now, pull=args.pull,
+                               usage_account=args.usage_account)
     except StoreTooNew as exc:
         print(f"{prog} limits: {exc}", file=sys.stderr)
         return exc.exit_code
+    except ValueError as exc:
+        print(f"{prog} limits: {exc}", file=sys.stderr)
+        return codes.USAGE
     if args.json:
         print(json.dumps(result.as_dict(), indent=2))
         return codes.OK
@@ -337,9 +355,13 @@ def limits_lines(result: Any) -> list[str]:
     from moxi_sessions.api import UNKNOWN
 
     lines = []
-    for harness in dict.fromkeys(row.harness for row in result.rows):
-        rows = result.of(harness)
-        cells = [f"{harness:<7}"] + [_cell(row, result.now) for row in rows]
+    groups = dict.fromkeys((row.usage_account_id, row.harness) for row in result.rows)
+    for account_id, harness in groups:
+        rows = [row for row in result.rows
+                if row.harness == harness and row.usage_account_id == account_id]
+        name = (harness if account_id == harness
+                else rows[0].usage_account_name or account_id or harness)
+        cells = [f"{name:<7}"] + [_cell(row, result.now) for row in rows]
         line = "   ".join(cells)
         ages = [row.age_s for row in rows if row.age_s is not UNKNOWN]
         if ages:
@@ -409,6 +431,7 @@ def _room_parser(verbs: Any) -> None:
                     "Exits 0 when it has room, 1 when it does not, and 2 when the "
                     "rule's shape is refused.")
     room.add_argument("harness", metavar="HARNESS", help="the harness to ask")
+    room.add_argument("--usage-account", help="the stable usage-account id to ask")
     room.add_argument("--mark", action=_OrderedMarks, dest="ordered", default=None,
                       metavar="WINDOW=PERCENT",
                       help="a percent mark; repeat for more than one, in order")
@@ -437,12 +460,16 @@ def _room(args: argparse.Namespace, prog: str) -> int:
             print(problem, file=sys.stderr)
         return codes.USAGE
     try:
-        answer = room(args.harness, mapping, pull=args.pull)
+        answer = room(args.harness, mapping, pull=args.pull,
+                      usage_account=args.usage_account)
     except StoreTooNew as exc:
         print(f"{prog} room: {exc}", file=sys.stderr)
         return exc.exit_code
     except RuleError as exc:
         print(exc, file=sys.stderr)
+        return codes.USAGE
+    except ValueError as exc:
+        print(f"{prog} room: {exc}", file=sys.stderr)
         return codes.USAGE
     if args.json:
         print(json.dumps(answer.as_dict(), indent=2))
@@ -677,9 +704,12 @@ def _report_verbs(verbs: Any) -> None:
 
 def _report_args(parser: Any) -> None:
     parser.add_argument("--since", metavar="DATE",
-                        help="the first day to count (YYYY-MM-DD)")
+                        help="the first day to count (YYYY-MM-DD, YYYYMMDD, Nov 5, "
+                             "today, yesterday or tomorrow), or a time to count from "
+                             "(YYYY-MM-DDTHH:MM)")
     parser.add_argument("--until", metavar="DATE",
-                        help="the last day to count (YYYY-MM-DD), included")
+                        help="the last day to count, as --since, included; or a time "
+                             "to count up to")
     parser.add_argument("--harness", choices=harnesses.SESSIONS,
                         help="count one harness only")
     parser.add_argument("--project", metavar="KEY",
@@ -687,10 +717,43 @@ def _report_args(parser: Any) -> None:
                              "with no project shows")
     parser.add_argument("--model", metavar="MODEL", help="count one model only")
     parser.add_argument("--utc", action="store_true",
-                        help="cut days in UTC, not local time")
+                        help="cut days in UTC, not the shown zone")
     parser.add_argument("--no-pass", action="store_true",
                         help="read the index as it is, without running its pass")
     parser.add_argument("--json", action="store_true", help="print one JSON object")
+
+
+#: What `--since` and `--until` read, as a refusal names them.
+BOUND_FORMS = ("a day (2026-11-05, 20261105, Nov 5, today, yesterday or tomorrow) or a "
+               "time (2026-11-05T10:00)")
+#: The days `today`, `yesterday` and `tomorrow` name, as days after today.
+_AHEAD = {"today": 0, "yesterday": -1, "tomorrow": 1}
+
+
+def _bound_text(text: str, *, utc: bool) -> str:
+    """`--since` or `--until` as `reports.bound` reads it: a compact day (`20261105`) as
+    its `YYYY-MM-DD`, a time (`2026-11-05T10:00`) as given, in the zone days are cut in;
+    any other text as `times.read_day` reads a day, with `today`, `yesterday` and
+    `tomorrow` UTC's days under `--utc`. Raises `ValueError` naming every form."""
+    import datetime as dt
+
+    plain = text.strip()
+    try:
+        if len(plain) == 8 and plain.isdigit():
+            return dt.date(int(plain[:4]), int(plain[4:6]), int(plain[6:])).isoformat()
+        if len(plain) > 10 and plain[10:11] in ("T", "t", " "):
+            dt.datetime.fromisoformat(plain)
+            return plain
+        if utc and plain.lower() in _AHEAD:
+            import time
+
+            today = dt.datetime.fromtimestamp(time.time(), dt.UTC).date()
+            return (today + dt.timedelta(days=_AHEAD[plain.lower()])).isoformat()
+        return times.read_day(plain)
+    except ValueError as exc:
+        weekday = "names a weekday" in str(exc)
+        said = str(exc).split("; ", 1)[0] if weekday else f"{text!r} is not a day or a time"
+        raise ValueError(f"{said}; give {BOUND_FORMS}") from exc
 
 
 def _report(args: argparse.Namespace, prog: str) -> int:
@@ -704,8 +767,15 @@ def _report(args: argparse.Namespace, prog: str) -> int:
         extra = {"by": args.by, "session": args.session}
     elif args.verb == "requests":
         extra = {"session": args.session, "agent": args.agent}
+    since = until = None
     try:
-        found = reports.report(args.verb, since=args.since, until=args.until,
+        since = _bound_text(args.since, utc=args.utc) if args.since else None
+        until = _bound_text(args.until, utc=args.utc) if args.until else None
+    except ValueError as exc:
+        print(f"{prog} {args.verb}: {exc}", file=sys.stderr)
+        return codes.USAGE
+    try:
+        found = reports.report(args.verb, since=since, until=until,
                                harness=args.harness, project=args.project,
                                model=args.model, tz="UTC" if args.utc else None,
                                fresh=not args.no_pass, **extra)
@@ -925,7 +995,9 @@ def requests_lines(found: Any) -> list[str]:
     lines = [f"agent {agent}: {_requests(total['requests'])}, "
              + ("no turns" if turns is None else f"{turns} turn{'' if turns == 1 else 's'}")
              + f", {count} compaction{'' if count == 1 else 's'}, {window}"]
-    head = [f"{'#':>5}", f"{'time':<14}", f"{'turn':>4}", f"{'model':<24}",
+    stamps = [_clock(row["ts"]) for row in found.rows]
+    width = max([len("time"), *map(len, stamps)])
+    head = [f"{'#':>5}", f"{'time':<{width}}", f"{'turn':>4}", f"{'model':<24}",
             f"{'context':>9}", f"{'%':>4}"]
     head += [f"{name:>{width}}" for name, _, width in _REQUEST_CLASSES]
     lines.append("  ".join([*head, f"{'cost':>10}"]))
@@ -933,12 +1005,12 @@ def requests_lines(found: Any) -> list[str]:
     for mark in total["marks"]:
         marks.setdefault(mark["after"], []).append(mark)
     lines.extend(_compaction_line(mark) for mark in marks.get(0, []))
-    for row in found.rows:
+    for row, stamp in zip(found.rows, stamps, strict=True):
         context = row["context"]
         percent = ""
         if context is not None and row["window"] is not UNKNOWN:
             percent = f"{100 * context / row['window']:.0f}%"
-        cells = [f"{row['n']:>5}", f"{_clock(row['ts'], found.tz):<14}",
+        cells = [f"{row['n']:>5}", f"{stamp:<{width}}",  # noqa: MX7 -- stamp is times.moment
                  f"{'' if row['turn'] is None else row['turn']:>4}",
                  f"{_cut(_model(row['model']), 24):<24}",
                  f"{'?' if context is None else _tokens(context):>9}", f"{percent:>4}"]
@@ -975,15 +1047,11 @@ def _compaction_line(mark: dict[str, Any]) -> str:
     return f"{'':>5}  -- compaction" + (f" ({', '.join(said)})" if said else "") + " --"
 
 
-def _clock(epoch: Any, tz: str) -> str:
-    """A request's time, month and day to the second, in the report's zone."""
-    import datetime as dt
-
+def _clock(epoch: Any) -> str:
+    """A request's moment to the second, in the shown zone and clock."""
     if not isinstance(epoch, (int, float)):
         return "?"
-    zone = dt.timezone.utc if tz == "UTC" else None
-    moment = dt.datetime.fromtimestamp(epoch, zone)
-    return moment.strftime("%m-%d %H:%M:%S")
+    return times.moment(epoch, show_seconds=True)
 
 
 def _requests(count: int) -> str:
@@ -1004,6 +1072,131 @@ def _dollars(value: Any) -> str:
 
 def _cut(text: str, width: int) -> str:
     return text if len(text) <= width else text[:width - 1] + "~"
+
+
+# --- skills ---------------------------------------------------------------------------
+
+def _skills_parser(verbs: Any) -> None:
+    skills = verbs.add_parser(
+        "skills", help="how often each skill was loaded in the last 30 days",
+        description="Print each skill name loaded in the last 30 days, most loaded first, "
+                    "with its loads, the sessions that loaded it and its last load, then "
+                    "what the count did not read. The index's pass runs first.")
+    skills.add_argument("--utc", action="store_true",
+                        help="cut days in UTC, not the shown zone")
+    skills.add_argument("--no-pass", action="store_true",
+                        help="read the index as it is, without running its pass")
+    skills.add_argument("--json", action="store_true", help="print one JSON object")
+
+
+def _skills(args: argparse.Namespace, prog: str) -> int:
+    from moxi.files import LockTimeout
+    from moxi.store import StoreError
+
+    from . import reports
+
+    tz = "UTC" if args.utc else None
+    try:
+        if args.no_pass:
+            found = reports.read("skills", tz=tz,
+                                 note="no pass ran first; this report reads the index as "
+                                      "it is")
+        else:
+            reports.run_pass()
+            found = reports.read("skills", tz=tz, passed=True)
+    except reports.ReportError as exc:
+        print(f"{prog} skills: {exc}", file=sys.stderr)
+        return codes.USAGE
+    except LockTimeout as exc:
+        print(f"{prog} skills: {exc}", file=sys.stderr)
+        return codes.TEMPFAIL
+    except StoreError as exc:
+        print(f"{prog} skills: {exc}", file=sys.stderr)
+        return getattr(exc, "exit_code", codes.ERROR)
+    if args.json:
+        print(json.dumps(reports.skills_answer(found), indent=2))
+    else:
+        for line in skills_lines(found):
+            print(line)
+    return codes.OK
+
+
+def skills_lines(found: Any) -> list[str]:
+    """`skills`'s text: one line per skill name, most loaded first, then what was not
+    read."""
+    answer_rows = found.rows
+    by_name: dict[str, dict[str, Any]] = {}
+    for row in answer_rows:
+        name = row["name"] if row["name"] else "(no name)"
+        held = by_name.setdefault(name, {"loads": 0, "in": set(), "last_at": None})
+        held["loads"] += row["loads"]
+        held["in"].update(row["in"])
+        if row["last_at"] is not None and (held["last_at"] is None
+                                           or row["last_at"] > held["last_at"]):
+            held["last_at"] = row["last_at"]
+    lines = []
+    if by_name:
+        width = min(max(len(name) for name in by_name), 40)
+        lines.append(f"{'skill':<{width}}  {'loads':>6}  {'sessions':>8}  last load")
+        for name, held in sorted(by_name.items(), key=lambda kv: (-kv[1]["loads"], kv[0])):
+            last = _clock(held["last_at"]) if held["last_at"] is not None else "?"
+            lines.append(f"{_cut(name, width):<{width}}  {held['loads']:>6}  "
+                         f"{len(held['in']):>8}  {last}")
+    else:
+        lines.append("no skill loads in the last 30 days")
+    total = found.total
+    lines.extend(missing_lines(total.get("missing") or ()))
+    if total.get("complete"):
+        lines.append("every transcript in the last 30 days was read")
+    zone = "local time" if found.tz == "local" else found.tz
+    lines.append(f"days in {zone}")
+    note = found.index.get("note")
+    if note:
+        lines.append(note)
+    return lines
+
+
+def missing_lines(missing: Any) -> list[str]:
+    """One line for each thing the count did not read."""
+    from moxi.harnesses import display_name
+
+    from .skills import OLD_AFTER_S
+
+    lines = []
+    for item in missing:
+        code, count = item["code"], item.get("count")
+        name = display_name(item["harness"]) if item.get("harness") else None
+        if code == "index":
+            lines.append(f"not read: {item.get('note')}")
+        elif code == "root":
+            lines.append(f"not read: {name} was not listed whole at the last pass"
+                         + (f" ({count} folders could not be read)" if count else ""))
+        elif code == "held":
+            lines.append(f"not read: {count} {name} transcripts changed in the window are "
+                         "held and could not be read")
+        elif code == "unread" and name is None:
+            lines.append("not read: no pass has run to its end since the last one started")
+        elif code == "unread":
+            lines.append(f"not read: {count} {name} transcripts are still to be read again "
+                         "for their skill loads")
+        elif code == "old":
+            lines.append(f"not read: the last pass ended over {OLD_AFTER_S // 60} minutes "
+                         "ago, or none has")
+        elif code == "compressed":
+            lines.append(f"not read: {count} {name} rollouts are compressed")
+        elif code == "kept" and count is not None:
+            lines.append(f"not read: {name} keeps {count} days of transcripts; counted "
+                         f"since {item.get('date')}")
+        elif code == "kept":
+            lines.append(f"not read: how long {name} keeps transcripts is not known")
+        elif code == "archived":
+            lines.append(f"not read: {count} {name} rollouts are archived")
+        elif code == "unsure":
+            skill = item.get("name") or "a skill"
+            lines.append(f"could not tell: {count} {name} loads of {skill}"
+                         + (f" in {item['dir']}" if item.get("dir") else "")
+                         + "; it shows no zero")
+    return lines
 
 
 # --- index ----------------------------------------------------------------------------
@@ -1127,9 +1320,7 @@ def _print_status(found: Any) -> None:
 
 
 def _local(epoch: float) -> str:
-    from datetime import datetime
-
-    return datetime.fromtimestamp(epoch).strftime("%Y-%m-%d %H:%M:%S")
+    return times.moment(epoch, show_seconds=True)
 
 
 def _print_check(differ: list[int]) -> None:

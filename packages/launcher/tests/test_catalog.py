@@ -3,12 +3,14 @@ the modes rule, the generated parser, pass-through refusals and the `--help` dif
 
 from __future__ import annotations
 
+import os
 import tomllib
 from pathlib import Path
 
 import pytest
 
 from moxi.config import Key
+from moxi.paths import Layout
 
 from moxi_launcher import catalog
 from moxi_launcher.catalog import (BadValue, CatalogError, NeedsModule, NotTaken, Owned,
@@ -28,9 +30,10 @@ def nothing(module: str) -> bool:
 CLAUDE_ROWS = {"model", "effort", "agent", "tools", "allowed_tools", "disallowed_tools",
                "permission_mode", "add_dir", "remote_control", "native_name",
                "mcp_config", "session_id", "append_system_prompt_file", "plugin_dir",
-               "resume", "max_budget_usd"}
+               "resume", "max_budget_usd", "settings", "strict_mcp_config"}
 CODEX_ROWS = {"model", "sandbox", "approval", "profile", "search", "add_dir", "config",
-              "cwd", "update_check", "skip_git_check", "trust_cwd"}
+              "cwd", "model_auto_compact_token_limit", "model_context_window",
+              "update_check", "skip_git_check", "trust_cwd"}
 LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "profile_dir",
                  "usage_state_home", "identity", "scope",
                  "director", "takes_policy_directors",
@@ -39,7 +42,8 @@ LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "profile_dir",
                  "posture", "target", "slot", "extra_flags", "name", "notes_dir", "warn_at",
                  "keep_warm", "recycle_on_expiry", "recycle_at_limit", "limit_at",
                  "stop_at", "headless_exit", "subconscious", "subconscious_route",
-                 "lead_fleet", "tool_limit", "tool_limit_list"}
+                 "lead_fleet", "tool_limit", "tool_limit_list", "run_limit_s",
+                 "run_limit_calls", "skills"}
 
 
 def test_each_shipped_catalog_holds_exactly_its_rows():
@@ -56,7 +60,7 @@ FORK_DROPPED = {"identity", "scope", "director", "takes_policy_directors", "post
                 "handoff_to",
                 "keep_warm", "recycle_on_expiry", "recycle_at_limit", "limit_at", "warn_at",
                 "headless_exit", "name", "native_name", "remote_control", "notes_dir",
-                "subconscious", "stop_at", "subconscious_route", "lead_fleet"}
+                "subconscious", "stop_at", "subconscious_route", "lead_fleet", "title"}
 FORK_OWN = {("launcher", "target"), ("launcher", "slot"), ("claude", "session_id"),
             ("claude", "resume"), ("claude", "plugin_dir"),
             ("claude", "append_system_prompt_file")}
@@ -72,8 +76,8 @@ def test_every_shipped_row_has_its_fork_class(harness):
 
 
 def test_an_unknown_harness_has_no_catalog():
-    with pytest.raises(ValueError, match="opencode"):
-        catalog.load("opencode")
+    with pytest.raises(ValueError, match="kilo"):
+        catalog.load("kilo")
 
 
 def test_every_harness_row_composes_only_in_its_harness_modes():
@@ -102,8 +106,10 @@ def test_launcher_rows_have_no_flag_and_no_modes():
     ("muse", "disable_sandbox", False),
     ("muse", "sandbox_network", "proxy-only"),
     ("antigravity", "mode", ""),
+    ("antigravity", "settings", ""),
     ("antigravity", "terminal_sandbox", False),
     ("antigravity", "skip_permissions", False),
+    ("opencode", "auto_approve", False),
 ])
 def test_the_posture_rows_and_their_shipped_defaults(harness, name, default):
     row = catalog.load(harness)[name]
@@ -119,8 +125,10 @@ def test_only_the_posture_rows_are_posture():
                        ("grok", "sandbox_profile"), ("muse", "approval_mode"),
                        ("muse", "permission_profile"), ("muse", "disable_approval"),
                        ("muse", "disable_sandbox"), ("muse", "sandbox_network"),
-                       ("antigravity", "mode"), ("antigravity", "terminal_sandbox"),
-                       ("antigravity", "skip_permissions")}
+                       ("antigravity", "mode"), ("antigravity", "settings"),
+                       ("antigravity", "terminal_sandbox"),
+                       ("antigravity", "skip_permissions"),
+                       ("opencode", "auto_approve")}
 
 
 def test_the_owned_rows():
@@ -128,6 +136,8 @@ def test_the_owned_rows():
              if r.owned}
     assert owned == {("claude", "session_id"), ("claude", "append_system_prompt_file"),
                      ("claude", "plugin_dir"), ("claude", "resume"), ("codex", "cwd"),
+                     ("codex", "model_auto_compact_token_limit"),
+                     ("codex", "model_context_window"),
                      ("codex", "update_check"), ("codex", "skip_git_check"),
                      ("grok", "cwd")}
 
@@ -211,6 +221,8 @@ CODEX_SPELLINGS = {
     "search": ("--search", None, None),
     "add_dir": ("--add-dir", "--add-dir", "--option"),
     "config": ("-c", "-c", "--option"),
+    "model_auto_compact_token_limit": ("-c", "-c", "--option"),
+    "model_context_window": ("-c", "-c", "--option"),
     "cwd": ("-C", "-C", "--cwd"),
     "update_check": ("-c", "-c", "--option"),
     "skip_git_check": (None, "--skip-git-repo-check", None),
@@ -235,6 +247,10 @@ TOKENS = [
      ["--option", 'sandbox_workspace_write.writable_roots=["/a", "/b"]']),
     ("codex", "config", "interactive", ["a=1", "b=2"], ["-c", "a=1", "-c", "b=2"]),
     ("codex", "config", "host", ["a=1"], ["--option", "a=1"]),
+    ("codex", "model_context_window", "interactive", 872000,
+     ["-c", "model_context_window=872000"]),
+    ("codex", "model_auto_compact_token_limit", "host", 10000000,
+     ["--option", "model_auto_compact_token_limit=10000000"]),
     ("codex", "update_check", "interactive", True,
      ["-c", "check_for_update_on_startup=false"]),
     ("codex", "update_check", "host", True,
@@ -251,7 +267,20 @@ TOKENS = [
     ("claude", "remote_control", "interactive", False, []),
     ("claude", "native_name", "print", "planner", ["-n", "planner"]),
     ("claude", "permission_mode", "interactive", "plan", ["--permission-mode", "plan"]),
+    ("claude", "settings", "print", "/x/settings.json",
+     ["--settings", "/x/settings.json"]),
+    ("claude", "strict_mcp_config", "interactive", True, ["--strict-mcp-config"]),
     ("claude", "model", "interactive", "", []),
+    ("grok", "disallowed_tools", "single", ["bash", "edit"],
+     ["--disallowed-tools", "bash,edit"]),
+    ("grok", "disallowed_tools", "interactive", [], []),
+    ("grok", "minimal", "interactive", True, ["--minimal"]),
+    ("grok", "memory", "single", False, ["--no-memory"]),
+    ("grok", "memory", "single", True, []),
+    ("muse", "config", "exec", ["a=1", "b=\"x\""], ["-c", "a=1", "-c", "b=\"x\""]),
+    ("muse", "config", "interactive", ["a=1"], ["-c", "a=1"]),
+    ("antigravity", "settings", "interactive", '{"a": 1}', ["--settings", '{"a": 1}']),
+    ("antigravity", "settings", "interactive", "", []),
 ]
 
 
@@ -318,6 +347,7 @@ def test_a_string_rows_values_are_suggestions():
 
 def test_a_path_expands_home_and_must_be_absolute(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # what `~` reads on Windows
     row = catalog.launcher()["brief_file"]
     assert row.check("~/brief.md") == str(tmp_path / "brief.md")
     assert row.check("") is None
@@ -464,7 +494,9 @@ def test_a_row_whose_module_is_absent_is_not_offered():
 
 def test_offered_is_the_launcher_rows_then_the_harnesss_settable_ones():
     rows = catalog.offered("codex", available=nothing)
-    assert "slot" not in rows and "update_check" not in rows and "extra_flags" in rows
+    assert not {"model_auto_compact_token_limit", "model_context_window", "slot",
+                "update_check"} & set(rows)
+    assert "extra_flags" in rows
     assert rows["cwd"].harness is None
     assert {"sandbox", "approval", "harness", "brief"} <= set(rows)
 
@@ -496,6 +528,9 @@ def test_typed_harness_reads_only_before_the_tail():
     ("codex", ["--cwd", "/x"], "cwd"),
     ("codex", ["-c", "check_for_update_on_startup=true"], "update_check"),
     ("codex", ["-ccheck_for_update_on_startup=true"], "update_check"),
+    ("codex", ["-c", "model_auto_compact_token_limit=1"],
+     "model_auto_compact_token_limit"),
+    ("codex", ["--option=model_context_window=1"], "model_context_window"),
     ("codex", ["--skip-git-repo-check"], "skip_git_check"),
     ("codex", ["--sandbox", "danger-full-access"], "sandbox"),
     ("codex", ["-a", "never"], "approval"),
@@ -530,7 +565,8 @@ def test_a_host_flag_no_launch_passes_on_is_refused(argv):
 
 def test_the_launchers_own_instructions_file_is_still_taken_before_the_dashes():
     got = catalog.parse(["--instructions-file", "/i.md"], "codex", available=everything)
-    assert got.values["instructions_file"] == "/i.md"
+    # A typed path is read against this process's directory: on Windows, its drive.
+    assert got.values["instructions_file"] == os.path.abspath("/i.md")
 
 
 def test_refusing_the_git_check_skip_says_how_to_run_outside_a_git_repository():
@@ -783,7 +819,8 @@ def test_recycle_at_limit_offers_off_and_relaunch_and_retires_compact():
         catalog.parse(["--recycle-at-limit", "compact"], "claude", available=everything)
     assert caught.value.code == "retired"
     assert caught.value.hint == row.retired_values["compact"]
-    assert "recycle_on_expiry = compact" in caught.value.hint
+    assert "recycle_on_expiry = clear" in caught.value.hint
+    assert "needs compaction.enabled" in caught.value.hint
     with pytest.raises(catalog.Retired):
         row.check("compact")
     assert row.check("relaunch") == "relaunch"
@@ -803,6 +840,19 @@ def test_retired_values_name_values_the_row_no_longer_takes(extra, words):
 def test_the_scratch_and_relaunch_hints_name_no_compact():
     assert "compact" not in catalog.SCRATCH_RECYCLE[1]
     assert "compact" not in catalog.launcher()["recycle_at_limit"].when["relaunch"].hint
+
+
+def test_cache_expiry_compaction_needs_the_launcher_setting():
+    values = {"recycle_on_expiry": "compact"}
+    with pytest.raises(catalog.CompactionOff) as caught:
+        catalog.refuse_values("claude", values, chosen=values, available=everything)
+    assert caught.value.code == "compaction-off"
+    assert "compaction.enabled" in caught.value.problem
+
+    path = Layout("launcher").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[compaction]\nenabled = true\n", encoding="utf-8")
+    catalog.refuse_values("claude", values, chosen=values, available=everything)
 
 
 def test_a_templated_spelling_matches_only_its_own_key():
@@ -1034,8 +1084,11 @@ def test_the_stop_mark_row_is_a_lifecycle_string_off_unless_set():
     row = catalog.launcher()["stop_at"]
     assert (row.type, row.default, row.group, row.sub, row.label, row.fork) == (
         "string", "", "lifecycle", "Context", "Stop mark", "drop")
-    assert sorted(row.required) == ["slots", "turns", "usage"]
-    assert row.unoffered(lambda module: module != "slots", "claude") is not None
+    # The slot is the self-relaunch way out's need, which `selfrecycle.missing` tests; a
+    # queued run's stop leaves by the queue and needs no slot.
+    assert sorted(row.required) == ["turns", "usage"]
+    assert row.unoffered(lambda module: module != "slots", "claude") is None
+    assert row.unoffered(lambda module: module != "turns", "claude") is not None
 
 
 @pytest.mark.parametrize("stop, warn", [

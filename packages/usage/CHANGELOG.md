@@ -1,7 +1,86 @@
 # Changelog
 
-## 0.2.2 (unreleased)
+## Unreleased
 
+- On Windows the index could hold no live file: a file's `st_dev` and `st_ino` there (the
+  volume serial and 64-bit file id) can pass SQLite's signed range, and the pass stopped
+  with "Python int too large to convert to SQLite INTEGER". Such a number is kept as the
+  signed number of the same 64 bits, so reuse compares it as before.
+- On Windows the worker ceiling's path rule let no hand-off through: a path under a
+  hand-off or work root was tested with `/` only. It reads paths by this system's rules
+  (on Windows `\` divides and case doesn't count). A directory, a `git add --` path or
+  a listed command's `<handoff>` path in a Bash command may be written in Git Bash's
+  drive form (`/c/Users/...`), which is read as the drive path it names; it was resolved
+  as a folder `c` on the current drive and refused, so an agent on Git Bash was refused
+  its own hand-off commit.
+- The stop has a commit switch: a marked launch stamped `MOXI_USAGE_STOP_AT_COMMIT=1`
+  latches at its first commit after its warn mark. The guard reads the worktree's `HEAD`
+  before each call and compares it with the read before the first call of the request
+  that crossed the mark. A `[[ceiling.scopes]]` row's `stop_at_commit` (default false)
+  does the same for a scoped agent. Module interface 13 adds `STOP_AT_COMMIT_ENV`.
+- Usage accounts now provide launcher-safe home selection, and interface 12 brackets
+  queued runs with durable, account-scoped passive observations. The doctor prints the
+  canonical usage store and checks the launcher's last observation.
+- The stop runs on Codex too: past its stop mark a Codex session keeps git's wrap-up
+  forms, its notes through `apply_patch`, comms' tools and the stop's commands, and is
+  refused the rest.
+- A stopped session may also write its `.md` notes in the round folder its launch stamps
+  as `MOXI_USAGE_STOP_ROOT`, when that is an existing folder, and run the commands
+  `stop.allow_commands` lists (none by default). A listed command's new word
+  `<work-paths>` stands for one or more paths under the folder the command runs in.
+- Module interface 11 adds `STOP_ROOT_ENV`, `hand_in`, the hand-in steps a run's record
+  shows with each step's own limit, and `stop_state`, whether a run has passed its stop
+  mark.
+- A `[[notice]]` row takes `tell_queue_owner` (default false), which adds comms' queue
+  owner (`[policy] queue_owner`) to its recipients and counts as the one recipient a row
+  needs. It goes through comms' interface 5, so the `comms` extra now asks for
+  moxi-comms 0.3.2 or newer; against an older comms such a row's firing is recorded and
+  sent to no one.
+- Live warn and stop marks are capped at 90% of each session's reported context window,
+  or its model-table window when none is reported. A hard mark uses that bound even
+  before the calls give a restart point. The stop guard reads each Claude record forward
+  before every call and latches on a hard-mark request or a compaction past the warn
+  mark, without waiting for the after-tool listener.
+- The worker ceiling accepts empty-by-default `[[ceiling.scopes]]` rows. A row matches
+  from a line's start in an agent's first prompt and gives that agent live `<k>x` warn
+  and stop marks, its hand-in commands, and an optional existing absolute hand-off root
+  captured as `root`. Unmatched agents keep the fixed token-growth rule.
+- The token index keeps skill loads. The pass asks sessions for its `skill_load` records
+  beside the requests and keeps them in a new `loads` table that follows its files: held,
+  replaced and deleted with them, and each load's id counted once by the same claim as a
+  request, with a copy the harness marks never the one counted and a copy still waiting
+  for its outcome listed after the row that has it. The index moves to version 5; the
+  first pass after it, and after sessions raises the version of `skill_load`, reads every
+  transcript again.
+- `moxi usage skills` and the `skills` report (interface 10, with `skills_answer`) count
+  each skill's loads in the last 30 days, once per skill per turn per agent, with the
+  sessions that loaded it, and say whether every transcript in the window was read, and
+  what was not, by code (`index`, `root`, `held`, `unread`, `old`, `compressed`, `kept`,
+  `archived`, and `unsure` for the records it could not tell). The page server answers
+  the same at `GET /api/skill-loads?tz=`, with `running`. A Codex agent that opens a
+  listed `SKILL.md` to review it counts as a load, as Codex records it like a use; the same
+  review in another harness does not. usage now needs moxi-sessions 0.2.11, the first
+  that serves `skill_load`.
+- A pass writes when it started into the index before it reads, so a reader can tell a
+  pass that runs now, or one that stopped short, from the last whole one.
+
+- Every time usage shows follows the core's time zone and clock settings: the limits
+  reset and fill words, the marks and doctor moments, the requests clock, the day
+  reports are cut in, and every time on the page, through the shared formatter. Days
+  typed back (`--since`, `--until`) accept the forms the formatter prints, such as
+  `Nov 5` or `today`, besides a compact day (`20261105`) and a time
+  (`2026-11-05T10:00`); under `--utc`, `today`, `yesterday` and `tomorrow` are UTC's days.
+  A report's footer and the page's answers name the zone days are cut in, and the Windows
+  tab names its weekdays short (`Sat to Fri`). This needs moxi-ui 0.2.9 or newer for the
+  page.
+- `refresh_usage`'s text shows its times and today's date in the core's clock and forms
+  (`9:35 PM`, `Fri May 15 11:00`, `Today, May 12`). Its structured value gains a field
+  ending in `_shown` beside each time and day the text shows (`resets_at_shown`,
+  `full_at_shown`, `read_at_shown`, `day_shown`), written when the answer is built; the
+  UTC fields are as before.
+- The page needs moxi-ui 0.2.9, the first whose meter draws several ticks and the first
+  with the kit's tabs, switch, popover and spark it is built from, so the `ui` extra asks
+  for moxi-ui 0.2.9 or later. An older meter drew no mark ticks on Sessions.
 - The dearest-sessions line and the page name session harnesses from the core harness
   table. The plan-limit lines keep their plan names.
 
@@ -64,6 +143,14 @@
   still open what they named: `models` opens Prices at the Models table, `kinds` opens
   Overview with Token kinds open, and `limit/...` opens Overview with that window's
   working.
+- A model with no price can be priced from the page: `Add a price for it` on Prices, or
+  `Price it` under Overview's `Needs a look`, opens a form of its five prices that saves one
+  exact `[[model]]` row of your own to usage's config, through the page server's new act
+  `POST /api/model-price`. `Fill with <model>'s prices` fills the form from the priced model
+  with the most tokens in the last 30 days, or another priced model of the range, and
+  saves nothing. A refused save shows the reason, and an edit made to the config between
+  the read and the write is refused with `the config changed; try again` rather than lost.
+  Once saved, the page reads its figures again and the model shows priced.
 - Prices covers a range of its own, picked from the menu Sessions and Projects have, the
   last 30 days until you pick another: the unpriced line, the rates, the Models table and
   `Check against a bill` all follow it, so cost by model over 90 days, all time or two days
@@ -93,6 +180,17 @@
   context to the cache again, at the 1-hour write price when more than half of the main
   file's cache writes were at the hour, else the 5-minute one, null with its reason when
   the model has no such price.
+- The page draws each session's own 1×, 1.5× and 2× restart marks: a tick at each on
+  Sessions' context bar with `past 2×` (the highest mark passed) beside it, a line at each
+  on a session's context curve with `passed 2×` where the context went over the highest,
+  and under the chart where its context ended against its restart point; Compare draws
+  both sides' marks and says which is past its 2× mark. Overview's `Needs a look` puts
+  first the sessions running now past their 2× mark, with `cold` and the resume cost
+  where cache says one went cold, and `Compare them` for two. A session whose restart
+  point gives no marks has none drawn.
+- `/api/sessions` rows sent and `/api/session` carry `marks`, the session's own restart
+  point's marks worked out from its main agent's requests in the index as
+  `/api/restart-point` works them out, with `marks_reason` when there are none.
 - `/api/sessions` finds sessions by `q` (a typed name, folder or project key, 2 to 200
   characters) and sorts by `context`, both over every session of the range. `since` and
   `until` take a time with its offset as well as a date. The sessions module is asked for

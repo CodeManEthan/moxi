@@ -118,10 +118,11 @@ def at(round_dir, **how):
 
 @pytest.mark.parametrize("flow, expected", [
     ("full", ["design", "verify-design", "docket", "commission", "build", "check",
-              "verify-build", "finish", "ratify", "retro"]),
-    ("small", ["design", "commission", "build", "check", "verify-build", "finish",
-               "ratify", "retro"]),
-    ("fix", ["commission", "build", "check", "verify-build", "finish", "ratify"]),
+              "render", "verify-build", "finish", "ratify", "retro"]),
+    ("small", ["design", "commission", "build", "check", "render", "verify-build",
+               "finish", "ratify", "retro"]),
+    ("fix", ["commission", "build", "check", "render", "verify-build", "finish",
+             "ratify"]),
     ("paper", ["design", "verify-design", "docket"]),
 ])
 def test_a_flows_steps_are_the_listed_ones_with_the_unlisted_beside_them(
@@ -131,10 +132,20 @@ def test_a_flows_steps_are_the_listed_ones_with_the_unlisted_beside_them(
     assert all(one.stage is None for one in found)
 
 
+def test_render_sits_after_check_with_its_default_entry():
+    listed = [{"step": "build"}, {"step": "verify-build"}, {"step": "finish"}]
+    found = dict(steps.order(listed))
+    assert list(found) == ["commission", "build", "check", "render", "verify-build",
+                           "finish", "ratify"]
+    assert found["render"] == {"step": "render", "by": "judge", "model": "second",
+                               "recheck_model": "third"}
+    assert found["check"] is None
+
+
 def test_a_step_the_flow_lists_itself_stays_where_it_is_listed():
     listed = [{"step": "check"}, {"step": "build"}, {"step": "finish"}]
     assert [name for name, _entry in steps.order(listed)] == [
-        "check", "commission", "build", "finish", "ratify"]
+        "check", "render", "commission", "build", "finish", "ratify"]
 
 
 def test_a_listed_step_carries_its_entry_and_an_unlisted_one_none(round_dir):
@@ -456,7 +467,7 @@ def test_a_flow_with_no_questions_step_shows_the_hold_on_the_stage_it_stops(open
         (f"Q1 holds B1: {ASKED}", f"moxi rounds rule {ROUND} Q1 --text TEXT --said SAID --record PTR")]
     assert [(one.step, bool(one.waits)) for one in steps.of(folded(round_dir))
             if one.stage == "B1"] == [
-        ("commission", True), ("build", False), ("check", False),
+        ("commission", True), ("build", False), ("check", False), ("render", False),
         ("verify-build", False), ("finish", True)]
     rule("Q1", text="They do.", said="the operator's words")
     assert steps.current(folded(round_dir), name=ROUND).waits == ()

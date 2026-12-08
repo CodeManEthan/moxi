@@ -5,11 +5,15 @@ thought are not. `moxi memory search` finds them and says who delivered them, an
 generation made before memory kept them is named by status."""
 
 import json
+import sys
 
 import pytest
 from moxi_sessions import api as sessions
 
 from moxi_memory import cli, index, ingest, links
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32",
+                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 T = sessions.testing
 START = 1_700_000_000.0
@@ -177,11 +181,14 @@ SHELL = notice("b2vujz1dx", 'Background command "build" completed (exit code 0)'
 
 
 def log_fork(session_id, fork=FORK):
+    """A line of the log an earlier recall wrote, naming its fork."""
     from moxi_memory import recalls
 
-    with recalls.session_lock(session_id):
-        recalls.put_line(session_id, {"recall": f"r-{fork}", "state": recalls.BACK,
-                                      "harness": "claude", "fork": fork})
+    path = recalls.log_path(session_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"recall": f"r-{fork}", "state": "back", "harness": "claude",
+                             "fork": fork}) + "\n")
 
 
 def test_a_recall_answer_gives_no_row_and_other_task_notices_do(capsys):

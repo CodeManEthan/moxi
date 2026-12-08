@@ -443,7 +443,8 @@ def _switch_body(ident: str, *, enabled: bool, by: str, lines: list[str]):
 
 def _switch_module(row: ModuleRow, *, enabled: bool, by: str, lines: list[str]):
     """A module unit is turned on and off only through the switch its module declares;
-    one that declares none is refused, never forced."""
+    one that declares none is refused, never forced. Turned on, each timer of the switch
+    whose unit is not written yet gets one more line, naming the command that writes it."""
     if row.switch is None:
         raise Refused(f"{row.id} declares no switch, so it has no on and off of its own",
                       f"stop it with `moxi services stop {row.id}`, or remove its module "
@@ -458,7 +459,13 @@ def _switch_module(row: ModuleRow, *, enabled: bool, by: str, lines: list[str]):
         applied = moxi.config.set_value(row.module, row.switch, enabled, by=by)
     lines.append(f"{row.module} {row.switch} set to {str(enabled).lower()}")
     # `moxi.config.set` prints the lines of a daemon switch's units as it applies them.
-    if not _applied(applied, lines.said):
+    failed = not _applied(applied, lines.said)
+    # A timer the switch turned on whose unit is not written yet: the command that writes
+    # it. A core without `unwritten_timers` has no such command, so it says nothing.
+    unwritten = getattr(units, "unwritten_timers", None)
+    if enabled and unwritten is not None:
+        lines.extend(unwritten(row.module, row.switch))
+    if failed:
         return moxi.exit.ERROR, f"moxi install {row.module}"
     return moxi.exit.OK, None
 
@@ -565,7 +572,9 @@ def add_written(name: str, argv: Sequence[str], *, is_timer: bool = False,
                 launches_session: bool = False, doc: str = "", enable: bool = False,
                 resolve_argv: bool = True, by: str = BY) -> Outcome:
     """Add a written row, then its unit: `argv` run as a daemon, or with `is_timer` on the
-    schedule `every` or `at` (and `days`). It starts off unless `enable`.
+    schedule `every` or `at` (and `days`). `at`'s times of day are in the machine's zone,
+    each in either clock (`5:30 PM`, `17:30`), and stored as `HH:MM`. It starts off unless
+    `enable`.
 
     `resolve_argv` finds `argv[0]` on PATH (`.exe` on Windows) and stores its absolute
     path, refused (exit 3) when it is not found; without it `argv[0]` must already be
@@ -591,9 +600,9 @@ def _add_written(name, argv, *, is_timer, every, at, days, cwd, health, project,
                           "give the absolute path of a program that runs")
         argv[0] = os.path.abspath(found)
     fields = dict(name=name, form="written", kind="timer" if is_timer else "daemon",
-                  argv=argv, cwd=cwd, every=every, at=_list(at), days=_list(days),
-                  health=_list(health), project=project, platform=sys.platform, doc=doc,
-                  launches_session=launches_session)
+                  argv=argv, cwd=cwd, every=every, at=rows.schedule_at(_list(at)),
+                  days=_list(days), health=_list(health), project=project,
+                  platform=sys.platform, doc=doc, launches_session=launches_session)
     rows.check_fields(fields)
     if project is not None:
         fields["project"] = projects_link.lookup(project)

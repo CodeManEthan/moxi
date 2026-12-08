@@ -1,6 +1,7 @@
 """The stable command and terminal pieces of the Codex window."""
 
 import os
+import sys
 import threading
 import time
 
@@ -31,7 +32,9 @@ def test_the_window_passes_the_command_line_only_on_the_direct_spawn(monkeypatch
         return type("Proc", (), {"pid": 4})()
 
     monkeypatch.setattr("moxi_turns.codex_window.moxi_proc.spawn", fake_spawn)
-    monkeypatch.setattr("moxi_turns.codex_window.os.ttyname", lambda fd: "/dev/pts/9")
+    monkeypatch.setattr("moxi_turns.codex_window.Terminal.save", lambda self: None)
+    monkeypatch.setattr("moxi_turns.codex_window.os.ttyname", lambda fd: "/dev/pts/9",
+                        raising=False)
     monkeypatch.setattr(
         "moxi_turns.procs.shutil.which",
         lambda cmd, mode=os.F_OK, path=None: r"C:\Windows\System32\cmd.exe"
@@ -78,6 +81,9 @@ def test_ready_wait_prints_once_and_gives_up_with_current_reason():
     assert host.failed == "resume settings differ"
 
 
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="Windows: the Codex window runs on a terminal (termios), which "
+                           "Windows lacks, and turns' Codex host doesn't run there")
 def test_exited_window_checks_generation_before_calling_it_operator_close():
     class Generation:
         ready = threading.Event()

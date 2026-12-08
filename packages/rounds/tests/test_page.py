@@ -153,6 +153,7 @@ def test_the_board_fits_its_shape_and_holds_every_kind_of_row(kit):
     assert [one["id"] for one in waiting["waits"]] == ["B1.W1"]
     assert [(one["stage"], one["act"]) for one in value["recent"]][0][0] == "B1"
     assert all(set(one["on"]) == {"step", "state"} for one in value["recent"])
+    assert all("workers" in one for one in value["recent"])
     dropped = next(one for one in value["recent"] if one["stage"] == "B2")
     assert dropped["on"] == {"step": "dropped", "state": "done"}
     assert all({"text", "code", "weight"} <= set(part)
@@ -468,6 +469,20 @@ def test_a_prepared_answer_rides_on_the_question_and_its_record(kit, tmp_path):
             if one["holder"] == BUSY and one["id"] == "Q1"]
     assert (q1["prepared"]["recommend"], q1["prepared"]["current"]) == ("new", True)
     assert record["record"]["item"]["prepared"]["why"] == "the old name is read nowhere"
+
+
+def test_a_questions_references_ride_on_it_and_its_record_through_the_projection(kit):
+    from moxi_rounds import options
+
+    options.fill(BUSY, "Q1", see=["file:design.md#rule", "comms:41"], by="scout")
+    [(_, value), (_, record)] = run(("/api/rounds", None),
+                                    ("/api/record", {"what": "question", "round": BUSY,
+                                                     "id": "Q1"}))
+    listed = {(one["holder"], one["id"]): one for one in value["waiting"]["questions"]}
+    assert listed[(BUSY, "Q1")]["see"] == ["file:design.md#rule", "comms:41"]
+    assert all("see" not in one for key, one in listed.items() if key != (BUSY, "Q1"))
+    assert record["record"]["item"]["see"] == ["file:design.md#rule", "comms:41"]
+    assert page.ENTRY.items["see"].items.mark == "scrub"
 
 
 # -- the acts ----------------------------------------------------------------------------

@@ -7,7 +7,7 @@ from __future__ import annotations
 import os
 
 import pytest
-from connector_kit import API, HOST, call, make_root, token, write
+from connector_kit import API, HOST, call, make_fifo, make_root, token, write
 from moxi import times as moxi_times
 from moxi_dev.testing import time_settings
 
@@ -75,7 +75,7 @@ def test_a_text_is_cut_and_folded_as_memory_s_tokenizer_does():
 
 
 def test_with_no_fts5_a_character_folds_by_its_decomposition():
-    folds = search_mod._Folds()
+    folds = search_mod.KIT._Folds()
     folds._fts = False
     assert "Café, naïve!".translate(folds) == "cafe  naive "
 
@@ -134,6 +134,7 @@ def test_no_words_or_more_than_eight_is_refused(root, tool, words):
     assert result.refusal == "bad-words" and logged["refusal"] == "bad-words"
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_the_walk_skips_what_a_read_would_refuse(root, tool, tmp_path):
     for rel in ("a.md", ".git/config", "sub/.env", "node_modules/x.md", "__pycache__/y.md",
                 "x_history", "credentials", "a.pem", "auth.json", "linked.md",
@@ -145,7 +146,7 @@ def test_the_walk_skips_what_a_read_would_refuse(root, tool, tmp_path):
     os.link(root / "linked.md", tmp_path / "second")
     os.symlink(root / "a.md", root / "via-link.md")
     os.symlink(root, root / "loop")
-    os.mkfifo(root / "pipe.md")
+    make_fifo(root / "pipe.md")
     result, _ = call(tool, {"words": "kiwi"})
     assert [h["path"] for h in result.structured["hits"]] == ["a.md"]
     assert result.structured["files_read"] == 1
@@ -154,15 +155,15 @@ def test_the_walk_skips_what_a_read_would_refuse(root, tool, tmp_path):
 def test_a_file_swapped_between_the_walk_and_its_open_is_skipped(root, tool, monkeypatch):
     write(root, "a.md", "kiwi\n")
     write(root, "b.md", "kiwi\n")
-    real = pathrules.walk
+    real = pathrules.KIT.Walk.__iter__
 
-    def swapping(root_dir, *, cap_bytes):
-        for walked in real(root_dir, cap_bytes=cap_bytes):
+    def swapping(walk):
+        for walked in real(walk):
             if walked.rel == "a.md":
                 os.replace(write(root, "c.tmp", "kiwi\n"), root / "a.md")
             yield walked
 
-    monkeypatch.setattr(pathrules, "walk", swapping)
+    monkeypatch.setattr(pathrules.KIT.Walk, "__iter__", swapping)
     assert hits(tool, "kiwi") == ["b.md"]
 
 

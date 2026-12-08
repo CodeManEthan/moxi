@@ -186,15 +186,15 @@ def test_restore_closes_an_entry_a_later_launch_took_up(conn, rig):
     assert rig.slot(3)["hold"] is None
 
 
-def test_restore_drops_a_recalls_fork_and_releases_its_slot(conn, rig):
+def test_restore_drops_a_callers_child_with_no_parent_and_releases_its_slot(conn, rig):
     parked(conn, "r3", SID3, 3)
-    fork = parked(conn, "f5", SID5, 5, env={"MOXI_MEMORY_SUBCONSCIOUS_FORK": "recall-1"})
-    rig.plan(slots={"3": reserved("missing", "r3"), "5": reserved("ended", "f5")})
+    kid = parked(conn, "c5", SID5, 5, child="chat-recall")
+    rig.plan(slots={"3": reserved("missing", "r3"), "5": reserved("ended", "c5")})
     launch = Launch()
     result = go(conn, launch=launch)
     assert [r.resume_of for r in launch.requests] == ["r3"]
-    now = store.get_entry(conn, fork.entry_id)
-    assert now.state == "dropped" and now.detail.startswith(restore.RECALL_FORK)
+    now = store.get_entry(conn, kid.entry_id)
+    assert now.state == "dropped" and now.detail.startswith(restore.CHILD)
     assert rig.slot(5)["hold"] is None
     assert result.exit_code == 0, result.lines
     assert result.lines[-1] == "restored 1 of 1 parked session"
@@ -213,12 +213,12 @@ def test_restore_drops_a_child_session_and_releases_its_slot(conn, rig):
     assert result.lines[-1] == "restored 1 of 1 parked session"
 
 
-def test_a_dry_run_says_a_recalls_fork_would_be_dropped(conn, rig):
-    entry = parked(conn, "f5", SID5, 5, env={"MOXI_MEMORY_SUBCONSCIOUS_FORK": "recall-1"})
-    rig.plan(slots={"5": reserved("ended", "f5")})
+def test_a_dry_run_says_a_child_would_be_dropped(conn, rig):
+    entry = parked(conn, "c5", SID5, 5, child_of=SID3, child="sub")
+    rig.plan(slots={"5": reserved("ended", "c5")})
     result = go(conn, dry_run=True, launch=Launch())
     assert store.get_entry(conn, entry.entry_id).state == "open"
-    assert result.lines[0] == f"slot 5: {SID5}: dropped: {restore.RECALL_FORK}"
+    assert result.lines[0] == f"slot 5: {SID5}: dropped: {restore.CHILD}"
 
 
 def test_an_occupied_reserved_slot_falls_back_to_the_lowest_and_releases_it(conn, rig):

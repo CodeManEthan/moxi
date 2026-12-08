@@ -22,8 +22,11 @@ session has no name. Nothing else reads every head. Every count an answer gives 
 for the sessions it stands for; where a part of a root could not be listed, the answer's
 `roots` says so.
 
-A folder is compared as written but for the slashes at its end, so `/work/proj-a/` asks
-for `/work/proj-a`; nothing else is folded, and no link is followed.
+A folder is an absolute path in POSIX's form (`/work/proj-a`) or Windows' (`C:\\work\\proj-a`,
+a drive and its root, or a share), as harnesses record it on each system. It is compared
+as written but for the slashes at its end (in Windows' form `\\` too, a drive's root kept
+whole), so `/work/proj-a/` asks for `/work/proj-a`; nothing else is folded, and no link is
+followed.
 
 `project`, a project's key, keeps the sessions whose folder the project holds. Which
 project holds a folder is projects' to say: the caller hands in `for_paths` (projects'
@@ -92,6 +95,7 @@ turn, the last (`Catalog.facts`).
 
 from __future__ import annotations
 
+import ntpath
 import os
 import time
 from collections import Counter
@@ -106,6 +110,7 @@ from .find import LISTED, NONE, subagents
 from .read import window
 from .resume import resume
 from .shape import CLAUDE, HARNESSES, OPENCODE, Message
+from .source import LIVE
 
 #: How many rows a list carries for `recent`, for a day, and for `found`.
 RECENT_ROWS = 30
@@ -182,7 +187,7 @@ def _filters(harness: Any = None, since: Any = None, until: Any = None,
              for_paths: Any = None) -> _Filters:
     if harness is not None and harness not in HARNESSES:
         raise ValueError(f"harness is one of {', '.join(HARNESSES)}, not {harness!r}")
-    if work_dir is not None and not (isinstance(work_dir, str) and work_dir.startswith("/")):
+    if work_dir is not None and not (isinstance(work_dir, str) and _rooted(work_dir)):
         raise ValueError(f"folder is an absolute path, not {work_dir!r}")
     if find is not None:
         if not isinstance(find, str) or len(find.strip()) < FIND_MIN:
@@ -204,7 +209,40 @@ def _work_dir(path: str | None) -> str | None:
     no folder."""
     if not path:
         return None
-    return path.rstrip("/") or "/"
+    drive = _windows_drive(path)
+    if not drive:
+        return path.rstrip("/") or "/"
+    kept = path.rstrip("/\\")
+    return kept if len(kept) > len(drive) else path[:len(drive) + 1]
+
+
+def _windows_drive(path: str) -> str:
+    """The drive (`C:`) or share of a path in Windows' form, else an empty text; a path
+    that starts with `/` is in POSIX's form."""
+    return "" if path.startswith("/") else ntpath.splitdrive(path)[0]
+
+
+def _rooted(path: str) -> bool:
+    """Whether `path` is absolute in POSIX's form or Windows'."""
+    if path.startswith("/"):
+        return True
+    drive = _windows_drive(path)
+    return bool(drive) and (path[len(drive):].startswith(("/", "\\")) or drive[:2] == "\\\\")
+
+
+def _local_work_dir(where: str | None, held_in: str, checked: dict[str, bool]) -> str | None:
+    """`where` when it belongs on this machine's folder list, else None. For a `live`
+    root every folder is kept without a stat; for any other root `os.path.isdir` is
+    checked once per distinct folder."""
+    if not where:
+        return None
+    if held_in == LIVE:
+        return where
+    exists = checked.get(where)
+    if exists is None:
+        exists = os.path.isdir(where)
+        checked[where] = exists
+    return where if exists else None
 
 
 def _in_time(entry: Entry, f: _Filters) -> bool:
@@ -224,6 +262,8 @@ def _found(cat: Catalog, entry: Entry, work_dir: str | None, needle: str) -> boo
     Claude Code session, the one harness whose sessions have one."""
     if entry.session.lower().startswith(needle):
         return True
+    if work_dir and _windows_drive(work_dir):
+        work_dir = work_dir.replace("\\", "/")
     if work_dir and needle in work_dir.rstrip("/").rsplit("/", 1)[-1].lower():
         return True
     if entry.harness != CLAUDE:
@@ -241,22 +281,26 @@ def _pool(cat: Catalog, gathered: Gathered, f: _Filters, *,
     if by_work_dir is None and f.find is None and f.project is None:
         return pool
     cat.read_heads()
-    wheres = []
+    checked: dict[str, bool] = {}
+    raw_wheres = []
+    local_wheres = []
     for entry in pool:
         head = cat.kept_head(entry)
-        wheres.append(_work_dir(head.work_dir) if head is not None else None)
+        where = _work_dir(head.work_dir) if head is not None else None
+        raw_wheres.append(where)
+        local_wheres.append(_local_work_dir(where, entry.held_in, checked))
     keys: Any = {}
     if f.project is not None:
-        # One call, over the distinct folders, as `fold_projects` asks.
-        work_dirs = sorted({where for where in wheres if where})
+        # One call, over the distinct folders on this machine, as `fold_projects` asks.
+        work_dirs = sorted({where for where in local_wheres if where})
         keys = f.for_paths(work_dirs) if work_dirs else {}
     out = []
-    for entry, where in zip(pool, wheres):
-        if by_work_dir is not None and where != by_work_dir:
+    for entry, raw_where, local_where in zip(pool, raw_wheres, local_wheres):
+        if by_work_dir is not None and local_where != by_work_dir:
             continue
-        if f.find is not None and not _found(cat, entry, where, f.find):
+        if f.find is not None and not _found(cat, entry, raw_where, f.find):
             continue
-        if f.project is not None and (not where or keys.get(where) != f.project):
+        if f.project is not None and (not local_where or keys.get(local_where) != f.project):
             continue
         out.append(entry)
     return out
@@ -375,6 +419,7 @@ def _row(cat: Catalog, entry: Entry, cutoff: int, details: Details | None = None
         details = cat.details(entry)
     return {
         "harness": entry.harness, "session": entry.session, "path": entry.path,
+        "held_in": entry.held_in,
         "changed": entry.changed, "size": entry.size, "subagents": entry.subagents,
         "folder": details.work_dir, "started": details.started,
         "by_program": details.by_program, "name": details.name, "model": details.model,
@@ -629,9 +674,11 @@ def _work_dir_counts(cat: Catalog, f: _Filters) -> tuple[Counter[str], dict[str,
     entries = _of(_pool(cat, gathered, f, work_dir=False), f.harness)
     counts: Counter[str] = Counter()
     newest: dict[str, int] = {}
+    checked: dict[str, bool] = {}
     for entry in entries:
         head = cat.kept_head(entry)
         where = _work_dir(head.work_dir) if head is not None else None
+        where = _local_work_dir(where, entry.held_in, checked)
         if not where:
             continue
         counts[where] += 1
@@ -678,13 +725,16 @@ def list_projects(cat: Catalog | None = None, *, for_paths: Any,
 
 def projects_of(rows: Sequence[dict[str, Any]], for_paths: Any) -> list[str | None]:
     """For each of `rows` (a list's rows, each with its `folder`), the key of the project
-    that holds its folder, in the rows' order: None for a row whose folder was not read
-    and for one no project holds. A folder is asked for without the slashes at its end,
-    as the `folder` filter compares it. `for_paths` (projects' read API's) is called once
-    over the distinct folders, and not at all when no row has one.
+    that holds its folder, in the rows' order: None for a row whose folder was not read,
+    for a non-live row whose folder does not exist on this machine, and for one no project
+    holds. A folder is asked for without the slashes at its end, as the `folder` filter
+    compares it. `for_paths` (projects' read API's) is called once over the distinct
+    folders, and not at all when no row has one.
 
     Raises whatever `for_paths` raises."""
-    wheres = [_work_dir(row.get("folder")) for row in rows]
+    checked: dict[str, bool] = {}
+    wheres = [_local_work_dir(_work_dir(row.get("folder")), row.get("held_in") or LIVE, checked)
+              for row in rows]
     asked = sorted({where for where in wheres if where})
     keys = for_paths(asked) if asked else {}
     return [keys.get(where) if where else None for where in wheres]
@@ -741,6 +791,7 @@ def fold_projects(cat: Catalog | None = None, *, for_paths: Any, recent_s: float
     cat.read_heads()
     by_dir: dict[str, list[tuple[Entry, bool]]] = {}
     unread: list[dict[str, Any]] = []
+    checked: dict[str, bool] = {}
     for entry in gathered.entries:
         head = cat.kept_head(entry)
         if head is None:
@@ -751,7 +802,7 @@ def fold_projects(cat: Catalog | None = None, *, for_paths: Any, recent_s: float
                 unread.append({"harness": entry.harness, "path": entry.path,
                                "reason": reason})
             continue
-        where = _work_dir(head.work_dir)
+        where = _local_work_dir(_work_dir(head.work_dir), entry.held_in, checked)
         if where:
             by_dir.setdefault(where, []).append((entry, head.by_program is True))
     keys = for_paths(sorted(by_dir)) if by_dir else {}
@@ -920,11 +971,11 @@ def open_session(cat: Catalog | None = None, *, harness: str, session: str,
       such mark, and a session a program started; and where the read failed. The
       catalog keeps the count with the offset it was counted to, and reads a grown file
       on from there (`catalog`, "The prompt's read").
-    * `start_hooks`: the hook records before the session's first turn, oldest first,
-      each `{time, event, label, outcome, text, text_bytes, truncated, unknown}` as a
-      window's hook row has them (`Catalog.start_hooks`). None for a Codex or an
-      OpenCode session, since hook records are read from Claude Code only, and when
-      the read failed.
+    * `start_hooks`: the opening hook records, in Codex's first turn through its
+      first model response,
+      oldest first, each `{time, event, label, outcome, text, text_bytes, truncated,
+      unknown}` as a window's hook row has them (`Catalog.start_hooks`). None for an
+      OpenCode session, whose record marks no hook result, and when the read failed.
 
     None when the catalog holds no such main session."""
     cat = _catalog(cat)
@@ -947,7 +998,8 @@ def open_session(cat: Catalog | None = None, *, harness: str, session: str,
     else:
         row["subagents"] = None
         row["more"] = None
-    row["resume"] = resume(entry.harness, entry.session, row["folder"])
+    row["resume"] = (resume(entry.harness, entry.session, row["folder"])
+                     if entry.held_in == LIVE else None)
     return row
 
 
@@ -1005,6 +1057,7 @@ def name_sessions(cat: Catalog | None, keys: Iterable[Sequence[Any]]) -> dict[st
             continue
         facts = cat.facts(entry)
         sessions.append({"harness": entry.harness, "session": entry.session,
+                         "held_in": entry.held_in,
                          "name": facts.name, "folder": facts.work_dir,
                          "started": facts.started})
     return {"sessions": sessions,

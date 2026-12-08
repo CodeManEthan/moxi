@@ -89,7 +89,7 @@ def test_the_connector_extra_alone_brings_secrets_and_its_chat_sets():
 
 def test_the_package_imports_nothing_of_the_host():
     for path in PACKAGE.glob("*.py"):
-        tree = ast.parse(path.read_text())
+        tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             names = ([a.name for a in node.names] if isinstance(node, ast.Import)
                      else [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
@@ -102,7 +102,7 @@ def test_nothing_else_in_sessions_imports_the_provider():
     for path in src.glob("*.py"):
         assert "connector" not in {
             (node.module or "").split(".")[0]
-            for node in ast.walk(ast.parse(path.read_text()))
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
             if isinstance(node, ast.ImportFrom) and node.level}, path.name
 
 
@@ -234,7 +234,7 @@ def test_a_row_carries_its_kind_times_redacted_name_and_last_path_part(clock):
     assert first["changed"].endswith("+05:30")
     assert first["changed_shown"] == moxi_times.moment(ROW["changed"])
     assert second["started"] is None
-    assert set(first) == {"session", "harness", "kind", "started", "changed", "name",
+    assert set(first) == {"session", "harness", "held_in", "kind", "started", "changed", "name",
                           "changed_shown", "folder"}
     assert result.structured["source"].startswith("From your session list")
     assert result.structured["unscanned"] == 0

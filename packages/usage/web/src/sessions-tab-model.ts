@@ -15,7 +15,7 @@
 
 import { costWords, countWords, rangeLabel, sumRows, whyNotWhole } from "./cost-model.ts";
 import type { Range } from "./cost-model.ts";
-import { addDays, LOCAL, whenWord } from "./days.ts";
+import { addDays, whenWord } from "./days.ts";
 import type { Clock } from "./days.ts";
 import type { AgentRow, Report, SessionRow, Window } from "./feed.ts";
 import { START, stateKeys, tilde } from "./filter-model.ts";
@@ -23,6 +23,7 @@ import type { Menu, PageState } from "./filter-model.ts";
 import { FIND_MIN, windowWord } from "./frame-model.ts";
 import type { Launch, Launched } from "./launched-model.ts";
 import { harnessName, percentWords } from "./limits-model.ts";
+import { markTicks, marksTitle, pastLast, pastWords, tickText } from "./marks-model.ts";
 import { placedRow } from "./opened-session.ts";
 import { lastSegment, rowKey, sessionName, TOP_MAX } from "./sessions-model.ts";
 import { cacheState, cacheWords, resumeCell, resumeOf } from "./cache-model.ts";
@@ -141,8 +142,8 @@ export function orderWords(by: TabOrder): string {
 
 /** A range as the sentence says it: `in the last 7 days`, `today`, `in all time`,
  * `from Oct 10 to Nov 1`, `on Oct 10`. */
-export function rangeWords(range: Range, today: string | null): string {
-  const label = rangeLabel(range, today);
+export function rangeWords(range: Range, today: string | null, clock: Clock): string {
+  const label = rangeLabel(range, today, clock);
   if (range.kind === "today") return "today";
   if (range.kind === "all") return "in all time";
   if (range.kind === "custom") return range.since === range.until ? `on ${label}` : `from ${label}`;
@@ -168,15 +169,15 @@ export function filterWords(state: PageState, find: string | null, home: string 
  * filters and the order. Null before the count is known. */
 export function sentence(facts: { scope: Scope; count: number | null; lead: Pick<Window, "harness" | "limit_id" | "window_minutes" | "label"> | null;
                                   opened: string | null | undefined; range: Range; today: string | null; state: PageState;
-                                  find: string | null; by: TabOrder; home: string | null; clock?: Clock }): string | null {
+                                  find: string | null; by: TabOrder; home: string | null; clock: Clock }): string | null {
   if (facts.count === null) return null;
   const many = countWords(facts.count, "session");
   if (facts.scope === "running") return `The ${many} running now.`;
-  let span = rangeWords(facts.range, facts.today);
+  let span = rangeWords(facts.range, facts.today, facts.clock);
   if (facts.scope === "window" && typeof facts.opened === "string") {
     const at = Date.parse(facts.opened) / 1000;
     const whose = facts.lead === null ? "the window" : `${harnessName(facts.lead.harness)}'s ${windowWord(facts.lead)}`;
-    span = Number.isFinite(at) ? `since ${whose} opened ${whenWord(at, facts.today, facts.clock ?? LOCAL, true)}`
+    span = Number.isFinite(at) ? `since ${whose} opened ${whenWord(at, facts.today, facts.clock, true)}`
       : `since ${whose} opened`;
   }
   return `${many} ${span}${filterWords(facts.state, facts.find, facts.home)}, ${orderWords(facts.by)}.`;
@@ -342,8 +343,14 @@ export interface TabRow {
   active: string;
   requests: string;
   output: string;
-  /** The context: its tokens in words, drawn against its window when one is known. */
-  context: { words: string; tokens: number; window: number | null; title: string | null } | null;
+  /** The context: its tokens in words, drawn against its window when one is known, with a
+   * tick at each of the session's own marks within the window (`ticks`, as the meter's
+   * `tick` takes them) and `past 2×`, naming the highest mark it is at or over; `warn`
+   * once that is the 2× mark. */
+  context: {
+    words: string; tokens: number; window: number | null; title: string | null;
+    ticks: string | null; past: string | null; warn: boolean;
+  } | null;
   cost: { words: string; fraction: number; why: string | null };
   cache: string | null;
   resume: ResumeCell | null;
@@ -367,7 +374,7 @@ export interface TableFacts {
   /** The server's clock, epoch seconds. */
   now: number;
   checked: readonly Checked[];
-  clock?: Clock;
+  clock: Clock;
 }
 
 const launchOfRow = (launched: Launched | null, row: SessionRow): Launch | null =>
@@ -379,7 +386,7 @@ const launchOfRow = (launched: Launched | null, row: SessionRow): Launch | null 
  * each with a bar, then Cache and To resume while a row shown has a cache state.
  */
 export function tabTable(facts: TableFacts): TabTable {
-  const clock = facts.clock ?? LOCAL;
+  const clock = facts.clock;
   const column = (key: TabColumn["key"], label: string, num: boolean, sort: TabSort | null): TabColumn => ({
     key, label, num, sort,
     aria: sort === null ? null : sort === facts.by.sort ? (facts.by.order === "asc" ? "ascending" : "descending") : "none",
@@ -395,6 +402,12 @@ export function tabTable(facts: TableFacts): TabTable {
     const session = row.session_id === null ? null : { harness: row.harness, session: row.session_id };
     const folder = row.folder ?? row.cwd;
     const context = row.context;
+    const marks = row.marks ?? [];
+    const window = context !== null && context.window !== null && context.window > 0 ? context.window : null;
+    const title = [
+      context !== null && window !== null ? `context ${percentWords((context.tokens / window) * 100)} full of ${fmtTokens(window)}` : null,
+      context === null ? null : marksTitle(marks),
+    ].filter((part): part is string => part !== null).join("; ");
     return {
       key: rowKey(row), session, checked: session !== null && isChecked(facts.checked, session),
       name: sessionName(row, facts.today, clock, launch).name,
@@ -406,9 +419,8 @@ export function tabTable(facts: TableFacts): TabTable {
       requests: row.requests.toLocaleString("en-US"),
       output: fmtTokens(row.output),
       context: context === null ? null : {
-        words: fmtTokens(context.tokens), tokens: context.tokens, window: context.window !== null && context.window > 0 ? context.window : null,
-        title: context.window !== null && context.window > 0
-          ? `context ${percentWords((context.tokens / context.window) * 100)} full of ${fmtTokens(context.window)}` : null,
+        words: fmtTokens(context.tokens), tokens: context.tokens, window, title: title === "" ? null : title,
+        ticks: tickText(markTicks(marks, window)), past: pastWords(marks, context.tokens), warn: pastLast(marks, context.tokens),
       },
       cost: { words: costWords(sum), fraction: most > 0 && row.cost !== null ? Math.min(1, row.cost / most) : 0, why: whyNotWhole(sum) },
       cache: state === null ? null : cacheWords(state, facts.now),

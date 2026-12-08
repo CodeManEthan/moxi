@@ -4,11 +4,15 @@ and the doctor's word on rows with no writer."""
 
 import os
 import sqlite3
+import sys
 
 import pytest
 from moxi_sessions import api
 
 from moxi_memory import doctor, index, ingest, links
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32",
+                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 T = api.testing
 
@@ -127,8 +131,8 @@ def test_a_schema_one_generation_reads_and_is_brought_up_to_date_by_the_next_wri
     with index.writer() as w:
         w.connect().close()
     with index.open_read() as reader:
-        assert index.schema_version(reader.conn) == index.WRITER_SCHEMA
-        assert index.meta_get(reader.conn, "schema") == "2"
+        assert index.schema_version(reader.conn) == index.HELD_IN_SCHEMA
+        assert index.meta_get(reader.conn, "schema") == "3"
         assert reader.conn.execute("SELECT text, writer FROM rows").fetchall() == [
             ("an old row", None)]
         assert index.rows_without_writer(reader.conn) == 1

@@ -10,14 +10,15 @@ import os
 import subprocess
 import sys
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 
 import pytest
 from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S
 
 from launcher_fake_harness import Harness
-from moxi_launcher import (api, children, firing, first, fork, listen_children, listeners,
-                           live, presets, slots, store, targets)
+from moxi_launcher import (api, children, cli, firing, first, fork, listen_children,
+                           listeners, live, presets, slots, store, targets)
 from moxi_launcher.api import LaunchRequest
 
 turns = first.turns_api(quiet=True)
@@ -82,11 +83,14 @@ def claimed(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def slots_here(monkeypatch):
-    """Slots run here, whatever this machine has."""
+    """Slots are installed and run here, whatever this machine has: a child's place asks
+    both (`firing.place`)."""
     from moxi_launcher import catalog
 
     monkeypatch.setattr(catalog, "CONDITIONS",
                         {**catalog.CONDITIONS, "slots-here": lambda harness: None})
+    installed = slots.links
+    monkeypatch.setattr(slots, "links", lambda name: name == "slots" or installed(name))
 
 
 @pytest.fixture
@@ -226,6 +230,44 @@ def test_a_changed_trigger_reason_is_told_once_and_a_cleared_reason_fires(
     assert len(fired) == 1 and fired[0].child == "sub" and len(started["jobs"]) == 1
 
 
+@pytest.mark.parametrize("slots_installed, slots_run", [(True, False), (False, True)])
+def test_a_slot_or_headless_child_fires_headless_where_no_slot_can_be_made(
+        conn, started, monkeypatch, slots_installed, slots_run):
+    from moxi_launcher import catalog
+
+    monkeypatch.setattr(catalog, "CONDITIONS", {
+        **catalog.CONDITIONS,
+        "slots-here": lambda harness: None if slots_run else "no tmux here"})
+    monkeypatch.setattr(slots, "links", lambda name: name != "slots" or slots_installed)
+    parent(conn, kids=[child("both", target=["slot", "headless"]),
+                       child("only", target=["slot"])])
+    out = listen_children.prompt(prompt())
+    [fired] = [f for f in out if isinstance(f, turns.Fired)]
+    [line] = [f for f in out if isinstance(f, str)]
+    assert fired.child == "both" and [j.name for j in started["jobs"]] == ["both"]
+    assert line.startswith("[child only not started: no slot can be made here: ")
+
+
+def test_the_start_names_each_child_that_starts_only_when_asked(conn):
+    parent(conn, kids=[child("sub"), child("helper", trigger="none", hold="none"),
+                       child("notes", trigger="none", hold="none", report={"to": "none"})])
+    said = listen_children.start(Event("start", "claude", PARENT_SID,
+                                       {listeners.REQUEST_ENV: "p1"}))
+    assert said == (
+        'child helper: `moxi launcher child helper "<text>"` starts it, the text as its '
+        "prompt, and it sends you its report. It starts only when asked; each start "
+        "spends tokens.\n"
+        'child notes: `moxi launcher child notes "<text>"` starts it, the text as its '
+        "prompt. It starts only when asked; each start spends tokens.")
+
+
+def test_the_start_says_nothing_with_no_child_that_waits_to_be_asked(conn):
+    parent(conn, kids=[child("sub")])
+    assert listen_children.start(Event("start", "claude", PARENT_SID,
+                                       {listeners.REQUEST_ENV: "p1"})) is None
+    assert listen_children.start(Event("start", "claude", PARENT_SID, {})) is None
+
+
 def test_a_prompt_of_no_launch_fires_nothing(conn, started):
     assert listen_children.prompt(prompt(request_id="nope")) is None
     assert started["jobs"] == []
@@ -247,6 +289,19 @@ def test_a_childs_turn_ends_an_until_report_child(conn, started):
         listen_children.turn(Event("turn", "claude", CHILD_SID,
                                    {listeners.REQUEST_ENV: rid}))
     assert started["ends"] == ["c1"]
+
+
+def test_a_caller_child_with_no_parent_ends_with_its_turn_through_end_child(
+        conn, started, monkeypatch):
+    child_launch(conn, "c1", parent_sid=None)
+    child_launch(conn, "c2", parent_sid=None, lifetime="with-parent", session_id="other")
+    for rid in ("c1", "c2"):
+        listen_children.turn(Event("turn", "claude", CHILD_SID,
+                                   {listeners.REQUEST_ENV: rid}))
+    assert started["ends"] == ["c1"]
+    ended = []
+    monkeypatch.setattr(firing, "end_child", lambda row: ended.append(row.request_id))
+    assert firing.end("c1") == 0 and ended == ["c1"]
 
 
 def test_an_invocation_end_ends_its_until_report_child(conn, started, alive):
@@ -323,6 +378,15 @@ class FakeSession:
         self.turns.calls.append(("launched", invocation, launch, session_id))
         return self.turns.answer(invocation)
 
+    def deliver(self, text, *, by=None, invocation=None):
+        self.turns.calls.append(("deliver", text, invocation, by))
+        if self.turns.refuse_deliver:
+            raise RuntimeError(self.turns.refuse_deliver)
+        if invocation is not None and not self.turns.owes_report:
+            raise ValueError("invocation is a reporting child's later brief, and this "
+                             "session owes no report")
+        return SimpleNamespace(id="d-1")
+
     def invocation(self, invocation):
         self.turns.calls.append(("state", invocation))
         return self.turns.states.pop(0) if self.turns.states else {"state": "ended",
@@ -342,9 +406,14 @@ class FakeTurns:
         self.unknown = unknown
         self.state = state
         self.states: list = []
+        self.unreachable: set = set()
+        self.refuse_deliver: str | None = None
+        #: Whether the child's endpoint owes a report: turns refuses an invocation on a
+        #: delivery to a session that owes none.
+        self.owes_report = True
 
     def find(self, *, session_id):
-        return None if self.gone else FakeSession(self)
+        return None if self.gone or session_id in self.unreachable else FakeSession(self)
 
     def answer(self, invocation):
         if self.unknown:
@@ -447,14 +516,252 @@ def test_a_launch_whose_invocation_ended_is_ended(conn):
 def test_an_earlier_child_in_flight_is_waited_out_then_ended(conn, monkeypatch):
     parent(conn)
     child_launch(conn, "c1", invocation="inv-1")
-    monkeypatch.setattr(live, "alive", lambda row: True)
+    order = []
+    monkeypatch.setattr(live, "alive", lambda row: ("end", row.request_id) not in order)
     turns = FakeTurns()
     turns.states = [{"state": "in-flight", "end": None}] * 2
-    order = []
     run(turns, job(), launch=lambda j, b: order.append("launch") or firing.Launched("c9"),
         ending=lambda row: order.append(("end", row.request_id)))
     assert [c for c in turns.calls if c[0] == "state"] == [("state", "inv-1")] * 3
     assert order == [("end", "c1"), "launch"]
+
+
+def test_a_firing_launches_nothing_beside_an_earlier_child_that_still_runs(
+        conn, monkeypatch):
+    parent(conn)
+    child_launch(conn, "c1", invocation="inv-1")
+    monkeypatch.setattr(live, "alive", lambda row: True)
+    turns = FakeTurns()
+    run(turns, job(), launch=lambda j, b: pytest.fail("launched beside it"),
+        ending=lambda row: "not-exited")
+    assert turns.calls[-1] == ("ended", "inv-9", "launch-failed",
+                               "the earlier sub child (launch c1) could not be ended")
+
+
+# -- a child that lives with its parent ---------------------------------------------------
+
+
+def later_job(invocation="inv-9", **over):
+    return job(invocation, child=child("sub", lifetime="with-parent", **over))
+
+
+def test_a_running_with_parent_child_takes_the_later_brief_as_its_next_turn(
+        conn, monkeypatch):
+    parent(conn)
+    child_launch(conn, "c1", invocation="inv-1", lifetime="with-parent")
+    monkeypatch.setattr(live, "alive", lambda row: True)
+    turns = FakeTurns()
+    run(turns, later_job(), launch=lambda j, b: pytest.fail("launched beside it"),
+        ending=lambda row: pytest.fail("ended it"))
+    assert turns.calls == [("deliver", "look", "inv-9", "launcher"),
+                           ("launched", "inv-9", "c1", CHILD_SID)]
+
+
+def test_a_with_parent_child_that_reports_to_no_one_takes_each_later_brief_as_a_turn(
+        conn, monkeypatch):
+    parent(conn)
+    child_launch(conn, "c1", invocation="inv-1", lifetime="with-parent")
+    monkeypatch.setattr(live, "alive", lambda row: True)
+    turns = FakeTurns()
+    turns.owes_report = False
+    for invocation in ("inv-8", "inv-9"):
+        run(turns, later_job(invocation=invocation, hold="none", report={"to": "none"}),
+            launch=lambda j, b: pytest.fail("launched beside it"),
+            ending=lambda row: pytest.fail("ended it"))
+    assert turns.calls == [("deliver", "look", None, "launcher"),
+                           ("launched", "inv-8", "c1", CHILD_SID),
+                           ("deliver", "look", None, "launcher"),
+                           ("launched", "inv-9", "c1", CHILD_SID)]
+
+
+def test_a_fresh_with_parent_childs_later_brief_carries_its_context(conn, monkeypatch):
+    parent(conn)
+    child_launch(conn, "c1", invocation="inv-1", lifetime="with-parent")
+    monkeypatch.setattr(live, "alive", lambda row: True)
+    turns = FakeTurns()
+    run(turns, later_job(start="fresh", context="prompt"),
+        launch=lambda j, b: pytest.fail("launched"))
+    [deliver] = [c for c in turns.calls if c[0] == "deliver"]
+    assert deliver[1] == ("Context from the session that started you:\nfix the bug\n\n"
+                          "look")
+
+
+def test_a_later_brief_the_child_refuses_ends_launch_failed(conn, monkeypatch):
+    parent(conn)
+    child_launch(conn, "c1", invocation="inv-1", lifetime="with-parent")
+    monkeypatch.setattr(live, "alive", lambda row: True)
+    turns = FakeTurns()
+    turns.refuse_deliver = "invalid params"
+    run(turns, later_job(), launch=lambda j, b: pytest.fail("launched"),
+        ending=lambda row: pytest.fail("ended it"))
+    assert turns.calls[-1] == ("ended", "inv-9", "launch-failed",
+                               "the running sub child refused its next brief: invalid "
+                               "params")
+
+
+def test_a_with_parent_child_that_cant_be_reached_is_ended_and_a_new_one_launched(
+        conn, monkeypatch):
+    parent(conn)
+    child_launch(conn, "c1", invocation="inv-1", lifetime="with-parent")
+    order = []
+    monkeypatch.setattr(live, "alive", lambda row: ("end", row.request_id) not in order)
+    turns = FakeTurns()
+    turns.unreachable = {CHILD_SID}
+    run(turns, later_job(), launch=lambda j, b: order.append("launch")
+        or firing.Launched("c9", "new-sid"),
+        ending=lambda row: order.append(("end", row.request_id)))
+    assert order == [("end", "c1"), "launch"]
+    assert turns.calls[-1] == ("launched", "inv-9", "c9", "new-sid")
+
+
+def test_a_with_parent_childs_first_firing_launches_it(conn):
+    parent(conn)
+    turns = FakeTurns()
+    run(turns, later_job(), launch=lambda j, b: firing.Launched("c9", CHILD_SID))
+    assert turns.calls == [("launched", "inv-9", "c9", CHILD_SID)]
+
+
+# -- a child still in its turn ------------------------------------------------------------
+
+
+@pytest.fixture
+def stuck(conn):
+    """A child launch whose turn never ends: a sleeping process stands in for it, its pid
+    and start time recorded on the row and its endpoint claimed. Returns the row and the
+    process; every process is killed at the end."""
+    made = []
+
+    def make(request_id="c1", **over):
+        options = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+                   if sys.platform == "win32" else {"start_new_session": True})
+        process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                                   **options)
+        made.append(process)
+        child_launch(conn, request_id, **over)
+        ident = proc.identity(process.pid)
+        store.set_facts(conn, request_id, pid=process.pid, pid_started=ident.started)
+        conn.execute("UPDATE launches SET endpoint = ? WHERE request_id = ?",
+                     (f"{process.pid}@{ident.started}", request_id))
+        conn.commit()
+        return store.get(conn, request_id), process
+
+    yield make
+    for process in made:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=PROC_WAIT_S)
+
+
+class Asked:
+    """`exit_session` for a child mid-turn: each ask answers the next of `answers`, the
+    last again once they run out; `then`, when given, runs at the answer it names."""
+
+    def __init__(self, answers, then=None):
+        self.answers, self.then = list(answers), then or {}
+        self.calls: list = []
+
+    def __call__(self, sid, *, mode):
+        self.calls.append((sid, mode))
+        answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if answer in self.then:
+            self.then[answer]()
+        return SimpleNamespace(data={"outcome": answer})
+
+
+def _ends_in_place(monkeypatch, asked, *, grace_s=15.0):
+    """The rows' detached ends, run in place through `end_child` with `asked` for the
+    exit and a clock that moves only when it sleeps. Returns the clock and the
+    outcomes."""
+    clock, outcomes = Clock(), []
+    monkeypatch.setattr(
+        firing, "start_end",
+        lambda row, env=None: outcomes.append(firing.end_child(
+            row, turns=FakeTurns(), comms=FakeComms(), exit_session=asked,
+            grace_s=grace_s, clock=clock, sleep=clock.sleep)))
+    return clock, outcomes
+
+
+def _ended(process):
+    process.wait(timeout=PROC_WAIT_S)
+    return True
+
+
+def test_a_cap_forces_out_a_child_still_in_its_turn_once_its_grace_is_over(
+        conn, monkeypatch, stuck):
+    parent(conn)
+    _, process = stuck("c1", invocation="inv-1")
+    asked = Asked(["held"])
+    clock, outcomes = _ends_in_place(monkeypatch, asked)
+    listen_children.invocation(Event("invocation", "claude", PARENT_SID,
+                                     {listeners.REQUEST_ENV: "p1"}, invocation="inv-1",
+                                     child="sub", end="capped"))
+    assert outcomes == ["forced"] and _ended(process)
+    assert clock.now == 15.0 and len(asked.calls) == 1 + 15.0 / firing.HELD_STEP_S
+    [ended] = store.exits_log(conn)
+    assert ended.request_id == "c1" and ended.verdict == "exited"
+
+
+def test_a_parents_end_forces_out_a_child_still_in_its_turn_once_its_grace_is_over(
+        conn, monkeypatch, stuck):
+    parent(conn)
+    _, process = stuck("c1")
+    asked = Asked(["held"])
+    clock, outcomes = _ends_in_place(monkeypatch, asked)
+    listen_children.gone(Event("gone", "claude", PARENT_SID,
+                               {listeners.REQUEST_ENV: "p1"}, reason="exit"))
+    assert outcomes == ["forced"] and _ended(process) and clock.now == 15.0
+
+
+def test_the_crashed_parent_sweep_forces_out_a_child_still_in_its_turn(
+        conn, monkeypatch, stuck):
+    parent(conn)
+    conn.execute("UPDATE launches SET endpoint = '100@1' WHERE request_id = 'p1'")
+    conn.commit()
+    _, process = stuck("c1")
+    monkeypatch.setattr(store, "endpoint_gone", lambda endpoint: endpoint == "100@1")
+    clock, outcomes = _ends_in_place(monkeypatch, Asked(["held"]))
+    [(row, said)] = firing.end_orphaned_children(conn)
+    assert row.request_id == "c1" and said == "started"
+    assert outcomes == ["forced"] and _ended(process) and clock.now == 15.0
+
+
+def test_a_refire_forces_out_the_earlier_child_before_it_launches(conn, monkeypatch, stuck):
+    from moxi.paths import Layout
+
+    from moxi_launcher import exits
+
+    path = Layout("launcher").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[child]\nend_grace_s = 1\n", encoding="utf-8")
+    assert firing.end_grace_s() == 1.0
+    monkeypatch.setattr(firing, "HELD_STEP_S", 0.1)
+    monkeypatch.setattr(firing, "_comms", lambda given: FakeComms())
+    asked = Asked(["held"])
+    monkeypatch.setattr(exits, "exit_session", asked)
+    parent(conn)
+    _, process = stuck("c1", invocation="inv-1")
+    ident = proc.identity(process.pid)
+    seen = []
+
+    def launch(the_job, brief):
+        seen.append(proc.alive(ident))
+        return firing.Launched("c9", CHILD_SID)
+
+    run(FakeTurns(), job(), launch=launch)
+    assert seen == [False] and len(asked.calls) > 1
+
+
+def test_a_child_whose_turn_ends_within_its_grace_exits_clean(conn, monkeypatch, stuck):
+    from moxi_launcher import exits
+
+    row, process = stuck("c1")
+    asked = Asked(["held", "held", "exited"], then={"exited": process.terminate})
+    monkeypatch.setattr(exits, "end_process_tree", lambda *a, **kw: pytest.fail("forced"))
+    clock = Clock()
+    assert firing.end_child(row, turns=FakeTurns(), comms=FakeComms(), exit_session=asked,
+                            grace_s=15.0, clock=clock, sleep=clock.sleep) == "exited"
+    assert len(asked.calls) == 3 and clock.now == 2 * firing.HELD_STEP_S
+    assert _ended(process)
 
 
 # -- launching a child ---------------------------------------------------------------------
@@ -527,6 +834,49 @@ def test_a_child_is_granted_its_sender_then_forked_into_a_slot_with_its_duty(con
     assert (duty["fields"], duty["tries"], duty["target"]) == (["Found"], 2, "parent")
 
 
+def _limited_parent(conn, values):
+    return store.insert(conn, request_id="p1", by="someone", harness="claude",
+                        target="slot", cwd="/work",
+                        values={"mode": "interactive", "name": "lead", "children": [],
+                                **values},
+                        argv=["claude"], env={listeners.REQUEST_ENV: "p1"},
+                        posture="operator", session_id=PARENT_SID,
+                        identity="builder@acme").row
+
+
+def test_a_fork_child_of_a_limited_parent_is_given_its_list_and_the_report_command(conn):
+    _limited_parent(conn, {"tool_limit": "listed",
+                           "tool_limit_list": ["read", "command:git status"]})
+    start = Started()
+    firing.launch_child(job(), "b", turns=FakeTurns(), comms=FakeComms(), start=start)
+    rows = start.calls[0][1]["child"].rows
+    assert (rows["tool_limit"], rows["tool_limit_list"]) == (
+        "listed", ["read", "command:git status", "command:moxi turns report"])
+
+
+def test_a_fork_child_of_an_unlimited_parent_is_given_no_limit(conn):
+    _limited_parent(conn, {})
+    start = Started()
+    firing.launch_child(job(), "b", turns=FakeTurns(), comms=FakeComms(), start=start)
+    rows = start.calls[0][1]["child"].rows
+    assert "tool_limit" not in rows and "tool_limit_list" not in rows
+
+
+def test_a_fresh_child_of_a_limited_parent_is_given_no_limit(conn):
+    _limited_parent(conn, {"tool_limit": "read-only"})
+    launched = []
+
+    def fresh_launch(request):
+        launched.append(request)
+        return type("Result", (), {"exit_code": 0, "request_id": request.request_id,
+                                   "session_id": CHILD_SID})()
+
+    firing.launch_child(job(child=child("sub", start="fresh")), "b", turns=FakeTurns(),
+                        comms=FakeComms(), fresh_launch=fresh_launch)
+    assert "tool_limit" not in launched[0].child.rows
+    assert "tool_limit" not in launched[0].typed
+
+
 def test_a_child_that_reports_to_no_one_is_granted_nothing_and_stamped_no_duty(conn):
     named_parent(conn)
     comms, start = FakeComms(), Started()
@@ -576,13 +926,17 @@ def test_a_failed_launch_with_a_process_is_ended(conn):
             process.kill()
 
 
-def test_a_child_this_launcher_cant_launch_is_refused_before_any_grant(conn):
+def test_a_child_this_launcher_cant_launch_is_refused_before_any_grant(conn, monkeypatch):
+    from moxi_launcher import catalog
+
+    monkeypatch.setattr(catalog, "CONDITIONS", {
+        **catalog.CONDITIONS, "slots-here": lambda harness: "no tmux here"})
     named_parent(conn)
-    comms = FakeComms()
-    with pytest.raises(firing.LaunchFailed, match="target headless"):
-        firing.launch_child(job(child=child("sub", target=["headless"])), "b",
-                            turns=FakeTurns(), comms=comms, start=Started())
-    assert comms.calls == []
+    comms, start = FakeComms(), Started()
+    with pytest.raises(firing.LaunchFailed, match="target slot"):
+        firing.launch_child(job(child=child("sub", target=["slot"])), "b",
+                            turns=FakeTurns(), comms=comms, start=start)
+    assert comms.calls == [] and start.calls == []
 
 
 def test_a_comms_that_grants_nothing_fails_the_launch(conn):
@@ -660,17 +1014,284 @@ def _check(harness, **over):
                                 hook_bounds=lambda: (10.0, 600.0))
 
 
-def test_a_codex_hold_reaching_the_hook_limit_is_refused(monkeypatch):
+def test_a_codex_child_is_refused_before_its_hold_limit_matters(monkeypatch):
     monkeypatch.setattr(children, "_check_tools", lambda *a: None)
-    assert _check("codex", hold_cap_s=588).settings["hold_cap_s"] == 588
     with pytest.raises(children.ChildRefused) as caught:
-        _check("codex", hold_cap_s=589)
-    assert caught.value.code == "child-key"
-    assert "Codex's limit on a hook of 600 s" in caught.value.problem
-    assert "588 or less" in caught.value.hint
+        _check("codex", hold_cap_s=588)
+    assert caught.value.code == "child-needs"
+    assert "Codex" in caught.value.problem
     assert _check("claude", hold_cap_s=3000).settings["hold_cap_s"] == 3000
 
 
 def test_the_hook_bounds_come_from_turns():
     bounds = children.codex_hook_bounds()
     assert bounds is not None and bounds[1] == float(turns.CODEX_HOOK_LIMIT_S)
+
+
+# -- fresh children and the subagent route ------------------------------------------------
+
+
+def test_a_fresh_childs_context_goes_ahead_of_its_brief():
+    fresh = child("sub", start="fresh", context="prompt")
+    the_job = job(child=fresh)
+    assert firing.first_turn(the_job, "look") == (
+        "Context from the session that started you:\nfix the bug\n\nlook")
+    fresh_none = child("sub", start="fresh", context="none")
+    assert firing.first_turn(job(child=fresh_none), "look") == "look"
+    fresh_recent = child("sub", start="fresh", context="recent-turns", context_turns=2)
+    the_job = job(child=fresh_recent, recent_turns=(("q1", "a1"), ("q2", "a2")))
+    assert firing.context_text(the_job) == (
+        "Person: q1\n\nAgent: a1\n\nPerson: q2\n\nAgent: a2\n\nPerson: fix the bug")
+
+
+def test_a_fresh_child_gets_only_its_own_recent_turn_count():
+    fresh = child("sub", start="fresh", context="recent-turns", context_turns=1)
+    the_job = job(child=fresh, recent_turns=(("q1", "a1"), ("q2", "a2")))
+    assert firing.context_text(the_job) == (
+        "Person: q2\n\nAgent: a2\n\nPerson: fix the bug")
+
+
+def test_a_fresh_child_launches_as_a_launch_of_its_own(conn):
+    parent(conn)
+    seen = []
+
+    class Result:
+        request_id = "c9"
+        session_id = CHILD_SID
+        exit_code = 0
+
+    def fresh_launch(request):
+        seen.append(request)
+        return Result()
+
+    fresh = child("sub", start="fresh", context="prompt", report={"to": "none"})
+    launched = firing.launch_child(job(child=fresh), "look", turns=FakeTurns(),
+                                   fresh_launch=fresh_launch)
+    assert launched.request_id == "c9"
+    [request] = seen
+    assert request.child is not None and request.child.of == PARENT_SID
+    assert request.typed["brief"].startswith("Context from the session that started you:")
+    assert request.typed["target"] == "slot"
+
+
+def test_a_subagent_child_runs_through_turns_fork(conn):
+    seen = {}
+
+    class Ended:
+        outcome = "answer"
+
+    class Delivery:
+        id = "d1"
+
+        def wait_ended(self, timeout):
+            seen["wait"] = timeout
+            return Ended()
+
+    class Session:
+        session_id = PARENT_SID
+
+        def fork(self, text, **kw):
+            seen.update(text=text, **kw)
+            return Delivery()
+
+        def launched(self, invocation, launch):
+            seen["launched"] = (invocation, launch)
+            return {"state": "open", "end": None}
+
+        def close(self):
+            pass
+
+    class Turns:
+        def find(self, *, session_id):
+            return Session()
+
+    sub = child("sub", route="subagent", report={"to": "parent", "fields": ["found"]})
+    launched = firing.launch_child(job(child=sub), "look", turns=Turns())
+    assert launched.request_id == "d1"
+    assert seen["name"] == "sub" and seen["fresh"] is False
+    assert seen["report"]["invocation"] == "inv-9"
+    assert seen["launched"] == ("inv-9", "d1")
+
+
+def test_a_subagent_child_carries_its_tool_list_to_the_fork(conn):
+    seen = {}
+
+    class Ended:
+        pass
+
+    class Delivery:
+        id = "d1"
+
+        def wait_ended(self, timeout):
+            return Ended()
+
+    class Session:
+        def fork(self, text, **kw):
+            seen.update(kw)
+            return Delivery()
+
+        def launched(self, invocation, launch):
+            return {"state": "open", "end": None}
+
+        def close(self):
+            pass
+
+    class Turns:
+        def find(self, *, session_id):
+            return Session()
+
+    sub = child("sub", route="subagent", report={"to": "parent"},
+                rows={"tool_limit": "listed", "tool_limit_list": ["read", "search"]})
+    firing.launch_child(job(child=sub), "look", turns=Turns())
+    assert seen["tools"] == ("read", "search", "command:moxi turns report")
+
+
+def test_a_fresh_subagent_child_carries_its_model_to_the_fork(conn):
+    seen = {}
+
+    class Ended:
+        pass
+
+    class Delivery:
+        id = "d1"
+
+        def wait_ended(self, timeout):
+            return Ended()
+
+    class Session:
+        def fork(self, text, **kw):
+            seen.update(kw)
+            return Delivery()
+
+        def launched(self, invocation, launch):
+            return {"state": "open", "end": None}
+
+        def close(self):
+            pass
+
+    class Turns:
+        def find(self, *, session_id):
+            return Session()
+
+    sub = child("sub", route="subagent", start="fresh",
+                report={"to": "parent"}, rows={"model": "sonnet"})
+    firing.launch_child(job(child=sub), "look", turns=Turns())
+    assert seen["fresh"] is True and seen["model"] == "sonnet"
+
+
+def test_a_subagent_wait_that_expires_fails_the_launch(conn):
+    class Delivery:
+        id = "d1"
+
+        def wait_ended(self, timeout):
+            return None
+
+    class Session:
+        def fork(self, text, **kw):
+            return Delivery()
+
+        def launched(self, invocation, launch):
+            return {"state": "open", "end": None}
+
+        def close(self):
+            pass
+
+    class Turns:
+        def find(self, *, session_id):
+            return Session()
+
+    sub = child("sub", route="subagent", report={"to": "parent"})
+    with pytest.raises(firing.LaunchFailed, match="did not end"):
+        firing.launch_child(job(child=sub), "look", turns=Turns())
+
+
+def test_the_child_verb_names_its_child():
+    args = cli.parse(["child", "subconscious"])
+    assert args.verb == "child" and args.name == "subconscious" and args.text == ""
+
+
+def test_the_child_verb_gives_its_text_to_the_firing_as_the_prompt(monkeypatch):
+    asked = {}
+    monkeypatch.setattr(firing, "fire_one",
+                        lambda name, *, prompt="": asked.update(name=name, prompt=prompt)
+                        or "inv-1")
+    assert cli.main(["child", "subconscious", "the flaky render test"]) == 0
+    assert asked == {"name": "subconscious", "prompt": "the flaky render test"}
+
+
+# -- the headless target ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("targets_, slots_run, place", [
+    (["headless"], True, "headless"),
+    (["slot", "headless"], True, "slot"),
+    (["slot", "headless"], False, "headless"),
+])
+def test_a_fork_child_goes_to_the_first_place_of_its_target_list_that_runs_here(
+        conn, monkeypatch, targets_, slots_run, place):
+    from moxi_launcher import catalog
+
+    monkeypatch.setattr(catalog, "CONDITIONS", {
+        **catalog.CONDITIONS,
+        "slots-here": lambda harness: None if slots_run else "no tmux here"})
+    monkeypatch.setattr(slots, "links", lambda name: True)
+    named_parent(conn)
+    start = Started()
+    firing.launch_child(job(child=child("sub", target=targets_)), "b", turns=FakeTurns(),
+                        comms=FakeComms(), start=start)
+    assert start.calls[0][1]["target"] == place
+
+
+def test_a_headless_child_that_never_claimed_its_endpoint_is_ended_at_once(conn,
+                                                                           monkeypatch):
+    from moxi_launcher import exits
+
+    row = store.insert(conn, request_id="h1", by="someone", harness="claude",
+                       target="headless", cwd="/work", values={"mode": "print"},
+                       argv=["claude"], env={}, posture="operator", session_id=CHILD_SID,
+                       child_of=PARENT_SID, child="sub", lifetime="until-report").row
+    ended = []
+    monkeypatch.setattr(exits, "end_process_tree", lambda c, r: ended.append(
+        r.request_id) or SimpleNamespace(data={"outcome": "exited"}))
+    monkeypatch.setattr(exits, "exit_session", lambda *a, **kw: pytest.fail("exited"))
+    assert firing.end_child(row, turns=FakeTurns(), comms=FakeComms()) == "exited"
+    assert ended == ["h1"]
+
+
+def _headless(conn, stuck):
+    row, process = stuck("h1")
+    conn.execute("UPDATE launches SET target = 'headless' WHERE request_id = 'h1'")
+    conn.commit()
+    return store.get(conn, "h1"), process
+
+
+def test_a_headless_child_still_in_its_turn_is_forced_out_once_its_grace_is_over(
+        conn, stuck):
+    row, process = _headless(conn, stuck)
+    clock = Clock()
+    assert firing.end_child(row, turns=FakeTurns(), comms=FakeComms(),
+                            exit_session=lambda *a, **kw: pytest.fail("exited"),
+                            grace_s=15.0, clock=clock, sleep=clock.sleep) == "forced"
+    assert clock.now == 15.0 and _ended(process)
+    [ended] = store.exits_log(conn)
+    assert ended.request_id == "h1" and ended.verdict == "exited"
+
+
+def test_a_headless_child_that_ends_within_its_grace_is_left_to_end(conn, monkeypatch,
+                                                                     stuck):
+    from moxi_launcher import exits
+
+    row, process = _headless(conn, stuck)
+    monkeypatch.setattr(exits, "end_process_tree", lambda *a, **kw: pytest.fail("forced"))
+    clock = Clock()
+
+    def sleep(seconds):
+        clock.sleep(seconds)
+        if clock.now >= 2 * firing.HELD_STEP_S:
+            process.terminate()
+            _ended(process)
+
+    assert firing.end_child(row, turns=FakeTurns(), comms=FakeComms(),
+                            exit_session=lambda *a, **kw: pytest.fail("exited"),
+                            grace_s=15.0, clock=clock, sleep=sleep) == "exited"
+    assert clock.now == 2 * firing.HELD_STEP_S

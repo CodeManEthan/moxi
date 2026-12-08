@@ -2,8 +2,8 @@
 
 Each is a plain function, which loopback's base runs off the event loop on its threads,
 so every file and database read here runs off the loop. All are reads: they call
-`find`, `window`, `subagents` and the list's functions (`moxi_sessions.lists`) and write
-nothing.
+`find`, `window`, `subagents` and the list's functions (`moxi_sessions.lists`); only
+`shells` writes, keeping an ended Claude Code shell's tail on its first read.
 
 **The list.** `listing`, `more`, `session`, `work_dirs` and `projects` read through the
 process's one catalog (`moxi_sessions.catalog.shared()`), which keeps what it read for
@@ -72,13 +72,14 @@ from typing import Any
 from moxi import modules
 from moxi.config import ConfigError
 
-from . import catalog, find as finding, lists, settings
+from . import catalog, find as finding, lists, settings, shells as shell_records
 from .catalog import ACTIVITY_BYTES, cut
 from .errors import Unreadable
 from .find import LISTED, Found
 from .page import TEXT_MAX, TURNS_DEFAULT, lb  # noqa: F401  (TEXT_MAX: the rows' cut)
 from .read import window as read_window
-from .shape import CLAUDE, CODEX, OPENCODE, SHAPE
+from .shape import CLAUDE, CODEX, HARNESSES, OPENCODE, SHAPE
+from .shells import SHELLS_MAX
 from .source import Source
 from .view import (INT as _INT, STRING as _STRING, cut_message, header_row,
                    put as _put, view_row)
@@ -179,8 +180,7 @@ def window(call: Any) -> dict[str, Any]:
 
     return {
         "shape": SHAPE,
-        "harness_names": {name: display_name(name)
-                          for name in (CLAUDE, CODEX, OPENCODE)},
+        "harness_names": {name: display_name(name) for name in HARNESSES},
         "harness": harness,
         "session": session,
         "agent": agent,
@@ -245,6 +245,31 @@ def subagents(call: Any) -> dict[str, Any]:
         "unreadable_parts": [{"where": str(where), "reason": str(why)}
                              for where, why in listing.unreadable_parts],
     }
+
+
+def shells(call: Any) -> dict[str, Any]:
+    """`GET /api/shells?harness=&session=[&since=][&until=]`: the background shells in
+    one session and its subagents or spawned threads, newest noted first."""
+    query = call.query
+    source = _source(query["harness"], query["session"])
+    since = _seconds(query, "since")
+    until = _seconds(query, "until")
+    if until is None:
+        until = time.time()
+    if since is not None and since > until:
+        raise lb.Refused("since is after until")
+    floor = 0.0 if since is None else since
+    read = shell_records.shared().read_session(source)
+
+    def in_span(entry: dict[str, Any]) -> bool:
+        return any(isinstance(at, (int, float)) and floor <= at <= until
+                   for at in (entry["noted_at"], entry["ended_at"]))
+
+    entries = [entry for entry in read.entries if in_span(entry)]
+    entries.sort(key=lambda entry: (entry["noted_at"] is not None,
+                                    entry["noted_at"] or 0), reverse=True)
+    complete = read.complete and len(entries) <= SHELLS_MAX
+    return {"entries": entries[:SHELLS_MAX], "complete": complete}
 
 
 # -- the list -------------------------------------------------------------------------------
@@ -351,8 +376,7 @@ def listing(call: Any) -> dict[str, Any]:
     groups = [_group(group) for group in answer["groups"]]
     _place(_rows_of(groups))
     return {"shape": SHAPE,
-            "harness_names": {name: display_name(name)
-                              for name in (CLAUDE, CODEX, OPENCODE)},
+            "harness_names": {name: display_name(name) for name in HARNESSES},
             **answer, "home": _home(), "groups": groups}
 
 

@@ -16,7 +16,9 @@ from pathlib import Path
 import pytest
 from moxi import exit as codes
 from moxi import modules
+from moxi_dev.testing import time_settings
 
+import launcher_starts as starts
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
 from moxi_launcher import (api, cli, exits, keepwarm, relaunch, resume, slots, state, store,
@@ -138,6 +140,8 @@ PARSES = [
     (["clear-expired", "--dry-run", "--json"], {"dry_run": True, "json": True}),
     (["clear-expired", "--session", SID, "--dry-run"], {"session": SID, "dry_run": True}),
     (["show"], {"verb": "show", "session_id": None, "json": False}),
+    (["watch"], {"verb": "watch", "dry_run": False, "json": False}),
+    (["watch", "--dry-run", "--json"], {"verb": "watch", "dry_run": True, "json": True}),
     (["show", SID, "--json"], {"session_id": SID, "json": True}),
     (["log", "--table", "runs"], {"verb": "log", "table": "runs"}),
     (["log"], {"table": "launches"}),
@@ -190,6 +194,7 @@ REFUSED = [
     ["clear-expired", "--session"],
     ["clear-expired", "--sess", SID],
     ["show", SID, OTHER],
+    ["watch", SID],
     ["log", "--table", "nope"],
 ]
 
@@ -556,12 +561,13 @@ def exit_rows(conn) -> None:
 
 
 def test_exits_lists_newest_first(conn, capsys):
+    time_settings("Asia/Kolkata", "12-hour")
     exit_rows(conn)
     status, out, err = run(["exits"], capsys)
     assert (status, err) == (codes.OK, "")
     newest, oldest = out.splitlines()
-    assert newest.startswith("2026-10-31T10:00:00.000000Z exited session ")
-    assert oldest.startswith("2026-10-30T10:00:00.000000Z held (person)")
+    assert newest.startswith("2026-10-31 3:30:00 PM exited session ")
+    assert oldest.startswith("2026-10-30 3:30:00 PM held (person)")
     assert oldest.endswith(": a client was active")
 
 
@@ -702,8 +708,7 @@ def test_a_plain_resume_of_a_go_launch_starts_with_no_first_turn(conn, capsys, t
     brief, and the resumed session gets no first turn, its launch's own brief included."""
     Harness.on_path(tmp_path, monkeypatch)
     execs = []
-    monkeypatch.setattr(targets, "_execve",
-                        lambda command, argv, env: execs.append(argv))
+    starts.stand_in(monkeypatch, lambda command, argv, env, cwd: execs.append(argv))
     monkeypatch.chdir(tmp_path)
     work = tmp_path / "work"
     work.mkdir()
@@ -864,10 +869,11 @@ def tables(conn) -> store.Run:
 
 
 def test_log_table_runs_lists_each_run(conn, capsys):
+    time_settings("Asia/Kolkata", "12-hour")
     run_ = tables(conn)
     status, out, err = run(["log", "--table", "runs"], capsys)
     assert (status, err) == (codes.OK, "")
-    assert out == (f"2026-10-31T10:00:00Z  run {run_.run_id}: exit (verb) of session {SID} "
+    assert out == (f"2026-10-31 3:30:00 PM  run {run_.run_id}: exit (verb) of session {SID} "
                    "in slot 3: exited\n")
 
 
@@ -883,13 +889,14 @@ def test_log_table_runs_json_carries_each_runs_events(conn, capsys):
 
 
 def test_log_table_exits_and_holds(conn, capsys):
+    time_settings("Asia/Kolkata", "12-hour")
     tables(conn)
     status, out, _ = run(["log", "--table", "exits", "--limit", "1"], capsys)
-    assert status == codes.OK and out.startswith("2026-10-31T10:00:00.000000Z exited")
+    assert status == codes.OK and out.startswith("2026-10-31 3:30:00 PM exited")
     status, out, _ = run(["log", "--table", "holds"], capsys)
     assert out.splitlines() == [
-        "2026-10-31T09:00:00Z  build-7  launch r2  open",
-        "2026-10-30T09:00:00Z  build-6  launch r2  released 2026-10-30T12:00:00Z"]
+        "2026-10-31 2:30:00 PM  build-7  launch r2  open",
+        "2026-10-30 2:30:00 PM  build-6  launch r2  released 2026-10-30 5:30:00 PM"]
     status, out, _ = run(["log", "--table", "holds", "--json",
                           "--before", "2026-10-31T00:00:00Z"], capsys)
     assert [json.loads(line) for line in out.splitlines()] == [

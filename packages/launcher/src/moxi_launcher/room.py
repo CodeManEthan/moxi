@@ -27,11 +27,12 @@ from datetime import datetime, timezone
 from typing import Any
 
 from moxi import modules
+from moxi import times
 
 #: The usage interface that offers `room`, `check_rule` and `windows`: the number usage
 #: takes for them. None: no usage interface is named, so every entry with a rule reads
 #: `usage-missing` and `presets check` says so.
-USAGE_INTERFACE: int | None = 6
+USAGE_INTERFACE: int | None = 12
 #: How long one call to usage may take, in seconds.
 ASK_S = 10.0
 USAGE_MISSING = "usage-missing"
@@ -108,7 +109,8 @@ def has_rule(limit: Mapping[str, object] | None) -> bool:
     return bool(limit.get("marks")) or bool(limit.get("wrap_marks"))
 
 
-def ask(harness: str, limit: Mapping[str, object] | None, *, api: Any = ...,
+def ask(harness: str, limit: Mapping[str, object] | None, *,
+        usage_account: str | None = None, api: Any = ...,
         timeout_s: float = ASK_S) -> Answer:
     """The room answer for one entry's rule."""
     if not has_rule(limit):
@@ -120,7 +122,11 @@ def ask(harness: str, limit: Mapping[str, object] | None, *, api: Any = ...,
                       why="usage is not installed or offers no room interface, so a rule "
                           "can't be read")
     try:
-        room = _bounded(lambda: api.room(harness, dict(limit)), timeout_s)
+        if usage_account is not None:
+            call = lambda: api.room(harness, dict(limit), usage_account=usage_account)
+        else:
+            call = lambda: api.room(harness, dict(limit))
+        room = _bounded(call, timeout_s)
     except BaseException as exc:  # noqa: BLE001 -- any failure of usage is no room
         if isinstance(exc, (KeyboardInterrupt, SystemExit)):
             raise
@@ -134,12 +140,14 @@ def ask(harness: str, limit: Mapping[str, object] | None, *, api: Any = ...,
                   get("window"), get("used_percent"), get("room_at"))
 
 
-def at_limit(harness: str, *, api: Any = ..., timeout_s: float = ASK_S) -> bool:
+def at_limit(harness: str, *, usage_account: str | None = None, api: Any = ...,
+             timeout_s: float = ASK_S) -> bool:
     """Whether usage reads a window of `harness` at its limit (100%)."""
-    return limit_reached(harness, api=api, timeout_s=timeout_s) is not None
+    return limit_reached(harness, usage_account=usage_account, api=api,
+                         timeout_s=timeout_s) is not None
 
 
-def limit_reached(harness: str, *, api: Any = ...,
+def limit_reached(harness: str, *, usage_account: str | None = None, api: Any = ...,
                   timeout_s: float = ASK_S) -> Answer | None:
     """usage's answer when it reads a window of `harness` at its limit (100%), its
     `room_at` saying when room is expected; None when it does not, or can't say."""
@@ -153,7 +161,11 @@ def limit_reached(harness: str, *, api: Any = ...,
             return None
         full = {"marks": [{"window": name, "percent": 100} for name in names],
                 "when_unknown": "wait"}
-        room = _bounded(lambda: api.room(harness, full), timeout_s)
+        if usage_account is not None:
+            call = lambda: api.room(harness, full, usage_account=usage_account)
+        else:
+            call = lambda: api.room(harness, full)
+        room = _bounded(call, timeout_s)
     except BaseException as exc:  # noqa: BLE001 -- not known to be at its limit
         if isinstance(exc, (KeyboardInterrupt, SystemExit)):
             raise
@@ -169,19 +181,38 @@ def limit_reached(harness: str, *, api: Any = ...,
 
 def expected(room_at: Any) -> str:
     """`room_at` as the queue prints it: a time usage gives as epoch seconds (or a
-    datetime) in UTC to the minute, `2026-11-29 14:20Z`; any other value as it is."""
+    datetime), shown in the shown zone and clock; any other value as it is."""
     if isinstance(room_at, bool):
         return str(room_at)
-    if isinstance(room_at, (int, float)):
-        try:
-            moment = datetime.fromtimestamp(float(room_at), tz=timezone.utc)
-        except (OverflowError, OSError, ValueError):
-            return str(room_at)
-    elif isinstance(room_at, datetime):
-        moment = (room_at if room_at.tzinfo else room_at.replace(tzinfo=timezone.utc))
-    else:
+    if isinstance(room_at, datetime):
+        room_at = room_at.timestamp() if room_at.tzinfo else \
+            room_at.replace(tzinfo=timezone.utc).timestamp()
+    elif not isinstance(room_at, (int, float)):
         return str(room_at)
-    return moment.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%MZ")
+    return times.moment(room_at)
+
+
+def pulls(harness: str, *, api: Any = ..., turns_installed: bool | None = None) -> bool:
+    """Whether usage pulls readings for `harness` on its own, so an early clear such as
+    a banked reset shows at the next tick. Checks an optional `pulls` hook on usage's
+    API first; otherwise only Codex with turns installed is pulled."""
+    if api is ...:
+        api = usage_api()
+    if api is None:
+        return False
+    hook = getattr(api, "pulls", None)
+    if callable(hook):
+        try:
+            return bool(_bounded(lambda: hook(harness), ASK_S))
+        except Exception:  # noqa: BLE001 -- unreadable hook counts as not pulled
+            return False
+    if harness != "codex":
+        return False
+    if turns_installed is None:
+        from . import first
+
+        turns_installed = first.turns_api(quiet=True) is not None
+    return bool(turns_installed)
 
 
 def rule_checker(api: Any = ...) -> Callable[[str, Mapping[str, object]], list[str]]:
@@ -200,4 +231,4 @@ def rule_checker(api: Any = ...) -> Callable[[str, Mapping[str, object]], list[s
 
 __all__ = ["ASK_S", "NO_RULE", "USAGE_ERROR", "USAGE_INTERFACE", "USAGE_MISSING", "Answer",
            "UsageMissing", "ask", "at_limit", "expected", "has_rule", "limit_reached",
-           "rule_checker", "usage_api"]
+           "pulls", "rule_checker", "usage_api"]

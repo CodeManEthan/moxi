@@ -2,8 +2,8 @@
 
 Standard library only, and imports nothing of the launcher. The launcher is a library
 with a command: `moxi launcher <verb>` runs `cli.main` in its own process, with no
-service and no socket of its own. Its page is served by loopback's page server, which the
-browser UI shell starts and loopback stops when idle. Every other Moxi module it works with
+service and no socket of its own. Its components and their routes are served by
+loopback's page server, which the browser UI shell starts and loopback stops when idle. Every other Moxi module it works with
 is an optional link, asked through `moxi.modules.load` where the feature needs it.
 """
 
@@ -13,19 +13,24 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: `running`: the launches running now, read from the launch log and the process table.
 #: Interface 3 adds `fork`, a new session from a copy of another's conversation, with the
 #: caller's own `SESSION_ENV` stamps set on it; `exit_session`, which exits a quiet
-#: launched session; and `slots_here`, whether tmux slots run on this machine.
+#: launched session; and `slots_here`, whether slots run on this machine.
 #: Interface 4 adds a launch request's `stamps`, under the same rule as a fork's;
-#: `continue_headless`, a headless resume with the stored values and stamps; `run_log`, a
-#: launch's run log; `turn_result_path`, where its adapter records answers until the
-#: first turn error; `end_headless`, which ends a headless launch's whole process tree;
+#: `turn_result_path`, where its adapter records answers until the first turn error;
 #: and two reads that start nothing, `child_env` (the environment a launch's harness would
-#: get) and `settable_rows` (every row a request may type or leave out).
-INTERFACES = frozenset({1, 2, 3, 4})
+#: get) and `settable_rows` (every row a request may type or leave out). Interface 5 adds
+#: fresh-request reuse and the headless fork fields; `launch_child`, a child preset
+#: launched for a caller with its invocation minted; `wait_report`, that child's
+#: checked report read through turns; `alive`, whether a session still runs, read
+#: from the launch log and the process table (None for a session no launch holds); and
+#: `usage_state_home`, the usage store last observed by a queue tick.
+#: Interface 6 adds `fork_points`: each fork's parent session id and when its first
+#: launch was written, a resumed fork followed back to the launch that made it.
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6})
 API = "moxi_launcher.api"
 #: What `moxi launcher` runs, in process, as `main(argv, prog="moxi launcher")`.
 CLI = "moxi_launcher.cli:main"
 SUMMARY = ("Launch Claude Code and Codex sessions from presets over a per-harness flag "
-           "catalog, in this terminal, headless or in a tmux slot, and log every launch.")
+           "catalog, in this terminal, headless or in a slot, and log every launch.")
 OPTIONAL = {
     "turns": "Readiness and the first turn: the brief or handoff is delivered as the "
              "session's first turn once it is ready, Codex session ids are learned, a Codex "
@@ -35,16 +40,16 @@ OPTIONAL = {
              "with: posture, a headless one too where comms' wrapper takes it, with its "
              "headless_exit rule, and the launcher's console name is reserved. Without it "
              "every launch is a plain harness launch.",
-    "slots": "Tmux slots: a launch may start in a numbered tmux session (--target slot, "
+    "slots": "Slots: a launch may start in a numbered slot (--target slot, "
              "--slot), and the startup screens it is set to answer are answered there. "
              "Without it a launch starts in this terminal or headless.",
     "projects": "Project keys: a preset, a seat's home or --project may name a project "
                 "instead of a path, a launch records the key of the project its directory "
                 "is in, and presets --project lists a project's agents beside their seats. "
                 "Without it a launch's place is a path or scratch.",
-    "ui": "The launcher's page in the browser UI shell: launch from presets over the "
-          "catalog, resume past sessions and watch each launched session's state. Without "
-          "it the launcher is its command only.",
+    "ui": "Home in the browser UI shell: launch from presets over the catalog, follow "
+          "the launch log and resume past sessions there, and watch each launched "
+          "session's state. Without it the launcher is its command only.",
     "notes": "Handoffs in notes: a launch's handoff folder is the one notes keeps for its "
              "directory (or its notes_dir), where the handoff pointer looks and a "
              "relaunch's handoff must be; a launch with no notes directory has no "
@@ -54,18 +59,15 @@ OPTIONAL = {
              "and recycle_on_expiry clears an idle session once it has, or compacts it "
              "shortly before, once per idle stretch, while its cache is still warm. "
              "Without it those rows and Keep warm aren't offered.",
-    "usage": "Context warnings: warn_at sets the mark where usage warns the session and "
-             "a session that can relaunch itself is told it may, with recycle_at_limit "
-             "relaunch; stop_at holds a session that relaunches itself to wrap-up past a "
-             "later mark. Without it those rows aren't offered.",
+    "usage": "Context warnings and queue observations: warn_at sets the mark where usage "
+             "warns the session and stop_at holds a self-relaunching session to wrap up; "
+             "a queued Claude or build run gets a 1x notice and a 1.5x queue stop; "
+             "a queue rotation entry may select a usage account and bracket its runs in "
+             "usage's passive job log. Without usage those context rows aren't offered, "
+             "queued runs run unmarked with the gap shown, and accountless queue entries "
+             "still launch without observations.",
     "sessions": "The latest thing said in each running session, on Home's Sessions row. "
                 "Without it a row shows when it was launched.",
-    "memory": "memory's subconscious: the subconscious row turns it on for a launch, "
-              "automatic or on demand, and the subconscious_route row names its route, "
-              "a subagent (Codex runs none), each stamped where memory reads it. A "
-              "recall's slot fork is left "
-              "to memory to end: park, crash discovery and restore leave it out. "
-              "Without it those rows aren't offered.",
     "connector": "The work section of the connector's startup tool: a new chat in the "
                  "Claude apps is told which agent sessions run now, in which projects, "
                  "each line through secrets' chat redaction; it brings the secrets "
@@ -79,6 +81,19 @@ OPTIONAL = {
     "loadout": "Loadout's project placements: the doctor reads project_folders to say "
                "when that setting still points at a folder a person-only harness reads. "
                "Without it the doctor still warns about the stale placement but gives no repair.",
+    "rounds": "Round leads for the cold-lead alert, the memory gate's check peaks, and "
+              "round steps: the watch reads the open rounds' leads and tells one whose "
+              "launched session went cold with work out, the queue's memory gate counts a "
+              "running check's scopes up to the peak the check line expects of it, and a "
+              "launch or queued job for a round's step (--round, --step, --stage) runs "
+              "in the step's folder on its tier's model, and a stage's check due after "
+              "its build job ends is queued. Without it the watch tells no lead, the "
+              "gate counts each check's scopes up to their own bounds, --round is "
+              "refused, and no check follows a build.",
+    "machines": "Other machines: run, show, log and signins take --machine NAME, a launch "
+                "handed to the launcher on that recorded machine over ssh, and log "
+                "--all-machines lists every machine's launches together. Without it "
+                "--machine and --all-machines are refused.",
 }
 GATED = {}
 #: Each Moxi variable the launcher reads outside moxi.paths and moxi.config, and why: the
@@ -88,40 +103,59 @@ INTERNAL_ENV = {
     "MOXI_COMMS_NAME": "comms stamp: the session's comms name, the handoff key of a "
                        "session the launcher did not start",
     "MOXI_LAUNCHER_REQUEST": "launcher stamp: the request id of the launch that started "
-                             "this session, read by cache's timer",
+                             "this session, read where a session finds its own launch; "
+                             "cache's timer asks without it",
+    "MOXI_LAUNCHER_QUEUE_JOB": "launcher stamp: the queued job a headless queue run "
+                               "belongs to, read by the queue-foreground guard",
     "MOXI_LAUNCHER_RELAUNCH": "launcher stamp: the session is a relaunch, whose handoff "
                               "comes in its first turn",
-    "MOXI_LAUNCHER_KEEP_WARM": "launcher stamp: the launch keeps its session warm, read by "
-                               "a cache watcher started before the timer asked by "
-                               "MOXI_LAUNCHER_REQUEST",
+    "MOXI_LAUNCHER_KEEP_WARM": "launcher stamp: the launch keeps its session warm; "
+                               "cache's timer asks without it, by the launch log, and "
+                               "only a user's own subscription may filter by it",
     "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY": "launcher stamp: the launch clears its session "
                                        "once its cache expires, or compacts it shortly "
-                                       "before, read by cache's timer",
+                                       "before; cache's timer asks without it, by the "
+                                       "launch log",
     "MOXI_LAUNCHER_TURNS": "test seam: the import name of a module that stands in for "
                            "turns' API in the first-turn sender",
     "MOXI_LAUNCHER_SLOTS": "test seam: the import name of a module that stands in for "
                            "slots' API in the slot target",
 }
 SETTINGS = "settings.toml"
+CONFIG_CHECK = "moxi_launcher.settings:check"
 #: The launch defaults, `[defaults]` of the user's `presets.toml`, which `moxi config
 #: launcher` shows and sets as `defaults.<row>` through this hook.
 CONFIG_TABLES = {"defaults": "moxi_launcher.defaults:TABLE"}
-#: Asks the two startup-screen questions when slots is installed.
-SETUP = "moxi_launcher.startup:setup"
+#: The install questions: the switch of each startup screen a slot launch may answer, each
+#: a noun phrase the installer asks as "launcher: <text>? [y/N]". None suggests yes. Each
+#: setting needs slots, so install asks them once slots is installed.
+QUESTIONS = {
+    "startup.trust_dialog": "answering Claude Code's folder-trust screen in a slot launch "
+                            "(mark the launch folder's git root trusted in Claude Code's "
+                            "~/.claude.json first, and answer the screen if it still "
+                            "shows; Claude Code keeps that trust for later sessions there)",
+    "startup.dev_channels_dialog": "answering Claude Code's development-channels screen in "
+                                   "a slot launch, when it shows",
+    "startup.bypass_warning": "answering Claude Code's bypass-permissions warning in a slot "
+                              "launch (press 'Yes, I accept' when the per-launch key didn't "
+                              "keep it away; Claude Code then writes "
+                              "skipDangerousModePermissionPrompt: true into "
+                              "~/.claude/settings.json, which turns the warning off for "
+                              "every later bypass session on this machine)",
+}
+SETUP = None
 SEGMENT = None
-#: The launcher's page, served by loopback's page server once the UI shell asks for it.
-#: Only that server and loopback's export import it.
+#: The launcher's page server: the routes its components read and the scripts they load,
+#: served by loopback once the UI shell asks for them. Only that server and loopback's
+#: export import it.
 PAGE = "moxi_launcher.page:PAGE"
-#: What the launcher offers the browser UI shell: its panel, the piece for Home's main spot
-#: that starts a session, Home's Sessions row with the launches running now, Home's
-#: Launches row, last of Home's rows, with the launch log, a block for
-#: the modules view with each launched session's state, one session's state that any host
-#: may place, and its facts for the Projects page.
-#: Each script is a file the page's web build writes beside the page's assets.
+#: What the launcher offers the browser UI shell, with no panel of its own: the piece for
+#: Home's main spot that starts a session, Home's Sessions row with the launches running
+#: now, Home's Launches row, last of Home's rows, with the launch log, the run queue, a
+#: block for the modules view with each launched session's state, one session's state that
+#: any host may place, and its facts for the Projects page. Each script is a file the web
+#: build writes into the page server's assets.
 COMPONENTS = {
-    "page": {"script": "page.js", "title": "Launcher", "contract": 1, "place": "page",
-             "group": "daily", "order": 10,
-             "doc": "Launch, resume and watch sessions"},
     "prompt": {"script": "prompt.js", "title": "Launch", "contract": 1, "place": "block",
                "home": True, "home_as": "main", "order": 10,
                "doc": "Start a session: what it should do, where and with which model"},
@@ -138,9 +172,11 @@ COMPONENTS = {
                                          "doc": "set by Home while the row is shown opened"}}},
     "queue": {"script": "queue.js", "title": "Queue", "contract": 1,
               "place": "block", "home": True,
-              "doc": "Queued agent and command jobs, with their current state",
+              "doc": "The run queue: rotation entries, queued agent and command jobs, "
+                     "details and hold, release, remove and tick acts",
               "attributes": {"open": {"type": "bool",
-                                        "doc": "show ended jobs and folders too"}}},
+                                      "doc": "place usage's limits block beside the queue "
+                                             "on a host other than the modules view"}}},
     "sessions": {"script": "sessions.js", "title": "Sessions", "contract": 1,
                  "place": "block", "home": True,
                  "doc": "Each launched session's recycle and keep-warm state"},
@@ -166,19 +202,35 @@ ANNOUNCES = 3
 TIMERS = {"queue": {"command": "moxi-launcher-queue", "every": "1m",
                     "switch": "queue.enabled", "stop": "process",
                     "doc": "run the next queued jobs that have room"}}
-#: The launch log, the per-launch run files (prompt files and headless logs) and the
-#: handoff folder used when notes is absent. Each is made at its first write. The run
-#: files' age is the shipped default of the `runs.keep_days` setting; the sweep that
-#: removes them reads the setting, so a user who changes it keeps them that long instead.
+#: The watch's timer, `watch`, every 5 minutes, declared at run time because it has no
+#: switch: a config file the gate can't read would stop a gated timer with the queue's,
+#: so the watch reads `watch.enabled` itself (`moxi_launcher.watch`).
+UNITS_FROM = "moxi_launcher.watch:declared"
+#: The launch log, the per-launch run files (prompt files and headless logs), the
+#: hash-named settings files of launches that keep skills, the handoff folder used when
+#: notes is absent, the queue tick's stamp and the watch's record. Each is made at its
+#: first write. The run files' and settings files' age is the shipped default of the
+#: `runs.keep_days` setting; the sweep that removes them reads the setting, so a user who
+#: changes it keeps them that long instead.
 STORES = {
     "launches": {"root": "state", "path": "launcher.db", "kind": "sqlite",
                  "private": True, "retention": "keep", "rebuildable": False,
                  "lazy": True},
     "runs": {"root": "state", "path": "runs", "kind": "dir",
              "private": True, "retention": "30d", "rebuildable": True, "lazy": True},
+    "skills": {"root": "state", "path": "skills", "kind": "dir",
+               "private": True, "retention": "30d", "rebuildable": True, "lazy": True},
     "handoffs": {"root": "data", "path": "handoffs", "kind": "dir",
                  "private": True, "retention": "keep", "rebuildable": False,
                  "lazy": True},
+    "usage-store": {"root": "state", "path": "usage-store.json", "kind": "file",
+                    "private": True, "retention": "keep", "rebuildable": True,
+                    "lazy": True},
+    "queue-tick": {"root": "state", "path": "queue-tick.json", "kind": "file",
+                   "private": True, "retention": "keep", "rebuildable": True,
+                   "lazy": True},
+    "watch": {"root": "state", "path": "watch.json", "kind": "file",
+              "private": True, "retention": "keep", "rebuildable": True, "lazy": True},
 }
 #: The shipped skills, one subfolder each, placed for each harness at install.
 SKILLS = "skills"
@@ -190,17 +242,24 @@ DOCTOR = "moxi_launcher.doctor:rows"
 #: are never scrubbed.
 SESSION_ENV = {
     "MOXI_LAUNCHER_REQUEST": "the request id of the launch that started the session",
+    "MOXI_LAUNCHER_QUEUE_JOB": "the job id of a headless queue run",
     "MOXI_LAUNCHER_RELAUNCH": "set on a relaunch, so the session's start shows no handoff "
                               "pointer",
     "MOXI_LAUNCHER_KEEP_WARM": "set when the launch keeps its session warm",
     "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY": "set to clear or compact when the launch recycles its "
                                        "session around its cache's expiry",
+    "MOXI_USAGE_ACCOUNT": "usage's account id, set on a selected queue run; scrubbed "
+                          "even without usage installed",
     "MOXI_USAGE_CROSSING_AT": "usage's crossing mark, set when the launch recycles at its "
                               "limit; scrubbed even without usage installed",
     "MOXI_USAGE_WARN_AT": "usage's warning mark, set from warn_at; scrubbed even without "
                           "usage installed",
     "MOXI_USAGE_STOP_AT": "usage's stop mark, set from stop_at; scrubbed even without usage "
                           "installed",
+    "MOXI_USAGE_STOP_HANDOFF": "a queued run's exact hand-off file, set with its stop_at; "
+                               "scrubbed even without usage installed",
     "MOXI_USAGE_STOP_HANDOFFS": "the handoff folder a stopped session may still write in, "
                                 "set with stop_at; scrubbed even without usage installed",
+    "MOXI_USAGE_STOP_WAY_OUT": "queue on a queued run whose stop's way out is the queue's "
+                               "next run; scrubbed even without usage installed",
 }

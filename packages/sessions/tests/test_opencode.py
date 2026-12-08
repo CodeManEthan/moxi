@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import shutil
 import sqlite3
 
 import pytest
@@ -92,6 +93,41 @@ def test_a_database_locked_past_the_busy_timeout_is_a_failed_query(tmp_path):
         conn.rollback()
         conn.close()
     assert "locked" in caught.value.error
+
+
+@pytest.mark.parametrize(("path", "uri"), [
+    (r"C:\work\opencode.db", "file:///C:/work/opencode.db?mode=ro"),
+    (r"\\server\share\opencode.db", "file:////server/share/opencode.db?mode=ro"),
+    (r"\\?\C:\work\lit.", "file:////%3F/C:/work/lit.?mode=ro"),
+    (r"\\?\UNC\server\share\opencode.db",
+     "file:////%3F/UNC/server/share/opencode.db?mode=ro"),
+])
+def test_windows_database_uris_keep_their_path_spelling(path, uri):
+    assert opencode._windows_read_only_uri(path) == uri
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows long paths")
+def test_a_windows_database_over_the_ordinary_path_limit_opens(tmp_path):
+    source = tmp_path / "source.db"
+    conn = sqlite3.connect(source)
+    conn.execute("CREATE TABLE literal (value text)")
+    conn.execute("INSERT INTO literal VALUES ('kept')")
+    conn.commit()
+    conn.close()
+
+    target = "\\\\?\\" + str(tmp_path / ("d" * 120) / ("e" * 120) / "long.db")
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    shutil.copyfile(source, target)
+    try:
+        opened = opencode.connect(target)
+        try:
+            assert opened.execute("PRAGMA table_info(session)").fetchall() == []
+        finally:
+            opened.close()
+    finally:
+        os.unlink(target)
+        os.rmdir(os.path.dirname(target))
+        os.rmdir(os.path.dirname(os.path.dirname(target)))
 
 
 def test_the_authorizer_refuses_everything_off_its_list(db):
