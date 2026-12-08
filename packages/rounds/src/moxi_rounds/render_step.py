@@ -110,6 +110,20 @@ def is_empty_set(event: Mapping) -> bool:
             and not event.get("problems") and bool(event.get("tip")))
 
 
+def is_base_set(event: Mapping, page: str | None) -> bool:
+    """Whether the `render.ran` `event` is a set shot at the build's base that holds
+    `page`: exit 0, an index with no problem that lists pages, and `page` not among its
+    missing ones (each a page's name, or a mapping with its `page`). A run that took no
+    set, or that could not shoot the page, shows nothing of the page at the base."""
+    if page is None or not (event.get(SHOT_AT) == AT_BASE
+                            and event.get("exit_code") == 0
+                            and not event.get("problems") and event.get("pages")):
+        return False
+    missing = {str(one.get("page")) if isinstance(one, Mapping) else str(one)
+               for one in event.get("missing") or ()}
+    return page not in missing
+
+
 def last_verdict(state: states.State, build: builds.Build) -> tuple[int, str] | None:
     """The last render verdict of `build`, as `(its line, the commit it read)`: the
     newer of the newest render report's verdict and the newest empty set recorded
@@ -228,6 +242,7 @@ __all__ = [
     "RAN",
     "RENDER",
     "SHOT_AT",
+    "is_base_set",
     "is_empty_set",
     "last_verdict",
     "logged",

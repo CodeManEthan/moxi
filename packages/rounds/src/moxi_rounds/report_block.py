@@ -37,18 +37,28 @@ text = "a search is retried twice, where the design said once"
 |---|---|---|
 | `design` | a frozen version of the design, `design` | `verdict`, `pass`, findings |
 | `build` | one build, `stage`, at the tip `head` | `verdict`, `pass`, findings, waiting items, decisions |
-| `step` | one build, `stage`, at `head`, for the step `step` | `verdict`, `pass`, findings |
+| `step` | one build, `stage`, at `head`, for the step `step` | `verdict`, `pass`, findings; for `render`, waiting items too |
 | `majors` | the builds in `stages` | decisions, each with its `stage` |
 | `retro` | the round | nothing more |
 
 A key that belongs to another kind is refused, and names the kind it belongs to.
 
+**A render report** is a step report whose `step` is `render`: the judge's report on the
+pictures of a build's pages. Each of its findings names the page it was seen on, `page`
+(`<module>` or `<module>:<route>`), and may say `before = true` when the judge thinks
+the page had the defect before the build. It takes `[[wait]]` entries, which a report of
+any other step does not. `page` and `before` are keys of a render report's findings only.
+
 **What is checked here** is what the block shows on its own: every key and its value,
 that an id is used once among the findings, the waiting items and the decisions (a
 majors report's decisions once for each stage), that a decision which forecloses
 something is major, that a `publishable` verdict lists no open blocker or major
-finding, that a publishable build report lists no open note, and that each decision of
-a majors report is of a stage the report covers.
+finding, that a publishable build report lists no open note, that each decision of
+a majors report is of a stage the report covers, that every finding of a render report
+names its page, that a report of another step gives no finding a `page` or `before` and
+lists no waiting item, and that a `fold-first` render report leaves a blocker or a major
+open: under the render step's owed rule only an open finding owes a re-check after a
+report, so a render report sent back with none would owe nothing.
 
 **What is not** is all that needs the round's record: whether the version, the stage
 or the head is one the round has, whether an id was used by an earlier report, whether
@@ -62,6 +72,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import datablock, questions
+from . import settings
 from .datablock import Entry, Found, Key, Table, count, flag, ident, idents, line, word
 from .errors import BadArgument, BadBlock, Problem
 
@@ -112,15 +123,23 @@ HEAD = re.compile(r"[0-9a-f]{40}")
 #: A user step's name.
 STEP_NAME = re.compile(r"[a-z0-9-]+")
 
+#: The step whose reports judge the pictures of a build's pages: their findings name a
+#: page, and they take waiting items.
+RENDER = "render"
+
 
 @dataclass(frozen=True, kw_only=True)
 class Finding(Entry):
-    """Something a pass found: how heavy it is, and whether it is still open."""
+    """Something a pass found: how heavy it is, and whether it is still open. A render
+    report's finding names the `page` it was seen on, and `before` says the judge
+    thinks the page had it before the build; None and false on any other report's."""
 
     id: str
     severity: str
     state: str
     text: str
+    page: str | None = None
+    before: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -168,17 +187,42 @@ class ReportBlock(Entry):
 
 # The schemas.
 
+#: Where a render finding's own keys belong, for the refusal of one put elsewhere.
+_RENDER_ONLY = {name: f"`{name}` is a key of a finding of a {RENDER} report only"
+                for name in ("page", "before")}
+
 FINDING = Table("finding", "one for each finding; none when the pass found nothing", (
     ident("id", FINDING_ID, "L<n>", "L<n>: a new one takes an id no earlier report used"),
     word("severity", SEVERITIES, "how heavy it is"),
     word("state", STATES, "open while it is not fixed at what the pass read"),
     line("text", "what is wrong, in one line"),
+), elsewhere=_RENDER_ONLY)
+
+
+def _page(name: str, says: str) -> Key:
+    """A key that holds a render page's name (`settings.page_problem`)."""
+    return Key(name, settings.page_problem, f'"{settings.PAGE_FORM}"', says,
+               required=False)
+
+
+#: A step report's finding: a render report's names its page and may say the page had
+#: it before the build.
+STEP_FINDING = Table("finding", FINDING.says, (
+    *FINDING.keys,
+    _page("page", f"a {RENDER} report's findings only, and each of them: the page it "
+                  "was seen on, <module> or <module>:<route>"),
+    flag("before", f"a {RENDER} report's findings only: true when the page had the "
+                   "defect before the build", required=False),
 ))
 
 WAIT = Table("wait", "one for each piece of work that needs the operator; often none", (
     ident("id", WAIT_ID, "W<n>", "W<n>: an id no earlier report of the stage used"),
     line("text", "what waits for the operator, in one line"),
 ))
+
+#: A step report's waiting items, which only a render report lists.
+STEP_WAIT = Table("wait", f"a {RENDER} report only: one for each defect the page "
+                          "already had before the build; often none", WAIT.keys)
 
 _DECISION = (
     ident("id", DECISION_ID, "M<n>", "M<n>: a new one takes an id no earlier report of "
@@ -226,8 +270,8 @@ def _keys(kind: str) -> tuple[Key, ...]:
 
 
 def _tables(kind: str) -> tuple[Table, ...]:
-    return {DESIGN: (FINDING,), BUILD: (FINDING, WAIT, DECISION), STEP: (FINDING,),
-            MAJORS: (MAJORS_DECISION,), RETRO: ()}[kind]
+    return {DESIGN: (FINDING,), BUILD: (FINDING, WAIT, DECISION),
+            STEP: (STEP_FINDING, STEP_WAIT), MAJORS: (MAJORS_DECISION,), RETRO: ()}[kind]
 
 
 def _names(kind: str) -> list[str]:
@@ -296,7 +340,9 @@ def read(file: Path | str) -> ReportBlock:
         step=data.get("step"), stages=tuple(data.get("stages", ())),
         findings=tuple(
             Finding(id=one["id"], severity=one["severity"], state=one["state"],
-                    text=one["text"], **_placed(found, ("finding", number), one))
+                    text=one["text"], page=one.get("page"),
+                    before=one.get("before", False),
+                    **_placed(found, ("finding", number), one))
             for number, one in enumerate(data.get("finding", ()))),
         waits=tuple(
             Wait(id=one["id"], text=one["text"], **_placed(found, ("wait", number), one))
@@ -335,6 +381,8 @@ def _between(found: Found, kind: str) -> list[Problem]:
                 f"which `stages` does not name ({', '.join(data['stages'])})",
                 f"add {decision['stage']} to stages, or give the decision the stage "
                 "it was made in"))
+    if kind == STEP:
+        problems += _of_step(found)
     if data.get("verdict") == PUBLISHABLE:
         for number, finding in enumerate(data.get("finding", ())):
             if finding["state"] == OPEN and finding["severity"] in (BLOCKER, MAJOR):
@@ -352,6 +400,52 @@ def _between(found: Found, kind: str) -> list[Problem]:
                     "open",
                     "have the checker mark it no-action and give the reason in the "
                     "report, mark it fixed, or raise its severity"))
+    return problems
+
+
+def _of_step(found: Found) -> list[Problem]:
+    """The problems of a step report's block whose keys and values are right: a render
+    report's finding with no page, and its `fold-first` verdict with no blocker or major
+    open; a report of another step that gives a finding a render key or lists a waiting
+    item."""
+    data = found.data
+    step = data["step"]
+    listed = data.get("finding", ())
+    problems: list[Problem] = []
+    if step != RENDER:
+        for number, finding in enumerate(listed):
+            for name in _RENDER_ONLY:
+                if name in finding:
+                    problems.append(Problem(
+                        found.line_of("finding", number, name),
+                        f"the finding {finding['id']} gives `{name}`, and this report "
+                        f"is of the step {step}: {_RENDER_ONLY[name]}",
+                        f"take {name} out of it"))
+        for number, wait in enumerate(data.get("wait", ())):
+            problems.append(Problem(
+                found.line_of("wait", number),
+                f"the waiting item {wait['id']} is listed by a report of the step "
+                f"{step}: only a {RENDER} report of a step lists waiting items",
+                "take it out; work that needs the operator goes in a report of the "
+                "build"))
+        return problems
+    for number, finding in enumerate(listed):
+        if "page" not in finding:
+            problems.append(Problem(
+                found.line_of("finding", number),
+                f"the finding {finding['id']} of a {RENDER} report names no page: each "
+                "names the page it was seen on",
+                f'add page = "{settings.PAGE_FORM}", the page it was seen on'))
+    weighty = [finding for finding in listed if finding["state"] == OPEN
+               and finding["severity"] in (BLOCKER, MAJOR)]
+    if data.get("verdict") == FOLD_FIRST and not weighty:
+        problems.append(Problem(
+            found.line_of("verdict"),
+            f"the {RENDER} report is {FOLD_FIRST} and leaves no blocker or major open: "
+            "a render report sent back owes its re-check through an open finding, and "
+            "this one would owe none",
+            f'give verdict = "{PUBLISHABLE}", or the finding that sends it back the '
+            "severity and the state it has at what the pass read"))
     return problems
 
 
@@ -378,5 +472,6 @@ __all__ = ["WHAT", "DESIGN", "BUILD", "STEP", "MAJORS", "RETRO", "KINDS", "PUBLI
            "FOLD_FIRST", "VERDICTS", "FULL", "RECHECK", "DRIFT", "BLOCKER", "MAJOR",
            "MINOR", "NOTE", "SEVERITIES", "OPEN", "FIXED", "NO_ACTION", "STATES",
            "WEIGHTS", "FINDING_ID", "WAIT_ID", "DECISION_ID", "HEAD", "STEP_NAME",
-           "Finding", "Wait", "Decision", "ReportBlock", "FINDING", "WAIT", "DECISION",
-           "MAJORS_DECISION", "SCHEMAS", "empty", "read"]
+           "RENDER", "Finding", "Wait", "Decision", "ReportBlock", "FINDING",
+           "STEP_FINDING", "WAIT", "STEP_WAIT", "DECISION", "MAJORS_DECISION", "SCHEMAS",
+           "empty", "read"]

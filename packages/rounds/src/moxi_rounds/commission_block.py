@@ -42,7 +42,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import answering, checklist, corrections, flows, rebuilding, ruling, skips, stages, tracing
+from . import (answering, builds, checklist, corrections, flows, rebuilding, render_step,
+               ruling, skips, stages, tracing)
 from . import settings as own
 from . import state as states
 
@@ -150,6 +151,8 @@ def _finish_line(state: states.State, settings, *, repo: str, stage: str,
         checker = _entry(state, VERIFY_BUILD).get("by")
         first.append("its verification is recorded publishable"
                      + ("" if checker is None else f" by the {checker}"))
+    if _judged(state, stage):
+        first.append("the render step is done at the tip")
     if (own.build_setting(settings, repo, "check") is not None
             and not skips.is_skipped(state, CHECK, stage)):
         first.append("the check passes at the tip")
@@ -161,6 +164,16 @@ def _finish_line(state: states.State, settings, *, repo: str, stage: str,
     if verifies:
         lines.append("        You do not record a verdict or mark a finding.")
     return lines
+
+
+def _judged(state: states.State, stage: str) -> bool:
+    """Whether the build of `stage` may owe the render step: the flow has it, the
+    operator did not skip it, and the build's commission recorded render settings the
+    owed rule is read for."""
+    build = builds.current(state, stage)
+    return (build is not None and flows.has(state.steps, render_step.RENDER)
+            and not skips.is_skipped(state, render_step.RENDER, stage)
+            and render_step.out_of_scope(render_step.recorded(state, build)) is None)
 
 
 def _ruling_lines(one: tracing.Given, held: states.State) -> list[str]:

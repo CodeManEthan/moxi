@@ -66,8 +66,9 @@ TYPES = _types(
               required=("version", "digest")),
     # A report's verdict: what kind of report and pass, the verdict word, what it read
     # (a design version, a stage with its head and merge-base, or for a majors report
-    # the `stages` it covers), the user step it is for, the model and author, the report file and its digest, and what its block
-    # listed. A design report's verdict that finds its version publishable is also the
+    # the `stages` it covers), the step it is for (a report step of the user's own, or
+    # `render`), the model and author, the report file and its digest, and what its block
+    # listed, a render report's findings with their `page` and `before`. A design report's verdict that finds its version publishable is also the
     # whole of what it applies: `applied` lists what that version's block took away
     # and this event takes out of the record (for a hold, `gone` are the stages taken
     # off it and `blocks` the hold that leaves), and `not_applied` the ones it leaves,
