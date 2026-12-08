@@ -810,7 +810,7 @@ export class SessionsList extends LitElement {
       return html`<button type="button" class=${tone} data-action=${`copy-${what}`}
         @click=${() => void this.#copy(key, text)}>${this.#copied === key ? COPIED : words}</button>`;
     };
-    const { status, subagents, session, cache, resume, transcript, box } = view;
+    const { status, subagents, session, cache, resume, transcript, box, cloud } = view;
     const openBox = (event: MouseEvent): void => {
       if (box === null || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
@@ -844,6 +844,8 @@ export class SessionsList extends LitElement {
         }</span>${copy("resume", resume.command, resume.copy, "x")}</div>` : nothing}
       <div class="foot">
         ${box !== null ? html`<a href=${`/m/ui/${box.route}`} data-action="box" @click=${openBox}>${box.text}</a>` : nothing}
+        ${cloud !== null ? html`<a href=${cloud.href} target="_blank" rel="noopener noreferrer"
+          data-action="claude">${cloud.text}</a>` : nothing}
         ${transcript !== null ? html`<a href=${`/m/sessions/${transcript.route}${this.#search()}`} data-action="transcript"
           @click=${(event: MouseEvent) => {
             if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;

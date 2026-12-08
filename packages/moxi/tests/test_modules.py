@@ -336,3 +336,34 @@ def test_announced_in_a_fresh_process_imports_no_api_and_no_metadata_machinery(s
     out = subprocess.run([sys.executable, "-c", code, str(site.root)], capture_output=True,
                          text=True, check=True)
     assert out.stdout.splitlines() == ["present moxi_alpha.segment", ""]
+
+
+def test_scrub_claude_keeps_the_users_claude_configuration_and_sign_in():
+    env = {"PATH": "/bin", "CLAUDE_CONFIG_DIR": "/home/u/.claude-work",
+           "CLAUDE_CODE_OAUTH_TOKEN": "t", "CLAUDE_CODE_USE_BEDROCK": "1",
+           # A session's own stamps, a name no list knows yet, and the agent marker go.
+           "CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "s", "CLAUDE_PID": "4242",
+           "CLAUDE_CODE_SOMETHING_NEW": "x", "AI_AGENT": "claude",
+           # The modules' own stamps are the caller's to remove.
+           "MOXI_COMMS_AGENT": "a"}
+    got = modules.scrub_claude(env, is_windows=False)
+    assert got == {"PATH": "/bin", "CLAUDE_CONFIG_DIR": "/home/u/.claude-work",
+                   "CLAUDE_CODE_OAUTH_TOKEN": "t", "CLAUDE_CODE_USE_BEDROCK": "1",
+                   "MOXI_COMMS_AGENT": "a"}
+    assert "CLAUDECODE" in env
+
+
+def test_scrub_claude_compares_names_without_case_on_windows():
+    got = modules.scrub_claude({"Claude_X": "1", "ai_agent": "x", "Path": "p",
+                                "Claude_Config_Dir": "c"}, is_windows=True)
+    assert got == {"Path": "p", "Claude_Config_Dir": "c"}
+    # Elsewhere case counts: a lower-case name is no `CLAUDE*` name.
+    assert modules.scrub_claude({"claude_x": "1"}, is_windows=False) == {"claude_x": "1"}
+
+
+def test_the_keep_list_holds_claude_names_no_session_stamps():
+    assert all(name.startswith("CLAUDE") for name in modules.CLAUDE_KEEP)
+    assert not modules.CLAUDE_KEEP & {"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT",
+                                      "CLAUDE_CODE_SSE_PORT", "CLAUDE_CODE_SESSION_ID",
+                                      "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_PID",
+                                      "CLAUDE_EFFORT", "CLAUDE_ENV_FILE"}

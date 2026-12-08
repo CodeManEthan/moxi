@@ -604,13 +604,14 @@ const count = (n: number, one: string, many: string): string => `${fmtCount(n)} 
  * where it runs as `where`. Without one: `<where it runs> · started <day> <time>`, where
  * it runs alone when the start was not read, and `<harness> session` in its place when
  * the folder was not read. Never an id, and never a title a harness made. A row held in
- * `cowork` or `uploaded` carries that mark after its name (in `where`).
+ * `cowork`, `cloud` or `uploaded` carries that mark after its name (in `where`).
  */
 export function rowName(row: Pick<ListRow, "harness" | "folder" | "name" | "started" | "project" | "held_in">,
                         today: string, zone: Zone = LOCAL): { name: string; where: string | null } {
   const folder = typeof row.project === "string" && row.project !== "" ? row.project
     : typeof row.folder === "string" && row.folder !== "" ? lastSegment(row.folder) : null;
-  const mark = row.held_in === "cowork" || row.held_in === "uploaded" ? row.held_in : null;
+  const mark = row.held_in === "cowork" || row.held_in === "cloud" || row.held_in === "uploaded"
+    ? row.held_in : null;
   const withMark = (where: string | null): string | null =>
     mark === null ? where : where !== null ? `${where} · ${mark}` : mark;
   if (typeof row.name === "string" && row.name.trim() !== "") return { name: row.name.trim(), where: withMark(folder) };
@@ -663,8 +664,11 @@ export interface RowView {
   on: string;
   /** The opened row's `Cache` line, from the same source as `fact`; null for none. */
   cache: CacheLine | null;
-  /** The kind of root holding this session (`live`, `cowork`, `uploaded`, etc.). */
+  /** The kind of root holding this session (`live`, `cowork`, `cloud`, `uploaded`, etc.). */
   heldIn?: string;
+  /** A stored cloud copy's claude.ai/code link, which the opened row links as `Open in
+   * Claude`. */
+  link?: string;
 }
 
 /**
@@ -702,6 +706,7 @@ export function rowView(row: ListRow, on: string, today: string, open = false, z
     on,
     cache: null,
     ...(row.held_in !== undefined && row.held_in !== "live" ? { heldIn: row.held_in } : {}),
+    ...(typeof row.link === "string" && row.link !== "" ? { link: row.link } : {}),
   };
 }
 

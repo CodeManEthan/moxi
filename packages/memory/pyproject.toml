@@ -94,6 +94,11 @@ session = "moxi_memory.references:SESSION"
 [project.entry-points."moxi.launcher.presets"]
 memory = "moxi_memory:presets.toml"
 
+# A catch-up walk after sessions stores new lines of pulled cloud sessions, so their
+# copies are searched without waiting for the next walk.
+[project.entry-points."moxi.sessions.cloud"]
+memory = "moxi_memory.start:on_cloud_stored"
+
 # The ingest child, which every trigger starts detached (`moxi_memory.start`).
 [project.scripts]
 moxi-memory-ingest = "moxi_memory.ingest:main"

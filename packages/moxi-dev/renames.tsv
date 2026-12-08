@@ -6070,6 +6070,7 @@ sessions	packages/sessions/src/moxi_sessions/connector/reading.py	"required": ["
 sessions	packages/sessions/src/moxi_sessions/connector/reading.py	"title": title, "folder": work_dir, "earlier": earlier, "later": later,	keep	folder	folder
 sessions	packages/sessions/src/moxi_sessions/connector/tools.py	"folder": cut_work_dir(row.get("folder"), redact),	keep	folder	folder
 sessions	packages/sessions/src/moxi_sessions/connector/tools.py	"folder"],	keep	folder	folder
+sessions	packages/sessions/src/moxi_sessions/connector/tools.py	"started", "changed", "changed_shown", "name", "folder"],	keep	folder	folder
 sessions	packages/sessions/src/moxi_sessions/connector/tools.py	"name": _NULLABLE_STR, "folder": _NULLABLE_STR,	keep	folder	folder
 sessions	packages/sessions/src/moxi_sessions/connector/tools.py	label = row["name"] or row["folder"] or "-"	keep	folder	folder
 sessions	packages/sessions/src/moxi_sessions/doctor.py	-	name	_directory	_dir_row
@@ -6086,6 +6087,7 @@ sessions	packages/sessions/src/moxi_sessions/lists.py	"""The entries that pass e
 sessions	packages/sessions/src/moxi_sessions/lists.py	"folder": details.folder, "started": details.started,	use	.folder	.work_dir
 sessions	packages/sessions/src/moxi_sessions/lists.py	"name": facts.name, "folder": facts.folder,	use	.folder	.work_dir
 sessions	packages/sessions/src/moxi_sessions/lists.py	**Which heads a list reads.** With no `folder` and no `find`: the heads of the sessions	keep	folder	folder
+sessions	packages/sessions/src/moxi_sessions/lists.py	stored lines carry no `cwd`, so its `folder` is None, and it is opened with no resume	keep	folder	folder
 sessions	packages/sessions/src/moxi_sessions/lists.py	-	name	FOLDERS_MAX	WORK_DIRS_MAX
 sessions	packages/sessions/src/moxi_sessions/lists.py	-	name	_folder	_work_dir
 sessions	packages/sessions/src/moxi_sessions/lists.py	-	name	list_folders	list_work_dirs
@@ -6290,10 +6292,12 @@ sessions	packages/sessions/tests/test_claude.py	-	name	test_the_root_follows_cla
 sessions	packages/sessions/tests/test_claude.py	-	name	test_the_root_ignores_this_processs_environment_when_handed_one	test_the_root_ignores_this_processs_env_when_handed_one
 sessions	packages/sessions/tests/test_claude.py	_stream	name	handle	fh
 sessions	packages/sessions/tests/test_cli.py	-	name	test_list_narrows_by_harness_since_folder_and_limit	test_list_narrows_by_harness_since_work_dir_and_limit
+sessions	packages/sessions/tests/test_cloud_reads.py	assert row["folder"] is None	keep	folder	folder
 sessions	packages/sessions/tests/test_codex.py	-	name	test_a_directory_named_like_a_rollout_is_not_a_candidate	test_a_dir_named_like_a_rollout_is_not_a_candidate
 sessions	packages/sessions/tests/test_codex.py	-	name	test_a_rollout_outside_the_day_directories_is_not_a_candidate	test_a_rollout_outside_the_day_dirs_is_not_a_candidate
 sessions	packages/sessions/tests/test_codex.py	test_the_codex_reader_decodes_through_the_one_decoder	name	f	fh
 sessions	packages/sessions/tests/test_codex.py	test_the_stream_yields_every_entry_through_the_one_decoder	name	handle	fh
+sessions	packages/sessions/tests/test_connector.py	"changed", "name", "changed_shown", "folder"}	keep	folder	folder
 sessions	packages/sessions/tests/test_connector.py	"folder"}	keep	folder	folder
 sessions	packages/sessions/tests/test_connector.py	"name": None, "folder": None, "started": None}])	keep	folder	folder
 sessions	packages/sessions/tests/test_connector.py	"name": f"deploy with {TOKEN}", "folder": "/home/someone/work/app/"}	keep	folder	folder

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- memory indexes the copies of cloud sessions that sessions pulls, read from sessions'
+  store as one more Claude Code folder, in every tier and redacted as the rest. The
+  session table records `is_cloud` for such a session (state schema 6), which gets no
+  project label, so no start list or export takes it. A hit from one carries `is_cloud`
+  true in `moxi memory search --json` and `search_memory`, and `cloud` beside the harness
+  in the text. memory registers `on_cloud_stored` in sessions' `moxi.sessions.cloud`
+  group, which starts a catch-up walk after a pull stores lines. A line a cloud session
+  teleported by hand shares with its pulled copy stays one row, under the session read
+  first. A removed copy's rows stay until `moxi memory reindex`.
 - The `__all__` of `links` and `table` is kept one per line in sorted order, between
   `keep-sorted` marks; `tests/test_keep_sorted.py` checks it. Nothing it does changes.
 - `moxi memory export` writes one project's past sessions to a folder you keep as a clone

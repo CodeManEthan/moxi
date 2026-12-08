@@ -22,8 +22,8 @@ CODEX_NAMES = {"TOP_KINDS", "EVENT_KINDS", "RESPONSE_KINDS", "META_KEYS", "HISTO
                "CHECKED_VERSIONS"}
 
 
-def test_the_announcement_offers_interfaces_2_to_8():
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8})
+def test_the_announcement_offers_interfaces_2_to_9():
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9})
     assert module.API == "moxi_sessions.api"
     assert module.CLI == "moxi_sessions.cli:main"
     assert module.SETTINGS == "settings.toml"
@@ -34,16 +34,30 @@ def test_the_announcement_offers_interfaces_2_to_8():
     assert module.GATED == {} and module.INTERNAL_ENV == {}
 
 
-def test_the_announcement_declares_its_doctor_and_kept_tail_store():
+def test_the_announcement_declares_its_doctor_its_stores_and_the_cloud_timer():
     assert module.ANNOUNCES == 1
     assert module.STORES == {
         "shell-tails": {"root": "state", "path": "shell-tails.jsonl", "kind": "jsonl",
                         "private": True, "retention": "8M", "rebuildable": False,
-                        "lazy": True}}
+                        "lazy": True},
+        "cloud": {"root": "data", "path": "cloud", "kind": "dir", "private": True,
+                  "retention": "keep", "rebuildable": False, "lazy": True},
+        "cloud-list": {"root": "state", "path": "cloud.json", "kind": "file",
+                       "private": True, "retention": "keep", "rebuildable": False,
+                       "lazy": True}}
+    assert module.TIMERS == {"cloud": {
+        "command": "moxi-sessions-cloud", "args": ["--due"], "every": "15m",
+        "switch": "cloud.enabled",
+        "doc": "pull the transcripts of the due cloud Claude Code sessions into the store"}}
+    assert metadata.entry_points(group="console_scripts", name="moxi-sessions-cloud")
+    assert module.CONFIG_CHECK == "moxi_sessions.settings:check_text"
+    assert set(module.QUESTIONS) == {"guard.transcript_read", "cowork.enabled",
+                                     "cloud.enabled"}
+    for spec in (module.DOCTOR, module.CONFIG_CHECK):
+        target, _, name = spec.partition(":")
+        assert callable(getattr(importlib.import_module(target), name))
     assert module.DOCTOR == "moxi_sessions.doctor:rows"
-    target, _, name = module.DOCTOR.partition(":")
-    assert callable(getattr(importlib.import_module(target), name))
-    for name in ("DAEMONS", "TIMERS", "HEALTH", "BUDGETS"):
+    for name in ("DAEMONS", "HEALTH", "BUDGETS"):
         assert not hasattr(module, name)
 
 
@@ -63,7 +77,8 @@ def test_load_finds_the_module_and_its_api():
     assert modules.load("sessions", interface=6).ok
     assert modules.load("sessions", interface=7).ok
     assert modules.load("sessions", interface=8).ok
-    assert not modules.load("sessions", interface=9).ok
+    assert modules.load("sessions", interface=9).ok
+    assert not modules.load("sessions", interface=10).ok
 
 
 def test_interface_3_adds_retention():
@@ -77,6 +92,19 @@ def test_interface_8_adds_skill_loads_and_their_version():
     from moxi_sessions import shape
     assert api.SkillLoad is shape.SkillLoad
     assert api.SKILL_LOAD_VERSION == shape.SKILL_LOAD_VERSION == 1
+
+
+def test_interface_9_adds_the_cloud_sessions_list():
+    from moxi_sessions import cloud, cloudpull
+    assert {"cloud_add", "cloud_sessions", "cloud_pull", "CloudRefused"} <= set(api.__all__)
+    assert api.cloud_add is cloud.cloud_add
+    assert api.cloud_sessions is cloud.cloud_sessions
+    assert api.cloud_pull is cloudpull.cloud_pull
+    assert api.CloudRefused is cloud.Refused
+    assert list(inspect.signature(api.cloud_add).parameters)[:2] == ["session", "source"]
+    assert (inspect.signature(api.cloud_add).parameters["source"].kind
+            is inspect.Parameter.KEYWORD_ONLY)
+    assert list(inspect.signature(api.cloud_pull).parameters)[:1] == ["session"]
 
 
 LIST_READS = ("sessions_list", "sessions_more", "sessions_newest", "session_dirs",
@@ -152,7 +180,13 @@ def test_the_schema_holds_the_roots_the_guards_switch_and_escapes_and_the_recent
                                  "antigravity.sessions",
                                  "archives.answer_wait_s", "guard.transcript_read",
                                  "guard.transcript_read_escapes", "list.recent_s",
-                                 "cowork.enabled", "cowork.desktop_dirs"]
+                                 "cowork.enabled", "cowork.desktop_dirs",
+                                 "cloud.enabled", "cloud.settle_days", "cloud.pull_wait_s",
+                                 "cloud.keep_days"]
+    assert {name: (schema.keys[name].type, schema.keys[name].default)
+            for name in schema.keys if name.startswith("cloud.")} == {
+        "cloud.enabled": ("bool", False), "cloud.settle_days": ("int", 7),
+        "cloud.pull_wait_s": ("int", 120), "cloud.keep_days": ("int", 0)}
     for name in ("claude.archives", "codex.archives"):
         key = schema.keys[name]
         assert (key.type, key.items, key.default, key.read) == ("list", "str", [], "use")

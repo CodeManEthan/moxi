@@ -5,8 +5,8 @@ The store is `state.db` in memory's state directory, opened with `moxi.store.con
 It is not part of the index, so a rebuild keeps it and a session start never opens the
 index. It holds these tables:
 
-- `sessions`, one row per main session, with its working folder (`moxi_memory.table`
-  writes and reads it);
+- `sessions`, one row per main session, with its working folder and whether it is a
+  pulled cloud copy (`moxi_memory.table` writes and reads it);
 - `rebuild`, at most one row: the start time and process id a rebuild child wrote when
   it took the rebuild lock. Whether a rebuild is running is never read from this row
   but from the lock (`moxi_memory.index.rebuild_running`); the row only says since when.
@@ -69,7 +69,9 @@ PROGRESS_STEPS = 1000
 #: fifth step adds `cwd`, the session's working folder as its transcript gives it, and
 #: `main_cwd`, the same place in the main work tree when that folder is in a linked
 #: worktree; a row written before the step has neither until a child reads the session
-#: again.
+#: again. The sixth step adds `is_cloud`, 1 for a session read from sessions' store of
+#: pulled cloud copies; a row written before the step holds 0 until a child reads the
+#: session again.
 SCHEMA = (
     """
     CREATE TABLE sessions (
@@ -128,6 +130,9 @@ SCHEMA = (
     """
     ALTER TABLE sessions ADD COLUMN cwd TEXT;
     ALTER TABLE sessions ADD COLUMN main_cwd TEXT;
+    """,
+    """
+    ALTER TABLE sessions ADD COLUMN is_cloud INTEGER NOT NULL DEFAULT 0;
     """,
 )
 

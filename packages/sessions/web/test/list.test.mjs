@@ -1132,3 +1132,13 @@ test("a cowork or uploaded row carries its root kind mark after its name", () =>
   const up = row("s3", NOW, { folder: "/other/app", held_in: "uploaded" });
   assert.equal(rowName(up, TODAY, UTC).where, "uploaded");
 });
+
+test("a stored cloud copy is marked cloud after its name and keeps its link", () => {
+  const link = "https://claude.ai/code/session_0123456789abcdef";
+  const copy = row("s4", NOW, { folder: null, held_in: "cloud", is_cloud: true, link });
+  assert.equal(rowName(copy, TODAY, UTC).where, "cloud");
+  const view = rowView(copy, TODAY, TODAY, false, UTC);
+  assert.equal(view.heldIn, "cloud");
+  assert.equal(view.link, link);
+  assert.equal(rowView(row("s5", NOW, { link: null }), TODAY, TODAY, false, UTC).link, undefined);
+});

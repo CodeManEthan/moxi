@@ -15,6 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from moxi import modules
 from moxi.paths import Layout
 
 import launcher_starts as starts
@@ -240,7 +241,9 @@ def test_the_first_turn_text_of_a_relaunch(tmp_path):
 def test_every_keep_list_name_is_classed_recorded_or_credential():
     # A name part 1's scrub keeps must be classed before it ships: unclassed, a replay
     # would neither record it nor know it as a credential.
-    keep = common.CLAUDE_KEEP | common.CODEX_KEEP
+    # The Claude list is the core's (`moxi.modules.CLAUDE_KEEP`), which the launcher
+    # imports: every name of it is classed here.
+    keep = modules.CLAUDE_KEEP | common.CODEX_KEEP
     unclassed = sorted(name for name in keep if common.env_class(name) is None)
     assert unclassed == []
     assert set(common.ENV_CLASS.values()) == {common.RECORDED, common.CREDENTIAL}

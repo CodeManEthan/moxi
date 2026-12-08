@@ -100,7 +100,8 @@ LIST_DESCRIPTION = (
     "List recent agent sessions on this machine (Claude Code, Codex, OpenCode, Grok "
     "Build), newest "
     "change first: each session's id, harness, kind (main, or program for one a program "
-    "started), start, last change, name and the last part of its folder. Use "
+    "started), start, last change, name and the last part of its folder. A stored copy "
+    "of a cloud Claude Code session has is_cloud true and its claude.ai/code link. Use "
     "read_session to read one. A root in unlisted could not be listed whole, so its "
     "sessions may be missing. " + UNTRUSTED)
 
@@ -132,13 +133,15 @@ LIST_OUTPUT = {
                 "session": {"type": "string"},
                 "harness": {"type": "string"},
                 "held_in": {"type": "string"},
+                "is_cloud": {"type": "boolean"},
+                "link": _NULLABLE_STR,
                 "kind": {"type": "string", "enum": ["main", "program"]},
                 "started": _NULLABLE_STR, "changed": _NULLABLE_STR,
                 "changed_shown": _NULLABLE_STR,
                 "name": _NULLABLE_STR, "folder": _NULLABLE_STR,
             },
-            "required": ["session", "harness", "held_in", "kind", "started", "changed",
-                         "changed_shown", "name", "folder"],
+            "required": ["session", "harness", "held_in", "is_cloud", "link", "kind",
+                         "started", "changed", "changed_shown", "name", "folder"],
         }},
         "unlisted": {"type": "array", "items": {
             "type": "object",
@@ -159,7 +162,7 @@ def render_list_sessions(value: Mapping[str, Any]) -> str:
     for n, row in enumerate(rows, 1):
         label = row["name"] or row["folder"] or "-"
         held_in = row.get("held_in")
-        if held_in in ("cowork", "uploaded"):
+        if held_in in ("cowork", "cloud", "uploaded"):
             label = f"{label} · {held_in}"
         changed = row["changed_shown"] or "(no time)"
         lines.append(f"{n}. {changed} {row['harness']} {row['kind']} {label} "
@@ -219,6 +222,8 @@ class Lister:
         return {
             "session": row["session"], "harness": row["harness"],
             "held_in": row.get("held_in") or LIVE,
+            "is_cloud": row.get("is_cloud") is True,
+            "link": row.get("link") if isinstance(row.get("link"), str) else None,
             "kind": "program" if row.get("by_program") is True else "main",
             "started": iso_time(row.get("started")),
             "changed": iso_time(row.get("changed")),

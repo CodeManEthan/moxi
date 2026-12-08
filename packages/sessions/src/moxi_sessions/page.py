@@ -69,8 +69,11 @@ server's life; so does `/api/projects`, and no other request. `find` also reads 
 turn of each Claude Code session it has not matched by id or folder, for its name, and
 again only once the file has changed.
 
-*A row* (`LIST_ROW`): `harness`, `session`, `path`, `changed` (the last change, null for
-an OpenCode row without one), `size` (bytes, null for OpenCode), `subagents` (how many;
+*A row* (`LIST_ROW`): `harness`, `session`, `path`, `held_in` (the kind of root that holds
+it, `source.HELD_IN`), `is_cloud` (true for a stored copy of a cloud Claude Code session,
+held in the cloud store), `link` (such a copy's claude.ai/code link; null on every other
+row and for a copy the cloud list doesn't name), `changed` (the last change, null for
+an OpenCode row without one; for a stored copy its newest line's time), `size` (bytes, null for OpenCode), `subagents` (how many;
 null where the session's subagents folder could not be listed),
 `folder`, `started`, `by_program` (true where the record says a program started the
 session, false where it says a person did, null where it says neither: every Codex and
@@ -484,6 +487,8 @@ _ROW = {
     "session": _TEXT,
     "path": _PATH,
     "held_in": _TEXT,
+    "is_cloud": _BOOL,
+    "link": _MAYBE,
     "changed": _MAYBE_FLOAT,
     "size": _MAYBE_INT,
     "subagents": _MAYBE_INT,

@@ -3,7 +3,8 @@
 // drawn under the row: the newest typed message, the newest reply, the subagents, the
 // `Session` line, the `Cache` line, the harness's own command for picking the session up
 // again, and under them `Open`, the link to the session's page, `Resume` into Home's box
-// where launcher can resume the session, and `Copy id`.
+// where launcher can resume the session (for a stored copy of a cloud session, `Open in
+// Claude`, its claude.ai/code link, in that place), and `Copy id`.
 //
 // A piece whose fact the answer does not carry is null and is not drawn. The `Cache` line,
 // `Open` and `Copy id` come from the row itself, so they are there
@@ -38,6 +39,8 @@ export const COPY = "Copy";
 export const COPIED = "Copied";
 export const COPY_ID = "Copy id";
 export const OPEN_PAGE = "Open";
+/** The link a stored cloud copy's opened row shows where another row shows `Resume`. */
+export const OPEN_IN_CLAUDE = "Open in Claude";
 /** What an opened row says before its answer. */
 export const OPENED_WAITING = "Reading the session…";
 
@@ -103,6 +106,9 @@ export interface OpenedView {
   transcript: { text: string; route: string } | null;
   /** The link that opens Home's box on this session. Null where launcher can't resume it. */
   box: { text: string; route: string } | null;
+  /** A stored cloud copy's claude.ai/code link, `Open in Claude`, drawn where `box` is;
+   * null on every other row. */
+  cloud: { text: string; href: string } | null;
   copyId: { text: string; id: string };
 }
 
@@ -196,7 +202,8 @@ export function openedStatus(feed: FeedState<unknown> | null): StatusLine | null
  *
  * The `Cache` line is the row's own (`row.cache`), linked to cache's page with
  * `cacheLink`. `resumable` says launcher can resume the session, which draws `Resume`
- * into Home's box.
+ * into Home's box. A stored copy of a cloud session has no `Resume` and no command: its
+ * link, from the answer or else the row, is `Open in Claude`.
  *
  * `roots` are the list's harnesses whose sessions were not all read. A Codex session's
  * subagents are found by reading every Codex session, so when part of those could not be
@@ -209,6 +216,7 @@ export function openedView(row: RowView, feed: FeedState<SessionAnswer> | null,
   const answer = feed?.value ?? null;
   const heldIn = answer?.held_in ?? row.heldIn ?? "live";
   const canBox = resumable && heldIn === "live";
+  const link = typeof answer?.link === "string" && answer.link !== "" ? answer.link : row.link ?? null;
   const view: OpenedView = {
     status: openedStatus(feed),
     prompt: null,
@@ -220,6 +228,7 @@ export function openedView(row: RowView, feed: FeedState<SessionAnswer> | null,
     resume: null,
     transcript: row.route !== null ? { text: OPEN_PAGE, route: row.route } : null,
     box: canBox ? { text: RESUME, route: boxResumeRoute(row.session) } : null,
+    cloud: heldIn === "cloud" && link !== null ? { text: OPEN_IN_CLAUDE, href: link } : null,
     copyId: { text: COPY_ID, id: row.session },
   };
   if (answer === null) return view;

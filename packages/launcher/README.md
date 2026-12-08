@@ -788,8 +788,9 @@ launch's session id is set at launch, so the session can always be found from it
 A launch made from inside a session drops that session's stamps from the environment it
 passes on: every `CLAUDE*` variable except your own Claude Code configuration and
 sign-in (`CLAUDE_CONFIG_DIR`, the provider switches such as `CLAUDE_CODE_USE_BEDROCK`,
-`CLAUDE_CODE_OAUTH_TOKEN` and the others in the launcher's keep-list), and each
-module's own session stamps. A scratch launch works in `/tmp/scratch-<uid>/<session
+`CLAUDE_CODE_OAUTH_TOKEN` and the others in the core's keep-list, `CLAUDE_KEEP` in
+`moxi.modules`, whose `scrub_claude` the launcher calls), `AI_AGENT`, and each module's own
+session stamps. A scratch launch works in `/tmp/scratch-<uid>/<session
 name>`: a folder named by its session name, under a parent of your own, by your numeric
 uid, made 0700 if missing, which only you may use. `TMPDIR` is not read. The folder's
 name is the session name folded to lowercase letters, digits and single dashes, at most

@@ -32,6 +32,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 from moxi import files, harnesses, modules, names, paths
+from moxi.modules import CLAUDE_KEEP
 
 from .. import catalog, store
 from ..catalog import TAKES_POLICY
@@ -58,42 +59,6 @@ RECYCLE_ON_EXPIRY_ENV = "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY"
 KEEP_WARM_LINE = ("on; subagents of yours and agents you direct at work keep you warm; "
                   'for other work you hand out, open a hold with "moxi launcher keep-warm '
                   'hold <name>" and release it when the work is done')
-#: What every scrub removes besides the modules' own session stamps: every `CLAUDE*`
-#: name but those in `CLAUDE_KEEP`, and the agent marker. A Claude Code session sets
-#: `CLAUDE*` names in what it starts, and new ones come with new versions, so the scrub
-#: drops the prefix and keeps only a named list.
-SCRUB_PREFIXES = ("CLAUDE",)
-SCRUB_NAMES = ("AI_AGENT",)
-#: The `CLAUDE*` names the scrub keeps: the user's own Claude Code configuration and
-#: sign-in, as Claude Code's environment variable reference documents them. A session
-#: never sets these in what it starts; without them the launched Claude would read
-#: another configuration folder, sign in another way or not at all, or lose a security
-#: choice the user made.
-CLAUDE_KEEP = frozenset({
-    # Where the configuration lives.
-    "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_PLUGIN_CACHE_DIR", "CLAUDE_CODE_PLUGIN_SEED_DIR",
-    "CLAUDE_CODE_TMPDIR",
-    # Sign-in and the model provider.
-    "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
-    "CLAUDE_CODE_OAUTH_SCOPES", "CLAUDE_CODE_API_KEY_HELPER_TTL_MS",
-    "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
-    "CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_USE_ANTHROPIC_AWS",
-    "CLAUDE_CODE_SKIP_BEDROCK_AUTH", "CLAUDE_CODE_SKIP_VERTEX_AUTH",
-    "CLAUDE_CODE_SKIP_FOUNDRY_AUTH", "CLAUDE_CODE_SKIP_MANTLE_AUTH",
-    "CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH", "CLAUDE_CODE_SKIP_AWS_CRED_CACHE",
-    "CLAUDE_CODE_AWS_CHAIN_RESOLVE_TIMEOUT_MS", "CLAUDE_CODE_DISABLE_AUTH_REFRESH_LOCK",
-    "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
-    # How it connects: client certificates, trusted CAs, the proxy.
-    "CLAUDE_CODE_CLIENT_CERT", "CLAUDE_CODE_CLIENT_KEY",
-    "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE", "CLAUDE_CODE_CERT_STORE",
-    "CLAUDE_CODE_PROXY_RESOLVES_HOSTS",
-    # Security and traffic choices, and the wrappers its commands run under.
-    "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", "CLAUDE_CODE_SCRIPT_CAPS",
-    "CLAUDE_CODE_MCP_ALLOWLIST_ENV", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
-    "CLAUDE_CODE_SHELL_PREFIX", "CLAUDE_CODE_PROCESS_WRAPPER",
-    # The shell it runs.
-    "CLAUDE_CODE_SHELL", "CLAUDE_CODE_GIT_BASH_PATH",
-})
 
 #: Codex's own location, configuration and sign-in names, as Codex's environment
 #: variable reference documents them, with the API key its built-in OpenAI provider
@@ -717,25 +682,22 @@ def scratch_root_problem(root: Path | None = None) -> str | None:
 
 def scrub(env: Mapping[str, str], session_env: frozenset[str] | set[str] = frozenset(),
           *, is_windows: bool = os.name == "nt") -> dict[str, str]:
-    """A copy of `environ` without any session's stamps.
+    """A copy of `env` without any session's stamps.
 
-    Removes every `CLAUDE*` name but the user's configuration and sign-in
-    (`CLAUDE_KEEP`), `AI_AGENT`, and each name in `session_env`, the modules'
-    `SESSION_ENV` keys, where a key ending in `_` is a prefix.
+    The core's `scrub_claude` removes every `CLAUDE*` name but the user's configuration
+    and sign-in (`CLAUDE_KEEP`), and `AI_AGENT`; then each name in `session_env`, the
+    modules' `SESSION_ENV` keys, where a key ending in `_` is a prefix, is removed.
     """
     norm = str.upper if is_windows else (lambda name: name)
-    claude = tuple(norm(p) for p in SCRUB_PREFIXES)
-    keep = {norm(n) for n in CLAUDE_KEEP}
     prefixes = tuple(norm(n) for n in session_env if n.endswith("_"))
-    names = {norm(n) for n in (*SCRUB_NAMES, *(n for n in session_env
-                                                if not n.endswith("_")))}
+    names = {norm(n) for n in session_env if not n.endswith("_")}
 
     def scrubbed(name: str) -> bool:
         name = norm(name)
-        return (name in names or name.startswith(prefixes)
-                or (name.startswith(claude) and name not in keep))
+        return name in names or name.startswith(prefixes)
 
-    return {name: value for name, value in env.items() if not scrubbed(name)}
+    kept = modules.scrub_claude(env, is_windows=is_windows)
+    return {name: value for name, value in kept.items() if not scrubbed(name)}
 
 
 def launch_env(values: Mapping[str, object], env: Mapping[str, str], *,
@@ -1112,7 +1074,7 @@ __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "C
            "CREDENTIAL", "ENV_CLASS", "HEADER", "KEEP_WARM_ENV", "KEEP_WARM_LINE",
            "PROFILE_ENVS", "PROVIDER_SWITCHES", "RECORDED", "RECORDED_PREFIXES",
            "RECYCLE_ON_EXPIRY_ENV",
-           "RELAUNCH_ENV", "RELAUNCHED", "REQUEST_ENV", "SCRUB_NAMES", "SCRUB_PREFIXES",
+           "RELAUNCH_ENV", "RELAUNCHED", "REQUEST_ENV",
            "TERMINAL_NAMES",
            "WINDOWS_BASE_NAMES", "WINDOWS_LINE", "WORD", "Additions", "Composition",
            "BYPASS", "Context", "NoBrief", "NotYet", "PromptFile", "SETTINGS_SUFFIX",

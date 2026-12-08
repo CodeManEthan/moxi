@@ -5,7 +5,7 @@ import { setHarnessNames } from "../src/harness-names.ts";
 import { GONE, rowView } from "../src/list.ts";
 import { boxRoute } from "../../../launcher/web/src/address-model.ts";
 import {
-  boxResumeRoute, COPY, COPY_ID, OPENED_MAX, OPENED_WAITING, openedStatus, openedView, OPEN_PAGE, readAgain,
+  boxResumeRoute, COPY, COPY_ID, OPEN_IN_CLAUDE, OPENED_MAX, OPENED_WAITING, openedStatus, openedView, OPEN_PAGE, readAgain,
   RESUME, RESUME_COMMAND, saidText, sessionLine, spanWords, subagentView,
 } from "../src/opened.ts";
 
@@ -67,8 +67,24 @@ test("an opened row shows the prompt, the reply, the subagents, the session line
     resume: { label: "Resume", command: `claude --resume ${ID}`, where: "run it in /work/proj-a", copy: COPY },
     transcript: { text: OPEN_PAGE, route: `claude/${ID}` },
     box: null,
+    cloud: null,
     copyId: { text: COPY_ID, id: ID },
   });
+});
+
+test("a stored cloud copy's opened row links Open in Claude in place of Resume, and shows no command", () => {
+  const link = "https://claude.ai/code/session_0123456789abcdef";
+  const cloud = { folder: null, held_in: "cloud", is_cloud: true, link };
+  const view = openedView(row(cloud), read(answer({ ...cloud, resume: null })),
+                          { today: TODAY, zone: UTC, resumable: true });
+  assert.deepEqual(view.cloud, { text: OPEN_IN_CLAUDE, href: link });
+  assert.equal(view.box, null);
+  assert.equal(view.resume, null);
+  // Before its answer comes the row's own link stands.
+  const waiting = openedView(row(cloud), { ...read(null), loading: true }, { today: TODAY, zone: UTC });
+  assert.deepEqual(waiting.cloud, { text: OPEN_IN_CLAUDE, href: link });
+  // A live row has none.
+  assert.equal(openedView(row(), read(answer()), { today: TODAY, zone: UTC }).cloud, null);
 });
 
 test("where launcher can resume it an opened row links Home's box to this session, and the command line stays", () => {

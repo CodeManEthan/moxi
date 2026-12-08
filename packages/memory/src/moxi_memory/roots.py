@@ -1,7 +1,8 @@
 """Each folder of each harness as memory's last run found it, kept in the index's `meta`.
 
-A harness's folders are its live roots and the archive folders sessions' config names for
-it, read through `moxi_sessions.api.corpus`. Claude's include every account in sessions'
+A harness's folders are its live roots, any Cowork root, sessions' store of pulled cloud
+copies, and the archive folders sessions' config names for it, read through
+`moxi_sessions.api.corpus`. Claude's include every account in sessions'
 `claude.account_dirs`; memory keeps no account list of its own. A run (one walk or one rebuild, in one ingest
 child) records, for each folder it lists, one `Root` under the meta key
 `folders.<harness>`, a JSON list in the order sessions lists them.
@@ -22,7 +23,9 @@ copies are mostly shadowed, copied out before the harness's cleanup and read fro
 root, so the second fact is what guards it. `held_entries_at` records it: the start of the
 last run whose listing showed the top level holding an entry, shadowed sources included,
 whether or not that run answered. Its time is its own; the last walk never moves for it.
-A user who empties an archive on purpose takes it off sessions' config.
+A user who empties an archive on purpose takes it off sessions' config. sessions' cloud
+store always holds its one project folder, `sessions`, so a store whose every copy was
+removed still answers, and a rebuild drops the removed copies' rows.
 
 **The last walk.** A walk lists a folder from its `last_walk_at`, or whole when it has
 never been listed whole. A folder that answered moves its last walk to the walk's start.
@@ -49,6 +52,9 @@ from typing import Any
 
 #: The meta key of a harness's folder records, before the harness's name.
 PREFIX = "folders."
+#: The `held_in` kinds of a Cowork root and of sessions' store of pulled cloud copies.
+COWORK = "cowork"
+CLOUD = "cloud"
 #: Why a folder didn't answer a run.
 OFFLINE = "offline"
 FAILED = "failed"
@@ -195,5 +201,5 @@ def lines(records) -> list[str]:
     return out
 
 
-__all__ = ["PREFIX", "OFFLINE", "FAILED", "EMPTY", "Root", "read", "read_all", "write",
-           "held", "not_read_yet", "lines"]
+__all__ = ["PREFIX", "COWORK", "CLOUD", "OFFLINE", "FAILED", "EMPTY", "Root", "read",
+           "read_all", "write", "held", "not_read_yet", "lines"]

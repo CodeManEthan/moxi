@@ -35,7 +35,9 @@ a killed rebuild is recorded for the doctor by the next child's tidy.
 **Cursors.** Each source's cursor lives in the index's `sources` table beside the rows it
 produced, written in the same transaction. A cursor sessions can't trust restarts the
 read, and the key's replace rule makes that harmless: a row whose key is stored is
-replaced only when its text differs.
+replaced only when its text, kind or writer differs, or when the same session is read
+from another kind of root. So a line two sessions share (a cloud session teleported by
+hand and its pulled copy hold the same uuids) is one row, under the session read first.
 
 **Which sources.** The main sessions of each harness in config `harnesses`; subagents only
 with `index.include_subagents` on, their rows under their main session's id. A subagent
@@ -56,7 +58,8 @@ compressed Codex rollout, which sessions doesn't read, is recorded in `sources` 
 by `not_read`.
 
 **The walk** lists every folder of each harness, its roots in sessions' order (the live
-roots, any Cowork root, then the archive folders), through sessions' `corpus`, each from
+roots, any Cowork root, sessions' store of pulled cloud copies, then the archive
+folders), through sessions' `corpus`, each from
 that folder's last walk, and reads each source whose
 reuse keys changed. A folder answered the run only when the run listed it, nothing in it
 failed at any depth (a listing's `unreadable`, a read that raised, a `find` probe that
@@ -106,7 +109,10 @@ until a rebuild, or a walk reading a waiting source again, reads its source.
 **The session table.** For each main session it reads, a child writes the label when the
 row has none, the newest record's time, the launch kind, and the working folder the
 transcript's header gives (the folder the label is made from) with its place in the main
-work tree when it is a linked worktree, which memory's export selects sessions by. It asks the launcher for the
+work tree when it is a linked worktree, which memory's export selects sessions by, and
+whether it read the session from the cloud store (`is_cloud`). A Cowork session and a
+cloud copy get no label. A cloud copy's lines carry no working folder, so it gets no
+folder either: no start list shows it and no export takes it. It asks the launcher for the
 kind of a session whose row has none or isn't settled. The kind is settled once the index
 holds a model answer of the session and the launcher answered, with a kind or with none;
 with no launcher interface, at that read with no kind. A launcher that can't be asked
@@ -255,6 +261,9 @@ class Role:
 
 #: The sessions interface memory reads at: roots, `held_in`, `session_of`, and `writer`.
 SESSIONS_INTERFACE = 8
+#: The `held_in` kinds whose sessions get no project label: a Cowork session, and a
+#: cloud copy, whose lines carry no working folder.
+UNLABELLED = (roots.COWORK, roots.CLOUD)
 
 
 def _api():
@@ -428,7 +437,7 @@ class Ingest:
         key = (harness, main)
         if key in self.labels:
             return self.labels[key]
-        if held_in == "cowork":
+        if held_in in UNLABELLED:
             self.labels[key] = None
             return None
         cwd = _text(cwd)
@@ -470,7 +479,8 @@ class Ingest:
         table.write_read(self.sc, harness, main,
                          newest=newest if newest is not None else row.newest,
                          label=label, kind=kind, settled=settled, cwd=_text(cwd),
-                         main_cwd=labels.main_tree_cwd(_text(cwd)))
+                         main_cwd=labels.main_tree_cwd(_text(cwd)),
+                         is_cloud=held_in == roots.CLOUD)
         self.report.sessions += 1
 
     # -- errors, and finding a session ------------------------------------------------
@@ -724,7 +734,8 @@ class Ingest:
                 "kind = excluded.kind, text = excluded.text, writer = excluded.writer, "
                 "held_in = excluded.held_in "
                 "WHERE rows.text IS NOT excluded.text OR rows.kind IS NOT excluded.kind "
-                "OR rows.writer IS NOT excluded.writer OR rows.held_in IS NOT excluded.held_in",
+                "OR rows.writer IS NOT excluded.writer OR (rows.held_in IS NOT "
+                "excluded.held_in AND rows.session_id IS excluded.session_id)",
                 [(r.key, r.harness, r.session_id, r.agent_id, r.label, r.time, r.turn_id,
                   r.kind, r.text, r.writer, held_in) for r in got.rows])
             self.report.rows += max(cur.rowcount, 0)
@@ -738,7 +749,8 @@ class Ingest:
                 "failed = excluded.failed, text = excluded.text, "
                 "held_in = excluded.held_in "
                 "WHERE tails.text IS NOT excluded.text OR tails.failed IS NOT excluded.failed "
-                "OR tails.held_in IS NOT excluded.held_in",
+                "OR (tails.held_in IS NOT excluded.held_in "
+                "AND tails.session_id IS excluded.session_id)",
                 [(t.key, t.harness, t.session_id, t.label, t.time, t.turn_id,
                   1 if t.failed else 0, t.text, held_in) for t in got.tails])
             self.report.tails += max(cur.rowcount, 0)

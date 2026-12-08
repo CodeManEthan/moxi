@@ -95,6 +95,36 @@ def test_a_store_from_before_the_cwd_gains_the_column():
         conn.close()
 
 
+def test_a_read_records_whether_the_session_is_a_cloud_copy(conn):
+    table.write_start(conn, "claude", "s1", "alpha", now=100.0)
+    assert table.row(conn, "claude", "s1").is_cloud is False
+    table.write_read(conn, "claude", "c1", newest=150.0, is_cloud=True, now=151.0)
+    assert table.row(conn, "claude", "c1").is_cloud is True
+    assert {r.session_id: r.is_cloud for r in table.every_row(conn)} == {"s1": False,
+                                                                         "c1": True}
+
+
+def test_a_store_from_before_is_cloud_gains_the_column_and_reads_false_attached():
+    old_conn = store.connect(state.path())
+    store.migrate(old_conn, state.SCHEMA[:5])
+    old_conn.execute("INSERT INTO sessions (harness, session_id, label, settled, newest, "
+                     "written) VALUES ('claude', 's1', 'alpha', 0, 1.0, 1.0)")
+    old_conn.commit()
+    old_conn.close()
+    attached_conn = sqlite3.connect(":memory:")
+    try:
+        attached_conn.execute("ATTACH DATABASE ? AS old", (str(state.path()),))
+        assert [r.is_cloud for r in table.every_row(attached_conn, "old")] == [False]
+    finally:
+        attached_conn.close()
+    conn = state.connect()
+    try:
+        assert table.row(conn, "claude", "s1").is_cloud is False
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == len(state.SCHEMA)
+    finally:
+        conn.close()
+
+
 def test_a_later_start_keeps_the_label_and_the_newest_time(conn):
     table.write_start(conn, "claude", "s1", "alpha", now=100.0)
     table.write_read(conn, "claude", "s1", newest=150.0, kind="seat", settled=True, now=151.0)

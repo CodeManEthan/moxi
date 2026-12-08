@@ -32,8 +32,9 @@ a program is named with or without its `.exe`.
 
 The roots are each harness's roots in `source.roots()` over the launch's environment
 (`transcript_roots`) but its archive folders and Cowork roots: every live root (the
-reading process's own and, for Claude, `claude.account_dirs`) and any other root that is
-not one of those, compared by path text and by real path. Each archive folder
+reading process's own and, for Claude, `claude.account_dirs`), the store of pulled cloud
+Claude Code sessions (`cloud.store_root()`, whether or not it exists yet) and any other
+root that is not one of those, compared by path text and by real path. Each archive folder
 sessions' config names (`claude.archives`, `codex.archives`) is a transcript root too. An
 archive folder is compared by its path as written (normalized by its text alone, as
 `archives.archive_dirs` gives it), never resolved, and a path under it is
@@ -256,7 +257,8 @@ def _named(tool: str, tool_input: Mapping, cwd: str | None,
 def transcript_roots(env: Mapping[str, str] | None = None) -> tuple[tuple[str, str], ...]:
     """Each harness's whole-folder non-archive transcript roots as `(harness, root)`:
     configured roots and every `live`, `cloud` or `uploaded` root from `source.roots()`
-    over `env` (this process's environment when None). Raises `moxi.config.ConfigError`
+    over `env` (this process's environment when None), the cloud store whether or not it
+    exists. Raises `moxi.config.ConfigError`
     when the config file cannot be read."""
     from .shape import HARNESSES
     from .source import ARCHIVE, COWORK, _roots_of
@@ -264,7 +266,7 @@ def transcript_roots(env: Mapping[str, str] | None = None) -> tuple[tuple[str, s
     roots_env = dict(os.environ if env is None else env)
     out: list[tuple[str, str]] = list(_configured_roots())
     for harness in HARNESSES:
-        for hr in _roots_of(harness, roots_env, existing_cowork_only=False):
+        for hr in _roots_of(harness, roots_env, existing_only=False):
             if hr.held_in not in (ARCHIVE, COWORK):
                 out.append((harness, str(hr.path)))
     return tuple(dict.fromkeys(out))
@@ -279,7 +281,7 @@ def guard_cowork_roots(env: Mapping[str, str] | None = None) -> tuple[tuple[str,
 
     roots_env = dict(os.environ if env is None else env)
     out = [(CLAUDE, str(hr.path))
-           for hr in _roots_of(CLAUDE, roots_env, existing_cowork_only=False)
+           for hr in _roots_of(CLAUDE, roots_env, existing_only=False)
            if hr.held_in == COWORK]
     return tuple(dict.fromkeys(out))
 

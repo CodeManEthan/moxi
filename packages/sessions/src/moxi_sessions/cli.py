@@ -7,6 +7,10 @@ the newest sessions, and one session's turns.
                        [--json]
     moxi sessions read SESSION [--harness H] [--around TIME] [--turns N] [--all]
                        [--results] [--json]
+    moxi sessions cloud add|list|pull|remove ...
+
+`cloud` keeps the list of cloud Claude Code sessions whose transcripts sessions pulls
+(`moxi_sessions.cloudcli`).
 
 `find` prints where the session's records are (a Claude Code transcript, every rollout
 file of a Codex thread, or the OpenCode database that holds the session), or every root it
@@ -75,7 +79,7 @@ from datetime import datetime
 
 from moxi.config import ConfigError
 
-from . import claude, cowork, view
+from . import claude, cloudcli, cowork, view
 from .archives import archive_dirs
 from .errors import Unreadable
 from .find import Found, find
@@ -162,7 +166,11 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi sessions") -> i
                              "module)")
     reader.add_argument("--json", action="store_true", help="print one JSON object")
 
+    cloudcli.add_parser(verbs)
+
     args = parser.parse_args(argv)
+    if args.verb == "cloud":
+        return cloudcli.run(args, prog)
     try:
         if args.verb == "find":
             return _find(args, prog)
@@ -335,7 +343,7 @@ def _list(args, prog: str) -> int:
     for row in rows:
         label = row["name"] or row["folder"] or "-"
         held_in = row.get("held_in")
-        if held_in in ("cowork", "uploaded"):
+        if held_in in ("cowork", "cloud", "uploaded"):
             label = f"{label} · {held_in}"
         print("  ".join((_when(row["started"]), _when(row["changed"]), row["harness"],
                          label, row["session"])))

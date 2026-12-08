@@ -1,0 +1,420 @@
+"""sessions' list of cloud Claude Code sessions, and where their pulled copies live.
+
+**Forms.** A cloud session is named `session_<suffix>`, `cse_<suffix>` or by its
+`https://claude.ai/code/session_<suffix>` link with any query. `parse` checks the form
+only (`FORM_RE`), keeps `session_<suffix>` as the session's key and the form as given,
+and raises `Refused` for anything else, a share link included.
+
+**The store.** Each session's merged copy is `<sessions data dir>/cloud/claude/sessions/
+<store id>.jsonl`. `store_root()` is the folder laid out as Claude Code's projects root,
+with the one project folder `sessions` (`STORE_PROJECT`), which `store_dir()` makes. The
+store id (`store_id(key)`) is `uuid.uuid5` of `claude:<key>` under `NAMESPACE`: the same
+for every form, every pull and every machine. `link(key)` is the session's claude.ai/code
+link.
+
+**The pull folder.** Pulls run in `<sessions state dir>/cloud-pull` (`pull_dir()`). A
+transcript whose head names that folder as its `cwd` is a pull's copy, never a session:
+`is_pull_copy(path)` says so, comparing resolved, case-folded paths, and every reader of a
+Claude Code folder skips one.
+
+**The list.** `<sessions state dir>/cloud.json` (`list_path()`), changed only under its
+own lock through `moxi.files.update`, which is never held while a `claude` process runs.
+`cloud_add(session, source=...)` records a session or adds a source to it, `entries()`
+reads the list, `entry_for(session)` one session's entry, `by_store_id()` the entries by
+store id, and `forget(key)` removes one entry. Each entry holds the session's key, the
+form it was given, its sources, when it was recorded, its store id, its last pull and that
+pull's answer and first error line, when a pull last brought a new line, its newest stored
+line's time, its interval, its state (`STATES`), its counts of misses and failures in a
+row, its gaps, how many lines are stored, and the newest pull's and every pull's summed
+`total_cost_usd`. The list's `leftover` names a pull's copy the last pull couldn't remove.
+
+**Due.** `is_due(entry, now=...)` says whether the timer pulls a session now: a `new`,
+`live` or `failing` one whose interval has passed since its last pull. `is_settled(entry,
+now=..., settle_days=...)` says whether a session whose newest line is older than
+`cloud.settle_days` turns `settled`; one not pulled since it was recorded or `revive`d
+never does, so an id that reaches Moxi again is pulled at least once. `after_pull(entry,
+answer, ...)` changes an entry for a
+pull's answer: the interval starts at `INTERVAL_MIN_S`, doubles after each pull that
+brought no new line up to `INTERVAL_MAX_S`, and goes back after one that did; three
+misses in a row (`not-found`, `no-history`) make a session `unpullable`, three failures
+in a row make it `failing`, and an `ok` pull makes it `live`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import uuid
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
+from pathlib import Path
+
+from moxi import files
+from moxi.paths import Layout
+
+#: The namespace of every store id. Fixed: a store id must be the same on every machine.
+NAMESPACE = uuid.UUID("6f3b5f63-8a43-5d0e-9b1c-2f4a7e1c0d55")
+#: The forms Moxi can pull: a `session_` or `cse_` id.
+FORM_RE = re.compile(r"^(session|cse)_([0-9A-Za-z]{16,64})$")
+_LINK_RE = re.compile(r"^https://claude\.ai/code/(session_[0-9A-Za-z]{16,64})(?:[?#].*)?$")
+LINK_PREFIX = "https://claude.ai/code/"
+#: The harness whose cloud sessions are pulled, the list's one key.
+HARNESS = "claude"
+#: The store's one project folder, under `store_root()`.
+STORE_PROJECT = "sessions"
+LIST_NAME = "cloud.json"
+LIST_FORMAT = 1
+PULL_DIR_NAME = "cloud-pull"
+PULL_LOCK_NAME = "cloud-pull.lock"
+
+#: A session's states.
+NEW = "new"
+LIVE = "live"
+SETTLED = "settled"
+UNPULLABLE = "unpullable"
+FAILING = "failing"
+STATES = (NEW, LIVE, SETTLED, UNPULLABLE, FAILING)
+
+#: A pull's answers (`moxi_sessions.cloudpull`).
+OK = "ok"
+NOT_FOUND = "not-found"
+NO_HISTORY = "no-history"
+REFUSED = "refused"
+FAILED = "failed"
+MISSES = (NOT_FOUND, NO_HISTORY)
+
+#: Where a session's id came from.
+SOURCES = ("hand", "startup", "cloud-cli")
+
+INTERVAL_MIN_S = 15 * 60
+INTERVAL_MAX_S = 2 * 60 * 60
+#: Misses or failures in a row before a session turns `unpullable` or `failing`.
+IN_A_ROW = 3
+#: How much of a head the pull-folder test reads before it gives up finding a `cwd`.
+_HEAD_LINES = 40
+_HEAD_BYTES = 256 * 1024
+
+_LAYOUT = Layout("sessions")
+
+
+class Refused(ValueError):  # noqa: N818 -- the package names its refusals by what they are
+    """Not a cloud session id Moxi can pull."""
+
+    def __init__(self, given: str):
+        super().__init__(f"{given!r} is not a cloud session id Moxi can pull")
+        self.given = given
+
+
+#: The API's name for `Refused`.
+CloudRefused = Refused
+
+
+# --- forms and ids -------------------------------------------------------------------
+
+def parse(session: str) -> tuple[str, str]:
+    """The session's key (`session_<suffix>`) and the form it was given (`session`,
+    `cse` or `link`). Raises `Refused` for any other form."""
+    given = session.strip()
+    hit = _LINK_RE.match(given)
+    if hit:
+        return hit.group(1), "link"
+    hit = FORM_RE.match(given)
+    if not hit:
+        raise Refused(session)
+    return f"session_{hit.group(2)}", hit.group(1)
+
+
+def store_id(key: str) -> str:
+    """The store id of the session `key`: a name-based UUID, the same on every machine."""
+    return str(uuid.uuid5(NAMESPACE, f"{HARNESS}:{key}"))
+
+
+def link(key: str) -> str:
+    """The session's claude.ai/code link."""
+    return LINK_PREFIX + key
+
+
+# --- places --------------------------------------------------------------------------
+
+def state_dir(env: Mapping[str, str] | None = None) -> Path:
+    return _LAYOUT.state_dir(env)
+
+
+def list_path(env: Mapping[str, str] | None = None) -> Path:
+    """The list of cloud sessions, `<sessions state dir>/cloud.json`."""
+    return state_dir(env) / LIST_NAME
+
+
+def pull_dir(env: Mapping[str, str] | None = None) -> Path:
+    """The folder every pull runs in."""
+    return state_dir(env) / PULL_DIR_NAME
+
+
+def pull_lock_path(env: Mapping[str, str] | None = None) -> Path:
+    """The pull lock: one pull runs at a time."""
+    return state_dir(env) / PULL_LOCK_NAME
+
+
+def store_root(env: Mapping[str, str] | None = None) -> Path:
+    """The store, laid out as Claude Code's projects root: `<data dir>/cloud/claude`."""
+    return _LAYOUT.data_dir(env) / "cloud" / HARNESS
+
+
+def store_dir(env: Mapping[str, str] | None = None, *, make: bool = False) -> Path:
+    """The store's one project folder, made (private) when `make` is true."""
+    path = store_root(env) / STORE_PROJECT
+    if make:
+        files.private_dir(path)
+    return path
+
+
+def store_path(sid: str, env: Mapping[str, str] | None = None) -> Path:
+    """The stored copy of the session whose store id is `sid`."""
+    return store_root(env) / STORE_PROJECT / f"{sid}.jsonl"
+
+
+def _same_place(a: str | os.PathLike, b: str | os.PathLike) -> bool:
+    try:
+        left = os.path.normcase(os.path.realpath(a))
+        right = os.path.normcase(os.path.realpath(b))
+    except (OSError, ValueError):
+        return False
+    return left == right
+
+
+def head_cwd(path: str | os.PathLike) -> str | None:
+    """The `cwd` of the first line near a transcript's head that has one, or None."""
+    try:
+        with open(path, "rb") as fh:
+            read = 0
+            for count, raw in enumerate(fh):
+                read += len(raw)
+                if count >= _HEAD_LINES or read > _HEAD_BYTES:
+                    return None
+                try:
+                    line = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(line, dict) and isinstance(line.get("cwd"), str):
+                    return line["cwd"]
+    except OSError:
+        return None
+    return None
+
+
+def is_pull_copy(path: str | os.PathLike, env: Mapping[str, str] | None = None) -> bool:
+    """True when the transcript at `path` is a pull's copy: its head names the pull folder
+    as its `cwd`, compared resolved and, where the system folds case, case-folded."""
+    cwd = head_cwd(path)
+    return cwd is not None and is_pull_cwd(cwd, env)
+
+
+def is_pull_cwd(cwd: str, env: Mapping[str, str] | None = None) -> bool:
+    """True when the folder `cwd` is the pull folder."""
+    return _same_place(cwd, pull_dir(env))
+
+
+# --- the list ------------------------------------------------------------------------
+
+def now_stamp(now: float) -> str:
+    """A stored machine stamp for `now`, epoch seconds."""
+    return datetime.fromtimestamp(now, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: MX7 -- a stored machine stamp
+
+
+def stamp_seconds(stamp: str | None) -> float | None:
+    """Epoch seconds of a stored stamp, or None."""
+    if not stamp:
+        return None
+    try:
+        return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _empty() -> dict:
+    return {"format": LIST_FORMAT, "sessions": {HARNESS: {}}, "leftover": None}
+
+
+def _load(data: bytes | None) -> dict:
+    if not data:
+        return _empty()
+    try:
+        doc = json.loads(data)
+    except ValueError:
+        return _empty()
+    if not isinstance(doc, dict) or not isinstance(doc.get("sessions"), dict):
+        return _empty()
+    doc.setdefault("format", LIST_FORMAT)
+    doc["sessions"].setdefault(HARNESS, {})
+    doc.setdefault("leftover", None)
+    return doc
+
+
+def _dump(doc: dict) -> bytes:
+    return (json.dumps(doc, indent=1, sort_keys=True) + "\n").encode()
+
+
+def read_list(env: Mapping[str, str] | None = None) -> dict:
+    """The whole list as stored (an empty one when there is none)."""
+    try:
+        return _load(list_path(env).read_bytes())
+    except OSError:
+        return _empty()
+
+
+def entries(env: Mapping[str, str] | None = None) -> list[dict]:
+    """Every session's entry, oldest recorded first."""
+    rows = list(read_list(env)["sessions"][HARNESS].values())
+    return sorted(rows, key=lambda e: (e.get("recorded_at") or "", e["key"]))
+
+
+def cloud_sessions(env: Mapping[str, str] | None = None) -> list[dict]:
+    """Every cloud session's entry: the API's name for `entries`."""
+    return entries(env)
+
+
+def entry_for(session: str, env: Mapping[str, str] | None = None) -> dict | None:
+    """The entry of `session` in any form, or None. Raises `Refused` for a bad form."""
+    key, _ = parse(session)
+    return read_list(env)["sessions"][HARNESS].get(key)
+
+
+def by_store_id(env: Mapping[str, str] | None = None) -> dict[str, dict]:
+    """Every entry by its store id."""
+    return {e["store_id"]: e for e in read_list(env)["sessions"][HARNESS].values()}
+
+
+def change(fn: Callable[[dict], object], env: Mapping[str, str] | None = None) -> object:
+    """Run `fn` on the list under the list lock and write what it leaves; returns what `fn`
+    returned. Never call it while a `claude` process runs."""
+    path = list_path(env)
+    files.private_dir(path.parent)
+    out: list[object] = []
+
+    def apply(data: bytes | None) -> bytes:
+        doc = _load(data)
+        out.append(fn(doc))
+        return _dump(doc)
+
+    files.update(path, apply)
+    return out[0]
+
+
+def new_entry(key: str, form: str, source: str, now: float) -> dict:
+    return {
+        "key": key, "form": form, "sources": [source], "recorded_at": now_stamp(now),
+        "store_id": store_id(key), "last_pull_at": None, "last_answer": None,
+        "last_answer_line": None, "new_line_at": None, "newest_line_at": None,
+        "interval_s": INTERVAL_MIN_S, "state": NEW, "misses": 0, "failures": 0,
+        "gaps": [], "lines_stored": 0, "last_cost_usd": None, "cost_usd_total": 0.0,
+    }
+
+
+def cloud_add(session: str, *, source: str, now: float | None = None,
+              env: Mapping[str, str] | None = None) -> dict:
+    """Record the cloud session `session` (an id in either form, or its link) as come from
+    `source`, and return its entry. A session already listed gains the source; one that
+    was `settled` or `unpullable` turns `live` again, since its id reached Moxi again.
+    Raises `Refused` for a bad form, and keeps nothing then."""
+    if source not in SOURCES:
+        raise ValueError(f"unknown source {source!r}")
+    key, form = parse(session)
+    when = datetime.now(UTC).timestamp() if now is None else now
+
+    def add(doc: dict) -> dict:
+        rows = doc["sessions"][HARNESS]
+        entry = rows.get(key)
+        if entry is None:
+            entry = rows[key] = new_entry(key, form, source, when)
+            return dict(entry)
+        if source not in entry["sources"]:
+            entry["sources"].append(source)
+        if entry["state"] in (SETTLED, UNPULLABLE):
+            revive(entry)
+        return dict(entry)
+
+    return change(add, env)
+
+
+def revive(entry: dict) -> None:
+    """Make a `settled` or `unpullable` session one the timer pulls again."""
+    entry["state"] = LIVE if entry.get("lines_stored") else NEW
+    entry["misses"] = 0
+    entry["interval_s"] = INTERVAL_MIN_S
+    entry["last_pull_at"] = None
+
+
+def forget(key: str, env: Mapping[str, str] | None = None) -> dict | None:
+    """Remove the entry `key` from the list; returns it, or None when it wasn't there."""
+    return change(lambda doc: doc["sessions"][HARNESS].pop(key, None), env)
+
+
+# --- due and states ------------------------------------------------------------------
+
+def is_due(entry: Mapping, *, now: float) -> bool:
+    """True when the timer pulls `entry` now."""
+    if entry["state"] in (SETTLED, UNPULLABLE):
+        return False
+    last = stamp_seconds(entry.get("last_pull_at"))
+    return last is None or now - last >= entry.get("interval_s", INTERVAL_MIN_S)
+
+
+def is_settled(entry: Mapping, *, now: float, settle_days: int) -> bool:
+    """True when `entry`'s newest stored line is older than `settle_days` and it has been
+    pulled since it was recorded or made live again (`revive`), so a session whose id
+    reached Moxi again is pulled once before it can settle."""
+    if entry.get("last_pull_at") is None:
+        return False
+    newest = stamp_seconds(entry.get("newest_line_at"))
+    return newest is not None and now - newest > settle_days * 86400
+
+
+def after_pull(entry: dict, answer: str, *, now: float, line: str | None = None,
+               new_lines: int = 0, newest_line_at: str | None = None,
+               lines_stored: int | None = None, gap: dict | None = None,
+               cost_usd: float | None = None) -> None:
+    """Change `entry` for a pull's `answer`: its last pull, interval, state and counts."""
+    entry["last_pull_at"] = now_stamp(now)
+    entry["last_answer"] = answer
+    entry["last_answer_line"] = line
+    if cost_usd is not None:
+        entry["last_cost_usd"] = cost_usd
+        entry["cost_usd_total"] = round(entry.get("cost_usd_total", 0.0) + cost_usd, 6)
+    if gap is not None:
+        entry["gaps"].append(gap)
+    if answer == OK:
+        entry["misses"] = entry["failures"] = 0
+        entry["state"] = LIVE
+        if lines_stored is not None:
+            entry["lines_stored"] = lines_stored
+        if newest_line_at:
+            entry["newest_line_at"] = newest_line_at
+        if new_lines:
+            entry["new_line_at"] = now_stamp(now)
+            entry["interval_s"] = INTERVAL_MIN_S
+        else:
+            entry["interval_s"] = min(entry["interval_s"] * 2, INTERVAL_MAX_S)
+        return
+    if answer in MISSES:
+        entry["failures"] = 0
+        entry["misses"] += 1
+        if entry["misses"] >= IN_A_ROW:
+            entry["state"] = UNPULLABLE
+        return
+    entry["misses"] = 0
+    entry["failures"] += 1
+    if entry["failures"] >= IN_A_ROW:
+        entry["state"] = FAILING
+        entry["interval_s"] = INTERVAL_MAX_S
+
+
+__all__ = ["CloudRefused", "FAILED", "FAILING", "FORM_RE", "HARNESS", "INTERVAL_MAX_S", "INTERVAL_MIN_S",
+           "IN_A_ROW", "LINK_PREFIX", "LIVE", "MISSES", "NAMESPACE", "NEW", "NOT_FOUND",
+           "NO_HISTORY", "OK", "REFUSED", "Refused", "SETTLED", "SOURCES", "STATES",
+           "STORE_PROJECT", "UNPULLABLE", "after_pull", "by_store_id", "change",
+           "cloud_add", "cloud_sessions", "entries", "entry_for", "forget", "head_cwd", "is_due",
+           "is_pull_copy", "is_pull_cwd", "is_settled", "link", "list_path", "new_entry",
+           "now_stamp", "parse", "pull_dir", "pull_lock_path", "read_list", "revive",
+           "stamp_seconds", "state_dir", "store_dir", "store_id", "store_path",
+           "store_root"]

@@ -88,7 +88,8 @@ line. A search for one word is a single search.
 - `--forks`: search sessions launched as forks or as child presets too (below).
 - `--limit N`: how many hits, 10 by default.
 
-Each hit is two lines: its number, harness, session id, time (to the minute, in the
+Each hit is two lines: its number, harness (with `cowork`, `uploaded` or `cloud` after it
+for a hit from a Cowork session, an uploaded one or a pulled cloud copy), session id, time (to the minute, in the
 zone and clock of Moxi's time settings, `time.zone` and `time.clock`), project label and what the row is (`user`, `assistant`, `tool`, or `result` for the end
 of a tool result, with `failed` when the tool failed and `subagent <id>` on a subagent's
 row; a delivered message shows who delivered it in place of `user`: `hook` for a plugin's,
@@ -127,7 +128,9 @@ answered with an empty list. When the index reads but memory's state store (`sta
 which holds the session table) doesn't, search exits 1 the same way and names that file;
 a rebuild doesn't repair it.
 
-`--json` prints one object: `tokens`, `rows`, `hits` (each with `harness`, `session_id`,
+`--json` prints one object: `tokens`, `rows`, `hits` (each with `harness`, `held_in` (the
+kind of folder its session was read from: `live`, `cowork`, `cloud`, `uploaded` or
+`archive`), `is_cloud` (true for a hit from a pulled cloud copy), `session_id`,
 `agent_id`, `time` in epoch seconds, `at` in UTC ISO 8601, `project`, `kind`, `writer`
 (the row's writer, `person`, `model`, `hook` and so on, or null for a result's end),
 `tier` (`1`, `2` or `"subagent"`), `failed`, `snippet`, `score`, `every_word` (whether the
@@ -372,13 +375,24 @@ runs that work doesn't run it again; a killed rebuild shows in the doctor's `ind
 - A turn of the main loop ended: that session's new lines, at most once a minute per
   session.
 - A session's endpoint is ending: that session to its end, then a catch-up walk.
-- A catch-up walk lists each folder of each harness (its live roots, then its archive folders)
-  and reads every transcript changed since that folder's last walk. It is what reads a
+- A catch-up walk lists each folder of each harness (its live roots, any Cowork root,
+  sessions' store of pulled cloud copies, then its archive folders) and reads every
+  transcript changed since that folder's last walk. It is what reads a
   Codex session started outside turns, and a session killed before it ended. A turn's or
   an endpoint's read asks the root only, and waits on no archive folder.
 - The `ingest` timer, off by default, runs a catch-up walk every hour, for a machine where
   sessions rarely end.
 - `moxi memory ingest`, `moxi memory reindex`, and setup's offer of the first full read.
+- sessions stored new lines of a pulled cloud session: a catch-up walk, as `moxi memory
+  ingest` starts.
+
+Cloud sessions whose transcripts sessions pulls (`moxi sessions cloud`) are indexed with
+the rest, redacted the same way, from sessions' store of copies. A copy has no working
+folder, so it has no project label: a search without `--project` finds it, and no start
+list or export takes it. Its hits carry `cloud` beside the harness, and `is_cloud` true
+in `--json` and `search_memory`; `moxi sessions read <id> --around <time>` opens one as
+it opens any session. When a copy is removed, its rows stay searchable until `moxi
+memory reindex`.
 
 ### Archive folders
 

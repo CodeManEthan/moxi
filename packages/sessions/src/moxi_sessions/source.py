@@ -604,8 +604,10 @@ def _norm_path(path: str | os.PathLike) -> str:
 
 
 def _roots_of(harness: str, env: Mapping[str, str] | None = None, *,
-              existing_cowork_only: bool = True) -> tuple[HarnessRoot, ...]:
-    from . import archives, cowork
+              existing_only: bool = True) -> tuple[HarnessRoot, ...]:
+    """`roots()`; with `existing_only` false, each Cowork root and the cloud store
+    whether or not it exists, stating no folder."""
+    from . import archives, cloud, cowork
 
     if harness not in HARNESSES:
         raise ValueError(f"{harness!r} is not a harness sessions reads")
@@ -622,13 +624,18 @@ def _roots_of(harness: str, env: Mapping[str, str] | None = None, *,
             if key not in seen:
                 seen.add(key)
                 ordered.append(HarnessRoot(account_root, LIVE))
-        cowork_roots = (cowork.cowork_dirs(env) if existing_cowork_only
+        cowork_roots = (cowork.cowork_dirs(env) if existing_only
                         else cowork.cowork_candidate_dirs(env))
         for cowork_root in cowork_roots:
             key = _norm_path(cowork_root)
             if key not in seen:
                 seen.add(key)
                 ordered.append(HarnessRoot(cowork_root, COWORK))
+        store_root = cloud.store_root(env)
+        key = _norm_path(store_root)
+        if key not in seen and (not existing_only or store_root.is_dir()):
+            seen.add(key)
+            ordered.append(HarnessRoot(store_root, CLOUD))
     for archive_dir in archives.archive_dirs(harness):
         key = _norm_path(archive_dir)
         if key not in seen:
@@ -641,14 +648,15 @@ def roots(harness: str, env: Mapping[str, str] | None = None) -> tuple[HarnessRo
     """Every root sessions reads `harness` from, in shadowing order, testing nothing:
 
     * `claude`: the reading process's live root; each other configured account's live
-      root; each existing Cowork root when `cowork.enabled` is true; each archive folder.
+      root; each existing Cowork root when `cowork.enabled` is true; the store of pulled
+      cloud sessions (`cloud.store_root()`) when it exists; each archive folder.
     * `codex`: live root; each archive folder.
     * `opencode`: live database.
 
     Raises `ValueError` for an unknown harness, and `moxi.config.ConfigError` when
     sessions' config cannot be read.
     """
-    return _roots_of(harness, env, existing_cowork_only=True)
+    return _roots_of(harness, env, existing_only=True)
 
 
 def root_kind(harness: str, path: str | os.PathLike,

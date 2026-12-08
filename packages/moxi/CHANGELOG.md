@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- New in `moxi.modules`: `CLAUDE_KEEP`, the `CLAUDE*` names that are the user's own
+  Claude Code configuration and sign-in; `SCRUB_PREFIXES` and `SCRUB_NAMES`; and
+  `scrub_claude(env, *, is_windows=...)`, a copy of an environment without a Claude Code
+  session's stamps: every `CLAUDE*` name but those in `CLAUDE_KEEP`, and `AI_AGENT`, names
+  compared without case on Windows. The launcher's scrub and sessions' cloud pulls use it.
 - New `moxi.units.is_listener(sock)`: whether a socket the supervisor passed (systemd,
   launchd) is listening. On macOS, which refuses `SO_ACCEPTCONN`, it reads the TCP state
   from `TCP_CONNECTION_INFO`; elsewhere `SO_ACCEPTCONN`. A read the system refuses, or an

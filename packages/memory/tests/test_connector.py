@@ -386,6 +386,20 @@ def test_only_a_person_model_untagged_unknown_or_delivered_row_is_a_hit(db, text
     assert result.structured["rows"] == (1 if shown else 0)
 
 
+def test_a_hit_from_a_cloud_copy_carries_is_cloud_and_its_mark(db):
+    put(db, "deploy from the cloud", session="cloud-1", label=None, at=2000.0)
+    put(db, "deploy from here", session="live-1", at=1000.0)
+    with db:
+        db.execute("UPDATE rows SET held_in = 'cloud' WHERE session_id = 'cloud-1'")
+    result, _ = search({"words": "deploy"})
+    marks = {h["session"]: (h["held_in"], h["is_cloud"], h["project"])
+             for h in result.structured["hits"]}
+    assert marks == {"cloud-1": ("cloud", True, None), "live-1": ("live", False, "proj")}
+    lines = result.text.splitlines()
+    assert any("[cloud] - user: deploy from the cloud" in line for line in lines)
+    assert not any("[cloud]" in line for line in lines if "from here" in line)
+
+
 @pytest.mark.parametrize("clock", ["12-hour", "24-hour"])
 def test_each_hit_carries_its_fields_and_no_marks(db, clock):
     time_settings("Asia/Kolkata", clock)
@@ -394,7 +408,7 @@ def test_each_hit_carries_its_fields_and_no_marks(db, clock):
     result, _ = search({"words": "deploy", "subagents": True})
     (hit,) = result.structured["hits"]
     assert hit == {"session": "s-9", "agent": "a-1", "harness": "codex",
-                   "held_in": "live",
+                   "held_in": "live", "is_cloud": False,
                    "at": "2023-11-15T03:43:20+05:30",
                    "at_shown": moxi_times.moment(1_700_000_000.0),
                    "project": "widgets", "kind": "user", "writer": "unknown",

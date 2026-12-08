@@ -5,6 +5,9 @@ details a list shows of one.
 (`sources(harness, heads=False)`) and keeps one `Entry` per main session:
 
 * Claude Code: each main transcript, with the number of subagent files under its session.
+  Its roots are each live root, each Cowork root and the store of pulled cloud sessions; a
+  stored copy's entry carries its claude.ai/code link and its newest line's time, both
+  from the cloud list, read once a gather.
 * OpenCode: each session row with no parent, with the number of rows naming it as parent.
 * Codex: each rollout that is not compressed and that no thread spawned, with the number
   of rollouts whose spawn link names its thread. A forked thread is a main session. The
@@ -137,6 +140,7 @@ name, so finds that overlap read each name once.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -159,7 +163,7 @@ from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE,
                     UNKNOWN, Marker, Message, Request)
 from .view import TEXT_MAX, view_row
 from .writer import PERSON, opening, writer
-from .source import (ARCHIVE, LIVE, claude_header, claude_named_head, codex_head,
+from .source import (ARCHIVE, CLOUD, LIVE, claude_header, claude_named_head, codex_head,
                      codex_header, file_header, root_origin, roots as harness_roots)
 
 #: How long a gather's result is reused, in seconds.
@@ -221,12 +225,17 @@ class Entry:
 
     * `harness`, `session`: whose it is and the harness's own id for it.
     * `path`: the transcript, the rollout, or OpenCode's database.
-    * `changed_ns`: its last change in epoch nanoseconds: the file's mtime, or an OpenCode
-      row's `time_updated`; None where the row has none. `changed` is the same in seconds.
+    * `changed_ns`: its last change in epoch nanoseconds: the file's mtime, an OpenCode
+      row's `time_updated`, or for a stored copy of a cloud session its newest line's time
+      as the cloud list records it (the file's mtime where it records none); None where an
+      OpenCode row has none. `changed` is the same in seconds.
     * `size`: the file's size when it was listed; None for an OpenCode session.
     * `subagents`: how many subagent files, child rows or spawned threads it has; None
       for a Claude Code session whose subagents folder could not be listed.
     * `listed`: the listing entry itself, which `window` and the other reads take.
+    * `held_in`: the kind of root that holds it (`source.HELD_IN`).
+    * `link`: a stored copy's claude.ai/code link, from the cloud list; None for any
+      other session and for a copy the list does not name.
     """
 
     harness: str
@@ -237,6 +246,12 @@ class Entry:
     subagents: int | None
     listed: Listed = field(compare=False, repr=False)
     held_in: str = LIVE
+    link: str | None = None
+
+    @property
+    def is_cloud(self) -> bool:
+        """Whether it is a stored copy of a cloud session (held in the cloud store)."""
+        return self.held_in == CLOUD
 
     @property
     def changed(self) -> float | None:
@@ -1222,6 +1237,28 @@ def _claude_entries(listing: Listing) -> list[Entry]:
             for e in listing if e.kind == "main"]
 
 
+def _cloud_entries(entries: list[Entry]) -> list[Entry]:
+    """A cloud store's entries with each one's link and newest line's time from the cloud
+    list (`cloud.by_store_id`), read once; an entry the list doesn't name keeps its
+    mtime and has no link."""
+    from . import cloud
+
+    if not entries:
+        return entries
+    listed = cloud.by_store_id()
+    out = []
+    for entry in entries:
+        item = listed.get(entry.session)
+        if item is None:
+            out.append(entry)
+            continue
+        newest = cloud.stamp_seconds(item.get("newest_line_at"))
+        out.append(dataclasses.replace(
+            entry, link=cloud.link(item["key"]),
+            changed_ns=entry.changed_ns if newest is None else round(newest * 1e9)))
+    return out
+
+
 def _opencode_entries(listing: Listing) -> list[Entry]:
     out = []
     children: Counter[str] = Counter()
@@ -1370,7 +1407,8 @@ class Catalog:
                     continue
                 targets = [
                     (hr.path,
-                     origin.configured if position == 0 and hr.held_in == LIVE else True,
+                     (origin.configured if position == 0 and hr.held_in == LIVE
+                      else hr.held_in != CLOUD),
                      hr.held_in)
                     for position, hr in enumerate(all_roots) if hr.held_in != ARCHIVE]
             harness_seen: set[str] = set()
@@ -1388,6 +1426,8 @@ class Catalog:
                 parts = _unlisted(listing)
                 if harness == CLAUDE:
                     root_entries = _claude_entries(listing)
+                    if listing.held_in == CLOUD:
+                        root_entries = _cloud_entries(root_entries)
                 elif harness == OPENCODE:
                     root_entries = _opencode_entries(listing)
                 elif harness == CODEX:

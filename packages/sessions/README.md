@@ -2,9 +2,11 @@
 
 Moxi's sessions module reads the records Claude Code, Codex, OpenCode and Grok Build keep
 of their own sessions, and turns each into one set of record kinds with one set of field
-names. It never changes a harness record. It keeps one bounded state file: an ended Claude Code
-shell's output tail, copied because Claude Code can clean that temporary output file before
-its transcript. It leaves what a record or a miss means to the caller.
+names. It never changes a harness record. It writes only its shell-tails store, one bounded
+state file of ended Claude Code shells' output tails, copied because Claude Code can clean
+that temporary output file before its transcript; and, with cloud pulls on, its cloud list
+and its store of pulled cloud transcripts (see [Cloud sessions](#cloud-sessions)). It
+leaves what a record or a miss means to the caller.
 
 It starts from one root per harness:
 
@@ -159,7 +161,8 @@ setting that names it was written before the turn the read reached.
 ## Use
 
 Other Moxi modules use it through `moxi_sessions.api` (cache reads its transcripts this
-way), and it adds four commands:
+way), and it adds four commands, besides `moxi sessions cloud` (see
+[Cloud sessions](#cloud-sessions)):
 
 - `moxi sessions find SESSION [--harness claude|codex|opencode|muse|grok|antigravity] [--root PATH] [--json]`
   prints where a session's records are, or every root it looked in and why each held none,
@@ -376,7 +379,8 @@ loses nothing to this cheaper read.
 ## How long transcripts last
 
 sessions reads transcripts where each harness keeps them. Except for an ended Claude Code
-shell's kept output tail, nothing outlives a harness's own cleanup. `retention()`
+shell's kept output tail and a pulled cloud session's stored copy, nothing outlives a
+harness's own cleanup. `retention()`
 (interface 3) reads each harness's setting as it is set:
 
 - Claude Code: `cleanupPeriodDays` in `settings.json` under
@@ -516,6 +520,123 @@ Setup prints each archive folder and whether it answers now; `moxi doctor sessio
 that doesn't, with the fix "make it answer, or take it off
 `claude.archives`/`codex.archives`". `retention()` names each harness's archive folders in
 `archive_dirs` without touching them.
+
+## Cloud sessions
+
+A cloud Claude Code session (one started at claude.ai/code, by `claude --cloud`, or by
+Moxi's cloud module) keeps its transcript in the cloud, not on this machine. With
+`cloud.enabled` on, sessions pulls each such transcript it knows of into a store of its
+own, lists and reads it like a local Claude Code transcript marked `cloud`, and memory
+indexes it with the rest. Off by default; `moxi install sessions` asks, and this turns it
+on:
+
+    moxi config set sessions cloud.enabled true
+
+**Which sessions.** Moxi can't list an account's cloud sessions, so sessions pulls only
+those on its list. An id reaches the list by `moxi sessions cloud add`, by hand, or
+through the API's `cloud_add`, which other modules call when they learn of a session. It
+takes a `session_...` or `cse_...` id, or the session's `https://claude.ai/code/session_...`
+link; a share link or anything else is refused. A session started at claude.ai/code that
+nothing reports is pulled only once someone adds it.
+
+**The pull.** A timer, `cloud`, pulls each listed session every 15 minutes. A pull that
+brings no new line doubles that session's wait, up to 2 hours; one that brings a new line
+sets it back to 15 minutes. A session with no new line for `cloud.settle_days` (7) is
+`settled` and the timer stops pulling it; adding it again or pulling it by hand makes it
+live again. Three pulls in a row that find no such session, or can't load its history,
+turn it `unpullable`, and three that fail turn it `failing`, pulled every 2 hours. Each pull runs Claude Code's own
+teleport, bounded by `cloud.pull_wait_s` with everything it started:
+
+    claude -p --teleport <session> --safe-mode --strict-mcp-config --tools "" \
+      --model haiku --output-format json "Reply with the single word ok."
+
+It runs in a folder of sessions' own, `<sessions state dir>/cloud-pull`, with stdin
+closed. `--safe-mode` loads none of your hooks, plugins, MCP servers or `CLAUDE.md`
+files, `--strict-mcp-config` loads no MCP server, and `--tools ""` leaves the turn no
+tool, so it can only answer. It uses the `claude` and the Claude config folder your
+terminal uses: the `PATH` and `CLAUDE_CONFIG_DIR` the core's terminal record holds (made
+by `moxi modules` typed in your own terminal), with every `MOXI_*` name and a Claude Code
+session's own `CLAUDE*` names removed, so a pull from the timer finds what your terminal
+finds. Claude Code fetches a teleported session only when a turn runs, so a pull runs one
+turn with that fixed prompt. sessions takes the cloud's lines from the copy Claude Code
+writes, merges them into the store, and removes the copy with `claude purge`. The pull's
+own prompt and answer are never stored, and the cloud session doesn't show them. A copy
+a pull couldn't remove is never listed as a session, and `moxi doctor sessions` warns of
+it.
+
+**What a pull's turn costs.** The turn runs on your own claude.ai sign-in and draws on
+your plan's usage like any `claude -p` run. Its input is Claude Code's system prompt plus
+the pulled conversation since the session's last compaction, so its cost grows with the
+session, not with the prompt. Estimates at API rates, from one small probe and Haiku's
+rate table: about $0.003 for a session of one exchange, about 1 cent while the session's
+live context is under 100K tokens, about 10 cents at 200K, and up to about 50 cents near a
+1M context. A session that keeps writing is pulled up to 96 times a day; an idle one about
+12 times a day until it settles. Each pull's `total_cost_usd` is kept, and `moxi sessions
+cloud list` shows each session's total. A pull also downloads everything since the
+session's last compaction, up to a few MB.
+
+**Privacy.** Every pull downloads the session's transcript to this machine. Its one turn
+sends the pulled conversation back to Anthropic, to the same endpoint your own `claude`
+uses, as one model request on your own sign-in. Nothing goes anywhere else, and the cloud
+session gains nothing from it. The store and the list are private to your account (mode
+0700 and 0600 where the system has modes), outside any repository. Logs and the list hold
+ids, times, counts and Claude Code's first error line, never a transcript's text.
+
+**The store.** Every pull of a session merges into one stored copy, matched by each
+line's id, so lines the cloud has since dropped in a compaction stay. A turn lost between
+two pulls is recorded as a gap. The store is laid out as Claude Code lays out its projects folder,
+`<sessions data dir>/cloud/claude/sessions/<store id>.jsonl`, where the store id is a
+UUID made from the session's id, the same on every machine. The list is `<sessions state
+dir>/cloud.json`. Nothing removes a stored copy unless you set `cloud.keep_days`: the
+cloud may no longer hold what a copy holds, and Claude Code's `cleanupPeriodDays` does not
+apply to it.
+
+**Reading it.** `moxi sessions list`, `find`, `read`, the page and the API read a stored
+copy like any Claude Code transcript, by its store id. A row has `held_in` `cloud`,
+`is_cloud` true and `link`, the session's claude.ai/code link, and no resume command: the
+page shows `cloud` after the row's name and offers `Open in Claude` instead of `Resume`.
+`claude --resume` can't open a stored copy. A session you also teleported by hand lists
+twice: once as the local copy Claude Code left, once as `cloud`. When memory is installed
+it indexes each stored copy on its next walk, which a pull that stored lines starts.
+
+**Commands.**
+
+- `moxi sessions cloud add SESSION` records a session by its id or link (exit 2 for a form
+  Moxi can't pull).
+- `moxi sessions cloud list [--json]` shows each session: its id and store id, state,
+  where its id came from, the last pull and its answer, lines stored, gaps, and what its
+  pulls' turns have cost.
+- `moxi sessions cloud pull [SESSION] [--json]` pulls one session, or every due one, now;
+  exit 1 when a pull failed.
+- `moxi sessions cloud remove SESSION` forgets the session and removes its stored copy.
+
+Each refuses, exit 3, while `cloud.enabled` is off, except `list` and `remove`.
+`moxi-sessions-cloud --due` is the `cloud` timer's script, not a command to type.
+
+**Removing.** `remove`, or a `cloud.keep_days` you set, doesn't take a copy's rows out
+of memory's search: they stay until `moxi memory reindex`, which reads the store without
+them.
+
+**Settings.**
+
+| Key | Default | What |
+|---|---|---|
+| `cloud.enabled` | `false` | Pull the cloud sessions on the list, on the `cloud` timer, and record ids. |
+| `cloud.settle_days` | `7` | Days with no new line before the timer stops pulling a session. |
+| `cloud.pull_wait_s` | `120` | Seconds one pull may run before it is stopped. |
+| `cloud.keep_days` | `0` | Days after a copy's newest line before the timer removes it, 1 or more; 0 keeps every copy until you remove it. A negative number is refused. |
+
+**The doctor.** `moxi doctor sessions` has a `cloud` row. It checks what a timed pull
+will use, not what the doctor's own shell has: the environment the timer starts with,
+with the terminal record's `PATH` and `CLAUDE_CONFIG_DIR`. It is `off` while
+`cloud.enabled` is off. It warns when there is no terminal record or it can't be read,
+when no `claude` is on the `PATH` the record holds, when `claude auth status` doesn't say
+it is signed in with claude.ai (a pull needs a claude.ai sign-in), when the `cloud` timer
+isn't written, when the newest pull failed, when a session is `failing`, or when a pull's
+copy is still on disk. Otherwise it is `ok` with the sessions' counts by state, the
+newest pull's time, and the sessions with gaps.
+
+Pulls were run on Linux and not yet on macOS or Windows.
 
 ## The transcript-read guard
 
@@ -1176,7 +1297,7 @@ needs the `secrets` extra beside it.
 
 ## Interfaces
 
-`moxi_sessions.api` offers interfaces 2 to 8. Interface 3 is interface 2 plus
+`moxi_sessions.api` offers interfaces 2 to 9. Interface 3 is interface 2 plus
 `retention()` and `Retention`; a module that calls them loads sessions with
 `interface=3`. Interface 4 is interface 3 plus the list's reads: `sessions_list`,
 `sessions_more`, `sessions_newest`, `session_dirs` and `session_opened`; a module
@@ -1195,7 +1316,14 @@ path)`, `held_in` on listings and rows, `find` and `sources` reading a root hand
 by its kind, Grok Build's `grok` mapper module and `testing.GrokSession`, and
 `SkillLoad` and `SKILL_LOAD_VERSION`; a module that stores loads uses the version to
 decide when it must read every source again. A module that calls them loads sessions
-with `interface=8`. Every call of interface 7 behaves as it did.
+with `interface=8`. Every call of interface 7 behaves as it did. Interface 9 is interface
+8 plus the cloud sessions' list: `cloud_add(session, *, source)` records a cloud Claude
+Code session (raising `CloudRefused` for a form Moxi can't pull), `cloud_sessions()`
+gives every entry of the list, and `cloud_pull(session=None)` pulls one session, or every
+due one, now; a module that calls them loads sessions with `interface=9`. After a pull
+that stored lines, sessions calls each entry point of the group `moxi.sessions.cloud`
+with the store ids that changed, a tuple of str; memory registers one that starts its
+walk.
 
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at

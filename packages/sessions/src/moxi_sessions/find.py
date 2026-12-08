@@ -10,7 +10,8 @@ the record is absent. A Claude root holds one transcript per session; a Codex ro
 several rollout files for one thread, and `find` returns each of them, a compressed one
 (`.jsonl.zst`) marked `compressed`, for the caller to choose from; OpenCode's database is
 asked for the session's row. With no root it asks every non-archive root in order (for
-Claude, the reading process's account and then `claude.account_dirs`), unless the caller
+Claude, the reading process's account, then `claude.account_dirs`, each Cowork root and the
+store of pulled cloud sessions, `cloud.store_root()`), unless the caller
 asks for archives by name: `include_archives=True` asks those roots, then each archive
 folder of the harness in order (`moxi_sessions.archives`), testing those folders together
 first, once, only when no non-archive root holds the session. A folder that doesn't
@@ -18,7 +19,8 @@ answer is `unreadable: <why>`, never `miss`, and `Found.unknown` says the sessio
 there.
 
 **`corpus(harness, *, since=None, heads=True)`** lists every folder of a harness, its live
-roots and then its archive folders in order, one `Listing` each. A later folder's listing
+roots, for Claude its Cowork roots and the cloud store, and then its archive folders in
+order, one `Listing` each. A later folder's listing
 leaves out every source whose session id an earlier folder holds, whatever its time, and
 counts them in `shadowed`. See `corpus`.
 
@@ -39,6 +41,12 @@ listing says nothing about whether a subagent is still running.
 A listing entry from `sources` or `subagents` carries the file's size when it was listed;
 a read of the entry stops there, so the listing and the records read under it agree.
 
+**A pull's copy.** In every Claude Code folder, a transcript whose head names the cloud
+pull folder as its `cwd` (`cloud.is_pull_cwd`) is a pull's copy of a cloud session and no
+session at all: no probe finds it and no listing lists it or its subagents' files. A
+listing that reads heads tests the `cwd` its header read; one that reads none opens the
+head of a transcript only in a project folder whose name can be the pull folder's.
+
 Each root is the one the caller hands in, else the harness's configured or default root
 (`source.root`), and with `include_archives` or `corpus` the archive folders sessions'
 config names. No search reaches a root its caller did not give or configure. Nothing here
@@ -57,11 +65,11 @@ from typing import Any
 
 from moxi.archives import WAIT_S, first_holding
 
-from . import archives, claude, codex, cowork
+from . import archives, claude, cloud, codex, cowork
 from .errors import Unreadable
 from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE,
                     UNKNOWN)
-from .source import (ARCHIVE, COWORK, LIVE, WORKFLOW_DIR, HarnessRoot, Header, Source,
+from .source import (ARCHIVE, CLOUD, COWORK, LIVE, WORKFLOW_DIR, HarnessRoot, Header, Source,
                      claude_header, codex_head, codex_header, grok_header, opencode_header,
                      root as default_root, root_kind, roots as harness_roots,
                      sessions_root_of, sidecar_labels, simple_header, unpack)
@@ -457,6 +465,7 @@ class _Walk:
         self.held: set[str] = set()
         self.shadowed_ids: set[str] = set()
         self.shadowed = 0
+        self.pull_cwds: dict[str, bool] = {}
 
     def rel(self, path: str | Path) -> str:
         return Path(path).relative_to(self.root).as_posix()
@@ -502,6 +511,24 @@ class _Walk:
         if self.since_ns is not None and st.st_mtime_ns < self.since_ns:
             return None
         return st
+
+    def pulled(self, source: Source, header: Header | None, *, may_hold: bool) -> bool:
+        """Whether the main transcript `source` is a pull's copy: the first `cwd` its head
+        names is the pull folder (`cloud.is_pull_cwd`). The cwd comes from `header` when
+        the listing read it; else, only in a project folder that `may_hold` a copy, from
+        the file's head read now (`cloud.head_cwd`). Each cwd is compared once a walk."""
+        if header is not None:
+            cwd = header.cwd
+        elif may_hold:
+            cwd = cloud.head_cwd(source.path)
+        else:
+            return False
+        if not isinstance(cwd, str):
+            return False
+        known = self.pull_cwds.get(cwd)
+        if known is None:
+            known = self.pull_cwds[cwd] = cloud.is_pull_cwd(cwd)
+        return known
 
     def header(self, source: Source, size: int, read) -> Header | None:
         """`read(source, handle, size)` over the file, or None when it cannot be opened
@@ -554,11 +581,31 @@ def _claude_agents(walk: _Walk, agents_dir: Path, session_id: str,
                       workflow_id=workflow_id)
 
 
+#: The pull folder's name as Claude Code keeps it in the name of the project folder it
+#: writes a pull's copy into. Claude Code makes that name from the folder's path, each
+#: character but a letter or a digit turned to `-`, and shortens one longer than
+#: `_PROJECT_NAME_CHARS` characters.
+_PULL_PROJECT_PART = cloud.PULL_DIR_NAME.casefold()
+_PROJECT_NAME_CHARS = 200
+
+
+def _may_hold_pull_copies(project_name: str) -> bool:
+    """Whether a Claude Code project folder of this name can hold a pull's copy: its name
+    holds the pull folder's, without regard to case, or is long enough to be shortened."""
+    return (_PULL_PROJECT_PART in project_name.casefold()
+            or len(project_name) > _PROJECT_NAME_CHARS)
+
+
 def _claude_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
+    """Every main transcript and subagent file under a projects root, but a pull's copy of
+    a cloud session and its subagents' files (`_Walk.pulled`): no session at all."""
     out: list[Listed] = []
     for project in walk.entries(root):
         if not _is_dir(project):
             continue
+        may_hold = _may_hold_pull_copies(project.name)
+        found: list[Listed] = []
+        copies: set[str] = set()
         for entry in walk.entries(Path(project.path), listed=True):
             matched = SESSION_FILE.match(entry.name)
             if matched:
@@ -569,16 +616,20 @@ def _claude_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
                     continue
                 source = Source(CLAUDE, entry.path, matched.group(1))
                 header = walk.header(source, st.st_size, claude_header) if heads else None
-                out.append(_listed(source, "main", walk, st, header=header))
+                if walk.pulled(source, header, may_hold=may_hold):
+                    copies.add(matched.group(1))
+                    continue
+                found.append(_listed(source, "main", walk, st, header=header))
                 continue
             if not (SESSION_DIR.match(entry.name) and _is_dir(entry)):
                 continue
             subagents = Path(entry.path) / "subagents"
-            out.extend(_claude_agents(walk, subagents, entry.name, None, heads=heads))
+            found.extend(_claude_agents(walk, subagents, entry.name, None, heads=heads))
             for run in walk.entries(subagents / "workflows"):
                 if WORKFLOW_DIR.match(run.name) and _is_dir(run):
-                    out.extend(_claude_agents(walk, Path(run.path), entry.name, run.name,
-                                              heads=heads, listed=True))
+                    found.extend(_claude_agents(walk, Path(run.path), entry.name, run.name,
+                                                heads=heads, listed=True))
+        out.extend(listed for listed in found if listed.source.session_id not in copies)
     return out
 
 
@@ -835,6 +886,7 @@ def sources(harness: str, *, root: str | Path | None = None,
         return Listing(listing.harness, listing.root, listing.ok, reason=listing.reason,
                        entries=listing.entries, held_in=held_in)
     what = ("Cowork root" if held_in == COWORK else
+            "cloud store" if held_in == CLOUD else
             "projects root" if harness == CLAUDE else "sessions root")
     why = _root_unlistable(path, what)
     if why is not None:
@@ -891,6 +943,7 @@ def _list_dir(harness: str, path: Path, *, since: float | None, heads: bool,
     """One folder of a corpus, listed in this process, and the sessions it holds."""
     what = ("archive folder" if held_in == ARCHIVE else
             "Cowork root" if held_in == COWORK else
+            "cloud store" if held_in == CLOUD else
             "projects root" if harness == CLAUDE else "sessions root")
     empty, why = _top(path)
     if why is not None:

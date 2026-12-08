@@ -15,7 +15,12 @@ the ordered harness roots (`roots`, `HarnessRoot`, `LIVE`, `COWORK`, `CLOUD`, `U
 a row's `held_in`, `find` and `sources` reading a root handed in by its kind, Grok
 Build's reader (`grok`) and `testing.GrokSession`, and the `SkillLoad` record and
 `SKILL_LOAD_VERSION`, which a caller that keeps loads uses to decide when to read every
-source again. Every call of interface 7 behaves as it did.
+source again. Every call of interface 7 behaves as it did. Interface 9 is interface 8
+plus the cloud sessions' list: `cloud_add(session, *, source)` records a cloud Claude Code
+session (raising `CloudRefused` for a form Moxi can't pull), `cloud_sessions()` gives
+every entry of the list, `cloud_pull(session=None)` pulls one session, or every due
+one, now, and `cloud` is the module that places the store (`cloud.store_root()`,
+`cloud.store_path(sid)`) and makes a session's store id (`cloud.store_id(key)`).
 A caller loads sessions with the newest interface whose names it uses.
 
 The one shape (`moxi_sessions.shape`):
@@ -33,13 +38,15 @@ Finding sessions:
 * `find(harness, session_id, *, root=None, include_archives=False)`: where a harness keeps
   a session's records, with every root asked and its outcome (`Found`, `Probe`, `Hit`).
   With no root it asks every non-archive root; for Claude that is the reading process's
-  account, then `claude.account_dirs`. `include_archives=True` asks the archive folders
+  account, then `claude.account_dirs`, each Cowork root and the store of pulled cloud
+  sessions. `include_archives=True` asks the archive folders
   afterwards (interface 6), and `Found.unknown` says a folder didn't answer.
 * `sources(harness, *, root=None, modified_since=None, heads=True)`: every source under a
   root, with its reuse keys (`Listing`, `Listed`).
 * `corpus(harness, *, since=None, heads=True)` (interface 6): every folder of a harness,
-  its live roots and then its archive folders, one `Listing` each, a later folder leaving
-  out the sessions an earlier one holds.
+  its live roots, for Claude its Cowork roots and the cloud store, and then its archive
+  folders, one `Listing` each, a later folder leaving out the sessions an earlier one
+  holds.
 * `subagents(source)`: a session's subagents, `listed`, `none`, `unreadable` or
   `unsupported` (`SubagentListing`, `Subagent`).
 * `Source`, `Header`, `Unreadable`; `root(harness, environ)` and `root_origin(harness)`,
@@ -167,8 +174,9 @@ import importlib
 from typing import Any
 
 #: Each name's home module, under this package. A name whose home is itself a module
-#: (`claude`, `codex`, `opencode`, `testing`) is that module.
+#: (`claude`, `codex`, `opencode`, `testing`, `cloud`) is that module.
 _HOMES: dict[str, str] = {
+    **dict.fromkeys(("cloud",), ""),
     **dict.fromkeys(("claude", "codex", "opencode", "muse", "grok", "antigravity",
                     "testing"), ""),
     **dict.fromkeys(("projects_root",), "claude"),
@@ -179,6 +187,8 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("writer", "WRITERS", "OPENING", "opening", "OUTPUT_WRAPPERS",
                      "opens_with_output", "opens_with_tag"), "writer"),
     **dict.fromkeys(("cut_local",), "pathcut"),
+    **dict.fromkeys(("CloudRefused", "cloud_add", "cloud_sessions"), "cloud"),
+    **dict.fromkeys(("cloud_pull",), "cloudpull"),
     **dict.fromkeys(("Unreadable",), "errors"),
     **dict.fromkeys(("Source", "Header", "root", "root_origin", "roots", "HarnessRoot",
                      "LIVE", "COWORK", "CLOUD", "UPLOADED", "ARCHIVE", "HELD_IN"),

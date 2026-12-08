@@ -190,7 +190,7 @@ def _search(args, out, prog: str) -> int:
         print(json.dumps({
             "tokens": list(result.tokens), "rows": result.rows,
             "hits": [{"harness": h.harness, "held_in": h.held_in,
-                      "session_id": h.session_id,
+                      "is_cloud": h.is_cloud, "session_id": h.session_id,
                       "agent_id": h.agent_id, "time": h.time,
                       "at": None if h.time is None else searching.stamp(h.time),
                       "project": h.project, "kind": h.kind, "writer": h.writer,
@@ -214,7 +214,7 @@ def _search(args, out, prog: str) -> int:
             print(f"fewer than {args.limit} hits had every word; the rest have any word",
                   file=out)
         harness_label = (f"{hit.harness} {hit.held_in}"
-                         if hit.held_in in ("cowork", "uploaded")
+                         if hit.held_in in ("cowork", "uploaded", "cloud")
                          else hit.harness)
         print(f"{n}. {harness_label}  {hit.session_id}  {show(hit.time)}  "
               f"{hit.project or '-'}  {_kind(hit)}", file=out)

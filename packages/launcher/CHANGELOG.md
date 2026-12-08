@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A launch's scrub of a session's `CLAUDE*` stamps uses the core's keep-list and scrub
+  (`moxi.modules.CLAUDE_KEEP`, `scrub_claude`); what it removes is unchanged.
+  `SCRUB_NAMES` and `SCRUB_PREFIXES` left `moxi_launcher.compose`'s `__all__`; they live in
+  `moxi.modules`.
 - A job of a stage's build step (`round_step`) that ends `done` is read once at the next
   tick: when rounds' `check_due` (interface 4) says the stage's check is due and no job
   not ended is `--after` the build or carries the stage's check step, the tick queues one

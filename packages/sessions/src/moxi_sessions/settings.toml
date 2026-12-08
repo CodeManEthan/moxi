@@ -130,3 +130,38 @@ doc = "Claude Desktop's data folders to look in; empty looks in the system's usu
 read = "use"
 label = "Claude Desktop folders"
 line = "Folders holding Claude Desktop's local-agent-mode-sessions; empty looks in the system's usual ones."
+
+[cloud.enabled]
+type = "bool"
+default = false
+doc = "Pull the transcripts of the cloud Claude Code sessions Moxi learns of, on a timer, into a store on this machine. The switch of the cloud timer and of recording ids."
+read = "use"
+label = "Cloud session transcripts"
+line = "Pull cloud Claude Code sessions' transcripts into a store on this machine; off by default."
+
+[cloud.settle_days]
+type = "int"
+default = 7
+doc = "Days with no new line after which the timer stops pulling a cloud session; a new add or a hand pull makes it live again."
+read = "use"
+label = "Stop pulling a quiet cloud session after"
+line = "Days with no new line before the timer stops pulling a session."
+unit = "days"
+
+[cloud.pull_wait_s]
+type = "int"
+default = 120
+doc = "Seconds one pull may run before it is stopped with everything it started."
+read = "use"
+label = "Wait for one pull"
+line = "Seconds one pull may run before it is stopped."
+unit = "seconds"
+
+[cloud.keep_days]
+type = "int"
+default = 0
+doc = "Off by default. Days after a stored copy's newest line before the timer removes it, 1 or more; 0 keeps every copy until it is removed by hand; a negative number is refused."
+read = "use"
+label = "Remove stored cloud copies after"
+line = "Days after a copy's newest line before the timer removes it; 0 keeps every copy until removed by hand."
+unit = "days"

@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+- Cloud sessions: with `cloud.enabled` on (off by default; `moxi install sessions` asks),
+  sessions keeps a list of cloud Claude Code sessions and pulls each one's transcript on
+  the `cloud` timer (every 15 minutes, backing off to 2 hours while nothing changes, and
+  stopping after `cloud.settle_days`) with `claude -p --teleport --safe-mode
+  --strict-mcp-config --tools "" --model haiku` and one fixed prompt, using the `claude`
+  and config folder the core's terminal record holds. Each pull runs one model turn on the
+  user's own sign-in; its cost is kept and `cloud list` shows each session's total. Every
+  pull merges into one stored copy per session under sessions' data folder, keeping lines
+  compaction dropped and recording gaps, and the copy Claude Code wrote is removed with
+  `claude purge`.
+- `moxi sessions cloud add|list|pull|remove` and the timer's script
+  `moxi-sessions-cloud --due`. `remove` says the session's rows stay in memory's search
+  until `moxi memory reindex`.
+- New settings `cloud.enabled`, `cloud.settle_days` (7), `cloud.pull_wait_s` (120) and
+  `cloud.keep_days` (0, keep every copy until removed); a negative `cloud.keep_days` is
+  refused when the config file is written (`CONFIG_CHECK`).
+- The store is read like a Claude Code folder: lists, `find`, `read`, `corpus` and the page
+  show a stored copy by its store id, marked `cloud` (`is_cloud`, `link`), with no resume
+  command. A transcript a pull left in its own folder is never a session. After a pull
+  that stored lines, each entry point of the group `moxi.sessions.cloud` hears the store
+  ids that changed.
+- Interface 9: interface 8 plus `cloud_add`, `cloud_sessions`, `cloud_pull` and
+  `CloudRefused`.
+- `moxi doctor sessions` has a `cloud` row: `off` while `cloud.enabled` is off; `warn`
+  when there is no terminal record, no `claude` on the `PATH` it holds, `claude auth
+  status` doesn't say it is signed in with claude.ai, the `cloud` timer isn't written, the
+  newest pull failed, a session is `failing`, or a pull's copy is still on disk; else `ok`
+  with the counts by state, the newest pull's time and the sessions with gaps. It checks
+  the environment a timed pull uses, never the doctor's own shell's.
+- The announcement declares the stores `cloud` and `cloud-list` and the timer `cloud`.
 - On Windows the transcript-read guard refuses what it refuses elsewhere. It read only
   POSIX paths, so a Windows path (`C:\...`) never matched a root and nothing was refused.
   There a path is absolute when it names a drive or a share, either separator divides it,

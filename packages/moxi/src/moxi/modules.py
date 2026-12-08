@@ -74,7 +74,9 @@ cheap import check) or `load` where it needs it, and is off when the answer is n
 
 `extensions(group)` reads the behaviour one module offers another, an entry-point group
 named `moxi.<module>` or `moxi.<module>.<part>`. `session_env()` collects every present
-module's `SESSION_ENV`. `setup_ran(module)` says whether the core records that the
+module's `SESSION_ENV`; `scrub_claude(env)` removes the other half of a session's stamps,
+every `CLAUDE*` name but the user's own Claude Code configuration and sign-in
+(`CLAUDE_KEEP`), and `AI_AGENT`. `setup_ran(module)` says whether the core records that the
 module's `SETUP` has run in this home. A `TEARDOWN` raises `Refused` to stop an uninstall.
 
 A hook may import this module and call `available`, `announced` and `load`: neither they
@@ -550,6 +552,62 @@ def extensions(group: str) -> list[Extension]:
     except Exception as exc:  # noqa: BLE001 - extensions never raises
         _debug(f"reading the extension group {group} failed: {_describe(exc)}")
     return sorted(out, key=lambda e: (e.name, e.distribution))
+
+
+#: The `CLAUDE*` names `scrub_claude` keeps: the user's own Claude Code configuration and
+#: sign-in, as Claude Code's environment variable reference documents them. A session
+#: never sets these in what it starts; without them a Claude Code process started from
+#: one would read another configuration folder, sign in another way or not at all, or
+#: lose a security choice the user made.
+CLAUDE_KEEP = frozenset({
+    # Where the configuration lives.
+    "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_PLUGIN_CACHE_DIR", "CLAUDE_CODE_PLUGIN_SEED_DIR",
+    "CLAUDE_CODE_TMPDIR",
+    # Sign-in and the model provider.
+    "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
+    "CLAUDE_CODE_OAUTH_SCOPES", "CLAUDE_CODE_API_KEY_HELPER_TTL_MS",
+    "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    "CLAUDE_CODE_SKIP_BEDROCK_AUTH", "CLAUDE_CODE_SKIP_VERTEX_AUTH",
+    "CLAUDE_CODE_SKIP_FOUNDRY_AUTH", "CLAUDE_CODE_SKIP_MANTLE_AUTH",
+    "CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH", "CLAUDE_CODE_SKIP_AWS_CRED_CACHE",
+    "CLAUDE_CODE_AWS_CHAIN_RESOLVE_TIMEOUT_MS", "CLAUDE_CODE_DISABLE_AUTH_REFRESH_LOCK",
+    "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
+    # How it connects: client certificates, trusted CAs, the proxy.
+    "CLAUDE_CODE_CLIENT_CERT", "CLAUDE_CODE_CLIENT_KEY",
+    "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE", "CLAUDE_CODE_CERT_STORE",
+    "CLAUDE_CODE_PROXY_RESOLVES_HOSTS",
+    # Security and traffic choices, and the wrappers its commands run under.
+    "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", "CLAUDE_CODE_SCRIPT_CAPS",
+    "CLAUDE_CODE_MCP_ALLOWLIST_ENV", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+    "CLAUDE_CODE_SHELL_PREFIX", "CLAUDE_CODE_PROCESS_WRAPPER",
+    # The shell it runs.
+    "CLAUDE_CODE_SHELL", "CLAUDE_CODE_GIT_BASH_PATH",
+})
+
+#: What `scrub_claude` removes: every name with this prefix but those in `CLAUDE_KEEP`,
+#: and these names. A Claude Code session sets `CLAUDE*` names in what it starts, and new
+#: ones come with new versions, so the scrub drops the prefix and keeps only a named list.
+SCRUB_PREFIXES = ("CLAUDE",)
+SCRUB_NAMES = ("AI_AGENT",)
+
+
+def scrub_claude(env: Mapping[str, str], *,
+                 is_windows: bool = os.name == "nt") -> dict[str, str]:
+    """A copy of `env` without a Claude Code session's stamps: every `CLAUDE*` name but
+    the user's own configuration and sign-in (`CLAUDE_KEEP`) is removed, and `AI_AGENT`.
+    On Windows names compare without regard to case. The modules' own stamps
+    (`session_env()`) are the caller's to remove."""
+    norm = str.upper if is_windows else (lambda name: name)
+    prefixes = tuple(norm(p) for p in SCRUB_PREFIXES)
+    keep = {norm(n) for n in CLAUDE_KEEP}
+    names = {norm(n) for n in SCRUB_NAMES}
+
+    def scrubbed(name: str) -> bool:
+        name = norm(name)
+        return name in names or (name.startswith(prefixes) and name not in keep)
+
+    return {name: value for name, value in env.items() if not scrubbed(name)}
 
 
 def session_env() -> frozenset[str]:
@@ -1507,4 +1565,5 @@ def _debug(line: str) -> None:
 
 __all__ = ["GROUP", "PRESENT", "ABSENT", "BROKEN", "ANNOUNCES", "KNOWN", "Entry", "Found",
            "Refused", "Extension", "ExtensionError", "installed", "present", "available",
-           "load", "scan", "extensions", "session_env", "setup_ran", "reset"]
+           "load", "scan", "extensions", "session_env", "setup_ran", "reset", "CLAUDE_KEEP",
+           "SCRUB_NAMES", "SCRUB_PREFIXES", "scrub_claude"]

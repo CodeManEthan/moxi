@@ -70,6 +70,13 @@ again and reads only the new lines of one that grew (`catalog`, "The prompt's re
 which also states the two changes to a file that read does not see). A Codex and an
 OpenCode row's `prompt` is None: their records carry no mark sessions reads.
 
+**Cloud copies.** A stored copy of a cloud Claude Code session (held in the cloud store)
+lists among the Claude Code sessions, placed by its newest line's time. Its row's
+`is_cloud` is true and its `link` is the session's claude.ai/code link (None where the
+cloud list doesn't name it); every other row has `is_cloud` false and `link` None. Its
+stored lines carry no `cwd`, so its `folder` is None, and it is opened with no resume
+command.
+
 **Positions.** A `before` is a place in the list's order: an entry's last change in
 nanoseconds, its harness and its id, joined by colons. Asking for more after one answers
 the sessions strictly after that place. So a session that does not change between two
@@ -419,7 +426,7 @@ def _row(cat: Catalog, entry: Entry, cutoff: int, details: Details | None = None
         details = cat.details(entry)
     return {
         "harness": entry.harness, "session": entry.session, "path": entry.path,
-        "held_in": entry.held_in,
+        "held_in": entry.held_in, "is_cloud": entry.is_cloud, "link": entry.link,
         "changed": entry.changed, "size": entry.size, "subagents": entry.subagents,
         "folder": details.work_dir, "started": details.started,
         "by_program": details.by_program, "name": details.name, "model": details.model,
@@ -963,8 +970,9 @@ def open_session(cat: Catalog | None = None, *, harness: str, session: str,
       be, since how many there are is then not known.
     * `resume`: `{command, folder}`, the harness's command for picking the session up
       again and the folder to run it in; `folder` is None where the command runs
-      anywhere. None for a harness with no command, and for one whose command must be
-      run in the session's folder when that folder was not read.
+      anywhere. None for a harness with no command, for one whose command must be
+      run in the session's folder when that folder was not read, and for a session held
+      in any root but a live one (a stored copy of a cloud session among them).
     * `prompts`: how many messages of the whole session its record says a person wrote
       (`writer` gives `person`). It is read with the row's `prompt`, so it is None where
       `prompt` is not read: every Codex and OpenCode session, whose records carry no

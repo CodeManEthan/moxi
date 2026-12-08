@@ -42,6 +42,9 @@ projects = ["moxi-projects>=0.1.4,<0.2"]
 # interface=1).
 connector = ["moxi-connector>=0.1.1,<0.2", "python-stdnum>=2.2", "moxi-sessions[secrets]"]
 
+[project.scripts]
+moxi-sessions-cloud = "moxi_sessions.cloudcli:timer_main"
+
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"
 Repository = "https://github.com/CodeManEthan/moxi"

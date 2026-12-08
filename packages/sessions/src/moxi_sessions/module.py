@@ -8,7 +8,8 @@ plus `writer`, who wrote a message, `opening`, what it opens with, and `cut_loca
 the local-path cut; interface 8 is 7 plus the ordered harness roots `roots()`,
 `HarnessRoot`, `cowork_dirs()`, `session_of()`, `held_in` on listings and rows,
 reading a root handed in by its kind, Grok Build's reader and test builder, and
-`SkillLoad` and `SKILL_LOAD_VERSION`), the verb
+`SkillLoad` and `SKILL_LOAD_VERSION`; interface 9 is 8 plus the cloud sessions' list:
+`cloud_add`, `cloud_sessions` and `cloud_pull`), the verb
 `moxi sessions`, a setup that prints how long each harness keeps its transcripts, and,
 with the `ui` extra, a page in the browser UI shell that lists the sessions and shows one
 session's last turns, and a block other pages may place for that view. With the
@@ -17,10 +18,12 @@ enforces sessions' transcript-read guard, off until the install's question or it
 turns it on. With the `projects` extra and the `ui` one, the page server folds the
 sessions into projects, and the `project-facts` component reports them on the Projects
 page. With the `connector` extra, the public MCP host serves `list_sessions` and
-`read_session` to the Claude apps, every text through secrets' chat redaction.
+`read_session` to the Claude apps, every text through secrets' chat redaction. With
+`cloud.enabled` on, the `cloud` timer pulls the transcripts of the cloud Claude Code
+sessions on its list into a store sessions reads like a Claude Code folder.
 """
 
-INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8})
+INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8, 9})
 API = "moxi_sessions.api"
 CLI = "moxi_sessions.cli:main"
 SUMMARY = ("Read each harness's own session records in one shape: find a session and its "
@@ -47,6 +50,8 @@ OPTIONAL = {
 GATED = {}
 INTERNAL_ENV = {}
 SETTINGS = "settings.toml"
+#: Refuses a negative `cloud.keep_days` when the config file is written.
+CONFIG_CHECK = "moxi_sessions.settings:check_text"
 #: The install questions, asked as "sessions: <text>? [y/N]".
 QUESTIONS = {
     "guard.transcript_read": "the transcript-read guard (refuse an agent's Read, Grep, "
@@ -54,13 +59,18 @@ QUESTIONS = {
                              "moxi sessions read; turns enforces it)",
     "cowork.enabled": "read Claude Desktop's local Cowork sessions where Desktop keeps "
                       "them",
+    "cloud.enabled": "pull the transcripts of the cloud Claude Code sessions Moxi learns "
+                     "of into a store on this machine, on a timer (each pull runs one "
+                     "short model turn on your own sign-in)",
 }
 #: Prints each harness's transcript retention; asks nothing and changes nothing.
 SETUP = "moxi_sessions.setup:setup"
 SEGMENT = None
 # The announcement's version, and the optional names it declares. sessions keeps one
 # bounded copy of ended Claude Code shell tails because their temporary output files can
-# disappear before the transcripts that name their end. It runs no process. Its doctor
+# disappear before the transcripts that name their end. With cloud.enabled on, it keeps
+# the list of cloud Claude Code sessions and the store of their pulled transcripts, which
+# nothing rebuilds: the cloud may no longer hold what a copy holds. Its doctor
 # rows check each harness's root, report retention and that store, and say whether the
 # transcript-read guard is on and enforced.
 ANNOUNCES = 1
@@ -68,7 +78,16 @@ STORES = {
     "shell-tails": {"root": "state", "path": "shell-tails.jsonl", "kind": "jsonl",
                     "private": True, "retention": "8M", "rebuildable": False,
                     "lazy": True},
+    "cloud": {"root": "data", "path": "cloud", "kind": "dir", "private": True,
+              "retention": "keep", "rebuildable": False, "lazy": True},
+    "cloud-list": {"root": "state", "path": "cloud.json", "kind": "file", "private": True,
+                   "retention": "keep", "rebuildable": False, "lazy": True},
 }
+#: The pull of every due cloud session, while `cloud.enabled` is on.
+TIMERS = {"cloud": {"command": "moxi-sessions-cloud", "args": ["--due"], "every": "15m",
+                    "switch": "cloud.enabled",
+                    "doc": "pull the transcripts of the due cloud Claude Code sessions "
+                           "into the store"}}
 DOCTOR = "moxi_sessions.doctor:rows"
 #: sessions' page server, which the browser UI shell starts. Nothing here imports it.
 PAGE = "moxi_sessions.page:PAGE"

@@ -456,7 +456,8 @@ def test_the_doctor_row_is_off_by_default(home, own_config):
     row = doctor.guard_row()
     assert (row.module, row.name, row.state) == ("sessions", "guard", "off")
     assert "moxi config set sessions guard.transcript_read true" in row.detail
-    assert list(doctor.rows())[-1] == row
+    rows = list(doctor.rows())
+    assert rows[-2] == row and rows[-1].name == "cloud"
 
 
 def test_the_doctor_row_is_ok_when_on_and_turns_enforces_it(home, own_config):
