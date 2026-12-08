@@ -10,11 +10,17 @@ storage.
 Each test runs in the browser this run uses (`--ui-browser`), and is listed once per
 engine, so the engines this run doesn't use show as skipped. The longest script URL is the
 longest each engine registers: Chromium 2 MiB, Firefox 1 MiB, less the origin, and a
-4,000,000-byte path in WebKit.
+4,000,000-byte path in WebKit on Linux. WebKit on macOS refuses no long script URL, but
+never sends the script request for a path past about 1.5 MB (about 1.2 MB with a full
+jar), so its registration never settles. Below that, a long plant there now and then
+never settles, or its update check never comes, while another WebKit runs beside it: one
+in ten at 1,000,000 bytes alone, and about half at 750,000 beside the gateway's rows. So
+there the longest is a 100,000-byte path, which plants every time.
 """
 
 from __future__ import annotations
 
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -27,7 +33,8 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
 
 ENGINES = ("chromium", "firefox", "webkit")
 #: The `a`s in `/m/ui/<a's>/sw.js` for the longest script URL each engine registers.
-LONGEST = {"chromium": 2_097_100, "firefox": 1_048_000, "webkit": 4_000_000}
+LONGEST = {"chromium": 2_097_100, "firefox": 1_048_000,
+           "webkit": 100_000 if sys.platform == "darwin" else 4_000_000}
 #: 180 cookies of 4 KiB: the most Chromium and Firefox keep for one host.
 JAR = "/cookies?k=180&s=4096"
 #: A worker planted from a long URL takes a while to register.
@@ -134,11 +141,19 @@ def test_a_full_jar_still_signs_in_and_the_sign_in_clears_the_cached_page_and_st
 def test_a_worker_webkit_registered_from_a_5_000_000_byte_path_stays(
         engine, ui_browser, ui_contexts, ui_shells, fixture_site):
     """The residue the design states for WebKit: its update check is over the shell's head
-    limit, so the shell never reaches that worker. A WebKit that changes shows here."""
+    limit, so the shell never reaches that worker. A WebKit that changes shows here.
+
+    WebKit on macOS never plants that worker: it sends no script request for a path this
+    long, so the plant never settles and the shell's page is the first answer at the port.
+    A hung plant holds up later long plants in its browser, so there the row runs in a
+    browser of its own."""
     if engine != "webkit":
         pytest.skip(f"{engine} caps the script URL far under the head limit; only WebKit "
                     "registers one this long")
     _this_run(engine, ui_browser)
+    if sys.platform == "darwin":
+        _never_planted_on_macos(ui_browser, ui_shells, fixture_site)
+        return
     squat = Squatter().start()
     try:
         page = _plant(ui_contexts, squat, {"long": 5_000_000})["long"]
@@ -149,3 +164,25 @@ def test_a_worker_webkit_registered_from_a_5_000_000_byte_path_stays(
         page.goto("/m/ui/")
         expect(page).to_have_title("squatter")
     assert page.evaluate(WORKERS) == 1
+
+
+
+def _never_planted_on_macos(ui_browser, ui_shells, fixture_site) -> None:
+    browser = ui_browser.browser_type.launch()
+    try:
+        squat = Squatter().start()
+        try:
+            page = browser.new_context(base_url=squat.url).new_page()
+            page.goto(JAR)
+            expect(page).to_have_title("filled")
+            page.goto("/plant?kind=long&n=5000000")
+            page.wait_for_timeout(PLANT_MS)
+            assert page.title() == "planting"
+            assert not [r for r in squat.requests if r["worker"]], "a script request was sent"
+        finally:
+            squat.stop()
+        ui_shells(site=[fixture_site], port=squat.port)
+        page.goto("/m/ui/")
+        expect(page).to_have_title("Moxi: signed out")
+    finally:
+        browser.close()

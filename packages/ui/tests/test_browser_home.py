@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from moxi import modules
 from moxi_ui.checks import CHECKS_FILE
+from moxi_ui.testing.browser import tab
 from moxi_ui.testing.shell import TestShell
 from playwright.sync_api import expect
 
@@ -380,11 +381,11 @@ def test_tab_from_the_spot_reaches_a_risen_row_before_the_rows_under_it(ui_page)
     # The spot holds nothing to stop on, so Tab from the last stop above the page, the
     # band's last name, enters the rows.
     ui_page.locator("#moxi-pages a").last.focus()
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     expect(_line(ui_page, TWO)).to_be_focused()
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     expect(_line(ui_page, ONE)).to_be_focused()
-    ui_page.keyboard.press("Shift+Tab")
+    tab(ui_page, back=True)
     expect(_line(ui_page, TWO)).to_be_focused()
 
 

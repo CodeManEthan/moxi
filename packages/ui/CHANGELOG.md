@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- On a phone-width page, the shell's band now takes Option-Tab as it takes Tab. Safari on
+  macOS walks links and buttons with Option-Tab, so a keyboard user there got the
+  browser's page order in the band, not the band's own. Alt+Tab on Windows and Linux is
+  the system's window switch and never reaches the page.
+- For module authors: `moxi_ui.testing.browser.tab(page, back=False)` moves the focus by
+  the key a keyboard user of the page's engine and system presses: Option-Tab in WebKit
+  on macOS, whose plain Tab skips links and buttons, Tab elsewhere.
 - A page server's idle time now counts from when uvicorn has started serving, not from
   before it imports uvicorn. A start that took longer than the page's `idle_s`, as one
   that compiles uvicorn on a loaded machine can with a short test `--idle-s`, stopped

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import pytest
 from playwright.sync_api import expect
+from moxi_ui.testing.browser import tab
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(90, method="thread")]
 
@@ -345,12 +346,12 @@ def test_a_row_with_toggles_sends_one_event_for_a_click_or_key_outside_its_acts(
     # and a key on an act is the act's.
     ui_page.evaluate("() => { window.__toggles.length = 0; window.__keys.length = 0; }")
     one.focus()
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     assert row.evaluate("(node) => document.activeElement.textContent") == "Open"
     ui_page.keyboard.press("Enter")
     ui_page.keyboard.press("Space")
     assert _toggles(ui_page) == []
-    ui_page.keyboard.press("Shift+Tab")
+    tab(ui_page, back=True)
     assert _focused(row) == "l1"
     assert _style(one, "outline-style") == "solid"
     assert _style(one, "outline-width") == "2px"
@@ -363,8 +364,8 @@ def test_a_row_with_toggles_sends_one_event_for_a_click_or_key_outside_its_acts(
     # Both keys are taken from the page, so Space does not scroll it.
     assert ui_page.evaluate("() => window.__keys") == [[" ", True], ["Enter", True]]
     # Tab goes on from the act to the next row's line one.
-    ui_page.keyboard.press("Tab")
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
+    tab(ui_page)
     ui_page.keyboard.press("Enter")
     assert _toggles(ui_page)[-1][0] == "second"
 
@@ -461,8 +462,8 @@ def test_a_row_with_toggles_and_no_line_one_keeps_its_lines_as_the_stop_with_no_
     assert len(_toggles(ui_page)) == 3
     assert ui_page.evaluate("() => window.__keys") == [["Enter", True], [" ", True]]
     # The ring is on the lines, on the same token.
-    ui_page.keyboard.press("Tab")
-    ui_page.keyboard.press("Shift+Tab")
+    tab(ui_page)
+    tab(ui_page, back=True)
     assert _focused(row) == "head"
     assert _style(head, "outline-style") == "solid"
     assert _style(head, "outline-color") == _token(ui_page, "accent")
@@ -618,9 +619,9 @@ def test_a_press_in_acts_one_is_the_acts_and_sends_no_toggle(ui_page):
     ui_page.keyboard.press("Enter")
     assert len(_toggles(ui_page)) == 2
     # Tab goes from line one's button to the act, then past the row.
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     assert ui_page.evaluate("() => document.activeElement.textContent") == "Open"
-    ui_page.keyboard.press("Shift+Tab")
+    tab(ui_page, back=True)
     assert _focused(row) == "l1"
 
 

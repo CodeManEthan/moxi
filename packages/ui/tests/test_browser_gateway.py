@@ -25,6 +25,7 @@ from playwright.sync_api import expect
 from moxi_ui.checks import CHECKS_FILE
 from moxi_ui.loopback.api import response_headers
 from moxi_ui.testing import WAIT_MS
+from moxi_ui.testing.browser import tab
 from moxi_ui.testing.phone import (HOST, ORIGIN, PhoneBridge, free_port, gateway_shell,
                                    pair_page, set_gateway, wait_hold)
 from moxi_ui.testing.shell import TestShell
@@ -75,12 +76,6 @@ OWN_OFFLINE = """async () => {
   if (await own()) return true;
   const late = new Promise((done) => setTimeout(() => done(false), 30000));
   return (await Promise.race([claimed, late])) && await own();
-}"""
-#: Takes the real worker and its cache off the phone, as a phone that never had them.
-UNREGISTER = """async () => {
-  for (const name of await caches.keys()) await caches.delete(name);
-  const reg = await navigator.serviceWorker.getRegistration();
-  return reg ? await reg.unregister() : false;
 }"""
 SETTLED = """async () => {
   const until = Date.now() + 15000;
@@ -601,14 +596,14 @@ def test_on_the_phone_tab_from_the_bands_last_name_closes_it_where_settings_is_h
     button.focus()
     page.keyboard.press("Enter")
     expect(band).to_be_visible()
-    page.keyboard.press("Tab")
+    tab(page)
     expect(names.first).to_be_focused()
-    page.keyboard.press("Shift+Tab")
+    tab(page, back=True)
     expect(button).to_be_focused()
     expect(band).to_be_visible()
     # From the last name the band closes and Tab goes on into the page: Home's first row.
     names.last.focus()
-    page.keyboard.press("Tab")
+    tab(page)
     expect(band).to_be_hidden()
     expect(button).to_have_attribute("aria-expanded", "false")
     expect(health).to_be_focused()
@@ -719,13 +714,21 @@ def test_a_planted_worker_is_replaced_at_the_next_update_check(
         shell.stop()
 
 
+#: The most navigations a cached-start row makes before the planted worker answers one.
+CACHED_TRIES = 3
+
+
 def test_a_cached_start_page_and_client_js_planted_before_the_worker_never_run_after(
         tmp_path_factory, fixture_site, phones):
     """A squatter's start document and `client.js`, cached for a year while no worker
     controls the phone, run from the cache until the real worker takes the origin, and never
     after. The phone keeps a live session throughout, so no sign-in page clears the cache:
     the bridge sends the phone to the squatter while the shell runs, which the phone can't
-    tell from a squatter holding the port."""
+    tell from a squatter holding the port.
+
+    The phone's session moves to a new context, which has no worker and no cache, as a
+    phone that never had them: WebKit reports no registration for the rest of a context
+    whose worker was unregistered, even while a worker controls its page."""
     shell = gateway_shell(tmp_path_factory.mktemp("gw"), [fixture_site])
     bridge = PhoneBridge(shell.home, shell.gateway_port).start()
     squat = CachingSquatter().start()
@@ -735,10 +738,11 @@ def test_a_cached_start_page_and_client_js_planted_before_the_worker_never_run_a
         bridge.cut()
 
     try:
-        context = phones(bridge)
-        page = pair_page(context, shell)
-        assert page.evaluate(UNREGISTER) is True
-        page.goto("about:blank")
+        paired = phones(bridge)
+        pair_page(paired, shell)
+        session = paired.storage_state()
+        paired.close()
+        page = phones(bridge, storage_state=session).new_page()
         answer(squat.port)
         page.goto("/m/ui/")
         expect(page).to_have_title("planted client")
@@ -750,8 +754,15 @@ def test_a_cached_start_page_and_client_js_planted_before_the_worker_never_run_a
         page.goto("/plant?kind=deep")
         expect(page).to_have_title("planted", timeout=30_000)
         answer(shell.gateway_port)
-        page.goto("/m/ui/")
-        expect(page).to_have_title("squatter")  # the planted worker takes this one
+        # The planted worker takes the first navigation it is asked for. WebKit may answer
+        # the first ones from its cache without asking it, in a tab that loaded the page
+        # before: a copy from before the real worker takes the origin.
+        for _ in range(CACHED_TRIES):
+            page.goto("/m/ui/")
+            if page.title() == "squatter":
+                break
+            assert page.title() in ("planted start", "planted client"), page.title()
+        expect(page).to_have_title("squatter")
         # The update check installs the real worker, which sends client.js on past the cache.
         assert page.evaluate(OWN_OFFLINE) is True
         assert page.evaluate(SETTLED) is True
@@ -841,11 +852,17 @@ def test_an_offline_page_and_client_js_planted_in_cache_storage_never_run(
         bridge.cut()
 
     try:
-        page = pair_page(phones(bridge), shell)
+        context = phones(bridge)
+        page = pair_page(context, shell)
         assert page.evaluate(WORKER) == ORIGIN + "/sw.js"
         answer(squat.port)
         page.goto("/m/ui/")
         expect(page).to_have_title("stored in caches")
+        # WebKit drops a Cache Storage cache's entries once no page holds it open, so a page
+        # the real worker serves holds the other-name cache to the row's end.
+        holder = context.new_page()
+        holder.goto("/offline")
+        holder.evaluate("async () => { window.__held = await caches.open('planted'); }")
         answer(shell.gateway_port)
         page.goto("/m/ui/")
         page.locator("#moxi-panel > moxi-ui-page").wait_for(state="attached")
