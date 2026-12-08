@@ -2,10 +2,12 @@
 launched.
 
     moxi launcher run [--seat NAME | --project-preset NAME] [--leave-out ROW ...]
-                      [--child NAME ...] [--declaration ID] [catalog flags] [-- extra]
+                      [--child NAME ...] [--round R --step S [--stage B<n>]]
+                      [--declaration ID] [catalog flags] [-- extra]
     moxi launcher run --machine NAME [--request-id ID] [the launch's words]
     moxi launcher preview [--seat NAME | --project-preset NAME] [--leave-out ROW ...]
-                          [--child NAME ...] [catalog flags] [--json]
+                          [--child NAME ...] [--round R --step S [--stage B<n>]]
+                          [catalog flags] [--json]
     moxi launcher declare NAME --owner OWNER --kind lead|one-off [--approved POINTER]
                           [--json]
     moxi launcher log [--table runs|exits|holds|declarations|queue] [--limit N] [--before TIME]
@@ -52,8 +54,8 @@ launched.
                       [--model M] [--effort E] [--cwd DIR] [--add-dir DIR ...] [--target T]
                       [--work W] [--after ID ...] [--one-per repo|folder] [--chain C]
                       [--notify NAME] [--preset P] [--max-budget-usd N] [--keep-open]
-                      [--wall-clock-s N] [--again JOB] [--declaration ID] [--no-reuse]
-                      [--urgent] [--json]
+                      [--wall-clock-s N] [--round R --step S [--stage B<n>]]
+                      [--again JOB] [--declaration ID] [--no-reuse] [--urgent] [--json]
     moxi launcher queue tick [--json]
     moxi launcher queue list [--json]
     moxi launcher queue first JOB [JOB...] [--clear] [--json]
@@ -63,7 +65,10 @@ launched.
     moxi launcher queue remove JOB [--end] [--json]
 
 `run` launches; `preview` prints the argv and environment a launch would use and starts
-nothing. `declare` is the step an agent runs before it launches another agent: it tests
+nothing. With `--round R --step S [--stage B<n>]` either is for a round's step: rounds
+gives its folder (the build's worktree, or the round's folder for a round's own step)
+and its tier's model for the harness, under a typed `--model`; a typed place is refused
+(`moxi_launcher.round_step`). `declare` is the step an agent runs before it launches another agent: it tests
 the name the launch takes, checks who owns the work, records the answers and prints the
 mark `run --declaration ID` carries; under `declare.new_name = "approval"` a name no
 launch has used needs `--approved`, a pointer to where it was agreed. `log` lists
@@ -253,13 +258,34 @@ def _request(args: argparse.Namespace):
     parsed = catalog.parse(args.rest, harness)
     if parsed.warning:
         _warn(parsed.warning)
+    typed = dict(parsed.values)
+    mark = _round_step(args, typed, harness)
     return api.LaunchRequest(seat=args.seat, project_preset=args.project_preset,
-                             typed=dict(parsed.values), extra=tuple(parsed.extra),
+                             typed=typed, extra=tuple(parsed.extra),
                              tail=parsed.tail,
                              off_posture=args.off_posture, left_out=left_out,
                              children=tuple(getattr(args, "child", None) or ()),
                              cwd=os.getcwd(),
-                             declaration=getattr(args, "declaration", None))
+                             declaration=getattr(args, "declaration", None),
+                             round_step=mark)
+
+
+def _round_step(args: argparse.Namespace, typed: dict, harness: str) -> dict | None:
+    """For `--round`, `--step` and `--stage`: lay the step's folder and its tier's model
+    for `harness` under `typed` (a typed `--model` wins; a typed place is refused) and
+    return the step's mark; None when no round step was asked for."""
+    if not (args.round or args.step or args.stage):
+        return None
+    from . import catalog, round_step
+
+    found = round_step.facts(args.round, args.step, args.stage)
+    placed = round_step.place_typed(typed)
+    if placed is not None:
+        raise round_step.refuse_place(placed)
+    typed["cwd"] = found.cwd
+    if not catalog.is_set(typed.get("model")):
+        typed["model"] = round_step.tier_model(found, harness)
+    return found.mark()
 
 
 def _run(args: argparse.Namespace, prog: str) -> int:
@@ -1202,7 +1228,7 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
             wall_clock_s=args.wall_clock_s, again=args.again,
             declaration=args.declaration, command=args.command, argv=command_argv,
             reuse=False if args.no_reuse else None, caller_cwd=os.getcwd(),
-            urgent=args.urgent)
+            urgent=args.urgent, round=args.round, step=args.step, stage=args.stage)
         return _said(queue.add(asked), args)
     if args.action == "tick":
         from . import tick
@@ -1399,6 +1425,17 @@ def _launch_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--child", action="append", metavar="NAME",
                         help="turn the child preset NAME on for this launch, with its "
                              "saved settings; give it once per child")
+    _round_flags(parser)
+
+
+def _round_flags(parser: argparse.ArgumentParser) -> None:
+    """`--round`, `--step` and `--stage`, which `run`, `preview` and `queue add` share."""
+    parser.add_argument("--round", metavar="PROJECT/SLUG",
+                        help="launch for a step of this round: it runs in the step's "
+                             "worktree or the round's folder, on its tier's model")
+    parser.add_argument("--step", metavar="STEP", help="the round's step, with --round")
+    parser.add_argument("--stage", metavar="B<n>",
+                        help="the stage of a stage's step, with --round and --step")
 
 
 LAUNCH_EPILOG = ("Any flag of the launcher's or the harness's catalog may follow; "
@@ -1862,6 +1899,7 @@ def _queue_parsers(verbs) -> None:
     add.add_argument("--wall-clock-s", metavar="N", type=int,
                      help="seconds each run may last, 60 to 86400, before its waiter ends "
                           "it; default its rotation entry's wall_clock_s")
+    _round_flags(add)
     add.add_argument("--again", metavar="JOB", help="copy an ended job's brief and "
                      "settings, then lay the flags given over them")
     add.add_argument("--declaration", metavar="ID",

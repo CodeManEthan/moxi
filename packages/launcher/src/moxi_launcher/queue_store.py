@@ -484,15 +484,18 @@ class NewEvent:
     kind: str
     detail: Mapping[str, Any] = field(default_factory=dict)
     once_key: str | None = None
+    #: The round step key `(round, stage, step, brief_sha256)` the pull matched it by.
+    step_key: Sequence[str | None] | None = None
 
 
 def _add_event(conn: sqlite3.Connection, job: Job | None, event: NewEvent, at: str) -> bool:
     """Insert one event; False, adding nothing, when its `once_key` is already kept."""
     cursor = conn.execute(
         "INSERT OR IGNORE INTO queue_events (at, job_seq, job_id, kind, detail_json, "
-        "once_key) VALUES (?, ?, ?, ?, ?, ?)",
+        "once_key, step_key) VALUES (?, ?, ?, ?, ?, ?, ?)",
         (at, job.seq if job else None, job.job_id if job else None, event.kind,
-         _encode(dict(event.detail)), event.once_key))
+         _encode(dict(event.detail)), event.once_key,
+         _encode(list(event.step_key)) if event.step_key is not None else None))
     return cursor.rowcount == 1
 
 
@@ -502,8 +505,10 @@ def _encode(value: Any) -> str:
 
 def add(conn: sqlite3.Connection, *, job_id: str, by: str, work: str, harness: str,
         chain: str, notify: str | None, cwd: str, brief: str,
-        settings: Mapping[str, Any], at: str | None = None) -> Job:
-    """Add a waiting job and its `added` event. Raises `IdInUse` when a job not yet ended
+        settings: Mapping[str, Any], at: str | None = None,
+        step_key: Sequence[str | None] | None = None) -> Job:
+    """Add a waiting job and its `added` event, carrying `step_key` for a job the pull
+    made. Raises `IdInUse` when a job not yet ended
     holds `job_id` in any case (its hand-off folder is named by its id, and Windows and
     macOS name folders without case), and `store.TooLarge` for a brief past the store's
     cap."""
@@ -525,7 +530,8 @@ def add(conn: sqlite3.Connection, *, job_id: str, by: str, work: str, harness: s
                  _encode(kept_settings), when))
             job = get(conn, int(cursor.lastrowid))
             _add_event(conn, job, NewEvent("added", {"by": by, "work": work,
-                                                     "harness": harness}), when)
+                                                     "harness": harness},
+                                           step_key=step_key), when)
     except sqlite3.IntegrityError as exc:
         if "queue_jobs" in str(exc) or "UNIQUE" in str(exc):
             raise IdInUse(job_id) from None
@@ -801,6 +807,33 @@ def add_event(conn: sqlite3.Connection, job: Job | None, kind: str,
                           at or store.now())
 
 
+def pull_refused(conn: sqlite3.Connection, step_key: Sequence[str | None],
+                 detail: Mapping[str, Any], to: Sequence[str], text: str, *,
+                 at: str | None = None) -> bool:
+    """Write a `pull-refused` event of no job for the round step `step_key`, with
+    `detail` (its `code` among it), and the notice telling it to `to`, in one
+    transaction; nothing when the newest event with that step key is a `pull-refused`
+    one with the same code. True when written."""
+    when = at or store.now()
+    key = _encode(list(step_key))
+    with store._writing(conn):
+        newest = conn.execute(_EVENT_SELECT + " WHERE step_key = ? ORDER BY at DESC, "
+                              "id DESC LIMIT 1", (key,)).fetchone()
+        if newest is not None:
+            found = _event(newest)
+            if found.kind == "pull-refused" and found.detail.get("code") == detail.get("code"):
+                return False
+        cursor = conn.execute(
+            "INSERT INTO queue_events (at, job_seq, job_id, kind, detail_json, step_key) "
+            "VALUES (?, NULL, NULL, 'pull-refused', ?, ?)",
+            (when, _encode(dict(detail)), key))
+        refused_id = int(cursor.lastrowid)
+        _add_event(conn, None, NewEvent("notice", {"to": list(to), "text": text,
+                                                   "event": refused_id},
+                                        once_key=f"pull-refused:{refused_id}"), when)
+    return True
+
+
 def set_told(conn: sqlite3.Connection, event_id: int, told: Mapping[str, Any]) -> None:
     """Record how notice `event_id` was told."""
     with store._writing(conn):
@@ -951,6 +984,7 @@ __all__ = [
     "notice_resolved",
     "of_request",
     "positions",
+    "pull_refused",
     "set_told",
     "sweep",
     "trying",

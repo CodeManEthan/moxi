@@ -1734,10 +1734,48 @@ The settings, each a flag of `queue add`:
 | `--run-limit-s N`, `--run-limit-calls N` | the preset's | turns' run limit for each of the run's turns: past either, turns refuses the turn's further tool calls (0 is no limit); a harness turns can't hold to one is refused (`not-yet`) |
 | `--keep-open` | off | a slot run stays open after its first turn, where without it its waiter exits the session once that turn has ended |
 | `--wall-clock-s N` | the rotation entry's `wall_clock_s` | how long each of the job's runs may last, in seconds, 60 to 86400, before its waiter ends it |
+| `--round R --step S [--stage B<n>]` | none | queue a round's step (below): its folder, work, notify name and tier's model come from rounds |
 | `--again JOB` | none | copy an ended job's brief and settings, its harness list included, then lay the flags given over them; a `--harness` given replaces the whole list. A base job's copy is an ordinary job: its fork-base build is not copied |
 | `--declaration ID` | none | the mark `moxi launcher declare` gave, checked at add and used by the job's first run |
 | `--urgent` | off | mark the job urgent: the pick takes it ahead of every job in its group that is not urgent; an `--again` copy keeps the mark |
 | `--no-reuse` | off | launch every run fresh: the job never forks a fork base or asks for one, and is never made to wait or end for one (below). It is a queue setting, not a launch row, so the job's rows are the same as without it; `queue show` names it. A command job takes none (`command-takes-no-reuse`) |
+
+### A round's step
+
+With rounds installed, `run`, `preview` and `queue add` take `--round R --step S`
+(the round's name and its step), and `--stage B<n>` for a stage's step, to launch a
+round's step. rounds says where it runs: the build's worktree for a stage's step, the
+round's folder for a round's own step. A typed place (`--cwd`, `--project`, `--scratch`, `--inbox`) is refused
+(`round-cwd`). A typed `--model` wins; else the step's tier names the model for the
+launch's harness in rounds' `[models]` table, and a tier with none is refused
+(`no-tier-model`), naming the tier and the harness. The launch row records `round_step` (round, stage, step, role); a
+replay leaves it out. The launcher writes nothing to rounds: the brief's first command,
+`moxi rounds claim`, makes the session the step's holder.
+
+A queued step's job takes the step's work and tells the round's lead unless `--work` or
+`--notify` is given. `queue add` checks the tier against every harness the job may run
+on, and the pick passes over an entry whose harness the tier has no model for. A round's
+own step holds its folder alone (`--one-per folder`) unless `--one-per` is given. An
+`--again` copy of a round step's job reads its step from rounds again, with the same
+checks, and keeps the copied job's work and notify name. A command job takes none of the
+three flags (`command-takes-no-round` and the like).
+
+Refused: no rounds, or one without its read API interface 2 (`needs-rounds`); a round,
+stage or step rounds doesn't know, or a build not commissioned or already finished, in
+the first condition rounds names (`round-refused`); a step folder that is gone
+(`no-worktree`).
+
+Each tick also pulls round work: it reads rounds' list of steps marked `--queued` that
+`moxi rounds next` reports ready, and adds a job for each one it hasn't queued, named
+`<slug>-<stage>-<step>-<n>`, through `queue add`'s checks. A row is matched to its job by
+its round, stage, step and brief digest, so an edited brief queues a new job and the same
+one is never queued twice. A job the pull made that hasn't launched is removed once its
+step leaves the list, and queued again if it comes back; a launched one runs to its end.
+A step `queue add` refuses queues nothing and stays queued in rounds: the refusal is a
+`pull-refused` event, told once to the round's lead, and again only on a new code or a
+new brief. A brief whose bytes changed after the step was marked is refused
+`brief-changed`. Without rounds, or when its list can't be read, the tick adds and removes
+nothing.
 
 ### Command jobs
 
@@ -2719,6 +2757,7 @@ and the `launcher section` row says so.
 | `moxi launcher log --table runs\|exits\|holds\|declarations\|queue [...]` | the runs (with their events), the exit log, every hold, the declarations, or the run queue's events, newest first |
 | `moxi launcher declare NAME --owner OWNER --kind lead\|one-off [--approved POINTER] [--json]` | the step before an agent launches another: test the name, record the answers, print the mark |
 | `--declaration ID`, on `run` | the mark `declare` printed for this launch |
+| `--round R --step S [--stage B<n>]`, on `run`, `preview` and `queue add` | launch a round's step, in its folder on its tier's model (see "A round's step") |
 | `moxi launcher presets [list [child] \| show NAME \| check] [--json]` | list, show (with a project preset's agent names) or check the presets; `list child` includes origins, shadows and attachment counts |
 | `moxi launcher presets set seat\|project\|child NAME [ROW=VALUE ...] [--unset ROW ...] [--json]` | write the rows given to one preset, making it when missing, and remove the rows `--unset` names; child reports use dotted keys such as `report.to` |
 | `moxi launcher presets remove seat\|project\|child NAME [--json]` | take one user preset out of the file; removing a child shadow reveals the shipped child |
@@ -2785,7 +2824,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page | the row shows when each session was launched; `Open` goes to the launch's row in Home's Launches list, and `All sessions` to turns' Live sessions, or without turns to Home's Launches list |
 | connector | the `work` section of the connector's `startup` tool in the Claude apps; it brings the `secrets` extra (see "In the Claude apps") | no section |
 | secrets | the chat redaction the `work` section's lines go through | the `work` section is off |
-| rounds | the watch tells a round's lead whose launched session went cold with work out (see "The watch"); the queue's memory gate counts a running check's scopes up to the peak the check line expects of it (a rounds that offers interface 3) | the watch tells no lead; it still tells a queue stop; the gate counts each check's scopes up to their own bounds |
+| rounds | the watch tells a round's lead whose launched session went cold with work out (see "The watch"); the queue's memory gate counts a running check's scopes up to the peak the check line expects of it (a rounds that offers interface 3); `--round`, `--step` and `--stage` launch a round's step, and each tick pulls round work into the queue (interface 2, see "A round's step") | the watch tells no lead; it still tells a queue stop; the gate counts each check's scopes up to their own bounds; `--round` is refused (`needs-rounds`) and the tick pulls nothing |
 | fleet | the `lead_fleet` row: `--lead-fleet` (needs turns too) stamps `MOXI_FLEET_LEAD=1`, the variable fleet names, and fleet's start row gives the session the fleet lead's role, task paths and tool list; a relaunch and a resume keep the row, and a fork drops it | the row is not offered |
 
 An agent role a preset names is looked for in the harness's own agent folders, the user's
