@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `alone = true` in a project's `check` or `ci.local` keeps its run apart: it takes a
+  place of the check lock only when none is held, and nothing starts beside it while it
+  runs. `check_lock.disk_need_mib` (0, unread, by default) holds a run beside others
+  while the filesystem it runs on has less free than that, read with `at_once` above 1
+  as well as with `by_memory`. The waiting lines and a `--no-wait` refusal name each,
+  and the doctor's row gives the free disk against the figure and names a holder that
+  runs alone.
 - A flow with `build` has a new step, `render`, after `check`: the judge looks at the
   pages a build draws. Its row reads `done` unless the build's commission recorded render
   settings with a `render.command`; then it is owed by an open render finding, or by a
