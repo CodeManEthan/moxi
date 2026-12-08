@@ -106,6 +106,22 @@ POSIX_MODES = pytest.mark.skipif(
 #: mode-bit assertion there and runs the rest.
 CHECKS_MODE_BITS = sys.platform != "win32"
 
+#: The mark of a Windows twin of a POSIX-mode test: it widens a path's access list with
+#: `widen_to_everyone`, which only Windows has.
+WINDOWS_ACL = pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="an access list widened with icacls is Windows's; Linux and macOS widen a "
+           "mode in the POSIX-mode test this one twins")
+
+
+def widen_to_everyone(path: Path) -> None:
+    """Grant Everyone read on `path` (Windows, through icacls), passed on to what a folder
+    holds: the access list's form of a mode wider than 0600 or 0700."""
+    import subprocess
+
+    grant = "*S-1-1-0:(OI)(CI)R" if Path(path).is_dir() else "*S-1-1-0:R"
+    subprocess.run(["icacls", str(path), "/grant", grant], check=True, capture_output=True)
+
 #: The mark of a test that runs a wrapper's launch or an adapter's watch of its harness.
 #: The Claude and Codex wrappers fork their adapter (`os.fork`), so neither launches
 #: that way on Windows.
@@ -687,12 +703,23 @@ def no_daemon_outlives_its_test(env):
     `threads_end` is: a daemon the test started, in this process or a child, has been
     told to stop by then. One that still holds its address fails the test it belongs to,
     so a leak shows where it is made, not as a collision in a later test. The address is
-    read before the test, from the roots `env` gives it."""
+    read before the test, from the roots `env` gives it, and judged under those roots:
+    on Windows the sweep finds a pipe's lock in the runtime directory the process names
+    now, and reads a pipe of any other as live, so a test that moved the runtime
+    (`roster_kit.point_at`) would fail here with nothing serving."""
     from moxi import ipc
 
     address = str(daemon_socket())
+    # Unset where a test's own `env` parameter stands in for the fixture.
+    runtime = os.environ.get("MOXI_COMMS_RUNTIME_DIR")
     yield
-    assert ipc.sweep(address) != "live", (
+    with pytest.MonkeyPatch.context() as roots:
+        if runtime is None:
+            roots.delenv("MOXI_COMMS_RUNTIME_DIR", raising=False)
+        else:
+            roots.setenv("MOXI_COMMS_RUNTIME_DIR", runtime)
+        swept = ipc.sweep(address)
+    assert swept != "live", (
         f"a comms daemon still serves {address} after the test; stop it in the test's "
         "teardown")
 

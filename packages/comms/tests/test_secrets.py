@@ -21,7 +21,7 @@ import sys
 import keyring.backend
 import keyring.errors
 import pytest
-from conftest import POSIX_MODES, write_config
+from conftest import POSIX_MODES, WINDOWS_ACL, widen_to_everyone, write_config
 
 from moxi_comms import config, paths, secrets
 from moxi_comms.record import RecordError
@@ -93,6 +93,25 @@ def test_a_store_that_cannot_be_read_is_loud_and_names_the_step(profile):
     path = store.write_secret(OWNER, SECRET_ID, "STORED-TOKEN")
     os.chmod(path, 0o644)
     assert stat.S_IMODE(path.stat().st_mode) == 0o644
+    env = {secrets.env_key(SECRET_ID): "FROM-THE-ENVIRONMENT"}
+
+    chain = secrets.build(["store", "env"], env=env, store=store)
+    with pytest.raises(secrets.SecretStepFailed) as e:
+        chain.get(SECRET_ID, owner=OWNER)
+    assert "token store step failed" in str(e.value)
+    assert "FROM-THE-ENVIRONMENT" not in str(e.value)
+
+
+@WINDOWS_ACL
+def test_on_windows_a_widened_holder_file_is_loud_and_names_the_step(profile):
+    """The twin of the 0644 test: a holder file whose access list admits everyone is
+    the store's own refusal, so the chain stops on it."""
+    from moxi import files
+
+    store = TokenStore(profile / "tokens")
+    path = store.write_secret(OWNER, SECRET_ID, "STORED-TOKEN")
+    widen_to_everyone(path)
+    assert not files.is_private(path)
     env = {secrets.env_key(SECRET_ID): "FROM-THE-ENVIRONMENT"}
 
     chain = secrets.build(["store", "env"], env=env, store=store)

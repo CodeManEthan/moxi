@@ -14,7 +14,7 @@ import threading
 from types import SimpleNamespace
 
 import pytest
-from conftest import LAUNCHES, clock_reads_warm, wait_until
+from conftest import LAUNCHES, WrapperHandle, clock_reads_warm, wait_until
 
 from fake_app_server import FakeAppServer
 from fake_turns import CODEX, CODEX_RELOAD, FakeSession, fake_find
@@ -170,19 +170,16 @@ def test_the_claude_adapter_registers_before_it_says_bound(rig, monkeypatch):
     monkeypatch.setenv(TOKEN_ENV, VALUE)
     monkeypatch.setenv(URL_ENV, URL)
     shim = rig.shim(name="reviewer", scope="proj-a", start=False)
-    r, w = os.pipe()
+    handle = WrapperHandle()
     seen = []
 
     def say(code, reason=""):
         if code == BOUND:
             seen.append(row_of(rig))
-            os.close(w)                       # `claude` "ends": serve returns
+            handle.gone.set()                 # `claude` "ends": serve returns
 
     turns = SimpleNamespace(find=lambda pid: None, TurnsError=RuntimeError)
-    try:
-        assert claude_adapter.serve(shim, os.getpid(), r, say=say, turns=turns) == 0
-    finally:
-        os.close(r)
+    assert claude_adapter.serve(shim, os.getpid(), handle, say=say, turns=turns) == 0
     (row,) = seen
     assert row is not None and row.bound and row.identity == REVIEWER
     assert row.claim_key == shim.claims.key
@@ -201,19 +198,14 @@ def test_a_claude_adapter_that_fails_while_claude_runs_keeps_its_claim_file(
     from moxi_comms import claimfile
 
     shim = rig.shim(name="reviewer", scope="proj-a", start=False)
-    r, w = os.pipe()
 
-    def broken_watch(fd):
+    def broken_watch(handle, stop=None):
         raise OSError("the watch on claude failed")
 
     monkeypatch.setattr(claude_adapter, "wait_for_exit", broken_watch)
     turns = SimpleNamespace(find=lambda pid: None, TurnsError=RuntimeError)
-    try:
-        with pytest.raises(OSError):
-            claude_adapter.serve(shim, os.getpid(), r, turns=turns)
-    finally:
-        os.close(r)
-        os.close(w)
+    with pytest.raises(OSError):
+        claude_adapter.serve(shim, os.getpid(), WrapperHandle(), turns=turns)
     assert claimfile.read(shim.claims.key) is not None
 
 
@@ -559,17 +551,16 @@ def test_the_thread_record_hashes_the_form_of_layer_one_it_was_given(
     # Through `serve`, as the forked adapter runs: it takes the token out of the
     # environment, so the form must be read before that.
     adapter = launch(token=None, start=False)
-    r, w = os.pipe()
+    handle = WrapperHandle()
     said = []
     serving = threading.Thread(target=lambda: said.append(
-        codex_wrapper.serve(adapter, r, say=lambda code, reason="": None)))
+        codex_wrapper.serve(adapter, handle, say=lambda code, reason="": None)))
     serving.start()
     try:
         assert wait_until(lambda: (codex_threads.read_meta(PLANNER) or {}).get("layer_one"))
     finally:
-        os.close(w)                                    # the host "ends": serve returns
+        handle.gone.set()                              # the host "ends": serve returns
         serving.join(10)
-        os.close(r)
     assert said == [0]
     assert TOKEN_ENV not in os.environ, "the adapter keeps only the hash"
     form = context.TOOLS_ONLY if reach else context.TOOLS

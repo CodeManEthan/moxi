@@ -14,7 +14,6 @@ import json
 import logging
 import os
 import sqlite3
-import sys
 import urllib.parse
 
 import pytest
@@ -28,8 +27,6 @@ from moxi_comms.provision import NAMES, provision
 
 from test_page import run, scope, served
 
-pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                reason="comms runs on Linux only")
 
 MAIN = "main@proj-a"
 PLANNER = "planner@proj-a"
@@ -143,17 +140,14 @@ def drop_row(mid, name=MAIN) -> None:
 
 
 def store_fds() -> int:
-    """Descriptors this process holds on comms.db and its `-wal` and `-shm` files."""
-    db = str(comms_db())
-    count = 0
-    for fd in os.listdir("/proc/self/fd"):
-        try:
-            target = os.readlink(f"/proc/self/fd/{fd}")
-        except OSError:
-            continue
-        if target.startswith(db):
-            count += 1
-    return count
+    """Files this process holds open on comms.db and its `-wal` and `-shm` files, as the
+    system lists them (psutil: `/proc` on Linux, the process's file table on macOS, its
+    handles on Windows)."""
+    import psutil
+
+    db = os.path.normcase(os.path.realpath(comms_db()))
+    return sum(os.path.normcase(os.path.realpath(f.path)).startswith(db)
+               for f in psutil.Process().open_files())
 
 
 # --- the shape ---------------------------------------------------------------------------
@@ -360,8 +354,20 @@ def test_no_connection_stays_open_after_the_read_answers(rig, today):
     sent = post(rig, at(today, 0, 1))
     post(rig, at(today - dt.timedelta(days=1), 9))
     assert wait_until(lambda: queued(sent.id))
-    rig.daemon.stop()           # its own connections stay as they are from here on
+    rig.daemon.stop()
+    # The rig's own connections are closed, so every path of the store is free and a
+    # connection a read left open is seen on every system (Windows lists a process's open
+    # files once per path).
+    rig.record.close()
     before = store_fds()
+    assert before == 0
+    probe = sqlite3.connect(comms_db())
+    try:
+        probe.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        assert store_fds() > before, "the count sees a connection the test opened"
+    finally:
+        probe.close()
+    assert store_fds() == before
     for _ in range(3):
         read()
         read(limit=1)

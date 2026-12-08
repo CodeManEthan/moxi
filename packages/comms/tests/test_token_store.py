@@ -11,7 +11,7 @@ import stat
 import tomllib
 
 import pytest
-from conftest import POSIX_MODES
+from conftest import POSIX_MODES, WINDOWS_ACL, widen_to_everyone
 
 from moxi_comms.paths import tokens_dir
 from moxi_comms.tokens import (NOT_A_MAP, OPERATOR_SECRET_ID, TOKEN_STORE_ENV, TokenStore,
@@ -273,6 +273,28 @@ def test_a_store_another_account_owns_is_refused_even_at_0600(profile, monkeypat
     with pytest.raises(TokenStoreError) as e:
         store.read_secret(owner, POSTING_KEY)
     assert str(path) not in str(e.value)
+
+
+@WINDOWS_ACL
+def test_on_windows_a_widened_file_is_refused_by_every_half_of_the_boundary(profile):
+    """The twin of the loose-file tests: a holder file whose own access list admits
+    everyone, in a private folder, is refused by the read, the key-level question and
+    the write alike, naming no path."""
+    from moxi import files
+
+    store = TokenStore(profile / "tokens")
+    owner = owner_for_role("operator")
+    path = store.write_secret(owner, POSTING_KEY, "POSTING-TOKEN-0001")
+    widen_to_everyone(path)
+    assert files.is_private(path.parent) and not files.is_private(path)
+    for call in (lambda: store.read_secret(owner, POSTING_KEY),
+                 lambda: store.secret_ids(owner),
+                 lambda: store.write_secret(owner, POSTING_KEY, "NEXT")):
+        with pytest.raises(TokenStoreError) as e:
+            call()
+        assert "another account" in str(e.value)
+        assert str(path) not in str(e.value)
+    assert tomllib.loads(path.read_text()) == {POSTING_KEY: "POSTING-TOKEN-0001"}
 
 
 @pytest.mark.skipif(os.name != "nt", reason="the access list is Windows's (icacls)")

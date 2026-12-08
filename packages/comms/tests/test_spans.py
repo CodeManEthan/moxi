@@ -8,10 +8,8 @@ within fixed bounds of their own.
 
 from __future__ import annotations
 
-import sys
 import uuid
 
-import pytest
 from conftest import wait_until
 from moxi.store import transaction
 
@@ -22,8 +20,6 @@ from test_page import run
 from test_page_messages import get_with_query
 from test_reply_enforcement import PLANNER, P
 
-pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                reason="comms runs on Linux only")
 
 #: A fixed moment, epoch seconds: 2026-03-01T12:00:00Z.
 T0 = 1772366400.0
