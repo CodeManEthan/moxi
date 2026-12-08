@@ -1,6 +1,7 @@
 """The render step's owed rule, end to end: a round on the `fix` flow, a build in a real
 git repo, and the `render.ran` and verdict entries a set and a judge would write, read
-through `checking.seen_of` and the `render` row."""
+through `checking.seen_of` and the `render` row; and the judge's render reports as
+`verdict` records them, read through the row and the gates of `finish`."""
 
 from __future__ import annotations
 
@@ -11,10 +12,11 @@ from pathlib import Path
 
 import pytest
 
-from moxi_rounds import (checking, commissioning, log, model_tiers, opening,
-                         report_block, steps)
+from moxi_rounds import (checking, commissioning, finish_gates, log, model_tiers, opening,
+                         report_block, steps, verdicts)
 from moxi_rounds import settings as own
 from moxi_rounds import state as states
+from moxi_rounds.errors import BadBlock
 
 ROUND = "proj-a/a-round"
 
@@ -230,3 +232,121 @@ def test_a_round_whose_recorded_flow_does_not_list_render_reaches_the_default_ti
                                  "recheck_model": "third"}
     assert model_tiers.held_to(state.steps, "render", report_block.FULL) == "second"
     assert model_tiers.held_to(state.steps, "render", "recheck") == "third"
+
+
+# -- with the judge's render reports recorded ---------------------------------------------
+
+def reported(path: Path, head: str, verdict: str = "publishable", *,
+             findings: tuple[tuple[str, str, str], ...] = (), kind: str = "step",
+             by: str = "judge", name: str = "render-B1.md"):
+    """Record a report of B1 read at `head` through `verdict`: the judge's render
+    report, or with `kind = "build"` the build's verification. Each finding is `(id,
+    severity, state)`, on the page `rounds` in a render report."""
+    keys = [f'kind = "{kind}"', f'verdict = "{verdict}"', 'pass = "full"', f'by = "{by}"',
+            'model = "a-model"', 'stage = "B1"', f'head = "{head}"']
+    if kind == report_block.STEP:
+        keys.append('step = "render"')
+    listed = "".join(
+        f'\n\n[[finding]]\nid = "{id_}"\nseverity = "{severity}"\nstate = "{state}"\n'
+        'text = "the run button is cut at 390 px"'
+        + ('\npage = "rounds"' if kind == report_block.STEP else "")
+        for id_, severity, state in findings)
+    report = path.parent / name
+    report.write_text("# A report\n\n```toml rounds\n" + "\n".join(keys) + listed
+                      + "\n```\n", encoding="utf-8")
+    return verdicts.record(ROUND, report, by=by)
+
+
+def gates(path: Path) -> tuple[finish_gates.Gate, ...]:
+    state = folded(path)
+    seen = checking.seen_of(state, ROUND, settings=own.load())["B1"]
+    return finish_gates.unmet(state, "B1", seen=seen, name=ROUND)
+
+
+def test_a_ui_build_finishes_with_the_judge_s_render_report(opened, repo, command_set):
+    declare(opened)
+    work = commission(repo)
+    tip = work.commit("page.html", "<p>a page</p>")
+    checking.check(ROUND, "B1", by="coder")
+    reported(opened, tip, kind=report_block.BUILD, by="critic", name="build-B1.md")
+    assert [one.number for one in gates(opened)] == [finish_gates.USER_STEPS]
+
+    reported(opened, tip)
+
+    assert (owed(opened).owed, owed(opened).since) == (False, tip)
+    assert row(opened).state == steps.DONE
+    assert gates(opened) == ()
+
+
+def test_a_python_fix_after_a_publishable_render_verdict_owes_none(
+        opened, repo, command_set):
+    declare(opened)
+    work = commission(repo)
+    judged_at = work.commit("page.html", "<p>a page</p>")
+    reported(opened, judged_at)
+
+    work.commit("page.py", "TITLE = 'a shorter title'")
+    found = owed(opened)
+
+    assert (found.owed, found.since, found.commits) == (False, judged_at, ())
+    assert found.why == f"no commit since {judged_at[:12]} changes a path render.paths matches"
+    assert row(opened).state == steps.DONE
+
+
+def test_a_render_fail_owes_the_step_after_a_fix_that_reverts_every_page_change(
+        opened, repo, command_set):
+    declare(opened)
+    work = commission(repo)
+    failed_at = work.commit("page.html", "<p>a page</p>")
+    reported(opened, failed_at, "fold-first", findings=(("L1", "major", "open"),))
+
+    work.git("rm", "-q", "page.html")
+    fix = work.commit("notes.txt", "the page change taken back")
+    assert repo.git("diff", "--name-only", work.rev("main"), fix).split() == ["notes.txt"]
+    found = owed(opened)
+
+    assert (found.owed, found.open, found.commits) == (True, ("B1.L1",), (fix,))
+    assert row(opened).state == steps.READY
+
+    reported(opened, fix, findings=(("L1", "major", "fixed"),), name="re-check.md")
+
+    assert (owed(opened).owed, owed(opened).since) == (False, fix)
+
+
+def test_a_render_report_sent_back_with_no_blocker_or_major_open_is_refused(
+        opened, repo, command_set):
+    declare(opened)
+    work = commission(repo)
+    tip = work.commit("page.html", "<p>a page</p>")
+    before = opened.read_bytes()
+
+    with pytest.raises(BadBlock) as refused:
+        reported(opened, tip, "fold-first", findings=(("L1", "minor", "open"),))
+
+    assert [one.what for one in refused.value.problems] == [
+        "the render report is fold-first and leaves no blocker or major open: a render "
+        "report sent back owes its re-check through an open finding, and this one would "
+        "owe none"]
+    assert opened.read_bytes() == before
+    assert owed(opened).owed
+
+
+def test_the_drift_gate_never_names_the_render_step(opened, repo, command_set):
+    declare(opened)
+    work = commission(repo)
+    tip = work.commit("page.html", "<p>a page</p>")
+    checking.check(ROUND, "B1", by="coder")
+    reported(opened, tip)
+    repo.commit("main.html", "<p>a page on main</p>")
+    work.merge("main")
+
+    state = folded(opened)
+    seen = checking.seen_of(state, ROUND, settings=own.load())["B1"]
+
+    assert "render" not in checking.report_steps(state)
+    assert "render" not in (seen.reported or {})
+    assert [step for step, _moved in finish_gates._drifts(state, "B1", seen)] in (
+        [], ["verify-build"])
+    assert not [one for one in finish_gates.unmet(state, "B1", seen=seen, name=ROUND)
+                if one.number == finish_gates.DRIFT and "render" in one.unmet.reason]
+    assert seen.render.owed
