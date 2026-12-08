@@ -24,7 +24,8 @@
 - `moxi config set` and `config answer` that leave a timer's switch on while its unit is
   not written yet print `<module>/<timer> is not written yet; moxi install <module>
   --units-only writes it` (the shared form for a shared switch); under `--json` the line
-  is added to `units`.
+  is added to `units`. `moxi.units.unwritten_timers(module, key)` gives those lines to a
+  module that changes a switch itself, as `moxi services enable` does.
 - The full install's question about a new timer's switch is asked only when someone is at
   the keyboard (`moxi._settle.keyboard`): an agent holding a terminal is not asked, and
   the timer is installed off.

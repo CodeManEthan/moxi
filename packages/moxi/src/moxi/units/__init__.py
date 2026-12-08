@@ -280,6 +280,39 @@ def write_fix(module: str, *, replace: bool = False, shared: str | None = None) 
             f"moxi config set {module} {shared} true")
 
 
+def unwritten_timers(module: str, key: str) -> list[str]:
+    """After a change of `module`'s `key`: one line for each timer `key` switches whose
+    switch now reads on and whose unit is not written (the plan adds it), naming the
+    command that writes it (`write_fix`, in its shared form when other units use the
+    switch too, since writing it then waits for the switch to read off). Empty for the
+    core's own settings, a key that switches no timer, and a module whose settings or
+    units can't be read: the caller has made the change, and this only adds a line.
+    Reads only."""
+    from .. import config, names
+
+    if module == names.HARNESS:
+        return []
+    timers = switched_timers(module, key)
+    if not timers:
+        return []
+    try:
+        settings = config.load(module, config._schema_of(module)[0])
+        changes = plan(module)
+    except Exception:  # noqa: BLE001 - the change is made; the line is only a pointer
+        return []
+    lines = []
+    for change in changes:
+        if (change.kind != "timer" or change.name not in timers or change.action != "add"
+                or not settings[change.switch]):
+            continue
+        if _apply.sharers(change, changes):
+            lines.append(f"{change.unit} is not written yet; to write it: "
+                         f"{write_fix(module, shared=change.switch)}")
+        else:
+            lines.append(f"{change.unit} is not written yet; {write_fix(module)} writes it")
+    return lines
+
+
 def apply_switch(module: str, key: str, *, runner=None,
                  say: Callable[[str], object] = print) -> list[Applied]:
     """After `moxi config set` or `unset` of `key`: plan and apply the daemons whose switch
@@ -308,4 +341,5 @@ __all__ = [
     "enable", "has_session", "unit_env", "home_tag", "ids", "last_runs", "path_source", "plan", "recorded_path",
     "register_task", "remove", "remove_task", "restart", "search_path",
     "resume", "start", "start_in_session", "starts", "status", "stop", "switch_problem", "switched_daemons",
-    "switched_timers", "timer_turned_on", "unwrap", "wrap", "wraps", "write_fix"]
+    "switched_timers", "timer_turned_on", "unwrap", "unwritten_timers", "wrap", "wraps",
+    "write_fix"]
