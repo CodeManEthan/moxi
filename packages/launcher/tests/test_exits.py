@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 from types import SimpleNamespace
 
 import pytest
 from moxi import proc
-from moxi_dev.testing import PROC_WAIT_S
+from moxi_dev.testing import PROC_WAIT_S, time_settings
 
 from moxi_launcher import exits, first, fork, job, relaunch, store, target
 
@@ -538,7 +539,7 @@ def _host(tmp_path, *, ignores_term=False):
             + ("signal.signal(signal.SIGTERM, signal.SIG_IGN)\n" if ignores_term else "")
             + "print('ready', flush=True)\ntime.sleep(60)\n")
     child = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE)
-    assert child.stdout.readline() == b"ready\n"
+    assert child.stdout.readline().rstrip() == b"ready"
     ident = proc.identity(child.pid)
     conn = store.connect(tmp_path / "launcher.db")
     store.insert(conn, request_id="r1", by="ann", harness="codex", target="slot",
@@ -570,6 +571,8 @@ def test_a_quiet_codex_session_exits_by_its_host_stopping(tmp_path):
         conn.close()
 
 
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="Windows: SIGTERM is TerminateProcess, which no host can ignore")
 def test_a_codex_host_still_running_at_the_bound_is_not_exited(tmp_path):
     child, conn, session = _host(tmp_path, ignores_term=True)
     try:
@@ -791,13 +794,14 @@ def test_background_shells_reads_the_children_of_the_process(tmp_path):
 
 
 def test_the_exit_log_lists_every_verdict_newest_first(conn):
+    time_settings("Asia/Kolkata", "12-hour")
     store.add_exit(conn, request_id="r1", session_id=SID, verdict="refused", word="changed",
                    detail="another endpoint", at="2026-10-01T00:00:00.000000Z")
     store.add_exit(conn, request_id="r1", session_id=SID, verdict="exited", slot="3",
                    at="2026-10-02T00:00:00.000000Z")
     result = exits.exits(conn=conn)
     assert result.exit_code == 0
-    assert result.lines[0].startswith("2026-10-02T00:00:00.000000Z exited session")
+    assert result.lines[0].startswith("2026-10-02 5:30:00 AM exited session")
     assert "refused (changed)" in result.lines[1] and "another endpoint" in result.lines[1]
     assert [e["verdict"] for e in result.data["exits"]] == ["exited", "refused"]
     assert len(exits.exits(conn=conn, limit=1).data["exits"]) == 1

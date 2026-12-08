@@ -10,6 +10,7 @@ import sys
 
 import pytest
 from moxi import proc, units
+from moxi_dev.testing import time_settings
 
 import launcher_fake_turns as fake_turns
 from launcher_remote_kit import write_harness
@@ -176,7 +177,7 @@ def test_not_installed_there_names_the_dirs_tried(tmp_path, monkeypatch):
     with pytest.raises(api.NotInstalledThere) as raised:
         api.launch(remote_request(tmp_path, "rz3"))
     assert raised.value.code == "not-installed-there"
-    assert str(tmp_path / "home" / ".local" / "bin") in raised.value.problem
+    assert targets.expand("~/.local/bin", os.environ) in raised.value.problem
     assert not store.path().exists() or row("rz3")[0] is None
 
 
@@ -290,14 +291,15 @@ def test_a_launch_whose_sign_in_cant_be_told_goes_ahead_with_its_warning(
 
 
 def test_merge_keeps_a_launch_once_under_its_recorded_name():
-    here = [{"machine": None, "request_id": "a", "created_at": "2026-12-01T10:00:00"},
-            {"machine": None, "request_id": "b", "created_at": "2026-12-01T09:00:00"}]
-    there = [{"machine": "box-a", "request_id": "a", "created_at": "2026-12-01T10:00:00"},
-             {"machine": "box-a", "request_id": "c", "created_at": "2026-12-01T11:00:00"}]
+    time_settings("Asia/Kolkata", "24-hour")
+    here = [{"machine": None, "request_id": "a", "created_at": "2026-12-01T10:00:00Z"},
+            {"machine": None, "request_id": "b", "created_at": "2026-12-01T09:00:00Z"}]
+    there = [{"machine": "box-a", "request_id": "a", "created_at": "2026-12-01T10:00:00Z"},
+             {"machine": "box-a", "request_id": "c", "created_at": "2026-12-01T11:00:00Z"}]
     got = listing.merge([here, there], limit=2)
     assert [(i["machine"], i["request_id"]) for i in got] == [("box-a", "c"), ("box-a", "a")]
     assert listing.line({**got[0], "harness": "codex", "target": "headless",
                          "state": "started", "run": "ended", "run_status": 0,
-                         "cwd": "/w"}).startswith("box-a  2026-12-01T11:00:00Z  c  "
+                         "cwd": "/w"}).startswith("box-a  2026-12-01 16:30:00  c  "
                                                   "codex/headless  started  ended, status 0")
     assert json.dumps(got)

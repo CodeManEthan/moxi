@@ -107,7 +107,7 @@ def git(root: Path, *args: str) -> str:
            "GIT_AUTHOR_NAME": "coder", "GIT_AUTHOR_EMAIL": "coder@example.test",
            "GIT_COMMITTER_NAME": "coder", "GIT_COMMITTER_EMAIL": "coder@example.test"}
     done = subprocess.run(["git", "-C", str(root), *args], env=env, capture_output=True,
-                          text=True, check=False)
+                          text=True, encoding="utf-8", check=False)
     assert done.returncode == 0, f"git {' '.join(args)}: {done.stderr}"
     return done.stdout.strip()
 

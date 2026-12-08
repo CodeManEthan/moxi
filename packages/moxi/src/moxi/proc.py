@@ -3,8 +3,14 @@
 - `run` runs a command to its end with a deadline. Its stdin is closed or fed (secrets
   travel on stdin, never in argv or the environment), its output is captured, left alone
   or written to a file, and on timeout the whole tree it started is killed, not only the
-  first process. A caller may tag the run, hear its first process once it starts, and
-  have everything the run started ended on every end, not only a timeout.
+  first process (with `end_tree=True`, what it left running is ended once it exits too).
+  A caller may tag the run, hear its first process once it starts, and have everything
+  the run started ended on every end, not only a timeout.
+- `Handle` names one process by a system handle taken on it, so a reused pid can
+  never stand in for it: it waits on the process, says whether it has ended, and ends it.
+- `tie` starts a child with whatever `Popen` options the caller needs and ties it to
+  the caller's life, with the same watchdog (POSIX) or kill-on-close job (Windows)
+  `spawn(lifeline="watch")` uses; on Windows the child is in the job before it runs.
 - `spawn` starts a long-lived child that cannot outlive its parent: it holds a lifeline,
   a pipe the parent keeps open, and the child ends when the parent goes. With
   `detached=True` it starts a child that is meant to outlive it, logging to a file.
@@ -34,6 +40,7 @@ cheap.
 
 from __future__ import annotations
 
+import io
 import os
 import subprocess
 import sys
@@ -46,6 +53,8 @@ from . import _mark
 
 _WINDOWS = sys.platform == "win32"
 
+#: Windows' `CREATE_SUSPENDED`: the child's first thread waits until it is resumed.
+_CREATE_SUSPENDED = 0x00000004
 #: The variable that names a child's lifeline: `0` for stdin (`lifeline="stdin"`), else
 #: the read end of the pipe `lifeline="fd"` passes, a file descriptor on POSIX and a
 #: handle on Windows. Only this module reads it; a child asks `lifeline_kind()`.
@@ -64,12 +73,25 @@ EXIT_GRACE = 5.0
 _START_TOLERANCE = 1.0
 #: How long `spawn(..., lifeline="watch")` waits for its watchdog to say it is watching.
 WATCH_START = 10.0
+# How often a `Handle` that holds no system handle reads whether its process is there.
+_HANDLE_POLL = 0.05
 #: The lifeline kinds `spawn` takes.
 LIFELINES = ("stdin", "fd", "watch")
 #: How long `spawn(..., cap=)` waits for its command to start under the cap, in seconds.
 CAP_START_S = 30.0
 
 Argv = Sequence[str | os.PathLike]
+
+#: The last `KeyboardInterrupt` that ended a `run`, as {"argv", "pid", "at"} (the
+#: child's pid and a `time.monotonic` reading), or None when no run has been
+#: interrupted. A caller that catches the interrupt reads it to say which run
+#: was under way; the interrupt itself is always raised on.
+_LAST_INTERRUPT: dict | None = None
+
+
+def last_interrupt() -> dict | None:
+    """The record `run` kept of the last interrupt that ended one of its waits."""
+    return _LAST_INTERRUPT
 
 
 # -- run ---------------------------------------------------------------------------------
@@ -78,11 +100,13 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
         env: Mapping[str, str] | None = None, cwd: str | os.PathLike | None = None,
         capture: bool = True, output: str | os.PathLike | None = None,
         first_signal: str = "SIGTERM", grace_s: float | None = None,
-        tag: str | None = None, on_start: Callable[[ProcId], None] | None = None,
+        end_tree: bool = False, tag: str | None = None,
+        on_start: Callable[[ProcId], None] | None = None,
         end_leftovers: bool = False, cap=None) -> subprocess.CompletedProcess:
     """Run `argv` to its end, or kill everything it started once `timeout_s` seconds pass.
 
-    stdin is closed (`/dev/null`), or a pipe fed `stdin_data` and then closed. With `capture`
+    stdin is closed (`/dev/null`), or a pipe fed `stdin_data` and then closed. A str is
+    written as UTF-8 with the newlines it contains, not the platform's line ending. With `capture`
     stdout and stderr are collected; without it they are this process's own. Output is
     `str` when `stdin_data` is a `str` and `bytes` otherwise. With `output`, a file path,
     stdout and stderr both go straight to that file instead, whatever `capture` says, so
@@ -100,8 +124,13 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
     for any member still running, whether or not the first child has ended by then.
     `first_signal` names another signal to send first (`"SIGINT"`, which test runners
     stop cleanly on), and `grace_s` another wait than `KILL_GRACE` before the SIGKILL.
-    Windows: the child starts in a new process group and is put in a Job Object as soon
-    as it starts; on timeout the job is terminated, which ends the whole tree.
+    Windows: the child starts suspended in a new process group, is put in a Job Object
+    and only then runs, so everything it starts is in the job too; on timeout the job is
+    terminated, which ends the whole tree.
+
+    With `end_tree`, whatever the child left running is ended once it exits too, so
+    nothing it started outlives the run: POSIX: its process group gets SIGKILL; Windows:
+    its job is terminated. A process that left the group (POSIX) still escapes.
 
     On timeout `subprocess.TimeoutExpired` is raised, carrying what was captured. Any
     other exception while it runs (an interrupt) kills the tree at once and is raised.
@@ -158,12 +187,13 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
             raise
     return _run(argv, timeout_s=timeout_s, stdin_data=stdin_data, env=env, cwd=cwd,
                 capture=capture, output=output, first_signal=first_signal, grace_s=grace_s,
-                tag=tag, on_start=on_start, end_leftovers=end_leftovers, plan=plan,
-                started=[started_r, started_w])
+                end_tree=end_tree, tag=tag, on_start=on_start,
+                end_leftovers=end_leftovers, plan=plan, started=[started_r, started_w])
 
 
 def _run(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output, first_signal,
-         grace_s, tag, on_start, end_leftovers: bool, plan, started: list[int]
+         grace_s, end_tree: bool, tag, on_start, end_leftovers: bool, plan,
+         started: list[int]
          ) -> subprocess.CompletedProcess:
     """`run`'s body. It owns `started`, the pipe a capped command writes its started byte
     to (`[-1, -1]` without one), and closes each end it holds; an end already closed reads
@@ -174,7 +204,8 @@ def _run(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output, first_
     try:
         return _run_started(argv, timeout_s=timeout_s, stdin_data=stdin_data, env=env,
                             cwd=cwd, capture=capture, output=output,
-                            first_signal=first_signal, grace_s=grace_s, tag=tag,
+                            first_signal=first_signal, grace_s=grace_s,
+                            end_tree=end_tree, tag=tag,
                             on_start=on_start, end_leftovers=end_leftovers, plan=plan,
                             started=started, begun=begun)
     finally:
@@ -184,14 +215,17 @@ def _run(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output, first_
 
 
 def _run_started(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output,
-                 first_signal, grace_s, tag, on_start, end_leftovers: bool, plan,
+                 first_signal, grace_s, end_tree: bool, tag, on_start,
+                 end_leftovers: bool, plan,
                  started: list, begun: float) -> subprocess.CompletedProcess:
+    global _LAST_INTERRUPT
+
     started_r, started_w = started
     text = isinstance(stdin_data, str)
     pipe = subprocess.PIPE if capture else None
     options: dict = {}
     if _WINDOWS:
-        options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | _CREATE_SUSPENDED
     else:
         options["start_new_session"] = True
     if started_w >= 0:
@@ -216,6 +250,11 @@ def _run_started(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output
     job = None
     ended = False
     try:
+        # Text mode would turn each `\n` into `\r\n` on Windows. Rewrap stdin so the
+        # bytes are the UTF-8 of the string as given. Output decoding stays as it is.
+        if text and proc.stdin is not None:
+            proc.stdin = io.TextIOWrapper(
+                proc.stdin.detach(), encoding="utf-8", newline="", write_through=True)
         if _WINDOWS:
             from . import _win
 
@@ -223,7 +262,7 @@ def _run_started(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output
                 job = _cap_job(plan, proc.pid, root_name)
             else:
                 job = _win.Job(kill_on_close=end_leftovers)
-            job.assign(proc.pid)
+            _join_job(proc, job)
         left_s = timeout_s
         if started_r >= 0:
             left_s = _await_cap(proc, started_r, plan, timeout_s, begun, output=output,
@@ -247,7 +286,14 @@ def _run_started(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output
         if end_leftovers:
             ended = True
             _end_run(proc, job, tag, first_signal=first_signal, grace_s=grace_s)
-    except BaseException:
+        elif end_tree:
+            _end_left(proc, job)
+    except BaseException as exc:
+        if isinstance(exc, KeyboardInterrupt):
+            import time
+
+            _LAST_INTERRUPT = {"argv": list(proc.args), "pid": proc.pid,
+                               "at": time.monotonic()}
         if end_leftovers and not ended:
             _end_run(proc, job, tag, first_signal=first_signal, grace_s=grace_s)
         elif proc.returncode is None:
@@ -257,6 +303,29 @@ def _run_started(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output
         if job is not None:
             job.close()
     return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+
+
+def _join_job(proc: subprocess.Popen, job) -> None:
+    """Put `proc`, started suspended (`_CREATE_SUSPENDED`), in `job`, then let it run.
+
+    A child that ran before it was in the job could start a process of its own outside
+    it (a launcher such as Git for Windows' `bash.exe` starts its real program at once),
+    and terminating the job would leave that one running. A failure to put it there is
+    raised with `proc` still suspended, for the caller to kill."""
+    job.assign(proc.pid)
+    _resume(proc)
+
+
+def _resume(proc: subprocess.Popen) -> None:
+    """Let `proc`, started suspended (`_CREATE_SUSPENDED`), run. One that can't be resumed
+    would never run, so it is killed and the failure raised."""
+    import psutil
+
+    try:
+        psutil.Process(proc.pid).resume()
+    except BaseException:
+        proc.kill()
+        raise
 
 
 def _cap_plan_for(cap):
@@ -449,9 +518,15 @@ def _end_run(proc: subprocess.Popen, job, tag: str | None, *, first_signal: str,
     """End everything a run started, its first process included, and collect what it
     wrote: what `run`'s `end_leftovers` promises. A second interrupt while it waits
     sends SIGKILL to all of it at once, and is raised."""
-    if job is not None:
-        job.terminate()
-        return _drain(proc) if proc.returncode is None else (None, None)
+    if _WINDOWS:
+        if job is not None:
+            job.terminate()
+        if proc.returncode is None:
+            # The job may not hold it, if making the job or putting it there failed; a
+            # child started suspended would then wait for ever.
+            proc.kill()
+            return _drain(proc)
+        return None, None
     import time
 
     from . import _watch
@@ -525,8 +600,13 @@ def _output_file(output: str | os.PathLike) -> int:
 
     path = Path(output)
     files._make_dirs(path.parent)
-    return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0),
-                   0o600)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0),
+                 0o600)
+    if _WINDOWS:
+        # The C runtime appends by seeking before each of its own writes; a child is
+        # handed the bare handle, so it starts where this descriptor stands: the end.
+        os.lseek(fd, 0, os.SEEK_END)
+    return fd
 
 
 def _end_timed_out(proc: subprocess.Popen, job, *, first_signal: str = "SIGTERM",
@@ -558,6 +638,14 @@ def _end_timed_out(proc: subprocess.Popen, job, *, first_signal: str = "SIGTERM"
     if _group_alive(proc.pid):
         _signal_group(proc.pid, _sig("SIGKILL"))
     return out, err
+
+
+def _end_left(proc: subprocess.Popen, job) -> None:
+    """End what an exited child left running in its tree."""
+    if job is not None:
+        job.terminate()
+    else:
+        _signal_group(proc.pid, _sig("SIGKILL"))
 
 
 def _kill_now(proc: subprocess.Popen, job) -> None:
@@ -635,8 +723,9 @@ def spawn(argv: Argv, *, lifeline: str | None = None,
       and start time; when the lifeline closes it sends SIGTERM to the child and that
       set and, two seconds later, SIGKILL to what is left (see `moxi._watch`). `spawn`
       returns once the watchdog says it is watching; one that fails to start has the
-      child and its descendants killed and `OSError` raised. Windows: the child is put
-      in a Job Object that kills it when this process closes it or dies.
+      child and its descendants killed and `OSError` raised. Windows: the child starts
+      suspended and runs once it is in a Job Object that kills it, and all it starts,
+      when this process closes it or dies.
 
     The returned `Popen` carries the lifeline as `lifeline`, an object with `close()`:
     closing it tells the child to stop, as this process's death would. It is closed when
@@ -706,6 +795,277 @@ def _spawn(argv: Argv, *, lifeline, env, cwd, stdout, stderr, detached: bool, ou
         return _spawn_watched(argv, env=env, cwd=cwd, stdout=stdout, stderr=stderr,
                               windows_command=windows_command, extra_fds=extra_fds)
     raise ValueError(f"lifeline must be one of {', '.join(LIFELINES)}, not {kind!r}")
+
+
+def tie(args, /, **options) -> subprocess.Popen:
+    """Start `args` with `options` and tie the child to this process's life.
+
+    `args` and `options` are what `subprocess.Popen` takes, used as given (on Windows
+    with one flag added, below): the child's process group, session, console,
+    environment and pipes are the caller's choice and are never changed. The `Popen`
+    is returned once the child is tied; it carries the lifeline as `lifeline`, an
+    object with `close()`, as `spawn`'s child does. Closing it, or this process ending
+    by any death, ends the child and its descendants. Keep the lifeline for as long as
+    the child may run.
+
+    POSIX: the watchdog `spawn(lifeline="watch")` starts watches the child and its
+    descendants by pid and start time; on the lifeline's end it sends SIGTERM to them
+    all and SIGKILL two seconds later to what is left. The `Popen` also carries the
+    watchdog as `watchdog`. A watchdog that fails to start has the child and its
+    descendants killed and `OSError` raised.
+
+    Windows: the child is started by `Job.start` of a kill-on-close Job Object:
+    suspended (`CREATE_SUSPENDED` is added to the caller's `creationflags`), put in the
+    job and only then let run, so it and every process it starts are in the job from
+    its first instruction, a launcher's real program included. The lifeline is the
+    `Job`: `close()` or this process's death ends the job's processes. When the child
+    can't be put in the job or let run, it is ended, the job closed and the error
+    raised.
+    """
+    if _WINDOWS:
+        from . import _win
+
+        job = _win.Job(kill_on_close=True)
+        try:
+            proc = job.start(args, **options)
+        except BaseException:
+            job.close()
+            raise
+        proc.lifeline = job
+        return proc
+    proc = subprocess.Popen(args, **options)
+    try:
+        watchdog = _start_watchdog(proc)
+    except BaseException:
+        _kill_tree(proc)
+        raise
+    proc.lifeline = watchdog.stdin
+    proc.watchdog = watchdog
+    threading.Thread(target=watchdog.wait, name=f"moxi-watchdog-{watchdog.pid}",
+                     daemon=True).start()
+    return proc
+
+
+class Handle:
+    """A handle on one process, taken in the process that waits on it.
+
+    `Handle.open(pid, started)` takes the system's handle first, then reads the
+    process's start time with `identity` and raises `ProcessLookupError` when it
+    is not `started`, so a pid the system has given to another process since
+    never stands in for the process named. Linux holds a pidfd, macOS a kqueue
+    watching the pid for its exit, and Windows a process handle. A Linux Python or
+    kernel without pidfds holds nothing: the handle then polls the pid and its
+    start time, signals by pid after reading the start time again, as on macOS,
+    and has no `fileno()`. A handle is a context manager, and `close()` lets go
+    of it.
+    """
+
+    def __init__(self, pid: int, started: float, *, fd: int | None = None,
+                 kqueue=None, win_handle: int | None = None):
+        self.pid = pid
+        self.started = started
+        self._fd = fd
+        self._kqueue = kqueue
+        self._win_handle = win_handle
+        self._closed = False
+        self._ended = False
+
+    @classmethod
+    def open(cls, pid: int, started: float | ProcId) -> Handle:
+        """Take a handle on process `pid` and check that it started at `started`.
+
+        `started` is a start time as `identity` reads it (a `ProcId` is taken for
+        its start time). Raises `ProcessLookupError` when no process `pid` that
+        started then is there, and `OSError` when the system gives no handle.
+        """
+        if isinstance(started, ProcId):
+            started = started.started
+        if not _a_pid(pid):
+            raise ProcessLookupError(f"no process {pid!r}")
+        fd, kqueue, win_handle = None, None, None
+        if _WINDOWS:
+            from . import _win
+
+            win_handle = _win.process_handle(pid)
+        elif sys.platform.startswith("linux"):
+            fd = _pidfd_open(pid)
+        elif sys.platform == "darwin":
+            import select
+
+            if not hasattr(select, "kqueue"):
+                raise OSError("no process handle on this system")
+            kqueue = select.kqueue()
+            try:
+                event = select.kevent(pid, filter=select.KQ_FILTER_PROC,
+                                      flags=select.KQ_EV_ADD, fflags=select.KQ_NOTE_EXIT)
+                kqueue.control([event], 0, 0)
+            except BaseException:
+                kqueue.close()
+                raise
+        else:
+            raise OSError(f"no process handle on {sys.platform}")
+        handle = cls(pid, float(started), fd=fd, kqueue=kqueue, win_handle=win_handle)
+        found = identity(pid)
+        if found is None or abs(found.started - handle.started) >= _START_TOLERANCE:
+            handle.close()
+            raise ProcessLookupError(
+                f"process {pid} did not start at {handle.started}")  # noqa: MX7 -- a process identity value
+        return handle
+
+    def _check_open(self) -> None:
+        if self._closed:
+            raise ValueError("the handle is closed")
+
+    def wait(self, timeout_s: float | None = None) -> bool:
+        """Whether the process ended within `timeout_s` seconds (None: as long as
+        it takes). Once it has ended, later calls answer True at once."""
+        self._check_open()
+        if self._ended:
+            return True
+        if timeout_s is not None and timeout_s < 0:
+            timeout_s = 0.0
+        if self._win_handle is not None:
+            from . import _win
+
+            timeout_ms = _win._INFINITE if timeout_s is None else int(timeout_s * 1000)
+            self._ended = _win.wait_process(self._win_handle, timeout_ms)
+        elif self._kqueue is not None:
+            events = self._kqueue.control(None, 1, timeout_s)
+            self._ended = bool(events) or not alive(ProcId(self.pid, self.started))
+        elif self._fd is None:
+            self._ended = self._poll(timeout_s)
+        else:
+            import select
+
+            poller = select.poll()
+            poller.register(self._fd, select.POLLIN)
+            try:
+                self._ended = bool(poller.poll(
+                    None if timeout_s is None else int(timeout_s * 1000)))
+            finally:
+                poller.unregister(self._fd)
+        return self._ended
+
+    def _poll(self, timeout_s: float | None) -> bool:
+        import time
+
+        deadline = None if timeout_s is None else time.monotonic() + timeout_s
+        me = ProcId(self.pid, self.started)
+        while alive(me):
+            if deadline is not None and time.monotonic() >= deadline:
+                return False
+            left = _HANDLE_POLL if deadline is None else deadline - time.monotonic()
+            time.sleep(max(0.0, min(_HANDLE_POLL, left)))
+        return True
+
+    def ended(self) -> bool:
+        """Whether the process has ended, without waiting."""
+        return self.wait(0)
+
+    def end(self, grace_s: float = KILL_GRACE) -> None:
+        """End the process: SIGTERM, then SIGKILL after `grace_s` on POSIX, and
+        `TerminateProcess` on Windows. A process that has ended is left alone.
+        On macOS, and on Linux without pidfds, the start time is read again
+        before each signal, since there the signal goes by pid."""
+        self._check_open()
+        if self.ended():
+            return
+        if self._win_handle is not None:
+            from . import _win
+
+            try:
+                _win.terminate_process(self._win_handle)
+            except OSError:
+                # It may have ended between the look above and the call, and Windows
+                # refuses to end a process that has ended.
+                if not self.wait(0):
+                    raise
+                return
+            self.wait(KILL_GRACE)
+            return
+        import signal
+
+        self._signal(signal.SIGTERM)
+        if self.wait(grace_s):
+            return
+        self._signal(signal.SIGKILL)
+        self.wait(5.0)
+
+    def _signal(self, signum: int) -> None:
+        import signal
+
+        try:
+            if self._fd is not None:
+                signal.pidfd_send_signal(self._fd, signum)
+            else:
+                found = identity(self.pid)
+                if found is None or abs(found.started - self.started) >= _START_TOLERANCE:
+                    self._ended = True
+                    return
+                os.kill(self.pid, signum)
+        except ProcessLookupError:
+            self._ended = True
+
+    def fileno(self) -> int:
+        """The descriptor of the handle, where the system has one (Linux with
+        pidfds, and macOS). Windows, and a Linux handle that polls, raise
+        `OSError`: they hold no descriptor."""
+        self._check_open()
+        if self._kqueue is not None:
+            return self._kqueue.fileno()
+        if self._fd is not None:
+            return self._fd
+        if self._win_handle is not None:
+            raise OSError("a Windows process handle has no file descriptor")
+        raise OSError("a handle that polls its process has no file descriptor")
+
+    def close(self) -> None:
+        """Let go of the handle. The process named is not ended."""
+        if self._closed:
+            return
+        self._closed = True
+        if self._kqueue is not None:
+            self._kqueue.close()
+            self._kqueue = None
+        if self._fd is not None:
+            try:
+                os.close(self._fd)
+            except OSError:
+                pass
+            self._fd = None
+        if self._win_handle is not None:
+            from . import _win
+
+            _win.close_handle(self._win_handle)
+            self._win_handle = None
+
+    def __enter__(self) -> Handle:
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:  # noqa: BLE001 - nothing can be done about it at collection
+            pass
+
+
+def _pidfd_open(pid: int) -> int | None:
+    """A pidfd on process `pid`, or None when this Python or kernel has none."""
+    import signal
+
+    if not (hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal")):
+        return None
+    try:
+        return os.pidfd_open(pid)
+    except OSError as exc:
+        import errno
+
+        if exc.errno == errno.ENOSYS:
+            return None
+        raise
 
 
 def _command(argv: Argv, windows_command: str | None):
@@ -785,13 +1145,17 @@ def _spawn_watched(argv: Argv, *, env, cwd, stdout, stderr,
         from . import _win
 
         proc = subprocess.Popen(_command(argv, windows_command), stdout=stdout,
-                                stderr=stderr, env=_lifeline_env(env, None), cwd=cwd)
-        job = _win.Job(kill_on_close=True)
+                                stderr=stderr,
+                                env=_lifeline_env(env, None), cwd=cwd,
+                                creationflags=_CREATE_SUSPENDED)
+        job = None
         try:
-            job.assign(proc.pid)
+            job = _win.Job(kill_on_close=True)
+            _join_job(proc, job)
         except BaseException:
-            job.close()
-            proc.kill()
+            if job is not None:
+                job.close()
+            proc.kill()   # suspended, or out of a job: it never runs unwatched
             proc.wait()
             raise
         proc.lifeline = job
@@ -1159,12 +1523,17 @@ def _interrupt_main() -> None:
 
     POSIX: a real SIGINT sent to the main thread, which breaks a blocking call such as a
     sleep or a read (`_thread.interrupt_main` only sets a flag the thread sees once the
-    call returns). Windows: `_thread.interrupt_main`, which also wakes a sleep there.
+    call returns). Windows: SIGINT raised in this thread, which runs Python's handler: it
+    sets the flag and the event a sleep there waits on (`_thread.interrupt_main` sets only
+    the flag, so a sleeping main thread slept on). Where Python doesn't handle SIGINT
+    (it is ignored or left to the system), nothing is raised, as `interrupt_main` would
+    raise nothing there.
     """
     if _WINDOWS:
-        import _thread
+        import signal
 
-        _thread.interrupt_main()
+        if callable(signal.getsignal(signal.SIGINT)):
+            signal.raise_signal(signal.SIGINT)
         return
     import signal
 
@@ -1696,7 +2065,8 @@ def __getattr__(name: str):
 
 
 __all__ = ["LIFELINE_ENV", "RUN_TAG_ENV", "CODES_KEPT", "CAP_START_S", "ProcId", "run",
-           "spawn", "exec_env", "lifeline", "lifeline_kind", "identity", "alive", "end_tree",
-           "process_env", "cmdline", "status", "parent", "Cap", "CapError", "CapPlan",
-           "HeldCap", "Policy", "Reaped", "cap_plan", "cap_policy", "capped_argv",
-           "capped_here", "reap"]
+           "spawn", "tie", "Handle", "exec_env", "lifeline", "lifeline_kind",
+           "last_interrupt", "identity",
+           "alive", "end_tree", "process_env", "cmdline", "status", "parent", "Cap",
+           "CapError", "CapPlan", "HeldCap", "Policy", "Reaped", "cap_plan",
+           "cap_policy", "capped_argv", "capped_here", "reap"]

@@ -4,6 +4,8 @@
     python -m moxi._settle MODULE [--replace [--accept-diff]] [--skills | --no-skills]
                                                    the settle step of one module
     python -m moxi._settle --setup-only MODULE     a module's SETUP alone, then its record
+    python -m moxi._settle MODULE --units-only [--replace]
+                                                   a module's units alone
     python -m moxi._settle --teardown MODULE       a module's TEARDOWN
 
 The parent holds the core lock for the whole install (`moxi.files.lock(core_lock())`)
@@ -42,8 +44,9 @@ relative path), `SETUP` failed, or steps 1 to 3 raised; a unit the plan refused,
 start the `finally` couldn't make, leaves them to run and the step exits 1. Each install
 question (`QUESTIONS`) is asked once per module and recorded in `questions.json`
 (`moxi._questions`): a key the config file already sets is recorded without a question
-or a write. A key the module names in `QUESTIONS_YES` is asked `[Y/n]`, an empty answer
-being yes; every other is asked `[y/N]`. With no one at the keyboard (`keyboard`) nothing
+or a write. A key whose setting `needs` a module that isn't present is left alone until
+that module is: not asked, recorded or counted. A key the module names in `QUESTIONS_YES`
+is asked `[Y/n]`, an empty answer being yes; every other is asked `[y/N]`. With no one at the keyboard (`keyboard`) nothing
 is asked, written or recorded, so the defaults apply and a later install at a terminal
 asks; `moxi install` then prints one line for all its modules (`left_line`). Every listener's `on_install(module, found)` is called, the module's own included; one
 that fails is printed, the rest still run, and the step exits 1.
@@ -74,6 +77,19 @@ exits interrupted, the parent runs nothing more and exits 1.
 (`SETUP` called, then its `setup.json` record) on the module as it is installed here, with
 no home move, units, skills, questions or listeners (`setup_only`). It takes the same
 signals, the same lock claim and the same exit codes.
+
+`moxi install MODULE --units-only` runs the fourth form: step 3 alone (`units_only`), with
+no home move, `SETUP`, `setup.json` write, skills, questions or listeners. It restarts no
+daemon for a version change (a daemon restarts only when its own unit text changes), so a
+second run with nothing changed writes and restarts nothing, and says its units are
+current. Its timers are decided by `_decide`, not `_switches`: a timer is written only
+when the step clears it by name (`apply`'s `cleared`), and it clears one only when writing
+it arms nothing or the person at the keyboard (`keyboard`) says yes. A timer that will
+run (its switch reads on, it has no switch, or it shares a switch that reads on) is
+otherwise held: nothing written, recorded or switched, and one line naming the fix. The
+step never turns a switch on, nor off but on the person's answer. It takes the same
+signals and lock claim; it exits 1 when a unit failed or a switch can't be read, else 3
+(`moxi.exit.REFUSED`) when it held a timer, else 0.
 
 What stays the residual: SIGKILL, power loss, and on Windows a console close, after which
 Windows ends the process within about five seconds of the handler returning, whatever
@@ -269,15 +285,20 @@ class Outcome:
 
 def child_argv(python: str, module: str, *, replace: bool = False,
                accept_diff: bool = False, teardown: bool = False, setup_only: bool = False,
-               install_skills: bool | None = None) -> list[str]:
-    """The settle child's command line (or the teardown child's, or the `--setup-only`
-    child's). `install_skills` is the install's answer ahead to the skills question: True
-    for `--skills`, False for `--no-skills`, None to ask."""
+               units_only: bool = False, install_skills: bool | None = None) -> list[str]:
+    """The settle child's command line (or the teardown child's, the `--setup-only`
+    child's or the `--units-only` child's). `install_skills` is the install's answer
+    ahead to the skills question: True for `--skills`, False for `--no-skills`, None to
+    ask."""
+    from .units import UNITS_ONLY
+
     argv = [str(python), "-m", "moxi._settle"]
     if teardown:
         return [*argv, "--teardown", module]
     if setup_only:
         return [*argv, SETUP_ONLY, module]
+    if units_only:
+        return [*argv, module, UNITS_ONLY] + (["--replace"] if replace else [])
     argv += [module] + (["--replace"] if replace else [])
     if accept_diff:
         argv.append("--accept-diff")
@@ -388,7 +409,8 @@ def record_setup(module: str, version: str | None) -> None:
     """Record that `module`'s `SETUP` ran (or that it declares none) at `version`."""
     import time
 
-    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    at = time.strftime(  # noqa: MX7 -- a stored UTC stamp
+        "%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     _change_setup(lambda data: data.__setitem__(module, {"version": version, "at": at}))
 
 
@@ -449,11 +471,21 @@ class Settle:
     #: Whether a replace moves a placed skill's occupant aside though it differs from
     #: the module's (`--accept-diff`); without it a terminal is asked and none refuses.
     accept_diff: bool = False
+    #: The units alone (`--units-only`): the timers are decided by `_decide`, and no
+    #: daemon restarts for a version change.
+    units_only: bool = False
+    #: The timers `_decide` cleared, as `<module>/<name>`: `apply`'s `cleared`.
+    cleared: set = field(default_factory=set)
+    #: The timers `_decide` held for the person, as `<module>/<name>`.
+    waiting: list = field(default_factory=list)
+    #: Whether `_decide` wrote a switch or a `units.json` entry.
+    noted: bool = False
 
     @property
     def restart(self) -> bool:
-        """Whether the installed version differs from the one `SETUP` last ran at."""
-        return self.found.version != self.before
+        """Whether the installed version differs from the one `SETUP` last ran at; never
+        for the units alone."""
+        return not self.units_only and self.found.version != self.before
 
 
 def settle(module: str, *, replace: bool = False, accept_diff: bool = False,
@@ -491,7 +523,7 @@ def settle(module: str, *, replace: bool = False, accept_diff: bool = False,
         started, problems = _restart(step)
         _state.phase = STEPS
     if _state.request is not None:
-        say(f"{module}: interrupted; started again {started} of the {len(step.stopped)} "
+        say(f"{module}: interrupted; started again {started} of the {len(step.stopped)} "  # noqa: MX7 -- started is a count
             f"units the move stopped", err=True)
         return INTERRUPTED
     code = 1 if step.failed or problems or not step.moved else 0
@@ -573,8 +605,9 @@ def _setup(step: Settle) -> bool:
 
 
 def _units(step: Settle) -> bool:
-    """Step 3: plan, the timer switches with their `units.json` entries, apply, and the
-    record's entries for units the unit step removed or disabled taken out."""
+    """Step 3: plan, the timer switches with their `units.json` entries (`_switches`, or
+    `_decide` for the units alone), apply, and the record's entries for units the unit
+    step removed or disabled taken out."""
     from . import units
     from .units import _backend
 
@@ -583,6 +616,8 @@ def _units(step: Settle) -> bool:
         _backend.implementation()
     except NotImplementedError as exc:
         if not (found.daemons or found.timers or found.units_from):
+            if step.units_only:
+                say(_current_line(module))
             return True  # no writer here, so no unit of moxi's can be here either
         say(f"{module}: units not written: {exc}", err=True)
         return False
@@ -591,12 +626,25 @@ def _units(step: Settle) -> bool:
     except ValueError as exc:
         say(f"{module}: units not planned: {exc}", err=True)
         return False
-    ok = _switches(step, changes)
+    if step.units_only:
+        ok = _decide(step, changes)
+        cleared = step.cleared
+    else:
+        ok = _switches(step, changes)
+        cleared = None
     with held():
-        applied = units.apply(changes, replace=step.replace, restart=step.restart, say=say)
+        applied = units.apply(changes, replace=step.replace, restart=step.restart, say=say,
+                              cleared=cleared)
         _take_out(step.stopped, applied)
     step.gone = _gone_ids(module, applied)
+    if (step.units_only and not step.noted
+            and all(c.action in ("keep", "skip") for c in changes)):
+        say(_current_line(module))
     return ok and all(a.ok for a in applied)
+
+
+def _current_line(module: str) -> str:
+    return f"{module}: its units are current; nothing was written"
 
 
 def _switches(step: Settle, changes) -> bool:
@@ -629,7 +677,9 @@ def _switches(step: Settle, changes) -> bool:
         turn_on = f"moxi config set {module} {switch} true"
         on = False
         if before is None:
-            on = _ask(f"{change.unit}: {_describe(change)}. Turn it on? [y/N] ")
+            # Asked only of the person: an agent's tool can hold a terminal of its own.
+            on = keyboard() and _ask(f"{change.unit}: {_describe(change)}. Turn it on? "
+                                     f"[y/N] ")
             line = None if on else f"{change.unit} is off; turn it on with: {turn_on}"
         else:
             line = (f"{change.unit} changed (its schedule or command), so it is off "
@@ -668,6 +718,126 @@ def _shared(step: Settle, change, others: list[str]) -> bool:
     elif change.action == "keep":
         say(_apply.shared_line(change, others, held=True))
     return True
+
+
+def _decide(step: Settle, changes) -> bool:
+    """The units alone: decide each timer exactly as `apply` will act on it, and put in
+    `step.cleared` each one `apply` may write. A `refuse` for a foreign file counts as a
+    `change` under `--replace`, as `apply` turns it into one. Returns False when a switch
+    can't be read or written.
+
+    A timer `add` or `change`:
+
+    - with no switch (it decides at run time whether it runs): asked about at the
+      keyboard, `[Y/n]`; a yes clears it, a no leaves it unwritten;
+    - whose `units.json` entry already holds the planned digest: cleared, nothing asked,
+      since that declaration was decided before and only the person can have turned its
+      switch on since;
+    - whose switch reads off: its entry written, cleared (it is written, off);
+    - whose switch another unit also uses and reads on: held;
+    - whose switch reads on: asked about at the keyboard, `[Y/n]`; a yes writes its entry
+      and clears it, a no sets the switch false, writes the entry and clears it.
+
+    With nobody at the keyboard (`keyboard`), each timer that would be asked about is
+    held: nothing written for it, and one line naming the fix (`step.waiting`). A config
+    that won't load clears no switched timer, with one line. A `keep` whose entry is
+    missing or differs has its entry written: the unit is already on disk, so that arms
+    nothing new."""
+    from . import config, units
+    from .units import _apply
+    from .units import _state as recorded
+
+    module, ok = step.module, True
+    settings, unreadable = None, False
+    person: list[bool] = []
+
+    def at_keyboard() -> bool:
+        if not person:
+            person.append(keyboard())
+        return person[0]
+
+    def hold(change, line: str) -> None:
+        say(line)
+        step.waiting.append(change.unit)
+
+    for change in changes:
+        if change.kind != "timer":
+            continue
+        action, displaced = change.action, False
+        if (action == "refuse" and change.cause == "foreign" and step.replace
+                and change.texts):
+            action, displaced = "change", True
+        switch, digest = change.switch, change.digest
+        if action == "keep":
+            if (switch is not None and digest is not None
+                    and recorded.recorded(module, change.name) != digest):
+                with held():
+                    recorded.record(module, change.name, digest)
+                step.noted = True
+            continue
+        if action not in ("add", "change"):
+            continue
+        waits = (f"{change.unit} waits for the person at the keyboard: run "
+                 f"{units.write_fix(module, replace=displaced)} in your own terminal")
+        if switch is None:
+            if not at_keyboard():
+                hold(change, waits)
+            elif _ask(f"{change.unit}: {_describe(change)}. It runs when {module} reads "
+                      f"it on; write it? [Y/n] ", suggest_yes=True):
+                step.cleared.add(change.unit)
+            continue
+        if digest is None:
+            continue
+        if settings is None and not unreadable:
+            try:
+                settings = config.load(module, config.schema_for(step.found))
+            except config.ConfigError as exc:
+                unreadable, ok = True, False
+                say(f"{module}: its config cannot be read, so no switched timer was "
+                    f"written: {_one_line(exc)}", err=True)
+        if unreadable:
+            continue
+        if recorded.recorded(module, change.name) == digest:
+            step.cleared.add(change.unit)
+            continue
+        try:
+            on = bool(settings[switch])
+        except (KeyError, TypeError) as exc:
+            say(f"{change.unit}: its switch {switch} cannot be read: {_one_line(exc)}",
+                err=True)
+            ok = False
+            continue
+        others = _apply.sharers(change, changes)
+        if on and others:
+            hold(change, _apply.shared_line(change, others, held=True))
+            continue
+        yes = True
+        if on:
+            if not at_keyboard():
+                hold(change, waits)
+                continue
+            if action == "change" and not displaced:
+                question = (f"{change.unit} changed (its schedule or command); write the "
+                            f"new one and keep it on? [Y/n] ")
+            else:
+                question = (f"{change.unit}: {_describe(change)}. Its switch "
+                            f"{module}.{switch} is on; write it and let it run? [Y/n] ")
+            yes = _ask(question, suggest_yes=True)
+        try:
+            with held():
+                if not yes:
+                    config.set_value(module, switch, value=False, by="moxi install")
+                recorded.record(module, change.name, digest)
+        except config.ConfigError as exc:
+            say(f"{change.unit}: its switch {switch} was not written: {exc}", err=True)
+            ok = False
+            continue
+        step.noted = True
+        step.cleared.add(change.unit)
+        if not yes:
+            say(f"{change.unit} is off; turn it on with: moxi config set {module} "
+                f"{switch} true")
+    return ok
 
 
 def _ask(question: str, *, suggest_yes: bool = False) -> bool:
@@ -726,17 +896,35 @@ def unanswered(module: str, found) -> list[str]:
     return left
 
 
+def needs_absent(schema, key: str) -> bool:
+    """Whether install question `key`'s setting in `schema` (a `moxi.config.Schema`, or
+    None) works only with a module (its `needs`) that isn't present here. Install leaves
+    such a question alone until that module is: it asks, records and counts it then."""
+    from . import modules
+
+    spec = schema.keys.get(key) if schema is not None else None
+    needs = getattr(spec, "needs", None)
+    return bool(needs) and modules.load(needs).state != modules.PRESENT
+
+
 def left_main(module_names: list[str]) -> int:
     """Print how many install questions `module_names` leave unanswered, together
-    (`unanswered`); a module that isn't present counts none. `moxi install` runs it in a
-    fresh process (`moxi.install.left_count`)."""
-    from . import modules
+    (`unanswered`), less those whose setting needs a module that isn't present
+    (`needs_absent`); a module that isn't present counts none. `moxi install` runs it in
+    a fresh process (`moxi.install.left_count`)."""
+    from . import config, modules
 
     count = 0
     for module in module_names:
         found = modules.load(module)
-        if found.state == modules.PRESENT:
-            count += len(unanswered(module, found))
+        if found.state != modules.PRESENT:
+            continue
+        try:
+            schema = config.schema_for(found)
+        except config.ConfigError:
+            schema = None
+        count += sum(1 for key in unanswered(module, found)
+                     if not needs_absent(schema, key))
     print(count)
     return 0
 
@@ -769,7 +957,7 @@ def _describe(change) -> str:
         days = entry.get("days")
         if days:
             when += " on " + ", ".join(days)
-    return f"{doc}, {when}"
+    return f"{doc}, {when}"  # noqa: MX7 -- when is shared-formatter output
 
 
 def _take_out(stopped: list, applied) -> None:
@@ -1151,7 +1339,8 @@ def _ask_questions(step: Settle) -> bool:
 
     A key that isn't switch-shaped (a bool read at use, no `env`, default false; or a
     switch table's entry) is not asked: one line says why, and the step exits 1. A key
-    recorded for the module is not asked again. A key the config file already sets is
+    recorded for the module is not asked again. A key whose setting needs a module that
+    isn't present (`needs_absent`) is left alone: not asked, recorded or written. A key the config file already sets is
     recorded without a question or a write. Otherwise, with someone at the keyboard
     (`keyboard`) it is asked: `[Y/n]` for a key in `QUESTIONS_YES`, `[y/N]` for the rest.
     The answer is set with `moxi.config.set` and then recorded, both in one held span; an
@@ -1178,7 +1367,7 @@ def _ask_questions(step: Settle) -> bool:
             say(f"{module}: install question {key} not asked: {problem}", err=True)
             ok = False
             continue
-        if key in done:
+        if key in done or needs_absent(schema, key):
             continue
         try:
             already = config.load(module, schema).source(key) == "file"
@@ -1280,6 +1469,46 @@ def setup_only(module: str) -> int:
     return 0 if ok else 1
 
 
+# -- the units alone --------------------------------------------------------------------------
+
+def units_only(module: str, *, replace: bool = False) -> int:
+    """Run `module`'s unit step alone in this process (step 3 of the settle step, its
+    timers decided by `_decide`), on the module as it is installed here; nothing else of
+    the settle step runs. Returns 0; 1 when the module isn't present, a unit failed or a
+    switch can't be read; `moxi.exit.REFUSED` when it held a timer for the person at the
+    keyboard; `INTERRUPTED` on a stop request."""
+    from . import modules
+    from .exit import REFUSED
+
+    found = modules.load(module)
+    if found.state != modules.PRESENT:
+        say(f"{module}: units not written, the module is {found.state}"
+            + (f": {found.reason}" if found.reason else ""), err=True)
+        return 1
+    step = Settle(module, found, replace=replace, units_only=True)
+    ok = False
+    try:
+        try:
+            _state.raising = True
+            ok = _units(step)
+        except Interrupted:
+            pass
+        except Exception as exc:
+            _state.raising = False
+            say(f"{module}: the unit step failed: {_one_line(exc)}", err=True)
+        finally:
+            _state.raising = False
+    except Interrupted:  # a signal in an except clause above
+        pass
+    if _state.request is not None:
+        say(f"{module}: interrupted in its unit step", err=True)
+        return INTERRUPTED
+    if not ok:
+        return 1
+    _clear_resume_records(step)
+    return REFUSED if step.waiting else 0
+
+
 # -- the teardown ----------------------------------------------------------------------------
 
 def teardown(module: str) -> int:
@@ -1371,12 +1600,15 @@ def _one_line(exc: BaseException) -> str:
 def _parse(argv: list[str]):
     import argparse
 
+    from .units import UNITS_ONLY
+
     parser = argparse.ArgumentParser(prog="python -m moxi._settle")
     parser.add_argument("module")
     parser.add_argument("--replace", action="store_true")
     parser.add_argument("--accept-diff", action="store_true")
     parser.add_argument("--teardown", action="store_true")
     parser.add_argument(SETUP_ONLY, dest="setup_only", action="store_true")
+    parser.add_argument(UNITS_ONLY, dest="units_only", action="store_true")
     answer = parser.add_mutually_exclusive_group()
     answer.add_argument("--skills", dest="skills", action="store_true", default=None)
     answer.add_argument("--no-skills", dest="skills", action="store_false")
@@ -1403,6 +1635,8 @@ def main(argv: list[str] | None = None,
             return teardown(args.module)
         if args.setup_only:
             return setup_only(args.module)
+        if args.units_only:
+            return units_only(args.module, replace=args.replace)
         return settle(args.module, replace=args.replace, accept_diff=args.accept_diff,
                       install_skills=args.skills)
     finally:

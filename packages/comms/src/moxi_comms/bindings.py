@@ -40,7 +40,7 @@ TIMESTAMP_FMT = "%Y-%m-%dT%H:%M:%SZ"
 
 def stamp(t: float) -> str:
     """Epoch seconds -> the record's own timestamp spelling."""
-    return time.strftime(TIMESTAMP_FMT, time.gmtime(t))
+    return time.strftime(TIMESTAMP_FMT, time.gmtime(t))  # noqa: MX7 -- a stored UTC stamp
 
 
 def connect(path: str | Path | None = None, *, read_only: bool = False,

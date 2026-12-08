@@ -13,7 +13,8 @@ the seats, the project presets and `[defaults]`:
     marks = [{ window = "5h", percent = 90 }, { window = "7d", percent = 97 }]
     wrap_marks = [{ window = "5h", percent = 92 }]
 
-The keys (`KEYS`): `harness` (default the entry's name), `in_rotation` (true), `preset`
+The keys (`KEYS`): `harness` (default the entry's name), `usage_account` (an optional
+usage account id of that harness), `in_rotation` (true), `preset`
 (`seat.NAME` or `project.NAME`), `off_posture` (false), `max_running` (1 to 20, default
 1), `accepts` (the work names it is given; every work when absent), `target` (`headless`
 or `slot`, default `headless`), `wall_clock_s` (how long one run on the entry may last
@@ -28,10 +29,11 @@ in one repository shares; a job of that work then forks it instead of starting f
 Each `[[rotation.NAME.fork_base]]` table (`FORK_BASE_KEYS`) names `work` (a work the
 entry accepts), `repo` (a folder in the repository; the base runs there), `ref` (the ref
 whose commit the base read, resolved in `repo`), `brief_file` (the base's own reading
-brief), `inputs` (the files it reads), `max_age_s` (how long a built base may be forked,
-in seconds; positive), `min_jobs` (how many waiting jobs must be able to use a base before
-one is built, 2 to 20, default 6) and `builds_per_day` (how many bases the table may build
-in any 24 hours, 1 to 96, default 8). Only an in-rotation Claude entry with the
+brief), `inputs` (the files it reads) and `builds_per_day` (how many bases the table may
+build in any 24 hours, 1 to 96, default 8). A table has no count of jobs and no age: a
+table written for an older launcher may still set `min_jobs` or `max_age_s`
+(`IGNORED_FORK_BASE_KEYS`), each warned as ignored (`fork-base-ignored`) whatever its
+value, and neither is kept or used. Only an in-rotation Claude entry with the
 `headless` target takes one, and one table per repository and work. `moxi_launcher.forkbase`
 builds and serves the bases.
 
@@ -65,14 +67,15 @@ from .presets import ERROR, WARNING, Problem
 #: The work names Moxi ships; any other name is the person's own.
 WORKS = ("build", "check", "recheck", "draft", "bookkeeping", "trial", "command")
 #: A rotation entry's keys.
-KEYS = ("harness", "in_rotation", "preset", "off_posture", "max_running", "accepts",
-        "target", "wall_clock_s", "limit", "fork_base")
+KEYS = ("harness", "usage_account", "in_rotation", "preset", "off_posture",
+        "max_running", "accepts", "target", "wall_clock_s", "limit", "fork_base")
 #: A fork-base table's keys.
-FORK_BASE_KEYS = ("work", "repo", "ref", "brief_file", "inputs", "max_age_s", "min_jobs",
-                  "builds_per_day")
-#: The bounds and defaults of a fork-base table's `min_jobs` and `builds_per_day`.
-MIN_JOBS = (2, 20)
-MIN_JOBS_DEFAULT = 6
+FORK_BASE_KEYS = ("work", "repo", "ref", "brief_file", "inputs", "builds_per_day")
+#: Keys an older launcher's fork-base table took, accepted now and ignored with a warning.
+IGNORED_FORK_BASE_KEYS = ("max_age_s", "min_jobs")
+#: The warning code of an ignored fork-base key.
+IGNORED = "fork-base-ignored"
+#: The bounds and default of a fork-base table's `builds_per_day`.
 BUILDS_PER_DAY = (1, 96)
 BUILDS_PER_DAY_DEFAULT = 8
 #: How long a fork-base table's `ref` may take to resolve, in seconds.
@@ -105,14 +108,11 @@ class ForkBase:
     ref: str
     brief_file: str
     inputs: tuple[str, ...]
-    max_age_s: int
-    min_jobs: int = MIN_JOBS_DEFAULT
     builds_per_day: int = BUILDS_PER_DAY_DEFAULT
 
     def as_json(self) -> dict:
         return {"work": self.work, "repo": self.repo, "ref": self.ref,
                 "brief_file": self.brief_file, "inputs": list(self.inputs),
-                "max_age_s": self.max_age_s, "min_jobs": self.min_jobs,
                 "builds_per_day": self.builds_per_day}
 
 
@@ -128,8 +128,6 @@ def fork_base(values: Mapping[str, object]) -> ForkBase:
         work=str(get("work") or ""), repo=str(get("repo") or ""), ref=str(get("ref") or ""),
         brief_file=str(get("brief_file") or ""),
         inputs=tuple(str(p) for p in inputs) if isinstance(inputs, list) else (),
-        max_age_s=get("max_age_s") if _whole(get("max_age_s")) else 0,
-        min_jobs=get("min_jobs") if _whole(get("min_jobs")) else MIN_JOBS_DEFAULT,
         builds_per_day=get("builds_per_day") if _whole(get("builds_per_day"))
         else BUILDS_PER_DAY_DEFAULT)
 
@@ -140,6 +138,7 @@ class Entry:
 
     name: str
     harness: str
+    usage_account: str | None
     in_rotation: bool
     preset: str | None
     off_posture: bool
@@ -173,7 +172,8 @@ class Entry:
         return tuple(b for b in self.fork_bases if b.work == work)
 
     def as_json(self) -> dict:
-        return {"name": self.name, "harness": self.harness, "in_rotation": self.in_rotation,
+        return {"name": self.name, "harness": self.harness,
+                "usage_account": self.usage_account, "in_rotation": self.in_rotation,
                 "preset": self.preset, "off_posture": self.off_posture,
                 "max_running": self.max_running,
                 "accepts": list(self.accepts) if self.accepts is not None else None,
@@ -190,6 +190,8 @@ def entry(name: str, values: Mapping[str, object]) -> Entry:
     limit = get("limit")
     bases = get("fork_base")
     return Entry(name=name, harness=str(get("harness") or name),
+                 usage_account=(get("usage_account")
+                                if isinstance(get("usage_account"), str) else None),
                  in_rotation=get("in_rotation", True) is not False,
                  preset=get("preset") if isinstance(get("preset"), str) else None,
                  off_posture=get("off_posture") is True,
@@ -251,22 +253,26 @@ class PersonOnly(Refused):
 
 
 Checker = Callable[[str, Mapping[str, object]], list[str]]
+AccountChecker = Callable[[str, str | None], list[str]]
 
 
 def check(found: presets.Presets | None = None, *, env: Mapping[str, str] | None = None,
           check_rule: Checker | None = None,
+          check_account: AccountChecker | None = None,
           available: Callable[[str], bool] | None = None) -> list[Problem]:
     """Every entry's problems, in file order. `check_rule` is usage's check of a limit
     rule, `check_rule(harness, rule) -> list[str]`; None leaves the rule unchecked."""
     found = found if found is not None else presets.read(env=env)
     out: list[Problem] = []
     for item in entries(found):
-        out += check_entry(item, found, check_rule=check_rule, available=available)
+        out += check_entry(item, found, check_rule=check_rule,
+                           check_account=check_account, available=available)
     return out
 
 
 def check_entry(item: Entry, found: presets.Presets, *,
                 check_rule: Checker | None = None,
+                check_account: AccountChecker | None = None,
                 available: Callable[[str], bool] | None = None) -> list[Problem]:
     """One entry's problems: an unknown key, a harness the catalog lacks
     (`unknown-harness`), a person-only harness (`person-only`), a preset that is missing
@@ -301,6 +307,25 @@ def check_entry(item: Entry, found: presets.Presets, *,
             PERSON_ONLY_WORDS.format(harness=harness),
             "take the entry out with moxi launcher presets remove rotation " + item.name,
             PERSON_ONLY)
+    if "usage_account" in values and (
+            not isinstance(values["usage_account"], str)
+            or not values["usage_account"].strip()):
+        bad("usage_account", f"usage_account is {values['usage_account']!r}, not an "
+            "account id", "write a non-empty usage account id")
+    elif harness is not None and check_account is not None:
+        try:
+            account_problems = check_account(harness, item.usage_account)
+        except LookupError as exc:
+            bad("usage_account", f"the usage account can't be read: {exc}",
+                "install moxi-usage or remove usage_account", "usage-missing")
+            account_problems = []
+        except Exception as exc:  # noqa: BLE001 -- usage's failure, said
+            bad("usage_account", f"usage could not check the account: {exc}",
+                "correct usage's account configuration", "usage-account")
+            account_problems = []
+        for problem in account_problems:
+            bad("usage_account", problem, "correct the entry's usage_account",
+                "usage-account")
     for key in ("in_rotation", "off_posture"):
         if key in values and not isinstance(values[key], bool):
             bad(key, f"{key} is {values[key]!r}, not true or false", f"write {key} = true")
@@ -401,7 +426,8 @@ def fork_base_problems(item: Entry, harness: str | None) -> list[Problem]:
     (`fork-base-twice`). Warnings, which leave the entry its work and send the table's
     jobs fresh naming why: a `repo`, `brief_file` or input that is not a readable folder
     or file now (`fork-base-unreadable`), and a `ref` that does not resolve in `repo` now
-    (`fork-base-ref`)."""
+    (`fork-base-ref`). A warning that changes nothing: `min_jobs` or `max_age_s` is
+    ignored (`fork-base-ignored`)."""
     where, value = item.where, item.values.get("fork_base")
     out: list[Problem] = []
     if not isinstance(value, list) or not all(isinstance(b, Mapping) for b in value):
@@ -424,7 +450,11 @@ def fork_base_problems(item: Entry, harness: str | None) -> list[Problem]:
                 hint, code, level=WARNING)
 
         for key in table:
-            if key not in FORK_BASE_KEYS:
+            if key in IGNORED_FORK_BASE_KEYS:
+                bad(key, f"{key} is ignored: a fork base has no count of jobs and no age, "
+                    "and only a warm cache reading lets a base be forked",
+                    f"remove {key}", IGNORED, level=WARNING)
+            elif key not in FORK_BASE_KEYS:
                 bad(key, f"{key} is not a fork-base table's key",
                     f"the keys are {', '.join(FORK_BASE_KEYS)}", "unknown-key")
         work = table.get("work")
@@ -468,17 +498,12 @@ def fork_base_problems(item: Entry, harness: str | None) -> list[Problem]:
         elif repo_ok and ref_commit(str(repo), ref) is None:
             gone("ref", f"ref {ref} does not name a commit in {repo}",
                  "name a ref the repository has", "fork-base-ref")
-        age = table.get("max_age_s")
-        if not _whole(age) or age <= 0:
-            bad("max_age_s", f"max_age_s is {age!r}, not a positive whole number of "
-                "seconds", "write max_age_s = 3300, under your account's cache lifetime")
-        for key, (low, high), default in (("min_jobs", MIN_JOBS, MIN_JOBS_DEFAULT),
-                                          ("builds_per_day", BUILDS_PER_DAY,
-                                           BUILDS_PER_DAY_DEFAULT)):
-            if key in table and (not _whole(table[key])
-                                 or not low <= table[key] <= high):
-                bad(key, f"{key} is {table[key]!r}, not a whole number from {low} to "
-                    f"{high}", f"write {key} = {default}")
+        low, high = BUILDS_PER_DAY
+        if "builds_per_day" in table and (not _whole(table["builds_per_day"])
+                                          or not low <= table["builds_per_day"] <= high):
+            bad("builds_per_day", f"builds_per_day is {table['builds_per_day']!r}, not a "
+                f"whole number from {low} to {high}",
+                f"write builds_per_day = {BUILDS_PER_DAY_DEFAULT}")
         if repo_ok and isinstance(work, str):
             from . import forkbase
 
@@ -663,6 +688,7 @@ class Saved:
 
 def save(name: str, values: Mapping[str, object], cleared: Sequence[str] = (), *,
          env: Mapping[str, str] | None = None, check_rule: Checker | None = None,
+         check_account: AccountChecker | None = None,
          available: Callable[[str], bool] | None = None) -> Saved:
     """Write `[rotation.NAME]`: the keys in `values` set (a `limit.KEY` sets that key of
     the limit rule), those in `cleared` removed, every other byte of the file kept; the
@@ -707,7 +733,8 @@ def save(name: str, values: Mapping[str, object], cleared: Sequence[str] = (), *
             for key in gone:
                 new.pop(key, None)
             item = entry(name, MappingProxyType(new))
-            problems = check_entry(item, found, check_rule=check_rule, available=available)
+            problems = check_entry(item, found, check_rule=check_rule,
+                                   check_account=check_account, available=available)
             if any(p.level == ERROR for p in problems):
                 raise presets.Unsaved(problems)
             kept[:] = [item, problems, held is None]
@@ -781,8 +808,11 @@ def line(item: Entry, problems: Sequence[Problem] = ()) -> str:
             f"{item.max_running}, {accepts}, {rule}, wall clock {item.wall_clock_s} s, preset {item.preset or '-'}")
 
 
-__all__ = ["BUILDS_PER_DAY", "BUILDS_PER_DAY_DEFAULT", "FORK_BASE_KEYS", "KEYS",
-           "LIMIT_KEYS", "MIN_JOBS", "MIN_JOBS_DEFAULT", "REF_WAIT_S", "UNREADABLE",
+__all__ = ["BUILDS_PER_DAY", "BUILDS_PER_DAY_DEFAULT", "FORK_BASE_KEYS",
+           "IGNORED",
+           "IGNORED_FORK_BASE_KEYS",
+           "KEYS",
+           "LIMIT_KEYS", "REF_WAIT_S", "UNREADABLE",
            "ForkBase",
            "fork_base", "fork_base_problems", "ref_commit", "MAX_RUNNING", "PERSON", "PERSON_ONLY", "TARGETS",
            "WALL_CLOCK_DEFAULT_S", "WALL_CLOCK_S", "WORKS", "Entry", "NoEntry", "PersonOnly",

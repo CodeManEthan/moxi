@@ -8,7 +8,7 @@ import re
 from zoneinfo import ZoneInfo
 
 import pytest
-from moxi_dev.testing import assert_no_raw_times, time_settings
+from moxi_dev.testing import assert_no_raw_times, need_symlinks, time_settings
 
 from moxi import times
 
@@ -63,6 +63,7 @@ def test_inbox_list_names_each_one_off_by_slug(tmp_path):
         api.make_inbox(slug)
     (inbox() / "notes.md").write_text("n\n")
     (inbox() / "Bad_Name").mkdir()
+    need_symlinks()
     (tmp_path / "elsewhere").mkdir()
     (inbox() / "linked").symlink_to(tmp_path / "elsewhere")
     found = api.inbox_list()

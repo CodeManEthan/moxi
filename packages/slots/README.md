@@ -1,26 +1,122 @@
 # moxi-slots
 
-Moxi's slots module keeps numbered tmux sessions, called slots, on one tmux server of its
-own. You attach a terminal to a slot once, and sessions come and go in it while your
-attachment stays. Other code, Moxi's launcher above all, starts a command in a free slot
-whose home pane runs its starting shell or has died, and gets back whether it started.
-slots is a module of
+Moxi's slots module keeps numbered persistent terminal workspaces, called slots, on one
+multiplexer server of its own. You attach a terminal to a slot once, and sessions come
+and go in it while your attachment stays. Other code, Moxi's launcher above all, starts a
+command in a free slot whose home pane runs its starting shell or has died, and gets back
+whether it started. slots is a module of
 [Moxi](https://github.com/CodeManEthan/moxi), a harness for running many AI coding-agent
 sessions as one system.
 
-## What it needs
+## The contract
 
-- Linux, or WSL2 (which is Linux). slots also has macOS code (launchd supervises the
-  server there), which the repository's CI tests without gating and nobody runs yet:
-  treat macOS as untested. On native Windows the package installs, but every command
-  says where slots runs and exits 3, no daemon is installed, and a launcher treats slots
-  as absent.
-- Python 3.12 or later, and [uv](https://docs.astral.sh/uv/).
-- tmux 3.2 or later. `moxi install slots` looks `tmux` up on your PATH and records its
-  absolute path, which every slots process then uses.
-- A supervisor for the server: the systemd user manager on Linux, launchd on macOS. Where
-  there is none (WSL2 without systemd, a container), the server starts on first use and
-  nothing restarts it; on WSL2 it dies with the WSL VM. `moxi doctor slots` says which.
+- A slot is a numbered workspace, `n` from 1 to 999, with an optional name: tmux session
+  `slot-<n>`, or WezTerm workspace `moxi-slot-<n>` on native Windows.
+- Its home window or tab (`moxi-home` on Windows, the starting shell window on tmux)
+  runs a persistent shell of its own. A launch runs in one run window or tab, and when
+  that run ends the slot returns to its home shell instead of leaving you on the dead run
+  pane. Windows or tabs you open yourself are yours, and slots ignores them.
+- Each slot reads as `free` (no run window or tab), `occupied` (the run process is live),
+  `ended` (the run process has exited and its last screen stays), or `missing` (registered,
+  but the workspace is gone, as after a reboot or server restart).
+- `moxi slots list --json` and `moxi slots show --json` include `home_runs_shell`:
+  whether the slot's one home pane runs its starting shell or has died. An unnamed start
+  skips a free or ended slot whose home pane runs another program; a named start is
+  unchanged.
+- Every launch receives its exact environment and working directory, never leaking
+  caller terminal variables into the child. On every backend, terminal names are taken
+  from the slot's own pane or dropped; on native Windows, caller `WEZTERM_*` and `WT_*`
+  variables are stripped as well.
+- A **hold** reserves a slot for a holder, a word you choose, for up to a day or until
+  the holder releases it. A held slot takes a launch only from its holder, and a start by
+  the holder ends the hold. A missing slot can be held too: the hold reserves the number,
+  and stays when the slot is made again.
+- **How many.** `max_slots` (default 999) is the most slots there may be. A launch that
+  finds no slot free, `moxi slots create`, and `moxi slots attach` of a number that isn't
+  a slot each refuse (`no-free-slot`) a slot that would pass it, naming the setting. A
+  missing slot made again keeps its number, so the cap never stops it. Lowering the cap
+  removes no slot: new slots are refused until there are fewer than it allows.
+- A **job** is a detached command that outlives its caller. It runs in its own window or
+  tab under `moxi-jobs`, and its window or tab is cleaned up when the job ends.
+- Crash recovery: a slot reads `crashed` when its last run was going when its server went
+  down (no end recorded, or ended within 120 s before the server did, without a trusted
+  exit status of 0). `moxi slots list` shows it as `missing, crashed`. slots never acts
+  on it; `settle(slot, why)` clears the reading without a run.
+
+## Per-system requirements and limits
+
+All systems require Python 3.12 or later and [uv](https://docs.astral.sh/uv/).
+
+### Linux and WSL2
+
+- Uses tmux 3.2 or later. `moxi install slots` looks `tmux` up on your PATH and records
+  its absolute path, which every slots process then uses.
+- WSL2 is Linux and uses the tmux backend, independent of native Windows slots.
+- A supervisor runs `moxi-slots-server`: the systemd user manager on Linux. Where there
+  is no supervisor (WSL2 without systemd, a container), the server starts on first use
+  and nothing restarts it; on WSL2 it dies with the WSL VM. `moxi doctor slots` says
+  which.
+- On systemd, with linger off, the server and every slot stop at your last logout. The
+  doctor warns and names `loginctl enable-linger`.
+- Crash recovery reads `/proc/sys/kernel/random/boot_id` and `journalctl --list-boots`.
+
+### macOS
+
+- Uses the same tmux 3.2 or later backend, with launchd supervising `moxi-slots-server`.
+  If system-wide installation is not available, a user-level Homebrew installation of
+  `tmux` can be recorded via the `tmux` setting or PATH at `moxi install slots`.
+- Crash recovery reads `sysctl kern.bootsessionuuid`. macOS keeps no journal of an
+  earlier boot's end, so only a run with no end recorded reads `crashed` after a reboot.
+- Status: live verification against tmux, launchd and the GUI keychain on macOS is still
+  pending. Package classifiers remain Linux-only until that verification passes.
+
+### Native Windows
+
+- Native Windows is distinct from WSL2 (Linux) and Git Bash (not a supported shell for
+  native-Windows WezTerm slots); run native-Windows commands from PowerShell, Command
+  Prompt or WezTerm.
+- Requires ConPTY-capable Windows (Windows 10 build 17763 or later) and a recorded stable
+  WezTerm release (`wezterm.exe` with its sibling `wezterm-mux-server.exe`), version
+  `20240203-110809-5046fc22` or later. `moxi install slots` records the absolute paths of
+  both, after checking that the `wezterm cli` subcommands and flags slots uses are there,
+  and never downloads an executable; when WezTerm is absent it refuses with concrete
+  winget, Scoop and portable zip instructions.
+- `moxi-slots-server` wraps one reserved `wezterm-mux-server.exe` listening on a private
+  Unix socket under slots' short runtime directory, using generated server and GUI Lua
+  configs. Every `wezterm cli` call targets only that reserved socket with
+  `--no-auto-start`, never starting or reading your ordinary WezTerm mux or workspaces
+  outside slots' own.
+- Each slot's home shell comes from `windows_shell` when set, else `COMSPEC`, else
+  `cmd.exe`.
+- **Idle is read from the home tab's title.** slots reads a home shell as idle when its
+  tab's title shows only the shell. Under `cmd.exe`, the default, that read is exact.
+  Under any other `windows_shell` it is a guess: a program named like the shell, or one
+  whose title holds the shell's name, reads idle, so `remove` can end it without
+  `--force`.
+- **Server restart loses live windows.** Stopping or restarting `moxi-slots-server` stops
+  the mux server and ends every open slot window. Registered slots then read `missing`,
+  and any interrupted run reads `crashed`, until recreated or settled.
+- **Batch script argument check (`batch-argv`).** If a launch resolves to a `.cmd` or
+  `.bat` program and any argument holds a batch special character (`&`, `|`, `<`, `>`,
+  `^`, `%`, `!`, `"`, `(`, `)`, `\r`, `\n`), slots refuses with `batch-argv` before
+  starting anything so `cmd.exe` cannot split or expand arguments.
+- **Job-assignment interval.** Each launch runs under `moxi-slots-run`, which starts the
+  child process suspended, assigns it to a kill-on-close Windows Job Object and only then
+  lets it run, so the child never runs outside the job. If the worker is killed between
+  the child's creation and its assignment, the child is left suspended: it never runs,
+  and nothing ends it. The watcher still records an untrusted run end and moves attached
+  GUIs back to `moxi-home`.
+- **Client focus reading.** `wezterm cli list-clients` reports the pane a GUI client last
+  chose rather than a pane selected by a server-side move. `pane_use` treats that
+  conservatively: after a server-side move it may still consider a person present at the
+  run pane and withhold an automated screen answer, never send an extra key. slots never
+  uses `list-clients` to decide whether a return-home move succeeded.
+- **Mirrored tab views.** WezTerm mirrors tab switches between GUI windows attached to
+  the same mux window, so two GUIs attached to one slot share the active tab rather than
+  showing independent tabs.
+- **Return-home verification scope.** Automatic return to `moxi-home` on run end has been
+  verified on Windows 10 build 19045 with WezTerm `20240203-110809-5046fc22`. Package
+  classifiers remain Linux-only until macOS live verification also completes.
 
 ## Install
 
@@ -31,14 +127,25 @@ moxi install slots
 
 The first line installs `moxi`, the core. The repository lists the other modules.
 
+**Restarting after a core or slots upgrade.** Upgrading `moxi` or `moxi-slots` rewrites
+the server's daemon unit without restarting a running `moxi-slots-server`, because
+stopping the server ends every live session. Restart `moxi-slots-server` at a convenient
+pause after upgrading so new server, watcher or core behavior takes effect.
+
 ## What it does outside its own folders
 
-- It installs a user unit that runs its tmux server (`moxi-slots-server`). The server
-  reads your usual tmux config, or the file in the `tmux_conf` setting, so your bindings
-  work when you attach. After that it sets `exit-empty` and `exit-unattached` off and the
-  global `destroy-unattached` off, since slots rely on them.
-- On systemd, with linger off, the server and every slot stop at your last logout. The
-  doctor warns and names `loginctl enable-linger`.
+- It installs a user daemon that runs `moxi-slots-server`.
+  - On tmux, the server reads your usual tmux config, or the file in `tmux_conf`, so your
+    bindings work when you attach. After that it sets `exit-empty` and `exit-unattached`
+    off and the global `destroy-unattached` off, since slots rely on them, and the global
+    `default-command` to `moxi-slots-shell`, which runs the `default-command` your config
+    set (else your shell as a login shell) under the pane cap below. The unit runs in
+    `moxi-sessions.slice` on systemd.
+  - On systemd, with linger off, the server and every slot stop at your last logout. The
+    doctor warns and names `loginctl enable-linger`.
+  - On native Windows, `moxi-slots-server` generates private server and GUI Lua configs
+    in slots' config directory. The GUI config imports your own WezTerm config if one is
+    found, then binds only the reserved slots mux domain.
 - It presses keys in Claude Code, on four screens only: the folder trust warning, the
   development channels warning, the bypass-permissions warning, and the exit dialog shown
   while background shells or monitors run. `answer_screen` presses Up, Down and Enter
@@ -48,66 +155,38 @@ The first line installs `moxi`, the core. The repository lists the other modules
   `skipDangerousModePermissionPrompt: true` into `~/.claude/settings.json`, which turns
   the warning off for every later bypass session on the machine. The screens are matched
   by their text, not by a version number; the test fixtures cover Claude Code 2.1.289 to
-  2.1.326. A screen that doesn't
-  match is saved in slots' state directory (the last 20) and nothing is pressed.
+  2.1.326. A screen that doesn't match is saved in slots' state directory (the last 20)
+  and nothing is pressed.
 - It reads three more screens and never presses a key on them: Claude Code's first-run
   theme picker and welcome screen ("Security notes ... Press Enter to continue"), which
   show in a config folder Claude Code has never run in, and its "Claude in Chrome
   extension detected" dialog, which shows once onboarding is done until it is answered
-  once. A caller can tell what holds a session; a person answers them.
-  `answer_screen` refuses them.
+  once. A caller can tell what holds a session; a person answers them. `answer_screen`
+  refuses them.
 - Uninstalling stops the server, which ends every session in every slot. `moxi uninstall
   slots` refuses while any slot is occupied or not idle, or a job runs.
-
-## Slots
-
-A slot is tmux session `slot-<n>`, n from 1 to 999, with an optional name. Its first
-window is a shell of its own; a launch runs in one run window, and when that run ends
-the slot switches to its shell window instead of showing the dead run pane. A window
-you open yourself is yours, and slots ignores it. A slot is `free` (no run window),
-`occupied` (the run pane is live), `ended` (the run pane is dead and its last screen
-stays), or `missing`
-(registered, but the session is gone, as after a reboot).
-
-`moxi slots list --json` and `moxi slots show --json` include `home_runs_shell`: whether
-the slot's one home pane runs its starting shell or has died. An unnamed start skips a
-free or ended slot whose home pane runs another program; a named start is unchanged.
-
-A **hold** reserves a slot for a holder, a word you choose, for up to a day or until the
-holder releases it. A held slot takes a launch only from its holder, and a start by the
-holder ends the hold. A missing slot can be held too: the hold reserves the number, and
-stays when the slot is made again.
-
-**How many.** `max_slots` (default 999) is the most slots there may be. A launch that
-finds no slot free, `moxi slots create`, and `moxi slots attach` of a number that isn't a
-slot each refuse (`no-free-slot`) a slot that would pass it, naming the setting. A
-missing slot made again keeps its number, so the cap never stops it. Lowering the cap
-removes no slot: new slots are refused until there are fewer than it allows.
-
-A **job** is a command that outlives its caller. It runs in its own window of session
-`moxi-jobs`, and the window goes when the job ends.
 
 ## Commands
 
 | command | what it does |
 |---|---|
-| `moxi slots list [--json]` | every slot: state, `home_runs_shell`, hold, label, attached clients, last launch, and drift between the registry and tmux |
+| `moxi slots list [--json]` | every slot: state, `home_runs_shell`, hold, label, attached clients, last launch, and drift between the registry and the backend |
 | `moxi slots show N\|NAME [--json]` | one slot, with its run pane, its command and its exit status |
 | `moxi slots create [N ...] [--count K] [--name NAME]` | makes the slots named, or the K lowest free numbers |
 | `moxi slots remove N\|NAME ... [--force] [--holder H]` | kills idle slots. `--force` takes a slot that isn't idle, never an occupied or held one |
 | `moxi slots remove --all-free` | removes every free or ended slot that is idle and unheld, and lists the ones skipped |
 | `moxi slots rename N\|NAME NAME`, `... --clear` | names a slot, or clears its name |
-| `moxi slots attach N\|NAME [--print]` | attaches this terminal, making the slot when it has no session. `--print` prints the tmux command instead |
+| `moxi slots attach N\|NAME [--print]` | attaches this terminal, making the slot when it has no workspace. `--print` prints the attach command instead |
 | `moxi slots hold N\|NAME --holder H --for S` | holds a slot for S seconds, at most a day |
 | `moxi slots hold N\|NAME --holder H --until-released` | holds a slot until `moxi slots release` ends the hold |
 | `moxi slots release N\|NAME --holder H` | ends your hold |
 | `moxi slots jobs [--json]` | the detached jobs |
 | `moxi slots screen N\|NAME [--json]` | which known screen the slot's run pane shows, and why. It sends nothing |
 
-Exit codes: 0 done; 1 error (tmux failed, the registry can't be read); 2 usage; 3 refused
-(occupied, held, in use, missing, name taken, a system slots doesn't run on), with the
-reason word and the command that fixes it; 75 the lock wasn't had in 10 s, or the server
-isn't answering yet.
+Exit codes: 0 done; 1 error (backend failed, the registry can't be read); 2 usage; 3
+refused (occupied, held, in use, missing, name taken, `batch-argv`, a system slots
+doesn't run on), with the reason word and the command that fixes it; 75 the lock wasn't
+had in 10 s, or the server isn't answering yet.
 
 ## Settings
 
@@ -115,9 +194,14 @@ isn't answering yet.
 
 | key | default | what |
 |---|---|---|
-| `tmux` | `tmux` | the tmux binary. `moxi install slots` writes the absolute path it found here; an absolute path you set is kept |
-| `tmux_conf` | empty | a tmux config file for the slots server. Empty reads your usual one |
+| `tmux` | `tmux` | the tmux binary on Linux, macOS and WSL2. `moxi install slots` writes the absolute path it found here; an absolute path you set is kept |
+| `tmux_conf` | empty | a tmux config file for the slots server on tmux. Empty reads your usual one |
 | `max_slots` | 999 | the most slots there may be, from 1 to 999. A value below 1 is read as 1 and one above 999 as 999, and `moxi doctor slots` warns of it |
+| `wezterm` | `wezterm` | the WezTerm binary on native Windows. `moxi install slots` writes the absolute path it found here; an absolute path you set is kept. Ignored on Linux, macOS and WSL2 |
+| `wezterm_mux_server` | empty | the `wezterm-mux-server.exe` beside the WezTerm binary on native Windows, recorded by `moxi install slots`; the slots server starts only this path. Ignored on Linux, macOS and WSL2 |
+| `windows_shell` | empty | optional absolute executable path for the home shell on native Windows. Empty uses `COMSPEC`, then `cmd.exe`. Ignored on Linux, macOS and WSL2 |
+| `memory.pane_swap_mib` | 0 | in MiB. Above 0, every pane slots makes runs in a job scope of its own (`moxi-pane-*.scope` in `moxi-sessions.slice`) with this MemorySwapMax; Linux with a systemd user manager only, and elsewhere a launch is refused, saying why. 0 runs panes as before |
+| `memory.pane_max_mib` | 0 | in MiB, that scope's MemoryMax: past it the kernel ends the pane's largest process. 0 sets none |
 
 ## The Python API
 
@@ -131,34 +215,31 @@ isn't answering yet.
   `settle`, and `attach_argv` for the attach command.
 - `start(slot, argv, env=, cwd=, label=, ...)` and `respawn` place a launch in a slot,
   and `run_job(name, argv, env=, cwd=)` runs a detached one. The environment goes through
-  a private file the pane's first command reads, never through tmux. Each returns once the
-  command has started or hasn't. `Placed.made_new` is true when a `start` with
-  `create=True` made a new slot number for the launch. `wait_ended` waits for a run pane to end. The slot's
-  `last` records each run's token, the tmux server it was placed under and, once its
-  pane dies, how it ended (`ended`: when, and its exit status or signal), which `moxi
-  slots show` prints. `status_trusted=False` records that a command's exit status
-  doesn't tell a clean end from a kill.
-- Each slot reads `crashed` when its last run was going when its tmux server went down:
-  no end was seen, or the run ended within 120 s before the server did, and it didn't
-  end by itself with status 0 and a trusted status. `moxi slots list` shows it in the
-  state column, as `missing, crashed`. slots never acts on it; `settle(slot, why)` ends
-  the reading without a run. The reading needs the boot's id:
-  `/proc/sys/kernel/random/boot_id` on Linux, `sysctl kern.bootsessionuuid` on macOS.
-  macOS keeps no journal of an earlier boot's end, so there only a run with no end
-  recorded reads crashed after a reboot. A run end the
-  `pane-died` hook fails to write, or could not write because the hook did not start or
-  a signal ended it, is logged to `hooks.log` in the state directory, and `moxi doctor` warns of it: that run
-  reads crashed after the next server start.
+  a private launch file or private per-user IPC endpoint, never through tmux or WezTerm
+  command-line arguments. Each returns once the command has started or hasn't.
+  `Placed.made_new` is true when a `start` with `create=True` made a new slot number for
+  the launch. `wait_ended` waits for a run pane to end. The slot's `last` records each
+  run's token, the server identity it was placed under and, once its run ends, how it
+  ended (`ended`: when, and its exit status or signal), which `moxi slots show` prints.
+  `status_trusted=False` records that a command's exit status doesn't tell a clean end
+  from a kill.
+- The registry stays at version 2 on Linux, macOS and WSL2; on native Windows, version 3
+  adds backend identity and job records only while a slot or job carries backend state.
+- Run-end write failures (and failed home moves on native Windows) are logged to
+  `hooks.log` in the state directory, and `moxi doctor slots` warns of them: a run whose
+  end was missed reads `crashed` after the next server start.
 - `read_screen(slot, screens)` says which of `CLAUDE_TRUST_DIR`, `CLAUDE_DEV_CHANNELS`,
   `CLAUDE_BYPASS_WARNING`, `CLAUDE_EXIT_DIALOG`, `CLAUDE_THEME_PICKER`, `CLAUDE_WELCOME`
   and `CLAUDE_CHROME_DIALOG` the run pane shows. `answer_screen(slot, screen, wait_s)`
-  answers one of the first four, and is the only call that sends a key. `pane_use` reads whether a person
-  is at the pane.
-- Errors are `SlotsError`s: `Refused` (with a `reason` word from `REASONS`), `TryAgain`,
-  `TmuxError`, `RegistryError` and `UsageError`.
+  answers one of the first four, and is the only call that sends a key. `pane_use` reads
+  whether a person is at the pane.
+- Errors are `SlotsError`s: `Refused` (with a `reason` word from `REASONS`, including
+  `batch-argv`), `TryAgain`, `TmuxError`, `RegistryError`, `UsageError`, and
+  `PaneCapError` when a launch's pane cap is on and can't be made, or is required by the
+  core's `memory_cap.required` and absent.
 
-Every call reaches the server through the socket under `MOXI_HOME`, so a caller gets a
-server of its own by setting `MOXI_HOME`.
+Every call reaches the server through the private runtime directory under `MOXI_HOME`, so
+a caller gets a server of its own by setting `MOXI_HOME`.
 
 ## License
 

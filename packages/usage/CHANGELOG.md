@@ -1,7 +1,36 @@
 # Changelog
 
-## 0.2.2 (unreleased)
+## Unreleased
 
+- On Windows the index could hold no live file: a file's `st_dev` and `st_ino` there (the
+  volume serial and 64-bit file id) can pass SQLite's signed range, and the pass stopped
+  with "Python int too large to convert to SQLite INTEGER". Such a number is kept as the
+  signed number of the same 64 bits, so reuse compares it as before.
+- On Windows the worker ceiling's path rule let no hand-off through: a path under a
+  hand-off or work root was tested with `/` only. It reads paths by this system's rules
+  (on Windows `\` divides and case doesn't count). A directory, a `git add --` path or
+  a listed command's `<handoff>` path in a Bash command may be written in Git Bash's
+  drive form (`/c/Users/...`), which is read as the drive path it names; it was resolved
+  as a folder `c` on the current drive and refused, so an agent on Git Bash was refused
+  its own hand-off commit.
+- The stop has a commit switch: a marked launch stamped `MOXI_USAGE_STOP_AT_COMMIT=1`
+  latches at its first commit after its warn mark. The guard reads the worktree's `HEAD`
+  before each call and compares it with the read before the first call of the request
+  that crossed the mark. A `[[ceiling.scopes]]` row's `stop_at_commit` (default false)
+  does the same for a scoped agent. Module interface 13 adds `STOP_AT_COMMIT_ENV`.
+- Usage accounts now provide launcher-safe home selection, and interface 12 brackets
+  queued runs with durable, account-scoped passive observations. The doctor prints the
+  canonical usage store and checks the launcher's last observation.
+- The stop runs on Codex too: past its stop mark a Codex session keeps git's wrap-up
+  forms, its notes through `apply_patch`, comms' tools and the stop's commands, and is
+  refused the rest.
+- A stopped session may also write its `.md` notes in the round folder its launch stamps
+  as `MOXI_USAGE_STOP_ROOT`, when that is an existing folder, and run the commands
+  `stop.allow_commands` lists (none by default). A listed command's new word
+  `<work-paths>` stands for one or more paths under the folder the command runs in.
+- Module interface 11 adds `STOP_ROOT_ENV`, `hand_in`, the hand-in steps a run's record
+  shows with each step's own limit, and `stop_state`, whether a run has passed its stop
+  mark.
 - A `[[notice]]` row takes `tell_queue_owner` (default false), which adds comms' queue
   owner (`[policy] queue_owner`) to its recipients and counts as the one recipient a row
   needs. It goes through comms' interface 5, so the `comms` extra now asks for

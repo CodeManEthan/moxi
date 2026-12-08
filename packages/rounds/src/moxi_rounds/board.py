@@ -85,7 +85,7 @@ from . import state as states
 ROUND_PART, STAGE_PART, END_PART = "round", "stage", "end"
 CLOSE = "close"
 ROUND_STEPS = (steps.DESIGN, steps.VERIFIES, steps.QUESTIONS)
-_STAGE_HEAD = (steps.COMMISSION, steps.BUILD, steps.CHECK)
+_STAGE_HEAD = (steps.COMMISSION, steps.BUILD, steps.CHECK, steps.RENDER)
 _STAGE_TAIL = (steps.VERIFY_BUILD, steps.FINISH)
 END_STEPS = (steps.RATIFY, steps.RETRO, CLOSE)
 _LABELS = {steps.VERIFIES: "verify", steps.VERIFY_BUILD: "verify"}
@@ -741,7 +741,7 @@ def rev(value: Mapping) -> str:
 
 
 def round_value(part_: Part, columns_: Sequence[Mapping], items: Items, *,
-                step: Mapping | None, counts: Mapping,
+                step: Mapping | None, counts: Mapping, stalls: Sequence[Mapping] = (),
                 known: workers.Workers | None = None) -> dict:
     """The round as the board shows it: what its show says of it, its lead, `step` and
     `counts` as the rounds listing gives them, its group, phrase, lines and folds, and
@@ -756,6 +756,7 @@ def round_value(part_: Part, columns_: Sequence[Mapping], items: Items, *,
              "standing": str(versions.standing(state)),
              "version": None if version is None else version.n,
              "step": None if step is None else dict(step), "counts": dict(counts),
+             "stalls": [dict(one) for one in stalls],
              "lead": part_.lead, "group": group(part_, found, items),
              "phrase": phrase(part_, found, items), "mine": items.count,
              "last_at": last_at(part_), "lines": made_lines, "folds": folds,
@@ -818,12 +819,14 @@ ACT_WORDS: dict[str, str] = {
     "question.replied": "question marked replied to",
     "question.put": "question put by a message",
     "stage.declared": "stage declared", "stage.changed": "stage changed",
+    "stage.start_set": "self-start set",
     "ruling.recorded": "ruling recorded", "ruling.shown": "rulings shown",
     "build.commissioned": "commissioned", "build.claimed": "claimed",
     "step.claimed": "step claimed", "step.worker": "step worker set",
     "act.agent": "worker's agent settled", "check.ran": "check ran", "ci.read": "CI read",
     "precheck.ran": "pre-check part recorded",
     "precheck.started": "pre-check part started",
+    "render.ran": "render command ran",
     "finding.marked": "finding marked", "wait.marked": "job marked",
     "wait.misfiled": "job marked misfiled",
     "brief.sized": "brief sized", "finish.action": "finish step run",
@@ -832,7 +835,8 @@ ACT_WORDS: dict[str, str] = {
     "build.dropped": "dropped", "round.dropped": "round dropped",
     "thread.decided": "thread decided", "repair": "record repaired",
     "round.closed": "round closed", "lead.changed": "lead changed",
-    "queue.join": "joined the queue", "queue.left": "left the queue",
+    "queue.join": "joined the queue", "queue.urgent": "marked urgent",
+    "queue.left": "left the queue",
     "queue.batch": "batched", "queue.landed": "landed by the queue",
     "queue.ejected": "ejected from the queue", "queue.requeued": "back in the queue",
     "queue.held": "held aside by the queue", "queue.released": "released by the queue",
@@ -940,18 +944,21 @@ EVENT_STEPS: dict[str, str | None] = {
     "question.answered": steps.QUESTIONS, "question.replied": steps.QUESTIONS,
     "question.put": steps.QUESTIONS,
     "stage.declared": steps.COMMISSION, "stage.changed": steps.COMMISSION,
+    "stage.start_set": steps.COMMISSION,
     "build.commissioned": steps.COMMISSION, "build.dropped": steps.COMMISSION,
     "build.claimed": None, "step.claimed": None, "step.worker": None,
     "act.agent": None,
     "ci.read": steps.CHECK, "finding.marked": steps.VERIFY_BUILD,
     "precheck.ran": steps.CHECK,
     "precheck.started": steps.CHECK,
+    "render.ran": steps.RENDER,
     "wait.marked": CLOSE, "wait.misfiled": CLOSE, "finish.action": steps.FINISH,
     "finish.done": steps.FINISH, "finish.kept": steps.FINISH,
     "lock.cleared": steps.FINISH, "repair": None, "round.closed": CLOSE,
     "round.dropped": CLOSE, "verdict.recorded": None, "ruling.recorded": None,
     "check.ran": None, "brief.sized": None, "lead.changed": None,
-    "queue.join": steps.FINISH, "queue.left": steps.FINISH, "queue.batch": steps.FINISH,
+    "queue.join": steps.FINISH, "queue.urgent": steps.FINISH,
+    "queue.left": steps.FINISH, "queue.batch": steps.FINISH,
     "queue.landed": steps.FINISH, "queue.ejected": steps.FINISH,
     "queue.requeued": steps.FINISH,
     "queue.held": steps.FINISH, "queue.released": steps.FINISH,

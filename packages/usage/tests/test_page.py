@@ -374,20 +374,30 @@ def test_the_announcement_offers_the_page_its_blocks_its_row_and_the_ui_extra():
     assert set(found.components) == {"page", "limits", "cost", "row", "project-facts"}
 
 
-def test_usage_offers_interfaces_1_to_10_and_no_other():
+def test_usage_offers_interfaces_1_to_13_and_no_other():
     from moxi_usage import api, module
 
-    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
-    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10):
+    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}
+    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13):
         found = modules.load("usage", interface=interface)
         assert found.ok, found.reason
         assert found.api is api
-    assert not modules.load("usage", interface=11).ok
+    assert not modules.load("usage", interface=14).ok
+    # what interface 13 adds is the commit switch's stamp
+    assert api.STOP_AT_COMMIT_ENV == "MOXI_USAGE_STOP_AT_COMMIT"
+    # what interface 11 adds is the stop's hand-in: the round folder's stamp and two reads
+    assert api.STOP_ROOT_ENV == "MOXI_USAGE_STOP_ROOT"
+    assert callable(api.hand_in) and callable(api.stop_state)
+    # what interface 12 adds: the passive job protocol and account helpers
+    assert callable(api.begin_job) and callable(api.finish_job)
+    assert callable(api.account_home) and callable(api.state_home)
+    assert api.ACCOUNT_ENV == "MOXI_USAGE_ACCOUNT"
     # what interface 10 adds is the skills report and its one-object answer
     assert "skills" in api.KINDS and callable(api.skills_answer)
     # what interface 9 adds is the queue stop's stamps and fired-purpose reading
     assert callable(api.fired_purposes)
-    assert api.session_readers() == ("claude", "codex", "opencode")
+    assert api.session_readers() == (
+        "claude", "codex", "opencode", "muse", "grok", "antigravity")
     assert (api.STOP_HANDOFF_ENV, api.STOP_WAY_OUT_ENV) == (
         "MOXI_USAGE_STOP_HANDOFF", "MOXI_USAGE_STOP_WAY_OUT")
     assert api.QUEUE_STOP_WAY_OUT == "queue"
@@ -396,7 +406,7 @@ def test_usage_offers_interfaces_1_to_10_and_no_other():
     # what interface 6 adds is there to call: the room answer
     assert callable(api.room) and callable(api.rule) and callable(api.check_rule)
     assert api.windows("claude") == ("5h", "7d")
-    assert api.windows("grok") == ()
+    assert api.windows("grok") == ("7d",)
     # what interface 5 adds is there to call: the page's reads of a window and a session
     assert callable(api.readings) and callable(api.per_percent) and callable(api.periods)
     assert callable(api.session_resume) and "dollars" in api.Resume.__dataclass_fields__

@@ -161,7 +161,7 @@ FORK_UNUSED = frozenset({"context", "context_turns"})
 #: The catalog rows a subagent route can enforce on its fork request.
 _SUBAGENT_ROWS = frozenset({"tool_limit", "tool_limit_list"})
 #: The harnesses a launch runs no children on: a child there is refused `child-needs`, and
-#: the page's catalog sends such a harness no child form.
+#: the page server's catalog sends such a harness no child form.
 NO_CHILDREN = frozenset({"codex"})
 #: The values this launcher can't run yet, by key: a child naming one is refused
 #: `not-yet`, naming the value. Every value of every key runs now, so it is empty.
@@ -704,13 +704,19 @@ def _check_hook_limit(name: str, settings: Mapping[str, object],
                            f"{limit_s:g} s", f"set {key} to {most} or less")
 
 
-def tool_rows(settings: Mapping[str, object]) -> dict[str, object]:
-    """The tool-limit rows a child runs with: its own, with the report command added to
-    its list when it owes a report (`tool_limit.with_report`)."""
+def tool_rows(settings: Mapping[str, object],
+              parent: Mapping[str, object] | None = None) -> dict[str, object]:
+    """The tool-limit rows a child runs with: its own; for a fork that sets none, the
+    ones it copies from its parent's recorded values `parent`. A child that owes a report
+    has the report command added to a limited list (`tool_limit.with_report`); a child
+    with no limit is left with none."""
     from . import tool_limit
 
+    keys = (tool_limit.LIMIT, tool_limit.LIST)
     rows = settings.get("rows") or {}
-    own = {k: rows[k] for k in (tool_limit.LIMIT, tool_limit.LIST) if k in rows}
+    own = {k: rows[k] for k in keys if k in rows}
+    if not own and parent is not None and str(settings.get("start") or "fork") == "fork":
+        own = {k: parent[k] for k in keys if k in parent}
     report = settings.get("report") or {}
     if report.get("to") in ("parent", "caller"):
         own = tool_limit.with_report(own)

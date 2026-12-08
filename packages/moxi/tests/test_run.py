@@ -38,6 +38,10 @@ POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
 #: The gate as its own process, as a unit runs it.
 GATE = [sys.executable, "-c", "import sys; from moxi.run import main; sys.exit(main())"]
 PY = sys.executable
+#: The interpreter itself, for a child that needs only the standard library and whose own
+#: pid a test compares with the one the gate records: on Windows a venv's python.exe starts
+#: the interpreter as its child, so a child run by `PY` reports a pid the gate never started.
+BASE_PY = getattr(sys, "_base_executable", None) or sys.executable
 
 
 @pytest.fixture
@@ -288,6 +292,30 @@ def test_the_command_has_the_gates_stdio(demo):
     assert done.stdout == "out\n" and done.stderr == "err\n"
 
 
+@pytest.mark.parametrize(("ttys", "shared"), [((), False), ((1,), True), ((0, 2), True)])
+def test_the_gate_shares_a_console_it_has(monkeypatch, ttys, shared):
+    monkeypatch.setattr(os, "isatty", lambda fd: fd in ttys)
+    assert run._has_console() is shared
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows creation flags")
+@pytest.mark.parametrize("console", [True, False])
+def test_a_command_opens_no_window_unless_the_gate_has_a_console(demo, monkeypatch,
+                                                                  tmp_path, console):
+    flags, real_popen, command = [], subprocess.Popen, str(tmp_path / "x.exe")
+
+    def refused(argv, *more, **options):
+        if list(argv)[:1] != [command]:   # platform's own `ver`, say
+            return real_popen(argv, *more, **options)
+        flags.append(options["creationflags"])
+        raise OSError("not started here")
+
+    monkeypatch.setattr(run, "_has_console", lambda: console)
+    monkeypatch.setattr(subprocess, "Popen", refused)
+    assert run.main(["--record", "demo/snapshot", "--", command]) == 127
+    assert bool(flags[0] & subprocess.CREATE_NO_WINDOW) is not console
+
+
 @POSIX
 def test_a_command_ended_by_a_signal_is_128_plus_its_number(demo):
     code = run.main(["--record", "demo/snapshot", "--",
@@ -342,8 +370,9 @@ def test_log_rolls_past_its_cap(demo, monkeypatch):
     code = run.main(["--record", "demo/daemon", "--log", str(log), "--",
                      *py("""
                          import sys
-                         for i in range(30):
-                             sys.stdout.write("x" * 99 + "\\n"); sys.stdout.flush()
+                         for i in range(30):  # bytes: a text stdout ends \\r\\n on Windows
+                             sys.stdout.buffer.write(b"x" * 99 + b"\\n")
+                             sys.stdout.flush()
                          """)])
     assert code == 0
     older = log.with_name("daemon.log.1")
@@ -380,8 +409,8 @@ def test_a_command_that_cannot_start_says_so_in_the_log(demo, tmp_path):
 def test_runtime_file_names_the_running_command_and_goes_with_it(demo, tmp_path):
     path = run.runtime_path("demo", "daemon")
     seen = tmp_path / "seen"
-    code = run.main(["--record", "demo/daemon", "--runtime", "--",
-                     *py(f"""
+    code = run.main(["--record", "demo/daemon", "--runtime", "--", BASE_PY, "-c",
+                     textwrap.dedent(f"""
                          import os, pathlib, time
                          p = pathlib.Path({str(path)!r})
                          for _ in range(200):
@@ -497,6 +526,36 @@ def test_ending_the_gate_ends_the_job_unless_a_child_broke_away(demo, tmp_path, 
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Job Objects are Windows's")
+def test_the_command_is_in_its_job_before_it_runs(demo, tmp_path, monkeypatch):
+    """Putting a process in its job takes a second here, longer than the command takes to
+    start a child: a command that ran before it was in its job would have started that
+    child outside it, and closing the job at the command's exit would leave it running."""
+    from moxi import _win
+    from moxi import proc as mproc
+
+    assign = _win.Job.assign
+
+    def slow(self, pid):
+        time.sleep(1.0)
+        assign(self, pid)
+    monkeypatch.setattr(_win.Job, "assign", slow)
+    pidfile = tmp_path / "grandchild"
+    assert run.main(["--record", "demo/daemon", "--stop", "group", "--", *py(f"""
+        import pathlib, subprocess, sys
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+        pathlib.Path({str(pidfile)!r}).write_text(str(child.pid))
+        """)]) == 0
+    grandchild = mproc.identity(int(pidfile.read_text()))
+    try:
+        _wait_for(lambda: grandchild is None or not mproc.alive(grandchild))
+    finally:
+        if grandchild is not None and mproc.alive(grandchild):
+            os.kill(grandchild.pid, signal.SIGTERM)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Job Objects are Windows's")
 @pytest.mark.parametrize("stop,survives", [("group", False), ("process", True)])
 def test_a_timer_runs_detached_child_outlives_the_run_only_with_stop_process(
         demo, tmp_path, stop, survives):
@@ -516,12 +575,13 @@ def test_a_timer_runs_detached_child_outlives_the_run_only_with_stop_process(
     done = subprocess.run([*GATE, "--if", "demo.rows.backup", "--record", "demo/backup",
                            "--stop", stop, "--", *command], timeout=60)
     assert done.returncode == 0
+    # None: the child had already ended when its pid was read.
     child = mproc.identity(int(pidfile.read_text()))
     time.sleep(1)
     try:
-        assert mproc.alive(child) is survives
+        assert (child is not None and mproc.alive(child)) is survives
     finally:
-        if mproc.alive(child):
+        if child is not None and mproc.alive(child):
             os.kill(child.pid, signal.SIGTERM)
 
 
@@ -784,7 +844,7 @@ def test_the_runtime_file_the_gate_writes_reads_live_in_the_task_scheduler_backe
     child = (f"import os, pathlib, time; pathlib.Path({str(pid_file)!r})"
              f".write_text(str(os.getpid())); p = pathlib.Path({str(stop_file)!r}); "
              "[time.sleep(0.05) for _ in range(600) if not p.exists()]")
-    words = _gate_words("schtasks", _spec("daemon", command=(PY, "-c", child)))
+    words = _gate_words("schtasks", _spec("daemon", command=(BASE_PY, "-c", child)))
     runtime = backend.runtime_file("demo", "relay")
     proc = subprocess.Popen([PY, "-m", "moxi", "run", *words])
     try:

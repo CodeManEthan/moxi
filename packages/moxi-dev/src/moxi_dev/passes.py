@@ -1,15 +1,33 @@
-"""Join pre-check parts handed to moxi-dev by its caller.
+"""Join pre-check parts handed to moxi-dev by its caller, and judge the line passes it
+hands over.
 
 This module keeps no record.  It parses JSON objects from a stream, selects the newest
 object for each part at one commit and base, and answers whether lint and test shards
-cover a package.  The durable record belongs to the caller.
+cover a package.  It also reads the list of line passes rounds hands in
+`check.PASSED_ENV` and answers which picked packages stand on one (`standings`): the
+one rule both the pre-check and the check's skip follow.  The durable record belongs to
+the caller.
 """
 
 from __future__ import annotations
 
 import json
+import re
+import subprocess
+import tomllib
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, TextIO
+
+from moxi.names import HARNESS
+
+from . import check, listing
+
+
+#: A tests part's `files` when it runs only its package's listing test files
+#: (`moxi_dev.listing`); a part of the whole suite names none.
+LISTING = "listing"
 
 
 class PartsError(ValueError):
@@ -66,6 +84,8 @@ def part_id(entry: Mapping[str, Any]) -> str | None:
         return "lint"
     if kind == "tests" and isinstance(entry.get("package"), str) \
             and isinstance(entry.get("shard"), str):
+        if entry.get("files") == LISTING:
+            return f"tests:{entry['package']}:{LISTING}:{entry['shard']}"
         return f"tests:{entry['package']}:{entry['shard']}"
     return None
 
@@ -94,8 +114,10 @@ def lint_passed(entries: Iterable[Mapping[str, Any]], packages: Sequence[str]) -
     return all(name in by_name and by_name[name].get("ok") is True for name in packages)
 
 
-def tests_passed(entries: Iterable[Mapping[str, Any]], package: str, base: str) -> bool:
-    """Whether passing shards cover every residue for `package` under `base`.
+def tests_passed(entries: Iterable[Mapping[str, Any]], package: str, base: str, *,
+                 files: str | None = None) -> bool:
+    """Whether passing shards cover every residue for `package` under `base`: of its
+    whole suite, or with `files` `LISTING` of its listing test files alone.
 
     Coverage is judged at the largest denominator seen. A coarser passing shard covers
     each finer residue congruent to it. Every covering shard must name how many tests it
@@ -107,7 +129,7 @@ def tests_passed(entries: Iterable[Mapping[str, Any]], package: str, base: str) 
     """
     rows = [entry for entry in entries
             if entry.get("kind") == "tests" and entry.get("package") == package
-            and entry.get("base") == base]
+            and entry.get("base") == base and entry.get("files") == files]
     if not rows:
         return False
     shards: list[tuple[int, int, Mapping[str, Any]]] = []
@@ -146,5 +168,344 @@ def _test_passed(entry: Mapping[str, Any]) -> bool:
             and selected >= 0 and entry.get("browser") in ("ran", "none"))
 
 
-__all__ = ["PartsError", "at", "lint_passed", "part_id", "passed", "read", "shard",
-           "tests_passed"]
+# --- the line passes rounds hands over ---------------------------------------------------
+
+#: What joins the list's entries.
+LIST_SEP = ","
+#: How rounds read the merges between a pass and the tip: `clean` when each is a merge of
+#: the target git remakes with the same tree (or there is none), `hand` otherwise.
+MERGES = ("clean", "hand")
+#: How a package stands: on a pass at the tip itself, on one at an earlier commit with
+#: nothing in its set changed since, or carried across clean merges of the target.
+HOW = ("tip", "paths", "carried")
+
+_COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
+class ListError(ValueError):
+    """The list of line passes can't be read; the message says why."""
+
+
+@dataclass(frozen=True)
+class Passed:
+    """One line pass rounds recorded: its commit, the merge-base its check ran under, and
+    how rounds read the merges since."""
+
+    commit: str
+    base: str
+    merges: str
+
+    def text(self) -> str:
+        return f"{self.commit}:{self.base}:{self.merges}"
+
+
+@dataclass(frozen=True)
+class Standing:
+    """A package standing on a line pass: the pass, how it stands (`HOW`), the members
+    of its set, and for a carried pass what the target's merged change reached."""
+
+    package: str
+    commit: str
+    base: str
+    how: str
+    members: tuple[str, ...]
+    main: tuple[str, ...] = ()
+
+    def reason(self, tip: str) -> str:
+        """Why the package stands, as the check and the pre-check print it."""
+        at = self.commit[:12]
+        if self.how == "tip":
+            return (f"{self.package} stands: the check rounds recorded at this tip, "
+                    f"{tip[:12]}, under the same settings passed it")
+        count = len(self.members)
+        if self.how == "paths":
+            return (f"{self.package} stands: the check rounds recorded at {at} covered it, "  # noqa: MX7 -- a commit id
+                    f"and neither {self.package}, its declared moxi dependencies ({count} "
+                    f"package{'' if count == 1 else 's'}) nor any root file changed since")
+        reached = ", ".join(self.main) or "nothing"
+        return (f"{self.package} stands: the check rounds recorded at {at} covered it; the "  # noqa: MX7 -- a commit id
+                f"build's own commits since changed nothing in its set, and main's merged "
+                f"change reaches none of it ({reached})")
+
+
+def parse_list(text: str) -> tuple[Passed, ...]:
+    """The entries of a list as rounds writes it: `<commit>:<merge-base>:<merges>`
+    joined by `LIST_SEP`, newest first; an empty text is no entry."""
+    if not text.strip():
+        return ()
+    found = []
+    for number, raw in enumerate(text.split(LIST_SEP), 1):
+        raw = raw.strip()
+        parts = raw.split(":")
+        if (len(parts) != 3 or not all(_COMMIT.fullmatch(one) for one in parts[:2])
+                or parts[2] not in MERGES):
+            raise ListError(f"entry {number} of the list of line passes, {raw!r}, is not "
+                            f"<commit>:<merge-base>:{'|'.join(MERGES)} with full commit "
+                            f"ids")
+        found.append(Passed(*parts))
+    return tuple(found)
+
+
+def list_text(entries: Sequence[Passed]) -> str:
+    """The list as `parse_list` reads it."""
+    return LIST_SEP.join(entry.text() for entry in entries)
+
+
+def _pyproject(path: Path) -> dict[str, Any]:
+    try:
+        return tomllib.loads((path / "pyproject.toml").read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise check.CheckError(f"{path / 'pyproject.toml'} can't be read ({exc})") from exc
+
+
+def _names(strings: Iterable[object], members: Iterable[str]) -> set[str]:
+    known = set(members)
+    return {name for name in (check.requirement_name(one) for one in strings
+                              if isinstance(one, str)) if name in known}
+
+
+def group_owners(packages: Sequence[check.Package]) -> dict[str, frozenset[str]]:
+    """Each entry-point group a member registers into, with the members that own it, by
+    folder: a group named `moxi.<x>` or `moxi.<x>.<rest>` is owned by the member whose
+    `moxi.modules` entry is named `<x>`; any other group, and one named for no
+    registered module, is owned by none. Read from the `pyproject.toml` files alone."""
+    data = {package.dir: _pyproject(package.path) for package in packages}
+    return _owners({name: one.get("project", {}).get("entry-points", {})
+                    for name, one in data.items()})
+
+
+def _owners(entry_points: Mapping[str, Mapping[str, Any]]) -> dict[str, frozenset[str]]:
+    modules: dict[str, set[str]] = {}
+    for name, groups in entry_points.items():
+        for module in groups.get(f"{HARNESS}.modules", {}):
+            modules.setdefault(module, set()).add(name)
+    found = {}
+    for groups in entry_points.values():
+        for group in groups:
+            parts = group.split(".")
+            owners = (modules.get(parts[1], set())
+                      if parts[0] == HARNESS and len(parts) >= 2 else set())
+            found[group] = frozenset(owners)
+    return found
+
+
+def member_sets(packages: Sequence[check.Package]) -> dict[str, frozenset[str]]:
+    """Each member's set, by folder under `packages/`, read from the members'
+    `pyproject.toml` files alone (nothing is imported or scanned).
+
+    Its first edges are what its own file declares (dependencies, every extra, its own
+    dependency groups), the check's own distribution, and every other member that
+    registers an entry point into a group it owns: a group named `moxi.<x>` or
+    `moxi.<x>.<rest>` is owned by the member whose `moxi.modules` entry is named `<x>`.
+    From the first edges the set follows dependencies and extras, never another member's
+    groups or registrants. The member itself is not in its set."""
+    data = {package.dist: _pyproject(package.path) for package in packages}
+    by_dist = {package.dist: package for package in packages}
+    deps: dict[str, set[str]] = {}
+    groups: dict[str, set[str]] = {}
+    entry_points: dict[str, Mapping[str, Any]] = {}
+    for dist, one in data.items():
+        project = one.get("project", {})
+        strings = list(project.get("dependencies", []))
+        for extra in project.get("optional-dependencies", {}).values():
+            strings += extra
+        deps[dist] = _names(strings, by_dist) - {dist}
+        groups[dist] = _names([entry for group in one.get("dependency-groups", {}).values()
+                               for entry in group], by_dist) - {dist}
+        entry_points[dist] = project.get("entry-points", {})
+    owners = _owners(entry_points)
+    reverse: dict[str, set[str]] = {dist: set() for dist in data}
+    for dist, names in entry_points.items():
+        for group in names:
+            for owner in owners[group] - {dist}:
+                reverse[owner].add(dist)
+    sets = {}
+    for dist in data:
+        found = deps[dist] | groups[dist] | reverse[dist]
+        if check.CHECK_DIST in data:
+            found.add(check.CHECK_DIST)
+        queue = list(found)
+        while queue:
+            for one in deps[queue.pop()] - found:
+                found.add(one)
+                queue.append(one)
+        sets[by_dist[dist].dir] = frozenset(by_dist[one].dir for one in found - {dist})
+    return sets
+
+
+def dirty(root: Path) -> bool:
+    """Whether the worktree has changes, untracked files included, outside the check's
+    own `.moxi-dev` folder."""
+    rows = check._git(root, "status", "--porcelain", "--untracked-files=all", "-z"
+                      ).split("\0")
+    return any(row and not row[3:].replace("\\", "/").startswith(".moxi-dev/")
+               for row in rows)
+
+
+class _Reader:
+    """The git reads `standings` makes, each made once."""
+
+    def __init__(self, root: Path, packages: Sequence[check.Package]) -> None:
+        self.root = root
+        self.packages = packages
+        self.member_dirs = {package.dir: package.path.relative_to(root).as_posix()
+                        for package in packages}
+        self._diffs: dict[tuple[str, ...], list[str]] = {}
+        self._ancestors: dict[tuple[str, str], bool] = {}
+
+    def diff(self, *revisions: str) -> list[str]:
+        if revisions not in self._diffs:
+            self._diffs[revisions] = [name for name in check._git(
+                self.root, "diff", "--name-only", "--no-renames", "-z", *revisions
+            ).split("\0") if name]
+        return self._diffs[revisions]
+
+    def ancestor(self, one: str, of: str) -> bool:
+        if (one, of) not in self._ancestors:
+            done = subprocess.run(["git", "merge-base", "--is-ancestor", one, of],
+                                  cwd=self.root, capture_output=True)
+            self._ancestors[(one, of)] = done.returncode == 0
+        return self._ancestors[(one, of)]
+
+    def own_commits(self, tip: str, since: str, base: str) -> list[str]:
+        """The paths the build's own commits since `since` change, each non-merge commit
+        read against its parent."""
+        commits = check._git(self.root, "rev-list", "--no-merges", tip, f"^{since}",  # noqa: MX7 -- since is a commit id
+                             f"^{base}").split()
+        paths: list[str] = []
+        for commit in commits:
+            paths += self.diff(f"{commit}^", commit)
+        return paths
+
+    def member_of(self, path: str) -> str | None:
+        """The member `path` is under, by folder; None for a root file."""
+        for name, member_dir in self.member_dirs.items():
+            if path == member_dir or path.startswith(member_dir + "/"):
+                return name
+        return None
+
+
+def _reaches(reader: _Reader, paths: Iterable[str], names: frozenset[str]) -> bool:
+    """Whether any of `paths` is under a member in `names` or is a root file."""
+    return any((member := reader.member_of(path)) is None or member in names
+               for path in paths)
+
+
+def standings(root: Path, tip: str, base: str, entries: Sequence[Passed],
+              chosen: Sequence[check.Package], packages: Sequence[check.Package], *,
+              src_listers: Iterable[str]) -> dict[str, Standing]:
+    """Which packages of `chosen` stand at `tip` (whose merge-base with the target is
+    `base`), each on the first entry of `entries` that meets every rule, by folder.
+
+    Nothing stands without a list or on a worktree with changes. A package stands on an
+    entry `P:M:K` when the check at P, scoped under M, picked it, and either P is the tip
+    and M its base (`tip`: it stands whole), or its src lists no installed modules
+    (`src_listers`, `moxi_dev.listing`), P is an earlier commit of the build (an ancestor
+    of the tip, not of its base), and since P nothing under the package, under a member of
+    its set (`member_sets`) or at a root file changed (`paths`), or K is `clean`, M is an
+    ancestor of the base, the build's own commits since P change none of those, and the
+    dependents' pick of what the target's merge brought (`check.pick`) names neither the
+    package nor a member of its set (`carried`)."""
+    if not entries or not chosen or dirty(root):
+        return {}
+    reader = _Reader(root, packages)
+    sets = member_sets(packages)
+    listers = set(src_listers)
+    stood: dict[str, Standing] = {}
+    for package in chosen:
+        members = sets.get(package.dir, frozenset())
+        for entry in entries:
+            try:
+                found = _stands(reader, entry, package.dir, members, tip, base,
+                                packages, listed=package.dir in listers)
+            except check.CheckError:
+                # A commit git can't read, as after a rebase, is passed over.
+                continue
+            if found is not None:
+                stood[package.dir] = found
+                break
+    return stood
+
+
+def _stands(reader: _Reader, entry: Passed, name: str, members: frozenset[str], tip: str,
+            base: str, packages: Sequence[check.Package], *, listed: bool
+            ) -> Standing | None:
+    """How package `name` stands on `entry` at `tip`, or None (see `standings`)."""
+    picked = {one.dir for one in check.pick(
+        packages, reader.diff(entry.base, entry.commit), with_dependents=False)}
+    if name not in picked:
+        return None
+    ordered = tuple(sorted(members))
+    if entry.commit == tip and entry.base == base:
+        return Standing(name, entry.commit, entry.base, "tip", ordered)
+    if listed or entry.commit == tip:
+        return None
+    if not reader.ancestor(entry.commit, tip) or reader.ancestor(entry.commit, base):
+        return None
+    whole = members | {name}
+    if not _reaches(reader, reader.diff(entry.commit, tip), whole):
+        return Standing(name, entry.commit, entry.base, "paths", ordered)
+    carried = _carried(reader, entry, tip, base, packages, whole)
+    if carried is not None:
+        return Standing(name, entry.commit, entry.base, "carried", ordered, carried)
+    return None
+
+
+def _carried(reader: _Reader, entry: Passed, tip: str, base: str,
+             packages: Sequence[check.Package], whole: frozenset[str]
+             ) -> tuple[str, ...] | None:
+    """What the target's merged change reached, when the pass carries across it; None
+    when it doesn't."""
+    if entry.merges != "clean" or not reader.ancestor(entry.base, base):
+        return None
+    if _reaches(reader, reader.own_commits(tip, entry.commit, base), whole):
+        return None
+    merged = reader.diff(entry.base, base)
+    reach = {one.dir for one in check.pick(packages, merged, with_dependents=True)}
+    if reach & whole:
+        return None
+    roots = {path.split("/", 1)[0] for path in merged if reader.member_of(path) is None}
+    return tuple(sorted(reach)) + tuple(sorted(roots))
+
+
+def judge(root: Path, tip: str, base: str, given: Sequence[Passed],
+          chosen: Sequence[check.Package], packages: Sequence[check.Package]
+          ) -> tuple[dict[str, Standing], dict[str, tuple[str, ...]]]:
+    """With a list, which picked packages stand (`standings`), the listing finder run
+    over every package of the pick, and the listing test files each that stands on a
+    pass at an earlier commit still runs; with none, neither. The check's skip and the
+    pre-check both read it, so they owe the same."""
+    if not given or not chosen:
+        return {}, {}
+    found = {package.dir: listing.read(package.path) for package in chosen}
+    stands = standings(root, tip, base, given, chosen, packages,
+                       src_listers=[name for name, one in found.items() if one.src])
+    files = {name: found[name].files for name, one in stands.items()
+             if one.how != "tip" and found[name].files}
+    return stands, files
+
+
+__all__ = [
+    "HOW",
+    "LISTING",
+    "LIST_SEP",
+    "ListError",
+    "MERGES",
+    "Passed",
+    "PartsError",
+    "Standing",
+    "at",
+    "dirty",
+    "group_owners",
+    "judge",
+    "lint_passed",
+    "list_text",
+    "member_sets",
+    "parse_list",
+    "part_id",
+    "passed",
+    "read",
+    "shard",
+    "standings",
+    "tests_passed",
+]

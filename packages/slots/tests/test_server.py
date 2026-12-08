@@ -4,15 +4,18 @@ refusals, and `ensure` where a supervisor runs."""
 from __future__ import annotations
 
 import os
+import sys
 import time
 from types import SimpleNamespace
 
 import pytest
 
-from moxi_slots import places, server
+from moxi_slots import places, server, shell
 from moxi_slots.errors import TryAgain
 
 from slots_kit import record
+
+POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX tmux/socket test")
 
 pytestmark = pytest.mark.touches("packages/slots/src/moxi_slots/server.py")
 
@@ -43,23 +46,39 @@ def test_the_user_config_is_the_first_tmux_would_read(fence):
     assert server.user_conf(env) == str(home / ".tmux.conf")
 
 
+@POSIX
 def test_the_config_sources_the_users_then_sets_the_options_after(fence):
     home = fence.short / "h"
     home.mkdir()
     (home / ".tmux.conf").write_text("")
-    text = server.config_text(None, {"HOME": str(home)})
+    text = server.config_text(None, {"HOME": str(home)}, shell_script="/env/bin/sh ell")
     lines = [line for line in text.splitlines() if not line.startswith("#")]
     assert lines == ["source-file -q '/etc/tmux.conf'",
                      f"source-file -q '{home}/.tmux.conf'",
+                     "set -gF @moxi_user_command '#{default-command}'",
                      "set -s exit-empty off", "set -s exit-unattached off",
+                     "set -g default-command \"exec '/env/bin/sh ell'\"",
                      "set -g destroy-unattached off"]
 
 
+def test_the_default_command_carries_only_what_places_the_config():
+    env = {"HOME": "/h", "MOXI_HOME": "/m x", "MOXI_SLOTS_CONFIG_HOME": "/c",
+           "XDG_CONFIG_HOME": "/x", "XDG_STATE_HOME": "/s", "SECRET_TOKEN": "t",
+           "MOXI_SLOTS_HOME": ""}
+    command = shell.command("/env/bin/moxi-slots-shell", env)
+    assert command == ("exec /env/bin/moxi-slots-shell 'MOXI_HOME=/m x' "
+                       "MOXI_SLOTS_CONFIG_HOME=/c XDG_CONFIG_HOME=/x")
+    assert shell.is_command(command, "/env/bin/moxi-slots-shell")
+    assert not shell.is_command("exec zsh", "/env/bin/moxi-slots-shell")
+    assert not shell.is_command("exec '", "/env/bin/moxi-slots-shell")
+
+
 def test_a_named_config_replaces_the_users():
-    text = server.config_text("/conf/it's mine.conf", {"HOME": "/nowhere"})
+    text = server.config_text("/conf/it's mine.conf", {"HOME": "/nowhere"},
+                              shell_script="/s")
     lines = [line for line in text.splitlines() if not line.startswith("#")]
     assert lines[0] == 'source-file -q "/conf/it\'s mine.conf"'
-    assert len(lines) == 4
+    assert len(lines) == 6
 
 
 def test_the_sweep_removes_launch_files_older_than_the_bound(fence):
@@ -84,11 +103,13 @@ def test_the_wrapper_refuses_without_a_recorded_tmux():
     assert server.main([]) == 1
 
 
+@POSIX
 def test_the_wrapper_refuses_tmux_below_the_floor(fake_tmux):
     record("tmux", str(fake_tmux("tmux 3.0")))
     assert server.main([]) == 3
 
 
+@POSIX
 def test_ensure_never_starts_a_server_a_supervisor_should_run(fake_tmux, monkeypatch):
     record("tmux", str(fake_tmux()))
     monkeypatch.setattr(server, "supervised", lambda: True)
@@ -100,6 +121,7 @@ def test_ensure_never_starts_a_server_a_supervisor_should_run(fake_tmux, monkeyp
     assert started == []
 
 
+@POSIX
 def test_a_missing_unit_names_the_install(fake_tmux, monkeypatch):
     from moxi.units import UnitState
 
@@ -112,6 +134,7 @@ def test_a_missing_unit_names_the_install(fake_tmux, monkeypatch):
         server.ensure()
 
 
+@POSIX
 def test_a_missing_unit_on_an_editable_install_says_to_start_the_server_by_hand(
         fake_tmux, monkeypatch):
     from moxi.units import UnitState

@@ -2,7 +2,7 @@
 session id, and its life: it ends on its own SIGTERM, an EPIPE on its stdout
 or a change of parent, never on anything the runner says, and a hangup or an interrupt
 from a terminal does not end it. With `--headless` it is the same endpoint, its guards
-run nobody watching."""
+run nobody watching, but in a host's run, where it serves the guards alone."""
 
 from __future__ import annotations
 
@@ -22,6 +22,9 @@ import moxi_turns as turns
 from claude_runner import post
 from conftest import write_config
 from moxi_turns import claude_leg as leg
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32",
+                                reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 
 ENDPOINT = [sys.executable, "-m", "moxi_turns.claude_endpoint"]
 
@@ -51,9 +54,9 @@ def _until(predicate, timeout=PROC_WAIT_S):
 def spawn(turns_env):
     procs = []
 
-    def make(argv=ENDPOINT):
+    def make(argv=ENDPOINT, env=None):
         p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE)
+                             stderr=subprocess.PIPE, env=env)
         procs.append(p)
         return p
 
@@ -180,6 +183,52 @@ def test_headless_is_the_full_endpoint_with_its_guards_unwatched(spawn, turns_en
     p.send_signal(signal.SIGTERM)
     assert p.wait(timeout=PROC_WAIT_S) == 0
     assert not os.path.exists(os.path.dirname(first["mod_sock"]))
+
+
+@pytest.mark.parametrize("flag", ["--headless", "--guards-only"])
+def test_in_a_hosts_run_headless_serves_the_guards_alone(spawn, turns_env, flag):
+    from moxi_turns.claude_host import CLAUDE_HOST_ENV
+
+    write_config(turns_env, "[guards]\nremoval = true\nquestion_mode = true\n")
+    # This process stands in for the run's Claude Code, so its parent is the host.
+    p = spawn([*ENDPOINT, flag], env={**os.environ, CLAUDE_HOST_ENV: str(os.getppid())})
+    first = _first(p)
+    assert first["op"] == "hello" and first["pid"] == p.pid
+    assert "prompt_wait_ms" not in first and "floors" not in first
+    assert [e["id"] for e in first["guards"] if e["id"].startswith("turns.")] == [
+        "turns.removal"]
+    _, answer = post(first["mod_sock"], leg.PATH_REPORT, {"seq": 1, "kind": "session",
+                                                          "session_id": "s-hosted"})
+    assert answer["ok"]
+    _, answer = post(first["mod_sock"], leg.PATH_GUARD, {
+        "call": {"tool": "Bash", "input": {"command": "cd /tmp/x && rm -rf *"}},
+        "guards": ["turns.removal"]})
+    assert answer["ok"] and answer["deny"]
+    _, answer = post(first["mod_sock"], leg.PATH_STOP, {"stop_hook_active": False})
+    assert answer["ok"] and answer["reason"] is None
+    # No caller finds it: the host's endpoint is the session's one endpoint.
+    time.sleep(0.3)
+    assert turns.find(session_id="s-hosted") is None
+    p.send_signal(signal.SIGTERM)
+    assert p.wait(timeout=PROC_WAIT_S) == 0
+    assert not os.path.exists(os.path.dirname(first["mod_sock"]))
+
+
+def test_a_host_stamp_whose_pid_is_not_the_runs_parent_gets_the_full_endpoint(
+        spawn, turns_env):
+    from moxi_turns.claude_host import CLAUDE_HOST_ENV
+
+    # A Claude Code a host's run starts in turn inherits the stamp; its parent is not
+    # the host, so its endpoint is the full one.
+    p = spawn([*ENDPOINT, "--headless"],
+              env={**os.environ, CLAUDE_HOST_ENV: str(os.getpid())})
+    first = _first(p)
+    assert first["op"] == "hello" and "prompt_wait_ms" in first
+    post(first["mod_sock"], leg.PATH_REPORT, {"seq": 1, "kind": "session",
+                                              "session_id": "s-nested"})
+    assert _until(lambda: turns.find(session_id="s-nested") is not None)
+    p.send_signal(signal.SIGTERM)
+    assert p.wait(timeout=PROC_WAIT_S) == 0
 
 
 def test_headless_with_a_broken_config_sends_one_failed_line(spawn, turns_env):

@@ -13,7 +13,7 @@
     running() -> tuple[Running, ...]        # interface 2: the launches running now
     fork(session_id) -> LaunchResult        # interface 3: fork a session, live or not
     exit_session(session_id) -> Result      # interface 3: exit a quiet launched session
-    slots_here() -> bool                    # interface 3: whether tmux slots run here
+    slots_here() -> bool                    # interface 3: whether slots run here
     reuse_mismatch(request, parent_request_id)    # interface 5: compared row names
     launch_env(row) -> dict                 # interface 5: one row's recorded environment
     session_roots(row) -> dict              # interface 5: one row's transcript roots
@@ -21,6 +21,8 @@
                                             # child, its invocation minted
     wait_report(request_id, timeout_s) -> Report    # interface 5: that child's report
     alive(session_id) -> bool | None        # interface 5: whether a session still runs
+    usage_state_home() -> str | None        # interface 5: queue-observed usage store
+    fork_points(session_ids) -> dict        # interface 6: each fork's parent and start
     launch_on(machine, words) -> LaunchedOn # a launch on another machine (`remote`)
     machine_launches() -> list[dict]        # every recorded machine's launches, here too
 
@@ -166,6 +168,15 @@ A launch learns some ids after its session starts (a Codex launch's id, the new 
 nothing but an older log's schema update, as any opening does; a launch log held too long
 raises `Busy`, and the caller asks again.
 
+**A fork's fork point** (interface 6): `fork_points(session_ids)` gives, for each id whose
+launch is a fork (`fork_of` set), the session id it copied and the `created_at` of the
+fork's first launch, in one opening of the launch log. A resume of a fork records the
+fork's `fork_of` again but a later `created_at`, so the read follows `resume_of` back to
+the launch that made the fork, and a resumed fork keeps its first point. A fork of a fork
+has a launch of its own, so its point is its own. An id no launch holds, a launch that is
+no fork, and a resume whose earlier launch the log no longer holds answer None: the
+caller can't tell where the fork's own turns begin.
+
 **The launches running now** (interface 2): `running()` gives each launch not `failed`
 that records a process or an endpoint, newest first, with whether its process runs now
 (`live.alive`); by default only those whose process runs. It reads the launch log and the
@@ -191,7 +202,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from moxi import exit as exits
 from moxi import files
@@ -200,19 +211,48 @@ from moxi import modules as moxi_modules
 from moxi import store as core_store
 from moxi import terminal
 
-from . import (caller, catalog, compose, fence, first, handoffs, identity, live, names, parks,
-               presets, recycle, slots, store, targets, waiter)
+# keep-sorted start
+from . import caller
+from . import catalog
+from . import compose
+from . import fence
+from . import first
+from . import handoffs
+from . import identity
+from . import live
+from . import names
+from . import parks
+from . import presets
+from . import recycle
 from . import signin as signin_mod
-from .compose import Composition, common
-from .compose.common import KEEP_WARM_ENV, RECYCLE_ON_EXPIRY_ENV
+from . import slots
+from . import store
+from . import targets
+from . import waiter
+from .compose import Composition
+from .compose import common
+from .compose.common import KEEP_WARM_ENV
+from .compose.common import RECYCLE_ON_EXPIRY_ENV
 from .first import TURNS_ENV
-from .listeners import RELAUNCH_ENV, REQUEST_ENV
+from .listeners import RELAUNCH_ENV
+from .listeners import REQUEST_ENV
 from .slots import SLOTS_ENV
+# keep-sorted end
 
 if TYPE_CHECKING:
+    # keep-sorted start
     from . import keepwarm
+    # keep-sorted end
 
 log = logging.getLogger("moxi.launcher.api")
+
+
+def usage_state_home(*, env: Mapping[str, str] | None = None) -> str | None:
+    """The usage store last observed by a queue tick, under interface 5."""
+    from .usage_client import recorded_state_home
+
+    return recorded_state_home(env)
+
 
 #: A refusal: what `check` lists and `launch` raises, with `code`, `problem`, `hint` and
 #: `exit_code`.
@@ -430,12 +470,23 @@ class LaunchRequest:
     stable_prefix: bool | None = None
     #: Extra queue-owned words after the hand-off destination instruction.
     context_handoff: str | None = None
+    #: A queued run's exact hand-off file, set only by the queue: the run's `stop_at` is
+    #: then the queue's stop, whose way out is the queue's next run, so it needs no slot
+    #: and no `recycle_at_limit = relaunch`. None for every other launch.
+    queue_stop: str | None = None
+    #: A headless queued run's job id, set only by the queue on every such run, marked or
+    #: not: its session is stamped with it (`queue_foreground.QUEUE_JOB_ENV`). None for
+    #: every other launch.
+    queue_job: str | None = None
     #: A fresh child launch's mark (`ChildMark`): its row records it, its stamps go on
     #: the launch, and its kind reads `child`. None for a launch no child firing made.
     child: ChildMark | None = None
     #: The mark of a launch asked from another machine (`Remote`); None for one typed or
     #: asked on this machine.
     remote: Remote | None = None
+    #: A launch for a round's step: `{round, stage, step, role}`, recorded on its row as
+    #: `round_step`; None for every other launch.
+    round_step: Mapping[str, object] | None = None
 
 
 @dataclass(frozen=True)
@@ -549,7 +600,7 @@ class LaunchResult:
     """What one launch did, as its row in the launch log says.
 
     `state` and `reason` are the row's; `exit_code` is what the command exits with. `pid`
-    is the process started, and `slot` the tmux slot it runs in for a slot launch.
+    is the process started, and `slot` the slot it runs in for a slot launch.
     `duplicate` is set when the request id was already in the
     launch log, so nothing was started and this is the stored row's outcome. `warnings`
     are one line each, `line` one line for the caller. `outcome` is the first turn's, when
@@ -917,7 +968,7 @@ def _resolve(request, env: Mapping[str, str] | None = None):
 
 _REUSE_JOB_ROWS = frozenset({
     "brief", "brief_file", "handoff", "handoff_to", "posture", "cwd", "warn_at",
-    "max_budget_usd", "name",
+    "stop_at", "max_budget_usd", "name",
 })
 _REUSE_OWN_ROWS = frozenset({
     "target", "slot", "session_id", "resume", "append_system_prompt_file", "plugin_dir",
@@ -1072,10 +1123,11 @@ LAST = "last"
 MODEL_PIN = "model-pin"
 #: What a replay does not take from the stored values as values: the composer's own
 #: record of the mode and the rows it left out, `--off-posture`, which goes back on
-#: its own field, a fresh launch's record of what its request gave, and a new inbox
-#: one-off's slug, whose folder the row's directory already is.
+#: its own field, a fresh launch's record of what its request gave, a new inbox
+#: one-off's slug, whose folder the row's directory already is, and a round step's mark,
+#: which belongs to the launch made for the step.
 _NOT_REPLAYED = ("mode", "not_applied", "off_posture", "sources", "filled", "stamps",
-                 presets.INBOX)
+                 presets.INBOX, "round_step")
 #: What a child's fork does not take from the stored values besides: the children the
 #: session's launch turned on, so a child never fires children. A fork made by hand
 #: keeps them.
@@ -1127,6 +1179,9 @@ def _recorded(request, resolved, values: Mapping[str, object]) -> Mapping[str, o
     bound = getattr(request, "wall_clock_s", None)
     if bound is not None:
         kept[waiter.BOUND] = int(bound)
+    round_step = getattr(request, "round_step", None)
+    if round_step:
+        kept["round_step"] = dict(round_step)
     return {**values, "sources": sources, "filled": filled, **kept}
 
 
@@ -1213,7 +1268,7 @@ def _fork_name(request: ReplayRequest) -> tuple[str | None, str | None]:
     local, at, domain = str(row.identity).partition("@")
     tag = "".join(c for c in str(request.request_id or "").lower()
                   if c.isascii() and c.isalnum())[:8] or uuid.uuid4().hex[:8]
-    return f"{local}-{FORK_WORD}-{tag}{at}{domain}", row.scope or None
+    return f"{local}-{FORK_WORD}-{tag}{at}{domain}", row.scope or None  # noqa: MX7 -- at is the identity's @ separator
 
 
 def _forked(request: ReplayRequest) -> Replayed:
@@ -1564,7 +1619,7 @@ def _with_ids(request, harness: str):
                                    session_id=session_id)
     names = ("seat", "project_preset", "typed", "extra", "off_posture", "left_out",
              "filled", "cwd", "actor", "stamps", "children", "reuse", "append_flags",
-             "stable_prefix", "context_handoff", "child")
+             "stable_prefix", "context_handoff", "queue_stop", "queue_job", "child")
     given = {name: getattr(request, name, None) for name in names}
     request_id = getattr(request, "request_id", None) or str(uuid.uuid4())
     session_id = getattr(request, "session_id", None)
@@ -1663,6 +1718,46 @@ def launch_kinds(session_ids: Iterable[str], *,
     return store.kinds(session_ids, timeout=timeout_s)
 
 
+class ForkPoint(NamedTuple):
+    """Where a fork began (interface 6): `parent`, the session id the fork copied, and
+    `created_at`, when the launcher wrote the fork's first launch row, UTC ISO 8601 text
+    as the launch log stores it (`store.stamp`)."""
+
+    parent: str
+    created_at: str
+
+
+def fork_points(session_ids: Iterable[str], *,
+                timeout_s: float = 1.0) -> dict[str, ForkPoint | None]:
+    """Interface 6: each of `session_ids`' fork point, read in one opening of the launch
+    log; None for an id whose launch is no fork, that no launch holds, or whose first fork
+    launch the log no longer holds. With no launch log every id answers None. Raises
+    `Busy` when the log is held past `timeout_s` seconds, and `moxi.store.StoreTooNew`
+    when a newer launcher wrote it."""
+    ids = list(dict.fromkeys(session_ids))
+    if not ids:
+        return {}
+    with store.reading(timeout=timeout_s) as conn:
+        if conn is None:
+            return dict.fromkeys(ids)
+        return {sid: _fork_point(conn, sid) for sid in ids}
+
+
+def _fork_point(conn: sqlite3.Connection, session_id: str) -> ForkPoint | None:
+    """The fork point of the launch `session_id` belongs to: its `resume_of` chain
+    followed back to the launch that made the fork."""
+    row = store.resolve(conn, session_id)
+    seen: set[str] = set()
+    while row is not None and row.fork_of and row.resume_of:
+        seen.add(row.request_id)
+        if row.resume_of in seen:
+            return None
+        row = store.get(conn, row.resume_of)
+    if row is None or not row.fork_of:
+        return None
+    return ForkPoint(row.fork_of, row.created_at)
+
+
 def fork(session_id: str, *, target: str = "terminal", slot: int | str | None = None,
          stamps: Mapping[str, str] | None = None, request_id: str | None = None,
          brief: str | None = None, brief_file: str | None = None,
@@ -1708,9 +1803,9 @@ def exit_session(session_id: str, *, dry_run: bool = False,
 
 
 def slots_here() -> bool:
-    """Interface 3: whether tmux slots run here, as the launcher reads it for a slot
+    """Interface 3: whether slots run here, as the launcher reads it for a slot
     launch and for a launch row's `when.slot` condition: slots is installed and its
-    `supported()` says so. False on native Windows, where slots refuse to run. Never
+    `supported()` says so. Never
     raises."""
     from .catalog import slots_here as here
 
@@ -1831,6 +1926,7 @@ __all__ = [
     "DeclarationOtherName",
     "DeclarationUnknown",
     "DeclarationUsed",
+    "ForkPoint",
     "IdentityRefused",
     "IdentityTaken",
     "KEEP_WARM_ENV",
@@ -1864,6 +1960,7 @@ __all__ = [
     "exit_code",
     "exit_session",
     "fork",
+    "fork_points",
     "launch",
     "launch_child",
     "launch_env",
@@ -1880,6 +1977,7 @@ __all__ = [
     "settable_rows",
     "slots_here",
     "turn_result_path",
+    "usage_state_home",
     "wait_report",
     # keep-sorted end
 ]

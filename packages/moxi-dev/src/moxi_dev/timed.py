@@ -12,7 +12,16 @@ copied from a synced source (`moxi_dev.tick`). Outside git the root is the neare
 directory up whose `pyproject.toml` declares the uv workspace, the commit is the one in
 `.moxi-dev/timed/commit.json`, which only a tick writes once the tree verified against its
 stamp, and the record needs `--record-dir`; with no `commit.json` or no `--record-dir` the
-run exits 2 before measuring. In order:
+run exits 2 before measuring. With `memory_cap.tests` true, the measuring verb first
+restarts as one bound core run cap in `tests`, at one worker's figures, and the caller
+watches it as moxi-dev's scope outer does (`moxi_dev.scope`, The end of a runaway): a
+runaway held at or above 95 % of its MemoryHigh is ended at that line, said with
+`moxi-dev timed: ended for memory`, and exits 1. On Windows each
+session's existing Job Object carries the same memory limit and its completion-port
+watch. A cap that cannot start exits 2 and measures nothing. The setting ships false;
+with `memory_cap.required`, an off test cap or `MOXI_TEST_MEMORY_MAX_MIB=none` is refused.
+A core config that can't be read counts as every setting off, and says so.
+In order:
 
 1. Take the run lock, before anything else touches the tree: `.run-lock` in
    `<git common dir>/moxi-dev/timed/` in a clone, or in the tree's own
@@ -30,8 +39,11 @@ run exits 2 before measuring. In order:
    and every test on it is settled at this run's factor (`moxi_dev.timed_record.counts`),
    print `already measured` and exit 0.
 3. `uv lock --check`, then sync the verb's own environment, `.moxi-dev/timed-env-3.12`,
-   with every package, extra and group. A stale lock or a failed sync exits 2. The check's
-   environment and run directory are never touched.
+   with every package, extra and group, on Windows with `--link-mode copy` so it shares no
+   file with another environment (`moxi_dev.schedule`). A stale lock or a failed sync
+   exits 2. The check's environment and run directory are never touched. A run a tick
+   started (the run lock handed on) first removes what the scheduled runs' trash holds
+   (`moxi_dev.schedule`), never failing for it.
 4. For each package (or each `--package`), in the workspace's order, one pytest session
    with no workers, `MOXI_TEST_TIMED=only`, `MOXI_TEST_TIERS=all` (every tier but live)
    and the idle gate's `MOXI_TEST_IDLE=<line>@<deadline>`, the deadline `--wait-s` seconds
@@ -81,11 +93,13 @@ from pathlib import Path
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from . import check, temp, timed_record
+from moxi import config, paths, proc
+
+from . import check, scope, temp, timed_record
 from .durations import fcntl, msvcrt
-from .testing import (DURATIONS_ENV, FINDING_ENV, IDLE_ENV, TIERS_ENV, TIMED_ENV,
-                      TIMED_JOB_ENV, TIMED_LOCK_FD_ENV, TIMED_LOCK_TOKEN_ENV,
-                      TIMED_SLACK_ENV)
+from .kit_names import (DURATIONS_ENV, FINDING_ENV, IDLE_ENV, TIERS_ENV, TIMED_ENV,
+                        TIMED_JOB_ENV, TIMED_LOCK_FD_ENV, TIMED_LOCK_TOKEN_ENV,
+                        TIMED_SLACK_ENV)
 
 ENV_DIR = Path(".moxi-dev") / f"timed-env-{check.PYTHON}"
 RUN_DIR = Path(".moxi-dev") / "timed-run"
@@ -99,16 +113,28 @@ SUBVERBS = ("show", "take", "schedule", "unschedule")
 #: Whether this is Windows, where each pytest session starts inside its own Job Object
 #: (module doc, step 4); tests replace it.
 WINDOWS = os.name == "nt"
+#: uv's copy link mode, which a sync into a tree the timed verbs may remove passes on
+#: Windows (module doc, step 3).
+UV_COPY_LINKS = ("--link-mode", "copy")
 #: The start of a session's Job Object name, before `<pid>-<n>`.
 SESSION_JOB = "Local\\moxi-dev-timed-"
 
 
-def session_job(name: str) -> Any:
+def _copies_links() -> bool:
+    """Whether the verb's sync passes uv's copy link mode (module doc, step 3); tests
+    replace it."""
+    return WINDOWS
+
+
+def session_job(name: str, memory_mib: int | None = None) -> Any:
     """A new Job Object named `name` that ends every process it holds when it is closed;
     `OSError` (`FileExistsError` for a name in use) when it can't be made. Tests replace
     it."""
     from moxi import _win
-    return _win.Job(name=name, kill_on_close=True)
+    options = {"name": name, "kill_on_close": True}
+    if memory_mib is not None:
+        options["memory_mib"] = memory_mib
+    return _win.Job(**options)
 
 
 class TimedError(Exception):
@@ -289,6 +315,7 @@ def _cpu_model() -> str:
         for line in Path("/proc/cpuinfo").read_text(encoding="utf-8").splitlines():
             if line.startswith("model name"):
                 return line.split(":", 1)[1].strip()
+    paths.uname()  # fills platform without a WMI query on Windows
     return platform.processor() or "unknown"
 
 
@@ -394,8 +421,13 @@ def run_timed(start: Path, opts: Options, *, env: Mapping[str, str] | None = Non
                              "pass it")
         factor = slack_of(env)
         fd = lock_run(tree.lock_path, env)
-        _Run(tree, opts, env, run, probe, result, record_dir, factor).steps()
-    except (TimedError, check.CheckError) as exc:
+        if env.get(TIMED_LOCK_FD_ENV, "").strip() or env.get(TIMED_LOCK_TOKEN_ENV, "").strip():
+            from . import schedule
+            schedule.empty_trash(env)
+        policy = scope.read_policy(env, say=_warn)
+        memory_mib = scope.default_max_mib(1) if WINDOWS and policy.tests else None
+        _Run(tree, opts, env, run, probe, result, record_dir, factor, memory_mib).steps()
+    except (TimedError, check.CheckError, config.ConfigError) as exc:
         print(f"moxi-dev timed: {exc}", file=sys.stderr, flush=True)
         result.code = 2
     finally:
@@ -415,6 +447,7 @@ class _Run:
     result: Result
     record_dir: Path
     factor: float
+    memory_mib: int | None = None
 
     def steps(self) -> None:
         tree, opts, result = self.tree, self.opts, self.result
@@ -434,7 +467,8 @@ class _Run:
             raise TimedError("uv.lock is stale: `uv lock` updates it")
         venv = tree.root / ENV_DIR
         if self.run(["uv", "sync", "--locked", "--all-packages", "--all-extras",
-                     "--all-groups", "--python", check.PYTHON], tree.root,
+                     "--all-groups", *(UV_COPY_LINKS if _copies_links() else ()),
+                     "--python", check.PYTHON], tree.root,
                     {**base, "UV_PROJECT_ENVIRONMENT": str(venv)}) != 0:
             raise TimedError(f"uv sync of {ENV_DIR} failed")
         started = _now_utc()
@@ -469,7 +503,7 @@ class _Run:
             return
         first = next((gate.get("first_sample") for gate in gates
                       if gate.get("first_sample") is not None), None)
-        entry = {"started": started, "system": platform.system(), "cpu_model": _cpu_model(),
+        entry = {"started": started, "system": paths.uname().system, "cpu_model": _cpu_model(),
                  "cpus": os.cpu_count(), "python": _venv_python_version(venv),
                  "gauge": result.gauge, "line": opts.line, "first_sample": first,
                  "waited_s": round(result.waited_s, 3),
@@ -485,7 +519,10 @@ class _Run:
                   file=sys.stderr, flush=True)
 
     def choose(self, packages: Sequence[check.Package]) -> list[check.Package]:
-        return chosen_packages(packages, self.opts.packages)
+        try:
+            return check.chosen_packages(packages, self.opts.packages)
+        except check.CheckError as exc:
+            raise TimedError(str(exc)) from exc
 
     def sessions(self, chosen: Sequence[check.Package], venv: Path,
                  base: Mapping[str, str]) -> dict[str, tuple[int, dict | None, dict | None]]:
@@ -530,7 +567,7 @@ class _Run:
         name = f"{SESSION_JOB}{os.getpid()}-{place}"
         why = f"the pytest session of {package.dir} couldn't be put in its job"
         try:
-            job = session_job(name)
+            job = session_job(name, self.memory_mib)
         except OSError as exc:
             raise TimedError(f"{why}: {exc}") from exc
         try:
@@ -542,22 +579,6 @@ class _Run:
             return child.wait()
         finally:
             job.close()
-
-
-def chosen_packages(packages: Sequence[check.Package], names: Sequence[str]
-                    ) -> list[check.Package]:
-    """The workspace packages `names` names, each by its directory under `packages/` or
-    its distribution name, in workspace order; every package when `names` is empty.
-    Raises `TimedError` naming each name that names none."""
-    if not names:
-        return list(packages)
-    known = {name: package for package in packages
-             for name in (package.dir, package.dist)}
-    unknown = [name for name in names if name not in known]
-    if unknown:
-        raise TimedError(f"--package names no workspace package: {', '.join(unknown)}")
-    wanted = {known[name].dist for name in names}
-    return [package for package in packages if package.dist in wanted]
 
 
 def _read_json(path: Path) -> dict:
@@ -609,6 +630,13 @@ def main(argv: list[str]) -> int:
         from . import schedule
         return schedule.schedule_main(rest) if verb == "schedule" \
             else schedule.unschedule_main(rest)
+    try:
+        capped = _timed_outer(argv)
+    except (config.ConfigError, proc.CapError, scope.ScopeError) as exc:
+        print(f"moxi-dev timed: {exc}", file=sys.stderr, flush=True)
+        return 2
+    if capped is not None:
+        return capped
     args = _parser().parse_args(argv)
     opts = Options(machine=args.machine or timed_record.default_machine(),
                    wait_s=args.wait_s, line=args.idle_line, findings=args.finding,
@@ -618,3 +646,34 @@ def main(argv: list[str]) -> int:
     result = run_timed(Path.cwd(), opts)
     print(result.line(), flush=True)
     return result.code
+
+
+def _warn(text: str) -> None:
+    print(f"moxi-dev timed: {text}", file=sys.stderr, flush=True)
+
+
+def _timed_outer(argv: Sequence[str]) -> int | None:
+    """Start the whole timed run in one configured run cap; None means in place."""
+    policy = scope.read_policy(say=_warn)
+    held = proc.capped_here()
+    if held is not None and held.kind == "run":
+        return None
+    if not policy.tests:
+        if policy.required:
+            raise scope.ScopeError("this machine requires a memory cap "
+                                   "(memory_cap.required); set memory_cap.tests = true")
+        return None
+    found = scope.figures(os.environ, 1)
+    if found is None:
+        if policy.required:
+            raise scope.ScopeError("this machine requires a memory cap "
+                                   f"(memory_cap.required); {scope.MEMORY_MAX_ENV}=none "
+                                   "is not allowed")
+        return None
+    plan = proc.cap_plan(scope.core_cap(found, name="run", held=held), os.environ)
+    child = proc.spawn([sys.executable, "-m", "moxi_dev", "timed", *argv],
+                       lifeline="watch", env=os.environ, cwd=Path.cwd(), cap=plan)
+    if isinstance(child, int):
+        raise RuntimeError("a non-detached capped start returned no child")
+    code = scope.follow(child, plan, found, kind="timed")
+    return 128 - code if code < 0 else code

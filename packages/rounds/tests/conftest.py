@@ -20,10 +20,14 @@ import subprocess
 import sys
 import textwrap
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 from moxi_rounds import paths
+
+if TYPE_CHECKING:
+    from lane_record import MachinesRecord
 
 
 #: The variables the fence points into the test's tmp that this file's fixtures rely on:
@@ -102,6 +106,23 @@ def write_config(config_file):
 
 
 @pytest.fixture
+def machines_record(fenced) -> MachinesRecord:
+    """The test's machines record, empty until a machine is added. `lane_record` is
+    imported here, not at the top, so this file loads in a folder without it."""
+    from lane_record import MachinesRecord
+
+    return MachinesRecord()
+
+
+@pytest.fixture
+def machines_absent(fenced, monkeypatch):
+    """rounds reads machines as not installed."""
+    from moxi_rounds import settings
+
+    monkeypatch.setattr(settings, "machines_api", lambda: None)
+
+
+@pytest.fixture
 def add_project(fenced):
     """`add_project(key, notes_root=None)`: add the project `key` to the test's projects
     list, its root a new folder under the test's home; with no `notes_root` its record
@@ -134,10 +155,11 @@ def without_notes(fenced, monkeypatch):
 
 
 _HOLDER = textwrap.dedent("""
+    import os
     import sys
     from moxi import files
     with files.lock(sys.argv[1]):
-        print("held", flush=True)
+        print("held", os.getpid(), flush=True)
         sys.stdin.read()
 """)
 
@@ -145,7 +167,9 @@ _HOLDER = textwrap.dedent("""
 @pytest.fixture
 def holder(fenced):
     """`holder(path)`: a real process that holds the lock on `path` until the test ends.
-    Returns the process. A thread can't stand in: the lock refuses a second taker in
+    Returns the process, with `own_pid` the pid it reports itself, which is the pid the
+    lock records: on Windows a venv's python.exe starts the interpreter as its child, so
+    `Popen.pid` is not it. A thread can't stand in: the lock refuses a second taker in
     its own process outright."""
     procs = []
 
@@ -153,7 +177,9 @@ def holder(fenced):
         proc = subprocess.Popen([sys.executable, "-c", _HOLDER, str(path)],
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         procs.append(proc)
-        assert proc.stdout.readline().strip() == "held"
+        said, _, pid = proc.stdout.readline().strip().partition(" ")
+        assert said == "held"
+        proc.own_pid = int(pid)
         return proc
 
     yield start
@@ -188,7 +214,7 @@ class GitRepo:
 
     def git(self, *args: str) -> str:
         done = subprocess.run(["git", "-C", str(self.root), *args], env=self.env(),
-                              capture_output=True, text=True, check=False)
+                              capture_output=True, text=True, encoding="utf-8", check=False)
         assert done.returncode == 0, f"git {' '.join(args)}: {done.stderr}"
         return done.stdout.strip()
 

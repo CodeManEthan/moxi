@@ -3,6 +3,7 @@ the modes rule, the generated parser, pass-through refusals and the `--help` dif
 
 from __future__ import annotations
 
+import os
 import tomllib
 from pathlib import Path
 
@@ -29,7 +30,7 @@ def nothing(module: str) -> bool:
 CLAUDE_ROWS = {"model", "effort", "agent", "tools", "allowed_tools", "disallowed_tools",
                "permission_mode", "add_dir", "remote_control", "native_name",
                "mcp_config", "session_id", "append_system_prompt_file", "plugin_dir",
-               "resume", "max_budget_usd"}
+               "resume", "max_budget_usd", "settings", "strict_mcp_config"}
 CODEX_ROWS = {"model", "sandbox", "approval", "profile", "search", "add_dir", "config",
               "cwd", "model_auto_compact_token_limit", "model_context_window",
               "update_check", "skip_git_check", "trust_cwd"}
@@ -42,7 +43,7 @@ LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "profile_dir",
                  "keep_warm", "recycle_on_expiry", "recycle_at_limit", "limit_at",
                  "stop_at", "headless_exit", "subconscious", "subconscious_route",
                  "lead_fleet", "tool_limit", "tool_limit_list", "run_limit_s",
-                 "run_limit_calls"}
+                 "run_limit_calls", "skills"}
 
 
 def test_each_shipped_catalog_holds_exactly_its_rows():
@@ -266,6 +267,9 @@ TOKENS = [
     ("claude", "remote_control", "interactive", False, []),
     ("claude", "native_name", "print", "planner", ["-n", "planner"]),
     ("claude", "permission_mode", "interactive", "plan", ["--permission-mode", "plan"]),
+    ("claude", "settings", "print", "/x/settings.json",
+     ["--settings", "/x/settings.json"]),
+    ("claude", "strict_mcp_config", "interactive", True, ["--strict-mcp-config"]),
     ("claude", "model", "interactive", "", []),
     ("grok", "disallowed_tools", "single", ["bash", "edit"],
      ["--disallowed-tools", "bash,edit"]),
@@ -343,6 +347,7 @@ def test_a_string_rows_values_are_suggestions():
 
 def test_a_path_expands_home_and_must_be_absolute(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # what `~` reads on Windows
     row = catalog.launcher()["brief_file"]
     assert row.check("~/brief.md") == str(tmp_path / "brief.md")
     assert row.check("") is None
@@ -560,7 +565,8 @@ def test_a_host_flag_no_launch_passes_on_is_refused(argv):
 
 def test_the_launchers_own_instructions_file_is_still_taken_before_the_dashes():
     got = catalog.parse(["--instructions-file", "/i.md"], "codex", available=everything)
-    assert got.values["instructions_file"] == "/i.md"
+    # A typed path is read against this process's directory: on Windows, its drive.
+    assert got.values["instructions_file"] == os.path.abspath("/i.md")
 
 
 def test_refusing_the_git_check_skip_says_how_to_run_outside_a_git_repository():
@@ -1078,8 +1084,11 @@ def test_the_stop_mark_row_is_a_lifecycle_string_off_unless_set():
     row = catalog.launcher()["stop_at"]
     assert (row.type, row.default, row.group, row.sub, row.label, row.fork) == (
         "string", "", "lifecycle", "Context", "Stop mark", "drop")
-    assert sorted(row.required) == ["slots", "turns", "usage"]
-    assert row.unoffered(lambda module: module != "slots", "claude") is not None
+    # The slot is the self-relaunch way out's need, which `selfrecycle.missing` tests; a
+    # queued run's stop leaves by the queue and needs no slot.
+    assert sorted(row.required) == ["turns", "usage"]
+    assert row.unoffered(lambda module: module != "slots", "claude") is None
+    assert row.unoffered(lambda module: module != "turns", "claude") is not None
 
 
 @pytest.mark.parametrize("stop, warn", [

@@ -142,7 +142,7 @@ export function requestsLine(report: Report<RequestRow, RequestsTotal>, today: s
   if (first !== null && last !== null) {
     span = first === last || clock.clock(first) === clock.clock(last) && clock.day(first) === clock.day(last)
       ? ` at ${when(first)}`
-      : ` from ${when(first)} to ${clock.day(first) === clock.day(last) ? clock.clock(last) : when(last)}`;
+      : ` from ${when(first)} to ${clock.day(first) === clock.day(last) ? clock.clock(last) : when(last)}`; // noqa: MX7 -- through Times
   }
   const parts = [plain(`${count}${whose === null ? "" : ` by ${whose}`}${span}`)];
   const priced = rows.filter((row) => row.cost !== null && row.cost > 0);

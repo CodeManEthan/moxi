@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 
 import pytest
 from moxi import exit as codes
@@ -174,13 +175,25 @@ def test_an_id_that_cant_name_a_path_everywhere_is_refused(brief, capsys, job_id
 
 
 def test_a_minted_id_is_safe_as_a_path_name(tmp_path, capsys):
-    for name in ("con.md", "nul.x.md", "trail..md"):
+    names = ("con.md", "nul.x.md", "trail..md")
+    # Windows opens a file named for a device as that device, so no brief file can carry
+    # such a name there; the id is minted from the brief's name alone.
+    held = [name for name in names if sys.platform != "win32"
+            or name.split(".", 1)[0].upper() not in queue.DEVICE_NAMES]
+    for name in held:
         path = tmp_path / name
         path.write_text("Do it.\n")
         job = added(capsys, "--brief-file", str(path))
         assert not job["job_id"].endswith(".")
         assert job["job_id"].split(".", 1)[0].upper() not in queue.DEVICE_NAMES
-    assert [j.job_id for j in jobs()] == ["job-con-1", "job-nul.x-1", "trail-1"]
+    conn = store.connect()
+    try:
+        minted = [queue._default_id(conn, str(tmp_path / name), None)
+                  for name in names if name not in held]
+    finally:
+        conn.close()
+    assert sorted([j.job_id for j in jobs()] + minted) == [
+        "job-con-1", "job-nul.x-1", "trail-1"]
 
 
 def test_an_id_held_by_a_job_not_yet_ended_is_refused(brief, capsys):
@@ -212,12 +225,17 @@ def test_an_off_posture_preset_is_refused_unless_an_entry_owns_it(brief, capsys)
 
 def test_where_comms_is_installed_a_job_names_who_is_told(brief, capsys, monkeypatch):
     monkeypatch.setattr(queue, "_comms_installed", lambda comms: True)
+    monkeypatch.setattr(queue, "_queue_owner", lambda comms: "")
     monkeypatch.setattr(queue, "_notify_default", lambda: "")
     refused(capsys, "add", "--brief-file", str(brief), code="no-notify")
     assert added(capsys, "--brief-file", str(brief), "--notify", "site-lead")[
         "notify"] == "site-lead"
     monkeypatch.setattr(queue, "_notify_default", lambda: "ops")
     assert added(capsys, "--brief-file", str(brief))["notify"] == "ops"
+
+    monkeypatch.setattr(queue, "_notify_default", lambda: "")
+    monkeypatch.setattr(queue, "_queue_owner", lambda comms: "queue-owner")
+    assert added(capsys, "--brief-file", str(brief))["notify"] is None
 
 
 def test_a_declaration_is_checked_at_add(brief, capsys):
@@ -474,6 +492,9 @@ def test_a_jobs_wall_clock_is_its_own_copied_by_again_and_shown(brief, capsys):
 
 
 def test_show_prints_each_runs_bound_its_source_and_ends_by(brief, capsys):
+    from moxi_dev.testing import time_settings
+
+    time_settings("Asia/Kolkata", "12-hour")
     added(capsys, "--brief-file", str(brief), "--id", "j")
     conn = store.connect()
     try:
@@ -486,7 +507,7 @@ def test_show_prints_each_runs_bound_its_source_and_ends_by(brief, capsys):
         conn.close()
     assert run("show", "j") == codes.OK
     out = capsys.readouterr().out
-    assert ("wall clock 600 s from its entry, ends by 2026-01-01T00:10:00Z; "
+    assert ("wall clock 600 s from its entry, ends by 2026-01-01 5:40:00 AM; "
             "cut-off (wall-clock)") in out
 
 

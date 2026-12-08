@@ -10,6 +10,15 @@ label = "More Claude Code folders to read"
 line = "Such as a backup of an older computer's ~/.claude."
 common = true
 
+[usage_account]
+type = "list"
+default = []
+doc = "Usage accounts, each a [[usage_account]] row with a stable id, display name, harness, home (default or a harness home), optional default, and optional plan table. Source roots for one harness may not overlap."
+read = "use"
+label = "Usage accounts"
+line = "A source root, not the process or store, decides which account owns usage."
+common = true
+
 [model]
 type = "list"
 default = []
@@ -82,6 +91,16 @@ line = "They cannot be rebuilt."
 group = "Limits"
 unit = "days"
 
+[points.history_days]
+type = "int"
+default = 90
+doc = "Days of ended usage-account job observations and closed derived rates kept; 1 or more."
+read = "use"
+label = "Keep usage-point job observations for"
+line = "Raw limit readings keep their separate limits history."
+group = "Limits"
+unit = "days"
+
 [limits.projection_minutes]
 type = "int"
 default = 60
@@ -137,6 +156,14 @@ read = "use"
 label = "The stop's words"
 group = "Marks"
 
+[stop.allow_commands]
+type = "list"
+default = []
+doc = "More commands a session past its stop may run, each the list of a whole command's words; the word <work-paths> stands for one or more paths under the folder the command runs in, <handoff> for a Markdown file's path under a hand-in root, and any other word written <...> for one name word. A command with a word more or fewer is refused, so a test command's timeout words bound it."
+read = "use"
+label = "Commands it may still run"
+group = "Marks"
+
 [ceiling.enabled]
 type = "bool"
 default = false
@@ -168,7 +195,7 @@ unit = "tokens"
 [ceiling.scopes]
 type = "list"
 default = []
-doc = "First-prompt worker-ceiling scopes, each a [[ceiling.scopes]] row with a distinct name, a match regular expression searched from each line's start, warn_at and stop_at as <k>x restart-point multiples, and allow_commands. A named root capture is a hand-off folder only when it names an existing absolute folder."
+doc = "First-prompt worker-ceiling scopes, each a [[ceiling.scopes]] row with a distinct name, a match regular expression searched from each line's start, warn_at and stop_at as <k>x restart-point multiples, allow_commands, and stop_at_commit (true latches the agent at its first commit after warn_at; default false). A named root capture is a hand-off folder only when it names an existing absolute folder."
 read = "use"
 label = "First-prompt worker-ceiling scopes"
 line = "A matching agent takes the row's live marks; every other agent keeps the token rule."

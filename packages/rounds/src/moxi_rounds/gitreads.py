@@ -12,7 +12,9 @@ whether a range holds a commit that is not a merge, and the paths two commits di
 in. It writes nothing.
 
 git runs with the caller's environment less every `GIT_` variable, so a variable meant
-for another repo or another git never steers what is read here.
+for another repo or another git never steers what is read here. `git_env` gives that
+environment, less `PASSED_ENV` too, and every command rounds runs gets its environment
+from it: a list of passing checks a caller's shell holds reaches none of them.
 
 A commit id given to a method comes from a log, where anyone may have typed it, so only a
 full hex id is passed to git as a commit; anything else is a commit git does not have.
@@ -33,6 +35,10 @@ from .errors import RoundsError
 
 #: How long one git read gets to answer.
 GIT_TIMEOUT_S = 60.0
+#: The variable that hands a check the passing checks rounds recorded for its build.
+#: Only rounds sets it, on the commands of the call that made the list, so `git_env`
+#: drops any value the caller held.
+PASSED_ENV = "MOXI_ROUNDS_PASSED"
 
 # A full commit id: SHA-1, or SHA-256 in a repo that uses it.
 _ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
@@ -48,14 +54,37 @@ class GitError(RoundsError):
 
 
 def git_env() -> dict[str, str]:
-    """The environment git runs in: this process's, less every `GIT_` variable."""
+    """The environment git, and every command rounds runs, runs in: this process's, less
+    every `GIT_` variable and `PASSED_ENV`."""
     return {name: value for name, value in os.environ.items()
-            if not name.startswith("GIT_")}
+            if not name.startswith("GIT_") and name != PASSED_ENV}
 
 
 def is_id(value: object) -> bool:
     """Whether `value` is written as a full commit id."""
     return isinstance(value, str) and _ID.fullmatch(value) is not None
+
+
+#: Answers only the commit graph decides: a commit's tree, parents and date, and
+#: what ranges and ancestries hold. Commits are immutable and addressed by their
+#: content, so an answer, once read, holds for the life of the process, in any
+#: repo that holds the commit. Branch positions are not kept: they move. Nor is an
+#: answer about a commit the repo lacks: a fetch or an unbundle can bring it. The
+#: queue's passes re-read the same graph many times over, and on Windows each
+#: read is a git process the suite's bound pays for.
+_MEMO: dict = {}
+_MEMO_CAP = 100_000
+
+
+def _memo(key, make):
+    try:
+        return _MEMO[key]
+    except KeyError:
+        value = make()
+        if len(_MEMO) >= _MEMO_CAP:
+            _MEMO.clear()
+        _MEMO[key] = value
+        return value
 
 
 class Git:
@@ -135,6 +164,19 @@ class Git:
         wanted = list(dict.fromkeys(one for one in commits if is_id(one)))
         if not wanted:
             return ()
+        # Only "git has it" is kept: a commit git lacks now can arrive with a fetch or
+        # an unbundle, so an absent one is asked again every time.
+        root = str(self.root)
+        have = {one for one in wanted if (root, "held", one) in _MEMO}
+        asked = [one for one in wanted if one not in have]
+        if asked:
+            found = self._present(asked)
+            for one in found:
+                _memo((root, "held", one), lambda: True)
+            have |= found
+        return tuple(one for one in wanted if one in have)
+
+    def _present(self, wanted: list[str]) -> set[str]:
         _, out = self._run("cat-file", "--batch-check",
                            stdin_data="".join(f"{one}^{{commit}}\n" for one in wanted))
         have = set()
@@ -142,16 +184,22 @@ class Git:
             parts = line.split()
             if len(parts) == 3 and parts[1] == "commit":
                 have.add(parts[0])
-        return tuple(one for one in wanted if one in have)
+        return have
 
     def tree(self, commit: str) -> str:
         """The tree of `commit`."""
-        return self._run("rev-parse", "--verify", f"{commit}^{{tree}}")[1].strip()
+        return _memo((str(self.root), "tree", commit),
+                     lambda: self._run("rev-parse", "--verify",
+                                       f"{commit}^{{tree}}")[1].strip())
 
     def committed_at(self, commit: str) -> int:
         """When `commit` was committed: its committer date, in seconds since the epoch."""
         # The raw commit object, not git show: a user's config can make git show print a
         # signature check before the date, and nothing decorates `cat-file`.
+        return _memo((str(self.root), "committed_at", commit),
+                     lambda: self._committed_at(commit))
+
+    def _committed_at(self, commit: str) -> int:
         argv = ["git", "-C", str(self.root), "cat-file", "commit", commit]
         out = self._run("cat-file", "commit", commit)[1]
         for line in out.split("\n"):
@@ -170,22 +218,31 @@ class Git:
         or when `base` or `head` is a commit git does not have."""
         if set(self.present([base, head])) != {base, head}:
             return None
+        return _memo((str(self.root), "oldest_past", base, head),
+                     lambda: self._oldest_past(base, head))
+
+    def _oldest_past(self, base: str, head: str) -> str | None:
         found = self._lines("rev-list", "--first-parent", f"{base}..{head}")
         return found[-1] if found else None
 
     def parents(self, commit: str) -> tuple[str, ...]:
         """The parents of `commit`, the first first."""
-        return tuple(self._lines("rev-list", "--parents", "-n", "1", commit)[1:])
+        return _memo((str(self.root), "parents", commit),
+                     lambda: tuple(self._lines("rev-list", "--parents", "-n", "1",
+                                               commit)[1:]))
 
     def is_ancestor(self, commit: str, of: str) -> bool:
         """Whether `commit` is `of` or an ancestor of it."""
-        code, _ = self._run("merge-base", "--is-ancestor", commit, of, ok=(0, 1))
-        return code == 0
+        return _memo((str(self.root), "is_ancestor", commit, of),
+                     lambda: self._run("merge-base", "--is-ancestor", commit, of,
+                                       ok=(0, 1))[0] == 0)
 
     def merge_bases(self, one: str, other: str) -> tuple[str, ...]:
         """Every merge base of two commits: none for unrelated histories, more than one
         for a criss-cross."""
-        return tuple(self._lines("merge-base", "--all", one, other, ok=(0, 1)))
+        return _memo((str(self.root), "merge_bases", one, other),
+                     lambda: tuple(self._lines("merge-base", "--all", one, other,
+                                               ok=(0, 1))))
 
     def newest(self, commits: Iterable[str]) -> str | None:
         """The one commit of `commits` that has all the others as ancestors, or None
@@ -193,6 +250,10 @@ class Git:
         wanted = list(dict.fromkeys(commits))
         if len(wanted) == 1:
             return wanted[0]
+        return _memo((str(self.root), "newest", tuple(wanted)),
+                     lambda: self._newest(wanted))
+
+    def _newest(self, wanted: list[str]) -> str | None:
         tips = self._lines("merge-base", "--independent", *wanted) if wanted else []
         return tips[0] if len(tips) == 1 else None
 
@@ -203,6 +264,10 @@ class Git:
         # `--first-parent` with `--ancestry-path` drops a merge whose path to the commit
         # leaves the first-parent line before its last step, so the line and the
         # commit's descendants are read apart and met here.
+        return _memo((str(self.root), "bringing_merge", commit, head),
+                     lambda: self._bringing_merge(commit, head))
+
+    def _bringing_merge(self, commit: str, head: str) -> str | None:
         descendants = set(self._lines("rev-list", "--ancestry-path", f"{commit}..{head}"))
         oldest = None
         for one in self._lines("rev-list", "--first-parent", f"{commit}..{head}"):
@@ -218,13 +283,19 @@ class Git:
         """The commits reachable from `end` and not from `start`, newest first; with
         `first_parent`, only those on the first-parent line from `end`; with `nor`, not
         from any of those commits either."""
-        return self._lines("rev-list", *(["--first-parent"] if first_parent else []),
-                           f"{start}..{end}", *(f"^{one}" for one in nor))
+        key = (str(self.root), "between", start, end, bool(first_parent), tuple(nor))
+        return list(_memo(key, lambda: tuple(self._lines(
+            "rev-list", *(["--first-parent"] if first_parent else []),
+            f"{start}..{end}", *(f"^{one}" for one in nor)))))
 
     def changed_paths(self, start: str, end: str) -> frozenset[str]:
         """The paths whose content differs between the trees of two commits. A renamed
         file is a change to both its names, and a path is read whatever bytes it holds."""
         # diff-tree is plumbing: no diff setting of the user's renames or hides a path.
+        return _memo((str(self.root), "changed_paths", start, end),
+                     lambda: self._changed_paths(start, end))
+
+    def _changed_paths(self, start: str, end: str) -> frozenset[str]:
         out = self._run("diff-tree", "-r", "--name-only", "--no-renames", "-z", start,
                         end)[1]
         return frozenset(one for one in out.split("\0") if one)
@@ -232,7 +303,9 @@ class Git:
     def holds_non_merge(self, start: str, end: str) -> bool:
         """Whether a commit that is not a merge is reachable from `end` and not from
         `start`."""
-        return bool(self._lines("rev-list", "--no-merges", "-n", "1", f"{start}..{end}"))
+        return _memo((str(self.root), "holds_non_merge", start, end),
+                     lambda: bool(self._lines("rev-list", "--no-merges", "-n", "1",
+                                              f"{start}..{end}")))
 
 
-__all__ = ["GIT_TIMEOUT_S", "GitError", "Git", "git_env", "is_id"]
+__all__ = ["GIT_TIMEOUT_S", "PASSED_ENV", "GitError", "Git", "git_env", "is_id"]

@@ -59,7 +59,9 @@ Turning a timer on is for the person at the keyboard. Run inside an agent's sess
 enable` of a timer and a `moxi services add --enable` that makes a timer (`--timer`, or
 an adopted systemd `.timer` with or without it) are refused with exit 3 and change
 nothing; ask the person to run them, or to turn the timer on from the services
-page. Turning a timer off, and anything about a daemon, is never refused. It is a fence,
+page. A timer of a module turned on with `moxi services enable` whose unit is not
+written yet gets one more line, naming `moxi install <module> --units-only`, which
+writes it. Turning a timer off, and anything about a daemon, is never refused. It is a fence,
 not a lock: a program that clears its environment and runs outside the agent's process
 tree is not caught.
 
@@ -88,7 +90,8 @@ which case gave it without reading the reason. Each case has its own:
 - `switched-off`: one of Moxi's rows whose module switch is off (`off`);
 - `unknown`: a value the supervisor can't give (`warn`, "unknown");
 - `not-here`: a unit that is not for this system (`off`);
-- `missing`: a unit that is missing (`fail` while on, `warn` while off);
+- `missing`: a unit that is missing (`fail` while on, `warn` while off); one of Moxi's
+  rows is fixed by `moxi install <module> --units-only`, which writes its module's units;
 - `not-wrapped`: an adopted Linux timer whose drop-in is gone (`warn`);
 - `listening`: a daemon idle under its listening socket (`ok`);
 - `stopped`: a daemon you stopped by hand, since the last boot (`warn`);

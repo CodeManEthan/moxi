@@ -9,7 +9,8 @@ Each fact is read from what the row came from (`install.Status.sources`), on the
   (loadout's ignore file);
 - `edited`: a `blocked` row whose placement of loadout's was edited where it stands, as
   the placer reads it (`modified`): its own copy edited, or a file or folder saved over
-  its link. A link that points elsewhere, or anything else in the way, is not;
+  its link. A link that points elsewhere (over its link or its copy), or anything else
+  in the way, is not;
 - `covers`: the permission items the Codex rules file holds, on its row;
 - `prior`: an entry the user had before loadout, which loadout keeps as the user's;
 - `applies`: the sections under which `install` applies the row, by the verb's own

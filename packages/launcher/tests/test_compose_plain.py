@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import launcher_plain_kit as kit
 import pytest
 from moxi import exit as exits
-from moxi_dev.testing import wait_for
+from moxi_dev.testing import console_script, wait_for
 
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import FAKE_HARNESS, Harness
@@ -212,9 +212,7 @@ def test_make_files_writes_the_brief_file_private(tmp_path):
 @POSIX
 def test_a_headless_plain_launch_end_to_end(tmp_path, work, monkeypatch):
     rig = Harness.on_path(tmp_path, monkeypatch)
-    fake = rig.bin / "toy"
-    fake.write_text(FAKE_HARNESS.format(python=sys.executable))
-    fake.chmod(0o755)
+    console_script(rig.bin, "toy", FAKE_HARNESS)
     monkeypatch.setenv("TOY_KEY", "secret")
     req = LaunchRequest(typed={"harness": "toy", "target": "headless", "brief": "do it"},
                         cwd=str(work), request_id="r1", actor="ann")
@@ -323,14 +321,17 @@ modes = ["interactive", "single"]
 
 
 def resolved_launch(work: Path, harness: str, *, off_posture: bool = False,
-                    brief: str | None = None, **typed) -> Composition:
+                    brief: str | None = None, compaction: bool = True,
+                    extra: tuple[str, ...] = (), **typed) -> Composition:
     found = presets.read(write(""))
     resolved = presets.resolve(
         presets.Request(typed={"harness": harness, **typed}, cwd=str(work),
                         off_posture=off_posture),
         presets=found, available=NONE)
-    return compose.compose(resolved.values, ctx(mode=resolved.mode, brief=brief,
-                                                chosen=frozenset(resolved.chosen)))
+    launch = {**resolved.values, catalog.EXTRA: extra} if extra else resolved.values
+    return compose.compose(launch, ctx(mode=resolved.mode, brief=brief,
+                                       chosen=frozenset(resolved.chosen),
+                                       compaction_enabled=compaction))
 
 
 def test_a_config_rows_items_compose_and_its_held_and_posture_keys_are_refused(
@@ -418,3 +419,122 @@ def test_an_antigravity_settings_row_is_posture_and_composes_with_off_posture(wo
     assert got.argv[-2:] == ("--settings", settings)
     unset = resolved_launch(work, "antigravity", target="terminal")
     assert "--settings" not in unset.argv
+
+
+# -- the compaction control -------------------------------------------------------------
+
+#: The words every Muse launch adds while compaction is off.
+MUSE_CONTROL = ("-c", "context_compaction.soft_threshold=0.99",
+                "-c", "context_compaction.hard_threshold=1.0")
+TOY_CONTROL = catalog.CompactionControl(args=("--compact", "never"),
+                                        env={"TOY_COMPACT": "100"})
+
+
+def with_control(monkeypatch, cat: catalog.Catalog, **controls) -> None:
+    """The toy catalog `cat` with a compaction control on the modes named in
+    `controls`."""
+    modes = {name: dataclasses.replace(mode, compaction_off=controls.get(name))
+             for name, mode in cat.modes.items()}
+    patched = dataclasses.replace(cat, modes=modes)
+    real = catalog.load
+    monkeypatch.setattr(catalog, "load",
+                        lambda harness: patched if harness == "toy" else real(harness))
+
+
+def test_compaction_off_composes_a_modes_control_and_drops_the_warning(
+        monkeypatch, work, toy):
+    with_control(monkeypatch, toy, interactive=TOY_CONTROL)
+    got = compose.compose(values(work, target="terminal",
+                                 **{catalog.EXTRA: ["--verbose"]}),
+                          ctx(compaction_enabled=False))
+    # The control's words follow the rows and come before the flags passed on.
+    assert list(got.argv) == ["toy", "--permission-mode", "default", "--cwd", str(work),
+                              "--compact", "never", "--verbose"]
+    assert got.env == {"MOXI_LAUNCHER_REQUEST": "r1", "TOY_COMPACT": "100"}
+    assert got.compaction_controlled and got.warnings == ()
+
+
+def test_a_mode_without_a_control_keeps_the_warning(monkeypatch, work, toy):
+    with_control(monkeypatch, toy, interactive=TOY_CONTROL)
+    got = compose.compose(values(work, target="headless"),
+                          ctx(brief="go", compaction_enabled=False))
+    assert got.mode == "single" and not got.compaction_controlled
+    assert "--compact" not in got.argv and "TOY_COMPACT" not in got.env
+    assert got.warnings == ("compaction stays on: toy has no per-run control Moxi knows",)
+
+
+def test_compaction_on_composes_a_controlled_mode_as_before(monkeypatch, work, toy):
+    before = compose.compose(values(work, target="slot"), ctx(brief="go"))
+    with_control(monkeypatch, toy, interactive=TOY_CONTROL)
+    after = compose.compose(values(work, target="slot"), ctx(brief="go"))
+    assert after == before and not after.compaction_controlled
+
+
+@pytest.mark.parametrize(("target", "mode_name", "brief"), [
+    ("terminal", "interactive", None), ("headless", "exec", "go")])
+def test_compaction_off_moves_muses_thresholds_to_the_windows_edge(
+        work, target, mode_name, brief):
+    got = resolved_launch(work, "muse", target=target, brief=brief, compaction=False)
+    assert got.mode == mode_name and got.compaction_controlled
+    assert got.argv[-4:] == MUSE_CONTROL
+    assert not [warning for warning in got.warnings if "compaction" in warning]
+    on = resolved_launch(work, "muse", target=target, brief=brief)
+    assert not on.compaction_controlled
+    assert not [word for word in on.argv if "context_compaction" in word]
+    assert got.argv[:-4] == on.argv
+
+
+@pytest.mark.parametrize("harness", ["antigravity", "grok"])
+def test_a_harness_with_no_proven_control_keeps_the_warning(work, harness):
+    got = resolved_launch(work, harness, target="terminal", compaction=False)
+    assert not got.compaction_controlled
+    assert got.warnings[-1] == (
+        f"compaction stays on: {harness} has no per-run control Moxi knows")
+    assert got.argv == resolved_launch(work, harness, target="terminal").argv
+
+
+@pytest.mark.parametrize(("config", "extra"), [
+    (["context_compaction.hard_threshold=0.5"], ()),
+    (["a=1", " context_compaction.soft_threshold =0.5"], ()),
+    ([], ("-c", "context_compaction.soft_threshold=0.5")),
+    ([], ("--config=context_compaction.hard_threshold=0.5",)),
+])
+def test_a_key_the_control_sets_is_refused_while_compaction_is_off(work, config, extra):
+    with pytest.raises(plain.CompactionKey) as caught:
+        resolved_launch(work, "muse", target="terminal", config=config, extra=extra,
+                        compaction=False)
+    assert caught.value.code == "compaction-off" and caught.value.row == "config"
+    assert "compaction.enabled true" in caught.value.hint
+    # With compaction on, the setting is the user's to make.
+    got = resolved_launch(work, "muse", target="terminal", config=config, extra=extra)
+    assert not got.compaction_controlled
+
+
+@pytest.mark.parametrize("extra", [
+    ("--context-compaction-hard-threshold", "0.5"),
+    ("--context-compaction-hard-threshold=0.5",),
+    ("--context-compaction-soft-threshold", "0.5"),
+    ("--context-compaction-soft-threshold=0.5",),
+])
+def test_a_dedicated_flag_for_a_controlled_key_is_refused(work, extra):
+    with pytest.raises(plain.CompactionKey) as caught:
+        resolved_launch(work, "muse", target="headless", brief="go", extra=extra,
+                        compaction=False)
+    assert caught.value.code == "compaction-off" and caught.value.row == "config"
+    assert "compaction.enabled true" in caught.value.hint
+    # With compaction on, the setting is the user's to make.
+    got = resolved_launch(work, "muse", target="headless", brief="go", extra=extra)
+    assert not got.compaction_controlled
+
+
+def test_other_muse_settings_pass_beside_the_control(work):
+    strategy = 'context_compaction.strategy="summary-preserved-suffix/v1"'
+    got = resolved_launch(work, "muse", target="terminal", compaction=False,
+                          config=[strategy])
+    assert got.compaction_controlled and got.argv[-4:] == MUSE_CONTROL
+    assert ("-c", strategy) == got.argv[-6:-4]
+
+
+def test_config_items_reads_both_spellings():
+    words = ["-c", "a=1", "--config=b=2", "--config", "c=3", "-x", "d=4", "-c"]
+    assert plain.config_items(("-c", "--config"), words) == ["a=1", "b=2", "c=3"]

@@ -21,6 +21,9 @@ from moxi_dev.testing import PROC_WAIT_S
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX sessions and groups")
 WINDOWS = pytest.mark.skipif(sys.platform != "win32", reason="Windows only; owed to Windows")
 PY = sys.executable
+#: The interpreter itself: on Windows a venv's python.exe is a launcher that runs it as a
+#: child, so a script it runs reads another pid than the process started.
+BASE_PY = getattr(sys, "_base_executable", None) or sys.executable
 
 
 def script(tmp_path: Path, name: str, text: str) -> str:
@@ -116,7 +119,7 @@ def test_without_a_tag_the_env_is_left_as_it_is(tmp_path):
 
 def test_on_start_gets_the_first_process_before_the_run_ends(tmp_path):
     seen = []
-    done = proc.run([PY, "-c", "import os, time; print(os.getpid()); time.sleep(0.5)"],
+    done = proc.run([BASE_PY, "-c", "import os, time; print(os.getpid()); time.sleep(0.5)"],
                     timeout_s=60,
                     on_start=lambda ident: seen.append((ident, proc.alive(ident))))
     [(ident, was_alive)] = seen
@@ -295,13 +298,14 @@ def test_a_second_interrupt_during_the_grace_kills_at_once(tmp_path):
         kill(pid)
 
 
-def test_procs_public_names_are_these():
+def test_proc_public_names_are_these():
     assert proc.__all__ == ["LIFELINE_ENV", "RUN_TAG_ENV", "CODES_KEPT", "CAP_START_S",
-                            "ProcId", "run", "spawn", "exec_env", "lifeline", "lifeline_kind",
-                            "identity", "alive", "end_tree", "process_env", "cmdline",
-                            "status", "parent", "Cap", "CapError", "CapPlan", "HeldCap",
-                            "Policy", "Reaped", "cap_plan", "cap_policy", "capped_argv",
-                            "capped_here", "reap"]
+                            "ProcId", "run", "spawn", "tie", "Handle", "exec_env", "lifeline",
+                            "lifeline_kind", "last_interrupt", "identity", "alive", "end_tree",
+                            "process_env",
+                             "cmdline", "status", "parent", "Cap", "CapError", "CapPlan",
+                             "HeldCap", "Policy", "Reaped", "cap_plan", "cap_policy",
+                             "capped_argv", "capped_here", "reap"]
     assert proc.RUN_TAG_ENV == "MOXI_RUN_TAG"
 
 
@@ -339,3 +343,51 @@ def test_on_windows_the_run_ends_when_its_caller_dies(tmp_path):
         if holder.poll() is None:
             holder.kill()
             holder.wait()
+
+
+@pytest.mark.skipif(sys.platform != "win32",
+                    reason="Job Objects and suspended starts are Windows's")
+@pytest.mark.parametrize("fails", ["job", "assign"])
+def test_on_windows_a_run_whose_job_fails_kills_the_suspended_child(tmp_path, monkeypatch,
+                                                                     fails):
+    """The child starts suspended and runs only once it is in its job; when making the job
+    or putting the child in it fails, the child is killed and the failure raised, not left
+    suspended for ever."""
+    from moxi import _win
+
+    started: list[subprocess.Popen] = []
+    real_popen = subprocess.Popen
+
+    def recorded(*args, **kwargs):
+        child = real_popen(*args, **kwargs)
+        started.append(child)
+        return child
+
+    def refuse(*_args, **_kwargs):
+        raise OSError("no job here")
+
+    monkeypatch.setattr(subprocess, "Popen", recorded)
+    if fails == "job":
+        monkeypatch.setattr(_win, "Job", refuse)
+    else:
+        monkeypatch.setattr(_win.Job, "assign", refuse)
+    raised: list[BaseException] = []
+
+    def go():
+        try:
+            proc.run([PY, "-c", "import time; time.sleep(60)"], timeout_s=60,
+                     end_leftovers=True)
+        except BaseException as exc:  # noqa: BLE001
+            raised.append(exc)
+
+    runner = threading.Thread(target=go, daemon=True)
+    runner.start()
+    runner.join(timeout=PROC_WAIT_S)
+    hung = runner.is_alive()
+    if hung:
+        for child in started:
+            child.kill()
+        runner.join(timeout=PROC_WAIT_S)
+    assert not hung, "run waited on its suspended child"
+    assert len(raised) == 1 and isinstance(raised[0], OSError), raised
+    assert len(started) == 1 and started[0].returncode is not None

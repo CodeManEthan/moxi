@@ -1,4 +1,4 @@
-"""The handlers of the launcher's page.
+"""The handlers of the launcher's page server.
 
 The reads answer from the launcher's own calls: the catalog (`catalog.offered`'s rows, as
 the UI shell's form reads them), the presets file checked (`presets.check`), the launch
@@ -176,7 +176,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -188,18 +188,42 @@ from moxi import store as core_store
 from moxi.config import ConfigError
 from moxi.paths import Layout
 
-from . import (agent_names, api, catalog, children, fence, first, identity, job, joiner, names, parks,
-               presets, queue, queue_store, relaunch, settings, slots, state, store,
-               target, targets, tick)
+# keep-sorted start
+from . import agent_names
+from . import api
+from . import catalog
+from . import children
+from . import fence
+from . import first
+from . import identity
+from . import job
+from . import joiner
+from . import names
+from . import parks
+from . import presets
+from . import queue
+from . import queue_store
+from . import relaunch
 from . import resume as resuming
+from . import settings
+from . import slots
+from . import state
+from . import store
+from . import target
+from . import targets
+from . import tick
 from .compose import common
-from .live import alive, live
-from .page import LAUNCH, LIMIT, RUN
+from .live import alive
+from .live import live
+from .page import LAUNCH
+from .page import LIMIT
+from .page import RUN
 from .resume import sessions as past_sessions
+# keep-sorted end
 
 _ui = modules.load("ui", interface=3)
 if not _ui.ok:
-    raise ImportError(f"the launcher's page needs the ui module: {_ui.reason}")
+    raise ImportError(f"the launcher's page server needs the ui module: {_ui.reason}")
 lb = _ui.api.loopback
 
 #: The detail of a read that failed in a way it did not expect.
@@ -389,7 +413,8 @@ def fields(harness: str, available: Callable[[str], bool]) -> list[dict[str, Any
 
 def read_catalog(call: Any) -> dict[str, Any]:
     """`GET /api/catalog`: per harness, the rows a launch may set; and the keys a child
-    preset takes, which the page types a child's table by whatever harness it runs on."""
+    preset takes, which Home's preset sheet types a child's table by whatever harness it
+    runs on."""
     with call.busy("read"):
         try:
             from moxi.harnesses import display_name
@@ -1474,7 +1499,20 @@ def _queue_summary(raw: Mapping[str, Any]) -> str | None:
     return queue.command_line(argv[:3])
 
 
-def _queue_job_row(raw: Mapping[str, Any], group: str) -> dict[str, Any]:
+def _queue_notices(notices: Sequence[queue_store.QueueEvent]) -> list[dict[str, Any]]:
+    """Each terminal and hold notice of one queued job: its kind, told state, whether it
+    is resolved, and its owner and copy outcomes."""
+    return [{"kind": str(event.detail.get("kind") or "notice"),
+             "state": str((event.told or {}).get("state") or "not-yet-told"),
+             "resolved": queue_store.notice_resolved(event),
+             "owner": dict((event.told or {}).get("owner")
+                           or {"name": None, "state": None}),
+             "copies": [dict(one) for one in (event.told or {}).get("copies") or ()]}
+            for event in notices]
+
+
+def _queue_job_row(raw: Mapping[str, Any], group: str,
+                   notices: Sequence[queue_store.QueueEvent] = ()) -> dict[str, Any]:
     """One queued job from `tick.listing()`'s data, shaped for `/api/queue` and the
     `queue` topic. Keeps `queue list`'s order without sorting."""
     pos = raw.get("position")
@@ -1506,6 +1544,7 @@ def _queue_job_row(raw: Mapping[str, Any], group: str) -> dict[str, Any]:
         "created_at": str(raw["created_at"]),
         "updated_at": str(raw["updated_at"]),
         "ended_at": str(raw["ended_at"]) if raw.get("ended_at") is not None else None,
+        "notices": _queue_notices(notices),
     }
 
 
@@ -1515,11 +1554,14 @@ def gather_queue() -> dict[str, Any]:
     try:
         listed = tick.listing().data
         entries = [_queue_rotation(item) for item in listed.get("entries") or ()]
-        jobs = [
-            *(_queue_job_row(item, "running") for item in listed.get("running") or ()),
-            *(_queue_job_row(item, "waiting") for item in listed.get("waiting") or ()),
-            *(_queue_job_row(item, "ended") for item in listed.get("ended") or ()),
-        ]
+        grouped = [(group, item) for group in ("running", "waiting", "ended")
+                   for item in listed.get(group) or ()]
+        with _store() as conn:
+            notice_rows = ({} if conn is None else {
+                int(item["seq"]): [event for event in queue_store.events(conn, int(item["seq"]))
+                                   if event.kind == "notice"] for _, item in grouped})
+        jobs = [_queue_job_row(item, group, notice_rows.get(int(item["seq"]), ()))
+                for group, item in grouped]
         return _up(entries=entries, presets_error=listed.get("presets_error"),
                    walked=int(listed.get("walked") or 0), jobs=jobs)
     except Exception as exc:
@@ -1931,7 +1973,7 @@ def ticket(body: Mapping[str, Any], request_id: str,
     wait = int(settings.current()["page.launch_wait_s"])
     expires = int(time.time() if now is None else now) + wait
     at = store.stamp(datetime.fromtimestamp(expires, timezone.utc))
-    return f"{request_id}.{expires}.{_signed(body, request_id, expires)}", at
+    return f"{request_id}.{expires}.{_signed(body, request_id, expires)}", at  # noqa: MX7 -- a signed token
 
 
 def verify(body: Mapping[str, Any],
@@ -2959,19 +3001,112 @@ def resume(call: Any) -> Any:
                     "command": None}
 
 
-__all__ = ["EVENT_CUT", "FIRST_JOIN_WAIT_S", "GIVEN", "KEY_BYTES", "KEY_FILE", "HEAD_MAX", "NOT_ON_PATH", "NO_RECENT", "NO_RECENT_HINT",
-           "NO_SLOTS", "PROJECTS", "RECENTS_MAX", "REFUSALS", "REGATHER",
-           "RESUME_USED", "STATUS", "TICK", "TOPICS", "UNEXPECTED", "UNJOINED", "UNREADABLE", "USED", "WHOSE",
-           "WITHHELD", "alive", "body_of", "canonical", "danger", "events", "field", "fields", "form", "form_rows",
-           "gather_launches", "gather_queue", "gather_running", "gather_sessions", "handed_rows", "head", "last", "launch", "launch_request", "launch_row",
-           "launched", "launches", "launches_of", "live", "live_states", "made_again", "modes", "name_now", "on_path", "page_key",
-           "places", "preview", "previewed", "read_catalog", "remove_preset", "removed_preset",
-           "remove_child_preset", "removed_child_preset", "save_child_attachment",
-           "saved_child_attachment", "save_child_preset", "saved_child_preset",
-           "save_preset", "saved_preset", "read_form", "read_last", "read_launches", "read_queue",
-           "read_queue_job", "queue_job_detail", "hold_queue_job", "release_queue_job",
-           "remove_queue_job", "tick_queue",
-           "read_name", "read_places", "read_presets", "read_recent", "read_recents", "read_running", "read_runs", "read_sessions", "read_state",
-           "read_targets", "recent", "recents", "refusal", "request_of", "resumable", "resume", "resumed", "run_entry", "running_entry",
-           "session_state", "spelled", "spelled_table", "targets_now", "ticket", "tokens", "unreadable",
-           "verify", "whose"]
+__all__ = [
+    # keep-sorted start
+    "EVENT_CUT",
+    "FIRST_JOIN_WAIT_S",
+    "GIVEN",
+    "HEAD_MAX",
+    "KEY_BYTES",
+    "KEY_FILE",
+    "NOT_ON_PATH",
+    "NO_RECENT",
+    "NO_RECENT_HINT",
+    "NO_SLOTS",
+    "PROJECTS",
+    "RECENTS_MAX",
+    "REFUSALS",
+    "REGATHER",
+    "RESUME_USED",
+    "STATUS",
+    "TICK",
+    "TOPICS",
+    "UNEXPECTED",
+    "UNJOINED",
+    "UNREADABLE",
+    "USED",
+    "WHOSE",
+    "WITHHELD",
+    "alive",
+    "body_of",
+    "canonical",
+    "danger",
+    "events",
+    "field",
+    "fields",
+    "form",
+    "form_rows",
+    "gather_launches",
+    "gather_queue",
+    "gather_running",
+    "gather_sessions",
+    "handed_rows",
+    "head",
+    "hold_queue_job",
+    "last",
+    "launch",
+    "launch_request",
+    "launch_row",
+    "launched",
+    "launches",
+    "launches_of",
+    "live",
+    "live_states",
+    "made_again",
+    "modes",
+    "name_now",
+    "on_path",
+    "page_key",
+    "places",
+    "preview",
+    "previewed",
+    "queue_job_detail",
+    "read_catalog",
+    "read_form",
+    "read_last",
+    "read_launches",
+    "read_name",
+    "read_places",
+    "read_presets",
+    "read_queue",
+    "read_queue_job",
+    "read_recent",
+    "read_recents",
+    "read_running",
+    "read_runs",
+    "read_sessions",
+    "read_state",
+    "read_targets",
+    "recent",
+    "recents",
+    "refusal",
+    "release_queue_job",
+    "remove_child_preset",
+    "remove_preset",
+    "remove_queue_job",
+    "removed_child_preset",
+    "removed_preset",
+    "request_of",
+    "resumable",
+    "resume",
+    "resumed",
+    "run_entry",
+    "running_entry",
+    "save_child_attachment",
+    "save_child_preset",
+    "save_preset",
+    "saved_child_attachment",
+    "saved_child_preset",
+    "saved_preset",
+    "session_state",
+    "spelled",
+    "spelled_table",
+    "targets_now",
+    "tick_queue",
+    "ticket",
+    "tokens",
+    "unreadable",
+    "verify",
+    "whose",
+    # keep-sorted end
+]

@@ -146,18 +146,18 @@ def _text(data) -> str:
 def line(reading: Reading) -> str:
     """One harness's line as `signins` prints it, after two spaces."""
     found = reading.found
-    at = f" ({found.path})" if found is not None and found.path else ""
+    where = f" ({found.path})" if found is not None and found.path else ""
     head = {SIGNED_IN: "signed in", SIGNED_IN_KEYCHAIN: "signed in, in the login keychain",
             SIGNED_OUT: "signed out", UNKNOWN: "can't tell", NOT_INSTALLED: "not installed"
             }[reading.state]
     if reading.state == SIGNED_IN:
-        return f"{reading.harness}: {head}{at}"
+        return f"{reading.harness}: {head}{where}"
     if reading.state == SIGNED_IN_KEYCHAIN:
-        return (f"{reading.harness}: {head}{at}; a launch from another machine runs in "
+        return (f"{reading.harness}: {head}{where}; a launch from another machine runs in "
                 "the desktop session")
     if reading.state in (NOT_INSTALLED, SIGNED_OUT):
         return f"{reading.harness}: {head} ({reading.why})"
-    return f"{reading.harness}: {head}{at} ({reading.why})"
+    return f"{reading.harness}: {head}{where} ({reading.why})"
 
 
 def harnesses() -> tuple[str, ...]:
@@ -168,4 +168,3 @@ def harnesses() -> tuple[str, ...]:
 __all__ = ["BOUND_S", "NOT_INSTALLED", "SIGNED_IN", "SIGNED_IN_KEYCHAIN", "SIGNED_OUT",
            "STATES", "UNKNOWN", "USER_REQUIRED", "Reading", "harnesses", "line",
            "program", "read"]
-

@@ -1,21 +1,28 @@
 """Sending a check to a lane: the near side of a lane's session.
 
-A lane is another machine a check can be sent to (`[lanes.<name>]` in rounds' settings).
-`send` opens one ssh session to `<moxi> rounds serve` there (`serving`, the far side)
-and holds its stdin as the far run's lifeline; every part of the exchange is a frame
-(`frames`). In order:
+A lane is a machine of the machines record a check can be sent to, as rounds' settings
+give it (`settings.lane`: the record's `machine`, its `host`, `moxi` and
+`connect_timeout_s`, and the lane's `shared_lock`). `send` opens one ssh session to
+`<moxi> rounds serve` there (`serving`, the far side) and holds its stdin as the far run's
+lifeline; every part of the exchange is a frame (`frames`). In order:
 
-1. **The session** (`session_argv`): the lane's `ssh` words as given, then `-T`,
-   `BatchMode=yes`, `ConnectTimeout` from `connect_timeout_s`, `ServerAliveInterval=15`,
-   `ServerAliveCountMax=4`, and `ControlMaster=no` with `ControlPath=none`, so the
-   session opens its own connection and every option acts on it; then the host and the
-   one far word, `<moxi> rounds serve`. No word of the request goes on ssh's command
-   line. It starts through `moxi.proc.spawn` with the stdin lifeline.
-2. **The request** (`request_of`), then the far lock's answer: its waiting lines go to
+1. **The session** (`session_argv`): machines builds it (`api.ssh_argv`), as it builds
+   every session to a machine: the machine's `ssh` words as given, then `-T`,
+   `BatchMode=yes`, `ConnectTimeout` from `connect_timeout_s`, and `ControlMaster=no`
+   with `ControlPath=none`, so the session opens its own connection and every option
+   acts on it; rounds adds `ServerAliveInterval=15` and `ServerAliveCountMax=4` after
+   them; then the host and the one far word, `<moxi> rounds serve`. No word of the
+   request goes on ssh's command line. It starts through `moxi.proc.spawn` with the
+   stdin lifeline.
+2. **The request** (`request_of`), which names what the run is (its pick, the pick's
+   folder and its test workers) and no figure of this machine's, so the far side admits
+   it by its own; then the far lock's answer: its waiting lines go to
    `say`, each led by `lane <name>:`; `frames.BUSY` raises `Busy`; a refusal, or the
    session's end before an answer, raises `Unreachable`, telling a far side that could
    not be reached, a `serve` that is missing and one that failed to start apart, with
-   the last lines ssh wrote to stderr. Asked not to wait, the answer must come within
+   the last lines ssh wrote to stderr. Why ssh itself could not start or reach the
+   machine is machines' to read (`api.unreached`), its fix naming the `moxi machines`
+   command that changes the record; what fails in `serve` there is rounds' own. Asked not to wait, the answer must come within
    `connect_timeout_s` plus `ANSWER_WAIT_S`, else the lane is `Unreachable`.
 3. **The send**, once the far side holds the place the run will use: the far side's
    refs, then the bundle of the build's branch and the target's head less what the far
@@ -54,7 +61,6 @@ from __future__ import annotations
 import collections
 import hashlib
 import json
-import math
 import queue
 import subprocess
 import threading
@@ -80,6 +86,9 @@ BACKSTOP_S = 60.0
 #: How long past `checking.GRACE_S` an interrupted session's ssh is waited for, in
 #: seconds, before it is killed.
 END_WAIT_S = 15.0
+#: How long an unreachable session gets to report the status it reaches after its input
+#: closes, even where its caller was polling and asked for no prior wait.
+_EXIT_WAIT_S = 1.0
 #: How many of the last lines ssh wrote to stderr a refusal gives.
 STDERR_LINES = 20
 #: How long the bundle may take to make, in seconds.
@@ -132,23 +141,46 @@ class LaneRan:
     host: str
     check_lock: int | None
     output: Path
+    cap_mib: int | None = None
+    cap_end: str | None = None
+
+
+#: The ssh options a lane's session adds to machines' own: a session that stops
+#: answering mid-run ends within a minute.
+SESSION_OPTIONS = ("ServerAliveInterval=15", "ServerAliveCountMax=4")
 
 
 def session_argv(lane: Mapping) -> list[str]:
-    """The words that open a lane's session: its `ssh` words as given, the options, its
-    `host`, and the one far word `<moxi> rounds serve`."""
-    connect_s = max(1, math.ceil(float(lane["connect_timeout_s"])))
-    return [*[str(word) for word in lane["ssh"]], "-T", "-o", "BatchMode=yes",
-            "-o", f"ConnectTimeout={connect_s}", "-o", "ServerAliveInterval=15",
-            "-o", "ServerAliveCountMax=4", "-o", "ControlMaster=no",
-            "-o", "ControlPath=none", str(lane["host"]), f"{lane['moxi']} rounds serve"]
+    """The words that open a lane's session: machines' words for a session to the lane's
+    `machine` (`api.ssh_argv`), with `SESSION_OPTIONS`, running the one far word `<moxi>
+    rounds serve`."""
+    return _machines().ssh_argv(lane["machine"], f"{lane['moxi']} rounds serve",
+                                options=SESSION_OPTIONS)
+
+
+def _machines():
+    """machines' API: a lane exists only while machines is installed
+    (`settings.lane`)."""
+    from . import settings
+
+    api = settings.machines_api()
+    if api is None:
+        raise RoundsError("machines isn't installed, so no lane is used",
+                          "moxi install machines")
+    return api
 
 
 def request_of(*, name: str, stage: str, step: str, repo: str, branch: str, tip: str,
                into: str, into_head: str | None, argv: Sequence[str], timeout_s: float,
                memory_mib: int | None, preflight: Iterable[str], wait: bool,
-               shared_lock: str | None, poll: bool = False) -> dict:
-    """The request a near side sends, for the build `stage` of the round `name`."""
+               shared_lock: str | None, poll: bool = False,
+               pick: Sequence[str] | None = None, pick_dir: str | None = None,
+               workers: int | None = None) -> dict:
+    """The request a near side sends, for the build `stage` of the round `name`. What
+    the run is goes with it, each None when it has none: the packages its `pick` names,
+    the folder template that places each in the run's root (`pick_dir`, sent as
+    `pick_folder`), and the test
+    `workers` it uses. The far side admits it by its own machine's figures."""
     return {"version": frames.POLL_VERSION if poll else frames.VERSION,
             **({"poll": True} if poll else {}),
             write.ROUND: name, "stage": stage, "step": step,
@@ -156,7 +188,10 @@ def request_of(*, name: str, stage: str, step: str, repo: str, branch: str, tip:
             "into_head": into_head, "argv": [str(word) for word in argv],
             "timeout_s": timeout_s, "memory_mib": memory_mib,
             "preflight": [str(line) for line in preflight], "wait": wait,
-            "from_host": serving.host_name(), "shared_lock": shared_lock}
+            "from_host": serving.host_name(), "shared_lock": shared_lock,
+            "pick": None if pick is None else [str(one) for one in pick],
+            "pick_folder": None if pick is None else pick_dir,
+            "workers": workers}
 
 
 def bundle_of(worktree: Path, branch: str, into: str | None, held: Iterable[str]) -> bytes:
@@ -367,8 +402,8 @@ def _message(payload: bytes) -> dict:
 def send(lane_name: str, lane: Mapping, request: Mapping, *, worktree: Path,
          output: Path, brought: object = (),
          say: Callable[[str], None] | None = None) -> LaneRan:
-    """Run `request` on the lane `lane_name`, whose `[lanes.<name>]` table, its
-    defaults filled (`settings.lane`), is `lane`, by the steps above: send the build's
+    """Run `request` on the lane `lane_name`, as rounds' settings give it
+    (`settings.lane`), by the steps above: send the build's
     commits from `worktree` and its brought private files (`brought`, the commission's
     entries), write the command's output to `output`, and give the result. Raises
     `Busy`, `Unreachable` or `NotReady` when nothing ran, `Lost` when the run may have
@@ -390,7 +425,8 @@ def send(lane_name: str, lane: Mapping, request: Mapping, *, worktree: Path,
         return LaneRan(exit_code=found.get("exit_code"),
                        duration_s=float(found.get("duration_s") or 0.0),
                        host=str(found.get("host") or host),
-                       check_lock=found.get("check_lock"), output=output)
+                       check_lock=found.get("check_lock"), output=output,
+                       cap_mib=found.get("cap_mib"), cap_end=found.get("cap_end"))
     finally:
         try:
             if not ended:
@@ -402,9 +438,8 @@ def send(lane_name: str, lane: Mapping, request: Mapping, *, worktree: Path,
 
 
 def _no_client(lane_name: str, lane: Mapping, exc: OSError) -> Unreachable:
-    return Unreachable(lane_name, f"lane {lane_name}: the ssh client {lane['ssh'][0]!r} "
-                       f"could not start here: {exc}",
-                       f"install OpenSSH's client, or set ssh in [lanes.{lane_name}]")
+    found = _machines().unreached(lane["machine"], error=exc)
+    return Unreachable(lane_name, f"lane {lane_name}: {found.reason}", found.fix)
 
 
 def _unreachable(session: _Session, lane_name: str, lane: Mapping, why: str, *,
@@ -412,21 +447,25 @@ def _unreachable(session: _Session, lane_name: str, lane: Mapping, why: str, *,
     """Why the far side gave no answer, told from how the session ended: ssh could not
     reach the host, `serve` is missing there, or it failed to start, with the last lines
     ssh wrote to stderr."""
+    # No more protocol can follow once a session is unreachable. Closing its input lets
+    # an ssh client that has already closed output finish instead of waiting on our open
+    # pipe, which otherwise hides its exit status until this wait expires on Windows.
+    session.close_stdin()
     try:
-        code = session.popen.wait(timeout=wait_s)
+        code = session.popen.wait(timeout=max(wait_s, _EXIT_WAIT_S))
     except subprocess.TimeoutExpired:
         code = None
     err = session.stderr_words()
     host, moxi = str(lane["host"]), lane["moxi"]
     fix = serving.fix_line(host)
     if code == SSH_FAILED:
-        return Unreachable(lane_name, f"lane {lane_name}: ssh could not reach {host}: "
-                           f"{err or why}",
-                           f"check that ssh {host} works here with no prompt, or fix host "
-                           f"in [lanes.{lane_name}]")
+        found = _machines().unreached(lane["machine"], stderr=err or why)
+        return Unreachable(lane_name, f"lane {lane_name}: {found.reason}", found.fix)
     if code == NOT_FOUND or "not found" in err or "not recognized" in err:
         return Unreachable(lane_name, f"lane {lane_name}: {moxi} rounds serve is missing "
-                           f"on {host}: {err or why}", fix)
+                           f"on {host}: {err or why}",
+                           f"install Moxi on {host}, or moxi machines set "
+                           f"{lane['machine'].name} --moxi <the command that runs it there>")
     tail = f": {err}" if err else ""
     return Unreachable(lane_name, f"lane {lane_name}: {moxi} rounds serve failed to start "
                        f"on {host} ({why}, exit {code}){tail}", fix)
@@ -707,7 +746,8 @@ class PollSession:
             return LaneRan(exit_code=result.get("exit_code"),
                            duration_s=float(result.get("duration_s") or 0.0),
                            host=str(result.get("host") or self.lane["host"]),
-                           check_lock=result.get("check_lock"), output=output)
+                           check_lock=result.get("check_lock"), output=output,
+                           cap_mib=result.get("cap_mib"), cap_end=result.get("cap_end"))
         finally:
             if not ended:
                 self.session.end(checking.GRACE_S + END_WAIT_S)
@@ -731,8 +771,8 @@ def probe_argv(lane: Mapping) -> list[str]:
 
 
 def probe(lane_name: str, lane: Mapping, preflight: Mapping[str, Sequence[str]]) -> dict:
-    """The doctor's round trip to the lane `lane_name` (its table `lane`, defaults
-    filled): the request (the version and `preflight`, each project's lines by key),
+    """The doctor's round trip to the lane `lane_name` (`lane`, as `settings.lane` gives
+    it): the request (the version and `preflight`, each project's lines by key),
     then `PROBE_PAYLOAD`, then stdin's end; the far side's answer (`frames.PROBED`'s
     fields). Raises `Unreachable` when ssh, the host or `serve --probe` there failed,
     when the far side refused the probe (its reason and fix), and when no answer came
@@ -798,6 +838,6 @@ def _json(value) -> bytes:
 
 __all__ = ["ANSWER_WAIT_S", "LOG_EVERY_S", "BACKSTOP_S", "END_WAIT_S", "STDERR_LINES",
            "BUNDLE_TIMEOUT_S", "SSH_FAILED", "NOT_FOUND", "LaneError", "Unreachable",
-           "Busy", "NotReady", "Lost", "LaneRan", "session_argv", "request_of",
+           "Busy", "NotReady", "Lost", "LaneRan", "SESSION_OPTIONS", "session_argv", "request_of",
            "bundle_of", "brought_files", "send", "PollSession", "PROBE_PAYLOAD",
            "probe_argv", "probe"]

@@ -37,6 +37,8 @@ from .. import catalog, store
 from ..catalog import TAKES_POLICY
 from ..codex_trust import Trust
 from ..listeners import RELAUNCH_ENV, REQUEST_ENV
+from ..queue_foreground import QUEUE_JOB_ENV
+from ..skills import Skill
 
 #: The first line of the identity block.
 HEADER = "--- LAUNCH IDENTITY (stamped at launch) ---"
@@ -48,7 +50,8 @@ _WIDTH = len("start posture: ")
 #: The commands every launch with turns grants; `commands(values)` adds those its
 #: recycle rows need.
 COMMANDS = ("exit",)
-#: The launch's keep-warm and recycle-on-expiry options, read by cache's timer.
+#: The launch's keep-warm and recycle-on-expiry options, stamped for a user's own cache
+#: subscription to filter by; the launcher's own asks decide by the launch log instead.
 KEEP_WARM_ENV = "MOXI_LAUNCHER_KEEP_WARM"
 RECYCLE_ON_EXPIRY_ENV = "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY"
 #: The identity block's line on a keep-warm launch.
@@ -267,7 +270,10 @@ class Context:
     could not be read. `codex_trust` is how a Codex launch settles its
     folder's trust (`codex_trust.Trust`), None to pass only what the `trust_cwd` row
     gives. `runs_dir` holds the system prompt file and the
-    settings run file. `moxi` is the command comms' wrappers run under; `host` turns' Codex host, None
+    settings run file. `skills` lists every skill the session would see, read when the
+    launch has a `skills` row (`skills.installed`), else None; `skills_dir` is the folder
+    the hash-named settings file of such a Claude launch goes in. `moxi` is the command
+    comms' wrappers run under; `host` turns' Codex host, None
     when it is not installed. `comms_codex` and `comms_headless` say whether comms takes
     its Codex wrapper's per-launch settings and its headless flags, and
     `comms_codex_resume` whether that wrapper resumes a thread it is told to (read only
@@ -305,6 +311,8 @@ class Context:
     codex_context_window: int | None = None
     codex_trust: Trust | None = None
     runs_dir: str = ""
+    skills: tuple[Skill, ...] | None = None
+    skills_dir: str = ""
     moxi: str = "moxi"
     host: str | None = None
     comms_codex: bool = False
@@ -319,6 +327,9 @@ class Context:
     extra_stamps: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     stable_prefix: bool = False
     context_handoff: str | None = None
+    queue_stop: str | None = None
+    #: A headless queued run's job id, stamped under `QUEUE_JOB_ENV` whatever its rows.
+    queue_job: str | None = None
 
     def posture_of(self, values: Mapping[str, object]) -> str:
         """The start posture the launch shows: the replay's, else the values' own."""
@@ -327,8 +338,11 @@ class Context:
         return str(values.get("posture") or "")
 
     def options(self, values: Mapping[str, object]) -> dict[str, str]:
-        """The stamps beyond the request's own: the option rows', then the replay's."""
-        return {**option_stamps(values), **self.extra_stamps}
+        """The stamps beyond the request's own: the option rows', then the replay's, then
+        a queued run's job id."""
+        job = {QUEUE_JOB_ENV: self.queue_job} if self.queue_job else {}
+        return {**option_stamps(values, queue_stop=self.queue_stop), **self.extra_stamps,
+                **job}
 
 
 @dataclass(frozen=True)
@@ -366,7 +380,9 @@ class Composition:
     in a file, also written before the start. `unset_env` names the variables taken out of
     the child's environment after the scrub (the catalog's `env_remove`). `warnings` are
     one line each. `compaction_controlled` is true when the composer applied its
-    harness's per-run control for a launch with automatic compaction off.
+    harness's per-run control for a launch with automatic compaction off. `skills_hash`
+    is the SHA-256 of what switches off the skills a launch's `skills` row leaves out
+    (Claude's settings file, Codex's override), None without the row.
     """
 
     harness: str
@@ -385,6 +401,7 @@ class Composition:
     unset_env: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
     compaction_controlled: bool = False
+    skills_hash: str | None = None
 
 
 # -- values -----------------------------------------------------------------------------
@@ -531,6 +548,29 @@ def without_settings(extra: Sequence[str]) -> list[str]:
     return kept
 
 
+def given_settings(values: Mapping[str, object]) -> str | None:
+    """The `--settings` value a launch gives: its `settings` row, or the `--settings` its
+    passed-on flags carry; None when it gives neither. `Refused` when it gives both, since
+    Claude reads only one of them."""
+    row = str(values.get("settings") or "") or None
+    passed = settings_value(values.get(catalog.EXTRA) or ())
+    if row is not None and passed is not None:
+        raise catalog.Refused("settings", f"the settings row {row} and the passed-on "
+                              f"--settings {passed} both give this launch's settings, "
+                              "and Claude reads only one",
+                              "give the settings once: in the settings row, or as a "
+                              "passed-on --settings")
+    return row if row is not None else passed
+
+
+def settings_arg(value: str) -> str:
+    """A `--settings` value as Claude is given it: a JSON object (a value starting with
+    `{`) as it is, a settings file's name with `~` expanded, which Claude does not do."""
+    if value.lstrip().startswith("{"):
+        return value
+    return str(Path(value).expanduser())
+
+
 def read_settings(value: str, cwd: str) -> dict[str, object]:
     """The settings a `--settings` value gives: the JSON object it spells (a value starting
     with `{`), or the one in the file it names (relative to `cwd`), which is read and never
@@ -542,7 +582,7 @@ def read_settings(value: str, cwd: str) -> dict[str, object]:
             raise Unreadable(catalog.EXTRA, f"--settings {value} is not JSON: {exc}",
                              "pass a JSON object or a settings file") from exc
         return given
-    path = Path(value).expanduser()
+    path = Path(settings_arg(value))
     if not path.is_absolute():
         path = Path(cwd) / path
     try:
@@ -781,13 +821,16 @@ def commands(values: Mapping[str, object]) -> tuple[str, ...]:
     return tuple(granted)
 
 
-def option_stamps(values: Mapping[str, object]) -> dict[str, str]:
+def option_stamps(values: Mapping[str, object], *,
+                  queue_stop: str | None = None) -> dict[str, str]:
     """The stamps a launch's option rows set: keep-warm on, recycle on expiry's value,
     and the crossing mark (`limit_mark`) for a `relaunch` launch only where it is told it
     may recycle itself (`selfrecycle.missing` with `told`): its arm would be accepted and
-    it warns at a mark. A stop (`stop_holds`) stamps its mark and the launch's handoff
-    folder under usage's variables. The lead_fleet row, on, stamps 1 under fleet's
-    variable, which makes the session the fleet lead."""
+    it warns at a mark. A queued run's stop (`queue_stop_holds`, `queue_stop` its exact
+    hand-off file) stamps its mark, the queue way out and that file under usage's
+    variables; otherwise a stop (`stop_holds`) stamps its mark and the launch's handoff
+    folder. The lead_fleet row, on, stamps 1 under fleet's variable, which makes the
+    session the fleet lead."""
     env: dict[str, str] = {}
     if values.get("keep_warm") == "on":
         env[KEEP_WARM_ENV] = "on"
@@ -795,7 +838,13 @@ def option_stamps(values: Mapping[str, object]) -> dict[str, str]:
         env[RECYCLE_ON_EXPIRY_ENV] = str(values["recycle_on_expiry"])
     if relaunch_holds(values):
         _stamp(env, "usage", 1, "CROSSING_AT_ENV", limit_mark(values))
-    if stop_holds(values):
+    if queue_stop_holds(values, queue_stop):
+        found = modules.load("usage", interface=QUEUE_STOP_USAGE_INTERFACE)
+        if found.ok and found.api is not None:
+            env[found.api.STOP_AT_ENV] = str(values[catalog.STOP_AT])
+            env[found.api.STOP_WAY_OUT_ENV] = str(found.api.QUEUE_STOP_WAY_OUT)
+            env[found.api.STOP_HANDOFF_ENV] = str(queue_stop)
+    elif stop_holds(values):
         from .. import handoffs
 
         _stamp(env, "usage", catalog.STOP_USAGE_INTERFACE, "STOP_AT_ENV",
@@ -831,6 +880,24 @@ def stop_holds(values: Mapping[str, object]) -> bool:
     mark lies past `warn_at` (`catalog.refuse_stop_mark`). A launch is refused before it
     gets here otherwise; a replay whose relaunch no longer holds stamps no stop."""
     if not catalog.is_set(values.get(catalog.STOP_AT)) or not relaunch_holds(values):
+        return False
+    try:
+        catalog.refuse_stop_mark(values)
+    except catalog.Refused:
+        return False
+    return True
+
+
+#: usage's interface that takes a queued run's stop: the way-out and hand-off-file stamps.
+QUEUE_STOP_USAGE_INTERFACE = 9
+
+
+def queue_stop_holds(values: Mapping[str, object], queue_stop: str | None) -> bool:
+    """Whether a launch of `values` takes its `stop_at` as a queued run's stop: the queue
+    gave the run's hand-off file (`queue_stop`), a `stop_at` is set, and the mark lies
+    past `warn_at` (`catalog.refuse_stop_mark`). Its way out is the queue's next run, so
+    it needs no self relaunch."""
+    if not queue_stop or not catalog.is_set(values.get(catalog.STOP_AT)):
         return False
     try:
         catalog.refuse_stop_mark(values)
@@ -909,6 +976,7 @@ WINDOWS_BASE_NAMES = (
     "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "COMPUTERNAME",
     "USERPROFILE", "USERNAME", "USERDOMAIN", "HOMEDRIVE", "HOMEPATH",
     "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "PUBLIC", "ALLUSERSPROFILE", "PROGRAMDATA",
+    "WIN_PD_OVERRIDE_APPDATA", "WIN_PD_OVERRIDE_LOCAL_APPDATA",
     "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432",
     "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)", "COMMONPROGRAMW6432",
 )
@@ -1051,11 +1119,15 @@ __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "C
            "SKIP_BYPASS_WARNING", "SettingsFile", "TooLong", "TurnsAdditions",
            "Unreadable", "agent_role", "base_env", "check_sizes", "commands",
            "director_words", "encode",
-           "env_class", "child_env", "first_turn", "headless_words", "identity_block",
+           "env_class", "child_env", "first_turn",
+           "given_settings",
+           "headless_words", "identity_block",
            "LAUNCH_HEADER", "launch_lines",
            "limit_mark", "locator", "no_credentials", "option_stamps",
            "prompt_path", "read_settings", "relaunch_holds", "stop_holds",
            "launch_env", "replay_env", "scratch_dir", "scratch_name", "scratch_root",
-           "scratch_root_problem", "scrub", "seat_text", "settings_file", "settings_path",
+           "scratch_root_problem", "scrub", "seat_text",
+           "settings_arg",
+           "settings_file", "settings_path",
            "settings_value", "short_env",
            "skip_key_owed", "stamps", "without_settings", "write_prompt", "write_settings"]

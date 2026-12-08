@@ -170,6 +170,21 @@ def test_usage_checks_the_rule_and_its_absence_is_a_warning():
     assert wrap_only.has_rule
 
 
+def test_usage_checks_an_entrys_account_even_without_a_limit_rule():
+    write(FILE)
+    found = presets.read()
+    item = rotation.entry("claude", {"usage_account": "max"})
+    assert item.as_json()["usage_account"] == "max"
+    [problem] = rotation.check_entry(
+        item, found, check_account=lambda harness, account: [
+            f"{account} belongs to codex, not {harness}"])
+    assert (problem.code, problem.key) == ("usage-account", "usage_account")
+    [missing] = rotation.check_entry(
+        item, found, check_account=lambda harness, account: (_ for _ in ()).throw(
+            LookupError("usage missing")))
+    assert (missing.code, missing.level) == ("usage-missing", "error")
+
+
 def test_presets_set_and_remove_rotation_keep_every_other_byte(capsys):
     write(FILE)
     assert cli.main(["presets", "set", "rotation", "codex", "preset=project.codex-queue",
@@ -276,7 +291,8 @@ def test_wrap_marks_no_steer_can_reach_are_warned_of(monkeypatch):
     assert "wrap-unreachable" in codes_of("codex", {"turns"})
     assert "wrap-unreachable" in codes_of("grok", {"turns"})
     monkeypatch.setattr(presets, "_host_installed", lambda: True)
-    assert "wrap-unreachable" not in codes_of("codex", {"turns"})
+    # Where Python has no Unix sockets (Windows) the host can't run a headless launch.
+    assert ("wrap-unreachable" in codes_of("codex", {"turns"})) is not presets.unix_sockets()
     assert "wrap-unreachable" in codes_of("codex", set())
 
 

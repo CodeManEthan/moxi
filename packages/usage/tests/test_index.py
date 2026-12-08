@@ -11,16 +11,19 @@ import textwrap
 from pathlib import Path
 
 import pytest
+from moxi_dev.testing import toml_string
 
 import moxi.files
 from moxi_sessions import api as sessions
 from moxi_usage import cli, index, store
 
-from conftest import write_config
+from conftest import stored, write_config
 
 ClaudeTranscript = sessions.testing.ClaudeTranscript
 CodexRollout = sessions.testing.CodexRollout
+GrokSession = sessions.testing.GrokSession
 OpenCodeDb = sessions.testing.OpenCodeDb
+grok_usage = sessions.testing.grok_usage
 usage = sessions.testing.usage
 token_usage = sessions.testing.token_usage
 write_imports = sessions.testing.write_imports
@@ -35,7 +38,8 @@ class Readings:
         self.added: list = []
         self.pruned: list[float] = []
 
-    def add_codex(self, records, *, now, env=None):
+    def add_codex(self, records, *, now, env=None, source_root=None,
+                  usage_account_id=None):
         records = list(records)
         self.added.extend(records)
         return len(records)
@@ -63,7 +67,7 @@ class Projects:
     def for_path(self, path):
         self.asked.append(path)
         for root, key in self.roots.items():
-            if path == root or path.startswith(root.rstrip("/") + "/"):
+            if path == root or path.startswith(root.rstrip(os.sep) + os.sep):
                 return self.Project(key)
         return None
 
@@ -110,7 +114,7 @@ def requests(path=None):
            "r.cache_read, r.cache_write, r.output, r.won FROM requests r "
            "JOIN files f ON f.id = r.file_id")
     if path is not None:
-        return rows(sql + " WHERE f.path = ? ORDER BY r.seq, r.key", str(path))
+        return rows(sql + " WHERE f.path = ? ORDER BY r.seq, r.key", stored(path))
     return rows(sql + " ORDER BY f.lane, f.path, f.part, r.seq, r.key")
 
 
@@ -162,6 +166,24 @@ def test_a_claude_session_its_subagent_and_workflow_agent_are_indexed(readings, 
     assert readings.pruned == [NOW]
 
 
+def test_a_configured_account_lane_stamps_its_source_root_and_owner(readings, tmp_path):
+    home = tmp_path / "alternate"
+    root = home / "projects"
+    write_config(f'[[usage_account]]\nid = "max"\nname = "Max"\n'
+                 f'harness = "claude"\nhome = {toml_string(home)}\ndefault = true\n')
+    transcript(root, SESSION_A).write()
+    run(readings, lanes=["account:max"])
+    [row] = files("account:max")
+    assert row["source_root"] == stored(root) and row["usage_account_id"] == "max"
+    conn = store.connect()
+    try:
+        inherited = conn.execute(
+            "SELECT DISTINCT source_root, usage_account_id FROM claimed").fetchall()
+        assert [tuple(item) for item in inherited] == [(stored(root), "max")]
+    finally:
+        conn.close()
+
+
 def test_an_unchanged_file_is_reused_and_a_grown_one_is_read_from_its_cursor(readings,
                                                                              roots):
     t = transcript(roots["claude"], SESSION_A)
@@ -176,6 +198,27 @@ def test_an_unchanged_file_is_reused_and_a_grown_one_is_read_from_its_cursor(rea
     grown = run(readings)
     assert (grown.read, grown.reused) == (1, 0)
     assert sorted(r["output"] for r in won()) == [11, 22, 33]
+
+
+def test_a_file_id_past_sqlites_signed_range_is_kept_and_reused(readings, roots,
+                                                                 monkeypatch):
+    import dataclasses
+
+    # On Windows a file's st_ino is its 64-bit file id, which may pass 2**63 - 1.
+    listed = index._list
+
+    def wide(sessions, lane):
+        found = listed(sessions, lane)
+        return dataclasses.replace(found, entries=tuple(
+            dataclasses.replace(e, ino=e.ino | 1 << 63) if e.ino is not None else e
+            for e in found.entries))
+
+    monkeypatch.setattr(index, "_list", wide)
+    transcript(roots["claude"], SESSION_A).write()
+    first = run(readings)
+    assert first.read == 1 and not first.unreadable
+    again = run(readings)
+    assert (again.read, again.reused) == (0, 1)
 
 
 def test_a_record_that_comes_twice_leaves_the_index_as_one_copy_would(readings, roots):
@@ -195,6 +238,18 @@ def test_a_record_that_comes_twice_leaves_the_index_as_one_copy_would(readings, 
     run(readings, rebuild=True)
     assert requests() == incremental
     assert len({r["key"] for r in incremental}) == len(incremental) == 2
+
+
+def test_grok_replaces_a_repeated_prompt_and_adds_a_distinct_prompt(readings):
+    session = GrokSession(sessions.root("grok"))
+    session.turn_end("p1", usage=grok_usage(output=11))
+    session.turn_end("p1", usage=grok_usage(output=22))
+    session.turn_end("p2", usage=grok_usage(output=33))
+    path = session.write()
+
+    run(readings)
+
+    assert sorted(row["output"] for row in requests(path)) == [22, 33]
 
 
 def test_a_rewritten_file_drops_its_old_rows_first(readings, roots):
@@ -266,10 +321,10 @@ def test_an_archive_lane_that_lists_empty_or_goes_offline_keeps_its_rows(reading
                                                                          tmp_path):
     archive = tmp_path / "old-machine"
     transcript(archive / "projects", SESSION_A).write()
-    write_config(f'[[claude.archive_roots]]\npath = "{archive}"\nid = "old"\n')
+    write_config(f'[[claude.archive_roots]]\npath = {toml_string(archive)}\nid = "old"\n')
     result = run(readings)
     [row] = files("archive:old")
-    assert row["rank"] == 3 and row["held"] is None and result.read == 1
+    assert row["rank"] == 6 and row["held"] is None and result.read == 1
 
     shutil.move(archive / "projects", tmp_path / "away")
     (archive / "projects").mkdir()
@@ -342,7 +397,7 @@ def test_a_rollout_replaced_by_a_compressed_copy_keeps_its_row(readings, roots):
     result = run(readings)
 
     [row] = files("codex")
-    assert row["path"] == str(path) and "which sessions cannot read" in row["held"]
+    assert row["path"] == stored(path) and "which sessions cannot read" in row["held"]
     assert result.lanes["codex"]["compressed"] == 1
     assert [r["output"] for r in won()] == [40]
 
@@ -354,7 +409,7 @@ def test_an_archive_copy_of_a_live_session_is_not_read_and_its_row_goes(readings
     archive = tmp_path / "old-machine"
     transcript(archive / "projects", SESSION_A).write()
     transcript(archive / "projects", SESSION_B).write()
-    write_config(f'[[claude.archive_roots]]\npath = "{archive}"\nid = "old"\n')
+    write_config(f'[[claude.archive_roots]]\npath = {toml_string(archive)}\nid = "old"\n')
     run(readings)
     assert len(files("archive:old")) == 2
 
@@ -373,7 +428,7 @@ def test_the_pass_that_sees_a_live_transcript_gone_reads_its_archive_copy(readin
     other.user("go")
     other.assistant("b", usage=usage(output=33), request_id="req_b", message_id="msg_b")
     other.write()
-    write_config(f'[[claude.archive_roots]]\npath = "{archive}"\nid = "old"\n')
+    write_config(f'[[claude.archive_roots]]\npath = {toml_string(archive)}\nid = "old"\n')
     run(readings)
     assert files("archive:old") == []
 
@@ -390,7 +445,7 @@ def test_a_live_row_held_on_an_empty_listing_still_keeps_its_archive_copy_unread
     archive = tmp_path / "old-machine"
     transcript(archive / "projects", SESSION_A).write()
     live = transcript(roots["claude"], SESSION_A).write()
-    write_config(f'[[claude.archive_roots]]\npath = "{archive}"\nid = "old"\n')
+    write_config(f'[[claude.archive_roots]]\npath = {toml_string(archive)}\nid = "old"\n')
     run(readings)
     os.unlink(live)
     result = run(readings)
@@ -404,24 +459,24 @@ def test_archive_ranks_follow_the_config_and_a_reorder_moves_the_claim(readings,
     one, two = tmp_path / "one", tmp_path / "two"
     for archive in (one, two):
         transcript(archive / "projects", SESSION_A).write()
-    write_config(f'[[claude.archive_roots]]\npath = "{one}"\nid = "one"\n'
-                 f'[[claude.archive_roots]]\npath = "{two}"\nid = "two"\n')
+    write_config(f'[[claude.archive_roots]]\npath = {toml_string(one)}\nid = "one"\n'
+                 f'[[claude.archive_roots]]\npath = {toml_string(two)}\nid = "two"\n')
     run(readings)
     assert {r["lane"] for r in requests() if r["won"]} == {"archive:one"}
 
-    write_config(f'[[claude.archive_roots]]\npath = "{two}"\nid = "two"\n'
-                 f'[[claude.archive_roots]]\npath = "{one}"\nid = "one"\n')
+    write_config(f'[[claude.archive_roots]]\npath = {toml_string(two)}\nid = "two"\n'
+                 f'[[claude.archive_roots]]\npath = {toml_string(one)}\nid = "one"\n')
     result = run(readings)
     assert result.read == 0 and result.reused == 2
-    assert {row["lane"]: row["rank"] for row in files()} == {"archive:two": 3,
-                                                            "archive:one": 4}
+    assert {row["lane"]: row["rank"] for row in files()} == {"archive:two": 6,
+                                                              "archive:one": 7}
     assert {r["lane"] for r in requests() if r["won"]} == {"archive:two"}
 
 
 def test_an_archive_lane_whose_id_left_the_config_is_dropped(readings, tmp_path):
     archive = tmp_path / "old-machine"
     transcript(archive / "projects", SESSION_A).write()
-    write_config(f'[[claude.archive_roots]]\npath = "{archive}"\nid = "old"\n')
+    write_config(f'[[claude.archive_roots]]\npath = {toml_string(archive)}\nid = "old"\n')
     run(readings)
     write_config("")
     result = run(readings)
@@ -537,7 +592,7 @@ def test_opencode_requests_are_filed_under_one_row_per_session(readings, roots):
     assert by_part[parent.id]["kind"] == "main" and by_part[parent.id]["title"] == "fix it"
     assert by_part[child.id]["kind"] == "subagent"
     assert by_part[child.id]["parent_session"] == parent.id
-    assert {row["path"] for row in by_part.values()} == {str(roots["opencode"])}
+    assert {row["path"] for row in by_part.values()} == {stored(roots["opencode"])}
     assert {row["cursor"] for row in by_part.values()} == {None}
     cursor = rows("SELECT value FROM meta WHERE key LIKE 'cursor:opencode:%'")
     assert len(cursor) == 1
@@ -721,7 +776,8 @@ CONCURRENT = textwrap.dedent("""
 """)
 
 
-def test_two_passes_at_once_never_both_write_and_leave_the_index_whole(readings, roots):
+def test_two_passes_at_once_never_both_write_and_leave_the_index_whole(readings, roots,
+                                                                       tmp_path):
     for n in range(12):
         session = f"0190b000-0000-7000-8000-0000000001{n:02d}"
         t = ClaudeTranscript(roots["claude"], session_id=session, project=f"-p{n}")
@@ -729,13 +785,18 @@ def test_two_passes_at_once_never_both_write_and_leave_the_index_whole(readings,
             t.user("go")
             t.assistant("ok", usage=usage(output=m + 1), request_id=f"req_{n}_{m}")
         t.write()
-    procs = [subprocess.Popen([sys.executable, "-c", CONCURRENT], stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE) for _ in range(2)]
-    codes = sorted(proc.wait(timeout=120) for proc in procs)
-    for proc in procs:
-        proc.stdout.close()
-        proc.stderr.close()
-    assert codes in ([0, 0], [0, 75])
+    # Each child's output goes to a file: a pipe nobody reads fills (4 KiB on Windows) and
+    # stops the child that writes past it.
+    outs = [open(tmp_path / f"pass-{n}.out", "wb") for n in range(2)]
+    try:
+        procs = [subprocess.Popen([sys.executable, "-c", CONCURRENT], stdout=out,
+                                  stderr=subprocess.STDOUT) for out in outs]
+        codes = sorted(proc.wait(timeout=120) for proc in procs)
+    finally:
+        for out in outs:
+            out.close()
+    said = [(tmp_path / f"pass-{n}.out").read_text(errors="replace") for n in range(2)]
+    assert codes in ([0, 0], [0, 75]), said
     conn = store.connect()
     try:
         assert store.check(conn) == []
@@ -784,7 +845,7 @@ def test_a_cancelled_pass_keeps_what_it_read(readings, roots):
 
     def cancel():
         asked.append(1)
-        return len(asked) > 6         # three lanes, the reads, then two sources
+        return len(asked) > 9         # six lanes, the reads, then two sources
 
     result = run(readings, cancel=cancel)
     assert result.cancelled and 0 < result.read < 9
@@ -794,7 +855,8 @@ def test_a_cancelled_pass_keeps_what_it_read(readings, roots):
 
 def test_a_readings_store_that_fails_does_not_stop_the_index(roots):
     class Broken(Readings):
-        def add_codex(self, records, *, now, env=None):
+        def add_codex(self, records, *, now, env=None, source_root=None,
+                      usage_account_id=None):
             raise OSError("disk full")
 
     rollout(roots["codex"], THREAD_A)
@@ -804,10 +866,11 @@ def test_a_readings_store_that_fails_does_not_stop_the_index(roots):
 
 def test_a_harness_this_machine_does_not_have_is_absent_not_offline(readings, tmp_path):
     archive = tmp_path / "unplugged"
-    write_config(f'[[claude.archive_roots]]\npath = "{archive}"\nid = "usb"\n')
+    write_config(f'[[claude.archive_roots]]\npath = {toml_string(archive)}\nid = "usb"\n')
     result = run(readings)
     assert {lane: state["state"] for lane, state in result.lanes.items()} == {
         "claude": "absent", "codex": "absent", "opencode": "absent",
+        "muse": "absent", "grok": "absent", "antigravity": "absent",
         "archive:usb": "offline"}
 
 
@@ -853,8 +916,8 @@ def test_status_shows_each_lane_its_holds_duplicates_and_imports(readings, roots
     one, two = tmp_path / "one", tmp_path / "two"
     for archive in (one, two):
         transcript(archive / "projects", SESSION_A).write()
-    write_config(f'[[claude.archive_roots]]\npath = "{one}"\nid = "one"\n'
-                 f'[[claude.archive_roots]]\npath = "{two}"\nid = "two"\n')
+    write_config(f'[[claude.archive_roots]]\npath = {toml_string(one)}\nid = "one"\n'
+                 f'[[claude.archive_roots]]\npath = {toml_string(two)}\nid = "two"\n')
     rollout(roots["codex"], THREAD_A)
     imported = CodexRollout(roots["codex"], thread_id=THREAD_B, imported=True)
     imported.turn()
@@ -867,7 +930,8 @@ def test_status_shows_each_lane_its_holds_duplicates_and_imports(readings, roots
     found = api.report("status", fresh=False)
     lanes = {row["lane"]: row for row in found.rows}
     assert [row["lane"] for row in found.rows] == [
-        "claude", "codex", "opencode", "archive:one", "archive:two"]
+        "claude", "codex", "opencode", "muse", "grok", "antigravity",
+        "archive:one", "archive:two"]
     assert (lanes["codex"]["files"], lanes["codex"]["excluded"],
             lanes["codex"]["requests"]) == (2, 1, 1)
     assert lanes["codex"]["imports_reason"] == "imports file not found"
@@ -905,12 +969,12 @@ def test_the_index_verb_names_a_file_that_wholly_repeats_another(roots, capsys):
     out = capsys.readouterr().out
     assert "index: 3 files, 6 requests, 3 duplicates" in out
     [line] = [line for line in out.splitlines() if "duplicate:" in line]
-    assert line == f"  duplicate: claude {again} repeats claude {first}"
+    assert line == f"  duplicate: claude {stored(again)} repeats claude {stored(first)}"
     assert cli.main(["index", "--json"]) == 0
     total = index.json.loads(capsys.readouterr().out)["status"]["total"]
     assert total["duplicate_files"] == 1
     assert [(d["path"], d["of_path"], d["requests"]) for d in total["duplicate_rows"]] == [
-        (str(again), str(first), 2)]
+        (stored(again), stored(first), 2)]
 
 
 def test_status_with_no_index_yet_is_empty_and_says_so():
@@ -955,9 +1019,11 @@ def test_archive_roots_are_read_in_config_order(tmp_path):
     roots = settings.archive_roots(settings.current())
     assert [(r.id, r.lane, r.number) for r in roots] == [("b", "archive:b", 1),
                                                          ("a", "archive:a", 2)]
-    assert roots[0].path == os.path.expanduser("~/old") and roots[1].path == "/mnt/usb"
+    assert roots[0].path == os.path.normpath(os.path.expanduser("~/old"))
+    assert roots[1].path == os.path.normpath("/mnt/usb")
     assert [lane.id for lane in index.configured_lanes()] == [
-        "claude", "codex", "opencode", "archive:b", "archive:a"]
+        "claude", "codex", "opencode", "muse", "grok", "antigravity",
+        "archive:b", "archive:a"]
 
 
 @pytest.mark.parametrize("rows, problem", [
@@ -999,7 +1065,7 @@ def marks(path=None):
     sql = ("SELECT f.lane, f.path, f.part, m.seq, m.ts, m.trigger, m.pre_tokens FROM marks m"
            " JOIN files f ON f.id = m.file_id")
     if path is not None:
-        return rows(sql + " WHERE f.path = ? ORDER BY m.seq", str(path))
+        return rows(sql + " WHERE f.path = ? ORDER BY m.seq", stored(path))
     return rows(sql + " ORDER BY f.lane, f.path, f.part, m.seq")
 
 
@@ -1222,7 +1288,7 @@ def test_a_held_archive_file_keeps_0_and_its_marks_are_not_known(readings, tmp_p
 
     archive = tmp_path / "old-machine"
     transcript(archive / "projects", SESSION_A).write()
-    write_config(f'[[claude.archive_roots]]\npath = "{archive}"\nid = "old"\n')
+    write_config(f'[[claude.archive_roots]]\npath = {toml_string(archive)}\nid = "old"\n')
     run(readings)
     to_version_1()
     shutil.move(archive / "projects", tmp_path / "away")
@@ -1242,9 +1308,27 @@ def test_a_held_archive_file_keeps_0_and_its_marks_are_not_known(readings, tmp_p
 
 # --- index version 3: prompts -------------------------------------------------------------
 
+def to_version_5():
+    """Take the index back to version 5, before source-root ownership (version 6)."""
+    conn = store.connect()
+    try:
+        conn.execute("DROP VIEW claimed")
+        conn.execute("DROP INDEX files_source_root")
+        conn.execute("DROP INDEX files_usage_account")
+        conn.execute("ALTER TABLE files DROP COLUMN source_root")
+        conn.execute("ALTER TABLE files DROP COLUMN usage_account_id")
+        conn.executescript(store.SCHEMA_1[store.SCHEMA_1.index("CREATE VIEW claimed"):])
+        conn.execute("UPDATE meta SET value = '5' WHERE key = 'index_version'")
+        conn.execute("PRAGMA user_version = 5")
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def to_version_3():
-    """Take the index back to version 3, before it kept carried-parent facts (version 4)
-    and skill loads (version 5)."""
+    """Take the index back to version 3, before it kept carried-parent facts (version 4),
+    skill loads (version 5) and source-root ownership (version 6)."""
+    to_version_5()
     conn = store.connect()
     try:
         conn.execute("DROP VIEW claimed_loads")
@@ -1295,7 +1379,7 @@ def to_version_2():
 def prompts(path):
     return [row["turn_id"] for row in rows(
         "SELECT p.turn_id FROM prompts p JOIN files f ON f.id = p.file_id"
-        " WHERE f.path = ? ORDER BY p.turn_id", str(path))]
+        " WHERE f.path = ? ORDER BY p.turn_id", stored(path))]
 
 
 def session_turns(session):

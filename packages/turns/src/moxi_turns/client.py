@@ -541,7 +541,8 @@ class Session:
     def report(self, text: str) -> dict[str, Any]:
         """Hand this session's report to its endpoint, which keeps it for the check at
         the session's Stop. Answers `{held, reason, invocation}`: `held` true with
-        `reason` the held answer (`report.HELD`), or false with `no-report-owed`. Raises `TurnsError`."""
+        `reason` the held answer (`report.HELD`, or `report.HELD_ONE_WORD` in a Claude
+        Code fork), or false with `no-report-owed`. Raises `TurnsError`."""
         raw = self._read(self._short, "report", READ_S, {"text": text})
         if not isinstance(raw, dict) or not isinstance(raw.get("held"), bool):
             raise TurnsError(f"the endpoint at {self.address} answered report with "
@@ -1008,7 +1009,8 @@ class Delivery:
 
     def _timed_out(self, until: str, deadline: float | None) -> TimeoutError:
         what = self.id if self.id is not None else f"with ref {self.ref!r}"
-        return TimeoutError(f"delivery {what} has not {until} in the time given")
+        return TimeoutError(
+            f"delivery {what} has not {until} in the time given")  # noqa: MX7 -- until is a word
 
     def _resolve(self, until: str, deadline: float | None):
         """Look an unanswered hand-in up by its `ref`. Sets `id` when the endpoint has the
@@ -1222,13 +1224,17 @@ class StopHandler:
 def _candidates() -> list[tuple[Path, dict[str, Any], int]]:
     """Every endpoint directory with a readable `hello.json`, newest first: version 2's
     under `v2/`, and version 1's directly under the runtime directory, each with its
-    version. A directory with no readable `hello.json` is an endpoint starting."""
+    version. A version 2 directory with no readable `hello.json` is an endpoint
+    starting, or one that ended before it opened, which `protocol.sweep_unopened`
+    clears."""
     root = runtime_dir()
     found = []
     for endpoint_dir in protocol.v2_endpoint_dirs(root):
         hello = protocol.read_hello(endpoint_dir)
         if hello is not None:
             found.append((endpoint_dir, hello, 2))
+        elif protocol.sweep_unopened(endpoint_dir) != protocol.SWEPT_LIVE:
+            log.info("swept the unopened endpoint directory %s", endpoint_dir)
     for endpoint_dir in protocol.v1_endpoint_dirs(root):
         hello = protocol.read_hello(endpoint_dir)
         if hello is not None:

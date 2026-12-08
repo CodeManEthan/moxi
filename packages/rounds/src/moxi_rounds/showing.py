@@ -66,8 +66,8 @@ from moxi import store, times
 from . import (answering, builds, checking, checklist, ci, closing, decisions, drift,
                findings, finish_actions, folders,
                index, leads, log, numbers,
-               open_builds, places, questions, sizing, skips, step_workers, steps,
-               tracing, versions, waits, workers)
+               open_builds, places, queue_log, questions, sizing, skips, step_workers,
+               steps, tracing, versions, waits, workers)
 from . import settings as own
 from . import state as states
 from .errors import (BadArgument, NoLog, NoRound, Refused, RoundsError, Unmet,
@@ -313,6 +313,9 @@ def history_of(event: dict, *, here: bool = False) -> str | None:
         more = event.get("after")
         if isinstance(more, list) and more:
             of += f", also after {', '.join(map(str, more))}"
+        needed = event.get("needs")
+        if isinstance(needed, list) and needed:
+            of += f", also needs {', '.join(map(str, needed))}"
     if event.get("type") == "design.frozen":
         of = f"v{event.get('version')}"
     if event.get("type") == "thread.decided":
@@ -489,7 +492,9 @@ def _builds(found: Shown) -> list:
     """Each build of the round in the order commissioned: what its commission
     recorded, where it was started and its workers (`workers`), how it ended when it
     did, and for an open build its state as read from git now, whether it is idle and
-    the builds it shares commits with, or the problem that kept it from being read."""
+    the builds it shares commits with, or the problem that kept it from being read; for
+    the stage's current build, its standing in its queue (`queue`) and who marked it
+    urgent while the mark holds (`urgent_by`)."""
     every = builds.builds(found.state)
     if not every:
         return []
@@ -522,7 +527,12 @@ def _builds(found: Shown) -> list:
                             for finding in findings.of_build(found.state, one)],
                "slices": sizing.slices_of(found.state, one),
                "briefs": sizing.verifications_of(found.state, one),
-               "drift": None, "finish": [], "kept": kept_of(found.state, one)}
+               "drift": None, "finish": [], "kept": kept_of(found.state, one),
+               "queue": None, "urgent_by": None}
+        if builds.current(found.state, one.stage) == one:
+            standing = queue_log.standing(found.state, one.stage)
+            row["queue"] = None if standing is None else standing.line()
+            row["urgent_by"] = queue_log.urgent_by(found.state, one.stage)
         build_id = workers.build_id(found.state, one)
         row["started_in"] = known.started_in(found.name, build_id)
         row["workers"] = known.of(found.name, build_id)
@@ -600,11 +610,12 @@ def _drift(found: Shown, build: builds.Build, status: builds.Status | None) -> d
     return None if read is None else read.data()
 
 
-def drift_line(stage: str, one: dict) -> str:
-    """A build's drift in words, or what kept it from being read."""
+def drift_line(stage: str, one: dict, *, format_times: bool = False) -> str:
+    """A build's drift in words, or what kept it from being read; its trial's time stays
+    UTC ISO unless format_times."""
     if "problem" in one:
         return f"drift not read: {one['problem']['reason']}"
-    return drift.line(stage, one)
+    return drift.line(stage, one, format_times=format_times)
 
 
 def build_verdict(state: states.State, build: builds.Build) -> dict | None:
@@ -753,7 +764,11 @@ def _build_lines(listed: list) -> list[str]:
             lines.append(f"    {build_verdict_line(one['verdict'])}")
             lines.append(f"      report: {one['verdict']['report']}")
         if one.get("drift") is not None:
-            lines.append(f"    {drift_line(one['stage'], one['drift'])}")
+            lines.append(f"    {drift_line(one['stage'], one['drift'], format_times=True)}")
+        if one.get("queue") is not None:
+            urgent = (f" (marked urgent by {one['urgent_by']})"
+                      if one.get("urgent_by") else "")
+            lines.append(f"    queue: {one['queue']}{urgent}")
         lines += [f"    {finish_action_line(action)}" for action in one.get("finish", ())]
         lines += [f"    {kept_line(kept)}" for kept in one.get("kept", ())]
         lines += [f"    {finding_line(finding)}" for finding in one.get("findings", ())]
@@ -798,7 +813,7 @@ def step_claim_line(one: Mapping, *, format_times: bool = False) -> str:
     """One round-step claim in words; its time stays UTC ISO unless format_times."""
     launch = f", launch {one['launch']}" if one.get("launch") else ""
     at = times.moment(one["at"]) if format_times else one["at"]
-    return f"{one['step']} ({one['role']}): {agent_words(one)}, claimed at {at}{launch}"
+    return f"{one['step']} ({one['role']}): {agent_words(one)}, claimed at {at}{launch}"  # noqa: MX7 -- at is formatted or retained record text
 
 
 def drop_lines(one: dict) -> list[str]:

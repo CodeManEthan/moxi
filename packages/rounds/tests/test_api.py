@@ -12,8 +12,8 @@ from pathlib import Path
 import pytest
 from moxi import modules
 
-from moxi_rounds import (api, asking, dropping, errors, log, opening, paths, preparing,
-                         ruling)
+from moxi_rounds import (api, asking, check_line, checking, dropping, errors, log, opening,
+                         paths, preparing, ruling, write)
 from moxi_rounds.cli import main
 
 A = "proj-a/a-round"
@@ -128,10 +128,11 @@ def spoil(rounds, slug="a-round"):
 # -- each call is its command's data -----------------------------------------------------
 
 def test_the_api_has_its_calls_and_no_other():
-    assert api.__all__ == ["rounds", "round_data", "waiting", "questions", "builds",
-                           "operator_items", "queue_work", "step_launch"]
+    assert api.__all__ == ["builds", "check_runs", "operator_items", "questions",
+                           "queue_work", "round_data", "rounds", "step_launch", "waiting"]
     assert modules.load("rounds", interface=1).api is api
     assert modules.load("rounds", interface=2).api is api
+    assert modules.load("rounds", interface=3).api is api
 
 
 @pytest.mark.parametrize("call", sorted(CALLS))
@@ -151,6 +152,7 @@ def test_the_calls_hold_what_the_rounds_hold(rounds):
         "status": "open", "flow": "fix", "lead": None,
         "step": {"step": "commission", "stage": "B1", "state": "waiting"},
         "counts": {"open": 1, "parked": 1}, "standing": None,
+        "stalls": [],
         "ended": None}
     [ended] = api.rounds(status="closed")["rounds"]
     assert (ended["name"], ended["status"]) == (D, "dropped")
@@ -396,7 +398,9 @@ def test_the_package_registers_its_module_its_listener_its_refusal_and_no_git_ho
     assert set(declared["project"]["entry-points"]) == expected
 
     groups = {point.group for point in metadata.distribution("moxi-rounds").entry_points}
-    assert groups == expected
+    assert groups == {*expected, "console_scripts"}
+    scripts = declared["project"]["scripts"]
+    assert scripts == {"moxi-rounds-notices": "moxi_rounds.notice_timer:main"}
     assert "moxi.repo.git_hooks" not in groups
 
 
@@ -419,3 +423,72 @@ def test_a_questions_entry_carries_its_prepared_answer(tmp_path, add_project, ca
     assert entry["prepared"]["recommend"] == "b" and entry["prepared"]["current"]
     [question] = api.round_data(A)["questions"]
     assert question["prepared"] == entry["prepared"]
+
+
+# -- the running checks (interface 3) ------------------------------------------------------
+
+def hold_place(k: int, **fields) -> None:
+    """A holder record of the check lock's `k`-th place, of this live process unless
+    `fields` name another; its lock file is there, as the run that took it left it."""
+    place = check_line.slot_path(checking.lock_file(), k)
+    place.parent.mkdir(parents=True, exist_ok=True)
+    place.touch()
+    check_line.write_holder(place, {**check_line.me(), write.ROUND: "proj-a/x",
+                                    "stage": "B1", "check_lock": k, **fields})
+
+
+def test_no_held_place_gives_no_check_run():
+    assert api.check_runs() == []
+
+
+def test_each_held_place_gives_its_tag_and_the_peak_its_record_expects():
+    hold_place(1, run_tag="a" * 32, expect_mib=11311, use_mib=2000)
+    hold_place(2, run_tag="b" * 32)
+
+    assert api.check_runs() == [
+        {"check_lock": 1, "run_tag": "a" * 32, "expect_mib": 11311, "orphan": False},
+        {"check_lock": 2, "run_tag": "b" * 32, "expect_mib": None, "orphan": False}]
+
+
+def test_a_record_with_no_expectation_expects_need_mib_when_above_0(write_config):
+    write_config("[check_lock]\nneed_mib = 14336\n")
+    hold_place(1, run_tag="a" * 32)
+    hold_place(2, run_tag="b" * 32, expect_mib=3000)
+
+    assert [(one["run_tag"], one["expect_mib"]) for one in api.check_runs()] == [
+        ("a" * 32, 14336), ("b" * 32, 3000)]
+
+
+def test_settings_that_cant_be_read_count_as_none_set(write_config):
+    write_config("[check_lock\n")
+    hold_place(1, run_tag="a" * 32)
+
+    assert api.check_runs() == [
+        {"check_lock": 1, "run_tag": "a" * 32, "expect_mib": None, "orphan": False}]
+
+
+@pytest.mark.parametrize("tag", [None, "", 7])
+def test_a_place_whose_record_names_no_run_tag_is_left_out(tag):
+    hold_place(1, **({} if tag is None else {"run_tag": tag}))
+
+    assert api.check_runs() == []
+
+
+def test_a_gone_holders_place_counts_only_while_its_run_lives(monkeypatch):
+    hold_place(1, pid=1, created=0.5, run_tag="a" * 32, expect_mib=5000)
+    lives = {"run": True}
+    monkeypatch.setattr(check_line, "run_alive", lambda record: lives["run"])
+
+    assert api.check_runs() == [
+        {"check_lock": 1, "run_tag": "a" * 32, "expect_mib": 5000, "orphan": True}]
+    lives["run"] = False
+    assert api.check_runs() == []
+
+
+def test_reading_the_check_runs_changes_no_byte_of_any_file(tmp_path):
+    hold_place(1, run_tag="a" * 32, expect_mib=11311)
+    before = everything(tmp_path)
+
+    api.check_runs()
+
+    assert everything(tmp_path) == before

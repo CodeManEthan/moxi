@@ -14,12 +14,15 @@ import time
 from pathlib import Path
 
 import pytest
+from moxi import _cap, proc
 
 from moxi_dev import scope
 from moxi_dev.scope import (Figures, Host, Outer, Sample, ScopeError, System, Watch,
                             MIB)
 
 HOST = Host(client=258, manager=258, line_figures=True)
+pytestmark = pytest.mark.skipif(sys.platform == "win32",
+                                reason="systemd scopes and cgroups run on Linux, not Windows")
 
 
 # --- a platform with fewer signals -----------------------------------------------------
@@ -201,6 +204,14 @@ def test_no_systemd_run_on_path_skips(tmp_path):
 
 
 def test_no_user_manager_skips(tmp_path):
+    assert scope.find_host(host_system(tmp_path, manager=None)) == "no systemd user manager"
+
+
+def test_the_skip_reasons_do_not_hang_on_the_planners_sentence(tmp_path, monkeypatch):
+    def reworded(cap, env=None, *, system=None):
+        return scope.proc.CapPlan(cap, "watch", "a reworded plan sentence")
+
+    monkeypatch.setattr(scope.proc, "cap_plan", reworded)
     assert scope.find_host(host_system(tmp_path, manager=None)) == "no systemd user manager"
 
 
@@ -760,7 +771,8 @@ def test_below_253_the_outer_finishes_an_oom_kill_itself(tmp_path):
     assert outcome.code == 1 and outcome.memory.startswith("killed ")
 
 
-@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP])
+@pytest.mark.parametrize("signum", [signal.SIGTERM, *([signal.SIGHUP]
+                                                       if hasattr(signal, "SIGHUP") else [])])
 def test_sigterm_and_sighup_say_the_state_and_queue_the_stop_at_once(tmp_path, signum):
     rig = Rig(tmp_path, child=Child(code=-signum, alive=100))
     rig.waiter.steps = [None,          # the wait for the started byte
@@ -848,3 +860,113 @@ def test_the_cap_ends_its_leftovers_and_counts_them(tmp_path, monkeypatch):
     assert rig.said == ["moxi-dev cap: ended 2 processes the command left running"]
     assert outcome.memory == "peak 0.2G, held 0.1G, line 7.4G, high 7.8G, max 9.3G, " \
                              "stalled unknown"
+
+
+# --- a run another caller started through the core cap ----------------------------------
+
+class WaitedChild:
+    """A capped run as a caller that only waits on it sees it: each timed wait is one
+    second and runs the next step, until the steps run out and the run exits with `code`.
+    A kill of its scope (`LineRig`) makes it exit by SIGKILL."""
+
+    def __init__(self, code=0, steps=()):
+        self.pid = 4242
+        self.returncode = None
+        self.code, self.steps = code, list(steps)
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        if self.returncode is None and timeout is not None and self.steps:
+            self.steps.pop(0)()
+            raise subprocess.TimeoutExpired("run", timeout)
+        if self.returncode is None:
+            self.returncode = self.code
+        return self.returncode
+
+
+class LineRig:
+    """A run started through the core cap in `u.scope`, its cgroup a fake one under tmp:
+    the plan a caller gets for its cap, the systemd calls, and the waited-on child."""
+
+    def __init__(self, tmp_path, *, backend="scope", line_figures=True):
+        self.cgroup = tmp_path / "app.slice" / "u.scope"
+        self.cgroup.mkdir(parents=True)
+        self.backend, self.line_figures = backend, line_figures
+        self.calls = Calls({("--property=ControlGroup",): (0, "/app.slice/u.scope\n")})
+        self.said: list[str] = []
+        self.said_at_kill: list[list[str]] = []
+        self.child = WaitedChild()
+        self.system = System(env={}, platform="linux", output=self.output,
+                             which=lambda name: name, cgroup_root=tmp_path)
+
+    stat = Rig.stat
+
+    def output(self, argv):
+        if "kill" in argv:
+            self.said_at_kill.append(list(self.said))
+            self.child.returncode = -getattr(signal, "SIGKILL", 9)
+        return self.calls(argv)
+
+    def plan(self, cap):
+        if self.backend != "scope":
+            return proc.CapPlan(cap, self.backend, "test")
+        return proc.CapPlan(cap, "scope", "test", unit="u.scope",
+                            slice_name="moxi-tests.slice",
+                            host=_cap.Host(client=258, manager=258,
+                                           line_figures=self.line_figures))
+
+    def at_the_line(self, n, *, rising=True):
+        """`n` seconds held just past the line of the default 8-worker figures."""
+        return [self.stat(8000 * 0.95 + 10, high=k if rising else 3, current_mib=8008,
+                          peak_mib=8058) for k in range(1, n + 1)]
+
+    def follow(self, kind="test", found=None):
+        found = found or scope.figures({}, 8)
+        return scope.follow(self.child, self.plan(scope.core_cap(found, name=kind)), found,
+                            kind=kind, system=self.system, say=self.said.append)
+
+    def killed(self):
+        return [call for call in self.calls.calls if "kill" in call]
+
+
+def test_a_followed_runaway_is_ended_at_its_line_said_before_the_kill(tmp_path):
+    rig = LineRig(tmp_path)
+    rig.child.steps = rig.at_the_line(scope.LINE_HOLD_S)
+    assert rig.follow() == 1
+    assert rig.said_at_kill == [rig.said] and len(rig.said) == 1
+    assert rig.said[0].startswith(
+        "moxi-dev test: ended for memory: u.scope held 7.4G it can't give back (anonymous, "
+        "shared and kernel memory) for 5s, past its line 7.4G under MemoryHigh 7.8G (now "
+        "7.8G, peak 7.9G, MemoryMax 9.3G; the default for 8 workers). A test run that grows")
+    assert rig.killed() == [["systemctl", "--user", "kill", "--signal=SIGKILL", "u.scope"]]
+    assert ["systemctl", "--user", "reset-failed", "u.scope"] in rig.calls.calls
+
+
+@pytest.mark.parametrize("steps", [
+    pytest.param(lambda rig: rig.at_the_line(scope.LINE_HOLD_S - 1), id="too-short"),
+    pytest.param(lambda rig: rig.at_the_line(scope.LINE_HOLD_S + 3, rising=False),
+                 id="high-flat"),
+    pytest.param(lambda rig: [rig.stat(6000, high=k * 1000, current_mib=8000,
+                                       peak_mib=8000, stalled_us=k * 10**6)
+                              for k in range(12)], id="under-the-line"),
+])
+def test_a_followed_run_off_its_line_keeps_its_own_end(tmp_path, steps):
+    rig = LineRig(tmp_path)
+    rig.child.code = 3
+    rig.child.steps = steps(rig)
+    assert rig.follow() == 3
+    assert rig.said == [] and rig.killed() == []
+
+
+def test_a_followed_run_with_no_memory_high_has_no_line(tmp_path):
+    rig = LineRig(tmp_path, line_figures=False)
+    rig.child.steps = rig.at_the_line(scope.LINE_HOLD_S + 3)
+    assert rig.follow() == 0 and rig.said == [] and rig.killed() == []
+
+
+def test_a_followed_run_with_no_unit_only_waits(tmp_path):
+    rig = LineRig(tmp_path, backend="watch")
+    rig.child.steps = rig.at_the_line(scope.LINE_HOLD_S + 3)
+    assert rig.follow("timed") == 0 and rig.calls.calls == []

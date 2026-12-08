@@ -1,13 +1,17 @@
 """The doctor's rows, the announcement, and the additions contribution."""
 
 import os
+import sys
 
 import pytest
 from moxi.doctor import Row
 from moxi_secrets import REDACT_VERSION
 from moxi_sessions import api
 
-from moxi_memory import additions, doctor, ingest, links, module, state, table
+from moxi_memory import additions, doctor, ingest, links, module, settings, state, table
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32",
+                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 T = api.testing
 #: With comms, the launcher and notes absent, as the fixture below has them, each link is
@@ -302,7 +306,13 @@ def test_the_retention_row_is_sessions_brief_and_warns_where_sessions_does():
         fh.write("[features]\nlocal_thread_store_compression = true\n")
     row = by_name()["retention"]
     assert row.state == "warn"
-    assert row.detail == "; ".join(item.brief for item in api.retention())
+    harnesses = settings.read()["harnesses"]
+    items = api.retention()
+    assert row.detail == "; ".join(item.brief for item in items if item.harness in harnesses)
+    grok = [item for item in items if item.harness == "grok"]
+    assert grok and "grok" not in harnesses
+    assert all(item.brief not in row.detail for item in grok)
+    assert "Grok Build" not in row.detail
 
 
 # -- the announcement -----------------------------------------------------------------------

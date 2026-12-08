@@ -52,7 +52,8 @@ def change(name, op, value=None, available=NONE):
 def conditions(monkeypatch):
     """Set the two conditions a row or a value may name: `cache-timer` and `slots-here`."""
     def hold(*, cache_timer: bool = True, slots_here: bool = True):
-        monkeypatch.setattr(catalog, "session_env_readable", lambda: cache_timer)
+        refused = None if cache_timer else "needs cache's timer here"
+        monkeypatch.setattr(catalog, "_cache_timer", lambda harness: refused)
         monkeypatch.setattr(catalog, "slots_here", lambda: slots_here)
     hold()
     return hold
@@ -98,8 +99,7 @@ def test_a_held_value_for_a_row_not_offered_is_kept_and_not_listed(conditions):
     assert presets.read().defaults == {"keep_warm": "on", "effort": "high"}
     with pytest.raises(ConfigError) as caught:
         change("keep_warm", "set", "off", here)
-    assert caught.value.problem == ("keep_warm needs cache to read session environments "
-                                    "on this system")
+    assert caught.value.problem == "keep_warm needs cache's timer here"
     # Not listed, so not cleared here: a hand edit can.
     with pytest.raises(ConfigError) as caught:
         change("keep_warm", "unset", None, here)
@@ -121,7 +121,7 @@ def test_a_held_relaunch_where_slots_cant_run_is_refused_not_warned(conditions):
     row = rows(only("turns", "usage", "slots"))["recycle_at_limit"]
     assert row["value"] == "relaunch" and not row.get("clear_only")
     assert row["refused"] == ("relaunch at limit needs slots and a slot launch; launch it "
-                              "in a slot (--target slot) where tmux slots run, or set "
+                              "in a slot (--target slot) where slots run, or set "
                               "recycle_at_limit off.")
     assert row["warning"] is None
     with pytest.raises(ConfigError) as caught:
@@ -414,7 +414,7 @@ def test_a_retired_value_is_refused_by_the_rows_own_check_alone(monkeypatch, con
 
 RECYCLES = only("turns", "usage", "slots")
 REFUSED_BARE = ("a launch with no preset is refused: relaunch at limit needs slots and a "
-                "slot launch; launch it in a slot (--target slot) where tmux slots run, or "
+                "slot launch; launch it in a slot (--target slot) where slots run, or "
                 "set recycle_at_limit off")
 
 

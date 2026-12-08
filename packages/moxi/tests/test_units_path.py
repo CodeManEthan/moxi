@@ -274,7 +274,7 @@ def test_env_d_parser_matches_pinned_generator_outputs(tmp_path, files, expected
     env_d_dir.mkdir()
     paths_by_name = {name: env_d_dir / name for name in files}
     for name, text in files.items():
-        paths_by_name[name].write_text(text)
+        paths_by_name[name].write_bytes(text.encode("utf-8"))
 
     parsed = _systemd._parse_env_d(
         {paths_by_name[name]: text for name, text in files.items()},
@@ -431,7 +431,7 @@ def test_env_d_lines_that_do_not_count(tmp_path, line):
 def test_env_d_reads_logical_assignments_like_the_generator(tmp_path, text):
     env_d_dir = tmp_path / "environment.d"
     env_d_dir.mkdir()
-    (env_d_dir / "50-a.conf").write_text(text)
+    (env_d_dir / "50-a.conf").write_bytes(text.encode("utf-8"))
     assert systemd(tmp_path).path_source() is None
 
 
@@ -776,11 +776,11 @@ def test_systemd_search_path_fix_follows_who_sets_path(tmp_path, dirs, monkeypat
     source.unlink()
     _record_path("/a", dirs)
     assert backend.search_path("demo", "run", "daemon", Fence(
-        "systemd", _runner("PATH=/a\n"))).fix == "moxi install demo"
+        "systemd", _runner("PATH=/a\n"))).fix == "moxi install demo --units-only"
     paths.terminal_record().unlink()
     assert backend.search_path("demo", "run", "daemon", Fence(
         "systemd", _runner("PATH=/a\n"))).fix == (
-            "type moxi modules in your own terminal, then moxi install demo")
+            "type moxi modules in your own terminal, then moxi install demo --units-only")
 
 
 def test_systemd_search_path_stale_written_override_fixes_with_install(tmp_path):
@@ -795,10 +795,10 @@ def test_systemd_search_path_stale_written_override_fixes_with_install(tmp_path)
 
     found = backend.search_path("demo", "run", "daemon", Fence("systemd", never))
     assert found.value == "/old"
-    assert found.fix == "moxi install demo"
+    assert found.fix == "moxi install demo --units-only"
 
 
-def test_launchd_search_path(tmp_path, monkeypatch):
+def test_launchd_search_path(tmp_path, monkeypatch, dirs):
     from moxi.units._launchd import DEFAULT_PATH, LaunchdBackend
 
     monkeypatch.setattr(LaunchdBackend, "log_file", staticmethod(
@@ -816,6 +816,11 @@ def test_launchd_search_path(tmp_path, monkeypatch):
         entry={}))[0].files[0][1])
     found = backend.search_path("demo", "run", "daemon", Fence("launchd", _runner()))
     assert found.value == DEFAULT_PATH and found.source == "launchd's default"
+    assert found.fix == ("type moxi modules in your own terminal, then moxi install demo "
+                         "--units-only")
+    _record_path("/a", dirs)
+    assert backend.search_path("demo", "run", "daemon", Fence(
+        "launchd", _runner())).fix == "moxi install demo --units-only"
     path.unlink()
     assert backend.search_path("demo", "run", "daemon", Fence(
         "launchd", _runner())).problem == units.NOT_INSTALLED

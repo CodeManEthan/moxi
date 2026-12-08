@@ -11,6 +11,7 @@ from moxi_usage import settings
 #: Every key the schema declares, with its default.
 DEFAULTS = {
     "claude.archive_roots": [],
+    "usage_account": [],
     "model": [],
     "prices.url": "https://raw.githubusercontent.com/BerriAI/litellm/main/"
                   "model_prices_and_context_window.json",
@@ -20,11 +21,13 @@ DEFAULTS = {
     "limits.codex_pull_after_s": 600,
     "limits.max_age_s": 900,
     "limits.history_days": 8,
+    "points.history_days": 90,
     "limits.projection_minutes": 60,
     "notices.enabled": False,
     "notice": [],
     "marks.max_age_days": 7,
     "marks.handler_wait_ms": 200,
+    "stop.allow_commands": [],
     "ceiling.enabled": False,
     "ceiling.warn_tokens": 0,
     "ceiling.hard_tokens": 0,
@@ -112,6 +115,7 @@ def test_the_default_mark_is_refused_saying_where_a_mark_is_set():
 
 @pytest.mark.parametrize("text, key, said", [
     ("[limits]\nhistory_days = 0\n", "limits.history_days", "every limits reading"),
+    ("[points]\nhistory_days = 0\n", "points.history_days", "every ended job"),
     ("[limits]\nprojection_minutes = 0\n", "limits.projection_minutes", "projection off"),
     ("[limits]\ncodex_pull_after_s = -1\n", "limits.codex_pull_after_s", "stale"),
     ("[limits]\nmax_age_s = -1\n", "limits.max_age_s", "below 0"),
@@ -183,15 +187,17 @@ def test_a_pass_may_wait_part_of_a_second():
 # -- page fields: how the settings page shows each key --------------------------------------
 
 #: The keys the settings page shows before More, in schema order.
-COMMON = ["claude.archive_roots", "prices.max_age_days", "ceiling.enabled",
+COMMON = ["claude.archive_roots", "usage_account", "prices.max_age_days", "ceiling.enabled",
           "ceiling.warn_tokens", "ceiling.hard_tokens"]
 #: The sub-heads behind More, in the order they first appear, and the keys under each.
 GROUPS = {
     "Prices": ["model", "prices.url"],
     "Reading": ["index.workers", "index.wait_s"],
     "Limits": ["limits.codex_pull_after_s", "limits.max_age_s", "limits.history_days",
-               "limits.projection_minutes", "notices.enabled", "notice"],
-    "Marks": ["marks.max_age_days", "marks.handler_wait_ms", "stop.deny_text"],
+               "limits.projection_minutes", "points.history_days", "notices.enabled",
+               "notice"],
+    "Marks": ["marks.max_age_days", "marks.handler_wait_ms", "stop.deny_text",
+              "stop.allow_commands"],
     "Worker ceiling": ["ceiling.scopes", "ceiling.return_tools", "ceiling.warning_text",
                        "ceiling.deny_text",
                        "ceiling.handoff_roots", "ceiling.work_roots",
@@ -200,7 +206,7 @@ GROUPS = {
 #: The unit each key with one carries.
 UNITS = {"prices.max_age_days": "days", "index.wait_s": "seconds",
          "limits.codex_pull_after_s": "seconds", "limits.max_age_s": "seconds",
-         "limits.history_days": "days",
+         "limits.history_days": "days", "points.history_days": "days",
          "limits.projection_minutes": "minutes", "marks.max_age_days": "days",
          "marks.handler_wait_ms": "ms",
          "ceiling.warn_tokens": "tokens", "ceiling.hard_tokens": "tokens",

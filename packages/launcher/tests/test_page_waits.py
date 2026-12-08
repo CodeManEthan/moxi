@@ -104,7 +104,6 @@ def wired(monkeypatch):
     monkeypatch.setattr(joiner, "cache_api", lambda: state.cache)
     monkeypatch.setattr(joiner, "sessions_api", lambda: None)
     monkeypatch.setattr(joiner, "cache_tick_s", lambda: 10.0)
-    monkeypatch.setattr(catalog, "session_env_readable", lambda: True)
     return state
 
 

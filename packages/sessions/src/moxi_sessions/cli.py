@@ -21,7 +21,7 @@ archive folders, testing none. With `--json`, each
 prints one JSON object whose first key is `shape`, the shape version, as every JSON
 document sessions writes has.
 
-`list` prints the main sessions of the three harnesses, newest change first, 30 unless
+`list` prints the main sessions of every harness, newest change first, 30 unless
 `--limit` asks for another number: one line a session, with when it started, when it last
 changed, its harness, the name typed for it (else its folder) and its id; `-` stands for
 a fact that was not read. `--harness`, `--since TIME` (changed at or after it, in the
@@ -70,7 +70,6 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-import time
 from collections.abc import Sequence
 from datetime import datetime
 
@@ -81,7 +80,7 @@ from .archives import archive_dirs
 from .errors import Unreadable
 from .find import Found, find
 from .locate import locate
-from .shape import CLAUDE, CODEX, HARNESSES, document
+from .shape import CLAUDE, CODEX, GROK, HARNESSES, document
 from .source import ARCHIVE, COWORK, LIVE, root, root_origin, roots as harness_roots
 
 #: The turns `read` shows unless asked, and the most it shows without `--all`.
@@ -92,7 +91,9 @@ TURNS_MAX = 50
 LIST_DEFAULT = 30
 
 #: What `find` calls a harness's record when it finds none.
-RECORD = {CLAUDE: "transcript", CODEX: "rollout", "opencode": "session row"}
+RECORD = {CLAUDE: "transcript", CODEX: "rollout", "opencode": "session row",
+          "muse": "session file", GROK: "updates file",
+          "antigravity": "transcript file"}
 
 
 def main(argv: Sequence[str] | None = None, *, prog: str = "moxi sessions") -> int:
@@ -119,7 +120,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi sessions") -> i
 
     lister = verbs.add_parser(
         "list", help="print the newest sessions",
-        description="Print the main sessions of the three harnesses, newest change "
+        description="Print the main sessions of every harness, newest change "
                     "first: when each started and last changed, its harness, its name "
                     "or folder and its id. No message text without --text.")
     lister.add_argument("--harness", choices=HARNESSES,
@@ -375,8 +376,7 @@ def parse_time(text: str) -> float:
     value = text.strip()
     try:
         seconds = float(value) if value.replace(".", "", 1).isdigit() else _iso(value)
-        if time.gmtime(seconds).tm_year > 9999:
-            raise ValueError(value)
+        view.stamp(seconds)             # raises past the end of year 9999
         return seconds
     except (ValueError, OverflowError, OSError):
         raise ValueError(f"{text!r} is not a time: give ISO 8601 "

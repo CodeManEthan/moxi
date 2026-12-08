@@ -7,9 +7,12 @@ extra it has a page in the browser UI shell: the live list of the sessions it ca
 read-only.
 """
 
+#: Interface 3 adds the fork-parent stamp; interface 4 adds the Codex and OpenCode
+#: agent-shell command lookups used by wrappers that must compare a bare command.
 INTERFACES = frozenset({
     2,
     3,
+    4,
 })
 API = "moxi_turns"
 CLI = "moxi_turns.cli:main"
@@ -39,6 +42,9 @@ INTERNAL_ENV = {
     "MOXI_TURNS_CODEX_HOST": "the hook socket a Codex host sets on its app-server, where "
                              "turns' user-level Codex guards hook asks whether the host "
                              "judges a call",
+    "MOXI_TURNS_CLAUDE_HOST": "the pid a headless Claude host sets in each run's "
+                              "environment, so the endpoint turns' runner spawns in the "
+                              "run serves the guards alone",
 }
 #: Per-launch stamps turns' launch additions render, so a launcher scrubs them from what
 #: it inherits and stamps its own. turns also reads them, so they stay in INTERNAL_ENV.

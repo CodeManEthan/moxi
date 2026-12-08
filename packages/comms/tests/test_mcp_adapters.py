@@ -14,7 +14,7 @@ import threading
 from types import SimpleNamespace
 
 import pytest
-from conftest import clock_reads_warm, wait_until
+from conftest import LAUNCHES, clock_reads_warm, wait_until
 
 from fake_app_server import FakeAppServer
 from fake_turns import CODEX, CODEX_RELOAD, FakeSession, fake_find
@@ -29,7 +29,7 @@ from moxi_comms.client import DaemonError, DaemonOffline
 from moxi_comms.config import ConfigError
 from moxi_comms.mcp import tokens
 from moxi_comms.mcp.additions import SHELL_REACH_ENV, SHELL_REACH_OFF, TOKEN_ENV, URL_ENV
-from moxi_dev.testing import PROC_WAIT_S
+from moxi_dev.testing import PROC_WAIT_S, toml_string
 
 PLANNER = "planner@proj-a"
 REVIEWER = "reviewer@proj-a"
@@ -162,6 +162,7 @@ def test_a_codex_adapter_names_its_claim_on_every_bind(rig, launch):
 
 # --------------------------------------------------------------------------- registering
 
+@LAUNCHES
 def test_the_claude_adapter_registers_before_it_says_bound(rig, monkeypatch):
     """`serve` reads the token from the process's environment, and the first
     registration is in the daemon's table when the wrapper is told bound."""
@@ -191,6 +192,7 @@ def test_the_claude_adapter_registers_before_it_says_bound(rig, monkeypatch):
     assert shim.layer_form == context.TOOLS
 
 
+@LAUNCHES
 def test_a_claude_adapter_that_fails_while_claude_runs_keeps_its_claim_file(
         rig, monkeypatch):
     """The claim file is what tells the session and doctor that mail has stopped, so an
@@ -437,7 +439,7 @@ def roster_launch(tmp_path, row: str, *, url=None):
     work = tmp_path / "work"
     work.mkdir(exist_ok=True)
     config = tmp_path / "roster.toml"
-    config.write_text(f'[codex.agents."planner@proj-a"]\ncwd = "{work}"\n{row}')
+    config.write_text(f'[codex.agents."planner@proj-a"]\ncwd = {toml_string(work)}\n{row}')
     return plan(args("planner@proj-a", "--config", str(config)),
                 endpoint=lambda: (url, "" if url else "off"))
 
@@ -544,6 +546,7 @@ def test_the_start_text_follows_the_stamp(tmp_path):
     assert context.layer_one_form(env) == context.TOOLS
 
 
+@LAUNCHES
 @pytest.mark.parametrize("reach", [None, SHELL_REACH_OFF])
 def test_the_thread_record_hashes_the_form_of_layer_one_it_was_given(
         rig, launch, monkeypatch, reach):

@@ -1,31 +1,34 @@
 """The announcement of Moxi's slots module, which moxi.modules reads.
 
-Standard library only, and imports nothing of slots: it loads on every system, native
-Windows included, where slots does not run.
+Standard library only, and imports nothing of slots: it loads on every system.
 """
 
+#: Schema 4: the server's daemon names its slice.
+ANNOUNCES = 4
 INTERFACES = frozenset({1})
 #: The module other code calls.
 API = "moxi_slots.api"
 #: What `moxi slots` runs, in process, as `main(argv, prog="moxi slots")`.
 CLI = "moxi_slots.cli:main"
-SUMMARY = 'Numbered tmux sessions to launch into, on one supervised tmux server.'
+SUMMARY = "Numbered persistent terminal workspaces for launching sessions."
 OPTIONAL = {}
 GATED = {}
 INTERNAL_ENV = {}
 SETTINGS = "settings.toml"
-#: Records tmux's absolute path, which every slots process uses.
+#: Records the platform multiplexer's absolute path and writes any generated server config.
 SETUP = "moxi_slots.setup:setup"
 #: Refuses an uninstall while any slot is occupied or not idle, or a job runs: stopping
 #: the server ends every session in every slot and every job.
 TEARDOWN = "moxi_slots.setup:teardown"
 SEGMENT = None
-#: The tmux server, in the foreground under the supervisor. Stopping it ends every
+#: The multiplexer server, in the foreground under the supervisor. Stopping it ends every
 #: session in every slot, so an install or upgrade rewrites its unit but never restarts
-#: a running one. Not on Windows, where slots does not run.
+#: a running one. It runs in Moxi's sessions slice (systemd only), where tmux puts each
+#: pane it makes, so a pane with a command of its own is counted as Moxi's.
 DAEMONS = {"server": {"command": "moxi-slots-server", "args": [], "stop": "group",
-                      "doc": "the tmux server that holds the slots",
-                      "platforms": ["linux", "darwin"], "upgrade": "keep"}}
+                      "doc": "the multiplexer server that holds the slots",
+                      "platforms": ["linux", "darwin", "win32"], "upgrade": "keep",
+                      "slice": "moxi-sessions.slice"}}
 HEALTH = {"server": "moxi_slots.health:check"}
 DOCTOR = "moxi_slots.doctor:rows"
 #: The registry holds only what tmux can't know; the launch files hold a launch's

@@ -1,18 +1,21 @@
 """`precheck`: one part of a build's pre-check, run through the command the project names
 and recorded only when its result carries the run id rounds made for it; the settings
-fingerprint; and the config keys that turn it on."""
+fingerprint; the build's line passes handed to it with `skip_passed`; and the config keys
+that turn it on."""
 
 from __future__ import annotations
 
 import hashlib
 import json
+import shlex
 import sys
 import textwrap
 from pathlib import Path
 
 import pytest
 
-from moxi_rounds import checking, commissioning, log, opening, places, prechecking, settings
+from moxi_rounds import (checking, commissioning, gitreads, log, opening, places,
+                         prechecking, settings)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
 from moxi_rounds.errors import Refused
@@ -20,7 +23,15 @@ from moxi_rounds.errors import Refused
 from test_project_settings import project, refusal
 
 ROUND = "proj-a/a-round"
-PY = sys.executable
+
+
+def sh(path) -> str:
+    """`path` as a configured command line spells it: rounds splits those lines with POSIX
+    quoting on every system, which on Windows takes a backslash as an escape."""
+    return shlex.quote(Path(path).as_posix())
+
+
+PY = sh(sys.executable)
 
 PART = textwrap.dedent("""
     import json, os, sys
@@ -28,6 +39,7 @@ PART = textwrap.dedent("""
     record = {"argv": sys.argv[2:], "cwd": os.getcwd(),
               "run": os.environ.get("MOXI_ROUNDS_PRECHECK_RUN"),
               "git": sorted(name for name in os.environ if name.startswith("GIT_")),
+              "passed": os.environ.get("MOXI_ROUNDS_PASSED"),
               "stdin": [json.loads(line) for line in sys.stdin if line.strip()]}
     with open(plan["record"], "a", encoding="utf-8") as fh:
         fh.write(json.dumps(record) + "\\n")
@@ -87,10 +99,11 @@ class Kit:
 
     def configure(self, *, extra: str = "", run_words: str | None = None,
                   timeout_s: int | None = None) -> None:
-        run = run_words or (f"{PY} {self.root / 'part.py'} {self.part_plan} --base {{base}} "
-                            "--round {round} {part}")
-        reading = f"{PY} {self.root / 'settings.py'} {self.settings_file}"
+        run = run_words or (f"{PY} {sh(self.root / 'part.py')} {sh(self.part_plan)} "
+                            "--base {base} --round {round} {part}")
+        reading = f"{PY} {sh(self.root / 'settings.py')} {sh(self.settings_file)}"
         fields = [f"command = {json.dumps(PY + ' -c pass')}",
+                  f"precheck = {json.dumps(PY + ' -c pass')}",
                   f"precheck_run = {json.dumps(run)}", f"settings = {json.dumps(reading)}"]
         if timeout_s is not None:
             fields.append(f"timeout_s = {timeout_s}")
@@ -646,14 +659,36 @@ def test_a_settings_command_past_its_limit_refuses_and_records_nothing(build, ki
 # -- the config keys -----------------------------------------------------------------------
 
 @pytest.mark.parametrize("body, key, words", [
-    ('precheck_run = "run"', "check.settings", "is missing, and precheck_run needs it"),
-    ('settings = "settings"', "check.precheck_run", "is missing, and settings needs it"),
-    ('precheck_run = "", settings = "s"', "check.precheck_run", "splits into no command"),
-    ('precheck_run = "r", settings = 3', "check.settings", "is not a command line"),
-    ('precheck_run = "r", settings = "s", precheck_from = "abc"', "check.precheck_from",
-     "not a commit written as 40 hex digits"),
+    ('precheck = "g", precheck_run = "run"', "check.settings",
+     "is missing, and precheck needs it"),
+    ('precheck = "g", settings = "settings"', "check.precheck_run",
+     "is missing, and precheck needs it"),
+    ('precheck_run = "run", settings = "s"', "check.precheck",
+     "is missing, and precheck_run needs it"),
+    ('precheck = "g"', "check.precheck_run", "is missing, and precheck needs it"),
+    ('precheck_run = "run"', "check.precheck", "is missing, and precheck_run needs it"),
+    ('settings = "settings"', "check.precheck", "is missing, and settings needs it"),
+    ('precheck = "g", precheck_run = "", settings = "s"', "check.precheck_run",
+     "splits into no command"),
+    ('precheck = "g", precheck_run = "r", settings = 3', "check.settings",
+     "is not a command line"),
+    ('precheck = "", precheck_run = "r", settings = "s"', "check.precheck",
+     "splits into no command"),
+    ('precheck = "g", precheck_run = "r", settings = "s", precheck_from = "abc"',
+     "check.precheck_from", "not a commit written as 40 hex digits"),
+    ('precheck = "g", precheck_run = "r", settings = "s", skip_passed = "yes"',
+     "check.skip_passed", "is a string, not true or false"),
+    ("skip_passed = true", "check.skip_passed",
+     "hands on passes recorded under the settings fingerprint, which the table doesn't "
+     "read"),
     (f'precheck_from = "{"a" * 40}"', "check.precheck_from",
      "names a commit for a pre-check the table doesn't run"),
+    ('precheck = "g", precheck_run = "r", settings = "s", precheck_timeout_s = 0',
+     "check.precheck_timeout_s", "is not a number of seconds"),
+    ('precheck = "g", precheck_run = "r", settings = "s", precheck_timeout_s = 1.5',
+     "check.precheck_timeout_s", "is not a number of seconds"),
+    ("precheck_timeout_s = 30", "check.precheck_timeout_s",
+     "sets a limit for a pre-check the table doesn't run"),
 ])
 def test_the_pre_check_keys_come_together(body, key, words):
     error = refusal(project(f'check = {{ command = "make", {body} }}'))
@@ -663,8 +698,68 @@ def test_the_pre_check_keys_come_together(body, key, words):
 
 def test_a_table_with_the_pre_check_keys_is_accepted():
     assert settings.check_text(project(
-        'check = { command = "make", precheck_run = "run --base {base} {part}", '
-        f'settings = "settings --json", precheck_from = "{"a" * 40}" }}')) is None
+        'check = { command = "make", precheck = "show --base {base}", '
+        'precheck_run = "run --base {base} {part}", '
+        f'settings = "settings --json", precheck_from = "{"a" * 40}", '
+        "precheck_timeout_s = 60, skip_passed = true }")) is None
+
+
+def test_the_settings_command_runs_under_the_table_s_limit(build, kit):
+    path, _tree, _made = build
+    kit.configure(extra=", precheck_timeout_s = 1")
+    kit.settings_plan(sleep_s=30)
+
+    assert "ran past its limit of 1 s" in refused(path)
+    assert kit.calls() == []
+
+
+# -- the line passes handed to it ---------------------------------------------------------
+
+def line_pass(path: Path, *, commit: str, merge_base: str, **more) -> None:
+    """Append a `check.ran` of B1 that passed here under this machine's fingerprint."""
+    log.append(path, checking.RAN, {
+        "stage": "B1", "step": "check", "commit": commit, "merge_base": merge_base,
+        "argv": ["check"], "exit_code": 0, "duration_s": 1.0, "output": "check-0.log",
+        "fingerprint": the_fingerprint(), **more}, by="coder")
+
+
+def test_with_the_skip_on_the_part_s_command_is_handed_the_build_s_line_passes(
+        build, kit, repo, monkeypatch):
+    path, tree, _made = build
+    monkeypatch.setenv(gitreads.PASSED_ENV, "a stray list")
+    kit.configure(extra=", skip_passed = true")
+    first, base = tree.rev(), repo.rev("main")
+    line_pass(path, commit=first, merge_base=base)
+    line_pass(path, commit=first, merge_base=base, exit_code=1)
+    line_pass(path, commit=first, merge_base=base,
+              fingerprint=the_fingerprint({"format": 1, "workers": 2}))
+    tip = tree.commit("more.txt", "more work")
+    line_pass(path, commit=tip, merge_base=base)
+
+    prechecking.precheck(ROUND, "B1", by="coder")
+
+    assert kit.calls()[-1]["passed"] == f"{tip}:{base}:clean,{first}:{base}:clean"
+    assert "passed" not in of(path)[-1]
+
+
+def test_with_the_skip_on_and_no_pass_the_list_is_empty(build, kit, monkeypatch):
+    _path, _tree, _made = build
+    monkeypatch.setenv(gitreads.PASSED_ENV, "a stray list")
+    kit.configure(extra=", skip_passed = true")
+
+    prechecking.precheck(ROUND, "B1", by="coder")
+
+    assert kit.calls()[-1]["passed"] == ""
+
+
+def test_with_the_skip_off_the_part_s_command_gets_no_list(build, kit, repo, monkeypatch):
+    path, tree, _made = build
+    monkeypatch.setenv(gitreads.PASSED_ENV, "a stray list")
+    line_pass(path, commit=tree.rev(), merge_base=repo.rev("main"))
+
+    prechecking.precheck(ROUND, "B1", by="coder")
+
+    assert kit.calls()[-1]["passed"] is None
 
 
 # -- the record ----------------------------------------------------------------------------

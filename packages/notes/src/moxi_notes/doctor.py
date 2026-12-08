@@ -38,6 +38,7 @@ import os
 import re
 from collections.abc import Iterator
 
+from moxi import times
 from moxi.doctor import Row
 
 MODULE = "notes"
@@ -302,7 +303,7 @@ def _exports(places) -> Row:
             history.append(f"{row.name}: {kept['files']} files taken out stay in "
                            f"{export.remote_label(seen.remote)}'s history")
         fine.append(f"{row.name} to {export.remote_label(seen.remote)}, last pushed "
-                    f"{seen.made or 'never'}")
+                    f"{times.moment(seen.made) if seen.made else 'never'}")
     if problems:
         return Row(MODULE, "exports", "fail", "; ".join(problems + history),
                    "moxi notes export list")

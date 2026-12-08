@@ -8,6 +8,9 @@
     moxi rounds commission ROUND --repo KEY --branch NAME --builder NAME
                            [--slice ID=TEXT --minutes N]... [--record PTR] [--existing]
                            [--as NAME]
+    moxi rounds brief ROUND STAGE --role build|fix|merge|check [--slices FILE]
+                      [--report FILE] [--base-read PATH]... [--note TEXT] [--out FILE]
+                      [--as NAME]
     moxi rounds claim [ROUND STAGE] [--role ROLE] [--as NAME]
     moxi rounds check [ROUND STAGE] [--step NAME | --full] [--timeout-s N] [--no-wait]
                       [--urgent | --lane NAME] [--as NAME]
@@ -33,6 +36,10 @@
     moxi rounds mark ROUND --flow NAME [--as NAME]
     moxi rounds mark ROUND --lead NAME [--as NAME]
     moxi rounds mark ROUND B<n> --after LIST [--as NAME]
+    moxi rounds mark ROUND B<n> --needs LIST [--as NAME]
+    moxi rounds mark ROUND B<n> [--start-builder NAME]
+                     [--start-queued --brief FILE [--harness H[,H...]]] [--as NAME]
+    moxi rounds mark ROUND B<n> --start-clear [--as NAME]
     moxi rounds mark ROUND B<n> --brief FILE [--as NAME]
     moxi rounds mark ROUND B<n>.L<k> --fixed --commit SHA [--commit SHA]...
                      --no-behaviour-change [--as NAME]
@@ -51,6 +58,7 @@
     moxi rounds queue [--repo KEY] [--resume | --drop-undelivered] [--as NAME]
     moxi rounds line --first ROUND STAGE [--as NAME]
     moxi rounds land --repo KEY
+    moxi rounds throughput [--repo KEY] [--days N] [--round ROUND | --since WHEN] [--json]
     moxi rounds serve [--probe]
     moxi rounds next --schema design|build|step|majors|retro|answer
     moxi rounds show ROUND [--json]
@@ -76,8 +84,14 @@ the operator's, `flow:NAME`, and a change of flow is corrected by another.
 A stage is out of the plan by the item `unstage:B<n>`, while it has no open or finished
 build; it does not come back, and the same work planned again takes a new id.
 `mark ROUND B<n> --after LIST` makes a stage wait for more stages, which anyone may do,
-and the item `unafter:B<n>=B<m>` takes one off. Neither of those two rulings is taken
-back. `mark ROUND B<n> --brief FILE` sizes a worker's brief before the worker gets it:
+and the item `unafter:B<n>=B<m>` takes one off. `mark ROUND B<n> --needs LIST` makes
+it wait for builds of other rounds, each `<project>/<slug>:B<m>`, and the item
+`unafter:B<n>=<project>/<slug>:B<m>` takes one off. Neither of those two rulings is taken
+back. Where `start_when_ready` is on, rounds commissions a stage by itself once what it
+waits for has finished, and tells the round's lead: `mark ROUND B<n> --start-builder
+NAME` names the builder it gets (else the round's lead), `--start-queued --brief FILE`
+gives the body of its builder's brief, so it is also queued, and `--start-clear` takes
+both back. `mark ROUND B<n> --brief FILE` sizes a worker's brief before the worker gets it:
 its data block names the stage and one slice the stage declares, given no more than
 the project's `slice_minutes`, or one verification (`verify = "build"`, `"design"` or
 `"retro"`), or, for a stage that declares no slices and so is one, neither; a pass is
@@ -177,6 +191,16 @@ skips, and the brief lines: `defaults.brief`'s, then the repo's own `brief`. The
 tells the lead which standing rulings name the repo in their scope and are cited by no
 row. `next` prints, with a stage whose
 build is open, each ruling recorded since its block that reaches the stage.
+`brief` writes, for a stage's open build, the briefs its workers are handed
+(`briefing`): one per slice of a build, in the order of the `--slices` file, after the
+stage's base brief; one per slice of a fix, the `--slices` file's groups of the
+`--report`'s open findings or one per open finding; one for a merge or a check. Each
+holds the data block, a fixed line naming the round, stage, role, lead and round
+folder, the commission block and the rulings changed since, the role's paragraph, the
+slice list with the brief's own marked (for a check, what `next` prints for the
+verification step), the stop line (not for a check), the repo's `role_brief` lines and
+the `--note`. Each worker's brief is sized as `mark --brief` sizes one, and no file is
+written over.
 `check` runs the repo's declared check for a build at its tip and records the run: in
 the build's worktree, which must be clean with the build's branch checked out, on a
 build that has work, with no shell, stdin closed, no `GIT_` variable, its output in
@@ -216,8 +240,10 @@ nothing would be lost, and with no merge only the scratch folder. Run with no ro
 a build's worktree, it finishes that build. In a repo whose `land` is `queue` it merges
 nothing: it reads the same gates but the target's, the check met by the scoped local
 check, and joins the repo's queue at the tip, printing its position; the repo's lander
-merges it. `--urgent` joins it ahead of every member that is not urgent, and `--leave`
-takes it out of the queue at once.
+merges it. `--urgent` marks the build urgent: it joins ahead of every member that is not
+urgent, now and at every later finish until it lands or is dropped, and a member already
+waiting at the tip is made urgent where it stands. `--leave` takes it out of the queue at
+once.
 `mark ROUND thread:NAME --close` or `--accept-risk`, with `--record` naming where the
 lead wrote why, is the lead's decision on a thread of the design's verification, made
 once the last two verdicts each sent the design back and it was frozen since: no
@@ -492,10 +518,13 @@ def _declare_rule(verbs) -> None:
             "--supersedes it replaces it, and the ITEM revoke:C<n> takes it back. "
             "The ITEM skip:STEP says a step is not done, skip-action:B<n>=ID that "
             "finish does not run one finish action for a stage and treats it as done, "
-            "and flow:NAME moves the round to another flow. credit:B<n> credits to "
+            "skip-precheck:B<n> that the stage's check runs without the pre-check's "
+            "gate, and flow:NAME moves the round to another flow. credit:B<n> credits to "
             "a build what its target gained by a fast-forward. unstage:B<n> takes a "
             "stage out of the plan, and "
-            "unafter:B<n>=B<m> takes one stage off what another waits for. "
+            "unafter:B<n>=B<m> takes one stage off what another waits for, and "
+            "unafter:B<n>=<project>/<slug>:B<m> one build of another round off what it "
+            "needs. "
             "B<n>.M<k>=accept or B<n>.M<k>=reject rules a decision a build's report "
             "declared; a rejected one is a waiting item until its fix is marked done. "
             "The ruling is printed as it was recorded, to show the operator. With "
@@ -516,14 +545,18 @@ def _declare_rule(verbs) -> None:
                              "skip:STEP:B<n> for a step of one stage (docket, "
                              "check, verify-build, a step of your own); "
                              "skip-action:B<n>=ID, the finish action ID that finish "
-                             "does not run for B<n> and treats as done; flow:NAME, "
+                             "does not run for B<n> and treats as done; "
+                             "skip-precheck:B<n>, the stage whose check runs "
+                             "without the pre-check's gate; flow:NAME, "
                              "the flow the round follows from then on; "
                              "credit:B<n>, the head of B<n>'s open build credited "
                              "as its work, for a build unclear because its target "
                              "was fast-forwarded with no reading; "
                              "unstage:B<n>, a stage with no open or finished build "
                              "that leaves the plan for good; unafter:B<n>=B<m>, a "
-                             "stage B<n> that waits for B<m> no longer")
+                             "stage B<n> that waits for B<m> no longer, or "
+                             "unafter:B<n>=<project>/<slug>:B<m>, one that needs "
+                             "that build no longer")
     parser.add_argument("--record", metavar="PTR",
                         help="a pointer to where the operator said it, one token: "
                              "comms:<digits>, <session>@<UTC time>, an https:// URL, "
@@ -902,6 +935,11 @@ def _declare_mark(verbs) -> None:
                            "be a stage of the round, and none may wait for B<n>; "
                            "only the operator takes one off (rule "
                            "unafter:B<n>=B<m>)")
+    form.add_argument("--needs", metavar="LIST",
+                      help="the builds of other rounds the stage B<n> waits for from "
+                           "now on, as moxi/x:B1,moxi/y:B2, beside the ones it needs "
+                           "already; only the operator takes one off (rule "
+                           "unafter:B<n>=<project>/<slug>:B<m>)")
     form.add_argument("--step", metavar="STEP",
                       help="set or clear who works a step of the round or of an open "
                            "build, with --worker NAME|none or --queued --brief FILE "
@@ -971,6 +1009,17 @@ def _declare_mark(verbs) -> None:
                         help="size a worker's brief for the stage B<n> before the "
                              "worker gets it, or with --step ... --queued the brief "
                              "file the queue runs for the step")
+    parser.add_argument("--start-builder", metavar="NAME",
+                        help="the builder the self-start commissions the stage B<n> "
+                             "for, in place of the round's lead")
+    parser.add_argument("--start-queued", action="store_true",
+                        help="the self-start also queues the stage B<n>, with the "
+                             "builder's brief written as its commission block followed "
+                             "by --brief FILE, sized now; takes an optional --harness "
+                             "H[,H...]")
+    parser.add_argument("--start-clear", action="store_true",
+                        help="take back what --start-builder and --start-queued gave "
+                             "for the stage B<n>")
     parser.add_argument("--worker", metavar="NAME|none",
                         help="with --step, the worker named for the step, or none to "
                              "withdraw a non-build step's worker record")
@@ -1011,6 +1060,8 @@ def _mark(args, out) -> int:
 
     if args.step is not None:
         return _mark_step(args, out)
+    if args.start_builder is not None or args.start_queued or args.start_clear:
+        return _mark_start(args, out)
     if args.worker is not None or args.queued or args.harness is not None:
         raise BadArgument("--worker, --queued and --harness go with --step",
                           f"{args.prog} mark ROUND [B<n>] --step STEP "
@@ -1018,6 +1069,7 @@ def _mark(args, out) -> int:
     other = any((args.blocks is not None, args.reopen, args.put, args.after is not None,
                  args.fixed, args.done, args.misfiled, args.accept, args.reject,
                  args.major, args.flow is not None, args.lead is not None, args.close,
+                 args.needs is not None,
                  args.accept_risk, args.resync, args.reread, args.restamp))
     if not other and args.brief is None:
         raise BadArgument("nothing says what mark to make",
@@ -1054,6 +1106,8 @@ def _mark(args, out) -> int:
         return _mark_thread(args, out)
     if args.after is not None:
         return _mark_after(args, out)
+    if args.needs is not None:
+        return _mark_needs(args, out)
     if args.brief is not None:
         return _mark_brief(args, out)
     if args.put:
@@ -1262,6 +1316,58 @@ def _mark_after(args, out) -> int:
     return codes.OK
 
 
+def _mark_needs(args, out) -> int:
+    """`mark --needs`: make a stage wait for builds of other rounds, which anyone may
+    do."""
+    from . import needs
+
+    if args.record is not None:
+        raise BadArgument("--record is a pointer to the operator's word, and a need "
+                          "added to a stage is anyone's and carries none",
+                          "leave --record out")
+    marked = needs.add(args.target, args.id, args.needs, by=_actor(args))
+    print(f"{marked.stage.id}   needs: {', '.join(marked.stage.needs)}   added: "
+          f"{', '.join(marked.added)}", file=out)
+    _warn_of(marked.failed, args.prog, args.verb)
+    return codes.OK
+
+
+def _mark_start(args, out) -> int:
+    """`mark B<n> --start-builder NAME | --start-queued --brief FILE | --start-clear`:
+    what the self-start of a stage uses."""
+    from . import starting
+
+    other = any((args.blocks is not None, args.reopen, args.put, args.after is not None,
+                 args.needs is not None, args.fixed, args.done, args.misfiled,
+                 args.accept, args.reject, args.major, args.flow is not None,
+                 args.lead is not None, args.close, args.accept_risk, args.resync,
+                 args.reread, args.restamp, args.worker is not None, args.queued,
+                 args.record is not None, bool(args.commit), args.no_behaviour_change))
+    if other:
+        raise BadArgument("--start-builder, --start-queued and --start-clear are a mark "
+                          "of their own, with --brief and --harness alone",
+                          f"{args.prog} mark ROUND B<n> --start-builder NAME, or "
+                          "--start-queued --brief FILE")
+    if args.id is None:
+        raise BadArgument("nothing says which stage", "name the stage, B<n>")
+    done = starting.set_start(args.target, args.id, builder=args.start_builder,
+                              queued=args.start_queued, brief=args.brief,
+                              harness=args.harness, clear=args.start_clear,
+                              by=_actor(args))
+    now = done.given
+    if now is None:
+        print(f"{done.name} {done.stage}   self-start: the round's lead, not queued",
+              file=out)
+    else:
+        queued = (f"queued, body {now.brief}   sha256: {str(now.brief_sha256)[:12]}"
+                  + (f"   harness: {now.harness}" if now.harness else "")
+                  if now.is_queued else "not queued")
+        print(f"{done.name} {done.stage}   self-start: builder "
+              f"{now.builder or 'the round lead'}, {queued}", file=out)
+    _warn_of(done.failed, args.prog, args.verb)
+    return codes.OK
+
+
 def _mark_brief(args, out) -> int:
     """`mark B<n> --brief FILE`: size a worker's brief before the worker gets it."""
     from . import sizing
@@ -1374,8 +1480,8 @@ def _fold(args, out) -> int:
 def _frozen(plan) -> list[str]:
     """What a freezing prints of what it did to the record: what it added, what waits,
     and what of the block it left as the record has it."""
+    from . import freezing, versions
     from . import state as states
-    from . import versions
 
     added = plan.added
     lines = [f"added: {what} {', '.join(added[key])}"
@@ -1383,6 +1489,8 @@ def _frozen(plan) -> list[str]:
              if added.get(key)]
     lines += [f"added: {stage} now waits for {', '.join(more)} too"
               for stage, more in added.get("after", {}).items()]
+    lines += [f"added: {stage} now needs {', '.join(more)} too"
+              for stage, more in added.get("needs", {}).items()]
     lines += [f"added: {question} now holds up "
               f"{blocks if isinstance(blocks, str) else ', '.join(blocks)}"
               for question, blocks in added.get("blocks", {}).items()]
@@ -1405,14 +1513,16 @@ def _frozen(plan) -> list[str]:
     lines += [f"kept: {question} keeps the sentence on record, which is not the "
               "block's" for question in plan.reworded]
     for one in plan.kept_off:
-        does = ("does not hold up" if one.what == states.BLOCKS
-                else "does not wait for")
+        does = {states.BLOCKS: "does not hold up",
+                freezing.NEEDS: "does not need"}.get(one.what, "does not wait for")
         why = (f"{one.ruling} took it off" if one.ruling is not None
                else "the block listed it before this edit")
         lines.append(f"kept off: {one.id} still {does} {one.stage}: {why}")
     if plan.kept_off:
         lines.append("what is kept off is held again by mark, with --blocks for a "
                      "question and --after for a stage")
+    if any(one.what == freezing.NEEDS for one in plan.kept_off):
+        lines.append("a need kept off is held again by mark --needs")
     return lines
 
 
@@ -1522,6 +1632,10 @@ def _declare_commission(verbs) -> None:
     parser.add_argument("--minutes", metavar="N", action="append", default=[],
                         type=int, dest="minutes",
                         help="how many minutes the --slice before it is given")
+    parser.add_argument("--render-page", metavar="PAGE", action="append", default=[],
+                        dest="render_pages",
+                        help="with no stage: a page the build's shots always take in, "
+                             "<module> or <module>:<route>; repeat it for each page")
     parser.add_argument("--builder", metavar="NAME", required=True,
                         help="who builds it")
     parser.add_argument("--record", metavar="PTR",
@@ -1551,6 +1665,7 @@ def _commission(args, out) -> int:
     made = commissioning.commission(args.round, args.stage, builder=args.builder,
                                     by=_actor(args), repo=args.repo,
                                     branch=args.branch, slices=slices,
+                                    render_pages=args.render_pages,
                                     record=args.record, existing=args.existing)
     for line in made.block.lines:
         print(line, file=out)
@@ -1571,6 +1686,59 @@ def _commission(args, out) -> int:
     _warn_of(made.failed, args.prog, args.verb)
     if made.act_line is not None:
         print(made.act_line, file=out, flush=True)
+    return codes.OK
+
+
+# -- brief -------------------------------------------------------------------------------
+
+def _declare_brief(verbs) -> None:
+    from .settings import BRIEF_ROLES
+
+    said = ("Write the briefs a worker of an open build is handed: one per slice of a "
+            "build or a fix, in order, or one for a merge or a check; for a build, "
+            "the stage's base brief first. Each worker's brief is sized as mark --brief "
+            "sizes one. Prints the paths one a line, in order, the base brief first, "
+            "after 'base: '.")
+    parser = verbs.add_parser("brief", help=said, description=said)
+    parser.add_argument("round", metavar="ROUND",
+                        help="the round's name, <project>/<slug>")
+    parser.add_argument("stage", metavar="STAGE", help="the stage, B<n>, with an open build")
+    parser.add_argument("--role", required=True, choices=list(BRIEF_ROLES),
+                        help="whom the brief is for")
+    parser.add_argument("--slices", metavar="FILE",
+                        help="a build's slices, one a line, in the order they run; for a "
+                             "fix, the groups of the report's open findings, each line "
+                             "starting with their ids, then what they share; without "
+                             "it a fix has one slice per open finding")
+    parser.add_argument("--report", metavar="FILE",
+                        help="for a fix, the check or verification report whose open "
+                             "findings it fixes; for a check, the earlier report a "
+                             "re-check restates")
+    parser.add_argument("--base-read", metavar="PATH", action="append", default=[],
+                        dest="base_reads",
+                        help="for a build, what its stage base brief gives every slice: a "
+                             "file of the round folder, whose text it holds, or a path in "
+                             "the repo, read as it was at the build's base commit; repeat "
+                             "for more")
+    parser.add_argument("--note", metavar="TEXT", help="a lead note, last in the brief")
+    parser.add_argument("--out", metavar="FILE",
+                        help="for a merge or a check, the brief's file in the round folder "
+                             "(a relative path is read from the round folder)")
+    _writes(parser)
+
+
+def _brief(args, out) -> int:
+    from . import briefing
+
+    done = briefing.write(args.round, args.stage, role=args.role, by=_actor(args),
+                             slices=args.slices, report=args.report,
+                             base_reads=args.base_reads, note=args.note, out=args.out)
+    if done.base is not None:
+        print(f"base: {done.base}", file=out)
+    for path in done.briefs:
+        print(path, file=out)
+    for one in done.sized:
+        _warn_of(one.failed, args.prog, args.verb)
     return codes.OK
 
 
@@ -1775,23 +1943,23 @@ def _precheck_words(done) -> str:
     owed and the command to run next."""
     from . import prechecking
 
-    at = f"{done.stage} of {done.name} at {done.commit[:12]}"
+    where = f"{done.stage} of {done.name} at {done.commit[:12]}"
     wait = f"{done.again} --wait"
     if done.exit_code == prechecking.NOT_RUN:
         why = f": {done.said}" if done.said else ""
-        return (f"{at}: the pre-check part could not run (exit 2){why}, so nothing is "
+        return (f"{where}: the pre-check part could not run (exit 2){why}, so nothing is "
                 "recorded")
     if done.part is None:
-        return (f"{at}: nothing owed at {done.commit[:12]}; moxi rounds check {done.name} "
+        return (f"{where}: nothing owed at {done.commit[:12]}; moxi rounds check {done.name} "
                 f"{done.stage} may take its place")
     if done.exit_code == prechecking.DETACHED:
         how = "still running" if done.recorded is None else "running detached"
-        return f"{at}: {how}: {done.part}; wait with {wait}"
+        return f"{where}: {how}: {done.part}; wait with {wait}"
     how = ("pass" if done.exit_code == prechecking.PASSED
            else "cut" if done.entry.get("cut") else "fail")
     kept = ("recorded" if done.recorded is not None
             else "recorded before" if done.already else "not recorded")
-    return (f"{at}: {done.part} {how}, {kept} | owed {done.owed} | next: "
+    return (f"{where}: {done.part} {how}, {kept} | owed {done.owed} | next: "
             f"{done.again}")
 
 
@@ -1897,10 +2065,12 @@ def _declare_finish(verbs) -> None:
                              "it did; taken for no other action")
     queued = parser.add_mutually_exclusive_group()
     queued.add_argument("--urgent", action="store_true",
-                        help="in a repo that lands through its queue, join as an urgent "
-                             "member, for a fix to a red target: ahead of every member "
-                             "that is not urgent, and batched even while the queue is "
-                             "paused")
+                        help="in a repo that lands through its queue, mark the build "
+                             "urgent, for a fix to a red target: it joins ahead of every "
+                             "member that is not urgent, and is batched even while the "
+                             "queue is paused, at this join and every later one until it "
+                             "lands or is dropped; a member already waiting at the tip "
+                             "is made urgent where it stands")
     queued.add_argument("--leave", action="store_true",
                         help="in a repo that lands through its queue, take the build "
                              "out of the queue at once")
@@ -1965,6 +2135,13 @@ def _finish(args, out) -> int:
     if done.branch is not None:
         print(f"branch: {done.branch}", file=out)
     _ref_lines(done.refs, out)
+    if done.landed:
+        print(f"Landed line: {', '.join(done.landed)}", file=out)
+    if done.landed_unsent is not None:
+        print(f"{args.prog} finish: warning: {done.landed_unsent}; the finish stands",
+              file=sys.stderr)
+    for one in done.started:
+        print(f"self-start: {one.line}", file=out)
     if done.unrecorded is not None:
         print(f"{args.prog} finish: warning: {done.unrecorded}; the finish stands",
               file=sys.stderr)
@@ -2000,8 +2177,11 @@ def _queue_finish(args, name: str, stage: str, out) -> int:
     started = lander.start(joined.repo)
     if joined.moved is not None:
         print(f"left the queue at {joined.moved[:12]}: the branch moved", file=out)
-    how = "already queued" if joined.already else "queued"
+    how = ("made urgent where it waits" if joined.made_urgent
+           else "already queued" if joined.already else "queued")
     urgent = ", urgent" if joined.urgent else ""
+    if joined.urgent and joined.marked and not args.urgent:
+        urgent += " (the build is marked urgent until it lands or is dropped)"
     print(f"{how}: position {joined.position}{urgent}, {joined.name} {joined.stage} at "
           f"{joined.tip[:12]}; the lander merges it, and moxi rounds next names what "
           "becomes of it", file=out)
@@ -2356,13 +2536,15 @@ def _declare_queue(verbs) -> None:
     parser.add_argument("--resume", action="store_true",
                         help="lift the repo's pause, once what paused it is dealt with")
     parser.add_argument("--drop-undelivered", action="store_true",
-                        help="record stale undelivered notices as dropped, without deleting "
-                             "the queue log")
+                        help="resolve every listed undelivered notice as dropped, without "
+                             "deleting the queue log")
     _writes(parser)
 
 
 def _queue(args, out) -> int:
-    from . import lander, queue_file, queue_view, telling
+    import time
+
+    from . import joining, lander, queue_file, queue_view, telling
     from . import settings as own
 
     settings = own.load()
@@ -2388,7 +2570,7 @@ def _queue(args, out) -> int:
         if args.drop_undelivered:
             actor = _actor(args)
             queue = queue_file.read(repo)
-            old = telling.stale(queue)
+            old = telling.unresolved(queue)
             for one in old:
                 queue_file.append(repo, {
                     "event": queue_file.TOLD, "key": one.get("key"), "to": one.get("to"),
@@ -2402,8 +2584,11 @@ def _queue(args, out) -> int:
         for line in queue_view.lines(queue, lander_runs=started is not None
                                      or lander.held(repo),
                                      started=None if started is None else started.how,
+                                     now_s=time.time(),
                                      batches_at_once=own.build_setting(
-                                         settings, repo, "batches_at_once")):
+                                         settings, repo, "batches_at_once"),
+                                     still_urgent=lambda name, stage: joining.still_urgent(
+                                         name, stage, settings=settings)):
             print(line, file=out)
     return codes.OK
 
@@ -2449,12 +2634,170 @@ def _declare_land(verbs) -> None:
 
 
 def _land(args, out) -> int:
-    from . import batching, lander
+    from . import batching, lander, throughput
 
     def say(line: str) -> None:
         print(line, file=out, flush=True)
 
-    lander.run(args.repo, say=say, step=lambda repo: batching.step(repo, say=say))
+    watcher = throughput.Watcher(args.repo, say=say)
+
+    def step(repo: str) -> None:
+        batching.step(repo, say=say)
+        watcher.tell_if_due()
+
+    lander.run(args.repo, say=say, step=step)
+    return codes.OK
+
+
+# -- throughput --------------------------------------------------------------------------
+
+def _declare_throughput(verbs) -> None:
+    said = ("Show a queue project's build throughput, worked out each time from its "
+            "queue's records, its rounds' logs and its CI runs' job times: per UTC day "
+            "and over the last 7 days against the 7 before, the stages landed, "
+            "check-to-land time, the batch red rate and each red's cause, runner wait "
+            "and CI run length; the last 24 hours against the 7 days before, with the "
+            "standing rulings and landings of the 48 hours before a figure that "
+            "worsened; and the expected effects of the rounds landed in the last 14 "
+            "days. Run times are read from GitHub once and kept in a cache.")
+    parser = verbs.add_parser("throughput", help=said, description=said)
+    parser.add_argument("--repo", metavar="KEY",
+                        help="the queue project; left out, every project whose land is "
+                             "queue")
+    parser.add_argument("--days", type=int, default=None, metavar="N",
+                        help="how many UTC days to print a row for (default 14)")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--round", dest="round_name", metavar="ROUND",
+                       help="in place of the table, the round's expected effects: the "
+                            "7 days before its newest landing against the 7 after")
+    group.add_argument("--since", metavar="WHEN",
+                       help="in place of the table, every figure the 7 days before WHEN "
+                            "against the 7 days after; WHEN is an ISO time, UTC when it "
+                            "names no zone, or a standing ruling's id S<n>")
+    parser.add_argument("--json", dest="as_json", action="store_true",
+                        help="print the figures as data, not as lines")
+
+
+def _throughput(args, out) -> int:
+    import json
+    from datetime import datetime, timezone
+
+    from . import lander, throughput
+    from . import settings as own
+
+    settings = own.load()
+    queue_repos = lander.queue_repos(settings)
+    if args.repo is not None and args.repo not in queue_repos:
+        raise BadArgument(f"{args.repo} does not land through a queue: its figures come "
+                          "from the queue's records",
+                          "name a project whose land is queue, or leave --repo out")
+    if args.days is not None and args.days < 1:
+        raise BadArgument(f"--days {args.days} is not a number of days",
+                          "give --days 1 or more")
+    days = throughput.DAYS if args.days is None else args.days
+    now = datetime.now(timezone.utc)
+    err = sys.stderr if args.as_json else out
+
+    def reading(count: int) -> None:
+        print(f"reading {count} CI runs from GitHub, once", file=err, flush=True)
+
+    if args.round_name is not None:
+        return _throughput_round(args, out, settings, queue_repos, now, reading)
+    repos = [args.repo] if args.repo else queue_repos
+    if not repos:
+        print("no project lands through a queue: set land = \"queue\" in its table",
+              file=out)
+        return codes.OK
+    if args.since is not None:
+        at = throughput.since_of(args.since)
+        if at is None:
+            resolved = []
+            for repo in repos:
+                try:
+                    resolved.append((repo, throughput.ruling_at(repo, args.since,
+                                                                 settings)))
+                except BadArgument:
+                    if args.repo is not None:
+                        raise
+            if not resolved:
+                raise BadArgument(f"no queue project has standing ruling {args.since}",  # noqa: MX7 -- echoes a standing ruling id
+                                  "give an ISO time, or name the ruling's project with "
+                                  "--repo KEY")
+        else:
+            resolved = [(repo, at) for repo in repos]
+        found = []
+        for repo, at in resolved:
+            records = throughput.load(repo, now=now, since=at - throughput.WEEK,
+                                      settings=settings, on_reading=reading)
+            label = f"since {args.since}" + (f" ({at:%Y-%m-%d %H:%M} UTC)"  # noqa: MX7 -- throughput windows are UTC
+                                             if throughput.STANDING.fullmatch(args.since)
+                                             else "")
+            found.append((repo, records, throughput.effects(
+                records, label, at, [(one, None) for one in throughput.METRICS])))
+        if args.as_json:
+            out.write(json.dumps({"repos": [
+                {"repo": repo, "effects": [throughput.effect_json(one) for one in each],
+                 "not_read": records.timings.unread} for repo, records, each in found]},
+                indent=2) + "\n")
+            return codes.OK
+        for repo, records, each in found:
+            print(f"{repo}: the 7 days before against the 7 days after", file=out)
+            for line in throughput.as_words(each):
+                print(f"  {line}", file=out)
+            unread = throughput.unread_line(records)
+            if unread:
+                print(unread, file=out)
+        return codes.OK
+    reports = []
+    for repo in repos:
+        records = throughput.load(repo, now=now, since=throughput.since_for(now, days),
+                                  settings=settings, on_reading=reading)
+        reports.append(throughput.report(records, settings, days=days))
+    if args.as_json:
+        out.write(json.dumps({"repos": [throughput.as_json(one) for one in reports]},
+                             indent=2) + "\n")
+        return codes.OK
+    for index, one in enumerate(reports):
+        if index:
+            print(file=out)
+        for line in throughput.as_text(one):
+            print(line, file=out)
+    return codes.OK
+
+
+def _throughput_round(args, out, settings, queue_repos, now, reading) -> int:
+    """`throughput --round`: the round's expected effects."""
+    import json
+
+    from . import folders, throughput, write
+
+    name = args.round_name
+    folders.split(name)
+    rows = throughput.expected_of(name, settings)
+    if not rows:
+        raise BadArgument(f"{name}'s design names no expected effect",
+                          "give its design's data block an [[expect]] row with metric "
+                          "and way")
+    landed = throughput.round_landing(
+        name, [args.repo] if args.repo else queue_repos)
+    if landed is None:
+        raise BadArgument(f"{name} has no stage landed through a queue project's queue",
+                          "its expected effects are checked once a stage of it lands "
+                          "through a queue: moxi rounds finish")
+    repo, at = landed
+    records = throughput.load(repo, now=now, since=at - throughput.WEEK, settings=settings,
+                              on_reading=reading)
+    found = throughput.effects(records, name, at, rows)
+    if args.as_json:
+        out.write(json.dumps({"repo": repo, write.ROUND: name,
+                              "effects": [throughput.effect_json(one) for one in found],
+                              "not_read": records.timings.unread}, indent=2) + "\n")
+        return codes.OK
+    for line in throughput.as_words(found):
+        print(line, file=out)
+    unread = throughput.unread_line(records)
+    if unread:
+        print(unread, file=out)
     return codes.OK
 
 
@@ -2603,17 +2946,21 @@ def _list_questions(args, out) -> int:
 
 #: The function that declares each verb's arguments, in the order `--help` lists them.
 _DECLARE: tuple[Callable, ...] = (_declare_open, _declare_fold, _declare_verdict,
-                                  _declare_commission, _declare_claim, _declare_check,
+                                  _declare_commission, _declare_brief,
+                                  _declare_claim, _declare_check,
                                   _declare_precheck,
                                   _declare_finish, _declare_merge_target, _declare_ask,
                                   _declare_rule,
                                   _declare_mark, _declare_drop, _declare_next,
-                                  _declare_queue, _declare_line, _declare_land, _declare_serve,
+                                  _declare_queue, _declare_line, _declare_land,
+                                  _declare_throughput,
+                                  _declare_serve,
                                   _declare_show,
                                   _declare_list)
 
 #: Each verb's name -> the function that runs it, as `fn(args, out) -> int`.
 _VERBS: dict[str, Callable] = {"open": _open, "fold": _fold, "verdict": _verdict,
+                               "brief": _brief,
                                "commission": _commission, "claim": _claim,
                                "check": _check,
                                "precheck": _precheck,
@@ -2623,6 +2970,7 @@ _VERBS: dict[str, Callable] = {"open": _open, "fold": _fold, "verdict": _verdict
                                "queue": _queue, "land": _land,
                                "line": _line,
                                "serve": _serve, "show": _show,
+                               "throughput": _throughput,
                                "list": _list}
 
 

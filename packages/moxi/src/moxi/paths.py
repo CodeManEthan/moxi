@@ -59,6 +59,14 @@ a module that writes the path of its own entry point into a hook, a unit file or
 launcher's argv: neither is ever looked up on PATH, where another program of the same
 name may stand first.
 
+`uname()` is `platform.uname()`, read on Windows without the WMI query that can corrupt
+the process (its docstring says how); Moxi's code reads the system, its release and
+machine and the host name through it.
+
+`link_target(path)` is the target a link or junction holds, spelled as this system spells
+a path (on Windows without the `\\\\?\\` prefix and with `\\` for `/`). Moxi's code reads
+a link's target through it wherever it compares one.
+
 The write guard. While a pytest run is active, the core refuses a write that would land
 in a real place: the operator's own Moxi config or state, or, with Moxi code on the
 writing thread's stack, a harness home or a supervisor unit folder. It judges writes, at
@@ -422,10 +430,88 @@ def _legacy_labels(prefix: str, env: Mapping[str, str]) -> list[str]:
 
 def _host_name() -> str:
     if _WINDOWS:
-        import platform
-
-        return platform.node()
+        return uname().node
     return os.uname().nodename
+
+
+# Held while `uname` has platform's WMI query replaced.
+_UNAME: list = []
+
+
+def uname():
+    """This system's `platform.uname()`, read without a WMI query.
+
+    On Windows, CPython 3.12's `platform` answers its first `uname()` (and so `system()`,
+    `node()`, `release()`, `version()`, `machine()` and `processor()`) with WMI queries,
+    each run on a thread of its own. A query that outlasts its wait, as one does where WMI
+    is slow to answer the account (an account without admin rights, a loaded machine), is
+    given up while its thread runs on, holding a pointer into the caller's stack frame.
+    When the thread ends it reads that frame, long reused or gone, and closes the handle
+    it finds there: the process faults, or a file, pipe or socket it holds is closed under
+    it. Here the query is refused while `uname()` and its processor are read, so
+    `platform` takes its own fallback (`sys.getwindowsversion()`, the `ver` command, the
+    `PROCESSOR_*` variables) and keeps the answer for the process: the six calls above
+    then make no query. `platform.win32_ver()` and `platform.platform()` still do. Moxi's
+    own code reads those six through this first.
+
+    Elsewhere it is `platform.uname()`, which makes no query.
+    """
+    import platform
+
+    if not _WINDOWS:
+        return platform.uname()
+    import threading
+
+    if not _UNAME:
+        _UNAME.append(threading.Lock())
+    with _UNAME[0]:
+        query = getattr(platform, "_wmi_query", None)
+        if query is None:
+            return platform.uname()
+
+        def refused(*_args):
+            raise OSError("no WMI query: moxi.paths.uname reads platform's fallback")
+
+        platform._wmi_query = refused
+        try:
+            answer = platform.uname()
+            _ = answer.processor  # worked out on its first read, so read it here
+        finally:
+            platform._wmi_query = query
+    return answer
+
+
+# -- links --------------------------------------------------------------------------------
+
+def link_target(path: str | os.PathLike) -> str:
+    """The target the symbolic link or junction at `path` holds, spelled as this system
+    spells a path: what `os.readlink` reads, and on Linux and macOS exactly that.
+
+    On Windows `os.readlink` gives an absolute target in the form the system keeps it,
+    `\\\\?\\C:\\...` (`\\\\?\\UNC\\server\\share\\...` for a share), and a target written
+    with `/` keeps its `/`. Here each `/` reads as `\\`, and the prefix is dropped from a
+    drive or share path (a share as `\\\\server\\share\\...`), so the text compares equal
+    to the path the link was made from. A long form that names no drive or share (a
+    volume's `\\\\?\\Volume{...}`) is kept as it is. A relative target stays relative.
+    Raises what `os.readlink` raises: `OSError` where `path` is no link.
+    """
+    text = os.readlink(os.fspath(path))
+    if not _WINDOWS:
+        return text
+    return _windows_spelling(text)
+
+
+def _windows_spelling(text: str) -> str:
+    """`text`, a link's target as Windows keeps it, as `link_target` spells it."""
+    text = text.replace("/", "\\")
+    if not text.startswith("\\\\?\\"):
+        return text
+    rest = text[4:]
+    if rest[:4].upper() == "UNC\\":
+        return "\\\\" + rest[4:]
+    if rest[:1].isalpha() and rest[1:3] == ":\\":
+        return rest
+    return text
 
 
 # -- sockets and this environment's programs --------------------------------------------
@@ -882,11 +968,39 @@ def _arm() -> None:
         _guard.capture_account_resolvers(_account_home)
 
 
-__all__ = ["CONFIG_FILE", "LOCATORS", "HOME_ENV", "DEVICE_ENV", "DEVICE_ID", "SOCKET_MAX",
-           "ANCHOR_HOME_ENV", "TERMINAL_RECORD", "Layout", "NoAnchor", "core", "core_lock",
-           "device_id", "device_label", "socket_path", "script", "python", "home",
-           "claude_home", "windows_dirs", "which", "anchor_dir", "terminal_record",
-           "REAL_PLACES_ENV", "UnfencedTest", "running_under_pytest", "publish_real_places",
-           "register_fence"]
+__all__ = [
+    # keep-sorted start
+    "ANCHOR_HOME_ENV",
+    "CONFIG_FILE",
+    "DEVICE_ENV",
+    "DEVICE_ID",
+    "HOME_ENV",
+    "LOCATORS",
+    "Layout",
+    "NoAnchor",
+    "REAL_PLACES_ENV",
+    "SOCKET_MAX",
+    "TERMINAL_RECORD",
+    "UnfencedTest",
+    "anchor_dir",
+    "claude_home",
+    "core",
+    "core_lock",
+    "device_id",
+    "device_label",
+    "home",
+    "link_target",
+    "publish_real_places",
+    "python",
+    "register_fence",
+    "running_under_pytest",
+    "script",
+    "socket_path",
+    "terminal_record",
+    "uname",
+    "which",
+    "windows_dirs",
+    # keep-sorted end
+]
 
 _arm()

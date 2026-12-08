@@ -15,13 +15,13 @@ from __future__ import annotations
 
 import pytest
 from test_queue_batch import (  # noqa: F401 -- fixtures
-    IN_LINUX, IN_SCOPED, OTHER, ROUND, configure, fake, queue, read_through_queue_ci, ready,
-    repo)
+    IN_LINUX, IN_SCOPED, OTHER, ROUND, STEP_S, beside_ids, configure, fake, halve_four,
+    join_round, queue, read_through_queue_ci, ready, repo, running_in)
 from test_queue_telling import (  # noqa: F401 -- fixtures
     comms, config_text, lander_pass, no_lander_process, told)
 
-from moxi_rounds import (batching, ci, lander, leads, queue_ci, queue_file, queue_view,
-                         telling)
+from moxi_rounds import (batching, ci, lander, leads, notice_timer, queue_ci,
+                         queue_file, queue_view, telling)
 from moxi_rounds.cli import main
 
 ONE_FAILS = {"job": "linux", "test": "tests/test_a.py::test_one"}
@@ -575,7 +575,7 @@ def test_an_owner_with_no_running_session_is_still_told_and_the_director_gets_th
         "notice waits")
 
 
-def test_an_owner_read_offline_is_read_again_at_each_try_and_the_director_told_once(
+def test_a_shared_teller_retry_keeps_the_resolved_recipient_set(
         repo, ready, fake, lander_pass, with_ref, comms):
     ready()
     leads.mark(ROUND, "lead-a", by="planner")
@@ -604,7 +604,7 @@ def test_an_owner_read_offline_is_read_again_at_each_try_and_the_director_told_o
         "notice waits")
 
 
-def test_a_directors_notice_whose_owner_is_back_is_no_longer_owed(
+def test_a_directors_pending_copy_ends_when_the_spell_owner_returns(
         repo, ready, fake, lander_pass, with_ref, comms):
     ready()
     leads.mark(ROUND, "lead-a", by="planner")
@@ -618,12 +618,12 @@ def test_a_directors_notice_whose_owner_is_back_is_no_longer_owed(
     comms.outcome.clear()
     lander_pass(batching.ABSENT_S + 60)
     assert told("director")[-1]["delivery"] == telling.UNSENT
-    assert "lead-a has a running session now" in told("director")[-1]["why"]
+    assert told("director")[-1]["why"] == "lead-a has a running session now"
     assert told("red")[-1]["delivery"] == "live"
     assert not telling.trying(queue())
 
 
-def test_an_owner_held_at_the_read_and_gone_at_the_retry_gets_the_director_told(
+def test_a_retry_adds_the_director_when_the_spell_owner_loses_its_session(
         repo, ready, fake, lander_pass, with_ref, comms):
     ready()
     leads.mark(ROUND, "lead-a", by="planner")
@@ -636,8 +636,50 @@ def test_an_owner_held_at_the_read_and_gone_at_the_retry_gets_the_director_told(
     comms.states["lead-a"] = "standing"
     comms.outcome.clear()
     lander_pass(batching.ABSENT_S + 60)
+    assert len(told("director")) == 1
     assert told("director")[-1]["owner_state"] == "standing"
-    assert told("director")[-1]["delivery"] == "live"
+    assert told("red")[-1]["delivery"] == "live"
+
+
+def test_a_timer_retry_ends_a_directors_pending_copy_when_the_owner_returns(
+        repo, ready, fake, lander_pass, with_ref, comms):
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    comms.states["lead-a"] = "offline"
+    comms.outcome.update({"lead-a": "offline", "dir-a": "offline"})
+    fake.main_of = lambda: repo.rev("main")
+    fake.landed_word, fake.failed = ci.RED, [ONE_FAILS]
+    landed(lander_pass)
+    lander_pass(batching.ABSENT_S)
+    comms.states["lead-a"] = "held"
+    comms.outcome.clear()
+    notice_timer._lander_retries(comms=comms)
+    assert told("director")[-1]["delivery"] == telling.UNSENT
+    assert told("director")[-1]["why"] == "lead-a has a running session now"
+    lander_pass(batching.ABSENT_S + 60)
+    assert told("director")[-1]["delivery"] == telling.UNSENT
+    assert told("red")[-1]["delivery"] == "live"
+    assert not telling.trying(queue())
+
+
+def test_a_timer_retry_adds_the_director_when_the_spell_owner_loses_its_session(
+        repo, ready, fake, lander_pass, with_ref, comms):
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    comms.outcome["lead-a"] = "offline"
+    fake.main_of = lambda: repo.rev("main")
+    fake.landed_word, fake.failed = ci.RED, [ONE_FAILS]
+    landed(lander_pass)
+    lander_pass(batching.ABSENT_S)
+    assert told("director") == []
+    comms.states["lead-a"] = "standing"
+    comms.outcome.clear()
+    notice_timer._lander_retries(comms=comms)
+    assert len(told("director")) == 1
+    assert told("director")[-1]["owner_state"] == "standing"
+    lander_pass(batching.ABSENT_S + 60)
+    assert len(told("director")) == 1
+    assert told("red")[-1]["delivery"] == "live"
 
 
 def test_an_identity_read_that_raises_reads_as_no_session(
@@ -788,3 +830,37 @@ def test_a_red_run_after_red_tells_the_owner_only_when_its_failures_differ(
     lander_pass(4 * batching.ABSENT_S)
     lander_pass(5 * batching.ABSENT_S)
     assert "differ from the run before" in comms.to("lead-a")[-1]
+
+
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside"])
+def test_a_hunts_red_path_keeps_its_passes_while_a_red_beside_batch_waits_on_its_comparison(
+        repo, ready, fake, lander_pass, beside):
+    parent, _names, (first, second), _said = halve_four(repo, ready, fake, lander_pass,
+                                                        [IN_SCOPED])
+    fake.words[str(first.candidate)] = ci.GREEN
+    fake.full_word = ci.PENDING
+    lander_pass(2 * STEP_S)
+    if beside:
+        join_round(ready, 5)
+    lander_pass(3 * STEP_S)
+    if beside:
+        (beside_id,) = beside_ids()
+        fake.words[str(queue().batch(beside_id).candidate)] = ci.RED
+    fake.words[str(second.candidate)] = ci.RED
+    seen: dict[str, int] = {}
+    for turn in range(1, 9):
+        lander_pass((3 + turn) * STEP_S)
+        if queue().batch(second.id).ended:
+            seen.setdefault("halved", turn)
+        for one in running_in(parent):
+            fake.words.setdefault(str(one.candidate), ci.GREEN)
+        if any(one.why == batching.LANDED_WHY and one.source
+               and one.source[0] == second.id for one in queue().batches):
+            seen.setdefault("landed", turn)
+    assert queue().batch(second.id).why == batching.HALVED_WHY
+    assert seen == {"halved": 2, "landed": 3}
+    if beside:
+        assert not queue().batch(beside_id).ended
+        assert queue().waiting_on["batch"] == beside_id
+        assert any(one.get("kind") == batching.RERUN
+                   for one in queue().batch(beside_id).runs)

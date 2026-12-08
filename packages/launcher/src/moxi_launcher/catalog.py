@@ -40,9 +40,9 @@ the catalog's own:
     condition
              a condition on this system or the launch's harness that must hold for the
              row to be offered, by name (`CONDITIONS`): `cache-timer`, cache's timer
-             asks about the harness's sessions and can read a session's environment here;
+             asks about the harness's sessions;
              `profile-dir`, the selected harness publishes a profile variable;
-             `slots-here`, tmux slots run here; `usage-state-home`, usage publishes its
+             `slots-here`, slots run here; `usage-state-home`, usage publishes its
              state-home variable
     retired_values
              on an `enum` row: a table from each value the row no longer takes to what
@@ -102,7 +102,10 @@ A plain harness's mode tables also take `args` (the words after the command), `t
 (the launch targets that compose in the mode, each in one mode), `target_values` (row
 values the mode always sets for one target), `prompt` (where the first turn goes: `argv`,
 the first word after `args`; `file`, a run file whose path follows `prompt_flag`; absent,
-the mode takes none) and `prompt_flag`.
+the mode takes none), `prompt_flag` and `compaction_off`: what a launch in the mode adds
+while the launcher's `compaction.enabled` is off, `args` (words after the rows) and `env`
+(names set in the child's environment), when the harness has a per-run control for its
+automatic compaction. A mode without one launches with a warning instead.
 
 What this module gives the rest of the launcher:
 
@@ -906,12 +909,23 @@ class Help:
 
 
 @dataclass(frozen=True)
+class CompactionControl:
+    """A plain mode's per-run control for its harness's automatic compaction
+    (`compaction_off`): the words a launch adds after its rows (`args`) and the names it
+    sets in the child's environment (`env`) while `compaction.enabled` is off."""
+
+    args: tuple[str, ...] = ()
+    env: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+
+
+@dataclass(frozen=True)
 class Mode:
     """One `[catalog.modes.<mode>]` table: how a refusal names the mode's command
     (`words`), and for a plain harness the words after its command (`args`), the launch
     targets that compose in it (`targets`), row values fixed for one of those targets
     (`target_values`), where the first turn goes (`prompt`: `argv`, `file`, or None when
-    the mode takes none) and the flag a `file` prompt's path follows (`prompt_flag`)."""
+    the mode takes none), the flag a `file` prompt's path follows (`prompt_flag`) and its
+    harness's per-run compaction control (`compaction_off`, None when it has none)."""
 
     name: str
     words: str
@@ -921,6 +935,7 @@ class Mode:
         default_factory=lambda: MappingProxyType({}))
     prompt: str | None = None
     prompt_flag: str | None = None
+    compaction_off: CompactionControl | None = None
 
 
 @dataclass(frozen=True)
@@ -1151,7 +1166,17 @@ SYSTEMS = ("linux", "macos", "windows")
 SIGNIN_FIELDS = ("status", "login", "env", "keychain")
 #: The fields of one `[catalog.modes.<mode>]` table; a harness with its own composer
 #: takes `words` alone.
-MODE_FIELDS = ("words", "args", "targets", "target_values", "prompt", "prompt_flag")
+MODE_FIELDS = (
+    "args",
+    "compaction_off",
+    "prompt",
+    "prompt_flag",
+    "target_values",
+    "targets",
+    "words",
+)
+#: The fields of a plain mode's `compaction_off` table.
+COMPACTION_FIELDS = ("args", "env")
 #: The composer a plain harness names: the general one, `compose/plain.py`.
 PLAIN = "plain"
 #: Who may start a harness's launches (`launched_by`): anyone, or only the person.
@@ -1234,8 +1259,32 @@ def _mode_tables(raw, composer: str | None, bad) -> dict[str, Mode]:
             raise bad(f"{where} prompt_flag {prompt_flag!r} is not a flag")
         out[name] = Mode(name=name, words=words, args=tuple(args), targets=tuple(targets),
                          target_values=MappingProxyType(fixed), prompt=prompt,
-                         prompt_flag=prompt_flag)
+                         prompt_flag=prompt_flag,
+                         compaction_off=_compaction_control(spec, where, bad))
     return out
+
+
+def _compaction_control(spec: Mapping, where: str, bad) -> CompactionControl | None:
+    """A plain mode table's `compaction_off`, checked: a nonempty table of `args`, a list
+    of words, and `env`, a table of environment names to string values; None when the
+    table has none."""
+    raw = spec.get("compaction_off")
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or not raw or set(raw) - set(COMPACTION_FIELDS):
+        raise bad(f"{where} compaction_off is not a table of "
+                  f"{' and '.join(COMPACTION_FIELDS)}")
+    args, env = raw.get("args", []), raw.get("env", {})
+    if not _str_list(args) or not all(arg.strip() for arg in args):
+        raise bad(f"{where} compaction_off.args is not a list of words")
+    if not isinstance(env, dict) or not all(
+            isinstance(name, str) and _ENV_NAME.fullmatch(name) and isinstance(value, str)
+            for name, value in env.items()):
+        raise bad(f"{where} compaction_off.env is not a table of environment names to "
+                  "strings")
+    if not args and not env:
+        raise bad(f"{where} compaction_off sets neither args nor env")
+    return CompactionControl(args=tuple(args), env=MappingProxyType(dict(env)))
 
 
 def _check_target_values(tables: Mapping[str, Mode], rows: Mapping[str, Row],
@@ -1868,31 +1917,8 @@ def native_windows() -> bool:
     return sys.platform in ("win32", "cygwin")
 
 
-def session_env_readable() -> bool:
-    """Whether cache can read a session's environment on this system, so that its timer
-    can check what a subscription's `requires_env` asks: cache's own `env_checkable()`
-    when its API offers it, else true everywhere but native Windows. Asked of cache once
-    per process; cache answers from the platform alone."""
-    return _session_env_readable()
-
-
-@cache
-def _session_env_readable() -> bool:
-    from moxi import modules
-
-    if modules.available("cache"):
-        found = modules.load("cache")
-        ask = getattr(found.api, "env_checkable", None) if found.ok else None
-        if callable(ask):
-            try:
-                return bool(ask())
-            except Exception:  # noqa: BLE001  (an answer cache can't give is a no)
-                return False
-    return not native_windows()
-
-
 def slots_here() -> bool:
-    """Whether tmux slots run here: slots is installed and its `supported()` says so."""
+    """Whether slots run here: slots is installed and its `supported()` says so."""
     from . import slots
 
     api = slots.api()
@@ -1906,18 +1932,17 @@ def slots_here() -> bool:
 
 def _cache_timer(harness: str | None) -> str | None:
     """Words for why cache's timer can't ask about a launch's session, or None when it
-    can: it times only `CACHE_TIMED` harnesses' sessions, and checks a subscription's
-    `requires_env` only where it can read a session's environment."""
+    can: it times only `CACHE_TIMED` harnesses' sessions. Its asks read no session's
+    environment (the job decides from the launch log), so the condition is the same on
+    every system."""
     if harness is not None and harness not in CACHE_TIMED:
         return (f"needs cache to time {harness} sessions, and cache times only "
                 f"{', '.join(CACHE_TIMED)} sessions")
-    if not session_env_readable():
-        return "needs cache to read session environments on this system"
     return None
 
 
 def _slots_here(harness: str | None) -> str | None:
-    return None if slots_here() else "needs tmux slots, which can't run here"
+    return None if slots_here() else "needs slots, which can't run here"
 
 
 #: usage's interface that publishes `STATE_HOME_ENV`, the usage state-home variable.
@@ -2077,6 +2102,8 @@ def parse(argv: Sequence[str], harness: str, *,
             continue
         found = row(harness, name)
         values[name] = found.check(value) if found is not None else value
+        if harness == "claude" and name == "settings":
+            refuse_posture_settings(harness, str(values[name]))
     extra = [*unknown, *tail]
     refuse_passthrough(harness, extra)
     return Parsed(harness, MappingProxyType(values), tuple(unknown), tuple(extra),

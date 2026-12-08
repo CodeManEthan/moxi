@@ -22,6 +22,9 @@ imports nothing heavy at module level, so a hook can import `moxi.files` cheaply
   returns. Its options refuse records that hold given field names, and collapse a busy
   class of records into one summary row a minute or an hour (`Collapse`).
 - `private_dir` makes a directory only its owner can enter.
+- `writable` says whether this account can write a file or folder, on Windows by trying.
+- `is_private` reads back whether a path is owned by this user and grants access to
+  no one else.
 """
 
 from __future__ import annotations
@@ -43,6 +46,11 @@ POLL = 0.05
 #: On Windows, `msvcrt.locking` locks this one byte, past the pid text at offset 0, so a
 #: waiting process can still read the holder's pid.
 LOCK_OFFSET = 2 ** 30
+#: On Windows an append holds this one byte of the log while it writes, far past any end
+#: a log reaches (`_append_held`).
+APPEND_LOCK_OFFSET = 2 ** 62
+#: How often a waiting append on Windows tries the byte again, in seconds.
+_APPEND_POLL_S = 0.002
 #: How long `replace` retries a replace that meets a sharing violation (Windows).
 REPLACE_RETRY = 1.0
 #: The block size `read_records` reads backwards in.
@@ -169,14 +177,13 @@ def atomic_write(path: str | os.PathLike, data: bytes | str, *, mode: int = 0o60
 
 
 def replace(src: str | os.PathLike, dst: str | os.PathLike) -> None:
-    """Rename `src` over `dst` in one step, as `os.replace` does. On Windows a replace
-    refused (`PermissionError`) is tried again every 50 ms for up to a second, and one
-    still refused then raises."""
+    """`os.replace(src, dst)`, which on Windows is tried again for up to `REPLACE_RETRY`
+    seconds while it raises `PermissionError`: another process holding `dst` open without
+    delete sharing (a reader, a virus scanner, another write of the same file) makes a
+    replace fail there for a moment. Elsewhere one `os.replace`; its errors are raised."""
     if not _WINDOWS:
         os.replace(src, dst)
         return
-    # Another process holding the target open without delete sharing (a reader, a virus
-    # scanner) makes a replace fail for a moment; it is tried again for up to a second.
     deadline = time.monotonic() + REPLACE_RETRY
     while True:
         try:
@@ -612,11 +619,12 @@ def append_record(path: str | os.PathLike, record: dict, *,
     """Append `record` to the log `path` as one JSON line.
 
     The line is written with one `write` on a descriptor opened for appending (the file
-    is created 0600), so lines from several writers never interleave. When the file and
-    the line together would pass `max_bytes`, the file first moves to `<path>.1` (one
-    older generation is kept; on Windows a move that meets a sharing violation is tried
-    again for up to a second, as `atomic_write`'s replace is) and the line starts a new
-    file. A line longer than `max_bytes` raises `ValueError`. With `max_bytes=None` the
+    is created 0600), so lines from several writers never interleave (on Windows the write
+    holds a byte of the file far past its end, since an append there is two steps). When
+    the file and the line together would pass `max_bytes`, the file first moves to
+    `<path>.1` (one older generation is kept; on Windows a move that meets a sharing
+    violation is tried again for up to a second, as `atomic_write`'s replace is) and the
+    line starts a new file. A line longer than `max_bytes` raises `ValueError`. With `max_bytes=None` the
     file never rolls and a line of any length is written.
 
     With `durable=True` the file is flushed to disk after the write, and so is its
@@ -789,7 +797,8 @@ def _key_path(path: str | os.PathLike) -> Path:
 def _stamp(when: float) -> str:
     """`when` as UTC to the millisecond: `2026-11-04T10:44:00.123Z`."""
     millis = int(when % 1 * 1000)
-    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(when)) + f".{millis:03d}Z"
+    return time.strftime(  # noqa: MX7 -- a stored UTC stamp
+        "%Y-%m-%dT%H:%M:%S", time.gmtime(when)) + f".{millis:03d}Z"
 
 
 def _size(path: Path) -> int:
@@ -814,13 +823,42 @@ def _append(path: Path, line: bytes, *, durable: bool = False) -> None:
     else:
         fd = os.open(path, flags, 0o600)
     try:
-        os.write(fd, line)
+        if _WINDOWS:
+            _append_held(fd, line)
+        else:
+            os.write(fd, line)
         if durable:
             os.fsync(fd)
     finally:
         os.close(fd)
     if made and not _WINDOWS:
         _fsync_dir(path.parent)
+
+
+def _append_held(fd: int, line: bytes) -> None:
+    """Write `line` at the end of `fd`'s file on Windows, holding the byte at
+    `APPEND_LOCK_OFFSET` meanwhile. The C runtime's append there is a seek to the end and
+    then a write, so without the byte two writers could land at one offset and one line
+    would overwrite the other. The byte goes when the write is done, or with the handle.
+    Only another holder of the byte (`EACCES`, `EDEADLOCK`) is waited out; any other error
+    is raised."""
+    import errno
+    import msvcrt
+
+    os.lseek(fd, APPEND_LOCK_OFFSET, os.SEEK_SET)
+    while True:
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            break
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EDEADLOCK):
+                raise
+            time.sleep(_APPEND_POLL_S)
+    try:
+        os.write(fd, line)
+    finally:
+        os.lseek(fd, APPEND_LOCK_OFFSET, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
 
 
 def _older(path: Path) -> Path:
@@ -899,6 +937,31 @@ def _lines_backwards(path: Path) -> Iterator[bytes]:
 
 
 # -- directories -------------------------------------------------------------------------
+
+def writable(path: str | os.PathLike) -> bool:
+    """Whether this account can write `path`, an existing file or folder.
+
+    On Linux and macOS it is `os.access(path, os.W_OK)`. On Windows `os.access` reads only
+    the read-only attribute, never the access list, so it says yes for nearly every folder;
+    there a file is opened for appending and a folder is asked to hold a new file (made
+    and removed at once), and a refusal is no."""
+    if not _WINDOWS:
+        return os.access(path, os.W_OK)
+    import secrets
+
+    target = os.fspath(path)
+    try:
+        if os.path.isdir(target):
+            probe = os.path.join(target, f".moxi-write-{secrets.token_hex(4)}")
+            os.close(os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            os.unlink(probe)
+        else:
+            with open(target, "ab"):
+                pass
+    except OSError:
+        return False
+    return True
+
 
 def private_dir(path: str | os.PathLike) -> Path:
     """Make directory `path` (and its parents) so that only its owner can use it.
@@ -990,6 +1053,30 @@ def _make_dirs(target_dir: str | os.PathLike, *, private: bool = True) -> None:
                 raise
 
 
+def is_private(path: str | os.PathLike) -> bool:
+    """Whether `path` is private: owned by this user and granting access to no one else.
+
+    POSIX: the owner is this process's user and no group or other permission bit is
+    set. Windows: the owner is this user's SID or this token's default owner, and
+    every entry of the effective access list that grants anything names this user;
+    inherited entries count, inherit-only and deny entries grant nothing and are
+    skipped, and no list or an entry of another type is not private. A path that
+    cannot be read answers False.
+    """
+    if _WINDOWS:
+        from . import _win
+
+        try:
+            return _win.is_private(path)
+        except OSError:
+            return False
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return st.st_uid == os.getuid() and not st.st_mode & 0o077
+
+
 def _owner(uid: int) -> str:
     try:
         import pwd
@@ -999,5 +1086,6 @@ def _owner(uid: int) -> str:
         return f"uid {uid}"
 
 
-__all__ = ["LockTimeout", "atomic_write", "replace", "lock", "adopt_core_claim", "update", "edit_toml",
-           "toml_item", "append_record", "Collapse", "read_records", "private_dir", "read_checked"]
+__all__ = ["LockTimeout", "atomic_write", "replace", "lock", "adopt_core_claim", "update",
+           "edit_toml", "toml_item", "append_record", "Collapse", "read_records", "writable",
+           "private_dir", "is_private", "read_checked"]
