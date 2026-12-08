@@ -1247,6 +1247,8 @@ def remove(job_id: str, *, end: bool = False,
             state="removed", reason="removed by hand",
             events=[queue_store.NewEvent("removed", detail),
                     *tick.notices(conn, job, text, f"removed:{job.seq}")])
+        if new is None and "ended" in detail:
+            new = _settled_by_hand(conn, job)
     finally:
         conn.close()
     if new is None:
@@ -1254,6 +1256,19 @@ def remove(job_id: str, *, end: bool = False,
                            "moxi launcher queue show " + job_id, exit_code=codes.TEMPFAIL)
     lines.append(f"removed {job_id}")
     return Said(tuple(lines), {"outcome": "removed", "job": new.as_json()})
+
+
+def _settled_by_hand(conn, job: queue_store.Job) -> queue_store.Job | None:
+    """`job` as its run's settling left it, when that settling read the run as ended by
+    hand: a run `remove` ended can be settled `removed` by its waiter before `remove`
+    writes, and that end is the one asked for. None for any other end."""
+    now = queue_store.get(conn, job.seq)
+    if now is None or now.state != "removed":
+        return None
+    run, was = now.last_run or {}, job.last_run or {}
+    if not run.get("ended_by_hand") or run.get("request_id") != was.get("request_id"):
+        return None
+    return now
 
 
 def run_still_runs(conn, job: queue_store.Job) -> bool:
