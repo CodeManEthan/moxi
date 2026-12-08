@@ -426,7 +426,7 @@ def test_a_run_beside_another_records_its_place_the_reading_and_the_need(
     [event] = ran(path)
     assert (event["check_lock"], event["available_mib"], event["need_mib"],
             event["places_held"]) == (2, 5000, 200, 1)
-    assert "reserved_mib" not in event
+    assert "reserved_mib" not in event and "measure" not in event
 
 
 def test_a_run_beside_another_while_reserving_records_reserved_mib(
@@ -446,6 +446,7 @@ def test_a_run_beside_another_while_reserving_records_reserved_mib(
     [event] = ran(path)
     assert (event["check_lock"], event["available_mib"], event["need_mib"],
             event["reserved_mib"]) == (2, 9000, 4096, 4000)
+    assert event["measure"] == check_line.system_measure()
 
 
 def test_a_run_beside_two_by_memory_records_places_held(build, write_config, holder,

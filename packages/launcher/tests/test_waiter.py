@@ -278,7 +278,10 @@ def test_the_waiter_calls_its_watch_with_the_row_while_the_harness_runs(conn, tm
 
         def call(row):
             seen.append((row.request_id, live.alive(row)))
-            os.kill(row.pid, signal.SIGTERM)
+            # Signalled once: on Windows a second kill of a process that is ending is
+            # refused (access denied), where POSIX takes it.
+            if len(seen) == 1:
+                os.kill(row.pid, signal.SIGTERM)
         return call
 
     code = waiter.run("r1", db=str(tmp_path / "launcher.db"), log=str(tmp_path / "r1.log"),

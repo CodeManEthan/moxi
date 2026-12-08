@@ -8949,3 +8949,10 @@ directories	packages/directories/tests/test_kinds.py	assert any("command is not 
 directories	packages/directories/tests/test_lookup.py	monkeypatch.setenv("HOME", str(linked_home))	keep	HOME	HOME
 directories	packages/directories/tests/test_lookup.py	store.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 launcher	packages/launcher/src/moxi_launcher/queue_foreground.py	__all__ = ["CALLS", "DEADLINE_MS", "GUARD_ID", "MONITOR", "NAME", "QUEUE_JOB_ENV",	keep	NAME	NAME
+launcher	packages/launcher/tests/test_queued_check.py	assert added.settings["one_per"] == "folder"	keep	folder	folder
+rounds	packages/rounds/src/moxi_rounds/step_launch.py	said = {"round": found.name, "stage": stage, "due": False, "reason": None,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/step_launch.py	return (fields.get("round") == name and fields.get("stage") == stage	keep	round	round
+rounds	packages/rounds/tests/test_step_launch.py	assert found == {"round": ROUND, "stage": "B1", "due": True, "reason": None,	keep	round	round
+rounds	packages/rounds/tests/test_step_launch.py	other = check_line.take(lock, {**check_line.me(), "round": ROUND, "stage": "B2",	keep	round	round
+rounds	packages/rounds/tests/test_step_launch.py	ticket = check_line.take(lock, {**check_line.me(), "round": ROUND, "stage": "B1",	keep	round	round
+rounds	packages/rounds/tests/test_step_launch.py	check_line.write_holder(lock, {**check_line.me(), "round": ROUND, "stage": "B1",	keep	round	round

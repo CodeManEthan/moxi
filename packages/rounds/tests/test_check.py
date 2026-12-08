@@ -1185,3 +1185,81 @@ def test_show_and_the_round_note_give_a_command_step_s_newest_run(stepped, tmp_p
             in showing.as_text(showing.show(ROUND)))
     note = (tmp_path / "notes" / "rounds" / "a-round" / "round-note.md").read_text()
     assert f"staging passed at {tree.rev()[:7]}" in note
+
+
+# -- --if-due ----------------------------------------------------------------------------
+
+@pytest.fixture
+def marked(declare, tmp_path):
+    """A check that leaves a marker file when it runs. Returns the marker."""
+    marker = tmp_path / "ran.txt"
+    declare(f"import pathlib; pathlib.Path({str(marker)!r}).write_text('ran')")
+    return marker
+
+
+def ran_at_tip(path: Path, tip: str, exit_code: int | None, tmp_path: Path) -> dict:
+    """Record a run of B1's check at `tip`, as a check run by another caller would."""
+    return log.append(path, "check.ran", {
+        "stage": "B1", "step": "check", "commit": tip, "merge_base": tip,
+        "argv": [PY, "-c", "pass"], "exit_code": exit_code, "duration_s": 0.1,
+        "output": places.contract_home(str(tmp_path / "hand.log"))}, by="hand")
+
+
+@pytest.mark.parametrize("exit_code", [0, 4])
+def test_if_due_yields_to_a_run_recorded_at_the_tip_and_exits_with_its_code(
+        build, marked, tmp_path, capsys, exit_code):
+    path, tree, made = build
+    one = ran_at_tip(path, tree.rev(), exit_code, tmp_path)
+    before = path.read_bytes()
+
+    assert main(["check", ROUND, "B1", "--if-due"]) == exit_code
+
+    assert capsys.readouterr().out == (
+        f"not run: {ROUND} B1 already checked at {tree.rev()[:12]} (run {one['n']}, "
+        f"exit {exit_code})\n")
+    assert path.read_bytes() == before
+    assert not marked.exists() and not list(made.scratch.glob("check-*.log"))
+
+
+def test_if_due_with_no_run_at_the_tip_runs_the_check(build, marked, tmp_path):
+    path, tree, _made = build
+    ran_at_tip(path, "0" * 40, 1, tmp_path)
+
+    done = checking.check(ROUND, "B1", by="coder", if_due=True)
+
+    assert isinstance(done, checking.Ran) and done.passed and marked.exists()
+    assert [one["commit"] for one in ran(path)] == ["0" * 40, tree.rev()]
+
+
+def test_if_due_yields_to_a_check_that_held_the_line_when_it_arrived(
+        build, marked, holder, tmp_path):
+    path, tree, made = build
+    held = holder(checking.lock_file())
+    said: list[str] = []
+    hand: list[dict] = []
+
+    def say(line: str) -> None:
+        # The hand check ahead records its run at the tip, then lets the place go.
+        said.append(line)
+        if len(said) == 1:
+            hand.append(ran_at_tip(path, tree.rev(), 3, tmp_path))
+            held.stdin.close()
+
+    done = checking.check(ROUND, "B1", by="coder", say=say, if_due=True)
+
+    assert said[0].startswith("waiting for the machine's check lock")
+    assert isinstance(done, checking.NotRun)
+    assert done.run["n"] == hand[0]["n"] and done.exit_code == 3
+    assert [one["n"] for one in ran(path)] == [hand[0]["n"]]
+    assert not marked.exists() and not list(made.scratch.glob("check-*.log"))
+    assert check_line.tickets(checking.lock_file()) == []
+    assert not check_line.holder_file(checking.lock_file()).exists()
+
+
+def test_without_if_due_a_run_at_the_tip_is_run_again(build, marked, tmp_path):
+    path, tree, _made = build
+    ran_at_tip(path, tree.rev(), 0, tmp_path)
+
+    assert checking.check(ROUND, "B1", by="coder").passed
+
+    assert marked.exists() and len(ran(path)) == 2

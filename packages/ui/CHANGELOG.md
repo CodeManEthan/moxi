@@ -20,6 +20,11 @@
 - For module authors: `moxi_ui.testing.browser.tab(page, back=False)` moves the focus by
   the key a keyboard user of the page's engine and system presses: Option-Tab in WebKit
   on macOS, whose plain Tab skips links and buttons, Tab elsewhere.
+- For module authors: when one of `moxi_ui.testing`'s own calls to Playwright runs past its
+  bound, the fixture now waits (up to `WAIT_S`) for the browser's processes it killed to
+  end before the call fails or goes on. On Windows a killed process ends a moment after
+  the kill, so a test that read the browser's processes as soon as the call failed could
+  find them still running.
 - The Settings page shows, beside a row it saved, the lines `moxi config set` gave about
   the module's units: a daemon's units applied, or a timer turned on whose unit is not
   written yet, with the `moxi install <module> --units-only` that writes it. A saved row

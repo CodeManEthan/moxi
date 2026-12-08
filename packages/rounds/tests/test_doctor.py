@@ -7,11 +7,12 @@ import json
 import os
 import sqlite3
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from moxi_dev.testing import console_script, toml_string
-from moxi import cli, config, modules
+from moxi import cli, config, modules, units
 from moxi.doctor import Row
 
 from test_check_slots import POSIX, a_tag, hold, never, record, started  # noqa: F401 -- fixture
@@ -84,7 +85,14 @@ def spoil(path):
 
 # -- the announcement ----------------------------------------------------------------------
 
-def test_the_announcement_names_the_doctor_and_the_core_runs_it(rounds, capsys):
+def test_the_announcement_names_the_doctor_and_the_core_runs_it(rounds, capsys, monkeypatch):
+    # The fence's MOXI_ROUNDS_HOME is a locator, which fails the timer row wherever the
+    # system has a supervisor (Task Scheduler, launchd). This row is not about units, so
+    # each unit is skipped as on Linux with no systemd user manager.
+    planned = units.plan
+    monkeypatch.setattr(units, "plan", lambda module, **kw: [
+        replace(change, action="skip", cause="nobackend", reason=units.NO_SUPERVISOR)
+        for change in planned(module, **kw)])
     found = modules.load("rounds")
     assert found.state == modules.PRESENT, found.reason
     assert found.doctor == "moxi_rounds.doctor:rows"
@@ -398,6 +406,10 @@ def test_the_doctors_memory_words_name_the_room_kept_while_reserving(
 
     assert detail.endswith("; the first in line waits for memory: 3.0G available, 2.0G "
                            "kept for the running checks to grow, 2.0G needed")
+    how = ("PSS, each page counted once (check.peaks.pss.json)"
+           if check_line.system_measure() == "pss"
+           else "RSS, a shared page counted once per process (check.peaks.json)")
+    assert f"; expected peaks are read in {how}; " in detail
 
 
 def test_the_doctors_memory_words_name_the_first_in_lines_own_need(
@@ -406,9 +418,9 @@ def test_the_doctors_memory_words_name_the_first_in_lines_own_need(
                  "reserve_mib = 1024\ngrowth_mib = 512\npeak_runs = 3\npeak_min_runs = 2\n")
     path = checking.lock_file()
     for peak in (2048, 3072):
-        check_line.remember_peak(path, "proj-a", "check", peak, peak_runs=3)
+        check_line.remember_peak(path, "proj-a", "check", peak, peak_runs=3, measure=check_line.system_measure())
         check_line.remember_parts(path, "proj-a", "check", {"": 512, "a": peak - 1024},
-                                  peak_runs=3)
+                                  peak_runs=3, measure=check_line.system_measure())
     held = hold(holder, 1, memory_mib=1024)
     wait_in_line("proj-a/w", "B1", memory_mib=1024, pick=["a"], pick_folder="{name}")
     monkeypatch.setattr(check_line, "available_mib", lambda: 3072)

@@ -328,7 +328,7 @@ unit = "minutes"
 [check_lock.reserve_growth]
 type = "bool"
 default = false
-doc = "Whether a run starting beside running ones also leaves room for each of them to grow to the highest memory its last runs reached (its repo and step's last check_lock.peak_runs, kept in check.peaks.json beside the check lock; with check_lock.by_package, its own estimate); a running check with no such figure (fewer than check_lock.peak_min_runs recorded runs) is expected to reach check_lock.need_mib. Read only when check_lock.at_once is above 1 and check_lock.need_mib is above 0. With check_lock.by_memory the room is always kept, whatever this says."
+doc = "Whether a run starting beside running ones also leaves room for each of them to grow to the highest memory its last runs reached (its repo and step's last check_lock.peak_runs, kept beside the check lock in check.peaks.pss.json where the system gives each process's PSS, as Linux does, else in check.peaks.json as RSS; with check_lock.by_package, its own estimate); a running check with no such figure (fewer than check_lock.peak_min_runs recorded runs) is expected to reach check_lock.need_mib. Read only when check_lock.at_once is above 1 and check_lock.need_mib is above 0. With check_lock.by_memory the room is always kept, whatever this says."
 read = "use"
 label = "Leave room for running checks to grow"
 line = "Read only with at_once above 1 and need_mib above 0; always kept with by_memory."
@@ -336,7 +336,7 @@ line = "Read only with at_once above 1 and need_mib above 0; always kept with by
 [check_lock.by_package]
 type = "bool"
 default = false
-doc = "Whether a run's need to start beside running ones is its own estimate plus check_lock.reserve_mib and check_lock.growth_mib, in place of check_lock.need_mib. Its estimate is the highest memory the packages its check picked and its own part reached in their last runs (each part's last check_lock.peak_runs, kept in check.package-peaks.json beside the check lock); a part with fewer than check_lock.peak_min_runs recorded runs reads as its repo's figure, and a run with no pick is expected to reach its repo's. A run with no figure at all needs check_lock.need_mib. Its estimate is also what the room kept for it to grow reads. Read only when check_lock.need_mib is above 0."
+doc = "Whether a run's need to start beside running ones is its own estimate plus check_lock.reserve_mib and check_lock.growth_mib, in place of check_lock.need_mib. Its estimate is the highest memory the packages its check picked and its own part reached in their last runs (each part's last check_lock.peak_runs, kept beside the check lock in check.package-peaks.pss.json where the system gives PSS, else in check.package-peaks.json as RSS); a part with fewer than check_lock.peak_min_runs recorded runs reads as its repo's figure, and a run with no pick is expected to reach its repo's. A run with no figure at all needs check_lock.need_mib. Its estimate is also what the room kept for it to grow reads. Read only when check_lock.need_mib is above 0."
 read = "use"
 label = "Need each check's own estimate"
 line = "Read only with need_mib above 0."
@@ -362,7 +362,7 @@ unit = "MiB"
 [check_lock.peak_runs]
 type = "int"
 default = 20
-doc = "How many of the newest peaks are kept and read for each repo and step (check.peaks.json) and for each part of a run (check.package-peaks.json), the figure being their highest. At least 1."
+doc = "How many of the newest peaks are kept and read for each repo and step (check.peaks.pss.json where the system gives PSS, as Linux does, else check.peaks.json) and for each part of a run (check.package-peaks.pss.json, else check.package-peaks.json), the figure being their highest. At least 1."
 read = "use"
 label = "Peaks kept for each check"
 line = "At least 1."

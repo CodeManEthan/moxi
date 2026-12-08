@@ -57,6 +57,7 @@ def hold(holder, k: int, *, memory_mib: int | None = None, record: bool = True,
         check_line.write_holder(path, {
             "pid": held.own_pid, "created": ident.started, "round": name, "stage": "B1",
             "step": "check", "repo": "proj-a", "check_lock": k,
+            "measure": check_line.system_measure(),
             **({} if memory_mib is None else {"memory_mib": memory_mib})})
     return held
 
@@ -124,6 +125,7 @@ def growing(k: int, *, expect_mib: int | None = None, use_mib: int | None = None
     """A held place whose run declares 7168 MiB, with what its record says it is
     expected to reach and uses now."""
     record = {write.ROUND: f"r{k}", "stage": "B1", "memory_mib": 7168,
+              "measure": check_line.system_measure(),
               **({} if expect_mib is None else {"expect_mib": expect_mib}),
               **({} if use_mib is None else {"use_mib": use_mib})}
     return check_line.Held(k, record, orphan=orphan)
@@ -563,7 +565,7 @@ def test_turning_by_package_on_admits_a_waiting_run_by_its_estimate(fenced, hold
                                                                     monkeypatch):
     monkeypatch.setattr(check_line, "LINE_POLL_S", 0.01)
     for _ in range(5):
-        check_line.remember_peak(lock(), "proj-a", "check", 2048)
+        check_line.remember_peak(lock(), "proj-a", "check", 2048, measure=check_line.system_measure())
     other = hold(holder, 1, memory_mib=7168)
     reader = Reader(at_once=2, need_mib=14592)
     waiter = Waiter(reader)

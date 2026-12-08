@@ -81,12 +81,15 @@ OPTIONAL = {
     "loadout": "Loadout's project placements: the doctor reads project_folders to say "
                "when that setting still points at a folder a person-only harness reads. "
                "Without it the doctor still warns about the stale placement but gives no repair.",
-    "rounds": "Round leads for the cold-lead alert, and the memory gate's check peaks: "
-              "the watch reads the open rounds' leads and tells one whose launched "
-              "session went cold with work out, and the queue's memory gate counts a "
-              "running check's scopes up to the peak the check line expects of it. "
-              "Without it the watch tells no lead, and the gate counts each check's "
-              "scopes up to their own bounds.",
+    "rounds": "Round leads for the cold-lead alert, the memory gate's check peaks, and "
+              "round steps: the watch reads the open rounds' leads and tells one whose "
+              "launched session went cold with work out, the queue's memory gate counts a "
+              "running check's scopes up to the peak the check line expects of it, and a "
+              "launch or queued job for a round's step (--round, --step, --stage) runs "
+              "in the step's folder on its tier's model, and a stage's check due after "
+              "its build job ends is queued. Without it the watch tells no lead, the "
+              "gate counts each check's scopes up to their own bounds, --round is "
+              "refused, and no check follows a build.",
     "machines": "Other machines: run, show, log and signins take --machine NAME, a launch "
                 "handed to the launcher on that recorded machine over ssh, and log "
                 "--all-machines lists every machine's launches together. Without it "

@@ -37,6 +37,8 @@ base job any more), and its base job, launch and session.
 `queue_base_demand` keeps, per key, that a job sent fresh asked for a base (`Demand`).
 `add_base` adds a base job and its registry row and clears the key's demand in one
 transaction; `displace` ends a building base for an ordinary job in one.
+`check_decision` reads whether a stage's check follows a build job that ended `done`
+(`CHECK_OWED`) and writes its decision, the check job it adds and their notices in one.
 
 Every write is one transaction. `sweep` deletes ended jobs and their events older than
 `queue.keep_days` only after every notice obligation is resolved, and base builds that
@@ -49,7 +51,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -484,15 +486,18 @@ class NewEvent:
     kind: str
     detail: Mapping[str, Any] = field(default_factory=dict)
     once_key: str | None = None
+    #: The round step key `(round, stage, step, brief_sha256)` the pull matched it by.
+    step_key: Sequence[str | None] | None = None
 
 
 def _add_event(conn: sqlite3.Connection, job: Job | None, event: NewEvent, at: str) -> bool:
     """Insert one event; False, adding nothing, when its `once_key` is already kept."""
     cursor = conn.execute(
         "INSERT OR IGNORE INTO queue_events (at, job_seq, job_id, kind, detail_json, "
-        "once_key) VALUES (?, ?, ?, ?, ?, ?)",
+        "once_key, step_key) VALUES (?, ?, ?, ?, ?, ?, ?)",
         (at, job.seq if job else None, job.job_id if job else None, event.kind,
-         _encode(dict(event.detail)), event.once_key))
+         _encode(dict(event.detail)), event.once_key,
+         _encode(list(event.step_key)) if event.step_key is not None else None))
     return cursor.rowcount == 1
 
 
@@ -502,8 +507,10 @@ def _encode(value: Any) -> str:
 
 def add(conn: sqlite3.Connection, *, job_id: str, by: str, work: str, harness: str,
         chain: str, notify: str | None, cwd: str, brief: str,
-        settings: Mapping[str, Any], at: str | None = None) -> Job:
-    """Add a waiting job and its `added` event. Raises `IdInUse` when a job not yet ended
+        settings: Mapping[str, Any], at: str | None = None,
+        step_key: Sequence[str | None] | None = None) -> Job:
+    """Add a waiting job and its `added` event, carrying `step_key` for a job the pull
+    made. Raises `IdInUse` when a job not yet ended
     holds `job_id` in any case (its hand-off folder is named by its id, and Windows and
     macOS name folders without case), and `store.TooLarge` for a brief past the store's
     cap."""
@@ -525,7 +532,8 @@ def add(conn: sqlite3.Connection, *, job_id: str, by: str, work: str, harness: s
                  _encode(kept_settings), when))
             job = get(conn, int(cursor.lastrowid))
             _add_event(conn, job, NewEvent("added", {"by": by, "work": work,
-                                                     "harness": harness}), when)
+                                                     "harness": harness},
+                                           step_key=step_key), when)
     except sqlite3.IntegrityError as exc:
         if "queue_jobs" in str(exc) or "UNIQUE" in str(exc):
             raise IdInUse(job_id) from None
@@ -801,6 +809,112 @@ def add_event(conn: sqlite3.Connection, job: Job | None, kind: str,
                           at or store.now())
 
 
+#: The settings key a build job that ended `done` carries until the tick has read
+#: whether its stage's check follows it.
+CHECK_OWED = "check_owed"
+#: The once key of that reading's decision event, by the ended job's seq.
+CHECK_AFTER = "check-after:{seq}"
+
+
+def owed_checks(conn: sqlite3.Connection) -> list[Job]:
+    """The jobs ended `done` that still carry `CHECK_OWED`, in the order added."""
+    return [_job(v) for v in conn.execute(
+        _SELECT + " WHERE state = 'done' AND json_extract(settings_json, '$."
+        + CHECK_OWED + "') = 1 ORDER BY seq")]
+
+
+@dataclass(frozen=True)
+class NewJob:
+    """A job `check_decision` adds, waiting, beside its decision."""
+
+    job_id: str
+    by: str
+    work: str
+    harness: str
+    chain: str
+    notify: str | None
+    cwd: str
+    settings: Mapping[str, Any]
+
+
+def check_decision(conn: sqlite3.Connection, seq: int,
+                   decide: Callable[[Job, list[Job]], tuple[NewJob | None, NewEvent,
+                                                             Sequence[NewEvent]]], *,
+                   at: str | None = None) -> tuple[Job, Job | None] | None:
+    """Read and write, in one transaction, whether a check follows the ended job `seq`:
+    `decide` is given the job and every job not ended, and returns the job to add (or
+    None), the decision event (its `job` filled with the added job's id) and the
+    notices beside it. The decision is kept once (`CHECK_AFTER`) and `CHECK_OWED`
+    leaves the job's settings. None, writing nothing, when the job no longer owes it.
+    Returns the job and the job added. Raises `IdInUse` for an id held, writing
+    nothing."""
+    when = at or store.now()
+    with store._writing(conn):
+        job = get(conn, seq)
+        if job is None or job.state != "done" or job.settings.get(CHECK_OWED) is not True:
+            return None
+        open_jobs = [_job(v) for v in conn.execute(
+            _SELECT + " WHERE state NOT IN ('done','failed','removed') ORDER BY seq")]
+        to_add, decision, notices = decide(job, open_jobs)
+        added = None
+        if to_add is not None:
+            held = conn.execute(
+                "SELECT job_id FROM queue_jobs WHERE state NOT IN ('done','failed','removed') "
+                "AND lower(job_id) = lower(?) LIMIT 1", (to_add.job_id,)).fetchone()
+            if held is not None:
+                raise IdInUse(held[0])
+            cursor = conn.execute(
+                "INSERT INTO queue_jobs (job_id, created_at, actor, work, harness, chain, "
+                "notify, cwd, state, brief, settings_json, runs_json, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'waiting', '', ?, '[]', ?)",
+                (to_add.job_id, when, to_add.by, to_add.work, to_add.harness,
+                 to_add.chain, to_add.notify, to_add.cwd, _encode(dict(to_add.settings)),
+                 when))
+            added = get(conn, int(cursor.lastrowid))
+            _add_event(conn, added, NewEvent("added", {"by": to_add.by,
+                                                       "work": to_add.work,
+                                                       "harness": to_add.harness}), when)
+            decision = NewEvent(decision.kind, {**dict(decision.detail),
+                                                "job": added.job_id},
+                                decision.once_key)
+        settings = {k: v for k, v in job.settings.items() if k != CHECK_OWED}
+        conn.execute("UPDATE queue_jobs SET settings_json = ?, updated_at = ? WHERE seq = ?",
+                     (_encode(settings), when, seq))
+        job = get(conn, seq)
+        _add_event(conn, job, NewEvent(decision.kind, decision.detail,
+                                       CHECK_AFTER.format(seq=seq)), when)
+        for notice in notices:
+            _add_event(conn, job, notice, when)
+        return job, added
+
+
+def pull_refused(conn: sqlite3.Connection, step_key: Sequence[str | None],
+                 detail: Mapping[str, Any], to: Sequence[str], text: str, *,
+                 at: str | None = None) -> bool:
+    """Write a `pull-refused` event of no job for the round step `step_key`, with
+    `detail` (its `code` among it), and the notice telling it to `to`, in one
+    transaction; nothing when the newest event with that step key is a `pull-refused`
+    one with the same code. True when written."""
+    when = at or store.now()
+    key = _encode(list(step_key))
+    with store._writing(conn):
+        newest = conn.execute(_EVENT_SELECT + " WHERE step_key = ? ORDER BY at DESC, "
+                              "id DESC LIMIT 1", (key,)).fetchone()
+        if newest is not None:
+            found = _event(newest)
+            if found.kind == "pull-refused" and found.detail.get("code") == detail.get("code"):
+                return False
+        cursor = conn.execute(
+            "INSERT INTO queue_events (at, job_seq, job_id, kind, detail_json, step_key) "
+            "VALUES (?, NULL, NULL, 'pull-refused', ?, ?)",
+            (when, _encode(dict(detail)), key))
+        refused_id = int(cursor.lastrowid)
+        _add_event(conn, None, NewEvent("notice", {"to": list(to), "text": text,
+                                                   "event": refused_id},
+                                        once_key=f"pull-refused:{refused_id}"), when)
+    return True
+
+
 def set_told(conn: sqlite3.Connection, event_id: int, told: Mapping[str, Any]) -> None:
     """Record how notice `event_id` was told."""
     with store._writing(conn):
@@ -908,6 +1022,8 @@ __all__ = [
     # keep-sorted start
     "BASE_STATES",
     "Base",
+    "CHECK_AFTER",
+    "CHECK_OWED",
     "Demand",
     "ENDED",
     "FIRST_RANK",
@@ -917,6 +1033,7 @@ __all__ = [
     "Job",
     "LATCH_FAILURES",
     "NewEvent",
+    "NewJob",
     "PICKABLE",
     "QueueEvent",
     "Ranked",
@@ -926,6 +1043,7 @@ __all__ = [
     "add_event",
     "bases",
     "building",
+    "check_decision",
     "demand",
     "demands",
     "displace",
@@ -950,7 +1068,9 @@ __all__ = [
     "mark_last_run",
     "notice_resolved",
     "of_request",
+    "owed_checks",
     "positions",
+    "pull_refused",
     "set_told",
     "sweep",
     "trying",

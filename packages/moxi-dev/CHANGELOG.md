@@ -10,6 +10,15 @@
   and clears a backend keyring already chose in the test's process, so no test and no
   child it starts reaches the user's keychain. On macOS a write to the login Keychain
   from a test's child waited for a password prompt no one saw, and the test hung.
+- A check or `moxi-dev cap` run killed for memory names the cap that ended it from
+  evidence read for that run alone: the kernel's `oom-kill:` record whose killed task was
+  in its scope (its own MemoryMax, a group's cap such as `moxi-tests.slice`'s
+  `memory_cap.tests_max_mib`, or the machine running out), else the user manager's
+  systemd-oomd line for its unit, else the scope's own `memory.events.local` count. The
+  kernel's record is read with `journalctl -k`, which needs read access to the system
+  journal (the groups adm, systemd-journal or wheel). Where none can be read, the run says
+  which caps could have ended it and why each read failed, where it used to guess "its
+  cap" or "the machine ran short" from its peak. The exit code stays 1.
 - `moxi-dev check` and `moxi-dev cap`, started through the core's `moxi.proc`, declare
   the line their outer follows on their core cap, so the core's memory gate counts their
   scope up to its MemoryHigh, not its MemoryMax. A `timed` run and the test kit's runs

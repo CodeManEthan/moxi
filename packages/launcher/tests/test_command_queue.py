@@ -95,6 +95,9 @@ def run_tick(**kwargs):
     ("max_budget_usd", 1.0, "command-takes-no-max-budget-usd"),
     ("keep_open", True, "command-takes-no-keep-open"),
     ("declaration", "d1", "command-takes-no-declaration"),
+    ("round", "p/r", "command-takes-no-round"),
+    ("step", "build", "command-takes-no-step"),
+    ("stage", "B2", "command-takes-no-stage"),
 ])
 def test_a_command_refuses_every_agent_only_row(tmp_path, field, value, code):
     with pytest.raises(queue.QueueRefused) as refused:
