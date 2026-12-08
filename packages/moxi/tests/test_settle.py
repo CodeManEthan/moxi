@@ -836,7 +836,7 @@ def test_a_new_timer_sharing_a_running_daemon_s_switch_leaves_both_and_is_held(
     row = {r.name: r for r in _run.run(["demo"])}["timer snapshot"]
     assert (row.state, row.detail) == ("warn", "not installed")
     assert row.fix == ("moxi config set demo snapshot.enabled false, then: moxi install "
-                       "demo, then: moxi config set demo snapshot.enabled true")
+                       "demo --units-only, then: moxi config set demo snapshot.enabled true")
 
 
 def test_with_the_shared_key_off_the_timer_is_installed_off_and_the_key_left(

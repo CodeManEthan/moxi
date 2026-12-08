@@ -1119,3 +1119,111 @@ def test_timer_turned_on_reads_set_and_unset(timed):
     assert not units.timer_turned_on("demo", "block", "set", "false")
     assert not units.timer_turned_on("demo", "block", "unset")
     assert not units.timer_turned_on("demo", "name", "set", "x")
+
+
+# -- a timer turned on whose unit is not written ------------------------------------------
+
+UNWRITTEN = "demo/sweep is not written yet; moxi install demo --units-only writes it"
+SHARED = ("demo/nightly is not written yet; to write it: moxi config set demo rows.nightly "
+          "false, then: moxi install demo --units-only, then: moxi config set demo "
+          "rows.nightly true")
+
+
+@pytest.fixture
+def unwritten(timed, site, tmp_path, monkeypatch):
+    """`timed`'s `demo` with nothing written, its commands on the PATH and the fake backend:
+    `sweep` behind `block`, `nightly` behind `rows.nightly`, which the daemon `relay` also
+    switches. `block` is an install question."""
+    import moxi.paths
+    from moxi import modules
+    from moxi.units import _backend
+    from moxi_dev.testing import console_script
+
+    from fake_backend import FakeBackend
+
+    # A module's own config home gives its units no name of their own, so plan refuses it.
+    monkeypatch.delenv("MOXI_DEMO_CONFIG_HOME")
+    for name in ("CONFIG", "STATE", "DATA", "CACHE"):
+        monkeypatch.setenv(f"XDG_{name}_HOME", str(tmp_path / name.lower()))
+    scripts = tmp_path / "bin"
+    scripts.mkdir()
+    monkeypatch.setattr(moxi.paths, "_scripts", lambda: scripts)
+    for name in ("sweep", "nightly", "relay"):
+        console_script(scripts, f"moxi-demo-{name}")
+    site.module("demo", SETTINGS="'settings.toml'", QUESTIONS="{'block': 'Block sends'}",
+                DAEMONS="{'relay': {'command': 'moxi-demo-relay', 'switch': 'rows.nightly'}}",
+                TIMERS=(
+        "{'sweep': {'command': 'moxi-demo-sweep', 'switch': 'block', 'every': '5m'}, "
+        "'nightly': {'command': 'moxi-demo-nightly', 'switch': 'rows.nightly', "
+        "'at': ['03:00']}}"))
+    modules.reset()
+    with _backend.use(FakeBackend(tmp_path / "units")):
+        yield moxi.paths.Layout("demo").config_file()
+
+
+def test_turning_a_timer_on_whose_unit_is_not_written_names_the_verb(unwritten, capsys):
+    code, out, err = run(capsys, "config", "set", "demo", "block", "true")
+    assert code == 0, err
+    assert out.splitlines() == ["demo: block set (by cli)", UNWRITTEN]
+    assert read(unwritten)["block"] is True
+    # Set on again, it still reads on with no unit, so the line is said again.
+    code, out, err = run(capsys, "config", "set", "demo", "block", "true", "--json")
+    assert code == 0, err
+    assert json.loads(out)["units"] == [UNWRITTEN]
+
+
+def test_the_unwritten_timers_lines_are_the_cores_for_any_caller(unwritten):
+    from moxi import units
+
+    assert units.unwritten_timers("demo", "block") == []
+    config.set_value("demo", "block", value=True, by="cli")
+    assert units.unwritten_timers("demo", "block") == [UNWRITTEN]
+    assert units.unwritten_timers("demo", "name") == []
+    assert units.unwritten_timers("moxi", "time.zone") == []
+
+
+def test_the_json_units_list_stays_present_and_empty_with_nothing_to_say(unwritten,
+                                                                        capsys):
+    for argv in (("set", "demo", "block", "false"), ("set", "demo", "name", "x"),
+                 ("unset", "demo", "block")):
+        code, out, err = run(capsys, "config", *argv, "--json")
+        assert code == 0, err
+        assert json.loads(out)["units"] == [], argv
+    code, out, err = run(capsys, "config", "set", "demo", "block", "false")
+    assert code == 0 and UNWRITTEN not in out
+
+
+def test_a_written_timer_turned_on_says_nothing_more(unwritten, capsys):
+    from moxi import units
+    from moxi.units import _state
+
+    for change in units.plan("demo", only=["sweep"]):
+        _state.record("demo", change.name, change.digest)
+    assert all(a.ok for a in units.apply(units.plan("demo", only=["sweep"]),
+                                         say=lambda line: None))
+    code, out, err = run(capsys, "config", "set", "demo", "block", "true")
+    assert code == 0, err
+    assert out.splitlines() == ["demo: block set (by cli)"]
+
+
+@pytest.mark.parametrize("argv", [("rows.nightly", "true"), ("rows", "{nightly = true}")],
+                         ids=["entry", "table"])
+def test_a_timer_on_a_shared_switch_names_the_shared_form(unwritten, capsys, argv):
+    code, out, err = run(capsys, "config", "set", "demo", *argv, "--json")
+    assert code == 0, err
+    assert json.loads(out)["units"] == [SHARED]
+
+
+def test_answering_a_timer_s_switch_on_names_the_verb_too(unwritten, capsys):
+    code, out, err = run(capsys, "config", "answer", "demo", "block", "on")
+    assert code == 0, err
+    assert out.splitlines() == ["demo: block answered on (by cli)", UNWRITTEN]
+    code, out, err = run(capsys, "config", "answer", "demo", "block", "on", "--json")
+    assert code == 0, err
+    assert json.loads(out)["units"] == [UNWRITTEN]
+
+
+def test_an_agent_is_refused_before_any_line(unwritten, timed, capsys):
+    timed[0]["harness"] = "claude"
+    code, out, err = run(capsys, "config", "set", "demo", "block", "true", "--json")
+    assert code == 3 and json.loads(out)["units"] == []

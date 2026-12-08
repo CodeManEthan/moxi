@@ -482,6 +482,60 @@ def lock_config(write_config, tmp_path, code: str, lock_lines: str):
     os.utime(path, ns=(found.st_atime_ns, found.st_mtime_ns + 1_000_000_000))
 
 
+def test_a_check_whose_table_says_alone_runs_only_with_no_place_held(
+        build, write_config, holder, monkeypatch, tmp_path):
+    path, _tree, made = build
+    script = tmp_path / "check.py"
+    script.write_text(PASS, encoding="utf-8")
+    line = shlex.join([PY, str(script)])
+    write_config("[check_lock]\nat_once = 2\nneed_mib = 4096\n\n[projects.proj-a]\n"
+                 f"check = {{ command = {json.dumps(line)}, memory_mib = 7168, "
+                 "alone = true }\n")
+    monkeypatch.setattr(check_line, "available_mib", lambda: 1_000_000)
+    other = hold(holder, 1, memory_mib=7168)
+
+    with pytest.raises(Refused) as caught:
+        checking.check(ROUND, "B1", by="coder", wait=False)
+    other.stdin.close()
+    other.wait(PROC_WAIT_S)
+    assert caught.value.unmet[0].reason.endswith(
+        "; this check runs alone, so it starts once no place is held")
+    assert ran(path) == []
+
+    seen: list = []
+    real = check_line.write_holder
+    monkeypatch.setattr(check_line, "write_holder",
+                        lambda place, found: (seen.append(dict(found)), real(place, found)))
+    assert checking.check(ROUND, "B1", by="coder").passed
+    [event] = ran(path)
+    assert event["check_lock"] == 1 and "places_held" not in event
+    assert seen[0]["alone"] is True
+    assert Path(seen[0]["cwd"]) == Path(made.worktree)
+
+
+def test_a_check_beside_another_reads_the_free_disk_of_its_worktree(
+        build, write_config, holder, monkeypatch, tmp_path):
+    path, _tree, made = build
+    lock_config(write_config, tmp_path, PASS,
+                "at_once = 2\nneed_mib = 4096\ndisk_need_mib = 2048")
+    monkeypatch.setattr(check_line, "available_mib", lambda: 9000)
+    read: list = []
+
+    def disk_free_mib(where) -> int:
+        read.append(where)
+        return 4096
+
+    monkeypatch.setattr(check_line, "disk_free_mib", disk_free_mib)
+    other = hold(holder, 1, memory_mib=7168)
+
+    assert checking.check(ROUND, "B1", by="coder").passed
+    other.stdin.close()
+
+    [event] = ran(path)
+    assert (event["check_lock"], event["places_held"]) == (2, 1)
+    assert read == [Path(made.worktree)]
+
+
 def test_a_waiting_check_starts_when_need_mib_is_lowered_in_the_file(
         build, write_config, holder, monkeypatch, tmp_path):
     import threading

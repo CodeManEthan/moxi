@@ -60,7 +60,8 @@ commands:
   installed by other means. It is the doctor's fix when a module's setup last ran at
   another version. `moxi install <module> --units-only` writes an installed module's
   daemons and timers alone, installing nothing and reaching no index, with no setup,
-  skills or questions: the fix for a unit that is missing, changed or no longer declared.
+  skills or questions: the fix `moxi doctor` names for a unit that is missing, changed
+  or no longer declared.
   It restarts a daemon only when its own unit changed, so a second run with nothing to
   change writes nothing and says the units are current; it takes `--replace` and no
   other option. Writing a timer that will run turns it on, which is for the person at
@@ -97,7 +98,13 @@ commands:
   schema gives (how a settings page shows the key: its label, its one line, whether it
   shows first, its group, unit, words for an enum's values, and whether a change can hurt
   or is made at the terminal or on another page). `moxi config set --json` and `unset
-  --json` print one object, `{changed, problem, fix, units}`, in place of their lines.
+  --json` print one object, `{changed, problem, fix, units}`, in place of their lines;
+  `units` is always there, the lines applying the module's units said (`[]` when there
+  are none). A `set` or `config answer` that leaves a timer's switch on while its unit is
+  not written yet says so in one more line, `<module>/<timer> is not written yet; moxi
+  install <module> --units-only writes it` (for a switch other units share, the commands
+  that turn it off, write it and turn it on again), printed after the change, or added
+  to `units` under `--json`; the change and its exit are the same.
   Run inside an agent's session, a `set` or `unset` that would turn a module's timer on
   is refused (exit 3): turning a timer on is for the person at the keyboard.
 - Each key that is one of the module's install questions carries `install` in `show

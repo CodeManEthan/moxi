@@ -175,7 +175,8 @@ def test_a_name_with_no_marked_unit_is_refused(w):
     w.sup.reload()
     acted = units.start("demo", ["other", "relay"])
     assert [(a.name, a.ok) for a in acted] == [("other", False), ("relay", True)]
-    assert "demo/other has no unit written by moxi" in acted[0].lines[0]
+    assert acted[0].lines[0] == ("demo/other has no unit written by moxi; `moxi install demo "
+                                 "--units-only` writes the units the module declares")
     assert ("start", "moxi-demo-other.service") not in w.sup.calls
 
 
@@ -587,7 +588,8 @@ def test_status_without_unit_files(w, monkeypatch):
     w.sup.reload()
     states = {s.name: s for s in units.status(["demo"])}
     assert states["relay"].state == "missing" and states["relay"].enabled is None
-    assert "not installed" in states["relay"].detail
+    assert states["relay"].detail == (
+        "demo/relay is not installed; `moxi install demo --units-only` writes it")
     assert states["gated"].state == "off"
     assert states["gated"].detail.endswith("moxi config set demo relay.enabled true")
     assert (states["elsewhere"].state == "off"

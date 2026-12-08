@@ -236,7 +236,7 @@ def test_run_help_says_where_a_slot_launch_goes(capsys):
     assert done.value.code == 0
     said = " ".join(capsys.readouterr().out.split())
     assert "--target slot --slot N runs the session in slot N" in said
-    assert "making its tmux session again when it is missing" in said
+    assert "making its session again when it is missing" in said
     assert "park's reservation among them, is refused" in said
 
 

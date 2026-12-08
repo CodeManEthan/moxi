@@ -442,3 +442,29 @@ def test_the_jobs_verb(server, base, tmp_path, capsys):
 def test_the_doctor_finds_the_trampoline(server):
     row = doctor.trampoline_row()
     assert row.state == "ok", row
+
+
+def test_two_simultaneous_slots_with_space_and_non_ascii_cwd(server, base, tmp_path):
+    cwd1 = tmp_path / "slot one café"
+    cwd2 = tmp_path / "slot two 日本語"
+    cwd1.mkdir()
+    cwd2.mkdir()
+    out1 = tmp_path / "out1.txt"
+    out2 = tmp_path / "out2.txt"
+    code = "import os, sys, time; open(sys.argv[1], 'w', encoding='utf-8').write(os.getcwd()); time.sleep(0.15)"
+    slots.create([1, 2])
+    p1 = launch.start(1, [sys.executable, "-c", code, str(out1)], env=base, cwd=str(cwd1),
+                      label="one")
+    p2 = launch.start(2, [sys.executable, "-c", code, str(out2)], env=base, cwd=str(cwd2),
+                      label="two")
+    assert p1.exec == "started" and p2.exec == "started"
+    assert launch.wait_ended(1, pane_id=p1.pane_id, timeout_s=5.0).ended
+    assert launch.wait_ended(2, pane_id=p2.pane_id, timeout_s=5.0).ended
+    assert out1.read_text(encoding="utf-8") == str(cwd1)
+    assert out2.read_text(encoding="utf-8") == str(cwd2)
+    # Both slots return to their home window after run exit and keep a v2 registry.
+    wait_for(lambda: pane_field(p1.pane_id, "window_active") == "0",
+             what="slot 1 to return to home")
+    wait_for(lambda: pane_field(p2.pane_id, "window_active") == "0",
+             what="slot 2 to return to home")
+    assert json.loads(places.registry().read_text(encoding="utf-8"))["version"] == 2

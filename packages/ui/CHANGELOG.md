@@ -18,6 +18,11 @@
 - For module authors: `moxi_ui.testing.browser.tab(page, back=False)` moves the focus by
   the key a keyboard user of the page's engine and system presses: Option-Tab in WebKit
   on macOS, whose plain Tab skips links and buttons, Tab elsewhere.
+- The Settings page shows, beside a row it saved, the lines `moxi config set` gave about
+  the module's units: a daemon's units applied, or a timer turned on whose unit is not
+  written yet, with the `moxi install <module> --units-only` that writes it. A saved row
+  had shown none of them.
+
 - A page server's idle time now counts from when uvicorn has started serving, not from
   before it imports uvicorn. A start that took longer than the page's `idle_s`, as one
   that compiles uvicorn on a loaded machine can with a short test `--idle-s`, stopped

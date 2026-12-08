@@ -973,6 +973,34 @@ def test_module_row_enable_flips_its_switch(fake, notes):
     assert fake.acts() == []
 
 
+UNWRITTEN = "notes/snapshot is not written yet; moxi install notes --units-only writes it"
+
+
+def test_module_timer_enabled_with_its_unit_not_written_names_the_command(fake, notes):
+    asked = []
+
+    def unwritten_timers(module, key):
+        asked.append((module, key))
+        return [UNWRITTEN]
+
+    fake.unwritten_timers = unwritten_timers
+    out = acts.enable("notes/snapshot")
+    assert out.code == 0, out
+    assert out.lines == ("notes snapshot.enabled set to true", UNWRITTEN)
+    assert asked == [("notes", "snapshot.enabled")]
+    # Turning it off says nothing about it.
+    out = acts.disable("notes/snapshot")
+    assert out.lines == ("notes snapshot.enabled set to false",)
+    assert asked == [("notes", "snapshot.enabled")]
+
+
+def test_module_timer_enabled_with_a_core_without_unwritten_timers_says_only_the_switch(
+        fake, notes):
+    assert not hasattr(fake, "unwritten_timers")
+    out = acts.enable("notes/snapshot")
+    assert out.code == 0 and out.lines == ("notes snapshot.enabled set to true",)
+
+
 def test_module_row_without_a_switch_refuses_enable(fake, notes):
     out = acts.enable("notes/sync")
     assert out.code == 3 and "declares no switch" in out.lines[0]
