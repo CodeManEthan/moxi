@@ -48,6 +48,19 @@ class Seam:
         """`q` reads cold until monotonic time `t`, warm from then on."""
         self.table[q] = lambda: cache.COLD if time.monotonic() < t else cache.WARM
 
+    def cold_for(self, q: str, n: int) -> None:
+        """`q` reads cold for its next `n` reads, warm from then on, however late they
+        come."""
+        left = [n]
+
+        def kind():
+            if left[0] > 0:
+                left[0] -= 1
+                return cache.COLD
+            return cache.WARM
+
+        self.table[q] = kind
+
     def reads(self, q: str) -> int:
         return sum(1 for name, _, _ in self.calls if name == q)
 
@@ -162,8 +175,8 @@ def test_a_held_send_after_the_window_passed_waits_for_the_next_turn_end(
         rig, seam, peers):
     """A `[held]` send takes no gate read and always queues: after a window that passed it
     waits for the next turn end, which is what `[held]` means. The send goes only once
-    the seam has recorded a passing read and the window's release has run, however long
-    the window's reads take to come due."""
+    the seam has recorded a passing read and the window's release has run. The frame's
+    read is cold and the window's reads warm by count, however late each comes."""
     seam.table[REVIEWER_Q] = cache.COLD
     peer = peers()
     releases = []
@@ -176,7 +189,7 @@ def test_a_held_send_after_the_window_passed_waits_for_the_next_turn_end(
             releases.append(binding.qualified)
 
     rig.daemon._release = release
-    seam.cold_until(REVIEWER_Q, time.monotonic() + 0.3)
+    seam.cold_for(REVIEWER_Q, 1)
     peer.turn()
     assert wait_until(lambda: REVIEWER_Q in seam.passed and REVIEWER_Q in releases), (
         "the window made no passing read, or its release did not run")
