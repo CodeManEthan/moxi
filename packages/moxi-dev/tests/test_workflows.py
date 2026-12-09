@@ -813,12 +813,20 @@ def legs(block: str) -> list[dict[str, object]]:
     return combined + added
 
 
+def holds(variables: dict[str, str] | None, name: str, value: str) -> bool:
+    """Whether the repository variable `name` equals `value` as GitHub's `==` reads it:
+    strings compared ignoring case, and an unset variable equal to no value given here."""
+    found = (variables or {}).get(name)
+    return found is not None and found.casefold() == value.casefold()
+
+
 def runs_on(block: str, leg: dict[str, object],
             variables: dict[str, str] | None = None) -> tuple[tuple[str, ...], str | None]:
     """The labels a leg's runner is picked by, and the GitHub-hosted label the leg names
     itself (its `matrix.os`, or a lone literal), if it names one. `variables` are the
     repository's variables, none set by default, as on a fork. Each form the workflows
-    use is read as GitHub reads it; any other fails, so a new one is taught here first."""
+    use is read as GitHub reads it, a variable's value compared ignoring case as GitHub's
+    `==` compares strings; any other form fails, so a new one is taught here first."""
     value = re.search(r"^    runs-on: (.*)$", block, re.MULTILINE)
     assert value is not None, "a job with no runs-on this test can read"
     value = value.group(1).strip()
@@ -831,14 +839,14 @@ def runs_on(block: str, leg: dict[str, object],
         assert switched.group(1) is None, (
             f"a runs-on form this test can't resolve: {value!r}")
         literal = switched.group(5)[1:-1]
-        if (variables or {}).get(switched.group(2)) == switched.group(3):
+        if holds(variables, switched.group(2), switched.group(3)):
             return tuple(json.loads(switched.group(4))), None
         return (literal,), literal
     if value == "${{ matrix.os }}" or switched:
         system = leg.get("os")
         assert isinstance(system, str), ("a leg with no matrix.os", leg)
         if (switched and switched.group(1) in (None, system)
-                and (variables or {}).get(switched.group(2)) == switched.group(3)):
+                and holds(variables, switched.group(2), switched.group(3))):
             return tuple(json.loads(switched.group(4))), system
         return (system,), system
     assert re.fullmatch(r"[A-Za-z0-9._-]+", value), (
@@ -876,14 +884,14 @@ def test_every_macos_leg_runs_hosted_by_default_and_no_job_names_self_hosted():
         assert found == RUNNERS.get(key, {("ubuntu-latest",)}), key
 
 
-@pytest.mark.parametrize("value", [MAC_SWITCH[1], "", "yes", "mac-2"])
+@pytest.mark.parametrize("value", [MAC_SWITCH[1], "MAC-1", "Mac-1", "", "yes", "mac-2"])
 def test_the_switch_moves_every_macos_leg_to_mac_1_and_nothing_else(value):
     hosted = every_leg({})
     switched = every_leg({MAC_SWITCH[0]: value})
     assert switched.keys() == hosted.keys()
     for (name, job, leg), labels in switched.items():
         where = (name, job, leg, labels)
-        if value == MAC_SWITCH[1] and is_mac(job, leg):
+        if value.casefold() == MAC_SWITCH[1] and is_mac(job, leg):
             assert labels == MAC_LABELS, where
             assert not re.search(r"\bpull_request(_target)?\b", on_push(name)), name
         else:
@@ -906,6 +914,8 @@ ON_LITERAL = ("${{ vars.SWITCH == 'on' && fromJSON('[\"self-hosted\",\"x\"]') "
      "macos-latest"),
     (ON_MATRIX, {"os": "macos-latest"}, {"SWITCH": "on"}, ("self-hosted", "x"),
      "macos-latest"),
+    (ON_MATRIX, {"os": "macos-latest"}, {"SWITCH": "ON"}, ("self-hosted", "x"),
+     "macos-latest"),
     (ON_MATRIX, {"os": "windows-latest"}, {"SWITCH": "on"}, ("windows-latest",),
      "windows-latest"),
     ("${{ vars.SWITCH == 'on' && fromJSON('[\"self-hosted\",\"x\"]') "
@@ -913,6 +923,8 @@ ON_LITERAL = ("${{ vars.SWITCH == 'on' && fromJSON('[\"self-hosted\",\"x\"]') "
      ("self-hosted", "x"), "windows-latest"),
     (ON_LITERAL, {}, {}, ("macos-latest",), "macos-latest"),
     (ON_LITERAL, {}, {"SWITCH": "on"}, ("self-hosted", "x"), None),
+    (ON_LITERAL, {}, {"SWITCH": "On"}, ("self-hosted", "x"), None),
+    (ON_LITERAL, {}, {"SWITCH": "one"}, ("macos-latest",), "macos-latest"),
     ('"macos-latest"', {}, {}, ("macos-latest",), "macos-latest"),
     ("[\"macos-latest\"]", {}, {}, ("macos-latest",), None),
     ("[\"self-hosted\", 'macOS']", {}, {}, ("self-hosted", "macOS"), None),
