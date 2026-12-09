@@ -5,7 +5,8 @@ reports them to Home with `needs` 20, the figure `open questions` and one item f
 question, its rounds named as `<project>/<slug>` since the open rounds are of two projects;
 a click opens the Rounds page; a question asked while Home is open shows without a reload;
 and the clipped-text check passes over Home at 1280, 1440, 1920 and 390 px with the band
-hidden, shown, and hidden and shown again."""
+hidden, shown, and hidden and shown again; with `--ui-shots` that test shoots Home
+instead."""
 
 from __future__ import annotations
 
@@ -122,6 +123,7 @@ def test_a_question_asked_while_home_is_open_shows_without_a_reload(shell, home)
     assert _report(home)["figures"] == [{"label": "open questions", "value": before + 1}]
 
 
-def test_home_with_the_questions_row_cuts_off_no_text_at_any_width(home, ui_clip_check):
+@pytest.mark.render
+def test_home_with_the_questions_row_cuts_off_no_text_at_any_width(home, ui_render):
     expect(_line(home).locator(".fact .heavy")).to_have_text(re.compile(r"^\d+ questions$"))
-    ui_clip_check(home)
+    ui_render(home, module="ui")

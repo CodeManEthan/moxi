@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A Questions row on Home: the new `questions` component (`home_as: "row"`, `order` 150)
+  reports how many questions wait on the operator, with `needs` 20, the figure `open
+  questions` and one item that names the first two questions and their rounds, each
+  round by its slug, or as `<project>/<slug>` once the open rounds are of more than one
+  project. It reports nothing when no question is open, and nothing on the phone.
 - The read API offers interface 4, which adds `check_due(name, stage)`: whether a
   stage's check is due to be run now, or the first reason it isn't (`build-ended`,
   `check-passed-at-tip`, `check-failed-at-tip`, `check-not-ready`, `check-in-line`,

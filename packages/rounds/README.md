@@ -3241,6 +3241,28 @@ comms installed the button records the page's kinds (`Record N answers`) and kee
 words, as the page does. The block follows the topic `rounds`, and is desk only: through
 the phone's gateway it draws nothing.
 
+### The Questions row on Home
+
+rounds takes a row on Home, `Questions`, through its `questions` component (`home_as:
+"row"`, `order` 150). While a question waits on the operator it reports, by ui's row
+contract (ui's `docs/home.md`):
+
+- the line: `3 questions` (heavy), then `wait on you` and the rounds that hold them;
+- `needs` 20, something that waits for the user;
+- one figure, `open questions`, the count;
+- one item, key `questions`, for every open question: its title the count, its words
+  `3 questions wait on you`, and its detail the first two questions, each after the name
+  of the round that holds it and cut at a word to 120 characters, then `and 1 more` when
+  there are more.
+
+A round is named by its slug while every open round is of one project, and as
+`<project>/<slug>` once they are of more than one; a project's own question shows the
+project's name. Parked questions are not counted. With no open question, or when rounds
+can't read its rounds, it reports nothing and the row is not on Home. The row sends no
+`href`, so it links to this page. It reads `/api/rounds` and follows the topic `rounds`.
+It sends only question texts, round names and counts. On the phone, which reaches no
+route of rounds', it reports nothing.
+
 ### Acting from the page
 
 At a desk, an item's popover and the walk take the operator's answer:
