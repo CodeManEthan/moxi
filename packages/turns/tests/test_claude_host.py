@@ -1300,7 +1300,8 @@ def test_a_host_ended_by_sigterm_leaves_no_endpoint_fifo_or_lock(proc_host, shor
     session = _session(host)
     assert session is not None, host.out.read_text()
     try:
-        delivery = session.deliver("[[sleep 0.1]]")
+        # A subagent that never reports holds the run, so its FIFO is there to read.
+        delivery = session.deliver("[[bg subagent a1 0]] [[sleep 0.1]]")
         assert isinstance(delivery.wait_ended(WAIT_S), Ended), host.out.read_text()
     finally:
         session.close()
