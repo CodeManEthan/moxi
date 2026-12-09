@@ -331,30 +331,41 @@ function Remote-Prepare([string]$WorkRaw, [string]$Job, [string]$FromName,
     [IO.Directory]::CreateDirectory((Join-Path $RunDir 'tmp')) | Out-Null
     $Count = [int64]$TarBytes
     if ($Count -gt 0) {
-      $TarPath = Join-Path $RunDir 'tree.tar'
-      $Output = [IO.File]::Open($TarPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write,
-        [IO.FileShare]::None)
-      try {
-        $Buffer = New-Object byte[] 65536
-        $Left = $Count
-        while ($Left -gt 0) {
-          $ReadTask = $RemoteInput.ReadAsync(
-            $Buffer, 0, [Math]::Min($Buffer.Length, $Left))
-          if (-not $ReadTask.Wait([int]([double]$SilenceText * 1000))) {
-            Remote-Fail "the shipped tree stalled for $SilenceText seconds"
-          }
-          $Read = $ReadTask.Result
-          if ($Read -eq 0) { Remote-Fail 'the shipped tree ended early' }
-          $Output.Write($Buffer, 0, $Read); $Left -= $Read
-        }
-      } finally { $Output.Dispose() }
+      Remote-Native
       # Windows' own tar, whatever PATH finds first: a GNU tar there (Git's, under its sh)
-      # reads the drive letter in the archive path as a remote host.
+      # reads the drive letter in the archive path as a remote host. It reads the tree
+      # from this process's stdin itself: a PowerShell read of a redirected stdin stops
+      # receiving bytes now and then, and a native reader of the same handle does not.
       $TarExe = [IO.Path]::Combine([Environment]::SystemDirectory, 'tar.exe')
       if (-not [IO.File]::Exists($TarExe)) { $TarExe = 'tar.exe' }
-      & $TarExe -xf $TarPath -C $Tree
-      if ($LASTEXITCODE -ne 0) { Remote-Fail 'tar could not extract the shipped tree' }
-      [IO.File]::Delete($TarPath)
+      $Info = New-Object Diagnostics.ProcessStartInfo
+      $Info.FileName = $TarExe
+      $Info.Arguments = '-xf - -C "' + $Tree + '"'
+      $Info.UseShellExecute = $false
+      $Tar = [Diagnostics.Process]::Start($Info)
+      # The silence clock restarts whenever tar has read or written a byte; one progress
+      # line a second goes to stderr while it does.
+      $Silence = [double]$SilenceText
+      $Clock = [Diagnostics.Stopwatch]::StartNew()
+      $Moved = $Clock.Elapsed.TotalSeconds; $Told = $Moved; $Seen = [uint64]0
+      while (-not $Tar.WaitForExit(250)) {
+        $Counters = New-Object MoxiRemote.IoCounters
+        if ([MoxiRemote.Native]::GetProcessIoCounters($Tar.Handle, [ref]$Counters)) {
+          $Now = $Counters.ReadTransferCount + $Counters.WriteTransferCount +
+            $Counters.OtherTransferCount
+          if ($Now -ne $Seen) { $Seen = $Now; $Moved = $Clock.Elapsed.TotalSeconds }
+        }
+        $At = $Clock.Elapsed.TotalSeconds
+        if ($Moved -gt $Told -and $At - $Told -ge 1) {
+          [Console]::Error.WriteLine('moxi-remote-progress'); $Told = $At
+        }
+        if ($At - $Moved -ge $Silence) {
+          try { $Tar.Kill() } catch {}
+          [void]$Tar.WaitForExit(5000)
+          Remote-Fail "the shipped tree stalled for $SilenceText seconds"
+        }
+      }
+      if ($Tar.ExitCode -ne 0) { Remote-Fail 'tar could not extract the shipped tree' }
       if ($NamesText) { Remote-Rename $Tree $NamesText }
     }
     $Done = $true
@@ -388,6 +399,7 @@ namespace MoxiRemote {
     [DllImport("kernel32.dll")] public static extern bool SetInformationJobObject(IntPtr j, int c, IntPtr i, uint l);
     [DllImport("kernel32.dll")] public static extern bool AssignProcessToJobObject(IntPtr j, IntPtr p);
     [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll")] public static extern bool GetProcessIoCounters(IntPtr p, out IoCounters c);
   }
 }
 '@

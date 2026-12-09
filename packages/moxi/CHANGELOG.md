@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- New core setting `dependents`: Python environments outside this install that hold Moxi
+  packages and read the same config files, one row each (`name`, `env`, optional `sync`),
+  empty by default. `moxi doctor` gives one `dependent <name>` row on module `moxi` for
+  each: it compares each Moxi distribution there with this install's (version, then the
+  `RECORD` files' paths and hashes; an editable copy by its source files), runs that
+  environment's own `moxi config <module> check` only for what differs, and is `fail`
+  when a reader there refuses this install's config, `warn` when code differs, a key is
+  left out, a module doesn't load there or the check can't run, else `ok`. Its fix is the
+  row's `sync`, then a restart. A bad row is one `warn` row `dependents` and is skipped.
+  New module `moxi.dependents` (`rows`, `roots`, `check`, `compare`, `probe`).
+- A module installed in an environment the `dependents` setting registers is no longer a
+  stray: `moxi` doesn't tell it and `moxi doctor` has no stray row for it. A core config
+  that can't be read leaves every stray in.
 - `moxi.proc.run(..., terminal=True)` runs a command on a private 120x40 pseudo-terminal
   (a ConPTY pseudo-console on Windows) and returns a `TerminalRun`: exit code, plain-text
   output and how it ended (by itself, a `watch` callback, or the deadline). New with it:

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- credentials gains `discord-webhook` and `bearer-token`. The first finds a Discord
+  webhook URL on `discord.com` or `discordapp.com`, with or without an API version in
+  its path; its secret is the token after the webhook's id. The second finds a Bearer
+  token after the scheme word in any case, with no `Authorization` key before it: 20 or
+  more token characters, entropy above 3.5, and a capital or a digit among them, so
+  hyphen- or slash-joined words after the word stay quiet. An `Authorization: Bearer`
+  line now gives two hits on its token, one per rule; an allowlist line naming
+  `authorization-bearer` still holds for that rule only. Callers that judge with
+  credentials (notes, publishing) now refuse both, and memory and chat redact them. This
+  changes rule data only, so `REDACT_VERSION` stays at 3.
 - On Windows the engine's platform facts (for the `re2` wheel) are read through
   `moxi.paths.uname`, which makes no WMI query: CPython 3.12's query, given up under
   load, left a thread that later closed a handle the process held or crashed it.

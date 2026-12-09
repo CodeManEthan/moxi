@@ -17,6 +17,13 @@ output, `.git` and a tracked file deleted in the worktree stay here. `--from DIR
 another directory inside a git worktree. `--no-tree` starts with an empty `tree`
 directory.
 
+A tree of any size ships; remote sets no limit on it. The far side gives up on a tree
+only when no byte of it has arrived for 60 seconds (`SILENCE_S` in `far.py`), and says
+the shipped tree stalled. While the far `tar` extracts, the far side reports progress,
+and this side gives up on the prepare step only after 120 seconds with no byte sent and
+no progress seen, never at a fixed time for the whole transfer. On Windows the far
+`tar.exe` reads the tree from the session's stdin itself.
+
 Words after `--` reach the far process as words, byte for byte; on Windows each word is
 quoted on the program's command line by the C runtime's rules. A Windows `.cmd` or `.bat`
 target is the exception: cmd reads its command line, and the C runtime leaves a word with

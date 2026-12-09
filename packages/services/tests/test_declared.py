@@ -121,7 +121,7 @@ def test_the_core_reads_written_rows_through_units_from():
     found = moxi.units.declarations("services")
     assert found.rejected == {}
     assert set(found.daemons) == {"web"}
-    assert set(found.timers) == {"nightly", "often"}
+    assert set(found.timers) == {"alerts", "nightly", "often"}
     assert list(found.daemons["web"]["argv"]) == ["/usr/bin/python3", "-m", "http.server"]
     assert found.daemons["web"]["upgrade"] == "keep"
 

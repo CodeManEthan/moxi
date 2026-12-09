@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- A pass no longer deletes the rows another root read. With `CLAUDE_CONFIG_DIR`,
+  `CODEX_HOME` or `XDG_DATA_HOME` set for one run, a pass listed that root and deleted
+  the usual root's rows as gone. A live lane's pass now changes only the rows under the
+  root it lists (for OpenCode, the sessions of the database it lists), leaves the rest as
+  they are and counts them as `other_root`, which `moxi usage index` prints on the lane's
+  line. Archive lanes are as before.
+- An index an earlier build had numbered differently now migrates. A store from version 4
+  on without the carried columns gets them, and step 6 adds the source-root columns,
+  indexes and view only where they are missing, so a pass no longer stops on a duplicate
+  column.
+- `refresh_usage` names an index an older usage wrote: its `pass` is `old-version`, where
+  it said `not-run`, so the call log says why no pass ran.
+
 - On Windows the index could hold no live file: a file's `st_dev` and `st_ino` there (the
   volume serial and 64-bit file id) can pass SQLite's signed range, and the pass stopped
   with "Python int too large to convert to SQLite INTEGER". Such a number is kept as the

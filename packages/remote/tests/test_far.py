@@ -273,6 +273,13 @@ def test_each_system_has_one_fixed_command_line():
     assert not set(quoted) & {"'", "\\", "\n"}
 
 
+def test_both_far_prepares_write_the_progress_line_the_near_side_knows():
+    for os_name in ("linux", "windows"):
+        assert far.PROGRESS_MARK in far.script(os_name, "prepare", work_dir="w", job="j",
+                                               from_name="n", age_hours=1,
+                                               tar_bytes=1).decode()
+
+
 def test_each_session_sends_only_the_functions_it_uses():
     remove = far.script("linux", "remove", work_dir="w", run_dir="r").decode()
     assert "remote_remove() {" in remove

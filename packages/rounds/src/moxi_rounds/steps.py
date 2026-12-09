@@ -65,7 +65,9 @@ other, so its row says when the stage reads as skipped.
 - `check` of a stage: done with no open finding once the newest run of the repo's check
   passed at the build's tip, with the argv the check gives now (`checking.passes`), or,
   where the repo declares `ci`, once CI's form of the gate is met there apart from the
-  target (`ci.why_not`), and once the build is finished. A report that leaves a finding
+  target (`ci.why_not`), in a queue project checked by CI (`Seen.check_by`), once the
+  newest check by CI passed at the tip under the build workflows named now
+  (`ci.build_why_not`), and once the build is finished. A report that leaves a finding
   open after a run makes the check wait for its settlement. Where neither check form is
   met in a repo with `ci`, `Step.owes` says what each still owes. Until then it waits for
   the build to have work and for its worktree to be clean. It is read from what
@@ -195,7 +197,9 @@ class Seen:
     for the build at `head` (`checking.values`); `commands`, for each command step of
     the user's own, the argv that stands for its entry's filled one where `values` was
     not read, as `numbers.logged` gives the newest run's own; `ci`, what CI's form of
-    the check gate compares at `head` where the repo declares `ci` (`ci.Now`), else None;
+    the check gate compares at `head` where the repo declares `ci` (`ci.Now`), in a queue
+    project only where it is checked by CI, else None; `check_by`, `local`, or `ci` in a
+    queue project whose builds are checked by CI (`checking.by_ci`);
     `head`, the tip, or the build's head where its branch is gone; `since`, the commits
     from the head its newest build verdict read to `head`, None with no such verdict or
     when git does not hold that head; `drift`, the build's drift against that verdict
@@ -231,6 +235,7 @@ class Seen:
     values: Mapping[str, str] | None = None
     commands: Mapping[str, tuple[str, ...]] | None = None
     ci: ci_reads.Now | None = None
+    check_by: str = own.CHECK_BY_LOCAL
     head: str | None = None
     since: tuple[str, ...] | None = None
     drift: object = None
@@ -498,7 +503,12 @@ def _check(state: states.State, about: Asked) -> Step:
                 has_local=seen.ci is not None and seen.ci.local is not None) is None):
         return Step(CHECK, DONE, stage=stage)
     owes: tuple[str, ...] = ()
-    if seen.ci is not None and seen.head is not None and seen.check is not None:
+    if seen.check_by == own.CHECK_BY_CI and seen.ci is not None and seen.head is not None:
+        by_ci = ci_reads.build_why_not(state, stage, tip=seen.head, now=seen.ci)
+        if by_ci is None:
+            return Step(CHECK, DONE, stage=stage)
+        owes = (f"by CI: {by_ci}",)
+    elif seen.ci is not None and seen.head is not None and seen.check is not None:
         by_ci = ci_reads.why_not(state, stage, tip=seen.head, now=seen.ci)
         if by_ci is None:
             return Step(CHECK, DONE, stage=stage)

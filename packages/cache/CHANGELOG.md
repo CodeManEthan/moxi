@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- cache declares a `HEALTH` check for its `watch` daemon, the `daemon watch health` row
+  `moxi doctor` shows while the watcher's unit is active. It fails when the watcher reads
+  `not-reading` or `stopped`, in the words of `moxi cache doctor`'s watcher line, and when
+  two or more live records whose session's process started at least 30 minutes ago exist
+  and none of them has a clock; it warns for one such record, and when the watcher has
+  been active over 10 minutes with no reading written. Otherwise it is `ok` with the count
+  of live records and clocks. An active watcher whose clock never fires no longer reads
+  healthy.
 - Every timer ask starts through the core's detached spawn on every system and writes its
   stdout and stderr to a file of its own, `STATE/cache/asks/<at in ms>-<n>-<subscriber>.log`,
   made before it runs. Linux and macOS asks no longer write into the watcher's stderr. When

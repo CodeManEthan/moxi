@@ -10,7 +10,8 @@ answer.
    or the flow has no such step.
 2. **Findings.** No finding of the stage's build is open. Each open one is named.
 3. **The check.** The `check` step is done at `T` (the full check, or CI's form apart
-   from the target), or skipped, or the repo declares no check.
+   from the target, or in a queue project checked by CI the check by CI), or skipped,
+   or the repo declares no check.
 4. **Questions.** No question holds the stage, in any flow.
 5. **Drift.** The drift rule owes no re-check against `P`: not for the build's
    verification, nor for a report step of the user's own read on its own reports. A

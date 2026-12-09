@@ -855,6 +855,7 @@ def _lane(row: Mapping[str, Any]) -> dict[str, Any]:
            "state": _str(row.get("state")), "reason": _str(row.get("reason")),
            "root": _str(row.get("root")), "listed": _int(row.get("listed")),
            "compressed": _int(row.get("compressed")),
+           "other_root": _int(row.get("other_root")),
            "checked_at": _num(row.get("checked_at")), "unreadable": unreadable,
            "imports_path": _str(row.get("imports_path")),
            "imports_reason": _str(row.get("imports_reason")),

@@ -454,6 +454,7 @@ LANE = lb.Out("table", items={
     "root": _MAYBE_PATH,
     "listed": _MAYBE_INT,
     "compressed": _MAYBE_INT,
+    "other_root": _MAYBE_INT,
     "checked_at": _WHEN,
     "unreadable": lb.Out("list", items=lb.Out("table", items={
         "path": lb.Out("string", mark="path"), "reason": _SAYS})),

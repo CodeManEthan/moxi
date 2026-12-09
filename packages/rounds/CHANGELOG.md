@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A queue project may set `check_by = "ci"` (default `"local"`), with a `ci.ref` and the
+  new `ci.build_workflows` list, the workflows a build's check reads. `moxi rounds check`
+  then pushes the tip to CI's own ref and reads those workflows' runs there, recording
+  the `ci.read` with its run ids and, for a green or red reading, a `check.ran` with
+  `by = "ci"`, its workflows, run ids and exit code. That record meets the check step and
+  the join's gate 3 at the tip under the build workflows named now. Such a build runs no
+  pick, `ci.local`, pre-check gate or `skip_passed` hand-on, its commission block leaves
+  `moxi rounds precheck` out, and a branch named `main` or starting `queue-` is refused
+  before any push. The doctor's `ci` row names a project checked this way.
 - The read API offers interface 4, which adds `check_due(name, stage)`: whether a
   stage's check is due to be run now, or the first reason it isn't (`build-ended`,
   `check-passed-at-tip`, `check-failed-at-tip`, `check-not-ready`, `check-in-line`,

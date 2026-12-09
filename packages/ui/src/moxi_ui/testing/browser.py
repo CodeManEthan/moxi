@@ -61,6 +61,9 @@ READING_MARK = "data-reading"
 _LOOK_MS = 20
 _READING = ("() => (document.getElementById('moxi-panel') ?? document.documentElement)"
             f".getAttribute('{READING_MARK}')")
+#: Resolves once the page has drawn the frame after the next one, so every media query
+#: listener due for a viewport set before it has run.
+_NEXT_FRAME = "() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))"
 
 # The colour properties a token can reach: a component that takes a token shows it in one
 # of these somewhere in its shadow tree.
@@ -658,7 +661,13 @@ def _band_open(page: Any) -> bool:
 
 
 def _flip_band(page: Any, *, show: bool) -> None:
-    """Show or hide the shell's band of pages through its button, as a person would."""
+    """Show or hide the shell's band of pages through its button, as a person would.
+
+    It reads the band only once the page has drawn a frame since the call: the shell
+    shows or hides the band for a new width (`NARROW_BAND`) in a media query listener,
+    which runs at the page's next frame, so a band read sooner still holds the old width's
+    state and, under load, gives way to the new one after the flip."""
+    page.evaluate(_NEXT_FRAME)
     if _band_open(page) != show:
         page.locator(_BAND_BUTTON).click()
     page.locator(_BAND).wait_for(state="visible" if show else "hidden")
@@ -676,7 +685,8 @@ def read_clipped(page: Any, *, module: str | None = None, route: str = "",
     With `toggle_band`, at each width it reads the page with the shell's band of pages
     hidden, shown, hidden again and shown again, toggled through its button, and leaves it
     hidden. Without it, it reads the page once at each width, in the band state the page
-    is in. With `module` it first opens that module's panel at `route` through
+    is in. At each width it reads the band only once the page has drawn a frame at that
+    width. With `module` it first opens that module's panel at `route` through
     `navigate()`; with none it reads the page as it is.
     """
     if module is not None:
@@ -687,6 +697,9 @@ def read_clipped(page: Any, *, module: str | None = None, route: str = "",
     read: list[dict[str, Any]] = []
     for width in widths:
         page.set_viewport_size({"width": width, "height": height})
+        # The shell shows or hides the band for the new width at its next frame (see
+        # `_flip_band`): a band read before then holds the old width's state.
+        page.evaluate(_NEXT_FRAME)
         if module is not None and not read:
             _open_page(page, module, route)
         states = [False, True, False, True] if toggled else [has_band and _band_open(page)]
@@ -803,7 +816,9 @@ def shoot_page(page: Any, *, stem: str, theme: str, shots_dir: Path, kept: dict[
     `shots_dir`, and read the clipped-text check at each shot.
 
     It shoots with the shell's band of pages shown, then hidden, then, with `again`, shown
-    again after the hide; a page with no band is shot once, as `hidden`. Each shot is the
+    again after the hide; a page with no band is shot once, as `hidden`. It reads and
+    flips the band only once the page has drawn a frame, so a viewport set just before the
+    call has first taken the band to that width's state. Each shot is the
     page top down in viewport-high tiles, at most `SHOT_TILES` (3), and is `cut` when the
     page runs past them. Its files are `<stem>-<width>-<band>[-dark]-t<n>.png`, the `-t<n>`
     only when it has more than one tile, and `-dark` when `theme` is `dark`.

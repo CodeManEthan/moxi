@@ -27,3 +27,11 @@
   name, and give it its real name once the far `tar.exe` is done. The `tar.exe` in
   Windows build 26100 skips a file whose name falls outside the host's ANSI code page.
   Linux and macOS hosts get the same tree as before.
+- Ship a tree of any size to a Windows host. The far Windows PowerShell's own read of
+  the session's stdin stopped receiving bytes now and then, most often past about 0.5 MB,
+  and the run failed as a stalled tree; the far `tar.exe` now reads the tree from stdin
+  itself, and the far side fails only after `SILENCE_S` with no byte read or written.
+- Give up on the prepare step only after 120 s with no byte sent and no progress line
+  received, not 120 s after the tree is sent; read the far output while the tree is
+  sent, so it can never block the transfer. The far side writes a progress line at
+  least every 5 s while its `tar` works, one large entry included.
