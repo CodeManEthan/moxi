@@ -39,6 +39,11 @@
   off: N1, N2`. The log gains the event types `switch.recorded`, `switch.changed`,
   `switch.marked` and `switch.answered`, and `verdict.recorded` holds a report's switch
   rows; `show --json` has `switches`, and each stage's `still_off`.
+- The read API offers interface 5, which adds `stage_build(name, stage)`: one stage's
+  build state (`building`, `empty`, `gone`, `merged`, `unclear`, `finished`, `dropped`,
+  `round closed`, `not commissioned`, `no such stage` or `unreadable`), the repo it
+  builds in, that repo's `origin` URL and the round's lead, reading git for that stage
+  only. It takes no lock and writes nothing.
 - The read API offers interface 4, which adds `check_due(name, stage)`: whether a
   stage's check is due to be run now, or the first reason it isn't (`build-ended`,
   `check-passed-at-tip`, `check-failed-at-tip`, `check-not-ready`, `check-in-line`,
