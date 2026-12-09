@@ -90,6 +90,11 @@ def env():
     return {**os.environ, listeners.REQUEST_ENV: "main"}
 
 
+@pytest.fixture
+def unstamped():
+    return {k: v for k, v in os.environ.items() if k != listeners.REQUEST_ENV}
+
+
 def main_launch(conn, kids):
     return store.insert(conn, request_id="main", by="someone", harness="claude",
                         target="slot", cwd="/work", values={"children": kids},
@@ -276,25 +281,108 @@ def test_a_prompt_firing_is_noted_and_the_wait_leaves_it_out(env):
     assert firing.fired_by("main", env) == {"other": "inv-b"}
 
 
-def test_the_prompt_row_notes_each_firing(conn, env, monkeypatch):
+@dataclass
+class Prompt:
+    env: dict
+    session_id: str = MAIN_SID
+    event: str = "prompt"
+    harness: str = "claude"
+    text: str = "the message"
+    own: bool = True
+    cwd: str = "/work"
+
+
+@pytest.fixture
+def prompting(monkeypatch):
     monkeypatch.setattr(firing, "start", lambda job, env=None: None)
-    main_launch(conn, [{**first_fork(), "target": ["headless"], "report": {}}])
     monkeypatch.setattr(listen_children, "trigger_problem", lambda child, row: None)
 
-    @dataclass
-    class Prompt:
-        event: str = "prompt"
-        harness: str = "claude"
-        session_id: str = MAIN_SID
-        env: dict = field(default_factory=lambda: dict(env))
-        text: str = "the message"
-        own: bool = True
-        cwd: str = "/work"
 
-    fired = listen_children.prompt(Prompt())
+def headless(child):
+    return {**child, "target": ["headless"], "report": {}}
+
+
+def test_the_prompt_row_notes_each_firing(conn, env, prompting):
+    main_launch(conn, [headless(first_fork())])
+    fired = listen_children.prompt(Prompt(dict(env)))
     [note] = firing.firings("main", env)
     assert note["prompted"] and note["child"] == "split"
     assert note["invocation"] == fired[0].invocation
+
+
+def test_a_prompt_firing_no_status_line_reads_is_not_noted(conn, env, prompting):
+    main_launch(conn, [headless(first_fork(status=None))])
+    fired = listen_children.prompt(Prompt(dict(env)))
+    assert [f.child for f in fired] == ["split"]
+    assert not firing.fired_path("main", env).exists()
+
+
+@pytest.mark.parametrize("shown", [True, False])
+def test_a_child_launch_notes_its_own_prompt_firings_only_when_its_parent_shows_it(
+        conn, env, prompting, shown):
+    recall = headless({"preset": "recall", "name": "recall", "trigger": "prompt-submit",
+                       "lifetime": "until-report"})
+    main_launch(conn, [first_fork(**({} if shown else {"status": None}))])
+    launch(conn, "fork-a", of=MAIN_SID, name="split", invocation="inv-a",
+           session_id=FIRST_SID, kids=[recall])
+    child_env = {**env, listeners.REQUEST_ENV: "fork-a"}
+    fired = listen_children.prompt(Prompt(child_env, session_id=FIRST_SID))
+    assert [f.child for f in fired] == ["recall"]
+    assert [n["child"] for n in firing.firings("fork-a", env)] == (["recall"] if shown
+                                                                    else [])
+
+
+# -- what a session with no status child pays ---------------------------------------------
+
+
+def test_the_after_tool_row_is_registered_with_its_floor():
+    [row] = [r for r in listeners.LISTENERS if r[0] == ("after-tool",)]
+    assert row[2] == {"floor": "moxi_launcher.listen_status:floor"}
+
+
+def test_the_floor_reads_never_unless_the_launch_has_a_status_child(conn, env, unstamped,
+                                                                    monkeypatch):
+    def no_claim(event, conn):
+        raise AssertionError("the floor claimed")
+    monkeypatch.setattr(listeners, "claim", no_claim)
+    ready = Event("ready", "claude", MAIN_SID, env)
+    assert listen_status.floor(Event("ready", "claude", MAIN_SID, unstamped)) == \
+        listen_status.NEVER
+    assert listen_status.floor(ready) == listen_status.NEVER          # unknown launch
+    main_launch(conn, [first_fork(status=None)])
+    assert listen_status.floor(ready) == listen_status.NEVER
+    store.insert(conn, request_id="shown", by="someone", harness="claude", target="slot",
+                 cwd="/work", values={"children": [first_fork()]}, argv=["claude"],
+                 env={listeners.REQUEST_ENV: "shown"}, posture="operator",
+                 session_id=FIRST_SID)
+    shown = Event("ready", "claude", FIRST_SID, {**env, listeners.REQUEST_ENV: "shown"})
+    assert listen_status.floor(shown) == 0
+
+
+def test_the_floor_reads_zero_on_a_fault(env, monkeypatch):
+    def broken():
+        raise OSError("disk")
+    monkeypatch.setattr(listeners, "open_store", broken)
+    assert listen_status.floor(Event("ready", "claude", MAIN_SID, env)) == 0
+
+
+def test_a_launch_with_no_status_child_is_never_claimed(conn, env, monkeypatch):
+    main_launch(conn, [first_fork(status=None)])
+    fire_first(conn, env)
+    claimed: list = []
+    monkeypatch.setattr(listeners, "claim", lambda event, conn: claimed.append(event))
+    turns_ = Turns({MAIN_SID: {"inv-a": OPEN}})
+    monkeypatch.setattr(listen_status, "_turns_api", lambda: turns_)
+    assert listen_status.after_tool(Event("after-tool", "claude", MAIN_SID, env)) is None
+    assert claimed == [] and turns_.asked == []
+
+
+def test_an_unstamped_session_opens_no_store(unstamped, monkeypatch):
+    opened: list = []
+    monkeypatch.setattr(listeners, "open_store", lambda: opened.append(1))
+    event = Event("after-tool", "claude", MAIN_SID, unstamped)
+    assert listen_status.after_tool(event) is None
+    assert opened == []
 
 
 @pytest.mark.parametrize("key, value", [

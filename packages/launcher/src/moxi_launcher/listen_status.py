@@ -30,6 +30,13 @@ and the report duty each was stamped with); and each firing's state from the end
 that holds it (turns' `invocation`), the parent's for the child, the child's for its own
 children. It reads rows and files and asks turns; it runs no model turn. A call from a
 subagent (`agent_id` set) gets nothing.
+
+**A session with no status child pays nothing per tool call.** The row's floor (`floor`)
+reads `NEVER` for a session with no launcher stamp and for a launch none of whose
+children sets `status`, so turns skips the row on the main loop; a launch's children are
+fixed when it starts. Should the row be asked anyway, it reads the stamp and the launch
+row before it claims anything, and goes no further for such a launch. A firing at a
+prompt is noted (`firing.note_fired`) only where the status line reads it (`noted`).
 """
 
 from __future__ import annotations
@@ -50,6 +57,9 @@ log = logging.getLogger("moxi.launcher.listen_status")
 STATES = ("fired", "running", "reported", "ended", "fired again")
 #: A whole word of a fire text's head, as tags are matched.
 _WORD = re.compile(r"[A-Za-z0-9_-]+")
+#: The floor for a session the row has nothing for: the largest integer a JSON reader
+#: with doubles keeps exact, so turns never asks the row on the main loop.
+NEVER = 2 ** 53 - 1
 
 
 def _children(values: Mapping[str, Any]) -> list[dict]:
@@ -59,6 +69,37 @@ def _children(values: Mapping[str, Any]) -> list[dict]:
 
 def _name(child: Mapping[str, Any]) -> str:
     return str(child.get("name") or child.get("preset"))
+
+
+def shows(child: Mapping[str, Any]) -> bool:
+    """Whether the status line shows the child: its preset sets `status`."""
+    from .children import STATUS, STATUS_PARENT_TOOLS
+
+    return child.get(STATUS) == STATUS_PARENT_TOOLS
+
+
+def _shows_any(row) -> bool:
+    return row is not None and any(shows(c) for c in _children(row.values))
+
+
+def noted(row, conn, child: Mapping[str, Any]) -> bool:
+    """Whether a firing at a prompt of the launch `row`'s child `child` is read by a
+    status line, and so is noted: the child sets `status`, or the launch is itself a
+    child its parent's launch shows, whose own children's firings its line lists. Never
+    raises: a parent's row that can't be read notes nothing."""
+    from . import store
+
+    if shows(child):
+        return True
+    if not row.child_of or not row.child:
+        return False
+    try:
+        parent = store.resolve(conn, row.child_of)
+    except Exception as exc:  # noqa: BLE001 -- an unread parent notes nothing
+        log.warning("status.parent-unread request=%s: %s", row.request_id, exc)
+        return False
+    return parent is not None and any(
+        _name(c) == row.child and shows(c) for c in _children(parent.values))
 
 
 def label(child: Mapping[str, Any]) -> str:
@@ -138,9 +179,8 @@ def lines_for(row, conn, *, session_id: str, turns: Any,
     """The status lines for the launch `row`, whose session is `session_id`: for each
     child on it with `status = "parent-tools"` whose newest firing is still open."""
     from . import firing, store
-    from .children import STATUS, STATUS_PARENT_TOOLS
 
-    shown = [c for c in _children(row.values) if c.get(STATUS) == STATUS_PARENT_TOOLS]
+    shown = [c for c in _children(row.values) if shows(c)]
     if not shown:
         return []
     notes = firing.firings(row.request_id, env)
@@ -198,15 +238,44 @@ def _turns_api() -> Any:
     return modules.load("turns").api
 
 
+def floor(event) -> int:
+    """turns' floor for the `after-tool` row: `NEVER` for a session with no launcher
+    stamp, an unknown launch, or a launch none of whose children sets `status`; else 0,
+    "always call". It reads the launch row and writes nothing. Never raises: a fault
+    reads 0."""
+    from . import store
+
+    try:
+        request_id = listeners.event_env(event).get(listeners.REQUEST_ENV)
+        if not request_id:
+            return NEVER
+        conn = listeners.open_store()
+        if conn is None:
+            return NEVER
+        with contextlib.closing(conn):
+            row = store.get(conn, request_id)
+        return 0 if _shows_any(row) else NEVER
+    except Exception as exc:  # noqa: BLE001 -- a floor's fault is "always call"
+        log.warning("status.floor-unread: %s", exc)
+        return 0
+
+
 def after_tool(event) -> str | None:
     """The `after-tool` row: the status lines for this session's launch, or None."""
+    from . import store
+
     if getattr(event, "agent_id", None) is not None or not event.session_id:
+        return None
+    request_id = listeners.event_env(event).get(listeners.REQUEST_ENV)
+    if not request_id:
         return None
     conn = listeners.open_store()
     if conn is None:
         return None
     try:
         with contextlib.closing(conn):
+            if not _shows_any(store.get(conn, request_id)):
+                return None
             row = listeners.claim(event, conn)
             if row is None:
                 return None
@@ -217,4 +286,16 @@ def after_tool(event) -> str | None:
     return "\n".join(found) or None
 
 
-__all__ = ["STATES", "after_tool", "fire_text", "label", "line", "lines_for", "tags"]
+__all__ = [
+    "NEVER",
+    "STATES",
+    "after_tool",
+    "fire_text",
+    "floor",
+    "label",
+    "line",
+    "lines_for",
+    "noted",
+    "shows",
+    "tags",
+]

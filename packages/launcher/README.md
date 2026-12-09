@@ -712,7 +712,8 @@ child's launch brief, so a child with no launch yet shows none. The state is `fi
 `running`, `reported`, `ended` or `fired again` (a later firing of a child already fired
 since, until it reports or ends). No text a model wrote reaches the line: only the
 preset's words and the state words are printed. The lines stop once the child's report is
-delivered or it has ended. A part preset fired as `part 1, ruling sessions: <the part>`
+delivered or it has ended. A session none of whose children sets `status` is never
+asked for these lines, and costs nothing per tool call. A part preset fired as `part 1, ruling sessions: <the part>`
 with `status_label = "part 1"` and `status_tags = ["ruling", "design", "sessions"]`
 reads `part 1 ruling sessions: running`.
 

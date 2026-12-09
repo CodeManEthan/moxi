@@ -217,7 +217,8 @@ def test_the_registration_names_its_rows_in_answer_order():
           "recent_turns": "moxi_launcher.listen_children:recent_turns_wanted"}),
         (("turn",), "moxi_launcher.listen_children:turn"),
         (("invocation",), "moxi_launcher.listen_children:invocation"),
-        (("after-tool",), "moxi_launcher.listen_status:after_tool"),
+        (("after-tool",), "moxi_launcher.listen_status:after_tool",
+         {"floor": "moxi_launcher.listen_status:floor"}),
         (("gone",), "moxi_launcher.listen_children:gone"),
     )
     for _, target, *options in listeners.LISTENERS:

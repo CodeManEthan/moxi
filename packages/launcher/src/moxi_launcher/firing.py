@@ -43,9 +43,9 @@ children on the caller's own launch row, so a child whose own preset turns child
 fires them from inside itself, and they report to it. Each such firing is noted in
 `STATE/fired/<request id>.jsonl`, and `wait_children` (`moxi launcher child --wait`) reads
 those notes back: it waits until the newest firing of each child has reported or ended,
-or its bound passes, and gives each child's state (`WAIT_STATES`). A firing at a prompt is
-noted there too, marked `prompted`, for the status line (`listen_status`); the wait
-leaves those out.
+or its bound passes, and gives each child's state (`WAIT_STATES`). A firing at a prompt
+that a status line reads (`listen_status.noted`) is noted there too, marked `prompted`;
+the wait leaves those out.
 
 **A child's slot list** (`slot = [18, 19]`) is settled at its launch: the first of them
 that is free (`free_slot`), or the launch fails naming them.

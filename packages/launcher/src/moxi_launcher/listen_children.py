@@ -9,9 +9,10 @@ Each runs in the session's turns endpoint, for a launch this endpoint holds
 - `prompt`, in a parent: each child on for the launch (its row's `children`) with
   `trigger = "prompt-submit"` whose `trigger_prompts` admits the prompt fires. The row
   mints the firing's invocation id, starts the detached firing process
-  (`firing.start`), notes the firing (`firing.note_fired`, for the status line), and
-  answers turns a `Fired` for it, which registers the invocation with this endpoint and
-  holds the prompt as the child's `hold` says. `own` admits the
+  (`firing.start`), notes the firing when a status line reads it (`firing.note_fired`,
+  `listen_status.noted`), and answers turns a `Fired` for it, which registers the
+  invocation with this endpoint and holds the prompt as the child's `hold` says. `own`
+  admits the
   person's own prompts; `own-and-deliveries` those and turns deliveries, less one whose
   every sender is a granted sender of one of this launch's children, so a child's report
   never fires a child. What only the running session can tell (the session has no comms
@@ -196,7 +197,7 @@ def _launch_s(child: Mapping[str, Any], flight_s: float) -> float:
 def prompt(event):
     """The `prompt` row: fire the launch's children this prompt admits. Answers a list of
     `Fired` and lines, or None when nothing fired."""
-    from . import firing
+    from . import firing, listen_status
 
     fired_type = modules.load("turns").api.Fired
     conn = listeners.open_store()
@@ -204,12 +205,11 @@ def prompt(event):
         return None
     try:
         row = listeners.claim(event, conn)
+        fired = [] if row is None else [c for c in _children(row) if _fires(c)]
+        noted = {_name(c) for c in fired if listen_status.noted(row, conn, c)}
     finally:
         conn.close()
-    if row is None or not event.session_id:
-        return None
-    fired = [c for c in _children(row) if _fires(c)]
-    if not fired:
+    if row is None or not event.session_id or not fired:
         return None
     own_children = granted_names(row, [_name(c) for c in _children(row)])
     flight_s = _flight_s(listeners.event_env(event))
@@ -242,7 +242,8 @@ def prompt(event):
             log.warning("child.not-fired session=%s child=%s: %s", event.session_id, name,
                         exc)
             continue
-        firing.note_fired(row.request_id, invocation, name, prompted=True)
+        if name in noted:
+            firing.note_fired(row.request_id, invocation, name, prompted=True)
         log.info("child.fired session=%s child=%s invocation=%s problem=%s",
                  event.session_id, name, invocation, problem)
         hold = str(child.get("hold") or "none")
