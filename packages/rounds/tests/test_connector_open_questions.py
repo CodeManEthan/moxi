@@ -421,3 +421,24 @@ def test_the_real_notes_root_and_round_lookup_give_each_note(
     assert item["from_note"] == "rounds/a-round/design.md"
     assert [one["note"] for one in item["see"]] == [
         "rounds/a-round/versions/design-v1.md", None]
+
+
+def test_the_provider_acts_as_no_identity_only_where_the_host_reads_it(monkeypatch):
+    """Its tools and section are the same whatever the grant, so it says `identity="none"`
+    to a host offering interface 6, and says nothing to an older one."""
+    import importlib
+    from types import SimpleNamespace
+
+    from moxi import modules as moxi_modules
+
+    provider_module = importlib.import_module("moxi_rounds.connector")
+
+    def provider():
+        got = provider_module.build()
+        return got[1] if isinstance(got, tuple) else got
+
+    assert provider().identity == "none"
+    real = moxi_modules.load
+    monkeypatch.setattr(moxi_modules, "load", lambda name, interface=None: (
+        SimpleNamespace(ok=False) if interface == 6 else real(name, interface=interface)))
+    assert provider().identity is None

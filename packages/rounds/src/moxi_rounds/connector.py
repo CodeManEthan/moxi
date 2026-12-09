@@ -64,6 +64,9 @@ from .errors import Refused, RoundsError, UnfencedTest
 MODULE = "connector"
 INTERFACE = 2
 FALLBACK = 1
+#: The host's interface that reads what a provider does with a grant's identity: this
+#: provider acts as no identity, so its tools answer the same whatever the grant.
+IDENTITY_INTERFACE = 6
 #: The interfaces of secrets and sessions the section reads them at.
 SECRETS_INTERFACE = 1
 SESSIONS_INTERFACE = 7
@@ -234,6 +237,12 @@ class Off(Exception):
         super().__init__(f"{why}: {reason}")
         self.why = why
         self.reason = reason
+
+
+def _no_identity() -> dict[str, str]:
+    """`identity="none"` while the host offers `IDENTITY_INTERFACE`; nothing for an older
+    host, whose `Provider` has no such field."""
+    return {"identity": "none"} if modules.load(MODULE, interface=IDENTITY_INTERFACE).ok else {}
 
 
 def _interface() -> tuple[Any, int]:
@@ -1130,9 +1139,9 @@ class Questions:
                           title="Record answers"),)
         if self.interface < INTERFACE:
             return api.Provider(tools=tools, start=self.start, stop=self.stop,
-                                status=self.status)
+                                status=self.status, **_no_identity())
         return api.Provider(tools=tools, start=self.start, stop=self.stop, status=self.status,
-                            section=api.Section(KIND, TITLE, self.read))
+                            section=api.Section(KIND, TITLE, self.read), **_no_identity())
 
 
 def build(api: Any = None, interface: int | None = None, **kw: Any):

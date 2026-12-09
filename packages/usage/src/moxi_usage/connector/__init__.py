@@ -53,6 +53,9 @@ from . import answer
 #: The host's module name and the interface this provider is written against.
 MODULE = "connector"
 INTERFACE = 1
+#: The host's interface that reads what a provider does with a grant's identity: this
+#: provider acts as no identity, so its tools answer the same whatever the grant.
+IDENTITY_INTERFACE = 6
 
 NAME = "refresh_usage"
 TITLE = "Refresh and read usage"
@@ -82,6 +85,12 @@ CONFIG_OFF = ("usage's settings can't be read, so nothing was read. moxi doctor 
 PASS_CUT_S = 12.0
 #: A status row's text before `start`.
 UNCHECKED = "not checked yet: the provider hasn't started"
+
+
+def _no_identity() -> dict[str, str]:
+    """`identity="none"` while the host offers `IDENTITY_INTERFACE`; nothing for an older
+    host, whose `Provider` has no such field."""
+    return {"identity": "none"} if modules.load(MODULE, interface=IDENTITY_INTERFACE).ok else {}
 
 
 def _interface():
@@ -158,7 +167,7 @@ class Usage:
                         output_schema=answer.OUTPUT, annotations=dict(ANNOTATIONS),
                         title=TITLE)
         return api.Provider(tools=(tool,), start=self.start, stop=self.stop,
-                            status=self.status)
+                            status=self.status, **_no_identity())
 
 
 def _age(seconds: float) -> str:

@@ -37,12 +37,21 @@ from moxi import modules
 from . import handoff, lasthandoff, pathrules
 from . import tools as tools_mod
 from .host import INTERFACE, MODULE
+#: The host's interface that reads what a provider does with a grant's identity: this
+#: provider acts as no identity, so its tools answer the same whatever the grant.
+IDENTITY_INTERFACE = 6
 
 #: Each schema-bearing tool's text render.
 RENDERS = {"list_notes": tools_mod.render_list_notes,
            "read_note": tools_mod.render_read_note,
            "search_notes": tools_mod.render_search_notes,
            handoff.NAME: handoff.render_handoff}
+
+
+def _no_identity() -> dict[str, str]:
+    """`identity="none"` while the host offers `IDENTITY_INTERFACE`; nothing for an older
+    host, whose `Provider` has no such field."""
+    return {"identity": "none"} if modules.load(MODULE, interface=IDENTITY_INTERFACE).ok else {}
 
 
 def _interface():
@@ -194,7 +203,7 @@ class Notes:
             kw["section"] = api.Section(lasthandoff.KIND, lasthandoff.TITLE,
                                         self.read_section, keyed=True)
         return api.Provider(tools=tools, start=self.start, stop=self.stop,
-                            status=self.status, **kw)
+                            status=self.status, **kw, **_no_identity())
 
 
 def _root_shown() -> str:

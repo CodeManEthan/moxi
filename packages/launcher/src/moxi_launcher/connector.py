@@ -42,6 +42,9 @@ from moxi import modules
 MODULE = "connector"
 INTERFACE = 2
 FALLBACK_INTERFACE = 1
+#: The host's interface that reads what a provider does with a grant's identity: this
+#: provider acts as no identity, so its tools answer the same whatever the grant.
+IDENTITY_INTERFACE = 6
 #: The secrets interface the redaction asks for.
 SECRETS_INTERFACE = 1
 
@@ -226,9 +229,15 @@ class Launcher:
     def provider(self):
         api = self.api
         if self.interface < INTERFACE:
-            return api.Provider(status=self.status)
+            return api.Provider(status=self.status, **_no_identity())
         return api.Provider(status=self.status,
-                            section=api.Section(KIND, TITLE, self.read))
+                            section=api.Section(KIND, TITLE, self.read), **_no_identity())
+
+
+def _no_identity() -> dict[str, str]:
+    """`identity="none"` while the host offers `IDENTITY_INTERFACE`; nothing for an older
+    host, whose `Provider` has no such field."""
+    return {"identity": "none"} if modules.load(MODULE, interface=IDENTITY_INTERFACE).ok else {}
 
 
 def _interface() -> tuple[Any, int]:

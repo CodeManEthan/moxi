@@ -43,10 +43,19 @@ from .redaction import Gate, sets_missing
 #: The host's module name and the interface this provider is written against.
 MODULE = "connector"
 INTERFACE = 1
+#: The host's interface that reads what a provider does with a grant's identity: this
+#: provider acts as no identity, so its tools answer the same whatever the grant.
+IDENTITY_INTERFACE = 6
 
 #: Each tool's structured-value render, for the connector contract's provider tests.
 RENDERS = {"search_memory": tool_mod.render_search_memory,
            "recall": recall_mod.render_recall}
+
+
+def _no_identity() -> dict[str, str]:
+    """`identity="none"` while the host offers `IDENTITY_INTERFACE`; nothing for an older
+    host, whose `Provider` has no such field."""
+    return {"identity": "none"} if modules.load(MODULE, interface=IDENTITY_INTERFACE).ok else {}
 
 
 def _interface():
@@ -122,7 +131,7 @@ class Memory:
                           output_schema=recall_mod.OUTPUT,
                           annotations=dict(recall_mod.ANNOTATIONS), title="Recall"))
         return api.Provider(tools=tools, start=self.start, stop=self.stop,
-                            status=self.status)
+                            status=self.status, **_no_identity())
 
 
 def search_row(env: Mapping[str, str] | None, *,

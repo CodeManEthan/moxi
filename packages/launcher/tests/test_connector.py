@@ -286,3 +286,24 @@ def test_the_section_reads_the_live_launches_from_the_launch_log():
     reading = launcher.read()
     assert reading.lines == ("1 session runs now in 1 project.", "proj-a: planner.")
     assert reading.counts == {"sessions": 1, "projects": 1}
+
+
+def test_the_provider_acts_as_no_identity_only_where_the_host_reads_it(monkeypatch):
+    """Its tools and section are the same whatever the grant, so it says `identity="none"`
+    to a host offering interface 6, and says nothing to an older one."""
+    import importlib
+    from types import SimpleNamespace
+
+    from moxi import modules as moxi_modules
+
+    provider_module = importlib.import_module("moxi_launcher.connector")
+
+    def provider():
+        got = provider_module.build()
+        return got[1] if isinstance(got, tuple) else got
+
+    assert provider().identity == "none"
+    real = moxi_modules.load
+    monkeypatch.setattr(moxi_modules, "load", lambda name, interface=None: (
+        SimpleNamespace(ok=False) if interface == 6 else real(name, interface=interface)))
+    assert provider().identity is None

@@ -36,10 +36,19 @@ from .redaction import Gate
 #: The host's module name and the interface this provider is written against.
 MODULE = "connector"
 INTERFACE = 1
+#: The host's interface that reads what a provider does with a grant's identity: this
+#: provider acts as no identity, so its tools answer the same whatever the grant.
+IDENTITY_INTERFACE = 6
 
 #: Each tool's structured-value render, for the connector contract's provider tests.
 RENDERS = {"list_sessions": tools_mod.render_list_sessions,
            "read_session": reading.render_read_session}
+
+
+def _no_identity() -> dict[str, str]:
+    """`identity="none"` while the host offers `IDENTITY_INTERFACE`; nothing for an older
+    host, whose `Provider` has no such field."""
+    return {"identity": "none"} if modules.load(MODULE, interface=IDENTITY_INTERFACE).ok else {}
 
 
 def _interface():
@@ -123,7 +132,7 @@ class Sessions:
                           annotations=dict(tools_mod.ANNOTATIONS),
                           title="Read a session")]
         return api.Provider(tools=tuple(tools), start=self.start, stop=self.stop,
-                            status=self.status)
+                            status=self.status, **_no_identity())
 
 
 def build(api=None, **kw):

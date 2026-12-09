@@ -45,6 +45,9 @@ RENDERS = {"list_files": tools_mod.render_list_files,
 NONE_OPEN = "none open; moxi config set projects chat.read --add KEY opens one"
 
 
+#: The host's interface that reads what a provider does with a grant's identity: this
+#: provider acts as no identity, so its tools answer the same whatever the grant.
+IDENTITY_INTERFACE = 6
 #: The secrets interface the provider asks for.
 SECRETS_INTERFACE = 1
 
@@ -196,7 +199,13 @@ class Files:
                                title=tools_mod.TITLES[name])
                       for name in tools_mod.NAMES)
         return api.Provider(tools=tools, start=self.start, stop=self.stop,
-                            status=self.status)
+                            status=self.status, **_no_identity())
+
+
+def _no_identity() -> dict[str, str]:
+    """`identity="none"` while the host offers `IDENTITY_INTERFACE`; nothing for an older
+    host, whose `Provider` has no such field."""
+    return {"identity": "none"} if modules.load(MODULE, interface=IDENTITY_INTERFACE).ok else {}
 
 
 def build(api=None):
