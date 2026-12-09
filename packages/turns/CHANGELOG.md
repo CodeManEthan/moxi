@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Claude's endpoint keeps a record of the session commands it takes, in the new
+  `commands` store (`commands/<session id>.jsonl` under turns' state directory): a
+  `taken` line when it takes a `clear`, `exit` or `compact`, and a `settled` line with
+  the result when the command settles, however it settles. A `taken` line with no
+  `settled` line is a command received and never settled. Each file keeps its newest 500
+  lines; files not written for 14 days are removed at the next write. The core endpoint
+  tells its adapter of every command's settle (`Harness.on_command_settled`).
+
 - The run limit warns once a turn before it refuses: the call that crosses
   `run_limit.warn_percent` (default 80, 0 is off) of either bound runs with the line
   `run_limit.warning_text`, whose default names the launch's hand-off file and its first

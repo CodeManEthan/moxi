@@ -5,6 +5,7 @@ API. The tie's window and its three ends, holding, the context asks, `/clear` an
 
 from __future__ import annotations
 
+import json
 import os
 import queue
 import subprocess
@@ -1477,6 +1478,60 @@ def test_compact_runs_through_the_gate_and_settles_at_its_session_start(claude,
     runner.post(leg.PATH_CONTEXT, {"event": "ready", "source": "compact",
                                    "session_id": "s-1"})
     assert out.get(timeout=3) == turns.Ran(None)
+
+
+def _record(session_id):
+    from moxi_turns import commandlog
+
+    path = commandlog.store_dir() / commandlog.file_name(session_id)
+    return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_the_command_record_has_a_taken_and_a_settled_line_per_command(claude, monkeypatch):
+    monkeypatch.setenv("MOXI_TURNS_COMMANDS", "clear")
+    ep, runner = claude()
+    s = turns.find(session_id="s-1")
+    out: queue.Queue = queue.Queue()
+    threading.Thread(target=_command, args=(s, "clear", out), daemon=True).start()
+    line = runner.next_line()
+    taken = _record("s-1")
+    assert [(x["line"], x["request"], x["command"]) for x in taken] == [
+        ("taken", line["request"], "clear")]
+    _gate_pass(runner, line)
+    runner.post(leg.PATH_CONTEXT, {"event": "ready", "source": "clear",
+                                   "session_id": "s-2"})
+    assert out.get(timeout=3) == turns.Ran("s-2")
+    got = _record("s-1")
+    assert [x["line"] for x in got] == ["taken", "settled"]
+    assert got[1]["result"] == {"kind": "ran", "new_session_id": "s-2", "shells": None}
+
+
+def test_a_command_the_runner_never_runs_leaves_only_its_taken_line(claude, monkeypatch):
+    monkeypatch.setenv("MOXI_TURNS_COMMANDS", "compact")
+    ep, runner = claude()
+    s = turns.find(session_id="s-1")
+    out: queue.Queue = queue.Queue()
+    threading.Thread(target=_command, args=(s, "compact", out), daemon=True).start()
+    line = runner.next_line()
+    _gate_pass(runner, line)
+    assert not _settles(out)
+    got = _record("s-1")
+    assert [(x["line"], x["request"]) for x in got] == [("taken", line["request"])]
+
+
+def test_a_command_refused_at_the_gate_settles_refused_in_the_record(claude, monkeypatch):
+    monkeypatch.setenv("MOXI_TURNS_COMMANDS", "clear")
+    ep, runner = claude()
+    s = turns.find(session_id="s-1")
+    out: queue.Queue = queue.Queue()
+    threading.Thread(target=_command, args=(s, "clear", out), daemon=True).start()
+    line = runner.next_line()
+    runner.post(leg.PATH_GATE_COMMAND, {"request": line["request"], "agents": 0,
+                                        "draft": True})
+    assert out.get(timeout=3) == turns.Refused("draft")
+    got = _record("s-1")
+    assert [x["line"] for x in got] == ["taken", "settled"]
+    assert got[1]["result"] == {"kind": "refused", "reason": "draft"}
 
 
 def _settles(out, timeout=0.3):
