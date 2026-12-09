@@ -14,7 +14,7 @@ from moxi_services.errors import Busy
 
 from fake_units import Unit
 from services_kit import add, written
-from test_alerts import FakeComms
+from test_alerts import BadConfig, FakeComms
 
 PY = sys.executable
 
@@ -207,6 +207,13 @@ def test_the_alerts_row_warns_without_comms_or_a_queue_owner(fake):
     no_owner = doctor.alerts_row(comms=FakeComms(owner=""))
     assert no_owner.state == "warn"
     assert no_owner.fix == "moxi config set comms policy.queue_owner NAME"
+
+
+def test_the_alerts_row_names_a_comms_config_that_does_not_read(fake):
+    alerts_on()
+    row = doctor.alerts_row(comms=BadConfig())
+    assert row.state == "warn" and "comms' config can't be read" in row.detail
+    assert "the file is malformed" in row.detail and row.fix == "fix comms.toml"
 
 
 @pytest.mark.parametrize(("state", "fix"), [("off", doctor.RING_OFF_FIX),

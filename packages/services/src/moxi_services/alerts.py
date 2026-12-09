@@ -40,7 +40,8 @@ lines are marked told and undelivered and the doctor record `alerts undelivered`
 written. Lines are marked told when their key reads `sent` or `trying`, or a send of it
 may have posted (`unknown`). A pass sends before it writes its record, so a pass that
 dies between them recomputes the same key and the teller says it was told. Without comms
-or a queue owner the message is printed and the record kept.
+or a queue owner (a comms config that doesn't read counts as none) the message is
+printed, with why, and the record kept.
 
 Each pass then applies the awake rule (`awake`) to every alert key of the last day whose
 reader is not final: an alert its owner didn't read gets a copy in the connector
@@ -74,6 +75,7 @@ from pathlib import Path
 
 from types import SimpleNamespace
 
+import moxi.config
 import moxi.doctor
 import moxi.units
 from moxi import files, proc, times
@@ -606,6 +608,31 @@ def comms_api():
 
 #: `run`'s default for `comms`: load comms' API.
 LOAD = object()
+#: The fix when comms has no queue owner.
+OWNER_FIX = "moxi config set comms policy.queue_owner NAME"
+
+
+@dataclass(frozen=True)
+class Owner:
+    """comms' queue owner as a pass reads it: its name, or empty with why and the fix."""
+
+    name: str
+    why: str = ""
+    fix: str = OWNER_FIX
+
+
+def queue_owner(comms) -> Owner:
+    """comms' queue owner. None set, comms absent, or a config that doesn't read is no
+    owner, with why: the pass prints its message and keeps its record."""
+    if comms is None:
+        return Owner("", "comms is not available", "moxi install comms")
+    try:
+        name = str(comms.queue_owner() or "")
+    except moxi.config.ConfigError as exc:
+        return Owner("", f"comms' config can't be read: {exc.problem}", exc.fix)
+    except (OSError, LookupError, ValueError) as exc:
+        return Owner("", f"comms' queue owner can't be read: {exc}")
+    return Owner(name) if name else Owner("", "no queue owner is set")
 
 
 class AlertsBusy(Exception):
@@ -637,10 +664,11 @@ def _last_told(comms, key) -> object | None:
     return found[-1] if found else None
 
 
-def _tell(comms, alert: Alert, owner: str, *, dry_run: bool, say) -> object | None:
+def _tell(comms, alert: Alert, owner: str, *, dry_run: bool, say,
+          no_owner: str = "no queue owner is set") -> object | None:
     """Tell `alert` under its key; the record, or None when no send was made."""
     if comms is None or not owner:
-        why = "comms is not available" if comms is None else "no queue owner is set"
+        why = "comms is not available" if comms is None else no_owner
         say(f"would tell the queue owner, but {why}:\n{alert.text}")
         return None
     try:
@@ -665,7 +693,8 @@ def _write_undelivered(alerts: Iterable[Alert], *, record_fn) -> None:
 
 
 def send(record: Record, owed: Sequence[Owed], episodes, *, now: float, host: str,
-         comms, dry_run: bool, say, record_fn=None, clear_fn=None, owner: str | None = None
+         comms, dry_run: bool, say, record_fn=None, clear_fn=None, owner: str | None = None,
+         no_owner: str = "no queue owner is set"
          ) -> tuple[dict, dict, list[tuple[Alert, object]]]:
     """Tell this pass's owed lines, and again each kept alert whose key ended
     undelivered, under the next try's key up to `MAX_TRIES`; past it, its lines are marked
@@ -676,7 +705,8 @@ def send(record: Record, owed: Sequence[Owed], episodes, *, now: float, host: st
     record_fn = record_fn or moxi.doctor.record
     clear_fn = clear_fn or moxi.doctor.clear
     if owner is None:
-        owner = comms.queue_owner() if comms is not None else ""
+        found = queue_owner(comms)
+        owner, no_owner = found.name, found.why
     kept = {d: Alert.of(d, entry) for d, entry in record.alerts.items()
             if now - epoch(str(entry["first_at"])) <= KEEP_S}
     this = digest(owed) if owed else None
@@ -703,7 +733,7 @@ def send(record: Record, owed: Sequence[Owed], episodes, *, now: float, host: st
                 episodes = mark_told(episodes, alert.lines, now=now, undelivered=True)
                 continue
             alert = kept[found_digest] = replace(alert, n=alert.n + 1)
-        told = _tell(comms, alert, owner, dry_run=dry_run, say=say)
+        told = _tell(comms, alert, owner, dry_run=dry_run, say=say, no_owner=no_owner)
         for text in (told.lines() if callable(getattr(told, "lines", None)) else ()):
             say(text)
         told_now.append((alert, told))
@@ -802,9 +832,10 @@ def _pass(*, dry_run, now, env, say, comms, doctor, listed, host, identity,
             silence.write_records(record.silent, silent, timers)
     failing = failing_set(found_rows, doctor_failed, views, last_pass)
     episodes, owed = fold(record.episodes, failing, now=now, gap_s=gap)
-    owner = comms.queue_owner() if comms is not None else ""
+    found = queue_owner(comms)
+    owner = found.name
     episodes, table, told = send(record, owed, episodes, now=now, host=host, comms=comms,
-                                 dry_run=dry_run, say=say, owner=owner)
+                                 dry_run=dry_run, say=say, owner=owner, no_owner=found.why)
     applied = _awake(record, table, told, comms=comms, owner=owner, now=now,
                      dry_run=dry_run, say=say, identity=identity, sleep=sleep)
     after = Record(at=iso(now), episodes=episodes, silent=silent, alerts=table,
@@ -913,7 +944,9 @@ __all__ = [
     "KEY_HEAD",
     "LOAD",
     "MAX_TRIES",
+    "OWNER_FIX",
     "Owed",
+    "Owner",
     "PASS_ROW",
     "Passed",
     "REMIND_S",
@@ -948,6 +981,7 @@ __all__ = [
     "pass_failed",
     "pass_lines",
     "path",
+    "queue_owner",
     "read_record",
     "recent_readers",
     "run",

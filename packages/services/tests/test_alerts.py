@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import moxi.config
 import moxi.doctor
 import moxi.files
 import moxi.units
@@ -280,12 +281,16 @@ class FakeComms:
             return self.records[key]
         answer = self.copy_answer if key[-1] == "awake" else self.answer
         to = tuple(to)
+        if dry_run:
+            # comms' dry run: the check of each send, no post, so no delivery word.
+            state = "would-send" if answer == "sent" else answer
+            return SimpleNamespace(key=key, state="would-send", text=text, lines=lambda: (),
+                                   sends=(SimpleNamespace(state=state, deliveries={}),))
         sends = (SimpleNamespace(state=answer, deliveries={to[0]: self.delivery}),)
         state = {"refused": "incomplete", "unknown": "trying"}.get(answer, answer)
         told = SimpleNamespace(key=key, state=state, sends=sends, text=text,
                                lines=lambda: ())
-        if not dry_run:
-            self.records[key] = told
+        self.records[key] = told
         return told
 
     def end(self, key, state="incomplete"):
@@ -301,6 +306,14 @@ class FakeComms:
 
     def rings(self):
         return [call[2] for call in self.calls if call[0] == "ring"]
+
+
+class BadConfig(FakeComms):
+    """comms whose config doesn't read, so its queue owner can't be read."""
+
+    def queue_owner(self):
+        raise moxi.config.ConfigError("comms.toml", "policy.queue_owner",
+                                      "the file is malformed", "fix comms.toml")
 
 
 class Pass:
@@ -424,6 +437,21 @@ def test_without_comms_or_an_owner_the_message_is_printed_and_the_record_kept(qu
         assert any("would tell the queue owner" in text for text in said)
         assert alerts.read_record().episodes[("notes", "snapshot push")].told
         assert passed.told and passed.told[0][1] is None
+    assert quiet == []
+
+
+def test_a_comms_config_that_does_not_read_tells_no_one_says_why_and_keeps_the_record(
+        quiet):
+    comms, said = BadConfig(), []
+    for step in (0, 15 * MINUTE):
+        passed = alerts.run(now=T0 + step, comms=comms, host="box-1",
+                            doctor=lambda: (FAIL, None), listed=list, say=said.append,
+                            identity=lambda: "claude-app", sleep=lambda s: None)
+    assert comms.tells() == [] and comms.copies() == [] and comms.rings() == []
+    assert passed.told and passed.told[0][1] is None
+    assert any("comms' config can't be read: the file is malformed" in text
+               for text in said)
+    assert alerts.read_record().episodes[("notes", "snapshot push")].told
     assert quiet == []
 
 

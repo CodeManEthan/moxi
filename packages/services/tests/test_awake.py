@@ -219,6 +219,22 @@ def test_a_dry_run_copies_and_rings_nothing_and_says_what_would_be_owed(quiet):
     assert any(text.startswith("would copy doctor/box-1/") for text in said)
 
 
+@pytest.mark.parametrize(("answer", "condition"), [
+    ("sent", " if fleet-helper doesn't read it (a dry run can't see that)"),
+    ("refused", ""),
+])
+def test_a_dry_run_says_a_new_alerts_copy_hangs_on_its_owner_reading_it(
+        quiet, answer, condition):
+    comms, said = FakeComms(answer=answer), []
+    for step, dry_run in ((0, False), (15 * MINUTE, True)):
+        alerts.run(now=T0 + step, comms=comms, host="box-1", doctor=lambda: (FAIL, None),
+                   listed=list, say=said.append, dry_run=dry_run,
+                   identity=lambda: "claude-app", sleep=lambda s: None)
+    [line] = [text for text in said if text.startswith("would copy")]
+    assert line.endswith(f"to the connector identity and ring the chat{condition}")
+    assert comms.copies() == [] and comms.rings() == []
+
+
 def test_readers_and_the_ring_round_trip_in_the_record(quiet):
     comms = FakeComms(delivery="held-cold", rings=[rung("failed", why="no claude")])
     one = Pass(comms)

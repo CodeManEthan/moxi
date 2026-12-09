@@ -12,9 +12,10 @@ services knows, and repeat none of those:
   (the rows keep their keys; needing projects, unless it is there but won't load),
   `warn` for a key projects does not have.
 - `alerts`, the alert pass, read from its record and comms' settings (it never rings):
-  `off` while `alerts.enabled` is false; `warn` with no comms, no queue owner, a record
-  that doesn't read, or a ring of the last day answered `off` or `failed`; `ok`
-  otherwise, with the last day's alerts counted by reader.
+  `off` while `alerts.enabled` is false; `warn` with no comms, no queue owner (or a comms
+  config that doesn't read, with its own fix), a record that doesn't read, or a ring of
+  the last day answered `off` or `failed`; `ok` otherwise, with the last day's alerts
+  counted by reader.
 
 They finish inside the doctor's limit whatever the row count: the one supervisor read
 gets `STATUS_SECONDS` in a worker thread, past which every row is `warn`, "unknown: the
@@ -108,13 +109,6 @@ def _projects(found) -> Iterator[Row]:
                       f"those rows and add them again without --project")
 
 
-def _queue_owner(comms) -> str:
-    try:
-        return str(comms.queue_owner() or "")
-    except (OSError, LookupError, ValueError, moxi.config.ConfigError):
-        return ""
-
-
 def alerts_row(*, now: float | None = None, comms=alerts.LOAD) -> Row:
     """The alert pass's row. `comms` stands in for comms' API (None: comms is absent; by
     default it is loaded here)."""
@@ -132,10 +126,11 @@ def alerts_row(*, now: float | None = None, comms=alerts.LOAD) -> Row:
     if comms is None:
         return Row(MODULE, ALERTS_ROW, "warn", "alerts are on and comms is absent",
                    "moxi install comms")
-    if not _queue_owner(comms):
-        return Row(MODULE, ALERTS_ROW, "warn",
-                   "alerts are on and comms has no queue owner",
-                   "moxi config set comms policy.queue_owner NAME")
+    owner = alerts.queue_owner(comms)
+    if not owner.name:
+        detail = ("comms has no queue owner" if owner.why == "no queue owner is set"
+                  else owner.why)
+        return Row(MODULE, ALERTS_ROW, "warn", f"alerts are on and {detail}", owner.fix)
     try:
         record = alerts.read_record()
     except (OSError, ValueError, KeyError, TypeError) as exc:

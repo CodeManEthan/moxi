@@ -80,6 +80,13 @@ def reached(told, owner: str) -> bool:
     return any(send.deliveries.get(owner) in REACHED_DELIVERIES for send in told.sends)
 
 
+def would_post(told) -> bool:
+    """True for a dry run's record of a new key whose send to the owner would post: a
+    dry run posts nothing, so whether the owner reads it is not known."""
+    return told is not None and told.state == "would-send" and any(
+        send.state == "would-send" for send in getattr(told, "sends", ()) or ())
+
+
 def why_not(told, owner: str) -> str:
     """Why a key's send didn't reach the owner, in comms' own words."""
     if told is None:
@@ -324,7 +331,10 @@ def apply(comms, owner: str, *, readers: Mapping[tuple[str, ...], Reader],
         if shared is not None:
             copy, copy_of = shared.copy, shared.key[3]
         elif dry_run:
-            say(f"would copy {'/'.join(key)} to the connector identity and ring the chat")
+            unless = (f" if {owner} doesn't read it (a dry run can't see that)"
+                      if would_post(told) else "")
+            say(f"would copy {'/'.join(key)} to the connector identity and ring the "
+                f"chat{unless}")
         elif key in copies and copies[key].state == "sent":
             copy = "sent"
         else:
@@ -379,4 +389,5 @@ __all__ = [
     "reached",
     "readers_of",
     "why_not",
+    "would_post",
 ]
