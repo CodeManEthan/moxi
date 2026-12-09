@@ -45,6 +45,18 @@
   and never end the turn while a shell runs, since the session ends with the turn. A
   build, fix or merge brief adds "Commit what this brief has you commit before you
   report."; a check brief, which commits nothing, carries the line alone.
+- `verdict` records the judge's render report, a step report with `step = "render"`.
+  Each of its findings names its `page`, and may give `before = true` for a defect the
+  page had before the build; it takes `[[wait]]` entries. `verdict` refuses a render
+  finding with no page, `page` or `before` on any other report's finding, a waiting item
+  in another step's report, a `fold-first` render report that leaves no blocker or major
+  open, a report of the build that lists a render finding in another state than the one
+  on record, and a render report that sets `no-action` a finding raised or listed with
+  `before = true`, with no set of its page shot at the build's base since the finding was
+  raised (a base set that names the page missing, or shot no page, does not count) or no
+  `[[wait]]` naming it.
+  `finish`'s gate 8 waits for the render step where the flow has it, and the commission
+  block's finish line names it for a build that may owe it.
 - A flow with `build` has a new step, `render`, after `check`: the judge looks at the
   pages a build draws. Its row reads `done` unless the build's commission recorded render
   settings with a `render.command`; then it is owed by an open render finding, or by a
