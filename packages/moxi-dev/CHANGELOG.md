@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `moxi-dev check` gains a static step, `reads`, run in every check after the shown-time
+  step and owed as a part by the pre-check. It fails a package whose code or tests name
+  another workspace member outside the package's declared set: a dynamic import, a
+  module-level `pytest_plugins`, a `moxi.modules` load, a child's `import` line, another
+  member's folder pulled by a path, or a `touches` glob. Each read is printed with its
+  file, line and mark and the fix, the declaration in the package's
+  `[dependency-groups] dev`. A name the step can't read is printed `unread` and fails
+  nothing. The summary line gains `reads pass|fail|not run` after `times`.
 - A check or `moxi-dev cap` run killed for memory names the cap that ended it from
   evidence read for that run alone: the kernel's `oom-kill:` record whose killed task was
   in its scope (its own MemoryMax, a group's cap such as `moxi-tests.slice`'s

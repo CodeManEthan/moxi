@@ -5,7 +5,7 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
 
 - `moxi-dev check` runs the checks a change must pass before it merges: the lock, the
   tag, comment-reference, naming and Ruff checks, the renames step (about 45 s here; see
-  below), the release, pronoun, machine-text and shown-time steps (see below), the
+  below), the release, pronoun, machine-text, shown-time and read steps (see below), the
   contract's import rules (import-linter and deptry) and the tests of the packages the
   change touches, each package's run ending
   at a bound (see "The bound on each package's run" below). A root file touches the
@@ -260,8 +260,30 @@ removing a source line makes the old row stale, and a scoped check refuses growt
 the merge base. A full or static check validates the current rows without comparing a
 base. Each problem names the path, line, shape and fix.
 
+The read step keeps each package's declared lists complete. It reads every member's `.py`
+files (git's tracked and untracked files, less the ignored ones) for a read that names
+another member without a plain `import`: a dynamic import (`import_module`,
+`importlib.resources.files`, `importorskip`, `__import__`, `find_spec`, `mock.patch`,
+`monkeypatch.setattr` or `delattr` with a dotted name), a module-level `pytest_plugins`,
+`moxi.modules`' `load`, `announced` or `available`, a string holding an `import` line of
+a member (a script a test runs in a child), another member's folder pulled by a path
+from `__file__` or through `packages/<folder>`, and a `touches` glob under
+`packages/<folder>`. The name may be a constant, a module-level name bound to a string
+or a tuple of them, a loop variable over such, or an f-string whose head names a
+member's import package. A read of a member outside the package's set (what its
+`pyproject.toml` declares, followed as the line's skip follows it) fails the step:
+
+```
+moxi-dev check: reads: slots reaches comms (tests/test_join.py:12, modules.load) and doesn't declare it; add "moxi-comms" to slots' [dependency-groups] dev, or remove the read
+```
+
+The fix is the declaration, or removing the read; the step adds nothing to any list. A
+name it can't read (an argument computed at run time) is printed on one `unread` line a
+package and fails nothing. A plain `import` is the lint's: deptry already fails an
+undeclared one. The step takes about 20 s on this repository.
+
 `moxi-dev check --static` runs the tag, comment-reference, naming, Ruff, renames,
-release, pronoun, machine-text and shown-time steps alone, over the whole repository,
+release, pronoun, machine-text, shown-time and read steps alone, over the whole repository,
 with the lines, summary line and exit codes they give in a full check, and nothing else:
 no lock check, no package picking, no
 stamps, web compare, sync, lint or tests, and nothing that needs the network. It takes
