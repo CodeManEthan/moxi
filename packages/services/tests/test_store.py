@@ -115,7 +115,9 @@ def test_a_suggestion_is_made_only_when_it_is_a_valid_name():
     written(kind="socket"),
     adopted(unit=None),
     adopted(argv=["/bin/true"]),
-    adopted(every="5m"),
+    adopted(kind="daemon", unit="web.service", every="5m"),
+    adopted(days=["mon"]),
+    adopted(every="5m", at=["09:00"]),
 ], ids=lambda f: f"{f['name']}-{f['form']}-{len(f)}")
 def test_fields_out_of_shape_are_a_usage_error_and_write_nothing(fields, store_path):
     with pytest.raises(Usage) as caught:
@@ -153,6 +155,15 @@ def test_fields_out_of_shape_are_a_usage_error_and_write_nothing(fields, store_p
     "INSERT INTO services (name, form, kind, unit, launches_session, platform, created,"
     " changed, changed_by) VALUES ('a', 'adopted', 'daemon', 'x.service', 2, 'linux', 't',"
     " 't', 'b')",
+    "INSERT INTO services (name, form, kind, unit, every, platform, created, changed,"
+    " changed_by) VALUES ('a', 'adopted', 'daemon', 'x.service', '5m', 'linux', 't', 't',"
+    " 'b')",
+    "INSERT INTO services (name, form, kind, unit, every, at, platform, created, changed,"
+    " changed_by) VALUES ('a', 'adopted', 'timer', 'x.timer', '5m', '[]', 'linux', 't',"
+    " 't', 'b')",
+    "INSERT INTO services (name, form, kind, unit, days, platform, created, changed,"
+    " changed_by) VALUES ('a', 'adopted', 'timer', 'x.timer', '[]', 'linux', 't', 't',"
+    " 'b')",
 ])
 def test_the_store_checks_hold_whatever_writes_to_it(sql):
     with pytest.raises(sqlite3.IntegrityError):
@@ -347,7 +358,7 @@ def test_a_version_one_store_migrates_to_step_two_on_a_write(store_path):
     store.write(lambda c: store.set_module_stop(c, "notes/sync", "2030-01-01T00:00:00Z",
                                                 by="test"))
     conn = sqlite3.connect(store_path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.VERSION == 2
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.VERSION
     conn.close()
     assert store.read_module_stops() == {"notes/sync": "2030-01-01T00:00:00Z"}
 
@@ -355,3 +366,87 @@ def test_a_version_one_store_migrates_to_step_two_on_a_write(store_path):
 def test_module_stops_of_a_store_too_new_are_refused(too_new):
     with pytest.raises(TooNew):
         store.read_module_stops()
+
+
+# --- an adopted timer's schedule --------------------------------------------------------
+
+def test_an_adopted_timer_stores_the_schedule_its_unit_runs_on_or_none():
+    every = add(**adopted("pulse", unit="pulse.timer", every="5m"))
+    hours = add(**adopted("hours", unit="hours.timer", at=["08:00", "09:00"],
+                          days=["mon"]))
+    bare = add(**adopted())
+    assert (every.every, every.at, every.days) == ("5m", None, None)
+    assert (hours.every, hours.at, hours.days) == (None, ("08:00", "09:00"), ("mon",))
+    assert (bare.every, bare.at, bare.days) == (None, None, None)
+    assert store.read_rows() == [bare, hours, every]
+
+
+_STEP_TWO_ROWS = [
+    "INSERT INTO services (name, form, kind, argv, cwd, enabled, stopped, health, project,"
+    " launches_session, platform, doc, created, changed, changed_by) VALUES ('web',"
+    " 'written', 'daemon', '[\"/bin/true\"]', '/srv', 1, '2026-12-01T00:00:00Z',"
+    " '[\"/bin/true\"]', 'studio', 0, 'linux', 'the site', 'c1', 'h1', 'moxi services')",
+    "INSERT INTO services (name, form, kind, argv, at, days, platform, created, changed,"
+    " changed_by) VALUES ('nightly', 'written', 'timer', '[\"/bin/true\"]',"
+    " '[\"02:30\"]', '[\"mon\"]', 'darwin', 'c2', 'h2', 'page')",
+    "INSERT INTO services (name, form, kind, argv, every, launches_session, platform,"
+    " created, changed, changed_by) VALUES ('mail', 'written', 'timer',"
+    " '[\"/bin/true\"]', '5m', 1, 'linux', 'c3', 'h3', 'x')",
+    "INSERT INTO services (name, form, kind, unit, enabled, removing, platform, created,"
+    " changed, changed_by) VALUES ('backup', 'adopted', 'timer', 'backup.timer', 1, 1,"
+    " 'linux', 'c4', 'h4', 'x')",
+    "INSERT INTO services (name, form, kind, unit, platform, created, changed, changed_by)"
+    " VALUES ('agent', 'adopted', 'daemon', '\\\\Vendor\\\\agent', 'win32', 'c5',"
+    " 'h5', 'x')",
+]
+
+
+def test_a_step_two_store_migrates_to_step_three_keeping_every_row(store_path):
+    import moxi.store
+
+    store_path.parent.mkdir(parents=True)
+    conn = moxi.store.connect(str(store_path))
+    moxi.store.migrate(conn, store.STEPS[:2])
+    for sql in _STEP_TWO_ROWS:
+        conn.execute(sql)
+    conn.commit()
+    conn.close()
+    before = store.read_rows()
+    assert [r.name for r in before] == ["agent", "backup", "mail", "nightly", "web"]
+    conn = sqlite3.connect(store_path)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2  # the read wrote nothing
+    conn.close()
+    assert store.migrate_existing() is True
+    conn = sqlite3.connect(store_path)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.VERSION == 3
+    assert [r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")] == [
+        "module_stops", "services"]
+    conn.close()
+    assert store.read_rows() == before
+    # The new check: an adopted timer may hold a schedule, a written timer must, and a
+    # daemon holds none.
+    add(**adopted("pulse", unit="pulse.timer", every="5m"))
+    add(**adopted("bare", unit="bare.timer"))
+    for sql in (
+            "INSERT INTO services (name, form, kind, argv, platform, created, changed,"
+            " changed_by) VALUES ('a', 'written', 'timer', '[\"/bin/true\"]', 'linux',"
+            " 't', 't', 'b')",
+            "INSERT INTO services (name, form, kind, unit, every, platform, created,"
+            " changed, changed_by) VALUES ('a', 'adopted', 'daemon', 'x.service', '5m',"
+            " 'linux', 't', 't', 'b')"):
+        with pytest.raises(sqlite3.IntegrityError):
+            store.write(lambda c, sql=sql: c.execute(sql))
+    assert [r.name for r in store.read_rows()] == ["agent", "backup", "bare", "mail",
+                                                   "nightly", "pulse", "web"]
+
+
+def test_a_services_before_step_three_refuses_a_step_three_store(monkeypatch):
+    add(**adopted(every="5m"))
+    monkeypatch.setattr(store, "STEPS", store.STEPS[:2])
+    monkeypatch.setattr(store, "VERSION", 2)
+    monkeypatch.setattr(store, "READS", frozenset({1, 2}))
+    with pytest.raises(TooNew):
+        store.read_rows()
+    with pytest.raises(TooNew):
+        store.write(lambda conn: None)

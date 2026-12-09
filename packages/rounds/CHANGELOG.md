@@ -13,7 +13,7 @@
   `moxi rounds check --local`, which runs the build's scoped check here (refused for a
   build not checked in the cloud) and whose pass meets the check step and gate 3. `--wait` reads every 60 s up to `wait_s`; `--again` asks afresh on the
   next `-r<n>` branch. The check step and join's gate 3 read that record. `moxi rounds
-  show --json` gives each build's open `check_request`, and interface 5 of the read API
+  show --json` gives each build's open `check_request`, and interface 6 of the read API
   adds `check_requests()` across every round. `moxi rounds precheck` on a build checked by
   CI or in the cloud says none is needed and exits 0, and `moxi rounds check` on a build
   checked by CI says what it read in place of `ci.local: not run`.
@@ -54,6 +54,11 @@
   off: N1, N2`. The log gains the event types `switch.recorded`, `switch.changed`,
   `switch.marked` and `switch.answered`, and `verdict.recorded` holds a report's switch
   rows; `show --json` has `switches`, and each stage's `still_off`.
+- The read API offers interface 5, which adds `stage_build(name, stage)`: one stage's
+  build state (`building`, `empty`, `gone`, `merged`, `unclear`, `finished`, `dropped`,
+  `round closed`, `not commissioned`, `no such stage` or `unreadable`), the repo it
+  builds in, that repo's `origin` URL and the round's lead, reading git for that stage
+  only. It takes no lock and writes nothing.
 - The read API offers interface 4, which adds `check_due(name, stage)`: whether a
   stage's check is due to be run now, or the first reason it isn't (`build-ended`,
   `check-passed-at-tip`, `check-failed-at-tip`, `check-not-ready`, `check-in-line`,

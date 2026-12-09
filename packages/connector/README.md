@@ -132,6 +132,36 @@ serves `startup` while a module gives context or layered instructions are enable
 `tools.withheld` can withhold it like any tool. `moxi connector status` has a `startup`
 row naming the sections it reads, or why it isn't served.
 
+### Facilitate mode
+
+Facilitate mode is for when the app only passes words between the user and the agents.
+The user turns it on and off by asking the app; the app then calls the connector's own
+tool `facilitate` with `on` true or false, and it answers `Facilitate mode is on.` or
+`Facilitate mode is off.` It is off by default. While it is on, every Moxi tool reply
+the app gets ends with this reminder, after one blank line, and a reply with a
+structured value also carries it as the value's `facilitate`:
+
+> Facilitate mode is on: you are only passing words between the user and the agents.
+> Give the user each agent's words as they are, and give the agents the user's words as
+> they are. Don't add your own opinions unless the user asks for them.
+
+The switch belongs to the sign-in, not to one chat: a call carries its grant and nothing
+that names the chat. Turned on, it stays on in every chat that uses that connector entry
+in the app, until the user turns it off or the sign-in is revoked; either chat can turn
+it off for all. An assistant given a connector entry of its own signs in as its own grant
+and has its own switch. A new sign-in starts off, and the switch outlives a restart of
+the connector. The connector keeps the grant ids that are on in
+`STATE/connector/facilitate/facilitate.json`, and `moxi connector status` names the
+sign-ins that are on.
+
+The connector can't check that the user asked for a call of `facilitate`: only the tool's
+description, which tells the app to call it when the user says so, holds the app to the
+user's word. The reminder holds no app to anything either: a model can still ignore it.
+`tools.withheld` can withhold `facilitate` like any tool. While it is withheld, facilitate
+mode is off for every sign-in, whatever its file holds: no reply carries the reminder and
+`moxi connector status` says off, and the file is kept, so each sign-in's switch is as it
+was once `facilitate` is served again.
+
 ### Layered startup instructions
 
 Layered instructions are off by default, and Moxi ships no instruction body or real
@@ -335,8 +365,11 @@ If a tool declares an output schema, its structured value carries everything a m
 needs and its text repeats that value. The provider declares only the success schema and
 keeps a `RENDERS` mapping from tool names to functions that render their values. The
 connector widens each schema in `tools/list` so either the success value or a refusal
-with `refusal` and `message` validates. The listed schema has `type: object` and `anyOf`
-at its root, with no root `properties`. A client that reads only root `properties` will
+with `refusal` and `message` validates, and so does any object holding a string
+`facilitate`. The connector reserves the key `facilitate` as it does `refusal` and
+`message`: while facilitate mode is on, the reminder replaces a provider's own value of
+it. The listed schema has `type: object` and `anyOf` at its root, with no root
+`properties`. A client that reads only root `properties` will
 not see the fields. A tool with no output schema carries no structured value on success,
 as `startup` does.
 
@@ -350,7 +383,8 @@ wall-clock context does not move those bindings.
 
 Each call gets a `Ctx`: the grant's id and label, the request id, `log(**fields)` to add
 fields to the call's log row (names that could carry a secret or a message body are
-refused), and `after_answer(fn)`, which runs `fn(written)` once it is known whether the
+refused, and so are the row's own fields the connector writes, `facilitate` and
+`reminded` among them), and `after_answer(fn)`, which runs `fn(written)` once it is known whether the
 answer reached the caller. No code, token or grant ever reaches a provider. Two providers
 that declare one tool name both lose it.
 

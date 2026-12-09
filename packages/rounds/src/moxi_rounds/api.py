@@ -47,7 +47,14 @@ job that builds it ends:
 - `check_due(name, stage)`: whether the stage's check is due to be run now, or the first
   reason it isn't, with the build's worktree, the round's lead and the branch's tip.
 
-Interface 5 adds one call for whoever runs a project's cloud-check lanes:
+Interface 5 adds one call for a guard that admits work on a commissioned stage, read
+inside a tool call's time bound:
+
+- `stage_build(name, stage)`: one stage's build state (`building` and `empty` are an open
+  build), the repo it builds in, that repo's `origin` URL and the round's lead, reading
+  git for that one stage only.
+
+Interface 6 adds one call for whoever runs a project's cloud-check lanes:
 
 - `check_requests(project=None)`: each open request for a check in a cloud session
   (`check_by = "cloud"`) across every open round, or those of one project.
@@ -319,8 +326,28 @@ def check_due(name: str, stage: str) -> dict:
     return launch_reads.check_due(name, stage)
 
 
+def stage_build(name: str, stage: str) -> dict:
+    """One stage of the round `name`, read for that stage alone (interface 5).
+
+    Returns `{"round", "stage", "state", "why", "repo", "branch", "origin", "origin_why",
+    "lead"}`. `state` is `building` or `empty` for an open build git reads so; `gone`,
+    `merged` or `unclear` for an open build git reads otherwise; `finished` or `dropped`
+    for an ended one; `round closed`, `not commissioned` or `no such stage` where there
+    is no open build; and `unreadable` where git or the projects list could not read it.
+    `why` says what gave it. `repo` is the project key the stage builds in and `branch`
+    its branch, None where neither its build nor the round's plan names them. `origin`
+    is the URL `git remote get-url origin` gives in that project's root, or None with
+    `origin_why`; no SSH host alias is resolved. `lead` is the round's lead's name, the
+    round's own else its project's, or None. Takes no lock and writes nothing.
+
+    Raises `BadArgument` or `BadName` for invalid arguments, and `UnknownProject`,
+    `NoFolder`, `NoRound` or `Unreadable` for a round that can't be read.
+    """
+    return launch_reads.stage_build(name, stage)
+
+
 def check_requests(project: str | None = None) -> dict:
-    """Each open request for a check in a cloud session (interface 5), across every
+    """Each open request for a check in a cloud session (interface 6), across every
     open round or those of `project`: `{"requests", "unreadable"}`. Each request is
     `{"round", "stage", "repo", "tip", "merge_base", "branch", "n", "at", "worktree"}`:
     the newest request of an open build with no result recorded for its branch yet, `n`
@@ -386,6 +413,7 @@ __all__ = [
     "queue_work",
     "round_data",
     "rounds",
+    "stage_build",
     "step_launch",
     "waiting",
 ]

@@ -22,7 +22,9 @@ work: a client that sends `server/discover` first and one that sends `initialize
 both reach the tools. `tools/list` answers every tool of every started provider
 (`moxi_connector.providers.Registry.tools`); `prompts/list` and `resources/list` answer
 empty lists. Every tool answer, a refusal included, is scrubbed of control and format
-characters before it goes out (`moxi_connector.scrub`). A request body is at most
+characters before it goes out (`moxi_connector.scrub`). While the facilitate switch of
+a call's grant is on, its answer carries `moxi_connector.facilitate.REMINDER`
+(`Tools.call_tool`); while `tools.withheld` names `facilitate`, no answer does. A request body is at most
 `MAX_BODY` bytes. The SDK's DNS-rebinding check is
 set from O too: O's host as the one allowed host and O as the one allowed `Origin`.
 
@@ -48,8 +50,9 @@ set from O too: O's host as the one allowed host and O as the one allowed `Origi
 - writes one row of the request to the call log (`moxi_connector.calllog`): time, id,
   method, route class, JSON-RPC method, tool and provider, status, milliseconds, grant
   and client, the first 64 characters of the user agent, the `X-Forwarded-For` value as an
-  untrusted hint, `dropped` when the caller hung up, and the fields the tool added
-  through `ctx.log`.
+  untrusted hint, `dropped` when the caller hung up, `facilitate` (`on` or `off`) for a
+  call of the switch that was saved, `reminded` when the answer carried the facilitate
+  reminder, and the fields the tool added through `ctx.log`.
 
 The tool learns its call through a context variable set just before the SDK's app runs.
 """
@@ -74,7 +77,8 @@ from mcp.server.streamable_http_manager import (StreamableHTTPASGIApp,
                                                 StreamableHTTPSessionManager)
 from mcp.server.transport_security import TransportSecuritySettings
 
-from . import calllog
+from . import calllog, facilitate, grants
+from .oauth import OAuth
 from .origin import ASM_PATH, MCP_PATH, PRM_PATH, Origin
 from .probe import HEADER as PROBE_HEADER
 from .probe import Probes
@@ -121,6 +125,21 @@ class Host:
     redirect_uris: tuple[str, ...] = ()
     name: str = "connector"
     version: str = ""
+
+    def __post_init__(self) -> None:
+        # The switch of facilitate mode drops the ids of grants no longer live, read from
+        # the sign-in this host holds when the switch is called.
+        self.registry.facilitate.live = self.live_grants
+
+    def live_grants(self) -> frozenset[str] | None:
+        """The ids of the live grants of the sign-in's grants store, or None while the
+        sign-in keeps none (`OAuth` keeps one)."""
+        if not isinstance(self.signin, OAuth):
+            return None
+        store = self.signin.store
+        now = store.clock()
+        return frozenset(gid for gid, grant in store.view()["grants"].items()
+                         if grants.is_live(grant, now, store.days))
 
 
 @dataclass(eq=False)
@@ -211,7 +230,9 @@ def _annotations(given: Mapping[str, Any] | None) -> types.ToolAnnotations | Non
 
 
 def _listed_schema(output_schema: Mapping[str, Any]) -> dict[str, Any]:
-    """A success `output_schema` widened to admit the connector's refusal value."""
+    """A success `output_schema` widened to admit the connector's refusal value, and any
+    object that holds the facilitate reminder as a string `facilitate`, so a value valid
+    without that key stays valid with it."""
     return {
         "type": "object",
         "anyOf": [
@@ -223,6 +244,11 @@ def _listed_schema(output_schema: Mapping[str, Any]) -> dict[str, Any]:
                     "message": {"type": "string"},
                 },
                 "required": ["refusal", "message"],
+            },
+            {
+                "type": "object",
+                "properties": {facilitate.TOOL_NAME: {"type": "string"}},
+                "required": [facilitate.TOOL_NAME],
             },
         ],
     }
@@ -236,22 +262,37 @@ def _listed(tool: Tool) -> types.Tool:
                       annotations=_annotations(tool.annotations))
 
 
-def to_mcp(result: Result) -> types.CallToolResult:
+def to_mcp(result: Result, *, reminder: str | None = None) -> types.CallToolResult:
     """A provider's `Result` as the SDK's answer, its text and every string of its
-    structured value scrubbed (`moxi_connector.scrub`)."""
+    structured value scrubbed (`moxi_connector.scrub`). A `reminder` follows the text after
+    one blank line, and is the structured value's top-level `facilitate`, replacing a
+    provider's own value of that key."""
     structured = dict(result.structured) if result.structured is not None else None
     if result.is_error:
         structured = {**(structured or {}), "refusal": result.refusal or "tool-error",
                       "message": result.text}
-    text = scrub_text(result.text)
+    text = result.text
+    if reminder is not None:
+        text = f"{text}\n\n{reminder}"
+        if structured is not None:
+            structured[facilitate.TOOL_NAME] = reminder
+    text = scrub_text(text)
     if structured is not None:
         structured = scrub_value(structured)
     return types.CallToolResult(content=[types.TextContent(type="text", text=text)],
                                 structured_content=structured, is_error=result.is_error)
 
 
+def _refused(text: str, refusal: str | None = None) -> Result:
+    return Result(text, None, is_error=True, refusal=refusal)
+
+
 def _error(text: str, refusal: str | None = None) -> types.CallToolResult:
-    return to_mcp(Result(text, None, is_error=True, refusal=refusal))
+    return to_mcp(_refused(text, refusal))
+
+
+#: What a tool call the host cancelled answers, carrying no reminder: nobody reads it.
+_HUNG_UP = _refused(HUNG_UP, "hung-up")
 
 
 class Tools:
@@ -279,23 +320,43 @@ class Tools:
         return types.ListResourcesResult(resources=[])
 
     async def call_tool(self, ctx, params) -> types.CallToolResult:
-        name = params.name
+        """The answer to one tool call. Once the tool has answered, a call under a grant
+        whose facilitate switch is on gets the reminder (`to_mcp`) while `facilitate` is
+        served; a withheld `facilitate` reads as off, whatever the switch file holds. A
+        call refused for want of its context, or cut off by its caller's hang-up, gets
+        nothing."""
         call = CALL.get(None)
-        entry = self.table.get(name)
         if call is None:
-            # The context variable reaches every call in stateless JSON mode. A call
-            # without one would run with no grant, and its callbacks would never settle,
-            # so it is refused: an SDK change that loses the context fails loudly here.
-            log.error("a tool call of %s arrived without its request's context; refused",
-                      clean(name))
-            await write(self.host.calllog, {
-                "at": calllog.now(), "kind": "tool-error", "request": None,
-                "tool": clean(name), "provider": entry[0] if entry else None,
-                "error": "no-context", "grant": None}, durable=True, collapse=None)
-            return _error(NO_CONTEXT, "no-context")
+            return await self._no_context(params.name)
+        result = await self._answer(call, params)
+        if result is _HUNG_UP:
+            return to_mcp(result)
+        registry = self.host.registry
+        reminded = (call.grant is not None and registry.serves_facilitate()
+                    and registry.facilitate.switches.is_on(call.grant.id))
+        if reminded:
+            call.fields["reminded"] = True
+        return to_mcp(result, reminder=facilitate.REMINDER if reminded else None)
+
+    async def _no_context(self, name: str) -> types.CallToolResult:
+        entry = self.table.get(name)
+        # The context variable reaches every call in stateless JSON mode. A call
+        # without one would run with no grant, and its callbacks would never settle,
+        # so it is refused: an SDK change that loses the context fails loudly here.
+        log.error("a tool call of %s arrived without its request's context; refused",
+                  clean(name))
+        await write(self.host.calllog, {
+            "at": calllog.now(), "kind": "tool-error", "request": None,
+            "tool": clean(name), "provider": entry[0] if entry else None,
+            "error": "no-context", "grant": None}, durable=True, collapse=None)
+        return _error(NO_CONTEXT, "no-context")
+
+    async def _answer(self, call: Call, params) -> Result:
+        name = params.name
+        entry = self.table.get(name)
         call.tool = name
         if entry is None:
-            return _error(f"There is no tool named {clean(name)}.", "unknown-tool")
+            return _refused(f"There is no tool named {clean(name)}.", "unknown-tool")
         module, tool = entry
         call.provider = module
         args = dict(params.arguments or {})
@@ -303,10 +364,10 @@ class Tools:
             jsonschema.validate(args, dict(tool.input_schema))
         except jsonschema.ValidationError as exc:
             if module == "connector" and name == "startup":
-                return _error("The arguments don't fit the startup tool.",
-                              "invalid-arguments")
-            return _error(f"The arguments don't fit the tool: {clean(exc.message, 200)}",
-                          "invalid-arguments")
+                return _refused("The arguments don't fit the startup tool.",
+                                "invalid-arguments")
+            return _refused(f"The arguments don't fit the tool: {clean(exc.message, 200)}",
+                            "invalid-arguments")
         except jsonschema.SchemaError:
             log.error("the tool %s of %s declares a schema that doesn't read", name, module)
             return await self._failed(call, module, name, "its input schema doesn't read")
@@ -318,7 +379,7 @@ class Tools:
             if not call.dropped or _cancelling():
                 raise
             # The host cancelled the tool because its caller hung up; nobody reads this.
-            return _error(HUNG_UP, "hung-up")
+            return _HUNG_UP
         except Exception as exc:  # noqa: BLE001 - a provider's fault stays its own
             log.exception("the tool %s of %s failed (request %s)", name, module,
                           call.request_id)
@@ -327,15 +388,17 @@ class Tools:
             # An error answer is never the tool's work done: what it registered runs
             # with False, whatever becomes of the answer's bytes.
             await _settle(call, written=False)
-        return to_mcp(result)
+        elif module == facilitate.OWNER and name == facilitate.TOOL_NAME:
+            call.fields[facilitate.TOOL_NAME] = "on" if args["on"] else "off"
+        return result
 
-    async def _failed(self, call: Call, module: str, name: str, why: str):
+    async def _failed(self, call: Call, module: str, name: str, why: str) -> Result:
         await _settle(call, written=False)
         await write(self.host.calllog, {
             "at": calllog.now(), "kind": "tool-error", "request": call.request_id,
             "tool": name, "provider": module, "error": why,
             "grant": call.grant.id if call.grant else None}, durable=True, collapse=None)
-        return _error(TOOL_FAILED, "tool-error")
+        return _refused(TOOL_FAILED, "tool-error")
 
 
 async def _run(call: Call, work) -> Any:
