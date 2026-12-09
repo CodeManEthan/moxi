@@ -297,7 +297,9 @@ def test_check_fails_a_stale_stamp_before_the_sync(repo, capsys):
     assert "npm run build" in capsys.readouterr().err
     rebuild(repo)
     result = check.check(repo, env={"PATH": "/usr/bin"}, run=lambda cmd, cwd, env, **_: 0)
-    assert result.code == 0 and "stamps pass" in result.line()
+    # The stamp passes; the change touched a web input the check can't compare without the
+    # root's node_modules, so it still fails, at the compare.
+    assert result.code == 1 and "| stamps pass | web fail | sync not run |" in result.line()
 
 
 def test_check_fails_a_stale_stamp_when_the_touched_pick_picks_nothing(repo, capsys):

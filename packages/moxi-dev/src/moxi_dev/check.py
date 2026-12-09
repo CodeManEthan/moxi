@@ -136,8 +136,13 @@ package name stops it there, before any step runs. Then, in order:
    no Node. Thus a hand-edited stamp still fails when the touched pick picks no package.
    Then, when `node` and `npm` are on PATH and the root's `node_modules` exists,
    `npm run check` compares the built files byte for byte with what the pinned
-   toolchain makes from their sources, so a built file edited by hand fails too; without
-   them a printed line says the compare was left out. A failure here stops the check.
+   toolchain makes from their sources, so a built file edited by hand fails too. Without
+   them a printed line says the compare was left out and why. Where the check reads
+   changed paths and one of them is a web input (`stamp.is_input`: a package's `web/`
+   files, `tools/web/`, the root's npm lock), the line also says the change touched web
+   inputs and the step fails (`web fail`), since the check could not check that change;
+   otherwise, and under `--full`, it reads `web skipped` and passes. A failure here stops
+   the check.
 5. Sync the check's own environment, `.moxi-dev/env-3.12` under the root, with every
    package, extra and group at the lowest Python the packages support. The root's own
    `.venv` is never touched. A failed sync stops the check here.
@@ -1297,7 +1302,7 @@ class _Steps:
         if not chosen:
             result.web = result.sync = "skipped"
             return ok
-        if whole_tree and not _web(root, env, run, result):
+        if whole_tree and not _web(root, env, run, result, changed=self.changed):
             return False
         synced = self.sync()
         if synced is None:
@@ -1733,8 +1738,11 @@ def _stamps(root: Path, chosen: Sequence[Package], result: Result) -> bool:
     return not problems
 
 
-def _web(root: Path, env: Mapping[str, str], run: Run, result: Result) -> bool:
-    """`npm run check` when the stamps step found a page and Node can run it here."""
+def _web(root: Path, env: Mapping[str, str], run: Run, result: Result, *,
+         changed: Sequence[str] | None = None) -> bool:
+    """`npm run check` when the stamps step found a page and Node can run it here. Where
+    it can't run, a check whose `changed` paths hold a web input (`stamp.is_input`)
+    fails; one with none, or with no changed paths (`--full`), reads `skipped`."""
     if result.stamps != "pass":
         result.web = "none"
         return True
@@ -1744,10 +1752,12 @@ def _web(root: Path, env: Mapping[str, str], run: Run, result: Result) -> bool:
     if missing or not (root / "node_modules").is_dir():
         why = (f"no {' or '.join(missing)} on PATH" if missing
                else "no node_modules at the root (run `npm ci`)")
+        touched = changed is not None and any(map(stamp.is_input, changed))
+        said = "; the change touched web inputs, so the check fails" if touched else ""
         print(f"moxi-dev check: the built web files were not compared with their "
-              f"sources: {why}", file=sys.stderr, flush=True)
-        result.web = "skipped"
-        return True
+              f"sources: {why}{said}", file=sys.stderr, flush=True)
+        result.web = "fail" if touched else "skipped"
+        return not touched
     # The path `which` found: on Windows npm is `npm.cmd`, which a bare `npm` can't start.
     ok = run([found["npm"], "run", "check"], root, env) == 0
     result.web = "pass" if ok else "fail"
