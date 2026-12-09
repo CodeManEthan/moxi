@@ -78,9 +78,9 @@ def module_of(git: Git, head: str, path: str) -> str | None:
     """The module whose settings the file `path` holds at `head`: the `moxi.modules`
     entry point of the nearest `pyproject.toml` above it whose package is the file's
     folder. None when there is none."""
-    folder = path.split("/")[:-1]
-    for cut in range(len(folder), -1, -1):
-        text = git.text_at(head, "/".join([*folder[:cut], "pyproject.toml"]))
+    parts = path.split("/")[:-1]
+    for cut in range(len(parts), -1, -1):
+        text = git.text_at(head, "/".join([*parts[:cut], "pyproject.toml"]))
         if text is None:
             continue
         try:
@@ -89,7 +89,7 @@ def module_of(git: Git, head: str, path: str) -> str | None:
             return None
         points = ((declared.get("project") or {}).get("entry-points") or {}).get(
             ENTRY_POINTS) or {}
-        inside = "/".join(folder[cut:])
+        inside = "/".join(parts[cut:])
         for name, target in points.items():
             package = str(target).partition(":")[0].rpartition(".")[0]
             if package and (inside == package.replace(".", "/")
