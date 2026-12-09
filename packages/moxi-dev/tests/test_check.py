@@ -1798,7 +1798,7 @@ def test_without_node_the_compare_is_left_out_with_a_line(repo, monkeypatch, tmp
             + why) in capsys.readouterr().err
 
 
-WEB_TOUCHED = "; the change touched web inputs, so the check fails"
+WEB_TOUCHED = "; the change touched web inputs or built files, so the check fails"
 
 
 @pytest.mark.parametrize("tools, modules, why", [
@@ -1817,6 +1817,32 @@ def test_a_scoped_check_that_changed_a_web_input_and_cant_compare_fails(
     assert not any(Path(cmd[0]).stem == "npm" for cmd, _, _ in runs.calls)
     assert ("moxi-dev check: the built web files were not compared with their sources: "
             + why + WEB_TOUCHED + "\n") in capsys.readouterr().err
+
+
+def test_a_scoped_check_that_changed_only_a_built_web_file_and_cant_compare_fails(
+        repo, monkeypatch, tmp_path, capsys):
+    commit_file(repo, "packages/sessions/src/moxi_sessions/web/page.js")
+    _with_page(repo, monkeypatch)
+    runs = Runs()
+    result = run_check(repo, runs, env={"PATH": _tools(tmp_path, "node", "npm")})
+    assert result.code == 1 and runs.suites() == []
+    assert "| web fail | sync not run |" in result.line()
+    assert ("moxi-dev check: the built web files were not compared with their sources: "
+            "no node_modules at the root (run `npm ci`)" + WEB_TOUCHED + "\n"
+            ) in capsys.readouterr().err
+
+
+def test_a_package_check_leaves_the_compare_out_whatever_the_branch_changed(
+        repo, monkeypatch, tmp_path, capsys):
+    commit_file(repo, "packages/sessions/web/src/page.ts")
+    _with_page(repo, monkeypatch)
+    runs = Runs()
+    result = run_check(repo, runs, with_dependents=False, named=["sessions"],
+                       env={"PATH": _tools(tmp_path, "node", "npm")})
+    assert result.code == 0 and "| web skipped |" in result.line()
+    err = capsys.readouterr().err
+    assert ("moxi-dev check: the built web files were not compared with their sources: "
+            "no node_modules at the root (run `npm ci`)\n") in err and WEB_TOUCHED not in err
 
 
 def test_a_scoped_check_with_no_web_input_changed_leaves_the_compare_out(

@@ -99,6 +99,15 @@ def test_the_inputs_are_web_sources_tools_and_the_lock():
     assert not stamp.is_input("packages/ui/web")
 
 
+def test_the_outputs_are_the_files_under_a_package_s_outdir():
+    assert stamp.is_output("packages/ui/src/moxi_ui/web/page.js")
+    assert stamp.is_output("packages/page-kit/src/moxi_page_kit/web/page.js")
+    assert not stamp.is_output("packages/ui/src/moxi_ui/web")
+    assert not stamp.is_output("packages/ui/src/moxi_ui/page.py")
+    assert not stamp.is_output("packages/ui/web/src/page.ts")
+    assert not stamp.is_output("packages/ui/src/moxi_sessions/web/page.js")
+
+
 def test_a_package_reads_its_own_sources_and_the_shared_ones_in_byte_order():
     paths = ["tools/web/b.mjs", "packages/a/web/z.ts", "packages/a/web/ä.ts",
              "packages/a/web/Z.ts", "packages/b/web/a.ts", stamp.LOCK]
