@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import dataclasses
+import hashlib
 import io
 import json
 import os
@@ -7,6 +9,7 @@ import signal
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 import unicodedata
 from pathlib import Path
@@ -14,7 +17,7 @@ from pathlib import Path
 import pytest
 from moxi import paths
 
-from moxi_remote import cli, run
+from moxi_remote import cli, far, run
 
 FAKE_SSH = Path(__file__).with_name("fake_ssh.py")
 
@@ -290,3 +293,123 @@ def test_exit_line_is_taken_out_of_stderr_across_chunks():
     exit_filter.close()
     assert exit_filter.code == 23
     assert out.getvalue().endswith(b"tail moxi-remote-ex")
+
+
+def big_repo(tmp_path: Path, size: int) -> tuple[Path, str]:
+    """A git worktree holding one tracked file of `size` random bytes, and its sha256."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    body = os.urandom(size)
+    (repo / "blob.bin").write_bytes(body)
+    subprocess.run(["git", "-C", str(repo), "add", "blob.bin"], check=True)
+    return repo, hashlib.sha256(body).hexdigest()
+
+
+class _PacedArchive:
+    """An archive that hands out its bytes in chunks, waiting `pause_s` before each chunk
+    after the first `free` ones, and holding forever (until released) from chunk `stop`."""
+
+    def __init__(self, archive_fh, *, pause_s: float = 0, free: int = 1,
+                 stop: int | None = None):
+        self._archive_fh = archive_fh
+        self._pause_s = pause_s
+        self._free = free
+        self._stop = stop
+        self._count = 0
+        self.released = threading.Event()
+
+    def read(self, size: int = -1) -> bytes:
+        self._count += 1
+        if self._stop is not None and self._count >= self._stop:
+            self.released.wait(60)
+            return b""
+        if self._count > self._free:
+            time.sleep(self._pause_s)
+        return self._archive_fh.read(min(size, 64 * 1024))
+
+    def close(self) -> None:
+        self.released.set()
+        self._archive_fh.close()
+
+
+def paced(monkeypatch, **kwargs) -> list[_PacedArchive]:
+    made: list[_PacedArchive] = []
+    tree_of = run._tree
+
+    def tree(request, os_name):
+        found = tree_of(request, os_name)
+        made.append(_PacedArchive(found.archive_fh, **kwargs))
+        return dataclasses.replace(found, archive_fh=made[-1])
+
+    monkeypatch.setattr(run, "_tree", tree)
+    return made
+
+
+def sha_command(name: str) -> list[str]:
+    return ["--", sys.executable, "-c",
+            f"import hashlib; print(hashlib.sha256(open({name!r}, 'rb').read()).hexdigest())"]
+
+
+def test_a_tree_larger_than_the_pipe_and_socket_buffers_ships_whole(tmp_path, capfd):
+    configured(tmp_path)
+    repo, digest = big_repo(tmp_path, 6 * 1024 * 1024)
+    code = cli.main(["run", "box", "--from", str(repo), *sha_command("blob.bin")])
+    out, err = capfd.readouterr()
+    assert code == 0, err
+    assert digest in out
+    assert "moxi-remote-progress" not in out + err
+
+
+def test_a_sender_that_stops_mid_tree_fails_with_the_stall_after_the_silence(
+        tmp_path, monkeypatch):
+    configured(tmp_path)
+    repo, _ = big_repo(tmp_path, 1024 * 1024)
+    monkeypatch.setattr(far, "SILENCE_S", 3)
+    made = paced(monkeypatch, stop=3)
+    request = run.Request(name="box", job=None, from_dir=str(repo), no_tree=False, env=(),
+                          system_temp=False, timeout_s=30, command=("true",), line=None,
+                          cwd=str(repo))
+    started = time.monotonic()
+    try:
+        with pytest.raises(run.RemoteError) as raised:
+            run.run(request)
+    finally:
+        made[0].released.set()
+    took_s = time.monotonic() - started
+    assert "the shipped tree stalled for 3 seconds" in raised.value.reason
+    assert "moxi-remote-progress" not in raised.value.reason
+    assert 3 <= took_s < 60
+
+
+def test_a_tree_that_keeps_arriving_slowly_past_the_prepare_bound_ships(
+        tmp_path, monkeypatch, capfd):
+    configured(tmp_path)
+    repo, digest = big_repo(tmp_path, 8 * 64 * 1024)
+    monkeypatch.setattr(run, "PREPARE_SILENCE_S", 2)
+    paced(monkeypatch, pause_s=0.5)
+    started = time.monotonic()
+    code = cli.main(["run", "box", "--from", str(repo), *sha_command("blob.bin")])
+    out, err = capfd.readouterr()
+    assert code == 0, err
+    assert digest in out
+    assert time.monotonic() - started > 2
+
+
+def test_prepare_ends_after_its_silence_when_the_far_side_says_nothing(tmp_path, monkeypatch):
+    configured(tmp_path)
+    repo, _ = big_repo(tmp_path, 1024)
+    monkeypatch.setattr(run, "PREPARE_SILENCE_S", 2)
+    monkeypatch.setattr(far, "SILENCE_S", 60)
+    made = paced(monkeypatch, stop=1)
+    request = run.Request(name="box", job=None, from_dir=str(repo), no_tree=False, env=(),
+                          system_temp=False, timeout_s=30, command=("true",), line=None,
+                          cwd=str(repo))
+    started = time.monotonic()
+    try:
+        with pytest.raises(run.RemoteError) as raised:
+            run.run(request)
+    finally:
+        made[0].released.set()
+    assert raised.value.reason == "prepare showed no progress for 2 s"
+    assert 2 <= time.monotonic() - started < 30
