@@ -67,7 +67,9 @@ The options, each but `tools` naming a function `"package.module:function"`:
   asked about, with neither, and `tool_io_dropped` true; turns logs that once per row per
   endpoint and counts it for the doctor (`AfterTool.dropped`). Every other row, and every
   call of a tool no row names, gets the event without them, and the harness forwards
-  neither for such a call. Codex and OpenCode forward neither for any call. On a row
+  neither for such a call. Codex and OpenCode forward neither for any call. A name
+  holding `"`, `$`, a backquote, `%`, `!`, a backslash or a control character refuses the
+  row: Claude Code's hook command can't carry it. On a row
   that does not name `after-tool`, `tools` is ignored and named in the doctor.
 
 An option this turns doesn't know is ignored and named in the doctor. A row grows
@@ -153,6 +155,7 @@ from pathlib import Path
 
 from moxi import names
 
+from .codex_hooks import UNSAFE_CHARS
 from .results import Fired, SessionEvent
 
 log = logging.getLogger("moxi.turns.listeners")
@@ -410,7 +413,8 @@ def _options(row, options) -> tuple[str | None, str | None, str | None, frozense
     """A row's floor, prompt-wait and recent-turns functions and its tools from its
     options table, and the option names this turns doesn't know. A table that isn't
     one, a function option that isn't a target, or `tools` that isn't tool names refuses
-    the row."""
+    the row, as does a tool name holding a character the host's PostToolUse command can't
+    carry (one of `codex_hooks.UNSAFE_CHARS` or a control character)."""
     if options is None:
         return None, None, None, frozenset(), []
     if not isinstance(options, Mapping):
@@ -434,6 +438,13 @@ def _options(row, options) -> tuple[str | None, str | None, str | None, frozense
             or not all(isinstance(t, str) and t for t in tools):
         raise ValueError(f"the row {row!r} has tools {options.get('tools')!r}; use a "
                          'list of tool names, ["RemoteTrigger"]')
+    for tool in tools:
+        bad = next((c for c in tool if c in UNSAFE_CHARS or ord(c) < 32), None)
+        if bad is not None:
+            raise ValueError(f"the row {row!r} names the tool {tool!r}, holding {bad!r}, "
+                             "which Claude Code's hook command can't carry; a tool name "
+                             f"holds none of {''.join(sorted(UNSAFE_CHARS))} and no "
+                             "control character")
     return (floor, wait_ms, recent, frozenset(tools),
             sorted(str(k) for k in options if k not in OPTIONS))
 

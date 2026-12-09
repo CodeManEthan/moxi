@@ -14,7 +14,7 @@ from moxi_dev.testing import PROC_WAIT_S, console_script, toml_string
 import moxi_turns as turns
 from fake_harness import FakeHarness
 import listener_targets
-from moxi_turns import listeners
+from moxi_turns import codex_hooks, listeners
 
 
 class Entry:
@@ -445,6 +445,22 @@ def test_tools_that_are_not_tool_names_refuse_the_row(tools):
                                       {"tools": tools})]))
     assert reg.listeners == ()
     assert "tool names" in reg.broken[0].reason
+
+
+@pytest.mark.parametrize("char", sorted(codex_hooks.UNSAFE_CHARS) + ["\n", "\x00"])
+def test_a_tool_name_the_hook_command_cant_carry_refuses_only_its_row(char):
+    reg = _after_reg(Entry("cloud", [("after-tool", "listener_targets:io",
+                                      {"tools": ["RemoteTrigger", f"Remote{char}Trigger"]})]),
+                     Entry("usage", [("after-tool", "listener_targets:io",
+                                      {"tools": "Bash"})]))
+    assert [ls.tools for ls in reg.listeners] == [frozenset({"Bash"})]
+    (broken,) = reg.broken
+    assert repr(char) in broken.reason and "hook command can't carry" in broken.reason
+    at = listeners.AfterTool(listeners.after_rows(reg), 0.3)
+    assert at.io_tools == ("Bash",)
+    codex_hooks.hook_command("ping", codex_hooks.POST_TOOL, "h", 1.0,
+                             io_tools=at.io_tools)
+    at.close()
 
 
 def test_tools_on_a_row_not_naming_after_tool_are_ignored_and_named():
