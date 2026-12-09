@@ -12,10 +12,18 @@
     moxi services start|stop|restart ID...
     moxi services enable|disable ID...
     moxi services watch [ID...] [--every-s SECONDS] [--json]
+    moxi services alerts [--dry-run] [--json]
 
 `ID` is `<module>/<name>` for a module's daemon or timer, and `services/<name>` or a
 bare `<name>` for one the user added or adopted. The read verbs (`list`, `show`,
 `watch`) take `--json`.
+
+`alerts` runs one pass of the alert timer by hand (`moxi_services.alerts`), under the
+timer's lock: it tells the queue owner of the doctor rows and timer runs newly failing,
+still failing a day on, or cleared, and prints the rows failing, what it told and each
+alert key of the last day with its reader. `--dry-run` prints what would be told and
+changes, sends and rings nothing; `--json` prints the result as JSON. Another pass
+running prints "another pass is running" and exits 0.
 
 A verb given several ids acts on each, prints its lines, and exits with the worst
 code: 0 done; 1 an act or a write failed, or the state read after it does not match;
@@ -50,7 +58,7 @@ from collections.abc import Sequence
 import moxi.exit as codes
 from moxi import times
 
-from . import acts, rows, state, store
+from . import acts, alerts, rows, state, store
 from .errors import Refused, ServicesError, Usage
 from .rows import ModuleRow, UserRow
 from .verdict import View, last_run, views
@@ -176,7 +184,8 @@ def _parser(prog: str) -> argparse.ArgumentParser:
         return _PARSERS[prog]
     parser = argparse.ArgumentParser(
         prog=prog, description="Every daemon and timer on the machine: list, show, add, "
-                               "remove, start, stop, restart, enable, disable and watch.")
+                               "remove, start, stop, restart, enable, disable and watch, "
+                               "and the alert pass.")
     verbs = parser.add_subparsers(dest="verb", metavar="VERB")
     verbs.required = True
 
@@ -240,6 +249,11 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p.add_argument("--every-s", type=float, default=WATCH_EVERY, metavar="SECONDS",
                    help=f"seconds between reads (default {WATCH_EVERY:g})")
 
+    p = verb("alerts", "run one alert pass: tell the queue owner of failing doctor rows "
+                       "and timer runs", reads=True)
+    p.add_argument("--dry-run", action="store_true",
+                   help="print what would be told; change, send and ring nothing")
+
     _PARSERS[prog] = parser
     return parser
 
@@ -255,6 +269,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi services") -> i
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else codes.USAGE
     args.command = command
+    args.prog = prog
     try:
         return _VERBS[args.verb](args, sys.stdout)
     except ServicesError as exc:
@@ -687,9 +702,14 @@ def _watch_line(out, *, as_json: bool, ident: str, view: View | None) -> None:
     print(f"{stamp}  {ident}  {verdict.state}  {verdict.reason}{fix}", file=out)
 
 
+def _alerts(args, out) -> int:
+    return alerts.run_and_print(dry_run=args.dry_run, json_out=args.json,
+                                prog=f"{args.prog} alerts", out=out)
+
+
 _VERBS = {"list": _list, "show": _show, "add": _add, "remove": _remove, "start": _act,
           "stop": _act, "restart": _act, "enable": _act, "disable": _act,
-          "watch": _watch}
+          "watch": _watch, "alerts": _alerts}
 
 
 __all__ = ["WATCH_EVERY", "WATCH_HEALTH", "main", "worst", "split_command"]
