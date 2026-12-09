@@ -3,6 +3,7 @@ repo's origin and the round's lead, read for that stage alone."""
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -102,6 +103,29 @@ def test_a_finished_build_reads_finished(project):
     commissioning.commission(ROUND, "B1", builder="coder", by="planner")
     log.append(path, "finish.done", {"stage": "B1", "tip": "a" * 40}, by="coder")
     assert api.stage_build(ROUND, "B1")["state"] == "finished"
+
+
+def test_an_open_build_in_a_closed_round_reads_round_closed(project):
+    _git_repo, path = project
+    commissioning.commission(ROUND, "B1", builder="coder", by="planner")
+    log.append(path, "round.closed", {"numbers": {}}, by="planner")
+
+    found = api.stage_build(ROUND, "B1")
+
+    assert shape(found) == ("round closed", "proj-a", ORIGIN, "proj-lead")
+    assert ROUND in found["why"]
+
+
+def test_a_build_git_can_t_read_reads_unreadable(project):
+    git_repo, _path = project
+    commissioning.commission(ROUND, "B1", builder="coder", by="planner")
+    shutil.rmtree(Path(git_repo.root) / ".git")
+
+    found = api.stage_build(ROUND, "B1")
+
+    assert (found["state"], found["repo"], found["origin"]) == ("unreadable", "proj-a",
+                                                                None)
+    assert found["why"]
 
 
 def test_a_repo_with_no_origin_says_why(project):
