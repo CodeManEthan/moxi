@@ -27,6 +27,10 @@ Each runs in the session's turns endpoint, for a launch this endpoint holds
 
 Each child ends by `firing.end_child`, in a detached process, so the row answers at
 once; ending a child already ended does nothing.
+
+A child whose own preset turns children on (`[child.A.child.B]`) records them on its own
+launch row, so in its endpoint every row above reads it as a parent to them: its `start`
+line names each it may fire, its granted senders are theirs, and its `gone` ends them.
 """
 
 from __future__ import annotations
