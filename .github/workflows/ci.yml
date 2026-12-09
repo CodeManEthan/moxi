@@ -5,12 +5,14 @@
 # instead, and this workflow ignores those branches; it runs on every other one.
 # Linux runs on every push to any of them; Windows and macOS run on pushes to main,
 # after the merge, and to a ci-full/ branch, and gate nothing while any package declares
-# an operating-system classifier exception. Every macOS job runs on the repository's own
-# self-hosted macOS runners, labelled moxi-mac-1: a matrix keeps macos-latest as its
-# value, so the jobs' names stay, and runs-on maps that value to those labels; Windows
-# and Linux jobs run on GitHub's runners. A fork has no moxi-mac-1 runner, so on a fork
-# with Actions on each macOS job (web's on every branch push) waits for one until GitHub
-# gives up on it after 24 hours, and then fails. On Windows and macOS the check runs in one
+# an operating-system classifier exception. Every job runs on GitHub's hosted runners,
+# macOS on macos-latest. The repository variable MOXI_MAC_RUNNER is the one switch: set to
+# mac-1 (`gh variable set MOXI_MAC_RUNNER --body mac-1`) it moves every macOS job onto the
+# repository's own self-hosted runners, labelled moxi-mac-1, for when the hosted ones
+# aren't working; removed (`gh variable delete MOXI_MAC_RUNNER`), or set to anything else,
+# they run hosted again. A fork has no such variable, so it runs hosted. A matrix keeps
+# macos-latest as its value either way, so the jobs' names stay. Windows and Linux jobs
+# run on GitHub's runners either way. On Windows and macOS the check runs in one
 # job per package group, with rounds in separate legs on each system, all side by side
 # and inside their time limits. secrets' tests also run in a Windows job
 # of their own, on the same terms:
@@ -97,7 +99,7 @@ jobs:
           - group: group-3
             packages: [usage, moxi-dev, secrets, projects, loadout, tunnel, publishing, memory, directories, fleet, cloud, machines, remote]
     name: other (${{ matrix.os }}, ${{ matrix.group }})
-    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -200,7 +202,7 @@ jobs:
       matrix:
         leg: [first, rest]
     name: rounds-macos (${{ matrix.leg }})
-    runs-on: [self-hosted, macOS, ARM64, moxi-mac-1]
+    runs-on: ${{ vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || 'macos-latest' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -249,7 +251,7 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest]
         part: [moxi, cache]
-    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -282,7 +284,7 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ startsWith(github.ref, 'refs/heads/ci/') && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "macos-latest", "windows-latest"]') }}
-    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
     timeout-minutes: 30
     steps:
       # A checkout that converts line endings must leave the built files and the stamp's
@@ -445,7 +447,7 @@ jobs:
           - package: cache
             os: macos-latest
             engine: webkit
-    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
