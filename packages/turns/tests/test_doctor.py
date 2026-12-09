@@ -67,7 +67,7 @@ def test_the_announcement_declares_the_doctor_budget_and_store():
     modules.reset()
     found = modules.load("turns", interface=2)
     assert found.state == modules.PRESENT, found.reason
-    assert module.INTERFACES == frozenset({2, 3, 4})
+    assert module.INTERFACES == frozenset({2, 3, 4, 5})
     fork_found = modules.load("turns", interface=3)
     assert fork_found.state == modules.PRESENT, fork_found.reason
     shell_found = modules.load("turns", interface=4)

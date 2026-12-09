@@ -132,8 +132,14 @@ out of the harness. This package is turns' whole public API, the announcement's
     col.allowed_tools(entries)   # the tool names the list admits a call of there
     col.stamp(entries, start_dir)   # the TOOLS_ENV value; col.read_only is read-only's
                               # list
-    turns.run_limit_stamp(seconds, calls)  # the RUN_LIMIT_ENV value; zero means no
-                              # limit of that kind
+    turns.run_limit_stamp(seconds, calls, handoff_to=None)  # the RUN_LIMIT_ENV value;
+                              # zero means no limit of that kind; handoff_to, the launch's
+                              # hand-off file, which the run limit's warning names
+    turns.run_limit_reached(harness, session_id, *, env=None)   # True when turns refused
+                              # a call of that session for its run limit, False when its
+                              # record holds none, None when turns can't tell
+    turns.run_limit_covers(harness)   # whether turns' run-limit guard judges every call
+                              # of that harness
     turns.report_flight_s(env=None)   # the flight bound (report.flight_s), in seconds
     turns.CODEX_HOOK_LIMIT_S  # the most Codex lets a turns hook run, in seconds
     s.invocation(invocation)  # {state, end} of a child firing this session holds
@@ -192,7 +198,8 @@ _WHERE = {
                      "ShellWord", "ShellRedirect", "ShellScript", "ShellMark"),
                     "guards.shell"),
     **dict.fromkeys(("tool_map", "Column", "TOOLS_ENV"), "tool_list"),
-    **dict.fromkeys(("RUN_LIMIT_ENV", "run_limit_stamp"), "run_limit"),
+    **dict.fromkeys(("RUN_LIMIT_ENV", "run_limit_stamp", "run_limit_reached",
+                     "run_limit_covers"), "run_limit"),
     **dict.fromkeys(("REPORT_ENV", "Duty"), "report"),
     "COMMANDS_ENV": "config",
     "report_flight_s": "config",
@@ -220,7 +227,8 @@ __all__ = [
     "Deny", "TouchedFile", "touched_files", "DIALECTS", "MARK_KINDS", "SCRIPT_SOURCES",
     "read_shell", "shell_scripts", "command_word_index", "ShellText", "ShellCommand",
     "ShellWord", "ShellRedirect", "ShellScript", "ShellMark", "tool_map", "Column",
-    "TOOLS_ENV", "RUN_LIMIT_ENV", "run_limit_stamp", "report_flight_s",
+    "TOOLS_ENV", "RUN_LIMIT_ENV", "run_limit_stamp", "run_limit_reached",
+    "run_limit_covers", "report_flight_s",
     "CODEX_HOOK_LIMIT_S",
 ]
 

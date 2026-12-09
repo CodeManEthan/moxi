@@ -1450,6 +1450,120 @@ def test_three_unasked_hand_offs_end_the_job(usage, brief, tmp_path):
     assert any("hand-off-loop" in text for _, _, text in comms.sent)
 
 
+def _git(work: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(work), "-c", "user.name=t", "-c",
+                           "user.email=t@example.invalid", *args], check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def _hand_off_runs(usage, brief, tmp_path, made: str) -> queue_store.Job:
+    """Job `j` in a git folder whose runs each hand off `state: left` unasked, run n
+    committing when `made[n]` is "c" and not when it is "."."""
+    work = tmp_path / "work" / "j"
+    work.mkdir(parents=True)
+    _git(work, "init", "-q", "-b", "main")
+    _git(work, "commit", "-q", "--allow-empty", "-m", "start")
+    job = launched(usage, brief, tmp_path)
+    launcher = Launcher()
+    for run_n, mark in enumerate(made, 1):
+        if mark == "c":
+            _git(work, "commit", "-q", "--allow-empty", "-m", f"slice {run_n}")
+        path = tick.handoff_path(job, job.last_run)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"state: left\n\nRun {run_n} left.\n")
+        end_row(job.request_id, 0)
+        run_tick(usage, launcher=launcher, comms=Comms())
+        job = find("j")
+    return job
+
+
+@pytest.mark.parametrize(("made", "looped"), [
+    ("ccc", False),
+    ("...", True),
+    (".c..", False),
+    (".c...", True),
+    ("..c..", False),
+])
+def test_an_unasked_hand_off_counts_only_from_a_run_with_no_commit(
+        usage, brief, tmp_path, made, looped):
+    job = _hand_off_runs(usage, brief, tmp_path, made)
+    assert [bool(run["commits"]) for run in job.runs[:len(made)]] == [
+        mark == "c" for mark in made]
+    if looped:
+        assert (job.state, job.reason) == ("failed", "hand-off-loop")
+        assert job.runs[-1]["end"]["outcome"] == "hand-off-loop"
+        assert len(job.runs) == len(made)
+    else:
+        assert job.state == "running" and len(job.runs) == len(made) + 1
+        assert all(run["end"]["outcome"] == "left" for run in job.runs[:-1])
+
+
+def test_the_loop_s_words_say_no_run_had_a_known_commit(usage, brief, tmp_path):
+    comms = Comms()
+    job = launched(usage, brief, tmp_path)
+    launcher = Launcher()
+    for run_n in range(1, 4):
+        path = tick.handoff_path(job, job.last_run)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"state: left\n\nRun {run_n} left.\n")
+        end_row(job.request_id, 0)
+        run_tick(usage, launcher=launcher, comms=comms)
+        job = find("j")
+    assert any("hand-off-loop: 3 runs in a row handed off without being asked, none "
+               "with a known commit" in text for _, _, text in comms.sent)
+
+
+@pytest.mark.parametrize("earlier", [
+    # Recorded before commits were read: no `commits` key, so it counts.
+    {"end": {"outcome": "left"}},
+    # Commits that couldn't be listed: `end_head` alone, so it counts.
+    {"end": {"outcome": "left"}, "end_head": "0" * 40},
+    {"end": {"outcome": "left"}, "commits": []},
+])
+def test_an_earlier_run_with_no_known_commit_counts(usage, brief, tmp_path, earlier):
+    job = launched(usage, brief, tmp_path)
+    _seed_runs(job, [{"n": 1, "request_id": "old-1", **earlier},
+                     {"n": 2, "request_id": "old-2", **earlier}])
+    path = tick.handoff_path(job, find("j").last_run)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("state: left\n")
+    end_row(job.request_id, 0)
+    run_tick(usage, comms=Comms())
+    job = find("j")
+    assert (job.state, job.reason) == ("failed", "hand-off-loop")
+    assert "commits" not in job.runs[-1], "its folder is outside git"
+
+
+@pytest.mark.parametrize("breaker", [
+    {"end": {"outcome": "left"}, "wrap_asked": True},
+    {"end": {"outcome": "left"}, "commits": ["a" * 40]},
+])
+def test_an_asked_or_committed_hand_off_breaks_the_row(usage, brief, tmp_path, breaker):
+    job = launched(usage, brief, tmp_path)
+    unasked = {"end": {"outcome": "left"}}
+    _seed_runs(job, [{"n": 1, "request_id": "old-1", **unasked},
+                     {"n": 2, "request_id": "old-2", **unasked},
+                     {"n": 3, "request_id": "old-3", **breaker},
+                     {"n": 4, "request_id": "old-4", **unasked}])
+    path = tick.handoff_path(job, find("j").last_run)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("state: left\n")
+    end_row(job.request_id, 0)
+    run_tick(usage, launcher=Launcher(), comms=Comms())
+    job = find("j")
+    assert job.state == "running" and job.runs[-2]["end"]["outcome"] == "left"
+
+
+def _seed_runs(job: queue_store.Job, earlier: list[dict]) -> None:
+    """Put `earlier` runs before `job`'s running one, which becomes run len+1."""
+    conn = store.connect()
+    try:
+        queue_store.update(conn, job.seq, runs=[
+            *earlier, {**job.last_run, "n": len(earlier) + 1}])
+    finally:
+        conn.close()
+
+
 def fired_usage(monkeypatch, *, notice=None, stop=None, ok=True, seen=None):
     """Make usage's `fired_purposes` answer `notice` and `stop` as the fired times, and
     note in `seen` what it was asked."""

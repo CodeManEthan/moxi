@@ -91,9 +91,14 @@ export interface ComponentInfo {
   place: "page" | "block" | "inline";
   /** Whether the shell's own views may place it. */
   home: boolean;
-  /** Where Home places a `home` block: its one main spot or a row under it. Null for a
+  /** Where Home places a `home` block: its one main spot, a row under it, or a hidden
+   * place for a component that reports facts about things another row draws. Null for a
    * block of the modules view and for a component that is no home block. */
-  home_as: "main" | "row" | null;
+  home_as: "main" | "row" | "facts" | null;
+  /** On a `facts` component, what its facts are about; on a `row` component, the kind of
+   * thing it draws and takes facts about: a session (by launch id) or a harness (by
+   * name). Null on any other component, and on a row that takes no facts. */
+  about: "session" | "harness" | null;
   /** A page's group in the band of pages; null on a component that is no page. */
   group: "daily" | "setup" | null;
   /** From 0 to 999, lower first: a page's place in its group, a main piece's rank or a

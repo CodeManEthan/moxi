@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { clock, healthEntries, healthLine, healthRest, runFailed } from "../src/health-model.ts";
+import { readReport } from "../src/home-model.ts";
 import { noRawTimes, timesFor } from "../src/times.ts";
 
 const AT = "2026-10-30T19:06:00Z";
@@ -32,7 +33,8 @@ test("with no run kept the row says it is checking, and needs nothing", () => {
 
 test("every check ok or off: all checks pass, with the time, and nothing to open", () => {
   const line = shownLine(run([row("ui", "shell", "ok"), row("cache", "store", "off")]), true);
-  assert.deepEqual(line, { parts: [{ text: "All checks pass" }], time: TIME });
+  assert.deepEqual(line, { parts: [{ text: "All checks pass" }], time: TIME,
+                           figures: [{ label: "failing", value: 0 }, { label: "warnings", value: 0 }] });
   noRawTimes(line.time, "12-hour");
 });
 
@@ -42,6 +44,7 @@ test("warnings only: the count and the first warning's detail; it opens and need
   assert.deepEqual([one.time, one.needs, one.opens], [TIME, undefined, true]);
   const two = shownLine(run([row("a", "x", "warn", "First"), row("b", "y", "odd", "Second")]), true);
   assert.equal(text(two), "2 warnings · First");
+  assert.deepEqual(two.figures, [{ label: "failing", value: 0 }, { label: "warnings", value: 2 }]);
 });
 
 test("a failing check: the count heavy, the warnings, the first fail's detail, and it needs the user", () => {
@@ -50,6 +53,8 @@ test("a failing check: the count heavy, the warnings, the first fail's detail, a
   assert.deepEqual(line.parts, [{ text: "1 check failing", heavy: true }, { text: ", 1 warning" },
                                 { text: " · A guard could not check a call" }]);
   assert.deepEqual([line.time, line.needs, line.opens], [TIME, 30, true]);
+  assert.deepEqual(line.figures, [{ label: "failing", value: 1 }, { label: "warnings", value: 1 }]);
+  assert.equal(line.items, undefined, "its line is its item");
   const two = shownLine(run([row("a", "x", "fail", "First"), row("b", "y", "fail", "Second")]), true);
   assert.equal(text(two), "2 checks failing · First");
 });
@@ -64,6 +69,16 @@ test("a run that gave no rows could not run: its reason, and it opens only at th
   assert.deepEqual(phone, { parts: [{ text: "The checks could not run" }], time: TIME, needs: 30 });
   assert.equal(runFailed(run([row("ui", "shell", "ok")])), false);
   assert.equal(runFailed({ at: null, running: true, rows: [], error: null }), false);
+});
+
+test("the counts reach Home as figures it reads, and a run not read or that could not run sends none", () => {
+  const line = shownLine(run([row("a", "x", "fail", "First"), row("b", "y", "warn"), row("c", "z", "warn")]), false);
+  assert.deepEqual(readReport(line).figures, [
+    { label: "failing", value: 1, unit: null, max: null, tick: null, harness: null, harness_label: null },
+    { label: "warnings", value: 2, unit: null, max: null, tick: null, harness: null, harness_label: null }]);
+  assert.deepEqual(readReport(line).items, []);
+  assert.equal(shownLine(null, true).figures, undefined);
+  assert.equal(shownLine(run([], { error: "no answer" }), true).figures, undefined);
 });
 
 test("on the phone a cut detail is left out together with its separator", () => {

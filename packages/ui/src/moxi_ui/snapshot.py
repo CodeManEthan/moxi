@@ -86,8 +86,12 @@ _PLACES = ("page", "block", "inline")
 _ATTRIBUTE_TYPES = ("string", "int", "bool", "enum")
 #: The band's groups of pages; a page that names neither is in the last.
 _GROUPS = ("daily", "setup")
-#: What a home component may be on Home: its one main piece, or a row.
-_HOME_AS = ("main", "row")
+#: What a home component may be on Home: a component that reports facts about things
+#: another one draws, its one main piece, or a row.
+_HOME_AS = ("facts", "main", "row")
+#: The kinds of key a facts component reports about and a row component takes facts
+#: about: a harness name, or a session's launch id.
+_ABOUT = ("harness", "session")
 #: The `order` a page or a home piece has when it gives none from 0 to `_ORDER_MAX`.
 _ORDER = 500
 _ORDER_MAX = 999
@@ -194,6 +198,14 @@ def _component(module: str, name: object, decl: object,
             return None, f"its home_as is {home_as!r}, not one of {', '.join(_HOME_AS)}"
         if not home or place != "block":
             return None, "it has home_as but is not a block placed at home"
+    about = decl.get("about")
+    if about is not None:
+        if about not in _ABOUT:
+            return None, f"its about is {about!r}, not one of {', '.join(_ABOUT)}"
+        if home_as not in ("facts", "row"):
+            return None, "it has about but is not a facts or row component on Home"
+    elif home_as == "facts":
+        return None, "it reports facts on Home but has no about to say what they are about"
     group = decl.get("group")
     return {
         "name": name,
@@ -206,6 +218,7 @@ def _component(module: str, name: object, decl: object,
         "place": place,
         "home": home,
         "home_as": home_as,
+        "about": about,
         "group": (group if group in _GROUPS else _GROUPS[-1]) if place == "page" else None,
         "order": _order(decl.get("order")) if place == "page" or home_as else None,
         "band_unless": _band_unless(decl.get("band_unless")) if place == "page" else None,
@@ -227,10 +240,12 @@ def check_components(module: str, components: object, *, has_page: bool,
     reads as `setup` and 500, so the page keeps its place in the band. A page may carry
     `band_unless`, the modules whose presence takes its entry out of the band (its address
     still opens it); a value that is not a list of module names reads as none, so the page
-    keeps its entry. A home block may carry `home_as`, `main` or `row`, and then an `order`
-    read the same way; any other `home_as`, or one on a component that is not a home
-    block, refuses the component. A component the fields do not apply to carries them as
-    None. Lower `order` comes first. Home shows the one `main` piece with the lowest
+    keeps its entry. A home block may carry `home_as`, `main`, `row` or `facts`, and then
+    an `order` read the same way; any other `home_as`, or one on a component that is not a
+    home block, refuses the component. A `facts` or `row` component may carry `about`,
+    `session` or `harness`, and a `facts` one must; any other `about`, one on another
+    component, or a `facts` component without one refuses the component. A component the
+    fields do not apply to carries them as None. Lower `order` comes first. Home shows the one `main` piece with the lowest
     `order`: under 100 is for a piece that is the reason most people open Moxi.
     """
     placed: list[dict[str, Any]] = []

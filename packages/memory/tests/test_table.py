@@ -6,6 +6,7 @@ import time
 
 import pytest
 from moxi import store
+from moxi_dev.testing import timed_slack
 
 from moxi_memory import state, table
 
@@ -296,7 +297,18 @@ def test_the_list_queries_read_the_listable_index(conn):
 
 # -- the bounds -----------------------------------------------------------------------
 
-def test_a_write_against_a_held_store_gives_up_inside_its_bound(conn):
+# The held-store write is checked twice. The land-check test keeps every behaviour
+# assertion and holds the time to `LOOSE` times `HELD_WRITE_S`, with no factor: a bound
+# that never fired fails it, and load alone doesn't. Its `_in_time` twin is `timed`, holds
+# `HELD_WRITE_S` times `timed_slack()`, and reports its reading.
+HELD_WRITE_S = 1.0
+LOOSE = 5
+
+
+def _held_store_write(conn) -> float:
+    """Write under `state.bounded(conn, 0.25)` while another connection holds the write
+    lock: the write gives up `Late` after its bound, writes nothing, and leaves the
+    connection working with its own busy timeout back. Returns the time it took."""
     holder = state.connect()
     holder.execute("BEGIN IMMEDIATE")
     try:
@@ -305,13 +317,27 @@ def test_a_write_against_a_held_store_gives_up_inside_its_bound(conn):
             with state.bounded(conn, 0.25):
                 table.write_start(conn, "claude", "s1", "alpha")
         took = time.monotonic() - started
-        assert 0.2 <= took < 1.0
+        assert took >= 0.2, took
     finally:
         holder.execute("ROLLBACK")
         holder.close()
     assert table.row(conn, "claude", "s1") is None
     table.write_start(conn, "claude", "s1", "alpha")  # the connection works on afterwards
     assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
+    return took
+
+
+def test_a_write_against_a_held_store_gives_up_inside_its_bound(conn):
+    took = _held_store_write(conn)
+    assert took < LOOSE * HELD_WRITE_S, took
+
+
+@pytest.mark.timed
+def test_a_write_against_a_held_store_gives_up_inside_its_bound_in_time(conn,
+                                                                        timed_reading):
+    took = _held_store_write(conn)
+    timed_reading(took, HELD_WRITE_S, "s")
+    assert took < HELD_WRITE_S * timed_slack(), took
 
 
 def test_an_open_with_a_short_timeout_against_a_held_store_is_late(conn):

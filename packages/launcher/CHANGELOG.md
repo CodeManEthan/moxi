@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- A run limit is enforced or refused: a limited launch whose calls turns would not judge
+  is refused `run-limit-unreachable` (was `not-yet` for any harness but Claude Code),
+  naming why, at the launch, `preview`, `presets check`, `queue add` and `presets set
+  rotation`. Codex is refused until turns' run-limit guard covers it; headless Claude
+  Code passes (`run_limit.headless_claude_full_endpoint`). The stamp names the launch's
+  `handoff_to`, so turns' warning points at it.
+- A queued run's unasked `state: left` hand-off counts toward `hand-off-loop` only when
+  the run made no commit on the job's folder's first-parent line: a run that committed
+  breaks the row, so a sliced build that commits a slice and hands off each run no longer
+  fails as a loop. A run whose commits can't be read still counts. The failure reads
+  `hand-off-loop: 3 runs in a row handed off without being asked, none with a known
+  commit`.
 - `queue remove --end` no longer refuses a running job as busy when the job's run,
   ended by that remove, is settled `removed` by its waiter before the remove writes;
   it reports the job removed.

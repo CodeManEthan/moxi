@@ -106,7 +106,11 @@ def test_an_entrys_wall_clock_defaults_to_four_hours_and_takes_its_range():
                                 presets.read()) == []
 
 
-def test_a_wall_clock_at_or_under_the_presets_run_limit_is_warned_not_refused():
+def test_a_wall_clock_at_or_under_the_presets_run_limit_is_warned_not_refused(monkeypatch):
+    # The pair alone: a Codex run limit turns would judge (run-limit-unreachable aside).
+    from moxi_launcher import run_limit
+
+    monkeypatch.setattr(run_limit, "unreachable", lambda harness, settings: None)
     write(FILE + "run_limit_s = 600\n")
     found = presets.read()
     for bound, codes in ((600, [("wall-clock-under-run-limit", "warning")]), (601, [])):

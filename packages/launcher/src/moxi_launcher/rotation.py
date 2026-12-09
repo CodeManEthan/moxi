@@ -282,7 +282,9 @@ def check_entry(item: Entry, found: presets.Presets, *,
     (usage missing) gives the warning `usage-missing`, any other raise `usage-error`.
     `wrap_marks` whose steer can't reach the entry's runs (`steer_unreachable`) give the
     warning `wrap-unreachable`; a preset run limit the entry's bound would cut short, the
-    warning `wall-clock-under-run-limit`. Each fork-base table is checked by
+    warning `wall-clock-under-run-limit`; a preset run limit nothing would enforce at
+    the entry's harness and target, the error `run-limit-unreachable`
+    (`run_limit_unreachable`). Each fork-base table is checked by
     `fork_base_problems`. `available` says which modules are here."""
     where, values = item.where, item.values
     out: list[Problem] = []
@@ -359,6 +361,12 @@ def check_entry(item: Entry, found: presets.Presets, *,
             "write a wall_clock_s above the run limit; until then a job that sets no "
             "--wall-clock-s, --run-limit-s or --preset of its own is passed over on it",
             "wall-clock-under-run-limit", WARNING)
+    if harness is not None:
+        why = run_limit_unreachable(item, found, harness)
+        if why:
+            bad("preset", why, "leave run_limit_s and run_limit_calls out of the preset "
+                "this entry runs from, or give the entry a harness and target where turns "
+                "judges its calls", "run-limit-unreachable")
     if harness is not None and isinstance(values.get("limit"), Mapping) \
             and values["limit"].get("wrap_marks"):
         why = steer_unreachable(harness, item.target, available=available)
@@ -538,6 +546,40 @@ def ref_commit(repo: str, ref: str) -> str | None:
     if found.returncode != 0:
         return None
     return found.stdout.strip() or None
+
+
+def preset_run_limits(found: presets.Presets | None,
+                      preset: str | None) -> dict[str, object]:
+    """The run-limit rows and identity a launch starting from `preset` gets: the
+    preset's own, else `[defaults]`'s."""
+    if found is None:
+        return {}
+    names = ("run_limit_s", "run_limit_calls", "identity")
+    out = {k: found.defaults[k] for k in names if k in found.defaults}
+    kind, _, name = (preset or "").partition(".")
+    held = found.table(kind).get(name) if kind in presets.KINDS and name else None
+    if held is not None:
+        out.update({k: held.values[k] for k in names if k in held.values})
+    return out
+
+
+def run_limit_unreachable(item: Entry, found: presets.Presets | None,
+                          harness: str) -> str | None:
+    """Why the run limit a run on `item` gets from its preset would not be enforced at
+    the entry's harness and target, or None (no limit, or one turns judges)."""
+    from . import run_limit
+
+    rows = preset_run_limits(found, item.preset)
+    try:
+        if not run_limit.is_limited(rows):
+            return None
+    except (TypeError, ValueError):
+        return None
+    why = run_limit.unreachable(harness, {**rows, "target": item.target})
+    if why is None:
+        return None
+    return (f"the run limit its preset sets would not be enforced on this entry's "
+            f"runs: {why}")
 
 
 def run_limit_of(item: Entry, found: presets.Presets) -> int | None:
@@ -818,5 +860,6 @@ __all__ = ["BUILDS_PER_DAY", "BUILDS_PER_DAY_DEFAULT", "FORK_BASE_KEYS",
            "WALL_CLOCK_DEFAULT_S", "WALL_CLOCK_S", "WORKS", "Entry", "NoEntry", "PersonOnly",
            "Saved", "WARNING", "check", "check_entry", "entries", "entry", "launched_by",
            "line", "off_posture_rows", "parse_value", "person_only", "remove",
-           "pair_holds", "preset_run_limit", "run_limit_of", "run_limit_value", "run_pair",
+           "pair_holds", "preset_run_limit", "preset_run_limits", "run_limit_of",
+           "run_limit_unreachable", "run_limit_value", "run_pair",
            "save", "steer_unreachable", "wall_clock_ok"]

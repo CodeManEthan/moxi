@@ -97,6 +97,9 @@
 //                -> {context: string | null}   after a call ran (after-tool, below)
 //   /report/usage {usage}                                   -> {}  outside the queue (below)
 //   /hook-times  {samples: [{event, ms}]}                   -> {}  at most once a minute
+//   /run-limit/refused {session_id}                         -> {}  the run-limit stand-in
+//                refused a call after a table came, once a session; the endpoint marks
+//                the session (the run-limit stand-in, below)
 //   The gate asks on the same socket: /gate/entry {nonce, draft, agents} and
 //   /gate/command {request, agents, draft} -> {verdict: pass} | {verdict: drop, reason,
 //   text}; `draft` and `agents` are the gate's readings.
@@ -280,7 +283,8 @@
 // once beside `MOXI_TURNS_TOOLS`), every tool call other than a reporting child's listed
 // safely quoted `moxi turns report` command is refused with `NO_RUN_LIMIT_DENY` while no
 // table has come, while the table holds no `turns.run-limit` entry, and while the line's
-// `stand_in` names `run_limit`: the run limit fails closed.
+// `stand_in` names `run_limit`: the run limit fails closed. Such a refusal after a table
+// came is posted to /run-limit/refused once a session, outside the report queue.
 // The stand-ins: while the runner holds a table made from a config that reads, it refuses
 // by the same rules, with the same reasons, the calls of each fact the line's `stand_in`
 // names (`removal`, `no_nested_agents`, `ask_step`: a guard that is on didn't load), before
@@ -424,7 +428,7 @@ import type { MoxiTurnsSession } from '../types'
 
 type Dollar = EngineInterface
 
-const MOD_VERSION = '0.3.13'
+const MOD_VERSION = '0.3.14'
 const GATE = 'moxi-turns-gate'
 const MARGIN_MS = 1000
 const REPORT_WAIT_MS = 1000
@@ -634,6 +638,9 @@ let toolListStandIn = false
 /** Whether the last table's line named the run-limit stand-in (`stand_in` holds
  *  `run_limit`). */
 let runLimitStandIn = false
+/** The session whose run-limit stand-in refusal the endpoint has taken
+ *  (`/run-limit/refused`), or null. */
+let runLimitToldFor: string | null = null
 /** The prompts waiting for a main turn, in the order seen. */
 let waiting: Seen[] = []
 /** The prompts of the main turn now running (or of the last one, until the next starts). */
@@ -2116,6 +2123,28 @@ export function runLimitDeny(
   return null
 }
 
+/** Tell the endpoint that the run-limit stand-in refused a call of this session, once a
+ *  session: it marks the session, as turns marks every run-limit refusal. Only once a
+ *  table has come, so a refusal while the endpoint starts marks nothing. A post that
+ *  fails is logged and sent again at the next such refusal. Never throws. */
+async function tellRunLimitRefused($: Dollar): Promise<void> {
+  if (hello === undefined || ended) return
+  let sessionId: string | null = null
+  try {
+    sessionId = await $.session.id()
+  } catch {
+    sessionId = null
+  }
+  if (sessionId === null || sessionId === runLimitToldFor) return
+  runLimitToldFor = sessionId
+  try {
+    await post($, hello.sock, '/run-limit/refused', { session_id: sessionId })
+  } catch (err) {
+    if (runLimitToldFor === sessionId) runLimitToldFor = null
+    log($, `the run-limit refusal was not sent: ${String(err)}`)
+  }
+}
+
 /** What refuses a call before its table decides, now: the tool-list stand-in, the
  *  run-limit stand-in, then the pre-table rule while no table made from a config that
  *  reads is held, else the stand-ins the last line named. */
@@ -2641,6 +2670,7 @@ export const register: Register = on => {
       const early = own ? null : await afterHello($, () => earlyDenyNow(e.tool, e.agentId, inputOf(e as Json)))
       if (early !== null) {
         log($, `refused ${e.tool}: ${tableGood() ? 'a stand-in applies' : 'no guard table has come from the endpoint'}`)
+        if (early === NO_RUN_LIMIT_DENY && tableSeen) void tellRunLimitRefused($)
         return { deny: early }
       }
       const synth = own ? null : forkToolGuard(e.agentId)

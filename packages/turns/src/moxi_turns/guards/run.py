@@ -671,6 +671,8 @@ class GuardRunner:
                 call.env if call.env else (
                     self.env if self.env is not None else os.environ))
             if missing and not run_limit.stand_in_admits(call):
+                if reloaded:
+                    run_limit.mark_refused(call.harness, call.session_id, env=call.env)
                 return Answer(deny=run_limit.NO_GUARD)
         for i in wanted:
             if all(e.id != i for e in chosen):
@@ -800,9 +802,11 @@ class GuardRunner:
             limit_outcome = outcomes.get(run_limit.GUARD_ID)
             if limit_outcome is not None and limit_outcome.why is None \
                     and limit_outcome.deny is None:
-                limit_deny = run_limit.admit(call)
-                if limit_deny is not None:
-                    deny = limit_deny.reason
+                limit = run_limit.admit(call)
+                if isinstance(limit, Deny):
+                    deny = limit.reason
+                elif isinstance(limit, Allow) and limit.line:
+                    lines.append(limit.line)
         if step == "ask":
             return Answer(deny, (), (), tuple(breaks))
         return Answer(deny, tuple(lines), tuple(broken), tuple(breaks))
