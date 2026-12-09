@@ -3,7 +3,9 @@ repo's origin and the round's lead, read for that stage alone."""
 
 from __future__ import annotations
 
+import os
 import shutil
+import stat
 from pathlib import Path
 
 import pytest
@@ -119,13 +121,20 @@ def test_an_open_build_in_a_closed_round_reads_round_closed(project):
 def test_a_build_git_can_t_read_reads_unreadable(project):
     git_repo, _path = project
     commissioning.commission(ROUND, "B1", builder="coder", by="planner")
-    shutil.rmtree(Path(git_repo.root) / ".git")
+    shutil.rmtree(Path(git_repo.root) / ".git", onexc=_writable_and_retry)
 
     found = api.stage_build(ROUND, "B1")
 
     assert (found["state"], found["repo"], found["origin"]) == ("unreadable", "proj-a",
                                                                 None)
     assert found["why"]
+
+
+def _writable_and_retry(function, path, _exc):
+    """An `rmtree` handler that clears a read-only bit and tries once more: git
+    makes its object files read-only, which Windows won't remove."""
+    os.chmod(path, os.stat(path).st_mode | stat.S_IWRITE)
+    function(path)
 
 
 def test_a_repo_with_no_origin_says_why(project):

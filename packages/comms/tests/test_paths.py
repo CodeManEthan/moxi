@@ -9,13 +9,16 @@ import sys
 from pathlib import Path
 
 import pytest
+from moxi_dev.testing import short_dir
 
 from moxi_comms import paths
 
 
-def test_comms_locations(monkeypatch, tmp_path):
-    with monkeypatch.context() as moved:
-        moved.setenv("MOXI_COMMS_HOME", str(tmp_path))
+def test_comms_locations(monkeypatch):
+    # A short base, not tmp_path: the daemon's socket is RUNTIME/comms/daemon.sock only
+    # while that path is under the socket limit, and tmp_path grows with pytest's counter.
+    with short_dir("cl-") as base, monkeypatch.context() as moved:
+        moved.setenv("MOXI_COMMS_HOME", str(base))
         moved.setenv("MOXI_COMMS_DEVICE", "testbox")
         for var in ("MOXI_COMMS_DATA_HOME", "MOXI_COMMS_STATE_HOME",
                     "MOXI_COMMS_RUNTIME_DIR", "MOXI_COMMS_CONFIG_HOME",
@@ -24,19 +27,19 @@ def test_comms_locations(monkeypatch, tmp_path):
         p = paths
         # comms' one store: STATE and per box, because DATA is the sync surface and a
         # live DB is never continuous-file-synced
-        assert p.comms_db() == tmp_path / "state" / "comms" / "comms.db"
+        assert p.comms_db() == base / "state" / "comms" / "comms.db"
         # comms 0.2's three files, which the move into comms.db reads
-        assert p.directory_db() == tmp_path / "data" / "comms" / "directory.db"
-        assert p.bindings_db() == tmp_path / "data" / "comms" / "bindings.db"
-        assert p.record_db() == tmp_path / "state" / "comms" / "record.db"
+        assert p.directory_db() == base / "data" / "comms" / "directory.db"
+        assert p.bindings_db() == base / "data" / "comms" / "bindings.db"
+        assert p.record_db() == base / "state" / "comms" / "record.db"
         # Cards are DATA and device-agnostic -- who someone IS does not depend on which
         # box is asking.
-        assert p.cards_dir() == tmp_path / "data" / "comms" / "cards"
-        assert p.cursors_dir() == tmp_path / "state" / "comms" / "cursors"
-        assert p.tokens_dir() == tmp_path / "state" / "comms" / "tokens"
-        assert p.told_dir() == tmp_path / "state" / "comms" / "told"
+        assert p.cards_dir() == base / "data" / "comms" / "cards"
+        assert p.cursors_dir() == base / "state" / "comms" / "cursors"
+        assert p.tokens_dir() == base / "state" / "comms" / "tokens"
+        assert p.told_dir() == base / "state" / "comms" / "told"
         # comms writes only under its own five directories, so its logs are in STATE/comms
-        assert p.log_dir() == tmp_path / "state" / "comms" / "logs"
+        assert p.log_dir() == base / "state" / "comms" / "logs"
         # and its sockets in RUNTIME/comms
         if sys.platform == "win32":
             # There it is a pipe, named by the core.
@@ -44,13 +47,13 @@ def test_comms_locations(monkeypatch, tmp_path):
 
             assert p.daemon_socket() == Path(ipc.address("comms", "daemon"))
         else:
-            assert p.daemon_socket() == tmp_path / "runtime" / "comms" / "daemon.sock"
+            assert p.daemon_socket() == base / "runtime" / "comms" / "daemon.sock"
         # comms 0.2's socket, which the move only connects to
         assert p.old_daemon_socket() == \
-            tmp_path / "runtime" / "comms" / "moxi-comms-daemon.sock"
+            base / "runtime" / "comms" / "moxi-comms-daemon.sock"
         assert not hasattr(p, "codex_socket"), "turns' host owns the app-server's socket"
-        assert p.opencode_runtime_dir() == tmp_path / "runtime" / "comms" / "opencode"
-        assert p.config_dir() == tmp_path / "config" / "comms"
+        assert p.opencode_runtime_dir() == base / "runtime" / "comms" / "opencode"
+        assert p.config_dir() == base / "config" / "comms"
 
 
 def test_every_location_reads_a_given_env(tmp_path):
