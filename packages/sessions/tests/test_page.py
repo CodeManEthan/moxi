@@ -187,7 +187,8 @@ def test_the_gate_matrix_passes():
 def test_the_page_declares_eight_reads_and_nothing_the_gateways():
     routes = {r["path"]: r for r in LB.export(ROUTES)["routes"]}
     assert set(routes) == {"/api/window", "/api/subagents", "/api/list", "/api/more",
-                           "/api/session", "/api/folders", "/api/projects", "/api/shells"}
+                           "/api/session", "/api/folders", "/api/projects", "/api/names",
+                           "/api/shells"}
     assert all(r["kind"] == "read" for r in routes.values())
     assert not any(r["gateway"] or r["stream"] or r["confirmed"] for r in routes.values())
     assert set(routes["/api/window"]["query"]) == {"harness", "session", "agent", "turns",
@@ -250,10 +251,10 @@ def test_the_announcement_offers_the_page_and_imports_none_of_it():
     assert done.stdout.strip() == "[]"
 
 
-def test_the_announcement_declares_the_page_the_window_block_and_the_project_facts():
+def test_the_announcement_declares_the_page_the_window_block_and_both_facts():
     from moxi_sessions import module
 
-    assert set(module.COMPONENTS) == {"page", "window", "project-facts"}
+    assert set(module.COMPONENTS) == {"page", "window", "project-facts", "session-facts"}
     for name, decl in module.COMPONENTS.items():
         assert decl["script"] == f"{name}.js"
         assert decl["contract"] == 1
@@ -274,6 +275,21 @@ def test_the_announcement_declares_the_page_the_window_block_and_the_project_fac
     assert {name: attr["type"] for name, attr in facts["attributes"].items()} == {
         "projects": "string", "open": "string"}
     assert not any(attr.get("required") for attr in facts["attributes"].values())
+    home = module.COMPONENTS["session-facts"]
+    assert (home["place"], home["home"], home["home_as"], home["about"], home["order"]) == (
+        "block", True, "facts", "session", 30)
+    assert "attributes" not in home
+
+
+def test_the_shells_component_check_places_every_component_sessions_declares():
+    from moxi_sessions import module
+
+    snapshot = pytest.importorskip("moxi_ui.snapshot", reason="ui is not installed")
+    placed, refused = snapshot.check_components(
+        "sessions", module.COMPONENTS, has_page=True, assets=LB.export(page.PAGE)["assets"])
+    assert refused == []
+    seat = {item["name"]: item for item in placed}["session-facts"]
+    assert (seat["home_as"], seat["about"]) == ("facts", "session")
 
 
 def test_the_export_carries_the_measured_budget():
@@ -285,12 +301,12 @@ def test_each_component_is_a_built_asset_of_the_page():
     from moxi_sessions import module
 
     exported = LB.export(page.PAGE)
-    assert {"page.js", "window.js"} <= set(exported["assets"])
+    assert {"page.js", "window.js", "project-facts.js", "session-facts.js"} <= set(exported["assets"])
     for decl in module.COMPONENTS.values():
         assert decl["script"] in exported["assets"]
     assert {r["path"] for r in exported["routes"]} == {
         "/api/window", "/api/subagents", "/api/list", "/api/more", "/api/session",
-        "/api/folders", "/api/projects", "/api/shells"}
+        "/api/folders", "/api/projects", "/api/names", "/api/shells"}
     assert LB.gate_matrix(page.PAGE)
 
 

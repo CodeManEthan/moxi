@@ -77,6 +77,8 @@ PAGE = "moxi_sessions.page:PAGE"
 #: Code subagent), and the window block, that one session's view placed by attributes.
 #: `project-facts`, which draws nothing, reports each project's sessions to the Projects
 #: page; without projects its route answers `off` and it reports nothing.
+#: `session-facts`, which draws nothing either, tells Home the name typed in the harness for
+#: each of the newest sessions, by session claim, for the rows that draw sessions.
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Sessions", "contract": 1, "place": "page",
              "group": "daily", "order": 20,
@@ -103,4 +105,9 @@ COMPONENTS = {
                                                   "doc": "the projects the page holds, JSON"},
                                      "open": {"type": "string",
                                               "doc": "the key of the opened project"}}},
+    "session-facts": {"script": "session-facts.js", "title": "Sessions",
+                      "doc": "The name typed in the harness for each of the newest "
+                             "sessions, by session, for Home",
+                      "contract": 1, "place": "block", "home": True, "home_as": "facts",
+                      "about": "session", "order": 30},
 }

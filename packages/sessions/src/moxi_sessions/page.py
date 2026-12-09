@@ -11,6 +11,7 @@
     GET  /api/folders    the folders the listed sessions ran in
     GET  /api/projects   the sessions folded into projects, and this week's folders that
                         no project holds
+    GET  /api/names      the names typed for the newest Claude Code sessions, by claim
     GET  /api/shells     one session's background shells, including its subagents' or
                         spawned threads' shells
 
@@ -202,6 +203,13 @@ project holds each. A session is named by a claim,
 
 It reads the head of every session not read yet, once for the server's life, as
 `/api/folders` does.
+
+*`/api/names`* takes nothing and answers `now` and `names`: `{claim, name}` for each of
+the 100 Claude Code sessions in their live root that changed most recently and has a name
+typed in Claude Code, newest first (`lists.named_sessions`), the name read as a list's
+row reads it. It reads the head and the last turn of each of those sessions, and keeps
+the name while the file stands. Nothing is refused: a session that cannot be read has no
+name.
 
 A filter, group, kind or `before` that is not one, and a config that cannot be read, are
 refused with the reason. Text a person or model wrote, a typed name, a subagent's
@@ -608,6 +616,14 @@ PROJECT_FACTS = {
     "more": _INT,
 }
 
+#: `/api/names`: by claim, the name typed for each of the newest Claude Code sessions that
+#: has one (`lists.named_sessions`).
+NAMES = {
+    "shape": _INT,
+    "now": lb.Out("float"),
+    "names": lb.Out("list", items=lb.Out("table", items={"claim": _TEXT, "name": _SAYS})),
+}
+
 _HARNESS = lb.Field("enum", values=HARNESSES)
 _ID = lb.Field("string", max=ID_MAX)
 _MAYBE_ID = lb.Field("string", required=False, max=ID_MAX)
@@ -680,6 +696,7 @@ PAGE = lb.Page(
         lb.Route("/api/folders", "read", _target("work_dirs"), query=WORK_DIRS_QUERY,
                  returns=WORK_DIRS),
         lb.Route("/api/projects", "read", _target("projects"), returns=PROJECT_FACTS),
+        lb.Route("/api/names", "read", _target("names"), returns=NAMES),
         lb.Route("/api/shells", "read", _target("shells"), query=SHELLS_QUERY,
                  returns=SHELLS),
     ),
@@ -687,7 +704,7 @@ PAGE = lb.Page(
 
 __all__ = ["AT", "BUDGET", "FIND_MAX", "WORK_DIRS", "WORK_DIRS_QUERY", "WORK_DIR_MAX", "GROUP",
            "GROUP_MAX", "HEADER", "ID_MAX", "LIMIT_WINDOW", "LIST", "LIST_QUERY",
-           "LIST_ROW", "MESSAGE", "MORE", "MORE_QUERY", "PAGE", "PLACE_MAX",
+           "LIST_ROW", "MESSAGE", "MORE", "MORE_QUERY", "NAMES", "PAGE", "PLACE_MAX",
            "PROJECT_FACTS", "RECORD",
            "SAID", "SECONDS_MAX", "SESSION", "SESSION_QUERY", "SESSION_SUBAGENT", "SHELL",
            "SHELLS", "SHELLS_MAX", "SHELLS_QUERY", "START_HOOK",

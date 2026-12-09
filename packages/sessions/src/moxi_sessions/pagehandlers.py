@@ -5,8 +5,8 @@ so every file and database read here runs off the loop. All are reads: they call
 `find`, `window`, `subagents` and the list's functions (`moxi_sessions.lists`); only
 `shells` writes, keeping an ended Claude Code shell's tail on its first read.
 
-**The list.** `listing`, `more`, `session`, `work_dirs` and `projects` read through the
-process's one catalog (`moxi_sessions.catalog.shared()`), which keeps what it read for
+**The list.** `listing`, `more`, `session`, `work_dirs`, `projects` and `names` read
+through the process's one catalog (`moxi_sessions.catalog.shared()`), which keeps what it read for
 the server's life and lets several threads ask at once. Each but `work_dirs` reads the
 setting `list.recent_s` when it is called, so a change shows in the next answer. A reply
 is cut here, at `TEXT_MAX` bytes with `truncated` set, and a subagent's last message at
@@ -481,6 +481,13 @@ def projects(call: Any) -> dict[str, Any]:
         _log_unread_once(unread)
         return {**out, "state": ERROR, "detail": SESSIONS_UNREADABLE}
     return {**out, **folded}
+
+
+def names(call: Any) -> dict[str, Any]:
+    """`GET /api/names`: the names typed for the newest Claude Code sessions, by claim
+    (`lists.named_sessions`), which Home shows over a running session's own name. A
+    session that cannot be read has no name; nothing is refused."""
+    return {"shape": SHAPE, "now": time.time(), "names": lists.named_sessions()}
 
 
 def _first(key: Any) -> bool:
