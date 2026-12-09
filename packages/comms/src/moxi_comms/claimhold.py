@@ -530,12 +530,10 @@ def record_at(path, env=None) -> tuple | None:
 
 def remove_socket(path) -> None:
     """Remove the claim socket at `path` and its lock file once no holder serves it:
-    what a holder that ended without closing left behind. A live holder's are left."""
-    try:
-        verdict = ipc.sweep(str(path))
-    except NotImplementedError:
-        return
-    if verdict != "live":
+    what a holder that ended without closing left behind. A live holder's are left. On
+    Windows `moxi.ipc.sweep` removes a free lock file itself; on Linux and macOS the lock
+    beside the socket is removed here."""
+    if ipc.sweep(str(path)) != "live" and sys.platform != "win32":
         Path(ipc_lock_path(str(path))).unlink(missing_ok=True)
 
 

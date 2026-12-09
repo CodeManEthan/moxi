@@ -489,8 +489,9 @@ def notice_from(by: str, what: str) -> str:
 
 def resolve(setting: str | None) -> str | None:
     """The claude command: `[connector] claude` when set, else `claude` on PATH."""
-    return shutil.which(setting.strip()) if setting and setting.strip() else \
-        shutil.which("claude")
+    from moxi import paths as moxi_paths
+
+    return moxi_paths.which(setting.strip() if setting and setting.strip() else "claude")
 
 
 def ring_dir(env=None) -> Path:
