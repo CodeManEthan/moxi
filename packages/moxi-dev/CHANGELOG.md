@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `moxi-dev check` counts `.github/workflows/check.yml`, the check of a branch's tip
+  pushed to a `ci/` branch, among the workflows its own tests read: a change to it picks
+  `moxi-dev`, as one to `ci.yml` or `queue.yml` does.
 - A check or `moxi-dev cap` run killed for memory names the cap that ended it from
   evidence read for that run alone: the kernel's `oom-kill:` record whose killed task was
   in its scope (its own MemoryMax, a group's cap such as `moxi-tests.slice`'s

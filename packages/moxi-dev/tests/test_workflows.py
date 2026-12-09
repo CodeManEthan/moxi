@@ -1,5 +1,6 @@
-"""The repository's two check workflows: ci.yml, the full check, and queue.yml, the
-scoped check of a merge queue's candidate on a `ci/queue-` branch.
+"""The repository's three check workflows: ci.yml, the full check; queue.yml, the
+scoped check of a merge queue's candidate on a `ci/queue-` branch; and check.yml, the
+scoped check of a branch's tip pushed to any other `ci/` branch but `ci/main`.
 
 The files are read as text, a job by its two-space key under `jobs:`, so no YAML
 library is needed. The tests need the repository; an sdist has no `.github`.
@@ -78,8 +79,8 @@ def browser_packages_of_queue() -> list[str]:
     return line.split()
 
 
-def test_ci_runs_on_every_branch_but_a_candidate_s():
-    assert on_push("ci.yml") == '  push:\n    branches-ignore: ["ci/queue-*"]\n'
+def test_ci_runs_on_every_branch_but_a_ci_one_and_on_ci_main():
+    assert on_push("ci.yml") == '  push:\n    branches: ["**", "!ci/**", "ci/main"]\n'
 
 
 def test_queue_runs_only_on_a_candidate_s_branch():
@@ -237,8 +238,10 @@ def test_the_browser_and_web_steps_are_ci_s():
 
     assert steps(queue["browser"]) == steps(ci["browser"])
     assert steps(queue["web"]) == steps(ci["web"])
-    # ci.yml's web job runs on Linux alone on a ci/ branch; so does the candidate's.
+    # ci.yml's web job runs on Linux alone on a ci/ branch; so do the candidate's and a
+    # branch tip's, which is queue.yml's job as it is.
     assert "os: [ubuntu-latest]" in queue["web"]
+    assert jobs("check.yml")["web"].rstrip() == queue["web"].rstrip()
 
 
 def test_the_browser_install_retries_only_an_apt_failure():
@@ -263,6 +266,109 @@ def test_the_browser_install_retries_only_an_apt_failure():
         step = "until sudo apt-get update && sudo apt-get install -y fontconfig"  # noqa: MX6 -- the Ubuntu runner's step
         assert f"{step} fonts-dejavu-core; do" in fonts
         assert 'left_s="$((started + 720 - $(date +%s)))"' in fonts
+
+
+# --- check.yml, a branch tip's check ------------------------------------------------------
+
+def test_the_build_check_runs_on_every_ci_branch_but_ci_main_and_a_candidate_s():
+    assert on_push("check.yml") == (
+        '  push:\n    branches: ["ci/**", "!ci/main", "!ci/queue-*"]\n')
+    assert re.search(r"^name: build-check$", text("check.yml"), re.MULTILINE)
+    # A newer push to the same branch cancels the run still going.
+    assert ("concurrency:\n  group: build-check-${{ github.ref }}\n"
+            "  cancel-in-progress: true\n") in text("check.yml")
+
+
+def test_no_job_of_the_build_check_is_named_linux():
+    found = jobs("check.yml")
+    assert set(found) == {"pick", "scoped-tree", "scoped", "web"}
+    for key, block in found.items():
+        assert not key.startswith("linux")
+        named = re.search(r"^    name: (.*)$", block, re.MULTILINE)
+        assert named is None or "linux" not in named.group(1)
+        assert "    if: ${{ !github.event.deleted" in block, key
+
+
+def test_the_build_check_finds_its_base_among_main_s_commits_and_picks_the_touched():
+    pick = jobs("check.yml")["pick"]
+    # ci/main and every candidate are fetched; a candidate gives the main commit in its
+    # name, never its tip.
+    assert "git fetch --no-tags --quiet origin '+refs/heads/ci/*:refs/remotes/origin/ci/*'" in pick
+    assert "'refs/remotes/origin/ci/main^{commit}'" in pick
+    assert "'refs/remotes/origin/ci/queue-*'" in pick
+    assert 'short="${ref#ci/queue-}"' in pick and "[0-9a-f]{12}" in pick
+    assert 'git merge-base --is-ancestor "$other" "${found[$i]}"' in pick
+    assert 'echo "base=$base" >> "$GITHUB_OUTPUT"' in pick
+    assert '>> "$GITHUB_STEP_SUMMARY"' in pick
+    # The touched packages alone, without their dependents; with no base, every member.
+    assert ('picked="$(uv run --locked --package moxi-dev moxi-dev check --pick --base '
+            '"$BASE" | jq -c .packages)"') in pick
+    assert "--with-dependents" not in pick
+    assert '["tool"]["uv"]["workspace"]["members"]' in pick
+    assert 'echo "picked: $picked"' in pick
+    assert 'echo "picked for scoped (*): $scoped"' in pick
+    # The scoped matrix's order is the candidate's: the slowest suites first.
+    assert re.search(r"^          SCOPED_FIRST: (.*)$", pick, re.MULTILINE).group(1).split() \
+        == scoped_first()
+    program = re.compile(r'scoped="\$\(jq -nc .*?\)"', re.DOTALL)
+    assert program.search(pick).group(0) == program.search(jobs("queue.yml")["pick"]).group(0)
+
+
+def test_the_build_check_s_scoped_jobs_check_one_package_each_six_at_once():
+    found = jobs("check.yml")
+    assert found["scoped-tree"].rstrip() == jobs("queue.yml")["scoped-tree"].rstrip()
+    scoped = found["scoped"]
+    assert "    needs: pick\n" in scoped
+    assert ("    if: ${{ !github.event.deleted && needs.pick.outputs.scoped != '[]' }}"
+            in scoped)
+    assert "      fail-fast: false\n" in scoped
+    assert "        package: ${{ fromJSON(needs.pick.outputs.scoped) }}" in scoped
+    assert "      max-parallel: 6\n" in scoped
+    assert "timeout-minutes: 60" in scoped
+    assert ('uv run --locked moxi-dev check --with-dependents --base "$BASE" '
+            '--package "$PACKAGE" 2>&1 | tee "$log"') in scoped
+    assert 'uv run --locked moxi-dev check --full --package "$PACKAGE" 2>&1 | tee "$log"' \
+        in scoped
+
+
+def chromium_packages() -> list[str]:
+    line = re.search(r"^          CHROMIUM: (.*)$", jobs("check.yml")["pick"],
+                     re.MULTILINE).group(1)
+    return line.split()
+
+
+def test_the_build_check_gives_chromium_to_each_package_whose_check_drives_a_browser():
+    assert chromium_packages() == [package.dir for package in check.load_workspace(REPO)
+                                   if package.browser]
+    scoped = jobs("check.yml")["scoped"]
+    browser = [step for step in steps(scoped)
+               if "if: contains(fromJSON(needs.pick.outputs.browser), matrix.package)"
+               in step]
+    # The steps ci.yml's browser jobs take before their tests, Chromium's alone.
+    names = ["apt fails fast on a host that does not answer",
+             "install the browser and the system libraries it needs",
+             "the fallback fonts", "the theme's first font is not installed"]
+    assert [re.search(r"- name: (.*)", step).group(1) for step in browser] == names
+    ci = {re.search(r"- name: (.*)", step).group(1): step
+          for step in steps(jobs("ci.yml")["browser"]) if "- name: " in step}
+    for step in browser:
+        name = re.search(r"- name: (.*)", step).group(1)
+        own = step.replace(
+            "\n        if: contains(fromJSON(needs.pick.outputs.browser), matrix.package)", "")
+        assert own == ci[name].replace("${{ matrix.engine }}", "chromium"), name
+
+
+def test_a_build_check_that_leaves_browser_tests_out_fails_its_job(capsys):
+    scoped = jobs("check.yml")["scoped"]
+    said = re.search(r'if grep -qF "(.*)" "\$log"; then\n\s*echo "::error::', scoped)
+    assert said is not None
+    workspace = check.load_workspace(REPO)
+    plans, left_out = check.browser_plans(workspace, REPO / ".venv", {},
+                                          lambda python, env: "no browser", "check")
+    assert left_out and set(plans) == set(left_out)
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == len(left_out)
+    assert all(said.group(1) in line for line in lines)
 
 
 def _main_ci(monkeypatch, job_names: list[str]) -> list[str]:
