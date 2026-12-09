@@ -764,9 +764,10 @@ def spawn(argv: Argv, *, lifeline: str | None = None,
     `cap`, a `Cap` or a `CapPlan`, starts the child under that memory cap, as `run` does,
     bound to this process: a scope or a watch wraps `argv` (and `spawn` returns once the
     command has started under it, waiting up to `CAP_START_S`), and on Windows the child
-    is put in a kill-on-close job before it runs, so all it starts is born inside,
-    limited to the cap's `max_mib` when it has one, which this process holds (with the `Popen` as `cap_job`, or, detached, until `status`
-    reads the child's end). A cap that can't be made raises `CapError` and leaves no
+    is put in a kill-on-close job before it runs, so every process it starts is born in
+    that job. The job is limited to the cap's `max_mib` when the cap has one, and this
+    process holds it (with the `Popen` as `cap_job`, or, detached, until `status` reads
+    the child's end). A cap that can't be made raises `CapError` and leaves no
     child running. A scope or watch cap with `windows_command` raises `ValueError`.
     """
     if cap is not None:
@@ -1595,9 +1596,35 @@ def alive(proc: ProcId) -> bool:
     "The same time" is within a second: a start time is the boot time plus the
     ticks since, and the boot time read moves when the wall clock is adjusted (NTP), so
     two reads of one process's start time can differ.
+
+    On Windows psutil can still list a process that has exited while some handle on it
+    is open, and it has no zombie status, so the process is also read through a handle
+    of this call's own, opened first: one the system has signalled ended is not alive.
+    Where this account may not open the process, psutil's reading stands.
     """
     if proc.pid <= 0:
         return False
+    if not _WINDOWS:
+        return _listed_alive(proc)
+    from . import _win
+
+    try:
+        handle = _win.wait_handle(proc.pid)
+    except ProcessLookupError:
+        return False
+    if handle is None:
+        return _listed_alive(proc)
+    try:
+        return _listed_alive(proc) and not _win.wait_process(handle, 0)
+    except OSError:
+        return True
+    finally:
+        _win.close_handle(handle)
+
+
+def _listed_alive(proc: ProcId) -> bool:
+    """`alive` as psutil reads it: the pid is listed, started at `proc`'s time and is no
+    zombie."""
     import psutil
 
     try:

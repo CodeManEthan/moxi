@@ -1537,6 +1537,64 @@ def test_an_ended_process_has_no_identity():
     assert not proc.alive(ident)
 
 
+class _Listed:
+    """psutil's reading of a process it still lists as running, started at `started`."""
+
+    def __init__(self, started: float):
+        self.started = started
+
+    def create_time(self) -> float:
+        return self.started
+
+    def status(self) -> str:
+        import psutil
+
+        return psutil.STATUS_RUNNING
+
+
+@pytest.mark.parametrize("handle, expected", [("ended", False), ("running", True),
+                                              ("denied", True), ("gone", False)])
+def test_on_windows_a_process_its_own_handle_reads_ended_is_not_alive(monkeypatch, handle,
+                                                                      expected):
+    """psutil lists the process as running; `alive` takes the end its handle reads, a pid
+    that names no process, and psutil's reading where the process can't be opened."""
+    import psutil
+
+    from moxi import _win
+
+    me = proc.identity(os.getpid())
+    closed: list[int] = []
+
+    def wait_handle(pid):
+        assert pid == me.pid
+        if handle == "gone":
+            raise ProcessLookupError(pid)
+        return None if handle == "denied" else 7
+
+    monkeypatch.setattr(proc, "_WINDOWS", True)
+    monkeypatch.setattr(psutil, "Process", lambda pid: _Listed(me.started))
+    monkeypatch.setattr(_win, "wait_handle", wait_handle)
+    monkeypatch.setattr(_win, "wait_process", lambda found, timeout_ms: (
+        found == 7 and timeout_ms == 0 and handle == "ended"))
+    monkeypatch.setattr(_win, "close_handle", closed.append)
+    assert proc.alive(me) is expected
+    assert closed == ([7] if handle in ("ended", "running") else [])
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a process handle is Windows's")
+def test_on_windows_an_exited_child_psutil_still_lists_is_not_alive(monkeypatch):
+    """A child that exited while its `Popen` still holds a handle on it, read through a
+    psutil that lists it as running, is not alive."""
+    import psutil
+
+    child = subprocess.Popen([PY, "-c", "pass"])
+    ident = proc.identity(child.pid)
+    assert child.wait(timeout=PROC_WAIT_S) == 0
+    monkeypatch.setattr(psutil, "Process", lambda pid: _Listed(ident.started))
+    assert not proc.alive(ident)
+    assert child.returncode == 0  # the Popen, and its handle, outlive the read
+
+
 def test_identity_of_no_pid_is_none():
     assert proc.identity(0) is None
     assert proc.identity(-5) is None

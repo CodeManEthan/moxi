@@ -1325,6 +1325,28 @@ START = """\
 import subprocess, sys
 sys.exit(subprocess.run(sys.argv[1:], timeout=300).returncode)
 """
+#: The interpreter a macOS framework build's `bin/python3.x` starts, giving it this path
+#: as its first argument in place of its own.
+FRAMEWORK_PYTHON = re.compile(r"(.*/)?Python\.app/Contents/MacOS/Python")
+FRAMEWORK = ("/Library/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/"
+             "Contents/MacOS/Python")
+
+
+def stand_in_python() -> str:
+    """The interpreter a stand-in harness runs on, so the first argument it is given is
+    what the agent test reads: where this run's Python is a macOS framework build's
+    `Python.app/Contents/MacOS/Python`, that program as this run's command line gives it;
+    else `sys.executable`."""
+    first = sys.orig_argv[0] if sys.orig_argv else ""
+    return first if FRAMEWORK_PYTHON.fullmatch(first) else sys.executable
+
+
+@pytest.mark.parametrize("first, framework", [(FRAMEWORK, True),
+                                              ("/Users/ada/work/.venv/bin/python", False),
+                                              ("python3", False)])
+def test_a_stand_in_runs_on_a_framework_pythons_own_program(monkeypatch, first, framework):
+    monkeypatch.setattr(sys, "orig_argv", [first, "-m", "pytest"])
+    assert stand_in_python() == (FRAMEWORK if framework else sys.executable)
 
 
 def under_claude(where: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -1335,7 +1357,7 @@ def under_claude(where: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [claude, "-c", START, sys.executable, "-mpytest", "-p", "no:cacheprovider",
          f"--basetemp={where / 'inner'}", *args],
-        executable=sys.executable, cwd=where, env=dict(os.environ), capture_output=True,
+        executable=stand_in_python(), cwd=where, env=dict(os.environ), capture_output=True,
         text=True, timeout=300)
 
 
