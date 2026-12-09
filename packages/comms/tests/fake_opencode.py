@@ -58,6 +58,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+
+
+class _Server(ThreadingHTTPServer):
+    """The stub's HTTP server, bound without `HTTPServer.server_bind`'s
+    `socket.getfqdn`: a reverse lookup of 127.0.0.1 that took about 35 s on GitHub's
+    hosted macOS runner, longer than a launch waits for its window."""
+
+    def server_bind(self):
+        import socketserver
+
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 VERSION = "1.18.34 (fake)"
 FREE_DEFAULT = ["opencode/minimax-m3.1-flash-free", "opencode/big-pickle"]
 
@@ -117,7 +129,7 @@ class FakeOpenCode:
             def do_POST(self):
                 fake.handle(self, "POST")
 
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd = _Server(("127.0.0.1", 0), Handler)
         self.httpd.daemon_threads = True
         self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
