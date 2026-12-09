@@ -3,7 +3,8 @@
 `commission(name, stage, builder=...)` builds a stage the plan holds.
 `commission(name, repo=..., branch=..., builder=...)`, in a flow that does not verify
 its design, declares the stage as it commissions it: under the lowest `B<n>` the round
-has not used, with no `after`, and with the slices and the render pages given. Either runs the write path.
+has not used, with no `after`, and with the slices, the render pages and the target
+systems given. Either runs the write path.
 Under the round's lock it reads the round, its project's log and git, and refuses,
 having made nothing, while any of these does not hold:
 
@@ -171,19 +172,21 @@ class _Look:
 @dataclass(frozen=True)
 class Declaring:
     """What `commission` with no stage declares: the `repo` and `branch` of the build,
-    its `slices`, each `{"id", "what", "minutes"}`, and its `render_pages`."""
+    its `slices`, each `{"id", "what", "minutes"}`, its `render_pages` and its
+    `systems`."""
 
     repo: str
     branch: str
     slices: tuple[dict, ...] = ()
     render_pages: tuple[str, ...] = ()
+    systems: tuple[str, ...] = ()
 
 
 def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
                repo: str | None = None, branch: str | None = None,
                slices: Sequence[tuple[str, str, int]] = (),
-               render_pages: Sequence[str] = (), record: str | None = None,
-               existing: bool = False, settings=None, wait_s: float = write.WAIT_S,
+               render_pages: Sequence[str] = (), systems: Sequence[str] = (),
+               record: str | None = None, existing: bool = False, settings=None, wait_s: float = write.WAIT_S,
                at: str | None = None, env=None,
                caller_: acts.Caller | None = None,
                self_start: bool = False) -> Commissioned:
@@ -193,7 +196,8 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
     - `repo` and `branch`: with no stage, the project the build is in, by key, and its
       branch; `slices`: with no stage, each worker's piece of it as `(id, what,
       minutes)`; `render_pages`: with no stage, the pages its build's shots always take
-      in, each `<module>[:<route>]`. All four are refused with a stage.
+      in, each `<module>[:<route>]`; `systems`: with no stage, the systems its fix
+      targets, each of `settings.SYSTEMS`. All five are refused with a stage.
     - `builder`: who builds it; `by`: who commissions it, the event's actor.
     - `record`: the pointer to the operator's go, when there was one.
     - `existing`: build on a branch that is already there, in place of cutting one.
@@ -206,9 +210,10 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
       later pass can finish a start that was cut off.
 
     Raises `BadArgument` for a builder with no name, for a stage given with a repo,
-    branch, slices or render pages, for no stage without both a repo and a branch, for
-    a slice that can't be one, and for a render page that is not `<module>[:<route>]`
-    or is given twice, `BadName`, `UnknownProject`,
+    branch, slices, render pages or systems, for no stage without both a repo and a
+    branch, for a slice that can't be one, for a render page that is not
+    `<module>[:<route>]` or is given twice, and for a system that is none of
+    `settings.SYSTEMS` or is given twice, `BadName`, `UnknownProject`,
     `NoFolder` or `NoRound` for a round that can't be found, `Refused` with every
     condition that does not hold, and `RoundsError` when git or the file system fails
     to make a folder. A refusal makes nothing and writes nothing. A slice declared
@@ -219,7 +224,7 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
     if not isinstance(builder, str) or not builder.strip():
         raise BadArgument("the build has no builder", "name who builds it: --builder NAME")
     declaring = _declaring(name, stage_id, repo=repo, branch=branch, slices=slices,
-                           render_pages=render_pages)
+                           render_pages=render_pages, systems=systems)
     project, slug = folders.split(name)
     settings = own.load() if settings is None else settings
     home = folders.home(project, settings)
@@ -235,7 +240,8 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
               for word in ("--slice", f"{one['id']}={one['what']}", "--minutes",
                            str(one["minutes"]))),
             *(word for page in declaring.render_pages
-              for word in ("--render-page", page))])
+              for word in ("--render-page", page)),
+            *(word for system in declaring.systems for word in ("--system", system))])
     if existing:
         again += " --existing"
     caller_ = acts.caller() if caller_ is None else caller_
@@ -292,6 +298,8 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
                 "slices": [dict(one) for one in stage.slices]}
             if stage.render_pages:
                 declared["render_pages"] = list(stage.render_pages)
+            if stage.systems:
+                declared["systems"] = list(stage.systems)
             entries.append(write.Entry("stage.declared", declared))
         fields = {"stage": found.stage, "repo": found.repo, "branch": found.branch,
                   "base": found.base, "target": found.target,
@@ -370,15 +378,17 @@ def _as_frozen(state: states.State, stage_id: str) -> list[dict]:
 
 def _declaring(name: str, stage_id: str | None, *, repo: str | None, branch: str | None,
                slices: Sequence[tuple[str, str, int]],
-               render_pages: Sequence[str] = ()) -> Declaring | None:
+               render_pages: Sequence[str] = (),
+               systems: Sequence[str] = ()) -> Declaring | None:
     """What the form with no stage declares, or None for the form that names one.
-    Raises `BadArgument` for a mix of the two forms, a slice that can't be one, and a
-    render page that is no page's name or is given twice."""
+    Raises `BadArgument` for a mix of the two forms, a slice that can't be one, a
+    render page that is no page's name or is given twice, and a system that is none a
+    stage may target or is given twice."""
     if stage_id is not None:
-        if repo is not None or branch is not None or slices or render_pages:
+        if repo is not None or branch is not None or slices or render_pages or systems:
             raise BadArgument(
-                f"{stage_id} is a stage of the plan, and --repo, --branch, --slice and "
-                "--render-page declare a stage of their own",
+                f"{stage_id} is a stage of the plan, and --repo, --branch, --slice, "
+                "--render-page and --system declare a stage of their own",
                 f"moxi rounds commission {name} {stage_id} --builder NAME, or leave "
                 "the stage out to declare one")
         return None
@@ -417,8 +427,19 @@ def _declaring(name: str, stage_id: str | None, *, repo: str | None, branch: str
             raise BadArgument(f"the render page {page} is given twice",
                               "give each page once")
         pages.append(page)
+    targets: list[str] = []
+    for system in systems:
+        problem = own.system_problem(system)
+        if problem is not None:
+            raise BadArgument(f"the system {problem}",
+                              f"--system NAME, each {' or '.join(own.SYSTEMS)}, as "
+                              f"--system {own.SYSTEMS[0]}")
+        if system in targets:
+            raise BadArgument(f"the system {system} is given twice",
+                              "give each system once")
+        targets.append(system)
     return Declaring(repo=repo, branch=branch, slices=tuple(found),
-                     render_pages=tuple(pages))
+                     render_pages=tuple(pages), systems=tuple(targets))
 
 
 def _look(view, *, name: str, round_dir: Path, stage_id: str | None,
@@ -511,7 +532,7 @@ def _to_declare(found: _Look, state: states.State, *, name: str,
     return states.Stage(id=stages.next_id(state), repo=repo, branch=declaring.branch,
                         round=None, after=(), slices=declaring.slices, why=None,
                         version=None, actor=by, at="",
-                        render_pages=declaring.render_pages)
+                        render_pages=declaring.render_pages, systems=declaring.systems)
 
 
 def _git(found: _Look, view, *, name: str, stage, existing: bool, settings, again: str,

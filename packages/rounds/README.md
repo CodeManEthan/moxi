@@ -123,7 +123,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds mark ROUND B<n> --resync` | read a build's base again from git: moved only after the target's history was rewritten under it |
 | `moxi rounds mark ROUND REPORT.md --reread` | read a recorded report again and add the findings, waiting items and decisions its verdict's record lacks; never removes or changes one |
 | `moxi rounds mark ROUND --restamp --record PTR` | re-stamp the design's current version with the digest of its frozen copy, when an edit outside the round rewrote the copy and `design.md` alike; changes no standing, and an ended round takes it too |
-| `moxi rounds commission ROUND --repo KEY --branch NAME --builder NAME [--slice ID=TEXT --minutes N]...` | in a flow that does not verify its design: declare a stage under the lowest `B<n>` not used, and commission it as below |
+| `moxi rounds commission ROUND --repo KEY --branch NAME --builder NAME [--slice ID=TEXT --minutes N]... [--render-page PAGE]... [--system NAME]...` | in a flow that does not verify its design: declare a stage under the lowest `B<n>` not used, with the pages its build's shots always take in and the systems its fix targets (see Stages), and commission it as below |
 | `moxi rounds commission ROUND B<n> --builder NAME [--record PTR] [--existing]` | build a stage: cut its branch from the target, add its worktree under `worktree_dir` as `<repo>/<branch>` and its scratch folder in rounds' cache directory, each with a marker naming the build, copy the repo's `private_files` into the worktree (see Config), and record the build; `--existing` builds on a branch that is there, one strictly inside or around another open build's branch included, and refuses one that overlaps another open build's or that a recorded landing already brought onto the target. It prints the commission block, which goes first in the builder's brief and names `moxi rounds claim` as the builder's first command, then tells you which of the block's rulings the operator has not been shown. Where turns finds the session the command runs in (see Who works on a build), it records it as the build's `started_in` and prints the act's line last |
 | `moxi rounds brief ROUND B<n> --role build\|fix\|merge\|check [--slices FILE] [--report FILE] [--base-read PATH]... [--note TEXT] [--out FILE]` | write the briefs a worker of a stage's open build is handed, each sized as `mark --brief` sizes one, and print their paths one a line, in order (see Briefs) |
 | `moxi rounds claim [ROUND B<n>] [--role ROLE]` | record that you work on a stage's open build, in a role: run it first, from the build's worktree, where ROUND and B<n> may be left out. `--role` takes a role the round's flow gives one of a stage's steps from `build` on (`builder`, the default, or `checker` in the shipped flows; any `by` of a step of your own); another is refused, naming the roles there are. It records the session turns finds above the command and prints `claimed B<n> of ROUND as ROLE; act <id>` last; with no session found it says so and records the claim with none |
@@ -557,6 +557,22 @@ may do. A need is met once that round records the stage finished. Until then the
 `needs-unfinished`. A later design only adds needs; only the operator takes one off, with
 `unafter:B<n>=<project>/<slug>:B<m>`. A need whose stage left its round's plan, or whose
 round ended without finishing it, never is met.
+
+**Target systems.** A stage that fixes something on macOS or Windows says so:
+`systems = ["macos"]`, `["windows"]` or both in its `[[stage]]`, or `--system NAME`,
+once for each, on `commission --repo --branch`. The words are the machines record's
+(`moxi machines`) for those two systems; another word, an empty list or a system named
+twice is refused. Like its repo and branch, a stage's systems are recorded with it and
+never change: a later design that gives the stage other systems is refused. The
+commission block then carries one line:
+
+```text
+target systems: macos: prove the fix on mac-test with moxi remote run; before finish your lead pushes ci-full/fix-paths at your tip
+```
+
+The machine is the first test machine of that system (role `test`, reached by ssh) the
+machines record holds when the block is printed; with machines not installed, or no such
+machine, the line leaves `on <machine>` out. rounds pushes and removes no `ci-full/` ref.
 
 **The self-start.** With `defaults.start_when_ready` on (off as shipped; a project's own
 table may set it), rounds commissions every stage by itself once every stage in its

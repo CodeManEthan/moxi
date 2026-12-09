@@ -10,7 +10,9 @@ commands the builder runs, `claim` first so the build records who works on it,
 saying when, and `moxi rounds precheck` among them where the pre-check's gate applies
 to the build (`_gated`), with a line saying it runs before the check; the one way a
 question reaches the operator (through the lead); who finishes and what must be true
-first; what the build step reads; the rulings
+first; for a stage that names `systems`, each target system with the test machine the
+fix is proved on and the lead's push of `ci-full/<branch>` before finish
+(`_systems_line`); what the build step reads; the rulings
 the build follows, each with the operator's words kept with it and the question or
 decision it answers; the stage's slices; the operator's skips that reach it; the round's
 checklist marks and the skills they name, with the items of a repo the round could not
@@ -23,6 +25,11 @@ for the stage: a cited ruling that was replaced is given as the one in its place
 marked with the id the row cites, and one that was taken back is left out. With no
 design step, or a skipped one, they are the round's own rulings that say what is built and name every stage or this
 one. Nothing else from the register is in the block.
+
+**The target systems line** names, for each system, the first test machine of that
+system the machines record holds and reaches over ssh, read as the block is printed
+(`settings.target_machine`); with machines not installed, its record unreadable or no
+such machine, the line leaves the machine out.
 
 **What the lead is told** after the block, by the same call that commissioned the
 build, is each standing ruling that stands, names the stage's repo in its scope and is
@@ -166,6 +173,21 @@ def _finish_line(state: states.State, settings, *, repo: str, stage: str,
     return lines
 
 
+def _systems_line(stage: states.Stage | None, branch: str) -> list[str]:
+    """The line for a stage that names `systems`: each system, with the test machine the
+    machines record gives it, where it gives one, and the lead's push of the tip to
+    `ci-full/<branch>` before finish; nothing for a stage that names none."""
+    if stage is None or not stage.systems:
+        return []
+    parts = []
+    for system in stage.systems:
+        machine = own.target_machine(system)
+        where = "" if machine is None else f" on {machine}"
+        parts.append(f"{system}: prove the fix{where} with moxi remote run")
+    return [f"target systems: {'; '.join(parts)}; before finish your lead pushes "
+            f"ci-full/{branch} at your tip"]
+
+
 def _judged(state: states.State, stage: str) -> bool:
     """Whether the build of `stage` may owe the render step: the flow has it, the
     operator did not skip it, and the build's commission recorded render settings the
@@ -252,6 +274,7 @@ def block(state: states.State, register: states.State, *, name: str, stage: str,
            "nothing is owed"] if PRECHECK in commands else []),
         "a question for the operator: tell your lead",
         *_finish_line(state, settings, repo=repo, stage=stage, target=target),
+        *_systems_line(planned, branch),
         f"reads: {'; '.join(_reads(_entry(state, BUILD))) or 'nothing named'}",
         "rulings this build follows:" + ("" if gives else " none"),
         *(line for one in gives

@@ -1636,6 +1636,10 @@ def _declare_commission(verbs) -> None:
                         dest="render_pages",
                         help="with no stage: a page the build's shots always take in, "
                              "<module> or <module>:<route>; repeat it for each page")
+    parser.add_argument("--system", metavar="NAME", action="append", default=[],
+                        dest="systems",
+                        help="with no stage: a system other than Linux the fix targets, "
+                             "macos or windows; repeat it for each system")
     parser.add_argument("--builder", metavar="NAME", required=True,
                         help="who builds it")
     parser.add_argument("--record", metavar="PTR",
@@ -1666,6 +1670,7 @@ def _commission(args, out) -> int:
                                     by=_actor(args), repo=args.repo,
                                     branch=args.branch, slices=slices,
                                     render_pages=args.render_pages,
+                                    systems=args.systems,
                                     record=args.record, existing=args.existing)
     for line in made.block.lines:
         print(line, file=out)

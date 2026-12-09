@@ -121,11 +121,12 @@ TYPES = _types(
     EventType("question.put", ("id", "record"), required=("id", "record")),
     # A stage joined the plan: its id, the repo and branch it builds on or the child
     # round it stands for, the stages it comes after, the builds of other rounds it
-    # needs, its slices, and the pages its build's shots always take in
-    # (`render_pages`, each `<module>[:<route>]`), written only when it names some.
+    # needs, its slices, the pages its build's shots always take in (`render_pages`,
+    # each `<module>[:<route>]`) and the systems its fix targets (`systems`, each
+    # `macos` or `windows`), each of those two written only when it names some.
     EventType("stage.declared",
               ("id", "repo", "branch", "round", "after", "slices", "why", "render_pages",
-               "needs")),
+               "systems", "needs")),
     # A stage changed: it waits for more stages (`after`, the ones added) or needs more
     # builds of other rounds (`needs`, the ones added), which a mark writes. A stage
     # waits for fewer, or leaves the plan, by the operator's ruling or by a verdict that

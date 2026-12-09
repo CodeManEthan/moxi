@@ -114,6 +114,33 @@ def test_the_block_says_the_build_its_dirs_commands_and_who_finishes_after_what(
     assert any(line.startswith("skipped by the operator: verify-design (C") for line in said)
 
 
+def test_a_stage_with_target_systems_gets_their_line_after_who_finishes(
+        round_dir, machines_record, capsys):
+    machines_record.add("win-box", os="windows", roles=["test"], shell="powershell")
+    text = ("# A design\n\n```toml rounds\n"
+            + STAGE.replace('after = []', 'after = []\nsystems = ["windows"]', 1)
+            + "\n```\n")
+    (round_dir / "design.md").write_text(text, encoding="utf-8")
+    freezing.freeze(ROUND, by="scout")
+    rule("skip:verify-design")
+
+    said = commission(capsys).splitlines()
+
+    at = said.index("        You do not record a verdict or mark a finding.")
+    assert said[at + 1] == ("target systems: windows: prove the fix on win-box with moxi "
+                            "remote run; before finish your lead pushes ci-full/work at "
+                            "your tip")
+    assert said[at + 2] == "reads: nothing named"
+
+
+def test_a_stage_with_no_target_system_gets_no_line(round_dir, capsys):
+    ready(round_dir)
+
+    said = commission(capsys).splitlines()
+
+    assert not any(line.startswith("target systems:") for line in said)
+
+
 def test_a_repo_with_generated_files_gives_the_builder_merge_target_and_when(
         round_dir, write_config, capsys):
     write_config("""\
