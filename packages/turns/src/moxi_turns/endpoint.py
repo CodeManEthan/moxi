@@ -1118,7 +1118,12 @@ class Endpoint:
                 return
             turn = self.ledger.ended(outcome)
             if turn is None:
-                log.warning("turn %s ended while no turn was open; ignored", turn_id)
+                # Its start went to another load of the harness's plugin, or the endpoint
+                # ended a carried turn first: the end still reaches every watcher.
+                log.warning("turn %s ended while no turn was open; it ends with no "
+                            "deliveries", turn_id)
+                self._emit(TurnEnded(turn_id, self.ledger.session_id, self.ledger.turn_number,
+                                     outcome, (), None, error))
                 return
             turn.answer = answer
             turn.error = error
@@ -1128,6 +1133,36 @@ class Endpoint:
             self._turn_closed(turn)
             self._cond.notify_all()
         self._pump()
+
+    def turn_carried(self, turn_id: str) -> bool:
+        """A main-loop turn a load of the harness's plugin took over from an earlier load
+        (on Claude Code, a runner loaded again while the turn ran) is open. With no turn
+        open, the ledger opens it with no delivery, marked `carried`, and its `TurnStarted`
+        goes out; with one open, nothing changes. True when it opened the turn."""
+        with self._lock:
+            if self._gone is not None or self.ledger.open is not None:
+                return False
+            _, turn = self.ledger.started(turn_id, None)
+            turn.carried = True
+            self._emit(self._turn_started(turn))
+            self._cond.notify_all()
+        return True
+
+    def end_carried(self, turn_id: str | None, why: str) -> bool:
+        """End the open turn as `error` when it is a carried turn (`turn_carried`) and,
+        when `turn_id` is given, the turn of that id; any other open turn stays. `why` goes
+        in the log line. True when it ended the turn."""
+        with self._lock:
+            turn = self.ledger.open
+            if (self._gone is not None or turn is None or not turn.carried
+                    or (turn_id is not None and turn.turn_id != turn_id)):
+                return False
+            log.warning("the carried turn %s ends as error: %s", turn.turn_id, why)
+            self.ledger.ended("error")
+            self._turn_closed(turn)
+            self._cond.notify_all()
+        self._pump()
+        return True
 
     def turn_ending(self, turn_id: str | None) -> None:
         """The harness was told the open turn may end (on Codex, an unblocked Stop

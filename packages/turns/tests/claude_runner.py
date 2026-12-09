@@ -139,10 +139,12 @@ class FakeRunner:
     # The runner's reports, by name.
 
     def session(self, session_id: str, mod_version: str = "0.1.0",
-                transcript_path: str | None = None) -> dict:
-        """The session report; `transcript_path` as a runner loaded again in a running
-        session sends the path it kept."""
+                transcript_path: str | None = None, turn_id: str | None = None) -> dict:
+        """The session report; `transcript_path` and `turn_id` as a runner loaded again in
+        a running session sends what it kept."""
         kept = {} if transcript_path is None else {"transcript_path": transcript_path}
+        if turn_id is not None:
+            kept["turn_id"] = turn_id
         return self.report(leg.R_SESSION, session_id=session_id, mod_version=mod_version,
                            **kept)
 

@@ -443,7 +443,7 @@ describe('the report queue', () => {
     expect(w.got).toEqual([])
     await w.hello()
     expect(w.kinds()).toEqual(['session', 'turn.start', 'turn.complete'])
-    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.14' })
+    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.15' })
     expect(w.reports().map(r => r.seq)).toEqual([1, 2, 3])
     expect(w.reports()[2]).toEqual({ seq: 3, kind: 'turn.complete', turn_id: 't1', reason: 'answer', is_aborted: false, answer: 'done.' })
   })
@@ -655,7 +655,22 @@ describe('the tie: one window per submit', () => {
     const n = w.stateWrites.length
     await w.line(submitLine('d1', 'hello\nsecond line', N1, 'start'))
     expect(w.submits).toEqual([`moxi-turns-window: ${N1}\nhello\nsecond line`])
-    expect(w.stateWrites.slice(n)).toEqual([{ key: 'endpoint', value: { sock: SOCK } }]) // again, before the submit
+    // Again, before the submit; then the prompt's turn.start keeps its id.
+    expect(w.stateWrites.slice(n)).toEqual([{ key: 'endpoint', value: { sock: SOCK } }, { key: 'session', value: { session_id: 'S-1', turn_id: 't1' } }])
+    expect(w.kinds()).toEqual(['session', 'turn.start', 'submit.close'])
+    expect(w.reports()[2]).toMatchObject({ delivery: 'd1', end: 'resolve', reason: null })
+  })
+
+  test("a submit the harness resolves while the prompt's turn.start hook still runs closes after its turn-start", async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    let started: Promise<unknown> = Promise.resolve()
+    w.settle = async () => {
+      started = turnStart($, 't1') // the hook starts, and the resolve comes before it returns
+      return { text: 'x' }
+    }
+    await w.line(submitLine('d1', 'hello', N1, 'start'))
+    await started
     expect(w.kinds()).toEqual(['session', 'turn.start', 'submit.close'])
     expect(w.reports()[2]).toMatchObject({ delivery: 'd1', end: 'resolve', reason: null })
   })
@@ -897,7 +912,7 @@ describe('the session record: the transcript path kept across a reload', () => {
     await sessionStart($)
     expect(w.stateWrites).toContainEqual({ key: 'session', value: RECORD })
     // A fresh start has nothing kept yet, so its session report names no path.
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.14' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.15' })
   })
 
   test("a clear's ready keeps the new session's path in place of the old", async ($: E, on) => {
@@ -920,7 +935,7 @@ describe('the session record: the transcript path kept across a reload', () => {
     const w = world(on)
     w.keptSession = RECORD
     await attached($, w)
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.14', transcript_path: '/p/S-1.jsonl' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.15', transcript_path: '/p/S-1.jsonl' })
     expect(readies(w)).toEqual([])
   })
 
@@ -946,6 +961,91 @@ describe('the session record: the transcript path kept across a reload', () => {
     w.keptSession = { session_id: 'S-0', transcript_path: '/p/S-0.jsonl' }
     await attached($, w)
     expect(session(w)).not.toHaveProperty('transcript_path')
+  })
+})
+
+describe('the session record: the open turn carried across a reload', () => {
+  const session = (w: World) => w.reports().find(r => r.kind === 'session')
+  const kept = (w: World) => w.stateWrites.filter(s => s.key === 'session').map(s => s.value)
+  const uncarried = (w: World) => w.reports().filter(r => r.kind === 'turn.uncarried')
+
+  test("a turn.start writes its id and the session id before its hook returns, into a record with no session id too", async ($: E, on) => {
+    const w = world(on)
+    w.keptSession = { transcript_path: '/p/old.jsonl' }
+    await attached($, w)
+    await turnStart($, 'T1')
+    expect(kept(w)).toEqual([{ session_id: 'S-1', turn_id: 'T1' }])
+    expect(w.kinds()).toEqual(['session', 'turn.start'])
+  })
+
+  test('a turn.complete clears the id before its report', async ($: E, on) => {
+    const w = world(on)
+    let atReport: unknown[] = []
+    w.answers['/report'] = async body => {
+      if (body.kind === 'turn.complete') atReport = kept(w)
+      return {}
+    }
+    await attached($, w)
+    await turnStart($, 'T1')
+    await turnEnd($, 'T1')
+    expect(atReport).toEqual([{ session_id: 'S-1', turn_id: 'T1' }, { session_id: 'S-1', turn_id: null }])
+  })
+
+  test('a ready inside a turn keeps its id, even when the record was emptied', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    await turnStart($, 'T1')
+    w.keptSession = null
+    await sessionStart($)
+    expect(kept(w).at(-1)).toEqual({ session_id: 'S-1', transcript_path: '/p/S-1.jsonl', turn_id: 'T1' })
+  })
+
+  test("loaded again mid-turn: the turn is open and the session report carries its id", async ($: E, on) => {
+    const w = world(on)
+    w.keptSession = { session_id: 'S-1', turn_id: 'T1' }
+    await attached($, w)
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.15', turn_id: 'T1' })
+    // The carried turn is the runner's open turn: a typed prompt does not open one.
+    await $.classic.UserPromptSubmit({ session_id: 'S-1', prompt: 'hi' })
+    expect(w.got.find(g => g.body.event === 'prompt')?.body.opens).toBe(false)
+  })
+
+  for (const [what, record] of [["another session's record", { session_id: 'S-0', turn_id: 'T1' }], ['a record whose turn completed', { session_id: 'S-1', turn_id: null }]] as const) {
+    test(`${what} carries nothing`, async ($: E, on) => {
+      const w = world(on)
+      w.keptSession = record
+      await attached($, w)
+      expect(session(w)).not.toHaveProperty('turn_id')
+    })
+  }
+
+  test('the re-check reports turn.uncarried when the id was cleared after the read', async ($: E, on) => {
+    const w = world(on)
+    w.keptSession = { session_id: 'S-1', turn_id: 'T1' }
+    await attached($, w)
+    w.keptSession = { session_id: 'S-1', turn_id: null }     // an old copy's late clear
+    await w.clock.advance(1999)
+    expect(uncarried(w)).toEqual([])
+    await w.clock.advance(1)
+    expect(uncarried(w)).toEqual([{ seq: 2, kind: 'turn.uncarried', turn_id: 'T1' }])
+  })
+
+  test('the re-check reports nothing while the record holds the id', async ($: E, on) => {
+    const w = world(on)
+    w.keptSession = { session_id: 'S-1', turn_id: 'T1' }
+    await attached($, w)
+    await w.clock.advance(2000)
+    expect(uncarried(w)).toEqual([])
+  })
+
+  test('the re-check reports nothing once the carried turn completed', async ($: E, on) => {
+    const w = world(on)
+    w.keptSession = { session_id: 'S-1', turn_id: 'T1' }
+    await attached($, w)
+    await turnEnd($, 'T1')
+    w.keptSession = { session_id: 'S-1', turn_id: null }
+    await w.clock.advance(2000)
+    expect(uncarried(w)).toEqual([])
   })
 })
 

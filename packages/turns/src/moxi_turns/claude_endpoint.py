@@ -148,6 +148,29 @@ subagent (its runner never kept the path) looks for the session's record by its 
 per session id: `<Claude Code's folder>/projects/<any>/<session id>.jsonl`, the folder
 `moxi.paths.claude_home` places. It takes the file only when exactly one matches; with
 none or several it logs once, and the list comes back with `judged` False.
+
+The carry: a runner loaded again while a main-loop turn ran names that turn on its
+`session` report (`turn_id`, from its session record). When the ledger has no turn open,
+the endpoint opens it there, marked carried (`Endpoint.turn_carried`), before it learns
+the session id, so no caller reads the session idle in between. A carried turn is taken
+as unconfirmed, and ends at the first of:
+
+1. its `turn.complete`, with its outcome;
+2. a main-loop `turn.start` (the ledger closes the open turn `error`);
+3. the runner's `turn.uncarried` naming it, as `error`;
+4. the transcript's last `user` or `assistant` record ending the turn (an assistant record
+   whose `stop_reason` is `end_turn`, `claude_stale.ends_turn`) once neither the runner nor
+   the transcript has moved for `CARRY_SETTLE_S`, as `error`: the turn completed while no
+   runner was loaded to clear it. A turn a Stop hook keeps going can end here early;
+5. the bound: `CARRY_QUIET_S` with no report or ask from the runner and no change to the
+   transcript's modification time since the last read, as `error`. With no record path,
+   the runner's traffic alone.
+
+Every look reads the monotonic clock and compares the modification time with the last
+one read, never with the clock, so a stepped wall clock or a coarse filesystem time
+cannot end a live turn. A thread looks every `CARRY_TICK_S` while a carried turn is open.
+A turn ended early settles its digest unhandled, so it goes again, and the turn's own
+`turn.complete` still reaches every watcher as a turn end with no deliveries.
 """
 
 from __future__ import annotations
@@ -182,6 +205,14 @@ from .results import (Agent, Agents, BOX_STATES, COMMAND_REFUSALS, LOST_DENIED, 
 
 log = logging.getLogger("moxi.turns.claude")
 
+#: How long a carried turn may go with no report or ask from the runner and no write to
+#: the transcript before the endpoint ends it (the carry, above).
+CARRY_QUIET_S = 600.0
+#: How long the runner and the transcript must both be still before a transcript whose last
+#: record ends the turn ends a carried turn (the carry, above).
+CARRY_SETTLE_S = 5.0
+#: How often the endpoint looks at a carried turn while one is open.
+CARRY_TICK_S = 1.0
 #: How long `live()` waits for the runner's `/live` answer. Past it the live facts are
 #: unreadable: a start that asked for the draft or subagent refusal refuses, and a
 #: command refuses `draft` (an unreadable box holds).
@@ -220,6 +251,19 @@ class _Window:
     held_set: bool = False
     #: The delivery, for the window's submit line.
     spec: Delivery | None = None
+
+
+@dataclass
+class _Carry:
+    """The carried turn the endpoint watches (the carry, in the module's doc)."""
+
+    turn_id: str
+    #: The monotonic time the runner or the transcript last moved.
+    moved_at: float
+    #: The transcript's modification time at the last read, or None when unread.
+    mtime: float | None = None
+    #: Whether the transcript's last record was read at `mtime`.
+    judged: bool = False
 
 
 @dataclass
@@ -286,6 +330,13 @@ class ClaudeHarness(Harness):
         #: The fork deliveries handed to the runner and not yet settled by a report.
         self._forks: set[str] = set()
         self.session_known = threading.Event()
+        #: The monotonic clock the carry reads.
+        self.clock = time.monotonic
+        #: How often the carry's thread looks (`CARRY_TICK_S`).
+        self.carry_tick_s = CARRY_TICK_S
+        self._carry: _Carry | None = None
+        self._ticker: threading.Thread | None = None
+        self._closing = threading.Event()
         #: Set once this process raised `load`.
         self._loaded = False
         self.server: leg.LegServer | None = None
@@ -324,6 +375,9 @@ class ClaudeHarness(Harness):
             "floors": ep.floors.values(), **health})
 
     def handle(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+        carry = self._carry                     # runner traffic moves a carried turn
+        if carry is not None:
+            carry.moved_at = self.clock()
         if path == leg.PATH_REPORT:
             return self.report(body)
         if path in (leg.PATH_LIVE, leg.PATH_AGENTS, leg.PATH_RECENT):
@@ -357,6 +411,7 @@ class ClaudeHarness(Harness):
         raise leg.BadRequest(f"no such path {path!r}")
 
     def close(self) -> None:
+        self._closing.set()
         if self.guards is not None:
             self.guards.close()
         if self.server is not None:
@@ -647,6 +702,14 @@ class ClaudeHarness(Harness):
             record_path = _opt_str(body, "transcript_path")
             if record_path is not None:
                 self.record_path = record_path
+            turn_id = _opt_str(body, "turn_id")
+            if turn_id is not None and ep.turn_carried(turn_id):
+                log.info("the runner carried turn %s across its reload; it is open", turn_id)
+                self._carry = _Carry(turn_id, self.clock(), _mtime(self.record_path))
+                if self._ticker is None:
+                    self._ticker = threading.Thread(target=self._carry_loop, daemon=True,
+                                                    name="moxi-turns-carry")
+                    self._ticker.start()
             self._learn(_opt_str(body, "session_id"))
         elif kind == leg.R_TURN_START:
             turn_id = _opt_str(body, "turn_id")
@@ -663,6 +726,12 @@ class ClaudeHarness(Harness):
             answer = body.get("answer")
             ep.turn_ended(_opt_str(body, "turn_id"), _outcome(body),
                           answer=answer if isinstance(answer, str) and answer else None)
+        elif kind == leg.R_TURN_UNCARRIED:
+            turn_id = _opt_str(body, "turn_id")
+            if turn_id is None or not ep.end_carried(
+                    turn_id, "the runner's session record no longer holds it"):
+                log.info("turn.uncarried for %s, which is not the open carried turn; it "
+                         "changes nothing", turn_id)
         elif kind == leg.R_SUBMIT_CLOSE:
             delivery, end = body.get("delivery"), body.get("end")
             if end not in leg.ENDS:
@@ -734,6 +803,47 @@ class ClaudeHarness(Harness):
             reason = f"{LOST_GONE}: {reason}"
         ep.lost(delivery, reason)
         return {}
+
+    def carry_tick(self) -> None:
+        """One look at the carried turn: end it when the transcript shows it ended or the
+        bound passed (the carry, in the module's doc)."""
+        with self._lock:
+            carry = self._carry
+            if carry is None:
+                return
+            turn = self.endpoint.ledger.open
+            if turn is None or not turn.carried or turn.turn_id != carry.turn_id:
+                self._carry = None
+                return
+            now, path = self.clock(), self.record_path
+            mtime = _mtime(path)
+            if mtime != carry.mtime:
+                carry.mtime, carry.moved_at, carry.judged = mtime, now, False
+            quiet = now - carry.moved_at
+            why = None
+            if quiet >= CARRY_QUIET_S:
+                why = (f"no word from the runner and no write to the transcript in "
+                       f"{int(CARRY_QUIET_S)} s")
+            elif path is not None and quiet >= CARRY_SETTLE_S and not carry.judged:
+                carry.judged = True
+                if claude_stale.ends_turn(path):
+                    why = "the transcript's last record ends the turn"
+            if why is None:
+                return
+            self._carry = None
+            self.endpoint.end_carried(carry.turn_id, why)
+        self._hand_next()
+
+    def _carry_loop(self) -> None:
+        while not self._closing.wait(self.carry_tick_s):
+            try:
+                self.carry_tick()
+            except Exception:  # noqa: BLE001 - one failed look leaves the next
+                log.exception("the look at the carried turn failed")
+            with self._lock:
+                if self._carry is None:
+                    self._ticker = None
+                    return
 
     def _learn(self, session_id: str | None) -> None:
         if not session_id:
@@ -1154,6 +1264,16 @@ def find_record(session_id: str, env: Mapping[str, str] | None = None) -> list[P
         except OSError:
             continue
     return found
+
+
+def _mtime(path: str | None) -> float | None:
+    """The modification time of the file at `path`, or None with no path or no file."""
+    if path is None:
+        return None
+    try:
+        return os.stat(path).st_mtime
+    except OSError:
+        return None
 
 
 def _opt_str(body: dict[str, Any], key: str) -> str | None:

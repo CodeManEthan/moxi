@@ -502,13 +502,13 @@ def test_the_claude_endpoints_refusal_path_marks_its_session():
     from moxi_turns import claude_leg as leg
     from moxi_turns.claude_endpoint import ClaudeHarness
 
-    known = SimpleNamespace(endpoint=SimpleNamespace(
+    known = SimpleNamespace(_carry=None, endpoint=SimpleNamespace(
         ledger=SimpleNamespace(session_id="s-known"), env={}))
     assert ClaudeHarness.handle(known, leg.PATH_RUN_LIMIT_REFUSED,
                                 {"session_id": "s-body"}) == {}
     assert rl.run_limit_reached("claude", "s-known") is True
     assert rl.run_limit_reached("claude", "s-body") is False
-    unknown = SimpleNamespace(endpoint=SimpleNamespace(
+    unknown = SimpleNamespace(_carry=None, endpoint=SimpleNamespace(
         ledger=SimpleNamespace(session_id=None), env={}))
     assert ClaudeHarness.handle(unknown, leg.PATH_RUN_LIMIT_REFUSED,
                                 {"session_id": "s-body"}) == {}

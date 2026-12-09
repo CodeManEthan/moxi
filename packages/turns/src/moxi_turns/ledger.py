@@ -50,7 +50,8 @@ class Turn:
     #: The session's turn number this turn took when it opened.
     turn_number: int = 0
     #: The wall-clock time (Unix seconds) the ledger opened the turn. A turn held for its
-    #: tie keeps it once tied.
+    #: tie keeps it once tied. For a carried turn it is the time of the carry, not of the
+    #: turn's start.
     started_at: float = 0.0
     #: The turns command the harness ran this turn for (`compact`), or None.
     command: str | None = None
@@ -67,6 +68,9 @@ class Turn:
     #: The harness was told the turn may end (a Codex Stop answered unblocked). The turn
     #: stays open until the harness says it ended, but takes no more steers.
     ending: bool = False
+    #: The turn was opened at a carry (`Endpoint.turn_carried`): a load of the harness's
+    #: plugin took it over from an earlier load, and its start was never seen here.
+    carried: bool = False
 
 
 class TurnLedger:

@@ -183,7 +183,9 @@ is null but for a `fork`'s. turns never acts on a
   `{turn_id, opening, command, started_at}`, or null. `opening` is the opening delivery's
   `{id, ref}`, or null when no delivery opened the turn: the person's own turn when
   `command` is also null, a turns command's turn (a Codex `compact`) when it is not.
-  `started_at` is the wall-clock time (Unix seconds, a float like `at`) the turn began.
+  `started_at` is the wall-clock time (Unix seconds, a float like `at`) the turn began; for
+  a turn the endpoint took over from an earlier load of the harness's plugin (Claude Code,
+  a plugin reload mid-turn) it is the time of the takeover.
   `turn` is set in the same step that sends `turn.started` and cleared in the step that
   sends `turn.ended`. So a watch sees an open turn in its first facts or in a
   `turn.started`, never both and never neither. A turn the endpoint holds for its tie to a
@@ -887,6 +889,9 @@ On a `watch` connection, in the order the endpoint's ledger saw them:
   empty for a turn no delivery opened. On `turn.ended` it holds every delivery the turn
   took: the opening one first, then each steered one in the order taken. So a caller needs
   no table of its own: a turn's notifications name each delivery and its `ref`.
+- A `turn.ended` can name a turn the endpoint holds no record of: one whose start went to
+  an earlier load of the harness's plugin, or one the endpoint already ended. Its
+  `deliveries` is then empty, and it still marks a turn boundary.
 - `turn.steered` comes when the harness confirms it took a steered delivery into the
   running turn.
 - `command` is `compact` for a turn the harness ran to compact on a turns command (Codex),

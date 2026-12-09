@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- A turn open while Claude's runner is loaded again is carried to the new endpoint, so a
+  reload no longer reads the session idle mid-turn. The runner keeps the open turn's id in
+  its session record (`turn_id`, written at `turn.start` alongside its report and cleared
+  first at `turn.complete`) and names it on the `session` report; the endpoint opens it
+  with no delivery before the session id is known. The new `turn.uncarried` report drops
+  it when the record no longer holds it 2 s on. The endpoint also ends a carried turn as
+  `error` when the transcript's last record ends the turn and nothing has moved for 5 s,
+  or after 600 s with no runner traffic and no transcript write. A turn end with no turn
+  open now goes out as `turn.ended` with no deliveries, on every harness, in place of
+  being dropped. The runner is 0.3.15.
 - The run limit warns once a turn before it refuses: the call that crosses
   `run_limit.warn_percent` (default 80, 0 is off) of either bound runs with the line
   `run_limit.warning_text`, whose default names the launch's hand-off file and its first

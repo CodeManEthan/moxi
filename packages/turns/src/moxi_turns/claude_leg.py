@@ -186,14 +186,18 @@ Requests (runner and gate to endpoint, `POST` on `mod.sock`)
 `/report` — one report from the runner's ordered queue. Each carries `seq`, the queue's
 own count from 1 for this load, and `kind`:
 
-    session        {session_id, mod_version, transcript_path?}
+    session        {session_id, mod_version, transcript_path?, turn_id?}
                                                     the runner's `$.session.id()`; a
                                                     runner loaded again in a running
                                                     session adds the `transcript_path` of
                                                     its last ready, kept in its session
                                                     record, when that ready's session id is
-                                                    this one
+                                                    this one, and `turn_id`, the main-loop
+                                                    turn the record held open (a carried
+                                                    turn, which the runner takes as open)
     turn.start     {turn_id}                        a main-loop `turn.start`
+    turn.uncarried {turn_id}                        the carried turn is not open: 2 s on,
+                                                    the session record no longer held it
     turn.complete  {turn_id, reason, is_aborted, answer}
                                                     a main-loop `turn.complete`; `answer`
                                                     is its final visible text
@@ -407,14 +411,15 @@ PATHS = (PATH_REPORT, PATH_LIVE, PATH_AGENTS, PATH_RECENT, PATH_STOP, PATH_CONTE
 
 #: The report kinds.
 R_SESSION, R_TURN_START, R_TURN_COMPLETE = "session", "turn.start", "turn.complete"
+R_TURN_UNCARRIED = "turn.uncarried"
 R_SUBMIT_CLOSE, R_SUBMIT_BOUND = "submit.close", "submit.bound"
 R_APPEND_DONE, R_APPEND_FAILED, R_APPEND_HELD = "append.done", "append.failed", "append.held"
 R_COMMAND_DONE = "command.done"
 R_FORK_STARTED, R_FORK_DONE, R_FORK_RELEASED, R_FORK_LOST = (
     "fork.started", "fork.done", "fork.released", "fork.lost")
-REPORTS = (R_SESSION, R_TURN_START, R_TURN_COMPLETE, R_SUBMIT_CLOSE, R_SUBMIT_BOUND,
-           R_APPEND_DONE, R_APPEND_FAILED, R_APPEND_HELD, R_COMMAND_DONE, R_FORK_STARTED,
-           R_FORK_DONE, R_FORK_RELEASED, R_FORK_LOST)
+REPORTS = (R_SESSION, R_TURN_START, R_TURN_COMPLETE, R_TURN_UNCARRIED, R_SUBMIT_CLOSE,
+           R_SUBMIT_BOUND, R_APPEND_DONE, R_APPEND_FAILED, R_APPEND_HELD, R_COMMAND_DONE,
+           R_FORK_STARTED, R_FORK_DONE, R_FORK_RELEASED, R_FORK_LOST)
 
 #: A submit window's ends: the three of every submit, and a held steer's `carried`.
 END_RESOLVE, END_DROP, END_FAIL, END_CARRIED = "resolve", "drop", "fail", "carried"
@@ -588,7 +593,7 @@ __all__ = ["LEG", "STOP_AFTER_CLEAR", "NOT_STOPPED_AFTER_CLEAR", "LINE_HELLO", "
            "PATH_AFTER_TOOL", "PATH_USAGE",
            "PATH_GATE_ENTRY", "PATH_GATE_COMMAND", "PATH_HOOK_TIMES", "PATH_RUN_LIMIT_REFUSED",
            "PATHS", "R_SESSION",
-           "R_TURN_START", "R_TURN_COMPLETE", "R_SUBMIT_CLOSE", "R_SUBMIT_BOUND", "R_APPEND_DONE",
+           "R_TURN_START", "R_TURN_COMPLETE", "R_TURN_UNCARRIED", "R_SUBMIT_CLOSE", "R_SUBMIT_BOUND", "R_APPEND_DONE",
            "R_APPEND_FAILED", "R_APPEND_HELD",
            "R_COMMAND_DONE", "R_FORK_STARTED", "R_FORK_DONE", "R_FORK_RELEASED", "R_FORK_LOST", "REPORTS", "END_RESOLVE", "END_DROP", "END_FAIL", "END_CARRIED", "ENDS",
            "GATE_CODES", "NONCE_LINE", "LATE", "MAX_BODY",

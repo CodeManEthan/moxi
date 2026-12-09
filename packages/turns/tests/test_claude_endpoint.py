@@ -5,6 +5,7 @@ API. The tie's window and its three ends, holding, the context asks, `/clear` an
 
 from __future__ import annotations
 
+import json
 import os
 import queue
 import subprocess
@@ -405,6 +406,137 @@ def _stale_transcripts(runner, root, *agent_ids):
 
 
 STALE = {"id": "old", "type": "general-purpose", "description": "d", "status": "waiting"}
+
+
+class _Clock:
+    """A monotonic clock the test moves."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def _carrying(claude, monkeypatch, record_path=None):
+    """A new endpoint whose runner, loaded again mid-turn, carries turn T1: the endpoint,
+    its runner, the fake clock, every turn event emitted in order, and the ledger's open
+    turn as `learn_session` found it."""
+    ep, runner = claude(session=None)
+    clock = _Clock()
+    ep.harness.clock = clock
+    ep.harness.carry_tick_s = 3600               # the test looks itself
+    emitted, at_learn = [], []
+    emit, learn = ep._emit, ep.learn_session
+    monkeypatch.setattr(ep, "_emit", lambda ev: (emitted.append(ev), emit(ev)))
+    monkeypatch.setattr(ep, "learn_session",
+                        lambda sid: (at_learn.append(ep.ledger.open), learn(sid))[1])
+    runner.session("s-1", transcript_path=record_path, turn_id="T1")
+    ep.open()
+    return ep, runner, clock, emitted, at_learn
+
+
+def _turn_events(emitted):
+    return [(type(e).__name__, e.turn_id, getattr(e, "outcome", None), e.deliveries)
+            for e in emitted if type(e).__name__ in ("TurnStarted", "TurnEnded")]
+
+
+def _assistant_end(path, stop_reason="end_turn"):
+    path.write_text(json.dumps({"type": "user", "timestamp": "2026-12-01T00:00:00Z",
+                                "message": {"role": "user", "content": "go"}}) + "\n"
+                    + json.dumps({"type": "assistant", "timestamp": "2026-12-01T00:00:01Z",
+                                  "message": {"role": "assistant",
+                                              "stop_reason": stop_reason}}) + "\n")
+
+
+def test_a_carried_turn_opens_before_the_session_is_known_and_ends_at_its_complete(
+        claude, monkeypatch):
+    ep, runner, _, emitted, at_learn = _carrying(claude, monkeypatch)
+    assert at_learn[0] is not None and at_learn[0].turn_id == "T1" and at_learn[0].carried
+    f = turns.find(session_id="s-1").facts()
+    assert f.turn_open and f.turn.turn_id == "T1"
+    runner.turn_complete("T1")
+    assert _turn_events(emitted) == [("TurnStarted", "T1", None, ()),
+                                     ("TurnEnded", "T1", "answer", ())]
+    assert not turns.find(session_id="s-1").facts().turn_open
+
+
+def test_a_turn_already_open_is_not_carried(claude):
+    ep, runner = claude(session=None)
+    runner.turn_start("T2")
+    runner.session("s-1", turn_id="T1")
+    ep.open()
+    f = turns.find(session_id="s-1").facts()
+    assert (f.turn_number, f.turn.turn_id, ep.ledger.open.carried) == (1, "T2", False)
+
+
+def test_uncarried_ends_the_carried_turn_and_changes_no_other(claude, monkeypatch):
+    ep, runner, _, emitted, _ = _carrying(claude, monkeypatch)
+    runner.report(leg.R_TURN_UNCARRIED, turn_id="T0")      # not the carried one
+    assert ep.ledger.open is not None
+    runner.report(leg.R_TURN_UNCARRIED, turn_id="T1")
+    assert ep.ledger.open is None
+    assert _turn_events(emitted)[-1] == ("TurnEnded", "T1", "error", ())
+    runner.turn_start("T2")
+    runner.report(leg.R_TURN_UNCARRIED, turn_id="T2")      # a turn that started here
+    assert ep.ledger.open.turn_id == "T2"
+
+
+def test_a_newer_turn_start_ends_the_carried_turn(claude, monkeypatch):
+    ep, runner, _, emitted, _ = _carrying(claude, monkeypatch)
+    runner.turn_start("T2")
+    assert _turn_events(emitted)[1:] == [("TurnEnded", "T1", "error", ()),
+                                         ("TurnStarted", "T2", None, ())]
+
+
+def test_the_carry_bound_ends_a_quiet_carried_turn_and_its_late_end_still_goes_out(
+        claude, monkeypatch, tmp_path):
+    record = tmp_path / "s-1.jsonl"
+    _assistant_end(record, stop_reason="tool_use")       # the turn's last record runs on
+    ep, runner, clock, emitted, _ = _carrying(claude, monkeypatch, str(record))
+    d = turns.find(session_id="s-1").deliver("digest")
+    clock.now += claude_endpoint.CARRY_QUIET_S - 1
+    ep.harness.carry_tick()
+    assert ep.ledger.open is not None and runner.no_line()
+    clock.now += 1
+    ep.harness.carry_tick()
+    assert ep.ledger.open is None
+    assert runner.next_line()["delivery"] == d.id        # the waiting delivery goes
+    runner.turn_complete("T1")                           # its real end, after the bound's
+    assert _turn_events(emitted)[1:] == [("TurnEnded", "T1", "error", ()),
+                                         ("TurnEnded", "T1", "answer", ())]
+
+
+def test_runner_traffic_or_a_transcript_write_keeps_a_carried_turn(
+        claude, monkeypatch, tmp_path):
+    record = tmp_path / "s-1.jsonl"
+    _assistant_end(record, stop_reason="tool_use")
+    ep, runner, clock, _, _ = _carrying(claude, monkeypatch, str(record))
+    clock.now += claude_endpoint.CARRY_QUIET_S - 10
+    runner.post(leg.PATH_LIVE, {"ask": 999})              # any ask moves it
+    clock.now += 20
+    ep.harness.carry_tick()
+    assert ep.ledger.open is not None
+    clock.now += claude_endpoint.CARRY_QUIET_S - 10
+    os.utime(record, (1, 1))                              # a changed mtime, any value
+    ep.harness.carry_tick()
+    clock.now += 20
+    ep.harness.carry_tick()
+    assert ep.ledger.open is not None
+
+
+def test_a_transcript_whose_last_record_ends_the_turn_ends_the_carried_turn_once_still(
+        claude, monkeypatch, tmp_path):
+    record = tmp_path / "s-1.jsonl"
+    _assistant_end(record)
+    ep, runner, clock, emitted, _ = _carrying(claude, monkeypatch, str(record))
+    clock.now += claude_endpoint.CARRY_SETTLE_S - 1
+    ep.harness.carry_tick()
+    assert ep.ledger.open is not None
+    clock.now += 1
+    ep.harness.carry_tick()
+    assert ep.ledger.open is None
+    assert _turn_events(emitted)[-1] == ("TurnEnded", "T1", "error", ())
 
 
 def _projects_dir():

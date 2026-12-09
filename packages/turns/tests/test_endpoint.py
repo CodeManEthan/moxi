@@ -420,6 +420,31 @@ def test_watch_yields_every_turn_event_then_gone(make_endpoint):
     ]
 
 
+def test_an_end_with_no_turn_open_still_reaches_the_watch_with_no_deliveries(
+        make_endpoint, caplog):
+    # Its start went to another load of the plugin, or a carried turn was ended first.
+    ep, fake = make_endpoint()
+    s = turns.find(session_id="s-1")
+    events = []
+    w = s.watch()
+    t = threading.Thread(target=lambda: events.extend(w))
+    t.start()
+    fake.start_turn()
+    fake.end_turn()
+    with caplog.at_level("WARNING", logger="moxi.turns"):
+        ep.turn_ended("t-other", "aborted")
+    assert not s.facts().turn_open
+    ep.on_gone("bye")
+    t.join(3)
+    assert events == [
+        turns.TurnStarted("t1", "s-1", 1),
+        turns.TurnEnded("t1", "s-1", 1, "answer"),
+        turns.TurnEnded("t-other", "s-1", 1, "aborted"),
+        turns.Gone("bye"),
+    ]
+    assert "turn t-other ended while no turn was open" in caplog.text
+
+
 def test_the_turn_number_counts_this_session_and_a_missed_end_closes_as_error(
         make_endpoint):
     ep, fake = make_endpoint()

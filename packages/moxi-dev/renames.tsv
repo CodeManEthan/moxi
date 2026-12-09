@@ -6580,6 +6580,7 @@ turns	packages/turns/src/moxi_turns/claude_endpoint.py	ep.refused(delivery, "idl
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	ep.refused(w.delivery, reason if reason in leg.GATE_CODES	use	refused	on_refused
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	ep.refused(w.delivery, reason)	use	refused	on_refused
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	ep.steered(delivery)	use	steered	on_steered
+turns	packages/turns/src/moxi_turns/claude_endpoint.py	self._closing.set()	keep	set	set
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	self.ended.set()	keep	set	set
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	self.session_known.set()	keep	set	set
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	slot[0].set()	keep	set	set
