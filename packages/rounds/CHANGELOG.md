@@ -9,9 +9,9 @@
   result of the wrong shape, and records a `check.ran` with `by = "cloud"`, exit 0 for a
   green result. The result is the build's check, so it is green only when every
   environment failure passed its rerun, whatever its kind, an exit of 1 has a flaky test
-  or such a failure to account for it, and every package not `"passed"` is named by a
-  failed, flaky or rerun-passed environment failure id. An environment failure that
-  didn't pass keeps it red, and the check prints the tests the cloud couldn't run and
+  or such a failure to account for it, and every package is `"passed"` (a package whose
+  only failures were flaky or passed their rerun reads `"passed"`). An environment
+  failure that didn't pass keeps it red, and the check prints the tests the cloud couldn't run and
   the fix, `moxi rounds check --local`, which runs the build's scoped check here
   (refused for a build not checked in the cloud) and whose pass meets the check step and
   gate 3. `--wait` reads every 60 s up to `wait_s`, through a failed `ls-remote` or

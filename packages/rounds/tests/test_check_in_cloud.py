@@ -226,8 +226,8 @@ def test_a_red_result_shows_only_the_reasons_that_hold(
 
     assert (done.state, again.state, again.already) == (cloud_check.RED,) * 2 + (True,)
     for each in (done, again):
-        assert len(each.why) == 1 and "the package core is 'failed'" in each.why[0], \
-            each.why
+        assert each.why == ("the package rounds is 'failed', not 'passed'",
+                            "the package core is 'failed', not 'passed'"), each.why
 
 
 def bus(test_id: str, rerun: str = "passed") -> dict:
@@ -237,35 +237,33 @@ def bus(test_id: str, rerun: str = "passed") -> dict:
 @pytest.mark.parametrize("fields, said", [
     ({"packages": {"rounds": "passed", "moxi": "passed"}}, None),
     ({"exit": 1}, "nothing in flaky or environment_failures accounts for it"),
-    ({"exit": 1, "packages": {"rounds": "failed"}},
-     "nothing in flaky or environment_failures accounts for it"),
+    ({"exit": 1, "packages": {"rounds": "failed"}}, "the package rounds is 'failed'"),
     ({"exit": 0, "packages": {"rounds": "failed"}}, "the package rounds is 'failed'"),
     ({"exit": 1, "packages": {"rounds": "not run", "moxi": "passed"},
       "flaky": ["packages/moxi/tests/t.py::x"]},
      "the package rounds is 'not run'"),
-    ({"exit": 1, "packages": {"rounds": "failed"}, "flaky": ["tests/test_a.py::x"]}, None),
-    ({"exit": 1, "packages": {"rounds": "failed"},
+    ({"exit": 1, "packages": {"rounds": "passed", "moxi": "passed"},
+      "flaky": ["packages/rounds/tests/test_a.py::x", "tests/test_b.py::y"]}, None),
+    ({"exit": 1, "packages": {"rounds": "passed"},
       "environment_failures": [bus("tests/test_a.py::x")]}, None),
+    ({"exit": 1, "packages": {"rounds": "failed"}, "flaky": ["tests/test_a.py::x"]},
+     "the package rounds is 'failed'"),
     ({"exit": 1, "packages": {"rounds": "failed"},
-      "environment_failures": [bus("tests/test_a.py::x", "not run")]},
-     "did not pass its rerun"),
-    ({"exit": 1, "packages": {"rounds": "failed", "moxi": "failed"},
-      "flaky": ["packages/rounds/tests/test_a.py::x"]}, "the package moxi is 'failed'"),
+      "environment_failures": [bus("tests/test_a.py::x")]},
+     "the package rounds is 'failed'"),
+    ({"exit": 1, "packages": {"rounds": "failed", "cloud": "passed"},
+      "flaky": ["packages/rounds/tests/a.py::t"]}, "the package rounds is 'failed'"),
     ({"exit": 1, "packages": {"rounds": "failed", "moxi": "failed"},
       "flaky": ["packages/rounds/tests/test_a.py::x"],
-      "environment_failures": [bus("packages\\moxi\\tests\\test_b.py::y")]}, None),
-    ({"exit": 1, "packages": {"rounds": "failed", "moxi": "failed"},
-      "flaky": ["tests/test_a.py::x", "tests/test_b.py::y"]},
+      "environment_failures": [bus("packages\\moxi\\tests\\test_b.py::y")]},
      "the package moxi is 'failed'"),
+    ({"exit": 1, "packages": {"rounds": "passed"},
+      "environment_failures": [bus("tests/test_a.py::x", "not run")]},
+     "did not pass its rerun"),
     ({"exit": 1, "packages": {"rounds": "failed", "moxi": "passed"},
       "failed_ids": ["tests/test_a.py::x"]}, "1 failed: tests/test_a.py::x"),
-    ({"exit": 1, "packages": {"rounds": "failed", "cloud": "passed"},
-      "flaky": ["tests/test_a.py::t"]}, "the package rounds is 'failed'"),
-    ({"exit": 1, "packages": {"cloud": "passed", "rounds": "failed"},
-      "environment_failures": [bus("tests/test_a.py::t")]},
-     "the package rounds is 'failed'"),
 ])
-def test_each_package_not_passed_and_an_exit_of_one_need_an_account(fields, said):
+def test_a_package_not_passed_is_red_and_an_exit_of_one_needs_an_account(fields, said):
     why = cloud_check.not_green({"exit": 0, "packages": {"rounds": "passed"},
                                  "failed_ids": [], "flaky": [],
                                  "environment_failures": [], **fields})

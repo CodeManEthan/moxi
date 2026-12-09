@@ -38,10 +38,11 @@ path, the round's lock held only to read and to append:
    `failed_ids` is empty, `packages` names at least one package, and every environment
    failure passed its rerun alone (`rerun` is `"passed"`), whatever its kind; tests
    under `flaky` don't count against it. An `exit` of 1 needs a flaky test or a
-   rerun-passed environment failure to account for it, and each package not
-   `"passed"` needs a failed, flaky or rerun-passed environment failure id that names
-   it (`unaccounted`). An environment failure that didn't pass its
-   rerun is a test the cloud couldn't run (`not_run_there`): `moxi rounds check
+   rerun-passed environment failure to account for it, and every package must be
+   `"passed"`: a package whose only failures were flaky or passed their rerun reads
+   `"passed"`, so one that doesn't had a failure of another kind, and nothing in
+   `flaky` or `environment_failures` makes it green. An environment failure that
+   didn't pass its rerun is a test the cloud couldn't run (`not_run_there`): `moxi rounds check
    --local` runs the build's scoped check here, whose pass meets the gate. Under the
    lock again, with the tip still `T` and the
    worktree still clean, it appends a `check.ran` under the step `check` with
@@ -96,8 +97,7 @@ SKIP_CI = "[skip ci]"
 #: The rerun an environment failure must have passed for the result to be green: one
 #: that failed or was not run is a test the cloud couldn't run.
 RERUN_PASSED = "passed"
-#: What a package of a result must be for the result to be green, unless a failed,
-#: flaky or rerun-passed environment failure id accounts for it.
+#: What every package of a result must be for the result to be green.
 PACKAGE_PASSED = "passed"
 #: The exit codes a green result may carry: 0, or 1 for flaky tests and environment
 #: failures that passed their rerun alone.
@@ -380,31 +380,12 @@ def not_green(data: Mapping) -> list[str]:
     if not isinstance(flaky, list):
         why.append("its flaky is not a list")
         flaky = []
-    excused = [str(one) for one in flaky] + passed_there
-    if code == 1 and not excused and not failed and not why:
+    why.extend(f"the package {package} is {value!r}, not {PACKAGE_PASSED!r}"
+               for package, value in packages.items() if value != PACKAGE_PASSED)
+    if code == 1 and not flaky and not passed_there and not why:
         why.append("the check exited 1 and nothing in flaky or environment_failures "
                    "accounts for it")
-    named = excused + ([str(one) for one in failed] if isinstance(failed, list) else [])
-    for package in unaccounted(packages, named):
-        why.append(f"the package {package} is {packages[package]!r}, not "
-                   f"{PACKAGE_PASSED!r}, and no failed, flaky or environment failure "
-                   "id it holds accounts for it")
     return why
-
-
-def unaccounted(packages: Mapping, ids: list[str]) -> list[str]:
-    """The packages of a result's `packages` whose value is not `PACKAGE_PASSED` and that
-    none of `ids` (its failed, flaky and rerun-passed environment failure ids) accounts
-    for. An id accounts for the package it names as a part of its path (`/`, `\\` and
-    `:` split it). An id that names no package of the result can be tied to a package
-    only when the result names one package, and then accounts for it; in a result of
-    several packages it accounts for none, as it may be any of theirs."""
-    names = {str(name) for name in packages}
-    others = [str(name) for name, value in packages.items() if value != PACKAGE_PASSED]
-    parts = [set(re.split(r"[/\\:\s]+", one)) for one in ids]
-    named = {name for name in others if any(name in each for each in parts)}
-    tied = len(names) == 1 and any(not (each & names) for each in parts)
-    return [name for name in others if name not in named and not tied]
 
 
 def not_run_there(failures) -> list[str]:
