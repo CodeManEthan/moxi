@@ -685,7 +685,8 @@ def read_clipped(page: Any, *, module: str | None = None, route: str = "",
     With `toggle_band`, at each width it reads the page with the shell's band of pages
     hidden, shown, hidden again and shown again, toggled through its button, and leaves it
     hidden. Without it, it reads the page once at each width, in the band state the page
-    is in. With `module` it first opens that module's panel at `route` through
+    is in. At each width it reads the band only once the page has drawn a frame at that
+    width. With `module` it first opens that module's panel at `route` through
     `navigate()`; with none it reads the page as it is.
     """
     if module is not None:
@@ -696,6 +697,9 @@ def read_clipped(page: Any, *, module: str | None = None, route: str = "",
     read: list[dict[str, Any]] = []
     for width in widths:
         page.set_viewport_size({"width": width, "height": height})
+        # The shell shows or hides the band for the new width at its next frame (see
+        # `_flip_band`): a band read before then holds the old width's state.
+        page.evaluate(_NEXT_FRAME)
         if module is not None and not read:
             _open_page(page, module, route)
         states = [False, True, False, True] if toggled else [has_band and _band_open(page)]
