@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A scoped `moxi-dev check` whose changed paths hold a web input (a package's `web/`
+  files, `tools/web/`, the root's npm lock) fails when it can't compare the built web
+  files with their sources (no `node` or `npm` on PATH, or no `node_modules` at the
+  root): its summary reads `web fail` and its line names why, the fix and that the change
+  touched web inputs. A scoped check with no web input changed, and `--full`, still print
+  the line and read `web skipped`.
 - A check or `moxi-dev cap` run killed for memory names the cap that ended it from
   evidence read for that run alone: the kernel's `oom-kill:` record whose killed task was
   in its scope (its own MemoryMax, a group's cap such as `moxi-tests.slice`'s
