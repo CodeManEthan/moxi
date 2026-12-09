@@ -316,6 +316,38 @@ def test_a_task_the_text_doesn_t_hold_is_unreadable(command):
     assert any(one.unreadable for one in gate.shell_starts(command))
 
 
+@pytest.mark.parametrize("command, dialect", [
+    ("claude --cloud 'Fix the test' > \"$LOG\"", "sh"),
+    ("claude --cloud 'Fix the test' 2>> \"$X\"", "sh"),
+    ("claude --cloud 'Fix the test' 2>\"$LOG\"", "sh"),
+    ("claude --cloud 'Fix the test' >$LOG", "sh"),
+    ("claude --cloud 'Fix the test' &> \"$LOG\"", "sh"),
+    ("claude --cloud 'Fix the test' <<EOF\n$X\nEOF", "sh"),
+    ("LOG=$HOME/x claude --cloud 'Fix the test'", "sh"),
+    ("claude --cloud 'Fix the test' --model \"$M\"", "sh"),
+    ("claude --cloud 'Fix the test' > $f", "powershell"),
+    ("claude --cloud 'Fix the test' 2>> \"$f\"", "powershell"),
+    ("claude --cloud 'Fix the test' *> $env:LOG", "powershell"),
+    ("claude --cloud 'Fix the test' --model $m", "powershell"),
+])
+def test_a_dollar_outside_the_task_word_leaves_the_task_readable(command, dialect):
+    assert [one.task for one in gate.shell_starts(command, dialect=dialect)] == [
+        "Fix the test"]
+
+
+@pytest.mark.parametrize("command, dialect", [
+    ('claude --cloud "$TASK" > "$LOG"', "sh"),
+    ("claude --cloud $(cat brief.md) 2> err.txt", "sh"),
+    ("claude --cloud \"Fix $X\">out.txt", "sh"),
+    ('claude --cloud "$task" > $f', "powershell"),
+    ("claude --cloud $(Get-Content brief.md) > out.txt", "powershell"),
+])
+def test_a_task_given_as_a_variable_or_substitution_is_unreadable_beside_a_redirect(
+        command, dialect):
+    (one,) = gate.shell_starts(command, dialect=dialect)
+    assert one.task is None and "literal text" in one.unreadable
+
+
 @pytest.fixture
 def repo_dir(tmp_path):
     root = tmp_path / "api"

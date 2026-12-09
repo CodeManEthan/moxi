@@ -34,8 +34,9 @@ there is no task, and with more than one the start is refused, asking for the ta
 after `--cloud`, since an option's value can't be told from the task there. A task word
 that holds a substitution, a `$` the shell expands or bash's `$'...'` can't be read, and
 neither can text with an unclosed quote; either is refused, asking for the task as
-literal text. The
-session's repo is the repo of the folder the call runs in.
+literal text. Only the task word counts: a variable or substitution elsewhere in the
+command (a redirect's target, an environment prefix, another option's value) leaves the
+task readable. The session's repo is the repo of the folder the call runs in.
 """
 
 from __future__ import annotations
@@ -68,6 +69,8 @@ _SUFFIXES = (".cmd", ".exe", ".ps1")
 #: The marks of turns' shell reader that make a task word's text differ from what the
 #: shell passes: a `$` it expands, and bash's `$'...'`, whose escapes it keeps as written.
 _VALUE_MARKS = frozenset({"ansi-c", "dollar"})
+#: The marks of turns' shell reader that can only stand after a word has ended.
+_WORD_ENDS = frozenset({"heredoc", "operator", "redirect"})
 #: The rounds interface that offers `stage_build`.
 ROUNDS_INTERFACE = 5
 #: Where a judged call came from, as the records name it.
@@ -233,9 +236,14 @@ def _start(rest: list, flag: int, text, size: int) -> Start:
 def _task(word, task: str, text, size: int) -> Start:
     """The start whose task is `task`, from `word`, or one refused as unreadable when
     the word holds a substitution or a `$` the shell expands: one the reader marks in
-    the word's stretch of the text, from its start to the next word's."""
-    end = min((w.position for one in text.commands for w in one.words
-               if w.position > word.position), default=size)
+    the word's stretch of the text, from its start to whatever comes next (a word, a
+    redirect's target, or a redirect, heredoc or operator the reader marks). A `$`
+    elsewhere in the command, in a redirect's target say, leaves the task readable."""
+    after = [w.position for one in text.commands for w in one.words]
+    after += [r.target.position for one in text.commands for r in one.redirects
+              if r.target is not None]
+    after += [mark.position for mark in text.marks if mark.kind in _WORD_ENDS]
+    end = min((at for at in after if at > word.position), default=size)
     if word.subs or word.is_sub or any(
             mark.kind in _VALUE_MARKS and word.position <= mark.position < end
             for mark in text.marks):
