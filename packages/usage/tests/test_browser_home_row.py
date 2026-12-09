@@ -1,6 +1,7 @@
 """usage's row on Home in a browser, through real shells that start usage's real page
-server: a limit filling before its reset leads the row heavy and needs the user, a limit
-that is not says its percents and needs nothing, a click opens usage's page, a shell
+server: a limit filling before its reset leads the row heavy, needs the user and is sent
+as an item, a limit that is not says its percents and needs nothing, each window is sent
+as a meter while Home draws only the line, a click opens usage's page, a shell
 without usage and comms draws neither row and names neither, and on a phone, through the
 gateway, the row shows from `/api/summary`, the one usage route the gateway reaches.
 
@@ -80,12 +81,15 @@ finally:
 """
 
 #: Keeps the last `needs` each row component reported to Home, by its element's name, in
-#: `window.homeNeeds` (null for a report of nothing). Home stops the event at the row's
-#: host, so it is heard on its way down, at the window.
+#: `window.homeNeeds` (null for a report of nothing), and the whole report in
+#: `window.homeReports`. Home stops the event at the row's host, so it is heard on its way
+#: down, at the window.
 NEEDS = """window.homeNeeds = {};
+window.homeReports = {};
 window.addEventListener("moxi-home-row", (event) => {
   const from = event.composedPath()[0];
   window.homeNeeds[from.localName] = event.detail === null ? null : (event.detail.needs ?? 0);
+  window.homeReports[from.localName] = event.detail;
 }, true);"""
 
 
@@ -171,6 +175,19 @@ def test_a_limit_filling_before_its_reset_leads_the_row_and_needs_the_user(filli
     _expect_shown(page, [USAGE, HEALTH])
     assert page.evaluate("window.homeNeeds")["moxi-usage-row"] == 40
     ui_times.check(line)
+    # The filling window is the report's one item; each window is a meter, the 5-hour one
+    # ticked at the time gone (two of its five hours) and the weekly one, read once at 0%,
+    # with no start and so no tick. Home still draws the line alone.
+    report = page.evaluate("window.homeReports")["moxi-usage-row"]
+    (item,) = report["items"]
+    assert (item["key"], item["title"], item["harness"]) == ("claude/5h", "Claude 5-hour", "claude")
+    assert re.fullmatch(rf"limit fills {WHEN}", item["words"])
+    assert re.fullmatch(rf"resets {WHEN}", item["detail"])
+    assert report["figures"] == [
+        {"label": "Claude 5-hour", "value": 48, "unit": "%", "max": 100, "tick": 40,
+         "harness": "claude"},
+        {"label": "Claude weekly", "value": 0, "unit": "%", "max": 100, "harness": "claude"}]
+    expect(_home(page).get_by_text("Claude weekly")).to_have_count(0)
 
 
 def test_a_limit_that_is_not_filling_says_its_percents_and_needs_nothing(steady, ui_contexts,
@@ -184,6 +201,10 @@ def test_a_limit_that_is_not_filling_says_its_percents_and_needs_nothing(steady,
     _expect_shown(page, [USAGE, HEALTH])
     assert page.evaluate("window.homeNeeds")["moxi-usage-row"] == 0
     ui_times.check(line)
+    report = page.evaluate("window.homeReports")["moxi-usage-row"]
+    assert "items" not in report
+    assert [(f["label"], f["value"], f.get("tick")) for f in report["figures"]] == [
+        ("Claude 5-hour", 30, 40), ("Claude weekly", 60, 28)]
 
 
 def test_a_click_on_the_usage_row_opens_usages_page(filling, ui_contexts):
@@ -249,6 +270,9 @@ def test_the_gateway_reaches_the_summary_and_no_other_usage_route(gw):
     assert data["limits"]["harness"] == "claude"
     assert [window["window"] for window in data["limits"]["windows"]] == ["5h", "7d"]
     assert data["limits"]["windows"][0]["full_at"] is not None
+    # Every plan reaches the phone too, with when each window started.
+    assert data["plans"] == [data["limits"]]
+    assert data["plans"][0]["windows"][0]["opened"] is not None
     desk = shell.session()
     for path in ("/m/usage/api/limits", "/m/usage/api/cost", "/m/usage/api/status",
                  "/m/usage/api/daily", "/m/usage/api/window?harness=claude&limit_id=five_hour&minutes=300"):

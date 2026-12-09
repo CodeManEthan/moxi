@@ -115,7 +115,13 @@ export function limitRoute(harness: string, limitId: string, minutes: number): s
 
 /** A share as a whole number, rounded down so the page never says more than is: 99.6
  * is 99, and only a share that reached 100 is 100. */
-const percent = (value: number): number => Math.floor(Math.min(100, Math.max(0, value)));
+export const percent = (value: number): number => Math.floor(Math.min(100, Math.max(0, value)));
+
+/** How far through its window the clock is, in percent and not clamped: null when the
+ * window's start or its reset is not known. */
+export function windowGone(opened: number | null, resets: number | null, now: number): number | null {
+  return opened !== null && resets !== null && resets > opened ? 100 * (now - opened) / (resets - opened) : null;
+}
 
 /** A share in words: `49%`, rounded down; `under 1%` for one above zero and below one,
  * never `0%`; `100%` only at 100 or over. */
@@ -147,8 +153,7 @@ function drawn(source: Window, place: number, now: number, today: string | null,
   const used = share === null ? null : `${percentWords(share)} used`;
   let meter: LimitMeter | null = null;
   if (share !== null) {
-    const gone = opened !== null && resets !== null && resets > opened
-      ? 100 * (now - opened) / (resets - opened) : null;
+    const gone = windowGone(opened, resets, now);
     meter = { fill: percent(share), tick: gone === null ? null : percent(gone),
               title: gone === null ? `${used}` : `${used}, ${percentWords(gone)} of the window gone` };
   }

@@ -83,7 +83,7 @@ from moxi import aio, modules
 from . import api, reports, settings, store
 from . import limits as plan
 from .limits import dollars
-from .page import FIND_MIN_CHARS, HARNESSES, TOP_DEFAULT, USED_MAX, WINDOW
+from .page import FIND_MIN_CHARS, HARNESSES, LIMIT_HARNESSES, TOP_DEFAULT, USED_MAX, WINDOW
 
 _ui = modules.load("ui", interface=3)
 if not _ui.ok:
@@ -1032,29 +1032,40 @@ def _reported(row: Mapping[str, Any]) -> str:
     return row["observed_at"]
 
 
-def _summary_limits(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any] | None:
-    """The main windows of the harness whose taken rows were reported last.
+def _summary_plans(rows: Iterable[Mapping[str, Any]]) -> tuple[dict[str, Any] | None,
+                                                                 list[dict[str, Any]]]:
+    """Each harness's main windows, and the harness whose taken rows were reported last.
 
-    `observed_at` is when the winning window's figures were first read; `seen_at` is
-    when they were last reported. None when no harness has a taken row.
+    A plan is one harness's taken rows: `observed_at` is when its newest window's figures
+    were first read, `seen_at` when they were last reported. The plans come in the order
+    the limits list harnesses, any other after them by name. The first of the pair is the
+    plan reported last, None when no harness has a taken row.
     """
     by: dict[str, list[Mapping[str, Any]]] = {}
     for row in rows:
         if _taken(row):
             by.setdefault(row["harness"], []).append(row)
     if not by:
-        return None
+        return None, []
     newest = {harness: max(found, key=lambda row: _moment(_reported(row)))
               for harness, found in by.items()}
-    harness = max(newest, key=lambda name: _moment(_reported(newest[name])))
-    winner = newest[harness]
-    found = sorted(by[harness], key=lambda row: row["window_minutes"])
-    return {"harness": harness, "observed_at": winner["observed_at"],
-            "seen_at": _reported(winner),
-            "windows": [{"window": _SUMMARY_WINDOWS[row["window_minutes"]],
-                         "used_percent": row["used_percent"],
-                         "resets_at": row["resets_at"], "full_at": row["full_at"]}
-                        for row in found]}
+    known = list(LIMIT_HARNESSES)
+
+    def plan_of(harness: str) -> dict[str, Any]:
+        winner = newest[harness]
+        found = sorted(by[harness], key=lambda row: row["window_minutes"])
+        return {"harness": harness, "observed_at": winner["observed_at"],
+                "seen_at": _reported(winner),
+                "windows": [{"window": _SUMMARY_WINDOWS[row["window_minutes"]],
+                             "used_percent": row["used_percent"],
+                             "resets_at": row["resets_at"], "full_at": row["full_at"],
+                             "opened": row["opened"]}
+                            for row in found]}
+
+    last = max(newest, key=lambda name: _moment(_reported(newest[name])))
+    order = sorted(by, key=lambda name: (known.index(name) if name in known else len(known),
+                                         name))
+    return plan_of(last), [plan_of(harness) for harness in order]
 
 
 def _summary_cost() -> dict[str, Any] | None:
@@ -1077,7 +1088,8 @@ def summary(call: Any) -> dict[str, Any]:
     pulls: a route the phone polls must not start Codex, so it says what the readings
     store and the newest rollout hold, with when they were read."""
     now, value = _limits(pull=False)
-    return {"now": now, "limits": _summary_limits(value["rows"]), "cost": _summary_cost()}
+    last, plans = _summary_plans(value["rows"])
+    return {"now": now, "limits": last, "plans": plans, "cost": _summary_cost()}
 
 
 def _reading(found: Any) -> dict[str, Any]:
