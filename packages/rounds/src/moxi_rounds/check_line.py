@@ -773,12 +773,14 @@ def _members(first: proc.ProcId):
 def _process_bytes(one, measure: str) -> int | None:
     """One process's memory in `measure`, in bytes; None when it reads as ended right
     after its read (gone, or a zombie), so the figure read is no process's. A
-    `psutil.Error` of the read itself passes through."""
+    `psutil.Error` of the read itself passes through. On Windows, where psutil reports
+    no zombie and its `status()` reads the whole system's process list, only
+    `is_running()` is asked."""
     import psutil
 
     found = one.memory_full_info().pss if measure == PSS else one.memory_info().rss
     try:
-        if one.is_running() and one.status() != psutil.STATUS_ZOMBIE:
+        if one.is_running() and (psutil.WINDOWS or one.status() != psutil.STATUS_ZOMBIE):
             return found
     except psutil.AccessDenied:
         return found

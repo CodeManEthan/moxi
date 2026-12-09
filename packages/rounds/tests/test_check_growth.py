@@ -112,6 +112,7 @@ def test_a_tree_none_of_whose_members_yields_a_reading_reads_none(fenced, monkey
     members = list(unread)
     monkeypatch.setattr(check_line, "_members", lambda first: members)
     monkeypatch.setattr(check_line, "system_measure", lambda: measure)
+    monkeypatch.setattr(psutil, "WINDOWS", False)  # a zombie is read where psutil has one
     first = proc.ProcId(201, 1.0)
 
     assert check_line.tree_mib(first) is None
@@ -121,6 +122,27 @@ def test_a_tree_none_of_whose_members_yields_a_reading_reads_none(fenced, monkey
     assert check_line.tree_mib(first) == check_line.Reading(64, measure)
     assert check_line.tree_parts(first, ["a"], "pkg/{name}") == (
         check_line.Reading(64, measure), {205: ""})
+
+
+@pytest.mark.parametrize("measure", [check_line.PSS, check_line.RSS])
+def test_a_windows_read_asks_no_status(fenced, monkeypatch, measure):
+    asked = []
+
+    class Unasked(Member):
+        def status(self) -> str:
+            asked.append(self.pid)
+            return super().status()
+
+    members = [Unasked(201), Unasked(202, ended="gone")]
+    monkeypatch.setattr(check_line, "_members", lambda first: members)
+    monkeypatch.setattr(check_line, "system_measure", lambda: measure)
+    monkeypatch.setattr(psutil, "WINDOWS", True)
+    first = proc.ProcId(201, 1.0)
+
+    assert check_line.tree_mib(first) == check_line.Reading(64, measure)
+    assert check_line.tree_parts(first, ["a"], "pkg/{name}") == (
+        check_line.Reading(64, measure), {201: ""})
+    assert asked == []
 
 
 def test_tree_mib_of_a_pid_now_naming_another_process_is_none(fenced):
