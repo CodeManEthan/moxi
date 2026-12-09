@@ -76,6 +76,9 @@ EXPECTED = {
         (CLAUDE_EXIT_DIALOG, True, "Exit and stop tasks", ""),
     "claude-2.1.296-exit-subagent-160.plain.txt":
         (CLAUDE_EXIT_DIALOG, False, "Exit and stop tasks", "the item row 'subagent"),
+    # The exit dialog's bottom rows with a scheduled task listed. Their top row is a row of
+    # `▔`, which is not the rule, so the capture alone holds no region.
+    "claude-exit-scheduled-task-120.plain.txt": (None, False, None, ""),
     "claude-2.1.289-prompt-200.ansi.txt": (None, False, None, ""),
     "claude-2.1.289-permission-200.ansi.txt": (None, False, None, ""),
     "claude-2.1.289-five-shells-200.ansi.txt": (None, False, None, ""),
@@ -287,12 +290,35 @@ def test_exit_dialog_items_of_allowed_kinds():
     assert match(CLAUDE_EXIT_DIALOG, dialog(*EXIT_ROWS, width=50), 50).full
 
 
-@pytest.mark.parametrize("row", ["  subagent · Run it", "  sleep 600", "  shells · x"])
+@pytest.mark.parametrize("row", ["  subagent · Run it", "  sleep 600", "  shells · x",
+                                 "  scheduled · x", "  scheduled tasks · x"])
 def test_exit_dialog_item_of_another_kind_is_not_a_full_match(row):
     rows = list(EXIT_ROWS)
     rows[5] = row
     held = match(CLAUDE_EXIT_DIALOG, dialog(*rows, width=50), 50)
     assert held.present and not held.full and "the item row" in held.why
+
+
+SCHEDULED = "claude-exit-scheduled-task-120.plain.txt"
+
+
+def test_exit_dialog_with_a_scheduled_task_is_a_full_match_on_its_first_option():
+    held = match(CLAUDE_EXIT_DIALOG, dialog(*fixture(SCHEDULED).split("\n"), width=120),
+                 120)
+    assert held.full, held.why
+    assert held.marked == held.option
+    assert held.rows[held.marked].strip() == "❯ 1. Exit and stop tasks"
+
+
+def test_exit_dialog_with_an_unknown_kind_beside_a_scheduled_task_is_not_a_full_match():
+    rows = fixture(SCHEDULED).split("\n")
+    assert rows[4].startswith("  scheduled task · ")
+    replaced = [*rows[:4], "  subagent · Run the hourly sweep", *rows[5:]]
+    added = [*rows[:5], "  subagent · Run the hourly sweep", *rows[5:]]
+    for listed in (replaced, added):
+        held = match(CLAUDE_EXIT_DIALOG, dialog(*listed, width=120), 120)
+        assert held.present and not held.full
+        assert held.why.startswith("the item row 'subagent")
 
 
 def test_the_index_is_dropped_from_an_option_row():
@@ -303,7 +329,8 @@ def test_the_index_is_dropped_from_an_option_row():
 
 def test_the_four_screens():
     assert CLAUDE_EXIT_DIALOG.move is False and CLAUDE_EXIT_DIALOG.then == "ended"
-    assert CLAUDE_EXIT_DIALOG.items == Items("will stop when you exit", ("shell", "monitor"))
+    assert CLAUDE_EXIT_DIALOG.items == Items("will stop when you exit",
+                                             ("shell", "monitor", "scheduled task"))
     assert CLAUDE_TRUST_DIR.move and CLAUDE_TRUST_DIR.then == "gone"
     assert CLAUDE_DEV_CHANNELS.move and CLAUDE_DEV_CHANNELS.then == "gone"
     assert CLAUDE_BYPASS_WARNING.move and CLAUDE_BYPASS_WARNING.then == "gone"

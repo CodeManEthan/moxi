@@ -102,12 +102,13 @@ class Screen:
 
 
 #: Claude Code's exit dialog with background work running. Its one key is Enter, on
-#: "Exit and stop tasks", and only shells and monitors may be listed.
+#: "Exit and stop tasks", and only shells, monitors and scheduled tasks may be listed.
 CLAUDE_EXIT_DIALOG = Screen(
     name="CLAUDE_EXIT_DIALOG",
     phrases=("Background work is running", "will stop when you exit"),
     option="Exit and stop tasks", move=False, then=ENDED,
-    items=Items(after="will stop when you exit", kinds=("shell", "monitor")))
+    items=Items(after="will stop when you exit",
+                kinds=("shell", "monitor", "scheduled task")))
 
 #: The folder trust warning. It draws the marker on "No, exit" above the option, so
 #: answering it takes one Down, then Enter.
