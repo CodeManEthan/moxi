@@ -19,10 +19,22 @@ update runs, `done` after it and `failed` when one stopped partway; `updating` a
 `update` is one line saying how this environment is updated.
 
 Run with the environment's own Python, `python -m moxi.source write --root PATH ...`
-writes the record (temp file and rename). `read` reads it, `carries` answers "does this
-install carry commit X of repo R?" and `behind` "how far behind its branch is it?", each
-by asking git in the source repo, commit by commit. Git runs from an argv list with a
-`GIT_TIMEOUT_S` timeout. Standard library only.
+writes the record (temp file and rename, keeping the old record's mode, else the mode the
+umask gives a new file). `--repo`, `--branch` and `--paths` belong to the `--root` before
+them, so one write records several trees, each with its own repo, branch and paths:
+
+    python -m moxi.source write \
+        --root ~/src/moxi --branch main --paths packages/moxi uv.lock \
+        --root ~/src/addons --branch main --paths addon
+
+With one `--root` they may come before it too. Paths are relative to the root, the top
+of its checkout: a part installed from a subfolder is its checkout's top as the root and
+the subfolder as a path.
+
+`read` reads the record, `carries` answers "does this install carry commit X of repo R?"
+and `behind` "how far behind its branch is it?", each by asking git in the source repo,
+commit by commit. Git runs from an argv list with a `GIT_TIMEOUT_S` timeout. Standard
+library only.
 """
 
 from __future__ import annotations
@@ -31,10 +43,12 @@ import argparse
 import json
 import os
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -282,7 +296,8 @@ def source_of(root: str | os.PathLike, *, repo: str | os.PathLike | None = None,
     try:
         top = _git_out(tree, "rev-parse", "--show-toplevel")
         if not _same_path(top, tree):
-            raise SourceError(f"{tree} is not the top of its checkout ({top} is)")
+            raise SourceError(f"{tree} is not the top of its checkout ({top} is); give "
+                              "the top as the root and the subfolder as one of its paths")
         commit = _git_out(tree, "rev-parse", "HEAD")
         remote, upstream = _upstream(tree)
         origin = None
@@ -308,23 +323,35 @@ def default_update(roots: list[str]) -> str:
     return "update this environment from " + ", ".join(roots)
 
 
-def build(roots: list[str | os.PathLike], *, repo: str | os.PathLike | None = None,
-          branch: str | None = None, paths: list[str] | None = None,
-          update: str | None = None, state: str = DONE,
+def build(roots: list[str | os.PathLike | Mapping], *,
+          repo: str | os.PathLike | None = None, branch: str | None = None,
+          paths: list[str] | None = None, update: str | None = None, state: str = DONE,
           prefix: str | os.PathLike | None = None, now: float | None = None) -> dict:
-    """The record to write. A done one reads each root through `source_of`; an updating
-    or failed one keeps the last done record's `sources` and `at` (none when there is
-    none) and adds `since`, kept from a record that is updating already. SourceError as
-    `read` and `source_of` raise it."""
+    """The record to write. Each of `roots` is a tree's path, or a mapping with its
+    `root` and any of its own `repo`, `branch` and `paths`; the keyword `repo`, `branch`
+    and `paths` stand for each one a root doesn't give. A done record reads each root
+    through `source_of`; an updating or failed one keeps the last done record's `sources`
+    and `at` (none when there is none) and adds `since`, kept from a record that is
+    updating already. SourceError as `read` and `source_of` raise it."""
     if state not in STATES:
         raise SourceError(f"unknown state {state!r}")
     now = time.time() if now is None else now
-    trees = [str(Path(root).resolve()) for root in roots]
+    given = {"repo": repo, "branch": branch, "paths": paths}
+    specs = []
+    for root in roots:
+        spec = dict(root) if isinstance(root, Mapping) else {"root": root}
+        for key, value in given.items():
+            if spec.get(key) is None:
+                spec[key] = value
+        spec["root"] = str(Path(spec["root"]).resolve())
+        specs.append(spec)
+    trees = [spec["root"] for spec in specs]
     record = {"format": FORMAT, "state": state, "at": _stamp(now),
               "host": socket.gethostname(), "update": update or default_update(trees)}
     if state == DONE:
-        record["sources"] = [source_of(root, repo=repo, branch=branch, paths=paths)
-                             for root in trees]
+        record["sources"] = [source_of(spec["root"], repo=spec["repo"],
+                                       branch=spec["branch"], paths=spec["paths"])
+                             for spec in specs]
         return record
     held = read(prefix)
     record["sources"] = held["sources"] if held is not None else []
@@ -335,9 +362,26 @@ def build(roots: list[str | os.PathLike], *, repo: str | os.PathLike | None = No
     return record
 
 
+def _umask() -> int:
+    """The process's umask, which is set back as it was."""
+    mask = os.umask(0o022)
+    os.umask(mask)
+    return mask
+
+
+def _mode_for(path: Path) -> int:
+    """The mode the record at `path` is written with: the old record's, else what the
+    umask leaves of 0o666, as for any other new file."""
+    try:
+        return stat.S_IMODE(path.stat().st_mode)
+    except OSError:
+        return 0o666 & ~_umask()
+
+
 def write(record: dict, prefix: str | os.PathLike | None = None) -> Path:
-    """Write the record given into the environment at `prefix` (this one's when None): to a temp
-    file beside it, then renamed into place. Its path; SourceError when it can't."""
+    """Write the record given into the environment at `prefix` (this one's when None): to
+    a temp file beside it, given the old record's mode (else what the umask leaves of
+    0o666), then renamed into place. Its path; SourceError when it can't."""
     path = record_path(prefix)
     fault = _fault(record)
     if fault is not None:
@@ -349,6 +393,7 @@ def write(record: dict, prefix: str | os.PathLike | None = None) -> Path:
                                     dir=path.parent)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
+        os.chmod(part, _mode_for(path))
         os.replace(part, path)
     except OSError as exc:
         if part is not None:
@@ -359,26 +404,62 @@ def write(record: dict, prefix: str | os.PathLike | None = None) -> Path:
 
 # -- the command -------------------------------------------------------------------------
 
+class _RootAction(argparse.Action):
+    """`--root`: starts a new source in `sources`."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        namespace.sources = [*(namespace.sources or []), {"root": values}]
+
+
+class _PerRootAction(argparse.Action):
+    """`--repo`, `--branch` and `--paths`: set on the source of the `--root` before them,
+    or held in `leading` until there is one."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        held = namespace.sources[-1] if namespace.sources else namespace.leading
+        if self.dest in held:
+            where = f"--root {held['root']}" if "root" in held else "the first --root"
+            parser.error(f"{option_string} is given twice for {where}")
+        held[self.dest] = values
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m moxi.source",
         description="Record which source trees this environment was installed from.")
     verbs = parser.add_subparsers(dest="verb", required=True)
-    put = verbs.add_parser("write", help="write this environment's source record")
-    put.add_argument("--root", action="append", required=True,
-                     help="a source tree the environment was built from (repeatable)")
-    put.add_argument("--repo", help="the repo the tree follows (one --root only)")
-    put.add_argument("--branch", help="the branch it follows (one --root only)")
-    put.add_argument("--paths", nargs="+",
-                     help="the paths installed from the tree (one --root only)")
+    put = verbs.add_parser(
+        "write", help="write this environment's source record",
+        description="Write this environment's source record. --repo, --branch and "
+                    "--paths belong to the --root before them, so each tree gets its "
+                    "own; with one --root they may also come before it. Paths are "
+                    "relative to the root, the top of its checkout: a part installed "
+                    "from a subfolder is the checkout's top as --root and the subfolder "
+                    "in its --paths.")
+    put.set_defaults(sources=None, leading={})
+    put.add_argument("--root", action=_RootAction, dest="sources", required=True,
+                     help="a source tree the environment was built from, the top of its "
+                          "checkout (repeatable; each starts a new source)")
+    put.add_argument("--repo", action=_PerRootAction,
+                     help="the repo this root follows")
+    put.add_argument("--branch", action=_PerRootAction,
+                     help="the branch this root follows there")
+    put.add_argument("--paths", nargs="+", action=_PerRootAction,
+                     help="the paths installed from this root, relative to it")
     put.add_argument("--update", help="one line: how this environment is updated")
     put.add_argument("--state", choices=STATES, default=DONE)
     args = parser.parse_args(argv)
-    if len(args.root) > 1 and (args.repo or args.branch or args.paths):
-        parser.error("--repo, --branch and --paths take one --root")
+    sources = args.sources
+    if args.leading:
+        if len(sources) > 1:
+            put.error("with more than one --root, give --repo, --branch and --paths "
+                      "after the --root they belong to")
+        for key, value in args.leading.items():
+            if key in sources[0]:
+                put.error(f"--{key} is given twice for --root {sources[0]['root']}")
+            sources[0][key] = value
     try:
-        record = build(args.root, repo=args.repo, branch=args.branch, paths=args.paths,
-                       update=args.update, state=args.state)
+        record = build(sources, update=args.update, state=args.state)
         path = write(record)
     except SourceError as exc:
         print(f"moxi.source: {exc}", file=sys.stderr)

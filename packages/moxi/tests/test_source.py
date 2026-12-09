@@ -17,6 +17,7 @@ import pytest
 
 import moxi.cli as cli
 from moxi import source, times
+from moxi._settle import setup_path
 from moxi.doctor import _run
 
 #: A commit time the tests set, so the oldest commit's age is known.
@@ -191,11 +192,99 @@ def test_write_of_a_plain_tree_fails_and_writes_nothing(env_dir, tmp_path, git, 
     assert list(env_dir.iterdir()) == []
 
 
-def test_repo_branch_and_paths_take_one_root(env_dir, repos):
-    _, tree = repos
+@pytest.fixture
+def second(tmp_path, git):
+    """A second upstream repo on branch `release` whose installed part is its `addon`
+    folder, and a clone of it."""
+    upstream = tmp_path / "second-upstream"
+    upstream.mkdir()
+    git(upstream, "init", "-q", "-b", "release")
+    write_tree(upstream, {"addon/pyproject.toml": "[project]\nname = 'addon'\n",
+                          "other/notes.txt": "not installed\n"})
+    git(upstream, "add", ".")
+    git(upstream, "commit", "-q", "-m", "start")
+    tree = tmp_path / "second"
+    git(tmp_path, "clone", "-q", upstream, tree)
+    return upstream, tree
+
+
+def test_each_root_takes_its_own_repo_branch_and_paths(env_dir, repos, second, git):
+    upstream, tree = repos
+    second_upstream, second_tree = second
+    git(upstream, "branch", "side")
+    assert source.main(["write",
+                        "--root", str(tree), "--repo", str(upstream), "--branch", "side",
+                        "--paths", "packages/a", "uv.lock",
+                        "--root", str(second_tree), "--paths", "addon",
+                        "--branch", "release", "--repo", str(second_upstream)]) == 0
+    first, other = source.read()["sources"]
+    assert first == {"root": str(tree.resolve()), "repo": str(upstream.resolve()),
+                     "branch": "side", "commit": git(tree, "rev-parse", "HEAD"),
+                     "dirty": False, "paths": ["packages/a", "uv.lock"]}
+    assert other == {"root": str(second_tree.resolve()),
+                     "repo": str(second_upstream.resolve()), "branch": "release",
+                     "commit": git(second_tree, "rev-parse", "HEAD"), "dirty": False,
+                     "paths": ["addon"]}
+
+
+def test_a_root_given_no_options_takes_its_own_defaults(env_dir, repos, second):
+    upstream, tree = repos
+    second_upstream, second_tree = second
+    assert source.main(["write", "--root", str(tree), "--paths", "packages/b",
+                        "--root", str(second_tree)]) == 0
+    first, other = source.read()["sources"]
+    assert first["paths"] == ["packages/b"]
+    assert (other["repo"], other["branch"], other["paths"]) == (
+        str(second_upstream.resolve()), "release", ["."])
+
+
+def test_one_root_takes_its_options_before_it_too(env_dir, repos):
+    upstream, tree = repos
+    assert source.main(["write", "--branch", "main", "--paths", "packages/a",
+                        "--root", str(tree)]) == 0
+    held, = source.read()["sources"]
+    assert (held["branch"], held["paths"]) == ("main", ["packages/a"])
+
+
+@pytest.mark.parametrize("argv", [
+    ["--branch", "main", "--root", "one", "--root", "two"],
+    ["--root", "one", "--branch", "main", "--branch", "side"],
+    ["--paths", "a", "--root", "one", "--paths", "b"],
+])
+def test_an_option_with_no_root_of_its_own_or_given_twice_is_refused(env_dir, argv, capsys):
     with pytest.raises(SystemExit) as caught:
-        source.main(["write", "--root", str(tree), "--root", str(tree), "--branch", "x"])
+        source.main(["write", *argv])
     assert caught.value.code == 2
+    assert list(env_dir.iterdir()) == []
+
+
+def test_build_takes_a_mapping_per_root(repos, second):
+    upstream, tree = repos
+    _, second_tree = second
+    record = source.build([{"root": tree, "paths": ["packages/a"]},
+                           {"root": second_tree, "paths": ["addon"]}], branch="main")
+    assert [(held["branch"], held["paths"]) for held in record["sources"]] == [
+        ("main", ["packages/a"]), ("main", ["addon"])]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+def test_the_record_takes_the_umask_s_mode_and_keeps_an_old_one(env_dir, repos):
+    _, tree = repos
+    old = os.umask(0o022)
+    try:
+        path = source.write(source.build([tree]))
+        assert path.stat().st_mode & 0o777 == 0o644
+        assert os.umask(0o022) == 0o022
+        path.chmod(0o640)
+        source.write(source.build([tree]))
+        assert path.stat().st_mode & 0o777 == 0o640
+        path.unlink()
+        os.umask(0o027)
+        source.write(source.build([tree]))
+        assert path.stat().st_mode & 0o777 == 0o640
+        assert os.umask(0o027) == 0o027
+    finally:
+        os.umask(old)
 
 
 def test_updating_and_failed_keep_the_last_done_sources_and_the_start(env_dir, repos):
@@ -265,6 +354,21 @@ def test_behind_counts_only_commits_that_touch_the_paths(env_dir, repos, git):
     commit(git, upstream, "uv.lock", "version = 2\n", at=COMMITTED_AT + 100)
     far, = source.behind()
     assert far.count == 2 and far.oldest_at == COMMITTED_AT
+
+
+def test_behind_of_a_second_source_counts_only_commits_that_touch_its_paths(
+        env_dir, repos, second, git):
+    upstream, tree = repos
+    second_upstream, second_tree = second
+    source.write(source.build([tree, {"root": second_tree, "branch": "release",
+                                      "paths": ["addon"]}]))
+    commit(git, second_upstream, "other/more.txt", "words\n", at=COMMITTED_AT + 50)
+    commit(git, second_upstream, "addon/more.py", "z = 3\n", at=COMMITTED_AT)
+    commit(git, upstream, "packages/a/more.py", "y = 2\n", at=COMMITTED_AT + 100)
+    first, other = source.behind()
+    assert first.count == 1
+    assert other.source["root"] == str(second_tree.resolve())
+    assert other.count == 1 and other.oldest_at == COMMITTED_AT
 
 
 def test_behind_of_a_repo_that_is_gone_raises(env_dir, repos, tmp_path):
@@ -352,5 +456,10 @@ def test_a_repo_git_can_t_read_warns_and_is_worst(env_dir, repos, tmp_path):
 def test_the_doctor_run_holds_the_row_on_module_moxi(env_dir, repos):
     _, tree = repos
     source.write(source.build([tree]))
-    rows = [row for row in _run.run(["moxi"]) if row.name == "install source"]
-    assert [(row.module, row.state) for row in rows] == [("moxi", "ok")]
+    setup_path().parent.mkdir(parents=True, exist_ok=True)
+    setup_path().write_text("[]", encoding="utf-8")  # a setup versions row to follow
+    rows = list(_run.run(["moxi"]))
+    found = [row for row in rows if row.name == "install source"]
+    assert [(row.module, row.state) for row in found] == [("moxi", "ok")]
+    before = rows[rows.index(found[0]) - 1]
+    assert (before.module, before.name) == ("moxi", "setup versions")
