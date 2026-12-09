@@ -42,9 +42,11 @@ is placed there by default. Where the core setting `accounts` (`moxi.accounts`) 
 other accounts of `claude` or `codex`, an item that goes to a built-in folder goes to the
 same folder in each listed account's home too, one step each after the items' own steps.
 A folder that is, by real path, one already placed into (an account's `skills` linked to
-another's, say) is placed into once, and the link stays. `~` is expanded. A row whose name is not a lower-case word
-(letters, digits, `-`,
-`_`), that repeats an earlier row's name, or whose folder is not a string or not absolute
+another's, say) is placed into once, and the link stays. A listed home that is not a
+folder is skipped, never made. While the setting is refused, nothing is placed into
+another account's folder, and no placement of an item without `dest` outside its
+harness's own folder is removed. `~` is expanded. A row whose name is not a lower-case
+word (letters, digits, `-`, `_`), that repeats an earlier row's name, or whose folder is not a string or not absolute
 once `~` is expanded, is skipped with one line (`harnesses()`), and the first row of a
 name wins.
 
@@ -334,13 +336,17 @@ class Harness:
     """One row of the harness table: its folders, absolute, or None for none.
     `more_skills` and `more_agents` are the same folders in each other listed account's
     home (`moxi.accounts`), for a kind whose folder is the built-in one: absolute, and
-    none of them the same real folder as another or as the row's own."""
+    none of them the same real folder as another or as the row's own. `unread` holds
+    each such kind ("skill", "agent") whose other accounts are not known because the
+    setting `accounts` is refused: what is placed outside the row's own folder of that
+    kind then stands as it is."""
 
     name: str
     skills: Path | None
     agents: Path | None
     more_skills: tuple[Path, ...] = field(default=(), kw_only=True)
     more_agents: tuple[Path, ...] = field(default=(), kw_only=True)
+    unread: frozenset[str] = field(default=frozenset(), kw_only=True)
 
     def harness_dir(self, kind: str) -> Path | None:
         return self.skills if kind == "skill" else self.agents
@@ -365,10 +371,13 @@ def harnesses(settings=None, env=None) -> tuple[dict[str, Harness], list[str]]:
     resolve them with the one resolver. `env` is the environment they are resolved from,
     `os.environ` without one; `settings` the core settings, read from `env` without them.
     """
+    from . import harnesses as harness_facts
+
     if settings is None:
         settings = _core_settings(env)
     rows, lines = _table(settings, env)
     homes = _account_homes(settings, env)
+    shipped = harness_facts.built_in()
     built = {row["name"]: row for row in settings["harnesses"]
              if isinstance(row, dict) and isinstance(row.get("name"), str)}
     found: dict[str, Harness] = {}
@@ -376,23 +385,30 @@ def harnesses(settings=None, env=None) -> tuple[dict[str, Harness], list[str]]:
         own = [None if path is None else Path(os.path.abspath(path))
                for path in (row.skills, row.agents)]
         more = [(), ()]
+        unread = set()
         for position, kind in enumerate(("skills", "agents")):
             raw = built.get(name, {}).get(kind, "")
-            if own[position] is not None and not raw and name in homes:
+            if own[position] is None or raw:
+                continue
+            if homes is None:
+                if name in shipped and shipped[name].accounts:
+                    unread.add(kind[:-1])
+            elif name in homes:
                 more[position] = _more_dirs(own[position], homes[name], kind)
-        found[name] = Harness(name, *own, more_skills=more[0], more_agents=more[1])
+        found[name] = Harness(name, *own, more_skills=more[0], more_agents=more[1],
+                              unread=frozenset(unread))
     return found, lines
 
 
-def _account_homes(settings, env) -> dict[str, list[Path]]:
-    """Each harness's listed account homes (`moxi.accounts.listed`), by harness; none
+def _account_homes(settings, env) -> dict[str, list[Path]] | None:
+    """Each harness's listed account homes (`moxi.accounts.listed`), by harness; None
     when the setting `accounts` is refused (the doctor names why)."""
     from . import accounts, config
 
     try:
         listed = accounts.listed(None, env, settings=settings)
     except (config.ConfigError, LookupError, OSError):
-        return {}
+        return None
     homes: dict[str, list[Path]] = {}
     for account in listed:
         if account.home_dir is not None:
@@ -401,13 +417,16 @@ def _account_homes(settings, env) -> dict[str, list[Path]]:
 
 
 def _more_dirs(own_dir: Path, homes: list[Path], kind: str) -> tuple[Path, ...]:
-    """The `kind` folder in each of `homes` that is not, by real path, `own_dir` or an
-    earlier one: a folder linked to another is written once, through the other."""
+    """The `kind` folder in each of `homes` that is a folder and is not, by real path,
+    `own_dir` or an earlier one: a folder linked to another is written once, through the
+    other, and a home that is gone is skipped, never made (the doctor names it)."""
     from . import accounts
 
     seen = {accounts.path_key(own_dir)}
     more: list[Path] = []
     for home in homes:
+        if not os.path.isdir(home):
+            continue
         kind_dir = Path(os.path.abspath(home / kind))
         key = accounts.path_key(kind_dir)
         if key not in seen:
@@ -841,13 +860,24 @@ class _Planner:
             if key in self.named:
                 continue
             label = (entry.get("harness"), entry.get("kind"), entry.get("name"))
-            if label in self.unrouted:
+            if label in self.unrouted or self._unread(key, entry):
                 continue
             item = _entry_item(key, entry)
             steps.append(self._step(item, key, "remove", None,
                                     f"{item.name} is no longer wanted at {key}",
                                     form=entry.get("form", "link")))
         return steps
+
+    def _unread(self, key: str, entry: dict) -> bool:
+        """Whether `key` is a harness placement outside its row's own folder while the
+        setting `accounts` is refused: it may be in another account's folder, which
+        nothing knows now, so it stands as it is."""
+        row = self.rows.get(entry.get("harness"))
+        kind = entry.get("kind", "skill")
+        if row is None or entry.get("dest") or kind not in row.unread:
+            return False
+        own = row.harness_dir(kind)
+        return own is None or os.path.dirname(key) != os.path.realpath(own)
 
 
 def _held_by_another(ledger: dict, owner: str, key: str) -> bool:

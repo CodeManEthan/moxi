@@ -307,5 +307,17 @@ def _joined(first: tuple[str, ...], more: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(first + more))
 
 
-__all__ = ["Facts", "IDENTITY_KEYS", "SigninStatus", "binary", "built_in", "table", "known",
-           "display_name", "install_place", "own_dir"]
+__all__ = [
+    # keep-sorted start
+    "Facts",
+    "IDENTITY_KEYS",
+    "SigninStatus",
+    "binary",
+    "built_in",
+    "display_name",
+    "install_place",
+    "known",
+    "own_dir",
+    "table",
+    # keep-sorted end
+]

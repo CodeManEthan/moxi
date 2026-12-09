@@ -14,7 +14,8 @@ An account is one sign-in of a harness, kept in a folder of its own: its home. T
 setting `accounts` (`moxi config moxi`) lists them, one row each:
 
     id        stable and unique across the list, `^[A-Za-z0-9][A-Za-z0-9_-]*$`; what
-              history is keyed by, so it never changes
+              history is keyed by, so it never changes. The implicit accounts are in
+              the list too, so an id may not be the name of a harness with no row
     harness   a harness whose shipped row has the `accounts` fact
               (`moxi.harnesses.Facts.accounts`): one variable moves both its transcripts
               and its sign-in
@@ -142,6 +143,13 @@ def configured(env: Mapping[str, str] | None = None, *, settings=None) -> list[A
     counts: dict[str, int] = {}
     for account in found:
         counts[account.harness] = counts.get(account.harness, 0) + 1
+    table = _table(env, settings)
+    for number, account in enumerate(found, 1):
+        if account.id in table and account.id not in counts:
+            raise _refuse(where, number,
+                          f"has id {account.id!r}, the id {account.id} keeps for its one "
+                          "account while it has no row",
+                          f"give it another id, or list {account.id}'s accounts too")
     for harness, count in counts.items():
         if count > 1 and harness not in defaults:
             ids = ", ".join(a.id for a in found if a.harness == harness)
@@ -157,19 +165,13 @@ def listed(harness: str | None = None, env: Mapping[str, str] | None = None, *,
     account for each harness the table knows (`moxi.harnesses.known`) that has no row,
     in the table's order. With `harness`, only that harness's. Raises what `configured`
     raises."""
-    from . import config
-
     if settings is None:
         from . import place
 
         settings = place._core_settings(env)
     found = configured(env, settings=settings)
-    try:
-        table = harnesses.table(env, settings=settings)[0]
-    except (config.ConfigError, LookupError, OSError):
-        table = harnesses.built_in()
     have = {account.harness for account in found}
-    for name in table:
+    for name in _table(env, settings):
         if name not in have:
             found.append(_implicit(name, env))
     if harness is not None:
@@ -221,6 +223,17 @@ def env_for(account: Account) -> dict[str, str | None]:
     if account.home == DEFAULT_HOME or account.home_dir is None:
         return {facts.own_dir_env: None}
     return {facts.own_dir_env: str(account.home_dir)}
+
+
+def _table(env, settings) -> dict[str, harnesses.Facts]:
+    """The harness table the implicit accounts come from, or the shipped rows when the
+    table can't be read."""
+    from . import config
+
+    try:
+        return harnesses.table(env, settings=settings)[0]
+    except (config.ConfigError, LookupError, OSError):
+        return harnesses.built_in()
 
 
 # -- one row ---------------------------------------------------------------------------------

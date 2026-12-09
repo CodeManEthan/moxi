@@ -111,6 +111,8 @@ def test_default_home_is_the_shipped_dir_whatever_this_process_s_variable_says(
     ([row("-bad", "default")], "row 1 has id '-bad'"),
     ([row("a b", "default")], "row 1 has id 'a b'"),
     ([row("one", "default"), row("one", "~/x")], "row 2 repeats the id 'one'"),
+    ([row("claude", "~/c", harness="codex")],
+     "row 1 has id 'claude', the id claude keeps for its one account while it has no row"),
     ([row("one", "default", harness="opencode")],
      "row 1 has harness opencode: its home variable does not separate transcripts and "
      "sign-in"),
@@ -134,6 +136,13 @@ def test_a_row_that_breaks_a_check_refuses_the_setting(rows, words):
     assert words in refusal(*rows)
 
 
+def test_an_id_may_be_a_harness_s_name_when_that_harness_has_rows(home):
+    set_accounts(row("codex", "~/c", harness="claude"), row("claude", "~/x", harness="codex"))
+    assert [(a.id, a.harness) for a in accounts.listed() if a.configured] == [
+        ("codex", "claude"), ("claude", "codex")]
+    assert accounts.by_id("claude").harness == "codex"
+
+
 def test_homes_of_two_harnesses_are_never_compared(home):
     set_accounts(row("one", "~/x"), row("two", "~/x", harness="codex"))
     assert [a.id for a in accounts.configured()] == ["one", "two"]
@@ -151,9 +160,13 @@ def test_homes_reached_through_a_link_are_the_same_home(home):
 
 def test_path_key_places_tilde_makes_absolute_and_resolves_links(home, tmp_path,
                                                                  monkeypatch):
-    assert accounts.path_key("~/a") == os.path.realpath(home / "a")
+    def folded(path):
+        found = os.path.realpath(path)
+        return found.casefold() if accounts._CASELESS else found
+
+    assert accounts.path_key("~/a") == folded(home / "a")
     monkeypatch.chdir(tmp_path)
-    assert accounts.path_key("rel") == os.path.realpath(tmp_path / "rel")
+    assert accounts.path_key("rel") == folded(tmp_path / "rel")
     if can_symlink():
         (home / "real").mkdir()
         os.symlink(home / "real", home / "linked", target_is_directory=True)
@@ -252,6 +265,7 @@ def skill(tmp_path):
 
 
 def test_a_skill_is_placed_into_every_listed_account_s_dir(home, skill):
+    (home / ".claude-personal").mkdir()
     set_accounts(row("work", "default"),
                  row("personal", "~/.claude-personal", default=True))
     items = [Item(skill, "claude", "comms-send")]
@@ -286,6 +300,7 @@ def test_an_account_dir_linked_to_another_is_placed_into_once(home, skill):
 
 
 def test_a_row_s_own_dir_gets_no_account_dirs(home, skill, tmp_path):
+    (home / ".claude-personal").mkdir()
     set_accounts(row("work", "default"),
                  row("personal", "~/.claude-personal", default=True))
     moxi.config.set_value("moxi", "harnesses", [
@@ -302,6 +317,39 @@ def test_a_refused_accounts_setting_places_as_before(home, skill):
     set_accounts(row("one", "default"), row("two", "~/x"))
     steps = place.plan("comms", [Item(skill, "claude", "comms-send")])
     assert [s.target for s in steps] == [home / ".claude" / "skills" / "comms-send"]
+
+
+def test_a_gone_account_home_gets_no_placement_and_stays_named(home, skill):
+    set_accounts(row("work", "default"),
+                 row("personal", "~/.claude-bakup", default=True))
+    steps = place.plan("comms", [Item(skill, "claude", "comms-send")])
+    assert [(s.action, s.target) for s in steps] == [
+        ("add", home / ".claude" / "skills" / "comms-send")]
+    place.apply(steps)
+    assert not (home / ".claude-bakup").exists()
+    assert [r.name for r in _run._account_rows()] == ["account personal"]
+
+
+def test_a_refused_setting_leaves_other_accounts_placements_as_they_stand(home, skill):
+    (home / ".claude-personal").mkdir()
+    set_accounts(row("work", "default"),
+                 row("personal", "~/.claude-personal", default=True))
+    items = [Item(skill, "claude", "comms-send")]
+    place.apply(place.plan("comms", items))
+    personal = home / ".claude-personal" / "skills" / "comms-send"
+    assert link_text(personal) == str(skill)
+    set_accounts(row("work", "default"),
+                 row("personal", "~/.claude-personal", default=True),
+                 row("a typo", "~/.claude-typo"))
+    steps = place.plan("comms", items)
+    assert [(s.action, s.target) for s in steps] == [
+        ("keep", home / ".claude" / "skills" / "comms-send")]
+    place.apply(steps)
+    assert link_text(personal) == str(skill)
+    # Once the setting reads again, the other account's placement is its own again.
+    set_accounts(row("work", "default"),
+                 row("personal", "~/.claude-personal", default=True))
+    assert [s.action for s in place.plan("comms", items)] == ["keep", "keep"]
 
 
 # -- the guard ---------------------------------------------------------------------------------

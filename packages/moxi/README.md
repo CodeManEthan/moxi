@@ -235,7 +235,8 @@ default = true
 ```
 
 - `id`: letters, digits, `_` and `-`, starting with a letter or digit, and unique. History
-  is kept by it, so don't change it.
+  is kept by it, so don't change it. A harness with no rows keeps one account whose id is
+  the harness's name, so no other row may take that id.
 - `harness`: `claude` or `codex`, the harnesses whose one home variable moves both their
   transcripts and their sign-in (`accounts` in the harness table). A row of another
   harness is refused.
@@ -248,7 +249,8 @@ default = true
 Two accounts of one harness may not share a folder, nor have one inside the other. Paths
 are compared with `~` expanded, made absolute, links followed, and case folded on Windows
 and macOS. A row that breaks any of these refuses the whole setting, and `moxi doctor moxi`
-says which row and why.
+says which row and why. While it is refused, Moxi places only into each harness's own
+folder, and what it placed in other accounts' folders stays as it is.
 
 With no rows, which is how Moxi ships, each harness has one account: the folder its
 variable gives the program reading it (`$CLAUDE_CONFIG_DIR`, else `~/.claude`), so nothing
@@ -258,7 +260,8 @@ Moxi places a module's skills and agent files into every listed account's folder
 Claude Code and Codex, not just the one `$CLAUDE_CONFIG_DIR` or `$CODEX_HOME` names. A
 folder linked to another account's (one account's `skills` linked to another's, say) is
 written once, and the link stays. `moxi doctor moxi` names an account whose folder is gone
-or can't be read; a reader skips such a folder and goes on.
+or can't be read; a reader skips such a folder and goes on, and Moxi never makes a listed
+account's folder.
 
 Modules read the list through `moxi.accounts`: `listed(harness)`, `default(harness)`,
 `by_id(account_id)`, `account_for_path(harness, path)` (the account whose folder holds
