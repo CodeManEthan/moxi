@@ -7,6 +7,7 @@ library is needed. The tests need the repository; an sdist has no `.github`.
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
 import shutil
@@ -602,3 +603,88 @@ def test_the_release_gate_names_exactly_the_group_and_rounds_legs():
     assert listed_split == split_names
     assert "other (windows-latest)" not in full_jobs
     assert "other (macos-latest)" not in full_jobs
+
+
+# --- Node before every package's tests ---------------------------------------------------
+
+def run_of(step: str) -> str:
+    """What a step runs: its `run` value, every line of a block included; empty for a step
+    with no `run`."""
+    lines = step.split("\n")
+    for at, line in enumerate(lines):
+        key = re.fullmatch(r"      - run:(.*)|        run:(.*)", line)
+        if key is None:
+            continue
+        found = [(key.group(1) if key.group(1) is not None else key.group(2)).strip()]
+        found += [more.strip() for more in itertools.takewhile(
+            lambda more: more.startswith("          "), lines[at + 1:])]
+        return "\n".join(found)
+    return ""
+
+
+def runs_tests(step: str) -> bool:
+    """Whether a step runs a package's Python tests: its `run` calls `moxi-dev check` or
+    `pytest`."""
+    run = run_of(step)
+    return bool(re.search(r"(?<![\w.-])moxi-dev check(?![\w-])", run)
+                or re.search(r"(?<![\w.-])pytest(?![\w.-])", run))
+
+
+def sets_node_up(step: str) -> bool:
+    """Whether a step sets Node up from `.nvmrc` on every system: `actions/setup-node`
+    with `node-version-file: .nvmrc` and no `if`."""
+    return (re.match(r"      - uses: actions/setup-node@", step) is not None
+            and re.search(r"^          node-version-file: \.nvmrc$", step, re.MULTILINE)
+            is not None
+            and re.search(r"^        if:", step, re.MULTILINE) is None)
+
+
+def node_reach(blocks: dict[str, str]) -> tuple[list[str], list[str]]:
+    """The jobs with a step that runs a package's tests, and of those the jobs where such
+    a step comes before any step that sets Node up from `.nvmrc`."""
+    reached: list[str] = []
+    missing: list[str] = []
+    for job, block in blocks.items():
+        has_node = False
+        for step in steps(block):
+            if sets_node_up(step):
+                has_node = True
+            elif runs_tests(step):
+                if job not in reached:
+                    reached.append(job)
+                if not has_node and job not in missing:
+                    missing.append(job)
+    return reached, missing
+
+
+SAMPLE_NODE = """\
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc"""
+
+
+@pytest.mark.parametrize(("step_lines", "reached", "missing"), [
+    pytest.param([SAMPLE_NODE, "      - run: uv run pytest -n auto"], ["job"], [],
+                 id="node-first"),
+    pytest.param(["      - run: uv run pytest", SAMPLE_NODE], ["job"], ["job"],
+                 id="node-after"),
+    pytest.param(["      - name: a block\n        run: |\n          set -e\n"
+                  "          uv run --locked moxi-dev check --full"], ["job"], ["job"],
+                 id="block-run"),
+    pytest.param([SAMPLE_NODE.replace("        with:", "        if: runner.os == 'macOS'\n"
+                                                    "        with:"),
+                  "      - run: uv run pytest"], ["job"], ["job"], id="node-under-an-if"),
+    pytest.param([SAMPLE_NODE.replace(".nvmrc", "22"), "      - run: uv run pytest"],
+                 ["job"], ["job"], id="node-not-from-nvmrc"),
+    pytest.param(["      - name: the pytest cache\n        run: uv sync --locked"], [], [],
+                 id="pytest-only-in-a-name"),
+])
+def test_the_node_reach_reads_each_form_of_step(step_lines, reached, missing):
+    block = "    runs-on: ubuntu-latest\n    steps:\n" + "\n".join(step_lines)
+    assert node_reach({"job": block}) == (reached, missing)
+
+
+def test_every_ci_job_that_runs_a_package_s_tests_sets_node_up_from_nvmrc_first():
+    reached, missing = node_reach(jobs("ci.yml"))
+    assert missing == [], f"no Node from .nvmrc before their tests: {missing}"
+    assert "linux" in reached

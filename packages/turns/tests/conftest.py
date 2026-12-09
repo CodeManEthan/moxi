@@ -18,7 +18,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
-from moxi_dev.testing import console_script
+from moxi_dev.testing import console_script, short_dir
 
 from fake_harness import FakeHarness
 from moxi_turns import listeners
@@ -114,12 +114,15 @@ def stub_claude(monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture
-def turns_env(monkeypatch, tmp_path_factory):
-    root = tmp_path_factory.mktemp("mt")
-    (root / "cfg").mkdir()
-    monkeypatch.setenv("MOXI_TURNS_RUNTIME_DIR", str(root / "rt"))
-    monkeypatch.setenv("MOXI_TURNS_CONFIG_HOME", str(root / "cfg"))
-    yield root
+def turns_env(monkeypatch):
+    """The test's runtime root and config home, in a new folder inside the test's short
+    directory, so every socket under it keeps one short length whatever pytest's temp
+    root, the user's name or a run's counter make of its own paths."""
+    with short_dir("mt-") as root:
+        (root / "cfg").mkdir()
+        monkeypatch.setenv("MOXI_TURNS_RUNTIME_DIR", str(root / "rt"))
+        monkeypatch.setenv("MOXI_TURNS_CONFIG_HOME", str(root / "cfg"))
+        yield root
 
 
 @pytest.fixture
