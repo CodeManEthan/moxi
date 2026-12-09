@@ -3430,6 +3430,31 @@ until a lead records it. Listing `answer` in the connector's `tools.withheld` tu
 off; `open_questions`' description names that condition, so its sentence on `answer`
 holds either way.
 
+
+`list_rounds` lists the rounds of every project, or of `project`: the open ones by name,
+or with `status` `closed` the ended ones, newest first; rounds whose log can't be read come
+last. `match` keeps the rounds each of whose words matches a word of the name
+`<project>/<slug>`: two words match when one begins with the other and the shorter has at
+least 3 letters, case ignored. Each row is one line: its step, its design's standing, its
+lead and its open and parked question counts. It reads no git: a round whose step git
+decides names only the stage whose build is open, `B3 under way, step not read`; a step
+the project's settings decide (`ratify`, `retro`) is read with them. `skip` and `limit`
+(1 to 40, 15 by default) page through the rows, and `next_skip` names the next page.
+
+`show_round` shows one round, named `<project>/<slug>` or by its slug alone (spaces read
+as `-`, case ignored). With no `part` it gives a summary: its step and what the step waits
+for, its first 6 stages with each open build's state as git reads it, its counts, its 3
+newest rulings and up to 5 open questions, and how many rows each part holds. With `part`
+`stages`, `rulings`, `questions`, `waits` or `decisions` it pages through that record in
+full (`limit` 1 to 20, 8 by default). A question row carries the same `from`, lean,
+options and references as `open_questions` gives the question.
+
+Both answers open with a source line and then one sentence a voice answer can say alone,
+stay under 6,000 characters, and drop rows from a page's end into `more` rather than cut
+one. Neither sends a round's folder, a build's worktree or scratch folder, a report file,
+a commit id, a login or a command, nor its history, verdicts or check runs; every other
+string goes through the same redaction as `open_questions`, and when that can't run both
+refuse and show nothing. `tools.withheld` turns either off.
 ## Doctor
 
 `moxi doctor rounds` checks, besides the module, its settings and the index file:

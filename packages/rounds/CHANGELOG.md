@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The connector provider serves two read-only tools beside `open_questions`:
+  `list_rounds`, the rounds of every project or of one, open or closed, a page at a time,
+  found by the starts of words in their names, reading no git; and `show_round`, one
+  round's summary or one of its parts (`stages`, `rulings`, `questions`, `waits`,
+  `decisions`) a page at a time. Each answer opens with a source line and a one-sentence
+  summary, stays under 6,000 characters, and sends no path, commit id, login or command.
+  `listing.rounds` and `checking.seen_of` take `read_git=False`, which starts no process.
 - The read API offers interface 4, which adds `check_due(name, stage)`: whether a
   stage's check is due to be run now, or the first reason it isn't (`build-ended`,
   `check-passed-at-tip`, `check-failed-at-tip`, `check-not-ready`, `check-in-line`,
