@@ -32,8 +32,9 @@ word, the component is refused and the modules view says why. `order` is a whole
 from 0 to 999; a missing or wrong one reads as 500.
 
 `about` says what kind of key facts are joined by: `session` (a session's claim,
-`<harness>/<session id>`) or `harness` (a harness's name). A `facts` component must carry one, to say what its facts are about.
-A `row` component may, to say it draws things of that kind and takes facts about them.
+`<harness>/<session id>`) or `harness` (a harness's name). A `facts` component must
+carry one, to say what its facts are about. A `row` component may, to say it draws
+things of that kind and takes facts about them.
 Another word, an `about` on any other component, or a `facts` component without one is
 refused, and the modules view says why.
 
