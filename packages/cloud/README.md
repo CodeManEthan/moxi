@@ -21,6 +21,7 @@ moxi cloud start --task "fix the failing test"
 | `moxi cloud script [--env]` | print the setup script for a cloud environment, the same for every project; `--env` prints the `NAME=value` lines for its Environment variables box instead |
 | `moxi cloud start [KEY] [--task TEXT] [--open \| --cli]` | on your machine: get the project's data ready, then print the session link, or with `--cli` run `claude --cloud` |
 | `moxi cloud setup` | inside a cloud session: take the script's block out of `CLAUDE.md`, find the attached repos, place loadout, hand the export to memory; safe to run again after attaching a repo |
+| `moxi cloud triggers check [--all]` | join the trigger ledger with the gate's admissions and tell each line once (see [The trigger ledger and its check](#the-trigger-ledger-and-its-check)); `--all` prints every line again |
 
 `start` checks your loadout folder is current on GitHub and names the fix when it isn't
 (`moxi loadout push` when loadout's push is on, else the git push, which no secrets scan
@@ -97,6 +98,8 @@ has no bound.
 | `cli_wait_s` | `120` | how long, in seconds, `start --cli` lets `claude --cloud` run on a private terminal |
 | `triggers_guard.round` | `false` | the trigger gate's round half: a cloud build starts only from a commissioned stage of a round (needs turns and rounds) |
 | `triggers_guard.setup` | `false` | the trigger gate's setup half: a trigger's environment and sources must carry your loadout (needs turns) |
+| `triggers_check.tell` | `[]` | the comms names `moxi cloud triggers check` tells of skipped rounds, non-builds, refusals and a ledger not fed; empty prints only |
+| `triggers_check.fresh_s` | `3600` | seconds the trigger ledger stays fresh after a full `RemoteTrigger` list; past them the check says it isn't fed |
 
 The `env` default asks Claude Code for the 1-hour prompt cache, which needs Claude Code
 2.1.242 or later. A subscription within its included usage already gets the 1-hour cache.
@@ -183,6 +186,44 @@ What it can't see:
 - a repo whose `origin` is an SSH host alias: the stage's repo is read from the URL
   without resolving the alias, so the build is refused; use a `github.com` origin.
 
+## The trigger ledger and its check
+
+With turns installed, cloud registers an after-tool row that names Claude Code's
+`RemoteTrigger`, so each of its calls hands the row the call's input and the tool's whole
+result (turns' `tools` option). On a `list`, `get`, `create` or `update` the row writes
+each trigger it finds to `triggers/ledger.jsonl`, one line each time a trigger changes:
+its id, name, when and how it was made, its environment, its repos, the lines of its
+brief that say what it is, and the same hash of the brief the gate's admissions hold. It
+keeps no brief text. A `list` also writes a line saying a full list was read. A result
+that doesn't read writes one line saying why; so does a result turns dropped for passing
+the 4 MiB it carries in a message, which the doctor counts. The row reads nothing else,
+rounds included, and a fault in it never stops the call.
+
+`moxi cloud triggers check` joins the ledger with `admitted.jsonl` by brief hash and finds:
+
+- **skipped round**: a build no admission covers, with its name, repos and when it was
+  made. A trigger is a build when it attaches a repo other than a data repo and its brief
+  has no `Not a build:` line standing alone. Builds made before the round half was first
+  on (`round_on.json`) get one line counting them, not one each;
+- **not a build**: each trigger whose brief says `Not a build:`, with that line, so a
+  false declaration is seen;
+- **admitted**: each build an admission covers, with its stage and the session that sent
+  it. This one goes to the round's lead the admission names;
+- **refusals**: how many calls the gate refused per session since the last check;
+- **not fed**: no full `RemoteTrigger` list reached the ledger within
+  `triggers_check.fresh_s`, since an empty check would otherwise read as all clear.
+
+With comms installed, each line goes through comms' teller under cloud's reserved name
+`cloud`, to `triggers_check.tell` (or the lead), and is tried again while comms can't be
+reached. Without comms, or with no one to tell, it is printed. The check keeps its own
+record, `triggers/check.json`, of each line shown, so each is shown once; a trigger given
+a new brief is a new line. `--all` prints every line again. The check reads no rounds.
+
+What the ledger can't see: a trigger no `RemoteTrigger` result in a session with this row
+has shown. A trigger made on claude.ai, in the Claude app or by a session on a machine
+without cloud and turns is seen only when a later `list` runs here. Codex and OpenCode
+have no `RemoteTrigger`, and their events carry no input or result.
+
 ## Notes
 
 A cloud session gets no notes yet. cloud attaches a project's notes only through a
@@ -196,5 +237,8 @@ remote, loadout's push (a warning when it is off, naming the install line that t
 on), the notes line, each `memory_repo`'s export folder, what `start --cli` needs here
 (`claude` on `PATH` and signed in, and a private terminal), `install_from`, the trigger
 gate (an error when a switch is on and turns is missing, or the round half is on and
-rounds is missing or too old), and the setup half's checks (a warning for each one left
-off by an empty `loadout_repo` or an `environment` that is not an `env_` id).
+rounds is missing or too old), the setup half's checks (a warning for each one left
+off by an empty `loadout_repo` or an `environment` that is not an `env_` id), the trigger
+ledger's row (a warning when it isn't registered with turns, else how many triggers the
+ledger holds and when a full list last fed it), and the results turns dropped before they
+reached the ledger (a warning naming how many).

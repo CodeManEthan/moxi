@@ -25,3 +25,13 @@ The first version.
   run by an agent, records admissions and refusals under cloud's state folder, and fails closed.
   `moxi doctor cloud` reports a switch on without what it needs. turns, rounds and comms
   are optional extras.
+- The trigger ledger: with turns, an after-tool row naming `RemoteTrigger` writes each
+  trigger a `list`, `get`, `create` or `update` result shows to `triggers/ledger.jsonl`
+  (no brief text, the brief's hash and declaration lines), and a line for each full list.
+  `moxi cloud triggers check [--all]` joins it with the admissions by brief hash and
+  tells, once each, the builds no admission covers (one counting line for those made
+  before the round half was first on), each declared non-build, the refusals per session
+  since the last check and a ledger not fed within `triggers_check.fresh_s`, to
+  `triggers_check.tell`, and each admitted build to its round's lead, through comms'
+  teller under the new reserved name `cloud`; without comms it prints. `moxi doctor
+  cloud` shows the row's registration and the results turns dropped.

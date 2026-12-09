@@ -29,6 +29,13 @@
 - trigger setup checks: `off` with `triggers_guard.setup` off; `warn` for each of its
   checks that is off: the loadout check while `loadout_repo` is empty, the environment
   check while `environment` is empty or a name rather than an `env_` id.
+- trigger ledger: `off`, needing turns, without turns; `warn` when cloud's after-tool row
+  is not registered with turns (no `moxi.turns.listeners` entry named cloud), so no
+  `RemoteTrigger` result reaches the ledger; otherwise `ok`, with how many triggers the
+  ledger holds and when a full list last fed it.
+- trigger ledger drops: `warn` when the ledger holds a line for a `RemoteTrigger` result
+  turns dropped for passing the 4 MiB a message carries, with how many and the last one's
+  time; otherwise `ok`.
 
 Nothing here writes a file or reaches a remote.
 """
@@ -327,14 +334,62 @@ def trigger_setup_row() -> Row:
                f"{triggers.ENV_ID_PREFIX} id")
 
 
+#: turns' listener group, where cloud's after-tool row is registered.
+LISTENER_GROUP = "moxi.turns.listeners"
+
+
+def trigger_ledger_row() -> Row:
+    """The trigger ledger's after-tool row: registered with turns, and what fed it."""
+    from moxi import modules, times
+
+    from . import ledger
+
+    name = "trigger ledger"
+    if not modules.available("turns"):
+        return Row(MODULE, name, "off", "turns is not installed, so no RemoteTrigger "
+                   "result reaches the trigger ledger", needs="turns")
+    if not any(entry.name == MODULE for entry in modules.extensions(LISTENER_GROUP)):
+        return Row(MODULE, name, "warn", "cloud's after-tool row is not registered with "
+                   f"turns (no {LISTENER_GROUP} entry named {MODULE}), so no "
+                   "RemoteTrigger result reaches the trigger ledger",
+                   "moxi install cloud, to install it again")
+    found = ledger.read()
+    held = len(found.triggers)
+    fed = (f"a full RemoteTrigger list last fed it {times.near(found.last_list)}"
+           if found.last_list else "no full RemoteTrigger list has fed it yet")
+    return Row(MODULE, name, "ok", "cloud's after-tool row reads each RemoteTrigger "
+               f"result; the ledger holds {held} trigger{'s' if held != 1 else ''}, and "
+               f"{fed}")
+
+
+def trigger_drops_row() -> Row:
+    """The `RemoteTrigger` results turns dropped before they reached the ledger."""
+    from moxi import times
+
+    from . import ledger
+
+    name = "trigger ledger drops"
+    found = ledger.read()
+    if not found.dropped:
+        return Row(MODULE, name, "ok", "no RemoteTrigger result was dropped before it "
+                   "reached the ledger")
+    results = "1 RemoteTrigger result" if found.dropped == 1 \
+        else f"{found.dropped} RemoteTrigger results"
+    last = times.near(found.last_dropped) if found.last_dropped else "at an unknown time"
+    return Row(MODULE, name, "warn", f"{results} passed the 4 MiB turns carries in a "
+               f"message and reached the ledger without their triggers, the last {last}",
+               "remove the triggers you no longer need, so a full list fits in 4 MiB")
+
+
 def rows() -> list[Row]:
     """Every row, in the order the module's docs give them."""
     return [settings_row(), loadout_dir_row(), loadout_push_row(), notes_row(),
             memory_export_row(), terminal_start_row(), install_from_row(),
-            trigger_gate_row(), trigger_setup_row()]
+            trigger_gate_row(), trigger_setup_row(), trigger_ledger_row(),
+            trigger_drops_row()]
 
 
-__all__ = ["AUTH_TIMEOUT_S", "MODULE", "PUSH_STATE_TIMEOUT_S", "install_from_row",
-           "loadout_dir_row", "loadout_push_row", "memory_export_row", "notes_row",
-           "rows", "settings_row", "terminal_start_row", "trigger_gate_row",
-           "trigger_setup_row"]
+__all__ = ["AUTH_TIMEOUT_S", "LISTENER_GROUP", "MODULE", "PUSH_STATE_TIMEOUT_S",
+           "install_from_row", "loadout_dir_row", "loadout_push_row", "memory_export_row", "notes_row",
+           "rows", "settings_row", "terminal_start_row", "trigger_drops_row",
+           "trigger_gate_row", "trigger_ledger_row", "trigger_setup_row"]

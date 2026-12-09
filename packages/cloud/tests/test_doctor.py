@@ -355,9 +355,47 @@ def test_the_rows_in_order(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
     assert [row.name for row in doctor.rows()] == [
         "settings and repos", "loadout folder", "loadout push", "notes", "memory export",
-        "terminal start", "install_from", "trigger gate", "trigger setup checks"]
+        "terminal start", "install_from", "trigger gate", "trigger setup checks",
+        "trigger ledger", "trigger ledger drops"]
 
 
 def test_the_announcement_names_the_rows():
     found = modules.load("cloud")
     assert found.ok and found.doctor == "moxi_cloud.doctor:rows"
+
+
+# -- the trigger ledger ------------------------------------------------------------------
+
+def test_the_ledger_row_is_off_without_turns(monkeypatch):
+    monkeypatch.setattr(modules, "available", lambda name: name != "turns")
+    row = doctor.trigger_ledger_row()
+    assert (row.state, row.needs) == ("off", "turns")
+
+
+def test_the_ledger_row_warns_when_the_row_is_not_registered(monkeypatch):
+    monkeypatch.setattr(modules, "extensions", lambda group: [])
+    row = doctor.trigger_ledger_row()
+    assert row.state == "warn" and "moxi.turns.listeners entry named cloud" in row.detail
+
+
+def test_the_ledger_row_says_what_fed_it(monkeypatch):
+    from moxi_cloud import ledger
+
+    monkeypatch.setattr(modules, "extensions",
+                        lambda group: [types.SimpleNamespace(name="cloud")])
+    row = doctor.trigger_ledger_row()
+    assert row.state == "ok" and "no full RemoteTrigger list has fed it yet" in row.detail
+    ledger.record("list", {"status": 200, "json": '{"data": [{"id": "trig_1", "name": "a"}]}'})
+    row = doctor.trigger_ledger_row()
+    assert "holds 1 trigger, and a full RemoteTrigger list last fed it" in row.detail
+
+
+def test_the_drops_row_warns_once_a_result_was_dropped():
+    from moxi_cloud import ledger
+
+    assert doctor.trigger_drops_row().state == "ok"
+    for _ in range(2):
+        ledger.on_tool(types.SimpleNamespace(tool="RemoteTrigger", session_id="s",
+                                             env={}, tool_io_dropped=True))
+    row = doctor.trigger_drops_row()
+    assert row.state == "warn" and row.detail.startswith("2 RemoteTrigger results passed")
