@@ -1,6 +1,7 @@
-// What the page's Placed group says, from `/api/view`: each problem in three lines (what;
-// section, harnesses and why; the fix and its act), in order, the verdict over them, and
-// the counts per harness. No DOM, so the Node tests read it.
+// What the page's What needs you section says, from `/api/view`: each problem in three
+// lines (what; section, harnesses and why; the fix and its act), in order, the line over
+// them that counts the placements needing the user, and the line under them that counts
+// the rest. No DOM, so the Node tests read it.
 //
 // A problem is one item and one state word: the item's rows that read that word, their
 // harnesses gathered. A section that can't be placed is one problem and its items' rows
@@ -11,9 +12,9 @@
 import type { View, ViewRow, ViewSection } from "./feed.ts";
 import { FINE } from "./feed.ts";
 import {
-  countsLine, harnessCounts, isRulesRow, itemKey, itemsView, refusedNames, scopeOf,
+  harnessCounts, isRulesRow, itemKey, itemsView, refusedNames, scopeOf,
 } from "./items-model.ts";
-import type { ItemsView } from "./items-model.ts";
+import type { HarnessCount, ItemsView } from "./items-model.ts";
 import {
   counted, forHarnesses, harnessesLine, homeForm, joinAnd, kindWord, namesLine,
   parentOf, sectionWord, stateWord, wordRank,
@@ -323,18 +324,34 @@ export function verdictLine(problems: readonly Problem[]): string {
   return `${counted(items, "item")} and ${counted(sections, "section")} need you`;
 }
 
-/** Placed as the page draws it. */
+/** The line over the problems: `N placements need you`, a placement being one item for one
+ * harness, listed and not turned off, that isn't placed; the verdict's words when none is
+ * short and something else needs the user (a removal, an edited ignore file). */
+export function needsLine(problems: readonly Problem[], counts: readonly HarnessCount[]): string {
+  const short = counts.reduce((sum, count) => sum + count.listed - count.placed, 0);
+  if (problems.length === 0 || short === 0) return verdictLine(problems);
+  return `${counted(short, "placement")} ${short === 1 ? "needs" : "need"} you`;
+}
+
+/** The line under the problems: `The other N are placed as you chose`; null with nothing
+ * placed. */
+export function othersLine(counts: readonly HarnessCount[]): string | null {
+  const placed = counts.reduce((sum, count) => sum + count.placed, 0);
+  if (placed === 0) return null;
+  return placed === 1 ? "The other 1 is placed as you chose" : `The other ${placed} are placed as you chose`;
+}
+
+/** What needs you as the page draws it. */
 export interface PlacedView {
   verdict: string;
   /** The verdict is heavy: something needs the user. */
   heavy: boolean;
   problems: Problem[];
-  /** The counts line: at the verdict's right with nothing needing the user, else the dim line
-   * under the problems. */
-  counts: string;
+  /** The dim line under the problems; null with nothing needing the user. */
+  others: string | null;
   /** Where `Install all` sits: at the verdict's right when two or more problems' act is
-   * Install, else dim at the counts line's right. */
-  installAll: "verdict" | "counts";
+   * Install, else dim at the others line's right. */
+  installAll: "verdict" | "others";
 }
 
 /** Install all: a whole install. */
@@ -344,6 +361,7 @@ export function placedView(view: View, items: ItemsView = itemsView(view)): Plac
   const problems = problemsOf(view);
   const fine = problems.length === 0;
   const installs = problems.filter((p) => p.act?.verb === "install").length;
-  return { verdict: verdictLine(problems), heavy: !fine, problems,
-           counts: countsLine(harnessCounts(items), fine), installAll: installs >= 2 ? "verdict" : "counts" };
+  const counts = harnessCounts(items);
+  return { verdict: needsLine(problems, counts), heavy: !fine, problems,
+           others: fine ? null : othersLine(counts), installAll: installs >= 2 ? "verdict" : "others" };
 }

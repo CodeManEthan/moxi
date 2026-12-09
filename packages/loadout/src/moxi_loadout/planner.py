@@ -130,6 +130,8 @@ class Want:
     code: int = 0
     module: str | None = None
     generated: tuple | None = None   # (path, bytes, file state now)
+    source: Path | None = None
+    description: str | None = None
     notes: tuple[str, ...] = ()
     step: object = None
     adoptable: bool = False
@@ -451,6 +453,9 @@ def _want(plan: Plan, machine, section: Section, root, kind, name, harness,
     except _BadSource as exc:
         return _carry(plan, want, "bad-source", str(exc), ERROR,
                       filename=_filename(kind, name, harness), root=root, machine=machine)
+    want.source = source
+    description = fields.get("description")
+    want.description = description if isinstance(description, str) else None
     filename = name + (convert.SOURCE_SUFFIX if kind == "agent" else "")
     if kind == "agent" and convert.is_toml(source):
         if harness != convert.TOML_HARNESS:
@@ -522,7 +527,14 @@ def _module_want(plan: Plan, want: Want, user_skills) -> Want:
                       filename=skill)
     from moxi.place import Item
 
-    want.item = Item(Path(skills_dir) / skill, want.harness, skill)
+    want.source = Path(skills_dir) / skill
+    try:
+        fields, _ = convert.read(want.source / "SKILL.md")
+    except (OSError, convert.FrontmatterError):
+        fields = {}
+    description = fields.get("description")
+    want.description = description if isinstance(description, str) else None
+    want.item = Item(want.source, want.harness, skill)
     return want
 
 
