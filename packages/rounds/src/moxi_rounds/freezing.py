@@ -69,6 +69,15 @@ is frozen all the same: the result is a record, and what waits on it reads it th
 The setting is read at the freezing, so a change to it reaches the next version and
 no version already frozen.
 
+**The ruling search.** The freezing runs each `[[search]]` of the block itself, as
+`searching.search_logs` does: over the project's logs as they stand at that moment,
+read once, and without writing the index. The event holds each search with the ids of
+its hits (`searches`). Where the check is asked for and the round's opening holds it to the
+search (`State.ruling_search`), the check reads those hits, so a ruling recorded
+after the draft was searched is found at the next freezing. A trace row that cites a
+ruling of another round (`<project>/<slug>:C<n>`) is refused when it names another
+project, this round, or a round the project does not have or whose log can't be read.
+
 **Slices over the limit.** A freezing records each stage's slices as the block gives
 them, and says which of the block's slices are given more minutes than the round's
 project allows one (`slice_minutes`, read at the freezing): `Frozen.oversized`. That is
@@ -92,8 +101,11 @@ from pathlib import Path
 
 from moxi import files
 
-from . import (brake, corrections, design_block, ending, folders, options, pointers,
-               preparing, questions, stages, stepping, tracing, versions, write)
+from moxi import words
+
+from . import (brake, corrections, design_block, ending, folders, log, options, pointers,
+               preparing, questions, searching, stages, stepping, tracing, versions,
+               write)
 from . import checklist
 from . import settings as own
 from . import state as states
@@ -250,6 +262,8 @@ def _declared(block: design_block.DesignBlock) -> dict:
                                     "blocks": questions.stored(one.blocks)}
         if one.options is not None:
             entry["options"] = dict(one.options)
+        if one.tags:
+            entry["tags"] = list(one.tags)
         asked.append(entry)
     planned = []
     for stage in block.stages:
@@ -282,6 +296,62 @@ def _declared(block: design_block.DesignBlock) -> dict:
                  for one in block.commitments]
     return {"question": asked, "stage": planned, "trace": traced,
             "commitment": committed, checklist.KEY: list(block.checklist or ())}
+
+
+def searched(block: design_block.DesignBlock, project: str,
+             rounds_dir: Path) -> list[dict]:
+    """Each ruling search of `block` run over the logs of `project`, whose rounds folder
+    is `rounds_dir`, as they stand now, as the freezing's event holds it: its `words`
+    (None when it gives none), `tags` and `passed`, the ids of its `hits` in log order,
+    and `unreadable`, the logs it could not read, when there are any. Writes nothing."""
+    if not block.searches:
+        return []
+    # The logs are read once, and every search is run over the same reading.
+    logs, unreadable = searching.read_logs(project, rounds_dir)
+    found = []
+    for one in block.searches:
+        wanted = searching.Query(words=words.cut(one.words or ""), tags=one.tags)
+        entry: dict[str, object] = {
+            "words": one.words, "tags": list(one.tags), "passed": list(one.passed),
+            "hits": [hit.id for hit in searching.hits(logs, wanted)]}
+        if unreadable:
+            entry["unreadable"] = list(unreadable)
+        found.append(entry)
+    return found
+
+
+def other_rounds_problems(block: design_block.DesignBlock, name: str,
+                          rounds_dir: Path, others: tracing.Rounds) -> list[Problem]:
+    """What is wrong with the trace rows of `block` that cite a ruling of another round,
+    for the round `name` whose project's rounds folder is `rounds_dir`: a row of
+    another project's round, of this round, or of a round `others` can't read, because
+    the project has no such round or its log can't be read."""
+    project = name.partition("/")[0]
+    problems = []
+    for row in block.traces:
+        named = tracing.other(row.id)
+        if named is None:
+            continue
+        cited, local = named
+        line = row.line_of("id")
+        owner, _slash, slug = cited.partition("/")
+        if owner != project:
+            problems.append(Problem(
+                line, f"the row {row.id} cites a ruling of {owner}, and a row cites "
+                      f"only rulings of {project}, the round's project",
+                f"take the row out, or cite a ruling of {project}"))
+        elif cited == name:
+            problems.append(Problem(
+                line, f"the row {row.id} cites a ruling of this round by its full id",
+                f"cite it as {local}"))
+        elif others(cited) is None:
+            path = log.round_log(Path(rounds_dir) / slug)
+            why = (f"whose log can't be read: {path}" if log.exists(path)
+                   else f"which is no round of {project}")
+            problems.append(Problem(
+                line, f"the row {row.id} cites {cited}, {why}",
+                f"cite a ruling as moxi rounds search {project} names it"))
+    return problems
 
 
 def mark_problems(block: design_block.DesignBlock, home: str, settings) -> list[Problem]:
@@ -638,8 +708,9 @@ def freeze(name: str, *, by: str, records_only: bool = False,
     is none, options that break a question's rules, a prepared answer that does not
     speak of exactly the options its question offers, a recorded stage given
     another repo, branch, child round or `render_pages`, a stage that left the plan, a wait added for
-    a stage that left it or that closes a circle of waits, or a second stage in one
-    repo where the flow does not verify the design. A version
+    a stage that left it or that closes a circle of waits, a second stage in one
+    repo where the flow does not verify the design, or a trace row of another round's
+    ruling that `other_rounds_problems` refuses. A version
     frozen as a change of records only is also `Refused` when its pointer is missing
     or has no known shape, and when its block's questions, its stages, what a
     question holds up or what a stage waits for are not as the version before
@@ -654,6 +725,7 @@ def freeze(name: str, *, by: str, records_only: bool = False,
     name = f"{home.project}/{slug}"
     round_dir = home.round_dir(slug)
     design = round_dir / versions.DESIGN_FILE
+    others = tracing.rounds_of(home.project, home.rounds_dir)
     again = f"moxi rounds fold {name}"
     as_records = f"{again} --records-only --record PTR"
 
@@ -713,7 +785,8 @@ def freeze(name: str, *, by: str, records_only: bool = False,
             raise view.facts.error
         block = view.facts.block
         found = planned(view)
-        wrong = [*found.problems, *mark_problems(block, home.project, settings)]
+        wrong = [*found.problems, *mark_problems(block, home.project, settings),
+                 *other_rounds_problems(block, name, home.rounds_dir, others)]
         if wrong:
             raise BadBlock(block.file, design_block.WHAT, wrong)
         number = len(view.state.versions) + 1
@@ -738,16 +811,20 @@ def freeze(name: str, *, by: str, records_only: bool = False,
     def frozen(view, result):
         number, _target = result
         found = planned(view)
+        searches = searched(view.facts.block, home.project, home.rounds_dir)
         # The check reads the record as this event leaves it: a question the block
         # adds is open from here on, so a row may name it.
         traced = (tracing.check(view.state, view.project_state, found.declared,
-                                asked=found.added.get("questions", ()))
+                                asked=found.added.get("questions", ()), others=others,
+                                searches=searches if view.state.ruling_search else None,
+                                name=name)
                   if own.round_setting(settings, home.project, "trace")
                   else tracing.NOT_ASKED)
         fields = {"version": number, "digest": view.facts.block.sha256,
                   "records_only": records_only, "trace": traced.stored(),
                   "declared": found.declared, "added": found.added,
-                  "pending": [_pending(one) for one in found.pending]}
+                  "pending": [_pending(one) for one in found.pending],
+                  "searches": searches}
         if records_only:
             fields["record"] = record
         return write.Entry("design.frozen", fields)
@@ -769,7 +846,7 @@ def freeze(name: str, *, by: str, records_only: bool = False,
                   digest=written.events[0]["digest"], plan=planned(written.view),
                   event=written.events[0],
                   standing=versions.standing(after),
-                  trace=tracing.shown(after, written.view.project_state),
+                  trace=tracing.shown(after, written.view.project_state, others=others),
                   failed=written.failed,
                   oversized=oversized(written.events[0].get("declared") or {}, limit),
                   slice_minutes=limit,
@@ -786,8 +863,10 @@ __all__ = [
     "Plan",
     "freeze",
     "mark_problems",
+    "other_rounds_problems",
     "over_cap",
     "oversized",
     "plan",
+    "searched",
     "stage_caps",
 ]

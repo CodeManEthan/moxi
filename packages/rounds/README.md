@@ -40,7 +40,7 @@ ended builds left. A question can be filled in ahead of the operator's answer, w
 options and with an answer an agent prepared for it. What waits on the operator is
 listed apart from agents' work, and counted in one line; a question put in a comms
 message is recorded as the message is sent, and the operator's reply to it reaches it. Its verbs are `open`, `fold`, `verdict`, `commission`, `check`,
-`finish`, `ask`, `rule`, `mark`, `next`, `show`, `list` and `drop`.
+`finish`, `ask`, `rule`, `mark`, `next`, `show`, `list`, `search` and `drop`.
 
 A stage's `build` step is ready once it is commissioned and done once git reads its
 branch as holding work (`building`) or merged; `next`, `show` and `list` read git for
@@ -49,8 +49,8 @@ it, and for every other state of a build.
 rounds ships one skill, `moxi-rounds`, which `moxi install rounds` offers to place for
 Claude Code and Codex. It holds the judgment the gates leave to the lead and the
 checkers: when a design needs another pass, which tier does which step, when a decision
-is major, how to cut slices, how to write a ruling or a question that reads cold, and
-what a re-check reads. The commands themselves come from `next`, the refusals and
+is major, how to cut slices, how to write a ruling or a question that reads cold, how
+to search past rulings and judge a design's searches, and what a re-check reads. The commands themselves come from `next`, the refusals and
 `--help`.
 
 This version does not yet do:
@@ -79,15 +79,15 @@ lower-case letters, digits and `-`.
 | `moxi rounds next --schema design\|build\|step\|majors\|retro\|answer` | the empty data block of a report of that kind, or with `answer` of a prepared answer, a comment on each key |
 | `moxi rounds fold ROUND [--records-only --record PTR]` | freeze `design.md` as the next version and record what its data block declares |
 | `moxi rounds verdict ROUND REPORT.md` | record the verdict of a report on the design, on a build or on a build for a report step of your own, or a majors or retro report, run by whoever wrote the report |
-| `moxi rounds ask ROUND TEXT --from PTR [--blocks B<n>[,...]\|none] [--option K=TEXT ...] [--see PTR ...]` | put a question to the operator in a round, as `Q<n>`; it holds up every stage unless `--blocks` names the ones it holds up, or `none`; `--see` gives its references (see Questions) |
-| `moxi rounds ask ROUND TEXT --build B<n> [--blocks B<n>[,...]\|none]` | put a question that came up in the open build of a stage: a builder tells you, and you ask it; it comes from that build at its branch's tip, and is listed as asked by you for the builder |
-| `moxi rounds ask PROJECT TEXT --from PTR [--option K=TEXT ...] [--see PTR ...]` | put a question on the project's list, as `P<n>`, where it holds up nothing |
+| `moxi rounds ask ROUND TEXT --from PTR [--blocks B<n>[,...]\|none] [--option K=TEXT ...] [--see PTR ...] [--tags LIST]` | put a question to the operator in a round, as `Q<n>`; it holds up every stage unless `--blocks` names the ones it holds up, or `none`; `--see` gives its references (see Questions), and `--tags` its tags, which its answer takes (see Tags) |
+| `moxi rounds ask ROUND TEXT --build B<n> [--blocks B<n>[,...]\|none] [--tags LIST]` | put a question that came up in the open build of a stage: a builder tells you, and you ask it; it comes from that build at its branch's tip, and is listed as asked by you for the builder |
+| `moxi rounds ask PROJECT TEXT --from PTR [--option K=TEXT ...] [--see PTR ...] [--tags LIST]` | put a question on the project's list, as `P<n>`, where it holds up nothing |
 | `moxi rounds ask ROUND\|PROJECT ID [--option K=TEXT ...] [--retire K ...] [--see PTR ...]` | add options to a question on record, or retire them, or add references to it |
 | `moxi rounds ask ROUND\|PROJECT ID --prepared FILE` | record an answer prepared for a question on record, from the `answer` block in FILE (see Questions); anyone may, and no gate reads it |
 | `moxi rounds ask ROUND --adopt P<n> [--record PTR]` | bring a question of the project's list into the round |
 | `moxi rounds ask PROJECT --move ROUND:Q<n> [--record PTR]` | put a round's question on the project's list |
-| `moxi rounds rule ROUND --text TEXT --said SAID --record PTR [--reason TEXT] [--stages B<n>[,...]]` | record a ruling of the round, as `C<n>`; `--stages` names the stages it applies to, when not all |
-| `moxi rounds rule ROUND --standing --text TEXT --said SAID --record PTR [--scope SPEC]`, `rule PROJECT --text TEXT --said SAID --record PTR [--scope SPEC]` | record a standing ruling in the project's register, as `S<n>` |
+| `moxi rounds rule ROUND --text TEXT --said SAID --record PTR [--reason TEXT] [--stages B<n>[,...]] [--tags LIST]` | record a ruling of the round, as `C<n>`; `--stages` names the stages it applies to, when not all, and `--tags` its tags (see Tags); every form of `rule` takes `--tags` |
+| `moxi rounds rule ROUND --standing --text TEXT --said SAID --record PTR [--scope SPEC] [--tags LIST]`, `rule PROJECT --text TEXT --said SAID --record PTR [--scope SPEC] [--tags LIST]` | record a standing ruling in the project's register, as `S<n>` |
 | `moxi rounds rule ROUND\|PROJECT Q<n>\|P<n> (--text TEXT --said SAID \| --chose K) --record PTR` | answer a question; the question's asker is told, when it is a comms name other than yours |
 | `moxi rounds rule ROUND\|PROJECT Q<n>\|P<n> --answered-by REF` | close a question an earlier ruling answers, REF being `C<n>` or `S<n>` of the same round or project, or `<project>/<slug>:C<n>` (see Closing a question an earlier ruling answers) |
 | `moxi rounds rule ROUND\|PROJECT park:Q<n> --record PTR [--until round:ROUND]` | park a question, so it is not put to the operator until it is reopened; `--until` names another round it waits for |
@@ -112,6 +112,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds mark ROUND B<n> --start-builder NAME`, `--start-queued --brief FILE [--harness H[,H...]]`, `--start-clear` | say ahead what the self-start gives the stage: its builder, and the body of a queued builder's brief, sized now; `--start-clear` takes both back |
 | `moxi rounds mark ROUND --flow NAME` | move the round up to a heavier flow, or to its own flow's steps as the config has them now |
 | `moxi rounds mark ROUND --lead NAME` | record the agent who leads the round now; naming the lead it has already writes nothing |
+| `moxi rounds mark ROUND C<n> --tags LIST`, `mark PROJECT S<n> --tags LIST` | set a ruling's tags from now on, `""` for none; anyone may, with no pointer, on a round that ended and on a ruling replaced or taken back too (see Tags) |
 | `moxi rounds mark ROUND B<n> --after B<m>[,...]` | make a stage wait for more stages |
 | `moxi rounds mark ROUND B<n> --brief FILE` | size a worker's brief before the worker gets it: one slice of the stage within `slice_minutes`, or one verification, or the whole of a stage that declares no slices |
 | `moxi rounds mark ROUND B<n>.L<k> --fixed --commit SHA... --no-behaviour-change` | the lead's mark of a minor or note finding fixed, naming every commit of the fix; run again with the same commits, it writes nothing |
@@ -138,6 +139,8 @@ lower-case letters, digits and `-`.
 | `moxi rounds list [PROJECT] --waiting --summary [--json]` | one line that counts the operator's own items, by kind and by project, or `Nothing waits on you.`; reads no git |
 | `moxi rounds list [PROJECT] --numbers [--json]` | the numbers of the closed rounds, summed key by key; a dropped round's are not summed |
 | `moxi rounds list ROUND\|PROJECT --questions [--view docket\|ratify] [--json] [--out DIR]` | the questions written out as markdown; `--out` writes `questions.md` and `questions.json` into DIR; a round's two views are both given when `--view` is left out |
+| `moxi rounds list [PROJECT] --tags [--json]` | the tags in use, by project, each with how many rulings (standing or not) and questions carry it |
+| `moxi rounds search PROJECT [WORDS...] [--tags LIST] [--untagged] [--all] [--json]` | find the project's rulings by words or tags, in its register and every round of it, or with `--untagged` the ones that stand with no tags (see Searching the rulings) |
 | `moxi rounds drop ROUND --by operator\|lead --record PTR [--withdraw-questions]` | end a round short of its work |
 | `moxi rounds drop ROUND B<n> --by operator\|lead --record PTR` | drop the open build of one stage; the stage stays owed |
 | `moxi rounds drop --leftovers [--refs] [--remove] [--json]` | sweep the worktrees and scratch folders ended builds left on this machine: what would go, and what stays and why; `--remove` takes what may go, once `sweep.armed` is true. `--refs` adds the account of CI's own refs on each project's remote that no open build owns, which reaches the network |
@@ -366,7 +369,8 @@ round.
 
 The lead writes `design.md` in the round's folder. rounds reads one thing in it, the
 data block: the first fenced block whose info string is `toml rounds`. It declares the
-round's questions, its stages, and where the project asks for them its trace rows.
+round's questions, its stages, the ruling searches it ran, and where the project asks for
+them its trace rows.
 
 ````markdown
 # Ranking of search results
@@ -1210,6 +1214,83 @@ and that option's `line`), the round note and the project's `rulings.md`, the co
 block and `next`'s `changed since your block` lines, the questions export, and the Rounds
 page.
 
+### Tags
+
+A ruling or a question can carry tags: short index words its recorder chooses, so a
+later search finds it. A tag is lower-case letters, digits and `-`, starting with a
+letter or digit, at most 32 characters. A ruling or a question carries up to 8, in the
+order given, without repeats. No tag is shipped or reserved: each project's words are
+its own.
+
+- `rule --tags LIST` and `ask --tags LIST` take them, separated by commas, on every
+  form, and a design's `[[question]]` takes `tags = ["..."]`. A ruling is never refused
+  for carrying none.
+- An answer to a question, and a pick of one of its options, takes the question's tags
+  and then any given. A decision carries none, so a ruling on one has only the tags
+  given. A park, a narrowing or a withdrawal takes none from its question.
+- `rule` prints `tags: a, b` under the ruling, or `tags: none` under a ruling of
+  substance recorded without them, so the recorder sees it at once.
+- `mark ROUND C<n> --tags LIST` (`mark PROJECT S<n> --tags LIST` for the register) sets
+  a ruling's tags from then on, appending a `ruling.tagged` event to the log that holds
+  it; `--tags ""` takes them away. Tags are the recorder's index, not the operator's
+  words: the mark takes no pointer, changes nothing the ruling says or applies to, and is
+  taken on a round that closed or was dropped and on a ruling replaced or taken back, so
+  past rulings can be tagged too.
+- `rule` and `mark` print a note for a tag no other ruling or question of the project
+  carries, so a typo is seen at once. `list --tags` lists the tags in use, each with how
+  many rulings and questions carry it, so a recorder reuses a word rather than coin a
+  near twin.
+
+```text
+$ moxi rounds list alpha --tags
+alpha
+  archive   1 ruling
+  ranking   1 ruling
+  search    2 rulings, 1 question
+```
+
+Tags show in `show` (and `show --json`, as `tags`), the round note, the project's
+`rulings.md` and the search's hits. The commission block and the Rounds page don't show
+them.
+
+### Searching the rulings
+
+`search PROJECT` finds the project's rulings of substance, in its register and every
+round of it, open, closed or dropped. Acts on the process are left out. It writes no
+log.
+
+```text
+$ moxi rounds search alpha archived
+S1   register   tags: search, archive
+  Archived notes are never indexed.
+alpha/search:C1   open   tags: search
+  No, live notes only
+2 rulings found in alpha
+```
+
+- **Words.** Each word given matches a word of the ruling that starts with it, case and
+  accents folded, so `tag` finds `tags` and `tagged`; a ruling matches when every word
+  does. A ruling's words are those of its sentence, its tags and the sentence of the
+  question it answers, not the operator's words kept with it. Above, `C1` is found by
+  its question, "Should search read archived notes too?".
+- **Tags.** `--tags a,b` finds a ruling carrying any of them. Given words and tags, a
+  ruling matching either is found: the search is for recall.
+- **Untagged.** `--untagged` finds every ruling of substance that stands with no tags,
+  for a lead to tag with `mark --tags`.
+- **What stands.** A replaced ruling that matches is found as the ruling that stands in
+  its place, once; one taken back is left out. `--all` lists the replaced and taken
+  back ones too, each with what replaced or took it back.
+- **Hits.** A hit's id is `S<n>` for the register and `<project>/<slug>:C<n>` for a
+  round, the form `--answered-by` and a trace row take. Hits are in log order, the
+  register first, then the rounds by when they opened. Nothing is ranked, so the same
+  logs give the same hits. `--json` adds each hit's `said`, `record`, `at` and the
+  question it answers.
+- **Reading.** It brings the index up to the logs first, as `list` does, and where it
+  can't, the logs answer. A log that can't be read is named and left out.
+
+A ruling given outside any round that should last is recorded with `moxi rounds rule
+PROJECT`, as a standing ruling the search finds.
+
 ## The trace check
 
 A project that sets `trace = true` has each design say what became of every ruling it
@@ -1240,6 +1321,58 @@ with no design step, or with the design skipped, it prints the round's own rulin
 say what is built and name every stage or that one, and the project's standing rulings
 reach the lead only as `not cited, check:` lines. `next` tells an open build each
 ruling of that same set recorded, replaced or taken back after its block was printed.
+
+### The ruling search
+
+A design also says which past rulings it read. Its block declares each search it ran
+as a `[[search]]` entry:
+
+```toml
+[[search]]
+words = "rank title"                  # optional
+tags = ["search", "ranking"]          # optional; a search gives words, tags or both
+passed = ["S1", "alpha/search:C1"]    # hits read that don't apply here
+```
+
+`fold` runs each search over the project's rulings as they stand, as `search` does, and
+stores it with its hits in the version; `show --json` gives them under the version's
+`searches`. In a round the search holds (below), a version passes the trace check only
+if its block declares at least one search, at least one of them gives `words`, and every hit outside the round itself is
+cited by a `[[trace]]` row or listed in a search's `passed`. Otherwise `fold` prints
+what is missing:
+
+```text
+trace: v1 fails: found by a search and not read: S1, alpha/search:C1
+```
+
+or `no ruling search declared`, or `no ruling search by words declared`. A `passed` id
+no search found is noted and fails nothing. A search by tags alone finds nothing among
+rulings no one has tagged, so one search by words is required: words reach every
+ruling recorded. At the design step, `next` prints a `search:` line that says the same.
+
+The search holds a round when the project's `trace` setting is on at the freezing and
+the round's opening recorded `ruling_search`, which every round opened from this version
+on does. A round opened before is not held; the searches its block declares are run and
+stored all the same.
+
+The check proves that searches were declared, that one searched by words, and that
+every hit was accounted for. It does not prove that the searches cover the design's
+subject: a search for words nothing matches passes it. That is the verifier's to judge,
+from the stored searches. A search that misses the subject, or a passed hit that does
+apply, is a finding.
+
+### Rows that cite another round's ruling
+
+A trace row may cite a ruling of another round of the same project as
+`<project>/<slug>:C<n>`, the id the search gives. The cited ruling's own stages are
+never read: the row's `stages` (none meaning every stage) says where it applies, and the
+commission block gives there the ruling that stands at the end of its chain of
+replacements, under its full id, with the operator's words. It is checked for
+staleness in its own round's log, and `next`'s `changed since your block` lines tell an
+open build of a replacement or a revoke recorded there after its block was printed. The
+trace check never owes another round's ruling a row, except as a search's hit. `fold`
+refuses a row that names another project, a round with no log, a log that can't be
+read, or this round by its full id, which is cited as `C<n>`.
 
 ## Closing
 

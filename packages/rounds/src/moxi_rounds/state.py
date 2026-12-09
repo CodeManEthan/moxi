@@ -21,6 +21,10 @@ the earlier ruling stays in the rulings, marked with the id of the one that repl
 or took it back, and each question it changed reads as its other changes leave it
 (`without`).
 
+A ruling's tags are its recording's until a `ruling.tagged` event names it; from then on
+they are the newest such event's, whether the ruling stands or not. Tags change nothing
+else of a ruling. A question's tags are the ones it was asked with.
+
 A round follows the flow its log recorded last: the one it was opened with, until an
 event moves it to another, which holds the new name and its steps. That event is the
 lead's move, or the operator's ruling of the flow, which is one event like any ruling.
@@ -63,7 +67,7 @@ import copy
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 
-from . import pointers
+from . import pointers, tagging
 
 #: The status of a round that was opened and has not ended.
 OPEN = "open"
@@ -147,6 +151,9 @@ class Ruling:
     #: The operator's words, and the ask they answered, as whoever heard them wrote
     #: them down; None when none were kept.
     said: str | None = None
+    #: Its tags, in order: the newest `ruling.tagged` event's for it, else its
+    #: recording's; empty when it carries none.
+    tags: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -296,6 +303,9 @@ class Question:
     #: Its references: pointers to what bears on it, in the order they were given.
     #: They change what is shown and nothing else.
     see: tuple[str, ...] = ()
+    #: Its tags, as it was asked with them, which an answer or a pick of it takes;
+    #: empty when it carries none.
+    tags: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -378,6 +388,9 @@ class Version:
     #: The digest its frozen copy was re-stamped with (a `digest` repair), None while
     #: it holds the one recorded at its freeze. `digest` stays as frozen.
     restamped: str | None = None
+    #: Each ruling search of its block as the freezing ran it, with its hits, as the
+    #: event holds it; empty for an event that holds none.
+    searches: tuple[dict, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -462,6 +475,9 @@ class State:
     #: lead; None while the log names none. `leads.of` gives the lead to use, which
     #: falls back to the project's.
     lead: str | None = None
+    #: Whether its opening holds its design to the ruling search (`tracing.check`);
+    #: false for a round opened before openings said so.
+    ruling_search: bool = False
     #: `OPEN`, `CLOSED` or `DROPPED`, or None for a log that opened no round.
     status: str | None = None
     #: How the round ended, or None while it has not.
@@ -520,6 +536,7 @@ def _round_opened(state: State, event: dict) -> None:
     marked = event.get("marked")
     state.marked = ([str(one) for one in marked] if isinstance(marked, list) else None)
     state.lead = event["lead"] if isinstance(event.get("lead"), str) else None
+    state.ruling_search = event.get("ruling_search") is True
     state.status = OPEN
 
 
@@ -579,7 +596,7 @@ def _ruling_recorded(state: State, event: dict) -> None:
         actor=event["actor"], at=event["at"], chose=event.get("chose"),
         question=event.get("question"), covers=tuple(event.get("covers") or ()),
         supersedes=event.get("supersedes"), revokes=event.get("revokes"),
-        said=event.get("said")))
+        said=event.get("said"), tags=tagging.of(event)))
     # A ruling of a question is the whole of its change: nothing else is written for
     # it, so a verb stopped after this event has left the question ruled.
     if event.get("question") is not None:
@@ -599,6 +616,16 @@ def _ruling_recorded(state: State, event: dict) -> None:
         if question.id is not None and question.id == event.get("rules"):
             state.questions[place] = replace(question, chose=event.get("chose"))
     _corrected(state, event)
+
+
+def _ruling_tagged(state: State, event: dict) -> None:
+    """The ruling the event names carries its tags from now on, whether it stands, was
+    replaced or was taken back. Nothing else of it changes. An id the log does not hold
+    changes nothing."""
+    for place, ruling in enumerate(state.rulings):
+        if ruling.id is not None and ruling.id == event.get("id"):
+            state.rulings[place] = replace(ruling, tags=tagging.of(event))
+            return
 
 
 def _corrected(state: State, event: dict) -> None:
@@ -818,7 +845,7 @@ def _question_asked(state: State, event: dict) -> None:
         replied=None if answered is not None else _carried_mark(
             event.get("replied"), by=event["actor"], at=event["at"]),
         put=_carried_pointers(event.get("put")),
-        see=_references(event.get("see"))))
+        see=_references(event.get("see")), tags=tagging.of(event)))
 
 
 def _question_changed(state: State, event: dict) -> None:
@@ -962,7 +989,10 @@ def _design_frozen(state: State, event: dict) -> None:
         n=version, digest=event.get("digest"),
         records_only=event.get("records_only") is True, record=event.get("record"),
         trace=copy.deepcopy(event.get("trace")), declared=declared,
-        pending=_taken_away(event.get("pending")), event=event.get("n"), **who))
+        pending=_taken_away(event.get("pending")), event=event.get("n"),
+        searches=tuple(copy.deepcopy(one) for one in event.get("searches") or ()
+                       if isinstance(one, dict)),
+        **who))
     said = {kind: {one.get("id"): one for one in declared.get(kind) or ()
                    if isinstance(one, dict)} for kind in (QUESTION, STAGE)}
     for stage_id in _ids(added.get("stages")):
@@ -978,7 +1008,7 @@ def _design_frozen(state: State, event: dict) -> None:
             "id": question_id, "text": one.get("text"),
             "from": f"file:{FROZEN_FILE.format(n=version)}#{question_id}",
             "blocks": one.get("blocks", _ALL), "state": OPEN,
-            "options": one.get("options"), **who})
+            "options": one.get("options"), "tags": one.get("tags"), **who})
     for stage_id, more in (added.get("after") or {}).items():
         _waits(state, stage_id, more=_ids(more))
     for stage_id, more in (added.get("needs") or {}).items():
@@ -1138,6 +1168,7 @@ _HANDLERS: dict[str, Callable[[State, dict], None]] = {
     "stage.start_set": _kept,
     "ruling.recorded": _ruling_recorded,
     "ruling.shown": _kept,
+    "ruling.tagged": _ruling_tagged,
     "build.commissioned": _kept,
     "build.claimed": _kept,
     "step.claimed": _kept,

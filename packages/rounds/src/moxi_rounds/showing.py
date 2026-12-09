@@ -12,8 +12,8 @@ version, `checklist.marks_of`) when it marked any or a project it is weighed aga
 a checklist (`checklist.is_said`), the skips that stand, the newest frozen version of its
 design with what that version took away, and its stages; then its records, a section
 for each kind: its questions by state, each with who asked it and when; its own rulings,
-each with its pointer, the operator's words kept with it, and the question or decision it
-answers with the option it chose; and its history, every event, oldest first.
+each with its pointer, the operator's words kept with it, the question or decision it
+answers with the option it chose, and its tags; and its history, every event, oldest first.
 
 A round that is open is shown with what its close waits for, since no verb closes a
 round: it closes on the write that leaves nothing waited for. A round that has ended
@@ -90,7 +90,8 @@ class Shown:
     `register_unreadable`. `on_closed` answers whether a round, by name, is closed, and
     `settings` are rounds' settings, read when a build's state is (None: read then).
     `project_lead` is the lead the project's record names, which a round with no lead
-    of its own reads."""
+    of its own reads. `others` reads the other rounds of the project a trace row cites
+    (`tracing.rounds_of`), None where none are read."""
 
     name: str
     project: str
@@ -104,6 +105,7 @@ class Shown:
     on_closed: Callable[[str], bool] | None = None
     settings: object = None
     project_lead: str | None = None
+    others: Callable[[str], states.State | None] | None = None
 
 
 def show(name: str, *, settings=None, refresh: bool = True) -> Shown:
@@ -149,7 +151,8 @@ def show(name: str, *, settings=None, refresh: bool = True) -> Shown:
     return Shown(**found, state=state, register=register,
                  register_unreadable=register_unreadable,
                  on_closed=lambda round_name: questions.is_closed(round_name, settings),
-                 settings=settings, project_lead=home.lead)
+                 settings=settings, project_lead=home.lead,
+                 others=tracing.rounds_of(home.project, home.rounds_dir))
 
 
 def _refreshed(home: folders.Home, slug: str) -> index.Summary:
@@ -199,7 +202,8 @@ def _questions(found: Shown) -> list:
                 "moved_from": question.moved_from,
                 "held": None if question.held is None else questions.stored(question.held),
                 "moved_to": question.moved_to,
-                "prepared": questions.prepared_data(question)}
+                "prepared": questions.prepared_data(question),
+                "tags": list(question.tags)}
         data.update({key: value for key, value in more.items() if value})
         listed.append(data)
     return listed
@@ -237,6 +241,8 @@ def _question_lines(listed: list) -> list[str]:
             if "retired" in one:
                 lines.append(f"    retired: {', '.join(one['retired'])}")
             lines += [f"    see: {pointer}" for pointer in one.get("see", ())]
+            if "tags" in one:
+                lines.append(f"    tags: {', '.join(one['tags'])}")
             lines += [f"    {line}" for line in questions.prepared_lines(
                 one.get("prepared"))]
     return lines
@@ -255,7 +261,8 @@ def _rulings(found: Shown) -> list:
             "chose": ruling.chose, "by": ruling.actor, "at": ruling.at,
             "said": ruling.said, "answers": answering.of(ruling, found.state),
             "supersedes": ruling.supersedes, "revokes": ruling.revokes,
-            "replaced_by": ruling.replaced_by, "revoked_by": ruling.revoked_by}
+            "replaced_by": ruling.replaced_by, "revoked_by": ruling.revoked_by,
+            "tags": list(ruling.tags)}
             for ruling in found.state.rulings]
 
 
@@ -275,6 +282,8 @@ def _ruling_lines(listed: list) -> list[str]:
                   f"    {'   '.join(said)}"]
         if one["reason"] is not None:
             lines.append(f"    reason: {one['reason']}")
+        if one["tags"]:
+            lines.append(f"    tags: {', '.join(one['tags'])}")
     return lines
 
 
@@ -989,7 +998,7 @@ def _head(found: Shown) -> dict:
             "step_workers": [one.data() for one in step_workers.of_round(state)],
             "step_claims": workers.step_claims(state.history),
             "versions": _versions(state), "standing": str(versions.standing(state)),
-            "trace": tracing.shown(state, found.register),
+            "trace": tracing.shown(state, found.register, others=found.others),
             "threads": _threads(state),
             "register_unreadable": (None if found.register_unreadable is None
                                     else found.register_unreadable.reason)}
@@ -1060,11 +1069,13 @@ def _versions(state: states.State) -> list[dict]:
     """The design's frozen versions, oldest first: each one's number and digest (and
     the digest it was re-stamped with, None for none), who
     froze it and when, whether as a change of records only, what its trace check
-    found, and what it took away, which waits."""
+    found, the ruling searches its block declared with the hits the freezing found
+    (`searches`), and what it took away, which waits."""
     return [{"version": version.n, "digest": version.digest,
              "restamped": version.restamped, "by": version.actor,
              "at": version.at, "records_only": version.records_only,
              "record": version.record, "trace": version.trace,
+             "searches": [dict(one) for one in version.searches],
              "pending": [_taken_away(one) for one in version.pending],
              # What of it would still change the record: the rest was applied by a
              # verdict or a ruling, or was overtaken.

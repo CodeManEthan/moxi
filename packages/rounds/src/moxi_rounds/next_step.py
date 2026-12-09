@@ -46,6 +46,10 @@ What is read is one dict (`read`), printed as lines (`as_text`) or as JSON
   verification, a build's, a report step of the user's own) each `verifier_brief` line
   of its projects (`checklist.verifier_lines`). That group is the verifier's brief, as
   the commission block is a builder's: the lead puts it first.
+- `search`: in the design group, the `moxi rounds search` command of the round's
+  project, which the drafter runs for the design's subject and declares in the block's
+  `[[search]]`, every hit given a trace row or a place in `passed`. It is printed at
+  every design step, whether or not the trace check holds the round to the search.
 - `stepped`: in the design group of a round its opening stepped up for its checklist
   marks, the flow it was opened with (`was`) and the marks (`marked`).
 - `numbers`: in the `retro` group, the round's numbers as they stand now, counted from
@@ -200,6 +204,7 @@ def _step_claim(found: showing.Shown, step: steps.Step) -> dict:
 def _design(found: showing.Shown, step: steps.Step) -> dict:
     said = {"reads": _named(step),
             "write": f"{versions.DESIGN_FILE} in {found.round_dir}",
+            "search": f"moxi rounds search {found.project} WORDS... [--tags LIST]",
             "then": [f"moxi rounds fold {found.name}"],
             **_step_claim(found, step),
             **_checklist_of(found, step, checklist.DRAFTING)}
@@ -522,7 +527,7 @@ def group(found: showing.Shown, step: steps.Step, models, seen=None, *,
     if (step.stage is not None
             and stages.build_of(found.state, step.stage) == stages.BUILDING):
         group["changed"] = [one.data() for one in commission_block.changed(
-            found.state, found.register, step.stage)]
+            found.state, found.register, step.stage, others=found.others)]
     return group
 
 
@@ -585,7 +590,7 @@ def _warnings(found: showing.Shown) -> list[dict]:
             PROJECT_LOG_UNREADABLE,
             "the project's log cannot be read, so its standing rulings and the "
             f"round's trace cannot be checked: {found.register_unreadable.reason}"))
-    for one in tracing.stale(state, found.register):
+    for one in tracing.stale(state, found.register, others=found.others):
         warnings.append(_warning(
             STALE_ROW, "the design's row cites a ruling that stands no longer: "
                        f"{tracing.stale_line(tracing.stale_data(one))}",
@@ -734,6 +739,11 @@ def _group_lines(said: dict, group: dict) -> list[str]:
             lines.append(f"reads: {'; '.join(group['reads']) or 'nothing named'}")
         if group["write"] is not None:
             lines.append(f"write: {group['write']}")
+        if group.get("search") is not None:
+            lines.append(f"search: run {group['search']} with words and tags for the "
+                         "design's subject; declare each search in [[search]], at least "
+                         "one with words; give every hit a [[trace]] row or a place in "
+                         "passed")
         lines += [f"then:  {line}" for line in group["then"]]
         lines += [f"briefs: {line}" for line in group.get("briefs", ())]
         if "checklist" in group:

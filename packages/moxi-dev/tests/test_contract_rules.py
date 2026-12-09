@@ -144,7 +144,7 @@ def test_the_core_modules_another_module_may_import(repo):
     shared = ("names", "paths", "config", "memgate", "modules", "cli", "files", "store",
               "proc", "log", "exit", "aio", "ipc", "units", "doctor", "place", "terminal",
               "render", "harnessfile", "harnesses", "catalogue", "times", "writes",
-              "archives")
+              "archives", "words")
     assert contract.CORE_MODULES == frozenset(shared)
     repo.src("core.py", f"from moxi import {', '.join(shared)}\nfrom moxi.doctor import Row\n")
     assert repo.findings("1") == []

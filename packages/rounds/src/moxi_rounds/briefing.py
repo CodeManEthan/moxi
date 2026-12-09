@@ -193,13 +193,19 @@ def _block_lines(it: _Build) -> list[str]:
     at = it.event["at"]
     register_then = (states.State() if register is None else
                      states.fold(one for one in register.history if one["at"] <= at))
+
+    def others_then(name: str) -> states.State | None:
+        held = None if it.found.others is None else it.found.others(name)
+        return None if held is None else states.fold(
+            one for one in held.history if one["at"] <= at)
+
     event = it.event
     made = commission_block.block(
         then, register_then, name=it.found.name, stage=it.build.stage,
         repo=event["repo"], branch=event["branch"], base=event["base"],
         target=event["target"], worktree=Path(places.expand_home(event["worktree"])),
         scratch=Path(places.expand_home(event["scratch"])), settings=it.settings,
-        brought=event.get("brought") or ())
+        brought=event.get("brought") or (), others=others_then)
     return list(made.lines)
 
 
@@ -212,7 +218,8 @@ def block_lines(target: str, stage_id: str, *, settings=None) -> list[str]:
 
 def _changed_lines(it: _Build) -> list[str]:
     return [line for one in commission_block.changed(it.found.state, it.found.register,
-                                                     it.build.stage)
+                                                     it.build.stage,
+                                                     others=it.found.others)
             for line in commission_block.lines(one.data())]
 
 

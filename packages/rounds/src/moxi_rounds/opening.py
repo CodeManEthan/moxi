@@ -4,7 +4,9 @@
 the project's rounds folder and appends `round.opened` through the write path. The event
 holds the description, the name of the round's flow and that flow's steps as the config
 has them at that moment, the pointer to the operator's go when one is given, and the
-round's lead when one is named.
+round's lead when one is named. It also says the round's design is held to the ruling
+search (`ruling_search`), which the trace check reads at each freezing: a round opened
+before that was recorded is never held to it.
 
 The flow is the one named, else the project's `flow` setting. Its steps are copied into
 the log because the round follows what it was opened with: a flow edited in the config
@@ -220,7 +222,8 @@ def open_round(name: str, *, description: str, by: str, flow: str | None = None,
         return unmet
 
     def opened(view, result):
-        fields = {"description": description, "flow": flow, "steps": flows.recorded(steps)}
+        fields = {"description": description, "flow": flow, "steps": flows.recorded(steps),
+                  "ruling_search": True}
         if inherited:
             fields["inherits"] = list(inherited)
         if record is not None:

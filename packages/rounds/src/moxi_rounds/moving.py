@@ -364,6 +364,8 @@ def _arrival(question: state.Question, held: state.State, *, new_id: str, source
         fields["retired"] = list(question.retired)
     if question.see:
         fields["see"] = list(question.see)
+    if question.tags:
+        fields["tags"] = list(question.tags)
     if question.prepared:
         # Each answer prepared for it keeps who recorded it and when.
         fields["prepared"] = [{**one.body(), "actor": one.actor, "at": one.at}

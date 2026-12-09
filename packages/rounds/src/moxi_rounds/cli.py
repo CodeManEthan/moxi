@@ -18,9 +18,9 @@
     moxi rounds finish [ROUND STAGE] [--again ID | --urgent | --leave] [--as NAME]
     moxi rounds merge-target [ROUND STAGE] [--as NAME]
     moxi rounds ask ROUND|PROJECT TEXT --from PTR [--blocks LIST|none] [--record PTR]
-                    [--option K=TEXT]... [--see PTR]... [--as NAME]
+                    [--option K=TEXT]... [--see PTR]... [--tags LIST] [--as NAME]
     moxi rounds ask ROUND TEXT --build B<n> [--blocks LIST|none] [--option K=TEXT]...
-                    [--see PTR]... [--as NAME]
+                    [--see PTR]... [--tags LIST] [--as NAME]
     moxi rounds ask ROUND|PROJECT ID [--option K=TEXT]... [--retire K]... [--see PTR]...
                     [--as NAME]
     moxi rounds ask ROUND|PROJECT ID --prepared FILE [--as NAME]
@@ -28,13 +28,15 @@
     moxi rounds ask PROJECT --move ROUND:Q<n> [--record PTR] [--as NAME]
     moxi rounds rule ROUND|PROJECT [ITEM] --record PTR [--text TEXT] [--said SAID]
                      [--chose K] [--reason TEXT] [--standing] [--scope SPEC] [--stages LIST]
-                     [--until WHAT] [--supersedes C<n>|S<n>] [--as NAME]
-    moxi rounds rule ROUND|PROJECT Q<n>|P<n> --answered-by REF [--as NAME]
+                     [--until WHAT] [--supersedes C<n>|S<n>] [--tags LIST] [--as NAME]
+    moxi rounds rule ROUND|PROJECT Q<n>|P<n> --answered-by REF [--tags LIST] [--as NAME]
     moxi rounds mark ROUND Q<n> --blocks LIST|all | --reopen [--as NAME]
     moxi rounds mark PROJECT P<n> --reopen [--as NAME]
     moxi rounds mark ROUND|PROJECT Q<n>|P<n> --put --record PTR [--as NAME]
     moxi rounds mark ROUND --flow NAME [--as NAME]
     moxi rounds mark ROUND --lead NAME [--as NAME]
+    moxi rounds mark ROUND C<n> --tags LIST [--as NAME]
+    moxi rounds mark PROJECT S<n> --tags LIST [--as NAME]
     moxi rounds mark ROUND B<n> --after LIST [--as NAME]
     moxi rounds mark ROUND B<n> --needs LIST [--as NAME]
     moxi rounds mark ROUND B<n> [--start-builder NAME]
@@ -67,6 +69,8 @@
     moxi rounds list [PROJECT] --numbers [--json]
     moxi rounds list ROUND --questions [--view docket|ratify] [--json] [--out DIR]
     moxi rounds list PROJECT --questions [--json] [--out DIR]
+    moxi rounds list [PROJECT] --tags [--json]
+    moxi rounds search PROJECT [WORDS...] [--tags LIST] [--untagged] [--all] [--json]
 
 `ROUND` is `<project>/<slug>` and `PROJECT` a project's key. `PTR` is a pointer: to
 where the operator said something, or to where a question came from. It is
@@ -99,7 +103,22 @@ recorded with the brief's SHA-256.
 A ruling is corrected by a later one: `--supersedes` names the earlier ruling of the
 same thing that this one replaces, and the item `revoke:C<n>` (`revoke:S<n>` on a
 project) takes a ruling back with nothing in its place.
-`rule` prints each ruling as it was recorded.
+`rule` prints each ruling as it was recorded, with its tags.
+A ruling or a question may carry tags, `--tags LIST`: short index words, lower-case
+letters, digits and `-`, up to 8, separated by commas. An answer to a question takes
+the question's tags before any given. `mark ROUND C<n> --tags LIST` (`mark PROJECT S<n>`
+for the register) sets a ruling's tags from then on, with no pointer, on any round and
+any ruling, replaced or taken back included; `--tags ""` takes them away. `rule` and
+`mark` note a tag no other ruling or question of the project carries, and `list --tags`
+lists the tags in use, with how many rulings and questions carry each.
+`search PROJECT` finds the rulings of substance of a project, its register and every
+round of it: each query word starts a word of a ruling's sentence, its tags or the
+sentence of the question it answers, case and accents folded, and a ruling matches
+when every word does; `--tags` matches a ruling carrying any of them, and either
+matches when both are given; `--untagged` lists the rulings that stand with no tags.
+A replaced ruling is found as the one that stands in its place, and one taken back is
+left out, unless `--all` lists both. Hits are `S<n>` or `<project>/<slug>:C<n>`, the
+register first and then the rounds by when they opened.
 `fold` freezes the round's design: it copies `design.md` in the round's folder to
 `versions/design-v<N>.md` and records that version with what the design's data block
 declares. A question, a stage, a stage another waits for and a wider hold are added to
@@ -111,7 +130,10 @@ asked for, and the design keeps the standing it had, a design that was sent back
 standing at the lead's decision from then on. It is refused when the block's
 questions, its stages, what a question holds up or what a stage waits for differ from
 the version before. A question since ruled or withdrawn that the block leaves out is
-no difference.
+no difference. The block's ruling searches, `[[search]]`, are run at each freezing and
+stored with their hits; where the trace check holds the round to them, each hit outside
+the round is owed a trace row or a place in `passed`, and a row may cite another
+round's ruling as `<project>/<slug>:C<n>`.
 `verdict` records the verdict of a report, run by whoever wrote it: it reads the
 report's data block and records it against the version of the design the report says
 its pass read, whatever was frozen or edited since. A report of a design, of a build,
@@ -600,21 +622,29 @@ def _declare_rule(verbs) -> None:
                              "recorded is that ruling's sentence, with its pointer, so "
                              "--text, --chose and --record are left out; refused when "
                              "that ruling was replaced or taken back")
+    parser.add_argument("--tags", metavar="LIST",
+                        help="the ruling's tags, short index words separated by commas, "
+                             "as comms,page-acts: lower-case letters, digits and -, "
+                             "starting with a letter or digit, at most 32 characters, "
+                             "up to 8; an answer to a question takes the question's "
+                             "tags before these; a ruling is taken with none")
     _writes(parser)
 
 
 def _rule(args, out) -> int:
-    from . import ruling
+    from . import ruling, tagging
 
     ruled = ruling.rule(args.target, by=_actor(args), record=args.record,
                         text=args.text, reason=args.reason, standing=args.standing,
                         scope=args.scope, stages=args.stages, item=args.item,
                         until=args.until, chose=args.chose,
                         supersedes=args.supersedes, said=args.said,
-                        answered_by=args.answered_by)
+                        answered_by=args.answered_by, tags=args.tags)
     for line in _recorded(ruled):
         print(line, file=out)
     _tell_asker(ruled, _actor(args), out)
+    _note_new_tags(args, ruled.holder.partition("/")[0], ruled.holder, ruled.id,
+                   tagging.of(ruled.event))
     if ruled.long:
         print(f"{args.prog} {args.verb}: note: {ruled.id} is {len(ruled.text)} "
               f"characters long and is recorded as given; a ruling is meant to be "
@@ -625,6 +655,27 @@ def _rule(args, out) -> int:
               "is new work, in a new round", file=sys.stderr)
     _warn_of(ruled.failed, args.prog, args.verb)
     return codes.OK
+
+
+def _note_new_tags(args, project: str, log_name: str, ruling_id: str,
+                   tags: Sequence[str], had: Sequence[str] = ()) -> None:
+    """Note each of `tags`, the ruling's just written, that is new to the project: no
+    other ruling or question of it carries it, and the ruling did not before. A note
+    only: what can't be read is not noted."""
+    from . import folders, searching
+
+    if not set(tags) - set(had):
+        return
+    try:
+        home = folders.home(project)
+        new = searching.new_tags(home.project, home.rounds_dir, tags, log_name=log_name,
+                                 ruling_id=ruling_id, had=had)
+    except (RoundsError, ConfigError, OSError):
+        return
+    for tag in new:
+        print(f"{args.prog} {args.verb}: note: the tag {tag} is new to {home.project}; "
+              f"{args.prog} list {home.project} --tags lists the tags in use",
+              file=sys.stderr)
 
 
 def _tell_asker(ruled, by: str, out) -> None:
@@ -643,14 +694,18 @@ def _recorded(ruled) -> list[str]:
     """What is printed for a ruling just recorded: its id and its sentence, exactly as
     the log now holds it, or what it rules when it has no sentence; the operator's
     words kept with it, a line break in them indented under its label; the sentence
-    of the question or decision it answers, and the option it chose; and what else the
+    of the question or decision it answers, and the option it chose; its tags, or
+    `tags: none` for a ruling of substance that carries none; and what else the
     ruling changed."""
-    from . import answering, stages
+    from . import answering, ruling, stages, tagging
 
     lines = [f"Recorded as {ruled.id}: "
              f"{ruled.event['rules'] if ruled.text is None else ruled.text}"]
     lines += [line.replace("\n", "\n  ")
                for line in answering.lines(ruled.said, ruled.answers)]
+    carried = tagging.of(ruled.event)
+    if carried or ruled.event.get("kind") == ruling.SUBSTANCE:
+        lines.append(f"tags: {tagging.shown(carried)}")
     if "covers" in ruled.event:
         stage = ruled.event["rules"].rpartition(":")[2]
         past = ", ".join(ruled.event["covers"]) or "no question, since none holds it"
@@ -731,6 +786,11 @@ def _declare_ask(verbs) -> None:
                              "file, design section, message or session that bears on "
                              "the question; give it once for each, at most 8 in all. "
                              "With an ID, the ones it does not have are added")
+    parser.add_argument("--tags", metavar="LIST",
+                        help="the question's tags, short index words separated by "
+                             "commas, as comms,page-acts: lower-case letters, digits "
+                             "and -, starting with a letter or digit, at most 32 "
+                             "characters, up to 8; its answer or pick takes them")
     parser.add_argument("--prepared", metavar="FILE",
                         help="with an ID, record the answer prepared for it in FILE, "
                              "whose one data block is the one `next --schema answer` "
@@ -753,7 +813,7 @@ def _declare_ask(verbs) -> None:
 
 
 def _ask(args, out) -> int:
-    from . import asking, questions
+    from . import asking, questions, tagging
     from . import options as choices
 
     if args.adopt is not None or args.move is not None:
@@ -775,7 +835,7 @@ def _ask(args, out) -> int:
                           f"{args.prog} ask {args.target} ID --retire K")
     asked = asking.ask(args.target, args.text, by=_actor(args), origin=args.origin,
                        record=args.record, build=args.build, blocks=args.blocks,
-                       options=args.options, see=args.see)
+                       options=args.options, see=args.see, tags=args.tags)
     print(f"{asked.id}: {asked.text}", file=out)
     print(f"blocks: {questions.said(asked.blocks)}   from: {asked.origin}", file=out)
     if asked.builder is not None:
@@ -784,6 +844,8 @@ def _ask(args, out) -> int:
         print(f"{key}: {line}", file=out)
     for pointer in asked.see:
         print(f"see: {pointer}", file=out)
+    if asked.tags:
+        print(f"tags: {tagging.shown(asked.tags)}", file=out)
     _warn_of(asked.failed, args.prog, args.verb)
     return codes.OK
 
@@ -794,7 +856,8 @@ def _fill(args, out) -> int:
     from . import options as choices
 
     for flag, given in (("--from", args.origin), ("--record", args.record),
-                        ("--build", args.build), ("--blocks", args.blocks)):
+                        ("--build", args.build), ("--blocks", args.blocks),
+                        ("--tags", args.tags)):
         if given is not None:
             raise BadArgument(f"{flag} is given when a question is asked, and "
                               f"{args.text} is a question on record",
@@ -822,7 +885,7 @@ def _prepare(args, out) -> int:
                         ("--build", args.build), ("--blocks", args.blocks),
                         ("--option", args.options or None),
                         ("--retire", args.retire or None),
-                        ("--see", args.see or None)):
+                        ("--see", args.see or None), ("--tags", args.tags)):
         if given is not None:
             raise BadArgument(f"{flag} is not given with --prepared, which records an "
                               "answer and nothing else", f"leave {flag} out")
@@ -849,6 +912,7 @@ def _carry(args, out) -> int:
                          ("--option", args.options or None),
                          ("--retire", args.retire or None),
                          ("--see", args.see or None),
+                         ("--tags", args.tags),
                          ("--prepared", args.prepared),
                          ("--blocks", args.blocks if args.move is not None else None)):
         if given is not None:
@@ -891,7 +955,7 @@ def _declare_mark(verbs) -> None:
             "operator's or make a decision major, move a round up to a heavier flow, decide a "
             "thread of the design's "
             "verification, size a worker's brief, record that a message put a question, "
-            "or repair a record: "
+            "set a ruling's tags, or repair a record: "
             "read a build's base again from git, a recorded report again, or the "
             "frozen copy of the design's current version for its digest.")
     parser = verbs.add_parser("mark", help=said, description=said)
@@ -912,7 +976,8 @@ def _declare_mark(verbs) -> None:
                              "B<n>; with --brief, the stage the brief is of, B<n>; "
                              "with --step, the stage B<n> for a stage's step and left "
                              "out for a round's own step; "
-                             "with --reread, a recorded report's file; left "
+                             "with --reread, a recorded report's file; with --tags, "
+                             "a ruling, C<n> of a round or S<n> of a project; left "
                              "out with --flow, --lead and --restamp, which mark the "
                              "round")
     form = parser.add_mutually_exclusive_group(required=False)
@@ -999,6 +1064,11 @@ def _declare_mark(verbs) -> None:
                            "the findings, waiting items and decisions its block "
                            "holds and the record lacks; refused when it would take "
                            "away or change anything")
+    form.add_argument("--tags", metavar="LIST",
+                      help="the tags of the ruling C<n> of a round, or S<n> of a "
+                           "project's register, from now on, separated by commas, "
+                           "or \"\" for none; carries no pointer and is taken on a "
+                           "round that ended and on a ruling replaced or taken back")
     form.add_argument("--restamp", action="store_true",
                       help="re-stamp the design's current version: when design.md "
                            "and its frozen copy hold the same bytes and neither holds "
@@ -1069,7 +1139,7 @@ def _mark(args, out) -> int:
     other = any((args.blocks is not None, args.reopen, args.put, args.after is not None,
                  args.fixed, args.done, args.misfiled, args.accept, args.reject,
                  args.major, args.flow is not None, args.lead is not None, args.close,
-                 args.needs is not None,
+                 args.needs is not None, args.tags is not None,
                  args.accept_risk, args.resync, args.reread, args.restamp))
     if not other and args.brief is None:
         raise BadArgument("nothing says what mark to make",
@@ -1083,6 +1153,8 @@ def _mark(args, out) -> int:
         return _mark_lead(args, out)
     if args.restamp:
         return _mark_restamp(args, out)
+    if args.tags is not None:
+        return _mark_tags(args, out)
     if args.id is None:
         raise BadArgument("nothing says what is marked",
                           "name the question, Q<n>, with --after the stage, B<n>, "
@@ -1405,6 +1477,32 @@ def _mark_flow(args, out) -> int:
     return codes.OK
 
 
+def _mark_tags(args, out) -> int:
+    """`mark --tags`: set a ruling's tags, which anyone may do."""
+    from . import marking, tagging
+
+    if args.id is None:
+        raise BadArgument("nothing says which ruling is tagged",
+                          f"{args.prog} mark ROUND C<n> --tags LIST, or "
+                          f"{args.prog} mark PROJECT S<n> --tags LIST")
+    if args.record is not None:
+        raise BadArgument("--record is a pointer to the operator's word, and a "
+                          "ruling's tags are the recorder's index and carry none",
+                          "leave --record out")
+    tagged = marking.tag(args.target, args.id, args.tags, by=_actor(args))
+    shown = tagging.shown(tagged.ruling.tags)
+    if tagged.event is None:
+        print(f"{tagged.ruling.id} of {tagged.name} carries tags: {shown} already; "
+              "nothing was written", file=out)
+    else:
+        print(f"{tagged.ruling.id} of {tagged.name}   tags: {shown}   was: "
+              f"{tagging.shown(tagged.was)}", file=out)
+        _note_new_tags(args, tagged.name.partition("/")[0], tagged.name,
+                       str(tagged.ruling.id), tagged.ruling.tags, had=tagged.was)
+    _warn_of(tagged.failed, args.prog, args.verb)
+    return codes.OK
+
+
 def _mark_lead(args, out) -> int:
     """`mark --lead`: name the agent who leads the round, which anyone may do."""
     from . import leads
@@ -1431,9 +1529,11 @@ def _declare_fold(verbs) -> None:
     said = ("Freeze the round's design as its next version: copy design.md to "
             "versions/design-v<N>.md and record the version with what its data block "
             "declares. What the block adds is added at once; what it takes away "
-            "waits for a verdict or the operator's ruling. Where the project's "
-            "trace setting is on, the version's trace rows are checked and what "
-            "the check found is recorded with it.")
+            "waits for a verdict or the operator's ruling. The block's ruling "
+            "searches, [[search]], are run and stored with their hits. Where the "
+            "project's trace setting is on, the version's trace rows are checked, "
+            "and in a round whose opening holds it to the search each hit is owed a row "
+            "or a place in passed; what the check found is recorded with it.")
     parser = verbs.add_parser("fold", help=said, description=said)
     parser.add_argument("round", metavar="ROUND",
                         help="the round's name, <project>/<slug>")
@@ -2872,8 +2972,9 @@ def _declare_list(verbs) -> None:
             "With --numbers: the numbers of the "
             "closed rounds, summed. With --questions: the questions of one round or "
             "one project written out, the open ones and then the parked ones; a "
-            "round's in two views, its docket and its ratification. Nothing is "
-            "recorded.")
+            "round's in two views, its docket and its ratification. With --tags: the "
+            "tags in use in every project, or the one named, each with how many "
+            "rulings and questions carry it. Nothing is recorded.")
     parser = verbs.add_parser("list", help=said, description=said)
     parser.add_argument("name", metavar="ROUND|PROJECT", nargs="?",
                         help="a project's key, to keep the listing to that project; "
@@ -2892,6 +2993,10 @@ def _declare_list(verbs) -> None:
                              "skips and the rest")
     parser.add_argument("--questions", action="store_true",
                         help="list the questions of the round or the project")
+    parser.add_argument("--tags", action="store_true",
+                        help="list the tags in use in every project, or in the one "
+                             "named: each with how many rulings, standing or not, and "
+                             "questions carry it")
     parser.add_argument("--view", metavar="docket|ratify", choices=("docket", "ratify"),
                         help="with --questions, for a round, which of its questions: "
                              "docket, every open one and after them the parked ones; "
@@ -2910,7 +3015,8 @@ def _list(args, out) -> int:
     kinds = [flag for flag, given in (("--waiting", args.waiting),
                                       ("--closed", args.closed),
                                       ("--numbers", args.numbers),
-                                      ("--questions", args.questions)) if given]
+                                      ("--questions", args.questions),
+                                      ("--tags", args.tags)) if given]
     if len(kinds) > 1:
         raise BadArgument(f"{' and '.join(kinds)} are each a listing of their own",
                           "give one of them")
@@ -2923,6 +3029,13 @@ def _list(args, out) -> int:
         if given is not None:
             raise BadArgument(f"{flag} is for the questions of one round or one "
                               "project", f"add --questions, or leave {flag} out")
+    if args.tags:
+        from . import searching
+
+        found = searching.tag_listing(args.name)
+        out.write(listing.as_json(found) if args.as_json
+                  else searching.tag_listing_as_text(found))
+        return codes.OK
     if args.summary:
         # Counts only: no build is listed, so git is not read.
         found = listing.summary(listing.waiting(args.name, read_git=False))
@@ -2953,6 +3066,44 @@ def _list_questions(args, out) -> int:
     return codes.OK
 
 
+# -- search ------------------------------------------------------------------------------
+
+def _declare_search(verbs) -> None:
+    said = ("Find the rulings of substance of a project, in its register and every "
+            "round of it, open, closed or dropped, by words, by tags, or the ones with "
+            "no tags. Each word starts a word of a ruling's sentence, its tags or the "
+            "sentence of the question it answers, case and accents folded, and a "
+            "ruling matches when every word does; --tags matches a ruling carrying any "
+            "of them, and given both, a ruling matching either is found. Only rulings "
+            "that stand are found: a replaced one as the ruling that stands in its "
+            "place, and one taken back not at all, unless --all. Hits are in log "
+            "order, the register first, then the rounds by when they opened, and "
+            "nothing is ranked. Nothing is recorded.")
+    parser = verbs.add_parser("search", help=said, description=said)
+    parser.add_argument("project", metavar="PROJECT", help="the project's key")
+    parser.add_argument("words", metavar="WORDS", nargs="*",
+                        help="the words to find, each the start of a word of the ruling")
+    parser.add_argument("--tags", metavar="LIST",
+                        help="tags, separated by commas: a ruling carrying any is found")
+    parser.add_argument("--untagged", action="store_true",
+                        help="find every ruling of substance that stands with no tags")
+    parser.add_argument("--all", dest="every", action="store_true",
+                        help="find replaced and taken back rulings too, each with what "
+                             "replaced or took it back")
+    parser.add_argument("--json", dest="as_json", action="store_true",
+                        help="print the hits as data, with the operator's words, the "
+                             "pointer, the time and the question of each")
+
+
+def _search(args, out) -> int:
+    from . import searching
+
+    wanted = searching.query(args.words, args.tags, untagged=args.untagged)
+    found = searching.search(args.project, wanted, every=args.every, full=args.as_json)
+    out.write(searching.as_json(found) if args.as_json else searching.as_text(found))
+    return codes.OK
+
+
 # -- the command -------------------------------------------------------------------------
 
 #: The function that declares each verb's arguments, in the order `--help` lists them.
@@ -2967,7 +3118,8 @@ _DECLARE: tuple[Callable, ...] = (_declare_open, _declare_fold, _declare_verdict
                                   _declare_throughput,
                                   _declare_serve,
                                   _declare_show,
-                                  _declare_list)
+                                  _declare_list,
+                                  _declare_search)
 
 #: Each verb's name -> the function that runs it, as `fn(args, out) -> int`.
 _VERBS: dict[str, Callable] = {"open": _open, "fold": _fold, "verdict": _verdict,
@@ -2982,7 +3134,7 @@ _VERBS: dict[str, Callable] = {"open": _open, "fold": _fold, "verdict": _verdict
                                "line": _line,
                                "serve": _serve, "show": _show,
                                "throughput": _throughput,
-                               "list": _list}
+                               "list": _list, "search": _search}
 
 
 def _parser(prog: str) -> argparse.ArgumentParser:

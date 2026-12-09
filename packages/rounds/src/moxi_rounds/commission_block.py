@@ -20,7 +20,9 @@ the repo's own `brief` lines.
 **The rulings a build follows** are the ones `tracing.given` gives for the stage, each
 as it stands now. In a flow with a design step they are exactly the ones its rows cite
 for the stage: a cited ruling that was replaced is given as the one in its place,
-marked with the id the row cites, and one that was taken back is left out. With no
+marked with the id the row cites, and one that was taken back is left out. A cited
+ruling of another round is read in that round's log, given under its full id, with
+the operator's words and what it answers read there. With no
 design step, or a skipped one, they are the round's own rulings that say what is built and name every stage or this
 one. Nothing else from the register is in the block.
 
@@ -32,7 +34,8 @@ cited by no row, for the lead to check. It is not a gate.
 each ruling recorded after the block was printed that is among the rulings the build
 follows (`tracing.follows`, the same definition the block reads), one that replaces
 such a ruling, and one that takes such a ruling back, each with the operator's words
-kept with it and what it answers. `next` prints them with the stage, so a correction reaches a build already commissioned. With a design step, a
+kept with it and what it answers: in the round's log, the register, and the log of
+each other round a row cites. `next` prints them with the stage, so a correction reaches a build already commissioned. With a design step, a
 ruling no row cites is told once a version's row cites it.
 """
 
@@ -227,13 +230,15 @@ def _uncited(state: states.State, register: states.State, stage: states.Stage,
 
 def block(state: states.State, register: states.State, *, name: str, stage: str,
           repo: str, branch: str, base: str, target: str, worktree: Path,
-          scratch: Path, settings, brought: Sequence[Mapping] = ()) -> Block:
+          scratch: Path, settings, brought: Sequence[Mapping] = (),
+          others: tracing.Rounds | None = None) -> Block:
     """The commission block of the build of `stage` in the round `name`, read from
     `state`, the round's state, and `register`, its project's, as they stood when the
-    build was commissioned. The other arguments are the build's, as recorded; `brought`
-    is the event's private files copied into the worktree."""
+    build was commissioned, and the other rounds a row cites through `others`. The
+    other arguments are the build's, as recorded; `brought` is the event's private
+    files copied into the worktree."""
     planned = stages.find(state, stage)
-    gives = tracing.given(state, register, stage)
+    gives = tracing.given(state, register, stage, others=others)
     project = name.partition("/")[0]
     commands = _commands(state, settings, repo, gated=_gated(settings, repo, base))
     lines = [
@@ -255,7 +260,8 @@ def block(state: states.State, register: states.State, *, name: str, stage: str,
         f"reads: {'; '.join(_reads(_entry(state, BUILD))) or 'nothing named'}",
         "rulings this build follows:" + ("" if gives else " none"),
         *(line for one in gives
-          for line in _ruling_lines(one, _held(one.ruling, state, register))),
+          for line in _ruling_lines(one, one.held if one.held is not None
+                                    else _held(one.ruling, state, register))),
         f"slices: {'none' if planned is None else _slices(planned)}",
         f"skipped by the operator: {_skipped(state, stage)}",
         *_checklist_lines(state, settings, project=project, repo=repo),
@@ -326,14 +332,15 @@ def _commissioned(state: states.State, stage: str) -> dict | None:
                 None)
 
 
-def changed(state: states.State, register: states.State | None,
-            stage: str) -> tuple[Change, ...]:
+def changed(state: states.State, register: states.State | None, stage: str, *,
+            others: tracing.Rounds | None = None) -> tuple[Change, ...]:
     """What changed for the open build of `stage` since its block was printed: each
-    ruling recorded after its commission, in the round's log or the register, that is
-    among the rulings the build follows, replaces one that is, or takes one back, as
-    `tracing.follows` reads them now. Empty for a
+    ruling recorded after its commission, in the round's log, the register or another
+    round a row cites, that is among the rulings the build follows, replaces one that
+    is, or takes one back, as `tracing.follows` reads them now. Empty for a
     stage with no open build. `register` is the project's state; with None only the
-    round's rulings are read."""
+    round's rulings are read. `others` reads the other rounds; with None theirs are
+    not."""
     event = _commissioned(state, stage)
     if event is None:
         return ()
@@ -345,22 +352,31 @@ def changed(state: states.State, register: states.State | None,
     if register is not None:
         found += [(one, register) for one in register.rulings
                   if one.id is not None and one.at >= event["at"]]
+    # Another round's times are of its own log too, so the same holds.
+    found += [(one, held) for one, held in tracing.other_rulings(state, others)
+              if one.at >= event["at"]]
+
+    def follows(one: states.Ruling) -> bool:
+        return tracing.follows(state, register, one, stage, others=others)
+
+    def find(ruling_id: str) -> states.Ruling | None:
+        return tracing.find(state, register, ruling_id, others=others)
+
     said = []
     for one, held in sorted(found, key=lambda pair: pair[0].at):
         if one.revokes is not None:
-            back = corrections.find(held, one.revokes)
-            if back is not None and tracing.follows(state, register, back, stage):
+            back = find(one.revokes)
+            if back is not None and follows(back):
                 said.append(Change(one, revokes=back.id, was=back.text,
                                    answers=answering.of(one, held)))
             continue
         if one.kind != ruling.SUBSTANCE:
             continue
-        earlier = None if one.supersedes is None else corrections.find(held, one.supersedes)
-        if earlier is not None and (tracing.follows(state, register, earlier, stage)
-                                    or tracing.follows(state, register, one, stage)):
+        earlier = None if one.supersedes is None else find(one.supersedes)
+        if earlier is not None and (follows(earlier) or follows(one)):
             said.append(Change(one, replaces=earlier.id,
                                answers=answering.of(one, held)))
-        elif earlier is None and tracing.follows(state, register, one, stage):
+        elif earlier is None and follows(one):
             said.append(Change(one, answers=answering.of(one, held)))
     return tuple(said)
 

@@ -71,9 +71,14 @@ def row(id_) -> str:
 _folds = iter(range(1, 1000))
 
 
+#: A ruling search by words that no ruling of these tests matches, which a round
+#: held to the ruling search declares.
+SEARCH = '[[search]]\nwords = "zebrafinch"'
+
+
 def fold(round_dir, *entries):
     text = (f"# A design\n\nDraft {next(_folds)}.\n\n```toml rounds\n"
-            + "\n\n".join(entries) + "\n```\n")
+            + "\n\n".join([*entries, SEARCH]) + "\n```\n")
     (round_dir / "design.md").write_text(text, encoding="utf-8")
     return freezing.freeze(ROUND, by="scout")
 

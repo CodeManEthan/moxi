@@ -98,8 +98,13 @@ def design(round_dir, *entries) -> None:
     (round_dir / "design.md").write_text(text, encoding="utf-8")
 
 
+#: A ruling search by words that no ruling of these tests matches, which a round
+#: held to the ruling search declares.
+SEARCH = '[[search]]\nwords = "zebrafinch"'
+
+
 def fold(round_dir, *entries):
-    design(round_dir, *entries)
+    design(round_dir, *entries, SEARCH)
     return freezing.freeze(ROUND, by="scout")
 
 
@@ -184,8 +189,19 @@ def test_the_design_step_names_who_writes_it_the_file_and_the_command(round_dir,
         f"claim: moxi rounds claim {ROUND} --step design --role lead, first",
         "reads: nothing named",
         f"write: design.md in {round_dir}",
+        "search: run moxi rounds search proj-a WORDS... [--tags LIST] with words and tags "
+        "for the design's subject; declare each search in [[search]], at least one with "
+        "words; give every hit a [[trace]] row or a place in passed",
         f"then:  moxi rounds fold {ROUND}",
         "waits: nothing"]
+
+
+def test_the_design_step_names_the_search_with_the_round_s_project(round_dir, capsys):
+    assert main(["next", ROUND, "--json"]) == 0
+    group = json.loads(capsys.readouterr().out)["groups"][0]
+
+    assert group["step"] == "design"
+    assert group["search"] == "moxi rounds search proj-a WORDS... [--tags LIST]"
 
 
 def test_each_command_printed_completes_its_step_through_a_round_s_design(

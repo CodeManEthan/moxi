@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The contract check counts `words` among the core modules another module may import.
 - A check or `moxi-dev cap` run killed for memory names the cap that ended it from
   evidence read for that run alone: the kernel's `oom-kill:` record whose killed task was
   in its scope (its own MemoryMax, a group's cap such as `moxi-tests.slice`'s

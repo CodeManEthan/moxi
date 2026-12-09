@@ -16,7 +16,9 @@ was recorded in, and within that second by the log's own order. A ruling of anot
 in that same second is left out, since the two logs share no order.
 
 **What the index keeps** (`standing`): each log's rulings that count, so a listing of
-many questions reads them from the index and folds no log.
+many questions reads them from the index and folds no log. Each carries what the ruling
+search reads of it too: its kind, its tags, the sentence of the question it answers,
+and the rulings that what replaced them leads to it (`replaced_into`).
 
 **What a question carries** (`of_question`): how many rulings, and the newest
 `NEWEST`, each with its holder, its id and its sentence cut to `TEXT_MAX_CHARS`
@@ -30,7 +32,7 @@ import re
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 
-from . import corrections
+from . import corrections, questions
 from . import state as states
 
 #: How many of the rulings a question carries in full, newest first.
@@ -65,19 +67,63 @@ def _places(state: states.State, event_type: str) -> dict[str, int]:
     return found
 
 
+def sentence(ruling: states.Ruling) -> str | None:
+    """A ruling's sentence, or the item it rules for one recorded with none."""
+    return ruling.text if ruling.text is not None else ruling.rules
+
+
+def asked(state: states.State, ruling: states.Ruling) -> str | None:
+    """The sentence of the question of `state` that `ruling` changes, or None when it
+    changes none or the question has no sentence."""
+    if ruling.question is None:
+        return None
+    question = questions.find(state, ruling.question)
+    return None if question is None else question.text
+
+
+def replaced_into(state: states.State) -> dict[str, list[states.Ruling]]:
+    """For each ruling of `state` that stands, the rulings replaced on the way to it,
+    oldest first: each one whose `replaced_by`, followed to its end, leads to it. A
+    chain that ends in a ruling taken back leads to none."""
+    by_id = {ruling.id: ruling for ruling in state.rulings if ruling.id is not None}
+    found: dict[str, list[states.Ruling]] = {}
+    for ruling in state.rulings:
+        if ruling.id is None or ruling.replaced_by is None:
+            continue
+        last, passed = ruling, {ruling.id}
+        while last.replaced_by is not None and last.replaced_by not in passed:
+            later = by_id.get(last.replaced_by)
+            if later is None:
+                break
+            passed.add(later.id)
+            last = later
+        if last is not ruling and corrections.stands(last):
+            found.setdefault(last.id, []).append(ruling)
+    return found
+
+
 def standing(state: states.State) -> Iterator[tuple[str, Mapping]]:
     """The rulings of `state` that count, each as `(id, body)` for the index: the
-    sentence (the item it rules for one recorded with none), when it was recorded, the
-    question it answers, or None, and its place in the log (`order`). A ruling that was
-    replaced or taken back is left out."""
+    sentence (`sentence`), when it was recorded, the question it answers, or None, its
+    place in the log (`order`), its `kind`, its `tags`, the sentence of the question it
+    answers (`asked`, None when it answers none), and, when it replaced others,
+    `replaced`: each ruling replaced on the way to it (`replaced_into`), oldest first,
+    with its id, sentence, tags and question's sentence. A ruling that was replaced or
+    taken back is left out."""
     places = _places(state, "ruling.recorded")
+    chains = replaced_into(state)
     for ruling in state.rulings:
         if ruling.id is None or not corrections.stands(ruling):
             continue
-        body = {"text": ruling.text if ruling.text is not None else ruling.rules,
-                "at": ruling.at, "question": ruling.question}
+        body = {"text": sentence(ruling), "at": ruling.at, "question": ruling.question,
+                "kind": ruling.kind, "tags": list(ruling.tags),
+                "asked": asked(state, ruling)}
         if ruling.id in places:
             body["order"] = places[ruling.id]
+        if ruling.id in chains:
+            body["replaced"] = [{"id": one.id, "text": sentence(one),
+                                 "tags": list(one.tags), "asked": asked(state, one)}
+                                for one in chains[ruling.id]]
         yield ruling.id, body
 
 
@@ -176,5 +222,6 @@ def line(since: Mapping | None) -> str | None:
     return f"{SAID}: {', '.join(said)}" + (f" (and {more} more)" if more > 0 else "")
 
 
-__all__ = ["NEWEST", "TEXT_MAX_CHARS", "SAID", "Ruled", "standing", "from_items",
+__all__ = ["NEWEST", "TEXT_MAX_CHARS", "SAID", "Ruled", "sentence", "asked",
+           "replaced_into", "standing", "from_items",
            "of_question", "line"]

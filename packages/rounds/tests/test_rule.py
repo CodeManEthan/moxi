@@ -38,15 +38,16 @@ def run(target, *argv, text=SAID, record="comms:12"):
 
 
 def printed(ruling_id, said, holder="proj-a/a-round", *, words="the operator's words",
-            question=None, chose=None):
+            question=None, chose=None, tags="none"):
     """What `rule` prints for one ruling: the sentence as recorded, the operator's
      `words` kept with it (None for none), the question it answers with the option
-    `chose`, `(key, line)`, it chose."""
+    `chose`, `(key, line)`, it chose, and its `tags` as printed (None for no line)."""
     kept = "" if words is None else f"said: {words}\n"
     answers = "" if question is None else f"answers {question[0]}: {question[1]}\n"
     if chose is not None:
         answers += f"chose {chose[0]}: {chose[1]}\n"
-    return f"Recorded as {ruling_id}: {said}\n{kept}{answers}"
+    carried = "" if tags is None else f"tags: {tags}\n"
+    return f"Recorded as {ruling_id}: {said}\n{kept}{answers}{carried}"
 
 
 def round_log(rounds, slug="a-round"):
@@ -481,7 +482,7 @@ def test_a_parking_is_an_act_on_the_process_and_needs_no_sentence(staged, capsys
         "state": "parked", "record": "comms:12", "kind": "process", "rules": "park:Q1"}
     found = question(round_log(staged))
     assert (found.state, found.until, found.blocks) == ("parked", None, ("B1",))
-    assert capsys.readouterr().out == printed("C1", "park:Q1", words=None)
+    assert capsys.readouterr().out == printed("C1", "park:Q1", words=None, tags=None)
 
 
 def test_a_sentence_given_with_an_act_is_kept(staged, capsys):
@@ -490,7 +491,7 @@ def test_a_sentence_given_with_an_act_is_kept(staged, capsys):
     assert run("proj-a/a-round", "withdraw:Q1", text="It no longer matters.") == 0
 
     assert log.read(round_log(staged))[-1]["text"] == "It no longer matters."
-    assert capsys.readouterr().out == printed("C1", "It no longer matters.")
+    assert capsys.readouterr().out == printed("C1", "It no longer matters.", tags=None)
     assert run("proj-a/a-round", "park:Q1", text="  ") == 2
 
 

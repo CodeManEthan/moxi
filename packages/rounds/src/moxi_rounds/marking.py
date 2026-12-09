@@ -1,7 +1,7 @@
 """Marking: the changes to a round's records that anyone may make.
 
-Two are here, both to a question of a round and neither the operator's, so neither
-carries a pointer:
+Three are here, none the operator's, so none carries a pointer. Two change a question
+of a round:
 
 - `widen(round, id, blocks, by=...)` makes the question hold up more: every stage, or
   a longer list. The result must hold up every stage the old value did. Anything that
@@ -12,6 +12,14 @@ carries a pointer:
 
 Each appends one `question.changed` event through the write path and returns the
 question as the log then has it.
+
+The third changes a ruling's index, not the ruling:
+
+- `tag(holder, id, tags, by=...)` sets the tags of a ruling, `C<n>` of a round or
+  `S<n>` of a project's register, from now on, with one `ruling.tagged` event in the
+  log that holds it. Tags change nothing a ruling says, applies to or replaces, so it
+  is taken on a round that closed or was dropped, and on a ruling replaced or taken
+  back. Empty tags take the ruling's tags away.
 """
 
 from __future__ import annotations
@@ -19,7 +27,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from . import ending, folders, questions, state, write
+from . import corrections, ending, folders, questions, state, tagging, write
 from . import settings as own
 from .errors import BadArgument, NoLog, NoRound, Unmet
 
@@ -170,4 +178,84 @@ def _mark(target: str, question_id: str, change: dict, gates, *, by: str, settin
                   failed=written.failed)
 
 
-__all__ = ["Marked", "widen", "reopen"]
+@dataclass(frozen=True)
+class Tagged:
+    """A ruling after `tag`: the `name` of the round or project whose log holds it, the
+    `ruling` as the log now has it, the tags it carried before (`was`), and the `event`
+    written, None when it carried those tags already and nothing was written. `failed`
+    pairs each after-append callback that raised with what it raised."""
+
+    name: str
+    ruling: state.Ruling
+    was: tuple[str, ...]
+    event: dict | None
+    failed: tuple[tuple[Callable, Exception], ...] = ()
+
+
+def tag(target: str, ruling_id: str, tags: str | list[str] | tuple[str, ...], *, by: str,
+        settings=None, wait_s: float = write.WAIT_S, at: str | None = None) -> Tagged:
+    """Set the tags of the ruling `ruling_id` from now on: `C<n>` of the round `target`,
+    `<project>/<slug>`, or `S<n>` of the register of the project `target`. `tags` are
+    `a,b` as `--tags` takes them, or a list; empty takes its tags away.
+
+    Raises `BadArgument` for tags `tagging` refuses, an id that is not a ruling's or is
+    of the other log, `UnknownProject`, `NoFolder` or `NoRound` for a log that can't be
+    found, `Locked` for a lock held past `wait_s`, and `Refused` when the log holds no
+    such ruling. A ruling that carries those tags already is returned with no event,
+    and nothing is written.
+    """
+    if not isinstance(target, str) or not target.strip():
+        raise BadArgument("nothing says where the ruling is",
+                          "name the round, as <project>/<slug>, for C<n>, or the "
+                          "project, by its key, for S<n>")
+    carried = tagging.parse(tags) if isinstance(tags, str) else tagging.checked(tags)
+    project, slug = folders.split(target) if "/" in target else (target, None)
+    if not corrections.ID.fullmatch(ruling_id or ""):
+        raise BadArgument(f"{ruling_id!r} is not a ruling's id",
+                          "name the ruling as C<n> of a round, or S<n> of the "
+                          "project's register")
+    if ruling_id.startswith("S") and slug is not None:
+        raise BadArgument(f"{ruling_id} is a ruling of the project's register, and "
+                          f"{target} is a round",
+                          f"moxi rounds mark {project} {ruling_id} --tags LIST")
+    if ruling_id.startswith("C") and slug is None:
+        raise BadArgument(f"{ruling_id} is a round's ruling, and {target} is a project",
+                          f"moxi rounds mark {project}/<slug> {ruling_id} --tags LIST")
+    settings = own.load() if settings is None else settings
+    home = folders.home(project, settings)
+    name = home.project if slug is None else f"{home.project}/{slug}"
+
+    def held(view):
+        return view.state if slug is not None else view.project_state
+
+    def exists(view):
+        if corrections.find(held(view), ruling_id) is not None:
+            return None
+        return Unmet(f"{name} has no ruling {ruling_id}",
+                     f"moxi rounds show {name}" if slug is not None
+                     else f"moxi rounds mark {name} S<n> --tags LIST, S<n> a ruling "
+                          "of its register")
+
+    before: list[tuple[str, ...]] = [()]
+
+    def changed(view, result):
+        before[0] = corrections.find(held(view), ruling_id).tags
+        if before[0] == carried:
+            return None
+        return write.Entry("ruling.tagged", {"id": ruling_id, "tags": list(carried)},
+                           log=write.ROUND if slug is not None else write.PROJECT)
+
+    # No gate of an ended round: tags are an index, taken on any round's ruling.
+    try:
+        written = write.record(write.Where(home.project, home.rounds_dir, slug), by=by,
+                               gates=[exists], event=changed, wait_s=wait_s, at=at)
+    except NoLog:
+        raise NoRound(name) from None
+    after = corrections.find(state.fold(written.round_events if slug is not None
+                                        else written.project_events), ruling_id)
+    return Tagged(name=name, ruling=after, was=before[0],
+                  event=written.events[0] if written.events else None,
+                  failed=written.failed)
+
+
+__all__ = ["Marked", "widen", "reopen", "Tagged", "tag"]

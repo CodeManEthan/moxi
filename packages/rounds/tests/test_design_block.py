@@ -318,7 +318,7 @@ WRONG_VALUES = [
     ("[[stage]]", STAGE, 'render_pages = ["rounds", "rounds"]', "`render_pages` names rounds twice"),
     ("[[stage]]", {"id": 'id = "B1"'}, 'round = "proj-b"', '`round` is "proj-b", which is not a round\'s name'),
     ("[[stage]]", {"id": 'id = "B1"'}, 'round = "proj-b/Not A Slug"', "which is not a round's name"),
-    ("[[trace]]", TRACE, 'id = "Q1"', '`id` is "Q1", which is not S<n>, C<n> or R<n>'),
+    ("[[trace]]", TRACE, 'id = "Q1"', '`id` is "Q1", which is not S<n>, C<n>, <project>/<slug>:C<n> or R<n>'),
     ("[[trace]]", TRACE, 'as = "kept"', '`as` is "kept", which is none of carried | amended | cut'),
     ("[[trace]]", TRACE, "where = 4", "`where` is 4, not text"),
     ("[[trace]]", TRACE, "record = false", "`record` is false, not text"),
@@ -422,7 +422,7 @@ def test_a_key_at_the_top_of_the_block_is_refused(block):
     path = block('kind = "design"\n' + entry("[[question]]", QUESTION, None))
     [problem] = problems(path)
     assert (problem.line, problem.what) == (4, "`kind` is not a key of the block")
-    assert "question, stage, trace, commitment" in problem.fix
+    assert "question, stage, trace, search, commitment" in problem.fix
 
 
 @pytest.mark.parametrize(("header", "rows", "kind"), [
@@ -521,6 +521,34 @@ def test_a_stage_does_not_wait_for_itself(block):
     assert "`after` names B1, the stage it is in" in problem.what
 
 
+def test_a_block_gives_a_question_its_tags_in_order(block):
+    read = design_block.read(block("""
+        [[question]]
+        id = "Q1"
+        text = "Which?"
+        tags = ["search", "page-acts"]
+    """))
+    assert read.questions[0].tags == ("search", "page-acts")
+
+
+@pytest.mark.parametrize(("tags", "said"), [
+    ('["Search"]', "'Search' is not a tag"),
+    ('["search", "search"]', "'search' is given twice"),
+    ('"search"', "not a list of tags"),
+    ('["a", "b", "c", "d", "e", "f", "g", "h", "i"]', "9 tags are given, past the 8"),
+])
+def test_a_block_refuses_tags_a_question_cant_carry(block, tags, said):
+    path = block(f"""
+        [[question]]
+        id = "Q1"
+        text = "Which?"
+        tags = {tags}
+    """)
+    [problem] = problems(path)
+    assert problem.line == line_with(path, "tags =")
+    assert said in problem.what
+
+
 def test_a_prepared_answer_recommends_one_of_the_options_it_lists(block):
     path = block(inside("[question.prepared]", PREPARED, 'recommend = "c"'))
     [problem] = problems(path)
@@ -566,6 +594,7 @@ FILL = {
     ("[[question]]", "id"): '"Q1"', ("[[question]]", "text"): '"Which?"',
     ("[[question]]", "blocks"): '["B1"]',
     ("[[question]]", "options"): '{ a = "this", b = "that" }',
+    ("[[question]]", "tags"): '["search"]',
     ("[question.prepared]", "recommend"): '"a"', ("[question.prepared]", "by"): '"scout"',
     ("[question.prepared]", "model"): '"a-model"', ("[question.prepared]", "sure"): '"high"',
     ("[question.prepared]", "why"): '"it is plain"',
@@ -586,6 +615,8 @@ FILL = {
     ("[[trace]]", "id"): '"S1"', ("[[trace]]", "as"): '"amended"',
     ("[[trace]]", "where"): '"the index"', ("[[trace]]", "record"): '"comms:1234567"',
     ("[[trace]]", "question"): '"Q1"', ("[[trace]]", "stages"): '["B1"]',
+    ("[[search]]", "words"): '"archived notes"', ("[[search]]", "tags"): '["search"]',
+    ("[[search]]", "passed"): '["S4", "proj-a/other:C2"]',
     ("[[commitment]]", "id"): '"R1"', ("[[commitment]]", "text"): '"It writes nothing."',
     ("[[commitment]]", "where"): '"the index"',
 }
@@ -616,7 +647,7 @@ def test_the_empty_block_has_one_comment_for_every_key_of_the_schema():
     assert all(row.count("# ") == 1 for row in rows)
     keys = {row.split(" = ")[0] for row in rows if " = " in row}
     tables = [design_block.QUESTION, design_block.STAGE, design_block.TRACE,
-              design_block.COMMITMENT]
+              design_block.SEARCH, design_block.COMMITMENT]
     while tables:
         table = tables.pop()
         assert {key.name for key in table.keys} <= keys
@@ -624,7 +655,7 @@ def test_the_empty_block_has_one_comment_for_every_key_of_the_schema():
     headers = [row.split("#")[0].strip() for row in rows if row.startswith("[")]
     assert headers == ["[[question]]", "[question.prepared]", "[[question.prepared.option]]",
                        "[[stage]]", "[[stage.slice]]", "[[stage]]", "[[trace]]",
-                       "[[commitment]]"]
+                       "[[search]]", "[[commitment]]"]
 
 
 def test_the_empty_block_is_refused_as_it_stands_and_read_once_filled(design):
@@ -632,11 +663,14 @@ def test_the_empty_block_is_refused_as_it_stands_and_read_once_filled(design):
     assert problems(path)
     read = design_block.read(design("# A design\n\n" + filled(design_block.empty(), FILL)))
     assert read.questions[0].prepared.options[0].text == "this"
+    assert read.questions[0].tags == ("search",)
     assert [(stage.id, stage.repo, stage.round) for stage in read.stages] == [
         ("B1", "proj-a", None), ("B2", None, "proj-b/child")]
     assert read.stages[0].slices[0].minutes == 40
     assert read.stages[0].render_pages == ("search",)
     assert read.traces[0].question == "Q1"
+    assert [(one.words, one.tags, one.passed) for one in read.searches] == [
+        ("archived notes", ("search",), ("S4", "proj-a/other:C2"))]
     assert read.commitments[0].where == "the index"
 
 

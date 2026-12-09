@@ -110,7 +110,7 @@ def test_a_fold_copies_the_design_to_its_first_version_and_records_its_digest(ro
             "stage": [{"id": "B1", "after": [], "repo": "proj-a",
                        "branch": "branch-b1", "slices": []}],
             "trace": [], "commitment": [], "checklist": []},
-        "added": {"stages": ["B1"], "questions": ["Q1"]}, "pending": []}
+        "added": {"stages": ["B1"], "questions": ["Q1"]}, "pending": [], "searches": []}
     found = folded(round_dir)
     assert versions.current(found).n == 1
     assert versions.digest(found) == versions.digest(found, 1) == digest
@@ -177,6 +177,19 @@ def test_a_question_a_design_declares_is_open_asked_by_the_fold_from_its_version
                        blocks=("B1",), state="open", by="scout", at=AT),
         state.Question(id="Q2", text=OTHER, origin="file:versions/design-v1.md#Q2",
                        blocks="all", state="open", by="scout", at=AT)]
+
+
+def test_a_question_a_design_declares_carries_the_blocks_tags_to_its_answer(
+        round_dir, capsys):
+    design(round_dir, question("Q1", tags='["search", "page-acts"]'), question("Q2", OTHER))
+    fold(at=AT)
+
+    found = folded(round_dir)
+    assert [one.tags for one in found.questions] == [("search", "page-acts"), ()]
+    assert main(["rule", ROUND, "Q1", "--text", "Yes.", "--said", "the operator's words",
+                 "--record", "comms:12", "--tags", "notes"]) == 0
+    assert folded(round_dir).rulings[-1].tags == ("search", "page-acts", "notes")
+    assert "tags: search, page-acts, notes" in capsys.readouterr().out
 
 
 def test_a_question_keeps_the_version_that_first_carried_it(round_dir):

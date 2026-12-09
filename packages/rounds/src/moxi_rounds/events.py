@@ -40,11 +40,13 @@ def _types(*types: EventType) -> dict[str, EventType]:
 TYPES = _types(
     # A round begins: what it is for, the flow it follows with that flow's steps as they
     # stood then, the round it is a child of, the register entries it starts from, the
-    # pointer to the operator's go, the agent who leads it (`lead`), and for a round whose
-    # flow has no design step the checklist marks it was opened with (`marked`).
+    # pointer to the operator's go, the agent who leads it (`lead`), for a round whose
+    # flow has no design step the checklist marks it was opened with (`marked`), and
+    # `ruling_search`, true where its design's trace check asks for the ruling search;
+    # a round opened without it is never held for one.
     EventType("round.opened",
               ("description", "flow", "steps", "parent", "inherits", "record", "lead",
-               "marked"),
+               "marked", "ruling_search"),
               required=("description", "flow", "steps")),
     # The round's own lead was set or changed: the new name (`lead`) and the round's
     # own lead before, None when it had none (`was`). A lead is a record the leads
@@ -58,11 +60,12 @@ TYPES = _types(
     # A design version was frozen: its number and digest, whether only records changed
     # and the pointer that says so, the trace result, what the design's block declared
     # (`declared`), what of that was new to the record and is added by this event
-    # (`added`), and what the block took away, which waits for a verdict or a ruling
-    # (`pending`).
+    # (`added`), what the block took away, which waits for a verdict or a ruling
+    # (`pending`), and each ruling search of the block as the freezing ran it, with
+    # its hits (`searches`).
     EventType("design.frozen",
               ("version", "digest", "records_only", "record", "trace", "declared",
-               "added", "pending"),
+               "added", "pending", "searches"),
               required=("version", "digest")),
     # A report's verdict: what kind of report and pass, the verdict word, what it read
     # (a design version, a stage with its head and merge-base, or for a majors report
@@ -89,11 +92,12 @@ TYPES = _types(
     # operator answered it (`answered`) or replied in a way that may answer it
     # (`replied`), and the pointers to the messages that put it (`put`). A question
     # that came up in a build names that build's `builder`, whom the asker asked it for.
-    # `see` lists its references, pointers to what bears on it.
+    # `see` lists its references, pointers to what bears on it. `tags` are its index
+    # words, which an answer or a pick of it takes; written only when it has some.
     EventType("question.asked",
               ("id", "text", "from", "blocks", "state", "asked_by", "asked_at", "record",
                "options", "prepared", "until", "retired", "moved_from", "held",
-               "builder", "answered", "replied", "put", "see"),
+               "builder", "answered", "replied", "put", "see", "tags"),
               required=("id", "text", "from", "blocks", "state", "asked_by", "asked_at")),
     # A question changed by something that is no ruling: its state or what it holds
     # up, with who changed it and the operator's pointer when the change needs one;
@@ -156,13 +160,18 @@ TYPES = _types(
     # that replaces an earlier one names it in `supersedes`, and one that takes an
     # earlier one back in `revokes`; the earlier ruling's line is never changed. `said`
     # holds the operator's words, and the ask they answered, as whoever heard them
-    # wrote them down.
+    # wrote them down. `tags` are the ruling's index words, written only when it has
+    # some.
     EventType("ruling.recorded",
               ("id", "text", "record", "reason", "scope", "stages", "kind", "rules",
                "chose", "question", "state", "until", "blocks", "covers", "supersedes",
                "revokes", "moved_to", "was", "flow", "steps", "build", "head",
-               "settlement", "answered_by", "said"),
+               "settlement", "answered_by", "said", "tags"),
               required=("id", "record", "kind")),
+    # A ruling's tags were set: the ruling's `id` and its `tags` from then on, an empty
+    # list for none. Tags are an index, not the operator's words, so the event carries
+    # no pointer and changes nothing the ruling says, applies to or replaces.
+    EventType("ruling.tagged", ("id", "tags"), required=("id", "tags")),
     # An old event kept so logs that recorded it still load. Nothing writes one now.
     EventType("ruling.shown", ("ids", "record"), required=("ids", "record")),
     # A build began: its stage, repo, branch, the commit it was cut from, the branch it

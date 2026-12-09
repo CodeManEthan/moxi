@@ -1,6 +1,6 @@
 ---
 name: moxi-rounds
-description: The judgment a round in moxi rounds leaves to you. When a design needs another pass, whether a decision is major, how to cut a build into slices, how to write a ruling or a question that reads cold, how to ask the user a question and close it, and what a re-check reads. Use when you lead or check work in a round. Commands come from moxi rounds next, its refusals and --help, not from here.
+description: The judgment a round in moxi rounds leaves to you. When a design needs another pass, whether a decision is major, how to cut a build into slices, how to write a ruling or a question that reads cold, how to ask the user a question and close it, how to search past rulings and judge a design's searches, and what a re-check reads. Use when you lead or check work in a round. Commands come from moxi rounds next, its refusals and --help, not from here.
 ---
 
 # Rounds
@@ -139,6 +139,26 @@ A question for the user goes to the record the user sees, not the end of your ou
 - Told a reply may answer several: `rule` each answer it gives, leave the rest.
 - Close a question an earlier ruling answers with `--answered-by`.
 - Never keep a count of open questions: quote `--summary` when you give one.
+
+## Past rulings and the search
+
+A design follows the rulings its project already holds, in any round. Before you fold,
+run `moxi rounds search PROJECT` with the words of the design's subject, once for each
+part of it, and with its tags where the project has some. Declare each search in the
+block's `[[search]]`, at least one by `words`: rulings no one tagged are found only by
+words. Read every hit. One that applies gets a `[[trace]]` row, another round's ruling
+cited as `<project>/<slug>:C<n>`; one that doesn't goes in `passed`.
+
+Tag what you record so the next search finds it: `rule --tags`, `ask --tags`, `tags` on
+a block's `[[question]]`. Reuse a word `moxi rounds list PROJECT --tags` shows before
+you coin one. `search --untagged` lists the rulings that stand with none; `mark --tags`
+tags them.
+
+The trace check proves only that searches were declared, one by words, and that every
+hit was accounted for. A search for words nothing matches passes it. Whether the
+searches cover the subject is the verifier's call: read the version's stored searches
+(`show --json`) against what the design changes. A search that misses part of the
+subject, or a passed hit that does apply, is a finding.
 
 ## What a re-check reads
 

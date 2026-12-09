@@ -56,6 +56,22 @@ def test_an_opening_changes_only_those_six_fields_and_the_history():
     assert state.fold([first]).inherits == ["S1"]
 
 
+def test_an_opening_that_says_so_holds_the_round_to_the_ruling_search():
+    assert state.fold([opened(ruling_search=True)]).ruling_search is True
+    assert state.fold([opened()]).ruling_search is False
+    assert state.fold([opened(ruling_search="yes")]).ruling_search is False
+
+
+def test_a_frozen_version_keeps_the_searches_its_event_holds():
+    searches = [{"words": "quiet hours", "tags": [], "passed": ["S1"], "hits": ["S1"]}]
+
+    [held] = state.fold([opened(), frozen(2, 1, searches=searches)]).versions
+    [none] = state.fold([opened(), frozen(2, 1)]).versions
+
+    assert held.searches == tuple(searches)
+    assert none.searches == ()
+
+
 def test_the_history_is_every_event_in_order():
     log_events = [opened(), event(2, "finish.done", stage="B1", tip="0" * 40),
                   event(3, "round.archived")]
@@ -108,7 +124,7 @@ NOT_APPLIED_HERE = sorted(set(events.TYPES)
                              "round.closed", "flow.changed", "lead.changed",
                              "design.frozen", "stage.declared",
                              "stage.changed", "verdict.recorded",
-                             "thread.decided"})
+                             "thread.decided", "ruling.tagged"})
 
 
 @pytest.mark.parametrize("name", NOT_APPLIED_HERE)
@@ -488,6 +504,36 @@ def test_a_ruling_already_replaced_or_one_the_log_never_held_is_left_as_it_is():
 
     assert [(one.replaced_by, one.revoked_by) for one in found.rulings] == [
         ("C2", None), (None, None), (None, None), (None, None), (None, None)]
+
+
+def test_a_rulings_tags_are_its_recordings_until_the_newest_tagged_event_for_it():
+    found = state.fold([
+        opened(),
+        event(2, "ruling.recorded", id="C1", kind="substance", text="One.",
+              tags=["comms"]),
+        event(3, "ruling.recorded", id="C2", kind="substance", supersedes="C1"),
+        event(4, "ruling.tagged", id="C1", tags=["old", "comms"]),
+        event(5, "ruling.tagged", id="C2", tags=["new"]),
+        event(6, "ruling.tagged", id="C2", tags=[]),
+        event(7, "ruling.tagged", id="C9", tags=["none-such"])])
+
+    assert [(one.id, one.tags, one.replaced_by) for one in found.rulings] == [
+        ("C1", ("old", "comms"), "C2"), ("C2", (), None)]
+    assert found.rulings[0].text == "One."
+
+
+def test_a_ruling_or_a_question_whose_event_holds_no_tags_carries_none():
+    found = state.fold([opened(), event(2, "ruling.recorded", id="C1", kind="substance",
+                                        text="One."),
+                        event(3, "question.asked", id="Q1", text="Which?",
+                              **{"from": "comms:1"}, blocks="all", state="open",
+                              asked_by="scout", asked_at=AT),
+                        event(4, "question.asked", id="Q2", text="Which?",
+                              **{"from": "comms:1"}, blocks="all", state="open",
+                              asked_by="scout", asked_at=AT, tags=["search"])])
+
+    assert found.rulings[0].tags == ()
+    assert [one.tags for one in found.questions] == [(), ("search",)]
 
 
 def test_a_question_reads_as_the_changes_left_once_a_ruling_of_it_is_taken_back():

@@ -15,7 +15,8 @@ def test_the_types_are_the_ones_a_log_holds():
         "round.opened", "flow.changed", "lead.changed", "design.frozen", "verdict.recorded",
         "question.asked", "question.changed", "question.answered", "question.replied",
         "question.put", "stage.declared", "stage.changed", "stage.start_set",
-        "ruling.recorded", "ruling.shown", "build.commissioned", "build.claimed",
+        "ruling.recorded", "ruling.shown", "ruling.tagged", "build.commissioned",
+        "build.claimed",
         "step.claimed", "step.worker",
         "act.agent", "check.ran", "ci.read",
         "precheck.ran",
@@ -75,6 +76,15 @@ def test_an_opening_without_a_required_field_is_refused(key):
 
 def test_an_opening_may_name_its_lead():
     events.check("round.opened", {**OPENED, "lead": "atlas"})
+
+
+def test_an_opening_may_hold_its_round_to_the_ruling_search():
+    events.check("round.opened", {**OPENED, "ruling_search": True})
+
+
+def test_a_freezing_may_hold_the_searches_it_ran():
+    events.check("design.frozen", {"version": 1, "digest": "0" * 64, "searches": [
+        {"words": "quiet hours", "tags": [], "passed": [], "hits": ["S1"]}]})
 
 
 def test_a_change_of_lead_needs_the_new_lead_and_may_name_the_one_before():

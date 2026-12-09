@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- New public module `moxi.words`: text cut into words, each folded by case and accents,
+  so searches agree on what a word is. A character separates words when its category is
+  a separator, punctuation or a symbol, or a control, format or surrogate character; any
+  other is folded by its canonical decomposition without combining marks, then case
+  folded. `fold(text)` gives the text with each word folded and each separator a space,
+  `cut(text)` its words, folded, each once, in order, and `separates(ch)` whether one
+  character separates words. rounds' ruling search uses it.
 - `moxi.proc.run(..., terminal=True)` runs a command on a private 120x40 pseudo-terminal
   (a ConPTY pseudo-console on Windows) and returns a `TerminalRun`: exit code, plain-text
   output and how it ended (by itself, a `watch` callback, or the deadline). New with it:

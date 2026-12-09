@@ -348,6 +348,68 @@ def test_a_ruling_no_row_cites_is_told_once_a_version_cites_it(round_dir, capsys
         folded(round_dir), register(round_dir), "B1")] == [first, new]
 
 
+# -- a ruling of another round -----------------------------------------------------------
+
+OTHER = "proj-a/other"
+EARLIER = "2026-01-02T03:04:05Z"
+
+
+@pytest.fixture
+def other(round_dir, capsys):
+    """`other`, a second round of the project, with a ruling of its own, C1, recorded
+    a second before any block: a ruling of another log in the block's own second is
+    told in case it came after."""
+    opening.open_round(OTHER, description="another round", by="planner", flow="full",
+                       at=EARLIER)
+    capsys.readouterr()
+    return rule(target=OTHER, text="Alerts wait out quiet hours.", at=EARLIER)
+
+
+def test_the_block_gives_another_rounds_ruling_under_its_full_id(
+        round_dir, other, capsys):
+    ready(round_dir, row(f"{OTHER}:{other}"))
+
+    said = commission(capsys)
+
+    assert (f"rulings this build follows:\n  {OTHER}:{other}  Alerts wait out quiet "
+            f"hours. ({PTR})\n      said: the operator's words\n") in said
+
+
+def test_next_tells_a_build_when_another_rounds_cited_ruling_is_corrected(
+        round_dir, other, capsys):
+    unrelated = rule(target=OTHER, text="Rows are sorted by name.", at=EARLIER)
+    ready(round_dir, row(f"{OTHER}:{other}"), row(f"{OTHER}:{unrelated}", stages=["B2"]))
+    commission(capsys)
+    later = rule(target=OTHER, text="Alerts wait an hour.", supersedes=other)
+    taken = ruling.rule(OTHER, item=f"revoke:{unrelated}", record=PTR, by="planner").id
+
+    found = next_step.read(ROUND)
+    said = next_step.as_text(found)
+
+    assert (f"changed since your block: {OTHER}:{later} replaces {OTHER}:{other}: "
+            "Alerts wait an hour.\n") in said
+    # The ruling taken back is cited for B2 alone, whose build is not open.
+    assert f"takes back {OTHER}:{unrelated}" not in said
+    [group] = [one for one in found["groups"] if one["stage"] == "B1"]
+    assert [one["id"] for one in group["changed"]] == [f"{OTHER}:{later}"]
+    assert taken not in [one["id"] for one in group["changed"]]
+
+
+def test_a_cited_ruling_of_another_round_taken_back_is_told_and_no_longer_given(
+        round_dir, other, capsys):
+    ready(round_dir, row(f"{OTHER}:{other}"))
+    commission(capsys)
+    taken = ruling.rule(OTHER, item=f"revoke:{other}", record=PTR, by="planner").id
+
+    said = next_step.as_text(next_step.read(ROUND))
+
+    assert (f"changed since your block: {OTHER}:{taken} takes back {OTHER}:{other}: "
+            "Alerts wait out quiet hours.\n") in said
+    reader = tracing.rounds_of("proj-a", round_dir.parent)
+    assert tracing.given(folded(round_dir), register(round_dir), "B1",
+                         others=reader) == ()
+
+
 # -- a round with no design --------------------------------------------------------------
 
 @pytest.fixture

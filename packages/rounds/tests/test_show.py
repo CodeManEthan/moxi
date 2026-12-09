@@ -318,7 +318,7 @@ rulings: 3
         "reason": "it is only a display", "kind": "substance", "rules": None,
         "stages": "all", "chose": None, "by": "planner", "at": T2,
         "said": "the operator's words", "answers": None, "supersedes": None,
-        "revokes": None, "replaced_by": None, "revoked_by": None}
+        "revokes": None, "replaced_by": None, "revoked_by": None, "tags": []}
 
 
 def test_a_ruling_is_shown_with_the_operators_words_and_the_question_it_answers(

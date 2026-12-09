@@ -2,6 +2,48 @@
 
 ## Unreleased
 
+- Rulings and questions carry tags: short index words of lower-case letters, digits and
+  `-`, up to 8 each. `rule --tags LIST` and `ask --tags LIST` take them on every form,
+  and a design's `[[question]]` takes `tags`. An answer or a pick takes its question's
+  tags, then any given. No ruling is refused for carrying none; `rule` prints `tags:
+  none` under a ruling of substance recorded without them. The tags are stored in the
+  `ruling.recorded` and `question.asked` events, and shown by `show`, `show --json`,
+  the round note and the project's `rulings.md`.
+- `moxi rounds mark ROUND C<n> --tags LIST` (`mark PROJECT S<n> --tags LIST` for the
+  register) sets a ruling's tags from then on with a new `ruling.tagged` event. It takes
+  no pointer and is taken on a round that ended and on a ruling replaced or taken back.
+  `--tags ""` takes the tags away. `rule` and `mark` note a tag new to the project.
+- `moxi rounds list [PROJECT] --tags [--json]` lists the tags in use, each with how many
+  rulings and questions carry it.
+- `moxi rounds search PROJECT [WORDS...] [--tags LIST] [--untagged] [--all] [--json]`
+  finds a project's rulings of substance in its register and every round, open, closed
+  or dropped. Each word starts a word of a ruling's sentence, its tags or its question's
+  sentence, case and accents folded by the core's `moxi.words`, and every word must
+  match; `--tags` matches any tag given, and words or tags find a ruling either way.
+  `--untagged` lists the rulings that stand with no tags. Only rulings that stand are
+  found, a replaced one as what stands in its place, unless `--all`. Hits are `S<n>` or
+  `<project>/<slug>:C<n>`, in log order, unranked. It writes no log.
+- The index's standing items carry each ruling's kind, tags, the sentence of the
+  question it answers and the rulings it replaced, and every index is rebuilt once.
+- A design's block declares the ruling searches it ran in `[[search]]` (`words`,
+  `tags`, `passed`). `fold` runs them over the project's rulings and stores them with
+  their hits in `design.frozen` (`searches`); `show --json` gives them under each
+  version. Where the project's `trace` setting is on, a round opened from this version on
+  is held to them: a version passes the trace check only if it declares a search, one
+  search gives words, and every hit outside the round is cited by a trace row or listed
+  in `passed`. The stored result gains `unsearched`, `unread` and `unfound`. The check
+  proves that much and no more; whether the searches cover the design's subject is the
+  verifier's to judge. `next` prints a `search:` line at the design step.
+- `round.opened` records `ruling_search: true`. A round opened before has no such field
+  and is not held to the search.
+- A trace row may cite a ruling of another round of the project as
+  `<project>/<slug>:C<n>`. Its chain of replacements is followed in that round's log, it
+  is given to the stages the row names, under its full id, it goes stale when replaced
+  or taken back there, and `next`'s changed-since lines tell a build of a change to it.
+  `fold` refuses a row naming another project, a round with no log, or this round by its
+  full id.
+- The shipped `moxi-rounds` skill tells the drafter how to search past rulings and tag
+  new ones, and the verifier how to judge a design's searches.
 - The read API offers interface 4, which adds `check_due(name, stage)`: whether a
   stage's check is due to be run now, or the first reason it isn't (`build-ended`,
   `check-passed-at-tip`, `check-failed-at-tip`, `check-not-ready`, `check-in-line`,

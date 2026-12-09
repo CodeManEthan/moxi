@@ -28,8 +28,8 @@ writes the file again.
 
 What a file lists is what `showing` gives for the same state: the questions each with
 who asked it and when, the rulings each with its pointer, the operator's words kept
-with it, the question or decision it answers with the option it chose, and what it
-replaces or takes back.
+with it, the question or decision it answers with the option it chose, what it
+replaces or takes back, and its tags.
 
 **The register.** `rulings.md` holds the rulings of substance: the ones that say what is
 built. An act on the process (a parking, a withdrawal, a move or a taking back)
@@ -252,6 +252,8 @@ def _questions_by_state(listed: list, heading: str) -> list[str]:
                      for option in one.get("options", ())]
             if "retired" in one:
                 said.append(f"retired: {', '.join(one['retired'])}")
+            if "tags" in one:
+                said.append(f"tags: {', '.join(one['tags'])}")
             for line in said:
                 lines += _item(line, indent="  ")
     return lines
@@ -274,7 +276,7 @@ def _rulings(shown_as: dict) -> list[str]:
 def _ruling_facts(one: dict, *, kind: bool) -> list[str]:
     """What is said of one ruling under its sentence: its pointer, who recorded it and
     when, what it rules, replaces and takes back, what replaced it or took it back,
-    and why."""
+    why, and its tags when it carries some."""
     said = [f"record: {one['record']}"]
     if kind:
         said.append(f"kind: {one['kind']}")
@@ -286,6 +288,8 @@ def _ruling_facts(one: dict, *, kind: bool) -> list[str]:
         if one.get(key) is not None]
     if one["reason"] is not None:
         said.append(f"reason: {one['reason']}")
+    if one.get("tags"):
+        said.append(f"tags: {', '.join(one['tags'])}")
     return said
 
 

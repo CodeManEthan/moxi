@@ -83,7 +83,8 @@ from moxi import proc
 
 from . import (acts, builds, by_branch, claiming, commission_block, design_block, ending,
                folders, freezing, gitreads, index, open_builds, paths, places, pointers,
-               private_files, sizing, skips, stages, stepping, steps, versions, write)
+               private_files, sizing, skips, stages, stepping, steps, tracing, versions,
+               write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, RoundsError, Unmet
@@ -327,7 +328,8 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
         after, written.view.project_state, name=name, stage=one["stage"],
         repo=one["repo"], branch=one["branch"], base=one["base"], target=one["target"],
         worktree=worktree, scratch=scratch, settings=settings,
-        brought=one.get("brought") or ())
+        brought=one.get("brought") or (),
+        others=tracing.rounds_of(home.project, home.rounds_dir))
     limit = own.round_setting(settings, home.project, sizing.LIMIT)
     declared = [event for event in written.events if event["type"] == "stage.declared"]
     caps = freezing.stage_caps(settings, home.project)
