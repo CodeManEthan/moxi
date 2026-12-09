@@ -154,7 +154,7 @@ def test_result_refused_keeps_the_sentence_in_its_value_before_the_door():
     }
 
 
-def test_tools_list_wraps_a_success_schema_to_admit_refusals(front):
+def test_tools_list_wraps_a_success_schema_to_admit_refusals_and_the_reminder(front):
     async def main():
         f = await front()
         tools = (await request(f, "POST", "/mcp", rpc("tools/list"),
@@ -177,6 +177,11 @@ def test_tools_list_wraps_a_success_schema_to_admit_refusals(front):
                     "message": {"type": "string"},
                 },
                 "required": ["refusal", "message"],
+            },
+            {
+                "type": "object",
+                "properties": {"facilitate": {"type": "string"}},
+                "required": ["facilitate"],
             },
         ],
     }
