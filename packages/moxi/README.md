@@ -158,6 +158,8 @@ Moxi knows each harness by one row of facts (`moxi.harnesses`):
 | `own_dir_env` | the variable that moves its own folder |
 | `own_dir` | its own folder when that variable is unset or empty, `~`-relative or absolute |
 | `tool_marks` | variables it sets in the environment of every command its tools run |
+| `accounts` | whether its home variable moves both its transcripts and its sign-in, so it may have several accounts (below); only a shipped row says so |
+| `signin_status` | the command that says whether its folder is signed in: its arguments, and the JSON fields of its answer for signed in, tier and the provider's plan id; only a shipped row has one |
 
 Moxi ships these rows:
 
@@ -169,6 +171,13 @@ Moxi ships these rows:
 | `grok` | Grok Build | `grok` | `GROK_HOME` | `~/.grok` | `GROK_AGENT`, `GROK_SESSION_ID` |
 | `muse` | Muse Code | `muse` | | | `MUSE_SESSION_ID`, `MUSE_THREAD_ID`, `MUSE_TOOL_USE_ID` |
 | `antigravity` | Antigravity | `agy` | | | |
+
+Of these, `claude` and `codex` have `accounts`: `CLAUDE_CONFIG_DIR` holds Claude Code's
+`projects` and its sign-in, and `CODEX_HOME` holds Codex's `sessions` and `auth.json`.
+OpenCode's transcripts and sign-in follow `XDG_DATA_HOME`, not `OPENCODE_CONFIG_DIR`, and
+the others are not checked. Only `claude` has `signin_status`: `claude auth status`, whose
+`loggedIn`, `subscriptionType` and `planTier` say whether it is signed in, its tier and its
+plan.
 
 An empty folder cell means the harness has none: OpenCode has no single folder of its own, and Muse keeps its
 files in the system's standard user folders with no variable to move them. Antigravity's row means the agy
@@ -200,6 +209,62 @@ key it skips, a row of yours with no program and no tool mark, and a program or 
 yours that this terminal's process tree or environment holds, since then every command
 run here reads as that harness's.
 
+`moxi.harnesses.binary(name)` finds a harness's program as a user service would run it:
+on PATH, else where its own installer puts it under your home
+(`moxi.harnesses.install_place`; `~/.local/bin/claude` for Claude Code), since a
+service's PATH often lacks that folder.
+
+## Accounts
+
+If you sign in to one harness more than once, each sign-in in its own folder, list those
+accounts once in the core setting `accounts` (`moxi config moxi path` names the file):
+
+```toml
+[[accounts]]
+id = "work"
+harness = "claude"
+name = "Work"
+home = "default"
+
+[[accounts]]
+id = "personal"
+harness = "claude"
+name = "Personal"
+home = "~/.claude-personal"
+default = true
+```
+
+- `id`: letters, digits, `_` and `-`, starting with a letter or digit, and unique. History
+  is kept by it, so don't change it.
+- `harness`: `claude` or `codex`, the harnesses whose one home variable moves both their
+  transcripts and their sign-in (`accounts` in the harness table). A row of another
+  harness is refused.
+- `name`: the name lines and pages show.
+- `home`: `"default"`, the harness's own folder with no variable set (`~/.claude`), or a
+  folder. `~` is your home, and a relative folder is under your home.
+- `default`: true on at most one account of a harness. A harness's only account is its
+  default, and a harness with several and none of them the default is refused.
+
+Two accounts of one harness may not share a folder, nor have one inside the other. Paths
+are compared with `~` expanded, made absolute, links followed, and case folded on Windows
+and macOS. A row that breaks any of these refuses the whole setting, and `moxi doctor moxi`
+says which row and why.
+
+With no rows, which is how Moxi ships, each harness has one account: the folder its
+variable gives the program reading it (`$CLAUDE_CONFIG_DIR`, else `~/.claude`), so nothing
+changes until you list one.
+
+Moxi places a module's skills and agent files into every listed account's folder of
+Claude Code and Codex, not just the one `$CLAUDE_CONFIG_DIR` or `$CODEX_HOME` names. A
+folder linked to another account's (one account's `skills` linked to another's, say) is
+written once, and the link stays. `moxi doctor moxi` names an account whose folder is gone
+or can't be read; a reader skips such a folder and goes on.
+
+Modules read the list through `moxi.accounts`: `listed(harness)`, `default(harness)`,
+`by_id(account_id)`, `account_for_path(harness, path)` (the account whose folder holds
+`path`) and `env_for(account)` (the one variable a program needs to run as that account:
+the harness's home variable set to its folder, or removed for `home = "default"`).
+
 ## What it does outside its own folders
 
 The core keeps its own files in the usual places for this system (`moxi paths moxi`
@@ -209,7 +274,8 @@ behalf, and `moxi uninstall` removes what it wrote:
 - Skills and agent files a module ships, placed where each agent reads them: Claude Code's
   `~/.claude/skills` and `~/.claude/agents` (under `$CLAUDE_CONFIG_DIR` when that is
   set), and Codex's `~/.codex/skills` and `~/.codex/agents` (under `$CODEX_HOME` when
-  that is set). `moxi install` asks before it places a module's skills; `--skills` and
+  that is set), and the same folders of every other account the core setting `accounts`
+  lists. `moxi install` asks before it places a module's skills; `--skills` and
   `--no-skills` answer ahead. They are links to the installed package on Linux and macOS
   and copies on Windows (the core setting `skills.form`), and the core settings
   `skills.harnesses` and `harnesses` choose the agents and folders.

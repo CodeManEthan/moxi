@@ -42,6 +42,21 @@ read = "use"
 label = "Harnesses"
 line = "An empty folder means the harness's built-in one."
 
+# One row per account of a harness, for someone with several sign-ins of one harness,
+# each in its own folder. A row holds id (letters, digits, _ and -, unique, never changed),
+# harness (claude or codex: a harness whose home variable moves both its transcripts and
+# its sign-in), name (shown), home ("default" for the harness's own folder with no
+# override, or a folder; `~` is expanded and a relative folder is under the home) and
+# default (at most one per harness; a harness's only row is its default). With no row of
+# a harness it has one account, at the folder its variable gives this process.
+[accounts]
+type = "list"
+default = []
+doc = "The accounts of each harness: each row's id, harness, name, home (\"default\" or a folder) and default; a harness with no row has one account at its own folder."
+read = "use"
+label = "Accounts"
+line = "Several sign-ins of one harness, each in its own folder."
+
 [memory_cap.checks]
 type = "bool"
 default = false

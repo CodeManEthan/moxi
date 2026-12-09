@@ -8,13 +8,18 @@ own folder and tool marks.
                                      can't be read; never raises
     display_name(name, env=None)     the name a person knows a harness by
     own_dir(name, env=None)          a harness's own folder in `env`
+    install_place(name, env=None)    where a harness's own installer puts its program
+    binary(name, env=None)           a harness's program: on PATH, else at its install
+                                     place
 
 The core ships one row per harness it knows (`moxi._harness_rows`). The `harnesses`
 setting (`moxi config moxi`) adds a person's own: a row whose name no shipped row has
 adds a harness with every key below. A row whose name a shipped row has gives that
 harness its skills and agents folders (the placer's, `moxi.place`), and may widen it,
 never narrow it: it may set `display_name` and add `programs` and `tool_marks`, which join
-the shipped ones. Its `own_dir_env` and `own_dir` are not read, and an empty `programs`
+the shipped ones. Its `own_dir_env` and `own_dir` are not read, nor are the shipped
+facts `accounts` and `signin_status`, which no setting row gives (a harness of yours has
+neither), and an empty `programs`
 or `tool_marks` removes nothing, so no row makes the agent test name fewer harnesses.
 
 A row's keys, each optional but `name`:
@@ -56,11 +61,26 @@ IDENTITY_KEYS = ("display_name", "programs", "own_dir_env", "own_dir", "tool_mar
 
 
 @dataclass(frozen=True)
+class SigninStatus:
+    """The command that says whether a harness's folder is signed in: the program run with
+    `args`, its answer a JSON object whose field `signed_in` holds whether it is signed
+    in, `tier` the plan's tier and `plan_id` the provider's plan id."""
+
+    args: tuple[str, ...]
+    signed_in: str
+    tier: str
+    plan_id: str
+
+
+@dataclass(frozen=True)
 class Facts:
     """One harness's row: its `name` in Moxi, the `display_name` a person knows it by, the
     `programs` the agent test reads, its home variable `own_dir_env` and default folder
     `own_dir` ("" for none; the folder as written, `~` not placed), its `tool_marks`, and
-    whether the core ships it (`built_in`)."""
+    whether the core ships it (`built_in`). `accounts` says whether its home variable
+    moves both its transcripts and its sign-in, so the core setting `accounts` may list
+    several accounts of it; `signin_status` is the command that reads its sign-in, or
+    None. Both come from the shipped row alone."""
 
     name: str
     display_name: str
@@ -69,14 +89,24 @@ class Facts:
     own_dir: str
     tool_marks: tuple[str, ...]
     built_in: bool = field(default=False, kw_only=True)
+    accounts: bool = field(default=False, kw_only=True)
+    signin_status: SigninStatus | None = field(default=None, kw_only=True)
 
 
 def built_in() -> dict[str, Facts]:
     """The rows the core ships, by name, in order. Reads no config."""
     return {row["name"]: Facts(row["name"], row["display_name"], tuple(row["programs"]),
                                row["own_dir_env"], row["own_dir"], tuple(row["tool_marks"]),
-                               built_in=True)
+                               built_in=True, accounts=row["accounts"],
+                               signin_status=_signin_status(row["signin_status"]))
             for row in _harness_rows.ROWS}
+
+
+def _signin_status(given) -> SigninStatus | None:
+    if given is None:
+        return None
+    return SigninStatus(tuple(given["args"]), given["signed_in"], given["tier"],
+                        given["plan_id"])
 
 
 def table(env: Mapping[str, str] | None = None, *, settings=None
@@ -122,7 +152,8 @@ def table(env: Mapping[str, str] | None = None, *, settings=None
             rows[name] = Facts(
                 name, given.get("display_name") or facts.display_name,
                 _joined(facts.programs, programs), facts.own_dir_env, facts.own_dir,
-                _joined(facts.tool_marks, marks), built_in=True)
+                _joined(facts.tool_marks, marks), built_in=True, accounts=facts.accounts,
+                signin_status=facts.signin_status)
         else:
             rows[name] = Facts(name, given.get("display_name") or name, programs,
                                given.get("own_dir_env", ""), given.get("own_dir", ""), marks)
@@ -160,6 +191,48 @@ def own_dir(name: str, env: Mapping[str, str] | None = None) -> Path | None:
     if facts is None:
         return None
     return paths._own_dir(facts.own_dir_env, facts.own_dir, env)
+
+
+#: Where a harness's own installer puts its program, as parts under the home: Claude
+#: Code's installer puts `claude` in `~/.local/bin`.
+_INSTALL_DIRS = {"claude": (".local", "bin")}
+
+
+def install_place(name: str, env: Mapping[str, str] | None = None) -> Path | None:
+    """Where harness `name`'s own installer puts its program, under the home `env` places
+    (`moxi.paths.home`): its first program in its install folder, with `.exe` on
+    Windows (`~/.local/bin/claude` for Claude Code). None for a harness with no known
+    install folder, or when nothing places the home. Reads no config."""
+    facts = built_in().get(name)
+    parts = _INSTALL_DIRS.get(name)
+    if facts is None or parts is None or not facts.programs:
+        return None
+    try:
+        base = paths.home(env)
+    except LookupError:
+        return None
+    program = facts.programs[0] + (".exe" if paths._WINDOWS else "")
+    return base.joinpath(*parts, program)
+
+
+def binary(name: str, env: Mapping[str, str] | None = None) -> str | None:
+    """Harness `name`'s program as a service would run it: its first program on `env`'s
+    PATH (`os.environ` without one), else at its install place (`install_place`) when
+    that is a file this account may run, since a user service's PATH often lacks that
+    folder. None when neither has it, or the table has no such harness."""
+    import shutil
+
+    effective_env = os.environ if env is None else env
+    facts = built_in().get(name) or known(env).get(name)
+    if facts is None or not facts.programs:
+        return None
+    found = shutil.which(facts.programs[0], path=effective_env.get("PATH"))
+    if found:
+        return found
+    place = install_place(name, env)
+    if place is not None and place.is_file() and os.access(place, os.X_OK):
+        return str(place)
+    return None
 
 
 # -- a setting row's keys --------------------------------------------------------------------
@@ -234,4 +307,5 @@ def _joined(first: tuple[str, ...], more: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(first + more))
 
 
-__all__ = ["Facts", "IDENTITY_KEYS", "built_in", "table", "known", "display_name", "own_dir"]
+__all__ = ["Facts", "IDENTITY_KEYS", "SigninStatus", "binary", "built_in", "table", "known",
+           "display_name", "install_place", "own_dir"]

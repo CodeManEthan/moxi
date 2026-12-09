@@ -29,7 +29,9 @@
         each harness row and `skills.harnesses` name the placer skips, each row or key the
         harness table skips (`moxi.harnesses`), a row of the person's that gives no
         program and no tool mark or adds one this process's tree or start environment
-        holds, and one `ok` row listing the harnesses the table knows;
+        holds, and one `ok` row listing the harnesses the table knows; then a `warn` row
+        for a refused `accounts` setting (`moxi.accounts`), and one for each account it
+        lists whose folder is gone or can't be read (never a `fail`: a read skips it);
     11. the terminal record, on module `moxi`: whether a command typed here records the
         terminal's environment in the account's record, or what stops it, with the one
         step that fixes it (`terminal_row`);
@@ -927,8 +929,57 @@ def _check_records(ctx: _Context) -> list[Row]:
 def _check_placements(ctx: _Context) -> list[Row]:
     from .. import names
 
-    rows = _harness_rows() if ctx.wanted(names.HARNESS) else []
+    rows = _harness_rows() + _account_rows() if ctx.wanted(names.HARNESS) else []
     return rows + _placement_rows(ctx)
+
+
+def _account_rows() -> list[Row]:
+    """On module `moxi`: a `warn` row when the `accounts` setting is refused, naming why,
+    and one for each account it lists whose folder is gone, is not a folder, or can't be
+    read. None for the implicit accounts, or when the core config can't be read (row 2's).
+    A row here is never a `fail`: a reader skips such a folder and goes on."""
+    from .. import accounts, config, names, place
+
+    try:
+        settings = place._core_settings()
+    except config.ConfigError:
+        return []
+    where = settings.file if settings.file is not None else "moxi config moxi"
+    try:
+        listed = accounts.configured(settings=settings)
+    except config.ConfigError as exc:
+        return [Row(names.HARNESS, "accounts", "warn",
+                    f"the accounts setting is not read: {exc.problem}",
+                    f"{exc.fix} in {where}")]
+    rows = []
+    for account in listed:
+        name = f"account {account.id}"
+        fix = (f"make {account.home_dir} again, or edit or remove that row of accounts "
+               f"in {where}")
+        if account.home_dir is None:
+            rows.append(Row(names.HARNESS, name, "warn",
+                            f"account {account.id}'s home {account.home} can't be placed: "
+                            "nothing places the home folder",
+                            f"edit that row of accounts in {where}"))
+        elif not os.path.exists(account.home_dir):
+            rows.append(Row(names.HARNESS, name, "warn",
+                            f"account {account.id}'s folder {account.home_dir} is gone, "
+                            "so it is skipped", fix))
+        elif not os.path.isdir(account.home_dir):
+            rows.append(Row(names.HARNESS, name, "warn",
+                            f"account {account.id}'s folder {account.home_dir} is not a "
+                            "folder, so it is skipped", fix))
+        else:
+            try:
+                with os.scandir(account.home_dir) as entries:
+                    next(entries, None)
+            except OSError as exc:
+                rows.append(Row(names.HARNESS, name, "warn",
+                                f"account {account.id}'s folder {account.home_dir} can't be "
+                                f"read ({exc.strerror or exc}), so it is skipped",
+                                f"give this account read access to {account.home_dir}, or "
+                                f"edit or remove that row of accounts in {where}"))
+    return rows
 
 
 def _harness_rows() -> list[Row]:
