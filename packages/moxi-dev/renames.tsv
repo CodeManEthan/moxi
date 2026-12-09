@@ -3992,6 +3992,7 @@ rounds	packages/rounds/src/moxi_rounds/closing.py	`closed`, the answer it read t
 rounds	packages/rounds/src/moxi_rounds/closing.py	reads = questions.current(question, state, closed=closed)	use	closed=	on_closed=
 rounds	packages/rounds/src/moxi_rounds/closing.py	reads = questions.current(question, state, closed=on_closed)	use	closed=	on_closed=
 rounds	packages/rounds/src/moxi_rounds/closing.py	waits	name	closed	on_closed
+rounds	packages/rounds/src/moxi_rounds/cloud_check.py	found.append({"round": name, "stage": build.stage, "repo": build.repo,	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/commission_block.py	"record": self.ruling.record, "replaces": self.replaces,	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/commission_block.py	and any(part.get("repo") == stage.repo for part in one.scope))	keep	any	any
 rounds	packages/rounds/src/moxi_rounds/commission_block.py	owed = set(state.inherits) | {row["id"] for row in tracing.rows(state)}	keep	set	set
@@ -4747,6 +4748,7 @@ rounds	packages/rounds/tests/test_check.py	stale = _ticket({**check_line.me(), "
 rounds	packages/rounds/tests/test_check.py	own = _ticket({**check_line.me(), "round": "proj-a/own"})	keep	round	round
 rounds	packages/rounds/tests/test_check.py	_ticket({**check_line.me(), "round": "proj-a/other"})	keep	round	round
 rounds	packages/rounds/tests/test_check.py	assert record["pid"] == os.getpid() and record["round"] == ROUND	keep	round	round
+rounds	packages/rounds/tests/test_check_in_cloud.py	assert (listed["round"], listed["stage"], listed["tip"], listed["branch"]) == (	keep	round	round
 rounds	packages/rounds/tests/test_ci.py	(self.folder / f"{kind}.exit").unlink(missing_ok=True)	use	self.folder	self.stub_dir
 rounds	packages/rounds/tests/test_ci.py	(self.folder / f"{kind}.exit").write_text(str(code))	use	self.folder	self.stub_dir
 rounds	packages/rounds/tests/test_ci.py	(self.folder / f"{kind}.json").write_text(json.dumps(data), encoding="utf-8")	use	self.folder	self.stub_dir

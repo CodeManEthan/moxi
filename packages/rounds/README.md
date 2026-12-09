@@ -1444,7 +1444,40 @@ them too. A branch that is the target, one named `main`, and one starting `queue
 candidate's shape) are refused before any push, since another workflow runs on their
 CI refs: commission the stage on a branch of another name, or run `check --full`, which
 stays a check on this machine. CI's own ref is removed at finish and drop as any check
-by CI's is.
+by CI's is. `moxi rounds precheck` on such a build says no pre-check is needed and exits 0.
+
+**The check in a cloud session.** A queue project may set `check_by = "cloud"`, read
+only where `land` is `"queue"`; it needs no `ci` table, no `ci.ref` and no
+`build_workflows`. Its `cloud_check` table, refused in a project not checked this way,
+takes `branch`, the template of the branch a check's code and result go to (default
+`"claude/cloud-check-{slug}-{stage}-{tip8}"`; it may name `{project}`, `{slug}`,
+`{stage}`, in lower case, and must name `{tip8}`, and may not name `main`, a `ci/` or
+`ci-full/` branch or a queue candidate's), `wait_s`, how long `check --wait` reads for
+(default 4500), and `remote`, where the branch is fetched from (default `"origin"`).
+rounds runs nothing here, pushes nothing and starts no session: it asks, and reads.
+`moxi rounds check` at a tip with no request records `check.requested` with the tip, its
+merge-base and the branch, prints it, and exits 1 while it is pending. A request is a
+record of its own because nothing else rounds keeps means a check asked of someone else
+and not yet run. Whoever runs the project's cloud-check lanes finds the open requests in
+`moxi rounds show ROUND --json` (each build's `check_request`) or, across every round,
+through the read API's `check_requests()`; the lane pushes one commit to the branch whose
+parent is the tip and whose tree is the tip's, starts the session, and the session pushes
+`CLOUD-CHECK.json` on top of it. Each later `moxi rounds check` fetches the branch and
+reads the result: it counts only when its commit has one parent holding the tip's tree,
+changes `CLOUD-CHECK.json` alone, says `[skip ci]`, and names the request's tip and
+merge-base; any other head is said as unusable and nothing is recorded. A result is green
+when its `exit` is 0 or 1, `failed_ids` is empty, `packages` names a package, and every
+environment failure names a known kind (`no-browser`, `no-ipv6`, `no-system-bus`,
+`old-git`, `proxy`, `root-only`); `flaky` tests don't count against it. It is recorded
+once as a `check.ran` with `by = "cloud"`, exit 0 for green and 1 otherwise, with the
+branch, the result commit, the result's own exit, its packages, failed tests, flaky tests
+and environment failures. `--wait` reads every 60 s until the result is there or
+`wait_s` pass; `--again` asks afresh at the same tip on the next `-r<n>` branch, after a
+result that was not green or a run that left none. rounds removes no such branch. The
+check step and join's gate 3 are met by the newest check in the cloud at the tip that
+read green, or by a passing scoped or full run here. No pick, no pre-check gate and no
+check-line place goes with such a check, `moxi rounds precheck` says none is needed, and
+the commission block leaves it out.
 
 **Joining.** `finish` reads the gates of finish at the branch's tip as a direct finish
 does, but for gate 6, the target, which is off: the lander's candidate holds the target
@@ -3461,6 +3494,12 @@ record, a name or `queued`); `detail` says it in a line. `cwd` is the build's wo
 `lead` the round's lead and `tip` the branch's tip, each None where it can't be read;
 `run` is `{"n", "exit", "log"}` for the run an `-at-tip` reason names: its event number,
 its exit code (None for a run ended at its time limit) and its output file. It takes no
+lock.
+
+Interface 5 adds `check_requests(project=None)` for whoever runs a project's
+cloud-check lanes: `{"requests", "unreadable"}`, each request of an open build checked in
+a cloud session that has no result read yet, as `{"round", "stage", "repo", "tip",
+"merge_base", "branch", "n", "at", "worktree"}`. It reads the logs alone: no git, no
 lock.
 
 A call never writes, the index included. A round whose log can't be read is returned as

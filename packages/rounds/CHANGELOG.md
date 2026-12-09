@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- A queue project may set `check_by = "cloud"`, with an optional `cloud_check` table
+  (`branch`, `wait_s`, `remote`). `moxi rounds check` then runs nothing here: it records
+  a new `check.requested` (tip, merge-base, branch) and exits 1 while pending, and once a
+  cloud session has pushed `CLOUD-CHECK.json` to that branch it reads it, refusing a
+  result of the wrong shape, and records a `check.ran` with `by = "cloud"`, exit 0 for a
+  green result. `--wait` reads every 60 s up to `wait_s`; `--again` asks afresh on the
+  next `-r<n>` branch. The check step and join's gate 3 read that record. `moxi rounds
+  show --json` gives each build's open `check_request`, and interface 5 of the read API
+  adds `check_requests()` across every round. `moxi rounds precheck` on a build checked by
+  CI or in the cloud says none is needed and exits 0, and `moxi rounds check` on a build
+  checked by CI says what it read in place of `ci.local: not run`.
 - A queue project may set `check_by = "ci"` (default `"local"`), with a `ci.ref` and the
   new `ci.build_workflows` list, the workflows a build's check reads. `moxi rounds check`
   then pushes the tip to CI's own ref and reads those workflows' runs there, recording

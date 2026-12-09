@@ -1,0 +1,300 @@
+"""A queue project's check in a cloud session (`check_by = "cloud"`): the setting and its
+refusals, the request and its listing, the read of a result from the request's branch
+and the green rule, a fresh request, the wait, the check step reading the result, and
+no pre-check for such a build."""
+
+from __future__ import annotations
+
+import json
+import shlex
+import sys
+from pathlib import Path
+
+import pytest
+from moxi.config import ConfigError
+from test_check_by_ci import made, marker_command  # noqa: F401 -- fixture
+from test_ci import bare_remote  # noqa: F401 -- used by the made fixture
+from test_queue_join import no_lander_process, repo  # noqa: F401 -- fixtures
+
+from moxi_rounds import (checking, cloud_check, commission_block, log, prechecking,
+                         settings, showing, steps)
+from moxi_rounds import state as states
+from moxi_rounds.errors import BadArgument
+
+ROUND = "proj-a/a-round"
+PY = sys.executable
+CHECK = 'check = { command = "make check", scoped = "make check --base {base}" }\n'
+
+
+@pytest.fixture
+def configure(write_config, tmp_path):
+    """A queue project checked in a cloud session, whose scoped check writes a marker
+    file when it runs."""
+    full = shlex.join([PY, "-c", "print('full ran')"])
+    scoped = marker_command(tmp_path / "scoped-ran", "--base", "{base}")
+    write_config(f'[projects.proj-a]\nland = "queue"\ncheck_by = "cloud"\n'
+                 f"check = {{ command = {json.dumps(full)}, "
+                 f"scoped = {json.dumps(scoped)}, precheck = \"false\", "
+                 f'precheck_run = "false", settings = "false" }}\n')
+
+
+def events(path: Path, kind: str) -> list[dict]:
+    return [one for one in log.read_round(path) if one["type"] == kind]
+
+
+def check_step(path: Path) -> steps.Step:
+    state = states.fold(log.read_round(path))
+    seen = checking.seen_of(state, ROUND, settings=settings.load())
+    return steps.one(state, "check", "B1", name=ROUND, seen=seen)
+
+
+def ask() -> cloud_check.CloudChecked:
+    return checking.check(ROUND, "B1", by="coder")
+
+
+def lane_push(tree, branch: str) -> str:
+    """What a lane pushes: a commit whose parent is the tip and whose tree is the tip's."""
+    tip = tree.rev()
+    code = tree.git("commit-tree", f"{tip}^{{tree}}", "-p", tip, "-m",
+                    f"cloud check of {tip} [skip ci]")
+    tree.git("push", "-q", "origin", f"{code}:refs/heads/{branch}")
+    return code
+
+
+def session_push(repo, tmp_path, bare, branch, data, *, more: str | None = None,  # noqa: F811
+                 message: str = "cloud check result [skip ci]") -> str:
+    """What a cloud session pushes: the result file on top of the lane's commit, with
+    `more` a second file it changes too."""
+    clone = tmp_path / f"session-{len(list(tmp_path.glob('session-*')))}"
+    repo.git("clone", "-q", "--branch", branch, str(bare), str(clone))
+    session = type(repo)(clone)
+    (clone / cloud_check.RESULT_FILE).write_text(json.dumps(data))
+    if more is not None:
+        (clone / more).write_text("changed")
+    session.git("add", "-A")
+    session.git("-c", "user.name=s", "-c", "user.email=s@example.test", "commit", "-q",
+                "-m", message)
+    session.git("push", "-q", "origin", f"HEAD:{branch}")
+    return session.rev()
+
+
+def result(tree, repo, **fields) -> dict:  # noqa: F811 -- repo is a fixture
+    return {"tip": tree.rev(), "base": repo.rev("main"), "command": "check", "exit": 0,
+            "packages": {"rounds": "passed"}, "failed_ids": [], "flaky": [],
+            "environment_failures": [], **fields}
+
+
+# -- the setting -------------------------------------------------------------------------
+
+def test_check_by_cloud_reads_with_the_cloud_check_defaults(write_config):
+    write_config(f'[projects.proj-a]\nland = "queue"\ncheck_by = "cloud"\n{CHECK}')
+    read = settings.load()
+
+    assert checking.by_cloud(read, "proj-a") and not checking.by_ci(read, "proj-a")
+    assert settings.cloud_check(read, "proj-a") == {
+        "branch": "claude/cloud-check-{slug}-{stage}-{tip8}", "wait_s": 4500,
+        "remote": "origin"}
+
+
+@pytest.mark.parametrize("table, key, said", [
+    (f'check_by = "cloud"\n{CHECK}', "check_by", 'whose land is not "queue"'),
+    (f'land = "queue"\n{CHECK}cloud_check = {{ wait_s = 60 }}\n', "cloud_check",
+     "check_by is not"),
+    (f'land = "queue"\ncheck_by = "cloud"\n{CHECK}cloud_check = {{ lane = "x" }}\n',
+     "cloud_check.lane", "not a key"),
+    (f'land = "queue"\ncheck_by = "cloud"\n{CHECK}cloud_check = {{ branch = "c/{{slug}}" }}\n',
+     "cloud_check.branch", "no {tip8}"),
+    (f'land = "queue"\ncheck_by = "cloud"\n{CHECK}'
+     'cloud_check = { branch = "c/{tip8}-{who}" }\n', "cloud_check.branch", "names who"),
+    (f'land = "queue"\ncheck_by = "cloud"\n{CHECK}'
+     'cloud_check = { branch = "ci/{tip8}" }\n', "cloud_check.branch", "another workflow"),
+    (f'land = "queue"\ncheck_by = "cloud"\n{CHECK}cloud_check = {{ wait_s = 0 }}\n',
+     "cloud_check.wait_s", "above 0"),
+])
+def test_the_config_check_refuses_a_check_in_the_cloud_it_can_t_read(table, key, said):
+    with pytest.raises(ConfigError) as caught:
+        settings.check_text(f"[projects.proj-a]\n{table}")
+
+    assert key in str(caught.value) and said in str(caught.value)
+
+
+def test_the_branch_is_filled_in_and_counts_its_runs():
+    template = settings.CLOUD_CHECK_KEYS["branch"]
+    tip = "0123456789abcdef" * 2 + "01234567"
+
+    assert cloud_check.branch_of(template, name=ROUND, stage="B3", tip=tip) == (
+        "claude/cloud-check-a-round-b3-01234567")
+    assert cloud_check.branch_of(template, name=ROUND, stage="B3", tip=tip, n=2) == (
+        "claude/cloud-check-a-round-b3-01234567-r2")
+
+
+# -- asking, and the listing ---------------------------------------------------------------
+
+def test_a_check_asks_records_the_request_and_lists_it_open(
+        made, configure, repo, tmp_path):  # noqa: F811 -- fixtures
+    path, tree, _bare = made()
+
+    done = ask()
+
+    branch = f"claude/cloud-check-a-round-b1-{tree.rev()[:8]}"
+    [request] = events(path, cloud_check.REQUESTED)
+    assert (request["commit"], request["merge_base"], request["branch"]) == (
+        tree.rev(), repo.rev("main"), branch)
+    assert (done.state, done.passed, done.branch) == (cloud_check.ASKED, False, branch)
+    assert not (tmp_path / "scoped-ran").exists()
+    assert events(path, checking.RAN) == []
+    [listed] = cloud_check.every_open_request()["requests"]
+    assert (listed["round"], listed["stage"], listed["tip"], listed["branch"]) == (
+        ROUND, "B1", tree.rev(), branch)
+    [build] = showing.data(showing.show(ROUND, refresh=False))["builds"]
+    assert build["check_request"]["branch"] == branch
+    assert check_step(path).owes == (
+        f"in the cloud: the check asked at {tree.rev()[:12]} on {branch} has no result on "
+        "record yet",)
+
+
+def test_a_read_before_the_lane_or_the_session_pushed_is_pending(
+        made, configure, repo):  # noqa: F811 -- fixtures
+    path, tree, _bare = made()
+    branch = ask().branch
+
+    assert ask().state == cloud_check.PENDING
+    lane_push(tree, branch)
+    again = ask()
+
+    assert (again.state, again.passed) == (cloud_check.PENDING, False)
+    assert "no result yet" in again.why[0]
+    assert len(events(path, cloud_check.REQUESTED)) == 1
+    assert events(path, checking.RAN) == []
+
+
+# -- reading a result ------------------------------------------------------------------------
+
+@pytest.mark.parametrize("fields, state", [
+    ({}, cloud_check.GREEN),
+    ({"exit": 1, "flaky": ["t::flaky"]}, cloud_check.GREEN),
+    ({"exit": 1, "environment_failures": [
+        {"id": "t::bus", "kind": "no-system-bus", "why": "no bus", "rerun": "not run"}]},
+     cloud_check.GREEN),
+    ({"exit": 1, "failed_ids": ["t::broken"]}, cloud_check.RED),
+    ({"exit": 1, "environment_failures": [{"id": "t::odd", "why": "?", "rerun": "failed"}]},
+     cloud_check.RED),
+    ({"exit": 2, "notes": "tree mismatch"}, cloud_check.RED),
+    ({"packages": {}}, cloud_check.RED),
+])
+def test_a_result_is_recorded_green_or_red_by_the_rule(
+        made, configure, repo, tmp_path, fields, state):  # noqa: F811 -- fixtures
+    path, tree, bare = made()
+    branch = ask().branch
+    lane_push(tree, branch)
+    head = session_push(repo, tmp_path, bare, branch, result(tree, repo, **fields))
+
+    done = ask()
+
+    [ran] = events(path, checking.RAN)
+    green = state == cloud_check.GREEN
+    assert (done.state, done.passed) == (state, green)
+    assert (ran["by"], ran["step"], ran["commit"], ran["exit_code"], ran["branch"],
+            ran["result_commit"]) == ("cloud", "check", tree.rev(), 0 if green else 1,
+                                      branch, head)
+    assert "argv" not in ran
+    assert (check_step(path).state == steps.DONE) == green
+    assert cloud_check.every_open_request()["requests"] == []
+    again = ask()
+    assert (again.state, again.already) == (state, True)
+    assert len(events(path, checking.RAN)) == 1
+
+
+@pytest.mark.parametrize("change, said", [
+    ({"more": "work.txt"}, "not CLOUD-CHECK.json alone"),
+    ({"message": "cloud check result"}, "no [skip ci]"),
+    ({"tip": "f" * 40}, "names the tip"),
+])
+def test_a_result_of_the_wrong_shape_is_unusable_and_recorded_not(
+        made, configure, repo, tmp_path, change, said):  # noqa: F811 -- fixtures
+    path, tree, bare = made()
+    branch = ask().branch
+    lane_push(tree, branch)
+    more = {key: change[key] for key in ("more", "message") if key in change}
+    data = result(tree, repo, **{key: value for key, value in change.items()
+                                 if key not in more})
+    session_push(repo, tmp_path, bare, branch, data, **more)
+
+    done = ask()
+
+    assert done.state == cloud_check.UNUSABLE and not done.passed
+    assert any(said in line for line in done.why)
+    assert events(path, checking.RAN) == []
+
+
+def test_a_result_on_other_code_is_unusable(made, configure, repo, tmp_path):  # noqa: F811
+    path, tree, bare = made()
+    branch = ask().branch
+    tree.git("push", "-q", "origin", f"{repo.rev('main')}:refs/heads/{branch}")
+    session_push(repo, tmp_path, bare, branch, result(tree, repo))
+
+    done = ask()
+
+    assert done.state == cloud_check.UNUSABLE
+    assert any("does not hold the tip's tree" in line for line in done.why)
+
+
+def test_again_asks_a_fresh_run_on_its_own_branch_after_a_red_result(
+        made, configure, repo, tmp_path):  # noqa: F811 -- fixtures
+    path, tree, bare = made()
+    first = ask().branch
+    lane_push(tree, first)
+    session_push(repo, tmp_path, bare, first, result(tree, repo, exit=1,
+                                                     failed_ids=["t::x"]))
+    assert ask().state == cloud_check.RED
+
+    fresh = checking.check(ROUND, "B1", by="coder", ask_again=True)
+
+    assert (fresh.state, fresh.branch) == (cloud_check.ASKED, f"{first}-r2")
+    lane_push(tree, fresh.branch)
+    session_push(repo, tmp_path, bare, fresh.branch, result(tree, repo))
+    assert ask().state == cloud_check.GREEN
+    assert check_step(path).state == steps.DONE
+
+
+def test_wait_reads_again_until_the_result_is_there(
+        made, configure, repo, tmp_path, monkeypatch):  # noqa: F811 -- fixtures
+    _path, tree, bare = made()
+    branch = ask().branch
+    lane_push(tree, branch)
+    clock = [0.0]
+    said: list[str] = []
+
+    def sleep(seconds):
+        clock[0] += seconds
+        session_push(repo, tmp_path, bare, branch, result(tree, repo))
+
+    monkeypatch.setattr(cloud_check, "_monotonic", lambda: clock[0])
+    monkeypatch.setattr(cloud_check, "_sleep", sleep)
+
+    done = checking.check(ROUND, "B1", by="coder", wait_for_result=True, say=said.append)
+
+    assert done.state == cloud_check.GREEN and done.waited_s == cloud_check.POLL_S
+    assert len(said) == 1 and branch in said[0]
+
+
+def test_again_and_wait_are_refused_for_a_check_that_is_not_in_the_cloud(
+        made, configure, write_config):  # noqa: F811 -- fixtures
+    made()
+    write_config(f'[projects.proj-a]\nland = "queue"\n{CHECK}')
+
+    with pytest.raises(BadArgument):
+        checking.check(ROUND, "B1", by="coder", ask_again=True)
+
+
+# -- no pre-check ----------------------------------------------------------------------------
+
+def test_a_build_checked_in_the_cloud_owes_no_pre_check(made, configure):  # noqa: F811
+    made()
+
+    done = prechecking.precheck(ROUND, "B1", by="coder")
+
+    assert (done.exit_code, done.not_needed) == (prechecking.PASSED,
+                                                 "its check runs in a cloud session")
+    assert not commission_block._gated(settings.load(), "proj-a", "main")
+    assert ask().state == cloud_check.ASKED
