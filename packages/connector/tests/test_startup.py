@@ -111,7 +111,7 @@ def test_a_section_out_of_bounds_is_refused_at_load_and_the_tools_still_serve():
                           section=Section("mail", "t" * (TITLE_MAX_CHARS + 1), reading("x")))
     bad_kind = Provider(section=Section("Mail!", "Mail", reading("x")))
     reg = registry({"comms": long_title, "other": bad_kind})
-    assert list(reg.tools()) == ["echo"]
+    assert list(reg.tools()) == ["facilitate", "echo"]
     assert reg.sections() == []
     rows = {r.name: r for r in reg.status_rows()}
     assert rows["comms section"].level == "warn"
@@ -127,7 +127,7 @@ def test_a_section_out_of_bounds_is_refused_at_load_and_the_tools_still_serve():
 def test_a_provider_built_for_interface_one_is_served_unchanged():
     fake = Fake()
     reg = registry({"demo": provider(fake, echo_tool(fake))})
-    assert list(reg.tools()) == ["echo"]
+    assert list(reg.tools()) == ["facilitate", "echo"]
     assert not reg.serves_startup()
     rows = {r.name: r for r in reg.status_rows()}
     assert rows["startup"] == StatusRow("startup", "warn",
@@ -141,7 +141,7 @@ def test_startup_is_served_first_with_the_connector_as_provider():
     reg = registry({"demo": Provider(tools=(echo_tool(fake),),
                                      section=Section("work", "Work", reading("a")))})
     table = reg.tools()
-    assert list(table) == ["startup", "echo"]
+    assert list(table) == ["startup", "facilitate", "echo"]
     owner, tool = table["startup"]
     assert owner == "connector"
     assert tool.annotations == {"readOnlyHint": True, "destructiveHint": False,
@@ -447,7 +447,8 @@ def test_the_live_switch_changes_the_mounted_apps_listing_and_call_lookup(monkey
         return before, after, called, gone
 
     before, after, called, gone = asyncio.run(main())
-    assert before == [] and [tool["name"] for tool in after] == ["startup"]
+    assert [tool["name"] for tool in before] == ["facilitate"]
+    assert [tool["name"] for tool in after] == ["startup", "facilitate"]
     assert not called["isError"] and "operator words" in called["content"][0]["text"]
     assert gone["isError"] and gone["structuredContent"]["refusal"] == "unknown-tool"
 
@@ -696,7 +697,7 @@ def test_a_call_through_the_door_logs_counts_with_provider_connector():
         return tools, got, host.calllog.rows
 
     tools, got, rows = asyncio.run(main())
-    assert [t["name"] for t in tools] == ["startup"]
+    assert [t["name"] for t in tools] == ["startup", "facilitate"]
     assert not got["isError"]
     assert context(got["content"][0]["text"]).startswith("From Moxi at ")
     row = [r for r in rows if r.get("tool") == "startup"][-1]
@@ -939,7 +940,7 @@ def test_an_uncallable_taker_is_refused_with_a_warn_row_and_the_rest_serves():
                                       section=Section("mail", "Mail", reading("m")),
                                       on_chat_session="not a function")})
     assert reg.takers() == []
-    assert list(reg.tools()) == ["startup", "echo"]
+    assert list(reg.tools()) == ["startup", "facilitate", "echo"]
     rows = {r.name: r for r in reg.status_rows()}
     assert rows["comms session"].level == "warn"
     ctx = Log()
@@ -989,7 +990,7 @@ def test_a_note_past_160_characters_or_not_one_line_is_refused_at_load():
         "third": Provider(note="a\u2028b"),
         "fine": Provider(note="n" * NOTE_MAX_CHARS)})
     assert reg.notes() == [("fine", "n" * NOTE_MAX_CHARS)]
-    assert list(reg.tools()) == ["startup", "echo"]
+    assert list(reg.tools()) == ["startup", "facilitate", "echo"]
     rows = {r.name: r for r in reg.status_rows()}
     for module in ("comms", "other", "third"):
         assert rows[f"{module} note"].level == "warn"

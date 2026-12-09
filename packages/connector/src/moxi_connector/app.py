@@ -74,7 +74,8 @@ from mcp.server.streamable_http_manager import (StreamableHTTPASGIApp,
                                                 StreamableHTTPSessionManager)
 from mcp.server.transport_security import TransportSecuritySettings
 
-from . import calllog
+from . import calllog, grants
+from .oauth import OAuth
 from .origin import ASM_PATH, MCP_PATH, PRM_PATH, Origin
 from .probe import HEADER as PROBE_HEADER
 from .probe import Probes
@@ -121,6 +122,21 @@ class Host:
     redirect_uris: tuple[str, ...] = ()
     name: str = "connector"
     version: str = ""
+
+    def __post_init__(self) -> None:
+        # The switch of facilitate mode drops the ids of grants no longer live, read from
+        # the sign-in this host holds when the switch is called.
+        self.registry.facilitate.live = self.live_grants
+
+    def live_grants(self) -> frozenset[str] | None:
+        """The ids of the live grants of the sign-in's grants store, or None while the
+        sign-in keeps none (`OAuth` keeps one)."""
+        if not isinstance(self.signin, OAuth):
+            return None
+        store = self.signin.store
+        now = store.clock()
+        return frozenset(gid for gid, grant in store.view()["grants"].items()
+                         if grants.is_live(grant, now, store.days))
 
 
 @dataclass(eq=False)
