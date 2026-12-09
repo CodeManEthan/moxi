@@ -20,6 +20,25 @@
   machine of that system in the machines record, left out without one, and the ref the
   repo's `ci.full_ref` with `{branch}` filled in; a repo with no `full_ref` gets the line
   without its push clause.
+- A round keeps a record of its switches: what must be done after landing before the
+  work runs as built, a config key set away from its default or a step with no key.
+  `moxi rounds switch ROUND (--key MODULE:KEY | --what TEXT) --how TEXT --needs
+  lead|operator [--stage B<n>]` records one as `N<n>`, and `switch ROUND N<n>` attaches
+  a stage or says `how` or `needs` again. A build report's `[[switch]]` rows are read
+  from its verdict, and a row with `needs = "none"` records that a setting is not a
+  switch, with why. A key that switches a timer is the operator's to turn on.
+- The operator answers a switch with the ruling `N<n>=on` or `N<n>=off`, at any time;
+  `off` keeps it off. An `off` given at the keyboard install after an `on` ruling is the
+  later word. `moxi rounds mark ROUND N<n> --done` closes a switch's step: a keyed
+  switch is read on this machine and needs `--record PTR` only when the read can't show
+  it on. An `off` after a switch was turned on opens a step that turns it off. An `off`
+  for a key that is an install question, or may be one, stays open until the core reads
+  it answered `off`; its mark names the `moxi config answer` that writes it.
+- The round's close waits for every open switch, due or not. `show` and the round's
+  note list the switches, and read a finished stage with an open one as `landed, still
+  off: N1, N2`. The log gains the event types `switch.recorded`, `switch.changed`,
+  `switch.marked` and `switch.answered`, and `verdict.recorded` holds a report's switch
+  rows; `show --json` has `switches`, and each stage's `still_off`.
 - The read API offers interface 4, which adds `check_due(name, stage)`: whether a
   stage's check is due to be run now, or the first reason it isn't (`build-ended`,
   `check-passed-at-tip`, `check-failed-at-tip`, `check-not-ready`, `check-in-line`,

@@ -27,7 +27,11 @@ def test_the_types_are_the_ones_a_log_holds():
         "queue.requeued", "queue.held", "queue.released",
         "lock.cleared", "build.dropped", "round.dropped", "thread.decided", "render.ran",
         "repair",
-        "round.closed", "decision.settled", "decision.raised"])
+        "round.closed", "decision.settled", "decision.raised",
+        "switch.answered",
+        "switch.changed",
+        "switch.marked",
+        "switch.recorded"])
 
 
 @pytest.mark.parametrize("name", sorted(events.TYPES))
