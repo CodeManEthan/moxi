@@ -95,6 +95,8 @@ After-tool and usage: the hello carries each after-tool row's floor, and a `floo
 follows each change. The runner asks `/ask/after-tool` after a call ran, naming the rows
 the floors let through on the main loop (every row for an agent's call), and the
 endpoint asks those rows (`Endpoint.after_tool`), with the call's `record_path` (below).
+The hello's `after_tool_io` names the tools some row names; for a call of one the ask
+carries the call's input and the tool's result, which reach only the rows naming it.
 It posts `/report/usage` with each
 `session.measure` that moved the context or the rate limits and at each main turn's end;
 the endpoint hands the reading to the `usage` rows. A prompt's ask carries its text, its
@@ -321,7 +323,8 @@ class ClaudeHarness(Harness):
             "endpoint_version": ep.version, "pid": os.getpid(),
             "stop_after_clear": leg.STOP_AFTER_CLEAR, "guards": table,
             "after_tool_wait_ms": int(ep.after_tool_wait_s * 1000),
-            "floors": ep.floors.values(), **health})
+            "floors": ep.floors.values(), "after_tool_io": list(ep.after_tool_io),
+            **health})
 
     def handle(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         if path == leg.PATH_REPORT:
@@ -350,6 +353,10 @@ class ClaudeHarness(Harness):
             return self._gate_entry(body)
         if path == leg.PATH_GATE_COMMAND:
             return self._gate_command(body)
+        if path == leg.PATH_RUN_LIMIT_REFUSED:
+            run_limit_refused(body, session_id=self.endpoint.ledger.session_id,
+                              env=self.endpoint.env)
+            return {}
         raise leg.BadRequest(f"no such path {path!r}")
 
     def close(self) -> None:
@@ -876,10 +883,14 @@ class ClaudeHarness(Harness):
                                  or not all(isinstance(i, str) for i in rows)):
             raise leg.BadRequest('"rows" must be a list of row ids')
         is_error = call.get("is_error")
+        tool_input = call.get("tool_input")
         return self.endpoint.after_tool(
             call["tool"], tool_use_id=_opt_str(call, "tool_use_id"),
             agent_id=_opt_str(call, "agentId"),
-            is_error=is_error if isinstance(is_error, bool) else None, rows=rows)
+            is_error=is_error if isinstance(is_error, bool) else None, rows=rows,
+            tool_input=tool_input if isinstance(tool_input, dict) else None,
+            tool_response=call.get("tool_response"),
+            tool_io_dropped=call.get("tool_io_dropped") is True)
 
     def _gate_entry(self, body: dict[str, Any]) -> dict[str, Any]:
         """The gate asks for a runner prompt as it enters. Under the lock
@@ -1014,6 +1025,19 @@ def load_table(guards: GuardRunner) -> tuple[list[dict[str, Any]], dict[str, Any
     table = guards.reload()
     guards.record_facts()
     return table, {"guards_ok": guards.config_ok, "stand_in": list(guards.stand_in)}
+
+
+def run_limit_refused(body: dict[str, Any], *, session_id: str | None,
+                      env: Mapping[str, str] | None) -> None:
+    """A `/run-limit/refused` from the runner: mark the session (`session_id`, else the
+    body's) as refused for its run limit (`run_limit.mark_refused`). Raises `BadRequest`
+    for a body naming no session when the endpoint knows none."""
+    from . import run_limit
+
+    session = session_id or _opt_str(body, "session_id")
+    if session is None:
+        raise leg.BadRequest('needs "session_id", a string')
+    run_limit.mark_refused("claude", session, env=env)
 
 
 def guard_ask(body: dict[str, Any], *, session_id: str | None, record_path: str | None,
@@ -1261,6 +1285,11 @@ class GuardsOnly:
             return self.guards.ask(tc, ids, step).to_leg()
         if path == leg.PATH_REPORT:
             self._report(body)
+            return {}
+        if path == leg.PATH_RUN_LIMIT_REFUSED:
+            with self._lock:
+                session_id = self.session_id
+            run_limit_refused(body, session_id=session_id, env=self.env)
             return {}
         if path in (leg.PATH_CONTEXT, leg.PATH_AFTER_TOOL):
             return {"context": None}

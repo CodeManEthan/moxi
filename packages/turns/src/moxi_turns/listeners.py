@@ -37,7 +37,8 @@ named options. The events:
   so a listener cannot loop the Stop; the stop handler is asked as at any Stop.
 - `turn` (a main-loop turn ended) and `gone` (the endpoint is ending); answers ignored.
 - `after-tool`: a tool call ran; the text answer is added to what the model reads after
-  it.
+  it. A row whose `tools` option names the call's tool also gets the call's input and
+  the tool's result (below).
 - `usage`: a usage reading from the harness, as given; answers ignored.
 - `codex_limits`: a Codex rate-limits reading, as given; answers ignored.
 - `invocation`: an invocation of the session (a child it fired) ended, with the id, the
@@ -46,7 +47,7 @@ named options. The events:
 The name `tool` is kept for a later turns: a registration naming it is refused whole, so
 no module ships one early.
 
-The options, each naming a function `"package.module:function"`:
+The options, each but `tools` naming a function `"package.module:function"`:
 
 - `floor`: called with a `SessionEvent`, it returns a token count below which the main
   loop's events skip the row (an `after-tool` row's).
@@ -58,6 +59,18 @@ The options, each naming a function `"package.module:function"`:
 - `recent_turns`: called with the session's environment, it returns how many of the
   session's recent turns the row wants on each prompt's event (0 for none); turns reads
   them live from the harness and puts them on the event as `recent_turns`.
+- `tools`: on an `after-tool` row, tool names (a list of strings, or one string). For a
+  call of a named tool on Claude Code, the row's event carries the call's input as
+  `tool_input` and the tool's result as `tool_response`, the result as the harness held
+  it before Claude Code made the model's preview of it. A call whose input and result
+  would not fit the 4 MiB the runner's leg and `moxi.ipc` carry in a message is still
+  asked about, with neither, and `tool_io_dropped` true; turns logs that once per row per
+  endpoint and counts it for the doctor (`AfterTool.dropped`). Every other row, and every
+  call of a tool no row names, gets the event without them, and the harness forwards
+  neither for such a call. Codex and OpenCode forward neither for any call. A name
+  holding `"`, `$`, a backquote, `%`, `!`, a backslash or a control character refuses the
+  row: Claude Code's hook command can't carry it. On a row
+  that does not name `after-tool`, `tools` is ignored and named in the doctor.
 
 An option this turns doesn't know is ignored and named in the doctor. A row grows
 only by optional trailing items; this turns reads a longer row as its first three items
@@ -142,6 +155,7 @@ from pathlib import Path
 
 from moxi import names
 
+from .codex_hooks import UNSAFE_CHARS
 from .results import Fired, SessionEvent
 
 log = logging.getLogger("moxi.turns.listeners")
@@ -165,7 +179,9 @@ EVENTS = (
 #: Event names kept for a later turns; a registration naming one is refused.
 RESERVED = ("tool",)
 #: The options a row's third item may name.
-OPTIONS = ("floor", "wait_ms", "recent_turns")
+OPTIONS = ("floor", "wait_ms", "recent_turns", "tools")
+#: The options that name a function.
+_FUNCTION_OPTIONS = ("floor", "wait_ms", "recent_turns")
 #: The events whose answers turns passes back.
 CONTEXT_EVENTS = (
     "prompt",
@@ -204,6 +220,8 @@ class Listener:
     #: with the session's environment, it returns how many recent turns the row wants
     #: on each prompt's event (0 for none).
     recent_turns: str | None = None
+    #: On an `after-tool` row, the tools whose calls carry their input and result to it.
+    tools: frozenset[str] = frozenset()
     _fn: Callable[[SessionEvent], object] | None = field(default=None, repr=False)
     _floor_fn: Callable[[SessionEvent], object] | None = field(default=None, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
@@ -319,8 +337,8 @@ def load(entries: Iterable | None = None, *, order: Iterable[str] | None = None,
             broken.append(Broken(name, f"its registration does not load: "
                                        f"{type(exc).__name__}: {exc}"))
             continue
-        listeners.extend(Listener(name, events, target, floor, wait_ms, recent)
-                         for events, target, floor, wait_ms, recent in rows)
+        listeners.extend(Listener(name, events, target, floor, wait_ms, recent, tools)
+                         for events, target, floor, wait_ms, recent, tools in rows)
         notices.extend(Notice(name, reason) for reason in said)
     for b in broken:
         log.warning("listeners of %s are off: %s", b.module, b.reason)
@@ -342,11 +360,12 @@ def _start_settings(env) -> tuple[tuple[str, ...] | None, int]:
 
 
 def _rows(module) -> tuple[list[tuple[frozenset[str], str, str | None, str | None,
-                                      str | None]],
+                                      str | None, frozenset[str]]],
                           list[str]]:
-    """The rows of a `LISTENERS` as `(events, target, floor, wait_ms, recent_turns)`,
-    and what the doctor should say of what was ignored: options this turns doesn't
-    know, and rows longer than three items."""
+    """The rows of a `LISTENERS` as `(events, target, floor, wait_ms, recent_turns,
+    tools)`, and what the doctor should say of what was ignored: options this turns
+    doesn't know, `tools` on a row not naming `after-tool`, and rows longer than three
+    items."""
     rows = getattr(module, "LISTENERS", None)
     if not isinstance(rows, (tuple, list)):
         raise ValueError("it defines no LISTENERS tuple")
@@ -359,7 +378,7 @@ def _rows(module) -> tuple[list[tuple[frozenset[str], str, str | None, str | Non
         if len(row) > 3:
             longer += 1
         events, target = row[0], row[1]
-        floor, wait_ms, recent, unknown_options = _options(
+        floor, wait_ms, recent, tools, unknown_options = _options(
             row, row[2] if len(row) > 2 else None)
         said.extend(f"this turns doesn't know option {k!r} (row {target!r}); it is "
                     "ignored" for k in unknown_options)
@@ -377,7 +396,11 @@ def _rows(module) -> tuple[list[tuple[frozenset[str], str, str | None, str | Non
         if not isinstance(target, str) or not _TARGET.fullmatch(target):
             raise ValueError(f"the row {row!r} has target {target!r}; use "
                              '"package.module:function"')
-        out.append((events, target, floor, wait_ms, recent))
+        if tools and AFTER_TOOL not in events:
+            said.append(f"option 'tools' is for a row naming {AFTER_TOOL} (row "
+                        f"{target!r}); it is ignored")
+            tools = frozenset()
+        out.append((events, target, floor, wait_ms, recent, tools))
     if longer:
         said.append(f"{longer} of its rows carry more than (events, target, options); "
                     "this turns is older than the row and reads only its first three "
@@ -385,17 +408,20 @@ def _rows(module) -> tuple[list[tuple[frozenset[str], str, str | None, str | Non
     return out, said
 
 
-def _options(row, options) -> tuple[str | None, str | None, str | None, list[str]]:
-    """A row's floor, prompt-wait and recent-turns functions from its options table,
-    and the option names this turns doesn't know. A table that isn't one, or an option
-    that isn't a target, refuses the row."""
+def _options(row, options) -> tuple[str | None, str | None, str | None, frozenset[str],
+                                    list[str]]:
+    """A row's floor, prompt-wait and recent-turns functions and its tools from its
+    options table, and the option names this turns doesn't know. A table that isn't
+    one, a function option that isn't a target, or `tools` that isn't tool names refuses
+    the row, as does a tool name holding a character the host's PostToolUse command can't
+    carry (one of `codex_hooks.UNSAFE_CHARS` or a control character)."""
     if options is None:
-        return None, None, None, []
+        return None, None, None, frozenset(), []
     if not isinstance(options, Mapping):
         raise ValueError(f"the row {row!r} has a third item that is not a table of "
                          "options; use {\"floor\": \"package.module:function\"}")
     named = []
-    for key in OPTIONS:
+    for key in _FUNCTION_OPTIONS:
         value = options.get(key)
         if value is not None and (not isinstance(value, str)
                                   or not _TARGET.fullmatch(value)):
@@ -403,7 +429,24 @@ def _options(row, options) -> tuple[str | None, str | None, str | None, list[str
                              '"package.module:function"')
         named.append(value)
     floor, wait_ms, recent = named
-    return floor, wait_ms, recent, sorted(str(k) for k in options if k not in OPTIONS)
+    tools = options.get("tools")
+    if isinstance(tools, str):
+        tools = (tools,)
+    if tools is None:
+        tools = ()
+    if not isinstance(tools, (tuple, list, frozenset, set)) \
+            or not all(isinstance(t, str) and t for t in tools):
+        raise ValueError(f"the row {row!r} has tools {options.get('tools')!r}; use a "
+                         'list of tool names, ["RemoteTrigger"]')
+    for tool in tools:
+        bad = next((c for c in tool if c in UNSAFE_CHARS or ord(c) < 32), None)
+        if bad is not None:
+            raise ValueError(f"the row {row!r} names the tool {tool!r}, holding {bad!r}, "
+                             "which Claude Code's hook command can't carry; a tool name "
+                             f"holds none of {''.join(sorted(UNSAFE_CHARS))} and no "
+                             "control character")
+    return (floor, wait_ms, recent, frozenset(tools),
+            sorted(str(k) for k in options if k not in OPTIONS))
 
 
 def recent_turns_wanted(registry: Registry, env: Mapping[str, str]) -> int:
@@ -989,6 +1032,10 @@ class _Lane:
 class AfterTool:
     """One endpoint's after-tool rows, each on a lane of its own (the rule above).
 
+    An asked event's `tool_input`, `tool_response` and `tool_io_dropped` reach only the
+    rows whose `tools` name its tool; every other row's event has all three None. A
+    dropped pair a row names is logged once per row and counted in `dropped`.
+
     `after` is called in the row's thread once its listener returned, before the thread
     is free again; `clock` stands in for `time.monotonic` (tests)."""
 
@@ -1002,7 +1049,20 @@ class AfterTool:
         self._lanes = {rid: _Lane(rid) for rid in self.rows}
         self._jobs = itertools.count(1)
         self._said: set[tuple[str, str]] = set()
+        self._dropped: dict[str, int] = {}
         self._closed = False
+
+    @property
+    def io_tools(self) -> tuple[str, ...]:
+        """The tools some row names, sorted: the calls whose input and result the
+        harness forwards."""
+        return tuple(sorted(set().union(*(ls.tools for ls in self.rows.values()))))
+
+    def dropped(self) -> dict[str, int]:
+        """For each row that has had one, how many calls of a tool it names came without
+        their input and result because they would not fit a message."""
+        with self._cond:
+            return dict(self._dropped)
 
     def ask(self, event: SessionEvent, ids: Iterable[str] | None = None) -> str | None:
         """Ask the rows `ids` names (every row when None) about one tool call, bounded
@@ -1059,8 +1119,18 @@ class AfterTool:
         job = next(self._jobs)
         lane.running[job] = deadline
         future: concurrent.futures.Future = concurrent.futures.Future()
-        lane.jobs.put((job, listener, replace(event, env=dict(event.env), deadline=deadline),
-                       future))
+        if event.tool is not None and event.tool in listener.tools:
+            if event.tool_io_dropped:
+                self._dropped[lane.id] = self._dropped.get(lane.id, 0) + 1
+                if (lane.id, "dropped") not in self._said:
+                    self._said.add((lane.id, "dropped"))
+                    log.warning("after-tool row %s got a call of %s without its input and "
+                                "result: they would not fit a message", lane.id, event.tool)
+            row_event = replace(event, env=dict(event.env), deadline=deadline)
+        else:
+            row_event = replace(event, env=dict(event.env), deadline=deadline,
+                                tool_input=None, tool_response=None, tool_io_dropped=None)
+        lane.jobs.put((job, listener, row_event, future))
         if lane.idle == 0 and lane.threads < AFTER_WORKERS:
             lane.threads += 1
             lane.idle += 1

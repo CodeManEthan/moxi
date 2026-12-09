@@ -173,6 +173,23 @@ def item_facts(plan, kind: str, name: str) -> dict:
                                                  loadout_dir=plan.loadout_dir)}
 
 
+def agents_off_notes(plan) -> list[dict]:
+    """The `agents-off` note for each agent Codex should get while its switch is off."""
+    from moxi_loadout.itemfacts import codex_agents_off
+
+    if "codex" not in plan.harnesses or not codex_agents_off():
+        return []
+    out = []
+    for section in plan.manifest.sections():
+        for name in section.names("agent"):
+            harnesses = plan.manifest.harnesses("agent", name)
+            if (harnesses is None or "codex" in harnesses) \
+                    and not section.is_disabled("agent", name, "codex"):
+                out.append({"kind": "agent", "name": name, "harness": "codex",
+                            "code": "agents-off"})
+    return out
+
+
 #: The keys of `item_what`'s answer, each None where the kind has none.
 WHAT_KEYS = ("event", "matcher", "command", "url", "allow", "ask", "deny")
 
@@ -204,4 +221,4 @@ def item_what(found, kind: str, name: str, *, loadout_dir=None) -> dict | None:
 
 
 __all__ = ["FORMS", "APPLIES", "WHAT_KEYS", "row_facts", "sections", "last_root",
-           "item_facts", "item_what"]
+           "item_facts", "item_what", "agents_off_notes"]

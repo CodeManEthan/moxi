@@ -201,8 +201,8 @@ def _built_on(stage) -> str:
 
 def keeps_what_it_is_of(state: states.State,
                         block: design_block.DesignBlock) -> list[Problem]:
-    """A recorded stage's repo, branch, child round and `render_pages` never change: a
-    block that gives its id another of them is refused."""
+    """A recorded stage's repo, branch, child round, `render_pages` and `systems` never
+    change: a block that gives its id another of them is refused."""
     left = questions.left_stages(state)
     problems = []
     for stage in block.stages:
@@ -229,6 +229,14 @@ def keeps_what_it_is_of(state: states.State,
                 "are recorded with it and never change",
                 f"give {stage.id} the render_pages it is recorded with, and other "
                 "pages to a [[stage]] under an id the round has not used"))
+        elif tuple(have.systems) != tuple(stage.systems):
+            problems.append(Problem(
+                stage.line_of("systems"),
+                f"{stage.id} is recorded with systems {list(have.systems)}, and the "
+                f"block gives it {list(stage.systems)}: a stage's systems are recorded "
+                "with it and never change",
+                f"give {stage.id} the systems it is recorded with, and a fix for "
+                "another system to a [[stage]] under an id the round has not used"))
     return problems
 
 

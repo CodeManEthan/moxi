@@ -320,6 +320,8 @@ class Stage:
     at: str
     #: The pages its build's shots always take in, each `<module>[:<route>]`.
     render_pages: tuple[str, ...] = ()
+    #: The systems its fix targets, each `macos` or `windows`.
+    systems: tuple[str, ...] = ()
     #: The builds of other rounds that must be finished before it starts, each
     #: `<project>/<slug>:B<n>`.
     needs: tuple[str, ...] = ()
@@ -919,7 +921,8 @@ def _stage_declared(state: State, event: dict, *, version: int | None = None) ->
         slices=tuple(copy.deepcopy(slices)) if isinstance(slices, list) else (),
         why=event.get("why") or None, version=version,
         actor=event["actor"], at=event["at"],
-        render_pages=_ids(event.get("render_pages")), needs=_ids(event.get("needs"))))
+        render_pages=_ids(event.get("render_pages")), systems=_ids(event.get("systems")),
+        needs=_ids(event.get("needs"))))
 
 
 def _waits(state: State, stage_id, *, more: tuple[str, ...] = (),
@@ -1153,6 +1156,10 @@ _HANDLERS: dict[str, Callable[[State, dict], None]] = {
     "wait.misfiled": _kept,
     "decision.settled": _kept,
     "decision.raised": _kept,
+    "switch.answered": _kept,
+    "switch.changed": _kept,
+    "switch.marked": _kept,
+    "switch.recorded": _kept,
     "brief.sized": _kept,
     "finish.action": _kept,
     "finish.done": _kept,

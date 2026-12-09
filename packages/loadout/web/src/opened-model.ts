@@ -7,7 +7,8 @@ import type { View, ViewGlobalFile, ViewItem, ViewRow } from "./feed.ts";
 import { globalModeAct, removeAct, sectionOf, toggleAct } from "./acts-model.ts";
 import type { PageAct } from "./acts-model.ts";
 import { cellsOf, indexRows, refusedNames } from "./items-model.ts";
-import { actScope, scopeFlags } from "./placed-model.ts";
+import { actScope, copiesBack, scopeFlags } from "./placed-model.ts";
+import type { CopyBack } from "./placed-model.ts";
 import { harnessesLine, harnessWord, homeForm, sectionWord, stateWord } from "./words.ts";
 
 /** What a Replace on a harness line opens: the confirm for that row. */
@@ -33,6 +34,9 @@ export interface HarnessLine {
   /** `Turn off`, `Turn on` or none. */
   toggle: { label: string; act: PageAct } | null;
   replace: ReplaceOpen | null;
+  /** `Copy your edit into the folder` beside Replace: on a row that is loadout's copy, or a
+   * file saved over its link, edited where it stands; else null. */
+  copyBack: CopyBack | null;
 }
 
 export interface OpenedItem {
@@ -73,6 +77,26 @@ export function fromLine(item: ViewItem, home: string | null): string {
     return `From loadout.toml · runs ${command} ${when}`;
   }
   return `From ${homeForm(item.source, home)}`;
+}
+
+/** What a hook, permission rule or MCP server writes, a line per key it has: `Event`,
+ * `Matcher` and `Command` for a hook, `Command` or `URL` for a server, `Allow`, `Ask` and
+ * `Deny` for a rule. None for a skill or an agent, whose document is read instead. */
+export function whatLines(item: ViewItem, home: string | null): Array<{ label: string; text: string }> {
+  const what = item.what;
+  if (what === null) return [];
+  const out: Array<{ label: string; text: string }> = [];
+  const add = (label: string, text: string | null): void => {
+    if (text !== null && text !== "") out.push({ label, text });
+  };
+  add("Event", what.event);
+  add("Matcher", what.matcher);
+  add("Command", what.command === null ? null : tildeCommand(what.command, home));
+  add("URL", what.url);
+  for (const [label, rules] of [["Allow", what.allow], ["Ask", what.ask], ["Deny", what.deny]] as const) {
+    add(label, rules === null ? null : rules.join(", "));
+  }
+  return out;
 }
 
 /** The opened item's first line split as the page draws it: `From` at the left, then
@@ -183,7 +207,9 @@ export function openedItem(view: View, scope: string, kind: string, name: string
     const id = row === null ? null : `${kind}:${name}@${cell.harness}`;
     const replace = row !== null && row.replaceable && id !== null && row.applies !== null
       ? { id, section: scope, row } : null;
-    lines.push({ harness: cell.harness, label: harnessWord(cell.harness), ...words, notes: own, toggle, replace });
+    const copyBack = row !== null && id !== null && copiesBack(row) ? { id, section: scope } : null;
+    lines.push({ harness: cell.harness, label: harnessWord(cell.harness), ...words, notes: own, toggle, replace,
+                 copyBack });
   }
   let enableAll: OpenedItem["enableAll"] = null;
   if (allOff) {

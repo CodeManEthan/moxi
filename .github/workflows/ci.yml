@@ -1,27 +1,36 @@
-# The check of every push but a merge queue candidate's: queue.yml checks those, on
-# ci/queue- branches, and this workflow ignores them.
+# The check of every push but one to a ci/ branch other than ci/main: queue.yml checks a
+# merge queue's candidates, on ci/queue- branches, and check.yml a branch's tip pushed to
+# any other ci/ branch; this workflow ignores those branches.
 # One job, pick, decides for the whole run, by tools/ci/pick.py: whether it checks every
 # package (whole) or only the packages a change reaches and every package that depends
 # on one (scoped), and which jobs of Linux, Windows and macOS run for them. Every
 # per-package job, on every system, reads that decision and picks nothing of its own: a
 # job the pick gives nothing is skipped, and a failed pick runs none of them, so the run
 # reads red at the pick, never as skipped jobs that passed.
-# Whole: main; a ci/ branch, which carries a build's tip for rounds to read or the
-# lander's target; and a ci-full/ branch under a plain name, ci-full/<branch>, pushed by
-# hand to get main's run on all three systems before main moves. Scoped:
-# ci-full/<B12>-<name>, from the commit whose first 12 hex digits are <B12> when it is in
-# the pushed history (else whole), and any other branch, from origin/main. A scoped run
-# is whole still when ci.yml or queue.yml changed since its base, or when the check's
-# pick reaches every package.
+# Whole: main; ci/main, which carries main's head pushed for its check; and a ci-full/
+# branch under a plain name, ci-full/<branch>, pushed by hand to get main's run on all
+# three systems before main moves. Scoped: ci-full/<B12>-<name>, from the commit whose
+# first 12 hex digits are <B12> when it is in the pushed history (else whole), and any
+# other branch, from origin/main. A scoped run is whole still when ci.yml or queue.yml
+# changed since its base, or when the check's pick reaches every package.
 # Every system's jobs run on every push the pick runs, and every system's jobs gate
 # alike: none carries continue-on-error. Linux runs the check in one job, linux: the
-# full check when whole, else the change since its base with its dependents. Windows and
-# macOS run it in one job per package group, with rounds in legs of its own on each
-# system, all side by side and inside their time limits; a group leg checks only its
-# picked packages. secrets' tests also run in a Windows job of their own, with only
-# secrets and what it needs installed and line-ending conversion on. The every-os job
-# runs each named package's tests on Windows and macOS, with only that package and what
-# it needs installed.
+# full check when whole, else the change since its base with its dependents, after
+# installing the root's npm packages: that check compares the built web files of a
+# change that touches a page and fails where it can't. Windows and macOS run it in one
+# job per package group, with rounds in legs of its own on each system, all side by side
+# and inside their time limits; a group leg checks only its picked packages. secrets'
+# tests also run in a Windows job of their own, with only secrets and what it needs
+# installed and line-ending conversion on. The every-os job runs each named package's
+# tests on Windows and macOS, with only that package and what it needs installed.
+# Every job runs on GitHub's hosted runners, macOS on macos-latest. The repository
+# variable MOXI_MAC_RUNNER is the one switch: set to mac-1
+# (`gh variable set MOXI_MAC_RUNNER --body mac-1`) it moves every macOS job onto the
+# repository's own self-hosted runners, labelled moxi-mac-1, for when the hosted ones
+# aren't working. GitHub compares the value ignoring case, so MAC-1 or Mac-1 moves them
+# too; removed (`gh variable delete MOXI_MAC_RUNNER`), or set to any other value, they run
+# hosted again. A fork has no such variable, so it runs hosted. A leg keeps macos-latest
+# as its matrix.os either way, so the jobs' names stay.
 # The web job runs on all three systems on every push and needs no pick: the web pages'
 # built files must be what the pinned Node toolchain makes from their sources, byte for
 # byte.
@@ -38,7 +47,7 @@ name: check
 
 on:
   push:
-    branches-ignore: ["ci/queue-*"]
+    branches: ["**", "!ci/**", "ci/main"]
 
 concurrency:
   group: ${{ (startsWith(github.ref, 'refs/heads/ci/') || startsWith(github.ref, 'refs/heads/ci-full/')) && github.ref || github.run_id }}
@@ -96,7 +105,17 @@ jobs:
         with:
           version: "0.12.19"
           python-version: "3.12"
+      # Every job that runs a package's tests sets Node up from .nvmrc, so no package's
+      # tests depend on whether the runner has Node: some fail without it, others skip.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc
       - run: uv sync --locked
+      # A scoped check fails a change to a page's sources or built files when it can't
+      # compare the built files, so the scoped check gets the root's npm packages.
+      - name: install the root's npm packages for the compare
+        if: needs.pick.outputs.whole != 'true'
+        run: npm ci
       - name: check everything
         if: needs.pick.outputs.whole == 'true'
         run: uv run --locked moxi-dev check --full
@@ -114,7 +133,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.pick.outputs.other) }}
     name: other (${{ matrix.os }}, ${{ matrix.group }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -124,6 +143,11 @@ jobs:
         with:
           version: "0.12.19"
           python-version: "3.12"
+      # Every job that runs a package's tests sets Node up from .nvmrc, so no package's
+      # tests depend on whether the runner has Node: some fail without it, others skip.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc
       - name: install tmux, which the slots tests drive
         if: runner.os == 'macOS'
         run: brew install tmux
@@ -172,6 +196,11 @@ jobs:
         with:
           version: "0.12.19"
           python-version: "3.12"
+      # Every job that runs a package's tests sets Node up from .nvmrc, so no package's
+      # tests depend on whether the runner has Node: some fail without it, others skip.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc
       - run: uv sync --locked
       # The check's default bound (900 s) ends a rounds leg early on the runner. The
       # job spends about 5 minutes before the tests start and a few seconds after, so
@@ -206,7 +235,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.pick.outputs.rounds_macos) }}
     name: rounds-macos (${{ matrix.leg }})
-    runs-on: macos-latest
+    runs-on: ${{ vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || 'macos-latest' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -216,6 +245,11 @@ jobs:
         with:
           version: "0.12.19"
           python-version: "3.12"
+      # Every job that runs a package's tests sets Node up from .nvmrc, so no package's
+      # tests depend on whether the runner has Node: some fail without it, others skip.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc
       - name: install tmux, which the slots tests drive
         run: brew install tmux
       - name: keep the temp root short
@@ -250,7 +284,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.pick.outputs.every_os) }}
     name: every-os (${{ matrix.os }}, ${{ matrix.part }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -260,6 +294,11 @@ jobs:
         with:
           version: "0.12.19"
           python-version: "3.12"
+      # Every job that runs a package's tests sets Node up from .nvmrc, so no package's
+      # tests depend on whether the runner has Node: some fail without it, others skip.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc
       # macOS's own TMPDIR is long, under /var/folders: a socket under the tests' temp
       # root exceeds Unix sockets' path limit, and the short path the code falls back
       # to, in /private/tmp, is outside the test fence. With TMPDIR=/tmp the temp root
@@ -278,7 +317,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
     timeout-minutes: 30
     steps:
       # A checkout that converts line endings must leave the built files and the stamp's
@@ -326,6 +365,11 @@ jobs:
         with:
           version: "0.12.19"
           python-version: "3.12"
+      # Every job that runs a package's tests sets Node up from .nvmrc, so no package's
+      # tests depend on whether the runner has Node: some fail without it, others skip.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc
       - run: uv sync --locked --all-packages --all-extras
       # apt gives up on a host that doesn't answer in 20 s, not in minutes, so an archive
       # outage fails a try quickly and the window below tries again.
@@ -419,7 +463,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.pick.outputs.browser_other) }}
     name: browser-other (${{ matrix.package }}, ${{ matrix.os }}, ${{ matrix.engine }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -468,6 +512,11 @@ jobs:
         with:
           version: "0.12.19"
           python-version: "3.12"
+      # Every job that runs a package's tests sets Node up from .nvmrc, so no package's
+      # tests depend on whether the runner has Node: some fail without it, others skip.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc
       - run: uv sync --locked --package moxi-secrets
       - name: the secrets tests
         working-directory: packages/secrets

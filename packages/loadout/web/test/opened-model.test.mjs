@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { commandOf, jobId, problemAct, replaceAct, shellWord } from "../src/acts-model.ts";
 import {
-  fromLine, fromParts, openedGlobal, openedItem, replaceArgv, rowWords, tildeCommand,
+  fromLine, fromParts, openedGlobal, openedItem, replaceArgv, rowWords, tildeCommand, whatLines,
 } from "../src/opened-model.ts";
 import { problemsOf } from "../src/placed-model.ts";
 import { ATLAS, FOLDER, fullView, HOME, item, row, USER, withRow } from "./fixtures.mjs";
@@ -174,4 +174,36 @@ test("From split as drawn, and a harness line's Replace as its command", () => {
                         { state: "blocked", replaceable: true, applies: "whole" });
   const lead = openedItem(whole, "atlas-api", "agent", "api-lead").lines.find((l) => l.harness === "codex");
   assert.deepEqual(replaceArgv(lead.replace), ["install", "--replace=agent:api-lead@codex"]);
+});
+
+test("a hook, rule or server shows what it writes, a line per key it has", () => {
+  const view = fullView();
+  const hook = view.items.find((one) => one.name === "guard-rm");
+  assert.deepEqual(whatLines(hook, HOME), [
+    { label: "Event", text: "PreToolUse" }, { label: "Matcher", text: "Bash" },
+    { label: "Command", text: "python3 ~/my-loadout/hooks/guard_rm.py" },
+  ]);
+  const rule = { ...hook, kind: "permissions", what: { event: null, matcher: null, command: null, url: null,
+    allow: ["git status", "git diff"], ask: null, deny: [] } };
+  assert.deepEqual(whatLines(rule, HOME), [{ label: "Allow", text: "git status, git diff" }]);
+  assert.deepEqual(whatLines(view.items[0], HOME), []);
+});
+
+test("a lane whose copy was edited offers Copy your edit beside Replace, and no other lane does", () => {
+  const edited = { state: "blocked", edited: true, form: "copy", replaceable: true };
+  let view = withRow(fullView(), { name: "tidy-notes", harness: "codex" }, edited);
+  let opened = openedItem(view, "user", "skill", "tidy-notes");
+  assert.deepEqual(line(opened, "codex").copyBack, { id: "skill:tidy-notes@codex", section: "user" });
+  assert.equal(line(opened, "codex").replace.id, "skill:tidy-notes@codex");
+  assert.equal(line(opened, "claude").copyBack, null);
+  // Each edited copy's lane names its own harness, so two copies each offer their own.
+  view = withRow(view, { name: "tidy-notes", harness: "opencode" }, edited);
+  opened = openedItem(view, "user", "skill", "tidy-notes");
+  assert.equal(line(opened, "opencode").copyBack.id, "skill:tidy-notes@opencode");
+  for (const fields of [{ state: "blocked", replaceable: true },
+                        { state: "blocked", edited: true, form: "generated", replaceable: true },
+                        { state: "modified", form: "entry", replaceable: true }]) {
+    opened = openedItem(withRow(fullView(), { name: "tidy-notes", harness: "codex" }, fields), "user", "skill", "tidy-notes");
+    assert.equal(line(opened, "codex").copyBack, null, JSON.stringify(fields));
+  }
 });

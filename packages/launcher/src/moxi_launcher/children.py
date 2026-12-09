@@ -734,10 +734,16 @@ def _check_tools(name: str, harness: str, settings: Mapping[str, object]) -> Non
 
 
 def _check_run_limit(name: str, harness: str, settings: Mapping[str, object]) -> None:
+    """Refuse a child's run limit where one of its places would not enforce it: a session
+    child each `target` it may land on, a subagent its parent's attended session."""
     from . import run_limit
 
+    rows = dict(settings.get("rows") or {})
+    places = list(settings.get("target") or ()) if settings.get("route") == "session" \
+        else []
     try:
-        run_limit.refuse(harness, settings.get("rows") or {})
+        for place in places or [None]:
+            run_limit.refuse(harness, {**rows, "target": place} if place else rows)
     except Refused as exc:
         raise ChildRefused(getattr(exc, "code", "child-key"), name,
                            f"{exc.row}: {exc.problem}", exc.hint) from exc

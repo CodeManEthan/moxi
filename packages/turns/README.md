@@ -158,6 +158,17 @@ example `moxi config set turns guards.removal true`:
   `run limit reached (<calls> calls, <seconds> s): finish now`. A new turn starts both
   again. A reporting child's listed `moxi turns report` shell command remains available
   after the bound. The guard fails closed when its stamp or turn start cannot be read.
+  Before the bound it warns once a turn: the call that crosses `run_limit.warn_percent`
+  (default 80; 0 is no warning) of either bound runs with one added line,
+  `run_limit.warning_text`. Its default names the bounds and says to finish the smallest
+  safe unit, commit it, write the hand-off and stop: to the launch's hand-off file and
+  its first line (`state: left`, `state: blocked: <why>` or `state: done`) when the stamp
+  names one, else into the report. A refusal at the bound, or a fail-closed one (a stamp
+  or turn start that can't be read, or a guard that didn't load once the table came),
+  marks the session under turns' state (`run-limit/<harness>/`), which
+  `turns.run_limit_reached(harness, session_id)` reads: True, False, or None when it
+  can't tell. `turns.run_limit_covers(
+  harness)` says which harnesses the guard judges; Claude Code alone today.
 
 Which calls a guard judges on Claude Code: every agent's, a fork's that turns started
 among them. Only the runner's own calls skip the guards, and a call counts as the runner's
@@ -427,6 +438,27 @@ places an accepted answer by its invocation; the runner drops the engine's own
 notice of that round, so the agent reads it once. A prompt listener row may ask for
 the session's recent turns with its `recent_turns` option; turns reads them live
 from the harness and puts them on the prompt's event.
+
+## After a tool call
+
+A registered module's `after-tool` listener row hears each tool call once it ran, and the
+text it answers is added to what the model reads after the tool. The rows share
+`after_tool.wait_ms` (below); a row's `floor` option names a function giving a token count
+below which the main loop's calls skip it.
+
+A row may also name tools in its `tools` option, a list of tool names or one name. On
+Claude Code, for a call of a tool the row names, the row's event carries the call's input
+as `tool_input` and the tool's result as `tool_response`, whole, as the harness held it
+before Claude Code made the model's preview of it. Every other row, and every call of a
+tool no row names, gets the event without them, and nothing more crosses to turns for
+such a call.
+
+A call whose input and result would not fit a 4 MiB message is still asked about, with
+neither, and `tool_io_dropped` true. turns logs that once per row, and
+`moxi doctor turns` shows a `warn` row for that session's endpoint counting such calls by
+row. Codex and OpenCode forward neither for any call, so there a row naming tools hears
+their calls as any other row does. On a row that does not name `after-tool`, `tools` is
+ignored and the doctor names it.
 
 ## Settings
 

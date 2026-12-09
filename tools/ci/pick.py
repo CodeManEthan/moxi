@@ -56,7 +56,8 @@ GROUPS = {
     "group-1": ("moxi", "sessions", "cache", "comms", "connector", "statusline"),
     "group-2": ("turns", "launcher", "repo", "slots", "services", "ui", "notes"),
     "group-3": ("usage", "moxi-dev", "secrets", "projects", "loadout", "tunnel",
-                "publishing", "memory", "directories", "fleet", "machines", "remote"),
+                "publishing", "memory", "directories", "fleet", "cloud", "machines",
+                "remote"),
 }
 
 #: A group leg's suite bound in seconds, where it isn't the check's default: keyed

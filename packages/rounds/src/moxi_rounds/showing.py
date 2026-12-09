@@ -47,6 +47,12 @@ a brief was sized for (`sizing`); the lines say which slices of an open build ha
 sized brief and which have none. Each of the lead's repairs is shown with what
 it derived again and the old and new value of each field it changed.
 
+Its switches are shown each with its state, who needs it, its stage, how it is turned
+on, the operator's answer or the command that records one, its newest mark, and, while
+it is open, when its step is due and the command that marks it. A finished stage with
+an open switch reads as landed, still off, with the open ids. Nothing here reads the
+config, so who owes a step is not shown.
+
 **A later kind of record** (a stage, a build, a waiting item) is a row of `SECTIONS`:
 its key, what it reads from a `Shown`, and how that reads as lines. What a round is
 doing now, its current step, is in the head as `steps.current` gives it, with each open
@@ -67,7 +73,7 @@ from . import (answering, builds, checking, checklist, ci, closing, decisions, d
                findings, finish_actions, folders,
                index, leads, log, numbers,
                open_builds, places, queue_log, questions, sizing, skips, step_workers,
-               steps, tracing, versions, waits, workers)
+               steps, switches, tracing, versions, waits, workers)
 from . import settings as own
 from . import state as states
 from .errors import (BadArgument, NoLog, NoRound, Refused, RoundsError, Unmet,
@@ -887,6 +893,75 @@ def _wait_lines(listed: list) -> list[str]:
     return lines
 
 
+def _switches(found: Shown) -> list:
+    """Every switch of the round, in the order recorded, open or closed; an open one
+    with whether its step is `due`, the command that marks the step done (`once_done`)
+    and, while no answer of the operator's stands, the command that records one
+    (`answer_with`). The config is not read here."""
+    state = found.state
+    return [{**one.data(), "due": one.is_open and switches.is_due(state, one),
+             "once_done": (switches.mark_line(found.name, one.id)
+                           if one.is_open else None),
+             "answer_with": (switches.rule_line(found.name, one.id)
+                             if one.is_open and one.answer is None else None)}
+            for one in switches.of_round(state)]
+
+
+def switch_line(one: dict) -> str:
+    """A switch in words: `switch N1, open: rounds:notices.timer`."""
+    what = one["key"] if one["key"] is not None else one["what"]
+    return f"switch {one['id']}, {one['state']}: {what}"
+
+
+def _turned_line(one: dict, *, format_times: bool) -> str:
+    mark = one["mark"]
+    shown = times.moment if format_times else str
+    how = (f"read {one['key']} = {mark.get('value')} on {mark.get('host')}"
+           if mark.get("read") else f"record: {mark.get('record')}")
+    return (f"turned {mark.get('turn')}: {how}   by: {mark.get('actor')}   at: "
+            f"{shown(mark.get('at'))}")
+
+
+def switch_facts(one: dict, *, format_times: bool = False) -> list[str]:
+    """What is known of a switch beyond its line: where it was recorded, who needs
+    it, its stage and how it is turned on, the operator's answer or the command that
+    records one, its newest mark, and, while it is open, when its step is due and the
+    command that marks it."""
+    said = [waits.origin_line(one, format_times=format_times)]
+    if one["state"] == switches.NOT_SWITCH:
+        if one["key"] is not None and one["what"]:
+            said.append(f"why: {one['what']}")
+        return said
+    said.append(f"needs: {one['needs']}   stage: {one['stage'] or 'none'}")
+    if one["how"]:
+        said.append(f"how: {one['how']}")
+    if one["answer"] is not None:
+        said.append(f"answer: {one['answer']} at the install"
+                    if one["answered_by"] == "install"
+                    else f"answer: {one['answer']} by ruling {one['answered_by']}")
+    elif one["answer_with"] is not None:
+        said.append(f"answer: none yet: {one['answer_with']}")
+    if one["mark"] is not None:
+        said.append(_turned_line(one, format_times=format_times))
+    if one["state"] != switches.OPEN:
+        return said
+    if one["due"]:
+        said.append(f"step due, turns it {one['step']}: {one['once_done']}")
+    elif one["stage"] is not None:
+        said.append(f"step due once {one['stage']} is finished")
+    else:
+        said.append("step due once every stage of the plan is finished")
+    return said
+
+
+def _switch_lines(listed: list) -> list[str]:
+    lines = [f"switches: {len(listed) or 'none'}"]
+    for one in listed:
+        lines.append(f"  {switch_line(one)}")
+        lines += [f"    {line}" for line in switch_facts(one, format_times=True)]
+    return lines
+
+
 def _decisions(found: Shown) -> list:
     """Every decision of the round, in the order declared, open or ruled. An open one
     has `put`, whether it is put to the operator (`decisions.why_not`), `not_put`, why
@@ -949,6 +1024,7 @@ def _decision_lines(listed: list) -> list[str]:
 SECTIONS: tuple[Section, ...] = (
     Section("builds", _builds, _build_lines),
     Section("waits", _waits, _wait_lines),
+    Section("switches", _switches, _switch_lines),
     Section("decisions", _decisions, _decision_lines),
     Section("questions", _questions, _question_lines),
     Section("rulings", _rulings, _ruling_lines),
@@ -1029,18 +1105,22 @@ def step_lines(step: dict | None) -> list[str]:
 def _stages(state: states.State) -> list[dict]:
     """The stages the round declared: what each builds on or the round it stands for,
     what it waits for, its slices, the design version that first carried it, and
-    whether it is finished or left the plan."""
+    whether it is finished or left the plan, with the ids of its open switches
+    (`still_off`)."""
     finished, left = questions.finished_stages(state), questions.left_stages(state)
+    open_switches = switches.open_of(state)
     return [{"id": stage.id, "repo": stage.repo, "branch": stage.branch,
              "round": stage.round, "after": list(stage.after),
              "slices": [dict(piece) for piece in stage.slices], "why": stage.why,
              "version": stage.version, "by": stage.actor, "at": stage.at,
-             "finished": stage.id in finished, "left": stage.id in left}
+             "finished": stage.id in finished, "left": stage.id in left,
+             "still_off": [one.id for one in open_switches if one.stage == stage.id]}
             for stage in state.stages]
 
 
 def stage_line(one: dict) -> str:
-    """A stage in a line: `B1: proj-a on rounds-core, after B2; 3 slices`."""
+    """A stage in a line: `B1: proj-a on rounds-core, after B2; 3 slices`. A finished
+    stage with an open switch reads `landed, still off: N1, N2` until each is closed."""
     what = (f"the round {one['round']}" if one["round"] is not None else
             f"{one['repo']} on {one['branch']}")
     line = f"{one['id']}: {what}"
@@ -1051,6 +1131,8 @@ def stage_line(one: dict) -> str:
         line += f"; {count} slice{'' if count == 1 else 's'}"
     if one["left"]:
         line += "; left the plan"
+    elif one["finished"] and one.get("still_off"):
+        line += f"; landed, still off: {', '.join(one['still_off'])}"
     elif one["finished"]:
         line += "; finished"
     return line

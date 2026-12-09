@@ -133,13 +133,14 @@ export interface KeptLine {
   after: string;
 }
 
-interface ParsedId {
+export interface ParsedId {
   kind: string;
   name: string;
   harness: string;
 }
 
-function parseId(id: string | null): ParsedId | null {
+/** `<kind>:<name>@<harness>` in parts, or null for any other id. */
+export function parseId(id: string | null): ParsedId | null {
   const match = id === null ? null : /^([a-z]+):([^@]+)@([^@]+)$/.exec(id);
   return match === null ? null : { kind: match[1], name: match[2], harness: match[3] };
 }

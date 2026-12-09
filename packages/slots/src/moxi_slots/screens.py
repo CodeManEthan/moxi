@@ -13,8 +13,9 @@ sequences removed (`plain`), since a capture with colour can put a colour change
 the words of one phrase. Claude Code draws a no-break space after its marker; it reads
 as a space.
 
-The region of a screen is the rows below the last full-width rule: a row of `─` at
-least as wide as the pane at the read. A pane with no such row has no region for it, so
+The region of a screen is the rows below the last full-width rule: a row of `─`, or a
+row of `▔`, at least as wide as the pane at the read. Claude Code 2.1.340 draws its exit
+dialog below a row of `▔` and no `─` row at all. A pane with no such row has no region for it, so
 it matches nothing. A screen Claude Code draws with no rule (`ruled` False: the
 first-run theme picker and welcome screen) has the whole pane as its region.
 
@@ -41,6 +42,9 @@ from dataclasses import dataclass
 MARKER = "❯"
 #: The rule a dialog sits below.
 RULE = "─"
+#: The other rule a dialog may sit below: Claude Code 2.1.340 draws its exit dialog under
+#: a row of `▔`.
+TOP_RULE = "▔"
 #: What `then` may be: the pane must die, or the screen must leave.
 ENDED = "ended"
 GONE = "gone"
@@ -102,12 +106,13 @@ class Screen:
 
 
 #: Claude Code's exit dialog with background work running. Its one key is Enter, on
-#: "Exit and stop tasks", and only shells and monitors may be listed.
+#: "Exit and stop tasks", and only shells, monitors and scheduled tasks may be listed.
 CLAUDE_EXIT_DIALOG = Screen(
     name="CLAUDE_EXIT_DIALOG",
     phrases=("Background work is running", "will stop when you exit"),
     option="Exit and stop tasks", move=False, then=ENDED,
-    items=Items(after="will stop when you exit", kinds=("shell", "monitor")))
+    items=Items(after="will stop when you exit",
+                kinds=("shell", "monitor", "scheduled task")))
 
 #: The folder trust warning. It draws the marker on "No, exit" above the option, so
 #: answering it takes one Down, then Enter.
@@ -175,9 +180,10 @@ def rows(text: str) -> list[str]:
 
 
 def is_rule(row: str, width: int) -> bool:
-    """Whether `row` is a full-width rule: only `─`, at least `width` of them."""
+    """Whether `row` is a full-width rule: only `─`, or only `▔`, at least `width` of
+    them."""
     row = row.rstrip()
-    return len(row) >= max(width, 1) and set(row) == {RULE}
+    return len(row) >= max(width, 1) and set(row) in ({RULE}, {TOP_RULE})
 
 
 def region(text: str, width: int, *, ruled: bool = True) -> tuple[str, ...] | None:
@@ -297,7 +303,7 @@ def find(screens: Sequence[Screen], text: str, width: int, *,
     return None
 
 
-__all__ = ["MARKER", "RULE", "ENDED", "GONE", "Items", "Screen", "CLAUDE_EXIT_DIALOG",
+__all__ = ["MARKER", "RULE", "TOP_RULE", "ENDED", "GONE", "Items", "Screen", "CLAUDE_EXIT_DIALOG",
            "CLAUDE_TRUST_DIR", "CLAUDE_DEV_CHANNELS", "CLAUDE_BYPASS_WARNING",
            "CLAUDE_THEME_PICKER", "CLAUDE_WELCOME", "CLAUDE_CHROME_DIALOG", "SCREENS",
            "plain", "rows",

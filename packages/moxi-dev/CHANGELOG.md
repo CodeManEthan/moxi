@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- `moxi-dev check` gains a static step, `reads`, run in every check after the shown-time
+  step and owed as a part by the pre-check. It fails a package whose code or tests name
+  another workspace member outside the package's declared set: a dynamic import, a
+  module-level `pytest_plugins`, a `moxi.modules` load, a child's `import` line, another
+  member's folder pulled by a path, or a `touches` glob. Each read is printed with its
+  file, line and mark and the fix, the declaration in the package's
+  `[dependency-groups] dev`. A name the step can't read is printed `unread` and fails
+  nothing. The summary line gains `reads pass|fail|not run` after `times`.
+- A scoped `moxi-dev check` whose changed paths hold a web input (a package's `web/`
+  files, `tools/web/`, the root's npm lock) or a built file (under a package's
+  `src/moxi_<name>/web/`) fails when it can't compare the built web files with their
+  sources (no `node` or `npm` on PATH, or no `node_modules` at the root): its summary
+  reads `web fail` and its line names why, the fix and that the change touched web
+  inputs or built files. A scoped check with neither changed, `--full` and `--package`
+  still print the line and read `web skipped`.
+- `moxi-dev check` counts `.github/workflows/check.yml`, the check of a branch's tip
+  pushed to a `ci/` branch, among the workflows its own tests read: a change to it picks
+  `moxi-dev`, as one to `ci.yml` or `queue.yml` does.
 - A check or `moxi-dev cap` run killed for memory names the cap that ended it from
   evidence read for that run alone: the kernel's `oom-kill:` record whose killed task was
   in its scope (its own MemoryMax, a group's cap such as `moxi-tests.slice`'s

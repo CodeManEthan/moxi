@@ -51,6 +51,15 @@
   folder` beside Replace, through `/api/copy-back` (`{id, user, project, job}`), and
   names where each of the folder's files it wrote over is kept.
 
+- The Loadout page is now a searchable shelf with source, module and project sections,
+  a per-harness lens, a Claude-only filter and recent-change sorting. Each item opens in
+  the shared reading pane with its description, harness lanes, generated forms, source
+  files and recent commits; the pane can pop into a read-only window. The page also
+  shows harness-folder strays and can move one into the loadout, records copies kept by
+  page jobs until dismissed, and uses the shared keyboard, Markdown and responsive
+  reading controls. New bounded reads are `/api/items`, `/api/item` and `/api/kept`;
+  `/api/take` and `/api/kept-dismiss` provide the new desk actions.
+
 - Three doctor rows that are `off` because a module is not installed now say which in
   a field of its own, `needs`, which `moxi doctor --json` writes: `projects` (needing
   projects), `git hook` while repo is absent (needing repo), and `module <name>` for an

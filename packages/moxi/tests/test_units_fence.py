@@ -15,6 +15,7 @@ from moxi.units._backend import Backend, UnitRef
 from moxi.units._fence import Fence, FenceError, argv
 from moxi_dev import testing
 
+import walk_probe
 from fake_backend import FakeBackend, FakeSupervisor
 
 #: Unit names here are the default home's, which carry no tag (`moxi.units.home_tag`).
@@ -197,7 +198,7 @@ def test_the_real_runner_is_refused_where_pytest_is_imported_with_no_pytest_vari
 
 def test_the_real_runner_is_refused_in_a_child_the_run_names():
     run = os.environ[testing.RUN_PID_ENV]          # the controller: a pytest command line
-    assert runner_probe(**{testing.RUN_PID_ENV: run}) == "refused"
+    assert runner_probe(**{testing.RUN_PID_ENV: run}) == "refused", walk_probe.chain()
     assert runner_probe(**{testing.RUN_PID_ENV: run,
                            testing.REAL_SUPERVISOR_ENV: "1"}) == "runs False"
     assert runner_probe() == "runs False"

@@ -14,8 +14,9 @@ every setting before it writes anything:
   `run_limit_calls`) by the catalog's own check of that row, on every harness the job may
   run on: each of its list, or for `any` each harness with an entry in rotation that
   takes the job's work (none checked when no entry does). A row one of them lacks or
-  refuses is refused naming that harness, even when another offers it; a run limit on a
-  harness turns can't hold to one is refused `not-yet`. `--model` and `--preset` take a
+  refuses is refused naming that harness, even when another offers it; a run limit that
+  would not be enforced on a harness at the job's target is refused
+  `run-limit-unreachable`. `--model` and `--preset` take a
   one-harness list (`needs-one-harness`);
 - the target: `headless` or `slot`; `terminal` is refused (`no-terminal`), since a tick
   has no terminal;
@@ -269,17 +270,18 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
                                    f"give --harness with one harness beside {flag}",
                                    row=name, exit_code=codes.USAGE)
         may_run_on = harnesses if harnesses is not None else _rotation_harnesses(work, env)
+        target = asked.target if asked.target is not None else settings.get("target")
+        settings["target"] = _target(target)
         for name in TYPED_ROWS:
             if settings.get(name) is not None:
-                settings[name] = check_row(may_run_on, name, settings[name])
+                settings[name] = check_row(may_run_on, name, settings[name],
+                                           settings["target"])
         if found_step is not None:
             _tier_ok(found_step, may_run_on, own_model=settings.get("model"))
             settings[round_step.ROUND_STEP] = found_step.mark()
             settings[round_step.ROUND_TIER] = round_step.tier_of(found_step)
         if step_key is not None:
             settings[PULLED] = list(step_key)
-        target = asked.target if asked.target is not None else settings.get("target")
-        settings["target"] = _target(target)
         if asked.wall_clock_s is not None:
             settings["wall_clock_s"] = _wall_clock(asked.wall_clock_s)
         if asked.keep_open:
@@ -651,10 +653,12 @@ def _rotation_harnesses(work: str, env: Mapping[str, str] | None) -> list[str]:
     return out
 
 
-def check_row(harnesses: Sequence[str], name: str, value: object) -> object:
+def check_row(harnesses: Sequence[str], name: str, value: object,
+              target: str | None = None) -> object:
     """`value` checked by the catalog's row `name` of each harness of `harnesses`, the
     harnesses a job may run on. A harness that lacks the row, or refuses the value, refuses
-    it naming that harness; no harness checks nothing."""
+    it naming that harness; no harness checks nothing. A run limit is checked as the job
+    would run on `target` (headless when None)."""
     checked = value
     for one in harnesses:
         row = catalog.row(one, name)
@@ -666,7 +670,7 @@ def check_row(harnesses: Sequence[str], name: str, value: object) -> object:
         try:
             checked = row.check(value)
             if name in run_limit.LIMITS:
-                run_limit.refuse(one, {name: checked})
+                run_limit.refuse(one, {name: checked, "target": target or "headless"})
         except catalog.Refused as exc:
             raise QueueRefused(exc.code, f"{one}'s {name}: {exc.problem}", exc.hint,
                                row=name, exit_code=exc.exit_code) from None
@@ -1247,6 +1251,8 @@ def remove(job_id: str, *, end: bool = False,
             state="removed", reason="removed by hand",
             events=[queue_store.NewEvent("removed", detail),
                     *tick.notices(conn, job, text, f"removed:{job.seq}")])
+        if new is None and "ended" in detail:
+            new = _settled_by_hand(conn, job)
     finally:
         conn.close()
     if new is None:
@@ -1254,6 +1260,19 @@ def remove(job_id: str, *, end: bool = False,
                            "moxi launcher queue show " + job_id, exit_code=codes.TEMPFAIL)
     lines.append(f"removed {job_id}")
     return Said(tuple(lines), {"outcome": "removed", "job": new.as_json()})
+
+
+def _settled_by_hand(conn, job: queue_store.Job) -> queue_store.Job | None:
+    """`job` as its run's settling left it, when that settling read the run as ended by
+    hand: a run `remove` ended can be settled `removed` by its waiter before `remove`
+    writes, and that end is the one asked for. None for any other end."""
+    now = queue_store.get(conn, job.seq)
+    if now is None or now.state != "removed":
+        return None
+    run, was = now.last_run or {}, job.last_run or {}
+    if not run.get("ended_by_hand") or run.get("request_id") != was.get("request_id"):
+        return None
+    return now
 
 
 def run_still_runs(conn, job: queue_store.Job) -> bool:
