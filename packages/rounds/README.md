@@ -1348,6 +1348,24 @@ step, the join's gate 3 and finish's are met by either check passing at the tip,
 build finished by hand after `land` is flipped to `finish` needs no other run. The merge-base of the tip and the target does not change as the target
 moves forward, so the record stays good while the build waits.
 
+**The check by CI.** A queue project may set `check_by = "ci"` (default `"local"`), read
+only where its `ci` table names a `ref` and `build_workflows`; the config check refuses
+it otherwise, and in a project that is not a queue's. Then `moxi rounds check` runs
+nothing here: it pushes the tip, forced, to CI's own ref (`ci/<branch>` for `ref =
+"ci/{branch}"`), reads the runs of `ci.build_workflows` at the tip, and records the
+`ci.read` with the run ids it read. A green or red reading also records a `check.ran`
+with `by = "ci"`, the tip, the merge-base, the workflows read, the run ids and the exit
+code (0 green, 1 red); a pending or absent one records only the read. No pick, no
+`ci.local`, no pre-check gate and no `skip_passed` hand-on runs for such a build, and
+`moxi rounds precheck` is left out of its commission block. The check step and the
+join's gate 3 are met by the newest check by CI at the tip that exited 0 and read the
+build workflows the `ci` table names now; a passing scoped or full run here still meets
+them too. A branch that is the target, one named `main`, and one starting `queue-` (a
+candidate's shape) are refused before any push, since another workflow runs on their
+CI refs: commission the stage on a branch of another name, or run `check --full`, which
+stays a check on this machine. CI's own ref is removed at finish and drop as any check
+by CI's is.
+
 **Joining.** `finish` reads the gates of finish at the branch's tip as a direct finish
 does, but for gate 6, the target, which is off: the lander's candidate holds the target
 by construction. Gate 3 is met by the scoped check at the tip, and gate 5 (drift) is
@@ -2198,7 +2216,9 @@ the job of the target's full run its failures are compared with
 its own name). A key may be a matrix pattern, `*` standing for any text
 (`"scoped (*)" = "linux"`): a job's own name is looked up first, then the first pattern
 it matches, in the table's order. A build's check and the target's full run are read by the
-workflows not so marked, and at least one must not be. `local` is required: the command, or `"none"` written out where CI does all of it.
+workflows not so marked, and at least one must not be. `build_workflows`, a list of its own that
+takes the same entries less `reads_candidates`, names what a queue project's check by
+CI reads at a build's tip (`check_by = "ci"`, see "The merge queue"). `local` is required: the command, or `"none"` written out where CI does all of it.
 Its words take the build placeholders above. When the lander runs `ci.local`, it also
 fills `{base}` with the candidate's base, the target's head its batch was built on, also
 when it runs at a carried candidate's merge.

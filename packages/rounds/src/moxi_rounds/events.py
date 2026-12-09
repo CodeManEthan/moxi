@@ -230,9 +230,12 @@ TYPES = _types(
     # apply to the build, or that the operator's skip stands. Where the repo's check
     # turns `skip_passed` on, a run here names the settings it read (`settings`, None
     # when they couldn't be read), their `fingerprint`, and the build's line passes it
-    # was handed (`passed`).
+    # was handed (`passed`). A queue project's check by CI writes one with `by` = `ci`
+    # and no argv: the workflows its read named (`workflows`), the ids of the runs it
+    # read (`run`), and the exit code its reading gives, 0 for green and 1 for red.
     EventType("check.ran",
-              ("stage", "step", "commit", "merge_base", "argv", "exit_code", "duration_s",
+              ("stage", "step", "by", "commit", "merge_base", "argv", "exit_code",
+               "workflows", "run", "duration_s",
                "output", "pick", "pick_folder", "pushed", "candidate", "batch",
                "check_lock", "available_mib", "need_mib", "estimate_mib", "reserved_mib",
                "measure", "places_held", "cap_mib", "cap_end", "lane", "lane_host", "lane_check_lock", "workers",
@@ -248,7 +251,8 @@ TYPES = _types(
     # and the check of that merge that decided it, its kind and exit code (`check`). A
     # carried landing recorded before that check names, where `ci.local` ran at the
     # merge, its exit code (`local`). A check by CI
-    # names how the pre-check's gate let it run (`precheck`), as `check.ran` does.
+    # names how the pre-check's gate let it run (`precheck`), as `check.ran` does. A
+    # queue project's check by CI names the run ids it read too (`run`).
     EventType("ci.read",
               ("stage", "commit", "merge_base", "status_argv", "ids_argv", "jobs_argvs",
                "workflows", "reading", "pushed", "candidate", "batch", "run", "excused",

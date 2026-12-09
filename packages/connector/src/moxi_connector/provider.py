@@ -1,6 +1,6 @@
 """What a module gives the connector to serve its tools, its section of `startup` and its
 part in that tool's session hand-off, and what the connector gives each call: the
-connector's interfaces 1 to 5, the one part of it a provider reaches.
+connector's interfaces 1 to 6, the one part of it a provider reaches.
 
 A provider that has the connector only through an extra reaches this module through
 `moxi.modules.load("connector", interface=N).api`, the way any module reaches an optional
@@ -18,6 +18,11 @@ and providers:
 copy of the path rules, the safe read, the walk and the word search a provider that lets
 the chat read files uses. The provider passes it secrets' `chat_redact` and
 `is_secret_path` unchanged, so it imports nothing of secrets or of any provider.
+Interface 6 lets a section of any kind be keyed, and adds
+`Provider.on_identified_session`, which takes the call's identifier with the chat's
+session id. A provider that keys a section other than `last-handoff`, or declares
+`on_identified_session`, loads interface 6, and without it builds its `Provider` as an
+interface 3 or 4 provider does.
 
 A module offers a provider as an entry of the group `moxi.connector.providers`, named by
 the module and pointing at a `Provider` in its package:
@@ -55,14 +60,19 @@ A provider gives:
   own tool `startup`, the short picture of the user's work a new chat reads first;
 - `on_chat_session`, optional (interface 3): a plain function of one `str` returning
   None, which takes the calling chat's own session id when `startup` is given one;
+- `on_identified_session`, optional (interface 6): a plain function of two `str`, the
+  call's checked identifier and the chat's session id, returning a bool. When a provider
+  declares it, `startup` calls it in place of `on_chat_session`, which it then never
+  calls. `False` says the provider didn't take the id for that identifier: the call
+  counts it as not taken, not as failed, and logs nothing;
 - `note`, optional (interface 3): one line of fixed text `startup` shows above its
   sections.
 
 `startup` requires `identifier` and takes an optional `session`, the calling chat's own
 Claude Code session id. The
 connector checks its form, and hands an id that passes, never one that fails, to the
-`on_chat_session` of every started provider that declares one, each in a thread of its own
-started with the call's section reads. It waits for each at most 1 second and never past
+`on_identified_session` or else the `on_chat_session` of every started provider that
+declares one, each in a thread of its own started with the call's section reads. It waits for each at most 1 second and never past
 the sections' deadline; a function that raises or runs longer is logged and counted, never
 shown to the chat, and never fails `startup`. The function runs off the event loop, so it
 calls nothing of the event loop, and it is called once per `startup` call that gives an
@@ -81,9 +91,10 @@ A section is declared up front. Its `kind` (`[a-z][a-z0-9-]*`, at most 32 charac
 no data) are known when the provider loads, so the connector places, names and labels the
 section before any read returns, and whether or not one succeeds. A kind or title out of
 bounds is refused when the provider loads: its status row says so, and it gives no
-section. An unkeyed `read` is a plain function of no arguments; a `keyed=True`
-`last-handoff` read takes the already validated identifier. Both return a `Reading`, or
-None for nothing to show. The connector runs reads in threads, joins only an identical
+section. An unkeyed `read` is a plain function of no arguments; a `keyed=True` read takes
+the already validated identifier. Interface 4 keys only the `last-handoff` kind; from
+interface 6 a section of any kind may be keyed. Both return a `Reading`, or None for
+nothing to show. The connector runs reads in threads, joins only an identical
 module/kind/identifier key, and bounds all live reads in aggregate.
 
 A `Reading` holds only what the data says: `lines`, `counts` (short names to whole
@@ -98,7 +109,7 @@ answer. The connector shows neither `counts` nor `why`. A line is one line of at
 characters and drops lines past the sixth.
 
 `SECTION_KINDS` is the order `startup` reads kinds in. The keyed `last-handoff` is framed
-in its own Handoff block; ordinary kinds follow in Start-up context, with what waits on
+in its own Handoff block; ordinary kinds, keyed or not, follow in Start-up context, with what waits on
 the user most urgent first. A kind not in the tuple comes after
 them, and two providers of one kind both show, in module-name order.
 A kind more than one module may give keeps one shape, written here, so a module that
@@ -304,8 +315,8 @@ class Reading:
 class Section:
     """A provider's part of `startup`, declared when the provider is built: its `kind`,
     its fixed `title`, and `read`, a plain function returning a `Reading` or None. A
-    `keyed` interface-4 section takes the already validated startup identifier; an
-    unkeyed section takes no arguments. The connector checks the declaration when the
+    `keyed` section takes the already validated startup identifier; an unkeyed section
+    takes no arguments. Interface 4 keys only `last-handoff`; interface 6 any kind. The connector checks the declaration when the
     provider loads."""
 
     kind: str
@@ -337,6 +348,9 @@ class Provider:
     on_chat_session: Callable[[str], None] | None = None
     #: Interface 3: one line of fixed text `startup` shows above its sections, or None.
     note: str | None = None
+    #: Interface 6: what takes the call's identifier and the chat's session id from
+    #: `startup` in place of `on_chat_session`, answering False when it didn't take it.
+    on_identified_session: Callable[[str, str], bool] | None = None
 
 
 def check_identifier(value: object) -> str | None:
@@ -359,7 +373,8 @@ def identifier_component(identifier: object) -> str | None:
 def section_problem(section: object) -> str | None:
     """Why the connector refuses a declared section, or None when it takes it: a kind
     out of `KIND_PATTERN` or longer than `KIND_MAX_CHARS`, a title that isn't one line of
-    at most `TITLE_MAX_CHARS` characters, or a read that can't be called."""
+    at most `TITLE_MAX_CHARS` characters, a read that can't be called, or a keyed flag
+    that isn't a bool. A section of any kind may be keyed."""
     if not isinstance(section, Section):
         return "it is not a moxi_connector.provider.Section"
     kind = section.kind
@@ -375,8 +390,6 @@ def section_problem(section: object) -> str | None:
         return "its read can't be called"
     if type(section.keyed) is not bool:
         return "its keyed flag isn't true or false"
-    if section.keyed and section.kind != "last-handoff":
-        return "only the last-handoff section can be keyed"
     return None
 
 

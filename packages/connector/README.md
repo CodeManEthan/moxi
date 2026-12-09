@@ -294,8 +294,8 @@ mymodule = "moxi_mymodule.connector:PROVIDER"
 ```
 
 The connector refuses an entry whose name is not the declaring distribution's module. A
-provider imports nothing of the connector but `moxi_connector.provider`, its interfaces 1,
-2, 3 and 4, which is standard library only. A module that has the connector only through an
+provider imports nothing of the connector but `moxi_connector.provider`, its interfaces 1
+to 6, which is standard library only. A module that has the connector only through an
 extra reaches it with `moxi.modules.load("connector", interface=N).api`, never at its own
 import time.
 
@@ -335,10 +335,22 @@ A `Provider` holds:
   the session id or gives a note loads interface 3, and with only interface 2 offered
   builds its `Provider` without them.
 - `section` may instead be keyed in interface 4. A keyed section receives the validated
-  startup identifier in its `read(identifier)` call and is reserved for the
-  `last-handoff` kind. The connector never substitutes another identifier or calls the
-  unkeyed form for it. Interface 4 also exports the shared identifier validator and JSON
+  startup identifier in its `read(identifier)` call. Interface 4 keys only the
+  `last-handoff` kind; interface 6 lets a section of any kind be keyed. A read is joined
+  only by a call with the same module, kind and identifier, and the connector never
+  substitutes another identifier or calls the unkeyed form for it. Only `last-handoff`
+  goes in the Handoff block; a keyed section of any other kind shows in Start-up context
+  like an unkeyed one. Interface 4 also exports the shared identifier validator and JSON
   schema used by providers and tools.
+- `on_identified_session`, optional, interface 6: a plain function of two `str`, the
+  call's checked identifier and the chat's session id, returning a bool. When a provider
+  declares it, `startup` calls it in place of `on_chat_session`, under the same thread,
+  wait and logging rules. `False` says it didn't take the id for that identifier: the call
+  counts it as not taken, not as failed, and logs nothing. One that can't be called is
+  refused with a `warn` row, and the provider is handed no session id. A provider that
+  keys a section other than `last-handoff`, or takes the identifier with the session id,
+  loads interface 6, and with only interface 5 or older offered builds its `Provider`
+  without them.
 - `filekit`, interface 5: the one copy of the path rules, the safe read, the walk and the
   word search a provider that lets the chat read files uses (notes' and projects' file
   tools). It is standard library only and imports nothing of secrets: a provider passes

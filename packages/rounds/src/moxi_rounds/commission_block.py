@@ -109,15 +109,17 @@ def _commands(state: states.State, settings, repo: str, *, gated: bool) -> list[
 
 def _gated(settings, repo: str, base: str) -> bool:
     """Whether the pre-check's gate applies to a build of `repo` cut from `base`: the
-    repo's check table names `precheck`, and the base holds the commit its
-    `precheck_from` names, where it names one. A repo or a commit git can't read counts
-    as gated: the check then says why it refuses."""
-    from . import folders, prechecking
+    repo's check table names `precheck`, its builds are not checked by CI
+    (`checking.by_ci`), and the base holds the commit its `precheck_from` names, where
+    it names one. A repo or a commit git can't read counts as gated: the check then
+    says why it refuses."""
+    from . import checking, folders, prechecking
     from .errors import RoundsError
     from .gitreads import Git
 
     table = own.build_setting(settings, repo, "check")
-    if not isinstance(table, Mapping) or not isinstance(table.get("precheck"), str):
+    if (not isinstance(table, Mapping) or not isinstance(table.get("precheck"), str)
+            or checking.by_ci(settings, repo)):
         return False
     since = table.get("precheck_from")
     if since is None:

@@ -4,6 +4,7 @@ tested in."""
 
 from __future__ import annotations
 
+import base64
 import os
 import re
 import subprocess
@@ -1075,6 +1076,107 @@ def test_read_clipped_returns_what_check_clipped_raises_on(ui_page):
         check_clipped(ui_page, widths=(1280,), toggle_band=False)
 
 
+class _FrameLatePage:
+    """A page whose shell, like the real one, opens the band of pages for a wide width
+    and closes it for a narrow one only at its next frame: a frame passes on a two-frame
+    wait or on any other read of the page, never between a resize and a band read."""
+
+    def __init__(self, width: int) -> None:
+        self.open, self.coming = width > 720, None
+
+    def _frame(self) -> None:
+        if self.coming is not None:
+            self.open, self.coming = self.coming, None
+
+    def set_viewport_size(self, size: dict) -> None:
+        self.coming = size["width"] > 720
+
+    def evaluate(self, script: str, arg=None):
+        if ".hidden === false" in script:
+            return self.open
+        self._frame()
+        if "!== null" in script:
+            return True
+        if script.startswith("(args)"):
+            return {"found": ["open" if self.open else "closed"]}
+        return None
+
+    def locator(self, selector: str):
+        page = self
+
+        class Located:
+            def click(self) -> None:
+                page.open = not page.open
+
+            def wait_for(self, *, state: str) -> None:
+                page._frame()
+                assert page.open == (state == "visible"), (selector, state)
+
+        return Located()
+
+
+@pytest.mark.parametrize("toggle_band", [True, False])
+def test_read_clipped_names_each_read_by_the_band_the_page_shows_once_a_width_has_settled(
+        toggle_band):
+    from moxi_ui.testing.browser import read_clipped
+
+    # From a phone's width, where the band starts closed, to a desk's, where the shell
+    # opens it, and back: each read is named by the band the page showed when read.
+    read = read_clipped(_FrameLatePage(390), widths=(1280, 390), toggle_band=toggle_band)
+    assert [(one["width"], one["band"].startswith("band shown"), one["found"]) for one in read] == [
+        (one["width"], one["found"] == ["open"], one["found"]) for one in read]
+    assert len(read) == (8 if toggle_band else 2)
+
+
+#: In the page: the box `[left, top, right, bottom]` of the pixels that differ between two
+#: PNGs given in base64, null when none does, or their two sizes when those differ.
+_JS_DIFFERING = """async (pngs) => {
+  const [one, two] = await Promise.all(pngs.map(async (png) => {
+    const bytes = Uint8Array.from(atob(png), (c) => c.charCodeAt(0));
+    const image = await createImageBitmap(new Blob([bytes], {type: "image/png"}));
+    const canvas = document.createElement("canvas");
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const drawn = canvas.getContext("2d");
+    drawn.drawImage(image, 0, 0);
+    return drawn.getImageData(0, 0, image.width, image.height);
+  }));
+  if (one.width !== two.width || one.height !== two.height) {
+    return `${one.width}x${one.height} and ${two.width}x${two.height}`;
+  }
+  let box = null;
+  for (let at = 0; at < one.data.length; at += 4) {
+    if ([0, 1, 2, 3].every((i) => one.data[at + i] === two.data[at + i])) continue;
+    const x = (at / 4) % one.width, y = Math.floor(at / 4 / one.width);
+    box = box === null ? [x, y, x, y]
+      : [Math.min(box[0], x), Math.min(box[1], y), Math.max(box[2], x), Math.max(box[3], y)];
+  }
+  return box;
+}"""
+
+
+def _shots_apart(page, shots_dir: Path, kept: dict[str, str], shots: list[dict],
+                 one: dict, two: dict) -> str:
+    """What sets `shoot_page`'s shots `one` and `two` of a page apart: the digest each of
+    `shots` was kept under, and the box of the pixels that differ in each tile of `one`
+    against the same tile of `two`. Both shots' tiles stay in `shots_dir`."""
+    digests = {first: key[:16] for key, first in kept.items()}
+    files = {shot["files"][0]: shot["files"] for shot in shots if "files" in shot}
+
+    def tiles(shot: dict) -> list[str]:
+        return shot.get("files") or files[shot["same_as"]]
+
+    said = [f"{shot['band']} {shot['theme']}: {digests[tiles(shot)[0]]} ({tiles(shot)[0]})"
+            for shot in shots]
+    for left, right in zip(tiles(one), tiles(two), strict=False):
+        pngs = [base64.b64encode((shots_dir / name).read_bytes()).decode() for name in (left, right)]
+        box = page.evaluate(_JS_DIFFERING, pngs)
+        said.append(f"{left} against {right}: " + (
+            "no pixel differs" if box is None
+            else f"sizes {box}" if isinstance(box, str) else f"pixels differ in {box}"))
+    return "; ".join(said)
+
+
 @pytest.mark.browser
 @IN_PAGE
 def test_a_page_is_shot_in_tiles_at_each_band_state_and_equal_shots_are_kept_once(
@@ -1087,6 +1189,9 @@ def test_a_page_is_shot_in_tiles_at_each_band_state_and_equal_shots_are_kept_onc
     kept: dict[str, str] = {}
     shots, clipped = shoot_page(ui_page, stem="p", theme="light", shots_dir=tmp_path, kept=kept)
     assert [shot["band"] for shot in shots] == ["shown", "hidden", "again"]
+    # At a phone's width the open band takes room in the page, so the band hidden is a
+    # shot of its own.
+    assert "files" in shots[1], _shots_apart(ui_page, tmp_path, kept, shots, shots[0], shots[1])
     shown = shots[0]
     assert shown["files"] == ["p-390-shown-t1.png", "p-390-shown-t2.png", "p-390-shown-t3.png"]
     assert shown["cut"] is True and shown["theme"] == "light" and shown["width"] == 390
@@ -1095,6 +1200,9 @@ def test_a_page_is_shot_in_tiles_at_each_band_state_and_equal_shots_are_kept_onc
         # At device pixel ratio 1 a tile is as many pixels wide as the viewport's CSS px.
         assert int.from_bytes(data[16:20], "big") == 390
         assert int.from_bytes(data[20:24], "big") == 844
+    # The band shown again after the hide is the band shown first, kept once.
+    assert shots[2].get("same_as") == "p-390-shown-t1.png", _shots_apart(
+        ui_page, tmp_path, kept, shots, shots[0], shots[2])
     assert {one["band"] for one in clipped} == {"shown", "hidden", "again"}
     assert all(one["width"] == 390 and one["theme"] == "light" for one in clipped)
     assert any("span#text" in one["text"] for one in clipped)
@@ -1105,7 +1213,9 @@ def test_a_page_is_shot_in_tiles_at_each_band_state_and_equal_shots_are_kept_onc
     assert [shot["band"] for shot in again] == ["shown", "hidden"]
     assert [shot.get("same_as") for shot in again] == [
         shots[0].get("files", [shots[0].get("same_as")])[0],
-        shots[1].get("files", [shots[1].get("same_as")])[0]]
+        shots[1].get("files", [shots[1].get("same_as")])[0]], "; ".join(
+            _shots_apart(ui_page, tmp_path, kept, shots + again, first, later)
+            for first, later in zip(shots, again, strict=False))
     assert sorted(path.name for path in tmp_path.iterdir()) == files
 
 
