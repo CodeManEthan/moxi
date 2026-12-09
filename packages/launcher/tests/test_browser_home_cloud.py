@@ -1,7 +1,8 @@
 """The Cloud choice on Home's box in a browser, through a real shell and the launcher's real
-page server. No cloud is installed where these tests run, so `/api/targets` is answered
-with the page server's own answer and `cloud_offered` set, and `/api/cloud-start` is
-answered by the test, which keeps each body the page sent."""
+page server. Whether cloud loads depends on the machine, and the launcher's `ui_contexts`
+answers every context's `/api/targets` with `cloud_offered` false, so each test here
+answers it on its page with the page server's own answer and `cloud_offered` set, and
+answers `/api/cloud-start` itself, keeping each body the page sent."""
 
 from __future__ import annotations
 

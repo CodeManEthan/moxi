@@ -530,13 +530,16 @@ def home_prompt(page: Any) -> Any:
 REVIEW = "/m/ui/api/settings/review"
 
 
-def without_cloud(page: Any) -> None:
-    """Answers the page's reads of `/api/targets` with `cloud_offered` false, so a test of
-    the button's menu lists the same places whether cloud is installed or not."""
+def without_cloud(where: Any) -> None:
+    """Answers the reads of `/api/targets` in `where`, a page or a browser context, with
+    `cloud_offered` false, so the button's menu lists the same places whether cloud is
+    installed and loads on this machine or not. The launcher's `ui_contexts` does this to
+    every context it opens; a test that wants the Cloud row answers the read on its page,
+    and a page's route is taken before its context's."""
     def targets(route: Any) -> None:
         answer = route.fetch()
         route.fulfill(response=answer, json={**answer.json(), "cloud_offered": False})
-    page.route("**/m/launcher/api/targets", targets)
+    where.route("**/m/launcher/api/targets", targets)
 
 
 def open_home(page: Any) -> Any:

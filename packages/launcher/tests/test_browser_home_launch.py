@@ -282,7 +282,6 @@ def test_the_button_says_where_the_default_launch_runs(fake, ui_page, script, wo
 def test_slots_that_cant_be_read_are_said_under_the_box_and_no_slots_are_not(fake, ui_page):
     unread = "The slots can't be read right now. Your terminal and Headless still work."
     fake.script(list="error", slots=kit.free(2))
-    kit.without_cloud(ui_page)
     piece = kit.open_home(ui_page)
     go = piece.locator(".go")
     line = said(piece, "slots-unread")
@@ -320,7 +319,6 @@ def test_the_menu_lists_each_slot_with_its_state_and_only_a_choosable_one_can_be
         "5": {"state": "free", "launchable": False,
               "hold": {"holder": "reviewer", "until": HELD_UNTIL}},
         "6": {"state": "missing", "launchable": False}})
-    kit.without_cloud(ui_page)
     piece = kit.open_home(ui_page)
     more = piece.get_by_role("button", name="Where it runs")
     menu = open_run(piece)
@@ -365,7 +363,6 @@ def test_the_menu_lists_each_slot_with_its_state_and_only_a_choosable_one_can_be
 
 def test_a_new_slot_is_offered_and_ticked_when_no_slot_is_free(fake, ui_page):
     fake.script(placed=5, slots={"1": {"state": "occupied", "launchable": False}})
-    kit.without_cloud(ui_page)
     piece = kit.open_home(ui_page)
     menu = open_run(piece)
     new = menu.locator('button[data-run="A new slot"]')
