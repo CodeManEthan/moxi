@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Home's Usage row sends a meter per plan window, for every harness with a main window
+  read, and an item per window that fills before it resets, in the shape ui's
+  `docs/home.md` sets out; a window of any harness filling early now leads the line and
+  needs you, not only one of the harness reported last. `/api/summary` gains `plans`,
+  every harness's main windows, and each window its `opened`.
 - On Windows the index could hold no live file: a file's `st_dev` and `st_ino` there (the
   volume serial and 64-bit file id) can pass SQLite's signed range, and the pass stopped
   with "Python int too large to convert to SQLite INTEGER". Such a number is kept as the

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Home's Comms row sends the count of messages waiting as its figure `waiting`, in the
+  shape ui's `docs/home.md` sets out, and no items.
 - On Windows a `ProcView` read through `/proc` no longer sends Ctrl-C. Where it found
   no `/proc/<pid>` it asked whether the process runs with `os.kill(pid, 0)`, and on
   Windows signal 0 is `CTRL_C_EVENT`, which interrupts every process sharing the

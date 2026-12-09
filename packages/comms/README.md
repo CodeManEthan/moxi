@@ -667,6 +667,10 @@ weekday when it came on an earlier day this week, its date before that. The row 
 shows a message's text. `/api/mail` is the one route of comms the phone's gateway serves,
 so the row shows on the phone too, and nothing else of the page does.
 
+Its report to Home (ui's `docs/home.md`, "Items and figures") also carries one count
+figure while mail waits: `label` `waiting`, `value` the number of messages. It sends no
+items: the line itself is what needs you.
+
 ## In the Claude apps
 
 With its `connector` extra, comms serves four tools to the Claude apps

@@ -1179,6 +1179,18 @@ the weekday (`Wed 23:58`), in the browser's zone and its way of writing a time. 
 19:08` is when those figures were last reported. Without turns there are no Claude
 readings, so the row shows Codex's, or the cost alone.
 
+Its report to Home (ui's `docs/home.md`, "Items and figures") also carries:
+
+- **A meter per plan window**, for every harness with a main window read, in the order
+  the limits list harnesses, the 5-hour window before the weekly one: `label` the window
+  (`Claude 5-hour`, `Codex weekly`), `value` the percent used rounded down, `unit` `%`,
+  `max` 100, `tick` how much of the window's time is gone (left out when its start is not
+  known) and `harness` the harness's name.
+- **An item per window that fills before it resets**, of any harness, the earliest fill
+  first, while the row needs you (40): `key` `<harness>/<window>` (`codex/7d`), `title`
+  the window, `words` `limit fills tomorrow 17:51`, `detail` `resets Wed 23:58` and
+  `harness`. A window of a harness not reported last that fills early leads the line too.
+
 The row shows on the phone as at the desk: `summary` is the one route of usage the
 gateway serves.
 
@@ -1204,7 +1216,7 @@ The page server's reads and acts, each a route under `/api`:
 | `status` | none | the index: its lanes, held rows and last pass |
 | `skill-loads` | `tz` | `{tz, days, rows, sessions, complete, missing, last_pass, running}`: each skill's loads in the last 30 days, cut in `tz` (the shown zone when none is given; a zone this system doesn't know is a 400), as `moxi usage skills --json` gives them, with `running`, whether a pass this server started runs now. `dir` carries the mark `path`; names, counts, times, session ids and the `missing` codes carry none |
 | `cost` | none | today and the six days before it, by day and model |
-| `summary` | none | Home's row: `{now, limits, cost}`, the main windows of the harness reported last (`harness`, `observed_at` the first read, `seen_at` the last report, `windows` of `window`, `used_percent`, `resets_at`, `full_at`) and today's cost (`day`, `dollars`, `complete`), each null when there is none |
+| `summary` | none | Home's row: `{now, limits, plans, cost}`: `limits` the main windows of the harness reported last (`harness`, `observed_at` the first read, `seen_at` the last report, `windows` of `window`, `used_percent`, `resets_at`, `full_at`, `opened`), `plans` every harness's in the same shape, in the order the limits list harnesses, and today's cost (`day`, `dollars`, `complete`); `limits` and `cost` are null and `plans` empty when there is none |
 
 The filters are `since`, `until`, `harness`, `project`, `folder`, `model` and `utc`.
 `since` and `until` each take a date (`YYYY-MM-DD`, the whole day included) or a time
