@@ -319,6 +319,13 @@ A pass never deletes rows on a listing that came back empty or unreadable. An un
 archive drive, an emptied or remounted projects directory, a directory the pass can't
 read, or a rollout Codex compressed after a week idle keeps its rows, marked held with the
 reason, and they still count. They clear the next time the source is listed and readable.
+Nor does a pass delete, hold or rewrite rows read from another root. A live lane's root
+can move between passes (`CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `XDG_DATA_HOME` set for one
+run), so a pass changes only the rows under the root it lists now or read from it, and
+for OpenCode the sessions of the database it lists now. The rest keep counting, and
+`moxi usage index` names them on the lane's line as `N from another root, left as they
+are`. An archive lane's rows are all its own: point its id at a new path and the old
+path's rows go, as a gone file's do.
 An archive copy of a session that still has a live transcript is not read. A Codex rollout
 that Codex imported from elsewhere (its turn ids, or the imports file, say so) is skipped,
 so it is not counted twice. A rollout whose only mark is the desktop app's originator is
@@ -795,7 +802,8 @@ shipped table rules again. A fetch that fails exits 75.
 
 `index` runs a pass, prints what it did in one line, then the index's status: each lane's
 state, its files, the requests it holds and how many are copies counted once, the rollouts
-left out as imported, the rows held and why, each file whose every request another file
+left out as imported, the rows held and why, the rows left as they are because another
+root read them, each file whose every request another file
 holds (named as a duplicate of the file that holds its first request), the last pass and
 the index's schema version
 (also `api.report("status")`). Only one pass writes at a time: another waits

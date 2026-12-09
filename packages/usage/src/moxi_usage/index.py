@@ -22,7 +22,9 @@
    `CODEX_HOME` or `XDG_DATA_HOME`), so each lane's rows split into its own (a file under
    the root listed now, or one whose `source_root` is that root; for OpenCode, a session
    of the database listed now) and the rest, which the pass leaves as they are and counts
-   in the lane's state as `other_root`.
+   in the lane's state as `other_root`. An archive lane's root comes from its config
+   row, so all its rows are its own: rows left under a path its id no longer names go
+   as gone files do.
 3. **Reuse.** A file whose reuse keys match its row is not read: live files on `(dev, ino,
    size, mtime_ns)`, archive files on `(size, mtime_ns)`, since `dev` and `ino` don't
    survive a remount or a copy. A reused row still takes its lane's rank now and, for a
@@ -674,10 +676,12 @@ def _inside(path: str, root: str) -> bool:
 
 
 def _own_rows(lane: Lane, listing: Any, rows: Iterable[dict]) -> tuple[list[dict], int]:
-    """The rows of `lane` this pass may change, and how many it leaves as they are: a
-    file lane's row is its own when its path lies under the root listed now or its
-    `source_root` is the lane's root; an OpenCode row when its path is the database
-    listed now."""
+    """The rows of `lane` this pass may change, and how many it leaves as they are: every
+    row of an archive lane is its own; a live file lane's row is its own when its path
+    lies under the root listed now or its `source_root` is the lane's root; an OpenCode
+    row when its path is the database listed now."""
+    if lane.archive:
+        return list(rows), 0
     own, other = [], 0
     for row in rows:
         if lane.harness == OPENCODE:

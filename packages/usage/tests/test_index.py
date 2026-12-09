@@ -483,6 +483,18 @@ def test_an_archive_lane_whose_id_left_the_config_is_dropped(readings, tmp_path)
     assert result.dropped_lanes == ["archive:old"] and files() == []
 
 
+def test_an_archive_id_pointed_at_a_new_path_drops_the_old_paths_rows(readings, tmp_path):
+    old, new = tmp_path / "old-machine", tmp_path / "new-machine"
+    transcript(old / "projects", SESSION_A).write()
+    transcript(new / "projects", SESSION_B).write()
+    write_config(f'[[claude.archive_roots]]\npath = {toml_string(old)}\nid = "old"\n')
+    run(readings)
+    write_config(f'[[claude.archive_roots]]\npath = {toml_string(new)}\nid = "old"\n')
+    result = run(readings)
+    assert [row["session_id"] for row in files("archive:old")] == [SESSION_B]
+    assert result.deleted == 1 and result.lanes["archive:old"]["other_root"] == 0
+
+
 # --- the codex lane ---------------------------------------------------------------------
 
 def rollout(root, thread, *, output=40, **kw):
