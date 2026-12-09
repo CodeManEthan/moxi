@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 from moxi_dev.testing import PROC_WAIT_S
+import psutil
 import pytest
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "opencode-home-check.py"
@@ -69,9 +70,12 @@ def test_only_new_state_of_opencodes_own_written_during_the_run_is_removed(check
 def test_it_refuses_while_another_opencode_runs(check, tmp_path, capsys):
     fake = tmp_path / "opencode"
     # Python started under the name `opencode`: it waits on its stdin with no child
-    # until the kill, and every system shows the name it was started under.
+    # until the kill, and every system shows the name it was started under. It is the
+    # interpreter binary this process runs as, not `sys.executable`: a macOS framework
+    # build's `bin/python` (GitHub's hosted runner has one) re-executes the one in its
+    # app bundle, and that start drops the name.
     proc = subprocess.Popen(["opencode", "-c", "import sys; sys.stdin.read()"],
-                            executable=sys.executable, stdin=subprocess.PIPE)
+                            executable=psutil.Process().exe(), stdin=subprocess.PIPE)
     try:
         time_limit = time.monotonic() + PROC_WAIT_S
         while time.monotonic() < time_limit and not any(
