@@ -113,12 +113,12 @@ def _read(harness, session_id, *, now, projects_root, turned, cache_source, new_
 def last_requests(harness, session_id, *, projects_root=None, now=None) -> Requests:
     """The times of a session's newest requests: the main conversation's (the request
     `read`'s clock reads) and each subagent's, read through sessions' `subagents` and
-    `last_request`.
+    `records_back`.
 
     `read` with the times (a session with no subagents has none), or `unknown` with a
     code and a reason when a request can't be ruled out: a transcript, a subagent's file
-    or the subagents' folder that can't be read, among the rest `claude.last_requests`
-    names. `projects_root` is the Claude projects root the session stated, as for `read`;
+    or the subagents' folder that can't be read, a file with lines that will not parse
+    and no request, among the rest `claude.last_requests` names. `projects_root` is the Claude projects root the session stated, as for `read`;
     with None, sessions' root. `now` (epoch seconds, default the time now) judges a stamp
     written too far after it. Only a Claude session has subagent files: any other
     `harness` reads `unknown`, code `unknown-harness`. An exception inside the read is

@@ -2,10 +2,10 @@
 
 ## Unreleased
 
-- `api.tell_operator(module, name, key, text, ring_line, *, ring=True)` tells the operator
-  directly, the two calls in one order: `text` told once per `key` through the teller
-  under `module`'s send-only `name` to the connector identity (`[connector] identity`),
-  with no heads-up, then, only when that copy is new and `ring` is true, one
+- `api.tell_operator(module, name, key, text, ring_line, *, ring=True)` (interface 7)
+  tells the operator directly, the two calls in one order: `text` told once per `key`
+  through the teller under `module`'s send-only `name` to the connector identity
+  (`[connector] identity`), with no heads-up, then, only when that copy is new and `ring` is true, one
   `ring_chat(by=module, what=ring_line)`. A `too-soon` with a wait of 65 s or less is
   waited out and rung once more; `off` and `failed` are returned and not repeated. It
   returns an `OperatorTell`: the copy's state, the ring's answer, the record, the

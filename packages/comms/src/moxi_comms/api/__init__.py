@@ -265,8 +265,8 @@ from .operator import OperatorTell, tell_operator
 from ..sending import (DELIVERIES, EXIT_CODES, OUTCOMES, DeleteResult, Recipient, Refusal,
                        Sender, SendResult)
 
-#: The newest interface this module is (it offers 2 through 6).
-INTERFACE = 6
+#: The newest interface this module is (it offers 2 through 7).
+INTERFACE = 7
 
 #: The Codex wrapper takes `--resume THREAD_ID` (with `--name`) and reports a resume.
 CODEX_RESUME = True

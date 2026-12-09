@@ -161,3 +161,39 @@ def test_a_read_that_raises_is_unknown(tmp_path, monkeypatch):
     got = read(tmp_path)
     assert (got.kind, got.code) == ("unknown", "read-failed")
     assert "RuntimeError" in got.reason
+
+
+@pytest.mark.parametrize("terminated", [True, False], ids=["whole line", "torn last line"])
+def test_a_subagent_file_with_only_a_line_that_will_not_parse_is_unknown(tmp_path,
+                                                                         terminated):
+    """Read to its start past a line that will not parse, with no request, a subagent's
+    file is not evidence of no request, as the main transcript is not."""
+    t = transcript(SESS, root=tmp_path)
+    user_line()(t)
+    assistant_line(60, now=NOW)(t)
+    child = t.subagent(AGENT_A)
+    user_line()(child)
+    child.add_raw('{"type": "assist')
+    t.write()
+    if not terminated:
+        child.write(terminated=False)
+    got = read(tmp_path)
+    assert (got.kind, got.code) == ("unknown", "malformed")
+    assert AGENT_A in got.reason
+
+
+def test_a_subagent_request_behind_a_torn_line_is_read(tmp_path):
+    """A line that will not parse newer than a subagent's request leaves that request
+    its newest, as on the main transcript."""
+    t = transcript(SESS, root=tmp_path)
+    user_line()(t)
+    assistant_line(60, now=NOW)(t)
+    child = t.subagent(AGENT_A)
+    user_line()(child)
+    assistant_line(500, now=NOW)(child)
+    child.add_raw('{"type": "assist')
+    t.write()
+    child.write(terminated=False)
+    got = read(tmp_path)
+    assert got.kind == "read"
+    assert got.subagents[0].at == pytest.approx(at(500), abs=1)

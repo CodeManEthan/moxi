@@ -41,10 +41,10 @@ def backend():
 
 # --------------------------------------------------------------------------- the pins
 
-def test_the_announcement_offers_interfaces_2_through_6():
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6})
+def test_the_announcement_offers_interfaces_2_through_7():
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7})
     assert module.API == "moxi_comms.api"
-    assert api.INTERFACE == 6
+    assert api.INTERFACE == 7
 
 
 def test_the_codex_wrapper_takes_a_resume():
@@ -120,7 +120,10 @@ def test_load_finds_comms_and_its_api():
     modules.reset()
     assert modules.load("comms", interface=6).api is api
     modules.reset()
-    assert not modules.load("comms", interface=7).ok
+    found = modules.load("comms", interface=7)
+    assert found.api is api and callable(found.api.tell_operator)
+    modules.reset()
+    assert not modules.load("comms", interface=8).ok
     modules.reset()
     assert not modules.load("comms", interface=1).ok
 

@@ -53,7 +53,6 @@ from pathlib import Path
 
 from moxi_sessions.api import Source, find, records_back
 from moxi_sessions.api import claude as transcripts
-from moxi_sessions.api import last_request as sessions_last_request
 from moxi_sessions.api import projects_root as sessions_projects_root
 from moxi_sessions.api import subagents as sessions_subagents
 
@@ -80,6 +79,10 @@ NO_SESSION_YET = "no session id reported yet"
 #: not evidence of no request. Messages, tool calls and tool results find the input the
 #: clock request answered.
 KINDS = frozenset({"request", "malformed", "message", "tool_call", "tool_result"})
+
+#: The record kinds a subagent's read asks for: its requests, and a line that will not
+#: parse, for the reason the clock asks for one.
+SUBAGENT_KINDS = frozenset({"malformed", "request"})
 
 
 def _count(value) -> bool:
@@ -265,15 +268,17 @@ def read(session_id, *, now: float, projects_root=None, turned: bool = True,
 
 def last_requests(session_id, *, now: float, projects_root=None) -> Requests:
     """The times of a Claude session's newest requests: its main conversation's (the
-    clock's request, by `last_request` above) and each subagent's, read through sessions
-    (`subagents`, and its `last_request` on each subagent's file, a synthetic request
-    passed over as the clock passes it). Raises nothing the caller does not catch.
+    clock's request, by `last_request` above) and each subagent's, the newest request of
+    its file, read backwards through sessions (`subagents`, and `records_back` on each
+    subagent's file, a synthetic request passed over as the clock passes it). Raises
+    nothing the caller does not catch.
 
     `unknown` when a request can't be ruled out: no session id or a bad one, no
     transcript under the root (`projects_root`, else sessions' root), a transcript or a
-    subagent's file that can't be read or read to a request or its start, a request
-    with no readable time or stamped too far after `now`, or the subagents (or a part
-    of them) that can't be listed. A session with no subagents is a `read` with none."""
+    subagent's file that can't be read or read to a request or its start, one read to
+    its start past a line that will not parse with no request, a request with no
+    readable time or stamped too far after `now`, or the subagents (or a part of them)
+    that can't be listed. A session with no subagents is a `read` with none."""
     if not session_id:
         return unknown_requests(_clock.NO_SESSION_YET, NO_SESSION_YET)
     if not isinstance(session_id, str) or not transcripts.SAFE_ID_RE.match(session_id):
@@ -328,22 +333,40 @@ def last_requests(session_id, *, now: float, projects_root=None) -> Requests:
     return Requests(READ, main_at=main_at, subagents=tuple(times))
 
 
+def _subagent_request(entry) -> tuple[object | None, str | None, bool]:
+    """A subagent file's newest request that is not synthetic (None when the read found
+    none), how the read ended, and whether a line on the way would not parse. Raises
+    OSError on a read that fails."""
+    malformed = False
+    with records_back(entry, kinds=SUBAGENT_KINDS, block=_clock.CLOCK_BLOCK,
+                      limit=_clock.CLOCK_SCAN_LIMIT) as back:
+        for record in back:
+            if record.kind == "malformed":
+                malformed = True
+            elif record.synthetic is not True:
+                return record, None, malformed
+        return None, back.ended, malformed
+
+
 def _subagent_at(entry, now: float) -> float | None | Requests:
-    """One subagent's newest request time (None when its file holds none), or the
-    `unknown` its file reads."""
+    """One subagent's newest request time (None when its file, read to its start, holds
+    none and every line of it parses), or the `unknown` its file reads."""
     try:
-        got = sessions_last_request(entry, limit=_clock.CLOCK_SCAN_LIMIT,
-                                    block=_clock.CLOCK_BLOCK)
+        request, ended, malformed = _subagent_request(entry)
     except OSError as exc:
         return unknown_requests(_clock.UNREADABLE, f"subagent {entry.agent_id}'s file "
                                                    f"could not be read ({exc.strerror or exc})")
-    if got.request is None:
-        if got.ended == "limit":
+    if request is None:
+        if ended == "limit":
             return unknown_requests(_clock.SCAN_LIMIT, f"no request found in the last "
                                     f"{_clock.CLOCK_SCAN_LIMIT // (1024 * 1024)} MB of "
                                     f"subagent {entry.agent_id}'s file")
+        if malformed:
+            return unknown_requests(_clock.MALFORMED, f"subagent {entry.agent_id}'s file "
+                                                      "has lines that will not parse and "
+                                                      "no request that can be read")
         return None
-    at = _stamp(got.request)
+    at = _stamp(request)
     if at is None:
         return unknown_requests(_clock.NO_STAMP, f"subagent {entry.agent_id}'s last request "
                                                  "has no readable time")
