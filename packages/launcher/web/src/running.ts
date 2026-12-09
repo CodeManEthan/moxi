@@ -1,6 +1,7 @@
 // <moxi-launcher-running>: Home's Sessions row. It says in one line how many launched
-// sessions run now, and reports that line to Home with a `moxi-home-row` event; with
-// nothing running it reports null and Home shows no row. Home sets the attribute `open` to
+// sessions run now, and reports that line to Home with a `moxi-home-row` event, with an
+// item per uncovered session and a count per harness; with nothing running it reports
+// null and Home shows no row. Home sets the attribute `open` to
 // show it in place: then it lists the first four sessions in the row's order, each as a
 // `<moxi-ui-row>` with `Open`, led by ui's `<moxi-ui-harness>` mark of its harness, and
 // `All sessions (N)` under them.
@@ -92,7 +93,7 @@ export class LauncherRunning extends LitElement {
   /** Tells Home the row's line. */
   #report(): void {
     this.dispatchEvent(new CustomEvent("moxi-home-row", {
-      detail: rowReport(this.value, times, { desk: !gateway(), open: this.open }), bubbles: true, composed: true,
+      detail: rowReport(this.value, times, { desk: !gateway(), open: this.open, sessions: installed("sessions") }), bubbles: true, composed: true,
     }));
   }
 

@@ -160,7 +160,7 @@ COMPONENTS = {
                "home": True, "home_as": "main", "order": 10,
                "doc": "Start a session: what it should do, where and with which model"},
     "running": {"script": "running.js", "title": "Sessions", "contract": 1, "place": "block",
-                "home": True, "home_as": "row", "order": 100,
+                "home": True, "home_as": "row", "about": "session", "order": 100,
                 "doc": "The sessions running now: how many, and opened, the first four",
                 "attributes": {"open": {"type": "bool",
                                         "doc": "set by Home while the row is shown opened"}}},

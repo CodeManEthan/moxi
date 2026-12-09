@@ -109,6 +109,12 @@ test("a session at its cap with only holds open is the loud case", () => {
 // --- the row's report --------------------------------------------------------------------------
 
 const DESK = { desk: true, open: false };
+/** A report's line, without its items and figures. */
+const line = (report) => {
+  const { items, figures, ...rest } = report;
+  assert.ok(Array.isArray(items) && Array.isArray(figures));
+  return rest;
+};
 
 test("nothing running, a read that failed or no answer yet is no row", () => {
   assert.equal(rowReport(null, TIMES, DESK), null);
@@ -118,7 +124,7 @@ test("nothing running, a read that failed or no answer yet is no row", () => {
 
 test("at the desk with no uncovered session the row says the count and needs nothing", () => {
   const value = answer([entry("r1"), entry("r2", { waits: agents(1), cache: warm(UNTIL), covered: true })]);
-  assert.deepEqual(rowReport(value, TIMES, DESK), { parts: [{ text: "2 running" }], needs: 0, opens: true });
+  assert.deepEqual(line(rowReport(value, TIMES, DESK)), { parts: [{ text: "2 running" }], needs: 0, opens: true });
 });
 
 test("closed at the desk, the soonest cold uncovered session leads the row, heavy, with the count at the end", () => {
@@ -127,7 +133,7 @@ test("closed at the desk, the soonest cold uncovered session leads the row, heav
     uncovered("late", "2026-03-01T19:40:00Z", { identity: "captain" }),
     uncovered("soon", "2026-03-01T19:22:00Z", { identity: "mate" }),
   ]);
-  assert.deepEqual(rowReport(value, TIMES, DESK), {
+  assert.deepEqual(line(rowReport(value, TIMES, DESK)), {
     parts: [{ text: `mate goes cold at 19:22`, heavy: true }],
     time: "3 running", needs: WAITING, opens: true,
   });
@@ -140,22 +146,78 @@ test("the uncovered session's who is its comms name, else its name", () => {
 
 test("opened at the desk the row says the count alone and keeps its need", () => {
   const value = answer([entry("r1"), uncovered("r2")]);
-  assert.deepEqual(rowReport(value, TIMES, { desk: true, open: true }), {
+  assert.deepEqual(line(rowReport(value, TIMES, { desk: true, open: true })), {
     parts: [{ text: "2 running" }], needs: WAITING, opens: true,
   });
 });
 
 test("on the phone the row is open, the count on the label's line and the fact empty", () => {
-  assert.deepEqual(rowReport(answer([entry("r1")]), TIMES, { desk: false, open: false }), {
+  assert.deepEqual(line(rowReport(answer([entry("r1")]), TIMES, { desk: false, open: false })), {
     parts: [], time: "1 running", needs: 0, opens: true, open: true,
   });
-  assert.deepEqual(rowReport(answer([uncovered("r1")]), TIMES, { desk: false, open: true }), {
+  assert.deepEqual(line(rowReport(answer([uncovered("r1")]), TIMES, { desk: false, open: true })), {
     parts: [], time: "1 running", needs: WAITING, opens: true, open: true,
   });
 });
 
 test("the count is the answer's, not the entries it carries", () => {
   assert.equal(rowReport(answer([entry("r1")], 7), TIMES, DESK).parts[0].text, "7 running");
+});
+
+// --- the report's items and figures -------------------------------------------------------------
+
+test("each uncovered session is an item, soonest cold first, keyed by its launch id", () => {
+  const value = answer([
+    entry("r1"),
+    uncovered("late", "2026-03-01T19:40:00Z", { identity: "captain", model: "opus", harness_name: "Claude Code",
+                                                where: { target: "slot", slot: "4", project_key: "p", folder: "p" } }),
+    uncovered("soon", "2026-03-01T19:22:00Z", { name: "20261201-1614-hd-draft", harness: "codex",
+                                                session_id: null, where: { target: "terminal", folder: "p" } }),
+    entry("kept", { waits: agents(1), cache: warm(UNTIL), covered: true }),
+  ]);
+  assert.deepEqual(rowReport(value, TIMES, { ...DESK, sessions: true }).items, [
+    { key: "soon", title: "hd-draft", words: "goes cold at 19:22", harness: "codex", harness_label: "codex",
+      detail: "terminal", href: "/m/ui/#launch-soon" },
+    { key: "late", title: "captain", words: "goes cold at 19:40", harness: "claude", harness_label: "Claude Code",
+      model: "opus", detail: "slot 4", href: `/m/sessions/claude/${SID}` },
+  ]);
+});
+
+test("an item's words say an estimated cold time, and with no time only that it goes cold", () => {
+  const value = answer([uncovered("a", UNTIL, { cache: warm(UNTIL, true) }), uncovered("b", "not a time")]);
+  assert.deepEqual(rowReport(value, TIMES, DESK).items.map((item) => item.words),
+                   ["goes cold at 19:22, est.", "goes cold"]);
+});
+
+test("an item links where its Open goes at the desk, and nowhere on the phone", () => {
+  const value = answer([uncovered("r1")]);
+  assert.equal(rowReport(value, TIMES, DESK).items[0].href, "/m/ui/#launch-r1");
+  assert.equal(rowReport(value, TIMES, { ...DESK, sessions: true }).items[0].href, `/m/sessions/claude/${SID}`);
+  const phone = rowReport(value, TIMES, { desk: false, open: true }).items[0];
+  assert.equal("href" in phone, false);
+  assert.equal(phone.title, "r1-name");
+});
+
+test("with no uncovered session the report has no item and needs nothing", () => {
+  const report = rowReport(answer([entry("r1"), entry("r2", { cache: { state: "cold", until: null } })]), TIMES, DESK);
+  assert.deepEqual(report.items, []);
+  assert.equal(report.needs, 0);
+});
+
+test("the figures count the sessions of each harness, the most first, by its display name", () => {
+  const value = answer([
+    entry("a", { harness: "codex", harness_name: "Codex" }),
+    entry("b", { harness_name: "Claude Code" }),
+    uncovered("c", UNTIL, { harness_name: "Claude Code" }),
+    entry("d", { harness: "grok" }),
+  ]);
+  const figures = [
+    { label: "Claude Code", value: 2, harness: "claude", harness_label: "Claude Code" },
+    { label: "Codex", value: 1, harness: "codex", harness_label: "Codex" },
+    { label: "grok", value: 1, harness: "grok", harness_label: "grok" },
+  ];
+  assert.deepEqual(rowReport(value, TIMES, DESK).figures, figures);
+  assert.deepEqual(rowReport(value, TIMES, { desk: false, open: true }).figures, figures);
 });
 
 // --- the list ------------------------------------------------------------------------------------

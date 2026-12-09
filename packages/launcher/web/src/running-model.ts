@@ -80,6 +80,26 @@ export interface Running {
 
 export type Case = "ordinary" | "covered" | "uncovered";
 
+/** One thing that needs the user, in Home's shape: an uncovered session. */
+export interface RowItem {
+  key: string;
+  title: string;
+  words: string;
+  harness: string;
+  harness_label: string;
+  model?: string;
+  detail: string;
+  href?: string;
+}
+
+/** One of the row's numbers in Home's shape: how many sessions one harness runs. */
+export interface RowFigure {
+  label: string;
+  value: number;
+  harness: string;
+  harness_label: string;
+}
+
 /** The row's line, as the `detail` of a `moxi-home-row` event. */
 export interface RowReport {
   parts: Array<{ text: string; heavy?: boolean }>;
@@ -87,6 +107,8 @@ export interface RowReport {
   needs: number;
   opens: true;
   open?: true;
+  items: RowItem[];
+  figures: RowFigure[];
 }
 
 /** What one session's `<moxi-ui-row>` carries: each attribute, null when it is not set;
@@ -343,20 +365,54 @@ export function ordered(sessions: RunningEntry[]): RunningEntry[] {
   return [...loud.sort((a, b) => coldAt(a) - coldAt(b)), ...rest.sort((a, b) => lastAt(b) - lastAt(a))];
 }
 
+/** One item per uncovered session, in the list's order: its launch id, its name, when it
+ * goes cold, its harness and model, where it runs, and at the desk where its `Open` goes.
+ * `sessions` is whether sessions is installed. */
+export function rowItems(value: Running, times: Times, { desk, sessions }: { desk: boolean; sessions: boolean }): RowItem[] {
+  return ordered(value.sessions).filter((entry) => caseOf(entry) === "uncovered").map((entry) => {
+    const cache = entry.cache as Cache;
+    const item: RowItem = {
+      key: entry.request_id, title: sessionName(entry, times),
+      words: `${goesCold(cache, times)}${estimated(cache)}`,
+      harness: entry.harness, harness_label: entry.harness_name, detail: runsWhere(entry.where),
+    };
+    if (entry.model !== null) item.model = entry.model;
+    if (desk) item.href = hrefOf(openPlace(entry, sessions));
+    return item;
+  });
+}
+
+/** One count per harness that runs a session, labelled with its display name: the most
+ * sessions first, then in the order the harnesses first come. */
+export function harnessFigures(value: Running): RowFigure[] {
+  const found = new Map<string, RowFigure>();
+  for (const entry of value.sessions) {
+    const figure = found.get(entry.harness);
+    if (figure !== undefined) figure.value += 1;
+    else found.set(entry.harness, { label: entry.harness_name, value: 1, harness: entry.harness,
+                                    harness_label: entry.harness_name });
+  }
+  return [...found.values()].sort((a, b) => b.value - a.value);
+}
+
 /** The line Home draws for the row: null when nothing runs (or the read failed, which
  * leaves nothing to count). `desk` is false on the phone, where the row is always open and
- * the count sits beside the label; `open` is whether Home has it opened at the desk. */
-export function rowReport(value: Running | null, times: Times, { desk, open }: { desk: boolean; open: boolean }): RowReport | null {
+ * the count sits beside the label; `open` is whether Home has it opened at the desk;
+ * `sessions` whether sessions is installed, for where an item links. The report carries an
+ * item per uncovered session and a count per harness. */
+export function rowReport(value: Running | null, times: Times,
+                          { desk, open, sessions = false }: { desk: boolean; open: boolean; sessions?: boolean }): RowReport | null {
   if (value === null || value.state !== "up" || value.count === 0) return null;
   const count = `${value.count} running`;
   const loud = ordered(value.sessions).find((entry) => caseOf(entry) === "uncovered");
   const needs = loud ? WAITING : 0;
-  if (!desk) return { parts: [], time: count, needs, opens: true, open: true };
+  const shape = { items: rowItems(value, times, { desk, sessions }), figures: harnessFigures(value) };
+  if (!desk) return { parts: [], time: count, needs, opens: true, open: true, ...shape };
   if (loud && !open) {
     return { parts: [{ text: `${sessionName(loud, times)} ${goesCold(loud.cache as Cache, times)}`, heavy: true }],
-             time: count, needs, opens: true };
+             time: count, needs, opens: true, ...shape };
   }
-  return { parts: [{ text: count }], needs, opens: true };
+  return { parts: [{ text: count }], needs, opens: true, ...shape };
 }
 
 /** One session's row. At the desk: its name (`sessionName`), its model and where it
