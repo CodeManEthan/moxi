@@ -118,7 +118,8 @@ cut-off that makes `queue.wall_clock_cutoffs` (default 3) in a row `failed`
 `left` (after a wrap-up the queue asked for, with no count; after its context notice or
 queue stop fired inside the run, spending one of `queue.context_handoffs`, and the one
 that reaches it `failed` `context-handoff-loop`), and the third such hand-off in a row
-that no wrap-up asked for `failed` `hand-off-loop`; a hand-off that reads `state: done`,
+that no wrap-up asked for, each from a run with no known commit, `failed` `hand-off-loop`
+(a run that committed breaks the row); a hand-off that reads `state: done`,
 `done`, whatever mark fired; no hand-off from a run whose 1.5x queue stop fired inside
 it, `continuing` `context-stop`, spending `queue.context_handoffs` the same way (a run
 whose 1x notice alone fired goes on below and spends nothing); status 0, or a slot run's
@@ -2046,6 +2047,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     tell, behind = None, False
     cut: dict[str, Any] | None = None
     moved = None if job.is_command else off_branch(run)
+    # Read once, before the outcome: a hand-off from a run that committed is no loop.
+    commits = run_commits(run) if run and not job.is_command and not moved else {}
     handoff = HandoffResult(None) if job.is_command else handoff_result(job, run, env)
     fired = (marks_fired(row, end)
              if not job.is_command and handoff.state in ("left", None) else MarksFired())
@@ -2139,14 +2142,15 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                 state, reason, outcome = ("failed", "context-handoff-loop",
                                           "context-handoff-loop")
                 behind = True
-        elif not run.get("wrap_asked"):
-            # A hand-off the queue asked for continues with no count; one nobody asked
-            # for counts toward the hand-off loop.
+        elif not run.get("wrap_asked") and not commits.get("commits"):
+            # A hand-off the queue asked for continues with no count, as does one from a
+            # run that committed; one nobody asked for from a run with no known commit
+            # counts toward the hand-off loop.
             row_of = 1 + _self_handoffs(runs[:-1])
             if row_of >= 3:
                 state, reason, outcome = "failed", "hand-off-loop", "hand-off-loop"
                 tell, behind = ("failed (hand-off-loop: 3 runs in a row handed off "
-                                "without being asked).", True)
+                                "without being asked, none with a known commit).", True)
     elif handoff.state == "done" and not job.is_command:
         state, reason, outcome = "done", None, "done"
     elif handoff.state is None and fired.stop is not None:
@@ -2178,8 +2182,7 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                 f"exit {status}" if status is not None else "exit unknown")
         state, reason, outcome = "failed", word, word
         tell, behind = f"failed ({word}).", True
-    if run and not job.is_command and not moved:
-        run.update(run_commits(run))
+    run.update(commits)
     if run and not job.is_command and run.get("dirty_at_start") == 0 and run.get("cwd"):
         # Only a job whose folder was clean at its first run is read: what is uncommitted
         # now is then what the job left, or what another session changed there meanwhile.
@@ -2429,11 +2432,13 @@ def _wall_clock_row(runs: Sequence[Mapping[str, Any]]) -> int:
 
 
 def _self_handoffs(runs: Sequence[Mapping[str, Any]]) -> int:
-    """How many runs back ended with an unasked hand-off."""
+    """How many runs back ended with an unasked hand-off and no known commit: a run whose
+    commits are known and not empty breaks the row, and one whose commits can't be read
+    counts."""
     count = 0
     for one in reversed(runs):
         end = one.get("end") or {}
-        if end.get("outcome") != "left" or one.get("wrap_asked"):
+        if end.get("outcome") != "left" or one.get("wrap_asked") or one.get("commits"):
             break
         count += 1
     return count
