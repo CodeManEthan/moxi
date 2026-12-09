@@ -162,7 +162,7 @@ def test_tools_list_wraps_a_success_schema_to_admit_refusals(front):
         await f.close()
         return tools
 
-    [listed] = asyncio.run(main())
+    [listed] = [t for t in asyncio.run(main()) if t["name"] == "echo"]
     assert listed["outputSchema"] == {
         "type": "object",
         "anyOf": [

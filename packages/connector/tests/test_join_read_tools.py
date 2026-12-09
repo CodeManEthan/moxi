@@ -54,8 +54,8 @@ TOOLS = {
 }
 NAMES = [name for names in TOOLS.values() for name in names]
 #: The other tools the door lists beside them: the connector's own `startup`, served while
-#: notes gives its section, and notes' `handoff`, which writes.
-OTHERS = ["startup", "handoff"]
+#: notes gives its section, its own `facilitate`, and notes' `handoff`, which writes.
+OTHERS = ["startup", "facilitate", "handoff"]
 #: The tools those modules list beside their read tools: memory's `recall` starts work.
 NOT_READ = frozenset({"recall"})
 

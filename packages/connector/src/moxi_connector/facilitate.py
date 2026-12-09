@@ -25,14 +25,17 @@ for the call; the tool's description is all that holds the app to the user's wor
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 import threading
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from .provider import Result, Tool
 
 log = logging.getLogger("moxi.connector.facilitate")
 
@@ -165,6 +168,37 @@ class Switches:
             self._stamp = None
 
 
-__all__ = ["ANNOTATIONS", "DESCRIPTION", "FACILITATE_DIR", "FACILITATE_FILE", "INPUT_SCHEMA",
-           "OWNER", "REMINDER", "Switches", "TOOL_NAME", "TURNED_OFF", "TURNED_ON", "UNSAVED",
-           "UNSAVED_TEXT", "View", "facilitate_path", "parse"]
+def _no_live() -> Collection[str] | None:
+    return None
+
+
+class Facilitate:
+    """The connector's own tool over the switch file. `live` gives the live grants' ids,
+    or None when the process keeps no grants store (no id is dropped then)."""
+
+    def __init__(self, switches: Switches | None = None, *,
+                 live: Callable[[], Collection[str] | None] = _no_live):
+        self.switches = switches if switches is not None else Switches()
+        self.live = live
+
+    @property
+    def tool(self) -> Tool:
+        return Tool(TOOL_NAME, DESCRIPTION, INPUT_SCHEMA, self.call, annotations=ANNOTATIONS)
+
+    async def call(self, args: Mapping[str, Any], ctx) -> Result:
+        on = bool(args["on"])
+        grant_id = ctx.grant_id
+        if grant_id is None:
+            return Result.refused(UNSAVED, UNSAVED_TEXT)
+        try:
+            await asyncio.get_running_loop().run_in_executor(
+                None, lambda: self.switches.turn(grant_id, on=on, live=self.live()))
+        except (OSError, ValueError) as exc:
+            log.error("facilitate mode couldn't be saved: %s", exc)
+            return Result.refused(UNSAVED, UNSAVED_TEXT)
+        return Result(TURNED_ON if on else TURNED_OFF)
+
+
+__all__ = ["ANNOTATIONS", "DESCRIPTION", "FACILITATE_DIR", "FACILITATE_FILE", "Facilitate",
+           "INPUT_SCHEMA", "OWNER", "REMINDER", "Switches", "TOOL_NAME", "TURNED_OFF",
+           "TURNED_ON", "UNSAVED", "UNSAVED_TEXT", "View", "facilitate_path", "parse"]

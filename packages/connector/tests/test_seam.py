@@ -201,7 +201,7 @@ def test_a_tool_name_two_providers_declare_is_refused_for_both(front):
         tools = (await request(f, "POST", "/mcp", {"jsonrpc": "2.0", "id": 2,
                                                    "method": "tools/list", "params": {}},
                                headers=bearer())).json()["result"]["tools"]
-        assert [t["name"] for t in tools] == ["only_alpha"]
+        assert [t["name"] for t in tools] == ["facilitate", "only_alpha"]
         got = await request(f, "POST", "/mcp", call("echo"), headers=bearer())
         assert got.json()["result"]["isError"]
         assert one.calls == two.calls == []
@@ -221,7 +221,7 @@ def test_a_provider_whose_start_raises_loads_no_tools_while_the_other_serves(fro
         tools = (await request(f, "POST", "/mcp", {"jsonrpc": "2.0", "id": 2,
                                                    "method": "tools/list", "params": {}},
                                headers=bearer())).json()["result"]["tools"]
-        assert [t["name"] for t in tools] == ["echo"]
+        assert [t["name"] for t in tools] == ["facilitate", "echo"]
         rows = f.host.registry.status_rows()
         assert rows[0] == ("bad", "fail", "its start failed: RuntimeError")
         assert ("good bound", "ok", "the fake is up") in rows
