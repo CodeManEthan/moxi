@@ -3541,6 +3541,7 @@ moxi-dev	packages/moxi-dev/tests/test_fence.py	anchor = Path(os.environ[testing.
 moxi-dev	packages/moxi-dev/tests/test_fence.py	assert dirs({"UV_CACHE_DIR": "", "XDG_DATA_HOME": ""}, "/h", windows=False) == \	use	windows=	is_windows=
 moxi-dev	packages/moxi-dev/tests/test_fence.py	assert dirs({"XDG_CACHE_HOME": "/c", "XDG_DATA_HOME": "/d"}, "/h", windows=False) == {	use	windows=	is_windows=
 moxi-dev	packages/moxi-dev/tests/test_fence.py	assert dirs({}, "/h", windows=False) == {	use	windows=	is_windows=
+moxi-dev	packages/moxi-dev/tests/test_fence.py	assert env["HOME"] == str(real / "pytest-of-r" / "t0" / "home")	keep	HOME	HOME
 moxi-dev	packages/moxi-dev/tests/test_fence.py	assert os.environ["HOME"] == str(tmp_path / "home") == str(fence.home)	keep	HOME	HOME
 moxi-dev	packages/moxi-dev/tests/fixtures/copied-no-conftest/test_incident.py	roots = (Path(os.environ["HOME"]), Path(os.environ["MOXI_TEST_FENCED"]))	keep	HOME	HOME
 moxi-dev	packages/moxi-dev/tests/test_fence.py	assert os.environ["HOME"] == str(fence.home)	keep	HOME	HOME
@@ -7396,6 +7397,7 @@ ui	packages/ui/tests/test_gateway_listener.py	assert gw.mount.mounted, "the next
 ui	packages/ui/tests/test_gateway_listener.py	assert gw.profile is not first and hooks.ended == 1 and hooks.stale == []	keep	stale	stale
 ui	packages/ui/tests/test_gateway_listener.py	assert hooks.ended == 2 and [k.host for k in hooks.stale] == [HOST]	keep	stale	stale
 ui	packages/ui/tests/test_gateway_listener.py	env	name	environ	shell_env
+ui	packages/ui/tests/test_gateway_listener.py	kwargs.setdefault("proc", os.path.join(os.path.dirname(env["HOME"]), "proc"))	keep	HOME	HOME
 ui	packages/ui/tests/test_gateway_listener.py	shell_env = {"HOME": os.path.join(root, "h"), "XDG_RUNTIME_DIR": os.path.join(root, "r")}	keep	HOME	HOME
 ui	packages/ui/tests/test_gateway_phone.py	assert device.stale and "mark-stale" in served.world.audit	keep	stale	stale
 ui	packages/ui/tests/test_gateway_phone.py	assert not device.stale and served.access.store.live() == 0	keep	stale	stale

@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- For module authors: a `ui_browser` whose browser has gone (it crashed, or something
+  outside the run ended it) is launched again, with Playwright, before the next test that
+  takes it. Before, Playwright's driver could close its whole connection when WebKit went
+  during a call, and every later browser test of that pytest worker failed. A browser
+  counts as gone once every process Playwright's driver started for it has exited, even
+  while Playwright still reads it connected; one the fixtures ended at their 60 s bound
+  stays.
+- On macOS the shell takes the sockets launchd holds for it, which it refused before as
+  not listening: it reads a passed socket through the core's `moxi.units.is_listener`.
+- The gateway's worker loads each tab it takes again, when it first takes the tab and
+  after an update. Safari answers a tab's first navigation after its worker changes from
+  the browser's cache, without asking the worker, so a page another program on the port
+  had cached for a year, at an address the tab opened before, could run once in the
+  gateway's origin. A phone page open at that moment reloads once.
+- For module authors: `moxi_ui.testing.phone.pair_page` returns once the gateway's worker
+  has taken the page and loaded it again; pass `worker=False` for a context that blocks
+  workers. `watch_loads(context)` and `loaded_by(page, script="/sw.js")` wait for a
+  worker's load of a tab in a test of your own.
+- On a phone-width page, the shell's band now takes Option-Tab as it takes Tab. Safari on
+  macOS walks links and buttons with Option-Tab, so a keyboard user there got the
+  browser's page order in the band, not the band's own. Alt+Tab on Windows and Linux is
+  the system's window switch and never reaches the page.
+- For module authors: `moxi_ui.testing.browser.tab(page, back=False)` moves the focus by
+  the key a keyboard user of the page's engine and system presses: Option-Tab in WebKit
+  on macOS, whose plain Tab skips links and buttons, Tab elsewhere.
 - For module authors: a `moxi-home-row` report may carry `items`, one per thing that
   needs the user (`key`, `title`, `words`, and optionally `needs`, `harness`,
   `harness_label`, `model`, `detail`, `href`), read only while the report's `needs` is

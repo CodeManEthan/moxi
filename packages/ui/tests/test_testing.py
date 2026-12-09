@@ -12,6 +12,7 @@ import sys
 import textwrap
 import warnings
 from pathlib import Path
+from typing import Any
 
 import pytest
 from moxi_dev.testing import short_dir, wait_for
@@ -750,6 +751,154 @@ def test_a_teardown_whose_browser_stops_answering_ends_at_the_bound(tmp_path, ui
     took = re.search(r"1 failed, 1 error in ([\d.]+)s", done.stdout)
     assert took is not None and float(took.group(1)) >= _INNER_CALL_S, out
     assert left == [], f"the plugin left stopped processes running: {left}"
+
+
+#: The inner runs' code that ends every process under Playwright's driver, the browser's,
+#: as a crash would, and lists them in `ended` under the run's basetemp.
+_END_THE_BROWSER = """
+    import psutil
+
+    def end_the_browser(tmp_path_factory):
+        # This process's one child is Playwright's driver; every process under it is the
+        # browser's.
+        browser = [found for driver in psutil.Process().children()
+                   for found in driver.children(recursive=True)]
+        with open(tmp_path_factory.getbasetemp() / "ended", "w") as fh:
+            fh.write("\\n".join(f"{p.pid} {p.create_time()}" for p in browser))
+        for found in browser:
+            try:
+                found.kill()
+            except psutil.NoSuchProcess:
+                # Ending the browser's main process can end a helper first.
+                pass
+        return browser
+"""
+
+
+def _run_inner(tmp_path: Path, ui_browser: Any, tests: str) -> str:
+    """Run `tests`, after `_END_THE_BROWSER`, in an inner pytest on `ui_browser`'s engine,
+    and give its output, asserting the run exited 0; a browser process it listed and left
+    running is killed."""
+    import psutil
+
+    inner = tmp_path / "inner"
+    ended = inner / "ended"
+    (tmp_path / "test_gone.py").write_text(textwrap.dedent(_END_THE_BROWSER)
+                                           + textwrap.dedent(tests))
+    browsers_dir = _browsers_dir(ui_browser.browser_type.executable_path)
+    try:
+        done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                               "--basetemp", str(inner),
+                               "--ui-browser", ui_browser.browser_type.name, str(tmp_path)],
+                              cwd=tmp_path, capture_output=True, text=True,
+                              timeout=_INNER_RUN_S,
+                              env={**os.environ, "PLAYWRIGHT_BROWSERS_PATH": str(browsers_dir)})
+    finally:
+        for found in _stopped(ended):
+            try:
+                found.kill()
+            except psutil.Error:
+                pass
+    out = done.stdout + done.stderr
+    assert ended.exists() and ended.read_text().split(), \
+        f"the inner test ended no browser process:\n{out}"
+    # "2 passed, 1 error" (a relaunched browser's teardown raising) exits 1.
+    assert done.returncode == 0, out
+    return out
+
+
+@pytest.mark.browser
+def test_an_inner_run_whose_teardown_errors_fails_the_row(tmp_path, ui_browser):
+    # Both inner tests pass and a teardown raises, so the run reads "2 passed, 1 error" and
+    # exits 1; the gone-browser rows must not pass on it.
+    with pytest.raises(AssertionError) as raised:
+        _run_inner(tmp_path, ui_browser, """
+            import sys
+
+            import pytest
+
+            @pytest.fixture
+            def raises_at_teardown():
+                yield
+                raise RuntimeError("a teardown that fails")
+
+            def test_lists_a_process_that_has_ended(tmp_path_factory):
+                # `_run_inner` wants a listed process; this one has already exited.
+                child = psutil.Popen([sys.executable, "-c", "pass"])
+                made = child.create_time()
+                child.wait()
+                (tmp_path_factory.getbasetemp() / "ended").write_text(f"{child.pid} {made}")
+
+            def test_passes_and_its_teardown_raises(raises_at_teardown):
+                pass
+        """)
+    assert re.search(r"\b2 passed, 1 error", str(raised.value)), raised.value
+
+
+@pytest.mark.browser
+def test_a_browser_that_has_gone_is_launched_again_for_the_next_test(tmp_path, ui_browser):
+    # The first inner test ends the browser and makes calls until Playwright sees it gone;
+    # the next one still gets a browser that opens a page.
+    out = _run_inner(tmp_path, ui_browser, """
+        from moxi_dev.testing import wait_for
+
+        def test_a_browser_ended_from_outside(ui_browser, tmp_path_factory):
+            end_the_browser(tmp_path_factory)
+
+            def gone():
+                try:
+                    ui_browser.new_page().close()
+                except Exception:
+                    pass
+                return not ui_browser.is_connected()
+
+            wait_for(gone, 20, what="Playwright to see the browser gone")
+
+        def test_the_next_test_opens_a_page(ui_browser):
+            page = ui_browser.new_page()
+            assert page.evaluate("1 + 1") == 2
+            page.close()
+    """)
+    assert re.search(r"\b2 passed", out), out
+
+
+@pytest.mark.browser
+def test_a_browser_that_dies_after_a_tests_last_call_is_launched_again(tmp_path, ui_browser):
+    # The first inner test ends the browser and makes no call after, so Playwright still
+    # reads it connected; the next one still gets a browser that opens a page.
+    out = _run_inner(tmp_path, ui_browser, """
+        def test_a_browser_ended_after_the_last_call(ui_browser, tmp_path_factory):
+            ui_browser.new_page().close()
+            browser = end_the_browser(tmp_path_factory)
+            psutil.wait_procs(browser, timeout=20)
+            assert ui_browser.is_connected()
+
+        def test_the_next_test_opens_a_page(ui_browser):
+            page = ui_browser.new_page()
+            assert page.evaluate("1 + 1") == 2
+            page.close()
+    """)
+    assert re.search(r"\b2 passed", out), out
+
+
+@pytest.mark.browser
+def test_a_browser_ended_at_the_bound_is_not_launched_again(tmp_path, ui_browser):
+    # The fixtures end the browser at `CALL_S` in the first inner test; the next one gets
+    # the same browser, as the module doc says.
+    out = _run_inner(tmp_path, ui_browser, """
+        import moxi_ui.testing
+
+        first = []
+
+        def test_a_browser_ended_at_the_bound(ui_browser, request, tmp_path_factory):
+            first.append(ui_browser)
+            end_the_browser(tmp_path_factory)
+            request.config.stash[moxi_ui.testing._DRIVER].end("a call")
+
+        def test_the_next_test_has_the_same_browser(ui_browser):
+            assert ui_browser is first[0]
+    """)
+    assert re.search(r"\b2 passed", out), out
 
 
 def test_a_call_that_returns_past_its_bound_leaves_one_warning_naming_it(monkeypatch):
