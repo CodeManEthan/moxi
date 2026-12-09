@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import test from "node:test";
 
+import { readFacts } from "../../../ui/web/src/home-model.ts";
 import {
-  claimOf, factsReport, goodValue, LIVE_MAX, liveEntry, liveOf, ORDER, READ_MS, VERSION,
+  claimOf, factsReport, goodValue, HOME_FACTS_EVENT, homeFacts, LIVE_MAX, liveEntry, liveOf, ORDER, READ_MS,
+  VERSION,
 } from "../src/facts-model.ts";
 import { Feed, parseList } from "../src/feed.ts";
 import { stateOf } from "../src/rows-model.ts";
@@ -145,4 +147,50 @@ test("a topic event replaces the list after a good read", async () => {
   await feed.refresh();
   feed.topic(list([WORKING, IDLE]));
   assert.deepEqual(Object.keys(factsReport(goodValue(feed)).live), [`claude/${CLAUDE}`, `codex/${ROLLOUT}`]);
+});
+
+// -- Home -----------------------------------------------------------------------------------
+
+test("Home gets a fact per session turns can say of, by claim: working in a turn, else idle", () => {
+  assert.equal(HOME_FACTS_EVENT, "moxi-home-facts");
+  assert.deepEqual(homeFacts(list([WORKING, IDLE])), { facts: [
+    { key: `claude/${CLAUDE}`, mark: "working", words: "working" },
+    { key: `codex/${ROLLOUT}`, mark: "idle", words: "idle" },
+  ] });
+  assert.deepEqual(homeFacts(list([])), { facts: [] });
+});
+
+test("Home's facts are the sessions `live` holds, so what turns can't say of is left out", () => {
+  const unsure = { ...WORKING, key: "claude-s", session_id: "id-s", facts: { ...WORKING.facts, session_id: "id-s", stale: true } };
+  const twice = [session("claude-t", "id-t"), session("claude-u", "id-t")];
+  const many = Array.from({ length: LIVE_MAX + 5 }, (_, n) => session(`claude-${n}`, `id-${n}`));
+  for (const sessions of [[WORKING, unsure, ...twice, IDLE], many]) {
+    const one = list(sessions);
+    assert.deepEqual(homeFacts(one).facts.map((fact) => fact.key), Object.keys(liveOf(one)));
+  }
+});
+
+test("no list, or one whose first scan hasn't finished, reports nothing to Home", () => {
+  assert.equal(homeFacts(null), null);
+  assert.equal(homeFacts(list([WORKING], { listed: false })), null);
+});
+
+test("Home reads every fact turns sends as sent", () => {
+  const report = homeFacts(list([WORKING, IDLE]));
+  assert.deepEqual(readFacts(report), report.facts);
+  assert.equal(readFacts(homeFacts(null)), null);
+});
+
+test("a failed read reports nothing to Home, and the next good read puts the facts back", async () => {
+  const ok = { status: 200, data: { now: NOW, ...list([WORKING]) } };
+  let i = 0;
+  const answers = [ok, { status: 500, data: null }, ok];
+  const feed = new Feed(async () => answers[i++], parseList, () => {}, { wait: async () => {} });
+  const out = [];
+  for (let n = 0; n < answers.length; n += 1) {
+    await feed.refresh();
+    out.push(homeFacts(goodValue(feed)));
+  }
+  assert.deepEqual(out, [{ facts: [{ key: `claude/${CLAUDE}`, mark: "working", words: "working" }] }, null,
+                         { facts: [{ key: `claude/${CLAUDE}`, mark: "working", words: "working" }] }]);
 });

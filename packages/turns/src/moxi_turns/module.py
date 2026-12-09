@@ -94,6 +94,8 @@ PAGE = "moxi_turns.page:PAGE"
 #: its page shows the running sessions with turns' live state, so the panel leaves the band;
 #: its address still opens it. `project-facts`, which draws nothing, tells the Projects page
 #: which sessions are in a turn, by session, so that page can say which running lines work.
+#: `session-facts`, which draws nothing either, tells Home whether each session turns can
+#: read is working or idle, by session claim, for the rows that draw sessions.
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Live sessions", "contract": 1, "place": "page",
              "group": "daily", "order": 25, "band_unless": ["sessions"],
@@ -107,6 +109,11 @@ COMPONENTS = {
                                                   "doc": "the projects the page holds, JSON"},
                                      "open": {"type": "string",
                                               "doc": "the key of the opened project"}}},
+    "session-facts": {"script": "session-facts.js", "title": "Live sessions",
+                      "doc": "Whether each session turns can read is working or idle, by "
+                             "session, for Home",
+                      "contract": 1, "place": "block", "home": True, "home_as": "facts",
+                      "about": "session", "order": 20},
 }
 DOCTOR = "moxi_turns.doctor:check"
 #: A hook may cost the agent at most twice the floor, `python -I -c pass`.
