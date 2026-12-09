@@ -1,0 +1,40 @@
+{
+  "tip": "0e94dcba1454a4296782ae2dde17fdea1a1ee4ef",
+  "base": "e8651a8d4611fb16d10e7d7839dec18ee938bc15",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base e8651a8d4611fb16d10e7d7839dec18ee938bc15",
+  "exit": 1,
+  "packages": {
+    "moxi": "passed",
+    "sessions": "passed",
+    "turns": "passed",
+    "cache": "passed",
+    "comms": "passed",
+    "usage": "passed",
+    "moxi-dev": "failed",
+    "launcher": "passed",
+    "repo": "passed",
+    "secrets": "passed",
+    "projects": "passed",
+    "slots": "passed",
+    "services": "passed",
+    "ui": "passed",
+    "notes": "passed",
+    "loadout": "passed",
+    "tunnel": "passed",
+    "connector": "passed",
+    "rounds": "passed",
+    "publishing": "passed",
+    "memory": "passed",
+    "statusline": "passed",
+    "directories": "passed",
+    "fleet": "passed",
+    "machines": "passed",
+    "remote": "passed"
+  },
+  "failed_ids": [
+    "lint moxi-dev: undeclared dependencies in tests/ \u2014 packages/moxi-dev/tests/test_kit.py:820:12 DEP001 '_wmi' imported but missing from the dependency definitions"
+  ],
+  "environment_failures": [],
+  "duration_s": 226,
+  "notes": "Lint failed (deptry DEP001 on _wmi in moxi-dev tests), so moxi-dev check ran no test suites; other packages show 'passed' for static steps only. Playwright chromium v1248 could not be downloaded (proxy blocks cdn.playwright.dev); this did not matter because no browser tests ran."
+}
