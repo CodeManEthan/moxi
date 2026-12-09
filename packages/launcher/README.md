@@ -565,8 +565,20 @@ guard; after the bound, the guard refuses further calls and tells the child to f
 Only calls admitted by every guard count toward `run_limit_calls`; refused calls do not.
 With `run_limit_s` set to 0, these limits therefore do not bound a child that keeps making
 refused calls. Each new turn starts both counts again. A reporting child may still run
-its listed `moxi turns report` command after the bound. Run limits need turns and
-currently run on Claude Code; a nonzero limit on another harness is refused `not-yet`.
+its listed `moxi turns report` command after the bound. turns warns once a turn before
+the bound (its `run_limit.warn_percent`), naming the launch's hand-off file when it has
+one, else the report.
+
+A run limit is enforced or refused, never silently absent. A nonzero limit is taken only
+where the launch's tool calls reach turns' full endpoint and turns' run-limit guard judges
+its harness: Claude Code attended, or headless (its endpoint is the full one). Every
+other limited launch is refused `run-limit-unreachable`, saying why: turns not installed,
+a harness turns doesn't reach or whose calls its guard doesn't judge (Codex, until
+turns' guard covers it), a Codex launch the composer resolves to `exec` or `interactive`,
+or a headless Claude Code launch while its endpoint runs guards only. The launch, its
+`preview` and `presets check` refuse it, as do `queue add` (at the job's target,
+headless when it names none) and `presets set rotation` and `presets check` for a
+rotation entry whose preset sets a limit its harness and target can't hold.
 
 ### Child presets
 
@@ -1732,7 +1744,7 @@ The settings, each a flag of `queue add`:
 | `--notify-on failed` | unset | the notify name is told of a failure or a cut-off only; while comms names a queue owner, a `done` end goes to the owner alone |
 | `--preset P` | the rotation entry's | `seat.NAME` or `project.NAME`; one whose posture rows differ from `[defaults]` only as an entry's own preset with `off_posture` (`off-posture-preset`) |
 | `--max-budget-usd N` | the preset's | Claude's own dollar stop for a headless run |
-| `--run-limit-s N`, `--run-limit-calls N` | the preset's | turns' run limit for each of the run's turns: past either, turns refuses the turn's further tool calls (0 is no limit); a harness turns can't hold to one is refused (`not-yet`) |
+| `--run-limit-s N`, `--run-limit-calls N` | the preset's | turns' run limit for each of the run's turns: past either, turns refuses the turn's further tool calls (0 is no limit); a limit turns would not judge at the job's harness and target is refused (`run-limit-unreachable`) |
 | `--keep-open` | off | a slot run stays open after its first turn, where without it its waiter exits the session once that turn has ended |
 | `--wall-clock-s N` | the rotation entry's `wall_clock_s` | how long each of the job's runs may last, in seconds, 60 to 86400, before its waiter ends it |
 | `--round R --step S [--stage B<n>]` | none | queue a round's step (below): its folder, work, notify name and tier's model come from rounds |
@@ -1914,7 +1926,14 @@ first turn names it through the general `handoff_to` launch
 row and says its first line is `state: left`, `state: blocked: <why>`, or `state: done`.
 `blocked` fails and is told before any exit-status outcome; `left` continues after a
 completed turn, while an ordinary nonzero exit fails. Three unasked hand-offs in a row
-fail `hand-off-loop`. A continuation is a fresh launch with the original brief, the last
+from runs that made no commit fail `hand-off-loop`. A run's commits are those on the
+first-parent line from the HEAD it started on to the HEAD it ended on in the job's
+folder, read when it ends. A run that made one or more breaks the row, as a hand-off the
+queue asked for does, so a sliced build that commits a slice per run never loops; a run
+whose commits can't be read (a folder outside git, no starting HEAD, a failed read)
+counts, since no evidence of work is not work. The line is the folder's, not the
+session's: a commit another session makes in the job's folder during the run, or a
+fast-forward pull there, counts as the run's and breaks the row too. A continuation is a fresh launch with the original brief, the last
 run's hand-off when it wrote one, a new destination, and no declaration.
 
 Every queued Claude run, and every run of a `--work build` job on any harness, is meant
@@ -1951,7 +1970,7 @@ other outcomes in between don't reset; the one that reaches it fails the job
 `context-handoff-loop`. A `state: done` hand-off is `done` whatever fired. Off-branch,
 removal, a turn's failure or rate limit, a lost run, the wall-clock bound and `blocked`
 settle as before the marks are read. An unverified `state: left` keeps the
-three-in-a-row `hand-off-loop` behavior. The next run is a fresh session, or a fresh fork
+three-in-a-row `hand-off-loop` behavior, where a run that committed breaks the row. The next run is a fresh session, or a fresh fork
 of its clean fork base, with the last hand-off when one was written, and gets its own
 marks from its own restart point; a stopped session is never resumed. A fork base whose
 run would continue fails `base-not-done`, as before.
@@ -2504,7 +2523,8 @@ session the launcher did not start holds its name (with `Open` to that session w
 roster names it), or `not running`. A preset applies only when it is picked: picking a project on the line applies none and takes off
 a project preset picked before (a seat stays), and Home opens with none. A preset that
 names a place, `Scratch` among them, moves the line there. The chip in the box sets the
-harness, the model and the effort. The button names where the launch runs, and its caret
+harness, the model and the effort; it, and each harness in its menu, is led by ui's
+harness mark. The button names where the launch runs, and its caret
 opens the choices: each slot with its state, your terminal, or headless. While a project
 preset without a fixed `identity` is applied and comms is installed, Home suppresses
 earlier or default comms name fill and labels the button with the preset's next free comms
@@ -2605,10 +2625,15 @@ runs today, and one click runs it again where the button places a launch.
 
 **The Sessions row on Home.** Under the box, the row `Sessions` says how many launched
 sessions are running (`3 running`), and shows nothing when none is. Click it to open the
-list in place: at most four sessions, each with its name, where it runs (the slot,
+list in place: at most four sessions, each led by ui's harness mark (`<moxi-ui-harness>`,
+named `<harness_name> · <model>`), with its name, its model and where it runs (the slot,
 `terminal` or `headless`, then the project or the folder's name), its cache when that is
 known, and on the second line the time and first line of the latest thing said in it,
-or when it was launched. A session that waits on agents, subagents or open holds while
+or when it was launched. A session's name is its comms identity; else its launch name
+without the date and time a name template puts first (`20261201-1614-hd-draft` shows as
+`hd-draft`); else, when that leaves nothing or the launch has no name of its own, its
+folder and the time it started (`moxi · 04:13 PM`). Pointing at the row shows the launch's
+full name and its request id. A session that waits on agents, subagents or open holds while
 its cache is warm, with nothing set to keep it warm, comes first and says in heavy type when its cache
 goes cold and what it waits on; the row then names it while closed and rises above the
 rows that need nothing. `Open` goes to the session's transcript on the sessions page, and
@@ -2616,14 +2641,16 @@ rows that need nothing. `Open` goes to the session's transcript on the sessions 
 launch's row in Home's Launches list, opened (`#launch-<request id>`), and `All sessions`
 to turns' Live sessions, or with turns not installed either to Home's Launches list
 (`#launches`); neither names a module that isn't installed. On the phone the list is
-always open and shows each session's name, where it runs and its cache, with no time, no
-message and no `Open`; with neither sessions nor turns it has no `All sessions`, since the
-phone's Home shows no Launches list. The row reads
+always open and shows each session's mark, name, model, where it runs and its cache, with
+no time, no message and no `Open`; with neither sessions nor turns it has no `All sessions`,
+since the phone's Home shows no Launches list. The row reads
 `GET /api/running` and follows the stream's topic `running`; that route is the one the
 phone's gateway reaches, and it sends no path: a launch's folder goes by its name alone.
 Each entry also carries `model` and `effort`, the values the launch was made with as the
-command line spells them, each null where the launch set none; neither is marked, so the
-phone gets them as the desk does. `seat` names the seat preset the launch was made from,
+command line spells them, each null where the launch set none, and `harness_name`, the name
+a person knows its harness by (`moxi.harnesses.display_name`, which follows a
+`display_name` set in the `harnesses` setting); none is marked, so the phone gets them as
+the desk does. `seat` names the seat preset the launch was made from,
 null for any other launch; it is a name, as `identity` is, and not marked either. Home's
 Seat palette reads it, with `identity`, to say which seats run; `/api/agent-names` adds the
 seats comms says a session the launcher did not start holds. `next_keep_alive_at` says when keep-warm's next nudge
@@ -2671,8 +2698,9 @@ full-width heading of its own: `Launches`, how many launches were made today (`5
 or `50+ today` when every launch of the newest page is today's), and `All launches` at
 its right while there is more to show. The newest five launches show under it with no
 click. Each
-has the time it was made (its date for an earlier day), its name, its preset, harness,
-model and effort, and its state in a word: `spawning` or `failed` before its session
+has the time it was made (its date for an earlier day), ui's mark of its harness, its
+name (named as a running session is, its full name and request id in its tooltip), its
+preset, harness (by its `harness_name`), model and effort, and its state in a word: `spawning` or `failed` before its session
 started, with `(stale)` beside a launch still starting long after it should have, then
 `running` while its session is live and `ended` once it isn't. A failed launch has its
 reason under it in the error colour. Click a launch to open it: where it ran and its
@@ -2692,7 +2720,7 @@ an addressed launch, joined on `request_id`, and read again when a launch turns 
 to `ended` or a new launch arrives; a failed read draws no `Resume` and no error), and
 follows the stream's topics `launches` and `sessions`; each row of
 `/api/launches` carries `name`, what the launch is called wherever it is listed, and
-`model` and `effort` as `/api/running` gives them. The phone's gateway reaches none of
+`harness_name`, `model` and `effort` as `/api/running` gives them. The phone's gateway reaches none of
 those routes, so the phone's Home shows no Launches row.
 
 **On the Projects page.** With projects' page in the shell too, the launcher's

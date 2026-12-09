@@ -17,12 +17,27 @@ numbers only. Recorded, it makes the round's `retro` step done, and the round cl
 on it once nothing else is waited for.
 
 **A step report** (`kind = "step"`) is for a report step of the user's own that the
-round's flow has, and reads one build as a report of the build does, by the same
-rules of head and author, and is recorded under its step's name. Its findings are
-findings of the build, each kept with the step that raised it. It lists every open
-finding its own step's reports raised and no finding any other report raised: it sets
-its own step's findings only. A report of the build lists and sets every open finding,
-a step's included.
+round's flow has, or for its `render` step (`checking.verdict_steps`), and reads one
+build as a report of the build does, by the same rules of head and author, and is
+recorded under its step's name. Its findings are findings of the build, each kept with
+the step that raised it. It lists every open finding its own step's reports raised and
+no finding any other report raised: it sets its own step's findings only. A report of
+the build lists and sets every open finding, a step's included, except a render
+finding's state: only a report that read the pictures sets that, so a report of the
+build lists a render finding in the state the render reports and the lead's marks left
+it, and is refused for any other.
+
+**A render report** is the judge's step report on the pictures of a build's pages.
+Each of its findings names its `page`, and its verdict event keeps each finding's `page`
+and `before` (`report_block`). A finding the judge marks `before = true`, the page
+having had the defect before the build, in the report that raised it or in the one that
+sets it, may be set `no-action` only once a set of its page shot at the build's base (a
+`render.ran` with `shot_at = "base"`, exit 0, no problem, some pages and not the
+finding's among its missing ones) is recorded for the build since the finding was
+raised, and only by a report whose `[[wait]]` text names the finding's id: the defect
+then waits on the operator as that waiting item, and the build finishes. A defect the
+base pictures do not show, or on a page the base could not shoot, is new, and the report
+keeps it open.
 
 **A majors report** declares the decisions no build report will carry, each with its
 stage, and names in `stages` the builds it covers, so it can say a build has none. Each
@@ -85,6 +100,7 @@ The standing of a design, which its verdicts give, is `versions.standing`.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -92,8 +108,8 @@ from pathlib import Path
 from moxi import times
 
 from . import (brake, builds, checking, decisions, ending, findings, finish_gates, flows,
-               folders, model_tiers, open_builds, places, questions, report_block, stages,
-               stepping, tracing, versions, waits, write)
+               folders, model_tiers, open_builds, places, questions, render_step,
+               report_block, stages, stepping, tracing, versions, waits, write)
 from . import settings as own
 from . import state as states
 from .errors import BadBlock, NoLog, NoRound, Problem, Refused, RoundsError, Unmet
@@ -262,7 +278,7 @@ def _of_build(state: states.State, block: report_block.ReportBlock, *, name: str
     # A report of a step of the user's own speaks for its own step: it lists the
     # findings that step's reports raised, and only those.
     step = block.step if block.kind == report_block.STEP else findings.VERIFY_BUILD
-    if step != findings.VERIFY_BUILD and step not in checking.report_steps(state):
+    if step != findings.VERIFY_BUILD and step not in checking.verdict_steps(state):
         flow = stepping.current(state).name
         unmet.append(Unmet(
             f"the report is for the step {step}, and the flow {flow} of {name} has no "
@@ -293,6 +309,9 @@ def _of_build(state: states.State, block: report_block.ReportBlock, *, name: str
                 f"report of the step {step} lists it: a step's report sets only the "
                 "findings its own step raised", f"leave {one.id} out; a report of "
                 f"{one.step}, or the build's verification, sets its state"))
+    unmet += _render_states(block, held, step=step)
+    if step == report_block.RENDER:
+        unmet += _before_unmet(state, build, block, held, name=name)
     own_ids = {one.id for one in held}
     used = findings.taken(state, stage) - own_ids
     for one in block.findings:
@@ -376,6 +395,90 @@ def _of_build(state: states.State, block: report_block.ReportBlock, *, name: str
     return fields
 
 
+def _render_states(block: report_block.ReportBlock, held, *,
+                   step: str) -> list[Unmet]:
+    """What refuses a report of the build that lists a render finding of the build in a
+    state other than the one on record: only a report that read the pictures sets a
+    picture's finding."""
+    if step != findings.VERIFY_BUILD:
+        return []
+    rendered = {one.id: one for one in held if one.step == report_block.RENDER}
+    unmet = []
+    for one in block.findings:
+        was = rendered.get(one.id)
+        if was is not None and one.state != was.state:
+            unmet.append(Unmet(
+                f"the finding {was.key} was raised by a report of {report_block.RENDER} "
+                f"and is {was.state} on record, and the report of the build lists it "
+                f"{one.state}: only a report that read the pictures sets a render "
+                "finding's state",
+                f'list {one.id} as "{was.state}"; a {report_block.RENDER} report, or '
+                "the lead's mark of a minor or a note, sets its state"))
+    return unmet
+
+
+def _before_unmet(state: states.State, build: builds.Build,
+                  block: report_block.ReportBlock, held, *, name: str) -> list[Unmet]:
+    """What refuses a render report that sets `no-action` a finding marked
+    `before = true`, by this report or by the one that raised it: no set of the page it
+    names shot at the build's base recorded since the finding was raised, or no
+    `[[wait]]` of the report whose text names the finding's id."""
+    raised = {one.id: one.raised for one in held}
+    raised_before = _raised_before(state, build, raised)
+    ran = render_step.runs(state, build)
+    unmet = []
+    for one in block.findings:
+        if not ((one.before or one.id in raised_before)
+                and one.state == report_block.NO_ACTION):
+            continue
+        key = f"{build.stage}.{one.id}"
+        marked = ("is marked before = true" if one.before
+                  else "was raised marked before = true")
+        since = raised.get(one.id)
+        if since is None or not any(event["n"] > since
+                                    and render_step.is_base_set(event, one.page)
+                                    for event in ran):
+            when = ("it is raised by this report" if since is None
+                    else "it was raised")
+            unmet.append(Unmet(
+                f"the render finding {key} {marked} and set "
+                f'"{report_block.NO_ACTION}", and no set of its page shot at the '
+                f"build's base is recorded since {when}: that the page had the "
+                "defect is shown by a picture of the base, never taken on a guess",
+                f"leave it open; shoot the base, then re-check: moxi rounds render "
+                f"{name} {build.stage} --at base"))
+        if not any(_names(wait.text, one.id) for wait in block.waits):
+            unmet.append(Unmet(
+                f"the render finding {key} {marked} and set "
+                f'"{report_block.NO_ACTION}", and no [[wait]] of the report names '
+                f"{one.id}: the defect the page already had waits on the operator as "
+                "a waiting item",
+                f"add a [[wait]] whose text names the page, the defect and {one.id}"))
+    return unmet
+
+
+def _raised_before(state: states.State, build: builds.Build,
+                   raised: dict[str, int]) -> frozenset[str]:
+    """The ids among `raised` (each finding's id and the line of the report that raised
+    it) whose raising report marked them `before = true`, as its verdict event keeps
+    them."""
+    by_line = {one.n: one for one in findings.verdicts_of(state, build)}
+    found = set()
+    for id_, n in raised.items():
+        verdict = by_line.get(n)
+        if verdict is not None and any(
+                entry.get("id") == id_ and entry.get("before") is True
+                for entry in verdict.findings):
+            found.add(id_)
+    return frozenset(found)
+
+
+def _names(text: str, id_: str) -> bool:
+    """Whether `text` names the id `id_` as a word of its own, alone or after its stage
+    and a dot, and not as the start of a longer number."""
+    return re.search(rf"(?<![A-Za-z0-9]){re.escape(id_)}(?![0-9])", text) is not None
+
+
 def _traced(state: states.State, block: report_block.ReportBlock, *,
             name: str) -> Unmet | None:
     """What the check of the trace rows of the version a design report read refuses
@@ -403,13 +506,24 @@ def lists(block: report_block.ReportBlock) -> dict[str, list[dict]]:
     some."""
     said: dict[str, list[dict]] = {}
     if block.kind != report_block.MAJORS:
-        said["findings"] = [{"id": one.id, "severity": one.severity, "state": one.state,
-                             "text": one.text} for one in block.findings]
+        said["findings"] = [_finding(one) for one in block.findings]
     if block.waits:
         said["waits"] = [{"id": one.id, "text": one.text} for one in block.waits]
     if block.decisions:
         said["decisions"] = [_decision(one) for one in block.decisions]
     return said
+
+
+def _finding(one: report_block.Finding) -> dict:
+    """A finding of a report's block as its verdict's event holds it: a render
+    report's with its `page`, and `before` when it is true."""
+    entry: dict[str, object] = {"id": one.id, "severity": one.severity,
+                                "state": one.state, "text": one.text}
+    if one.page is not None:
+        entry["page"] = one.page
+    if one.before:
+        entry["before"] = True
+    return entry
 
 
 def _decision(one: report_block.Decision) -> dict:

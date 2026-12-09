@@ -966,7 +966,12 @@ def lock_free(sid) -> bool:
 def test_a_refused_new_adapter_leaves_the_sessions_memory_while_claude_runs(
         rig, fake_claude, turns_plugins):
     """A new adapter whose bind is refused ends while `claude` runs: the session's
-    runtime directory (its roster memory) stays for the adapter that binds next."""
+    runtime directory (its roster memory) stays for the adapter that binds next.
+
+    The prompt's one line is the refusal's, or, when the refusal comes after the
+    listener's wait, the line for a new adapter that is still binding; both are true
+    when said. The refusal itself is read from what it leaves: the lock free, the
+    adapter gone, the memory kept."""
     from moxi_comms import claimfile as cf
     from moxi_comms import listener
 
@@ -983,7 +988,9 @@ def test_a_refused_new_adapter_leaves_the_sessions_memory_while_claude_runs(
         kill_adapter(rig, adapter)
         rig.shim(name=NAME, global_=True)
         said = answer(env, "prompt")
-        assert "mail has stopped" in said, said
+        first = said.split("\n", 1)[0]
+        assert (first.startswith(f"comms: mail has stopped for {NAME}. ")
+                or first == listener.respawn_line(NAME, None)), said
         assert wait_until(lambda: lock_free(sid),
                           timeout=PROC_WAIT_S), "the new adapter ended"
         assert memory.exists(), "the roster memory stays"

@@ -184,6 +184,11 @@ class Ping:
         given = dict(given) if isinstance(given, Mapping) else {}
         decision = decide(self.entries, tool, agent_id, given)
         if decision.deny is not None:
+            from . import run_limit
+
+            if decision.deny == run_limit.NO_GUARD:
+                run_limit.mark_refused(self.harness, _text(data.get("session_id")),
+                                       env=self.env)
             return render(self.harness, deny=decision.deny)
         if not decision.ask:
             return render(self.harness)

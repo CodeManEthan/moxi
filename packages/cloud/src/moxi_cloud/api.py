@@ -1,0 +1,81 @@
+"""cloud's API, interface 1: what a start returns, as data.
+
+A module that takes cloud reaches this through the core, so cloud stays optional for it:
+
+    found = moxi.modules.load("cloud", interface=1)
+
+`start(*, key=None, root=None, task=None, how="link") -> Started` gets a project's data
+ready on your machine and starts its session, the start `moxi cloud start` makes
+(`moxi_cloud.start` has every step). `key` is a projects key, or `root` a folder inside
+the project's git work tree: exactly one is given. `task` is the session's first
+message. `how` is `"link"`, which makes the session's link, or `"cli"`, which needs a
+task and runs `claude --cloud <task>` in the project's root on a private terminal of its
+own, types nothing into it, and ends it at Claude Code's folder trust question or at
+cloud's `cli_wait_s`, each refused. Any other `how` is refused. It never raises for a case
+it refuses: `Started.refused` says why and `code` is 1.
+
+`Started` is a start's result and `Line` one line of it.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+
+#: A `Line`'s states.
+DONE = "done"
+SKIPPED = "skipped"
+WARNING = "warning"
+NOT_CHECKED = "not-checked"
+STATES = (DONE, SKIPPED, WARNING, NOT_CHECKED)
+#: The ways a session starts.
+LINK = "link"
+CLI = "cli"
+HOWS = (LINK, CLI)
+
+
+@dataclass(frozen=True)
+class Line:
+    """One line of a start: the piece it is about, its state (one of `STATES`) and its
+    text, the whole line a person reads."""
+
+    piece: str
+    state: str
+    text: str
+
+
+@dataclass(frozen=True)
+class Started:
+    """What a start did.
+
+    `ok` is true when the link was made or `claude --cloud` exited 0; `how` is `link` or
+    `cli`; `project` the project repo's `owner/name`, or None when refused before it was
+    known; `data_repos` the `owner/name` of each data repo the session gets or must
+    attach, in link order; `lines` every line of the start's steps and `--cli`'s cost
+    lines; `link` the session link (`how="link"`); `session` the first session URL
+    `claude` printed (`how="cli"`); `output` `claude`'s output as plain lines
+    (`how="cli"`); `refused` the refusal line, or None; `code` the exit code the CLI uses.
+    """
+
+    ok: bool
+    how: str
+    project: str | None = None
+    data_repos: tuple[str, ...] = ()
+    lines: tuple[Line, ...] = ()
+    link: str | None = None
+    session: str | None = None
+    output: tuple[str, ...] = ()
+    refused: str | None = None
+    code: int = 0
+
+
+def start(*, key: str | None = None, root: str | os.PathLike | None = None,
+          task: str | None = None, how: str = LINK) -> Started:
+    """Start a session for a project; see the module's docs."""
+    from .start import start as _start
+
+    return _start(key=key, root=root, task=task, how=how)
+
+
+__all__ = ["CLI", "DONE", "HOWS", "LINK", "Line", "NOT_CHECKED", "SKIPPED", "STATES",
+           "Started", "WARNING", "start"]

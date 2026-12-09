@@ -200,6 +200,25 @@ def test_a_declared_check_and_the_repos_brief_lines_reach_the_block(
     assert said[blank - 2:blank] == ["Keep test data made up.", "Run tests bounded."]
 
 
+@pytest.mark.parametrize("command_set, told", [(True, True), (False, False)])
+def test_the_finish_line_waits_for_the_render_step_where_the_build_may_owe_it(
+        round_dir, write_config, capsys, monkeypatch, command_set, told):
+    from moxi_rounds import settings as own
+
+    monkeypatch.setattr(own, "has_render_command", lambda _settings, _repo: command_set)
+    write_config("""\
+        [projects.proj-a]
+        check = { command = "true" }
+        """)
+    ready(round_dir)
+
+    said = commission(capsys)
+
+    assert ("finish: merge into main, by builder, after its verification is recorded "
+            "publishable by the checker and the render step is done at the tip and the "
+            "check passes at the tip." in said) is told
+
+
 def test_the_default_brief_lines_come_first_and_the_repos_own_after_them(
         round_dir, write_config, capsys):
     write_config("""\
