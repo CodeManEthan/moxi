@@ -282,9 +282,44 @@ def test_a_chats_dir_leading_out_of_the_root_is_write_failed(root, tool, tmp_pat
     elsewhere.mkdir()
     _chat_handoffs(root).parent.mkdir(parents=True)
     _chat_handoffs(root).symlink_to(elsewhere, target_is_directory=True)
-    result, _ = _file(tool)
+    result, logged = _file(tool)
     assert result.refusal == "write-failed"
     assert list(elsewhere.iterdir()) == []
+    assert logged["place_refused"] == "outside-root"
+    assert logged["place_compared"] == [os.path.realpath(elsewhere), os.path.realpath(root)]
+    assert str(elsewhere) not in result.text
+
+
+def _other_spelling(path: str, root: Path) -> str:
+    """Another spelling of the folder `path` under `root` that fails a plain prefix test
+    against the root: on Windows the `\\\\?\\` long form `os.path.realpath` can give for a
+    folder another call is making, elsewhere a doubled separator before the root's last
+    part."""
+    if os.name == "nt":
+        return "\\\\?\\" + path
+    head = os.path.dirname(os.path.realpath(root))
+    return head + os.sep + os.sep + path[len(head) + 1:]
+
+
+@pytest.mark.parametrize("made", [False, True], ids=["not made", "made"])
+def test_an_identifiers_path_read_back_in_another_spelling_is_still_under_the_root(
+        root, tool, monkeypatch, made):
+    keyed = _chat_handoffs(root)
+    if made:
+        keyed.mkdir(parents=True)
+    real = os.path.realpath
+
+    def spelled(path, **kwargs):
+        got = real(path, **kwargs)
+        if kwargs.get("strict") or os.path.basename(got) != keyed.name:
+            return got
+        return _other_spelling(got, root)
+
+    monkeypatch.setattr(chathandoffs.os.path, "realpath", spelled)
+    result, logged = _file(tool)
+    assert not result.is_error, (_refusal(result, root), logged)
+    assert result.structured["path"].startswith("chat-handoffs/by-identifier/id-alpha/")
+    assert len(_notes(root)) == 1
 
 
 def test_past_its_write_deadline_it_writes_nothing(root, tool, monkeypatch):
