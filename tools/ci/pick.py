@@ -106,7 +106,9 @@ WORKFLOWS = (".github/workflows/ci.yml", ".github/workflows/queue.yml")
 PATTERNS = ("browser (*)", "scoped (*)", "other (*)", "rounds-windows (*)",
             "rounds-macos (*)", "every-os (*)", "browser-other (*)", "secrets-windows")
 
-#: The outputs that hold a job's matrix rows, each with the job that reads it.
+#: The outputs that hold a job's matrix rows, each with the job that reads it. secrets'
+#: is one row or none, and its job reads it only to run or be skipped: a matrix there
+#: would add the row's value to the name GitHub shows.
 OUTPUTS = {"other": "other", "rounds_windows": "rounds-windows",
            "rounds_macos": "rounds-macos", "every_os": "every-os",
            "browser_other": "browser-other", "secrets": "secrets-windows"}

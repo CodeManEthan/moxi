@@ -288,7 +288,11 @@ def test_each_per_package_job_reads_the_pick_and_none_may_fail():
             assert needs_of(block) == ["pick"], (name, key)
             assert (f"    if: ${{{{ !github.event.deleted && needs.pick.outputs.{output} "
                     f"!= '[]' }}}}") in block, (name, key)
-            assert f"fromJSON(needs.pick.outputs.{output})" in block, (name, key)
+            if key == "secrets-windows":
+                # One run or none: a matrix would add its value to the shown name.
+                assert "    strategy:" not in block, (name, key)
+            else:
+                assert f"fromJSON(needs.pick.outputs.{output})" in block, (name, key)
             assert "always()" not in block and "cancelled()" not in block
         for key, block in found.items():
             assert "continue-on-error" not in block, (name, key)
@@ -314,6 +318,17 @@ def test_each_system_job_is_named_as_the_table_names_its_runs():
     for system, job in PICK.ROUNDS_JOBS.items():
         assert runs_on(ci[job], {})[0] == (system,)
     assert setting(ci["secrets-windows"], "runs-on") == "windows-latest"
+
+
+def test_github_shows_each_system_job_under_the_name_the_table_gives_it():
+    """The table's names are the ones GitHub lists, matrix values appended where a job's
+    name reads none of them, in both workflows, for a whole run's every leg."""
+    rows = PICK.rows(PICK.workspace(REPO))
+    for name in ("ci.yml", "queue.yml"):
+        found = jobs(name)
+        for job, output in SYSTEM_JOBS.items():
+            shown = [shown_name(job, found[job], leg) for leg in legs(found[job])]
+            assert shown == [PICK.job_name(job, row) for row in rows[output]], (name, job)
 
 
 def test_the_browser_install_retries_only_an_apt_failure():
@@ -763,6 +778,12 @@ def test_the_release_gate_names_every_job_of_a_whole_run_but_pick_and_linux():
     assert set(full_jobs) == set(whole)
     assert publishing["check-job"] == "linux" and publishing["check-workflow"] == "ci.yml"
     assert not {"pick", "linux"} & set(full_jobs)
+    # The gate reads the names GitHub lists: every leg of a whole run but pick and linux.
+    picked = {"browser": PICK.browser(workspace)}
+    shown = [shown_name(job, block, leg) for job, block in ci.items()
+             for leg in whole_legs(block, picked)]
+    assert len(shown) == len(set(shown))
+    assert set(shown) - {"pick", "linux"} == set(full_jobs)
     # Each package's Windows and macOS check is in one of the jobs the gate names.
     for system in PICK.SYSTEMS:
         assert f"{PICK.ROUNDS_JOBS[system]} (rest)" in full_jobs
@@ -982,6 +1003,57 @@ def legs(block: str) -> list[dict[str, object]]:
         if not fits:
             added.append(dict(row))
     return combined + added
+
+
+#: A matrix value that is a list the pick gives, by its output's name.
+PICKED_VALUES = re.compile(r"\$\{\{ fromJSON\(needs\.pick\.outputs\.(\w+)\) \}\}")
+
+
+def whole_legs(block: str, picked: dict[str, list[str]]) -> list[dict[str, object]]:
+    """A job's legs as `legs` reads them, with each value that stands for a list the pick
+    gives taken in turn from `picked`, that list by its output's name."""
+    found = []
+    for leg in legs(block):
+        lists = {}
+        for key, value in leg.items():
+            output = PICKED_VALUES.fullmatch(value) if isinstance(value, str) else None
+            lists[key] = picked[output.group(1)] if output else [value]
+        found.extend(dict(zip(lists, one)) for one in itertools.product(*lists.values()))
+    return found
+
+
+def shown_name(key: str, block: str, leg: dict[str, object]) -> str:
+    """The name GitHub lists a job's leg under: its `name:`, else its key, with each
+    `${{ matrix.<key> }}` filled from the leg; when the job has a matrix and its name
+    reads none of it, GitHub appends the leg's values, comma-separated in brackets."""
+    named = re.search(r"^    name: (.*)$", block, re.MULTILINE)
+    name = scalar(named.group(1)) if named else key
+    shown = re.sub(r"\$\{\{ matrix\.(\w+) \}\}", lambda one: str(leg[one.group(1)]), name)
+    assert "${{" not in shown, f"a job name this test can't read: {name!r}"
+    if leg and "${{" not in name:
+        values = list(leg.values())
+        assert all(isinstance(one, (str, int)) for one in values), (
+            f"matrix values this test can't append: {leg!r}")
+        shown += f" ({', '.join(str(one) for one in values)})"
+    return shown
+
+
+@pytest.mark.parametrize(("block", "leg", "shown"), [
+    # A fixed name and a matrix: GitHub appends the leg's values.
+    ("    name: secrets-windows", {"package": "secrets"}, "secrets-windows (secrets)"),
+    ("    name: x", {"os": "macos-latest", "bound": 1800}, "x (macos-latest, 1800)"),
+    # No name: the key, with the values appended.
+    ("    runs-on: x", {"os": "windows-latest"}, "job (windows-latest)"),
+    # A name that reads the matrix: nothing appended, the leg's other values included.
+    ("    name: other (${{ matrix.os }}, ${{ matrix.group }})",
+     {"os": "macos-latest", "group": "group-1", "packages": ["moxi"], "bound": 1800},
+     "other (macos-latest, group-1)"),
+    # No matrix: the name as written.
+    ("    name: secrets-windows", {}, "secrets-windows"),
+    ("    runs-on: x", {}, "job"),
+])
+def test_shown_name_reads_a_job_s_name_as_github_lists_it(block, leg, shown):
+    assert shown_name("job", block, leg) == shown
 
 
 def holds(variables: dict[str, str] | None, name: str, value: str) -> bool:

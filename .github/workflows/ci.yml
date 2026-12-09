@@ -498,10 +498,10 @@ jobs:
     # Only secrets is synced, so another package failing on Windows does not fail
     # this job.
     needs: pick
+    # It runs once or not at all, so it has no matrix: GitHub adds a matrix's values to
+    # a job's name that reads none of them, and the name the release gate and the pick
+    # read is secrets-windows alone.
     if: ${{ !github.event.deleted && needs.pick.outputs.secrets != '[]' }}
-    strategy:
-      matrix:
-        include: ${{ fromJSON(needs.pick.outputs.secrets) }}
     name: secrets-windows
     runs-on: windows-latest
     timeout-minutes: 30
