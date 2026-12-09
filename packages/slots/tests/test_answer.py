@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -35,11 +36,13 @@ class FakeDialog:
     `on_enter`: `die` (the pane dies), `leave` (the dialog is replaced by a prompt),
     `ignore`. `moves`: whether Up/Down move the marker (`wrong` moves it the other way).
     `torn`: seconds after each key during which a read shows a half-drawn frame.
-    `dead_at`: the clock time the pane dies by itself."""
+    `dead_at`: the clock time the pane dies by itself. `rule`: the character of the
+    full-width row the dialog is drawn below."""
 
     def __init__(self, head, choices, foot, *, marked=0, delay=0.3, on_enter="leave",
-                 moves="yes", torn=0.0, dead_at=None, in_mode=False):
+                 moves="yes", torn=0.0, dead_at=None, in_mode=False, rule="─"):
         self.head, self.choices, self.foot = list(head), list(choices), list(foot)
+        self.rule = rule
         self.marked = marked
         self.delay, self.on_enter, self.moves, self.torn = delay, on_enter, moves, torn
         self.dead_at, self.in_mode = dead_at, in_mode
@@ -82,7 +85,7 @@ class FakeDialog:
             return "\n".join(["─" * WIDTH, "❯ ", "─" * WIDTH, "  ready", ""])
         if self.last_key_at is not None and self.t - self.last_key_at < self.torn:
             return "\n".join(["history", "", ""])
-        rows = ["history", "─" * WIDTH, *self.head]
+        rows = ["history", self.rule * WIDTH, *self.head]
         rows += [(" ❯ " if i == self.marked else "   ") + c for i, c in enumerate(self.choices)]
         return "\n".join([*rows, *self.foot, ""])
 
@@ -210,6 +213,44 @@ def test_exit_dialog_with_a_scheduled_task_and_a_subagent_row_sends_nothing():
     done = drive(pane, CLAUDE_EXIT_DIALOG, 0)
     assert done.outcome == "mismatch" and "subagent" in done.why
     assert pane.sent() == []
+
+
+def test_exit_dialog_below_a_top_rule_is_one_read_then_enter():
+    pane = exit_dialog(items=("scheduled task · 7 3 1 1 * · noop",), rule="▔")
+    done = drive(pane, CLAUDE_EXIT_DIALOG, 0)
+    assert (done.outcome, done.why) == ("ended", "")
+    assert pane.sent() == ["Enter"]
+    assert pane.keys[0][2] == 0
+
+
+def test_exit_dialog_below_a_top_rule_with_a_subagent_row_sends_nothing():
+    pane = exit_dialog(items=("scheduled task · 7 3 1 1 * · noop", "subagent · Run sleep 90"),
+                       rule="▔")
+    done = drive(pane, CLAUDE_EXIT_DIALOG, 0)
+    assert done.outcome == "mismatch" and "subagent" in done.why
+    assert pane.sent() == []
+
+
+class CapturedExit(FakeDialog):
+    """The pane holds a whole captured exit dialog until Enter ends it."""
+
+    def __init__(self, name: str, width: int):
+        super().__init__((), (), (), on_enter="die")
+        path = Path(__file__).parent / "fixtures" / "screens" / name
+        self.capture, self.width = path.read_text(encoding="utf-8"), width
+
+    def read(self) -> Frame:
+        self.reads += 1
+        self._apply()
+        return Frame(self.capture, self.width, self.dead, self.in_mode)
+
+
+def test_the_2_1_340_exit_capture_is_answered_with_enter_on_exit_and_stop_tasks():
+    pane = CapturedExit("claude-2.1.340-exit-scheduled-task-200x50.plain.txt", 200)
+    done = drive(pane, CLAUDE_EXIT_DIALOG, 0)
+    assert (done.outcome, done.why) == ("ended", "")
+    assert pane.sent() == ["Enter"]
+    assert done.match.rows[done.match.marked].strip() == "❯ 1. Exit and stop tasks"
 
 
 def test_exit_dialog_that_ignores_enter_is_not_ended():
@@ -346,6 +387,13 @@ def test_a_mismatch_saves_the_region_plain_and_with_colour():
     assert record["plain"] == [" ❯ No, exit", "   Yes"]
     assert record["ansi"] == [" \x1b[1m❯\x1b[0m No, exit", "   Yes"]
     assert "history" not in json.dumps(record)
+
+
+def test_a_mismatch_below_a_top_rule_saves_the_rows_below_it():
+    text = "history\n" + "─" * 20 + "\nolder\n" + "▔" * 20 + "\n ❯ No, exit\n   Yes\n\n"
+    path = save_mismatch(CLAUDE_TRUST_DIR, "no row is the option", Frame(text, 20), text)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert record["plain"] == record["ansi"] == [" ❯ No, exit", "   Yes"]
 
 
 def test_the_store_keeps_the_last_twenty():

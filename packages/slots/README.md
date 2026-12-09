@@ -154,8 +154,8 @@ pause after upgrading so new server, watcher or core behavior takes effect.
   bypass-permissions warning makes Claude Code write
   `skipDangerousModePermissionPrompt: true` into `~/.claude/settings.json`, which turns
   the warning off for every later bypass session on the machine. The screens are matched
-  by their text, not by a version number; the test fixtures cover Claude Code 2.1.289 to
-  2.1.326. A screen that doesn't match is saved in slots' state directory (the last 20)
+  by their text, not by a version number, below the last full-width rule, a row of `─` or
+  of `▔`; the test fixtures cover Claude Code 2.1.289 to 2.1.340. A screen that doesn't match is saved in slots' state directory (the last 20)
   and nothing is pressed.
 - It reads three more screens and never presses a key on them: Claude Code's first-run
   theme picker and welcome screen ("Security notes ... Press Enter to continue"), which

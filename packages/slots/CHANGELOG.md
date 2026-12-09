@@ -6,7 +6,9 @@
   well as shells and monitors: `CLAUDE_EXIT_DIALOG` matches it in full and `answer_screen`
   answers it with Enter on "Exit and stop tasks", which stops the task with the session.
   A dialog that lists any other kind (a subagent, anything unknown) still doesn't match,
-  and nothing is pressed.
+  and nothing is pressed. The dialog's top rule may be a row of `─` or of `▔`: Claude Code
+  2.1.340 draws it below a row of `▔` and no `─` row, and the last full-width row of
+  either is the rule the region starts below.
 
 - On macOS a run ended by a signal is recorded with that signal again. tmux there prints
   `#{pane_dead_signal}` as a name (`hup`, `term`) where Linux tmux prints the number, and
