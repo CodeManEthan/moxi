@@ -12,6 +12,11 @@
 - The band of pages takes room under the top line while it is open, and the page moves
   down under it. It was a layer over the page, and its lower edge cut through whatever
   the page showed first, such as the Rounds page's `Go through in order`.
+- For module authors: `shoot_page` and `read_clipped` in `moxi_ui.testing.browser` read
+  the band of pages only once the page has drawn a frame. Called just after the viewport
+  narrowed to a phone's width, they read the band still open from the wider width, so
+  under load the band closed after the kit had read it and a shot named `shown` showed
+  it hidden.
 - For module authors: when one of `moxi_ui.testing`'s own calls to Playwright runs past its
   bound, the fixture now waits (up to `WAIT_S`) for the browser's processes it killed to
   end before the call fails or goes on. On Windows a killed process ends a moment after
