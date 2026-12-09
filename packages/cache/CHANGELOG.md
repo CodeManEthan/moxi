@@ -63,8 +63,8 @@
 
 - `moxi cache timers` said "not asked: the process lacks the process's environment cannot
   be read" for a `requires_env` subscription where a process's environment can't be read
-  (always on Windows). It says "not asked: the process's environment cannot be read";
-  `timer.ENV_UNREAD` names that entry of `missing_env`.
+  (a process that is gone or another user's). It says "not asked: the process's
+  environment cannot be read"; `timer.ENV_UNREAD` names that entry of `missing_env`.
 - moxi-cache supports Windows, macOS and Linux. Its metadata names all three and no longer
   declares an operating-system classifier exception, and its README's install words name
   the three systems and their units: a systemd user unit, a launch agent, a Task Scheduler

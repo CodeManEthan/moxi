@@ -133,8 +133,9 @@ moxi cache doctor
 browser page. `moxi cache doctor` then shows the watcher's unit and its state. `moxi
 uninstall cache` stops and removes the unit and takes cache out of the `moxi` tool. It
 keeps cache's config and state under the core's uninstall rules, as for any module: cache
-declares no store, so `--purge` removes only the core's own logs for it. The core's
-README, at
+declares no store, so `--purge` removes only the core's own stores for it (the gate's
+logs and the doctor's `doctor.json`) and cache's `setup.json` entry. The core's README,
+at
 [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi/tree/main/packages/moxi), covers
 the `moxi` command and how `moxi install` works; the repository's README lists the other
 modules.
