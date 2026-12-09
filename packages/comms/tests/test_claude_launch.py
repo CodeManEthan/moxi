@@ -11,7 +11,6 @@ exits. A name the daemon refuses ends the launch before `claude` starts.
 
 from __future__ import annotations
 
-import errno
 import json
 import os
 import subprocess
@@ -20,7 +19,7 @@ import textwrap
 import time
 
 import pytest
-from conftest import LAUNCHES, UNIX_SOCKETS, wait_until
+from conftest import LAUNCHES, UNIX_SOCKETS, WrapperHandle, wait_until
 
 import bind_kit
 from moxi import exit as moxi_exit
@@ -40,14 +39,24 @@ def binding(rig, qualified=NAME):
 
 @pytest.fixture
 def fake_claude(tmp_path):
+    # A Python script, not a shell one: macOS shows no other process its system
+    # binaries' environment (`/bin/sh`'s among them), and a respawn reads claude's.
     out = tmp_path / "claude.out"
     script = tmp_path / "claude"
     script.write_text(textwrap.dedent(f"""\
-        #!/bin/sh
-        if [ -S "$MOXI_COMMS_CLAIM_SOCKET" ]; then echo socket-ready >> {out}; fi
-        echo "pid $$" >> {out}
-        echo "args $*" >> {out}
-        while [ ! -e {tmp_path}/release ]; do sleep 0.05; done
+        #!{sys.executable}
+        import os, stat, sys, time
+        with open({str(out)!r}, "a") as f:
+            sock = os.environ.get("MOXI_COMMS_CLAIM_SOCKET", "")
+            try:
+                if stat.S_ISSOCK(os.stat(sock).st_mode):
+                    f.write("socket-ready\\n")
+            except OSError:
+                pass
+            f.write("pid %d\\n" % os.getpid())
+            f.write("args " + " ".join(sys.argv[1:]) + "\\n")
+        while not os.path.exists({str(tmp_path / "release")!r}):
+            time.sleep(0.05)
         """))
     script.chmod(0o755)
     return script, out, tmp_path / "release"
@@ -99,6 +108,201 @@ def test_the_launch_forks_a_bound_adapter_before_claude_and_it_ends_with_claude(
     assert "claude pid" in log.read_text()
 
 
+@pytest.mark.skipif(sys.platform != "win32",
+                    reason="Windows' wrapper replaces its adapter; Linux and macOS: the "
+                           "daemon and the listener, below")
+def test_on_windows_the_wrapper_replaces_a_killed_adapter(rig, tmp_path, turns_plugins):
+    """The wrapper is the respawner: a killed adapter is replaced while `claude` runs,
+    the new one binds the same name, holds the respawn lock, leaves the session's note,
+    and the launch still ends with `claude`'s code."""
+    from conftest import ADDITIONS_COMMS_ONLY_PATCH
+
+    from moxi import files
+    from moxi_comms.adapters import respawn
+
+    sid = "5e55a1d0-0000-4000-8000-0000000000f2"
+    out, release = tmp_path / "claude.out", tmp_path / "release"
+    body = tmp_path / "claude_body.py"
+    body.write_text(textwrap.dedent(f"""\
+        import os, time
+        open({str(out)!r}, "a").write("pid %d\\n" % os.getpid())
+        while not os.path.exists({str(release)!r}):
+            time.sleep(0.05)
+        raise SystemExit(4)
+        """))
+    shim = tmp_path / "claude.cmd"
+    shim.write_text(f'@"{sys.executable}" "{body}" %*\r\n')
+    code = (ADDITIONS_COMMS_ONLY_PATCH +
+            "from moxi_comms.adapters import session; raise SystemExit(session.main("
+            f"['--name', {NAME!r}, '--session-id', {sid!r}, '--claude', {str(shim)!r}]))")
+    proc = subprocess.Popen([sys.executable, "-c", code], env=dict(os.environ),
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    log = session.log_dir() / f"claude-{sid}.log"
+    try:
+        assert wait_until(lambda: out.exists() and binding(rig) is not None,
+                          timeout=PROC_WAIT_S), "bound and claude runs"
+        assert wait_until(lambda: "is up (pid" in log.read_text(), timeout=PROC_WAIT_S)
+        line = next(x for x in log.read_text().splitlines() if "is up (pid" in x)
+        old = int(line.rsplit("(pid ", 1)[1].rstrip(")"))
+        kill_adapter(rig, old)
+        assert wait_until(lambda: binding(rig) is not None,
+                          timeout=PROC_WAIT_S), "a new adapter binds the name again"
+        assert "this wrapper starts a new one" in log.read_text()
+        with pytest.raises(files.LockTimeout):
+            with files.lock(respawn.lock_path(sid), timeout_s=0):
+                pass
+        assert wait_until(lambda: (session.sessions_dir() / sid / respawn.NOTE).exists(),
+                          timeout=PROC_WAIT_S), "the new adapter leaves the note"
+        assert proc.poll() is None, "the wrapper runs on"
+    finally:
+        release.touch()
+    proc.wait(timeout=PROC_WAIT_S)
+    assert proc.returncode == 4, proc.stderr.read()
+    assert wait_until(lambda: binding(rig) is None,
+                      timeout=PROC_WAIT_S), "the name deregisters"
+
+
+@pytest.mark.skipif(sys.platform != "win32",
+                    reason="Windows' spawn and wait; Linux and macOS exec, above")
+def test_on_windows_the_wrapper_starts_claude_through_its_cmd_shim_and_waits(
+        rig, tmp_path, turns_plugins):
+    """The wrapper stays as the session's root: the adapter binds before `claude.cmd`
+    starts, the launched process runs under the wrapper, and the wrapper exits with its
+    code once it ends; the name deregisters and the session's directory goes."""
+    from conftest import ADDITIONS_COMMS_ONLY_PATCH
+
+    out, release = tmp_path / "claude.out", tmp_path / "release"
+    body = tmp_path / "claude_body.py"
+    body.write_text(textwrap.dedent(f"""\
+        import os, sys, time
+        with open({str(out)!r}, "a") as f:
+            f.write("pid %d\\n" % os.getpid())
+            f.write("args " + " ".join(sys.argv[1:]) + "\\n")
+        while not os.path.exists({str(release)!r}):
+            time.sleep(0.05)
+        raise SystemExit(3)
+        """))
+    shim = tmp_path / "claude.cmd"
+    shim.write_text(f'@"{sys.executable}" "{body}" %*\r\n')
+    code = (ADDITIONS_COMMS_ONLY_PATCH +
+            "from moxi_comms.adapters import session; raise SystemExit(session.main("
+            f"['--name', {NAME!r}, '--session-id', {SID!r}, '--claude', {str(shim)!r}, "
+            "'--', '--model', 'haiku']))")
+    proc = subprocess.Popen([sys.executable, "-c", code], env=dict(os.environ),
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        assert wait_until(lambda: out.exists() and "args" in out.read_text(),
+                          timeout=PROC_WAIT_S)
+        lines = out.read_text().splitlines()
+        assert lines[1].startswith(f"args --session-id {SID} ")
+        assert lines[1].endswith(f"--model haiku -n {NAME}")
+        b = binding(rig)
+        assert b is not None and b.session_id == SID, "bound before claude started"
+        # The wrapper is the root: this test's child, or the interpreter a venv's
+        # redirector starts under it; claude runs under it.
+        from moxi_comms.membership import DEFAULT_PROC
+        [root] = [r["pid"] for r in claimfile.read(SID)["roots"]]
+        assert proc.pid in [p for p, _ in DEFAULT_PROC.ancestry(root)][:2]
+        claude_pid = int(lines[0].split()[1])
+        assert root in [p for p, _ in DEFAULT_PROC.ancestry(claude_pid)][1:]
+    finally:
+        release.touch()
+    proc.wait(timeout=PROC_WAIT_S)
+    assert proc.returncode == 3, proc.stderr.read()
+    assert wait_until(lambda: binding(rig) is None,
+                      timeout=PROC_WAIT_S), "the name deregisters"
+    assert wait_until(lambda: not (session.sessions_dir() / SID).exists(),
+                      timeout=PROC_WAIT_S)
+
+
+#: A stand-in for turns' Claude host on Windows: run through its console-script
+#: launcher, it writes its arguments, holds its lifeline, and when the lifeline closes
+#: says so and exits 5.
+WINDOWS_HEADLESS_HOST = """\
+import os, sys, time
+from moxi import proc
+out = {out!r}
+def closed():
+    with open(out, "a") as fh:
+        fh.write("lifeline-closed\\n")
+    os._exit(5)
+with open(out, "a") as fh:
+    fh.write("args " + " ".join(sys.argv[1:]) + "\\n")
+proc.lifeline(on_close=closed)
+while True:
+    time.sleep(0.05)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32",
+                    reason="Windows' spawn and wait; Linux and macOS exec the host, "
+                           "test_claude_headless")
+@pytest.mark.parametrize("ending", ["killed", "exit-session"])
+def test_on_windows_a_headless_hosts_lifeline_closes_when_its_adapter_ends(
+        rig, tmp_path, turns_plugins, ending):
+    """A headless launch's host runs through its real console-script launcher holding
+    the wrapper's `fd` lifeline. The adapter holds the session open while it runs; when
+    it ends, killed or asked to by `exit-session` (its root watch's `end`), the wrapper
+    closes the lifeline, the host ends, and the wrapper exits with the host's code."""
+    from conftest import ADDITIONS_COMMS_ONLY_PATCH
+
+    from moxi_comms import claimhold
+    from moxi_dev.testing import console_script
+
+    sid = "5e55a1d0-0000-4000-8000-0000000000f3"
+    out = tmp_path / "host.out"
+    (tmp_path / "bin").mkdir()
+    script = console_script(tmp_path / "bin", session.HOST,
+                            WINDOWS_HEADLESS_HOST.format(out=str(out)))
+    code = (ADDITIONS_COMMS_ONLY_PATCH +
+            "import moxi.paths as _mp, pathlib as _pl; _real = _mp.script; "
+            f"_mp.script = lambda name: (_pl.Path({str(script)!r}) "
+            f"if name == {session.HOST!r} else _real(name)); "
+            "from moxi_comms.adapters import session; raise SystemExit(session.main("
+            f"['--name', {NAME!r}, '--session-id', {sid!r}, '--headless', "
+            "'--brief', 'summarise the open branches', '--exit', 'after=2h']))")
+    proc = subprocess.Popen([sys.executable, "-c", code], env=dict(os.environ),
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    log = session.log_dir() / f"claude-{sid}.log"
+    try:
+        assert wait_until(lambda: out.exists() and "args" in out.read_text(),
+                          timeout=PROC_WAIT_S), \
+            proc.stderr.read() if proc.poll() is not None else "the host did not start"
+        assert f"--session-id {sid} " in out.read_text()
+        assert wait_until(lambda: binding(rig) is not None, timeout=PROC_WAIT_S)
+        assert wait_until(lambda: log.exists() and "is up (pid" in log.read_text(),
+                          timeout=PROC_WAIT_S)
+        time.sleep(0.3)
+        assert "lifeline-closed" not in out.read_text(), "the adapter holds it open"
+        assert proc.poll() is None
+        if ending == "killed":
+            line = next(x for x in log.read_text().splitlines() if "is up (pid" in x)
+            kill_adapter(rig, int(line.rsplit("(pid ", 1)[1].rstrip(")")))
+        else:
+            record = claimfile.read(sid)
+            assert claimhold.call(record["socket"], "end") == {"ok": True, "ending": True}
+        proc.wait(timeout=PROC_WAIT_S)
+        assert "lifeline-closed" in out.read_text(), "the host ended on its lifeline"
+        assert proc.returncode == 5, proc.stderr.read()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    assert wait_until(lambda: binding(rig) is None,
+                      timeout=PROC_WAIT_S), "the name deregisters"
+
+
+def test_on_windows_an_unnamed_resume_is_refused_before_anything_starts(
+        monkeypatch, capsys):
+    with monkeypatch.context() as patched:
+        patched.setattr(sys, "platform", "win32")
+        code = session.main(["--name", NAME, "--", "--continue"])
+    assert code == 2
+    err = capsys.readouterr().err
+    assert err == ("moxi-comms-claude: on Windows a resumed session must be named: use "
+                   "--resume <session id>\n")
+
+
 @LAUNCHES
 def test_a_word_that_never_comes_ends_the_launch_and_starts_no_claude(tmp_path):
     """An adapter that never gives its word holds the launch up by `ready_wait`, then
@@ -121,7 +325,6 @@ def test_a_word_that_never_comes_ends_the_launch_and_starts_no_claude(tmp_path):
     assert session.READY_WAIT == 15.0
 
 
-@LAUNCHES
 def test_the_wrapper_reads_the_adapters_word_in_a_bounded_time():
     """A refusal comes with its reason, an adapter that ended without a word reads as
     failed, and only the first word is said. A word the wrapper's end can't take any
@@ -149,7 +352,6 @@ def test_the_wrapper_reads_the_adapters_word_in_a_bounded_time():
     assert word.teller(w)(word.BOUND) is False
 
 
-@LAUNCHES
 def test_the_waiting_notice_comes_once_and_only_when_the_word_is_late():
     notices = []
     r, w = os.pipe()
@@ -163,6 +365,31 @@ def test_the_waiting_notice_comes_once_and_only_when_the_word_is_late():
         assert notices == [1], "a word already there says nothing of waiting"
     finally:
         os.close(r)
+
+
+def test_the_word_is_read_from_a_childs_output_pipe():
+    """The pipe Windows' wrapper reads, the adapter's stdout, carries the word as a
+    forked adapter's pipe does: a late word is read once it comes, and one that never
+    comes leaves the wait at its deadline."""
+    late = subprocess.Popen(
+        [sys.executable, "-c",
+         "import sys, time; time.sleep(0.3); sys.stdout.write('Rheld'); sys.stdout.flush()"],
+        stdout=subprocess.PIPE)
+    try:
+        assert word.await_word(late.stdout.fileno(), PROC_WAIT_S) == (word.REFUSED, "held")
+    finally:
+        late.stdout.close()
+        late.wait(PROC_WAIT_S)
+    silent = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"], stdout=subprocess.PIPE)
+    try:
+        started = time.monotonic()
+        assert word.await_word(silent.stdout.fileno(), 0.3) is None
+        assert time.monotonic() - started < 0.3 + 1.0
+    finally:
+        silent.kill()
+        silent.wait(PROC_WAIT_S)
+        silent.stdout.close()
 
 
 def run_wrapper(script, name, sid, *extra):
@@ -220,44 +447,43 @@ def test_a_launch_with_no_daemon_is_tempfail_before_claude_starts(rig, fake_clau
                       timeout=PROC_WAIT_S)
 
 
-# ------------------------------------------------------------- the wrapper's pidfd
+# ------------------------------------------------------------- the adapter's handle
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="pidfds are Linux's")
-def test_the_pidfd_comes_from_the_system_call_when_python_lacks_the_wrapper(monkeypatch):
-    """A Python built without `os.pidfd_open` still gets a working pidfd: it polls
-    unready while the process runs and ready once it has ended. A pid that names no
-    process raises OSError with the call's own errno, ESRCH, as the wrapper does."""
-    import select
+def test_the_adapter_watches_its_root_by_handle_and_start_time():
+    """`watch_root` takes the handle in the adapter and checks the start time the
+    wrapper read before the fork: a live root gives a handle that sees its end; a root
+    that ended, or a start time that isn't the pid's, tells the wrapper FAILED."""
+    from moxi import proc as moxi_proc
 
-    from moxi_comms.adapters import terminal
-    monkeypatch.delattr(os, "pidfd_open", raising=False)
+    from moxi_comms.adapters import claude_adapter
+    from moxi_comms.adapters.word import FAILED
+
     proc = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"],
                             stdin=subprocess.PIPE)
-    fd = terminal.pidfd_open(proc.pid)
     try:
-        assert os.get_inheritable(fd) is False
-        poller = select.poll()
-        poller.register(fd, select.POLLIN)
-        assert poller.poll(0) == [], "the process still runs"
-        proc.stdin.close()
-        proc.wait(timeout=30)
-        assert poller.poll(5000) != [], "the pidfd is ready once the process has ended"
+        root = moxi_proc.identity(proc.pid)
+        r, w = os.pipe()
+        handle = claude_adapter.watch_root(root, w)
+        os.close(w)
+        os.close(r)
+        assert handle is not None
+        with handle:
+            assert not claude_adapter.ended(handle)
+            proc.stdin.close()
+            proc.wait(timeout=30)
+            claude_adapter.wait_for_exit(handle)
+            assert claude_adapter.ended(handle)
+        for stale in (root, moxi_proc.ProcId(proc.pid, root.started - 100.0), None):
+            r, w = os.pipe()
+            try:
+                assert claude_adapter.watch_root(stale, w) is None
+                assert os.read(r, 4096).decode().startswith(FAILED)
+            finally:
+                os.close(r)
     finally:
-        os.close(fd)
         if proc.poll() is None:
             proc.kill()
             proc.wait()
-    with pytest.raises(OSError) as raised:
-        terminal.pidfd_open(2 ** 22 + 1)     # past the kernel's largest pid
-    assert raised.value.errno == errno.ESRCH
-
-
-def test_where_no_pidfd_exists_the_helper_fails_as_the_wrapper_would(monkeypatch):
-    from moxi_comms.adapters import terminal
-    monkeypatch.delattr(os, "pidfd_open", raising=False)
-    monkeypatch.setattr(sys, "platform", "darwin")
-    with pytest.raises(AttributeError):
-        terminal.pidfd_open(os.getpid())
 
 
 # ------------------------------------------------------------- the id the launch names
@@ -339,14 +565,19 @@ def test_a_fork_is_named_a_new_id(capsys, passthrough):
 ], ids=["continue", "-c", "resume", "-r", "resume-search", "resume-then-flag",
         "from-pr", "from-pr=", "teleport", "teleport="])
 def test_an_unnamed_resume_passes_through_and_names_no_id(capsys, passthrough):
-    code, sid, argv, _ = dry_run(capsys, *passthrough)
-    assert code == 0 and argv == passthrough, "unchanged, no --session-id added"
+    """On Linux and macOS it starts, naming no id; Windows refuses it before anything
+    starts, since there only the id says which session is the launch's."""
     stated, added = session.launch_session_id(passthrough)
     assert (stated, added) == (None, []), "the binding states no id until the look"
+    assert session.launch_session_id(passthrough, SID) == (None, [])
+    code, sid, argv, err = dry_run(capsys, *passthrough)
+    if sys.platform == "win32":
+        assert code == 2 and "a resumed session must be named" in err
+        return
+    assert code == 0 and argv == passthrough, "unchanged, no --session-id added"
     code, sid, argv, _ = dry_run(capsys, *passthrough, own=SID)
     assert (code, sid, argv) == (0, SID, passthrough), \
         "the wrapper's own id names the session dir and nothing else"
-    assert session.launch_session_id(passthrough, SID) == (None, [])
 
 
 @pytest.mark.parametrize("passthrough", [
@@ -364,6 +595,8 @@ def test_an_uppercase_id_is_stated_in_lowercase(capsys, passthrough):
 def test_an_uppercase_own_id_is_named_and_stated_in_lowercase(capsys):
     code, sid, argv, _ = dry_run(capsys, own=SID.upper())
     assert (code, sid, argv) == (0, SID, ["--session-id", SID])
+    if sys.platform == "win32":
+        return                                  # an unnamed resume is refused there
     code, sid, argv, _ = dry_run(capsys, "--continue", own=SID.upper())
     assert (code, sid, argv) == (0, SID, ["--continue"]), "the session dir, in lowercase"
 
@@ -673,7 +906,7 @@ def test_an_adapter_whose_bound_cant_be_delivered_lets_the_name_go(rig):
     from moxi_comms.adapters import claude_adapter
 
     shim = rig.shim(name="reviewer", scope="proj-a", start=False)
-    handle, alive = os.pipe()            # readable once `alive` closes: the wrapper runs
+    handle = WrapperHandle()              # the wrapper runs
     gone, w = os.pipe()
     os.close(gone)                        # the wrapper's end of the word pipe is closed
     tell = word.teller(w)
@@ -690,8 +923,7 @@ def test_an_adapter_whose_bound_cant_be_delivered_lets_the_name_go(rig):
         assert claude_adapter.serve(shim, os.getpid(), handle, say=say,
                                     turns=turns) == moxi_exit.TEMPFAIL
     finally:
-        os.close(alive)
-        os.close(handle)
+        handle.gone.set()
     assert bound_when_told == [True]
     assert wait_until(lambda: binding(rig, "reviewer@proj-a") is None,
                       timeout=PROC_WAIT_S), \
@@ -707,13 +939,9 @@ def test_an_adapter_whose_wrapper_is_gone_before_it_starts_never_binds(rig, monk
     started = []
     monkeypatch.setattr(claude_adapter.ClaudeAdapter, "start",
                         lambda self, **kw: started.append(1))
-    handle, alive = os.pipe()
-    os.close(alive)                       # the wrapper has ended
-    try:
-        assert claude_adapter.serve(shim, os.getpid(), handle,
-                                    say=lambda code, reason="": True) == moxi_exit.TEMPFAIL
-    finally:
-        os.close(handle)
+    handle = WrapperHandle(ended=True)    # the wrapper has ended
+    assert claude_adapter.serve(shim, os.getpid(), handle,
+                                say=lambda code, reason="": True) == moxi_exit.TEMPFAIL
     assert started == []
     assert binding(rig, "reviewer@proj-a") is None
 
@@ -740,8 +968,11 @@ def start_wrapper(sid, script):
 
 def claude_env(pid) -> dict:
     """The environment `claude` started with: what turns hands comms' listener."""
-    raw = open(f"/proc/{pid}/environ", "rb").read().split(b"\0")
-    return dict(x.decode().split("=", 1) for x in raw if b"=" in x)
+    from moxi import proc as moxi_proc
+
+    env = moxi_proc.process_env(pid)
+    assert env is not None, f"the environment of pid {pid} could not be read"
+    return env
 
 
 def prompt(env) -> str:
@@ -757,11 +988,11 @@ def prompt(env) -> str:
 def kill_adapter(rig, pid):
     import signal
 
-    os.kill(pid, signal.SIGKILL)
+    os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))    # Windows: TerminateProcess
     assert wait_until(lambda: binding(rig) is None, timeout=PROC_WAIT_S), "the binding went"
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="pidfds are Linux's")
+@LAUNCHES
 def test_a_killed_adapter_is_replaced_at_the_next_prompt_with_no_relaunch(
         rig, fake_claude, turns_plugins):
     """An MCP shim Claude Code spawned again bound its session again. A killed adapter
@@ -821,7 +1052,7 @@ def test_a_killed_adapter_is_replaced_at_the_next_prompt_with_no_relaunch(
     assert wait_until(lambda: cf.read(sid) is None, timeout=PROC_WAIT_S)
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="pidfds are Linux's")
+@LAUNCHES
 def test_the_daemon_replaces_a_killed_adapter_at_once_with_no_prompt(
         rig, fake_claude, turns_plugins):
     """The daemon sees the dropped connection and starts a new adapter itself: it binds
@@ -867,7 +1098,7 @@ def test_the_daemon_replaces_a_killed_adapter_at_once_with_no_prompt(
     assert wait_until(lambda: cf.read(sid) is None, timeout=PROC_WAIT_S)
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="pidfds are Linux's")
+@LAUNCHES
 def test_a_new_adapter_whose_bind_is_refused_says_mail_has_stopped_and_why(
         rig, fake_claude, turns_plugins):
     """A new adapter that can't bind (another session took the name meanwhile) keeps
@@ -909,7 +1140,7 @@ def answer(env, event) -> str:
                                            session_id="s-1", env=dict(env))) or ""
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="pidfds are Linux's")
+@LAUNCHES
 def test_a_session_whose_adapter_is_gone_still_gets_layer_one_and_its_deltas(
         rig, fake_claude, turns_plugins):
     """A start (a resume, a `/clear`, a compaction) while the adapter is gone gets
@@ -962,7 +1193,7 @@ def lock_free(sid) -> bool:
         return False
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="pidfds are Linux's")
+@LAUNCHES
 def test_a_refused_new_adapter_leaves_the_sessions_memory_while_claude_runs(
         rig, fake_claude, turns_plugins):
     """A new adapter whose bind is refused ends while `claude` runs: the session's
@@ -1001,7 +1232,7 @@ def test_a_refused_new_adapter_leaves_the_sessions_memory_while_claude_runs(
     proc.wait(timeout=PROC_WAIT_S)
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="pidfds are Linux's")
+@LAUNCHES
 def test_a_new_adapter_starts_isolated_in_the_sessions_runtime_dir(
         rig, fake_claude, turns_plugins, tmp_path):
     """The new adapter's interpreter reads no `PYTHONPATH` from the session's
@@ -1031,7 +1262,9 @@ def test_a_new_adapter_starts_isolated_in_the_sessions_runtime_dir(
         line = next(x for x in log.read_text().splitlines()
                     if "respawned adapter for claude pid" in x)
         new = int(line.rsplit("(pid ", 1)[1].rstrip(")"))
-        assert os.readlink(f"/proc/{new}/cwd") == str(memory.parent)
+        import psutil
+        assert os.path.realpath(psutil.Process(new).cwd()) == \
+            os.path.realpath(memory.parent)
         assert not marker.exists(), "the session's PYTHONPATH loaded nothing"
         assert wait_until(lambda: cf.socket_answers(cf.read(sid)), timeout=PROC_WAIT_S)
     finally:
@@ -1039,7 +1272,7 @@ def test_a_new_adapter_starts_isolated_in_the_sessions_runtime_dir(
     proc.wait(timeout=PROC_WAIT_S)
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="pidfds are Linux's")
+@LAUNCHES
 def test_a_respawn_waits_no_longer_than_its_bound_for_a_slow_starter(
         monkeypatch, tmp_path):
     """The starter's leaving and the new adapter's word share one wait, `wait_s`, which

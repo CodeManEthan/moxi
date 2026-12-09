@@ -170,6 +170,44 @@ def test_a_state_root_it_cannot_write_or_read_is_a_row(no_device, mode):
     assert list((no_device / "moxi").iterdir()) == []
 
 
+def _deny(path: Path, rights: str) -> None:
+    """Deny this user `rights` on `path` and what it holds (icacls), or with `rights`
+    empty take the denial off again."""
+    import csv
+
+    whoami = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True,
+                            text=True, check=True).stdout
+    sid = next(csv.reader(io.StringIO(whoami)))[1]
+    argv = (["/deny", f"*{sid}:(OI)(CI)({rights})"] if rights else ["/remove:d", f"*{sid}"])
+    subprocess.run(["icacls", str(path), *argv], check=True, capture_output=True)
+
+
+@pytest.mark.skipif(sys.platform != "win32",
+                    reason="a denial in the access list (icacls) is Windows's; Linux and "
+                           "macOS take the mode away in the test above")
+@pytest.mark.parametrize(("rights", "has_id"), [("WD,AD", False), ("RD", True)])
+def test_on_windows_a_state_root_it_cannot_write_or_read_is_a_row(no_device, rights,
+                                                                   has_id):
+    """The twin of the mode test. Write denied (no new file or folder): the row says no
+    id yet and nothing is written. Read denied: the row is an error. Windows lets every
+    user pass through a folder it can't list, so an id that isn't there reads as missing
+    either way; the read case has an id to be refused."""
+    (no_device / "moxi").mkdir(parents=True)
+    if has_id:
+        (no_device / "moxi" / "device-id").write_text("0123abcd\n")
+    _deny(no_device, rights)
+    try:
+        code, out = doctor(env={"PATH": ""})
+    finally:
+        _deny(no_device, "")
+    assert code == 0, out
+    device = rows(out)["device"]
+    assert device.startswith("ERROR: " if has_id else "none set yet ("), device
+    assert sorted(p.name for p in no_device.iterdir()) == ["moxi"]
+    assert sorted(p.name for p in (no_device / "moxi").iterdir()) == (
+        ["device-id"] if has_id else [])
+
+
 # --------------------------------------------------------------------------- send-only tokens
 
 def test_a_programs_name_whose_token_this_process_cant_read_says_renew_where_it_sends(
@@ -259,3 +297,8 @@ def test_queue_owner_doctor_accepts_a_standing_identity(tmp_path):
 
     _code, out = doctor(socket_path=tmp_path / "none.sock")
     assert rows(out)["queue owner"] == "queue-lead, a standing identity"
+
+
+def test_on_windows_the_codex_row_says_its_sandbox_reaching_the_pipe_is_unproved(tmp_path):
+    _, out = doctor(env={"PATH": str(tmp_path)})
+    assert (cli.CODEX_SANDBOX_UNPROVED in out) is (sys.platform == "win32")

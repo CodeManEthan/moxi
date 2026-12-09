@@ -931,8 +931,10 @@ ui = [
 dev = [
     { name = "httpx2" },
     { name = "moxi-cache" },
+    { name = "moxi-comms", extra = ["connector", "launcher"] },
     { name = "moxi-dev" },
     { name = "moxi-projects" },
+    { name = "moxi-secrets", extra = ["re2"] },
     { name = "moxi-ui", extra = ["testing"] },
     { name = "playwright" },
     { name = "pytest" },
@@ -963,8 +965,11 @@ provides-extras = ["codex", "launcher", "cache", "ui", "connector", "secrets", "
 dev = [
     { name = "httpx2", specifier = ">=2.16,<3" },
     { name = "moxi-cache", editable = "packages/cache" },
+    { name = "moxi-comms", extras = ["connector"], editable = "packages/comms" },
+    { name = "moxi-comms", extras = ["launcher"], editable = "packages/comms" },
     { name = "moxi-dev", editable = "packages/moxi-dev" },
     { name = "moxi-projects", editable = "packages/projects" },
+    { name = "moxi-secrets", extras = ["re2"], editable = "packages/secrets" },
     { name = "moxi-ui", extras = ["testing"], editable = "packages/ui" },
     { name = "playwright", specifier = ">=1.56,<2" },
     { name = "pytest" },

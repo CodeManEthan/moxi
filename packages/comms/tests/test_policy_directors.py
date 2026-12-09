@@ -313,10 +313,15 @@ def bound(launch, env, harness_pid, handle, w):
     return 0
 
 codex_wrapper._adapter_process = bound
+# Windows starts the adapter and the host as children: an adapter that says bound and
+# waits for its stdin, the wrapper's lifeline, to close, and a host that exits at once.
+codex_wrapper.ADAPTER_CODE = ("import sys; from moxi_comms.adapters import word; "
+                              "word.teller(1)(word.BOUND); sys.stdin.buffer.read()")
 launch = codex_wrapper.plan(
     codex_wrapper.build_parser().parse_args(["--name", "coder", "--no-window",
                                              *sys.argv[2:]]),
     cwd=sys.argv[1], endpoint=lambda: (None, "comms' daemon isn't running"))
+launch.host_argv = lambda host: [sys.executable, "-c", "pass"]
 written = []
 
 def exec_(binary, argv, env):
@@ -324,12 +329,13 @@ def exec_(binary, argv, env):
     return 0
 
 code = codex_wrapper.start(launch, "codex-host", ready_wait=10, exec_=exec_, roster={})
+if sys.platform == "win32":
+    written.append(launch.instructions.read_text())
 print(json.dumps({"code": code, "text": written[0] if written else None,
                   "policy": launch.agent.policy_directors}))
 """
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="comms runs on Linux only")
 @pytest.mark.parametrize("argv, present", [((), False), (("--director", "lead"), True)])
 def test_the_layer_one_codexs_start_writes_keys_on_launch_declared_only(
         tmp_path, argv, present):
@@ -339,7 +345,8 @@ def test_the_layer_one_codexs_start_writes_keys_on_launch_declared_only(
 
     from moxi_comms.context import CONTEXT_BLOCK, DIRECTOR_LINE
 
-    # `start` forks, so it runs in a child process, never in the test's own.
+    # `start` forks (Linux, macOS) or starts children (Windows), so it runs in a child
+    # process, never in the test's own.
     proc = subprocess.run([sys.executable, "-c", _CODEX_START, str(tmp_path), *argv],
                           env=dict(os.environ), capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0, proc.stderr

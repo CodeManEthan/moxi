@@ -127,20 +127,21 @@ def remove_paths(paths, after: dict) -> list:
 
 
 def other_opencode(exclude=()) -> list:
-    """(pid, command) of every running process whose program is `opencode`."""
+    """(pid, command) of every running process whose program is `opencode`, read
+    through the core's `moxi.proc.cmdline` on every system."""
+    import psutil
+    from moxi import proc as core
+
     found = []
-    for entry in Path("/proc").iterdir():
-        if not entry.name.isdigit() or int(entry.name) in exclude:
+    for pid in psutil.pids():
+        if pid in exclude:
             continue
-        try:
-            argv = (entry / "cmdline").read_bytes().split(b"\0")
-            exe = os.path.basename(os.readlink(entry / "exe"))
-        except OSError:
+        argv = core.cmdline(pid)
+        if not argv:
             continue
-        first = os.path.basename(argv[0].decode(errors="replace")) if argv else ""
-        if "opencode" in (first, exe):
-            found.append((int(entry.name), " ".join(a.decode(errors="replace")
-                                                     for a in argv if a)[:120]))
+        first = os.path.basename(argv[0].replace("\\", "/"))
+        if first.lower().removesuffix(".exe") == "opencode":
+            found.append((pid, " ".join(a for a in argv if a)[:120]))
     return found
 
 

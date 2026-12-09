@@ -31,13 +31,14 @@ from moxi_comms.constants import NAME_ENV
 from moxi_comms.membership import DEFAULT_PROC, TREE
 from moxi_dev.testing import PROC_WAIT_S
 
-#: The mark of a test of a respawn's start: comms replaces a dead adapter only where it can
-#: watch `claude` through a pidfd and read its environment from its `/proc` entry, and on
-#: Windows it starts none (`CannotRespawn`); the stand-in adapters there are Unix sockets.
+#: The mark of a test of the daemon's or the listener's respawn start: on Windows the
+#: session's wrapper replaces its adapter itself (`session.Keeper`, below), no respawn
+#: path reads another process's environment there, and the stand-in adapters here are
+#: Unix sockets.
 RESPAWNS = pytest.mark.skipif(
     sys.platform == "win32",
-    reason="Windows: comms starts no new adapter there (no pidfd to watch claude with, no "
-           "/proc to read its environment from), and the stand-in adapters are Unix sockets")
+    reason="Windows: the session's wrapper replaces its adapter, not the daemon or the "
+           "listener, and no process's environment is read there")
 
 KEY = "5e55a1d0-0000-4000-8000-0000000000c9"
 
@@ -73,6 +74,7 @@ def starts(monkeypatch) -> Starts:
 def respawner(starts, **kw) -> respawn.Respawner:
     kw.setdefault("gone_wait_s", 1.0)
     kw.setdefault("poll_s", 0.05)
+    kw.setdefault("wrapper_replaces", False)
     return respawn.Respawner(threading.Event(), systemd_run=None, start=starts, **kw)
 
 
@@ -257,7 +259,9 @@ def test_the_scope_unit_is_named_for_the_claim_key_and_unit_safe(key, unit):
      False),
     ("12:pids:/x\n0::/\n", False),
 ])
-def test_a_daemon_in_a_service_is_told_from_its_cgroup(tmp_path, cgroup, served):
+def test_a_daemon_in_a_service_is_told_from_its_cgroup(tmp_path, monkeypatch, cgroup,
+                                                      served):
+    monkeypatch.setattr(respawn.sys, "platform", "linux")
     path = tmp_path / "cgroup"
     path.write_text(cgroup)
     assert respawn.in_service(str(path)) is served
@@ -557,3 +561,99 @@ def test_a_stopping_daemons_drops_reach_no_respawner(rig):
     rig.daemon.stop()
     assert drops.keys == []
 
+
+
+# ------------------------------------------------------------------ each system
+
+def test_off_linux_no_daemon_is_in_a_service(tmp_path, monkeypatch):
+    """macOS forks the starter in a session of its own: no cgroup is read off Linux."""
+    path = tmp_path / "cgroup"
+    path.write_text("0::/user.slice/user@1000.service/app.slice/moxi-comms.service\n")
+    monkeypatch.setattr(respawn.sys, "platform", "darwin")
+    assert respawn.in_service(str(path)) is False
+
+
+def test_where_the_wrapper_replaces_the_daemon_starts_none_and_says_so(starts, caplog):
+    claimfile.write(KEY, record_for())
+    caplog.set_level(logging.INFO, logger="comms.claude.respawn")
+    r = respawner(starts, wrapper_replaces=True)
+    assert r.after_drop(KEY, "-") is None
+    r.sweep().join(10)
+    assert starts.calls == []
+    assert caplog.text.count("the session's wrapper replaces its adapter itself") == 2
+
+
+def test_where_the_wrapper_replaces_the_listener_starts_none(monkeypatch, caplog):
+    claimfile.write(KEY, record_for())
+    monkeypatch.setattr(respawn, "WRAPPER_REPLACES", True)
+    monkeypatch.setattr(respawn, "respawn_adapter", lambda *a, **k: pytest.fail("started"))
+    caplog.set_level(logging.INFO, logger="comms.listener")
+    assert listener.respawn_gone_adapter(session_env_for(KEY)) is None
+    assert "the session's wrapper replaces its adapter itself" in caplog.text
+
+
+# ------------------------------------------------------------------ the Windows wrapper
+
+class Adapters:
+    """A stand-in for the wrapper's start of a new adapter: records each `stopped_at`."""
+
+    def __init__(self, fail=None):
+        self.calls: list = []
+        self.fail = fail
+
+    def __call__(self, stopped_at):
+        if self.fail is not None:
+            raise self.fail
+        self.calls.append(stopped_at)
+        return object()
+
+
+def keeper(tmp_path, start, clock=None):
+    from moxi_comms.adapters.session import Keeper
+
+    return Keeper(KEY, start, log_path=tmp_path / "claude.log",
+                  note_dir=tmp_path / "session", clock=clock or FakeClock(1000.0))
+
+
+def test_the_wrapper_replaces_a_lost_adapter_at_most_three_times_in_ten_minutes(
+        tmp_path):
+    """Past the cap the wrapper leaves the note that mail has stopped, once, and
+    replaces it no more."""
+    claimfile.write(KEY, record_for())
+    clock = FakeClock(1000.0)
+    start = Adapters()
+    k = keeper(tmp_path, start, clock)
+    for at in ("1", "2", "3"):
+        assert k.lost(at) is not None
+        clock.advance(60)
+    assert start.calls == ["1", "2", "3"]
+    assert k.lost("4") is None
+    clock.advance(respawn.RESPAWN_WINDOW_S)
+    assert k.lost("5") is None, "past the cap it replaces it no more"
+    assert start.calls == ["1", "2", "3"]
+    note = (tmp_path / "session" / respawn.NOTE).read_text()
+    assert note.startswith("comms: mail has stopped for planner.")
+    assert "replaced 3 times in 10 minutes" in note
+    assert note.rstrip().endswith("relaunch the session to get its mail back.")
+    log = (tmp_path / "claude.log").read_text()
+    assert log.count("this wrapper starts a new one") == 3
+    assert log.count("mail has stopped") == 1
+
+
+def test_the_wrapper_starts_none_for_an_adapter_that_let_its_claim_go(tmp_path):
+    start = Adapters()
+    k = keeper(tmp_path, start)
+    assert k.lost("1") is None
+    claimfile.write(KEY, record_for())
+    assert k.lost("2") is None, "it replaces none once the claim was let go"
+    assert start.calls == []
+    assert not (tmp_path / "session" / respawn.NOTE).exists()
+    assert "let its claim go" in (tmp_path / "claude.log").read_text()
+
+
+def test_a_new_adapter_the_wrapper_cannot_start_stops_mail_and_says_why(tmp_path):
+    claimfile.write(KEY, record_for())
+    k = keeper(tmp_path, Adapters(fail=OSError("no interpreter")))
+    assert k.lost("1") is None
+    note = (tmp_path / "session" / respawn.NOTE).read_text()
+    assert "a new one can't be started: no interpreter" in note

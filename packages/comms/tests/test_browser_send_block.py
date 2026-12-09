@@ -10,7 +10,6 @@ rig, with the rig's roots in the shell's environment.
 from __future__ import annotations
 
 import re
-import sys
 from typing import Any
 
 import pytest
@@ -26,8 +25,6 @@ from test_reply_enforcement import PLANNER, P, last
 from moxi_comms import machine_line
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
-              pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                 reason="comms runs on Linux only"),
               pytest.mark.parametrize("backend", ["local"], indirect=True)]
 
 #: A page the shell places with nothing of comms' on it, so every comms request is the box's.
