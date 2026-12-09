@@ -8,7 +8,6 @@ import { FINE, parseView } from "./feed.ts";
 import { commandOf } from "./acts-model.ts";
 import { actArgv } from "./placed-model.ts";
 import type { Problem, ProblemAct } from "./placed-model.ts";
-import { modeWord } from "./items-model.ts";
 import { harnessesLine, homeForm } from "./words.ts";
 
 /** Nothing shows this long after the page opens, then `Reading…`. */
@@ -128,14 +127,6 @@ export function emptyLines(view: View): { line: string; parts: Array<{ text: str
         harnesses ? ` for ${harnesses}` : ""}.`, code: false },
     ],
   };
-}
-
-/** The Global file's group in the empty state: its mode, and for a mode that touches no
- * file the sentence that says so. */
-export function emptyGlobal(view: View): { mode: string; line: string | null } {
-  const word = modeWord(view.global.mode, view.global.chosen);
-  return { mode: word[0].toUpperCase() + word.slice(1),
-           line: word === "off" ? "loadout touches no global file" : null };
 }
 
 /** The `This page` group while the harness homes' note is set. */
