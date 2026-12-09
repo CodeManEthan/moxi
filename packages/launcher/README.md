@@ -2406,8 +2406,9 @@ and writes its record, then exits 1, so the watch's own run line reads failed.
 
 With the UI shell installed (`moxi install launcher --with ui`), the launcher works on the
 shell's Home and has no page of its own: the band shows no Launcher entry. It gives the
-shell seven pieces: the box on Home that starts a session, the Sessions row under it, the
-Launches row last of Home's rows, a launched session's state, red when it needs a look, a
+shell eight pieces: the box on Home that starts a session, the Sessions row under it, the
+Queue row, the Launches row last of Home's rows, a launched session's state, red when it
+needs a look, a
 block on the modules view listing each running launched session with its state, a block
 there listing the run queue's jobs with their state (see "The run queue"), and its facts on
 the Projects page.
@@ -2665,6 +2666,38 @@ those that come first) is a warning and nothing more: `goes cold at …` and `wa
 is launched (`--keep-warm on`, a preset, or the launch form's `Keep warm`), not from the
 row.
 
+**What the Sessions row sends Home.** The row's component, `running`, is announced with
+`about: "session"`, and each line it reports (see ui's `docs/home.md`, "The row contract")
+also carries `items` and `figures`, at the desk and on the phone:
+
+- an item for each session that waits with nothing keeping it warm, soonest cold first:
+  `key` its launch's request id, `title` its name as the row shows it, `words` when its
+  cache goes cold (`goes cold at 05:07 PM`, with `, est.` after a time that is estimated),
+  `harness` and `harness_label` (its `harness_name`), `model` when the launch set one,
+  `detail` where it runs (`slot 4`, `terminal` or `headless`), and at the desk `href`,
+  where the session's `Open` goes. Such a session also gives the report `needs: 20`.
+- a count for each harness that runs a session: `label` and `harness_label` the harness's
+  display name, `value` how many, and `harness`; the most sessions first, a tie in the
+  order the harnesses first come in the list.
+
+**Facts from other modules.** The row reads only the launcher's own routes; what other
+modules know of a session reaches it as facts Home hands it (the `facts` property), looked
+up by the session's claim, `<harness>/<session id>`. A launch whose session id the
+launcher hasn't learned yet gets none. A fact's `name`, a name typed for the session in
+its harness, wins over the launcher's own on the row, on the closed line and in the
+session's item; the item's `key` stays the request id. A fact's `mark`, `working` or
+`idle`, is drawn as ui's `<moxi-ui-mark>` beside the harness mark, and its `words` (else
+the mark's word) lead the row's second line, dim; only on a session with no state of the
+launcher's own, so a session that waits, is kept warm or has gone cold keeps its own. The
+line counts the sessions a fact says are working: `3 running · 2 working`. With no facts
+the row draws what it draws without them.
+
+**`needs-drawn`.** The component declares the attribute `needs-drawn`. While Home sets it,
+Home draws the waiting sessions itself, from the items, so the row leaves them out of its
+closed line and its opened list and adds how many are there: `3 running · 1 in Needs you
+above`. Its report still carries every item. Today's Home sets it on no row, so the row
+draws as it does without it.
+
 The count and the names come from the launch log and are never more than a few seconds
 behind it. The cache, the latest message and what a session waits on are read by the page
 server apart from them, in a pass over the 24 newest running sessions every 15 seconds and
@@ -2692,6 +2725,18 @@ case under its cap, nothing typed into the prompt box, and no ask since the sess
 last request that ended without a nudge. Any
 step it can't read counts against it, so the row says `goes cold` whenever a nudge is
 not certain. These reads write nothing, send nothing to a session and never ask slots.
+
+**The Queue row on Home.** The `queue-row` component (`home_as: "row"`, `order` 400, under
+the Sessions row and above the shell's Health row) says in one line how many queued jobs
+run, wait and are held by hand: `2 running · 3 waiting · 1 held`, naming only the counts
+above 0. A held job waits in its group but is counted as held, not as waiting; an ended
+job is not counted. Its report carries three count figures, `running`, `waiting` and
+`held`, zeros included, and never needs the user. With no such job, before the queue is
+read and when a read fails, it reports nothing and Home shows no row. The row neither
+opens nor links anywhere: the whole queue is still the `queue` block on the modules view.
+It reads `GET /api/queue` when it is placed and when the page is shown again, and follows
+the stream's topic `queue`. The phone's gateway reaches no queue route, so the phone's
+Home shows no Queue row.
 
 **The Launches row on Home.** Last of Home's rows, the Launches list stays open under a
 full-width heading of its own: `Launches`, how many launches were made today (`5 today`,
@@ -2874,7 +2919,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | projects | `project` keys, a project's agent listing, a directory's project key; with ui, the launcher's facts on the Projects page; the Projects, Topics and Agents tabs of Home's place menu | `cwd` paths and scratch launches only; the place menu is One-offs' list alone |
 | notes | the `notes_dir` row, and notes' handoff folder; a launch notes gives no notes directory has none; the `inbox` row, a launch in a new inbox one-off, with `+ New inbox folder` and the kept inbox folders in Home's place menu, and its Topics tab | the launcher's own handoff folder; no `inbox` row, inbox folders or Topics tab |
 | usage | the `warn_at`, `recycle_at_limit` and `stop_at` rows; a queued run's 1x notice and 1.5x queue stop | the rows are not offered; queued runs run unmarked, the gap shown |
-| ui | Home's box, Sessions row and Launches list, the sessions and queue blocks on the modules view, and its state views on other pages | the command line only |
+| ui | Home's box, Sessions row, Queue row and Launches list, the sessions and queue blocks on the modules view, and its state views on other pages | the command line only |
 | sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page | the row shows when each session was launched; `Open` goes to the launch's row in Home's Launches list, and `All sessions` to turns' Live sessions, or without turns to Home's Launches list |
 | connector | the `work` section of the connector's `startup` tool in the Claude apps; it brings the `secrets` extra (see "In the Claude apps") | no section |
 | secrets | the chat redaction the `work` section's lines go through | the `work` section is off |
