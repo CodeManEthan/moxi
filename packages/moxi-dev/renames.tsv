@@ -5729,6 +5729,7 @@ rounds	packages/rounds/tests/test_sweep.py	file.write(b"not an event\n")	use	fil
 rounds	packages/rounds/tests/test_sweep.py	opening.open_round(OTHER, description="a placeholder round", actor="planner",	use	actor=	by=
 rounds	packages/rounds/tests/test_sweep.py	opening.open_round(ROUND, description="a placeholder round", actor="planner",	use	actor=	by=
 rounds	packages/rounds/tests/test_sweep.py	with log.round_log(tmp_path / "notes" / "rounds" / "b-round").open("ab") as file:	use	file	fh
+rounds	packages/rounds/tests/test_switch_report.py	said = {"round": "proj-a/a-round", "flow": "full"}	keep	round	round
 rounds	packages/rounds/tests/test_trace.py	-	name	folder	round_dir_fixture
 rounds	packages/rounds/tests/test_trace.py	fold	name	folder	round_dir
 rounds	packages/rounds/tests/test_trace.py	folded	name	folder	round_dir
