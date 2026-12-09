@@ -13,6 +13,7 @@ import re
 
 import pytest
 from playwright.sync_api import expect
+from moxi_ui.testing.browser import tab
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(90, method="thread")]
 
@@ -164,17 +165,17 @@ def test_the_strip_is_one_tab_stop_at_the_selected_tab(ui_page):
     tabs[2][0]["selected"] = ""
     _place(ui_page, tabs, slots=[("action", "button", "+ Open…")])
     ui_page.get_by_role("button", name="Before").focus()
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     assert _focused(ui_page) == "t-2"
     # The next stop is past the tabs, the strip's own slotted button.
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     expect(ui_page.get_by_role("button", name="+ Open…")).to_be_focused()
-    ui_page.keyboard.press("Shift+Tab")
+    tab(ui_page, back=True)
     assert _focused(ui_page) == "t-2"
     # With none selected, the first tab is the stop.
     ui_page.locator("#t-2").evaluate("(node) => node.removeAttribute('selected')")
     ui_page.get_by_role("button", name="Before").focus()
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     assert _focused(ui_page) == "t-0"
 
 
@@ -188,7 +189,7 @@ def test_hiding_or_showing_a_tab_moves_the_tab_stop_the_arrows_and_the_gap(ui_pa
     hide("t-0", hidden=True)
     expect(ui_page.get_by_role("tab")).to_have_count(5)
     ui_page.get_by_role("button", name="Before").focus()
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     assert _focused(ui_page) == "t-1"
     ui_page.keyboard.press("ArrowLeft")
     assert _focused(ui_page) == "t-5"
@@ -202,7 +203,7 @@ def test_hiding_or_showing_a_tab_moves_the_tab_stop_the_arrows_and_the_gap(ui_pa
     hide("t-0", hidden=False)
     hide("t-2", hidden=False)
     ui_page.get_by_role("button", name="Before").focus()
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     assert _focused(ui_page) == "t-0"
     ui_page.keyboard.press("ArrowRight")
     ui_page.keyboard.press("ArrowRight")

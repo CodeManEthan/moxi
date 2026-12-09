@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import pytest
 from playwright.sync_api import expect
+from moxi_ui.testing.browser import tab
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(90, method="thread")]
 
@@ -196,7 +197,7 @@ def test_a_switch_is_a_radio_group_with_its_choice_outlined_in_the_accent(ui_pag
 def test_a_switch_is_one_tab_stop_and_its_keys_step_the_choice(ui_page):
     ui_page.evaluate(_JS_SWITCH, [["Recent", "Day", "Window"], "day", False])
     ui_page.get_by_role("button", name="Before").focus()
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     day = ui_page.get_by_role("radio", name="Day")
     expect(day).to_be_focused()
     ui_page.keyboard.press("ArrowRight")
@@ -209,7 +210,7 @@ def test_a_switch_is_one_tab_stop_and_its_keys_step_the_choice(ui_page):
     expect(day).to_be_checked()
     assert ui_page.evaluate("() => window.changes") == ["window", "recent", "window", "day"]
     # One tab stop: Shift+Tab leaves the group.
-    ui_page.keyboard.press("Shift+Tab")
+    tab(ui_page, back=True)
     expect(ui_page.get_by_role("button", name="Before")).to_be_focused()
 
 
@@ -217,7 +218,7 @@ def test_a_switch_with_no_choice_stops_on_its_first_and_space_picks(ui_page):
     ui_page.evaluate(_JS_SWITCH, [["Kind", "Model", "Project"], None, False])
     expect(ui_page.get_by_role("radio", checked=True)).to_have_count(0)
     ui_page.get_by_role("button", name="Before").focus()
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     expect(ui_page.get_by_role("radio", name="Kind")).to_be_focused()
     ui_page.keyboard.press("Space")
     expect(ui_page.get_by_role("radio", name="Kind")).to_be_checked()
