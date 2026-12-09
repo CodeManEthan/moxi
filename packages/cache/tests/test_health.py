@@ -79,14 +79,17 @@ def test_a_watcher_not_reading_fails_with_the_doctors_words(unit_states):
     assert row.detail.startswith("the watcher is running but has not listed Claude's "
                                  "sessions since ")
     assert row.detail == health.watcher_line([], records.reading(), NOW)
-    assert row.fix == "journalctl --user -u moxi-cache-watch.service"
+    assert row.fix == ("journalctl --user -u moxi-cache-watch.service; where Claude Code "
+                       "isn't used the watcher has nothing to list: stop it with moxi "
+                       "services stop cache/watch until the next login, or turn it off for "
+                       "good with moxi uninstall cache")
 
 
 def test_a_watcher_that_never_listed_fails():
     _reading(NOW - 2, None)
     row = health.check(NOW)
     assert row.state == "fail" and "has never listed Claude's sessions" in row.detail
-    assert row.fix == "moxi cache doctor"
+    assert row.fix == f"moxi cache doctor; {health.NO_CLAUDE_CODE}"
 
 
 def test_a_stopped_watcher_fails():

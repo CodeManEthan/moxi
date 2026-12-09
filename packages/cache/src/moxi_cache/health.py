@@ -6,7 +6,8 @@ supervisor for the unit's start time only when it needs one. The row is, in this
 
 1. `fail` when `records.watching` says the watcher is not reading Claude's sessions
    (`not-reading`) or has stopped (`stopped`), worded as `moxi cache doctor` words its
-   watcher line;
+   watcher line; the not-reading fix names the unit's log and, for a system where Claude
+   Code isn't used, how to stop the watcher or turn it off;
 2. `warn` when there is no reading and no record (`no-reading`) and the unit has been
    active for more than `FIRST_READING_S`; a watcher that just started has written none
    yet, and one whose start time can't be read is not judged;
@@ -43,6 +44,11 @@ FIRST_READING_S = 10 * 60
 #: The restart of the watcher: by services where it runs the watcher, else by hand.
 RESTART = ("moxi services restart cache/watch, or without services stop moxi cache watch "
            "and start it again")
+#: The rest of the fix when the watcher can't list Claude's sessions: on a system with no
+#: Claude Code it never can, so the row fails until the watcher stops.
+NO_CLAUDE_CODE = ("where Claude Code isn't used the watcher has nothing to list: stop it "
+                  "with moxi services stop cache/watch until the next login, or turn it "
+                  "off for good with moxi uninstall cache")
 
 
 def load_records(records_dir: Path | None = None) -> list[dict]:
@@ -170,8 +176,9 @@ def check(now: float | None = None) -> Row:
     state = records.watching(reading, found, now)
     if state.outcome == records.NOT_READING:
         unit = _unit()
+        log = unit.log if unit is not None and unit.log else "moxi cache doctor"
         return Row(MODULE, ROW_NAME, "fail", watcher_line(found, reading, now),
-                   unit.log if unit is not None and unit.log else "moxi cache doctor")
+                   f"{log}; {NO_CLAUDE_CODE}")
     if state.outcome == records.STOPPED:
         return Row(MODULE, ROW_NAME, "fail", watcher_line(found, reading, now), RESTART)
     if state.outcome == records.NO_READING:
@@ -207,6 +214,7 @@ def check(now: float | None = None) -> Row:
 __all__ = [
     "FIRST_READING_S",
     "MODULE",
+    "NO_CLAUDE_CODE",
     "OLD_S",
     "RESTART",
     "ROW_NAME",
