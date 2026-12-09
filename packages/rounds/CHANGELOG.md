@@ -11,6 +11,15 @@
   pick, `ci.local`, pre-check gate or `skip_passed` hand-on, its commission block leaves
   `moxi rounds precheck` out, and a branch named `main` or starting `queue-` is refused
   before any push. The doctor's `ci` row names a project checked this way.
+- A stage may name the systems other than Linux its fix targets: `systems = ["macos"]`,
+  `["windows"]` or both in the design's `[[stage]]`, or `moxi rounds commission ...
+  --system SYSTEM`, once for each, for a stage declared at its commission. The stage records
+  them, and a later design that gives it other systems is refused. Its commission block
+  carries `target systems: <system>: prove the fix on <machine> with moxi remote run;
+  before finish your lead pushes <ref> at your tip`, the machine being the first test
+  machine of that system in the machines record, left out without one, and the ref the
+  repo's `ci.full_ref` with `{branch}` filled in; a repo with no `full_ref` gets the line
+  without its push clause.
 - The read API offers interface 4, which adds `check_due(name, stage)`: whether a
   stage's check is due to be run now, or the first reason it isn't (`build-ended`,
   `check-passed-at-tip`, `check-failed-at-tip`, `check-not-ready`, `check-in-line`,

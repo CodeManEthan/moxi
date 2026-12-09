@@ -227,6 +227,9 @@ MOVED_LANE_KEYS = {"host": "--host", "moxi": "--moxi", "ssh": "--ssh",
 #: The module that keeps the machines record, and the interface rounds reads it at.
 MACHINES = "machines"
 MACHINES_INTERFACE = 1
+#: The systems a stage may target (its `systems`): the machines record's system words
+#: but Linux's, whose check is the build's own.
+SYSTEMS = ("macos", "windows")
 #: The switch of the watched-paths guard, a key of this machine's.
 GUARD_SWITCH = "watched_paths_guard.enabled"
 
@@ -345,6 +348,30 @@ def page_problem(page) -> str | None:
     if not _PAGE.fullmatch(page):
         return f"is {page!r}, which is not {PAGE_FORM}"
     return None
+
+
+def system_problem(system) -> str | None:
+    """What makes `system` no system a stage may target, or None when nothing does."""
+    if not isinstance(system, str):
+        return f"is {flows.kind_of(system)}, not a system's name"
+    if system not in SYSTEMS:
+        return f"is {system!r}, which is not {' or '.join(SYSTEMS)}"
+    return None
+
+
+def target_machine(system: str) -> str | None:
+    """The name of the first test machine of `system` the machines record holds that is
+    reached over ssh, in the record's order; None when machines isn't installed, the
+    record can't be read, or it holds none."""
+    api = machines_api()
+    if api is None:
+        return None
+    try:
+        found = api.machines()
+    except (api.RecordError, OSError):
+        return None
+    return next((one.name for one in found
+                 if one.os == system and one.is_test and one.by_ssh), None)
 
 
 def generated_files(settings, repo: str) -> dict | None:
@@ -2053,6 +2080,7 @@ __all__ = [
     "SCHEMA_RESOURCE",
     "STAGE_CAPS",
     "STALL_NOTICE_MINUTES",
+    "SYSTEMS",
     "WORKERS_FIELD",
     "alone",
     "build_setting",
@@ -2081,5 +2109,7 @@ __all__ = [
     "render_settings",
     "round_setting",
     "schema",
+    "system_problem",
+    "target_machine",
     "workers",
 ]

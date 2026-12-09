@@ -89,3 +89,7 @@ def test_a_commission_records_its_render_settings_and_a_stage_its_pages():
               "pages": [], "max_pages": 6, "command_set": False}
     events.check("build.commissioned", {"stage": "B1", "render": render})
     events.check("stage.declared", {"id": "B1", "render_pages": ["rounds"]})
+
+
+def test_a_stage_declared_may_name_the_systems_its_fix_targets():
+    events.check("stage.declared", {"id": "B1", "systems": ["macos", "windows"]})
