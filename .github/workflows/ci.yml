@@ -446,9 +446,14 @@ jobs:
           - package: ui
             os: macos-latest
             engine: chromium
+          # ui's WebKit tests run on two workers, not one per core, and list their
+          # slowest rows: three WebKit workers on a hosted 3-core runner leave no core
+          # for the shells and page servers each row starts.
           - package: ui
             os: macos-latest
             engine: webkit
+            workers: 2
+            durations: --durations=40 --durations-min=15
           - package: cache
             os: windows-latest
             engine: chromium
@@ -477,7 +482,7 @@ jobs:
         run: uv run --locked --all-packages --all-extras playwright install --with-deps ${{ matrix.engine }}
       - name: the browser tests
         working-directory: packages/${{ matrix.package }}
-        run: uv run --locked --all-packages --all-extras pytest -m browser --ui-browser ${{ matrix.engine }} -n auto --ui-traces ui-traces
+        run: uv run --locked --all-packages --all-extras pytest -m browser --ui-browser ${{ matrix.engine }} -n ${{ matrix.workers || 'auto' }} ${{ matrix.durations }} --ui-traces ui-traces
       - name: a failed test's Playwright traces
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
