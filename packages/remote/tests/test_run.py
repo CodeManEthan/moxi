@@ -5,6 +5,8 @@ import hashlib
 import io
 import json
 import os
+import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -413,3 +415,37 @@ def test_prepare_ends_after_its_silence_when_the_far_side_says_nothing(tmp_path,
         made[0].released.set()
     assert raised.value.reason == "prepare showed no progress for 2 s"
     assert 2 <= time.monotonic() - started < 30
+
+
+def slow_tar(tmp_path: Path, monkeypatch, before: str) -> None:
+    """Put a `tar` first on PATH that runs the shell lines `before` when it extracts,
+    then hands its words to the real tar."""
+    real = shutil.which("tar")
+    assert real
+    bin_dir = tmp_path / "slow-bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "tar"
+    fake.write_text(f'#!/bin/sh\ncase "$1" in -x*) {before} ;; esac\n'
+                    f'exec {shlex.quote(real)} "$@"\n', encoding="utf-8")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="on Windows the far tar.exe's progress lines come from its I/O")
+@pytest.mark.parametrize(("before", "silence_s"), [
+    ("for n in 1 2 3 4; do echo entry-$n; sleep 1; done", 2),
+    ("echo one-large-entry; sleep 9", 7),
+], ids=["listing-grows", "one-slow-entry"])
+def test_far_progress_lines_keep_prepare_waiting_past_its_silence(
+        tmp_path, monkeypatch, capfd, before, silence_s):
+    configured(tmp_path)
+    repo, digest = big_repo(tmp_path, 64 * 1024)
+    slow_tar(tmp_path, monkeypatch, before)
+    monkeypatch.setattr(run, "PREPARE_SILENCE_S", silence_s)
+    started = time.monotonic()
+    code = cli.main(["run", "box", "--from", str(repo), *sha_command("blob.bin")])
+    out, err = capfd.readouterr()
+    assert code == 0, err
+    assert digest in out
+    assert time.monotonic() - started > silence_s

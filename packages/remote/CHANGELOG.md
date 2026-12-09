@@ -33,5 +33,5 @@
   itself, and the far side fails only after `SILENCE_S` with no byte read or written.
 - Give up on the prepare step only after 120 s with no byte sent and no progress line
   received, not 120 s after the tree is sent; read the far output while the tree is
-  sent, so it can never block the transfer. The far side writes a progress line while
-  its `tar` works.
+  sent, so it can never block the transfer. The far side writes a progress line at
+  least every 5 s while its `tar` works, one large entry included.

@@ -361,19 +361,24 @@ remote_size_of() {
 }
 
 remote_extract() {
-    # tar lists each entry it extracts into a file; one progress line a second goes to
-    # stderr while the list grows, and the list is shown if tar fails.
+    # tar lists each entry it extracts into a file; while tar runs, a progress line goes
+    # to stderr each tick the list grows and at least every 5 ticks while it doesn't (one
+    # large entry), and the list is shown if tar fails.
     remote_list=$1.list
     tar -xvf "$1" -C "$2" > "$remote_list" 2>&1 &
     remote_extractor=$!
     remote_seen_lines=0
+    remote_quiet_ticks=0
     while kill -0 "$remote_extractor" 2>/dev/null; do
         remote_lines=$(wc -l < "$remote_list" 2>/dev/null | tr -d ' ')
-        if [ "${remote_lines:-0}" != "$remote_seen_lines" ]; then
+        if [ "${remote_lines:-0}" != "$remote_seen_lines" ] ||
+                [ "$remote_quiet_ticks" -ge 5 ]; then
             remote_seen_lines=${remote_lines:-0}
+            remote_quiet_ticks=0
             printf 'moxi-remote-progress\n' >&2
         fi
         remote_tick
+        remote_quiet_ticks=$((remote_quiet_ticks + 1))
     done
     if wait "$remote_extractor"; then
         rm -f -- "$remote_list"
