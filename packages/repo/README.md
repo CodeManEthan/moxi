@@ -480,7 +480,19 @@ lists of changed paths go on stdin, never in argv.
 the lock), `index-busy` (git's own index lock is held), `refused` (a git hook or the
 prepare step refused) or `error`. The push part runs on every pass that holds the lock:
 it pushes when the branch is ahead, and retries a failed push after `push_backoff_s`
-seconds.
+seconds. A branch too far ahead to push in one go (the push runs out of time, or the
+connection drops, while the remote still answers `git ls-remote`) goes up in pieces:
+fast-forward pushes of older commits on its first-parent line, one piece per pass, half
+as many commits after each piece too big and twice as many after one that went up in
+under a minute. A single commit too big for 120 s gets twice the time on each try, up to
+32 minutes. Resizing a piece shows as the doctor's warn row and opens no record; a
+remote that doesn't answer, a refusal, and a single commit that ran out of 32 minutes
+open the push record. A branch still going up in pieces is pushed even after you switch
+away from it. `result.pushed` names only the branches a pass left level with their
+remote; `result.pushed_part` holds `(branch, sent, left)` for a piece short of the tip,
+also in the result's line and in `moxi repo commit --json`. A push a pre-push hook
+refused reads as the hook's refusal, with its own lines, and one the push's time limit
+cut short while the hook ran says so.
 
 `moxi_repo.save_spec(spec)` saves a spec whose callables are `"pkg.mod:fn"` strings into
 the repo's git config, and `moxi_repo.commit_saved(root, name)` runs it. A saved spec's
