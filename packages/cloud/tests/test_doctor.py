@@ -259,6 +259,95 @@ def test_install_from(text, state, words):
     assert row.state == state and words in row.detail
 
 
+# -- the trigger gate --------------------------------------------------------------------------
+
+def gate_config(*, round_on=False, setup_on=False, more=""):
+    write_config("cloud", f"{more}[triggers_guard]\nround = {str(round_on).lower()}\n"
+                          f"setup = {str(setup_on).lower()}\n")
+
+
+def stand_ins(monkeypatch, *, turns=True, rounds_why=""):
+    """turns present or not, and rounds' stage reader there or missing with `rounds_why`."""
+    from moxi_cloud import gate
+
+    real = modules.available
+    monkeypatch.setattr(modules, "available",
+                        lambda name: turns if name == "turns" else real(name))
+    monkeypatch.setattr(gate, "stage_reader", lambda: (
+        (None, rounds_why) if rounds_why else (lambda round_name, stage: {}, "")))
+
+
+def test_the_gate_is_off_with_both_switches_off(monkeypatch):
+    stand_ins(monkeypatch, turns=False, rounds_why="rounds is not installed")
+    gate_config()
+    row = doctor.trigger_gate_row()
+    assert row.state == "off" and "no cloud task is judged" in row.detail
+    assert row.needs is None
+
+
+@pytest.mark.parametrize(("switch", "turns", "rounds_why", "words", "fix"), [
+    ({"round_on": True}, False, "", "turns is not installed", "moxi install turns"),
+    ({"setup_on": True}, False, "", "turns is not installed", "moxi install turns"),
+    ({"round_on": True}, True, "rounds is not installed",
+     "rounds is not installed, so every cloud build is refused", "moxi install rounds"),
+    ({"round_on": True}, True, "rounds can't be loaded at interface 5: too old",
+     "interface 5: too old", "triggers_guard.round false"),
+])
+def test_a_switch_on_without_what_it_needs_fails(monkeypatch, switch, turns, rounds_why,
+                                                 words, fix):
+    stand_ins(monkeypatch, turns=turns, rounds_why=rounds_why)
+    gate_config(**switch)
+    row = doctor.trigger_gate_row()
+    assert row.state == "fail" and words in row.detail and fix in row.fix
+
+
+def test_the_setup_half_alone_needs_no_rounds(monkeypatch):
+    stand_ins(monkeypatch, rounds_why="rounds is not installed")
+    gate_config(setup_on=True)
+    row = doctor.trigger_gate_row()
+    assert row.state == "ok" and row.detail == "triggers_guard.setup on"
+
+
+def test_the_gate_on_with_what_it_needs(monkeypatch):
+    stand_ins(monkeypatch)
+    gate_config(round_on=True, setup_on=True)
+    row = doctor.trigger_gate_row()
+    assert row.state == "ok"
+    assert row.detail.startswith("triggers_guard.round and triggers_guard.setup on")
+
+
+def test_the_setup_checks_are_off_with_the_switch(monkeypatch):
+    gate_config()
+    row = doctor.trigger_setup_row()
+    assert row.state == "off" and "triggers_guard.setup true" in row.fix
+
+
+@pytest.mark.parametrize(("more", "words", "fix"), [
+    ('environment = "env_01"\n', "loadout_repo is not set", "loadout_repo <owner>/<name>"),
+    ('loadout_repo = "acme/loadout"\n', "environment is not set",
+     "environment env_<id>"),
+    ('loadout_repo = "acme/loadout"\nenvironment = "default"\n',
+     "environment is 'default', not an env_ id", "environment env_<id>"),
+])
+def test_a_setup_check_off_for_its_setting_warns(more, words, fix):
+    gate_config(setup_on=True, more=more)
+    row = doctor.trigger_setup_row()
+    assert row.state == "warn" and words in row.detail and fix in row.fix
+
+
+def test_both_setup_checks_off_name_both_fixes():
+    gate_config(setup_on=True)
+    row = doctor.trigger_setup_row()
+    assert row.state == "warn" and "loadout_repo" in row.fix and "env_<id>" in row.fix
+
+
+def test_the_setup_checks_on():
+    gate_config(setup_on=True, more='loadout_repo = "acme/loadout"\n'
+                                   'environment = "env_01"\n')
+    row = doctor.trigger_setup_row()
+    assert row.state == "ok" and "acme/loadout" in row.detail
+
+
 # -- the rows --------------------------------------------------------------------------------
 
 def test_the_rows_in_order(tmp_path, monkeypatch):
@@ -266,7 +355,7 @@ def test_the_rows_in_order(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
     assert [row.name for row in doctor.rows()] == [
         "settings and repos", "loadout folder", "loadout push", "notes", "memory export",
-        "terminal start", "install_from"]
+        "terminal start", "install_from", "trigger gate", "trigger setup checks"]
 
 
 def test_the_announcement_names_the_rows():
