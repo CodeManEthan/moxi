@@ -461,7 +461,7 @@ def minting(make_host, fake):
                                        fail_start=f"p{i}" in fail)
                      for i, g in enumerate(gates)}
         host = asyncio.run(make_host(providers=providers))
-        oauth = OAuth(grants.Store(), host.calllog, redirect_uris=CALLBACKS)
+        oauth = OAuth(grants.Store(), host.calllog, callbacks={"claude": CALLBACKS})
         host.signin, host.redirect_uris = oauth, CALLBACKS
         return Running(host, ORIGIN, methods={"mint_code": mint_method(oauth, host.registry)})
 

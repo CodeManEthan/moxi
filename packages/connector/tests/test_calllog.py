@@ -264,7 +264,7 @@ def test_a_flood_of_metadata_fetches_without_a_token_stays_bounded(logdir):
         await registry.start({})
         log = CallLog(logdir, clock=clock)
         host = Host(registry, calllog=log, redirect_uris=CALLBACKS)
-        host.signin = OAuth(grants.Store(), log, redirect_uris=CALLBACKS, clock=clock)
+        host.signin = OAuth(grants.Store(), log, callbacks={"claude": CALLBACKS}, clock=clock)
         app = build_app(Origin("door.example.net"), host)
         await app.start()
         f = Front(app, host)

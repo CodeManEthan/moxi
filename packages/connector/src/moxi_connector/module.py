@@ -3,7 +3,7 @@
 Standard library only, and imports nothing of the connector: the umbrella reads it to list
 the module, offer its extras and check its contract.
 
-The connector is the public MCP door for the Claude apps: one HTTPS address, its own
+The connector is the public MCP door for chat apps: one HTTPS address, its own
 sign-in, and the tools other modules provide through the group
 `moxi.connector.providers` (`moxi_connector.provider`). It is off until its switch is on.
 """
@@ -15,15 +15,17 @@ sign-in, and the tools other modules provide through the group
 #: to a provider and a provider's note above the sections (`Provider.on_chat_session`,
 #: `Provider.note`, `NOTE_MAX_CHARS`). Interface 4 adds keyed sections, the shared
 #: identifier validator and portable filename mapping. Interface 5 adds `filekit`, the
-#: path rules, safe read, walk and word search of the chat's file tools. A provider that has the connector only through an
-#: extra reaches it through `moxi.modules.load("connector", interface=N).api`, and never
+#: path rules, safe read, walk and word search of the chat's file tools. Interface 6 adds
+#: a grant's identity (`Ctx.grant_identity`, `Provider.identity`, `Provider.on_identities`,
+#: `Provider.check_identity`, `Provider.on_chat_session_as`, `Section.read_as`). A
+#: provider that has the connector only through an extra reaches it through `moxi.modules.load("connector", interface=N).api`, and never
 #: imports it at its own import time.
-INTERFACES = frozenset({1, 2, 3, 4, 5})
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6})
 API = "moxi_connector.provider"
-#: `moxi connector`: on, off, status, check, log, code, grants and revoke.
+#: `moxi connector`: on, off, status, check, log, code, key, grants and revoke.
 CLI = "moxi_connector.cli:main"
-SUMMARY = ("The public MCP door for the Claude apps: the listener, the sign-in, the address "
-           "and the tools other modules provide.")
+SUMMARY = ("The public MCP door for chat apps: the listener, the sign-in, the address and "
+           "the tools other modules provide.")
 OPTIONAL = {
     "tunnel": "The public address, from Tailscale Funnel or a Cloudflare named tunnel",
     "secrets": "Layered startup instructions, scanned for credentials and personal data",

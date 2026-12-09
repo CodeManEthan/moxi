@@ -7,24 +7,25 @@ set` never writes a file the connector would refuse:
 
 - `public_url` is empty, or `https://` with a DNS name and no path (`origin.parse`);
 - `port` is a port, 1 to 65535;
-- each of `redirect_uris` is an absolute `https://` URL with no fragment;
+- each entry of `callbacks.claude`, `callbacks.chatgpt`, `callbacks.gemini`,
+  `callbacks.grok` and `redirect_uris` is a callback entry (`callbacks.entry_problem`):
+  an absolute `https://` URL with a DNS host, no userinfo and no fragment, exact or
+  ending in `/*`;
 - `refresh_days` is at least 1;
 - each of `tools.withheld` is a tool name: not empty, no whitespace.
 
 `enabled`, `startup.instructions.enabled` and `startup.instructions.directory` are read
-at each use. `port`, `redirect_uris`,
-`refresh_days` and `tools.withheld` are read once, at the process's start. `public_url` is read with every read
+at each use. `port`, the callback lists, `refresh_days` and `tools.withheld` are read
+once, at the process's start. `public_url` is read with every read
 of the origin (`origin.read`).
 """
 
 from __future__ import annotations
 
-from urllib.parse import urlsplit
-
 from moxi import config
 from moxi.config import ConfigError, Schema
 
-from . import origin
+from . import callbacks, origin
 
 MODULE = "connector"
 SCHEMA_RESOURCE = "settings.toml"
@@ -69,11 +70,11 @@ def check(text: str) -> None:
     port = settings["port"]
     if not 0 < port < 65536:
         raise ConfigError(None, "port", f"{port} is not a port", "set a port from 1 to 65535")
-    for uri in settings["redirect_uris"]:
-        parts = urlsplit(uri)
-        if parts.scheme != "https" or not parts.netloc or parts.fragment:
-            raise ConfigError(None, "redirect_uris", f"{uri!r} is not an https:// URL "
-                              "without a fragment", "list Claude's callback URLs")
+    for key in callbacks.KEYS.values():
+        for uri in settings[key]:
+            problem = callbacks.entry_problem(uri)
+            if problem is not None:
+                raise ConfigError(None, key, f"{uri!r} {problem}", callbacks.FORMS)
     if settings["refresh_days"] < 1:
         raise ConfigError(None, "refresh_days", "a sign-in must last at least a day",
                           "set 1 or more")

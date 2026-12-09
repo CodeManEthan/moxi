@@ -185,7 +185,7 @@ def scrubbed(monkeypatch):
 async def _door(registry) -> Door:
     host = Host(registry, calllog=MemoryLog())
     clock = Clock()
-    oauth = OAuth(grants.Store(), host.calllog, redirect_uris=CALLBACKS, clock=clock)
+    oauth = OAuth(grants.Store(), host.calllog, callbacks={"claude": CALLBACKS}, clock=clock)
     host.signin, host.redirect_uris = oauth, CALLBACKS
     app = build_app(ORIGIN, host)
     await app.start()

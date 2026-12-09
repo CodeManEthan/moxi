@@ -22,8 +22,8 @@ check reaches no provider, and the text gains one line, `SESSION_REFUSED`. An id
 took in time gains `SESSION_NOT_TAKEN`. An id a provider took gains no line: the chat knows
 it gave one.
 
-For each declared section a call joins only the identical module, kind and keyed
-identifier read, or starts one in a thread, under one private aggregate live-read cap. It
+For each declared section a call joins only the identical module, kind, keyed
+identifier and (for a section that declares `read_as`) grant identity read, or starts one in a thread, under one private aggregate live-read cap. It
 waits at most `SECTION_WAIT_S` seconds from its own start. A read that has answered by
 then is shown, whichever call started it; one still running shows one line, `<title>: not
 read in time`, and goes on, its answer going to every call still waiting on it. A read
@@ -225,13 +225,16 @@ class Reads:
 
     def __init__(self, max_live: int = _READS_MAX):
         self._lock = threading.Lock()
-        self._running: dict[tuple[str, str, str | None], _Run] = {}
+        self._running: dict[tuple[str, str, str | None, str | None], _Run] = {}
         self._max_live = max_live
 
-    def join(self, module: str, section: Section,
-             identifier: str) -> concurrent.futures.Future:
-        """The exact-key read running now, or one started under the aggregate bound."""
-        key = (module, section.kind, identifier if section.keyed else None)
+    def join(self, module: str, section: Section, identifier: str,
+             identity: str | None = None) -> concurrent.futures.Future:
+        """The exact-key read running now, or one started under the aggregate bound. A
+        section that declares `read_as` is read as `identity`, which joins its key."""
+        as_identity = getattr(section, "read_as", None) is not None
+        key = (module, section.kind, identifier if section.keyed else None,
+               identity if as_identity else None)
         with self._lock:
             run = self._running.get(key)
             if run is not None:
@@ -244,17 +247,23 @@ class Reads:
             self._running[key] = run
         try:
             threading.Thread(target=self._read,
-                             args=(key, module, section, identifier, run), daemon=True,
+                             args=(key, module, section, identifier, identity, run),
+                             daemon=True,
                              name=f"moxi-connector-section-{module}").start()
         except BaseException as exc:
             self._end(key, run)
             run.future.set_exception(exc)
         return run.future
 
-    def _read(self, key: tuple[str, str, str | None], module: str, section: Section,
-              identifier: str, run: _Run) -> None:
+    def _read(self, key: tuple[str, str, str | None, str | None], module: str,
+              section: Section, identifier: str, identity: str | None, run: _Run) -> None:
         try:
-            value = section.read(identifier) if section.keyed else section.read()
+            read_as = getattr(section, "read_as", None)
+            if read_as is not None:
+                value = (read_as(identifier, identity) if section.keyed
+                         else read_as(identity))
+            else:
+                value = section.read(identifier) if section.keyed else section.read()
             if value is not None and not isinstance(value, Reading):
                 raise TypeError(f"the read answered {type(value).__name__}, not a Reading")
         except BaseException as exc:  # noqa: BLE001 - kept for the log, never the chat
@@ -266,7 +275,7 @@ class Reads:
             self._end(key, run)
             run.future.set_result(value)
 
-    def _end(self, key: tuple[str, str, str | None], run: _Run) -> None:
+    def _end(self, key: tuple[str, str, str | None, str | None], run: _Run) -> None:
         with self._lock:
             if self._running.get(key) is run:
                 del self._running[key]
@@ -276,7 +285,8 @@ class Reads:
         now = time.monotonic()
         with self._lock:
             return [(key[0], run.kind, now - run.started)
-                    for key, run in sorted(self._running.items())
+                    for key, run in sorted(self._running.items(),
+                                           key=lambda pair: (pair[0][0], pair[1].started))
                     if now - run.started > seconds]
 
 
@@ -421,9 +431,10 @@ class Startup:
         except instructions.InstructionError:
             ctx.log(refusal="display-unsafe")
             return Result.refused("display-unsafe", DISPLAY_UNSAFE)
-        result = await self.limit.run(functools.partial(self.gather, started, at, fields,
-                                                        identifier,
-                                                        args.get("session")))
+        result = await self.limit.run(functools.partial(
+            self.gather, started, at, fields, identifier, args.get("session"),
+            identity=getattr(ctx, "grant_identity", None),
+            bound=bool(getattr(ctx, "_bound", False))))
         if result.refusal is not None:
             fields["refusal"] = result.refusal
         if result.refusal in ("busy", "timeout") and not fields:
@@ -433,10 +444,13 @@ class Startup:
         return result
 
     def gather(self, started: float, at: _dt.datetime, fields: dict[str, Any],
-               identifier: str, given: str | None = None) -> Result:
+               identifier: str, given: str | None = None, *, identity: str | None = None,
+               bound: bool = False) -> Result:
         """Hand the checked session id in `given` to the takers, join or start every
         section's read, wait until `wait_s` past `started`, and build the answer; the
-        log's fields go into `fields`."""
+        log's fields go into `fields`. `identity` is the calling grant's; a `bound` grant
+        (a key, or one that names an identity) gets only the sections and takers of
+        providers that declare `identity`."""
         enabled = settings.instructions_enabled()
         global_instructions = specific_instructions = None
         if enabled:
@@ -456,10 +470,12 @@ class Startup:
                 return _instructions_unavailable("identifier-specific", exc)
 
         session = check_session(given) if given is not None else None
-        handed = ([(module, _hand(module, take, session)) for module, take in self.takers()]
+        takers = (self.takers(bound=True, identity=identity) if bound or identity
+                  else self.takers())
+        handed = ([(module, _hand(module, take, session)) for module, take in takers]
                   if session is not None else [])
-        declared = ordered(self.declared())
-        joined = [(module, section, self.reads.join(module, section, identifier))
+        declared = ordered(self.declared(bound=True) if bound else self.declared())
+        joined = [(module, section, self.reads.join(module, section, identifier, identity))
                   for module, section in declared]
         session_state, session_failed = None, 0
         if given is not None and session is None:

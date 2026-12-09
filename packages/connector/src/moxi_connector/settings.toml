@@ -24,14 +24,50 @@ read = "use"
 label = "Public address"
 line = "The public origin, https://name:port with no path, when no tunnel gives one."
 
-[redirect_uris]
+[callbacks.chatgpt]
+type = "list"
+items = "str"
+default = ["https://chatgpt.com/connector_platform_oauth_redirect"]
+doc = "ChatGPT's sign-in callbacks. Each entry is an https:// URL, exact or ending in /* for any path below it. Empty refuses ChatGPT's sign-ins."
+read = "start"
+label = "ChatGPT's callbacks"
+line = "Exact https:// URLs, or ones ending in /*. Empty refuses the app."
+
+[callbacks.claude]
 type = "list"
 items = "str"
 default = ["https://claude.ai/api/mcp/auth_callback", "https://claude.com/api/mcp/auth_callback"]
-doc = "The callbacks a client may register for its sign-in codes."
+doc = "Claude's sign-in callbacks. Each entry is an https:// URL, exact or ending in /* for any path below it. Empty refuses Claude's sign-ins."
 read = "start"
-label = "Sign-in callbacks"
-line = "The callbacks a client may register for its sign-in codes."
+label = "Claude's callbacks"
+line = "Exact https:// URLs, or ones ending in /*. Empty refuses the app."
+
+[callbacks.gemini]
+type = "list"
+items = "str"
+default = ["https://oauth-redirect.googleusercontent.com/r/*", "https://oauth-redirect.googleusercontent.com/a/*"]
+doc = "Gemini's sign-in callbacks. Each entry is an https:// URL, exact or ending in /* for any path below it. Empty refuses Gemini's sign-ins. A sign-in through this list keeps one refresh token for its life."
+read = "start"
+label = "Gemini's callbacks"
+line = "Exact https:// URLs, or ones ending in /*. Empty refuses the app."
+
+[callbacks.grok]
+type = "list"
+items = "str"
+default = ["https://www.cursor.com/agents/mcp/oauth/callback", "https://www.cursor.com/bot/mcp/oauth/callback"]
+doc = "Grok Bot's sign-in callbacks. Each entry is an https:// URL, exact or ending in /* for any path below it. Empty refuses Grok Bot's sign-ins."
+read = "start"
+label = "Grok Bot's callbacks"
+line = "Exact https:// URLs, or ones ending in /*. Empty refuses the app."
+
+[redirect_uris]
+type = "list"
+items = "str"
+default = []
+doc = "Callbacks for any app not listed under callbacks. Each entry is an https:// URL, exact or ending in /* for any path below it; moxi connector log shows what an app sent."
+read = "start"
+label = "Other apps' callbacks"
+line = "Callbacks for any app not listed under callbacks."
 
 [refresh_days]
 type = "int"
@@ -46,10 +82,10 @@ unit = "days"
 type = "list"
 items = "str"
 default = []
-doc = "Tool names the door serves to no grant: left out of the tool list, and a call to one answers as an unknown tool. Read at the start; restart the server unit to change it (systemctl --user restart moxi-connector-server on Linux), which keeps every sign-in. moxi connector disable revokes every grant, signing the Claude apps out."
+doc = "Tool names the door serves to no grant: left out of the tool list, and a call to one answers as an unknown tool. Read at the start; restart the server unit to change it (systemctl --user restart moxi-connector-server on Linux), which keeps every sign-in. moxi connector disable revokes every grant, signing every app out."
 read = "start"
-label = "Tools withheld from Claude"
-line = "Left out of the tool list Claude sees. Read when the connector starts."
+label = "Tools withheld from chat apps"
+line = "Left out of the tool list every app sees. Read when the connector starts."
 
 [startup.instructions.enabled]
 type = "bool"

@@ -303,7 +303,7 @@ def test_a_swap_whose_new_app_fails_to_start_leaves_the_sign_in_and_is_tried_aga
 
     async def main():
         host = await make_host()
-        oauth = OAuth(grants.Store(), host.calllog, redirect_uris=CALLBACKS, clock=clock)
+        oauth = OAuth(grants.Store(), host.calllog, callbacks={"claude": CALLBACKS}, clock=clock)
         host.signin, host.redirect_uris = oauth, CALLBACKS
         d = _daemon(host, Reads(ORIGIN, OTHER))
         await _start_without_listening(d)

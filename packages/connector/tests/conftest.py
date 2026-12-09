@@ -79,7 +79,7 @@ def door(make_host, clock):
 
     async def make(origin=ORIGIN, **kw):
         host = await make_host()
-        oauth = OAuth(grants.Store(), host.calllog, redirect_uris=CALLBACKS, clock=clock,
+        oauth = OAuth(grants.Store(), host.calllog, callbacks={"claude": CALLBACKS}, clock=clock,
                       **kw)
         host.signin = oauth
         host.redirect_uris = CALLBACKS

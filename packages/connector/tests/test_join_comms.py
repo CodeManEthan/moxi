@@ -146,7 +146,7 @@ def running(registry):
     """`with running as d`: a daemon on loopback over the installed providers, with the real
     sign-in and `mint_code` on its control socket."""
     host = Host(registry, calllog=MemoryLog())
-    oauth = OAuth(grants.Store(), host.calllog, redirect_uris=CALLBACKS)
+    oauth = OAuth(grants.Store(), host.calllog, callbacks={"claude": CALLBACKS})
     host.signin, host.redirect_uris = oauth, CALLBACKS
     return Running(host, ORIGIN, methods={"mint_code": mint_method(oauth, registry)})
 
@@ -159,7 +159,7 @@ def door(registry):
     async def make():
         host = Host(registry, calllog=MemoryLog())
         clock = Clock()
-        oauth = OAuth(grants.Store(), host.calllog, redirect_uris=CALLBACKS, clock=clock)
+        oauth = OAuth(grants.Store(), host.calllog, callbacks={"claude": CALLBACKS}, clock=clock)
         host.signin, host.redirect_uris = oauth, CALLBACKS
         app = build_app(ORIGIN, host)
         await app.start()

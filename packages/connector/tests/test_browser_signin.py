@@ -187,7 +187,7 @@ def test_a_real_browser_signs_in_through_the_page(make_host, fake, tmp_path, mon
         allowed = Gate(peer=lambda peer: None, shell=lambda env: None)
         host = asyncio.run(make_host(providers={
             "demo": provider(fake, echo_tool(fake), gate=allowed)}))
-        oauth = OAuth(grants.Store(), host.calllog, redirect_uris=(callback,))
+        oauth = OAuth(grants.Store(), host.calllog, callbacks={"claude": (callback,)})
         host.signin, host.redirect_uris = oauth, (callback,)
         with Running(host, origin,
                      methods={"mint_code": mint_method(oauth, host.registry)}) as d:

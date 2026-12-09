@@ -290,7 +290,7 @@ def test_a_stop_with_the_switch_off_revokes_and_a_restart_with_it_on_keeps(confi
     config_file("")
     store = grants.Store()
     gid = made(store)
-    oauth = OAuth(grants.Store(), _log(), redirect_uris=CALLBACKS)
+    oauth = OAuth(grants.Store(), _log(), callbacks={"claude": CALLBACKS})
     run(oauth.stopping(switch_on=True))
     assert not grants.Store().grant(gid)["revoked"]
     run(oauth.stopping(switch_on=False))
@@ -305,7 +305,7 @@ def test_the_daemon_stopping_with_the_switch_off_revokes_every_grant(make_host, 
 
     async def host_():
         host = await make_host(providers={"demo": provider(fake, echo_tool(fake))})
-        host.signin = OAuth(grants.Store(), host.calllog, redirect_uris=CALLBACKS)
+        host.signin = OAuth(grants.Store(), host.calllog, callbacks={"claude": CALLBACKS})
         return host
 
     with Running(run(host_()), ORIGIN, switch=lambda: switch[0]):

@@ -1,6 +1,6 @@
 """What a module gives the connector to serve its tools, its section of `startup` and its
 part in that tool's session hand-off, and what the connector gives each call: the
-connector's interfaces 1 to 5, the one part of it a provider reaches.
+connector's interfaces 1 to 6, the one part of it a provider reaches.
 
 A provider that has the connector only through an extra reaches this module through
 `moxi.modules.load("connector", interface=N).api`, the way any module reaches an optional
@@ -18,6 +18,37 @@ and providers:
 copy of the path rules, the safe read, the walk and the word search a provider that lets
 the chat read files uses. The provider passes it secrets' `chat_redact` and
 `is_secret_path` unchanged, so it imports nothing of secrets or of any provider.
+Interface 6 adds a grant's identity: `Ctx.grant_identity`, `Provider.identity`,
+`Provider.on_identities`, `Provider.check_identity`, `Provider.on_chat_session_as`,
+`Section.read_as`, `IDENTITY_PATTERN` and `IDENTITY_KINDS`. A provider sets them only
+when interface 6 is offered, as it sets `section` only under interface 2.
+
+**Identities (interface 6).** A grant (a sign-in or a key) may name an identity, a name
+of `IDENTITY_PATTERN`; the connector gives it no other meaning. A call gets it as
+`Ctx.grant_identity`, None when its grant names none. `Provider.identity` says what the
+provider does with it:
+
+- `"caller"`: it acts as the calling grant's identity (its default identity for a grant
+  that names none), and declares `on_identities` and `check_identity`;
+- `"none"`: it acts as no identity: its tools, section and session hand-off are the same
+  whatever the grant;
+- unset (every provider built for interfaces 1 to 5): it acts as its default identity
+  whatever the grant, so the connector serves it only to a sign-in that names no
+  identity. To every key and every grant that names one, its tools are left out of the
+  tool list, a call to one answers the refusal `identity-unsupported`, and its section
+  and session hand-off are skipped.
+
+`on_identities` is a plain function of one `frozenset[str | None]`, the identity of every
+live grant (stale or not), None standing for grants that name none. The connector calls
+it in a thread once after the provider starts, after each grant the process makes or
+revokes, and at each origin poll, whether or not the set changed. An exception is logged
+and counted on the provider's status row, and never fails a request. `check_identity` is
+a plain function of one `str` returning a refusal text or None; the mint of a code or a
+key that names an identity calls it. `Section.read_as`, when declared, is called in place
+of `read` with the calling grant's identity (an unkeyed section's `read_as(identity)`, a
+keyed one's `read_as(identifier, identity)`); one read at a time runs per section,
+identifier and identity. `on_chat_session_as(session, identity)`, when declared, is called
+in place of `on_chat_session`, with the same thread, wait and logging rules.
 
 A module offers a provider as an entry of the group `moxi.connector.providers`, named by
 the module and pointing at a `Provider` in its package:
@@ -195,6 +226,10 @@ WHY_MAX_CHARS = 120
 NOTE_MAX_CHARS = 160
 #: Interface 4's exact identifier form and longest length.
 IDENTIFIER_PATTERN = r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?"
+#: Interface 6: the form of a grant's identity.
+IDENTITY_PATTERN = r"[a-z][a-z0-9-]{0,63}"
+#: Interface 6: what a provider may declare as its `identity`.
+IDENTITY_KINDS = ("caller", "none")
 IDENTIFIER_MAX_CHARS = 64
 #: A reading's states.
 READING_STATES = ("ok", "off")
@@ -304,13 +339,15 @@ class Section:
     """A provider's part of `startup`, declared when the provider is built: its `kind`,
     its fixed `title`, and `read`, a plain function returning a `Reading` or None. A
     `keyed` interface-4 section takes the already validated startup identifier; an
-    unkeyed section takes no arguments. The connector checks the declaration when the
-    provider loads."""
+    unkeyed section takes no arguments. `read_as` (interface 6), when declared, is called
+    in place of `read` with the calling grant's identity as its last argument. The
+    connector checks the declaration when the provider loads."""
 
     kind: str
     title: str
     read: Callable[..., Reading | None]
     keyed: bool = False
+    read_as: Callable[..., Reading | None] | None = None
 
 
 async def _nothing(*_args: Any) -> None:
@@ -336,6 +373,14 @@ class Provider:
     on_chat_session: Callable[[str], None] | None = None
     #: Interface 3: one line of fixed text `startup` shows above its sections, or None.
     note: str | None = None
+    #: Interface 6: "caller", "none", or None (unset).
+    identity: str | None = None
+    #: Interface 6: takes the identity of every live grant, for a "caller" provider.
+    on_identities: Callable[[frozenset[str | None]], None] | None = None
+    #: Interface 6: a refusal text for an identity the provider won't act as, or None.
+    check_identity: Callable[[str], str | None] | None = None
+    #: Interface 6: takes the calling chat's session id with the grant's identity.
+    on_chat_session_as: Callable[[str, str | None], None] | None = None
 
 
 def check_identifier(value: object) -> str | None:
@@ -355,6 +400,38 @@ def identifier_component(identifier: object) -> str | None:
     return None if checked is None else f"id-{checked}"
 
 
+def check_identity_name(value: object) -> str | None:
+    """`value` unchanged when it is an interface-6 identity name, else None."""
+    if (not isinstance(value, str)
+            or re.fullmatch(IDENTITY_PATTERN, value, flags=re.ASCII) is None):
+        return None
+    return value
+
+
+def identity_problem(provider: object) -> str | None:
+    """Why the connector reads a provider's interface-6 declaration as unset, or None
+    when it takes it: an `identity` other than `IDENTITY_KINDS`, or a "caller" provider
+    without a callable `on_identities` and `check_identity`. A provider with `identity`
+    unset has no problem."""
+    identity = getattr(provider, "identity", None)
+    if identity is None:
+        return None
+    if identity not in IDENTITY_KINDS:
+        return f"its identity isn't one of {', '.join(IDENTITY_KINDS)}"
+    if identity == "caller" and not (callable(getattr(provider, "on_identities", None))
+                                     and callable(getattr(provider, "check_identity",
+                                                          None))):
+        return "it acts as the caller but declares no on_identities or check_identity"
+    return None
+
+
+def declares_identity(provider: object) -> bool:
+    """Whether a provider declares what it does with a grant's identity, so the connector
+    serves it to keys and to grants that name an identity."""
+    return (getattr(provider, "identity", None) in IDENTITY_KINDS
+            and identity_problem(provider) is None)
+
+
 def section_problem(section: object) -> str | None:
     """Why the connector refuses a declared section, or None when it takes it: a kind
     out of `KIND_PATTERN` or longer than `KIND_MAX_CHARS`, a title that isn't one line of
@@ -372,6 +449,9 @@ def section_problem(section: object) -> str | None:
         return f"its title isn't one line of at most {TITLE_MAX_CHARS} characters"
     if not callable(section.read):
         return "its read can't be called"
+    read_as = getattr(section, "read_as", None)
+    if read_as is not None and not callable(read_as):
+        return "its read_as can't be called"
     if type(section.keyed) is not bool:
         return "its keyed flag isn't true or false"
     if section.keyed and section.kind != "last-handoff":
@@ -409,7 +489,8 @@ def refused_field(fields: Mapping[str, Any], forbidden: frozenset[str] = FORBIDD
 class Ctx:
     """What the connector gives one tool call. A provider reads it and never builds one.
 
-    - `grant_id` and `grant_label`: the sign-in the call came through;
+    - `grant_id` and `grant_label`: the sign-in or key the call came through;
+    - `grant_identity` (interface 6): the identity that grant acts as, or None;
     - `request_id`: the call's id, which its log row carries;
     - `after_answer(fn)`: `fn(written)` runs once the answer's fate is known, `written`
       True when the answer's last byte went to the server without an error, False when
@@ -427,6 +508,9 @@ class Ctx:
     request_id: str
     _after: list[Callable[[bool], Any]] = field(default_factory=list, repr=False)
     _fields: dict[str, Any] = field(default_factory=dict, repr=False)
+    grant_identity: str | None = None
+    #: Whether the grant is a key or names an identity (the connector's own).
+    _bound: bool = field(default=False, repr=False)
 
     def after_answer(self, fn: Callable[[bool], Any]) -> None:
         if not callable(fn):
@@ -562,9 +646,11 @@ def _settle(answered: asyncio.Future, outcome: tuple[bool, Any]) -> None:
 
 
 __all__ = ["BUSY", "Ctx", "FORBIDDEN", "GROUP", "Gate", "HOST_FIELDS",
-           "IDENTIFIER_MAX_CHARS", "IDENTIFIER_PATTERN", "KIND_MAX_CHARS",
+           "IDENTIFIER_MAX_CHARS", "IDENTIFIER_PATTERN", "IDENTITY_KINDS",
+           "IDENTITY_PATTERN", "KIND_MAX_CHARS",
            "KIND_PATTERN", "LEVELS", "LIMIT_AT_ONCE", "LIMIT_CALL_S", "LIMIT_WAIT_S",
            "Limit", "NOTE_MAX_CHARS", "Provider", "READING_STATES", "Reading", "Result",
            "SECTION_KINDS", "Section", "StatusRow", "TIMEOUT", "TITLE_MAX_CHARS",
-           "TOOL_FAILED", "Tool", "WHY_MAX_CHARS", "check_identifier", "filekit",
-           "identifier_component", "note_problem", "refused_field", "section_problem"]
+           "TOOL_FAILED", "Tool", "WHY_MAX_CHARS", "check_identifier",
+           "check_identity_name", "declares_identity", "filekit", "identifier_component",
+           "identity_problem", "note_problem", "refused_field", "section_problem"]

@@ -17,8 +17,9 @@ from kit import HTTPX, initialize, modern, request, rpc
 from signin_kit import CALLBACK, CALLBACKS, pending_of, pkce, query_of
 
 from moxi_connector import grants
-from moxi_connector.oauth import (AUTH_METHODS, BAD_REDIRECT, PageError, RedirectError,
-                                  TooMany, UNKNOWN_CLIENT)
+from moxi_connector.callbacks import Callbacks
+from moxi_connector.oauth import (AUTH_METHODS, BAD_REDIRECT, DROPPED_CHARS, NO_CALLBACK,
+                                  PageError, RedirectError, TooMany, UNKNOWN_CLIENT)
 from moxi_connector.origin import ASM_PATH, PRM_PATH, Origin
 from moxi_connector.signin import GRANT
 
@@ -204,7 +205,7 @@ def test_each_route_is_served_by_its_one_handler_and_the_metadata_comes_from_o(d
         assert asm == {
             "issuer": o.issuer, "authorization_endpoint": o.url + "/authorize",
             "token_endpoint": o.url + "/token", "registration_endpoint": o.url + "/register",
-            "revocation_endpoint": o.url + "/revoke", "scopes_supported": ["mcp"],
+            "revocation_endpoint": o.url + "/revoke", "scopes_supported": ["mcp", "offline_access"],
             "response_types_supported": ["code"],
             "grant_types_supported": ["authorization_code", "refresh_token"],
             "code_challenge_methods_supported": ["S256"],
@@ -317,15 +318,43 @@ def test_a_token_made_under_one_origin_is_refused_by_the_resource_check_of_anoth
 
 # -- registration ---------------------------------------------------------------------------
 
-def test_registration_refuses_another_redirect_uri(door):
+def test_registration_with_no_allowed_callback_is_refused_and_logged(door):
     async def main():
         d = await door()
-        got = await d.register(redirect_uris=["https://evil.example.com/cb"])
+        got = await d.register(redirect_uris=["https://evil.example.com/cb?x=1#f",
+                                              "http://localhost:8080/cb"])
         assert got.status == 400 and got.json()["error"] == "invalid_redirect_uri"
-        got = await d.register(redirect_uris=[CALLBACK, "https://evil.example.com/cb"])
-        assert got.json()["error"] == "invalid_redirect_uri"
+        assert got.json()["error_description"] == NO_CALLBACK
         assert d.oauth.store.view()["clients"] == {}
+        row = [r for r in d.rows if r["kind"] == "register"][-1]
+        assert row["kept"] == 0 and row["client"] is None
+        assert row["dropped"] == ["https://evil.example.com/cb", "http://localhost:8080/cb"]
         assert (await d.register(redirect_uris=list(CALLBACKS))).status == 201
+        await d.close()
+    run(main())
+
+
+def test_registration_keeps_the_allowed_subset_in_order_and_logs_the_rest(door):
+    async def main():
+        d = await door()
+        sent = ["cursor://anysphere.cursor-mcp/oauth/callback", CALLBACKS[1],
+                "http://127.0.0.1:3000/cb", CALLBACK,
+                "https://evil.example.com/" + "p" * 300 + "?secret=1"]
+        got = await d.register(redirect_uris=sent)
+        assert got.status == 201
+        assert got.json()["redirect_uris"] == [CALLBACKS[1], CALLBACK]
+        cid = got.json()["client_id"]
+        stored = d.oauth.store.view()["clients"][cid]["metadata"]["redirect_uris"]
+        assert stored == [CALLBACKS[1], CALLBACK]
+        row = [r for r in d.rows if r["kind"] == "register"][-1]
+        assert row["kept"] == 2 and row["client"] == cid
+        assert row["dropped"][:2] == ["cursor://anysphere.cursor-mcp/oauth/callback",
+                                      "http://127.0.0.1:3000/cb"]
+        assert len(row["dropped"][2]) <= DROPPED_CHARS and "secret" not in row["dropped"][2]
+        many = await d.register(redirect_uris=[CALLBACK] + [f"https://x{n}.example.com/cb"
+                                                            for n in range(12)])
+        assert many.status == 201
+        assert len([r for r in d.rows if r["kind"] == "register"][-1]["dropped"]) == 8
         await d.close()
     run(main())
 
@@ -697,7 +726,7 @@ def test_the_page_refuses_a_callback_no_longer_allowed_that_the_client_registere
     async def main():
         d = await door()
         client = await d.client(redirect_uris=list(CALLBACKS))
-        d.oauth.redirect_uris = (CALLBACK,)
+        d.oauth.callbacks = Callbacks({"claude": (CALLBACK,)})
         dropped = CALLBACKS[1]
         got = await d.authorize(d.params(client, redirect_uri=dropped)[1])
         assert got.status == 400 and BAD_REDIRECT.encode() in got.body
