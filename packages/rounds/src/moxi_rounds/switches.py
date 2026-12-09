@@ -476,14 +476,25 @@ def rule_line(name: str, switch_id: str) -> str:
 @dataclass(frozen=True)
 class Written:
     """A switch after a verb: the round's `name`, the switch as the log now gives it,
-    and the `event` written, None when nothing was (`found`). `failed` pairs each
-    after-append callback that raised with what it raised."""
+    and the `event` written, None when nothing was (`found`). `due` says the switch is
+    due now. `failed` pairs each after-append callback that raised with what it
+    raised."""
 
     name: str
     switch: Switch
     event: dict | None
     found: bool = False
     failed: tuple = ()
+    due: bool = False
+
+
+def _written(name: str, written, switch_id: str, **more) -> Written:
+    """The `Written` of a verb's write: the switch and whether it is due, as the log
+    now gives them."""
+    state = states.fold(written.round_events)
+    one = find(state, switch_id)
+    return Written(name=name, switch=one, failed=written.failed,
+                   due=one is not None and is_due(state, one), **more)
 
 
 def _line(flag: str, value: str | None) -> str | None:
@@ -578,9 +589,7 @@ def record(target: str, *, how: str, needs: str, by: str, key: str | None = None
     except NoLog:
         raise NoRound(name) from None
     event = written.events[0]
-    return Written(name=name, switch=find(states.fold(written.round_events),
-                                          event["id"]),
-                   event=event, failed=written.failed)
+    return _written(name, written, event["id"], event=event)
 
 
 def restate(target: str, switch_id: str, *, by: str, how: str | None = None,
@@ -640,8 +649,7 @@ def restate(target: str, switch_id: str, *, by: str, how: str | None = None,
             event=changed, wait_s=wait_s, at=at)
     except NoLog:
         raise NoRound(name) from None
-    return Written(name=name, switch=find(states.fold(written.round_events), switch_id),
-                   event=written.events[0], failed=written.failed)
+    return _written(name, written, switch_id, event=written.events[0])
 
 
 # -- marking a step done -----------------------------------------------------------------
@@ -742,12 +750,9 @@ def mark(target: str, switch_id: str, *, by: str, record: str | None = None,
             event=marked, wait_s=wait_s, at=at)
     except NoLog:
         raise NoRound(name) from None
-    after = find(states.fold(written.round_events), switch_id)
     if not written.events:
-        return Written(name=name, switch=after, event=None, found=True,
-                       failed=written.failed)
-    return Written(name=name, switch=after, event=written.events[0],
-                   failed=written.failed)
+        return _written(name, written, switch_id, event=None, found=True)
+    return _written(name, written, switch_id, event=written.events[0])
 
 
 __all__ = ["RECORDED", "CHANGED", "MARKED", "ANSWERED", "ID", "ITEM", "KEY", "STAGE",
