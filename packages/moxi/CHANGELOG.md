@@ -12,6 +12,13 @@
   writes the lines around that move and `retry` deletes again an entry its log names with
   no delete line; `delete` deletes a tree following no link and leaving an entry on
   another device. Rounds' sweep and removal now call these.
+- `moxi.proc.run(..., terminal=True)` runs a command on a private 120x40 pseudo-terminal
+  (a ConPTY pseudo-console on Windows) and returns a `TerminalRun`: exit code, plain-text
+  output and how it ended (by itself, a `watch` callback, or the deadline). New with it:
+  `proc.plain_text`, `proc.terminal_here` and `proc.NoTerminal`.
+- The catalogue lists cloud (`moxi-cloud`), which sets up a Claude Code cloud session
+  with your chosen Moxi modules and the project's data, marked `unreleased`. Its version
+  is 12.
 - New `moxi.units.is_listener(sock)`: whether a socket the supervisor passed (systemd,
   launchd) is listening. On macOS, which refuses `SO_ACCEPTCONN`, it reads the TCP state
   from `TCP_CONNECTION_INFO`; elsewhere `SO_ACCEPTCONN`. A read the system refuses, or an

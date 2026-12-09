@@ -723,7 +723,9 @@ one that does not hold with its number and the command that meets it:
    wherever the check was met by CI alone;
 7. the worktree, while it is there, holds no change and no untracked path (ignored ones
    are left), and the branch is still at the tip;
-8. each step of your own is done at the tip, or the operator skipped it;
+8. each step of your own is done at the tip, or the operator skipped it, and so is
+   `render` where the flow has it: a build that owes a look at its pages there waits
+   for the judge's render report or an empty set;
 9. the build has work: it reads `building` or `merged`;
 10. it shares no commits with another build, unless one of the two is stacked inside
     the other and this one goes first (below);
@@ -797,6 +799,34 @@ report lists and sets every open finding, a step's included. The step is done on
 newest report is `publishable` and counts at the tip by the rule above, read on that
 step's reports alone; a report of the build does not do a report step, nor a step's
 report the build's verification.
+
+The judge's report on a build's pages is a step report with `step = "render"`, read by
+the same rules of `stage`, `head` and author; its tier is the flow's `render` entry. It
+differs from a report step's in what it carries and what it may set:
+
+- each `[[finding]]` names `page`, the page it was seen on (`<module>` or
+  `<module>:<route>`), and may give `before = true` when the judge thinks the page had
+  the defect before the build. `verdict` refuses a render finding with no `page`, and
+  either key on any other report's finding;
+- it takes `[[wait]]` entries, as a report of the build does, and no other step's
+  report does;
+- a `fold-first` render report must leave a blocker or a major open: the render step is
+  owed after a report only by an open render finding, so one sent back with nothing
+  heavy open would owe nothing, and `verdict` refuses it;
+- only a render report sets a render finding's state. The build's own report lists a
+  render finding in the state the newest render report (or the lead's mark of a minor or
+  a note) gave it, and `verdict` refuses it in any other;
+- a defect the page already had does not fail the build, but that is shown by a
+  picture, never taken on the judge's word. A finding marked `before = true`, by the
+  report that raised it or by the one that sets it, may be set `no-action` only once a
+  set of its page shot at the build's merge base is recorded since the finding was
+  raised, and only by a report with a `[[wait]]` whose text names the finding's id. That waiting item, `B<n>.W<k>`, lets the build finish and holds the
+  round's close until it is marked done, so the old defect is the operator's to have
+  fixed or to let stand.
+
+The render step settles by the owed rule (Flows and steps), not by the report-step rule
+above: a publishable render report read at a head leaves the step done until a later
+commit changes a render path or a render finding is open.
 
 Work that can't be done without the operator, such as a check on the operator's phone, is a
 `[[wait]]` in the report. When the report is recorded each is an open waiting item of

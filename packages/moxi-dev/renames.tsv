@@ -5780,6 +5780,7 @@ rounds	packages/rounds/tests/test_trace.py	test_the_set_holds_the_standing_rulin
 rounds	packages/rounds/tests/test_trace.py	test_what_replaced_an_inherited_ruling_after_the_freezing_holds_the_stage	name	folder	round_dir
 rounds	packages/rounds/tests/test_trace.py	test_what_replaced_an_inherited_ruling_is_owed_before_the_rounds_own_rulings	name	folder	round_dir
 rounds	packages/rounds/tests/test_trace.py	test_where_the_check_is_off_only_the_stale_rows_are_shown	name	folder	round_dir
+rounds	packages/rounds/tests/test_verdict.py	"exit_code": exit_code, "folder": "shots", "pages": pages,	keep	folder	folder
 rounds	packages/rounds/tests/test_verdict.py	"rules": "unstage:B4"}, actor="planner")	use	actor=	by=
 rounds	packages/rounds/tests/test_verdict.py	-	name	folder	round_dir_fixture
 rounds	packages/rounds/tests/test_verdict.py	-	name	test_a_report_outside_the_rounds_folder_is_named_by_its_whole_path	test_a_report_outside_the_rounds_dir_is_named_by_its_whole_path
@@ -8829,6 +8830,19 @@ cache	packages/cache/tests/test_api.py	env = {"HOME": "/home/someone", "CLAUDE_C
 cache	packages/cache/tests/test_harness_homes.py	env = {"USERPROFILE" if core_paths._WINDOWS else "HOME": str(home)}	keep	HOME	HOME
 cache	packages/cache/tests/test_watch.py	assert watch.sessions_dir({"HOME": "/h"}) == Path("/h/.claude/sessions")	keep	HOME	HOME
 cache	packages/cache/tests/test_watch.py	env = {"PATH": str(tmp_path / "empty"), "HOME": str(tmp_path)}	keep	HOME	HOME
+cloud	packages/cloud/src/moxi_cloud/repos.py	__all__ = ["APPLIES", "FILE", "KEYS", "LINE", "NAME", "REPO_KEYS", "Row", "TABLE", "TITLE",	keep	NAME	NAME
+cloud	packages/cloud/src/moxi_cloud/repos.py	if op != "set" and not file.exists():	keep	set	set
+cloud	packages/cloud/src/moxi_cloud/repos.py	if op == "set":	keep	set	set
+cloud	packages/cloud/tests/test_doctor.py	config.change_table("cloud", "repos.acme/api", "set",	keep	set	set
+cloud	packages/cloud/tests/test_doctor.py	config.change_table("cloud", "repos.acme/web", "set",	keep	set	set
+cloud	packages/cloud/tests/test_script.py	config.change_table("cloud", "repos.acme/api", "set",	keep	set	set
+cloud	packages/cloud/tests/test_script.py	env = {"PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}", "HOME": str(home)}	keep	HOME	HOME
+cloud	packages/cloud/tests/test_settings.py	config.change_table("cloud", 'repos.acme/api', "set",	keep	set	set
+cloud	packages/cloud/tests/test_settings.py	config.change_table("cloud", 'repos.acme/web', "set", '{ environment = "env_1" }',	keep	set	set
+cloud	packages/cloud/tests/test_settings.py	config.change_table("cloud", f"repos.{row}", "set", value, by="test")	keep	set	set
+cloud	packages/cloud/tests/test_setup.py	config.change_table("cloud", "repos.acme/api", "set",	keep	set	set
+cloud	packages/cloud/tests/test_start.py	config.change_table("cloud", "repos.acme/api", "set",	keep	set	set
+cloud	packages/cloud/tests/test_start_cli.py	config.change_table("cloud", "repos.acme/api", "set",	keep	set	set
 comms	packages/comms/tests/test_cold_every_sender.py	monkeypatch.setenv("HOME", str(tmp_path / "home"))	keep	HOME	HOME
 comms	packages/comms/tests/test_harness_homes.py	home_env = {"USERPROFILE" if core_paths._WINDOWS else "HOME": str(home)}	keep	HOME	HOME
 launcher	packages/launcher/tests/test_codex_trust.py	home_env = {"USERPROFILE" if core_paths._WINDOWS else "HOME": str(tree)}	keep	HOME	HOME

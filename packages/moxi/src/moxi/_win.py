@@ -33,6 +33,10 @@ calls it needs when first called, so importing this module costs nothing anywher
 - `is_below_normal()` says whether this process runs below the normal priority class.
 - `process_handle(pid)`, `wait_process(handle, timeout_ms)`, `terminate_process(handle)`
   and `close_handle(handle)` open, wait on, end and close one process's handle.
+- `PseudoConsole` is a pseudo-console (ConPTY) of a given size with one process started
+  on it inside a `Job`, and `pseudo_console_here()` says whether this Windows has one
+  (Windows 10 1809 and later). Its calls are bound apart from the rest, so a Windows
+  without them loses nothing else.
 
 The module-level imports are the standard library only, and so is everything `Job` and
 `is_below_normal` reach: a copy of this file is loaded by path where no `moxi` package
@@ -1125,3 +1129,252 @@ def is_below_normal() -> bool:
     if not priority:
         raise _error("GetPriorityClass")
     return priority in (_BELOW_NORMAL_PRIORITY_CLASS, _IDLE_PRIORITY_CLASS)
+
+
+# -- pseudo-consoles ----------------------------------------------------------------------
+
+_EXTENDED_STARTUPINFO_PRESENT = 0x00080000
+_CREATE_UNICODE_ENVIRONMENT = 0x00000400  # noqa: MX3 -- the Win32 flag's own name
+_STARTF_USESTDHANDLES = 0x00000100
+_PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE = 0x00020016
+_THREAD_TERMINATE = 0x0001
+_ERROR_BROKEN_PIPE = 109
+_ERROR_OPERATION_ABORTED = 995
+
+_console_api = None
+
+
+def pseudo_console_here() -> bool:
+    """Whether this Windows has a pseudo-console (`CreatePseudoConsole`, Windows 10 1809
+    and later)."""
+    import ctypes
+
+    return hasattr(ctypes.WinDLL("kernel32"), "CreatePseudoConsole")
+
+
+def _bind_console():
+    """Load the pseudo-console calls once, apart from `_bind`, so a Windows without them
+    breaks nothing else."""
+    global _console_api
+    if _console_api is not None:
+        return _console_api
+    api = _bind()
+    ctypes = api.ctypes
+    w = api.w
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    def bind(name, restype, *argtypes):
+        fn = getattr(kernel32, name)
+        fn.restype = restype
+        fn.argtypes = list(argtypes)
+        return fn
+
+    class COORD(ctypes.Structure):
+        _fields_ = [("X", w.SHORT), ("Y", w.SHORT)]
+
+    class STARTUPINFOW(ctypes.Structure):  # noqa: N801 -- Win32 structure name
+        _fields_ = [("cb", w.DWORD), ("lpReserved", w.LPWSTR), ("lpDesktop", w.LPWSTR),
+                    ("lpTitle", w.LPWSTR), ("dwX", w.DWORD), ("dwY", w.DWORD),
+                    ("dwXSize", w.DWORD), ("dwYSize", w.DWORD),
+                    ("dwXCountChars", w.DWORD), ("dwYCountChars", w.DWORD),
+                    ("dwFillAttribute", w.DWORD), ("dwFlags", w.DWORD),
+                    ("wShowWindow", w.WORD), ("cbReserved2", w.WORD),
+                    ("lpReserved2", ctypes.c_void_p), ("hStdInput", w.HANDLE),
+                    ("hStdOutput", w.HANDLE), ("hStdError", w.HANDLE)]
+
+    class STARTUPINFOEXW(ctypes.Structure):  # noqa: N801 -- Win32 structure name
+        _fields_ = [("StartupInfo", STARTUPINFOW), ("lpAttributeList", ctypes.c_void_p)]
+
+    class PROCESS_INFORMATION(ctypes.Structure):  # noqa: N801 -- Win32 structure name
+        _fields_ = [("hProcess", w.HANDLE), ("hThread", w.HANDLE),
+                    ("dwProcessId", w.DWORD), ("dwThreadId", w.DWORD)]
+
+    handle_pointer = ctypes.POINTER(w.HANDLE)
+    api.COORD = COORD
+    api.STARTUPINFOEXW = STARTUPINFOEXW
+    api.PROCESS_INFORMATION = PROCESS_INFORMATION
+    api.CreatePipe = bind("CreatePipe", w.BOOL, handle_pointer, handle_pointer,
+                          ctypes.c_void_p, w.DWORD)
+    api.CreatePseudoConsole = bind("CreatePseudoConsole", ctypes.c_long, COORD, w.HANDLE,
+                                   w.HANDLE, w.DWORD, ctypes.POINTER(ctypes.c_void_p))
+    api.ClosePseudoConsole = bind("ClosePseudoConsole", None, ctypes.c_void_p)
+    api.InitializeProcThreadAttributeList = bind(
+        "InitializeProcThreadAttributeList", w.BOOL, ctypes.c_void_p, w.DWORD, w.DWORD,
+        ctypes.POINTER(ctypes.c_size_t))
+    api.UpdateProcThreadAttribute = bind(
+        "UpdateProcThreadAttribute", w.BOOL, ctypes.c_void_p, w.DWORD, ctypes.c_size_t,
+        ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p)
+    api.DeleteProcThreadAttributeList = bind("DeleteProcThreadAttributeList", None,
+                                             ctypes.c_void_p)
+    api.CreateProcessW = bind("CreateProcessW", w.BOOL, w.LPCWSTR, w.LPWSTR,
+                              ctypes.c_void_p, ctypes.c_void_p, w.BOOL, w.DWORD,
+                              ctypes.c_void_p, w.LPCWSTR, ctypes.POINTER(STARTUPINFOEXW),
+                              ctypes.POINTER(PROCESS_INFORMATION))
+    api.ReadFile = bind("ReadFile", w.BOOL, w.HANDLE, ctypes.c_void_p, w.DWORD,
+                        ctypes.POINTER(w.DWORD), ctypes.c_void_p)
+    api.GetExitCodeProcess = bind("GetExitCodeProcess", w.BOOL, w.HANDLE,
+                                  ctypes.POINTER(w.DWORD))
+    api.CancelSynchronousIo = bind("CancelSynchronousIo", w.BOOL, w.HANDLE)
+    _console_api = api
+    return api
+
+
+class PseudoConsole:
+    """One pseudo-console of `columns` by `rows`, made with `CreatePseudoConsole`, and
+    the one process started on it.
+
+    `start(command_line, env=, cwd=, job=)` starts the process on it, suspended, puts it
+    in `job` and only then lets it run, and returns its pid. `read()` waits for the next
+    bytes the console writes and returns them, or b"" once the console is closed and all
+    it wrote is read; a console whose output is not read stops, so one thread reads
+    while another waits on the process. `exit_code()` is the process's exit code, or None
+    while it runs (or before it started), and `wait(timeout_ms)` says whether it ended in
+    that time (true when none was started); `terminate()` ends it with exit code 1.
+    `close_console()` closes the console (`ClosePseudoConsole`), which ends what is still
+    attached to it; `cancel_read(thread_id)` stops a `read` another thread is blocked in;
+    `close()` closes the console and lets go of every handle.
+
+    Nothing is ever written to the console's input. Its write end is held open, unused,
+    until `close`, so the console never sees its input end.
+    """
+
+    def __init__(self, columns: int, rows: int):
+        api = _bind_console()
+        ctypes = api.ctypes
+        self._handles: list = []
+        self._console = None
+        self._process = None
+        self.pid: int | None = None
+        in_read, in_write = api.w.HANDLE(), api.w.HANDLE()
+        out_read, out_write = api.w.HANDLE(), api.w.HANDLE()
+        if not api.CreatePipe(ctypes.byref(in_read), ctypes.byref(in_write), None, 0):
+            raise _error("CreatePipe")
+        self._handles.append(in_write.value)
+        try:
+            if not api.CreatePipe(ctypes.byref(out_read), ctypes.byref(out_write), None, 0):
+                raise _error("CreatePipe")
+            self._handles.append(out_read.value)
+            self._out_read = out_read.value
+            console = ctypes.c_void_p()
+            result = api.CreatePseudoConsole(api.COORD(columns, rows), in_read, out_write,
+                                             0, ctypes.byref(console))
+            if result != 0:
+                raise _error("CreatePseudoConsole", result & 0xFFFF)
+            self._console = console.value
+        except BaseException:
+            self.close()
+            raise
+        finally:
+            # The console holds its own copies of the ends it was given.
+            api.CloseHandle(in_read)
+            if out_write.value:
+                api.CloseHandle(out_write)
+
+    def start(self, command_line: str, *, env: dict[str, str] | None, cwd, job) -> int:
+        """Start `command_line` on this console with the whole environment `env` (None:
+        this process's) in folder `cwd` (None: this process's), put it in `job` (a `Job`)
+        before it runs, and return its pid. A process that can't be put there is ended
+        before it ran, and the failure raised."""
+        api = _bind_console()
+        ctypes = api.ctypes
+        size = ctypes.c_size_t()
+        api.InitializeProcThreadAttributeList(None, 1, 0, ctypes.byref(size))
+        attributes = ctypes.create_string_buffer(size.value)
+        if not api.InitializeProcThreadAttributeList(attributes, 1, 0, ctypes.byref(size)):
+            raise _error("InitializeProcThreadAttributeList")
+        try:
+            if not api.UpdateProcThreadAttribute(
+                    attributes, 0, _PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, self._console,
+                    ctypes.sizeof(ctypes.c_void_p), None, None):
+                raise _error("UpdateProcThreadAttribute")
+            info = api.STARTUPINFOEXW()
+            info.StartupInfo.cb = ctypes.sizeof(info)
+            # The standard handles are given empty, so the child takes the console's own;
+            # without the flag it would take this process's (a pipe, under a test runner
+            # or over SSH) and write nothing to the console.
+            info.StartupInfo.dwFlags = _STARTF_USESTDHANDLES
+            info.lpAttributeList = ctypes.cast(attributes, ctypes.c_void_p)
+            block = None
+            if env is not None:
+                text = "".join(f"{key}={value}\0" for key, value in
+                               sorted(env.items(), key=lambda item: item[0].upper())) + "\0"
+                block = ctypes.create_unicode_buffer(text, len(text))
+            line = ctypes.create_unicode_buffer(command_line)
+            made = api.PROCESS_INFORMATION()
+            if not api.CreateProcessW(
+                    None, line, None, None, False,  # noqa: FBT003 -- Win32 API arguments are positional
+                    _EXTENDED_STARTUPINFO_PRESENT | _CREATE_SUSPENDED
+                    | _CREATE_UNICODE_ENVIRONMENT, block,
+                    None if cwd is None else os.fspath(cwd), ctypes.byref(info),
+                    ctypes.byref(made)):
+                raise _error("CreateProcessW")
+        finally:
+            api.DeleteProcThreadAttributeList(attributes)
+        self._process = made.hProcess
+        self.pid = made.dwProcessId
+        try:
+            job.assign(made.dwProcessId)
+            if api.ResumeThread(made.hThread) == 0xFFFFFFFF:
+                raise _error(f"resuming process {made.dwProcessId}")
+        except BaseException:
+            api.TerminateProcess(made.hProcess, 1)
+            api.WaitForSingleObject(made.hProcess, _INFINITE)
+            raise
+        finally:
+            api.CloseHandle(made.hThread)
+        return made.dwProcessId
+
+    def read(self) -> bytes:
+        api = _bind_console()
+        ctypes = api.ctypes
+        buffer = ctypes.create_string_buffer(65536)
+        got = api.w.DWORD()
+        if api.ReadFile(self._out_read, buffer, len(buffer), ctypes.byref(got), None):
+            return buffer.raw[:got.value]
+        code = ctypes.get_last_error()
+        if code in (_ERROR_BROKEN_PIPE, _ERROR_OPERATION_ABORTED):
+            return b""
+        raise _error("ReadFile", code)
+
+    def exit_code(self) -> int | None:
+        api = _bind_console()
+        if not self._process:
+            return None
+        if api.WaitForSingleObject(self._process, 0) != _WAIT_OBJECT_0:
+            return None
+        code = api.w.DWORD()
+        if not api.GetExitCodeProcess(self._process, api.ctypes.byref(code)):
+            raise _error("GetExitCodeProcess")
+        return code.value
+
+    def wait(self, timeout_ms: int) -> bool:
+        return not self._process or wait_process(self._process, timeout_ms)
+
+    def terminate(self) -> None:
+        """End the process this console started, with exit code 1, if it still runs."""
+        if self._process and self.exit_code() is None:
+            _bind_console().TerminateProcess(self._process, 1)
+
+    def close_console(self) -> None:
+        console, self._console = self._console, None
+        if console:
+            _bind_console().ClosePseudoConsole(console)
+
+    def cancel_read(self, thread_id: int) -> None:
+        api = _bind_console()
+        thread = api.OpenThread(_THREAD_TERMINATE, False, thread_id)  # noqa: FBT003 -- Win32 API arguments are positional
+        if thread:
+            try:
+                api.CancelSynchronousIo(thread)
+            finally:
+                api.CloseHandle(thread)
+
+    def close(self) -> None:
+        self.close_console()
+        api = _bind_console()
+        handles, self._handles = self._handles, []
+        if self._process:
+            handles.append(self._process)
+            self._process = None
+        for handle in handles:
+            api.CloseHandle(handle)

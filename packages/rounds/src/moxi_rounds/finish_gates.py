@@ -32,7 +32,10 @@ answer.
    setting of the user's hides one; ignored paths are left to the removal. One made on
    another machine can't be read here and does not hold. The branch, while it exists,
    is at `T`.
-8. **Steps of the user's own.** Each is done at `T`, or skipped for the stage.
+8. **Steps of the user's own, and render.** Each is done at `T`, or skipped for the
+   stage. The `render` step, where the flow has it, reads its row: done when the owed
+   rule owes no look at the pages at `T`, which a judge's render report or an empty set
+   settles.
 9. **Work.** The build reads `building` or `merged`.
 10. **Sharing.** The build overlaps no other build, and is held by none
     (`builds.order`): of two builds one strictly inside the other, the inner one is
@@ -52,8 +55,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from . import (builds, checking, findings, flows, private_files, rebuilding, report_block,
-               skips)
+from . import (builds, checking, findings, flows, private_files, rebuilding, render_step,
+               report_block, skips)
 from .settings import LAND_QUEUE
 from . import state as states
 from .errors import Unmet
@@ -212,6 +215,14 @@ def unmet(state: states.State, stage: str, *, seen, tip: str | None = None,
                  f"{name} <your report>")
         add(USER_STEPS, f"the step {step} of {stage} is not done at {_short(at)}"
             f"{_why(own)}", f"{meets}; or {_skip(name, step, stage)}")
+    if flows.has(state.steps, render_step.RENDER):
+        shot = steps.one(state, render_step.RENDER, stage, **every)
+        if shot is not None and not shot.settled:
+            add(USER_STEPS, f"the step {render_step.RENDER} of {stage} is not done at "
+                f"{_short(at)}{_why(shot)}",
+                f"moxi rounds render {name} {stage}, then the judge's report: moxi "
+                f"rounds verdict {name} <your report>; or "
+                f"{_skip(name, render_step.RENDER, stage)}")
 
     if seen.state not in checking.WITH_WORK:
         fix = ("commit the build's work on its branch" if seen.state == builds.EMPTY

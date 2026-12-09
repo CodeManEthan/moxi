@@ -4,9 +4,9 @@
 // heading: `Launches`, how many launches were made today, and `All launches` at its right
 // while there is more to show.
 //
-// The list shows the newest launches, each with when it was made, its name, its preset,
-// harness, model and effort, and its state in a word; a failed one has its reason under it
-// in the problem colour. A click opens a launch: where it ran and its comms name, its
+// The list shows the newest launches, each with when it was made, ui's mark of its
+// harness, its name, its preset, harness, model and effort, and its state in a word; a
+// failed one has its reason under it in the problem colour. A click opens a launch: where it ran and its comms name, its
 // folder, `launch <request id>`, `Resume` on an ended launch that can be resumed (opening
 // Home's box on that session without launching anything itself), its reason, and for a live
 // launch the `state` component, red when the session needs a look. `All launches` shows
@@ -65,7 +65,7 @@ export class LauncherLaunches extends LitElement {
     /* One grid for the whole list, which each row and its line take up as a subgrid, so the
        time's column is as wide as the widest time shown (a 12-hour time, a date with its
        year) and every row's name starts at the same place. */
-    ul { display: grid; grid-template-columns: max-content minmax(0, 9em) minmax(0, 1fr) auto;
+    ul { display: grid; grid-template-columns: max-content max-content minmax(0, 9em) minmax(0, 1fr) auto;
          margin: 0; padding: 0; list-style: none; }
     li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; border-bottom: 1px solid var(--moxi-border); }
     li:first-child { border-top: 1px solid var(--moxi-border); }
@@ -74,11 +74,12 @@ export class LauncherLaunches extends LitElement {
             text-align: left; cursor: pointer; }
     .time, .how, .word { color: var(--moxi-text-dim); }
     .time { font-variant-numeric: tabular-nums; white-space: nowrap; padding-right: 14px; }
+    moxi-ui-harness { align-self: center; margin-right: 10px; }
     .name, .how { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 14px; }
     .word { white-space: nowrap; justify-self: end; }
     .word.problem, .problem { color: var(--moxi-error); }
-    .reason { grid-column: 2 / -1; margin: -4px 0 0; padding: 0 2px 8px; font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
-    .open { grid-column: 2 / -1; display: grid; gap: 2px; padding: 0 2px 10px; font-size: 13px; line-height: 18px;
+    .reason { grid-column: 3 / -1; margin: -4px 0 0; padding: 0 2px 8px; font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
+    .open { grid-column: 3 / -1; display: grid; gap: 2px; padding: 0 2px 10px; font-size: 13px; line-height: 18px;
             color: var(--moxi-text-dim); min-width: 0; }
     .open p { margin: 0; overflow-wrap: anywhere; }
     .open a { color: var(--moxi-accent); text-decoration: none; }
@@ -96,10 +97,11 @@ export class LauncherLaunches extends LitElement {
     .said { margin: 0; padding: 6px 0 2px; font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
     :focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: -2px; }
     @media (max-width: 720px) {
-      ul { grid-template-columns: max-content minmax(0, 1fr) auto; }
+      ul { grid-template-columns: max-content max-content minmax(0, 1fr) auto; }
       .line { row-gap: 2px; }
       .time { padding-right: 10px; }
-      .how { grid-row: 2; grid-column: 2 / -1; padding-right: 0; font-size: 13px; white-space: normal;
+      moxi-ui-harness { align-self: start; margin-top: 0; }
+      .how { grid-row: 2; grid-column: 3 / -1; padding-right: 0; font-size: 13px; white-space: normal;
              overflow-wrap: anywhere; }
     }
   `;
@@ -460,7 +462,9 @@ export class LauncherLaunches extends LitElement {
     const open = this.opened.has(row.request);
     return html`<li data-request=${row.request} data-address=${addressOf(row.request)} data-open=${String(open)}>
       <button type="button" class="line" aria-expanded=${open ? "true" : "false"} @click=${() => this.#toggle(row.request)}>
-        <span class="time">${row.time}</span><span class="name">${row.name}</span><span class="how">${row.how}</span><span
+        <span class="time">${row.time}</span><moxi-ui-harness name=${row.harness} label=${row.harnessName}
+          model=${row.model ?? nothing}></moxi-ui-harness><span class="name" title=${row.title}>${row.name}</span><span
+          class="how">${row.how}</span><span
           class=${row.failed ? "word problem" : "word"} data-field="state">${row.word}</span>
       </button>
       ${row.failed && row.reason && !open ? html`<p class="reason problem" data-field="reason">${row.reason}</p>` : nothing}
