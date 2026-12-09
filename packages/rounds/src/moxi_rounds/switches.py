@@ -45,6 +45,12 @@ shipped default is on, and the event records the value and the host. When the re
 can't show it, the mark takes a pointer to where it was turned on, and the event says
 it was not read. A keyless switch is marked with a pointer, as a waiting item is.
 
+**Lines.** A switch due when `record` writes it, or given a stage that has landed by
+`restate`, sends a Still off line to the `landed_to` names; a mark that closes the last
+open step of a landed stage, or of the switches with no stage once they are due, sends
+an On line (`landed` makes and sends both). `owed_by` says who owes an open step as
+those lines and the lists of what waits on the operator name it.
+
 **The core.** `Core` holds the two reads of the core: `read`, a key's value, default
 and install mark from `moxi config <module> show --json`, and `timers`, the timers
 `moxi.units.switched_timers` says the key switches. A key that switches a timer is the
@@ -59,8 +65,9 @@ import re
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
+from typing import Any
 
-from . import corrections, ending, folders, places, pointers, questions, write
+from . import corrections, ending, folders, places, pointers, questions, telling, write
 from . import settings as own
 from . import stages as planned
 from . import state as states
@@ -97,6 +104,9 @@ DONE = "done"
 RULED_OFF = "off"
 NOT_SWITCH = "not a switch"
 LEFT = "left"
+
+#: Who owes a turn-on step that waits on the operator's answer (`owed_by`).
+ANSWER_OWED = "answer"
 
 #: What a ruling of a switch applies to: no stage.
 BLOCKS = "none"
@@ -506,6 +516,27 @@ def asks(one: Switch, reading: Reading | None = None) -> bool:
     return one.is_open and answer_of(one, reading) is None
 
 
+def owed_by(one: Switch, core: Core | None = None) -> str | None:
+    """Who owes `one`'s open step, as the lines that name it say: `operator` for one
+    that is the operator's to do, `lead` for the lead's, `ANSWER_OWED` for a turn-on
+    step that waits on the operator's answer (an agent could turn it on, and no answer
+    stands); None once it is closed. Reads the core only as far as it must: the fence
+    for a turn-on step not the operator's by `needs`, then the key for an answer when
+    none is on record."""
+    if one.step is None:
+        return None
+    if one.needs == OPERATOR:
+        return OPERATOR
+    if one.step == OFF:
+        return LEAD
+    if is_fenced(one, core):
+        return OPERATOR
+    reading = None
+    if one.answer is None and one.key is not None:
+        reading = _core(core).read(one.module, one.name)
+    return ANSWER_OWED if answer_of(one, reading) is None else LEAD
+
+
 def mark_line(name: str, switch_id: str) -> str:
     """The command that marks a switch's step done."""
     return f"moxi rounds mark {name} {switch_id} --done [--record PTR]"
@@ -579,10 +610,11 @@ def _not_fenced(key: str | None, needs: str | None, timers: list[str], again: st
 
 def record(target: str, *, how: str, needs: str, by: str, key: str | None = None,
            what: str | None = None, stage: str | None = None, settings=None,
-           core: Core | None = None, wait_s: float = write.WAIT_S,
-           at: str | None = None) -> Written:
+           core: Core | None = None, comms: Any = telling.LOAD,
+           wait_s: float = write.WAIT_S, at: str | None = None) -> Written:
     """Record a switch of the round `target`: `key` (`MODULE:KEY`) or `what`, `how` it
-    is turned on, who it `needs` and the `stage` it lands with.
+    is turned on, who it `needs` and the `stage` it lands with. A switch due at once
+    (its stage landed already) sends its Still off line (`landed.tell_still_off`).
 
     Raises `BadArgument` for a value that can't be used, `NoRound` for a round never
     opened, and `Refused` when the round has ended, the stage is not in its plan, an
@@ -601,6 +633,7 @@ def record(target: str, *, how: str, needs: str, by: str, key: str | None = None
     if stage is not None and STAGE.fullmatch(stage) is None:
         raise BadArgument(f"{stage!r} is not a stage", "give it as B<n>")
     how, what = _line("--how", how), _line("--what", what)
+    settings = own.load() if settings is None else settings
     name, slug, home = _where(target, settings)
     module, _colon, key_name = (key or "").partition(":")
     timers = _core(core).timers(module, key_name) if key is not None else []
@@ -631,16 +664,21 @@ def record(target: str, *, how: str, needs: str, by: str, key: str | None = None
     except NoLog:
         raise NoRound(name) from None
     event = written.events[0]
-    return _written(name, written, event["id"], event=event)
+    done = _written(name, written, event["id"], event=event)
+    if done.due:
+        _tell_still_off(name, written, done.switch, settings=settings, core=core,
+                        comms=comms)
+    return done
 
 
 def restate(target: str, switch_id: str, *, by: str, how: str | None = None,
             needs: str | None = None, stage: str | None = None, settings=None,
-            core: Core | None = None, wait_s: float = write.WAIT_S,
-            at: str | None = None) -> Written:
+            core: Core | None = None, comms: Any = telling.LOAD,
+            wait_s: float = write.WAIT_S, at: str | None = None) -> Written:
     """Say a switch of the round `target` again: attach its `stage`, or restate `how`
     or `needs`. Refused as `record` refuses, and for a switch the round does not
-    hold."""
+    hold. A stage attached that has landed already sends the switch's Still off line,
+    once for that stage."""
     if ID.fullmatch(switch_id or "") is None:
         raise BadArgument(f"{switch_id!r} is not a switch's id", "give it as N<n>")
     if how is None and needs is None and stage is None:
@@ -652,6 +690,7 @@ def restate(target: str, switch_id: str, *, by: str, how: str | None = None,
     if stage is not None and STAGE.fullmatch(stage) is None:
         raise BadArgument(f"{stage!r} is not a stage", "give it as B<n>")
     how = _line("--how", how)
+    settings = own.load() if settings is None else settings
     name, slug, home = _where(target, settings)
     again = f"moxi rounds switch {name} {switch_id} --needs {needs}"
     timers: list[str] = []
@@ -689,7 +728,11 @@ def restate(target: str, switch_id: str, *, by: str, how: str | None = None,
             event=changed, wait_s=wait_s, at=at)
     except NoLog:
         raise NoRound(name) from None
-    return _written(name, written, switch_id, event=written.events[0])
+    done = _written(name, written, switch_id, event=written.events[0])
+    if stage is not None and done.due:
+        _tell_still_off(name, written, done.switch, settings=settings, core=core,
+                        comms=comms)
+    return done
 
 
 # -- marking a step done -----------------------------------------------------------------
@@ -747,10 +790,11 @@ def marked_entry(one: Switch, reading: Reading | None, *, record: str | None,
 
 
 def mark(target: str, switch_id: str, *, by: str, record: str | None = None,
-         settings=None, core: Core | None = None, wait_s: float = write.WAIT_S,
-         at: str | None = None) -> Written:
+         settings=None, core: Core | None = None, comms: Any = telling.LOAD,
+         wait_s: float = write.WAIT_S, at: str | None = None) -> Written:
     """Mark the step of the switch `switch_id` of the round `target` done, reading its
-    key on this machine (`marked_entry` says what is written).
+    key on this machine (`marked_entry` says what is written). A mark that closes the
+    last open step of a landed stage sends its On line (`landed.tell_on`).
 
     Raises `BadArgument` for an id that can't be one, `NoRound` for a round never
     opened, and `Refused` when the round has ended, it holds no such switch, the
@@ -758,6 +802,7 @@ def mark(target: str, switch_id: str, *, by: str, record: str | None = None,
     returned with `found` set, and nothing is written."""
     if ID.fullmatch(switch_id or "") is None:
         raise BadArgument(f"{switch_id!r} is not a switch's id", "give it as N<n>")
+    settings = own.load() if settings is None else settings
     name, slug, home = _where(target, settings)
     try:
         before = write.look(write.Where(home.project, home.rounds_dir, slug),
@@ -794,7 +839,36 @@ def mark(target: str, switch_id: str, *, by: str, record: str | None = None,
         raise NoRound(name) from None
     if not written.events:
         return _written(name, written, switch_id, event=None, found=True)
-    return _written(name, written, switch_id, event=written.events[0])
+    done = _written(name, written, switch_id, event=written.events[0])
+    _tell_on(name, written, done.switch, settings=settings, comms=comms)
+    return done
+
+
+# -- the lines it sends ------------------------------------------------------------------
+
+def _tell_still_off(name: str, written, one: Switch | None, *, settings,
+                    core: Core | None, comms: Any) -> None:
+    """Send the Still off line of `one`, due as the write left the log; what was
+    written stands whatever happens here."""
+    from . import landed
+
+    if one is None:
+        return
+    after = states.fold(written.round_events)
+    landed.tell_still_off(name, one, to=landed.names_of(after, one.stage, settings),
+                          core=core, comms=comms)
+
+
+def _tell_on(name: str, written, one: Switch | None, *, settings, comms: Any) -> None:
+    """Send the On line the mark `written` owes, when it closed the last open step of
+    `one`'s stage; what was written stands whatever happens here."""
+    from . import landed
+
+    if one is None:
+        return
+    after = states.fold(written.round_events)
+    landed.tell_on(name, after, one, int(written.events[0].get("n") or 0),
+                   to=landed.names_of(after, one.stage, settings), comms=comms)
 
 
 __all__ = ["RECORDED", "CHANGED", "MARKED", "ANSWERED", "ID", "ITEM", "KEY", "STAGE",
@@ -802,5 +876,6 @@ __all__ = ["RECORDED", "CHANGED", "MARKED", "ANSWERED", "ID", "ITEM", "KEY", "ST
            "RULED_OFF", "NOT_SWITCH", "LEFT", "BLOCKS", "READ_S", "Switch", "of_round",
            "find", "open_of", "is_due", "steps_of", "of_stage", "next_id", "item",
            "Reading", "parse_show", "read_key", "fenced_timers", "Core", "CORE",
-           "is_fenced", "answer_of", "owner", "asks", "mark_line", "rule_line",
+           "is_fenced", "answer_of", "owner", "asks", "owed_by", "ANSWER_OWED",
+           "mark_line", "rule_line",
            "Written", "record", "restate", "marked_entry", "mark"]

@@ -31,7 +31,7 @@ tip as read (its head, once the branch is gone), in this order:
    past its base was committed (`first_commit_at`), where git gives it.
    With the finish lock released, when a merge action is `ok` or `found`, the Landed
    line goes to every name the project's `landed_to` lists (`landed`), once per
-   finish.
+   finish, saying what of the stage's switches is still off.
 6. Clean up (`_clean_up`), with the finish lock released. After a merge action that is
    `ok` or `found`, and only while the branch's tip is still `T`: remove the build's
    worktree, then its scratch folder, then delete the branch with `git branch -d`,
@@ -387,7 +387,8 @@ def finish(name: str, stage: str, *, by: str, settings=None,
         raise Refused(exc.unmet, done=said) from None
     finally:
         released = finish_lock.release(taken)
-    told, unsent = _tell_landed(name, build, tip, done, settings)
+    told, unsent = _tell_landed(name, build, tip, done, settings,
+                                states.fold(written.round_events))
     cleaned = _clean_up(view.state, name, build, tip, done, root, settings=settings,
                         env=env)
     left = _record_kept(where, build, tip, cleaned, by=by, wait_s=wait_s, at=at, env=env)
@@ -405,18 +406,22 @@ def finish(name: str, stage: str, *, by: str, settings=None,
 
 
 def _tell_landed(name: str, build: builds.Build, tip: str, done: list[Action],
-                 settings) -> tuple[tuple[str, ...], str | None]:
+                 settings, state: states.State) -> tuple[tuple[str, ...], str | None]:
     """Send the Landed line of a finish whose merge action put the build on its
-    target to every `landed_to` name. The names comms' record says it reached, and why
-    it was not sent when it was owed and not sent."""
+    target to every `landed_to` name, saying what of its switches is still off as the
+    log `state` stands after `finish.done`. The names comms' record says it reached,
+    and why it was not sent when it was owed and not sent."""
     merged = next((one for one in done if one.kind == own.MERGE
                    and one.state in (OK, FOUND) and one.landing), None)
     if merged is None:
         return (), None
+    to = landed.names(settings, build.repo)
+    if not to:
+        return (), None
     unsent: list[str] = []
     told = landed.tell(name, build.stage, tip, target=build.target,
-                       commit=str(merged.landing),
-                       to=landed.names(settings, build.repo), say=unsent.append)
+                       commit=str(merged.landing), to=to,
+                       off=landed.off_of(state, build.stage), say=unsent.append)
     return tuple(getattr(told, "reached", ()) or ()), (unsent[0] if unsent else None)
 
 

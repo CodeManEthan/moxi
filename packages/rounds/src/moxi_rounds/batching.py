@@ -2782,12 +2782,23 @@ class _Pass:
     def tell_landed(self, name: str, stage: str, tip: str, *, target: str, commit: str,
                     batch: str, reached: list[str]) -> None:
         """Send the Landed line of a member the lander landed and finished at `tip` to
-        each `landed_to` name the notice of its end (`reached`) did not go to."""
-        to = [one for one in landed.names(self.settings, self.repo) if one not in reached]
+        each `landed_to` name the notice of its end (`reached`) did not go to; one that
+        says anything of the stage's switches goes to every `landed_to` name, since that
+        notice says nothing of them."""
+        every = landed.names(self.settings, self.repo)
+        if not every:
+            return
+        try:
+            off = landed.off_of(write.look(_where(name, self.settings),
+                                           env=self.env).state, stage)
+        except RoundsError:
+            off = None
+        to = every if off is not None and off.said() else [
+            one for one in every if one not in reached]
         if not to:
             return
         landed.tell(name, stage, tip, target=target, commit=commit, to=to, batch=batch,
-                    comms=self.teller.comms,
+                    off=off, comms=self.teller.comms,
                     say=lambda line: self.say(f"lander of {self.repo}: {line}"))
 
     def end_reached(self, member: queue_file.Member) -> list[str]:
