@@ -84,6 +84,10 @@ elif mode == "both":
     shot["same_as"] = shot["files"][0]
 elif mode == "unasked":
     index["pages"] = index["pages"][1:]
+elif mode == "missing":
+    index["missing"] = [{"page": one["page"], "why": "no render test"}
+                        for one in index["pages"]]
+    index["pages"] = []
 (folder / "index.json").write_text(json.dumps(index))
 '''
 
@@ -486,6 +490,126 @@ def test_next_sends_a_base_set_to_the_judge(opened, work):
     assert group["then"][0].startswith(f"the judge reads the set in {base} and writes")
     assert any(one.startswith(f"the set at the build's merge base in {base}:")
                for one in group["reads"])
+
+
+def reported(path: Path, head: str, *listed: dict) -> None:
+    """A render report at `head` that lists `listed`, each an open major on `rounds`
+    unless it says otherwise."""
+    entries = [{"severity": "major", "state": report_block.OPEN, "text": "the column is cut",
+                "page": "rounds", **one} for one in listed]
+    log.append(path, "verdict.recorded",
+               {"kind": report_block.STEP, "step": "render", "verdict": "fold-first",
+                "pass": report_block.FULL, "stage": "B1", "head": head, "by": "judge",
+                "findings": entries}, by="judge")
+
+
+def test_next_names_a_fix_once_the_re_check_read_the_base_and_kept_it_open(opened, work):
+    shoot()
+    judged(opened, work.rev(), before=True)
+    shoot(at_base=True)
+    # The re-check read the base, did not see the defect there, and kept it open.
+    reported(opened, work.rev(), {"id": "F1"})
+
+    [then] = render_group()["then"]
+
+    assert then.startswith("commit a fix of B1.F1 first:")
+    assert render_step.asking_base(folded(opened), _build(opened)) == ()
+    work.commit("page.html", "<p>a page, fixed</p>")
+    assert render_group()["then"] == [RUN]
+
+
+def test_a_finding_listed_again_before_any_base_run_still_asks_for_one(opened, work):
+    shoot()
+    judged(opened, work.rev(), before=True)
+    work.commit("other.html", "<p>another page</p>")
+    shoot()
+    reported(opened, work.rev(), {"id": "F1", "before": True})
+
+    then = render_group()["then"]
+
+    assert then[0].startswith(f"moxi rounds render {ROUND} B1 --at base: the pages of "
+                              "B1.F1,")
+    assert render_step.asking_base(folded(opened), _build(opened)) == ("B1.F1",)
+
+
+def test_a_before_finding_raised_after_the_base_run_asks_for_its_own(opened, work):
+    shoot()
+    judged(opened, work.rev(), before=True)
+    shoot(at_base=True)
+    # The re-check keeps F1 open as new and raises F2, which it thinks the page had.
+    reported(opened, work.rev(), {"id": "F1"},
+             {"id": "F2", "before": True, "page": "answers"})
+
+    then = render_group()["then"]
+
+    assert then[0].startswith(f"moxi rounds render {ROUND} B1 --at base: the pages of "
+                              "B1.F2,")
+    assert then[1].startswith("a fix of B1.F1 only (not of the findings that ask for "
+                              "base pictures)")
+    # A later report with no base run since F2 was raised leaves F2 asking.
+    reported(opened, work.rev(), {"id": "F1"}, {"id": "F2", "page": "answers"})
+    assert render_step.asking_base(folded(opened), _build(opened)) == ("B1.F2",)
+
+
+@pytest.mark.parametrize(("mode", "why"), [("fail", "exit 3"),
+                                           ("version", "its index failed a check")])
+def test_a_failed_base_run_answers_nothing_and_waits_for_no_judge(opened, work, command,
+                                                                  mode, why):
+    shoot()
+    judged(opened, work.rev(), before=True)
+    command["now"] = mode
+    assert not shoot(at_base=True).has_set
+    failed = ran(opened)[-1]
+
+    then = render_group()["then"]
+
+    assert then[0].startswith(f"the run at the base at line {failed['n']} took no set "
+                              f"({why}")
+    assert ("fix projects.proj-a.render.command, or the operator's skip: moxi rounds "
+            f"rule {ROUND} skip:render:B1 --record PTR; then run it again") in then[0]
+    assert then[1].startswith(f"moxi rounds render {ROUND} B1 --at base: the pages of "
+                              "B1.F1,")
+    # A report after it changes nothing: the failed run answered no page.
+    reported(opened, work.rev(), {"id": "F1", "before": True})
+    assert render_step.asking_base(folded(opened), _build(opened)) == ("B1.F1",)
+
+
+def test_a_base_run_that_names_the_page_missing_answers_it_at_once(opened, work, command):
+    shoot()
+    judged(opened, work.rev(), before=True)
+    command["now"] = "missing"
+    rendered = shoot(at_base=True)
+    assert rendered.missing and rendered.pages == 0
+
+    [then] = render_group()["then"]
+
+    # No report read anything: the finding is new, and fixed as any.
+    assert render_step.asking_base(folded(opened), _build(opened)) == ()
+    assert then.startswith("commit a fix of B1.F1 first:")
+
+
+def test_a_base_set_of_the_page_waits_for_the_judge_until_a_report_lists_it(opened, work):
+    shoot()
+    judged(opened, work.rev(), before=True)
+    base = shoot(at_base=True).shots_dir
+
+    assert render_group()["then"][0].startswith(f"the judge reads the set in {base}")
+    assert render_step.asking_base(folded(opened), _build(opened)) == ("B1.F1",)
+
+
+def test_a_base_set_taken_before_the_finding_was_marked_ends_no_ask(opened, work):
+    shoot()
+    # F2 is raised on the same page beside F1, and marked before only after the base set.
+    reported(opened, work.rev(), {"id": "F1", "before": True}, {"id": "F2"})
+    shoot(at_base=True)
+    reported(opened, work.rev(), {"id": "F1"}, {"id": "F2", "before": True})
+
+    then = render_group()["then"]
+
+    assert render_step.asking_base(folded(opened), _build(opened)) == ("B1.F2",)
+    assert then[0].startswith(f"moxi rounds render {ROUND} B1 --at base: the pages of "
+                              "B1.F2,")
+    assert then[1].startswith("a fix of B1.F1 only")
 
 
 def test_next_asks_for_a_fix_first_when_the_last_verdict_read_the_tip(opened, work):

@@ -68,12 +68,19 @@ and copied as `shots-B<n>-<head, 12 hex>-base.json`, and `render.ran` says `shot
 `remove_sets` removes a build's whole folder when the build ends (finish and drop).
 A folder that can't be removed is named with why and stays.
 
+**The base pictures** (`asking_base`): an open render finding marked `before` asks for
+them until its page is answered at the base by a run recorded after the first report
+that marked it `before`. A clean run (exit 0, a valid index, `made_set`) that shot the
+page (`is_base_set`) answers it once a render report lists the finding after that run;
+one that names the page missing answers it at once, and the finding is new. A failed run
+(a non-zero exit, a time-out or an invalid index) answers nothing.
+
 **What comes next** at an owed step (`move`), for `next` to say, first that holds: a set
 waits for the judge (the newest run at `T` took a set the judge reads and the newest
-render verdict did not read `T`, or a run at the base is newer than the newest render
-verdict); the base pictures are to be taken (an open finding is marked `before` and no
-run at the base was recorded since the newest render verdict), with a fix only for the
-open findings not so marked; a fix is to be committed first (only open findings owe the
+render verdict did not read `T`, or a set at the base of the page of a finding that
+asks for base pictures is newer than the newest render verdict); the base pictures are
+to be taken (an open finding asks for them), with a fix only for the open findings that
+do not ask, and the base run that failed, when the newest since they were marked did; a fix is to be committed first (only open findings owe the
 step and the newest render verdict read `T`, so shooting `T` again shows the same
 pages); else the verb is to run.
 """
@@ -204,9 +211,14 @@ def is_base_set(event: Mapping, page: str | None) -> bool:
                             and event.get("exit_code") == 0
                             and not event.get("problems") and event.get("pages")):
         return False
-    missing = {str(one.get("page")) if isinstance(one, Mapping) else str(one)
-               for one in event.get("missing") or ()}
-    return page not in missing
+    return page not in _missing_pages(event)
+
+
+def _missing_pages(event: Mapping) -> frozenset[str]:
+    """The pages the `render.ran` `event`'s index names missing, each a page's name or
+    a mapping with its `page`."""
+    return frozenset(str(one.get("page")) if isinstance(one, Mapping) else str(one)
+                     for one in event.get("missing") or ())
 
 
 def last_verdict(state: states.State, build: builds.Build) -> tuple[int, str] | None:
@@ -330,13 +342,16 @@ JUDGE, BASE_RUN, FIX, RUN = "judge", "base", "fix", "run"
 class Move:
     """What comes next at a build's owed render step (`what`, one of `JUDGE`,
     `BASE_RUN`, `FIX` and `RUN`): for `JUDGE` the `render.ran` whose set the judge
-    reads; for `BASE_RUN` the keys of the open findings marked `before` (`before`) and
-    of those a fix is for (`fix`); for `FIX` the keys of the open findings (`fix`)."""
+    reads; for `BASE_RUN` the keys of the open findings marked `before` that still ask
+    for pictures of the base (`before`, `asking_base`), of those a fix is for (`fix`),
+    and the base run that failed since they were marked, when the newest one did
+    (`failed`); for `FIX` the keys of the open findings (`fix`)."""
 
     what: str
     run: Mapping | None = None
     before: tuple[str, ...] = ()
     fix: tuple[str, ...] = ()
+    failed: Mapping | None = None
 
 
 def newest_set(state: states.State, build: builds.Build, *,
@@ -361,13 +376,20 @@ def move(state: states.State, build: builds.Build, owed_: Owed,
             and not (is_empty_set(at_tip)
                      and not open_findings(state, build, before=at_tip["n"]))):
         return Move(JUDGE, run=at_tip)
+    asking = _asking(state, build)
     at_base = next((event for event in reversed(every)
-                    if event.get(SHOT_AT) == AT_BASE), None)
-    if at_base is not None and at_base["n"] > verdict_n:
+                    if event["n"] > verdict_n
+                    and any(is_base_set(event, one.page) for one in asking)), None)
+    if at_base is not None:
         return Move(JUDGE, run=at_base)
-    before = before_open(state, build)
-    if before:
-        return Move(BASE_RUN, before=before,
+    if asking:
+        before = tuple(one.key for one in asking)
+        since = min((one.marked for one in asking if one.marked is not None), default=None)
+        last = next((event for event in reversed(every)
+                     if event.get(SHOT_AT) == AT_BASE), None)
+        failed = (last if last is not None and since is not None and last["n"] > since
+                  and not made_set(last) else None)
+        return Move(BASE_RUN, before=before, failed=failed,
                     fix=tuple(one for one in owed_.open if one not in before))
     if owed_.open and not owed_.commits and read_tip:
         return Move(FIX, fix=owed_.open)
@@ -408,11 +430,54 @@ def finding_pages(state: states.State, build: builds.Build, *,
     return tuple(dict.fromkeys(pages))
 
 
-def before_open(state: states.State, build: builds.Build) -> tuple[str, ...]:
-    """The keys of `build`'s open render findings marked `before`."""
+@dataclass(frozen=True)
+class _Asking:
+    """An open render finding marked `before` that asks for base pictures: its key, the
+    page it names and the line of the first report that marked it `before`."""
+
+    key: str
+    page: str | None
+    marked: int | None
+
+
+def _asking(state: states.State, build: builds.Build) -> tuple[_Asking, ...]:
+    """`build`'s open render findings marked `before` whose page no base run has
+    answered (the module's docstring says how one does)."""
     listed = _listed(state, build)
-    return tuple(one.key for one in findings.of_build(state, build)
-                 if one.step == RENDER and one.open and listed.get(one.id, (None, False))[1])
+    bases = [event for event in runs(state, build)
+             if event.get(SHOT_AT) == AT_BASE and made_set(event)]
+    reports = [verdict for verdict in findings.verdicts_of(state, build)
+               if findings.step_of(verdict) == RENDER and verdict.n is not None]
+    asking = []
+    for one in findings.of_build(state, build):
+        page, before = listed.get(one.id, (None, False))
+        if not (one.step == RENDER and one.open and before):
+            continue
+        marked = next((verdict.n for verdict in reports
+                       if any(entry.get("id") == one.id and entry.get("before") is True
+                              for entry in verdict.findings)), None)
+        if marked is None or not any(
+                _answers(event, page, one.id, reports) for event in bases
+                if event["n"] > marked):
+            asking.append(_Asking(one.key, page, marked))
+    return tuple(asking)
+
+
+def _answers(event: Mapping, page: str | None, id_: str, reports) -> bool:
+    """Whether the clean base run `event` answers the page `page` of the finding `id_`:
+    it names the page missing, or it shot the page and a render report among `reports`
+    listed the finding after it."""
+    if page is not None and page in _missing_pages(event):
+        return True
+    return is_base_set(event, page) and any(
+        verdict.n > event["n"] and any(entry.get("id") == id_ for entry in verdict.findings)
+        for verdict in reports)
+
+
+def asking_base(state: states.State, build: builds.Build) -> tuple[str, ...]:
+    """The keys of `build`'s open render findings marked `before` that still ask for
+    pictures of the base (the module's docstring says until when)."""
+    return tuple(one.key for one in _asking(state, build))
 
 
 def asked(state: states.State, build: builds.Build, render: Mapping | None) -> tuple[str, ...]:
@@ -1072,7 +1137,7 @@ __all__ = [
     "THEME_WORDS",
     "WHY_WORDS",
     "asked",
-    "before_open",
+    "asking_base",
     "build_dir",
     "command_of",
     "copy_name",

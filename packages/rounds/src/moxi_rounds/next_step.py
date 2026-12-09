@@ -69,7 +69,8 @@ lines (`_render`) hold the judge's `criteria` (`RENDER_CRITERIA`), its report, t
 newest set's folder and index, and the project's `render.brief` lines as `brief`; its
 `then` says what comes next while the step is owed (`render_step.move`): the judge's
 verdict on a set that waits for it, `moxi rounds render ROUND B<n> --at base` with a fix
-only for the findings not marked `before`, a fix first when the last render verdict read
+only for the findings that do not ask for base pictures (after the base run that failed,
+named with its two ways past, when the newest did), a fix first when the last render verdict read
 the tip, or the verb.
 
 A tier's model is what the `models` setting names for the tier, as `model_of` gives
@@ -91,8 +92,8 @@ from moxi import times
 from . import (answer_block, brake, builds, checking, checklist, ci, closing,
                commission_block, decisions, drift, finish_gates, flows, holds, leads, log,
                model_tiers, notices, places, questions, queue_file, queue_view, render_step,
-               rendering, report_block, showing, sizing, stages, steps, tracing, versions,
-               waits as waiting_items)
+               rendering, report_block, showing, sizing, skips, stages, steps, tracing,
+               versions, waits as waiting_items)
 from . import numbers as counted
 from . import settings as own
 from . import state as states
@@ -462,6 +463,24 @@ def _render(found: showing.Shown, step: steps.Step) -> dict:
     return said
 
 
+def _failed_base(run: Mapping, name: str, stage: str, repo: str) -> str:
+    """The line naming the run at the base `run` that took no set, and its two ways past:
+    fix the command, or the operator's skip of the step."""
+    code = run.get("exit_code")
+    if code is None:
+        why = "it did not end within render.timeout_s"
+    elif code != 0:
+        why = f"exit {code}"
+    elif run.get("problems"):
+        why = f"its index failed a check: {'; '.join(str(one) for one in run['problems'])}"
+    else:
+        why = "it wrote no index the judge can read"
+    return (f"the run at the base at line {run['n']} took no set ({why}), so no page of "
+            f"the findings marked before is answered there: fix projects.{repo}.render."
+            f"command, or the operator's skip: moxi rounds rule {name} "
+            f"{skips.item(render_step.RENDER, stage)} --record PTR; then run it again")
+
+
 def _render_then(group: dict, found: showing.Shown, step: steps.Step, seen) -> None:
     """`then` of an owed render step, from what comes next (`render_step.move`): the
     judge's verdict on a set that waits for it, the run at the base, a fix first, or
@@ -484,9 +503,11 @@ def _render_then(group: dict, found: showing.Shown, step: steps.Step, seen) -> N
         group["then"] = [f"moxi rounds render {name} {stage} --at base: the pages of "
                          f"{', '.join(move.before)}, marked before, at the build's merge "
                          "base, for the judge's re-check"]
+        if move.failed is not None:
+            group["then"].insert(0, _failed_base(move.failed, name, stage, build.repo))
         if move.fix:
             group["then"].append(f"a fix of {', '.join(move.fix)} only (not of the "
-                                 f"findings marked before), then: {run}")
+                                 f"findings that ask for base pictures), then: {run}")
     elif move.what == render_step.FIX:
         group["then"] = [f"commit a fix of {', '.join(move.fix)} first: the last render "
                          f"verdict read {str(tip)[:12]}, so a set there shows the same "

@@ -23,7 +23,11 @@
   A folder that can't be removed is named and stays; finish records it as `kept shots`.
 - With a render step owed, `next` names the verb, the judge with the newest set's folder
   and index, the report to write, rounds' criteria and the project's `render.brief`
-  lines, the run `--at base`, or a fix first. It warns when a build changes web files
+  lines, the run `--at base`, or a fix first. A finding marked `before` asks for the run
+  `--at base` until a clean base run recorded after it was marked answers its page: a
+  set of the page, once a render report lists the finding after it, or the page named
+  missing, at once; a failed base run answers nothing, and `next` names it with its two
+  ways past. It warns when a build changes web files
   and its project set no `render.command` at commission, and `moxi config rounds check`
   warns of each project whose render judge is on with no command.
 - The render settings are now documented: `defaults.render.enabled`, `paths`, `widths`,

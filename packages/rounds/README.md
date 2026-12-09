@@ -325,9 +325,17 @@ At an owed render step `next` names what comes next: `moxi rounds render` to tak
 set; once a set waits for it, the judge, who reads the newest set's folder and
 `index.json`, writes `render-B<n>.md` (`--schema step`) by the criteria `next`
 prints and the project's `render.brief` lines, and records it with `verdict`;
-`moxi rounds render --at base` while an open render finding is marked `before` and no
-base set was taken since the last verdict; or a fix first, when only open findings
-owe the step and the last verdict read the tip. Where a build changes a path
+`moxi rounds render --at base` while an open render finding marked `before` asks for
+base pictures; or a fix first, when only open findings owe the step and the last verdict
+read the tip. A finding marked `before` asks for base
+pictures until its page is answered at the base by a run recorded after the first report
+that marked it: a clean run (exit 0, a valid index) that shot the page answers it once a
+render report lists the finding after that set, which `next` sends to the judge; a clean
+run that names the page in `missing` answers it at once, and the finding is new; a failed
+run (a non-zero exit, a time-out or an invalid index) answers nothing, waits for no
+judge, and `next` names it, with its ways past (fix the command, or the operator's
+`skip:render:B<n>`), before `--at base` again. Once answered, a finding still open is
+fixed as any. Where a build changes a path
 `render.paths` matches and its project set no `render.command` at commission, `next`
 warns: `B<n> changes web files and <key> sets no render.command, so no agent looks at
 its pages`. The command and its index are in The render index.
