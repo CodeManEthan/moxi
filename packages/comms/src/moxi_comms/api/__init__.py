@@ -131,6 +131,16 @@ chat with a verified agent's mail (one `claude -p --cloud` run that starts a tur
   redact it; a ring found closed just before `claude` would run, so it never ran; or
   comms' config or the ring state that couldn't be read or written).
 
+**Telling the operator.** `tell_operator(module, name, key, text, ring_line, *, ring)`
+joins the teller and the ring (`moxi_comms.api.operator`): `text` told once per `key`
+under `module`'s send-only `name` to the connector identity, with no heads-up, then, only
+when that copy is new and `ring` is true, one `ring_chat(by=module, what=ring_line)`. A
+`too-soon` of at most `OPERATOR_RING_WAIT_MAX_S` (65 s) is waited out and rung once more;
+`off` and `failed` are returned, not tried again. It returns an `OperatorTell`: the copy's
+state (`copy_state`, a `TOLD_STATES` value, `already-told`, or `none`), the ring's answer
+(`ring_state`, a `RINGING_STATES` value or `not-rung`), the record, the `Ringing` and
+`why`. With no connector identity nothing is sent and the ring reads `off`.
+
 **Telling (interface 4).** The teller sends a module's message under the send-only name
 reserved for that module, from that module's own code outside every session, once per key
 the caller gives. Each try is recorded before its send and its outcome after, in one
@@ -250,6 +260,8 @@ from ..constants import (BACKEND_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV, DIRECTORS_E
                          SHIM_SOCKET_ENV, TOKEN_ENV, TOKEN_STORE_ENV, URL_ENV)
 from ..scoping import GLOBAL, NAME_RE, is_auto_name, qualify, split_tag
 from ..ring import RINGING_STATES, Ringing
+from .operator import RING_WAIT_MAX_S as OPERATOR_RING_WAIT_MAX_S
+from .operator import OperatorTell, tell_operator
 from ..sending import (DELIVERIES, EXIT_CODES, OUTCOMES, DeleteResult, Recipient, Refusal,
                        Sender, SendResult)
 
@@ -1220,4 +1232,5 @@ __all__ = [
     "SHIM_SOCKET_ENV", "TOKEN_ENV", "TOKEN_STORE_ENV", "URL_ENV",
     "tell", "retry_told", "told_records", "Told", "Send", "Try", "TELL_BOUND_S",
     "TELL_KEEP_DAYS", "SENDING_S", "TOLD_STATES", "SEND_STATES", "RETRIED",
+    "tell_operator", "OperatorTell", "OPERATOR_RING_WAIT_MAX_S",
 ]

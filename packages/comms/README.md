@@ -259,6 +259,17 @@ can't be reached. The module's next call of `retry_told` carries on what is stil
 `told_records` reads the record back, and `moxi doctor` shows a `told:` row for each
 module that has one.
 
+A module that has to tell the operator directly uses
+`moxi_comms.api.tell_operator(module, name, key, text, ring_line)`: it tells `text`
+through the teller, once per key, to the connector identity (`claude-app` by default),
+whose mail the Claude apps read, and, only when that copy is new, rings the chat once with
+`ring_line` (at most 120 characters). A ring that is too soon by 65 seconds or less is
+waited out and tried once more; `off` and `failed` are returned and not tried again. It
+answers the copy's state and the ring's answer, so two callers that tell one key ring the
+chat once. While comms' config can't be read there is no connector identity: nothing is
+sent and the answer says so. While the chat's recorded address is stale the ring reads
+`off`, and the copy waits in the connector identity's mail.
+
 Comms API interface 5 adds a generic queue-notice owner. `[policy] queue_owner` is a
 qualified standing comms identity; its shipped default is empty, so Moxi builds in no
 agent name. A teller call with `to_queue_owner=True` always includes the configured

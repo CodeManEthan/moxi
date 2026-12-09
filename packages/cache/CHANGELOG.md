@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `api.last_requests(harness, session_id, *, projects_root=None, now=None)` reads the
+  times of a Claude session's newest requests: its main conversation's, the request the
+  clock reads, and each subagent's, from sessions' `subagents` and `last_request` on
+  each subagent's file. It answers a `Requests`, `read` with the times (`main_at`, and one
+  `SubagentRequest` per subagent; none when the session has no subagents), or `unknown`
+  with a code and a reason when a request can't be ruled out: a transcript or a
+  subagent's file that can't be read, or a subagents folder that can't be listed (the new
+  code `subagents-unreadable`). The clock itself still reads the main conversation only.
 - Every timer ask starts through the core's detached spawn on every system and writes its
   stdout and stderr to a file of its own, `STATE/cache/asks/<at in ms>-<n>-<subscriber>.log`,
   made before it runs. Linux and macOS asks no longer write into the watcher's stderr. When

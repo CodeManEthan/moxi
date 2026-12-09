@@ -147,7 +147,8 @@ def test_interface_2_holds_its_names():
         "delivered_messages", "DeliveredMessage", "ring_chat", "Ringing",
         "RINGING_STATES",
         "tell", "retry_told", "told_records", "Told", "Send", "Try", "TELL_BOUND_S",
-        "TELL_KEEP_DAYS", "SENDING_S", "TOLD_STATES", "SEND_STATES", "RETRIED"}
+        "TELL_KEEP_DAYS", "SENDING_S", "TOLD_STATES", "SEND_STATES", "RETRIED",
+        "tell_operator", "OperatorTell", "OPERATOR_RING_WAIT_MAX_S"}
     for name in api.__all__:
         assert hasattr(api, name), name
     assert api.ClaimServer is ClaimServer
