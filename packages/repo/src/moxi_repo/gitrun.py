@@ -13,16 +13,28 @@ git's local variables (`GIT_DIR`, `GIT_INDEX_FILE` and the rest that
 made from inside a git hook acts on the repo it names, and pathspecs read as git's
 defaults. It never sets a pathspec variable.
 
-`changes(root, staged=True | rev_range=(a, b), paths=())` lists what changed, from git's `-z`
-output, with each path exactly as git gave it. Every path handed to git is written in its
-literal form, `literal_pathspec(path)`, so `[`, `*`, `?` and a leading `:` in a file name
-are plain characters.
+`changes(root, staged=True | rev_range=(a, b), paths=(), index=None, base=None)` lists
+what changed, from git's `-z` output, with each path exactly as git gave it. Every path
+handed to git is written in its literal form, `literal_pathspec(path)`, so `[`, `*`, `?`
+and a leading `:` in a file name are plain characters.
+
+`own_index_env(index)` is the environment a git acting on an index file of its own gets:
+`GIT_INDEX_FILE` names the file, and `GIT_CONFIG_COUNT` carries `OWN_INDEX_CONFIG`, after
+the entries the caller's environment already sets, so no git run with it, nor a git a hook
+of it starts, runs automatic maintenance or splits the index.
+
+`RefTransaction` drives one `git update-ref --stdin` transaction a line at a time:
+`start`, `update` or `verify`, `prepare`, then `commit` or `abort`.
 """
 
 from __future__ import annotations
 
+import contextlib
 import os
+import queue
 import subprocess
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -34,6 +46,11 @@ DEFAULT_TIMEOUT = 30.0
 #: A longer list goes on stdin, on the commands that take one there.
 MAX_PATHS = 64
 MAX_PATH_BYTES = 8 * 1024
+
+#: The config every git run with `own_index_env` gets: no automatic maintenance, and the
+#: index written whole.
+OWN_INDEX_CONFIG = (("gc.auto", "0"), ("maintenance.auto", "false"),
+                    ("core.splitIndex", "false"))
 
 _local_vars: tuple[str, ...] | None = None
 
@@ -88,6 +105,27 @@ def git_env(*, clean_env: bool = True, author: tuple[str, str] | None = None,
     if extra:
         env.update(extra)
     return env
+
+
+def own_index_env(index: str | os.PathLike, *,
+                  env: dict[str, str] | None = None) -> dict[str, str]:
+    """The variables a git acting on the index file `index` gets, for `git()`'s
+    `extra_env`: `GIT_INDEX_FILE`, and `OWN_INDEX_CONFIG` as `GIT_CONFIG_KEY_<n>` and
+    `GIT_CONFIG_VALUE_<n>` entries numbered after the `GIT_CONFIG_COUNT` entries `env`
+    (default `os.environ`) already sets, with `GIT_CONFIG_COUNT` raised to cover both.
+    The entries already set stay in the environment `git()` builds, so they keep
+    applying."""
+    env = os.environ if env is None else env
+    try:
+        first = max(0, int(env.get("GIT_CONFIG_COUNT") or 0))
+    except ValueError:
+        first = 0
+    out = {"GIT_INDEX_FILE": os.fspath(index),
+           "GIT_CONFIG_COUNT": str(first + len(OWN_INDEX_CONFIG))}
+    for n, (key, value) in enumerate(OWN_INDEX_CONFIG, start=first):
+        out[f"GIT_CONFIG_KEY_{n}"] = key
+        out[f"GIT_CONFIG_VALUE_{n}"] = value
+    return out
 
 
 def git(root: str | os.PathLike, *args: str, timeout_s: float = DEFAULT_TIMEOUT,
@@ -239,17 +277,19 @@ def head_commit(root: str | os.PathLike, *, timeout: float = DEFAULT_TIMEOUT) ->
 
 def changes(root: str | os.PathLike, *, staged: bool = True,
             rev_range: tuple[str, str] | None = None, paths=(), renames: bool = True,
-            timeout_s: float = DEFAULT_TIMEOUT) -> list[Change]:
-    """What changed under `paths` (every path when none): what is staged against `HEAD`
-    (the empty tree on an unborn branch), or with `rev_range=(a, b)` between two commits.
+            timeout_s: float = DEFAULT_TIMEOUT, index: str | os.PathLike | None = None,
+            base: str | None = None) -> list[Change]:
+    """What changed under `paths` (every path when none): what is staged against `base`
+    (default `HEAD`, or the empty tree on an unborn branch), or with `rev_range=(a, b)`
+    between two commits. `index` names an index file to read in place of the work tree's
+    own; git reads it with `own_index_env(index)`.
 
     Each path goes to git in its literal form, in argv: `paths` over `MAX_PATHS` paths or
     `MAX_PATH_BYTES` bytes raises `ValueError`. Renames are found (`-M`) unless
     `renames` is False. A git failure raises `GitFailed`.
 
-    The one git call: `git diff-index --cached --raw -z [-M | --no-renames] <HEAD or the
-    empty tree> -- <paths>`, or `git diff-tree -r --raw -z [-M | --no-renames] <a> <b> --
-    <paths>`.
+    The one git call: `git diff-index --cached --raw -z [-M | --no-renames] <base> --
+    <paths>`, or `git diff-tree -r --raw -z [-M | --no-renames] <a> <b> -- <paths>`.
     """
     paths = [os.fspath(p) for p in paths]
     problem = paths_problem(paths)
@@ -264,14 +304,189 @@ def changes(root: str | os.PathLike, *, staged: bool = True,
     else:
         if not staged:
             raise ValueError("changes() reads what is staged, or a rev_range=(a, b)")
-        base = head_commit(root, timeout=timeout_s) or empty_tree(root, timeout=timeout_s)
+        if base is None:
+            base = head_commit(root, timeout=timeout_s) or empty_tree(root, timeout=timeout_s)
         args = ["diff-index", "--cached", "--raw", "-z", find, base, *tail]
-    done = git(root, *args, binary=True, timeout_s=timeout_s)
+    extra = None if index is None else own_index_env(index)
+    done = git(root, *args, binary=True, timeout_s=timeout_s, extra_env=extra)
     if done.returncode != 0:
         raise GitFailed(args[:1], done.returncode, done.stderr)
     return parse_raw(done.stdout)
 
 
+def zero_id(root: str | os.PathLike, *, timeout_s: float = DEFAULT_TIMEOUT) -> str:
+    """The all-zero object id in this repo's hash: the old value that says a ref must not
+    exist yet."""
+    done = git(root, "rev-parse", "--show-object-format", timeout_s=timeout_s)
+    return "0" * (64 if done.stdout.strip() == "sha256" else 40)
+
+
+class RefTransaction:
+    """One `git update-ref --stdin` transaction in the repo at `root`, driven a line at a
+    time, so the caller acts between `prepare` and `commit` while git holds the refs'
+    locks.
+
+    `start()` (or entering it as a context manager) starts git and sends `start`.
+    `update(ref, new, old)` and `verify(ref, old)` queue a change; `no_deref=True` sends
+    `option no-deref` before it. `prepare()` locks every ref the transaction names and
+    checks its old value: True on `prepare: ok`, False when git refused, with git's last
+    line in `error`. Then `commit()` (True on `commit: ok`) or `abort()`. `close()`, which
+    leaving the block calls, sends `abort` to a transaction not yet ended and closes
+    git's stdin; git aborts a transaction whose stdin ends, so one whose process dies
+    before `commit` changes nothing.
+
+    `message` is the reflog message (`-m`); `config` pairs go to git as `-c key=value`;
+    `extra_env` adds variables to git's environment, as `git()`'s does. Each answer is
+    awaited up to `timeout_s` seconds; past it git is killed, the transaction is
+    aborted, and `subprocess.TimeoutExpired` is raised. git missing raises `OSError`.
+    """
+
+    def __init__(self, root: str | os.PathLike, *, message: str | None = None,
+                 config: tuple[tuple[str, str], ...] = (),
+                 timeout_s: float = DEFAULT_TIMEOUT,
+                 extra_env: dict[str, str] | None = None):
+        self.root = Path(root)
+        self.message = message
+        self.config = tuple(config)
+        self.timeout_s = timeout_s
+        self.extra_env = extra_env
+        #: git's last line when a step was refused, else None.
+        self.error: str | None = None
+        #: "new", "open", "prepared", "committed", "aborted" or "failed".
+        self.state = "new"
+        self._proc: subprocess.Popen | None = None
+        self._lines: queue.Queue = queue.Queue()
+        self._err: list[bytes] = []
+        self._threads: list[threading.Thread] = []
+
+    def __enter__(self) -> RefTransaction:
+        self.start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    @property
+    def argv(self) -> list[str]:
+        out = ["git", "-C", os.fspath(self.root)]
+        for key, value in self.config:
+            out += ["-c", f"{key}={value}"]
+        out.append("update-ref")
+        if self.message is not None:
+            out += ["-m", self.message]
+        return [*out, "--stdin"]
+
+    def start(self) -> bool:
+        if self.state != "new":
+            raise RuntimeError(f"the transaction is {self.state}, not new")
+        self._proc = subprocess.Popen(
+            self.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env=git_env(extra=self.extra_env, batch_ssh=False))
+        for stream, take, mark_end in ((self._proc.stdout, self._lines.put, True),
+                                       (self._proc.stderr, self._err.append, False)):
+            thread = threading.Thread(target=_pump, args=(stream, take),
+                                      kwargs={"mark_end": mark_end}, daemon=True)
+            thread.start()
+            self._threads.append(thread)
+        self.state = "open"
+        return self._ask("start", "start: ok", next_state="open")
+
+    def update(self, ref: str, new: str, old: str, *, no_deref: bool = False) -> None:
+        self._queue(f"update {ref} {new} {old}", no_deref=no_deref)
+
+    def verify(self, ref: str, old: str, *, no_deref: bool = False) -> None:
+        self._queue(f"verify {ref} {old}", no_deref=no_deref)
+
+    def prepare(self) -> bool:
+        return self._ask("prepare", "prepare: ok", next_state="prepared")
+
+    def commit(self) -> bool:
+        return self._ask("commit", "commit: ok", next_state="committed")
+
+    def abort(self) -> bool:
+        if self.state not in ("open", "prepared"):
+            return False
+        return self._ask("abort", "abort: ok", next_state="aborted")
+
+    def close(self) -> None:
+        """End the transaction (abort unless it committed) and wait for git to exit."""
+        proc = self._proc
+        if proc is None:
+            return
+        if self.state in ("open", "prepared"):
+            try:
+                self.abort()
+            except subprocess.TimeoutExpired:
+                pass
+        with contextlib.suppress(OSError):
+            proc.stdin.close()
+        try:
+            proc.wait(timeout=self.timeout_s)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        for thread in self._threads:
+            thread.join(timeout=1)
+        if self.state not in ("committed", "aborted", "failed"):
+            self.state = "aborted"
+
+    def _queue(self, line: str, *, no_deref: bool) -> None:
+        if self.state != "open":
+            raise RuntimeError(f"the transaction is {self.state}, not open")
+        if no_deref:
+            self._send("option no-deref")
+        self._send(line)
+
+    def _send(self, line: str) -> bool:
+        try:
+            self._proc.stdin.write(line.encode("utf-8") + b"\n")
+            self._proc.stdin.flush()
+        except OSError:
+            return False
+        return True
+
+    def _ask(self, command: str, want: str, *, next_state: str) -> bool:
+        if self.state not in ("open", "prepared"):
+            raise RuntimeError(f"the transaction is {self.state}; it can't {command}")
+        deadline = time.monotonic() + self.timeout_s
+        sent = self._send(command)
+        while sent:
+            try:
+                line = self._lines.get(timeout=max(0.0, deadline - time.monotonic()))
+            except queue.Empty:
+                self._proc.kill()
+                self.state = "failed"
+                raise subprocess.TimeoutExpired(self.argv, self.timeout_s) from None
+            if line is None:
+                break
+            if line.decode("utf-8", "replace").rstrip("\r\n") == want:
+                self.state = next_state
+                return True
+        self._fail(command)
+        return False
+
+    def _fail(self, command: str) -> None:
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            self._proc.wait(timeout=self.timeout_s)
+        for thread in self._threads:
+            thread.join(timeout=1)
+        text = b"".join(self._err).decode("utf-8", "replace").strip().splitlines()
+        self.error = text[-1] if text else f"git update-ref --stdin ended at {command}"
+        self.state = "failed"
+
+
+def _pump(stream, take, *, mark_end: bool) -> None:
+    """Hand each line `stream` gives to `take`; with `mark_end`, then None at its end."""
+    try:
+        for line in iter(stream.readline, b""):
+            take(line)
+    except (OSError, ValueError):
+        pass
+    if mark_end:
+        take(None)
+
+
 __all__ = ["git", "changes", "Change", "literal_pathspec", "git_env", "local_env_vars",
            "PATHSPEC_VARS", "MAX_PATHS", "MAX_PATH_BYTES", "paths_problem", "GitFailed",
-           "parse_raw", "empty_tree", "head_commit"]
+           "parse_raw", "empty_tree", "head_commit", "OWN_INDEX_CONFIG", "own_index_env",
+           "RefTransaction", "zero_id"]
