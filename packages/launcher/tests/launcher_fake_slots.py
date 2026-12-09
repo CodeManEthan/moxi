@@ -249,7 +249,8 @@ CLAUDE_EXIT_DIALOG = Screen(
     name="CLAUDE_EXIT_DIALOG",
     phrases=("Background work is running", "will stop when you exit"),
     option="Exit and stop tasks", move=False, then="ended",
-    items=Items(after="will stop when you exit", kinds=("shell", "monitor")))
+    items=Items(after="will stop when you exit",
+                kinds=("shell", "monitor", "scheduled task")))
 CLAUDE_TRUST_DIR = Screen(
     name="CLAUDE_TRUST_DIR",
     phrases=("Accessing workspace:", "Enter to confirm"),

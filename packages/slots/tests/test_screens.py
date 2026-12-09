@@ -7,7 +7,8 @@ Each runs against the matcher on every run; a new version's capture is added her
 A capture is cropped to a few rows above the last full-width rule before it is added: the
 matcher reads only below that rule, and the history above it carries the capturing
 machine's paths, prompts and status line. A capture of a screen drawn with no rule (the
-2.1.326 first-run screens) is kept whole, since its region is the whole pane. Below the rule, a row that names the capturing
+2.1.326 first-run screens) is kept whole, since its region is the whole pane, and so is the
+2.1.340 exit capture, whose only rule is a row of `▔`. Below the rule, a row that names the capturing
 user's own things (paths, skills, a custom status line) is rewritten or taken out.
 """
 
@@ -76,6 +77,12 @@ EXPECTED = {
         (CLAUDE_EXIT_DIALOG, True, "Exit and stop tasks", ""),
     "claude-2.1.296-exit-subagent-160.plain.txt":
         (CLAUDE_EXIT_DIALOG, False, "Exit and stop tasks", "the item row 'subagent"),
+    # The exit dialog's bottom rows with a scheduled task listed, below a row of `▔`.
+    "claude-exit-scheduled-task-120.plain.txt":
+        (CLAUDE_EXIT_DIALOG, True, "Exit and stop tasks", ""),
+    # The whole pane of a 2.1.340 exit: no `─` anywhere, the dialog below a row of `▔`.
+    "claude-2.1.340-exit-scheduled-task-200x50.plain.txt":
+        (CLAUDE_EXIT_DIALOG, True, "Exit and stop tasks", ""),
     "claude-2.1.289-prompt-200.ansi.txt": (None, False, None, ""),
     "claude-2.1.289-permission-200.ansi.txt": (None, False, None, ""),
     "claude-2.1.289-five-shells-200.ansi.txt": (None, False, None, ""),
@@ -287,12 +294,98 @@ def test_exit_dialog_items_of_allowed_kinds():
     assert match(CLAUDE_EXIT_DIALOG, dialog(*EXIT_ROWS, width=50), 50).full
 
 
-@pytest.mark.parametrize("row", ["  subagent · Run it", "  sleep 600", "  shells · x"])
+@pytest.mark.parametrize("row", ["  subagent · Run it", "  sleep 600", "  shells · x",
+                                 "  scheduled · x", "  scheduled tasks · x"])
 def test_exit_dialog_item_of_another_kind_is_not_a_full_match(row):
     rows = list(EXIT_ROWS)
     rows[5] = row
     held = match(CLAUDE_EXIT_DIALOG, dialog(*rows, width=50), 50)
     assert held.present and not held.full and "the item row" in held.why
+
+
+SCHEDULED = "claude-exit-scheduled-task-120.plain.txt"
+
+
+def test_exit_dialog_with_a_scheduled_task_is_a_full_match_on_its_first_option():
+    held = match(CLAUDE_EXIT_DIALOG, dialog(*fixture(SCHEDULED).split("\n"), width=120),
+                 120)
+    assert held.full, held.why
+    assert held.marked == held.option
+    assert held.rows[held.marked].strip() == "❯ 1. Exit and stop tasks"
+
+
+def test_exit_dialog_with_an_unknown_kind_beside_a_scheduled_task_is_not_a_full_match():
+    rows = fixture(SCHEDULED).split("\n")
+    assert rows[4].startswith("  scheduled task · ")
+    replaced = [*rows[:4], "  subagent · Run the hourly sweep", *rows[5:]]
+    added = [*rows[:5], "  subagent · Run the hourly sweep", *rows[5:]]
+    for listed in (replaced, added):
+        held = match(CLAUDE_EXIT_DIALOG, dialog(*listed, width=120), 120)
+        assert held.present and not held.full
+        assert held.why.startswith("the item row 'subagent")
+
+
+LIVE = "claude-2.1.340-exit-scheduled-task-200x50.plain.txt"
+
+
+def test_the_2_1_340_exit_capture_has_no_dash_rule_and_matches_below_its_top_rule():
+    text = fixture(LIVE)
+    assert "─" not in text
+    found = text.split("\n")
+    assert found[39] == "▔" * 200
+    held = match(CLAUDE_EXIT_DIALOG, text, 200)
+    assert held.full, held.why
+    assert held.rows[0] == "  Background work is running"
+    assert held.marked == held.option
+    assert held.rows[held.marked].strip() == "❯ 1. Exit and stop tasks"
+
+
+def test_a_top_rule_narrower_than_the_pane_is_not_full_width():
+    text = fixture(LIVE)
+    assert region(text, 201) is None
+    assert find(SCREENS, text, 201) is None
+
+
+def top_ruled(*rows: str, width: int = 40) -> str:
+    return "\n".join(["some history", "▔" * width, *rows, ""])
+
+
+def test_a_top_rule_holds_the_region_as_a_dash_rule_does():
+    assert region(top_ruled(*EXIT_ROWS, width=50), 50) == region(dialog(*EXIT_ROWS, width=50),
+                                                                  50)
+    assert match(CLAUDE_EXIT_DIALOG, top_ruled(*EXIT_ROWS, width=50), 50).full
+
+
+def test_the_last_rule_of_either_kind_starts_the_region():
+    under_dash = "\n".join(["▔" * 40, "  old", "─" * 40, *TRUST_ROWS, ""])
+    under_top = "\n".join(["─" * 40, "  old", "▔" * 40, *TRUST_ROWS, ""])
+    for text in (under_dash, under_top):
+        assert region(text, 40)[0] == TRUST_ROWS[0]
+        assert match(CLAUDE_TRUST_DIR, text, 40).full
+
+
+def test_a_row_of_both_rule_characters_is_not_a_rule():
+    assert region("\n".join(["─▔" * 20, *TRUST_ROWS, ""]), 40) is None
+
+
+@pytest.mark.parametrize("row", ["  subagent · Run it", "  sleep 600", "  shells · x",
+                                 "  scheduled · x", "  scheduled tasks · x"])
+def test_exit_dialog_below_a_top_rule_with_another_kind_is_not_a_full_match(row):
+    rows = list(EXIT_ROWS)
+    rows[5] = row
+    held = match(CLAUDE_EXIT_DIALOG, top_ruled(*rows, width=50), 50)
+    assert held.present and not held.full and "the item row" in held.why
+
+
+def test_the_2_1_340_exit_capture_with_a_subagent_listed_is_not_a_full_match():
+    found = fixture(LIVE).split("\n")
+    assert found[43].startswith("  scheduled task · ")
+    replaced = [*found[:43], "  subagent · noop", *found[44:]]
+    added = [*found[:44], "  subagent · noop", *found[44:]]
+    for listed in (replaced, added):
+        held = match(CLAUDE_EXIT_DIALOG, "\n".join(listed), 200)
+        assert held.present and not held.full
+        assert held.why.startswith("the item row 'subagent")
 
 
 def test_the_index_is_dropped_from_an_option_row():
@@ -303,7 +396,8 @@ def test_the_index_is_dropped_from_an_option_row():
 
 def test_the_four_screens():
     assert CLAUDE_EXIT_DIALOG.move is False and CLAUDE_EXIT_DIALOG.then == "ended"
-    assert CLAUDE_EXIT_DIALOG.items == Items("will stop when you exit", ("shell", "monitor"))
+    assert CLAUDE_EXIT_DIALOG.items == Items("will stop when you exit",
+                                             ("shell", "monitor", "scheduled task"))
     assert CLAUDE_TRUST_DIR.move and CLAUDE_TRUST_DIR.then == "gone"
     assert CLAUDE_DEV_CHANNELS.move and CLAUDE_DEV_CHANNELS.then == "gone"
     assert CLAUDE_BYPASS_WARNING.move and CLAUDE_BYPASS_WARNING.then == "gone"
