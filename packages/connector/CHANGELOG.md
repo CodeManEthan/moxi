@@ -2,6 +2,49 @@
 
 ## Unreleased
 
+- Chat apps other than Claude. The callbacks the connector allows are now one list per
+  app, `callbacks.claude`, `callbacks.chatgpt`, `callbacks.gemini` and `callbacks.grok`,
+  plus `redirect_uris` for any other app, whose default is now empty and whose doc says
+  so. An entry is an exact `https://` URL or a prefix entry ending in `/*`; `moxi config
+  set` refuses loopback, custom-scheme and any other entry. Every listed app's callbacks
+  ship allowed, and an install that upgrades takes the same lists as a new one, one that
+  had narrowed `redirect_uris` included: entries you set in `redirect_uris` stay, and
+  Claude's two callbacks are back in `callbacks.claude` if you had dropped them. Empty an
+  app's list to refuse it (`moxi config set connector callbacks.gemini '[]'`).
+- A registration keeps the callbacks the lists allow, in the order sent, and drops the
+  rest; it is refused only when it keeps none. The `register` log row gains `kept` and
+  `dropped` (up to 8, cleaned and cut), and a refused registration writes one too.
+- The sign-in page names the app whose list allowed the return address, and the grant
+  records it as `app`.
+- `scopes_supported` is `["mcp", "offline_access"]`, and a refresh may name either
+  scope, as ChatGPT asks.
+- A grant signed in through `callbacks.gemini` keeps one refresh token for its life, as
+  Google asks: no rotation, no grace window, no reuse revoke. Every other grant rotates as
+  before. Every `refresh` log row gains `rotated`.
+- A grant can name an identity. `moxi connector code --identity NAME` sets it, and the
+  code's output says what the sign-in will act as; a sign-in whose code names none acts
+  as its app's own identity (`chatgpt-app`, `gemini-app`, `grok-app`, `other-app`), and a
+  sign-in through `callbacks.claude` acts as the default identity, as before. The mint
+  refuses `--identity` when no installed module acts as identities.
+- `moxi connector key [--label NAME] --identity NAME` mints a bearer key (`moxi_ck_...`)
+  for an app that sends a header instead of signing in, behind the same gate as a code.
+  It is printed once, kept as a hash, bound to the address and to its identity, lasts
+  `refresh_days` past its last use, and is revoked by `revoke`, `revoke --all` and
+  `disable`. A stale key's status and doctor line asks for a new key. The call log gains
+  a `key-minted` row.
+- `moxi connector grants` and `status` show each grant's kind, app and identity, and
+  their `--json` adds the three fields.
+- Provider interface 6 adds a grant's identity: `Ctx.grant_identity`,
+  `Provider.identity` (`"caller"` or `"none"`), `Provider.on_identities`,
+  `Provider.check_identity`, `Provider.on_chat_session_as` and `Section.read_as`. A
+  provider that leaves `identity` unset is served only to a sign-in that names no
+  identity; for a key or a grant that names one its tools are left out, a call answers
+  `identity-unsupported`, and a status row names it. Interfaces 1 to 5 are unchanged.
+  A key, and a grant that names an identity, keep their token hashes under `tokens`, so
+  an older connector answers them 401 and `invalid_grant` and never serves them.
+- Text that was true of any app no longer names Claude: the address-change line, the
+  doctor's edge row, the port warning, help and descriptions.
+
 - Provider interface 5 adds `filekit`, the one copy of the path rules, the safe read,
   the walk and the word search the chat's file tools use: notes' tools and projects' new
   `list_files`, `read_file` and `search_files`. A provider passes it secrets'

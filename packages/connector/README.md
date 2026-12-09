@@ -1,15 +1,15 @@
 # moxi-connector
 
-The public MCP door for the Claude apps. Claude on the web, the desktop app and the phone
-apps, in text chat and in voice mode, can add a custom connector: an MCP server on the
-internet that Anthropic's cloud calls. This module is that server. It owns the listener,
-the OAuth sign-in, the public address, the call log, and the entry-point group
-`moxi.connector.providers` through which other Moxi modules give it tools. On its own it
-serves no tools; comms, installed with its `connector` extra, gives it four (`agents`,
-`send`, `check_messages` and `send_and_wait`).
+The public MCP door for chat apps. Claude, ChatGPT, Gemini, Grok Bot, Muse and other chat
+apps can add a custom connector: an MCP server on the internet that the app's vendor's
+cloud calls. This module is that server. It owns the listener, the OAuth sign-in, bearer
+keys for apps that send a header instead, the public address, the call log, and the
+entry-point group `moxi.connector.providers` through which other Moxi modules give it
+tools. On its own it serves no tools; comms, installed with its `connector` extra, gives
+it four (`agents`, `send`, `check_messages` and `send_and_wait`).
 
-It is off until you turn it on, and only you can sign in to it: each sign-in needs a
-one-time code minted at your own terminal.
+It is off until you turn it on, and only you can let an app in: each sign-in needs a
+one-time code minted at your own terminal, and each key is minted there too.
 
 ## Commands
 
@@ -19,22 +19,26 @@ one-time code minted at your own terminal.
   for its instructions while `startup` is served ("Using it from an assistant app" below), the
   ports, the process, each provider with its tools, the grants, the last call and every
   warning.
-- `moxi connector code [--label NAME]` mints a one-time sign-in code. It works once, for
-  5 minutes. See "Signing in" below.
-- `moxi connector grants [--json]` lists the sign-ins it keeps. `moxi connector revoke
-  <id>` revokes one; `moxi connector revoke --all` revokes every one and forgets every
-  client, so Claude needs the connector added again.
-- `moxi connector check` probes the public address the way Claude reaches it. It is the
+- `moxi connector code [--label NAME] [--identity NAME]` mints a one-time sign-in code. It
+  works once, for 5 minutes. See "Signing in" below.
+- `moxi connector key [--label NAME] --identity NAME` mints a bearer key for an app that
+  sends a header instead of signing in. See "Keys" below.
+- `moxi connector grants [--json]` lists the sign-ins and keys it keeps, each with its
+  kind (`sign-in` or `key`), the app whose callback list admitted it and the identity it
+  acts as. `moxi connector revoke <id>` revokes one; `moxi connector revoke --all` revokes
+  every one and forgets every client, so each app needs the connector added again.
+- `moxi connector check` probes the public address the way the apps reach it. It is the
   one command here that uses the network, and runs only when you type it.
 - `moxi connector log [--days N] [--json]` prints the call log.
 
 Its settings are `enabled`, `port` (the loopback port, 8452 by default), `public_url`,
+`callbacks.chatgpt`, `callbacks.claude`, `callbacks.gemini`, `callbacks.grok`,
 `redirect_uris`, `refresh_days`, `tools.withheld`, `startup.instructions.enabled` and
 `startup.instructions.directory`; `moxi config connector` shows them.
 
-`tools.withheld` lists tools the door serves to no sign-in, whichever module gives them:
-Claude doesn't see them in the tool list, and a call to one answers that no such tool
-exists. `moxi connector status` and the doctor name each one. The connector reads the
+`tools.withheld` lists tools the door serves to no sign-in or key, whichever module gives
+them: the app doesn't see them in the tool list, and a call to one answers that no such
+tool exists. `moxi connector status` and the doctor name each one. The connector reads the
 list when it starts, so restart its server unit after a change; on Linux:
 
 ```sh
@@ -42,8 +46,8 @@ systemctl --user restart moxi-connector-server
 ```
 
 That keeps every sign-in. Don't use `moxi connector disable` and `enable` for it:
-`disable` revokes every grant, so the Claude apps are signed out and each needs a fresh
-code to sign in again.
+`disable` revokes every grant, so every app is signed out and each needs a fresh code
+(or key) to come back.
 
 ## Setting it up
 
@@ -51,37 +55,150 @@ code to sign in again.
 2. Give it a public address. With the tunnel module, `moxi tunnel add connector/mcp`;
    without it, set `public_url` to an HTTPS address you forward to the loopback port
    yourself. Use port 443: Claude's connector service has so far been seen reaching only
-   that port. That is an observation, not a documented guarantee.
+   that port, and no app documents another. That is an observation, not a documented
+   guarantee.
 3. `moxi connector check`.
-4. `moxi connector status` prints the URL. In Claude, open Settings, Connectors, Add
-   custom connector, and paste it.
+4. `moxi connector status` prints the URL. Add it to the app as a custom connector: in
+   Claude, open Settings, Connectors, Add custom connector, and paste it. "Apps" below
+   says where each other app takes it.
+
+## Apps
+
+What each app is known to need. "Unproven" marks what no vendor page settles yet; the
+call log (`moxi connector log`) shows what an app actually sent.
+
+| app | how it gets in | list or key | acts as | unproven |
+|---|---|---|---|---|
+| Claude (web, desktop, phone, voice) | sign-in with a code | `callbacks.claude` | the default identity | nothing |
+| [ChatGPT](https://help.openai.com/en/articles/12584461-developer-mode-and-full-mcp-connectors-in-chatgpt) | sign-in with a code; asks for `offline_access` | `callbacks.chatgpt` | `chatgpt-app` | a sign-in end to end; whether your plan lets it call tools that aren't read-only |
+| [Gemini](https://support.google.com/gemini/answer/17209137) | sign-in with a code | `callbacks.gemini` (two prefix entries) | `gemini-app` | a sign-in end to end; whether it asks before every tool call |
+| [Grok Bot](https://docs.x.ai/grok-bot/computer-and-apps) | sign-in with a code, or a key in its header field | `callbacks.grok`, or a key | `grok-app`, or the key's identity | whether Cursor's backend finishes the sign-in on the https callbacks it registers |
+| [Grok on grok.com](https://docs.x.ai/grok/connectors) | sign-in (inferred) | none ships: add its callback to `redirect_uris` | `other-app` | its callback and the whole sign-in |
+| [Muse](https://www.meta.com/help/superintelligence/1687253048996149/) | a key, given when Muse builds a custom connector | a key | the key's identity | all of it: Meta publishes no details |
+| any other app | sign-in with a code | `redirect_uris` | `other-app` | |
+
+**Gemini.** Google's [Connected Apps Policy](https://developers.google.com/connected-apps/connected-apps-policy)
+forbids agent-to-agent relay for apps registered with Google, and comms' tools are such a
+relay, so Moxi is not a registered Gemini app. A custom app you add to your own Gemini is
+your own use of your own server. A Gemini sign-in's refresh token doesn't rotate, as
+Google asks; [`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.2/packages/connector/docs/security.md)
+says what that costs.
 
 ## Signing in
 
-When you add the connector, Claude opens the connector's sign-in page in your browser. The
-page names the client by the name it gave itself and the address it returns to, and asks
-for a code. In your own terminal, outside every agent session, run:
+When you add the connector, the app opens the connector's sign-in page in your browser.
+The page names the app whose callback list allowed its return address, the client by the
+name it gave itself, and the address it returns to, and asks for a code. In your own
+terminal, outside every agent session, run:
 
 ```sh
 moxi connector code --label phone
 ```
 
 Type the code it prints into the page. A wrong code costs a try; after five, start the
-sign-in again from Claude. Use a code only for a sign-in you started yourself.
+sign-in again from the app. Use a code only for a sign-in you started yourself.
 
 A code is minted only when an installed module can tell an agent session's processes from
 your terminal and says yes. comms provides that check: a shell or process inside a live
 comms session is refused. Without such a module, `moxi connector code` refuses and says
 so. [`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.2/packages/connector/docs/security.md) says what the check stops and what it doesn't.
 
-A sign-in lasts `refresh_days` (30) after Claude last refreshed it. Claude refreshes on
-its own; when a grant expires or is revoked, Claude asks you to sign in again, with a new
+A sign-in lasts `refresh_days` (30) after the app last refreshed it. The app refreshes on
+its own; when a grant expires or is revoked, the app asks you to sign in again, with a new
 code.
+
+### Which identity a sign-in acts as
+
+A grant can name an identity: 1 to 64 lowercase letters, digits or hyphens, beginning
+with a letter. The connector gives it no meaning of its own; a module that acts as
+identities, comms, acts as it, with that identity's own name, mailbox and `startup` mail
+section. A sign-in whose code names none acts as its app's own identity, named for the
+list that allowed its callback: `chatgpt-app`, `gemini-app`, `grok-app` or `other-app`
+(`redirect_uris`). A sign-in through `callbacks.claude` names none and acts as the
+default identity, as every sign-in made before identities does. To choose the name:
+
+```sh
+moxi connector code --label bot --identity grok-bot
+```
+
+The code's output ends with the identity the sign-in will act as. `--identity` needs an
+installed module that acts as identities and takes the name; without one, the mint
+refuses and says so.
+
+Two grants that name the same identity share it. Through comms they share one mailbox,
+as two devices signed in to Claude share the default identity: whichever checks first
+takes the mail.
+
+A module built before identities acts as the default identity whatever the grant, so the
+connector serves it only to a sign-in that names none. To a key, or a sign-in that names
+an identity, its tools are left out, a call to one answers `identity-unsupported`, and
+`moxi connector status` names the module. Upgrade it to serve those grants.
+
+## Keys
+
+Some apps send a fixed header instead of signing in: Muse takes a key when it builds a
+custom connector, and Grok Bot's custom connector has a header field. For them, mint a
+key in your own terminal, outside every agent session:
+
+```sh
+moxi connector key --label muse --identity muse
+```
+
+It prints the key once (`moxi_ck_` and 43 more characters) and the identity it acts as.
+Give it to the app as its bearer token, `Authorization: Bearer <key>`. Moxi keeps only its
+hash and can't show it again; secrets' redaction knows the `moxi_ck_` prefix, so a key
+pasted into a transcript or a note is caught there. The mint passes the same gate as a
+code, needs the public address set up first (a key is bound to it), and requires
+`--identity`, since a key has no callback to name its app.
+
+A key reaches what a sign-in reaches, as its identity. It lasts `refresh_days` past its
+last use, and `revoke <id>`, `revoke --all` and `disable` end it as they end sign-ins.
+`moxi connector grants` lists it with kind `key`. What a leaked key costs is in
+[`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.2/packages/connector/docs/security.md).
+
+## Callbacks
+
+A sign-in returns to the app through a callback address the app registers. The
+connector allows a callback only when one of its lists holds it, one list per app:
+
+| setting | ships with |
+|---|---|
+| `callbacks.claude` | `https://claude.ai/api/mcp/auth_callback`, `https://claude.com/api/mcp/auth_callback` |
+| `callbacks.chatgpt` | `https://chatgpt.com/connector_platform_oauth_redirect` |
+| `callbacks.gemini` | `https://oauth-redirect.googleusercontent.com/r/*`, `https://oauth-redirect.googleusercontent.com/a/*` |
+| `callbacks.grok` | `https://www.cursor.com/agents/mcp/oauth/callback`, `https://www.cursor.com/bot/mcp/oauth/callback` |
+| `redirect_uris` | nothing; callbacks for any app not listed |
+
+An entry is an exact `https://` URL with a DNS host, no userinfo and no fragment, or a
+prefix entry whose path ends in `/*`: it allows one or more path segments below it, with
+no `.` or `..` segment and no query. `*` goes nowhere else. `moxi config set` refuses any
+other entry, loopback (`http://localhost`) and custom schemes (`cursor://`) among them.
+
+A registration keeps the callbacks the lists allow, in the order sent, and drops the
+rest; it is refused only when it keeps none. Its `register` row in `moxi connector log`
+lists what it dropped, so an app with no list of its own shows its callback there. Add
+it with:
+
+```sh
+moxi config set connector redirect_uris --add https://app.example/oauth/callback
+```
+
+To refuse an app, empty its list (`moxi config set connector callbacks.gemini '[]'`).
+The lists are read when the connector starts, so restart its server unit after a change.
+The sign-in page names the list that allowed the callback, not the client: any client
+whose callback a list allows reads as that list's app, and the one-time code stays the
+check on who signs in.
+
+**Upgrading.** The lists are new settings, so an install that upgrades takes their
+defaults, as a new install does: every listed app's callbacks become allowed, on an
+install that had narrowed `redirect_uris` too. Entries you set in `redirect_uris` stay.
+Claude's two callbacks moved to `callbacks.claude`, so an install that had dropped them
+from `redirect_uris` gets them back there. Empty a list to refuse its app.
 
 ## Using it from an assistant app
 
-Claude's, Grok's and Muse's personal-assistant apps use the same startup contract. Put
-this one generic line in the app-level instructions, word for word:
+Every app uses the same startup contract. Put this one generic line in the app-level
+instructions, word for word:
 
 > At the start of each chat, before your first reply, call the startup tool of my Moxi
 > connector once, pass the Moxi identifier named in these app or project instructions as
@@ -221,7 +338,7 @@ whole conversation so far, so the newest alone is complete. Its description tell
 to call it only when you ask, and never on its own. It is marked as a tool that writes, so
 the app asks before each call unless you set `handoff` to always allow; the prompt
 confirms that you asked. If you want handoffs filed without asking each time, write that
-into the Claude app's own instructions in your own words; Moxi ships no wording for it,
+into the app's own instructions in your own words; Moxi ships no wording for it,
 and the tool can't tell such a call from one you asked for aloud. An instruction to file
 after every reply in a fast chat can pass 90 handoffs in an hour for that identifier:
 then calls under that identifier are refused until the hour's oldest filing ages out.
@@ -248,10 +365,11 @@ identifier. Neither kind reads the other's folder.
 
 A grant is good only for the address it was made under. If the address changes (a new
 tunnel name, a different `public_url`), every grant made under the old one stops working,
-and `moxi connector status` and `moxi doctor` say so. Claude keeps what it learned about
-the old address, so pressing Connect again isn't enough: in Claude, remove the connector
+and `moxi connector status` and `moxi doctor` say so. The app keeps what it learned about
+the old address, so pressing Connect again isn't enough: in the app, remove the connector
 and add it again with the new URL. The same advice holds after `moxi connector revoke
---all`, and whenever the sign-in page says it doesn't know the client.
+--all`, and whenever the sign-in page says it doesn't know the client. A key stops
+working too: mint a new one with `moxi connector key` and give it to the app.
 
 ## Writing a provider
 
@@ -264,8 +382,8 @@ mymodule = "moxi_mymodule.connector:PROVIDER"
 ```
 
 The connector refuses an entry whose name is not the declaring distribution's module. A
-provider imports nothing of the connector but `moxi_connector.provider`, its interfaces 1,
-2, 3 and 4, which is standard library only. A module that has the connector only through an
+provider imports nothing of the connector but `moxi_connector.provider`, its interfaces 1
+to 6, which is standard library only. A module that has the connector only through an
 extra reaches it with `moxi.modules.load("connector", interface=N).api`, never at its own
 import time.
 
@@ -318,6 +436,17 @@ A `Provider` holds:
   hold a path (`Rules`); every path is resolved strictly and judged on its spelling below
   every root that holds it, decided by identity. A provider that reads files loads
   interface 5.
+- `identity`, interface 6: what the provider does with the calling grant's identity.
+  `"caller"` acts as it (the default identity for a grant that names none) and declares
+  `on_identities`, called in a thread with the set of every live grant's identity (None
+  for a grant that names none) after the provider starts, after each grant made or
+  revoked and every 30 seconds, and `check_identity`, which the mint calls on a name and
+  which returns a refusal text or None. `"none"` acts as no identity: its tools, section
+  and session hand-off are the same whatever the grant. Left unset, as by every provider
+  built for interfaces 1 to 5, the provider is served only to a sign-in that names no
+  identity. A `"caller"` provider's section may declare `read_as(identity)` and the
+  provider `on_chat_session_as(session, identity)`, called in place of `read` and
+  `on_chat_session`. A provider sets these only when interface 6 is offered.
 
 If a tool declares an output schema, its structured value carries everything a model
 needs and its text repeats that value. The provider declares only the success schema and
@@ -336,7 +465,8 @@ configuration files and other files remain review checks. So does a render that 
 `time` or `datetime` inside its own body, or binds a clock in a default argument. The
 wall-clock context does not move those bindings.
 
-Each call gets a `Ctx`: the grant's id and label, the request id, `log(**fields)` to add
+Each call gets a `Ctx`: the grant's id and label, its identity (`grant_identity`, None
+when it names none), the request id, `log(**fields)` to add
 fields to the call's log row (names that could carry a secret or a message body are
 refused), and `after_answer(fn)`, which runs `fn(written)` once it is known whether the
 answer reached the caller. No code, token or grant ever reaches a provider. Two providers
