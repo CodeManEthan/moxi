@@ -3,7 +3,8 @@
 # package that depends on one. That check installs the root's npm packages first: it
 # compares the built web files of a change that touches a page and fails where it can't.
 # A merge queue's candidate, pushed to a ci/queue- branch, is checked by queue.yml
-# instead, and this workflow ignores those branches; it runs on every other one.
+# instead, and a branch's tip pushed to any other ci/ branch but ci/main by check.yml;
+# this workflow ignores those branches and runs on every other one, ci/main included.
 # Linux runs on every push to any of them; Windows and macOS run on pushes to main,
 # after the merge, and to a ci-full/ branch, and gate nothing while any package declares
 # an operating-system classifier exception. Every job runs on GitHub's hosted runners,
@@ -25,10 +26,10 @@
 # The web job runs on all three systems on every push but one to a ci/ branch: the web
 # pages' built files must be what the pinned Node toolchain makes from their sources,
 # byte for byte.
-# A ci/ branch carries a build's tip for rounds to read, so there the linux job runs the
-# full check, as on main, and the web job runs on Linux only. A ci-full/ branch carries
-# a commit pushed by hand to get the run main gets, on all three systems, before main
-# moves: there every job runs as on main. A newer push to a ci/ or ci-full/ branch
+# ci/main, the one ci/ branch it runs on, carries main's head pushed for its check, so
+# there the linux job runs the full check, as on main, and the web job runs on Linux
+# only. A ci-full/ branch carries a commit pushed by hand to get the run main gets, on
+# all three systems, before main moves: there every job runs as on main. A newer push to a ci/ or ci-full/ branch
 # cancels the run of that branch still going; a run of any other ref shares its
 # concurrency group with no other run, so none of main's or a tag's is ever cancelled.
 # Every job skips the push that deletes a branch.
@@ -43,7 +44,7 @@ name: check
 
 on:
   push:
-    branches-ignore: ["ci/queue-*"]
+    branches: ["**", "!ci/**", "ci/main"]
 
 concurrency:
   group: ${{ (startsWith(github.ref, 'refs/heads/ci/') || startsWith(github.ref, 'refs/heads/ci-full/')) && github.ref || github.run_id }}

@@ -408,7 +408,8 @@ def test_a_workflow_publishings_tests_read_picks_publishing(dev_repo, path):
     assert picked(dev_repo) == ["publishing", "moxi-dev"]
 
 
-@pytest.mark.parametrize("path", [".github/workflows/ci.yml",
+@pytest.mark.parametrize("path", [".github/workflows/check.yml",
+                                  ".github/workflows/ci.yml",
                                   ".github/workflows/queue.yml"])
 def test_a_workflow_the_checks_tests_read_picks_the_check_alone(dev_repo, path):
     commit_file(dev_repo, path)
@@ -550,6 +551,7 @@ def test_the_real_workspace_picks_by_the_same_rule():
     assert "publishing" in of(".github/workflows/release.yml")
     assert of(".github/workflows/ci.yml") == of(".github/workflows/queue.yml") == [
         "moxi-dev"]
+    assert of(".github/workflows/check.yml") == ["moxi-dev"]
     assert of(".github/workflows/other.yml") == []
     # A sessions change picks sessions and every package that declares an edge to a
     # picked one, read here from the pyproject files themselves, so a dev group that

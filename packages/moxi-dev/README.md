@@ -275,7 +275,9 @@ and their dependents), prints one line, the JSON object `{"packages": [...]}` wi
 workspace's order, and runs no step. It exits 0, or 2 with the reason on stderr and
 nothing on stdout when the workspace or the base can't be read. The repository's
 `queue.yml` workflow reads it, with `--with-dependents`, to check a merge queue's
-candidate: its browser jobs run only for the picked packages.
+candidate: its browser jobs run only for the picked packages. Its `check.yml` reads it
+without, to check a branch's tip pushed to a `ci/` branch: a job runs for each package
+the tip touches.
 
 `--ignore PATH`, which may be given more than once, goes with `--pick` alone and is a
 usage error with any other mode. Each changed path equal to a PATH, as git names it from
