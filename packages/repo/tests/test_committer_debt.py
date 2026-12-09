@@ -312,7 +312,7 @@ def made_by_hand(repo: Path, name: str, content: str = "by hand\n") -> tuple[str
 
 def owe(repo: Path, b: str | None, c: str, spec_name: str = "demo/snap") -> None:
     debt = {"commit": c, "parent": b, "ref": "refs/heads/main", "spec": spec_name, "at": 1.0,
-            "top": str(repo), "git_dir": str(repo / ".git")}
+            "top": str(repo), "git_dir": str(repo / ".git"), "tree": "."}
     committer._change_data(repo / ".git", lambda data: data.__setitem__(committer.OWED, debt))
 
 
@@ -618,3 +618,45 @@ def test_a_debt_owed_to_a_removed_worktree_is_cleared(repo, monkeypatch, short_w
     result = moxi_repo.commit(spec(repo))
     assert result.status == "committed" and result.files == ("notes/a.md",), result
     assert owed(repo) is None and staged(repo) == []
+
+
+def test_a_debt_owed_to_a_moved_worktree_is_paid_where_it_now_is(
+        repo, monkeypatch, short_wait):
+    linked = repo.parent / "linked"
+    git(repo, "worktree", "add", "-q", "-b", "side", str(linked))
+    write(linked, "notes/b.md")
+    git_dir = Path(git(linked, "rev-parse", "--path-format=absolute",
+                       "--git-dir").stdout.strip())
+    restore = lock_at_catch_up(monkeypatch, linked, lock=git_dir / "index.lock")
+    landed = moxi_repo.commit(spec(linked))
+    restore()
+    assert landed.status == "committed" and owed(repo)["commit"] == landed.sha, landed
+    (git_dir / "index.lock").unlink()
+    moved = repo.parent / "moved"
+    git(repo, "worktree", "move", str(linked), str(moved))
+    # A pass in the main worktree finds the moved worktree by its git dir and pays it.
+    write(repo, "notes/a.md")
+    result = moxi_repo.commit(spec(repo))
+    assert result.status == "committed" and result.files == ("notes/a.md",), result
+    assert owed(repo) is None
+    assert staged(moved) == [] and git(moved, "status", "--porcelain").stdout == ""
+    write(moved, "notes/b.md", "edited\n")
+    again = moxi_repo.commit(spec(moved))
+    assert again.status == "committed" and again.left == (), again
+
+
+def test_a_debt_owed_to_a_moved_repo_is_paid_by_its_pass_there(
+        repo, monkeypatch, short_wait):
+    write(repo, "notes/a.md")
+    restore = lock_at_catch_up(monkeypatch, repo)
+    landed = moxi_repo.commit(spec(repo))
+    restore()
+    assert landed.status == "committed" and owed(repo)["commit"] == landed.sha, landed
+    index_lock(repo).unlink()
+    moved = repo.parent / "moved"
+    repo.rename(moved)
+    write(moved, "notes/b.md")
+    result = moxi_repo.commit(spec(moved))
+    assert result.status == "committed" and result.files == ("notes/b.md",), result
+    assert owed(moved) is None
+    assert staged(moved) == [] and git(moved, "status", "--porcelain").stdout == ""

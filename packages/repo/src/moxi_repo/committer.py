@@ -517,7 +517,7 @@ def _debt(data: dict) -> dict | None:
     if not isinstance(debt, dict):
         return None
     if not all(isinstance(debt.get(k), str) and debt.get(k)
-               for k in ("commit", "ref", "top", "git_dir")):
+               for k in ("commit", "ref", "top", "git_dir", "tree")):
         return None
     if not (debt.get("parent") is None or isinstance(debt.get("parent"), str)):
         return None
@@ -932,13 +932,57 @@ def _owed_words(p: _Pass, debt: dict) -> str:
     return f"the index of {what} commit {debt['commit'][:7]} changed is owed"
 
 
+def _tree_name(where: _Where) -> str:
+    """The work tree's name in its repo: its git dir relative to the common git dir, `.`
+    for the main work tree and `worktrees/<id>` for a linked one."""
+    try:
+        rel = os.path.relpath(os.path.realpath(where.git_dir), os.path.realpath(where.cgd))
+    except ValueError:  # on another drive: no name in the repo
+        return ".."
+    return Path(rel).as_posix()
+
+
+def _named_git_dir(cgd: Path, tree: str) -> Path | None:
+    """The git dir of the work tree named `tree` in the repo whose common git dir is
+    `cgd`; None for a name no work tree can have."""
+    if tree == ".":
+        return cgd
+    parts = tree.split("/")
+    if len(parts) == 2 and parts[0] == "worktrees" and parts[1] not in ("", ".", ".."):
+        return cgd / "worktrees" / parts[1]
+    return None
+
+
+def _tops_of(cgd: Path, git_dir: Path, tree: str) -> list[Path]:
+    """Where the work tree of `git_dir` stands now, as git keeps it: for a linked work
+    tree the `gitdir` file `git worktree move` rewrites (the path of its `.git` file);
+    for the main one the folder that holds the common git dir."""
+    if tree == ".":
+        return [cgd.parent]
+    try:
+        text = (git_dir / "gitdir").read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return []
+    return [(git_dir / text).parent] if text else []
+
+
 def _owed_to(where: _Where, debt: dict) -> _Where | None:
     """The work tree whose index `debt` is owed to: the one its landing ran in, which may
-    be another linked work tree of the repo; None once that work tree is gone."""
-    top, git_dir = Path(debt["top"]), Path(debt["git_dir"])
-    if not (top.is_dir() and git_dir.is_dir()):
+    be another linked work tree of the repo, found again where it stands after a move;
+    None once its git dir is gone from the repo or no work tree answers for it."""
+    git_dir = _named_git_dir(where.cgd, debt["tree"])
+    if git_dir is None or not git_dir.is_dir():
         return None
-    return _Where(top, where.cgd, git_dir)
+    if os.path.realpath(git_dir) == os.path.realpath(where.git_dir):
+        return where
+    for top in (Path(debt["top"]), *_tops_of(where.cgd, git_dir, debt["tree"])):
+        try:
+            found = _where(top)
+        except SpecError:
+            continue
+        if os.path.realpath(found.git_dir) == os.path.realpath(git_dir):
+            return found
+    return None
 
 
 def _same_tree(a: _Where, b: _Where) -> bool:
@@ -1017,7 +1061,7 @@ def _owe(p: _Pass, spec: Spec, base: _Base, new: str) -> None:
     """Write the debt of a landing: `new`, its parent and the ref it moves."""
     debt = {"commit": new, "parent": base.commit, "ref": base.ref, "spec": spec.name,
             "at": _now(), "top": os.fspath(p.where.top),
-            "git_dir": os.fspath(p.where.git_dir)}
+            "git_dir": os.fspath(p.where.git_dir), "tree": _tree_name(p.where)}
     _change_data(p.where.cgd, lambda data: data.__setitem__(OWED, debt))
 
 

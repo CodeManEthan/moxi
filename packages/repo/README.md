@@ -487,7 +487,9 @@ index is caught up with the commit under git's own index lock, leaving anything 
 else staged. When that lock stays held for 30 s, the pass still ends `committed`, its line
 says "the index of N committed paths is owed", and a doctor record opens; every later pass
 of any spec on the repo, in whichever of its work trees it runs, catches up the index of
-the work tree the commit landed from first, and commits nothing until it can.
+the work tree the commit landed from first, and commits nothing until it can. A work
+tree moved since (`git worktree move`, or the whole repo moved) is found where it now
+stands; a debt is dropped unpaid only once its work tree is removed.
 
 `result.status` is one of `committed`, `clean`, `throttled`, `busy` (another pass holds
 the lock), `index-busy`, `refused` (a git hook or the prepare step refused) or `error`.

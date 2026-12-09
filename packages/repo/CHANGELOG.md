@@ -14,7 +14,8 @@
   index. After landing, the work tree's index is caught up under git's index lock; what
   can't be is kept as a debt in the state file, shown in the pass's line and a doctor
   record, and paid first by the next pass that holds the committer's lock, throttled ones
-  included, to the index of the work tree the commit landed from. The `stranded` record an older committer kept is released once and no longer
+  included, to the index of the work tree the commit landed from, found again after a
+  move. The `stranded` record an older committer kept is released once and no longer
   written. `index-busy` names its cause; only git's index lock counts toward the
   stale-lock record. Automatic maintenance no longer runs under the pass's index; the
   pass runs `git maintenance run --auto` once after landing. The unborn-branch,
