@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 import moxi_repo
-from moxi_repo import _records, api, committer
+from moxi_repo import _records, api, committer, proof_record
 from tests.conftest import POSIX_ONLY, git, head
 from tests.test_committer import in_head, last_files, spec, staged, write
 
@@ -255,6 +255,24 @@ def test_the_pieces_run_on_a_committer_commit(demo):
     assert runs["demo/msg"]["message"] == "a summary\n"
     assert all(r["committer"] == "demo/snap" for r in runs.values())
     assert seen.read_text().split() == [result.sha]
+
+
+def test_commit_proof_records_the_tree_the_pass_lands(demo):
+    repo = demo.repo()
+    api.add(repo, ["repo/commit-proof"])
+    # Someone else's staging keeps the shared index's tree away from the pass's.
+    write(repo, "other.md", "theirs\n")
+    git(repo, "add", "other.md")
+    shared = git(repo, "write-tree").stdout.strip()
+    write(repo, "notes/a.md")
+    result = moxi_repo.commit(spec(repo))
+    assert result.status == "committed", result
+    landed = git(repo, "rev-parse", f"{result.sha}^{{tree}}").stdout.strip()
+    assert landed != shared
+    proved = api.proof(repo, result.sha).commits
+    assert [(c.commit, c.how) for c in proved] == [(result.sha, "committer")]
+    assert proof_record.read(repo).proved[result.sha]["tree"] == landed
+    assert staged(repo) == ["other.md"]
 
 
 def test_someone_elses_staging_survives_every_kind_of_pass(demo, monkeypatch):

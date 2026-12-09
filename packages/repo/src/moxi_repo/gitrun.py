@@ -486,7 +486,23 @@ def _pump(stream, take, *, mark_end: bool) -> None:
         take(None)
 
 
-__all__ = ["git", "changes", "Change", "literal_pathspec", "git_env", "local_env_vars",
-           "PATHSPEC_VARS", "MAX_PATHS", "MAX_PATH_BYTES", "paths_problem", "GitFailed",
-           "parse_raw", "empty_tree", "head_commit", "OWN_INDEX_CONFIG", "own_index_env",
-           "RefTransaction", "zero_id"]
+__all__ = [
+    "Change",
+    "GitFailed",
+    "MAX_PATHS",
+    "MAX_PATH_BYTES",
+    "OWN_INDEX_CONFIG",
+    "PATHSPEC_VARS",
+    "RefTransaction",
+    "changes",
+    "empty_tree",
+    "git",
+    "git_env",
+    "head_commit",
+    "literal_pathspec",
+    "local_env_vars",
+    "own_index_env",
+    "parse_raw",
+    "paths_problem",
+    "zero_id",
+]

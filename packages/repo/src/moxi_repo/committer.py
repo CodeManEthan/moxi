@@ -28,7 +28,8 @@ only when the branch hasn't moved: when it has, the commit is thrown away and th
 starts again once from the new `HEAD`, then ends `index-busy`. Before landing it waits up
 to `catchup.INDEX_WAIT_S` for git's index lock to be free (held: `index-busy`, nothing
 landed). While the landing transaction holds the branch's ref lock it writes the debt
-(`OWED` in the state file: the commit, its parent, the ref, the spec), and only then
+(`OWED` in the state file: the commit, its parent, the ref, the spec, and the work tree
+whose index it is owed to, by its top and git dir), and only then
 commits the transaction; when the debt can't be written the transaction is aborted. After
 landing, `catchup.pay` catches the work tree's index up with the commit and the debt is
 cleared; then post-commit runs with that index and git's upkeep (`maintenance run
@@ -37,9 +38,11 @@ line says the index is owed, and the spec's commit record opens.
 
 Every pass that holds the lock, a throttled one too, first settles a debt it finds
 (`catchup.settle`: due once the ref holds the commit, cleared once the pass held the ref's
-lock itself and found it absent) and pays it, releasing in the same hold any `stranded`
-record an older committer left. When it can't, the pass ends `index-busy` and commits
-nothing. The work tree's index is never written but by that catch-up, so a pass that ends
+lock itself and found it absent) and pays it to the index of the work tree the debt
+names, whichever linked work tree of the repo the pass runs in, releasing in the same hold
+any `stranded` record an older committer left when that work tree is the pass's own. A
+debt whose work tree is gone is cleared. When it can't, the pass ends `index-busy` and
+commits nothing. The work tree's index is never written but by that catch-up, so a pass that ends
 any other way leaves it as it found it.
 
 Every path the committer hands git is literal by its own form (`:(literal)<path>`). A list
@@ -513,7 +516,8 @@ def _debt(data: dict) -> dict | None:
     debt = data.get(OWED)
     if not isinstance(debt, dict):
         return None
-    if not all(isinstance(debt.get(k), str) and debt.get(k) for k in ("commit", "ref")):
+    if not all(isinstance(debt.get(k), str) and debt.get(k)
+               for k in ("commit", "ref", "top", "git_dir")):
         return None
     if not (debt.get("parent") is None or isinstance(debt.get("parent"), str)):
         return None
@@ -721,6 +725,8 @@ class _Pass:
         self.own_files: list[Path] = []
         #: True when the pass ended `index-busy` because git's index lock was held
         self.lock_busy = False
+        #: the work tree whose index lock held the pass, when not its own
+        self.lock_at: _Where | None = None
         #: the lines of the push part's successful pushes (also in `hook_lines`)
         self.push_lines: list[str] = []
         #: branch -> the sha a push of it sent, or None to forget it
@@ -926,10 +932,23 @@ def _owed_words(p: _Pass, debt: dict) -> str:
     return f"the index of {what} commit {debt['commit'][:7]} changed is owed"
 
 
+def _owed_to(where: _Where, debt: dict) -> _Where | None:
+    """The work tree whose index `debt` is owed to: the one its landing ran in, which may
+    be another linked work tree of the repo; None once that work tree is gone."""
+    top, git_dir = Path(debt["top"]), Path(debt["git_dir"])
+    if not (top.is_dir() and git_dir.is_dir()):
+        return None
+    return _Where(top, where.cgd, git_dir)
+
+
+def _same_tree(a: _Where, b: _Where) -> bool:
+    return os.path.realpath(a.git_dir) == os.path.realpath(b.git_dir)
+
+
 def _settle(p: _Pass) -> bool:
-    """Pay the repo's debt to the work tree's index, if it owes one, and release any old
-    stranded record, before anything else the commit part does; False when the pass
-    ended `index-busy` because it couldn't."""
+    """Pay the repo's debt to the index it is owed to, if it owes one, and release any old
+    stranded record in the pass's own work tree, before anything else the commit part
+    does; False when the pass ended `index-busy` because it couldn't."""
     where = p.where
     data = read_state(where.cgd)
     debt = _debt(data)
@@ -947,28 +966,42 @@ def _settle(p: _Pass) -> bool:
                              if k and (v is None or isinstance(v, str))})
     if debt is None and not legacy:
         return True
-    due = False
+    # (work tree, debt or None, stranded): one catch-up per work tree whose index is owed.
+    pays: list[tuple[_Where, dict | None, dict[str, str | None]]] = []
+    with_debt = False
     if debt is not None:
-        found = catchup.settle(where.top, debt["ref"], debt["commit"])
+        at = _owed_to(where, debt)
+        # A HEAD debt is read in its own work tree, whose HEAD its landing moved.
+        found = "gone" if at is None else catchup.settle(at.top, debt["ref"], debt["commit"])
         if found is None:
             p.end("index-busy", f"the lock of {debt['ref']} was held through "
                                 f"{catchup.SETTLE_TRIES} tries; " + _owed_words(p, debt))
             return False
-        due = found == "due"
-        if not due:
+        if found != "due":
+            # Never landed, or owed to a work tree that is gone with its index.
             _clear_debt(where.cgd, debt["commit"])
-    owed = (debt.get("parent"), debt["commit"]) if due else None
-    if not catchup.catch_up(where.top, where.git_dir, where.own, owed=owed,
-                            stranded=stranded):
-        p.lock_busy = True
-        why = (_owed_words(p, debt) if due else
-               f"{len(stranded)} path{'s' if len(stranded) != 1 else ''} of an old "
-               "stranded record are still staged")
-        p.end("index-busy", "git's index lock is held; " + why)
-        return False
-    if due:
-        _clear_debt(where.cgd, debt["commit"])
-        p.paid_spec = debt.get("spec") if isinstance(debt.get("spec"), str) else None
+        elif at is not None and _same_tree(at, where):
+            pays.append((where, debt, stranded))
+            with_debt = True
+        elif at is not None:
+            pays.append((at, debt, {}))
+    if legacy and not with_debt:
+        pays.append((where, None, stranded))
+    for at, owed, release in pays:
+        pair = None if owed is None else (owed.get("parent"), owed["commit"])
+        if not catchup.catch_up(at.top, at.git_dir, at.own, owed=pair, stranded=release):
+            p.lock_busy = True
+            mine = _same_tree(at, where)
+            p.lock_at = None if mine else at
+            why = (_owed_words(p, owed) if owed is not None else
+                   f"{len(release)} path{'s' if len(release) != 1 else ''} of an old "
+                   "stranded record are still staged")
+            whose = "git's index lock" if mine else f"git's index lock of {at.top}"
+            p.end("index-busy", f"{whose} is held; " + why)
+            return False
+        if owed is not None:
+            _clear_debt(where.cgd, owed["commit"])
+            p.paid_spec = owed.get("spec") if isinstance(owed.get("spec"), str) else None
     if legacy:
         def drop(specs: dict) -> None:
             for entry in specs.values():
@@ -983,7 +1016,8 @@ def _settle(p: _Pass) -> bool:
 def _owe(p: _Pass, spec: Spec, base: _Base, new: str) -> None:
     """Write the debt of a landing: `new`, its parent and the ref it moves."""
     debt = {"commit": new, "parent": base.commit, "ref": base.ref, "spec": spec.name,
-            "at": _now()}
+            "at": _now(), "top": os.fspath(p.where.top),
+            "git_dir": os.fspath(p.where.git_dir)}
     _change_data(p.where.cgd, lambda data: data.__setitem__(OWED, debt))
 
 
@@ -1867,11 +1901,16 @@ def _passes(n: int) -> str:
     return f"{n} pass" if n == 1 else f"{n} passes"
 
 
+def _lock_dir(p: _Pass) -> Path:
+    """The git dir whose index lock held the pass."""
+    return (p.lock_at or p.where).git_dir
+
+
 def _commit_text(p: _Pass, entry: dict, *, stale: bool) -> str | None:
     """The commit record's text, or None when the pass has none of its conditions."""
     if stale:
         since = entry.get("index_busy_since")
-        return (f"repo: {p.name}: git's index lock {p.where.git_dir / 'index.lock'} has "
+        return (f"repo: {p.name}: git's index lock {_lock_dir(p) / 'index.lock'} has "
                 f"been held for {_passes(int(entry['index_busy_passes']))} in a row, since "
                 f"{times.near(since, now=_now()) if since else 'unknown'}")
     if p.owed is not None:
@@ -1899,8 +1938,8 @@ def _commit_fix(p: _Pass, *, stale: bool) -> str:
         return (f"if no git is running in {p.where.top}, remove "
                 f"{p.where.git_dir / 'index.lock'}; the next pass catches the index up")
     if stale:
-        return (f"if no git is running in {p.where.top}, remove "
-                f"{p.where.git_dir / 'index.lock'}")
+        return (f"if no git is running in {(p.lock_at or p.where).top}, remove "
+                f"{_lock_dir(p) / 'index.lock'}")
     return (f"the spec's next pass that commits cleanly clears this; to forget the spec: "
             f"moxi repo specs remove {quote_arg(p.where.top)} {p.name}")
 

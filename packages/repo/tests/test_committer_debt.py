@@ -202,6 +202,10 @@ def test_own_index_env_appends_after_the_callers_config_entries(repo, monkeypatc
         assert done.stdout.strip() == want, key
 
 
+def test_gitrun_names_its_exports_in_sorted_order():
+    assert gitrun.__all__ == sorted(gitrun.__all__)
+
+
 def test_own_index_env_without_entries_starts_at_zero(repo):
     extra = gitrun.own_index_env("x")
     assert extra["GIT_INDEX_FILE"] == "x"
@@ -277,15 +281,16 @@ def entries(repo: Path) -> str:
     return git(repo, "ls-files", "-s").stdout
 
 
-def lock_at_catch_up(monkeypatch, repo: Path, before=None):
-    """git's index lock is taken just as the landing pass starts its catch-up (after
-    `before`, when given); the returned call puts the real catch-up back."""
+def lock_at_catch_up(monkeypatch, repo: Path, before=None, lock: Path | None = None):
+    """git's index lock (`lock`, default the main worktree's) is taken just as the landing
+    pass starts its catch-up (after `before`, when given); the returned call puts the real
+    catch-up back."""
     real = catchup.pay
 
     def pay(*args, **kw):
         if before is not None:
             before()
-        index_lock(repo).write_text("", encoding="utf-8")
+        (lock or index_lock(repo)).write_text("", encoding="utf-8")
         return real(*args, **kw)
 
     monkeypatch.setattr(catchup, "pay", pay)
@@ -306,7 +311,8 @@ def made_by_hand(repo: Path, name: str, content: str = "by hand\n") -> tuple[str
 
 
 def owe(repo: Path, b: str | None, c: str, spec_name: str = "demo/snap") -> None:
-    debt = {"commit": c, "parent": b, "ref": "refs/heads/main", "spec": spec_name, "at": 1.0}
+    debt = {"commit": c, "parent": b, "ref": "refs/heads/main", "spec": spec_name, "at": 1.0,
+            "top": str(repo), "git_dir": str(repo / ".git")}
     committer._change_data(repo / ".git", lambda data: data.__setitem__(committer.OWED, debt))
 
 
@@ -569,3 +575,46 @@ def test_a_linked_worktree_commits_on_its_own_branch(repo):
     assert head(repo) == main_head and last_files(linked) == ["notes/a.md"]
     assert staged(linked) == [] and git(linked, "status", "--porcelain").stdout == ""
     assert not list((repo / ".git" / "moxi-repo").glob("index.*"))
+
+
+def test_a_debt_is_paid_to_the_worktree_it_is_owed_to(repo, monkeypatch, short_wait):
+    linked = repo.parent / "linked"
+    git(repo, "worktree", "add", "-q", "-b", "side", str(linked))
+    write(repo, "notes/a.md")
+    restore = lock_at_catch_up(monkeypatch, repo)
+    landed = moxi_repo.commit(spec(repo))
+    restore()
+    assert landed.status == "committed" and owed(repo)["commit"] == landed.sha, landed
+    # A pass in the linked worktree meets the debt while the main worktree's lock is held.
+    write(linked, "notes/b.md")
+    busy = moxi_repo.commit(spec(linked))
+    assert busy.status == "index-busy", busy
+    top = Path(git(repo, "rev-parse", "--show-toplevel").stdout.strip())
+    assert busy.detail.startswith(f"git's index lock of {top} is held; "), busy.detail
+    assert owed(repo)["commit"] == landed.sha
+    index_lock(repo).unlink()
+    # Freed: the linked pass pays the main worktree's index, then commits its own path.
+    other = moxi_repo.commit(spec(linked))
+    assert other.status == "committed" and other.files == ("notes/b.md",), other
+    assert owed(repo) is None
+    assert staged(repo) == [] and git(repo, "status", "--porcelain").stdout == ""
+    assert staged(linked) == [] and git(linked, "status", "--porcelain").stdout == ""
+    write(repo, "notes/a.md", "edited\n")
+    again = moxi_repo.commit(spec(repo))
+    assert again.status == "committed" and again.left == (), again
+
+
+def test_a_debt_owed_to_a_removed_worktree_is_cleared(repo, monkeypatch, short_wait):
+    linked = repo.parent / "linked"
+    git(repo, "worktree", "add", "-q", "-b", "side", str(linked))
+    write(linked, "notes/b.md")
+    git_dir = git(linked, "rev-parse", "--path-format=absolute", "--git-dir").stdout.strip()
+    restore = lock_at_catch_up(monkeypatch, linked, lock=Path(git_dir) / "index.lock")
+    landed = moxi_repo.commit(spec(linked))
+    restore()
+    assert landed.status == "committed" and owed(repo)["commit"] == landed.sha, landed
+    git(repo, "worktree", "remove", "--force", str(linked))
+    write(repo, "notes/a.md")
+    result = moxi_repo.commit(spec(repo))
+    assert result.status == "committed" and result.files == ("notes/a.md",), result
+    assert owed(repo) is None and staged(repo) == []

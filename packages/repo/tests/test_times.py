@@ -39,6 +39,7 @@ def test_the_doctor_says_a_moment_and_never(clock, shown):
 def _pass(status: str) -> SimpleNamespace:
     line = "repo: demo/snap refused: pre-commit refused by demo/gate"
     return SimpleNamespace(name="demo/snap", status=status, dropped=[], unjudged=[], hook_lines=[], owed=None,
+                           lock_at=None,
                            where=SimpleNamespace(git_dir=Path("/r/.git")),
                            result=lambda: SimpleNamespace(line=lambda: line))
 
