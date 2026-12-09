@@ -545,3 +545,24 @@ def test_proc_carries_the_cap_names_and_loads_them_at_first_use():
         assert name in proc.__all__ and getattr(proc, name) is not None
     with pytest.raises(AttributeError):
         proc.no_such_name  # noqa: B018 -- the attribute read is the test
+
+
+FSTAT_ARGV = [sys.executable, "-c", "import os, sys; os.fstat(int(sys.argv[1]))"]
+
+
+@pytest.mark.skipif(not POSIX, reason="Windows caps a spawn with a job and hands on no descriptor")
+@pytest.mark.parametrize("handed", [True, False])
+def test_a_watch_capped_spawn_hands_on_its_pass_fds_at_their_numbers(tmp_path, handed):
+    fd = os.open(tmp_path / "held", os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        child = proc.spawn([*FSTAT_ARGV, str(fd)], cap=WATCH,
+                           pass_fds=(fd,) if handed else (), stderr=subprocess.DEVNULL)
+        assert child.wait(timeout=30) == (0 if handed else 1)
+    finally:
+        os.close(fd)
+
+
+def test_pass_fds_on_windows_is_refused(monkeypatch):
+    monkeypatch.setattr(proc, "_WINDOWS", True)
+    with pytest.raises(ValueError, match="POSIX only"):
+        proc.spawn(["true"], pass_fds=(5,))
