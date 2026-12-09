@@ -157,7 +157,10 @@ sign-ins that are on.
 The connector can't check that the user asked for a call of `facilitate`: only the tool's
 description, which tells the app to call it when the user says so, holds the app to the
 user's word. The reminder holds no app to anything either: a model can still ignore it.
-`tools.withheld` can withhold `facilitate` like any tool.
+`tools.withheld` can withhold `facilitate` like any tool. While it is withheld, facilitate
+mode is off for every sign-in, whatever its file holds: no reply carries the reminder and
+`moxi connector status` says off, and the file is kept, so each sign-in's switch is as it
+was once `facilitate` is served again.
 
 ### Layered startup instructions
 

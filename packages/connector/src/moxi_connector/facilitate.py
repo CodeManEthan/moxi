@@ -20,7 +20,10 @@ again when its mtime, size or inode changes, as the grants store's reader does
 
 The connector serves the switch as its own tool, `facilitate` (`Facilitate.tool`), the way
 it serves `startup`: no provider owns it. The connector can't check that the user asked
-for the call; the tool's description is all that holds the app to the user's word.
+for the call; the tool's description is all that holds the app to the user's word. While
+`tools.withheld` names `facilitate`, the switch reads as off for every grant: no reply
+carries the reminder and the status row says off, and the file is kept as it is, so the
+switch comes back as it was when the tool is served again.
 """
 
 from __future__ import annotations
@@ -64,6 +67,8 @@ TURNED_OFF = "Facilitate mode is off."
 #: The refusal a switch call answers when the file can't be written, and its sentence.
 UNSAVED = "facilitate-unsaved"
 UNSAVED_TEXT = "Facilitate mode couldn't be saved, so it is unchanged."
+#: The status row's text while the process withholds the tool.
+WITHHELD_OFF = "off (tools.withheld withholds it; its file is kept as it is)"
 
 
 def facilitate_path(env: Mapping[str, str] | None = None) -> Path:
@@ -168,11 +173,15 @@ class Switches:
             self._stamp = None
 
 
-def status_row(view: View, grant_rows: Iterable[Mapping[str, Any]]) -> tuple[str, str]:
+def status_row(view: View, grant_rows: Iterable[Mapping[str, Any]], *,
+               withheld: bool = False) -> tuple[str, str]:
     """The `facilitate` row of `moxi connector status`, as its level and text: `off`, `on
     for <n> sign-in(s): <label>, ...` naming the live grants that are on (a grant with no
     label by its id), or a `warn` while the file doesn't read. `grant_rows` are the
-    grants file's rows (`moxi_connector.grants.listing`)."""
+    grants file's rows (`moxi_connector.grants.listing`). While the process withholds
+    the tool (`withheld`), the row is off whatever the file holds."""
+    if withheld:
+        return "ok", WITHHELD_OFF
     if not view.readable:
         return "warn", ("the facilitate file doesn't read, so facilitate mode is off for "
                         "every sign-in until the next switch call replaces it")

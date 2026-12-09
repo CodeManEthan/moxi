@@ -243,9 +243,13 @@ def _serves_startup(answer: dict[str, Any]) -> bool:
 
 def _facilitate_row(snap: doctor.Snapshot) -> tuple[str, str]:
     """The facilitate row, read from the switch file and the grants file here, so it
-    shows whether the process answers or not."""
+    shows whether the process answers or not; off while the answering process
+    withholds `facilitate`."""
+    withheld = snap.answer is not None and facilitate.TOOL_NAME in (
+        snap.answer.get("withheld") or ())
     return facilitate.status_row(facilitate.Switches().view(),
-                                 snap.grants.rows if snap.grants is not None else ())
+                                 snap.grants.rows if snap.grants is not None else (),
+                                 withheld=withheld)
 
 
 def _status_json(snap: doctor.Snapshot, rows) -> dict[str, Any]:

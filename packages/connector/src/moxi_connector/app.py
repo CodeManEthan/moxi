@@ -24,7 +24,7 @@ both reach the tools. `tools/list` answers every tool of every started provider
 empty lists. Every tool answer, a refusal included, is scrubbed of control and format
 characters before it goes out (`moxi_connector.scrub`). While the facilitate switch of
 a call's grant is on, its answer carries `moxi_connector.facilitate.REMINDER`
-(`Tools.call_tool`). A request body is at most
+(`Tools.call_tool`); while `tools.withheld` names `facilitate`, no answer does. A request body is at most
 `MAX_BODY` bytes. The SDK's DNS-rebinding check is
 set from O too: O's host as the one allowed host and O as the one allowed `Origin`.
 
@@ -321,16 +321,19 @@ class Tools:
 
     async def call_tool(self, ctx, params) -> types.CallToolResult:
         """The answer to one tool call. Once the tool has answered, a call under a grant
-        whose facilitate switch is on gets the reminder (`to_mcp`); a call refused for
-        want of its context, or cut off by its caller's hang-up, gets nothing."""
+        whose facilitate switch is on gets the reminder (`to_mcp`) while `facilitate` is
+        served; a withheld `facilitate` reads as off, whatever the switch file holds. A
+        call refused for want of its context, or cut off by its caller's hang-up, gets
+        nothing."""
         call = CALL.get(None)
         if call is None:
             return await self._no_context(params.name)
         result = await self._answer(call, params)
         if result is _HUNG_UP:
             return to_mcp(result)
-        switches = self.host.registry.facilitate.switches
-        reminded = call.grant is not None and switches.is_on(call.grant.id)
+        registry = self.host.registry
+        reminded = (call.grant is not None and registry.serves_facilitate()
+                    and registry.facilitate.switches.is_on(call.grant.id))
         if reminded:
             call.fields["reminded"] = True
         return to_mcp(result, reminder=facilitate.REMINDER if reminded else None)

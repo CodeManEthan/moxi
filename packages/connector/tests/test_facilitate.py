@@ -258,6 +258,55 @@ def test_a_withheld_facilitate_is_absent_and_answers_unknown_tool(make_host):
     assert not Switches().path.exists()
 
 
+def test_a_withheld_facilitate_reads_as_off_and_keeps_its_file(make_host, fake):
+    from conftest import ORIGIN
+
+    from moxi_connector.app import Front, build_app
+    from moxi_connector.providers import Registry
+
+    Switches().turn(GRANT_OF.id, on=True)
+    before = Switches().path.read_bytes()
+
+    async def main():
+        host = await make_host(providers=_with_section(fake, *_tools(fake)))
+        host.registry = Registry(host.registry.entries, frozenset({"facilitate"}))
+        host.registry.facilitate.live = host.live_grants
+        app = build_app(ORIGIN, host)
+        await app.start()
+        f = Front(app, host)
+        got = await _every_answer(f)
+        await f.close()
+        return got
+
+    got = run(main())
+    for key, answer in got.items():
+        assert REMINDER not in json.dumps(answer), key
+    assert got["echo"]["structuredContent"] == {"said": "hi"}
+    assert Switches().path.read_bytes() == before
+    assert GRANT_OF.id in Switches().view().on
+
+
+def test_the_status_row_reads_a_withheld_facilitate_as_off():
+    from test_doctor import ANSWER, snap
+
+    from moxi_connector import cli
+    from moxi_connector.doctor import Grants
+
+    Switches().turn(A, on=True)
+    rows = [{"id": A, "label": "phone", "state": "live"}]
+    assert facilitate.status_row(Switches().view(), rows) == (
+        "ok", "on for 1 sign-in: phone")
+    assert facilitate.status_row(Switches().view(), rows, withheld=True) == (
+        "ok", facilitate.WITHHELD_OFF)
+    grants = Grants(1, rows=rows)
+    assert cli._facilitate_row(snap(grants=grants)) == ("ok", "on for 1 sign-in: phone")
+    assert cli._facilitate_row(snap(grants=grants, answer={
+        **ANSWER, "withheld": ["facilitate"]})) == ("ok", facilitate.WITHHELD_OFF)
+    assert cli._facilitate_row(snap(grants=grants, answer=None, error="down")) == (
+        "ok", "on for 1 sign-in: phone")
+    assert Switches().view().on == frozenset({A})
+
+
 def test_the_providers_row_names_a_withheld_facilitate_as_the_connectors():
     from test_doctor import ANSWER, by_name, snap
 
