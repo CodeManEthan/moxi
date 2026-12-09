@@ -116,8 +116,8 @@ def test_typed_rows_are_checked_by_the_catalog(brief, capsys):
 
 @pytest.mark.parametrize("argv, code, exit_code", [
     (["--target", "terminal"], "no-terminal", codes.USAGE),
-    (["--harness", "codex", "--run-limit-s", "60"], "not-yet", codes.REFUSED),
-    (["--harness", "claude,codex", "--run-limit-calls", "9"], "not-yet", codes.REFUSED),
+    (["--harness", "codex", "--run-limit-s", "60"], "run-limit-unreachable", codes.REFUSED),
+    (["--harness", "claude,codex", "--run-limit-calls", "9"], "run-limit-unreachable", codes.REFUSED),
     (["--harness", "claude", "--run-limit-s", "-1"], "bad-value", codes.USAGE),
     (["--wall-clock-s", "59"], "bad-value", codes.USAGE),
     (["--wall-clock-s", "86401"], "bad-value", codes.USAGE),
