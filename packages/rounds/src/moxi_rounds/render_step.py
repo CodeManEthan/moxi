@@ -35,7 +35,9 @@ path, with the round's lock held only to read and to append:
    there; the build has work (it reads `building` or `merged`); no commit from the tip
    not on the target's head holds a private file of the repo. The tip `T` is read then.
 2. With the round's lock released, the machine's check lock is taken, as a check takes
-   it, and the command runs in the worktree with its output in `render-<n>.log` in the
+   it; only once it is held is the set's folder emptied (at the base, its `base` folder,
+   and the base's worktree made), so a run refused for a busy lock changes nothing on
+   disk. The command runs in the worktree with its output in `render-<n>.log` in the
    scratch folder, under `render.timeout_s`. Its words are split with no shell and
    filled from `checking.PLACEHOLDERS` and `RENDER_PLACEHOLDERS` (`fill`): `{root}` is
    the folder it runs in, `{shots}` the set's folder, `{widths}`, `{dark_widths}` and
@@ -928,6 +930,23 @@ def _widths(found: _Look, key: str, settings) -> tuple[int, ...]:
     return tuple(int(one) for one in given)
 
 
+def _clear_set(shots_dir: Path, *, at_base: bool) -> None:
+    """Empty the set's folder `shots_dir` for a run, making it where it is not there:
+    the base's folder whole, or the tip's all but its base folder."""
+    if shots_dir.exists():
+        if at_base:
+            shutil.rmtree(shots_dir)
+        else:
+            for one in shots_dir.iterdir():
+                if one.name == BASE_DIR:
+                    continue
+                if one.is_dir():
+                    shutil.rmtree(one)
+                else:
+                    one.unlink()
+    shots_dir.mkdir(parents=True, exist_ok=True)
+
+
 def _drop_worktree(root: Path, place: Path) -> None:
     """Remove the detached worktree at `place` of the repo at `root`, whatever is in
     it."""
@@ -984,29 +1003,7 @@ def render(name: str, stage: str, *, by: str, at_base: bool = False,
         head = found.base if at_base else found.tip
         tip_dir = set_dir(home.project, slug, stage, found.tip, env)
         shots_dir = tip_dir / BASE_DIR if at_base else tip_dir
-        if shots_dir.exists():
-            if at_base:
-                shutil.rmtree(shots_dir)
-            else:
-                for one in shots_dir.iterdir():
-                    if one.name == BASE_DIR:
-                        continue
-                    if one.is_dir():
-                        shutil.rmtree(one)
-                    else:
-                        one.unlink()
-        shots_dir.mkdir(parents=True, exist_ok=True)
-        cwd = found.worktree
-        if at_base:
-            cwd = found.scratch / BASE_WORKTREE
-            if cwd.exists():
-                _drop_worktree(found.root, cwd)
-            try:
-                Git(found.root)._run("worktree", "add", "--quiet", "--detach", str(cwd),
-                                     str(head))
-            except GitError as exc:
-                raise RoundsError(f"the base {head[:12]} could not be checked out in "
-                                  f"{cwd}: {exc.reason}", again) from None
+        cwd = found.scratch / BASE_WORKTREE if at_base else found.worktree
         recorded_render = found.render or {}
         cap = max_pages if max_pages is not None else recorded_render.get(
             "max_pages", own.render_settings(settings, build.repo)["max_pages"])
@@ -1021,10 +1018,22 @@ def render(name: str, stage: str, *, by: str, at_base: bool = False,
         timeout_s = float(own.render_settings(settings, build.repo)["timeout_s"])
         fields = {**check_line.me(), "round": name, "stage": stage, "step": RENDER,
                   "repo": build.repo}
+        added = False
         try:
             with check_line.slot(checking.lock_file(env), fields, root=found.worktree,
                                  limits=checking.LockLimits(settings), wait=wait,
                                  say=say) as taken:
+                _clear_set(shots_dir, at_base=at_base)
+                if at_base:
+                    if cwd.exists():
+                        _drop_worktree(found.root, cwd)
+                    added = True
+                    try:
+                        Git(found.root)._run("worktree", "add", "--quiet", "--detach",
+                                             str(cwd), str(head))
+                    except GitError as exc:
+                        raise RoundsError(f"the base {head[:12]} could not be checked out "
+                                          f"in {cwd}: {exc.reason}", again) from None
                 output = _output_file(found.scratch)
                 code, duration_s = checking.run_held(
                     taken, argv, cwd=cwd, output=output, timeout_s=timeout_s,
@@ -1033,7 +1042,7 @@ def render(name: str, stage: str, *, by: str, at_base: bool = False,
             raise Refused([Unmet(exc.words, f"run it again once those are done: {again}")]
                           ) from None
         finally:
-            if at_base:
+            if added:
                 _drop_worktree(found.root, cwd)
         return argv, code, duration_s, output, shots_dir, head
 

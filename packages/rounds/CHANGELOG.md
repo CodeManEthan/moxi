@@ -15,8 +15,9 @@
   prints `nothing to shoot at <tip>` and is the render verdict at that tip. `--at base`
   shoots the pages of the open findings marked `before` at the build's merge base, in a
   detached worktree in the scratch folder, for the judge to tell an old defect from a
-  new one. The README's new "The render index" gives the index's version 1 and every
-  check.
+  new one. The set's folder is emptied, and the base's worktree made, only once the check
+  lock is held, so a run refused for a busy lock leaves the last set as it was. The
+  README's new "The render index" gives the index's version 1 and every check.
 - The sets live in rounds' new `shots` store, `<rounds data>/shots/<project>/<slug>/B<n>/`.
   An open build keeps its two newest; `finish`, merged or not, and `drop`, of a round or
   of a build, remove the build's folder, and the round's folder keeps the index copies.

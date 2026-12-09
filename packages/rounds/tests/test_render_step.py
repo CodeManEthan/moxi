@@ -367,6 +367,40 @@ def test_a_run_at_base_is_refused_with_no_before_finding(opened, work):
         shoot(at_base=True)
 
 
+def hold_lock(holder) -> None:
+    """The machine's check lock, held by another process until the test ends."""
+    path = checking.lock_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    holder(path)
+
+
+def test_a_run_refused_for_a_busy_lock_leaves_the_last_set(opened, work, holder):
+    shots_dir = shoot().shots_dir
+    before = sorted(one.name for one in shots_dir.iterdir())
+    hold_lock(holder)
+
+    with pytest.raises(Refused, match="run it again once those are done"):
+        shoot(wait=False)
+
+    assert len(ran(opened)) == 1
+    assert sorted(one.name for one in shots_dir.iterdir()) == before
+    assert (shots_dir / "index.json").is_file()
+
+
+def test_a_base_run_refused_for_a_busy_lock_leaves_the_base_set(opened, work, repo,
+                                                                holder):
+    judged(opened, work.rev(), before=True, page="answers")
+    base_dir = shoot(at_base=True).shots_dir
+    before = sorted(one.name for one in base_dir.iterdir())
+    hold_lock(holder)
+
+    with pytest.raises(Refused, match="run it again once those are done"):
+        shoot(at_base=True, wait=False)
+
+    assert sorted(one.name for one in base_dir.iterdir()) == before
+    assert "render-base" not in repo.git("worktree", "list")
+
+
 def test_a_build_keeps_its_two_newest_sets(opened, work):
     first = shoot().shots_dir
     work.commit("two.html", "<p>two</p>")
