@@ -2270,9 +2270,14 @@ A queued run's waiter settles its own job when the run ends (a slot run gets a w
 its own too), under the lock. The outcomes, first match wins: off its branch, or its
 history rewritten, `failed` `off-branch`; ended by `queue remove --end`, `removed`; ended
 with no end written, `continuing` the first time and `failed` `lost` the second; ended at
-its wall-clock bound, by its hand-off as above; status 0, `done`; non-zero while usage
-reads a window of its harness at its limit, `continuing` as a cut-off; any other non-zero,
-`failed` `exit <n>`. A run's end is known only from the one `ended` event a live process
+its wall-clock bound, by its hand-off as above; non-zero while usage reads a window of
+its harness at its limit, `continuing` as a cut-off; a run whose launch set a run limit
+(`run_limit_s` or `run_limit_calls`) and whose session turns reports a run-limit refusal
+for, or can't tell (turns' `run_limit_reached`), never `done` on its status alone: with
+`state: done`, `done`, told that the run limit stopped it after it said it was done; with
+no hand-off, `failed` `run-limit`, told (a `state: left` from such a run is a hand-off
+nobody asked for, toward `hand-off-loop`); status 0, `done`; any other non-zero, `failed`
+`exit <n>`. A run's end is known only from the one `ended` event a live process
 wrote when it saw it end: the headless waiter, the slot waiter seeing the session gone
 while the slot's tmux server still answers (no status, so `done`), or the ender at the
 bound. A run gone with no such event and no live waiter, headless or slot (a machine

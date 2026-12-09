@@ -119,10 +119,15 @@ cut-off that makes `queue.wall_clock_cutoffs` (default 3) in a row `failed`
 queue stop fired inside the run, spending one of `queue.context_handoffs`, and the one
 that reaches it `failed` `context-handoff-loop`), and the third such hand-off in a row
 that no wrap-up asked for, each from a run with no known commit, `failed` `hand-off-loop`
-(a run that committed breaks the row); a hand-off that reads `state: done`,
-`done`, whatever mark fired; no hand-off from a run whose 1.5x queue stop fired inside
+(a run that committed breaks the row; a run its run limit stopped counts too); a
+hand-off that reads `state: done`, `done`, whatever mark fired, told that the run limit
+stopped it after it said it was done when the run had a run-limit refusal; no hand-off from a run whose 1.5x queue stop fired inside
 it, `continuing` `context-stop`, spending `queue.context_handoffs` the same way (a run
-whose 1x notice alone fired goes on below and spends nothing); status 0, or a slot run's
+whose 1x notice alone fired goes on below and spends nothing); no hand-off from a run
+with a run-limit refusal (asked of turns' `run_limit_reached` only when the launch set
+`run_limit_s` or `run_limit_calls`, and an answer turns can't give counts as a refusal),
+whatever its status, `failed` `run-limit`, told, unless it ended non-zero while usage
+reads a window of its harness at its limit, a cut-off as below; status 0, or a slot run's
 end (which has no status), `done` only when the brief turn completed;
 `brief-failed`, a host stopped before that completion, or a later harness turn ending in
 error before the session ends, `failed` with the turn's error; a turn error reported as
@@ -213,12 +218,15 @@ from moxi import store as core_store
 from moxi.config import ConfigError
 
 from . import (catalog, jobcap, live, presets, queue, queue_store, queued_check, room,
-               rotation, round_pull, round_step, store, targets, usage_client, waiter)
+               rotation, round_pull, round_step, run_limit, store, targets, usage_client,
+               waiter)
 from .tick_stamp import STAMP_NAME, read_stamp, stamp_path, state_dir
 
 #: The warning an entry gets whose own preset's run limit its wall-clock bound would cut
 #: short.
 UNDER_RUN_LIMIT = "wall-clock-under-run-limit"
+#: The end of a limited run turns refused a call of (or can't tell) that wrote no hand-off.
+RUN_LIMIT = "run-limit"
 #: The warning an entry gets whose wrap marks no steer can reach its runs with.
 WRAP_UNREACHABLE = "wrap-unreachable"
 #: The queue's lock file and the file holding each entry's last room answer, beside the
@@ -2063,6 +2071,13 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             turn_result = brief.from_end(
                 str(request_id), argv=row.argv if row is not None else (), status=status,
                 signal=signal, slot=bool(end.get("slot")), env=env)
+    # Asked only of a launch that set a run limit; None (turns can't tell) counts as a
+    # refusal, so a missing answer never makes the run done.
+    limit_answer = (None if job.is_command or not _run_limited(job, row) else
+                    run_limit.reached(str(harness or ""), _session_ids(conn, row)))
+    limit_refused = (not job.is_command and _run_limited(job, row)
+                     and limit_answer is not False)
+    completed = turn_result is not None and turn_result.completed
     retry_attempt = 0
     backoff_delay = 0
     backoff_until: datetime | None = None
@@ -2167,9 +2182,9 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             behind = True
     elif job.is_command and status == 0:
         state, reason, outcome = "done", None, "done"
-    elif turn_result is not None and turn_result.completed:
+    elif completed and not (limit_refused and handoff.state is None):
         state, reason, outcome = "done", None, "done"
-    elif not job.is_command and harness and (
+    elif not job.is_command and harness and not completed and (
             limit := room.limit_reached(harness,
                                         usage_account=run.get("usage_account"),
                                         api=room_api)) is not None:
@@ -2177,6 +2192,11 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         cut = {"reason": "limit", "harness": harness}
         when = (f" (expected {room.expected(limit.room_at)})" if limit.room_at else "")
         tell = f"was cut off by {harness}'s limit; it continues when room returns{when}."
+    elif limit_refused and handoff.state is None:
+        state, reason, outcome = "failed", RUN_LIMIT, RUN_LIMIT
+        known = ("turns refused a call at its run limit" if limit_answer else
+                 "turns can't tell whether its run limit refused a call")
+        tell, behind = f"failed ({RUN_LIMIT}: {known}, and it wrote no hand-off).", True
     else:
         word = (f"signal {signal}" if signal else
                 f"exit {status}" if status is not None else "exit unknown")
@@ -2196,6 +2216,10 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         state, reason = "failed", "base-not-done"
     if state in ("done", "removed"):
         tell = f"ended {state}."
+    if state == "done" and outcome == "done" and limit_refused and handoff.state == "done":
+        tell = ("ended done: the run limit stopped it after it said it was done."
+                if limit_answer else "ended done: it said it was done, and turns can't "
+                "tell whether its run limit stopped it after.")
     if run:
         run["end"] = {"outcome": outcome, "status": status, "signal": signal,
                       "at": end.get("at") or store.now(),
@@ -2207,6 +2231,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             run["end"].update(reason=waiter.WALL_CLOCK, by=end.get("by") or "waiter")
         if end.get("cause") in (jobcap.MEMORY, jobcap.WAITER_GONE):
             run["end"]["cause"] = end["cause"]
+        if limit_refused:
+            run["end"][RUN_LIMIT] = "refused" if limit_answer else "unknown"
         handle = run.get("usage_job")
         active_api = usage_client.api() if room_api is ... else room_api
         if handle and active_api is not None:
@@ -2287,6 +2313,21 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     new = queue_store.update(conn, job.seq, expect=("launching", "running"),
                              events=events, at=store.stamp(moment), **changes)
     return new
+
+
+def _run_limited(job: queue_store.Job, row: store.LaunchRow | None) -> bool:
+    """Whether the run's launch set a run limit: its recorded values, else the job's rows
+    when no launch row is known."""
+    return run_limit.is_limited(row.values if row is not None else job.settings)
+
+
+def _session_ids(conn, row: store.LaunchRow | None) -> list[str | None]:
+    """Every session id a run's launch was known by: the row's own, and each it learned
+    after (a clear, a compaction, a session id learned late)."""
+    if row is None:
+        return []
+    return [row.session_id, row.newest_session_id,
+            *(one for one, _ in store.session_ids(conn, row.request_id))]
 
 
 def lane_retry_streak(conn, entry: str) -> int:
