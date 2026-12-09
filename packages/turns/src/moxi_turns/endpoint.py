@@ -617,7 +617,7 @@ class Endpoint:
             self._gone = reason
             for c in self._commands.values():
                 if c.result is None:
-                    c.result = Failed(reason)
+                    self._settle_command(c, Failed(reason))
             self._command_inflight = None
             self._queue.clear()
             self._inflight = None

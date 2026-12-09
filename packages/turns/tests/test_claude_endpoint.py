@@ -1534,6 +1534,24 @@ def test_a_command_refused_at_the_gate_settles_refused_in_the_record(claude, mon
     assert got[1]["result"] == {"kind": "refused", "reason": "draft"}
 
 
+def test_a_command_open_when_the_endpoint_ends_settles_failed_in_the_record(claude,
+                                                                         monkeypatch):
+    monkeypatch.setenv("MOXI_TURNS_COMMANDS", "compact")
+    ep, runner = claude()
+    s = turns.find(session_id="s-1")
+    out: queue.Queue = queue.Queue()
+    threading.Thread(target=_command, args=(s, "compact", out), daemon=True).start()
+    line = runner.next_line()
+    _gate_pass(runner, line)
+    ep.stop("SIGTERM: Claude Code ended the endpoint")
+    assert out.get(timeout=3) == turns.Failed("SIGTERM: Claude Code ended the endpoint")
+    got = _record("s-1")
+    assert [(x["line"], x["request"]) for x in got] == [("taken", line["request"]),
+                                                       ("settled", line["request"])]
+    assert got[1]["result"] == {"kind": "failed",
+                                "reason": "SIGTERM: Claude Code ended the endpoint"}
+
+
 def _settles(out, timeout=0.3):
     try:
         out.put(out.get(timeout=timeout))

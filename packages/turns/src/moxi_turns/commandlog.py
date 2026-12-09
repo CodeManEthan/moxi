@@ -3,7 +3,8 @@
 Claude's endpoint writes one line when it takes a session command (`clear`, `exit`,
 `compact`) to hand the runner, and one line when that command settles, with the result.
 A command with a `taken` line and no `settled` line was received and never settled: it
-did not run, or the endpoint ended first.
+did not run, or the endpoint's process died before it settled. An endpoint that ends
+settles its open commands `failed` with its reason, and they get their `settled` line.
 
 The lines go to `commands/<session id>.jsonl` under turns' state directory, one file
 per session: the session the command was taken in (a `clear`'s settled line goes to the
