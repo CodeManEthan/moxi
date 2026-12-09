@@ -88,13 +88,55 @@ STEPS: tuple[str, ...] = (
         changed_by TEXT NOT NULL
     );
     """,
+    # A written timer has a schedule, a daemon has none, and an adopted timer may have
+    # one: the schedule its unit runs on, recorded and never written into the unit.
+    # SQLite can't alter a check, so the table is made again and every row copied.
+    """
+    CREATE TABLE services_next (
+        name      TEXT PRIMARY KEY,
+        form      TEXT NOT NULL CHECK (form IN ('written', 'adopted')),
+        kind      TEXT NOT NULL CHECK (kind IN ('daemon', 'timer')),
+        argv      TEXT,
+        cwd       TEXT,
+        unit      TEXT,
+        every     TEXT,
+        at        TEXT,
+        days      TEXT,
+        enabled   INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+        removing  INTEGER NOT NULL DEFAULT 0 CHECK (removing IN (0, 1)),
+        stopped   TEXT,
+        health    TEXT,
+        project   TEXT,
+        launches_session INTEGER NOT NULL DEFAULT 0 CHECK (launches_session IN (0, 1)),
+        platform  TEXT NOT NULL CHECK (platform IN ('linux', 'darwin', 'win32')),
+        doc       TEXT NOT NULL DEFAULT '',
+        created   TEXT NOT NULL,
+        changed   TEXT NOT NULL,
+        changed_by TEXT NOT NULL,
+        CHECK ((form = 'written') = (argv IS NOT NULL)),
+        CHECK ((form = 'adopted') = (unit IS NOT NULL)),
+        CHECK (form = 'adopted' OR kind = 'daemon' OR every IS NOT NULL OR at IS NOT NULL),
+        CHECK (kind = 'timer' OR (every IS NULL AND at IS NULL)),
+        CHECK (every IS NULL OR at IS NULL),
+        CHECK (days IS NULL OR at IS NOT NULL)
+    );
+    INSERT INTO services_next (name, form, kind, argv, cwd, unit, every, at, days, enabled,
+                               removing, stopped, health, project, launches_session,
+                               platform, doc, created, changed, changed_by)
+        SELECT name, form, kind, argv, cwd, unit, every, at, days, enabled, removing,
+               stopped, health, project, launches_session, platform, doc, created,
+               changed, changed_by
+        FROM services;
+    DROP TABLE services;
+    ALTER TABLE services_next RENAME TO services;
+    """,
 )
 
 #: The schema version this code writes.
 VERSION = len(STEPS)
 #: The schema versions this code reads as they are. A version-1 store has no module
-#: stops.
-READS = frozenset({1, 2})
+#: stops; a store before version 3 holds no adopted timer's schedule.
+READS = frozenset({1, 2, 3})
 #: How long a read or a write waits for another writer's lock, in seconds, before `Busy`.
 TIMEOUT = 5.0
 
