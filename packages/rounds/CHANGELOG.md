@@ -62,6 +62,11 @@
   `round closed`, `not commissioned`, `no such stage` or `unreadable`), the repo it
   builds in, that repo's `origin` URL and the round's lead, reading git for that stage
   only. It takes no lock and writes nothing.
+- The process table the sweep and the scratch gate of `finish` and `drop` read treats a
+  process that changes or ends while it is read as unreadable on macOS too: psutil's
+  `SystemError` there now costs only the field it fails on, or skips the process when
+  its user or name fails, as `AccessDenied` and `NoSuchProcess` do. Before, one process
+  ending mid-read crashed the gate.
 - The read API offers interface 4, which adds `check_due(name, stage)`: whether a
   stage's check is due to be run now, or the first reason it isn't (`build-ended`,
   `check-passed-at-tip`, `check-failed-at-tip`, `check-not-ready`, `check-in-line`,
