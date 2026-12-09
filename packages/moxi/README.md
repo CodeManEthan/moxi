@@ -288,6 +288,10 @@ core's `dependents` setting, with the command that brings it level if it has one
 moxi config set moxi dependents --add '{ name = "gateway", env = "~/src/gateway/.venv", sync = "make -C ~/src/gateway sync" }'
 ```
 
+The `dependents` key is itself new, and a copy of Moxi from before it refuses a core config
+that holds it. So bring each environment level first (run its sync command), then add its
+row.
+
 `moxi doctor moxi` (and `moxi doctor`) then shows a `dependent <name>` row for each: `ok`
 when its Moxi packages hold the same code as this install's, `warn` when they differ (by
 version, or by files at the same version), `fail` when that environment's own `moxi config
