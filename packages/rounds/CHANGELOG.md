@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- `moxi rounds render [ROUND B<n>] [--max-pages N] [--at base] [--no-wait]` runs a
+  project's new `projects.<key>.render.command` at a build's tip, in its worktree, under
+  the machine's check lock and `render.timeout_s`, to take the screenshots the render
+  judge reads. It runs only while the build owes the render step; open findings don't
+  refuse it. The command writes the shots and `index.json` into the set's folder, filled
+  from the check's placeholders and its own: `{shots}`, `{widths}`, `{dark_widths}`,
+  `{pages}`, `{max_pages}`, `{since}` and `{shot_at}` (`tip` or `base`). The verb checks
+  the index, copies it into the round's folder as `shots-B<n>-<head>.json` and records
+  `render.ran`; a run that exits non-zero or writes an index that fails a check takes no
+  set and exits 1. A valid set with no page, taken while no render finding is open,
+  prints `nothing to shoot at <tip>` and is the render verdict at that tip. `--at base`
+  shoots the pages of the open findings marked `before` at the build's merge base, in a
+  detached worktree in the scratch folder, for the judge to tell an old defect from a
+  new one. The README's new "The render index" gives the index's version 1 and every
+  check.
+- The sets live in rounds' new `shots` store, `<rounds data>/shots/<project>/<slug>/B<n>/`.
+  An open build keeps its two newest; `finish`, merged or not, and `drop`, of a round or
+  of a build, remove the build's folder, and the round's folder keeps the index copies.
+  A folder that can't be removed is named and stays; finish records it as `kept shots`.
+- With a render step owed, `next` names the verb, the judge with the newest set's folder
+  and index, the report to write, rounds' criteria and the project's `render.brief`
+  lines, the run `--at base`, or a fix first. It warns when a build changes web files
+  and its project set no `render.command` at commission, and `moxi config rounds check`
+  warns of each project whose render judge is on with no command.
+- The render settings are now documented: `defaults.render.enabled`, `paths`, `widths`,
+  `dark_widths`, `pages`, `max_pages` and `timeout_s`, each also settable in
+  `[projects.<key>.render]` with `command` and `brief`; a `[[stage]]`'s `render_pages`;
+  and `commission --render-page`.
 - The read API offers interface 4, which adds `check_due(name, stage)`: whether a
   stage's check is due to be run now, or the first reason it isn't (`build-ended`,
   `check-passed-at-tip`, `check-failed-at-tip`, `check-not-ready`, `check-in-line`,
