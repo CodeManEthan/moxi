@@ -22,6 +22,17 @@
 - The catalogue lists cloud (`moxi-cloud`), which sets up a Claude Code cloud session
   with your chosen Moxi modules and the project's data, marked `unreleased`. Its version
   is 12.
+- Windows: `moxi.proc.alive` no longer reads a process that has exited as alive. psutil
+  can still list such a process while some handle on it is open, so `alive` also opens
+  one of its own and takes the end the system signals on it.
+- macOS: the agent test takes a framework build's `Python.app/Contents/MacOS/Python`
+  for a Python interpreter. That build's `bin/python3.x` starts it with its first
+  argument replaced, so a pytest run, or a Moxi program run by that Python, read as
+  neither, and a test kit's named run never stopped the climb.
+- Windows: `moxi.proc.spawn(..., cap=)` starts the child suspended and lets it run only
+  once it is in the cap's job, as `run` does, for every lifeline and `detached=True`. A
+  child that ran first could start a process outside the job, so a venv's `python.exe`
+  could leave the real interpreter neither limited by the cap nor ended with the job.
 - New `moxi.units.is_listener(sock)`: whether a socket the supervisor passed (systemd,
   launchd) is listening. On macOS, which refuses `SO_ACCEPTCONN`, it reads the TCP state
   from `TCP_CONNECTION_INFO`; elsewhere `SO_ACCEPTCONN`. A read the system refuses, or an
