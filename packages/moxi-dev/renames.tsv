@@ -1268,14 +1268,17 @@ connector	packages/connector/src/moxi_connector/cli.py	_refused_row	name	e	exc
 connector	packages/connector/src/moxi_connector/cli.py	_revoke_row	name	e	exc
 connector	packages/connector/src/moxi_connector/cli.py	_set_switch	kwonly	value	value
 connector	packages/connector/src/moxi_connector/cli.py	_set_switch	name	value	enabled
-connector	packages/connector/src/moxi_connector/cli.py	f"used {times.moment(r['used']) if r['used'] else 'never'}  {state}", file=out)	keep	used	used
+connector	packages/connector/src/moxi_connector/cli.py	f"used {times.moment(r['used']) if r['used'] else 'never'}  {state}  "	keep	used	used
+connector	packages/connector/src/moxi_connector/cli.py	p.add_argument("--identity", metavar="NAME",	keep	NAME	NAME
+connector	packages/connector/src/moxi_connector/cli.py	p.add_argument("--identity", metavar="NAME", help="the identity the key acts as")	keep	NAME	NAME
 connector	packages/connector/src/moxi_connector/cli.py	p.add_argument("--label", metavar="NAME",	keep	NAME	NAME
 connector	packages/connector/src/moxi_connector/daemon.py	_serve	name	e	exc
 connector	packages/connector/src/moxi_connector/daemon.py	await self.host.signin.stopping(switch_on)	use	stopping(switch_on)	stopping(switch_on=switch_on)
 connector	packages/connector/src/moxi_connector/daemon.py	main	name	e	exc
 connector	packages/connector/src/moxi_connector/doctor.py	take	name	e	exc
 connector	packages/connector/src/moxi_connector/grants.py	"made": grant.get("made"), "used": grant.get("used"), "state": state,	keep	used	used
-connector	packages/connector/src/moxi_connector/grants.py	"used": None, "refreshed": now, "access": access_hash,	keep	used	used
+connector	packages/connector/src/moxi_connector/grants.py	"app": None, "identity": identity, "made": now, "used": None,	keep	used	used
+connector	packages/connector/src/moxi_connector/grants.py	"used": None, "refreshed": now, "revoked": None, "revoked_by": None}	keep	used	used
 connector	packages/connector/src/moxi_connector/grants.py	Store.view	name	e	exc
 connector	packages/connector/src/moxi_connector/grants.py	grant["used"] = max(now, grant.get("used") or 0)	keep	used	used
 connector	packages/connector/src/moxi_connector/listen.py	_from_systemd	name	environ	env
@@ -1313,6 +1316,7 @@ connector	packages/connector/tests/test_control.py	client.call("status", None, t
 connector	packages/connector/tests/test_door.py	broken_manager.set_	kwonly	broken	broken
 connector	packages/connector/tests/test_grants.py	assert rows[new]["client_name"] == "Claude" and rows[new]["used"] is None	keep	used	used
 connector	packages/connector/tests/test_grants.py	start.set()	keep	set	set
+connector	packages/connector/tests/test_identities.py	"app": None, "identity": None, "made": d.clock(), "used": None,	keep	used	used
 connector	packages/connector/tests/test_seam.py	began.set()	keep	set	set
 connector	packages/connector/tests/test_seam.py	gone.set()	keep	set	set
 connector	packages/connector/tests/test_seam.py	started.set()	keep	set	set

@@ -33,7 +33,7 @@ read = "start"
 label = "ChatGPT's callbacks"
 line = "Exact https:// URLs, or ones ending in /*. Empty refuses the app."
 
-[callbacks.claude]
+[callbacks.claude]  # noqa: MX4 -- one callback list per app, named for the app; comms.connector.claude is the claude command a ring runs
 type = "list"
 items = "str"
 default = ["https://claude.ai/api/mcp/auth_callback", "https://claude.com/api/mcp/auth_callback"]
