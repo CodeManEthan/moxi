@@ -3,6 +3,7 @@ older commits on its first-parent line, and the piece size halves when one runs 
 
 from __future__ import annotations
 
+import json
 import math
 import subprocess
 import time
@@ -11,7 +12,7 @@ from pathlib import Path
 import pytest
 
 import moxi_repo
-from moxi_repo import _records, committer
+from moxi_repo import _records, cli, committer
 from tests.conftest import POSIX_ONLY, git, head, problems
 from tests.test_commit_records import is_open, push_key
 from tests.test_committer import deny, make_remote, remote_head, spec, write
@@ -160,6 +161,8 @@ def test_a_timed_out_pile_halves_and_the_next_pass_pushes_the_first_half(demo, c
     assert cap.pushes[-1] == (shas[4], 5, committer.PUSH_TIMEOUT)
     assert remote_head(bare) == shas[4] and tracking(repo) == shas[4]
     assert second.pushed == () and second.push_error is None and second.exit_code == 0
+    assert second.pushed_part == (("main", 5, 5),)
+    assert "; pushed 5 of 10 commits of main (5 left)" in second.line()
     assert "push" not in entry(repo) or entry(repo)["push"] == {}
 
 
@@ -337,7 +340,8 @@ def test_the_push_runs_with_git_messages_in_english(demo, clock, monkeypatch):
 
     monkeypatch.setattr(committer, "_g", spy)
     assert run(repo).pushed == ("main",)
-    assert seen == [{"LC_ALL": "C"}]
+    [env] = seen
+    assert env["LC_ALL"] == "C"
 
 
 def test_a_piece_that_cannot_be_cut_doubles_its_limit_up_to_the_cap(demo, clock, monkeypatch):
@@ -465,3 +469,89 @@ def test_a_remote_behind_its_tracking_ref_moves_it_back_with_no_failure(demo, cl
     clock[0] += 1
     run(repo)
     assert cap.pushes[-1] == ("refs/heads/main", 10, committer.PUSH_TIMEOUT)
+
+
+def test_a_draining_branch_stays_in_the_push_set_after_head_leaves_it(demo, clock,
+                                                                     monkeypatch):
+    repo, bare = pushed_repo(demo)
+    shas = pile(repo, 10)
+    cap = Cap(monkeypatch, clock, 7)
+    run(repo)
+    assert entry(repo)["push_step"] == {"main": {"step": 5}}
+    git(repo, "switch", "-q", "-c", "side")
+    cap.k, cap.cost_s = 100, committer.PUSH_TIMEOUT
+    clock[0] += 301
+    second = run(repo)
+    assert second.push_error is None and second.pushed == ("side",)
+    assert second.pushed_part == (("main", 5, 5),)
+    assert remote_head(bare) == shas[4] and "main" not in entry(repo)["push"]
+    [item] = committer.listing(repo)
+    assert item["push_step"] == {"main": {"step": 5}} and item["push"] == {}
+    [row] = problems(f"spec {repo} {NAME} push")
+    assert (row.state, row.detail) == ("warn", "5 commits on main not pushed to origin")
+    clock[0] += 1
+    third = run(repo)
+    assert third.pushed == ("main",) and remote_head(bare) == shas[-1]
+    assert "push_step" not in entry(repo)
+    assert committer.listing(repo)[0]["push_step"] == {}
+    assert problems(f"spec {repo} {NAME} push") == []
+
+
+def test_pushed_part_is_a_last_field_the_dict_and_the_json_carry(demo, clock, monkeypatch,
+                                                                capsys):
+    built = committer.CommitResult("clean", "nothing")
+    assert (built.status, built.detail, built.pushed_part) == ("clean", "nothing", ())
+    assert built.as_dict()["pushed_part"] == []
+    assert committer.CommitResult("clean", pushed_part=(("main", 2, 3),)).as_dict()[
+        "pushed_part"] == [["main", 2, 3]]
+    repo, _ = pushed_repo(demo)
+    pile(repo, 10)
+    set_step(repo, {"step": 2})
+    Cap(monkeypatch, clock, 100)
+    code = cli.main(["commit", str(repo), "--spec", NAME, "--json"])
+    [printed] = json.loads(capsys.readouterr().out)
+    assert code == 0 and printed["pushed_part"] == [["main", 2, 8]]
+    assert printed["line"].endswith("; pushed 2 of 10 commits of main (8 left)")
+
+
+def hooked(repo: Path, body: str) -> None:
+    """Give the repo a pre-push hook that runs `body`."""
+    hooks = repo.parent / f"{repo.name}-hooks"
+    hooks.mkdir()
+    hook = hooks / "pre-push"
+    hook.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    hook.chmod(0o755)
+    git(repo, "config", "core.hooksPath", str(hooks))
+
+
+def test_a_pre_push_hook_refusal_reads_as_refused_with_its_own_line(demo, clock):
+    repo, bare = pushed_repo(demo)
+    start = remote_head(bare)
+    pile(repo, 4)
+    set_step(repo, {"step": 2})
+    hooked(repo, "echo 'gate: a secret in pile/1.md' >&2\necho 'gate: fix it first' >&2\n"
+                 "exit 1")
+    result = run(repo)
+    assert result.push_error == ("main: the pre-push hook refused the push: gate: a secret in "
+                                 "pile/1.md")
+    assert "gate: fix it first" in entry(repo)["push"]["main"]["lines"]
+    assert entry(repo)["push_step"] == {"main": {"step": 2}}
+    assert is_open(push_key(repo)) == {"record", "ledger"}
+    assert remote_head(bare) == start
+    assert not (repo / ".git" / committer.OWN_DIR / committer.TRACE).exists()
+
+
+def test_a_push_killed_while_its_pre_push_hook_ran_says_so_and_halves(demo, clock,
+                                                                     monkeypatch):
+    repo, bare = pushed_repo(demo)
+    start = remote_head(bare)
+    pile(repo, 4)
+    monkeypatch.setattr(committer, "PUSH_TIMEOUT", 8.0)
+    hooked(repo, "sleep 60")
+    result = run(repo)
+    assert result.push_error == ("main: the pre-push hook ran past 8 s judging 4 commits of "
+                                 "main; the next try sends 2 commits")
+    assert "did not answer" not in result.push_error
+    assert entry(repo)["push_step"] == {"main": {"step": 2}}
+    assert is_open(push_key(repo)) == set()
+    assert remote_head(bare) == start
