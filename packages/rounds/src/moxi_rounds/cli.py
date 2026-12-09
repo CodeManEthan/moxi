@@ -1989,6 +1989,10 @@ def _declare_check(verbs) -> None:
                         help="for a check in a cloud session: read a pending result again "
                              "every 60 s until it is there or the project's "
                              "cloud_check.wait_s pass")
+    parser.add_argument("--local", action="store_true",
+                        help="for a build checked in a cloud session: run its scoped "
+                             "check here, as a project checked here would, in place of "
+                             "the cloud's; its pass meets the check")
     parser.add_argument("--if-due", action="store_true", dest="if_due",
                         help="run nothing and record nothing when a run is already "
                              "recorded at the tip, of any result, or the build is "
@@ -2016,7 +2020,8 @@ def _check(args, out) -> int:
                          full=args.full, timeout_s=args.timeout_s, wait=not args.no_wait,
                          say=lambda line: print(line, file=sys.stderr, flush=True),
                          urgent=args.urgent, lane=args.lane, if_due=args.if_due,
-                         ask_again=args.again, wait_for_result=args.wait)
+                         ask_again=args.again, wait_for_result=args.wait,
+                         local=args.local)
     if isinstance(ran, checking.CiChecked):
         return _ci_checked(ran, args, out)
     if isinstance(ran, cloud_check.CloudChecked):
@@ -2426,7 +2431,12 @@ def _cloud_checked(ran, args, out) -> int:
             print(f"  flaky: {', '.join(str(one) for one in flaky)}", file=out)
         for line in ran.why:
             print(f"  not green: {line}", file=out)
-        if ran.state == cloud_check.RED:
+        not_run = cloud_check.not_run_there(recorded.get("environment_failures") or [])
+        if ran.state == cloud_check.RED and not_run:
+            print(f"  not run in the cloud: {', '.join(not_run)}", file=out)
+            print(f"  fix: {again} --local runs the build's scoped check here, and its "
+                  "pass meets the check", file=out)
+        if ran.state == cloud_check.RED and (recorded.get("failed_ids") or not not_run):
             print(f"  fix: fix and commit, then {again}; or {again} --again for a fresh "
                   "run at this tip", file=out)
     if ran.waited_s:

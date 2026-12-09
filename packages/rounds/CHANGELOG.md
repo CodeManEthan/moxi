@@ -7,7 +7,11 @@
   a new `check.requested` (tip, merge-base, branch) and exits 1 while pending, and once a
   cloud session has pushed `CLOUD-CHECK.json` to that branch it reads it, refusing a
   result of the wrong shape, and records a `check.ran` with `by = "cloud"`, exit 0 for a
-  green result. `--wait` reads every 60 s up to `wait_s`; `--again` asks afresh on the
+  green result. The result is the build's check, so it is green only when every
+  environment failure passed its rerun, whatever its kind; one that didn't keeps it red,
+  and the check prints the tests the cloud couldn't run and the fix,
+  `moxi rounds check --local`, which runs the build's scoped check here (refused for a
+  build not checked in the cloud) and whose pass meets the check step and gate 3. `--wait` reads every 60 s up to `wait_s`; `--again` asks afresh on the
   next `-r<n>` branch. The check step and join's gate 3 read that record. `moxi rounds
   show --json` gives each build's open `check_request`, and interface 5 of the read API
   adds `check_requests()` across every round. `moxi rounds precheck` on a build checked by

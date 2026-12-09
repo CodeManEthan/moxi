@@ -11,13 +11,14 @@ on top of it. rounds then reads that file from the branch and records what it sa
 Nothing rounds recorded before meant "a check asked of someone else, not yet run", so
 the request is a record of its own.
 
-**The check** (`check`), with neither `step` nor `--full`, through the write path, the
-round's lock held only to read and to append:
+**The check** (`check`), with none of `step`, `--full` and `--local`, through the write
+path, the round's lock held only to read and to append:
 
 1. Under the lock: what any run of the build's check needs (`checking`'s step 1: the
    build is open with no open finding, its worktree is here, clean and on the branch,
    the build has work, the merge-base of the tip and the target is one commit). No
-   pre-check gate, no pick, no check-line ticket: nothing runs here.
+   pre-check gate, no pick, no check-line ticket: nothing runs here (`moxi rounds check
+   --local` runs the scoped check here instead, through `checking`'s own path).
 2. **Ask.** With no request of the build at the tip `T` and its merge-base `B`, or with
    `again`, it records `check.requested` with `T`, `B` and the branch (`branch_of`): the
    project's `cloud_check.branch` template filled in for the request, with `-r<n>`
@@ -32,10 +33,14 @@ round's lock held only to read and to append:
    else, its message holds `[skip ci]`, and the file is a JSON object whose `tip` and
    `base` are `T` and `B`; any other head is unusable, said with why, and nothing is
    recorded.
-4. **Record.** A result is green (`not_green` gives no reason) when its `exit` is 0 or
-   1, `failed_ids` is empty, `packages` names at least one package, and every
-   environment failure names one of the known kinds (`FAILURE_KINDS`); tests under
-   `flaky` don't count against it. Under the lock again, with the tip still `T` and the
+4. **Record.** The result is the build's check: nothing after it runs what it
+   skipped. So it is green (`not_green` gives no reason) when its `exit` is 0 or 1,
+   `failed_ids` is empty, `packages` names at least one package, and every environment
+   failure passed its rerun alone (`rerun` is `"passed"`), whatever its kind; tests
+   under `flaky` don't count against it. An environment failure that didn't pass its
+   rerun is a test the cloud couldn't run (`not_run_there`): `moxi rounds check
+   --local` runs the build's scoped check here, whose pass meets the gate. Under the
+   lock again, with the tip still `T` and the
    worktree still clean, it appends a `check.ran` under the step `check` with
    `by = "cloud"` (`checking.BY_CLOUD`): `T`, `B`, the exit code (0 green, 1 not), the
    `branch`, the `result_commit`, the file's own `exit` (`result_exit`), its
@@ -83,18 +88,11 @@ REQUESTED = "check.requested"
 RESULT_FILE = "CLOUD-CHECK.json"
 #: What a result commit's message must hold, so no CI runs on the branch.
 SKIP_CI = "[skip ci]"
-#: The kinds an environment failure may name: a failure of the session's sandbox, not
-#: of the build. One with any other kind, or none, keeps the result from green.
-FAILURE_KINDS = (
-    "no-browser",
-    "no-ipv6",
-    "no-system-bus",
-    "old-git",
-    "proxy",
-    "root-only",
-)
+#: The rerun an environment failure must have passed for the result to be green: one
+#: that failed or was not run is a test the cloud couldn't run.
+RERUN_PASSED = "passed"
 #: The exit codes a green result may carry: 0, or 1 for flaky tests and environment
-#: failures alone.
+#: failures that passed their rerun alone.
 GREEN_EXITS = (0, 1)
 #: How long a `git ls-remote` or `git fetch` of the request's branch may take.
 FETCH_TIMEOUT_S = 120
@@ -238,8 +236,11 @@ def why_not(state: states.State, stage: str, *, tip: str) -> str | None:
         return (f"the newest check in the cloud of {stage} was at "
                 f"{str(newest.get('commit'))[:12]}, not at the tip {tip[:12]}")
     if newest.get("exit_code") != 0:
+        not_run = not_run_there(newest.get("environment_failures") or [])
         return (f"the check in the cloud at {tip[:12]} on {newest.get('branch')} was not "
-                "green")
+                "green" + ("" if not not_run else
+                           f"; {len(not_run)} of its tests couldn't run there, and "
+                           "moxi rounds check --local runs the scoped check here"))
     return None
 
 
@@ -356,12 +357,23 @@ def not_green(data: Mapping) -> list[str]:
         why.append("its environment_failures is not a list")
         failures = []
     for one in failures:
-        kind = one.get("kind") if isinstance(one, dict) else None
-        if kind not in FAILURE_KINDS:
+        rerun = one.get("rerun") if isinstance(one, dict) else None
+        if rerun != RERUN_PASSED:
             what = one.get("id") if isinstance(one, dict) else one
-            why.append(f"the environment failure {what} names no known kind"
-                       + ("" if kind is None else f" ({kind})"))
+            kind = one.get("kind") if isinstance(one, dict) else None
+            why.append(f"the environment failure {what}"
+                       + ("" if kind is None else f" ({kind})")
+                       + f" did not pass its rerun (rerun {rerun or 'not given'})")
     return why
+
+
+def not_run_there(failures) -> list[str]:
+    """The tests the cloud couldn't run: the ids of the environment failures in
+    `failures` (a result's `environment_failures`) that didn't pass their rerun."""
+    if not isinstance(failures, list):
+        return []
+    return [str(one.get("id") if isinstance(one, dict) else one) for one in failures
+            if not (isinstance(one, dict) and one.get("rerun") == RERUN_PASSED)]
 
 
 # -- the check ---------------------------------------------------------------------------------
@@ -545,8 +557,9 @@ def refuse_elsewhere(*, urgent: bool, lane: str | None) -> None:
                           "--urgent or --lane", "leave them out")
 
 
-__all__ = ["REQUESTED", "RESULT_FILE", "SKIP_CI", "FAILURE_KINDS", "GREEN_EXITS",
+__all__ = ["REQUESTED", "RESULT_FILE", "SKIP_CI", "RERUN_PASSED", "GREEN_EXITS",
            "FETCH_TIMEOUT_S", "POLL_S", "PENDING", "UNUSABLE", "RESULT", "ASKED", "GREEN",
            "RED", "branch_of", "requests", "results", "asked_at", "result_of",
-           "open_request", "open_requests", "every_open_request", "why_not", "Read", "ReadFailed", "read_result",
-           "not_green", "CloudChecked", "check", "refuse_elsewhere"]
+           "open_request", "open_requests", "every_open_request", "why_not", "Read",
+           "ReadFailed", "read_result", "not_green", "not_run_there", "CloudChecked",
+           "check", "refuse_elsewhere"]

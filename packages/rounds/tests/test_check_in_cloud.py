@@ -174,8 +174,14 @@ def test_a_read_before_the_lane_or_the_session_pushed_is_pending(
     ({}, cloud_check.GREEN),
     ({"exit": 1, "flaky": ["t::flaky"]}, cloud_check.GREEN),
     ({"exit": 1, "environment_failures": [
-        {"id": "t::bus", "kind": "no-system-bus", "why": "no bus", "rerun": "not run"}]},
+        {"id": "t::bus", "kind": "no-system-bus", "why": "no bus", "rerun": "passed"}]},
      cloud_check.GREEN),
+    ({"exit": 1, "environment_failures": [
+        {"id": "t::bus", "kind": "no-system-bus", "why": "no bus", "rerun": "not run"}]},
+     cloud_check.RED),
+    ({"exit": 1, "environment_failures": [
+        {"id": "t::git", "kind": "old-git", "why": "git 2.43", "rerun": "failed"}]},
+     cloud_check.RED),
     ({"exit": 1, "failed_ids": ["t::broken"]}, cloud_check.RED),
     ({"exit": 1, "environment_failures": [{"id": "t::odd", "why": "?", "rerun": "failed"}]},
      cloud_check.RED),
@@ -255,6 +261,65 @@ def test_again_asks_a_fresh_run_on_its_own_branch_after_a_red_result(
     session_push(repo, tmp_path, bare, fresh.branch, result(tree, repo))
     assert ask().state == cloud_check.GREEN
     assert check_step(path).state == steps.DONE
+
+
+@pytest.mark.parametrize("rerun", ["not run", "failed"])
+def test_a_sandbox_failure_not_passed_on_rerun_prints_the_local_fix(
+        made, configure, repo, tmp_path, capsys, rerun):  # noqa: F811 -- fixtures
+    from moxi_rounds.cli import main
+
+    path, tree, bare = made()
+    branch = ask().branch
+    lane_push(tree, branch)
+    session_push(repo, tmp_path, bare, branch, result(tree, repo, exit=1, failed_ids=[],
+                 environment_failures=[{"id": "t::bus", "kind": "no-system-bus",
+                                        "why": "no bus", "rerun": rerun}]))
+    capsys.readouterr()
+
+    assert main(["check", ROUND, "B1"]) == 1
+
+    said = capsys.readouterr().out
+    assert "in a cloud session: red" in said
+    assert "not run in the cloud: t::bus" in said
+    assert f"fix: moxi rounds check {ROUND} B1 --local runs" in said
+    assert "--again for a fresh run" not in said
+    assert "check --local" in check_step(path).owes[0]
+
+
+def test_local_runs_the_scoped_check_here_and_meets_the_step(
+        made, configure, repo, tmp_path):  # noqa: F811 -- fixtures
+    path, tree, _bare = made()
+
+    done = checking.check(ROUND, "B1", by="coder", local=True)
+
+    assert isinstance(done, checking.Ran) and done.passed
+    assert (tmp_path / "scoped-ran").read_text() == "ran"
+    assert done.argv[-2:] == ("--base", repo.rev("main"))
+    [ran] = events(path, checking.RAN)
+    assert (ran["commit"], ran.get("by")) == (tree.rev(), None)
+    assert events(path, cloud_check.REQUESTED) == []
+    assert check_step(path).state == steps.DONE
+
+
+@pytest.mark.parametrize("more", [{"full": True}, {"ask_again": True},
+                                  {"wait_for_result": True}])
+def test_local_is_refused_with_full_again_or_wait(made, configure, more):  # noqa: F811
+    made()
+
+    with pytest.raises(BadArgument, match="--local"):
+        checking.check(ROUND, "B1", by="coder", local=True, **more)
+
+
+def test_local_is_refused_for_a_check_that_is_not_in_the_cloud(
+        made, configure, write_config, tmp_path):  # noqa: F811 -- fixtures
+    made()
+    write_config(f'[projects.proj-a]\nland = "queue"\n{CHECK}')
+
+    with pytest.raises(BadArgument, match="check_by") as caught:
+        checking.check(ROUND, "B1", by="coder", local=True)
+
+    assert "runs here already" in str(caught.value)
+    assert not (tmp_path / "scoped-ran").exists()
 
 
 def test_wait_reads_again_until_the_result_is_there(

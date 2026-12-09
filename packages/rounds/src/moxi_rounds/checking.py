@@ -1217,7 +1217,7 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
           wait_s: float = write.WAIT_S, at: str | None = None,
           env=None, wait: bool = True, say=None, urgent: bool = False,
           lane: str | None = None, if_due: bool = False, ask_again: bool = False,
-          wait_for_result: bool = False
+          wait_for_result: bool = False, local: bool = False
           ) -> Ran | CiChecked | NotRun | cloud_check.CloudChecked:
     """Run the repo's check for the build of `stage` in the round `name` at its tip,
     and record the run; with `step`, run that command step of the user's own instead,
@@ -1226,11 +1226,14 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     setting names a remote, run the local part unless it passed at the tip, and read
     CI; in a queue project, only where it is checked by CI (`by_ci`), by the build
     workflows, with no local part. In a queue project checked in a cloud session
-    (`by_cloud`), with neither `step` nor `full`, ask for the check or read its result
-    (`cloud_check.check`, giving a `cloud_check.CloudChecked`): `ask_again` asks
+    (`by_cloud`), with none of `step`, `full` and `local`, ask for the check or read
+    its result (`cloud_check.check`, giving a `cloud_check.CloudChecked`): `ask_again` asks
     afresh at the same tip and `wait_for_result` reads a pending result until it is
     there or the project's `cloud_check.wait_s` pass; neither is taken by any other
-    check. `timeout_s` is the time limit of the run rounds makes, in place of its own.
+    check. `local` runs such a build's check here in place of the cloud's, as a
+    project checked here would (the scoped check, with no pre-check gate, since such a
+    build has none), and its pass meets the check as any run here does; it is taken by
+    no other check. `timeout_s` is the time limit of the run rounds makes, in place of its own.
     `settings` is what `settings.load()` gives, read now when left out. `wait` says
     whether to wait for the machine's check lock while another run holds it; `say`
     gets the lines that say who holds it and how long the wait was.
@@ -1253,8 +1256,9 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
 
     Raises `BadArgument` for no stage, a time limit that is not above 0, `step` with
     `full`, `urgent` with `lane`, `step` with `lane`, a `step` whose name no step of
-    the user's own can have, `ask_again` or `wait_for_result` for a check that is not in
-    the cloud, and `urgent` or `lane` for one that is; what
+    the user's own can have, `local` with any of `step`, `full`, `ask_again` and
+    `wait_for_result`; `ask_again`, `wait_for_result` or `local` for a check that is not
+    in the cloud; and `urgent` or `lane` for one that is, unless with `local`; what
     `folders.home` raises for a round that can't be found; and `Refused` with every
     condition that does not hold before the run, with a refused push, with what
     changed during the run, with the check lock held and `wait` false, or with a
@@ -1277,12 +1281,22 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
         raise BadArgument("a command step of your own runs here: its words come from the "
                           "round's flow and may read this machine's state",
                           "leave --lane out")
+    if local and (step is not None or full or ask_again or wait_for_result):
+        raise BadArgument("--local runs the build's scoped check here in place of the "
+                          "cloud's, and --step, --full, --again and --wait each ask for "
+                          "something else", "leave them out, or leave --local out")
     project, slug = folders.split(name)
     settings = own.load() if settings is None else settings
     home = folders.home(project, settings)
     name = f"{home.project}/{slug}"
-    if step is None and not full and _in_the_cloud(home, slug, stage, settings,
-                                                   wait_s=wait_s, env=env):
+    in_the_cloud = step is None and not full and _in_the_cloud(
+        home, slug, stage, settings, wait_s=wait_s, env=env)
+    if local and not in_the_cloud:
+        raise BadArgument(f"--local runs here the check of a build whose project is "
+                          f"checked in a cloud session (check_by = \"cloud\"), and the "
+                          f"check of {name} {stage} is not: it runs here already",
+                          "leave --local out")
+    if in_the_cloud and not local:
         from . import cloud_check
 
         cloud_check.refuse_elsewhere(urgent=urgent, lane=lane)
@@ -1293,7 +1307,8 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
         raise BadArgument("--again and --wait read a check in a cloud session, and this "
                           "build's check is not one", "leave them out")
     run_as = CHECK if step is None else step
-    again = f"moxi rounds check {name} {stage}" + ("" if step is None else f" --step {step}")
+    again = (f"moxi rounds check {name} {stage}" + ("" if step is None else f" --step {step}")
+             + (" --local" if local else ""))
     looked: dict[int, _Look] = {}
     passed_over: set[str] = set()
     pick_read = False
