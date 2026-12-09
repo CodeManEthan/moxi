@@ -22,6 +22,10 @@ from moxi import paths
 from moxi_remote import cli, far, run
 
 FAKE_SSH = Path(__file__).with_name("fake_ssh.py")
+# Read when the file is collected, before the fence empties the environment: the ssh host
+# of a Windows machine the live row runs on, and the agent ssh signs in with.
+LIVE_REAL = {key: os.environ[key] for key in ("MOXI_TEST_REMOTE_WINDOWS", "SSH_AUTH_SOCK")
+             if key in os.environ}
 
 
 def write(module: str, text: str) -> Path:
@@ -282,6 +286,30 @@ def test_heartbeat_is_written_while_the_session_runs(tmp_path, monkeypatch):
     assert run._session(object(), b"script", 30, "n0") == 255
     assert received.read_bytes() == b"6\nscript\n\n\n"
     assert time.monotonic() - started < 20
+
+
+@pytest.mark.live
+def test_a_far_windows_command_outlives_the_silence_while_the_heartbeat_runs(monkeypatch,
+                                                                             capfd):
+    """Through the real sshd of the Windows machine `MOXI_TEST_REMOTE_WINDOWS` names: a
+    command of 40 s outlives a 25 s silence, which is longer than the heartbeat's 10 s,
+    so only heartbeats the far side reads after the first keep it running."""
+    host = LIVE_REAL.get("MOXI_TEST_REMOTE_WINDOWS")
+    if not host:
+        pytest.skip("set MOXI_TEST_REMOTE_WINDOWS to the ssh host of a Windows machine")
+    if "SSH_AUTH_SOCK" in LIVE_REAL:
+        monkeypatch.setenv("SSH_AUTH_SOCK", LIVE_REAL["SSH_AUTH_SOCK"])
+    write("machines", f"[machines.far]\nos = \"windows\"\nshell = \"powershell\"\n"
+                      f"host = {json.dumps(host)}\nssh = [\"ssh\"]\n")
+    monkeypatch.setattr(far, "SILENCE_S", 25)
+    assert run.HEARTBEAT_S < far.SILENCE_S
+    started = time.monotonic()
+    code = cli.main(["run", "far", "--no-tree", "--line",
+                     "Start-Sleep 40; Write-Output slept-through"])
+    out, err = capfd.readouterr()
+    assert code == 0, err
+    assert "slept-through" in out
+    assert time.monotonic() - started >= 40
 
 
 def test_exit_line_is_taken_out_of_stderr_across_chunks():

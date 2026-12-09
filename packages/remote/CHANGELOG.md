@@ -35,3 +35,8 @@
   received, not 120 s after the tree is sent; read the far output while the tree is
   sent, so it can never block the transfer. The far side writes a progress line at
   least every 5 s while its `tar` works, one large entry included.
+- Keep a far command on Windows running past a minute while the near side stays
+  connected. The far Windows PowerShell's read of the session's stdin was never woken by
+  a heartbeat that arrived after it started, so every run lasting over `SILENCE_S` ended
+  as lost with exit 255; Windows' own `findstr.exe` now reads the heartbeat, and a
+  session whose heartbeat stops still ends after `SILENCE_S`.
