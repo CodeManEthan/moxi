@@ -22,7 +22,8 @@ The first line, always first, before the runner sends anything:
      "listen_wait_ms": n, "prompt_wait_ms": n, "endpoint_version": "…",
      "pid": <endpoint pid>, "stop_after_clear": bool, "guards": [<entry>, ...],
      "guards_ok": bool, "stand_in": ["<fact>", ...],
-     "after_tool_wait_ms": n, "floors": {"<row id>": n, ...}}
+     "after_tool_wait_ms": n, "floors": {"<row id>": n, ...},
+     "after_tool_io": ["<tool>", ...]}
 
 A headless endpoint (`--headless`, a session nobody attends) speaks the same leg; its
 table never holds question mode.
@@ -68,6 +69,8 @@ the rows the floors let through: on the main loop (no `agentId`), a row whose fl
 above the context's tokens from the last `session.measure` is skipped; an agent's call,
 or a context not known yet (none since the last SessionStart), skips none.
 `after_tool_wait_ms` is `after_tool.wait_ms`, the bound the endpoint keeps on the rows.
+`after_tool_io` names the tools some after-tool row names (its `tools` option); a runner
+that finds none forwards no call's input or result.
 
 or, when the endpoint cannot start (its config is broken), its only line:
 
@@ -293,7 +296,10 @@ whole prompt wait inside `prompt_wait_ms`.
 
 `/ask/after-tool` — `{call: {tool, tool_use_id, agentId, is_error}, rows: [id, ...]}` after
 a tool call ran (`next(e)` resolved with a result or an error, not a deny), naming the
-rows the floors let through. The endpoint asks those rows, bounded together by
+rows the floors let through. For a tool `after_tool_io` names, `call` also carries
+`tool_input`, the call's input, and `tool_response`, the result's `result` as the runner
+holds it; when the body with them would pass `MAX_BODY`, it carries neither and
+`tool_io_dropped: true`. The endpoint hands them only to the rows naming the tool. The endpoint asks those rows, bounded together by
 `after_tool.wait_ms` from the ask's arrival; an id it doesn't know is skipped. Answer
 `{"ok": true, "context": "<text>" | null}`: the rows' texts joined, which go into the
 result's `context` after any guard lines. The runner bounds the trip by
