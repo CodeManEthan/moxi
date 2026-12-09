@@ -30,7 +30,7 @@ import json
 import logging
 import os
 import threading
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -168,6 +168,23 @@ class Switches:
             self._stamp = None
 
 
+def status_row(view: View, grant_rows: Iterable[Mapping[str, Any]]) -> tuple[str, str]:
+    """The `facilitate` row of `moxi connector status`, as its level and text: `off`, `on
+    for <n> sign-in(s): <label>, ...` naming the live grants that are on (a grant with no
+    label by its id), or a `warn` while the file doesn't read. `grant_rows` are the
+    grants file's rows (`moxi_connector.grants.listing`)."""
+    if not view.readable:
+        return "warn", ("the facilitate file doesn't read, so facilitate mode is off for "
+                        "every sign-in until the next switch call replaces it")
+    on = [row for row in grant_rows
+          if row.get("state") == "live" and row.get("id") in view.on]
+    if not on:
+        return "ok", "off"
+    names = ", ".join("".join(ch for ch in str(row.get("label") or row["id"])
+                              if ch.isprintable()) for row in on)
+    return "ok", f"on for {len(on)} sign-in{'' if len(on) == 1 else 's'}: {names}"
+
+
 def _no_live() -> Collection[str] | None:
     return None
 
@@ -201,4 +218,4 @@ class Facilitate:
 
 __all__ = ["ANNOTATIONS", "DESCRIPTION", "FACILITATE_DIR", "FACILITATE_FILE", "Facilitate",
            "INPUT_SCHEMA", "OWNER", "REMINDER", "Switches", "TOOL_NAME", "TURNED_OFF",
-           "TURNED_ON", "UNSAVED", "UNSAVED_TEXT", "View", "facilitate_path", "parse"]
+           "TURNED_ON", "UNSAVED", "UNSAVED_TEXT", "View", "facilitate_path", "parse", "status_row"]

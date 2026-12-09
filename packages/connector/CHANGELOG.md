@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Facilitate mode: the connector serves a tool of its own, `facilitate`, that the user
+  turns on and off by asking the app. While a sign-in's switch is on, every tool reply
+  under it carries a fixed reminder to pass the agents' and the user's words on as they
+  are, in the text and as the structured value's `facilitate`, a key the connector now
+  reserves. Listed output schemas admit that key, the call log marks reminded answers,
+  and `moxi connector status` names the sign-ins that are on.
+
 - Provider interface 5 adds `filekit`, the one copy of the path rules, the safe read,
   the walk and the word search the chat's file tools use: notes' tools and projects' new
   `list_files`, `read_file` and `search_files`. A provider passes it secrets'

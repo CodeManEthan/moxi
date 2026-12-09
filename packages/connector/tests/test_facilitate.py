@@ -637,3 +637,129 @@ def test_the_reminder_passes_the_scrub_unchanged():
     assert scrub_text(REMINDER) == REMINDER
     assert scrub_value({"facilitate": REMINDER}) == {"facilitate": REMINDER}
     assert scrub_text("words" + TAIL) == "words" + TAIL
+
+
+# -- what a person sees -----------------------------------------------------------------------
+
+def _request_rows(f) -> list[dict]:
+    return [r for r in f.host.calllog.rows if r.get("kind") == "request"]
+
+
+def test_the_call_log_marks_the_switch_and_each_reminded_answer(front, fake):
+    async def main():
+        f = await front()
+        await _call(f, "echo", {"say": "before"})
+        await _call(f, "facilitate", {"on": True})
+        await _call(f, "echo", {"say": "during"})
+        await _call(f, "facilitate", {"on": False})
+        await _call(f, "echo", {"say": "after"})
+        await f.close()
+        return _request_rows(f)
+
+    before, on, during, off, after = run(main())
+    assert "facilitate" not in before and "reminded" not in before
+    assert on["facilitate"] == "on" and on["reminded"] is True
+    assert during["tool"] == "echo" and during["reminded"] is True
+    assert "facilitate" not in during
+    assert off["facilitate"] == "off" and "reminded" not in off
+    assert "reminded" not in after and "facilitate" not in after
+    for row in (before, on, during, off, after):
+        assert REMINDER not in json.dumps(row)
+    assert during["returned"] == 1
+
+
+@pytest.mark.skipif(sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="POSIX permission bits, which root ignores")
+def test_an_unsaved_switch_call_logs_no_facilitate_field(front):
+    Switches().turn("ffffffff", on=True)
+    Switches().path.parent.chmod(0o500)
+
+    async def main():
+        f = await front()
+        try:
+            await _call(f, "facilitate", {"on": True})
+        finally:
+            await f.close()
+        return _request_rows(f)
+
+    try:
+        [row] = run(main())
+    finally:
+        Switches().path.parent.chmod(0o700)
+    assert row["tool"] == "facilitate" and "facilitate" not in row
+    assert "reminded" not in row
+
+
+@pytest.mark.parametrize("name", ["facilitate", "reminded"])
+def test_a_tool_may_not_log_the_hosts_facilitate_fields(name):
+    from moxi_connector.provider import HOST_FIELDS, Ctx
+
+    ctx = Ctx(grant_id=None, grant_label=None, request_id="0123456789ab")
+    assert name in HOST_FIELDS
+    with pytest.raises(ValueError, match=name):
+        ctx.log(**{name: "on"})
+    assert ctx._fields == {}
+
+
+def _grant(store, *, label):
+    from signin_kit import CALLBACKS
+
+    from moxi_connector import grants
+
+    cid = "client-" + grants.new_token()[:8]
+    store.add_client(cid, {"client_name": "Claude", "redirect_uris": list(CALLBACKS)}, None)
+    return store.add_grant(cid, label=label, resource="https://door.example.net/mcp",
+                           access_hash=grants.digest(grants.new_token()),
+                           refresh_hash=grants.digest(grants.new_token()))
+
+
+def test_the_status_row_names_the_live_sign_ins_that_are_on(clock):
+    from moxi_connector import grants
+
+    store = grants.Store(days=30, clock=clock)
+    phone = _grant(store, label="phone")
+    bare = _grant(store, label=None)
+    revoked = _grant(store, label="old")
+    stale = _grant(store, label="stale")
+    switches = Switches()
+    assert facilitate.status_row(switches.view(), []) == ("ok", "off")
+    for gid in (phone, bare, revoked, stale):
+        switches.turn(gid, on=True)
+    store.revoke(revoked, by="test")
+
+    def rows():
+        return grants.listing(store.view(), resource=None, now=clock(), days=30)
+
+    level, text = facilitate.status_row(switches.view(), rows())
+    assert level == "ok" and text.startswith("on for 3 sign-ins: ")
+    assert set(text.partition(": ")[2].split(", ")) == {"phone", bare, "stale"}
+    store.change(lambda data: data["grants"][stale].update(
+        refreshed=clock() - 31 * grants.DAY))
+    level, text = facilitate.status_row(switches.view(), rows())
+    assert level == "ok" and text.startswith("on for 2 sign-ins: ")
+    assert set(text.partition(": ")[2].split(", ")) == {"phone", bare}
+    switches.turn(phone, on=False)
+    assert facilitate.status_row(switches.view(), rows()) == ("ok", f"on for 1 sign-in: {bare}")
+    switches.turn(bare, on=False)
+    assert facilitate.status_row(switches.view(), rows()) == ("ok", "off")
+
+
+def test_status_prints_the_facilitate_row_in_every_state(config_file, monkeypatch, capsys):
+    from moxi_connector import cli, grants
+    from moxi_connector import origin as origins
+
+    monkeypatch.setattr(origins, "tunnel_address", lambda: None)
+    config_file("")
+    assert cli.main(["status"]) == 0
+    assert "facilitate: off" in capsys.readouterr().out
+    gid = _grant(grants.Store(), label="phone")
+    Switches().turn(gid, on=True)
+    assert cli.main(["status"]) == 0
+    assert "facilitate: on for 1 sign-in: phone" in capsys.readouterr().out
+    assert cli.main(["status", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["facilitate"] == {
+        "state": "ok", "detail": "on for 1 sign-in: phone"}
+    Switches().path.write_text("{garbled")
+    assert cli.main(["status"]) == 0
+    out = capsys.readouterr().out
+    assert "warn: facilitate: the facilitate file doesn't read" in out
