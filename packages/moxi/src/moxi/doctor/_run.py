@@ -938,6 +938,7 @@ def source_row(now: float | None = None) -> Row | None:
     return Row(names.HARNESS, "install source", "ok",
                f"{level} (updated {times.moment(record['at'])})")
 
+
 def _command_word(text: str) -> str:
     """`text` as one word of a command line a person pastes on this system: on Windows
     as `subprocess.list2cmdline` quotes it (double quotes, which cmd.exe and PowerShell

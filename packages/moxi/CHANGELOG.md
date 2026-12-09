@@ -6,7 +6,12 @@
   commits it came from in `moxi-source.json` in its root, written by `python -m
   moxi.source write --root PATH [--repo PATH] [--branch NAME] [--paths P ...] [--update
   TEXT] [--state updating|done|failed]` run with the environment's own Python (a temp
-  file renamed into place). `read()` reads it (None with no file, `SourceError` naming
+  file renamed into place, with the old record's mode or else the umask's). `--root`
+  repeats, and `--repo`, `--branch` and `--paths` belong to the `--root` before them, so
+  each tree an environment was built from is recorded with its own repo, branch and
+  paths (relative to the top of its checkout: a subfolder install is the checkout's top
+  with the subfolder as a path). `build()` takes, per root, a path or a mapping with its
+  own `repo`, `branch` and `paths`. `read()` reads it (None with no file, `SourceError` naming
   the file and the fault otherwise); `carries(repo, commit)` says whether a finished
   record's source of `repo` holds `commit`; `behind()` gives, per source, the commits on
   its branch since its commit that touch its paths and the oldest one's time. Git runs

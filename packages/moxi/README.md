@@ -157,7 +157,20 @@ after each update, `python -m moxi.source write --root ~/src/moxi` writes
 origin when that is a local path, else the tree itself), the branch it follows there, its
 commit, whether it held uncommitted changes under the installed paths, and those paths
 (by default the tree's uv workspace members, `pyproject.toml` and `uv.lock`).
-`--update TEXT` gives the one line the doctor names as the fix (by default "update this
+`--repo PATH`, `--branch NAME` and `--paths P ...` give those for the `--root` before
+them, so one write records an environment built from several trees, each with its own:
+
+```
+python -m moxi.source write \
+    --root ~/src/moxi --branch main --paths packages/moxi pyproject.toml uv.lock \
+    --root ~/src/addons --branch main --paths addon
+```
+
+With one `--root` they may also come before it. A root is the top of its checkout and
+its paths are relative to it, so a part installed from a subfolder is recorded as its
+checkout's top with the subfolder as a path; only commits that touch a source's paths
+count as its being behind. The record keeps the old record's file mode, or the umask's
+for a new one. `--update TEXT` gives the one line the doctor names as the fix (by default "update this
 environment from <root>"); `--state updating` before an update and `--state failed` after
 one that stopped keep the last finished record's sources. `moxi.source.carries(repo,
 commit)` answers whether the install holds a commit, and `moxi.source.behind()` how many
