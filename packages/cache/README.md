@@ -34,6 +34,13 @@ and `moxi cache doctor` read it to say whether the watcher is reading, running b
 listing, or stopped, and when. A watcher started before cache 0.1.5 writes no reading
 until it restarts; until then the page and doctor judge it by the clock records alone.
 
+`moxi doctor` runs cache's health check for the watcher while its unit is active, the
+row `daemon watch health`. It fails when the watcher has stopped or can't list Claude
+Code's sessions, and when two or more live sessions whose process started 30 minutes ago
+or more all have no clock, so the timer asks nothing about any of them; one such session
+alone warns. It warns too when the watcher has been active over 10 minutes and has
+written no reading. It reads only the reading, the clock records and the unit's state.
+
 With the `ui` extra, cache's page in Moxi's browser shell lists each session that has a
 clock record. A row is named as the Sessions page names it, by its typed name, else its
 folder and when it started, and never by its id. The rows sit in two groups, `warm` and
