@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- turns' new `session-facts` component tells Home which sessions are working: it draws
+  nothing and reports, in a `moxi-home-facts` event, a fact per session the Projects
+  page's `live` holds, keyed by the session's claim (`<harness>/<session id>`), with `mark`
+  and `words` `working` while a turn is open, else `idle`. It reads only turns'
+  `/api/sessions`, and nothing on the phone.
 - The run limit warns once a turn before it refuses: the call that crosses
   `run_limit.warn_percent` (default 80, 0 is off) of either bound runs with the line
   `run_limit.warning_text`, whose default names the launch's hand-off file and its first

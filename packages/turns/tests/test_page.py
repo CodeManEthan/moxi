@@ -1621,7 +1621,7 @@ def test_the_page_states_its_group_and_order_among_the_pages():
 def test_the_project_facts_component_is_declared_inline_with_the_contracts_attributes():
     from moxi_turns import module
 
-    assert set(module.COMPONENTS) == {"page", "project-facts", "session-facts"}
+    assert module.COMPONENTS.keys() == {"page", "project-facts", "session-facts"}
     facts = module.COMPONENTS["project-facts"]
     assert (facts["script"], facts["place"], facts["contract"]) == ("project-facts.js", "inline", 1)
     assert "home" not in facts and "band_unless" not in facts

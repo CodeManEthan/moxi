@@ -651,6 +651,27 @@ reads nothing. A read that fails, is refused (the route is not the phone gateway
 comes before the first scan has finished reports nothing, and the page draws its lines as
 the other modules give them.
 
+### On Home
+
+turns' `session-facts` component (`home_as: "facts"`, `about: "session"`, `order` 20)
+tells Home which sessions are working. It draws nothing. It sends what ui's
+`docs/home.md` asks of a facts component, a `moxi-home-facts` event: one fact for each
+session in the Projects page's `live` (above, so the same sessions, by the same rules),
+keyed by the session's claim, `<harness>/<session id>`, with `mark` and `words` both
+`working` while a turn is open and `idle` otherwise:
+
+```json
+{"facts": [{"key": "claude/<session id>", "mark": "working", "words": "working"}]}
+```
+
+Home hands these facts to the row components that draw sessions, such as launcher's
+running sessions, which show the mark and count the working ones. turns sends no count
+and no name. The component reads only turns' own `/api/sessions`, as `project-facts` does:
+when it is placed, on the `sessions` topic and every 30 seconds, and nothing while the
+page is hidden. A read that fails or is refused, or the list before its first scan, reports
+null, and the rows draw as they do without turns. On the phone it reads nothing and
+reports nothing, since turns' route is not the gateway's.
+
 ## Requirements
 
 - Linux and Python 3.12 or later.

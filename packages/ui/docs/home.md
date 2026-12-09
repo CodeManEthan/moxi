@@ -31,8 +31,8 @@ COMPONENTS = {
 word, the component is refused and the modules view says why. `order` is a whole number
 from 0 to 999; a missing or wrong one reads as 500.
 
-`about` says what kind of key facts are joined by: `session` (a launch id) or `harness`
-(a harness's name). A `facts` component must carry one, to say what its facts are about.
+`about` says what kind of key facts are joined by: `session` (a session's claim,
+`<harness>/<session id>`) or `harness` (a harness's name). A `facts` component must carry one, to say what its facts are about.
 A `row` component may, to say it draws things of that kind and takes facts about them.
 Another word, an `about` on any other component, or a `facts` component without one is
 refused, and the modules view says why.
@@ -251,13 +251,13 @@ itself whenever they change:
 ```js
 this.dispatchEvent(new CustomEvent("moxi-home-facts", {
   bubbles: true, composed: true,
-  detail: { facts: [{ key: "20261201-1614-planner", mark: "working", words: "in a turn" }] },
+  detail: { facts: [{ key: "claude/0190b000-0000-7000-8000-000000000001", mark: "working", words: "working" }] },
 }));
 ```
 
 | field | what it means |
 |---|---|
-| `key` | What the fact is about: a launch id for `about: "session"`, a harness's name for `about: "harness"`. |
+| `key` | What the fact is about: a session's claim, `<harness>/<session id>`, for `about: "session"`, a harness's name for `about: "harness"`. |
 | `name` | Optional. A name to show for the thing, on one line. |
 | `mark` | Optional. `working` or `idle`; another word is left out. |
 | `words` | Optional. The state's word. |

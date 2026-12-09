@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- sessions' new `session-facts` component gives Home the name typed in the harness for each
+  of the newest sessions: it draws nothing and reports, in a `moxi-home-facts` event, a
+  fact per named session, keyed by the session's claim (`<harness>/<session id>`), with
+  its `name`. It reads the new route `/api/names` once a minute, and nothing on the phone.
+- New route `/api/names` (and `lists.named_sessions`): `{claim, name}` for each of the 100
+  Claude Code sessions in their live root that changed most recently and has a typed name,
+  newest first, the name read as a list's row reads it.
 - On Windows the transcript-read guard refuses what it refuses elsewhere. It read only
   POSIX paths, so a Windows path (`C:\...`) never matched a root and nothing was refused.
   There a path is absolute when it names a drive or a share, either separator divides it,

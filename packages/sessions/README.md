@@ -964,6 +964,32 @@ without projects or with one older than its read API's interface 2, or `error`; 
 is then a fixed sentence that names no file, and an `error`'s reason goes to the page
 server's log.
 
+**On Home.** sessions' `session-facts` component (`home_as: "facts"`, `about: "session"`,
+`order` 30) gives Home the name typed in the harness for each of the newest sessions. It
+draws nothing. It sends what ui's `docs/home.md` asks of a facts component, a
+`moxi-home-facts` event: one fact for each named session, keyed by the session's claim,
+`<harness>/<session id>`, with its `name`, newest change first:
+
+```json
+{"facts": [{"key": "claude/<session id>", "name": "release notes"}]}
+```
+
+Home hands these facts to the row components that draw sessions, such as launcher's
+running sessions, which show the name over their own. A name that isn't one line is left
+out. Its read is `/api/names`, when it is placed and every 60 seconds while the tab is
+visible. A read that fails or is refused reports null, and the rows draw their own names.
+On the phone it reads nothing and reports nothing, since sessions' routes are not the
+gateway's.
+
+`/api/names` answers `now` and `names`: `{claim, name}` for each of the 100 Claude Code
+sessions in their own sessions folder (not an archive, an upload or Cowork's) that changed
+most recently and has a name, newest first. The name is the one a list's row carries, read
+by the same code: the newest name typed for the session (`/rename`, or a name given at
+launch), never a title Claude Code made up. Codex and OpenCode sessions carry no name
+sessions reads, so none of theirs is read. Of each session it reads the first lines and
+the last turn, and keeps the name while the file is unchanged. A session that can't be read
+has no name; nothing is refused.
+
 The list is four reads of the page server: `/api/list` (the counts and the groups, with
 the first 30 recent rows and the first 8 of each day), `/api/more` (the next 30 rows of a
 group, or the next older days), `/api/session` (one session opened) and `/api/folders`.
