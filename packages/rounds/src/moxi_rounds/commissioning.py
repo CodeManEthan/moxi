@@ -432,7 +432,7 @@ def _declaring(name: str, stage_id: str | None, *, repo: str | None, branch: str
         problem = own.system_problem(system)
         if problem is not None:
             raise BadArgument(f"the system {problem}",
-                              f"--system NAME, each {' or '.join(own.SYSTEMS)}, as "
+                              f"--system SYSTEM, each {' or '.join(own.SYSTEMS)}, as "
                               f"--system {own.SYSTEMS[0]}")
         if system in targets:
             raise BadArgument(f"the system {system} is given twice",

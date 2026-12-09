@@ -4,7 +4,7 @@
 
 - A stage may name the systems other than Linux its fix targets: `systems = ["macos"]`,
   `["windows"]` or both in the design's `[[stage]]`, or `moxi rounds commission ...
-  --system NAME`, once for each, for a stage declared at its commission. The stage records
+  --system SYSTEM`, once for each, for a stage declared at its commission. The stage records
   them, and a later design that gives it other systems is refused. Its commission block
   carries `target systems: <system>: prove the fix on <machine> with moxi remote run;
   before finish your lead pushes ci-full/<branch> at your tip`, the machine being the

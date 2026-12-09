@@ -1636,7 +1636,7 @@ def _declare_commission(verbs) -> None:
                         dest="render_pages",
                         help="with no stage: a page the build's shots always take in, "
                              "<module> or <module>:<route>; repeat it for each page")
-    parser.add_argument("--system", metavar="NAME", action="append", default=[],
+    parser.add_argument("--system", metavar="SYSTEM", action="append", default=[],
                         dest="systems",
                         help="with no stage: a system other than Linux the fix targets, "
                              "macos or windows; repeat it for each system")
