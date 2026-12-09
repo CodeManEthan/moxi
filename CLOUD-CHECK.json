@@ -1,0 +1,350 @@
+{
+ "tip": "a477dbc19089e624b1bf4ba3c7acf9e956659d67",
+ "base": "da392d295119456040dc0111e300152585266f15",
+ "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base da392d295119456040dc0111e300152585266f15",
+ "exit": 1,
+ "packages": {
+  "turns": "failed",
+  "slots": "failed"
+ },
+ "failed_ids": [
+  "turns:tests/test_claude_host.py::test_a_host_ended_by_sigterm_leaves_no_endpoint_fifo_or_lock",
+  "slots:tests/test_launch_shell_hook.py::test_a_slot_whose_run_ends_shows_its_shell_window",
+  "slots:tests/test_live_runs.py::test_the_hook_reaches_a_state_dir_with_awkward_characters",
+  "slots:tests/test_live_runs.py::test_show_prints_how_the_last_run_ended"
+ ],
+ "environment_failures": [
+  {
+   "id": "turns:tests/test_browser_page.py::test_the_reach_line_asks_for_the_install_then_reads_start_with_no_reload[12-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_the_reach_line_asks_for_the_install_then_reads_start_with_no_reload[24-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_states.py::test_the_first_time_without_claude_code_says_none_can_show_and_how_to_fix_it",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_page.py::test_the_reach_is_read_again_when_endpoint_json_or_claude_changes",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_the_page_keeps_the_contract[12-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_the_page_keeps_the_contract[24-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_the_page_fits_a_phone[12-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_the_page_fits_a_phone[24-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_which_sessions_are_running_named_by_cwd_and_start_time[full-12-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_which_sessions_are_running_named_by_cwd_and_start_time[full-24-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_which_sessions_are_running_named_by_cwd_and_start_time[small-12-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_which_sessions_are_running_named_by_cwd_and_start_time[small-24-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_which_is_idle_and_which_working_each_since_when[full-12-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_which_is_idle_and_which_working_each_since_when[full-24-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_which_is_idle_and_which_working_each_since_when[small-12-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_which_is_idle_and_which_working_each_since_when[small-24-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_the_planners_busy_subagent_is_on_line_two_and_both_agents_in_the_opened_row[full-12-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_the_planners_busy_subagent_is_on_line_two_and_both_agents_in_the_opened_row[full-24-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_the_planners_busy_subagent_is_on_line_two_and_both_agents_in_the_opened_row[small-12-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_the_planners_busy_subagent_is_on_line_two_and_both_agents_in_the_opened_row[small-24-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_a_trouble_row_and_an_unread_one_are_problems_that_keep_their_state[full-12-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_a_trouble_row_and_an_unread_one_are_problems_that_keep_their_state[full-24-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_a_trouble_row_and_an_unread_one_are_problems_that_keep_their_state[small-12-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_a_trouble_row_and_an_unread_one_are_problems_that_keep_their_state[small-24-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_a_session_that_does_not_answer_in_time_says_so[full-12-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_a_session_that_does_not_answer_in_time_says_so[full-24-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_a_session_that_does_not_answer_in_time_says_so[small-12-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_a_session_that_does_not_answer_in_time_says_so[small-24-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_a_draft_not_sent_is_news_and_a_box_not_read_is_not[full-12-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_a_draft_not_sent_is_news_and_a_box_not_read_is_not[full-24-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_a_draft_not_sent_is_news_and_a_box_not_read_is_not[small-12-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_a_draft_not_sent_is_news_and_a_box_not_read_is_not[small-24-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_the_name_typed_in_claude_code_names_its_row[full-12-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_the_name_typed_in_claude_code_names_its_row[full-24-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_the_name_typed_in_claude_code_names_its_row[small-12-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_the_name_typed_in_claude_code_names_its_row[small-24-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_a_session_found_idle_is_idle_since_its_last_turn_ended[full-12-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_a_session_found_idle_is_idle_since_its_last_turn_ended[full-24-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_a_session_found_idle_is_idle_since_its_last_turn_ended[small-12-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_a_session_found_idle_is_idle_since_its_last_turn_ended[small-24-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_a_launch_names_its_row_and_where_it_runs[12-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_page.py::test_a_launch_names_its_row_and_where_it_runs[24-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_states.py::test_an_address_opens_its_row_and_opening_one_writes_it_with_no_history[12-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_states.py::test_an_address_opens_its_row_and_opening_one_writes_it_with_no_history[24-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_states.py::test_an_unknown_address_opens_nothing_and_says_so[12-hour-session/claude-gone]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_states.py::test_an_unknown_address_opens_nothing_and_says_so[12-hour-sessions]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_states.py::test_an_unknown_address_opens_nothing_and_says_so[12-hour-session/a/b]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_states.py::test_an_unknown_address_opens_nothing_and_says_so[24-hour-session/claude-gone]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_states.py::test_an_unknown_address_opens_nothing_and_says_so[24-hour-sessions]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_states.py::test_an_unknown_address_opens_nothing_and_says_so[24-hour-session/a/b]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_states.py::test_copy_id_copies_the_session_id_and_settings_opens_turns_settings[12-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_states.py::test_copy_id_copies_the_session_id_and_settings_opens_turns_settings[24-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_states.py::test_while_the_first_read_is_out_the_page_says_reading[12-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_states.py::test_while_the_first_read_is_out_the_page_says_reading[24-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_states.py::test_a_failed_route_leads_with_its_words_and_keeps_the_last_rows_dim[12-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_states.py::test_a_failed_route_leads_with_its_words_and_keeps_the_last_rows_dim[24-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_states.py::test_a_first_read_that_fails_has_no_rows_and_no_last_read",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_states.py::test_a_failed_scan_leads_with_its_detail_over_the_rows[12-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_states.py::test_a_failed_scan_leads_with_its_detail_over_the_rows[24-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_states.py::test_with_no_session_the_page_says_so_with_the_reach_line",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_states.py::test_while_a_sessions_watch_alone_is_down_its_row_keeps_its_group_and_says_so[12-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_states.py::test_while_a_sessions_watch_alone_is_down_its_row_keeps_its_group_and_says_so[24-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_states.py::test_markup_from_a_session_is_drawn_as_text[12-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_states.py::test_markup_from_a_session_is_drawn_as_text[24-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_states.py::test_the_page_acts_on_no_session_has_no_second_heading_and_takes_colour_from_text_tokens[12-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "turns:tests/test_browser_states.py::test_the_page_acts_on_no_session_has_no_second_heading_and_takes_colour_from_text_tokens[24-hour]",
+   "why": "PermissionError on root-only /root/.claude/rm-guard dir inherited in PATH by the non-root checker user",
+   "rerun": "passed"
+  }
+ ],
+ "duration_s": 378,
+ "notes": "git 2.43.0 (git-core PPA unavailable; no failure traced to it). Static steps all passed; web skipped (not touched). Browser tests ran (Playwright 1248 dirs symlinked to preinstalled Chromium 1243). The 4 failed_ids are timeouts under parallel load and all passed when rerun alone; env-failure reruns used PATH without /root entries."
+}
