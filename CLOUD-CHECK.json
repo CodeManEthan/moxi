@@ -1,0 +1,109 @@
+{
+ "tip": "0e94dcba1454a4296782ae2dde17fdea1a1ee4ef",
+ "base": "e8651a8d4611fb16d10e7d7839dec18ee938bc15",
+ "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base e8651a8d4611fb16d10e7d7839dec18ee938bc15",
+ "exit": 124,
+ "packages": {
+  "sessions": "passed",
+  "cache": "passed",
+  "comms": "passed",
+  "usage": "passed",
+  "moxi-dev": "passed",
+  "launcher": "passed",
+  "secrets": "passed",
+  "projects": "passed",
+  "services": "passed",
+  "ui": "passed",
+  "notes": "passed",
+  "moxi": "failed",
+  "turns": "failed",
+  "repo": "failed",
+  "slots": "failed",
+  "loadout": "not finished (timeout)",
+  "tunnel": "not run (timeout)",
+  "connector": "not run (timeout)",
+  "rounds": "not run (timeout)",
+  "publishing": "not run (timeout)",
+  "memory": "not run (timeout)",
+  "statusline": "not run (timeout)",
+  "directories": "not run (timeout)",
+  "fleet": "not run (timeout)",
+  "machines": "not run (timeout)",
+  "remote": "not run (timeout)"
+ },
+ "failed_ids": [
+  "slots:tests/test_live_slots.py::test_remove_kills_only_idle_unoccupied_unheld_slots",
+  "slots:tests/test_live_runs.py::test_show_prints_how_the_last_run_ended",
+  "slots:tests/test_live_slots.py::test_the_teardown_refuses_while_a_slot_is_busy",
+  "slots:tests/test_live_slots.py::test_remove_all_free_skips_and_says_why"
+ ],
+ "environment_failures": [
+  {
+   "id": "moxi:tests/test_units_systemd.py::test_systemd_analyze_verifies_every_generated_file",
+   "why": "systemd-analyze: no system bus in the sandbox",
+   "rerun": "failed"
+  },
+  {
+   "id": "moxi:tests/test_units_systemd.py::test_systemd_analyze_reads_the_path_line",
+   "why": "Failed to connect to system bus: No such file or directory",
+   "rerun": "failed"
+  },
+  {
+   "id": "turns: 67 tests (63 setup errors + 4 failures in test_browser_page/test_browser_states/test_page/test_claude_host)",
+   "why": "PermissionError on root-only PATH entries (/root/.claude/rm-guard, /root/.local/bin) inherited by the non-root checker user",
+   "rerun": "passed"
+  },
+  {
+   "id": "repo:tests/test_browser_acts.py::test_a_piece_added_from_the_page_is_in_the_repos_git_config[12-hour]",
+   "why": "sandbox git is 2.43.0, too old for config-based hooks (hook.* config / 'hooks run from the repo's own git config')",
+   "rerun": "failed"
+  },
+  {
+   "id": "repo:tests/test_browser_acts.py::test_a_piece_added_from_the_page_is_in_the_repos_git_config[24-hour]",
+   "why": "sandbox git is 2.43.0, too old for config-based hooks (hook.* config / 'hooks run from the repo's own git config')",
+   "rerun": "failed"
+  },
+  {
+   "id": "repo:tests/test_browser_acts.py::test_refresh_puts_back_an_entry_taken_out_by_hand[12-hour]",
+   "why": "sandbox git is 2.43.0, too old for config-based hooks (hook.* config / 'hooks run from the repo's own git config')",
+   "rerun": "failed"
+  },
+  {
+   "id": "repo:tests/test_browser_acts.py::test_refresh_puts_back_an_entry_taken_out_by_hand[24-hour]",
+   "why": "sandbox git is 2.43.0, too old for config-based hooks (hook.* config / 'hooks run from the repo's own git config')",
+   "rerun": "failed"
+  },
+  {
+   "id": "repo:tests/test_browser_questions.py::test_an_opened_repo_says_what_runs_in_its_commits_and_pushes[12-hour]",
+   "why": "sandbox git is 2.43.0, too old for config-based hooks (hook.* config / 'hooks run from the repo's own git config')",
+   "rerun": "failed"
+  },
+  {
+   "id": "repo:tests/test_browser_questions.py::test_an_opened_repo_says_what_runs_in_its_commits_and_pushes[24-hour]",
+   "why": "sandbox git is 2.43.0, too old for config-based hooks (hook.* config / 'hooks run from the repo's own git config')",
+   "rerun": "failed"
+  },
+  {
+   "id": "repo:tests/test_browser_questions.py::test_each_repo_says_which_git_runs_its_pieces_and_how[12-hour]",
+   "why": "sandbox git is 2.43.0, too old for config-based hooks (hook.* config / 'hooks run from the repo's own git config')",
+   "rerun": "failed"
+  },
+  {
+   "id": "repo:tests/test_browser_questions.py::test_a_repo_says_what_else_runs_on_its_commits[12-hour]",
+   "why": "sandbox git is 2.43.0, too old for config-based hooks (hook.* config / 'hooks run from the repo's own git config')",
+   "rerun": "failed"
+  },
+  {
+   "id": "repo:tests/test_browser_questions.py::test_each_repo_says_which_git_runs_its_pieces_and_how[24-hour]",
+   "why": "sandbox git is 2.43.0, too old for config-based hooks (hook.* config / 'hooks run from the repo's own git config')",
+   "rerun": "failed"
+  },
+  {
+   "id": "repo:tests/test_browser_questions.py::test_a_repo_says_what_else_runs_on_its_commits[24-hour]",
+   "why": "sandbox git is 2.43.0, too old for config-based hooks (hook.* config / 'hooks run from the repo's own git config')",
+   "rerun": "failed"
+  }
+ ],
+ "duration_s": 3601,
+ "notes": "Run hit the 3600s bound inside the loadout suite; 10 later packages (tunnel..remote) did not run. Static steps all passed; browser tests ran (preinstalled Chromium 1243 symlinked as 1248). Slots failures are tmux live-test timeouts, not plainly sandbox."
+}
