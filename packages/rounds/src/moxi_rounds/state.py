@@ -1059,7 +1059,7 @@ BASE = "base"
 REPORT = "report"
 DIGEST = "digest"
 #: The lists of a verdict's event a reread may add to.
-REREAD_LISTS = ("findings", "waits", "decisions")
+REREAD_LISTS = ("findings", "waits", "decisions", "switches")
 
 
 def _restamp(state: State, event: dict) -> None:

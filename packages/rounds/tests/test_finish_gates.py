@@ -75,7 +75,7 @@ def verify(path: Path, head: str, *, name: str = "build-report.md",
     """Record a publishable build report of B1 read at `head`."""
     report = path.parent / name
     report.write_text(f"# {name}\n\n```toml rounds\n" + "\n".join([
-        'kind = "build"', 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',
+        'kind = "build"', 'switches = "none"', 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',
         'model = "a-model"', 'stage = "B1"', f'head = "{head}"']) + f"\n{findings}```\n",
         encoding="utf-8")
     verdicts.record(ROUND, report, by="critic")
@@ -650,7 +650,7 @@ def test_verdict_prints_each_unmet_gate_with_its_number(opened, capsys):
     path, tree = opened()
     report = path.parent / "build-report.md"
     report.write_text("```toml rounds\n" + "\n".join([
-        'kind = "build"', 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',
+        'kind = "build"', 'switches = "none"', 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',
         'model = "a-model"', 'stage = "B1"', f'head = "{tree.rev()}"']) + "\n```\n",
         encoding="utf-8")
 

@@ -63,6 +63,17 @@ may be as heavy or heavier, never lighter (`decisions`). A report whose model th
 `models` setting places in a weaker tier than the `verify-build` step names for its
 pass is recorded with `model_tiers.BELOW_TIER`.
 
+**A build report's switches.** A report of a build says `switches = "listed"` with its
+rows or `switches = "none"` (`report_block`), and a row with a new id becomes a switch
+of the stage once the verdict is recorded (`switches`). The verdict refuses the report,
+whatever its word, when a switch on record for the stage is not restated by its id; a
+row's id is another stage's switch, or one with another key; a row says `needs =
+"lead"` for a key the core keeps for the operator (`switches.is_fenced`); or the scan of
+the build's settings (`switch_scan`) finds a key left off by default that no row names.
+The scan compares `head` with its merge-base, or with the target's head when git gives
+none or several; a module's `settings.toml` the core's reader refuses at `head` is
+named in the refusal with the reader's words.
+
 **Against the version it read.** A report names the frozen version its pass read, and
 its verdict is recorded for that version, whether or not a later one was frozen since
 and whatever the design's file holds now. So nothing that happens during a pass makes
@@ -109,7 +120,8 @@ from moxi import times
 
 from . import (brake, builds, checking, decisions, ending, findings, finish_gates, flows,
                folders, model_tiers, open_builds, places, questions, render_step,
-               report_block, stages, stepping, tracing, versions, waits, write)
+               report_block, stages, stepping, switch_scan, switches, tracing, versions,
+               waits, write)
 from . import settings as own
 from . import state as states
 from .errors import BadBlock, NoLog, NoRound, Problem, Refused, RoundsError, Unmet
@@ -152,6 +164,9 @@ class _Read:
 
     block: report_block.ReportBlock | None = None
     error: BadBlock | None = None
+    #: Of the report's switch rows that say `needs = "lead"`, each key the core keeps
+    #: for the operator, with the timers it switches.
+    fenced: Mapping[str, list[str]] = field(default_factory=dict)
 
 
 def applies(state: states.State, n: int, *, name: str = "the round"
@@ -262,7 +277,8 @@ def _again(state: states.State, block: report_block.ReportBlock,
 
 
 def _of_build(state: states.State, block: report_block.ReportBlock, *, name: str,
-              settings, report: str) -> dict:
+              settings, report: str,
+              fenced: Mapping[str, list[str]] | None = None) -> dict:
     """The fields of the verdict on a report of a build, or of a step of the user's own
     for a build, read from git now; refused with every unmet rule when it can't be
     recorded."""
@@ -342,6 +358,8 @@ def _of_build(state: states.State, block: report_block.ReportBlock, *, name: str
                 f"give it an id no report of the stage used; a waiting item on record "
                 f"is marked done with {waits.mark_line(name, f'{stage}.{one.id}')}"))
     unmet += _decisions_unmet(state, [(stage, one) for one in block.decisions])
+    if block.kind == report_block.BUILD:
+        unmet += _switches_unmet(state, block, fenced=fenced or {})
     unmet += _again(state, block, shown)
     merge_base = None
     try:
@@ -375,6 +393,9 @@ def _of_build(state: states.State, block: report_block.ReportBlock, *, name: str
                 # off it, else what it was just before the merge.
                 bases = git.merge_bases(block.head, now.status.target_before)
                 merge_base = bases[0] if len(bases) == 1 else None
+                if block.kind == report_block.BUILD:
+                    unmet += _scan_unmet(switch_scan.scan(
+                        git, block.head, merge_base or now.status.target_before), block)
     except RoundsError as exc:
         unmet.append(Unmet(exc.reason, exc.fix or shown))
     if unmet:
@@ -393,6 +414,69 @@ def _of_build(state: states.State, block: report_block.ReportBlock, *, name: str
     if noted:
         fields["flags"] = noted
     return fields
+
+
+def _switches_unmet(state: states.State, block: report_block.ReportBlock, *,
+                    fenced: Mapping[str, list[str]]) -> list[Unmet]:
+    """What refuses a build report's switches against the record: a switch of its stage
+    it does not restate by its id, a row whose id is another stage's switch or one with
+    another key, and a row that says `needs = "lead"` for a key the core keeps for the
+    operator."""
+    stage = block.stage
+    held = {one.id: one for one in switches.of_round(state)}
+    listed = {one.id for one in block.switch_rows}
+    unmet = []
+    for one in held.values():
+        if one.stage == stage and not one.left and one.id not in listed:
+            unmet.append(Unmet(
+                f"the switch {one.id} ({one.line()}) is on record for {stage} and the "
+                "report does not restate it: a report lists every switch of its stage",
+                f'add a [[switch]] with id = "{one.id}"; needs = "none" with what '
+                "saying why, when the build has no such thing"))
+    for row in block.switch_rows:
+        was = held.get(row.id)
+        if was is not None and was.stage is not None and was.stage != stage:
+            unmet.append(Unmet(
+                f"the switch row {row.id} names the switch {row.id} of {was.stage}, and "
+                f"the report reads {stage}",
+                "give the row an id no switch of the round has, or leave it out"))
+        elif was is not None and was.key != row.key:
+            unmet.append(Unmet(
+                f"the switch row {row.id} names {row.key or 'no key'}, and the switch "
+                f"{row.id} on record is {was.line()}",
+                "give the row the switch's key, or an id no switch of the round has"))
+        timers = fenced.get(row.key or "")
+        if row.needs == switches.LEAD and timers:
+            unmet.append(Unmet(
+                f"the switch row {row.id} says needs = \"lead\" for {row.key}, which "
+                f"switches the timer {', '.join(timers)}: only the operator turns it on",
+                f'give it needs = "{switches.OPERATOR}"'))
+    return unmet
+
+
+def _scan_unmet(scanned: switch_scan.Scanned,
+                block: report_block.ReportBlock) -> list[Unmet]:
+    """What refuses a build report the scan of its settings finds wanting: a key left
+    off by default that no row names, and a module's settings the core's reader refuses
+    at the head the report read."""
+    named = {one.key for one in block.switch_rows if one.key is not None}
+    unmet = []
+    for off in scanned.off:
+        if off.key in named:
+            continue
+        how = "adds" if off.new else "turns the default of"
+        unmet.append(Unmet(
+            f"the build {how} {off.key} off by default ({off.default!r}, in {off.file}), "
+            "and no [[switch]] row names it",
+            f'add a [[switch]] with key = "{off.key}", its how and needs; or needs = '
+            '"none" with what saying why its default is the state it is meant to run '
+            "in"))
+    for one in scanned.unreadable:
+        if one.commit == block.head:
+            unmet.append(Unmet(
+                f"the scan of the build's settings can't read {one.file}: {one.said}",
+                "correct the file, or check the build at a head where it reads"))
+    return unmet
 
 
 def _render_states(block: report_block.ReportBlock, held, *,
@@ -500,10 +584,10 @@ def _traced(state: states.State, block: report_block.ReportBlock, *,
 
 
 def lists(block: report_block.ReportBlock) -> dict[str, list[dict]]:
-    """The findings, waiting items and decisions of a report's block as its verdict's
-    event holds them, each list its kind carries; a design or build report's findings
-    even when it has none, and its waiting items and decisions only when it lists
-    some."""
+    """The findings, waiting items, decisions and switches of a report's block as its
+    verdict's event holds them, each list its kind carries; a design or build report's
+    findings even when it has none, and its waiting items, decisions and switches only
+    when it lists some."""
     said: dict[str, list[dict]] = {}
     if block.kind != report_block.MAJORS:
         said["findings"] = [_finding(one) for one in block.findings]
@@ -511,6 +595,10 @@ def lists(block: report_block.ReportBlock) -> dict[str, list[dict]]:
         said["waits"] = [{"id": one.id, "text": one.text} for one in block.waits]
     if block.decisions:
         said["decisions"] = [_decision(one) for one in block.decisions]
+    if block.switch_rows:
+        said["switches"] = [{"id": one.id, "key": one.key or "", "what": one.what or "",
+                             "how": one.how, "needs": one.needs}
+                            for one in block.switch_rows]
     return said
 
 
@@ -634,6 +722,20 @@ def _of_retro(state: states.State, block: report_block.ReportBlock, *, name: str
     return fields
 
 
+def _fenced(block: report_block.ReportBlock) -> dict[str, list[str]]:
+    """Of the block's switch rows that say `needs = "lead"`, each key the core keeps
+    for the operator, with the timers it switches (`switches.is_fenced`)."""
+    fenced = {}
+    for row in block.switch_rows:
+        if row.needs != switches.LEAD or row.key is None:
+            continue
+        module, _colon, key = row.key.partition(":")
+        timers = switches.CORE.timers(module, key)
+        if timers:
+            fenced[row.key] = list(timers)
+    return fenced
+
+
 def record(name: str, report: Path | str, *, by: str, settings=None,
            wait_s: float = write.WAIT_S, at: str | None = None) -> Recorded:
     """Record the verdict of the report file `report` on the round `name`,
@@ -663,9 +765,10 @@ def record(name: str, report: Path | str, *, by: str, settings=None,
 
     def read(where) -> _Read:
         try:
-            return _Read(block=report_block.read(report))
+            block = report_block.read(report)
         except BadBlock as exc:
             return _Read(error=exc)
+        return _Read(block=block, fenced=_fenced(block))
 
     def recorded(view, result):
         if view.facts.error is not None:
@@ -675,7 +778,7 @@ def record(name: str, report: Path | str, *, by: str, settings=None,
         if block.kind in (report_block.BUILD, report_block.STEP):
             return write.Entry("verdict.recorded", _of_build(
                 state, block, name=name, settings=settings,
-                report=path(report, round_dir)))
+                report=path(report, round_dir), fenced=view.facts.fenced))
         if block.kind == report_block.MAJORS:
             return write.Entry("verdict.recorded", _of_majors(
                 state, block, name=name, report=path(report, round_dir)))

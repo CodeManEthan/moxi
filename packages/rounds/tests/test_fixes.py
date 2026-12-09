@@ -41,7 +41,7 @@ def built(git_repo, tmp_path, capsys):
 def verify(round_dir, head, verdict="publishable", *, findings_=(), name="report.md"):
     """Record a report of B1 read at `head`, written as `name`, listing `findings_`,
     each `(id, severity, state)`."""
-    keys = ['kind = "build"', f'verdict = "{verdict}"', 'pass = "full"', 'by = "critic"',
+    keys = ['kind = "build"', 'switches = "none"', f'verdict = "{verdict}"', 'pass = "full"', 'by = "critic"',
             'model = "a-model"', 'stage = "B1"', f'head = "{head}"']
     listed = "".join(f'\n\n[[finding]]\nid = "{id_}"\nseverity = "{severity}"\n'
                      f'state = "{state_}"\ntext = "a line is unclear"'

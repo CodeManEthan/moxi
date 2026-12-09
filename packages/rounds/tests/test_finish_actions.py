@@ -67,7 +67,7 @@ def ready(repo, configure, tmp_path):
     checking.check(ROUND, "B1", by="coder")
     report = path.parent / "build-report.md"
     report.write_text("# report\n\n```toml rounds\n" + "\n".join([
-        'kind = "build"', 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',
+        'kind = "build"', 'switches = "none"', 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',
         'model = "a-model"', 'stage = "B1"', f'head = "{tree.rev()}"']) + "\n```\n",
         encoding="utf-8")
     verdicts.record(ROUND, report, by="critic")

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A build report carries a fourth list, its switches: `switches = "listed"` with
+  `[[switch]]` rows, or `"none"`; blank is refused. `moxi rounds verdict` refuses a build
+  report that leaves a switch of its stage unrestated, misnames a switch, gives the lead a
+  key the core keeps for the operator, or leaves unnamed a key the build's
+  `settings.toml` adds or turns off by default. `moxi rounds repair --reread` adds
+  switches too, and still reads a build report written before the field. The commission
+  block and `next` at the design step name `moxi rounds switch`, and `next` gives a
+  `switch N<n>` group for each due step the lead owes.
 - A queue project may set `check_by = "ci"` (default `"local"`), with a `ci.ref` and the
   new `ci.build_workflows` list, the workflows a build's check reads. `moxi rounds check`
   then pushes the tip to CI's own ref and reads those workflows' runs there, recording
