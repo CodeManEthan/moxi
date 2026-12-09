@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -137,6 +138,49 @@ def test_the_line_names_the_file_the_line_and_the_declaration(repo):
 def test_a_plain_import_a_docstring_and_a_name_of_no_member_are_not_reads(repo, text):
     found = read_back(repo, "sessions", text)
     assert found.reads == () and found.unread == ()
+
+
+def test_a_member_outside_packages_names_its_file_from_its_own_folder(tmp_path):
+    root = tmp_path / "w"
+    write(root, "pyproject.toml",
+          '[tool.uv.workspace]\nmembers = ["libs/alpha", "libs/beta"]\n')
+    for name in ("alpha", "beta"):
+        write(root, f"libs/{name}/pyproject.toml", f'[project]\nname = "{name}"\n')
+        write(root, f"libs/{name}/src/{name}/__init__.py", "")
+    write(root, "libs/alpha/tests/test_one.py",
+          'import importlib\n\nimportlib.import_module("beta")\n')
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    assert [(one.package, one.member, one.path) for one in reads.scan(root).reads] == [
+        ("alpha", "beta", "tests/test_one.py")]
+
+
+@pytest.mark.parametrize("text", [
+    'from pathlib import Path\n\nHERE = Path(__file__).parent / "turns"\n',
+    'import os\n\nHERE = os.path.join(os.path.dirname(__file__), "turns")\n',
+    'from pathlib import Path\n\nHERE = Path(__file__).with_suffix("").parent / "turns"\n',
+])
+def test_a_path_from_file_to_the_readers_own_folder_named_as_a_member_is_not_a_read(
+        repo, text):
+    write(with_imports(repo), "packages/sessions/src/moxi_sessions/turns/__init__.py", "")
+    write(repo, "packages/sessions/src/moxi_sessions/load.py", text)
+    assert reads.scan(repo).reads == ()
+
+
+def test_a_path_from_file_is_followed_to_the_folder_it_reaches(repo):
+    write(with_imports(repo), "packages/sessions/src/moxi_sessions/load.py",
+          'from pathlib import Path\n\n'
+          'Path(__file__).parents[3] / "turns"\n'
+          'Path(__file__).resolve().parent.parent / ".." / ".." / "turns" / "src"\n'
+          'Path(__file__).parents[1] / "turns"\n')
+    assert [(one.member, one.line) for one in reads.scan(repo).reads] == [
+        ("turns", 3), ("turns", 4)]
+
+
+def test_a_path_the_step_doesnt_follow_counts_its_first_named_folder(repo):
+    write(with_imports(repo), "packages/sessions/src/moxi_sessions/load.py",
+          'from pathlib import Path\n\n'
+          'Path(__file__).with_suffix("").parents[3] / "turns"\n')
+    assert [(one.member, one.line) for one in reads.scan(repo).reads] == [("turns", 3)]
 
 
 def test_a_name_the_step_cant_read_is_unread_and_fails_nothing(repo):

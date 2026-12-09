@@ -13,8 +13,9 @@ importing it plainly:
 - a string holding an `import` or `from` line of a member's import package (a script a
   test runs in a child process); a docstring is not one;
 - another member's folder pulled by a path: a `/` chain or a `join` that starts from
-  `__file__` and whose first part names the member's folder, or one that holds
-  `packages` and then the folder;
+  `__file__` and reaches the member's folder, followed from the file's own folder (a
+  form the step doesn't follow counts its first named folder, unless the reader holds a
+  folder of that name), or one that holds `packages` and then the folder;
 - a `touches` mark's glob under `packages/<folder>`.
 
 An argument counts when it is a string constant, an f-string whose constant head names a
@@ -33,7 +34,7 @@ import ast
 import re
 import subprocess
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from moxi.names import HARNESS
@@ -78,8 +79,8 @@ PACKAGES_DIR = "packages"
 
 @dataclass(frozen=True)
 class Read:
-    """A named read of `member` by `package` that its set doesn't hold; both by folder
-    under `packages/`, `path` relative to the package's folder."""
+    """A named read of `member` by `package` that its set doesn't hold; both by their
+    folder's name, `path` relative to the package's folder."""
 
     package: str
     member: str
@@ -136,6 +137,8 @@ class _Members:
     modules: Mapping[str, str]
     #: every member's folder, as a path names it
     dirs: frozenset[str]
+    #: each member's path relative to the root (`packages/comms`) -> folder
+    paths: Mapping[str, str] = field(default_factory=dict)
 
     def of_import(self, name: str) -> str | None:
         return self.imports.get(name.partition(":")[0].partition(".")[0])
@@ -152,18 +155,18 @@ def scan(root: Path | str) -> Found:
     root = Path(root)
     packages = check.load_workspace(root)
     sets = passes.member_sets(packages)
-    members = _members(packages)
+    members = _members(root, packages)
     dists = {package.dir: package.dist for package in packages}
-    prefixes = {_relative(root, package.path) + "/": package.dir for package in packages}
+    prefixes = {prefix + "/": name for prefix, name in members.paths.items()}
     found: dict[tuple[str, str, str, int, str], Read] = {}
     unread: dict[tuple[str, str, int, str], Unread] = {}
     for path in _files(root):
-        package = next((name for prefix, name in prefixes.items()
-                        if path.startswith(prefix)), None)
+        prefix, package = next(((prefix, name) for prefix, name in prefixes.items()
+                                if path.startswith(prefix)), ("", None))
         if package is None:
             continue
-        inner = path[len(_relative(root, root / PACKAGES_DIR / package)) + 1:]
-        for member, line, mark in reads_in(root / path, members):
+        inner = path[len(prefix):]
+        for member, line, mark in reads_in(root / path, members, where=path):
             if member is None:
                 unread[package, inner, line, mark] = Unread(package, inner, line, mark)
             elif member != package and member not in sets.get(package, frozenset()):
@@ -185,7 +188,7 @@ def _files(root: Path) -> list[str]:
                    if path})
 
 
-def _members(packages: Sequence[check.Package]) -> _Members:
+def _members(root: Path, packages: Sequence[check.Package]) -> _Members:
     imports, modules = {}, {}
     for package in packages:
         src_dir = package.path / listing.SRC_DIR
@@ -197,18 +200,23 @@ def _members(packages: Sequence[check.Package]) -> _Members:
         if head == check.normalize(HARNESS) and rest:
             modules[rest] = package.dir
     return _Members(imports=imports, modules=modules,
-                    dirs=frozenset(package.dir for package in packages))
+                    dirs=frozenset(package.dir for package in packages),
+                    paths={_relative(root, package.path): package.dir
+                           for package in packages})
 
 
-def reads_in(path: Path, members: _Members) -> list[tuple[str | None, int, str]]:
+def reads_in(path: Path, members: _Members, *, where: str | None = None
+             ) -> list[tuple[str | None, int, str]]:
     """Each named read in one file: (member's folder, line, mark), the folder None for
-    a name the step can't read. A file that can't be read or parsed reads nothing."""
+    a name the step can't read. `where` is the file's path relative to the root, as
+    git names it; with it a path from `__file__` is followed to the folder it names. A
+    file that can't be read or parsed reads nothing."""
     try:
         data = path.read_bytes()
         tree = ast.parse(data, filename=str(path))
     except (OSError, SyntaxError, ValueError):
         return []
-    reader = _Reader(tree, members, has_file=b"__file__" in data)
+    reader = _Reader(tree, members, has_file=b"__file__" in data, file=path, where=where)
     return sorted(set(reader.reads()), key=lambda one: (one[1], one[2], one[0] or ""))
 
 
@@ -219,10 +227,13 @@ _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)
 class _Reader:
     """The reads of one parsed file, its nodes gathered in one walk."""
 
-    def __init__(self, tree: ast.Module, members: _Members, *, has_file: bool) -> None:
+    def __init__(self, tree: ast.Module, members: _Members, *, has_file: bool,
+                 file: Path, where: str | None) -> None:
         self.tree = tree
         self.members = members
         self.has_file = has_file
+        self.file = file
+        self.where = where
         imports: list[ast.Import | ast.ImportFrom] = []
         assigns: list[ast.Assign] = []
         self.calls: list[ast.Call] = []
@@ -329,6 +340,28 @@ class _Reader:
         elif last == "join":
             yield from self.path(node.args, node.lineno)
 
+    def from_file(self, node: ast.AST) -> list[str] | None:
+        """The folder a part holding `__file__` names, as its path's parts under the
+        root, or None when the step doesn't follow it. A folder above the root is
+        `[".."]`, which reaches no member."""
+        levels = _levels(node)
+        if self.where is None or levels is None:
+            return None
+        parts = self.where.split("/")
+        return parts[:len(parts) - levels] if levels <= len(parts) else [".."]
+
+    def holds(self, name: str) -> bool:
+        """Whether the reader holds a folder `name` beside the file or beside one of
+        its folders up to its own, which a path from `__file__` may name."""
+        if self.where is None:
+            return False
+        inner = next((self.where[len(prefix) + 1:] for prefix in self.members.paths
+                      if self.where.startswith(prefix + "/")), None)
+        if inner is None:
+            return False
+        return any((folder / name).is_dir()
+                   for folder in self.file.parents[:inner.count("/") + 1])
+
     def is_modules_call(self, dotted: str) -> bool:
         """Whether a call of `dotted` calls one of `moxi.modules`' functions: through
         any name the file binds the module or the function to, or on a name `modules`."""
@@ -341,29 +374,103 @@ class _Reader:
 
     def path(self, parts: Sequence[ast.AST | str], line: int, *, mark: str = PATH
              ) -> Iterator[tuple[str | None, int, str]]:
-        """The member folders a path's parts name: the first named folder after a part
-        that holds `__file__`, and a folder after `packages`."""
+        """The member folders a path's parts name: the member folder a path from a part
+        that holds `__file__` reaches, and a folder after `packages`.
+
+        A path from `__file__` is followed from the file's own folder when the step
+        knows where the file is and the part is one it follows (`parent`, `parents[n]`,
+        `dirname`, `resolve` and the like); otherwise its first named folder counts,
+        unless the reader holds a folder of that name on the file's way up to its own
+        folder."""
         segments: list[str | None] = []
         after_file = False
+        here: list[str] | None = None
         for part in parts:
             if self.has_file and not isinstance(part, str) and _has_file(part):
-                after_file = True
+                here = self.from_file(part)
+                after_file = here is None
                 segments.append(None)
                 continue
             words = [part] if isinstance(part, str) else self.strings(part)
             if words is None or len(words) != 1:
                 after_file = False
+                here = None
                 segments.append(None)
                 continue
             pieces = [piece for piece in words[0].split("/") if piece and piece != "."]
             named = [piece for piece in pieces if piece != ".."]
-            if after_file and named and named[0] in self.members.dirs:
+            if (after_file and named and named[0] in self.members.dirs
+                    and not self.holds(named[0])):
                 yield named[0], line, mark
             after_file = after_file and not named
+            if here is not None:
+                here, member = _follow(here, pieces, self.members.paths)
+                if member is not None:
+                    yield member, line, mark
             segments.extend(pieces)
         for one, two in zip(segments, segments[1:], strict=False):
             if one == PACKAGES_DIR and two in self.members.dirs:
                 yield two, line, mark
+
+
+def _follow(here: list[str], pieces: Sequence[str], paths: Mapping[str, str]
+            ) -> tuple[list[str] | None, str | None]:
+    """Walk `pieces` from the folder `here`: the folder they reach, or None once it
+    leaves the root or enters a member, and the member it enters."""
+    here = list(here)
+    for piece in pieces:
+        if piece == "..":
+            if not here or here == [".."]:
+                return None, None
+            here.pop()
+            continue
+        if here == [".."]:
+            return None, None
+        here.append(piece)
+        if (member := paths.get("/".join(here))) is not None:
+            return None, member
+    return here, None
+
+
+#: The calls that name the path they are given.
+_SAME_CALLS = frozenset({
+    "Path",
+    "PosixPath",
+    "PurePath",
+    "PurePosixPath",
+    "PureWindowsPath",
+    "WindowsPath",
+    "abspath",
+    "fspath",
+    "normpath",
+    "realpath",
+    "str",
+})
+
+
+def _levels(node: ast.AST) -> int | None:
+    """How many folders up from the file a part holding `__file__` names, 0 for the
+    file itself, or None for a form the step doesn't follow."""
+    if isinstance(node, ast.Name):
+        return 0 if node.id == "__file__" else None
+    up, inner = 0, None
+    if isinstance(node, ast.Attribute) and node.attr == "parent":
+        up, inner = 1, node.value
+    elif (isinstance(node, ast.Subscript) and isinstance(node.value, ast.Attribute)
+          and node.value.attr == "parents" and isinstance(node.slice, ast.Constant)
+          and type(node.slice.value) is int and node.slice.value >= 0):
+        up, inner = node.slice.value + 1, node.value.value
+    elif isinstance(node, ast.Call):
+        func = node.func
+        name = (func.attr if isinstance(func, ast.Attribute)
+                else func.id if isinstance(func, ast.Name) else "")
+        if (isinstance(func, ast.Attribute) and name in {"absolute", "resolve"}
+                and not node.args):
+            inner = func.value
+        elif len(node.args) == 1 and name in _SAME_CALLS | {"dirname"}:
+            up, inner = int(name == "dirname"), node.args[0]
+    levels = _levels(inner) if inner is not None else None
+    return None if levels is None else levels + up
 
 
 def _flat(node: ast.AST) -> list[ast.AST]:
