@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tests: the locations row builds its paths under a short temp folder, so its daemon
+  socket stays under the socket limit however many temp folders pytest has made.
 - `api.tell_operator(module, name, key, text, ring_line, *, ring=True)` (interface 7)
   tells the operator directly, the two calls in one order: `text` told once per `key`
   through the teller under `module`'s send-only `name` to the connector identity
