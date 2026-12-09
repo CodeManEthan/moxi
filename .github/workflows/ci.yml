@@ -5,7 +5,12 @@
 # instead, and this workflow ignores those branches; it runs on every other one.
 # Linux runs on every push to any of them; Windows and macOS run on pushes to main,
 # after the merge, and to a ci-full/ branch, and gate nothing while any package declares
-# an operating-system classifier exception. On Windows and macOS the check runs in one
+# an operating-system classifier exception. Every macOS job runs on the repository's own
+# self-hosted macOS runners, labelled moxi-mac-1: a matrix keeps macos-latest as its
+# value, so the jobs' names stay, and runs-on maps that value to those labels; Windows
+# and Linux jobs run on GitHub's runners. A fork has no moxi-mac-1 runner, so on a fork
+# with Actions on each macOS job (web's on every branch push) waits for one until GitHub
+# gives up on it after 24 hours, and then fails. On Windows and macOS the check runs in one
 # job per package group, with rounds in separate legs on each system, all side by side
 # and inside their time limits. secrets' tests also run in a Windows job
 # of their own, on the same terms:
@@ -61,6 +66,11 @@ jobs:
         with:
           version: "0.12.19"
           python-version: "3.12"
+      # Every job that runs a package's tests sets Node up from .nvmrc, so no package's
+      # tests depend on whether the runner has Node: some fail without it, others skip.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc
       - run: uv sync --locked
       - name: check the change against main
         if: github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/ci/') && !startsWith(github.ref, 'refs/heads/ci-full/')
@@ -87,7 +97,7 @@ jobs:
           - group: group-3
             packages: [usage, moxi-dev, secrets, projects, loadout, tunnel, publishing, memory, directories, fleet, cloud, machines, remote]
     name: other (${{ matrix.os }}, ${{ matrix.group }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -97,6 +107,11 @@ jobs:
         with:
           version: "0.12.19"
           python-version: "3.12"
+      # Every job that runs a package's tests sets Node up from .nvmrc, so no package's
+      # tests depend on whether the runner has Node: some fail without it, others skip.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc
       - name: install tmux, which the slots tests drive
         if: runner.os == 'macOS'
         run: brew install tmux
@@ -146,6 +161,11 @@ jobs:
         with:
           version: "0.12.19"
           python-version: "3.12"
+      # Every job that runs a package's tests sets Node up from .nvmrc, so no package's
+      # tests depend on whether the runner has Node: some fail without it, others skip.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc
       - run: uv sync --locked
       # The check's default bound (900 s) ends a rounds leg early on the runner. The
       # job spends about 5 minutes before the tests start and a few seconds after, so
@@ -180,7 +200,7 @@ jobs:
       matrix:
         leg: [first, rest]
     name: rounds-macos (${{ matrix.leg }})
-    runs-on: macos-latest
+    runs-on: [self-hosted, macOS, ARM64, moxi-mac-1]
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -190,6 +210,11 @@ jobs:
         with:
           version: "0.12.19"
           python-version: "3.12"
+      # Every job that runs a package's tests sets Node up from .nvmrc, so no package's
+      # tests depend on whether the runner has Node: some fail without it, others skip.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc
       - name: install tmux, which the slots tests drive
         run: brew install tmux
       - name: keep the temp root short
@@ -224,7 +249,7 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest]
         part: [moxi, cache]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -234,6 +259,11 @@ jobs:
         with:
           version: "0.12.19"
           python-version: "3.12"
+      # Every job that runs a package's tests sets Node up from .nvmrc, so no package's
+      # tests depend on whether the runner has Node: some fail without it, others skip.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc
       # macOS's own TMPDIR is long, under /var/folders: a socket under the tests' temp
       # root exceeds Unix sockets' path limit, and the short path the code falls back
       # to, in /private/tmp, is outside the test fence. With TMPDIR=/tmp the temp root
@@ -252,7 +282,7 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ startsWith(github.ref, 'refs/heads/ci/') && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "macos-latest", "windows-latest"]') }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
     timeout-minutes: 30
     steps:
       # A checkout that converts line endings must leave the built files and the stamp's
@@ -299,6 +329,11 @@ jobs:
         with:
           version: "0.12.19"
           python-version: "3.12"
+      # Every job that runs a package's tests sets Node up from .nvmrc, so no package's
+      # tests depend on whether the runner has Node: some fail without it, others skip.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc
       - run: uv sync --locked --all-packages --all-extras
       # apt gives up on a host that doesn't answer in 20 s, not in minutes, so an archive
       # outage fails a try quickly and the window below tries again.
@@ -410,7 +445,7 @@ jobs:
           - package: cache
             os: macos-latest
             engine: webkit
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -455,6 +490,11 @@ jobs:
         with:
           version: "0.12.19"
           python-version: "3.12"
+      # Every job that runs a package's tests sets Node up from .nvmrc, so no package's
+      # tests depend on whether the runner has Node: some fail without it, others skip.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc
       - run: uv sync --locked --package moxi-secrets
       - name: the secrets tests
         working-directory: packages/secrets

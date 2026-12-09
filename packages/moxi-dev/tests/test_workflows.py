@@ -7,6 +7,7 @@ library is needed. The tests need the repository; an sdist has no `.github`.
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
 import shutil
@@ -27,6 +28,12 @@ pytestmark = pytest.mark.skipif(not (WORKFLOWS / "queue.yml").is_file(),
 
 #: A candidate's branch: main's head's first 12 hex digits, then the batch's number.
 CANDIDATE = "ci/queue-0123456789ab-1"
+
+#: The labels of the repository's self-hosted macOS runners: every macOS job runs there.
+MAC_LABELS = ("self-hosted", "macOS", "ARM64", "moxi-mac-1")
+
+#: Those labels as a job's `runs-on` lists them.
+MAC_RUNNER = f"[{', '.join(MAC_LABELS)}]"
 
 
 def text(name: str) -> str:
@@ -367,9 +374,11 @@ def matrix_include(block: str) -> list[dict[str, object]]:
         for key, value in list(row.items()):
             listed = re.fullmatch(r"\[([^]]*)\]", str(value))
             if listed:
-                row[key] = [one.strip() for one in listed.group(1).split(",")]
+                row[key] = [scalar(one) for one in listed.group(1).split(",")]
             elif key == "bound":
-                row[key] = int(str(value).strip("\"'"))
+                row[key] = int(scalar(str(value)))
+            else:
+                row[key] = scalar(str(value))
     return found
 
 
@@ -525,7 +534,7 @@ def test_rounds_jobs_run_on_other_s_terms_and_system_setup():
     ci = jobs("ci.yml")
     other = ci["other"]
     for job, system in (("rounds-windows", "windows-latest"),
-                        ("rounds-macos", "macos-latest")):
+                        ("rounds-macos", MAC_RUNNER)):
         block = ci[job]
         for key in ("if", "continue-on-error", "timeout-minutes"):
             assert setting(block, key) == setting(other, key)
@@ -535,7 +544,7 @@ def test_rounds_jobs_run_on_other_s_terms_and_system_setup():
         assert any("actions/checkout@" in step for step in before_check)
         assert any("astral-sh/setup-uv@" in step for step in before_check)
         assert any("uv sync --locked" in step for step in before_check)
-        if system == "macos-latest":
+        if system == MAC_RUNNER:
             tmux = "brew install tmux"  # noqa: MX6 -- the macOS runner's command
             assert any(tmux in step for step in before_check)
             assert any('echo "TMPDIR=/tmp"' in step for step in before_check)
@@ -602,3 +611,346 @@ def test_the_release_gate_names_exactly_the_group_and_rounds_legs():
     assert listed_split == split_names
     assert "other (windows-latest)" not in full_jobs
     assert "other (macos-latest)" not in full_jobs
+
+
+# --- Node before every package's tests ---------------------------------------------------
+
+def run_of(step: str) -> str:
+    """What a step runs: its `run` value, every line of a block included; empty for a step
+    with no `run`."""
+    lines = step.split("\n")
+    for at, line in enumerate(lines):
+        key = re.fullmatch(r"      - run:(.*)|        run:(.*)", line)
+        if key is None:
+            continue
+        found = [(key.group(1) if key.group(1) is not None else key.group(2)).strip()]
+        found += [more.strip() for more in itertools.takewhile(
+            lambda more: more.startswith("          "), lines[at + 1:])]
+        return "\n".join(found)
+    return ""
+
+
+def runs_tests(step: str) -> bool:
+    """Whether a step runs a package's Python tests: its `run` calls `moxi-dev check` or
+    `pytest`."""
+    run = run_of(step)
+    return bool(re.search(r"(?<![\w.-])moxi-dev check(?![\w-])", run)
+                or re.search(r"(?<![\w.-])pytest(?![\w.-])", run))
+
+
+def sets_node_up(step: str) -> bool:
+    """Whether a step sets Node up from `.nvmrc` on every system: `actions/setup-node`
+    with `node-version-file: .nvmrc` and no `if`."""
+    return (re.match(r"      - uses: actions/setup-node@", step) is not None
+            and re.search(r"^          node-version-file: \.nvmrc$", step, re.MULTILINE)
+            is not None
+            and re.search(r"^        if:", step, re.MULTILINE) is None)
+
+
+def node_reach(blocks: dict[str, str]) -> tuple[list[str], list[str]]:
+    """The jobs with a step that runs a package's tests, and of those the jobs where such
+    a step comes before any step that sets Node up from `.nvmrc`."""
+    reached: list[str] = []
+    missing: list[str] = []
+    for job, block in blocks.items():
+        has_node = False
+        for step in steps(block):
+            if sets_node_up(step):
+                has_node = True
+            elif runs_tests(step):
+                if job not in reached:
+                    reached.append(job)
+                if not has_node and job not in missing:
+                    missing.append(job)
+    return reached, missing
+
+
+SAMPLE_NODE = """\
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc"""
+
+
+@pytest.mark.parametrize(("step_lines", "reached", "missing"), [
+    pytest.param([SAMPLE_NODE, "      - run: uv run pytest -n auto"], ["job"], [],
+                 id="node-first"),
+    pytest.param(["      - run: uv run pytest", SAMPLE_NODE], ["job"], ["job"],
+                 id="node-after"),
+    pytest.param(["      - name: a block\n        run: |\n          set -e\n"
+                  "          uv run --locked moxi-dev check --full"], ["job"], ["job"],
+                 id="block-run"),
+    pytest.param([SAMPLE_NODE.replace("        with:", "        if: runner.os == 'macOS'\n"
+                                                    "        with:"),
+                  "      - run: uv run pytest"], ["job"], ["job"], id="node-under-an-if"),
+    pytest.param([SAMPLE_NODE.replace(".nvmrc", "22"), "      - run: uv run pytest"],
+                 ["job"], ["job"], id="node-not-from-nvmrc"),
+    pytest.param(["      - name: the pytest cache\n        run: uv sync --locked"], [], [],
+                 id="pytest-only-in-a-name"),
+])
+def test_the_node_reach_reads_each_form_of_step(step_lines, reached, missing):
+    block = "    runs-on: ubuntu-latest\n    steps:\n" + "\n".join(step_lines)
+    assert node_reach({"job": block}) == (reached, missing)
+
+
+def test_every_ci_job_that_runs_a_package_s_tests_sets_node_up_from_nvmrc_first():
+    reached, missing = node_reach(jobs("ci.yml"))
+    assert missing == [], f"no Node from .nvmrc before their tests: {missing}"
+    assert "linux" in reached
+
+
+# --- where each job's every leg runs ----------------------------------------------------
+
+#: The runs-on expression that sends a leg whose `matrix.os` is the named value to the
+#: listed labels and leaves every other leg on its `matrix.os`.
+OS_MAPPING = re.compile(r"\$\{\{ matrix\.os == '([^']+)' && fromJSON\('(\[[^']*\])'\) "
+                        r"\|\| matrix\.os \}\}")
+
+#: A label GitHub gives its own hosted macOS runners: macos-latest, macos-15 and the like.
+HOSTED_MAC = re.compile(r"macos-\S+", re.IGNORECASE)
+
+#: The runners each job's legs resolve to where that isn't Linux on GitHub's runners
+#: alone; every leg of a job not named here runs on ubuntu-latest.
+RUNNERS = {
+    ("ci.yml", "browser-other"): {("windows-latest",), MAC_LABELS},
+    ("ci.yml", "every-os"): {("windows-latest",), MAC_LABELS},
+    ("ci.yml", "other"): {("windows-latest",), MAC_LABELS},
+    ("ci.yml", "rounds-macos"): {MAC_LABELS},
+    ("ci.yml", "rounds-windows"): {("windows-latest",)},
+    ("ci.yml", "secrets-windows"): {("windows-latest",)},
+    ("ci.yml", "web"): {("ubuntu-latest",), ("windows-latest",), MAC_LABELS},
+}
+
+
+def workflow_names() -> list[str]:
+    return sorted(path.name for path in WORKFLOWS.iterdir()
+                  if path.suffix in (".yml", ".yaml"))
+
+
+def scalar(value: str) -> str:
+    """A YAML scalar's value: one pair of matching quotes taken off, as YAML reads it. A
+    quoted value with its own quote or a backslash inside, or one a quote opens but
+    doesn't close, fails, since YAML may read it otherwise."""
+    value = value.strip()
+    quote = value[:1]
+    if quote in ("'", '"') and len(value) > 1 and value.endswith(quote):
+        inner = value[1:-1]
+        assert not any(one in inner for one in (quote, "\\")), (
+            f"a quoted value this test can't read: {value!r}")
+        return inner
+    assert not value.endswith(("'", '"')) and quote not in ("'", '"'), (
+        f"a quoted value this test can't read: {value!r}")
+    return value
+
+
+def matrix_lists(block: str) -> dict[str, list[str]]:
+    """A matrix's own keys and the values each can take, `include` and its rows left out.
+    A value is a plain list, or an expression: for `os` the union of the JSON lists it
+    picks among, for any other key one value that stands for whatever it gives. A form
+    this can't read fails, and so does an `exclude`, which no leg reader here applies."""
+    found: dict[str, list[str]] = {}
+    inside = False
+    for line in block.splitlines():
+        if line == "      matrix:":
+            inside = True
+            continue
+        if not inside or not line.strip() or line.strip().startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent <= 6:
+            break
+        if indent > 8:
+            continue
+        key = re.fullmatch(r"        ([A-Za-z0-9_-]+):(.*)", line)
+        if key is None:
+            raise AssertionError(f"a matrix line this test can't read: {line!r}")
+        name, value = key.group(1), key.group(2).strip()
+        if name == "include":
+            continue
+        assert name != "exclude", "a matrix exclude this test does not apply"
+        listed = re.fullmatch(r"\[([^]]*)\]", value)
+        value = value if listed else scalar(value)
+        if listed:
+            found[name] = [scalar(one) for one in listed.group(1).split(",")]
+        elif value.startswith("${{") and value.endswith("}}") and name != "os":
+            found[name] = [value]
+        elif value.startswith("${{") and value.endswith("}}"):
+            picks = re.findall(r"fromJSON\(([^)]*)\)", value)
+            assert picks and all(re.fullmatch(r"'\[[^']*\]'", one) for one in picks), (
+                f"a matrix os this test can't read: {value!r}")
+            found[name] = list(dict.fromkeys(
+                one for pick in picks for one in json.loads(pick[1:-1])))
+        else:
+            raise AssertionError(f"a matrix line this test can't read: {line!r}")
+    return found
+
+
+def legs(block: str) -> list[dict[str, object]]:
+    """A job's legs as GitHub makes them: one per combination of its matrix's values, each
+    `include` row added to every combination whose own values it agrees with or, if it
+    agrees with none, a leg of its own. A job with no matrix is one leg."""
+    if not re.search(r"^      matrix:", block, re.MULTILINE):
+        return [{}]
+    assert re.search(r"^      matrix:$", block, re.MULTILINE), (
+        "a matrix given whole as one expression, which this test can't expand")
+    lists = matrix_lists(block)
+    combined: list[dict[str, object]] = (
+        [dict(zip(lists, one)) for one in itertools.product(*lists.values())]
+        if lists else [])
+    added: list[dict[str, object]] = []
+    for row in matrix_include(block):
+        fits = [leg for leg in combined
+                if all(leg[key] == value for key, value in row.items() if key in lists)]
+        for leg in fits:
+            leg.update(row)
+        if not fits:
+            added.append(dict(row))
+    return combined + added
+
+
+def runs_on(block: str, leg: dict[str, object]) -> tuple[tuple[str, ...], str | None]:
+    """The labels a leg's runner is picked by, and the GitHub-hosted label the leg names
+    itself (its `matrix.os`, or a lone literal), if it names one. Each form the workflows
+    use is read as GitHub reads it; any other fails, so a new one is taught here first."""
+    value = re.search(r"^    runs-on: (.*)$", block, re.MULTILINE)
+    assert value is not None, "a job with no runs-on this test can read"
+    value = value.group(1).strip()
+    listed = re.fullmatch(r"\[([^]]*)\]", value)
+    if listed:
+        return tuple(scalar(one) for one in listed.group(1).split(",")), None
+    value = scalar(value)
+    mapping = OS_MAPPING.fullmatch(value)
+    if value == "${{ matrix.os }}" or mapping:
+        system = leg.get("os")
+        assert isinstance(system, str), ("a leg with no matrix.os", leg)
+        if mapping and system == mapping.group(1):
+            return tuple(json.loads(mapping.group(2))), system
+        return (system,), system
+    assert re.fullmatch(r"[A-Za-z0-9._-]+", value), (
+        f"a runs-on form this test can't resolve: {value!r}")
+    return (value,), value
+
+
+def test_every_macos_leg_runs_on_the_self_hosted_mac_and_nothing_else_moves():
+    mac_legs = 0
+    for name in workflow_names():
+        self_hosted = False
+        for job, block in jobs(name).items():
+            runners = set()
+            for leg in legs(block):
+                labels, named = runs_on(block, leg)
+                runners.add(labels)
+                where = (name, job, leg, labels)
+                assert not any(HOSTED_MAC.fullmatch(one) for one in labels), where
+                if "self-hosted" in labels:
+                    self_hosted = True
+                    assert sorted(labels) == sorted(MAC_LABELS), where
+                if leg.get("os") == "macos-latest" or job == "rounds-macos":
+                    mac_legs += 1
+                    assert sorted(labels) == sorted(MAC_LABELS), where
+                elif named is not None:
+                    assert labels == (named,), where
+                else:
+                    assert "self-hosted" not in labels, where
+            assert runners == RUNNERS.get((name, job), {("ubuntu-latest",)}), (name, job)
+        if self_hosted:
+            assert not re.search(r"\bpull_request(_target)?\b", on_push(name)), name
+    assert mac_legs
+
+
+@pytest.mark.parametrize(("value", "leg", "labels", "named"), [
+    ("ubuntu-latest", {}, ("ubuntu-latest",), "ubuntu-latest"),
+    ("[self-hosted, macOS]", {}, ("self-hosted", "macOS"), None),
+    ("${{ matrix.os }}", {"os": "macos-latest"}, ("macos-latest",), "macos-latest"),
+    ("${{ matrix.os == 'macos-latest' && fromJSON('[\"self-hosted\",\"x\"]') "
+     "|| matrix.os }}", {"os": "macos-latest"}, ("self-hosted", "x"), "macos-latest"),
+    ("${{ matrix.os == 'macos-latest' && fromJSON('[\"self-hosted\",\"x\"]') "
+     "|| matrix.os }}", {"os": "windows-latest"}, ("windows-latest",), "windows-latest"),
+    ('"macos-latest"', {}, ("macos-latest",), "macos-latest"),
+    ("[\"macos-latest\"]", {}, ("macos-latest",), None),
+    ("[\"self-hosted\", 'macOS']", {}, ("self-hosted", "macOS"), None),
+    ("'${{ matrix.os }}'", {"os": "macos-latest"}, ("macos-latest",), "macos-latest"),
+])
+def test_runs_on_resolves_each_form_for_the_leg(value, leg, labels, named):
+    assert runs_on(f"    runs-on: {value}", leg) == (labels, named)
+
+
+@pytest.mark.parametrize("value", [
+    "${{ matrix.runner }}",
+    "${{ matrix.os == 'macos-latest' && 'mac' || matrix.os }}",
+    "${{ fromJSON(needs.pick.outputs.runner) }}",
+])
+def test_runs_on_refuses_a_form_it_can_t_resolve(value):
+    with pytest.raises(AssertionError, match="can't resolve"):
+        runs_on(f"    runs-on: {value}", {"os": "macos-latest"})
+
+
+def test_legs_expand_the_matrix_and_each_include_row():
+    block = """    strategy:
+      matrix:
+        os: [windows-latest, macos-latest]
+        group: [a, b]
+        include:
+          - group: a
+            bound: 9
+          - os: ubuntu-latest
+            group: c
+    runs-on: ${{ matrix.os }}"""
+    assert legs(block) == [
+        {"os": "windows-latest", "group": "a", "bound": 9},
+        {"os": "windows-latest", "group": "b"},
+        {"os": "macos-latest", "group": "a", "bound": 9},
+        {"os": "macos-latest", "group": "b"},
+        {"os": "ubuntu-latest", "group": "c"},
+    ]
+
+
+def test_legs_read_include_rows_alone_an_os_expression_and_no_matrix():
+    only_rows = """      matrix:
+        include:
+          - os: macos-latest
+            engine: webkit
+          - os: windows-latest
+            engine: chromium"""
+    assert legs(only_rows) == [{"os": "macos-latest", "engine": "webkit"},
+                               {"os": "windows-latest", "engine": "chromium"}]
+    picked = """      matrix:
+        os: ${{ a && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "macos-latest"]') }}"""
+    assert legs(picked) == [{"os": "ubuntu-latest"}, {"os": "macos-latest"}]
+    assert legs("    runs-on: ubuntu-latest") == [{}]
+
+
+@pytest.mark.parametrize("matrix", [
+    "      matrix:\n        os: [a]\n        exclude:\n          - os: a",
+    "      matrix:\n        os: ${{ fromJSON(needs.pick.outputs.os) }}",
+    "      matrix: ${{ fromJSON(needs.pick.outputs.matrix) }}",
+    "      matrix:\n        os: macos-latest",
+    "      matrix:\n        - os: macos-latest",
+])
+def test_legs_refuse_a_matrix_they_can_t_expand(matrix):
+    with pytest.raises(AssertionError):
+        legs(matrix)
+
+
+def test_legs_read_quoted_matrix_and_include_values_as_yaml_does():
+    block = """      matrix:
+        os: ["windows-latest", 'macos-latest']
+        include:
+          - os: "macos-latest"
+            engine: 'webkit'
+          - os: "ubuntu-latest"
+            packages: ["web", ui]"""
+    assert legs(block) == [{"os": "windows-latest"},
+                           {"os": "macos-latest", "engine": "webkit"},
+                           {"os": "ubuntu-latest", "packages": ["web", "ui"]}]
+
+
+@pytest.mark.parametrize("value", [
+    '"a\\"b"',
+    "'a'b'",
+    '"a\\\\b"',
+    '"macos-latest',
+    "macos-latest'",
+])
+def test_a_quoted_value_yaml_may_read_otherwise_is_refused(value):
+    with pytest.raises(AssertionError, match="quoted value"):
+        scalar(value)
