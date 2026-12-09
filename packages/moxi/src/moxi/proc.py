@@ -490,8 +490,9 @@ def _await_cap(proc: subprocess.Popen, started_r: int, plan, timeout_s: float,
 
 
 def _spawn_capped(argv: Argv, cap, *, lifeline, env, cwd, stdout, stderr, detached: bool,
-                  output, windows_command) -> subprocess.Popen | int:
-    """`spawn` with `cap=`."""
+                  output, windows_command,
+                  extra_fds: tuple[int, ...] = ()) -> subprocess.Popen | int:
+    """`spawn` with `cap=`; `extra_fds` are passed to the command as well (POSIX)."""
     import selectors
 
     from . import _cap
@@ -508,7 +509,7 @@ def _spawn_capped(argv: Argv, cap, *, lifeline, env, cwd, stdout, stderr, detach
         command = _cap.capped_argv(plan, argv, started_fd=started_w)
         child = _spawn(command, lifeline=lifeline, env=env, cwd=cwd, stdout=stdout,
                        stderr=stderr, detached=detached, output=output,
-                       windows_command=None, extra_fds=(started_w,))
+                       windows_command=None, extra_fds=(started_w, *extra_fds))
         os.close(started_w)
         started_w = -1
         with selectors.DefaultSelector() as waiting:
@@ -803,7 +804,8 @@ def spawn(argv: Argv, *, lifeline: str | None = None,
           env: Mapping[str, str] | None = None, cwd: str | os.PathLike | None = None,
           stdout=None, stderr=None, detached: bool = False,
           output: str | os.PathLike | None = None,
-          windows_command: str | None = None, cap=None) -> subprocess.Popen | int:
+          windows_command: str | None = None, cap=None,
+          pass_fds: Sequence[int] = ()) -> subprocess.Popen | int:
     """Start `argv` without waiting for it.
 
     Without `detached`, the child holds a lifeline and ends when this process goes, by
@@ -860,13 +862,21 @@ def spawn(argv: Argv, *, lifeline: str | None = None,
     this process holds (with the `Popen` as `cap_job`, or, detached, until `status`
     reads the child's end). A cap that can't be made raises `CapError` and leaves no
     child running. A scope or watch cap with `windows_command` raises `ValueError`.
+
+    `pass_fds` are descriptors the command inherits at the same numbers, as `Popen`'s
+    `pass_fds`, through a scope's or a watch's wrapper too. POSIX only: a value on
+    Windows raises `ValueError`.
     """
+    extra_fds = tuple(pass_fds)
+    if extra_fds and _WINDOWS:
+        raise ValueError("pass_fds is POSIX only")
     if cap is not None:
         return _spawn_capped(argv, cap, lifeline=lifeline, env=env, cwd=cwd, stdout=stdout,
                              stderr=stderr, detached=detached, output=output,
-                             windows_command=windows_command)
+                             windows_command=windows_command, extra_fds=extra_fds)
     return _spawn(argv, lifeline=lifeline, env=env, cwd=cwd, stdout=stdout, stderr=stderr,
-                  detached=detached, output=output, windows_command=windows_command)
+                  detached=detached, output=output, windows_command=windows_command,
+                  extra_fds=extra_fds)
 
 
 def _spawn(argv: Argv, *, lifeline, env, cwd, stdout, stderr, detached: bool, output,

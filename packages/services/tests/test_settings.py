@@ -16,6 +16,10 @@ def test_the_schema_passes_the_cores_check_with_its_page_fields():
 def test_show_json_gives_the_switch_table_a_label_and_a_line(capsys):
     capsys.readouterr()
     assert cli.main(["config", "services", "show", "--json"]) == 0
-    (key,) = json.loads(capsys.readouterr().out)
-    assert (key["name"], key["label"]) == ("adopted", "Adopted timers")
+    found = {key["name"]: key for key in json.loads(capsys.readouterr().out)}
+    assert sorted(found) == ["adopted", "alerts.enabled"]
+    key = found["adopted"]
+    assert key["label"] == "Adopted timers"
     assert key["line"] and key["common"] is False and key["hurts"] is None
+    switch = found["alerts.enabled"]
+    assert switch["label"] == "Alert on failing checks" and switch["line"]

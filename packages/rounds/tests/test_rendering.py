@@ -125,6 +125,10 @@ No build.
 
 No waiting item.
 
+## Switches
+
+No switch.
+
 ## Decisions
 
 No decision.
@@ -200,6 +204,10 @@ No build.
 ## Waiting items
 
 No waiting item.
+
+## Switches
+
+No switch.
 
 ## Decisions
 
@@ -322,8 +330,8 @@ def test_a_note_lists_what_showing_the_round_gives(rounds, capsys):
         assert f"- {one['id']}: {one['text']}" in text
         assert f"  {one['id']}: {one['text']}" in printed
     assert [part.title for part in rendering.PARTS] == [
-        "Flow", "Builds", "Waiting items", "Decisions", "Questions", "Rulings",
-        "Verdicts", "Repairs", "History"]
+        "Flow", "Builds", "Waiting items", "Switches", "Decisions", "Questions",
+        "Rulings", "Verdicts", "Repairs", "History"]
     headings = [line[3:] for line in text.splitlines() if line.startswith("## ")]
     assert headings == [part.title for part in rendering.PARTS]
 

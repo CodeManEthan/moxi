@@ -71,14 +71,14 @@ package name stops it there, before any step runs. Then, in order:
    touches (`touch`, `pick`): a path under `packages/<p>/` touches `p`, the check's own
    folder `packages/moxi-dev/` included, and one under `packages/` outside every member
    touches nothing. A root path touches the packages whose tests read it. `README.md`
-   touches `memory`, publishing's two workflow files `publishing`, and `ci.yml` and
-   `queue.yml` `moxi-dev` (`READ_BY`); the other workflows (`.github/`), `docs/` and
-   `CONTRIBUTING.md` touch nothing (`PICKS_NOTHING`); the root `pyproject.toml` touches
-   `moxi` and `moxi-dev`, the license, the git files and the static steps' allow files
-   `moxi-dev`, `tools/web/client.d.ts` `ui` and `moxi-dev`, and the lock and
-   `SECURITY.md` nothing (`ROOT_READERS`). A page's generated `build-stamp.txt` picks
-   nothing. Any other root path, the web toolchain's other files and a root file added
-   later among them, picks every package. No dependent is added.
+   touches `memory`, publishing's two workflow files `publishing`, and `ci.yml`,
+   `check.yml` and `queue.yml` `moxi-dev` (`READ_BY`); the other workflows (`.github/`),
+   `docs/` and `CONTRIBUTING.md` touch nothing (`PICKS_NOTHING`); the root
+   `pyproject.toml` touches `moxi` and `moxi-dev`, the license, the git files and the
+   static steps' allow files `moxi-dev`, `tools/web/client.d.ts` `ui` and `moxi-dev`,
+   and the lock and `SECURITY.md` nothing (`ROOT_READERS`). A page's generated
+   `build-stamp.txt` picks nothing. Any other root path, the web toolchain's other files
+   and a root file added later among them, picks every package. No dependent is added.
 
    With `--with-dependents` the pick is wider, as CI runs it. A path under
    `packages/moxi-dev/` picks every package, but its rename table, which the renames
@@ -136,8 +136,14 @@ package name stops it there, before any step runs. Then, in order:
    no Node. Thus a hand-edited stamp still fails when the touched pick picks no package.
    Then, when `node` and `npm` are on PATH and the root's `node_modules` exists,
    `npm run check` compares the built files byte for byte with what the pinned
-   toolchain makes from their sources, so a built file edited by hand fails too; without
-   them a printed line says the compare was left out. A failure here stops the check.
+   toolchain makes from their sources, so a built file edited by hand fails too. Without
+   them a printed line says the compare was left out and why. Where the check picks by
+   the changed paths and one of them is a web input (`stamp.is_input`: a package's `web/`
+   files, `tools/web/`, the root's npm lock) or a built file (`stamp.is_output`: a file
+   under a package's `src/moxi_<name>/web/`), the line also says the change touched web
+   inputs or built files and the step fails (`web fail`), since the check could not
+   check that change; otherwise, under `--full` and under `--package`, it reads
+   `web skipped` and passes. A failure here stops the check.
 5. Sync the check's own environment, `.moxi-dev/env-3.12` under the root, with every
    package, extra and group at the lowest Python the packages support. The root's own
    `.venv` is never touched. A failed sync stops the check here.
@@ -527,10 +533,11 @@ PICKS_NOTHING = frozenset({".github", "docs", "CONTRIBUTING.md", "README.md"})
 # Root paths a package's tests read, each with that package's folder in `packages/`: a
 # change to one picks the package. memory's contract test reads the package table in the
 # root README; publishing's tests hold its workflow files equal to its templates; the
-# check's own tests hold the full check's workflow and the merge queue's.
+# check's own tests hold the full check's workflow, a branch tip's and the merge queue's.
 READ_BY = {"README.md": "memory",
            ".github/workflows/publishing.yml": "publishing",
            ".github/workflows/release.yml": "publishing",
+           ".github/workflows/check.yml": "moxi-dev",
            ".github/workflows/ci.yml": "moxi-dev",
            ".github/workflows/queue.yml": "moxi-dev"}
 
@@ -1168,7 +1175,8 @@ def check(root: Path, *, full: bool = False, base: str | None = None,
             steps = _Steps(root, members, workers, env, run, plan, result,
                            changed=changed, findings=findings, base=base or "main",
                            file_args=file_args,
-                           with_dependents=with_dependents, probe=probe, suite_bound_s=bound_s,
+                           with_dependents=with_dependents, is_named=given is not None,
+                           probe=probe, suite_bound_s=bound_s,
                            sweep=lambda: _swept(sweep), standing=standing, listing=listed)
             if steps.all(chosen, whole_tree=not packages):
                 result.code = 0
@@ -1254,6 +1262,8 @@ class _Steps:
     base: str = "main"
     file_args: Sequence[str] = ()             # --test-file, --leave-out-test-file
     with_dependents: bool = False
+    #: Whether `--package` named the packages: the web step then reads no changed paths.
+    is_named: bool = False
     probe: Probe = chromium_probe
     suite_bound_s: float = SUITE_BOUND_S
     sweep: Callable[[], None] = lambda: None
@@ -1297,7 +1307,8 @@ class _Steps:
         if not chosen:
             result.web = result.sync = "skipped"
             return ok
-        if whole_tree and not _web(root, env, run, result):
+        changed = None if self.is_named else self.changed
+        if whole_tree and not _web(root, env, run, result, changed=changed):
             return False
         synced = self.sync()
         if synced is None:
@@ -1733,8 +1744,12 @@ def _stamps(root: Path, chosen: Sequence[Package], result: Result) -> bool:
     return not problems
 
 
-def _web(root: Path, env: Mapping[str, str], run: Run, result: Result) -> bool:
-    """`npm run check` when the stamps step found a page and Node can run it here."""
+def _web(root: Path, env: Mapping[str, str], run: Run, result: Result, *,
+         changed: Sequence[str] | None = None) -> bool:
+    """`npm run check` when the stamps step found a page and Node can run it here. Where
+    it can't run, a check whose `changed` paths hold a web input (`stamp.is_input`) or a
+    built file (`stamp.is_output`) fails; one with neither, or with no changed paths
+    (`--full`, `--package`), reads `skipped`."""
     if result.stamps != "pass":
         result.web = "none"
         return True
@@ -1744,10 +1759,14 @@ def _web(root: Path, env: Mapping[str, str], run: Run, result: Result) -> bool:
     if missing or not (root / "node_modules").is_dir():
         why = (f"no {' or '.join(missing)} on PATH" if missing
                else "no node_modules at the root (run `npm ci`)")
+        touched = changed is not None and any(stamp.is_input(rel) or stamp.is_output(rel)
+                                              for rel in changed)
+        said = ("; the change touched web inputs or built files, so the check fails"
+                if touched else "")
         print(f"moxi-dev check: the built web files were not compared with their "
-              f"sources: {why}", file=sys.stderr, flush=True)
-        result.web = "skipped"
-        return True
+              f"sources: {why}{said}", file=sys.stderr, flush=True)
+        result.web = "fail" if touched else "skipped"
+        return not touched
     # The path `which` found: on Windows npm is `npm.cmd`, which a bare `npm` can't start.
     ok = run([found["npm"], "run", "check"], root, env) == 0
     result.web = "pass" if ok else "fail"

@@ -1,5 +1,6 @@
-"""The repository's two check workflows: ci.yml, the full check, and queue.yml, the
-scoped check of a merge queue's candidate on a `ci/queue-` branch.
+"""The repository's three check workflows: ci.yml, the full check; queue.yml, the
+scoped check of a merge queue's candidate on a `ci/queue-` branch; and check.yml, the
+scoped check of a branch's tip pushed to any other `ci/` branch but `ci/main`.
 
 The files are read as text, a job by its two-space key under `jobs:`, so no YAML
 library is needed. The tests need the repository; an sdist has no `.github`.
@@ -29,11 +30,16 @@ pytestmark = pytest.mark.skipif(not (WORKFLOWS / "queue.yml").is_file(),
 #: A candidate's branch: main's head's first 12 hex digits, then the batch's number.
 CANDIDATE = "ci/queue-0123456789ab-1"
 
-#: The labels of the repository's self-hosted macOS runners: every macOS job runs there.
-MAC_LABELS = ("self-hosted", "macOS", "ARM64", "moxi-mac-1")
+#: The runner every macOS job runs on by default: GitHub's hosted macOS runner.
+MAC_RUNNER = "macos-latest"
 
-#: Those labels as a job's `runs-on` lists them.
-MAC_RUNNER = f"[{', '.join(MAC_LABELS)}]"
+#: The repository variable that moves every macOS job off GitHub's hosted runner, and
+#: the value that does it.
+MAC_SWITCH = ("MOXI_MAC_RUNNER", "mac-1")
+
+#: The labels of the repository's self-hosted macOS runners, where every macOS job runs
+#: while the switch is on.
+MAC_LABELS = ("self-hosted", "macOS", "ARM64", "moxi-mac-1")
 
 
 def text(name: str) -> str:
@@ -78,8 +84,8 @@ def browser_packages_of_queue() -> list[str]:
     return line.split()
 
 
-def test_ci_runs_on_every_branch_but_a_candidate_s():
-    assert on_push("ci.yml") == '  push:\n    branches-ignore: ["ci/queue-*"]\n'
+def test_ci_runs_on_every_branch_but_a_ci_one_and_on_ci_main():
+    assert on_push("ci.yml") == '  push:\n    branches: ["**", "!ci/**", "ci/main"]\n'
 
 
 def test_queue_runs_only_on_a_candidate_s_branch():
@@ -218,6 +224,23 @@ def test_a_pushed_branch_checks_with_the_dependents_and_the_full_check_takes_no_
     assert not any("--with-dependents" in line for lines in full.values() for line in lines)
 
 
+def test_a_pushed_branch_s_check_installs_the_npm_packages_first_under_its_own_if():
+    """The scoped check fails a change to a page it can't compare, so on a pushed branch
+    the root's `node_modules` is there before it: `npm ci` after Node is set up and
+    before the check, on exactly the check's terms."""
+    linux = steps(jobs("ci.yml")["linux"])
+    scoped = next(at for at, step in enumerate(linux)
+                  if check_args(step) == ["--with-dependents", "--base", "origin/main"])
+    installs = [at for at, step in enumerate(linux) if run_of(step) == "npm ci"]
+    node = [at for at, step in enumerate(linux) if sets_node_up(step)]
+    assert len(installs) == 1 and node and node[0] < installs[0] < scoped
+
+    def condition(step: str) -> str:
+        return re.search(r"^        if: (.*)$", step, re.MULTILINE).group(1)
+
+    assert condition(linux[installs[0]]) == condition(linux[scoped])
+
+
 def test_the_browser_jobs_run_the_picked_packages_ci_runs_and_skip_when_none():
     assert browser_packages_of_queue() == browser_packages_of_ci()
     browser = jobs("queue.yml")["browser"]
@@ -237,8 +260,10 @@ def test_the_browser_and_web_steps_are_ci_s():
 
     assert steps(queue["browser"]) == steps(ci["browser"])
     assert steps(queue["web"]) == steps(ci["web"])
-    # ci.yml's web job runs on Linux alone on a ci/ branch; so does the candidate's.
+    # ci.yml's web job runs on Linux alone on a ci/ branch; so do the candidate's and a
+    # branch tip's, which is queue.yml's job as it is.
     assert "os: [ubuntu-latest]" in queue["web"]
+    assert jobs("check.yml")["web"].rstrip() == queue["web"].rstrip()
 
 
 def test_the_browser_install_retries_only_an_apt_failure():
@@ -263,6 +288,109 @@ def test_the_browser_install_retries_only_an_apt_failure():
         step = "until sudo apt-get update && sudo apt-get install -y fontconfig"  # noqa: MX6 -- the Ubuntu runner's step
         assert f"{step} fonts-dejavu-core; do" in fonts
         assert 'left_s="$((started + 720 - $(date +%s)))"' in fonts
+
+
+# --- check.yml, a branch tip's check ------------------------------------------------------
+
+def test_the_build_check_runs_on_every_ci_branch_but_ci_main_and_a_candidate_s():
+    assert on_push("check.yml") == (
+        '  push:\n    branches: ["ci/**", "!ci/main", "!ci/queue-*"]\n')
+    assert re.search(r"^name: build-check$", text("check.yml"), re.MULTILINE)
+    # A newer push to the same branch cancels the run still going.
+    assert ("concurrency:\n  group: build-check-${{ github.ref }}\n"
+            "  cancel-in-progress: true\n") in text("check.yml")
+
+
+def test_no_job_of_the_build_check_is_named_linux():
+    found = jobs("check.yml")
+    assert set(found) == {"pick", "scoped-tree", "scoped", "web"}
+    for key, block in found.items():
+        assert not key.startswith("linux")
+        named = re.search(r"^    name: (.*)$", block, re.MULTILINE)
+        assert named is None or "linux" not in named.group(1)
+        assert "    if: ${{ !github.event.deleted" in block, key
+
+
+def test_the_build_check_finds_its_base_among_main_s_commits_and_picks_the_touched():
+    pick = jobs("check.yml")["pick"]
+    # ci/main and every candidate are fetched; a candidate gives the main commit in its
+    # name, never its tip.
+    assert "git fetch --no-tags --quiet origin '+refs/heads/ci/*:refs/remotes/origin/ci/*'" in pick
+    assert "'refs/remotes/origin/ci/main^{commit}'" in pick
+    assert "'refs/remotes/origin/ci/queue-*'" in pick
+    assert 'short="${ref#ci/queue-}"' in pick and "[0-9a-f]{12}" in pick
+    assert 'git merge-base --is-ancestor "$other" "${found[$i]}"' in pick
+    assert 'echo "base=$base" >> "$GITHUB_OUTPUT"' in pick
+    assert '>> "$GITHUB_STEP_SUMMARY"' in pick
+    # The touched packages alone, without their dependents; with no base, every member.
+    assert ('picked="$(uv run --locked --package moxi-dev moxi-dev check --pick --base '
+            '"$BASE" | jq -c .packages)"') in pick
+    assert "--with-dependents" not in pick
+    assert '["tool"]["uv"]["workspace"]["members"]' in pick
+    assert 'echo "picked: $picked"' in pick
+    assert 'echo "picked for scoped (*): $scoped"' in pick
+    # The scoped matrix's order is the candidate's: the slowest suites first.
+    assert re.search(r"^          SCOPED_FIRST: (.*)$", pick, re.MULTILINE).group(1).split() \
+        == scoped_first()
+    program = re.compile(r'scoped="\$\(jq -nc .*?\)"', re.DOTALL)
+    assert program.search(pick).group(0) == program.search(jobs("queue.yml")["pick"]).group(0)
+
+
+def test_the_build_check_s_scoped_jobs_check_one_package_each_six_at_once():
+    found = jobs("check.yml")
+    assert found["scoped-tree"].rstrip() == jobs("queue.yml")["scoped-tree"].rstrip()
+    scoped = found["scoped"]
+    assert "    needs: pick\n" in scoped
+    assert ("    if: ${{ !github.event.deleted && needs.pick.outputs.scoped != '[]' }}"
+            in scoped)
+    assert "      fail-fast: false\n" in scoped
+    assert "        package: ${{ fromJSON(needs.pick.outputs.scoped) }}" in scoped
+    assert "      max-parallel: 6\n" in scoped
+    assert "timeout-minutes: 60" in scoped
+    assert ('uv run --locked moxi-dev check --with-dependents --base "$BASE" '
+            '--package "$PACKAGE" 2>&1 | tee "$log"') in scoped
+    assert 'uv run --locked moxi-dev check --full --package "$PACKAGE" 2>&1 | tee "$log"' \
+        in scoped
+
+
+def chromium_packages() -> list[str]:
+    line = re.search(r"^          CHROMIUM: (.*)$", jobs("check.yml")["pick"],
+                     re.MULTILINE).group(1)
+    return line.split()
+
+
+def test_the_build_check_gives_chromium_to_each_package_whose_check_drives_a_browser():
+    assert chromium_packages() == [package.dir for package in check.load_workspace(REPO)
+                                   if package.browser]
+    scoped = jobs("check.yml")["scoped"]
+    browser = [step for step in steps(scoped)
+               if "if: contains(fromJSON(needs.pick.outputs.browser), matrix.package)"
+               in step]
+    # The steps ci.yml's browser jobs take before their tests, Chromium's alone.
+    names = ["apt fails fast on a host that does not answer",
+             "install the browser and the system libraries it needs",
+             "the fallback fonts", "the theme's first font is not installed"]
+    assert [re.search(r"- name: (.*)", step).group(1) for step in browser] == names
+    ci = {re.search(r"- name: (.*)", step).group(1): step
+          for step in steps(jobs("ci.yml")["browser"]) if "- name: " in step}
+    for step in browser:
+        name = re.search(r"- name: (.*)", step).group(1)
+        own = step.replace(
+            "\n        if: contains(fromJSON(needs.pick.outputs.browser), matrix.package)", "")
+        assert own == ci[name].replace("${{ matrix.engine }}", "chromium"), name
+
+
+def test_a_build_check_that_leaves_browser_tests_out_fails_its_job(capsys):
+    scoped = jobs("check.yml")["scoped"]
+    said = re.search(r'if grep -qF "(.*)" "\$log"; then\n\s*echo "::error::', scoped)
+    assert said is not None
+    workspace = check.load_workspace(REPO)
+    plans, left_out = check.browser_plans(workspace, REPO / ".venv", {},
+                                          lambda python, env: "no browser", "check")
+    assert left_out and set(plans) == set(left_out)
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == len(left_out)
+    assert all(said.group(1) in line for line in lines)
 
 
 def _main_ci(monkeypatch, job_names: list[str]) -> list[str]:
@@ -538,7 +666,7 @@ def test_rounds_jobs_run_on_other_s_terms_and_system_setup():
         block = ci[job]
         for key in ("if", "continue-on-error", "timeout-minutes"):
             assert setting(block, key) == setting(other, key)
-        assert setting(block, "runs-on") == system
+        assert runs_on(block, {})[0] == (system,)
         before_check = steps(block)[:next(
             at for at, step in enumerate(steps(block)) if check_args(step) is not None)]
         assert any("actions/checkout@" in step for step in before_check)
@@ -613,26 +741,112 @@ def test_the_release_gate_names_exactly_the_group_and_rounds_legs():
     assert "other (macos-latest)" not in full_jobs
 
 
+# --- Node before every package's tests ---------------------------------------------------
+
+def run_of(step: str) -> str:
+    """What a step runs: its `run` value, every line of a block included; empty for a step
+    with no `run`."""
+    lines = step.split("\n")
+    for at, line in enumerate(lines):
+        key = re.fullmatch(r"      - run:(.*)|        run:(.*)", line)
+        if key is None:
+            continue
+        found = [(key.group(1) if key.group(1) is not None else key.group(2)).strip()]
+        found += [more.strip() for more in itertools.takewhile(
+            lambda more: more.startswith("          "), lines[at + 1:])]
+        return "\n".join(found)
+    return ""
+
+
+def runs_tests(step: str) -> bool:
+    """Whether a step runs a package's Python tests: its `run` calls `moxi-dev check` or
+    `pytest`."""
+    run = run_of(step)
+    return bool(re.search(r"(?<![\w.-])moxi-dev check(?![\w-])", run)
+                or re.search(r"(?<![\w.-])pytest(?![\w.-])", run))
+
+
+def sets_node_up(step: str) -> bool:
+    """Whether a step sets Node up from `.nvmrc` on every system: `actions/setup-node`
+    with `node-version-file: .nvmrc` and no `if`."""
+    return (re.match(r"      - uses: actions/setup-node@", step) is not None
+            and re.search(r"^          node-version-file: \.nvmrc$", step, re.MULTILINE)
+            is not None
+            and re.search(r"^        if:", step, re.MULTILINE) is None)
+
+
+def node_reach(blocks: dict[str, str]) -> tuple[list[str], list[str]]:
+    """The jobs with a step that runs a package's tests, and of those the jobs where such
+    a step comes before any step that sets Node up from `.nvmrc`."""
+    reached: list[str] = []
+    missing: list[str] = []
+    for job, block in blocks.items():
+        has_node = False
+        for step in steps(block):
+            if sets_node_up(step):
+                has_node = True
+            elif runs_tests(step):
+                if job not in reached:
+                    reached.append(job)
+                if not has_node and job not in missing:
+                    missing.append(job)
+    return reached, missing
+
+
+SAMPLE_NODE = """\
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc"""
+
+
+@pytest.mark.parametrize(("step_lines", "reached", "missing"), [
+    pytest.param([SAMPLE_NODE, "      - run: uv run pytest -n auto"], ["job"], [],
+                 id="node-first"),
+    pytest.param(["      - run: uv run pytest", SAMPLE_NODE], ["job"], ["job"],
+                 id="node-after"),
+    pytest.param(["      - name: a block\n        run: |\n          set -e\n"
+                  "          uv run --locked moxi-dev check --full"], ["job"], ["job"],
+                 id="block-run"),
+    pytest.param([SAMPLE_NODE.replace("        with:", "        if: runner.os == 'macOS'\n"
+                                                    "        with:"),
+                  "      - run: uv run pytest"], ["job"], ["job"], id="node-under-an-if"),
+    pytest.param([SAMPLE_NODE.replace(".nvmrc", "22"), "      - run: uv run pytest"],
+                 ["job"], ["job"], id="node-not-from-nvmrc"),
+    pytest.param(["      - name: the pytest cache\n        run: uv sync --locked"], [], [],
+                 id="pytest-only-in-a-name"),
+])
+def test_the_node_reach_reads_each_form_of_step(step_lines, reached, missing):
+    block = "    runs-on: ubuntu-latest\n    steps:\n" + "\n".join(step_lines)
+    assert node_reach({"job": block}) == (reached, missing)
+
+
+def test_every_ci_job_that_runs_a_package_s_tests_sets_node_up_from_nvmrc_first():
+    reached, missing = node_reach(jobs("ci.yml"))
+    assert missing == [], f"no Node from .nvmrc before their tests: {missing}"
+    assert "linux" in reached
+
+
 # --- where each job's every leg runs ----------------------------------------------------
 
-#: The runs-on expression that sends a leg whose `matrix.os` is the named value to the
-#: listed labels and leaves every other leg on its `matrix.os`.
-OS_MAPPING = re.compile(r"\$\{\{ matrix\.os == '([^']+)' && fromJSON\('(\[[^']*\])'\) "
-                        r"\|\| matrix\.os \}\}")
+#: The runs-on expression that sends a leg to the listed labels while a repository
+#: variable holds the named value (and, with a `matrix.os` test first, only a leg whose
+#: `matrix.os` is that value), and every other leg to its fallback: its `matrix.os`, or
+#: a quoted literal.
+SWITCHED = re.compile(r"\$\{\{ (?:matrix\.os == '([^']+)' && )?vars\.([A-Za-z_]\w*) == "
+                      r"'([^']+)' && fromJSON\('(\[[^']*\])'\) "
+                      r"\|\| (matrix\.os|'[A-Za-z0-9._-]+') \}\}")
 
-#: A label GitHub gives its own hosted macOS runners: macos-latest, macos-15 and the like.
-HOSTED_MAC = re.compile(r"macos-\S+", re.IGNORECASE)
-
-#: The runners each job's legs resolve to where that isn't Linux on GitHub's runners
-#: alone; every leg of a job not named here runs on ubuntu-latest.
+#: The runners each job's legs resolve to, with no repository variable set, where that
+#: isn't Linux on GitHub's runners alone; every leg of a job not named here runs on
+#: ubuntu-latest.
 RUNNERS = {
-    ("ci.yml", "browser-other"): {("windows-latest",), MAC_LABELS},
-    ("ci.yml", "every-os"): {("windows-latest",), MAC_LABELS},
-    ("ci.yml", "other"): {("windows-latest",), MAC_LABELS},
-    ("ci.yml", "rounds-macos"): {MAC_LABELS},
+    ("ci.yml", "browser-other"): {("windows-latest",), (MAC_RUNNER,)},
+    ("ci.yml", "every-os"): {("windows-latest",), (MAC_RUNNER,)},
+    ("ci.yml", "other"): {("windows-latest",), (MAC_RUNNER,)},
+    ("ci.yml", "rounds-macos"): {(MAC_RUNNER,)},
     ("ci.yml", "rounds-windows"): {("windows-latest",)},
     ("ci.yml", "secrets-windows"): {("windows-latest",)},
-    ("ci.yml", "web"): {("ubuntu-latest",), ("windows-latest",), MAC_LABELS},
+    ("ci.yml", "web"): {("ubuntu-latest",), ("windows-latest",), (MAC_RUNNER,)},
 }
 
 
@@ -722,10 +936,20 @@ def legs(block: str) -> list[dict[str, object]]:
     return combined + added
 
 
-def runs_on(block: str, leg: dict[str, object]) -> tuple[tuple[str, ...], str | None]:
+def holds(variables: dict[str, str] | None, name: str, value: str) -> bool:
+    """Whether the repository variable `name` equals `value` as GitHub's `==` reads it:
+    strings compared ignoring case, and an unset variable equal to no value given here."""
+    found = (variables or {}).get(name)
+    return found is not None and found.casefold() == value.casefold()
+
+
+def runs_on(block: str, leg: dict[str, object],
+            variables: dict[str, str] | None = None) -> tuple[tuple[str, ...], str | None]:
     """The labels a leg's runner is picked by, and the GitHub-hosted label the leg names
-    itself (its `matrix.os`, or a lone literal), if it names one. Each form the workflows
-    use is read as GitHub reads it; any other fails, so a new one is taught here first."""
+    itself (its `matrix.os`, or a lone literal), if it names one. `variables` are the
+    repository's variables, none set by default, as on a fork. Each form the workflows
+    use is read as GitHub reads it, a variable's value compared ignoring case as GitHub's
+    `==` compares strings; any other form fails, so a new one is taught here first."""
     value = re.search(r"^    runs-on: (.*)$", block, re.MULTILINE)
     assert value is not None, "a job with no runs-on this test can read"
     value = value.group(1).strip()
@@ -733,65 +957,113 @@ def runs_on(block: str, leg: dict[str, object]) -> tuple[tuple[str, ...], str | 
     if listed:
         return tuple(scalar(one) for one in listed.group(1).split(",")), None
     value = scalar(value)
-    mapping = OS_MAPPING.fullmatch(value)
-    if value == "${{ matrix.os }}" or mapping:
+    switched = SWITCHED.fullmatch(value)
+    if switched and switched.group(5) != "matrix.os":
+        assert switched.group(1) is None, (
+            f"a runs-on form this test can't resolve: {value!r}")
+        literal = switched.group(5)[1:-1]
+        if holds(variables, switched.group(2), switched.group(3)):
+            return tuple(json.loads(switched.group(4))), None
+        return (literal,), literal
+    if value == "${{ matrix.os }}" or switched:
         system = leg.get("os")
         assert isinstance(system, str), ("a leg with no matrix.os", leg)
-        if mapping and system == mapping.group(1):
-            return tuple(json.loads(mapping.group(2))), system
+        if (switched and switched.group(1) in (None, system)
+                and holds(variables, switched.group(2), switched.group(3))):
+            return tuple(json.loads(switched.group(4))), system
         return (system,), system
     assert re.fullmatch(r"[A-Za-z0-9._-]+", value), (
         f"a runs-on form this test can't resolve: {value!r}")
     return (value,), value
 
 
-def test_every_macos_leg_runs_on_the_self_hosted_mac_and_nothing_else_moves():
-    mac_legs = 0
+def every_leg(variables: dict[str, str]) -> dict[tuple[str, str, str], tuple[str, ...]]:
+    """Every leg of every workflow's every job, by workflow, job and leg, and the labels
+    its runner is picked by with the repository's variables set to `variables`."""
+    found = {}
     for name in workflow_names():
-        self_hosted = False
         for job, block in jobs(name).items():
-            runners = set()
             for leg in legs(block):
-                labels, named = runs_on(block, leg)
-                runners.add(labels)
-                where = (name, job, leg, labels)
-                assert not any(HOSTED_MAC.fullmatch(one) for one in labels), where
-                if "self-hosted" in labels:
-                    self_hosted = True
-                    assert sorted(labels) == sorted(MAC_LABELS), where
-                if leg.get("os") == "macos-latest" or job == "rounds-macos":
-                    mac_legs += 1
-                    assert sorted(labels) == sorted(MAC_LABELS), where
-                elif named is not None:
-                    assert labels == (named,), where
-                else:
-                    assert "self-hosted" not in labels, where
-            assert runners == RUNNERS.get((name, job), {("ubuntu-latest",)}), (name, job)
-        if self_hosted:
-            assert not re.search(r"\bpull_request(_target)?\b", on_push(name)), name
+                found[(name, job, json.dumps(leg, sort_keys=True))] = (
+                    runs_on(block, leg, variables)[0])
+    return found
+
+
+def is_mac(job: str, leg: str) -> bool:
+    return json.loads(leg).get("os") == MAC_RUNNER or job == "rounds-macos"
+
+
+def test_every_macos_leg_runs_hosted_by_default_and_no_job_names_self_hosted():
+    runners: dict[tuple[str, str], set[tuple[str, ...]]] = {}
+    mac_legs = 0
+    for (name, job, leg), labels in every_leg({}).items():
+        runners.setdefault((name, job), set()).add(labels)
+        assert "self-hosted" not in labels, (name, job, leg, labels)
+        if is_mac(job, leg):
+            mac_legs += 1
+            assert labels == (MAC_RUNNER,), (name, job, leg, labels)
     assert mac_legs
+    for key, found in runners.items():
+        assert found == RUNNERS.get(key, {("ubuntu-latest",)}), key
 
 
-@pytest.mark.parametrize(("value", "leg", "labels", "named"), [
-    ("ubuntu-latest", {}, ("ubuntu-latest",), "ubuntu-latest"),
-    ("[self-hosted, macOS]", {}, ("self-hosted", "macOS"), None),
-    ("${{ matrix.os }}", {"os": "macos-latest"}, ("macos-latest",), "macos-latest"),
-    ("${{ matrix.os == 'macos-latest' && fromJSON('[\"self-hosted\",\"x\"]') "
-     "|| matrix.os }}", {"os": "macos-latest"}, ("self-hosted", "x"), "macos-latest"),
-    ("${{ matrix.os == 'macos-latest' && fromJSON('[\"self-hosted\",\"x\"]') "
-     "|| matrix.os }}", {"os": "windows-latest"}, ("windows-latest",), "windows-latest"),
-    ('"macos-latest"', {}, ("macos-latest",), "macos-latest"),
-    ("[\"macos-latest\"]", {}, ("macos-latest",), None),
-    ("[\"self-hosted\", 'macOS']", {}, ("self-hosted", "macOS"), None),
-    ("'${{ matrix.os }}'", {"os": "macos-latest"}, ("macos-latest",), "macos-latest"),
+@pytest.mark.parametrize("value", [MAC_SWITCH[1], "MAC-1", "Mac-1", "", "yes", "mac-2"])
+def test_the_switch_moves_every_macos_leg_to_mac_1_and_nothing_else(value):
+    hosted = every_leg({})
+    switched = every_leg({MAC_SWITCH[0]: value})
+    assert switched.keys() == hosted.keys()
+    for (name, job, leg), labels in switched.items():
+        where = (name, job, leg, labels)
+        if value.casefold() == MAC_SWITCH[1] and is_mac(job, leg):
+            assert labels == MAC_LABELS, where
+            assert not re.search(r"\bpull_request(_target)?\b", on_push(name)), name
+        else:
+            assert labels == hosted[(name, job, leg)], where
+
+
+#: The switch form's two shapes, as the tests below write them.
+ON_MATRIX = ("${{ matrix.os == 'macos-latest' && vars.SWITCH == 'on' && "
+             "fromJSON('[\"self-hosted\",\"x\"]') || matrix.os }}")
+ON_LITERAL = ("${{ vars.SWITCH == 'on' && fromJSON('[\"self-hosted\",\"x\"]') "
+              "|| 'macos-latest' }}")
+
+
+@pytest.mark.parametrize(("value", "leg", "variables", "labels", "named"), [
+    ("ubuntu-latest", {}, {}, ("ubuntu-latest",), "ubuntu-latest"),
+    ("[self-hosted, macOS]", {}, {}, ("self-hosted", "macOS"), None),
+    ("${{ matrix.os }}", {"os": "macos-latest"}, {}, ("macos-latest",), "macos-latest"),
+    (ON_MATRIX, {"os": "macos-latest"}, {}, ("macos-latest",), "macos-latest"),
+    (ON_MATRIX, {"os": "macos-latest"}, {"SWITCH": "off"}, ("macos-latest",),
+     "macos-latest"),
+    (ON_MATRIX, {"os": "macos-latest"}, {"SWITCH": "on"}, ("self-hosted", "x"),
+     "macos-latest"),
+    (ON_MATRIX, {"os": "macos-latest"}, {"SWITCH": "ON"}, ("self-hosted", "x"),
+     "macos-latest"),
+    (ON_MATRIX, {"os": "windows-latest"}, {"SWITCH": "on"}, ("windows-latest",),
+     "windows-latest"),
+    ("${{ vars.SWITCH == 'on' && fromJSON('[\"self-hosted\",\"x\"]') "
+     "|| matrix.os }}", {"os": "windows-latest"}, {"SWITCH": "on"},
+     ("self-hosted", "x"), "windows-latest"),
+    (ON_LITERAL, {}, {}, ("macos-latest",), "macos-latest"),
+    (ON_LITERAL, {}, {"SWITCH": "on"}, ("self-hosted", "x"), None),
+    (ON_LITERAL, {}, {"SWITCH": "On"}, ("self-hosted", "x"), None),
+    (ON_LITERAL, {}, {"SWITCH": "one"}, ("macos-latest",), "macos-latest"),
+    ('"macos-latest"', {}, {}, ("macos-latest",), "macos-latest"),
+    ("[\"macos-latest\"]", {}, {}, ("macos-latest",), None),
+    ("[\"self-hosted\", 'macOS']", {}, {}, ("self-hosted", "macOS"), None),
+    ("'${{ matrix.os }}'", {"os": "macos-latest"}, {}, ("macos-latest",), "macos-latest"),
 ])
-def test_runs_on_resolves_each_form_for_the_leg(value, leg, labels, named):
-    assert runs_on(f"    runs-on: {value}", leg) == (labels, named)
+def test_runs_on_resolves_each_form_for_the_leg(value, leg, variables, labels, named):
+    assert runs_on(f"    runs-on: {value}", leg, variables) == (labels, named)
 
 
 @pytest.mark.parametrize("value", [
     "${{ matrix.runner }}",
     "${{ matrix.os == 'macos-latest' && 'mac' || matrix.os }}",
+    "${{ matrix.os == 'macos-latest' && fromJSON('[\"self-hosted\",\"x\"]') "
+    "|| matrix.os }}",
+    "${{ matrix.os == 'macos-latest' && vars.SWITCH == 'on' && "
+    "fromJSON('[\"self-hosted\",\"x\"]') || 'macos-latest' }}",
     "${{ fromJSON(needs.pick.outputs.runner) }}",
 ])
 def test_runs_on_refuses_a_form_it_can_t_resolve(value):

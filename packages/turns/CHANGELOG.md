@@ -10,6 +10,15 @@
   lines; files not written for 14 days are removed at the next write. The core endpoint
   tells its adapter of every command's settle (`Harness.on_command_settled`).
 
+- An after-tool listener row may name tools in its new `tools` option. On Claude Code,
+  for a call of a named tool, that row's event carries the call's input and the tool's
+  result whole (`tool_input`, `tool_response`); other rows and other tools' calls get
+  the event as before. A pair past 4 MiB is left out and the call is still asked about
+  with `tool_io_dropped`; the `session` answer counts such calls per row
+  (`after_tool_dropped`, an optional field: the socket protocol stays version 2), and
+  the doctor shows a `warn` row for an endpoint that has any. The runner reads the tools
+  from its hello's `after_tool_io` and is 0.3.15; the host's PostToolUse command names
+  them with `--io-tool`. Codex and OpenCode forward neither.
 - The run limit warns once a turn before it refuses: the call that crosses
   `run_limit.warn_percent` (default 80, 0 is off) of either bound runs with the line
   `run_limit.warning_text`, whose default names the launch's hand-off file and its first

@@ -173,6 +173,31 @@ def test_a_stages_pages_are_recorded_by_the_freezing_and_never_change(
 
 
 @pytest.mark.parametrize("flow", DESIGNED)
+@pytest.mark.parametrize(("again", "said"), [
+    ('systems = ["macos", "windows"]',
+     "B1 is recorded with systems ['macos'], and the block gives it "
+     "['macos', 'windows']"),
+    (None, "B1 is recorded with systems ['macos'], and the block gives it []")])
+def test_a_stages_systems_are_recorded_by_the_freezing_and_never_change(
+        opened, flow, again, said):
+    round_dir = opened(flow)
+    design(round_dir, stage("B1") + '\nsystems = ["macos"]')
+    fold()
+    assert [one.systems for one in folded(round_dir).stages] == [("macos",)]
+    assert fold().version == 2
+    design(round_dir, stage("B1") + (f"\n{again}" if again else ""))
+    before = raw(round_dir)
+
+    with pytest.raises(BadBlock) as refused:
+        fold()
+
+    [problem] = refused.value.problems
+    assert said in problem.what and "never change" in problem.what
+    assert problem.line == line_with(round_dir, "systems" if again else "[[stage]]")
+    assert raw(round_dir) == before
+
+
+@pytest.mark.parametrize("flow", DESIGNED)
 def test_a_stage_that_stands_for_a_round_keeps_that_round(opened, flow):
     round_dir = opened(flow)
     design(round_dir, stage("B1", round_=CHILD))

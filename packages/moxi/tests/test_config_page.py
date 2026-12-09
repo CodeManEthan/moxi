@@ -264,7 +264,7 @@ def test_show_json_lists_choices_in_the_enums_order(site, tmp_path, monkeypatch,
 
 def test_show_json_of_the_core_carries_its_page_fields(capsys):
     keys = show_json(capsys, "moxi")
-    assert list(keys) == ["skills.form", "skills.harnesses", "harnesses",
+    assert list(keys) == ["skills.form", "skills.harnesses", "harnesses", "dependents",
                           "memory_cap.checks", "memory_cap.dev_scopes",
                           "memory_cap.required", "memory_cap.static_max_mib",
                           "memory_cap.tests", "memory_cap.tests_max_mib",

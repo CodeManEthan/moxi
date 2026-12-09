@@ -456,6 +456,27 @@ notice of that round, so the agent reads it once. A prompt listener row may ask 
 the session's recent turns with its `recent_turns` option; turns reads them live
 from the harness and puts them on the prompt's event.
 
+## After a tool call
+
+A registered module's `after-tool` listener row hears each tool call once it ran, and the
+text it answers is added to what the model reads after the tool. The rows share
+`after_tool.wait_ms` (below); a row's `floor` option names a function giving a token count
+below which the main loop's calls skip it.
+
+A row may also name tools in its `tools` option, a list of tool names or one name. On
+Claude Code, for a call of a tool the row names, the row's event carries the call's input
+as `tool_input` and the tool's result as `tool_response`, whole, as the harness held it
+before Claude Code made the model's preview of it. Every other row, and every call of a
+tool no row names, gets the event without them, and nothing more crosses to turns for
+such a call.
+
+A call whose input and result would not fit a 4 MiB message is still asked about, with
+neither, and `tool_io_dropped` true. turns logs that once per row, and
+`moxi doctor turns` shows a `warn` row for that session's endpoint counting such calls by
+row. Codex and OpenCode forward neither for any call, so there a row naming tools hears
+their calls as any other row does. On a row that does not name `after-tool`, `tools` is
+ignored and the doctor names it.
+
 ## Settings
 
 `moxi config turns` shows every key and its value; `moxi config set turns <key> <value>`

@@ -102,6 +102,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds rule ROUND flow:NAME --record PTR` | move the round to another flow, whichever it is |
 | `moxi rounds rule ROUND credit:B<n> --record PTR` | credit to a stage's open build what its target gained by a fast-forward no reading of the build's explains: the build then reads `merged`, until `revoke:` takes the credit back |
 | `moxi rounds rule ROUND B<n>.M<k>=accept\|reject --record PTR [--text TEXT --said SAID]` | rule a decision a build's report declared; a rejected one is a waiting item until its fix is marked done |
+| `moxi rounds rule ROUND N<n>=on\|off --record PTR [--text TEXT --said SAID]` | the operator's answer for a switch: `on` approves turning it on, `off` keeps it off; a second answer names the first with `--supersedes` (see Switches) |
 | `moxi rounds rule ROUND unstage:B<n> --record PTR` | take a stage out of the plan |
 | `moxi rounds rule ROUND unafter:B<n>=B<m> --record PTR` | make a stage wait for one stage fewer |
 | `moxi rounds rule ROUND unafter:B<n>=<project>/<slug>:B<m> --record PTR` | make a stage need one build of another round fewer |
@@ -116,6 +117,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds mark ROUND B<n> --brief FILE` | size a worker's brief before the worker gets it: one slice of the stage within `slice_minutes`, or one verification, or the whole of a stage that declares no slices |
 | `moxi rounds mark ROUND B<n>.L<k> --fixed --commit SHA... --no-behaviour-change` | the lead's mark of a minor or note finding fixed, naming every commit of the fix; run again with the same commits, it writes nothing |
 | `moxi rounds mark ROUND B<n>.W<k> --done --record PTR` | a waiting item is done, with a pointer to the report, commit or message that shows it |
+| `moxi rounds mark ROUND N<n> --done [--record PTR]` | a switch's step is done: a keyed switch is read on this machine and needs `--record` only when the read can't show it; a keyless one needs `--record` (see Switches) |
 | `moxi rounds mark ROUND B<n>.W<k> --misfiled --record PTR` | the lead's repair of a waiting item that is agents' work filed as the operator's, once the build whose report declared it has ended, PTR pointing to where the lead wrote why; it stays open and holds the close until `--done`, and is listed as agents' work |
 | `moxi rounds mark ROUND B<n>.M<k> --accept\|--reject --record PTR` | the lead's settlement of a minor decision that is not the operator's to rule; a reject owes a fix, a waiting item until `--done` names it |
 | `moxi rounds mark ROUND B<n>.M<k> --major --record PTR` | the lead's raise of a decision to major; a settlement of it lapses |
@@ -123,7 +125,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds mark ROUND B<n> --resync` | read a build's base again from git: moved only after the target's history was rewritten under it |
 | `moxi rounds mark ROUND REPORT.md --reread` | read a recorded report again and add the findings, waiting items and decisions its verdict's record lacks; never removes or changes one |
 | `moxi rounds mark ROUND --restamp --record PTR` | re-stamp the design's current version with the digest of its frozen copy, when an edit outside the round rewrote the copy and `design.md` alike; changes no standing, and an ended round takes it too |
-| `moxi rounds commission ROUND --repo KEY --branch NAME --builder NAME [--slice ID=TEXT --minutes N]...` | in a flow that does not verify its design: declare a stage under the lowest `B<n>` not used, and commission it as below |
+| `moxi rounds commission ROUND --repo KEY --branch NAME --builder NAME [--slice ID=TEXT --minutes N]... [--render-page PAGE]... [--system SYSTEM]...` | in a flow that does not verify its design: declare a stage under the lowest `B<n>` not used, with the pages its build's shots always take in and the systems its fix targets (see Stages), and commission it as below |
 | `moxi rounds commission ROUND B<n> --builder NAME [--record PTR] [--existing]` | build a stage: cut its branch from the target, add its worktree under `worktree_dir` as `<repo>/<branch>` and its scratch folder in rounds' cache directory, each with a marker naming the build, copy the repo's `private_files` into the worktree (see Config), and record the build; `--existing` builds on a branch that is there, one strictly inside or around another open build's branch included, and refuses one that overlaps another open build's or that a recorded landing already brought onto the target. It prints the commission block, which goes first in the builder's brief and names `moxi rounds claim` as the builder's first command, then tells you which of the block's rulings the operator has not been shown. Where turns finds the session the command runs in (see Who works on a build), it records it as the build's `started_in` and prints the act's line last |
 | `moxi rounds brief ROUND B<n> --role build\|fix\|merge\|check [--slices FILE] [--report FILE] [--base-read PATH]... [--note TEXT] [--out FILE]` | write the briefs a worker of a stage's open build is handed, each sized as `mark --brief` sizes one, and print their paths one a line, in order (see Briefs) |
 | `moxi rounds claim [ROUND B<n>] [--role ROLE]` | record that you work on a stage's open build, in a role: run it first, from the build's worktree, where ROUND and B<n> may be left out. `--role` takes a role the round's flow gives one of a stage's steps from `build` on (`builder`, the default, or `checker` in the shipped flows; any `by` of a step of your own); another is refused, naming the roles there are. It records the session turns finds above the command and prints `claimed B<n> of ROUND as ROLE; act <id>` last; with no session found it says so and records the claim with none |
@@ -132,7 +134,8 @@ lower-case letters, digits and `-`.
 | `moxi rounds finish [ROUND B<n>] [--again ID]` | finish a build at its branch's tip once every gate of finish holds there: take the repo's finish lock, the ref `refs/rounds/finishing/<into>` or the repo's `lock_ref`; read again the gates a move of the target can change; run the repo's finish actions in order, each recorded under its `id` before the next starts, an action recorded `ok` or `found` at the tip not run again; a merge already on the target (made by hand, by a fast-forward of the target, or by a finish that stopped before recording it) is recorded `found` with where it landed and is not made again, and a hand merge is printed as `found hand merge <commit>:` with what it put on the target; and record the finish when the gates read on the log still hold at the tip it merged, though the branch moved since. The `merge` action merges the tip, by its commit id, into the target with a merge commit, in the checkout that has the target, or in one it adds under `worktree_dir` and removes after. A conflict is aborted and refused with the way through; a failed action is recorded, undoes nothing, and exits 1. A refusal or failure after anything was recorded names each thing done and recorded, and says the build reads merged, not finished, when its merge is on the target. A lock left by a process on this machine that has ended is cleared and recorded; any other holder is named, with the git command that clears it. A `push` pushes the target at the merge's landing, or with no merge before it the build's branch at the tip, both by commit id. A push of the target git refuses still passes when the remote's target already holds the landing, so a rerun does not fail because the target moved on there; nothing is forced, so the remote's target never moves back. To read that, finish fetches the remote's target when the repo lacks its commit, which refreshes the repo's remote-tracking branch for it (`refs/remotes/<remote>/<into>`), as a push that succeeds would; no other ref changes. A `command` runs its argv with no shell in the build's worktree, placeholders filled as for a check, its output yours, with `started` recorded before it runs. A command that started and has no result may have done its work: it is run again, saying so, when its `repeat` is true, or once with `--again ID` after you have looked at what it did; otherwise it is refused with both ways on, that and the operator's `skip-action`. `--again` is refused for any other action. An action the operator skipped for the stage is not run and counts as done. Then it cleans up: after a merge, and only while the branch is still at the tip it finished, it removes the build's worktree and scratch folder and deletes the branch with `git branch -d` (not with `keep_branch`); with no merge it removes only the scratch folder. Each removal obeys the removal rule below, and a folder the rule keeps is named with the check that kept it. Whatever the cleanup leaves is recorded on the round's log, a `finish.kept` event for each thing: the worktree or scratch folder the rule kept, and the branch whenever it stays (`keep_branch`, a kept worktree, a branch git won't delete, no merge, or a branch that moved), each with where it is and why, in the words finish prints; a checkout of the target the merge added and could not remove is recorded in the merge's own record, as its `kept`. The build is finished all the same, and a later sweep or a removal by hand records nothing more. Before anything is written, finish is refused while a process of yours uses the build's scratch folder (its working folder, an open file, an argument or an environment value), naming the process: end it or leave the folder, then finish again. A scratch folder a process came to use after that read is not moved and is left for the sweep, named with the process. Where the processes can't be read, finish says the scratch gate was not run and goes on. Last, it removes from the remote CI's own refs of the build (see `ref` and `full_ref` under Config), each named with what became of it. A finish whose merge is on the target sends the Landed line to the `landed_to` names (see The merge queue). With no round, in a build's worktree, it finishes that build |
 | `moxi rounds merge-target [ROUND B<n>]` | in a repo that names `generated_files`: merge the build's target into its branch, in the build's worktree, rebuilding the generated files the merge left conflicted; a conflict on a source is left under way for you to resolve and stage, then run it again (see Generated files) |
 | `moxi rounds serve [--probe]` | the far side of a lane, which a lane's machine runs when another machine sends it a check over ssh; not typed by hand. With `--probe` it answers the doctor's round trip (see Lanes) |
-| `moxi rounds show ROUND [--json]` | one round: status, lead, flow, the step it is at, what its close waits for, its design and stages, its builds (for a build not finished, where it was started, its workers and the newest record of each finish action at its head, with its state and landing; for every build, what its finish left behind, each as `kept worktree`, `kept scratch`, `kept branch` or `kept merge checkout` with where it is, why and its line, and in `--json` under the build's `kept`), questions by state, rulings, verdicts and history |
+| `moxi rounds switch ROUND (--key MODULE:KEY \| --what TEXT) --how TEXT --needs lead\|operator [--stage B<n>]`, `switch ROUND N<n> [--stage B<n>] [--how TEXT] [--needs lead\|operator]` | record a switch, something that must be done after landing before the work runs as built, and print its id; with `N<n>`, attach a stage or say `how` or `needs` again (see Switches) |
+| `moxi rounds show ROUND [--json]` | one round: status, lead, flow, the step it is at, what its close waits for, its design and stages, its switches, its builds (for a build not finished, where it was started, its workers and the newest record of each finish action at its head, with its state and landing; for every build, what its finish left behind, each as `kept worktree`, `kept scratch`, `kept branch` or `kept merge checkout` with where it is, why and its line, and in `--json` under the build's `kept`), questions by state, rulings, verdicts and history |
 | `moxi rounds list [PROJECT] [--closed] [--json]` | the open rounds, each with its step and its counts, or with `--closed` the ended ones, each with how and when it ended; each row of `--json` also has the round's `lead` |
 | `moxi rounds list [PROJECT] --waiting [--json]` | what waits on the operator, the operator's own items first, then agents' work (see What waits on the operator) |
 | `moxi rounds list [PROJECT] --waiting --summary [--json]` | one line that counts the operator's own items, by kind and by project, or `Nothing waits on you.`; reads no git |
@@ -557,6 +560,26 @@ may do. A need is met once that round records the stage finished. Until then the
 `needs-unfinished`. A later design only adds needs; only the operator takes one off, with
 `unafter:B<n>=<project>/<slug>:B<m>`. A need whose stage left its round's plan, or whose
 round ended without finishing it, never is met.
+
+**Target systems.** A stage that fixes something on macOS or Windows says so:
+`systems = ["macos"]`, `["windows"]` or both in its `[[stage]]`, or `--system SYSTEM`,
+once for each, on `commission --repo --branch`. The words are the machines record's
+(`moxi machines`) for those two systems; another word, an empty list or a system named
+twice is refused. Like its repo and branch, a stage's systems are recorded with it and
+never change: a later design that gives the stage other systems is refused. The
+commission block then carries one line:
+
+```text
+target systems: macos: prove the fix on mac-test with moxi remote run; before finish your lead pushes ci-full/fix-paths at your tip
+```
+
+The machine is the first test machine of that system (role `test`, reached by ssh) the
+machines record holds when the block is printed; with machines not installed, or no such
+machine, the line leaves `on <machine>` out. The ref is the repo's `ci.full_ref` with
+`{branch}` filled in (here `full_ref = "ci-full/{branch}"`); a repo whose `ci` names no
+`full_ref`, or that declares no `ci`, gets the line without its push clause. rounds
+never pushes that ref; a build's end and the sweep remove it as they remove any
+`full_ref` ref.
 
 **The self-start.** With `defaults.start_when_ready` on (off as shipped; a project's own
 table may set it), rounds commissions every stage by itself once every stage in its
@@ -985,6 +1008,61 @@ kept answer holds git's conflicted paths, and which of them are generated is rea
 against the settings as they are then. The trial writes no ref: only objects nothing
 reaches, which git's gc prunes.
 
+### Switches
+
+Work that lands often does nothing until something is done after it lands: a config key
+set away from its default, a unit installed, a table row filled in, a command run on a
+machine. Each such thing is a switch, a record of the round, `N1`, with the key it sets
+as `moxi config MODULE show --json` names it (`rounds:notices.timer`, or `TABLE.ENTRY`
+for a row of a table) or, with no key, a line saying what it is; how it is turned on;
+who can do that (`needs`: `lead` when an agent can, `operator` when only the operator
+can); and the stage it lands with, or none.
+
+```text
+$ moxi rounds switch alpha/search --key rounds:notices.timer --how "moxi config set rounds notices.timer true" --needs operator --stage B1
+recorded: N1
+N1 of alpha/search: rounds:notices.timer   needs: operator   stage: B1   open
+  how: moxi config set rounds notices.timer true
+  the operator's answer, on or off: moxi rounds rule alpha/search N1=on|off --record PTR
+```
+
+Anyone records one, at any time while the round is open, and one key has one open
+switch: a second is refused, naming the first. `switch ROUND N1 --stage B2` attaches a
+stage later, and `--how` or `--needs` says either again. A key the core keeps for the
+operator, one that switches a timer, is the operator's whatever `needs` says, and
+`--needs lead` is refused for it. A build report's `[[switch]]` rows are read from its
+verdict, as its waiting items are: a row whose id is a switch's restates it, a row with
+a new id whose key an open switch names restates that one, and any other row is a new
+switch of the report's stage. A row with `needs = "none"` records that the setting is
+not a switch, with `what` saying why.
+
+The operator answers a switch with `rule ROUND N1=on|off --record PTR`, at any time,
+before the build or after it lands. `on` approves turning it on; `off` keeps it off and
+closes it, except for a key that is an install question, or may be one because no read
+of the core has found it declared yet: its step stays open until the core reads it
+answered `off`, and its mark refuses until then, naming the `moxi config answer MODULE
+KEY off` that writes it, so no later install asks it again. An answer given at the keyboard install, which the core reads as answered
+`off` where the ruling said `on`, is the later word, and a mark records it so. A key
+that is an install question counts as answered once the core reads it answered.
+
+A switch is `open`, `done` (a mark found it on), `off` (the operator's `off` stands),
+`not a switch`, or `left` (its stage left the plan). A switch with a stage is due once
+that stage is finished; one with no stage once the round has a finished stage and none
+of its plan unfinished. `mark ROUND N1 --done` closes its step: a keyed switch is read
+on this machine, and a key that reads other than its shipped default is recorded on
+with its value and host and needs no pointer. When the read can't show it, because it
+was turned on on another machine, the mark takes `--record PTR` and says it was not
+read. A keyless switch is marked with a pointer, as a waiting item is. An `off` given
+after a switch was turned on opens it again as a step that turns it off.
+
+The merge comes first, since the key has to exist before it can be set, so a switch
+holds no finish. It holds the round's close: the close waits for every open switch, due
+or not (`switch N1, open`). Until each is closed, `show` and the round's note read its
+finished stage as `landed, still off: N1, N2`, and list every switch with its state, who
+needs it, how it is turned on, the operator's answer or the command that records one,
+its mark, and when its step is due with the command that marks it. Neither reads the
+config to do it.
+
 ## Questions
 
 A question is one sentence on one line. It may offer two to four options, each a line
@@ -1277,7 +1355,9 @@ its stage), and every other minor decision of a finished build is settled by the
 each open one read as `decision B1.M1, minor, not yet settled by the lead` (the command
 is under the decision in `show`). The operator's skip of `ratify`, the project's
 `ratify = "off"`, or a flow with no `ratify` step puts no decision to the operator; the
-lead's settlements are waited for in every flow. While a decision that is the
+lead's settlements are waited for in every flow. It waits as well for every open
+waiting item and every open switch, due or not, with a stage or without one (see
+Switches). While a decision that is the
 operator's is unruled, `next`, `show` and `list` give the round's `ratify` step as
 ready and the operator's, with the command that rules each.
 
@@ -1347,6 +1427,24 @@ records it, as in any other project, reading and changing nothing of `land`; the
 step, the join's gate 3 and finish's are met by either check passing at the tip, so a
 build finished by hand after `land` is flipped to `finish` needs no other run. The merge-base of the tip and the target does not change as the target
 moves forward, so the record stays good while the build waits.
+
+**The check by CI.** A queue project may set `check_by = "ci"` (default `"local"`), read
+only where its `ci` table names a `ref` and `build_workflows`; the config check refuses
+it otherwise, and in a project that is not a queue's. Then `moxi rounds check` runs
+nothing here: it pushes the tip, forced, to CI's own ref (`ci/<branch>` for `ref =
+"ci/{branch}"`), reads the runs of `ci.build_workflows` at the tip, and records the
+`ci.read` with the run ids it read. A green or red reading also records a `check.ran`
+with `by = "ci"`, the tip, the merge-base, the workflows read, the run ids and the exit
+code (0 green, 1 red); a pending or absent one records only the read. No pick, no
+`ci.local`, no pre-check gate and no `skip_passed` hand-on runs for such a build, and
+`moxi rounds precheck` is left out of its commission block. The check step and the
+join's gate 3 are met by the newest check by CI at the tip that exited 0 and read the
+build workflows the `ci` table names now; a passing scoped or full run here still meets
+them too. A branch that is the target, one named `main`, and one starting `queue-` (a
+candidate's shape) are refused before any push, since another workflow runs on their
+CI refs: commission the stage on a branch of another name, or run `check --full`, which
+stays a check on this machine. CI's own ref is removed at finish and drop as any check
+by CI's is.
 
 **Joining.** `finish` reads the gates of finish at the branch's tip as a direct finish
 does, but for gate 6, the target, which is off: the lander's candidate holds the target
@@ -2198,7 +2296,9 @@ the job of the target's full run its failures are compared with
 its own name). A key may be a matrix pattern, `*` standing for any text
 (`"scoped (*)" = "linux"`): a job's own name is looked up first, then the first pattern
 it matches, in the table's order. A build's check and the target's full run are read by the
-workflows not so marked, and at least one must not be. `local` is required: the command, or `"none"` written out where CI does all of it.
+workflows not so marked, and at least one must not be. `build_workflows`, a list of its own that
+takes the same entries less `reads_candidates`, names what a queue project's check by
+CI reads at a build's tip (`check_by = "ci"`, see "The merge queue"). `local` is required: the command, or `"none"` written out where CI does all of it.
 Its words take the build placeholders above. When the lander runs `ci.local`, it also
 fills `{base}` with the candidate's base, the target's head its batch was built on, also
 when it runs at a carried candidate's merge.
