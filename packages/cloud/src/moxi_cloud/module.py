@@ -25,7 +25,8 @@ OPTIONAL = {
     "rounds": "the trigger gate's round half reads the stage a brief's commission line "
               "names (stage_build); without rounds it refuses every build.",
     "turns": "the trigger gate, the guard cloud.triggers, runs before RemoteTrigger and "
-             "shell calls while triggers_guard.round or triggers_guard.setup is on.",
+             "shell calls while triggers_guard.round or triggers_guard.setup is on, and "
+             "the trigger ledger's after-tool row reads each RemoteTrigger result.",
 }
 GATED = {}
 #: CLAUDE_CODE_REMOTE is Claude Code's own, set to true in a cloud session's VM.
