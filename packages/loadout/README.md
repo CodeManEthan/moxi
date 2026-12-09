@@ -336,12 +336,11 @@ which Windows PowerShell 5.1 runs too. Paths are single-quoted, a `'` in one dou
 With the `ui` extra (`moxi-ui`, the browser UI shell), loadout has a page in the shell,
 at `/m/loadout/`, and a block on the shell's home that counts the items that
 aren't ok and links to the page. An item counts once, however many of its harnesses
-aren't ok. The page draws a column for each harness on this machine (its home folder is
-there), and for one that isn't while something of loadout's, or in its way, still
-stands there; a harness it doesn't draw isn't counted, on the page or in the block. The page draws no colour of warning: what needs you rises to the top and is
-set heavier.
+aren't ok. The page is a shelf of everything in the loadout: what each item tells an
+agent, which harnesses get it, where it came from and what changed. What needs you rises
+to the top in heavier words, without a warning colour.
 
-- **Placed** says what needs you, one line per problem: the item and one word for its
+- **What needs you** says what drifted, one line per problem: the item and one word for its
   state (`changed`, `in the way`, `not placed`, `out of date`, `would be committed`,
   `can't be read`), its section, harnesses and why, then the fix with its act, Install
   or Replace. An edit in a harness's copy (`changed`, `Copy your edit into the folder to
@@ -352,26 +351,39 @@ set heavier.
   harnesses, which could differ, offers no copy-back: run it in a terminal for the one
   you keep. A section that can't be placed (named by a project key without projects) is
   one problem, with the path to name it by when loadout recorded one. Install all runs a
-  whole install. The counts say how many items each harness gets and how many are
-  placed.
+  whole install. The line over the problems counts the placements (an item for one
+  harness) that need you, and the line under them the rest, placed as you chose.
 - **Folder** names your loadout folder and, in a git work tree, the files git hasn't
   committed; with repo, that a commit places them again. Its settings are a link away.
-- **The items**: Your items with the global file, a group per module whose skills you
-  took over, then each project section, with a column per harness. A section past twelve
-  items folds by kind. Open an item for where each harness has it and why, its notes,
-  Turn off or Turn on per harness (Turn on for every harness when it is off through
-  `@*`), Replace where something stands in the way, and Remove from the section, which
-  leaves its files in the folder. Open the global file for its mode, each harness's file
-  and what the next install changes there, with the diff, and Turn off.
-- **Replace** opens in place and says what it would do before it does it: what it moves
+  Each skill or agent file in the folder that no section lists has `List it…`, which
+  opens Add on it.
+- **The shelf** starts with global instructions and Your items, then skills handed over
+  by modules, project-held items by project, and files loaded by a harness but not listed
+  in the loadout. Find reads names, descriptions and projects. The Show lens dims what a
+  harness does not get, `Claude only` filters, and items sort by name or recent change.
+  A note under an item says only where a harness doesn't get it: `Claude Code only`,
+  `Off for Codex`, or `Not read by Codex` for an agent while Codex's agents switch is off.
+- **The reading pane** shows who holds the item and when it last changed, the full
+  description, one lane per harness, placement paths, conversion losses, source files and
+  sizes, and the last five commits. It renders the source safely as Markdown; `Read it
+  as` switches to a harness's generated form. A hook, permission rule or MCP server shows
+  what it writes instead. The global pane shows each harness's composed instructions.
+  `j` and `k` walk the shelf, Enter reads, `o` pops the pane into a read-only window,
+  where an agent's or the global instructions' forms stand side by side, `/` finds, and
+  Esc closes a dialog first, then the pane.
+- Open an item to Turn off or Turn on per harness (Turn on for every harness when it is
+  off through `@*`), Replace where something stands in the way, or Remove it from the
+  section while leaving its files in the folder. A stray offers Move into your loadout.
+  Add opens in the pane: the files in your folder that no section lists come first, each
+  opening Add on it with the section picker, and the by-name form after them.
+- **Replace** says what it would do before it does it: what it moves
   aside or keeps, and where, the diff between what is there and what loadout writes, what
   else the run changes, and what the diff leaves out. Every Replace keeps what it
   replaces (see "What a write keeps").
-- **Not listed**: the skills and agents in your folder that no section lists, each with
-  Add, which lists it in a section, for every harness or one harness on this machine
-  (`For`), and places it at once. Add something by its name
-  instead, always there, takes a kind, a name and a section: a hook, a permission rule,
-  an MCP server, or an item another section lists already.
+- When a page job keeps a copy, `Your edit to <target> is kept at <copy>` stays above the
+  shelf, and in the item's lane for that harness, across later jobs until the copy no
+  longer exists or you dismiss the line. The command under it, with `Copy`, puts the copy
+  back.
 - With projects installed, `/m/loadout/project/<key>` shows only what that project's
   sessions load: its own sections and your items, with a menu of every project and a link
   to the project's page.

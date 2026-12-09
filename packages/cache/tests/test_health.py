@@ -1,0 +1,164 @@
+"""The watcher's `HEALTH` target (`moxi_cache.health.check`): the row `moxi doctor` shows
+for cache's `watch` daemon. The records and the reading are written into the test's own
+cache home; the watcher's unit is read through `moxi.units.status`, which these tests
+stand in for, so no supervisor is reached."""
+
+from __future__ import annotations
+
+import json
+import time
+
+import pytest
+
+from moxi import doctor, modules, units
+from moxi_cache import health, records
+
+#: 14:30 UTC, so in every zone the times a row words lie on the same local day.
+NOW = 1_800_023_400.0
+OLD = NOW - health.OLD_S - 60
+YOUNG = NOW - 5 * 60
+SIDS = [f"{n:08x}-1111-4111-8111-111111111111" for n in range(3)]
+
+
+@pytest.fixture(autouse=True)
+def unit_states(monkeypatch) -> list:
+    """What `moxi.units.status` answers here: the rows a test puts in the list, read for
+    module cache alone. Empty, the watcher has no unit."""
+    rows: list = []
+
+    def status(modules=None, **kw):
+        assert modules == "cache" and not kw
+        return list(rows)
+
+    monkeypatch.setattr(units, "status", status)
+    return rows
+
+
+def _watch(state: str = "active", **kw) -> units.UnitState:
+    return units.UnitState("cache", "watch", "daemon", "systemd", state, **kw)
+
+
+def _reading(tick_at: float, listed_at: float | None, stale_after: float = 30) -> None:
+    path = records.reading_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"v": 1, "pid": 7, "tick_at": tick_at, "listed_at": listed_at,
+                                "stale_after": stale_after}))
+
+
+def _record(session: str, *, started: float | None = OLD, clock: bool = True,
+            seen_at: float = NOW - 2) -> None:
+    records_dir = records.record_dir()
+    records_dir.mkdir(parents=True, exist_ok=True)
+    rec = {"v": 1, "session": session, "harness": "claude", "pid": 1,
+           "kind": "warm" if clock else "unknown",
+           "last_request": seen_at - 60 if clock else None, "ttl": 3600 if clock else None,
+           "read_at": seen_at, "seen_at": seen_at,
+           "code": None if clock else "no-request", "warn_before": 900, "stale_after": 30,
+           "asks": None, "process_started": started}
+    (records_dir / f"{session}.json").write_text(json.dumps(rec))
+
+
+def test_the_announcement_names_the_watch_daemons_health():
+    found = modules.load("cache")
+    assert "watch" in found.daemons
+    assert found.health == {"watch": "moxi_cache.health:check"}
+
+
+def test_the_doctor_runs_it_as_the_watch_daemons_row():
+    now = time.time()
+    _reading(now, now)
+    row = doctor.health("cache", "watch")
+    assert (row.module, row.name, row.state) == ("cache", "daemon watch health", "ok")
+
+
+def test_a_watcher_not_reading_fails_with_the_doctors_words(unit_states):
+    _reading(NOW - 2, NOW - 600)
+    unit_states.append(_watch(pid=7, log="journalctl --user -u moxi-cache-watch.service"))
+    row = health.check(NOW)
+    assert row.state == "fail"
+    assert row.detail.startswith("the watcher is running but has not listed Claude's "
+                                 "sessions since ")
+    assert row.detail == health.watcher_line([], records.reading(), NOW)
+    assert row.fix == ("journalctl --user -u moxi-cache-watch.service; where Claude Code "
+                       "isn't used the watcher has nothing to list: stop it with moxi "
+                       "services stop cache/watch until the next login, or turn it off for "
+                       "good with moxi uninstall cache")
+
+
+def test_a_watcher_that_never_listed_fails():
+    _reading(NOW - 2, None)
+    row = health.check(NOW)
+    assert row.state == "fail" and "has never listed Claude's sessions" in row.detail
+    assert row.fix == f"moxi cache doctor; {health.NO_CLAUDE_CODE}"
+
+
+def test_a_stopped_watcher_fails():
+    _reading(NOW - 600, NOW - 600)
+    _record(SIDS[0], seen_at=NOW - 600)
+    row = health.check(NOW)
+    assert row.state == "fail" and row.detail.startswith("the watcher stopped at ")
+    assert row.fix == health.RESTART
+
+
+def test_no_reading_warns_only_after_ten_minutes_active(unit_states):
+    unit_states.append(_watch(pid=7, since=NOW - health.FIRST_READING_S + 60))
+    row = health.check(NOW)
+    assert row.state == "ok" and "has written no reading yet" in row.detail
+    unit_states[:] = [_watch(pid=7, since=NOW - health.FIRST_READING_S - 60)]
+    row = health.check(NOW)
+    assert row.state == "warn"
+    assert row.detail.startswith("the watcher has been active for 11m and has written no "
+                                 "reading")
+
+
+def test_no_reading_with_no_start_time_is_not_judged(unit_states):
+    unit_states.append(_watch())
+    assert health.check(NOW).state == "ok"
+    unit_states[:] = []
+    assert health.check(NOW).state == "ok"
+
+
+def test_two_old_records_with_no_clock_fail():
+    _reading(NOW - 2, NOW - 2)
+    _record(SIDS[0], clock=False)
+    _record(SIDS[1], clock=False)
+    row = health.check(NOW)
+    assert row.state == "fail"
+    assert row.detail == (f"2 live session(s) started 30 minutes ago or more and none has a "
+                          f"clock (no-request), so the timer asks nothing about them: "
+                          f"{SIDS[0]}, {SIDS[1]}")
+    assert row.fix == f"moxi cache read {SIDS[0]}"
+
+
+def test_one_old_record_with_no_clock_warns():
+    _reading(NOW - 2, NOW - 2)
+    _record(SIDS[0], clock=False)
+    assert health.check(NOW).state == "warn"
+
+
+def test_young_records_with_no_clock_are_ok():
+    _reading(NOW - 2, NOW - 2)
+    _record(SIDS[0], clock=False, started=YOUNG)
+    _record(SIDS[1], clock=False, started=YOUNG)
+    _record(SIDS[2], clock=False, started=None)
+    row = health.check(NOW)
+    assert (row.state, row.detail) == ("ok", "3 live clock record(s), 0 with a clock")
+
+
+def test_one_old_clock_is_enough():
+    _reading(NOW - 2, NOW - 2)
+    _record(SIDS[0], clock=False)
+    _record(SIDS[1], clock=False)
+    _record(SIDS[2])
+    row = health.check(NOW)
+    assert (row.state, row.detail) == ("ok", "3 live clock record(s), 1 with a clock")
+
+
+def test_it_returns_well_inside_the_doctors_bound_on_500_records():
+    _reading(NOW - 2, NOW - 2)
+    for n in range(500):
+        _record(f"{n:08x}-2222-4222-8222-222222222222", clock=n % 2 == 0)
+    start = time.perf_counter()
+    row = health.check(NOW)
+    assert time.perf_counter() - start < 5.0
+    assert row.state == "ok" and row.detail == "500 live clock record(s), 250 with a clock"

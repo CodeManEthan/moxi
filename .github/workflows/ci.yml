@@ -66,6 +66,11 @@ jobs:
         with:
           version: "0.12.19"
           python-version: "3.12"
+      # Every job that runs a package's tests sets Node up from .nvmrc, so no package's
+      # tests depend on whether the runner has Node: some fail without it, others skip.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc
       - run: uv sync --locked
       - name: check the change against main
         if: github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/ci/') && !startsWith(github.ref, 'refs/heads/ci-full/')
@@ -102,6 +107,11 @@ jobs:
         with:
           version: "0.12.19"
           python-version: "3.12"
+      # Every job that runs a package's tests sets Node up from .nvmrc, so no package's
+      # tests depend on whether the runner has Node: some fail without it, others skip.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc
       - name: install tmux, which the slots tests drive
         if: runner.os == 'macOS'
         run: brew install tmux
@@ -151,6 +161,11 @@ jobs:
         with:
           version: "0.12.19"
           python-version: "3.12"
+      # Every job that runs a package's tests sets Node up from .nvmrc, so no package's
+      # tests depend on whether the runner has Node: some fail without it, others skip.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc
       - run: uv sync --locked
       # The check's default bound (900 s) ends a rounds leg early on the runner. The
       # job spends about 5 minutes before the tests start and a few seconds after, so
@@ -195,6 +210,11 @@ jobs:
         with:
           version: "0.12.19"
           python-version: "3.12"
+      # Every job that runs a package's tests sets Node up from .nvmrc, so no package's
+      # tests depend on whether the runner has Node: some fail without it, others skip.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc
       - name: install tmux, which the slots tests drive
         run: brew install tmux
       - name: keep the temp root short
@@ -239,6 +259,11 @@ jobs:
         with:
           version: "0.12.19"
           python-version: "3.12"
+      # Every job that runs a package's tests sets Node up from .nvmrc, so no package's
+      # tests depend on whether the runner has Node: some fail without it, others skip.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc
       # macOS's own TMPDIR is long, under /var/folders: a socket under the tests' temp
       # root exceeds Unix sockets' path limit, and the short path the code falls back
       # to, in /private/tmp, is outside the test fence. With TMPDIR=/tmp the temp root
@@ -304,6 +329,11 @@ jobs:
         with:
           version: "0.12.19"
           python-version: "3.12"
+      # Every job that runs a package's tests sets Node up from .nvmrc, so no package's
+      # tests depend on whether the runner has Node: some fail without it, others skip.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc
       - run: uv sync --locked --all-packages --all-extras
       # apt gives up on a host that doesn't answer in 20 s, not in minutes, so an archive
       # outage fails a try quickly and the window below tries again.
@@ -460,6 +490,11 @@ jobs:
         with:
           version: "0.12.19"
           python-version: "3.12"
+      # Every job that runs a package's tests sets Node up from .nvmrc, so no package's
+      # tests depend on whether the runner has Node: some fail without it, others skip.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc
       - run: uv sync --locked --package moxi-secrets
       - name: the secrets tests
         working-directory: packages/secrets
