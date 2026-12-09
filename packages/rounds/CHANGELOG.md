@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tests: the stage-build row that removes a build's `.git` clears each read-only bit
+  git leaves on its object files before the removal, so it runs on Windows.
 - A queue project may set `check_by = "cloud"`, with an optional `cloud_check` table
   (`branch`, `wait_s`, `remote`). `moxi rounds check` then runs nothing here: it records
   a new `check.requested` (tip, merge-base, branch) and exits 1 while pending, and once a
