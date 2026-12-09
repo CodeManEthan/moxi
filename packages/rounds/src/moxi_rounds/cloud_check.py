@@ -396,14 +396,15 @@ def unaccounted(packages: Mapping, ids: list[str]) -> list[str]:
     """The packages of a result's `packages` whose value is not `PACKAGE_PASSED` and that
     none of `ids` (its failed, flaky and rerun-passed environment failure ids) accounts
     for. An id accounts for the package it names as a part of its path (`/`, `\\` and
-    `:` split it); an id that names no package of the result accounts for a package only
-    when that package is the one not passed."""
+    `:` split it). An id that names no package of the result can be tied to a package
+    only when the result names one package, and then accounts for it; in a result of
+    several packages it accounts for none, as it may be any of theirs."""
+    names = {str(name) for name in packages}
     others = [str(name) for name, value in packages.items() if value != PACKAGE_PASSED]
     parts = [set(re.split(r"[/\\:\s]+", one)) for one in ids]
     named = {name for name in others if any(name in each for each in parts)}
-    loose = any(not (each & {str(name) for name in packages}) for each in parts)
-    return [name for name in others
-            if name not in named and not (loose and len(others) == 1)]
+    tied = len(names) == 1 and any(not (each & names) for each in parts)
+    return [name for name in others if name not in named and not tied]
 
 
 def not_run_there(failures) -> list[str]:
@@ -603,7 +604,7 @@ def _from_ran(base: dict, branch: str, request: Mapping, ran: Mapping, *,
     green = ran.get("exit_code") == 0
     why = () if green else tuple(not_green({
         "exit": ran.get("result_exit"), "failed_ids": ran.get("failed_ids") or [],
-        "packages": ran.get("packages") or {},
+        "packages": ran.get("packages") or {}, "flaky": ran.get("flaky") or [],
         "environment_failures": ran.get("environment_failures") or []}))
     return CloudChecked(**base, branch=branch, state=GREEN if green else RED,
                         request=request, ran=ran, read=read, why=why, already=already)

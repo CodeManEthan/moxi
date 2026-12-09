@@ -213,6 +213,23 @@ def test_a_result_is_recorded_green_or_red_by_the_rule(
     assert len(events(path, checking.RAN)) == 1
 
 
+def test_a_red_result_shows_only_the_reasons_that_hold(
+        made, configure, repo, tmp_path):  # noqa: F811 -- fixtures
+    _path, tree, bare = made()
+    branch = ask().branch
+    lane_push(tree, branch)
+    session_push(repo, tmp_path, bare, branch, result(
+        tree, repo, exit=1, packages={"rounds": "failed", "core": "failed"},
+        flaky=["packages/rounds/tests/a::t"]))
+
+    done, again = ask(), ask()
+
+    assert (done.state, again.state, again.already) == (cloud_check.RED,) * 2 + (True,)
+    for each in (done, again):
+        assert len(each.why) == 1 and "the package core is 'failed'" in each.why[0], \
+            each.why
+
+
 def bus(test_id: str, rerun: str = "passed") -> dict:
     return {"id": test_id, "kind": "no-system-bus", "why": "no bus", "rerun": rerun}
 
@@ -242,6 +259,11 @@ def bus(test_id: str, rerun: str = "passed") -> dict:
      "the package moxi is 'failed'"),
     ({"exit": 1, "packages": {"rounds": "failed", "moxi": "passed"},
       "failed_ids": ["tests/test_a.py::x"]}, "1 failed: tests/test_a.py::x"),
+    ({"exit": 1, "packages": {"rounds": "failed", "cloud": "passed"},
+      "flaky": ["tests/test_a.py::t"]}, "the package rounds is 'failed'"),
+    ({"exit": 1, "packages": {"cloud": "passed", "rounds": "failed"},
+      "environment_failures": [bus("tests/test_a.py::t")]},
+     "the package rounds is 'failed'"),
 ])
 def test_each_package_not_passed_and_an_exit_of_one_need_an_account(fields, said):
     why = cloud_check.not_green({"exit": 0, "packages": {"rounds": "passed"},

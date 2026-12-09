@@ -1472,7 +1472,8 @@ failure passed its rerun alone (`rerun` is `"passed"`), whatever kind it names; 
 tests don't count against it. An `exit` of 1 is green only with a flaky test or a
 rerun-passed environment failure to account for it, and a package in `packages` that is
 not `"passed"` only when a failed, flaky or rerun-passed environment failure id names it
-(or, where those ids name no package, when it is the one package not passed). An environment failure whose rerun failed or was not run,
+(an id that names no package accounts for one only when `packages` names that package
+alone). An environment failure whose rerun failed or was not run,
 a sandbox kind such as `no-system-bus` or `old-git` included, keeps it from green. It is
 recorded once as a `check.ran` with `by = "cloud"`, exit 0 for green and 1 otherwise,
 with the branch, the result commit, the result's own exit, its packages, failed tests,
