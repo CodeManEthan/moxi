@@ -13,6 +13,7 @@ import sys
 import time
 
 import pytest
+from moxi_dev.testing import PROC_WAIT_S, timed_slack
 
 from moxi import _win, files, proc
 
@@ -361,8 +362,14 @@ def wait_for(path, seconds: float) -> None:
         time.sleep(0.02)
 
 
-@WINDOWS
-def test_a_run_job_ends_whole_when_a_child_commits_past_its_limit(tmp_path):
+#: Seconds from the refused commit to the job's end.
+END_AT_LIMIT_S = 2.0
+
+
+def commit_past_the_limit(tmp_path) -> float:
+    """Run the catcher under a capped `spawn`: the job ends whole at its limit, by its
+    memory limit, and leaves a process outside it running. Returns the seconds from the
+    refused commit to the end."""
     script = tmp_path / "catcher.py"
     script.write_text(CATCHER)
     caught = tmp_path / "caught"
@@ -372,13 +379,88 @@ def test_a_run_job_ends_whole_when_a_child_commits_past_its_limit(tmp_path):
         assert child.cap_job is not None
         wait_for(caught, 60)
         hit = time.monotonic()
-        assert child.wait(timeout=10) == _win.MEMORY_EXIT
-        assert time.monotonic() - hit < 2.0
+        assert child.wait(timeout=5 * END_AT_LIMIT_S) == _win.MEMORY_EXIT
+        took = time.monotonic() - hit
         assert child.cap_job.memory_ended
         assert outside.poll() is None
     finally:
         outside.kill()
         outside.wait()
+    return took
+
+
+@WINDOWS
+def test_a_run_job_ends_whole_when_a_child_commits_past_its_limit(tmp_path):
+    took = commit_past_the_limit(tmp_path)
+    assert took < 5 * END_AT_LIMIT_S, took
+
+
+@WINDOWS
+@pytest.mark.timed
+def test_a_run_job_ends_whole_when_a_child_commits_past_its_limit_in_time(
+        tmp_path, timed_reading):
+    took = commit_past_the_limit(tmp_path)
+    timed_reading(took, END_AT_LIMIT_S, "s")
+    assert took < END_AT_LIMIT_S * timed_slack(), took
+
+
+#: Starts a child at once, as a venv's `python.exe` starts the real interpreter, and
+#: waits for it; the child writes what `capped_here` reads in it to the file argv[1].
+LAUNCHER = """\
+import subprocess, sys
+subprocess.run([sys.executable, "-c",
+                "import sys; from moxi import proc; held = proc.capped_here(); "
+                "open(sys.argv[1], 'w').write(f'{held.backend} {held.kind} {held.max_mib}')",
+                sys.argv[1]], check=True)
+"""
+
+
+@WINDOWS
+@pytest.mark.parametrize("lifeline", ["stdin", "fd", "watch", "detached"])
+def test_a_capped_spawns_child_runs_only_once_it_is_in_its_jobs(tmp_path, monkeypatch,
+                                                              lifeline):
+    """A capped `spawn` puts its child in each job while it is still suspended, so what it
+    starts at once is inside the cap's job too."""
+    import psutil
+
+    def status(pid: int) -> str:
+        # A thread created suspended reads running until it is first scheduled and takes
+        # its suspend in the kernel, before it runs any of its own code.
+        deadline = time.monotonic() + PROC_WAIT_S
+        while True:
+            try:
+                now = psutil.Process(pid).status()
+            except psutil.NoSuchProcess:
+                return "ended"
+            if now != psutil.STATUS_RUNNING or time.monotonic() > deadline:
+                return now
+            time.sleep(0.01)
+
+    put = []
+    assign = _win.Job.assign
+
+    def watched_assign(job, pid):
+        put.append((pid, status(pid)))
+        assign(job, pid)
+
+    monkeypatch.setattr(_win.Job, "assign", watched_assign)
+    read = tmp_path / "read"
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+    argv = [sys._base_executable, "-c", LAUNCHER, str(read)]
+    if lifeline == "detached":
+        pid = proc.spawn(argv, detached=True, env=env, cap=job_plan())
+        deadline = time.monotonic() + PROC_WAIT_S
+        while (code := proc.status(pid)) is None:
+            assert time.monotonic() < deadline, "the capped child did not end"
+            time.sleep(0.02)
+    else:
+        child = proc.spawn(argv, lifeline=lifeline, env=env, cap=job_plan())
+        pid = child.pid
+        code = child.wait(timeout=PROC_WAIT_S)
+    assert put, "the child was put in no job"
+    assert put == [(pid, psutil.STATUS_STOPPED)] * len(put)
+    assert code == 0
+    assert read.read_text() == "job run 128"
 
 
 @WINDOWS
