@@ -223,6 +223,23 @@ def test_a_pushed_branch_checks_with_the_dependents_and_the_full_check_takes_no_
     assert not any("--with-dependents" in line for lines in full.values() for line in lines)
 
 
+def test_a_pushed_branch_s_check_installs_the_npm_packages_first_under_its_own_if():
+    """The scoped check fails a change to a page it can't compare, so on a pushed branch
+    the root's `node_modules` is there before it: `npm ci` after Node is set up and
+    before the check, on exactly the check's terms."""
+    linux = steps(jobs("ci.yml")["linux"])
+    scoped = next(at for at, step in enumerate(linux)
+                  if check_args(step) == ["--with-dependents", "--base", "origin/main"])
+    installs = [at for at, step in enumerate(linux) if run_of(step) == "npm ci"]
+    node = [at for at, step in enumerate(linux) if sets_node_up(step)]
+    assert len(installs) == 1 and node and node[0] < installs[0] < scoped
+
+    def condition(step: str) -> str:
+        return re.search(r"^        if: (.*)$", step, re.MULTILINE).group(1)
+
+    assert condition(linux[installs[0]]) == condition(linux[scoped])
+
+
 def test_the_browser_jobs_run_the_picked_packages_ci_runs_and_skip_when_none():
     assert browser_packages_of_queue() == browser_packages_of_ci()
     browser = jobs("queue.yml")["browser"]
