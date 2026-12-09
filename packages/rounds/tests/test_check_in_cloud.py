@@ -187,6 +187,8 @@ def test_a_read_before_the_lane_or_the_session_pushed_is_pending(
      cloud_check.RED),
     ({"exit": 2, "notes": "tree mismatch"}, cloud_check.RED),
     ({"packages": {}}, cloud_check.RED),
+    ({"exit": 1, "packages": {"rounds": "failed"}}, cloud_check.RED),
+    ({"exit": 0, "packages": {"rounds": "failed"}}, cloud_check.RED),
 ])
 def test_a_result_is_recorded_green_or_red_by_the_rule(
         made, configure, repo, tmp_path, fields, state):  # noqa: F811 -- fixtures
@@ -209,6 +211,62 @@ def test_a_result_is_recorded_green_or_red_by_the_rule(
     again = ask()
     assert (again.state, again.already) == (state, True)
     assert len(events(path, checking.RAN)) == 1
+
+
+def bus(test_id: str, rerun: str = "passed") -> dict:
+    return {"id": test_id, "kind": "no-system-bus", "why": "no bus", "rerun": rerun}
+
+
+@pytest.mark.parametrize("fields, said", [
+    ({"packages": {"rounds": "passed", "moxi": "passed"}}, None),
+    ({"exit": 1}, "nothing in flaky or environment_failures accounts for it"),
+    ({"exit": 1, "packages": {"rounds": "failed"}},
+     "nothing in flaky or environment_failures accounts for it"),
+    ({"exit": 0, "packages": {"rounds": "failed"}}, "the package rounds is 'failed'"),
+    ({"exit": 1, "packages": {"rounds": "not run", "moxi": "passed"},
+      "flaky": ["packages/moxi/tests/t.py::x"]},
+     "the package rounds is 'not run'"),
+    ({"exit": 1, "packages": {"rounds": "failed"}, "flaky": ["tests/test_a.py::x"]}, None),
+    ({"exit": 1, "packages": {"rounds": "failed"},
+      "environment_failures": [bus("tests/test_a.py::x")]}, None),
+    ({"exit": 1, "packages": {"rounds": "failed"},
+      "environment_failures": [bus("tests/test_a.py::x", "not run")]},
+     "did not pass its rerun"),
+    ({"exit": 1, "packages": {"rounds": "failed", "moxi": "failed"},
+      "flaky": ["packages/rounds/tests/test_a.py::x"]}, "the package moxi is 'failed'"),
+    ({"exit": 1, "packages": {"rounds": "failed", "moxi": "failed"},
+      "flaky": ["packages/rounds/tests/test_a.py::x"],
+      "environment_failures": [bus("packages\\moxi\\tests\\test_b.py::y")]}, None),
+    ({"exit": 1, "packages": {"rounds": "failed", "moxi": "failed"},
+      "flaky": ["tests/test_a.py::x", "tests/test_b.py::y"]},
+     "the package moxi is 'failed'"),
+    ({"exit": 1, "packages": {"rounds": "failed", "moxi": "passed"},
+      "failed_ids": ["tests/test_a.py::x"]}, "1 failed: tests/test_a.py::x"),
+])
+def test_each_package_not_passed_and_an_exit_of_one_need_an_account(fields, said):
+    why = cloud_check.not_green({"exit": 0, "packages": {"rounds": "passed"},
+                                 "failed_ids": [], "flaky": [],
+                                 "environment_failures": [], **fields})
+
+    assert (why == []) == (said is None)
+    assert said is None or any(said in line for line in why), why
+
+
+def test_show_names_a_cloud_result_s_commit_and_branch(
+        made, configure, repo, tmp_path):  # noqa: F811 -- fixtures
+    _path, tree, bare = made()
+    branch = ask().branch
+    lane_push(tree, branch)
+    head = session_push(repo, tmp_path, bare, branch, result(tree, repo))
+    assert ask().state == cloud_check.GREEN
+
+    text = showing.as_text(showing.show(ROUND, refresh=False))
+
+    assert (f"check passed at {tree.rev()[:7]}, result {head[:12]} on {branch} in a cloud "
+            "session") in text
+    assert "output None" not in text
+    [build] = showing.data(showing.show(ROUND, refresh=False))["builds"]
+    assert (build["check"]["by"], build["check"]["result_commit"]) == ("cloud", head)
 
 
 @pytest.mark.parametrize("change, said", [
@@ -341,6 +399,73 @@ def test_wait_reads_again_until_the_result_is_there(
 
     assert done.state == cloud_check.GREEN and done.waited_s == cloud_check.POLL_S
     assert len(said) == 1 and branch in said[0]
+
+
+def failing_reads(monkeypatch, times: int | None) -> list[int]:
+    """Make the first `times` reads of a branch fail as git would (every read with None),
+    counting each read in the list returned."""
+    real, reads = cloud_check.read_result, []
+
+    def read(*args, **kwargs):
+        reads.append(1)
+        if times is None or len(reads) <= times:
+            raise cloud_check.ReadFailed(["git", "fetch"], "could not resolve host")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(cloud_check, "read_result", read)
+    return reads
+
+
+def test_wait_reads_again_through_a_failed_git_read_and_says_it_once(
+        made, configure, repo, tmp_path, monkeypatch):  # noqa: F811 -- fixtures
+    _path, tree, bare = made()
+    branch = ask().branch
+    lane_push(tree, branch)
+    clock = [0.0]
+    said: list[str] = []
+    reads = failing_reads(monkeypatch, 2)
+
+    def sleep(seconds):
+        clock[0] += seconds
+        if len(reads) == 2:
+            session_push(repo, tmp_path, bare, branch, result(tree, repo))
+
+    monkeypatch.setattr(cloud_check, "_monotonic", lambda: clock[0])
+    monkeypatch.setattr(cloud_check, "_sleep", sleep)
+
+    done = checking.check(ROUND, "B1", by="coder", wait_for_result=True, say=said.append)
+
+    assert done.state == cloud_check.GREEN and len(reads) == 3
+    assert len(said) == 1 and "could not resolve host" in said[0]
+    assert "reading it again every 60 s" in said[0]
+
+
+def test_wait_refuses_a_branch_git_still_can_t_read_when_the_time_runs_out(
+        made, configure, monkeypatch):  # noqa: F811 -- fixtures
+    from moxi_rounds.errors import Refused
+
+    path, tree, _bare = made()
+    branch = ask().branch
+    lane_push(tree, branch)
+    clock = [0.0]
+    said: list[str] = []
+    reads = failing_reads(monkeypatch, None)
+    monkeypatch.setattr(cloud_check, "_monotonic", lambda: clock[0])
+    monkeypatch.setattr(cloud_check, "_sleep", lambda seconds: clock.__setitem__(
+        0, clock[0] + seconds))
+    real = settings.cloud_check
+    monkeypatch.setattr(settings, "cloud_check",
+                        lambda read, repo: {**real(read, repo), "wait_s": 200})
+
+    with pytest.raises(Refused, match="could not resolve host"):
+        checking.check(ROUND, "B1", by="coder", wait_for_result=True, say=said.append)
+
+    assert len(reads) == 4 and len(said) == 1
+    assert events(path, checking.RAN) == []
+
+    with pytest.raises(Refused, match="could not resolve host"):
+        checking.check(ROUND, "B1", by="coder")
+    assert len(reads) == 5
 
 
 def test_again_and_wait_are_refused_for_a_check_that_is_not_in_the_cloud(

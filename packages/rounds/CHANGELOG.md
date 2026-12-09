@@ -8,11 +8,14 @@
   cloud session has pushed `CLOUD-CHECK.json` to that branch it reads it, refusing a
   result of the wrong shape, and records a `check.ran` with `by = "cloud"`, exit 0 for a
   green result. The result is the build's check, so it is green only when every
-  environment failure passed its rerun, whatever its kind; one that didn't keeps it red,
-  and the check prints the tests the cloud couldn't run and the fix,
-  `moxi rounds check --local`, which runs the build's scoped check here (refused for a
-  build not checked in the cloud) and whose pass meets the check step and gate 3. `--wait` reads every 60 s up to `wait_s`; `--again` asks afresh on the
-  next `-r<n>` branch. The check step and join's gate 3 read that record. `moxi rounds
+  environment failure passed its rerun, whatever its kind, an exit of 1 has a flaky test
+  or such a failure to account for it, and every package not `"passed"` is named by a
+  failed, flaky or rerun-passed environment failure id. An environment failure that
+  didn't pass keeps it red, and the check prints the tests the cloud couldn't run and
+  the fix, `moxi rounds check --local`, which runs the build's scoped check here
+  (refused for a build not checked in the cloud) and whose pass meets the check step and
+  gate 3. `--wait` reads every 60 s up to `wait_s`, through a failed `ls-remote` or
+  `fetch`, which it says once; `--again` asks afresh on the next `-r<n>` branch. The check step and join's gate 3 read that record. `moxi rounds
   show --json` gives each build's open `check_request`, and interface 6 of the read API
   adds `check_requests()` across every round. `moxi rounds precheck` on a build checked by
   CI or in the cloud says none is needed and exits 0, and `moxi rounds check` on a build

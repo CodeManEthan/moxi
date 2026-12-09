@@ -705,7 +705,9 @@ def check_run(state: states.State, build: builds.Build,
                step: str = checking.CHECK) -> dict | None:
     """The newest run of `step` (the repo's check unless named) recorded for `build`, as
     data: the step, its commit, exit code, duration, output file, when it was recorded
-    and the lane it ran on (None for a run on this machine); None with no run."""
+    and the lane it ran on (None for a run on this machine); for a run read elsewhere,
+    `by` (`ci` or `cloud`), and for one in a cloud session its `branch` and
+    `result_commit`; None with no run."""
     found = None
     for event in state.history:
         if (event["n"] > build.n and event["type"] == checking.RAN
@@ -718,7 +720,9 @@ def check_run(state: states.State, build: builds.Build,
     if found is None:
         return None
     run = {key: found.get(key) for key in ("step", "commit", "exit_code", "duration_s",
-                                           "output", "at", "lane")}
+                                           "output", "at", "lane", "by")}
+    if found.get("by") == checking.BY_CLOUD:
+        run.update(branch=found.get("branch"), result_commit=found.get("result_commit"))
     if isinstance(run["output"], str):
         run["output"] = places.expand_home(run["output"])
     return run
@@ -733,6 +737,18 @@ def check_line(run: dict) -> str:
            else f"failed (exit {code})")
     on = f" on lane {run['lane']}" if run.get("lane") else ""
     return f"{run.get('step') or checking.CHECK} {how} at {str(run['commit'])[:7]}{on}"
+
+
+def _run_source(run: dict) -> str:
+    """Where a run's account is, after its `check_line`: `output FILE` for a run here or
+    on a lane, `read from CI` for one by CI, and `result 1a2b3c4d5e6f on BRANCH` for one
+    in a cloud session."""
+    if run.get("by") == checking.BY_CLOUD:
+        return (f"result {str(run.get('result_commit'))[:12]} on {run.get('branch')} in a "
+                "cloud session")
+    if run.get("by") == checking.BY_CI and run.get("output") is None:
+        return "read from CI"
+    return f"output {run['output']}"
 
 
 def build_line(one: dict) -> str:
@@ -782,7 +798,7 @@ def _build_lines(listed: list) -> list[str]:
                   if one[key] is not None]
         for run in [one.get("check"), *one.get("step_runs", ())]:
             if run is not None:
-                lines.append(f"    {check_line(run)}, output {run['output']}")
+                lines.append(f"    {check_line(run)}, {_run_source(run)}")
         if one.get("check_request") is not None:
             lines.append(f"    {check_request_line(one['check_request'])}")
         if one.get("ci") is not None:

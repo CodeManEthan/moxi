@@ -1469,7 +1469,10 @@ merge-base; any other head is said as unusable and nothing is recorded. The resu
 the build's check, so nothing after it runs what it skipped: it is green when its `exit`
 is 0 or 1, `failed_ids` is empty, `packages` names a package, and every environment
 failure passed its rerun alone (`rerun` is `"passed"`), whatever kind it names; `flaky`
-tests don't count against it. An environment failure whose rerun failed or was not run,
+tests don't count against it. An `exit` of 1 is green only with a flaky test or a
+rerun-passed environment failure to account for it, and a package in `packages` that is
+not `"passed"` only when a failed, flaky or rerun-passed environment failure id names it
+(or, where those ids name no package, when it is the one package not passed). An environment failure whose rerun failed or was not run,
 a sandbox kind such as `no-system-bus` or `old-git` included, keeps it from green. It is
 recorded once as a `check.ran` with `by = "cloud"`, exit 0 for green and 1 otherwise,
 with the branch, the result commit, the result's own exit, its packages, failed tests,
@@ -1479,7 +1482,9 @@ tests, and for environment failures the tests the cloud couldn't run and the fix
 here would (with no pre-check gate, since such a build has none), and records it as any
 run here; its pass meets the check step and join's gate 3. `--local` is refused for a
 build not checked in the cloud and beside `--step`, `--full`, `--again` or `--wait`.
-`--wait` reads every 60 s until the result is there or `wait_s` pass; `--again` asks
+`--wait` reads every 60 s until the result is there or `wait_s` pass, and a read git
+couldn't make (the remote's `ls-remote` or `fetch` failed) is said once and made again
+at the next poll rather than ending the wait; `--again` asks
 afresh at the same tip on the next `-r<n>` branch, after a result that was not green or
 a run that left none. rounds removes no such branch. The check step and join's gate 3
 are met by the newest check in the cloud at the tip that read green, or by a passing

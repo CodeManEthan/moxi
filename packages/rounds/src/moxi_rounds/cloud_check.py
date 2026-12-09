@@ -37,7 +37,10 @@ path, the round's lock held only to read and to append:
    skipped. So it is green (`not_green` gives no reason) when its `exit` is 0 or 1,
    `failed_ids` is empty, `packages` names at least one package, and every environment
    failure passed its rerun alone (`rerun` is `"passed"`), whatever its kind; tests
-   under `flaky` don't count against it. An environment failure that didn't pass its
+   under `flaky` don't count against it. An `exit` of 1 needs a flaky test or a
+   rerun-passed environment failure to account for it, and each package not
+   `"passed"` needs a failed, flaky or rerun-passed environment failure id that names
+   it (`unaccounted`). An environment failure that didn't pass its
    rerun is a test the cloud couldn't run (`not_run_there`): `moxi rounds check
    --local` runs the build's scoped check here, whose pass meets the gate. Under the
    lock again, with the tip still `T` and the
@@ -50,7 +53,9 @@ path, the round's lock held only to read and to append:
    result, `again` records a fresh request under the next `-r<n>` branch. A result
    counts for the gate only at the tip it was asked at.
 6. With `wait`, a pending read is made again every `POLL_S` seconds until the result is
-   there or the project's `cloud_check.wait_s` have passed since the call began.
+   there or the project's `cloud_check.wait_s` have passed since the call began. A read
+   git couldn't make (`ReadFailed`) is said once and made again at the next poll; the
+   last one is refused when the time runs out.
 
 **The gate** (`why_not`): the check step and join's gate 3 of such a build are met by
 the newest `check.ran` of the build recorded `by = "cloud"` at the tip with exit 0, read
@@ -91,6 +96,9 @@ SKIP_CI = "[skip ci]"
 #: The rerun an environment failure must have passed for the result to be green: one
 #: that failed or was not run is a test the cloud couldn't run.
 RERUN_PASSED = "passed"
+#: What a package of a result must be for the result to be green, unless a failed,
+#: flaky or rerun-passed environment failure id accounts for it.
+PACKAGE_PASSED = "passed"
 #: The exit codes a green result may carry: 0, or 1 for flaky tests and environment
 #: failures that passed their rerun alone.
 GREEN_EXITS = (0, 1)
@@ -352,19 +360,50 @@ def not_green(data: Mapping) -> list[str]:
     packages = data.get("packages")
     if not isinstance(packages, dict) or not packages:
         why.append("it names no package it checked")
+        packages = {}
     failures = data.get("environment_failures") or []
     if not isinstance(failures, list):
         why.append("its environment_failures is not a list")
         failures = []
+    passed_there = []
     for one in failures:
         rerun = one.get("rerun") if isinstance(one, dict) else None
-        if rerun != RERUN_PASSED:
-            what = one.get("id") if isinstance(one, dict) else one
-            kind = one.get("kind") if isinstance(one, dict) else None
-            why.append(f"the environment failure {what}"
-                       + ("" if kind is None else f" ({kind})")
-                       + f" did not pass its rerun (rerun {rerun or 'not given'})")
+        if rerun == RERUN_PASSED:
+            passed_there.append(str(one.get("id")))
+            continue
+        what = one.get("id") if isinstance(one, dict) else one
+        kind = one.get("kind") if isinstance(one, dict) else None
+        why.append(f"the environment failure {what}"
+                   + ("" if kind is None else f" ({kind})")
+                   + f" did not pass its rerun (rerun {rerun or 'not given'})")
+    flaky = data.get("flaky") or []
+    if not isinstance(flaky, list):
+        why.append("its flaky is not a list")
+        flaky = []
+    excused = [str(one) for one in flaky] + passed_there
+    if code == 1 and not excused and not failed and not why:
+        why.append("the check exited 1 and nothing in flaky or environment_failures "
+                   "accounts for it")
+    named = excused + ([str(one) for one in failed] if isinstance(failed, list) else [])
+    for package in unaccounted(packages, named):
+        why.append(f"the package {package} is {packages[package]!r}, not "
+                   f"{PACKAGE_PASSED!r}, and no failed, flaky or environment failure "
+                   "id it holds accounts for it")
     return why
+
+
+def unaccounted(packages: Mapping, ids: list[str]) -> list[str]:
+    """The packages of a result's `packages` whose value is not `PACKAGE_PASSED` and that
+    none of `ids` (its failed, flaky and rerun-passed environment failure ids) accounts
+    for. An id accounts for the package it names as a part of its path (`/`, `\\` and
+    `:` split it); an id that names no package of the result accounts for a package only
+    when that package is the one not passed."""
+    others = [str(name) for name, value in packages.items() if value != PACKAGE_PASSED]
+    parts = [set(re.split(r"[/\\:\s]+", one)) for one in ids]
+    named = {name for name in others if any(name in each for each in parts)}
+    loose = any(not (each & {str(name) for name in packages}) for each in parts)
+    return [name for name in others
+            if name not in named and not (loose and len(others) == 1)]
 
 
 def not_run_there(failures) -> list[str]:
@@ -407,6 +446,15 @@ class CloudChecked:
         return self.state == GREEN
 
 
+class _ReadRefused(Refused):
+    """A check refused because git could not read the request's branch, which a `wait`
+    reads again; `repo` is the build's project."""
+
+    def __init__(self, unmet, *, repo: str):
+        super().__init__(unmet)
+        self.repo = repo
+
+
 @dataclass
 class _Found:
     look: object = None
@@ -422,16 +470,31 @@ def check(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
     `name` (`<project>/<slug>`, its project's `home` given), as the module's docstring
     says. `again` records a fresh request; `wait` reads a pending result again every
     `POLL_S` seconds up to the project's `cloud_check.wait_s`, saying each wait to
-    `say`. `wait_s` is how long to wait for the round's lock.
+    `say`, and reads again a branch git couldn't read, saying the first such failure.
+    `wait_s` is how long to wait for the round's lock.
 
     Raises `Refused` with every condition of the build that does not hold, with a tip
-    or worktree that changed during the read, and with a branch git can't read, in which
-    case nothing is recorded."""
+    or worktree that changed during the read, and with a branch git can't read (with
+    `wait`, still can't read when the time runs out), in which case nothing is
+    recorded."""
     started = _monotonic()
     again_now = again
+    said_failed = False
     while True:
-        done = _once(name, stage, by=by, settings=settings, home=home, slug=slug,
-                     again=again_now, wait_s=wait_s, at=at, env=env)
+        try:
+            done = _once(name, stage, by=by, settings=settings, home=home, slug=slug,
+                         again=again_now, wait_s=wait_s, at=at, env=env)
+        except _ReadRefused as exc:
+            waited_s = _monotonic() - started
+            limit_s = float(own.cloud_check(settings, exc.repo)["wait_s"])
+            if not wait or waited_s + POLL_S > limit_s:
+                raise
+            if say is not None and not said_failed:
+                say(f"{exc.unmet[0].reason}; reading it again every {POLL_S:g} s until "
+                    f"{limit_s:g} s have passed")
+            said_failed = True
+            _sleep(POLL_S)
+            continue
         again_now = False
         waited_s = _monotonic() - started
         limit_s = float(own.cloud_check(settings, str(done.request["repo"]))["wait_s"])
@@ -472,10 +535,10 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
                                branch=str(found.request["branch"]), tip=look.tip,
                                base=look.merge_base)
         except ReadFailed as exc:
-            raise Refused([Unmet(
+            raise _ReadRefused([Unmet(
                 f"{found.request['branch']} could not be read: {' '.join(exc.argv)}: "
                 f"{exc.why}", "fix what git says (the remote, or its sign-in), then "
-                f"{command}")]) from None
+                f"{command}")], repo=str(look.build.repo)) from None
 
     def event(view, read: Read | None):
         look = found.look
