@@ -79,6 +79,13 @@ drawn.
 Without launcher or usage, or while one of their reads fails, that module's pieces are not
 drawn, nothing stands in their place, and the page reads as it does without them.
 
+The clock reads a Claude session's main conversation only: a subagent writes its own
+file, so a subagent's work never moves it. A module that needs to know whether a subagent
+has made a request since reads `moxi_cache.api.last_requests(harness, session_id)`: the
+time of the main conversation's newest request and of each subagent's, or `unknown` with a
+reason when a transcript or the subagents' folder can't be read. A session with no
+subagents reads with none. It writes nothing.
+
 Its settings are `claude.ttl_s`, `lifetime` (your own lifetime table rows),
 `watch.tick_s`, `segment.warn_before_s` and `timer.subscriber`; `moxi config cache` shows
 them.

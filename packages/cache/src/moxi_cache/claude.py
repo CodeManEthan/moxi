@@ -53,11 +53,13 @@ from pathlib import Path
 
 from moxi_sessions.api import Source, find, records_back
 from moxi_sessions.api import claude as transcripts
+from moxi_sessions.api import last_request as sessions_last_request
 from moxi_sessions.api import projects_root as sessions_projects_root
+from moxi_sessions.api import subagents as sessions_subagents
 
 from . import clock as _clock
-from .clock import (COLD, FRESH, TTL_CONFIG, TTL_TIER, WARM, Clock, bad_id, future_stamp,
-                    unknown)
+from .clock import (COLD, FRESH, READ, TTL_CONFIG, TTL_TIER, WARM, Clock, Requests,
+                    SubagentRequest, bad_id, future_stamp, unknown, unknown_requests)
 
 HARNESS = "claude"
 
@@ -65,6 +67,10 @@ HARNESS = "claude"
 #: lifetimes.
 TIER_1H = ("cache_creation_1h_input_tokens", 3600)
 TIER_5M = ("cache_creation_5m_input_tokens", 300)
+
+#: A subagent listing's states (sessions' `SubagentListing.state`) that read as a
+#: listing: the subagents found, and none.
+LISTED, NONE = "listed", "none"
 
 #: The reason a read with no session id is `unknown`.
 NO_SESSION_YET = "no session id reported yet"
@@ -184,6 +190,20 @@ def last_request(path, *, limit: int | None = None) -> Read:
     return Read("malformed") if malformed else Read("none")
 
 
+def _root(projects_root) -> Path | str:
+    """The projects root to read under: the one the session stated, else sessions' root
+    for a session that stated none; the reason as a string when sessions' config can't
+    be read."""
+    if projects_root:
+        return Path(projects_root)
+    from moxi.config import ConfigError
+
+    try:
+        return Path(sessions_projects_root(None))
+    except ConfigError as exc:
+        return f"sessions' config could not be read ({exc})"
+
+
 def read(session_id, *, now: float, projects_root=None, turned: bool = True,
          new_session: bool = False) -> Clock:
     """One Claude session's clock. Raises nothing the caller does not catch."""
@@ -194,15 +214,9 @@ def read(session_id, *, now: float, projects_root=None, turned: bool = True,
     if not isinstance(session_id, str) or not transcripts.SAFE_ID_RE.match(session_id):
         return bad_id("session id", session_id)
     own = bool(projects_root)
-    if own:
-        root = Path(projects_root)
-    else:
-        from moxi.config import ConfigError
-
-        try:
-            root = Path(sessions_projects_root(None))
-        except ConfigError as exc:
-            return unknown(_clock.CONFIG_ERROR, f"sessions' config could not be read ({exc})")
+    root = _root(projects_root)
+    if isinstance(root, str):
+        return unknown(_clock.CONFIG_ERROR, root)
     located = find(HARNESS, session_id, root=root)
     if not located.found:
         readable = located.probes[0].outcome == transcripts.MISS
@@ -247,4 +261,97 @@ def read(session_id, *, now: float, projects_root=None, turned: bool = True,
                  ttl_source=source, response_s=_clock.response_span(found.ts, found.input_ts))
 
 
-__all__ = ["HARNESS", "TIER_1H", "TIER_5M", "Read", "tier_of", "last_request", "read"]
+# --------------------------------------------------------------------- newest requests
+
+def last_requests(session_id, *, now: float, projects_root=None) -> Requests:
+    """The times of a Claude session's newest requests: its main conversation's (the
+    clock's request, by `last_request` above) and each subagent's, read through sessions
+    (`subagents`, and its `last_request` on each subagent's file, a synthetic request
+    passed over as the clock passes it). Raises nothing the caller does not catch.
+
+    `unknown` when a request can't be ruled out: no session id or a bad one, no
+    transcript under the root (`projects_root`, else sessions' root), a transcript or a
+    subagent's file that can't be read or read to a request or its start, a request
+    with no readable time or stamped too far after `now`, or the subagents (or a part
+    of them) that can't be listed. A session with no subagents is a `read` with none."""
+    if not session_id:
+        return unknown_requests(_clock.NO_SESSION_YET, NO_SESSION_YET)
+    if not isinstance(session_id, str) or not transcripts.SAFE_ID_RE.match(session_id):
+        return unknown_requests(_clock.BAD_ID, f"the session id {session_id!r} is not one "
+                                               "that can be looked up")
+    root = _root(projects_root)
+    if isinstance(root, str):
+        return unknown_requests(_clock.CONFIG_ERROR, root)
+    located = find(HARNESS, session_id, root=root)
+    if not located.found:
+        readable = located.probes[0].outcome == transcripts.MISS
+        where = root if readable else f"{root} (missing or unreadable)"
+        return unknown_requests(_clock.NO_RECORD,
+                                f"no transcript for session {session_id} under {where}")
+    source = located.hits[0].source
+    try:
+        found = last_request(source.path)
+    except OSError as exc:
+        return unknown_requests(_clock.UNREADABLE, f"the transcript could not be read "
+                                                   f"({exc.strerror or exc})")
+    if found.outcome == "limit":
+        return unknown_requests(_clock.SCAN_LIMIT, "no request found in the last "
+                                f"{_clock.CLOCK_SCAN_LIMIT // (1024 * 1024)} MB of the "
+                                "transcript")
+    if found.outcome == "nostamp":
+        return unknown_requests(_clock.NO_STAMP,
+                                "the transcript's last request has no readable time")
+    if found.outcome == "malformed":
+        return unknown_requests(_clock.MALFORMED, "the transcript has lines that will not "
+                                                  "parse and no request that can be read")
+    if found.outcome == "clock" and future_stamp(found.ts, now):
+        return unknown_requests(_clock.FUTURE_STAMP, future_stamp(found.ts, now))
+    main_at = found.ts if found.outcome == "clock" else None
+    listing = sessions_subagents(source)
+    if listing.state == NONE:
+        return Requests(READ, main_at=main_at)
+    if listing.state != LISTED:
+        return unknown_requests(_clock.SUBAGENTS_UNREADABLE,
+                                f"the session's subagents could not be listed "
+                                f"({listing.reason or listing.state})")
+    if listing.unreadable_parts:
+        path, why = listing.unreadable_parts[0]
+        return unknown_requests(_clock.SUBAGENTS_UNREADABLE,
+                                f"part of the session's subagents could not be listed "
+                                f"({path}: {why})")
+    times = []
+    for entry in listing:
+        at = _subagent_at(entry, now)
+        if isinstance(at, Requests):
+            return at
+        times.append(SubagentRequest(entry.agent_id, at))
+    return Requests(READ, main_at=main_at, subagents=tuple(times))
+
+
+def _subagent_at(entry, now: float) -> float | None | Requests:
+    """One subagent's newest request time (None when its file holds none), or the
+    `unknown` its file reads."""
+    try:
+        got = sessions_last_request(entry, limit=_clock.CLOCK_SCAN_LIMIT,
+                                    block=_clock.CLOCK_BLOCK)
+    except OSError as exc:
+        return unknown_requests(_clock.UNREADABLE, f"subagent {entry.agent_id}'s file "
+                                                   f"could not be read ({exc.strerror or exc})")
+    if got.request is None:
+        if got.ended == "limit":
+            return unknown_requests(_clock.SCAN_LIMIT, f"no request found in the last "
+                                    f"{_clock.CLOCK_SCAN_LIMIT // (1024 * 1024)} MB of "
+                                    f"subagent {entry.agent_id}'s file")
+        return None
+    at = _stamp(got.request)
+    if at is None:
+        return unknown_requests(_clock.NO_STAMP, f"subagent {entry.agent_id}'s last request "
+                                                 "has no readable time")
+    skew = future_stamp(at, now)
+    if skew:
+        return unknown_requests(_clock.FUTURE_STAMP, skew)
+    return at
+
+
+__all__ = ["HARNESS", "TIER_1H", "TIER_5M", "Read", "tier_of", "last_request", "read",
+           "last_requests"]

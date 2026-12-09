@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `api.tell_operator(module, name, key, text, ring_line, *, ring=True)` tells the operator
+  directly, the two calls in one order: `text` told once per `key` through the teller
+  under `module`'s send-only `name` to the connector identity (`[connector] identity`),
+  with no heads-up, then, only when that copy is new and `ring` is true, one
+  `ring_chat(by=module, what=ring_line)`. A `too-soon` with a wait of 65 s or less is
+  waited out and rung once more; `off` and `failed` are returned and not repeated. It
+  returns an `OperatorTell`: the copy's state, the ring's answer, the record, the
+  `Ringing` and why. Two callers that tell one key ring once. With no connector identity
+  (comms' config can't be read) nothing is sent, the ring reads `off`, and `why` says so.
 - On Windows a `ProcView` read through `/proc` no longer sends Ctrl-C. Where it found
   no `/proc/<pid>` it asked whether the process runs with `os.kill(pid, 0)`, and on
   Windows signal 0 is `CTRL_C_EVENT`, which interrupts every process sharing the
