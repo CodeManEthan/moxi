@@ -140,7 +140,7 @@ def test_a_plain_import_a_docstring_and_a_name_of_no_member_are_not_reads(repo, 
     assert found.reads == () and found.unread == ()
 
 
-def test_a_member_outside_packages_names_its_file_from_its_own_folder(tmp_path):
+def test_a_member_outside_packages_names_its_file_from_its_own_dir(tmp_path):
     root = tmp_path / "w"
     write(root, "pyproject.toml",
           '[tool.uv.workspace]\nmembers = ["libs/alpha", "libs/beta"]\n')
@@ -159,14 +159,14 @@ def test_a_member_outside_packages_names_its_file_from_its_own_folder(tmp_path):
     'import os\n\nHERE = os.path.join(os.path.dirname(__file__), "turns")\n',
     'from pathlib import Path\n\nHERE = Path(__file__).with_suffix("").parent / "turns"\n',
 ])
-def test_a_path_from_file_to_the_readers_own_folder_named_as_a_member_is_not_a_read(
+def test_a_path_from_file_to_the_readers_own_dir_named_as_a_member_is_not_a_read(
         repo, text):
     write(with_imports(repo), "packages/sessions/src/moxi_sessions/turns/__init__.py", "")
     write(repo, "packages/sessions/src/moxi_sessions/load.py", text)
     assert reads.scan(repo).reads == ()
 
 
-def test_a_path_from_file_is_followed_to_the_folder_it_reaches(repo):
+def test_a_path_from_file_is_followed_to_the_dir_it_reaches(repo):
     write(with_imports(repo), "packages/sessions/src/moxi_sessions/load.py",
           'from pathlib import Path\n\n'
           'Path(__file__).parents[3] / "turns"\n'
@@ -176,7 +176,7 @@ def test_a_path_from_file_is_followed_to_the_folder_it_reaches(repo):
         ("turns", 3), ("turns", 4)]
 
 
-def test_a_path_the_step_doesnt_follow_counts_its_first_named_folder(repo):
+def test_a_path_the_step_doesnt_follow_counts_its_first_named_dir(repo):
     write(with_imports(repo), "packages/sessions/src/moxi_sessions/load.py",
           'from pathlib import Path\n\n'
           'Path(__file__).with_suffix("").parents[3] / "turns"\n')

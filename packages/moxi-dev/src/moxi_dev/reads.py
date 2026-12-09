@@ -359,8 +359,8 @@ class _Reader:
                       if self.where.startswith(prefix + "/")), None)
         if inner is None:
             return False
-        return any((folder / name).is_dir()
-                   for folder in self.file.parents[:inner.count("/") + 1])
+        return any((parent_dir / name).is_dir()
+                   for parent_dir in self.file.parents[:inner.count("/") + 1])
 
     def is_modules_call(self, dotted: str) -> bool:
         """Whether a call of `dotted` calls one of `moxi.modules`' functions: through
