@@ -13,6 +13,10 @@ API = None
 CLI = "moxi_services.cli:main"
 SUMMARY = "Moxi's services: one list of every daemon and timer on the machine, with start, stop, enable, disable, add, remove and watch."
 OPTIONAL = {
+    "comms": "The alert pass tells the queue owner when a doctor row or a timer's run "
+             "starts failing, reminds daily and says when it clears, under services' "
+             "reserved name; without comms it keeps its record and prints what it "
+             "would tell.",
     "projects": "Project keys on services, and projects' remove check: a project is not "
                 "removed while a service still names it.",
     "slots": "What a stop or restart of slots' server would end: the services page "

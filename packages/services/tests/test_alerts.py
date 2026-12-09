@@ -3,12 +3,17 @@ cleared on two clear passes) and their record."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import subprocess
 import sys
 from types import SimpleNamespace
 
 import pytest
+
+import moxi.doctor
+import moxi.files
+import moxi.units
 
 from moxi_services import alerts, silence
 from moxi_services.alerts import Episode, Failing, Record
@@ -121,7 +126,7 @@ def test_the_record_round_trips_and_a_missing_one_is_empty():
                       told=alerts.iso(T0 + 900), reminded=1, detail="d", fix="f")
     record = Record(at=alerts.iso(T0 + 1800), episodes={episode.row: episode},
                     silent={"notes/snapshot": silence.Count("2026-12-08T10:00:00Z", 60.0)},
-                    tries={"abc": 2})
+                    alerts={})
     alerts.write_record(record)
     assert alerts.read_record() == record
     assert alerts.gap_s(record, T0 + 2700) == 900
@@ -233,3 +238,187 @@ def test_a_previous_pass_that_did_not_complete_is_told_on_sight():
     _, owed = alerts.fold({}, [alerts.pass_failed([{"result": "ran", "exit": 1}])],
                           now=T0, gap_s=None)
     assert [o.row for o in owed] == [("services", "alerts pass")]
+
+
+# --- the message, the key and the tell ---------------------------------------------------
+
+class FakeComms:
+    """comms' teller, faked: each key's record by key; `answer` gives a new key's state."""
+
+    def __init__(self, owner="fleet-helper", answer="sent", delivery="live"):
+        self.owner, self.answer, self.delivery = owner, answer, delivery
+        self.records, self.calls = {}, []
+
+    def queue_owner(self):
+        return self.owner
+
+    def retry_told(self, module, *, prefix=None):
+        self.calls.append(("retry_told", module, prefix))
+        return ()
+
+    def told_records(self, module, *, key=None):
+        found = self.records.get(tuple(key))
+        return (found,) if found else ()
+
+    def tell(self, module, name, *, key, to, text, heads_up=None, dry_run=False):
+        key = tuple(key)
+        self.calls.append(("tell", module, name, key, tuple(to), heads_up))
+        if key in self.records:
+            return self.records[key]
+        sends = (SimpleNamespace(state=self.answer, deliveries={self.owner: self.delivery}),)
+        state = {"refused": "incomplete", "unknown": "trying"}.get(self.answer, self.answer)
+        told = SimpleNamespace(key=key, state=state, sends=sends, text=text,
+                               lines=lambda: ())
+        if not dry_run:
+            self.records[key] = told
+        return told
+
+    def end(self, key, state="incomplete"):
+        self.records[tuple(key)].state = state
+
+    def tells(self):
+        return [call for call in self.calls if call[0] == "tell"]
+
+
+class Pass:
+    """Passes 15 minutes apart against a fake doctor, a fake comms and no unit rows."""
+
+    def __init__(self, comms, now=T0):
+        self.comms, self.now, self.rows, self.records = comms, now, [], []
+
+    def __call__(self, rows=None, *, step=15 * MINUTE, dry_run=False):
+        if rows is not None:
+            self.rows = rows
+        self.now += step
+        return alerts.run(now=self.now, comms=self.comms, host="box-1",
+                          doctor=lambda: (list(self.rows), None), listed=list,
+                          dry_run=dry_run, say=lambda text: None)
+
+
+FAIL = [{"module": "notes", "name": "snapshot push", "state": "fail", "detail": "d",
+         "fix": "moxi notes push"}]
+
+
+@pytest.fixture
+def quiet(monkeypatch):
+    calls = []
+    monkeypatch.setattr(moxi.doctor, "record", lambda *a, **k: calls.append(("record", a, k)))
+    monkeypatch.setattr(moxi.doctor, "clear", lambda *a: calls.append(("clear", a)))
+    monkeypatch.setattr(moxi.units, "last_runs", lambda module, timer, n=1: [])
+    return calls
+
+
+def test_the_message_names_the_host_and_caps_each_section():
+    owed = [alerts.Owed("new", "m", f"row {i:02}", "s", 0, "broke", "fix it")
+            for i in range(14)]
+    text = alerts.message(owed, "box-1")
+    assert text.splitlines()[0] == "doctor on box-1: 14 rows"
+    assert "  m  row 00: broke  fix: fix it" in text
+    assert text.splitlines()[-1] == "  and 2 more; moxi doctor shows them"
+    assert alerts.heads_up(owed, "box-1") == "doctor on box-1: 14 rows"
+
+
+def test_the_same_failing_set_gives_the_same_key_and_is_told_once(quiet):
+    comms = FakeComms()
+    one = Pass(comms)
+    one(FAIL)
+    one()
+    one()
+    tells = comms.tells()
+    assert len(tells) == 1
+    _, module, name, key, to, subject = tells[0]
+    assert (module, name, to) == ("services", "services", ("fleet-helper",))
+    assert key[:2] == ("doctor", "box-1") and key[3] == "try-1"
+    assert subject == "doctor on box-1: 1 row"
+    assert comms.calls[0] == ("retry_told", "services", ("doctor",))
+
+
+def test_a_pass_that_died_after_its_tell_sends_nothing_the_next(quiet):
+    comms = FakeComms()
+    one = Pass(comms)
+    one(FAIL)
+    before = alerts.path().read_text(encoding="utf-8")
+    one()
+    alerts.path().write_text(before, encoding="utf-8")  # the record write never happened
+    one()
+    assert len(comms.tells()) == 1
+
+
+def test_each_days_reminder_has_a_new_key_and_is_sent(quiet):
+    comms = FakeComms()
+    one = Pass(comms)
+    one(FAIL)
+    one()
+    one(step=alerts.REMIND_S)
+    one(step=alerts.REMIND_S)
+    keys = [call[3] for call in comms.tells()]
+    assert len(keys) == 3 and len({key[2] for key in keys}) == 3
+
+
+def test_an_unknown_send_is_not_re_keyed_and_its_rows_are_marked_told(quiet):
+    comms = FakeComms(answer="unknown")
+    one = Pass(comms)
+    one(FAIL)
+    passed = one()
+    comms.end(passed.told[0][1].key, "incomplete")
+    one()
+    assert len(comms.tells()) == 1
+    assert passed.record.episodes[("notes", "snapshot push")].told is not None
+
+
+def test_a_refused_send_is_re_keyed_up_to_try_3_then_undelivered(quiet):
+    comms = FakeComms(answer="refused")
+    one = Pass(comms)
+    one(FAIL)
+    passed = one()
+    assert passed.record.episodes[("notes", "snapshot push")].told is None
+    one()
+    one()
+    assert [call[3][3] for call in comms.tells()] == ["try-1", "try-2", "try-3"]
+    passed = one()
+    assert len(comms.tells()) == 3
+    episode = passed.record.episodes[("notes", "snapshot push")]
+    assert episode.told is not None and episode.undelivered
+    assert [c[1][1] if c[0] == "clear" else c[2]["key"] for c in quiet] == [
+        "alerts undelivered"]
+    comms.answer = "sent"
+    one(step=alerts.REMIND_S)
+    assert comms.tells()[-1][3][3] == "try-1"
+    assert quiet[-1] == ("clear", ("services", "alerts undelivered"))
+
+
+def test_without_comms_or_an_owner_the_message_is_printed_and_the_record_kept(quiet):
+    said = []
+    for comms in (False, FakeComms(owner="")):
+        said.clear()
+        alerts.path().unlink(missing_ok=True)
+        for step in (0, 15 * MINUTE):
+            passed = alerts.run(now=T0 + step, comms=comms or None,
+                                host="box-1", doctor=lambda: (FAIL, None), listed=list,
+                                say=said.append)
+        assert any("would tell the queue owner" in text for text in said)
+        assert alerts.read_record().episodes[("notes", "snapshot push")].told
+        assert passed.told and passed.told[0][1] is None
+    assert quiet == []
+
+
+def test_a_dry_run_writes_and_sends_nothing(quiet):
+    comms = FakeComms()
+    one = Pass(comms)
+    one(FAIL, dry_run=True)
+    one(dry_run=True)
+    assert not alerts.path().exists() and comms.records == {}
+
+
+def test_a_busy_lock_refuses_a_second_pass(quiet, monkeypatch):
+    @contextlib.contextmanager
+    def held(path, *, timeout_s):
+        assert path == alerts.lock_path() and timeout_s == 0
+        raise moxi.files.LockTimeout(path, 4242)
+        yield
+
+    monkeypatch.setattr(moxi.files, "lock", held)
+    comms = FakeComms()
+    with pytest.raises(alerts.AlertsBusy, match="another pass is running"):
+        Pass(comms)(FAIL)
+    assert comms.calls == []

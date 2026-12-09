@@ -22,6 +22,9 @@ classifiers = [
 dependencies = ["moxi>=0.1.13,<0.2", "psutil>=5.9"]
 
 [project.optional-dependencies]
+# The alert pass tells the queue owner through comms' teller (interface 6). services
+# reaches comms only through moxi.modules.load("comms").
+comms = ["moxi-comms>=0.3.2,<0.4"]
 # Project keys on services and projects' remove check. services reaches projects only
 # through moxi.modules.load("projects"), and projects reads services' link through its
 # `moxi.projects` group below.
