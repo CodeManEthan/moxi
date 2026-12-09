@@ -3363,6 +3363,17 @@ record, a name or `queued`); `detail` says it in a line. `cwd` is the build's wo
 its exit code (None for a run ended at its time limit) and its output file. It takes no
 lock.
 
+Interface 5 adds `stage_build(name, stage)` for a guard that admits work on a
+commissioned stage inside a tool call's time bound. It reads that one stage only, as
+`{"round", "stage", "state", "why", "repo", "branch", "origin", "origin_why", "lead"}`.
+`state` is `building` or `empty` for an open build git reads so; `gone`, `merged` or
+`unclear` for an open build git reads otherwise (against this round's own landings);
+`finished` or `dropped` for an ended build; `round closed`, `not commissioned` or `no such
+stage` where there is no open build; and `unreadable` where git or the projects list
+could not read it. `repo` is the project key the stage builds in, `origin` the URL `git
+remote get-url origin` gives in its root (None, with `origin_why`, where there is none),
+and `lead` the round's lead. It resolves no SSH host alias and takes no lock.
+
 A call never writes, the index included. A round whose log can't be read is returned as
 unreadable, with the file and the line, and is never left out. What a command refuses,
 its call raises as a `moxi_rounds.errors.RoundsError`, with `reason`, `fix` and
