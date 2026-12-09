@@ -210,12 +210,14 @@ def test_served_serves_and_stops_within_its_poll(kind):
 
 
 def test_the_served_ids_are_the_class_names(request):
-    ids = sorted(item.name for item in request.session.items
-                 if item.originalname == "test_served_serves_and_stops_within_its_poll")
+    """A split run may hold one served row and not the other, so each id the run holds
+    is checked, not the pair."""
+    ids = [item.name for item in request.session.items
+           if item.originalname == "test_served_serves_and_stops_within_its_poll"]
     if not ids:
         pytest.skip("the served test is not in this run")
-    assert ids == ["test_served_serves_and_stops_within_its_poll[_Tcp]",
-                   "test_served_serves_and_stops_within_its_poll[_Unix]"]
+    assert set(ids) <= {"test_served_serves_and_stops_within_its_poll[_Tcp]",
+                        "test_served_serves_and_stops_within_its_poll[_Unix]"}, ids
 
 
 def test_short_dir_is_short_and_goes():
