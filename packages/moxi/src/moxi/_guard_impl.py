@@ -217,7 +217,8 @@ def resolved(path: object) -> str | None:
 
 def places_of(env: Mapping[str, str], *, account: bool) -> list[Place]:
     """What Moxi's resolvers give from the mapping `env`: Moxi's roots, the anchor, the
-    harness homes and the unit folders. `account` says `env` holds the account's inputs;
+    harness homes, the home of each account the core setting `accounts` in `env`'s config
+    lists, and the unit folders. `account` says `env` holds the account's inputs;
     else it is a clean snapshot, whose places say the variable that placed them. Never
     raises: a resolver that can't place its folder gives no place."""
     found: list[Place] = []
@@ -249,6 +250,34 @@ def places_of(env: Mapping[str, str], *, account: bool) -> list[Place]:
             lambda: paths.ANCHOR_HOME_ENV)
     for get, name, group, variable in _resolvers(env):
         add(get, name, group, "", variable)
+    for path, name in _listed_homes(env):
+        found.append(Place(path, name, _LISTED_WHY, HARNESS))
+    return found
+
+
+_LISTED_WHY = "an account the core setting accounts lists"
+
+
+def _listed_homes(env: Mapping[str, str]) -> list[tuple[str, str]]:
+    """Each configured account's home (`moxi.accounts.configured`) read from `env`'s core
+    config, resolved, with its name for a line. None when the config can't be read or
+    the setting is refused: never raises."""
+    try:
+        from . import accounts, harnesses
+
+        listed = accounts.configured(env)
+        names = harnesses.built_in()
+    except Exception:  # noqa: BLE001 -- building the set never raises
+        return []
+    found = []
+    for account in listed:
+        if account.home_dir is None:
+            continue
+        path = resolved(account.home_dir)
+        facts = names.get(account.harness)
+        shown = facts.display_name if facts is not None else account.harness
+        if path is not None:
+            found.append((path, f"{shown}'s account {account.id}"))
     return found
 
 

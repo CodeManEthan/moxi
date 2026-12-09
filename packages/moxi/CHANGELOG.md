@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- New core setting `accounts`: one row per account of a harness (`id`, `harness`, `name`,
+  `home` and `default`), for several sign-ins of Claude Code or Codex, each in its own
+  folder. A row is refused for a bad or repeated id, a harness whose home variable does
+  not move both its transcripts and its sign-in, a second default of a harness, several
+  rows of a harness with no default, or a home that is another's or inside it. No row
+  ships: with none, each harness has one account at the folder its variable gives the
+  reading program, as before.
+- New `moxi.accounts`: `listed`, `default`, `by_id`, `account_for_path` (the account whose
+  folder holds a path), `env_for` (the home variable a child process needs), `configured`
+  and `path_key`, the one rule account paths are compared by (`~` expanded, absolute,
+  links followed, case folded on Windows and macOS).
+- The harness table's shipped rows gain `accounts` (true for `claude` and `codex`) and
+  `signin_status` (`claude auth status` for `claude`), on `moxi.harnesses.Facts`, with
+  `moxi.harnesses.SigninStatus`. A setting row gives neither.
+- New `moxi.harnesses.binary(name)` and `install_place(name)`: a harness's program on
+  PATH, else where its own installer puts it under the home (`~/.local/bin/claude`).
+- The placer places built-in skills and agents into every listed account's folder of
+  Claude Code and Codex, one step each after the items' own (`plan`), and writes a folder
+  reached through a link once. `Harness` gains `more_skills`, `more_agents` and
+  `account_dirs(kind)`.
+- The write guard's harness places cover every listed account's folder.
+- `moxi doctor moxi` warns of a refused `accounts` setting and of a listed account whose
+  folder is gone, not a folder, or can't be read.
+
 - `moxi.proc.run(..., terminal=True)` runs a command on a private 120x40 pseudo-terminal
   (a ConPTY pseudo-console on Windows) and returns a `TerminalRun`: exit code, plain-text
   output and how it ended (by itself, a `watch` callback, or the deadline). New with it:

@@ -193,7 +193,7 @@ def test_the_list_holds_the_core_ui_and_the_rest_and_settings_opens_the_core(ui_
     # The core's keys behind More: named, shown and hidden, the address following.
     more = view.locator("[data-part=more]")
     expect(more.locator("[data-line=more]")).to_have_text(
-        "11 settings: memory caps, memory gate, how skills are placed, harnesses")
+        "12 settings: memory caps, memory gate, how skills are placed, harnesses, accounts")
     expect(_row(view, "skills.form")).to_have_count(0)
     expect(_row(view, "memory_cap.checks")).to_have_count(0)
     more.get_by_role("button", name="Show").click()

@@ -1201,17 +1201,20 @@ def _skills(step: Settle) -> bool:
     except Exception as exc:  # noqa: BLE001 - a broken core config or ledger
         say(f"{module}: skills not placed: {_one_line(exc)}", err=True)
         return False
-    steps = planned[:len(items)] + [
-        s for s in planned[len(items):]
-        if s.action == "remove" and place.from_package(found, s.item.source)
-        and str(s.target) not in by_dest]
+    # After the items' own steps: their steps in other listed accounts' folders, then
+    # the removals.
+    more = [s for s in planned[len(items):] if s.action != "remove"]
+    removals = [s for s in planned[len(items):]
+                if s.action == "remove" and place.from_package(found, s.item.source)
+                and str(s.target) not in by_dest]
+    steps = planned[:len(items)] + more + removals
     held_now = {str(p.path) for p in placed}
     labels = {(p.harness, p.kind, p.name) for p in placed}
     # A hand-over counts as the module's own only when it was not seeded, whether it
     # stands or has lapsed: the flag is read, never membership of `handed` alone.
     given = {key for key, entry in handed.items()
              if not (isinstance(entry, dict) and entry.get("seeded"))}
-    own = len(steps) > len(items) or any(
+    own = bool(removals) or any(
         str(s.target) in held_now or str(s.target) in given
         or (s.cause == "harness" and (s.item.harness, s.item.kind, s.item.name) in labels)
         for s in steps)
