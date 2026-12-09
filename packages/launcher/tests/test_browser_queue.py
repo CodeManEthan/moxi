@@ -7,7 +7,8 @@ running jobs with model/ends-by/session link, waiting jobs in queue list's exact
 order with first badge and position, last ended jobs, opening a job to its settings,
 brief, runs, hand-offs and events, usage's limits card beside it on the modules view
 where usage is installed, and the four acts (Hold, Release, Remove, Tick now) with no
-add, rotation edit or queue first controls.
+add, rotation edit or queue first controls; and Home's Queue row, which counts the running,
+waiting and held jobs while the block stays on the modules view.
 """
 
 from __future__ import annotations
@@ -368,6 +369,32 @@ def test_full_install_queue_on_modules_view_at_desk_and_390px(
     expect(page.locator('section[data-block="launcher.queue"] moxi-launcher-queue')).to_be_visible()
     _assert_no_overflow(page)
     ui_width_check(page)
+
+
+def test_home_has_a_queue_row_that_counts_running_waiting_and_held_jobs(
+        ui_shells, ui_contexts, ui_times, tmp_path):
+    pytest.importorskip("moxi_usage.api", reason="usage is not installed")
+    shell = ui_shells()
+    _seed_full(shell, tmp_path)
+    page = ui_times.context(shell, viewport=DESK).pages[0]
+    page.goto("/m/ui/")
+    home = page.locator("#moxi-panel > moxi-ui-page moxi-ui-home")
+    entry = home.locator(".entry[data-row='launcher.queue-row']")
+    # Two jobs run, a waiting one and a continuing one and the one moved first wait, one
+    # is held; the ended one is not counted.
+    expect(entry.locator(".label")).to_have_text("Queue")
+    expect(entry.locator(".fact")).to_have_text("2 running · 3 waiting · 1 held")
+    # It needs nothing and opens nothing: a line, neither a link nor a toggle, below Usage's
+    # row and above Health's.
+    expect(entry.locator("a.row, button.row")).to_have_count(0)
+    rows = home.locator(".entry:not([hidden])").evaluate_all("els => els.map(el => el.dataset.row)")
+    assert rows.index("launcher.queue-row") < rows.index("ui.health")
+    if "usage.row" in rows:
+        assert rows.index("usage.row") < rows.index("launcher.queue-row")
+    # The queue keeps its block on the modules view.
+    page.goto("/m/ui/modules")
+    expect(page.locator('section[data-block="launcher.queue"] moxi-launcher-queue')).to_be_visible()
+    expect(page.locator('section[data-block="launcher.queue-row"]')).to_have_count(0)
 
 
 NO_USAGE_SITE = """

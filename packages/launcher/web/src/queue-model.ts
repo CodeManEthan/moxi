@@ -561,3 +561,40 @@ export function parseQueueTick(data: unknown): QueueTickAnswer | null {
     lines: texts(data.lines),
   };
 }
+
+/** One of the Queue row's numbers in Home's shape: a count of jobs. */
+export interface QueueFigure {
+  label: "running" | "waiting" | "held";
+  value: number;
+}
+
+/** The Queue row's line on Home, as the `detail` of a `moxi-home-row` event. */
+export interface QueueRowReport {
+  parts: Array<{ text: string }>;
+  needs: 0;
+  figures: QueueFigure[];
+}
+
+/** How many jobs run, wait and are held by hand. A held job waits in its group, so it is
+ * counted as held and not as waiting. */
+export function queueCounts(jobs: readonly QueueJob[]): Record<QueueFigure["label"], number> {
+  const counts = { running: 0, waiting: 0, held: 0 };
+  for (const job of jobs) {
+    if (job.group === "running") counts.running += 1;
+    else if (job.group === "waiting") counts[job.state === "held" ? "held" : "waiting"] += 1;
+  }
+  return counts;
+}
+
+/** The Queue row's line for Home: what runs, waits and is held, the counts that are not
+ * none, with all three as figures, and no need. Null when the queue holds no such job, or
+ * has not been read, or could not be. */
+export function queueReport(value: QueueJobs | null): QueueRowReport | null {
+  if (value === null || value.state !== "up") return null;
+  const counts = queueCounts(value.jobs);
+  const figures: QueueFigure[] = (["running", "waiting", "held"] as const)
+    .map((label) => ({ label, value: counts[label] }));
+  const said = figures.filter((figure) => figure.value > 0);
+  if (said.length === 0) return null;
+  return { parts: [{ text: said.map((figure) => `${figure.value} ${figure.label}`).join(" · ") }], needs: 0, figures };
+}

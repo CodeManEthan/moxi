@@ -180,6 +180,9 @@ COMPONENTS = {
               "attributes": {"open": {"type": "bool",
                                       "doc": "place usage's limits block beside the queue "
                                              "on a host other than the modules view"}}},
+    "queue-row": {"script": "queue-row.js", "title": "Queue", "contract": 1, "place": "block",
+                  "home": True, "home_as": "row", "order": 400,
+                  "doc": "How many queued jobs run, wait and are held, as Home's figures"},
     "sessions": {"script": "sessions.js", "title": "Sessions", "contract": 1,
                  "place": "block", "home": True,
                  "doc": "Each launched session's recycle and keep-warm state"},
