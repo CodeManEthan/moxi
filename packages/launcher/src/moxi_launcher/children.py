@@ -51,6 +51,11 @@ can run here is refused `child-needs`. A key this launcher does not know is refu
 with a key left out. `slot` may be a list of slot numbers (`slot = [18, 19]`): the child
 runs in the first of them that is free when it fires (`firing.free_slot`).
 
+**A status line** (`status = "parent-tools"`): while the child's invocation is open, each
+of its parent's tool results carries one line for it and one for each of its own children
+fired since (`listen_status`). `status_label` names a child on the line (its name when
+unset) and `status_tags` lists the words of its fire text's head the line may show.
+
 **A child's own children.** A child preset may turn on children for its own launch, as a
 seat preset does: `[child.A.child.B]` turns B on for each launch of A, B's saved preset
 under the nested table's keys. They are resolved and checked with the launch that turns
@@ -92,6 +97,18 @@ TABLE = "child"
 USER = "user"
 #: The catalog row a child may set to a list of slot numbers, the first free one taken.
 SLOT = "slot"
+#: The key that puts a status line for the child on its parent's tool results
+#: (`listen_status`), and the one value it takes.
+STATUS = "status"
+STATUS_PARENT_TOOLS = "parent-tools"
+#: The status line's label for the child (its name when unset) and the words its fire
+#: text's head may hold that the line shows.
+STATUS_LABEL = "status_label"
+STATUS_TAGS = "status_tags"
+#: A status label: words of letters, digits, `-` and `_`, one space between them.
+_STATUS_LABEL = re.compile(r"[A-Za-z0-9_-]+(?: [A-Za-z0-9_-]+){0,5}")
+#: A status tag: one word of letters, digits, `-` and `_`.
+_STATUS_TAG = re.compile(r"[A-Za-z0-9_-]{1,40}")
 #: The heading line the fire text goes under, below a brief that does not hold it.
 FIRE_HEADING = "The text that fired you:"
 #: The contexts that put the fire text in a fresh child's first turn ahead of its brief.
@@ -441,6 +458,15 @@ def _check_keys_all(name: str, values: Mapping[str, object], harness: str
                     f"write each as [child.{name}.child.NAME]"))
                 refused.add(TABLE)
             continue
+        if key in (STATUS, STATUS_LABEL, STATUS_TAGS):
+            why = _status_problem(key, value)
+            if why is not None:
+                problems.append(ChildRefused("child-key", name, f"{key} {why}",
+                                             f"fix {key} in child.{name}"))
+                refused.add(key)
+            else:
+                settings[key] = _copy(value)
+            continue
         if key == SLOT and isinstance(value, list):
             numbers = _slot_list(value)
             if numbers is None:
@@ -485,6 +511,21 @@ def _nested_problem(value: object) -> bool:
     return not isinstance(value, Mapping) or not all(
         isinstance(k, str) and _PRESET_NAME.fullmatch(k) and isinstance(v, Mapping)
         for k, v in value.items())
+
+
+def _status_problem(key: str, value: object) -> str | None:
+    """Why a status key's value is refused, or None: `status` takes `parent-tools`,
+    `status_label` a few plain words, `status_tags` a list of plain words."""
+    if key == STATUS:
+        return None if value == STATUS_PARENT_TOOLS else \
+            f"must be {STATUS_PARENT_TOOLS!r}"
+    if key == STATUS_LABEL:
+        return None if isinstance(value, str) and _STATUS_LABEL.fullmatch(value) else \
+            "must be at most six words of letters, digits, - and _"
+    if isinstance(value, list) and all(isinstance(v, str) and _STATUS_TAG.fullmatch(v)
+                                       for v in value):
+        return None
+    return "must be a list of single words of letters, digits, - and _"
 
 
 def _slot_list(value: list) -> list[str] | None:
@@ -1177,6 +1218,10 @@ __all__ = [
     "NO_CHILDREN",
     "REPORT_KEYS",
     "SLOT",
+    "STATUS",
+    "STATUS_LABEL",
+    "STATUS_PARENT_TOOLS",
+    "STATUS_TAGS",
     "Saved",
     "TABLE",
     "USER",

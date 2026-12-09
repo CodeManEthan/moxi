@@ -43,7 +43,9 @@ children on the caller's own launch row, so a child whose own preset turns child
 fires them from inside itself, and they report to it. Each such firing is noted in
 `STATE/fired/<request id>.jsonl`, and `wait_children` (`moxi launcher child --wait`) reads
 those notes back: it waits until the newest firing of each child has reported or ended,
-or its bound passes, and gives each child's state (`WAIT_STATES`).
+or its bound passes, and gives each child's state (`WAIT_STATES`). A firing at a prompt
+that a status line reads (`listen_status.noted`) is noted there too, marked `prompted`;
+the wait leaves those out.
 
 **A child's slot list** (`slot = [18, 19]`) is settled at its launch: the first of them
 that is free (`free_slot`), or the launch fails naming them.
@@ -1002,23 +1004,26 @@ def fired_path(request_id: str, env: Mapping[str, str] | None = None) -> Path:
     return Layout(MODULE).state_dir(env) / FIRED / f"{request_id}.jsonl"
 
 
-def note_fired(request_id: str, invocation: str, child: str, *,
+def note_fired(request_id: str, invocation: str, child: str, *, prompted: bool = False,
                env: Mapping[str, str] | None = None) -> None:
-    """Note one firing by name of the launch `request_id`'s child `child`; logged, never
-    raises, since the firing has started."""
+    """Note one firing of the launch `request_id`'s child `child`, with the time it was
+    noted (`at`, Unix seconds): one by name, or with `prompted` one at a prompt
+    (`listen_children`). Logged, never raises, since the firing has started."""
     from moxi import files
 
+    note: dict[str, Any] = {"invocation": invocation, "child": child, "at": time.time()}
+    if prompted:
+        note["prompted"] = True
     try:
-        files.append_record(fired_path(request_id, env),
-                            {"invocation": invocation, "child": child})
+        files.append_record(fired_path(request_id, env), note)
     except (OSError, ValueError) as exc:
         log.warning("firing.not-noted invocation=%s: %s", invocation, exc)
 
 
-def fired_by(request_id: str, env: Mapping[str, str] | None = None) -> dict[str, str]:
-    """The newest firing by name of each child of the launch `request_id`: child name to
-    invocation, in the order the children were first fired."""
-    out: dict[str, str] = {}
+def firings(request_id: str, env: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
+    """Every noted firing of the launch `request_id`'s children, oldest first, each with
+    `child`, `invocation`, `at` (0 when it was noted without one) and `prompted`."""
+    out: list[dict[str, Any]] = []
     try:
         lines = fired_path(request_id, env).read_text(encoding="utf-8").splitlines()
     except OSError:
@@ -1029,11 +1034,27 @@ def fired_by(request_id: str, env: Mapping[str, str] | None = None) -> dict[str,
         except ValueError:
             continue
         if isinstance(note, dict) and note.get("child") and note.get("invocation"):
-            out[str(note["child"])] = str(note["invocation"])
+            at = note.get("at")
+            out.append({"child": str(note["child"]), "invocation": str(note["invocation"]),
+                        "at": float(at) if isinstance(at, (int, float)) else 0.0,
+                        "prompted": note.get("prompted") is True})
     return out
 
 
-def _wait_state(answer: Mapping[str, Any] | None, *, launched: bool) -> str:
+def fired_by(request_id: str, env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The newest firing by name of each child of the launch `request_id`: child name to
+    invocation, in the order the children were first fired. Firings at a prompt are not
+    among them."""
+    out: dict[str, str] = {}
+    for note in firings(request_id, env):
+        if not note["prompted"]:
+            out[note["child"]] = note["invocation"]
+    return out
+
+
+def wait_state(answer: Mapping[str, Any] | None, *, launched: bool) -> str:
+    """A child's state (`WAIT_STATES`) from its invocation's state as turns answers it,
+    and whether a launch of it carries that invocation."""
     state = (answer or {}).get("state")
     if state == "open":
         return "running" if launched else "fired"
@@ -1095,7 +1116,7 @@ def _states_now(turns: Any, request_id: str,
             except Exception as exc:  # noqa: BLE001 -- an unread state is asked again
                 log.info("firing.wait-unread invocation=%s: %s", invocation, exc)
                 answer = {"state": "open"}
-            out.append((child, _wait_state(answer, launched=invocation in launched)))
+            out.append((child, wait_state(answer, launched=invocation in launched)))
         return out
     finally:
         getattr(session_obj, "close", lambda: None)()
@@ -1116,8 +1137,8 @@ def end(request_id: str) -> int:
 
 __all__ = ["BY", "DECLINED", "FIRED", "GRANTS_INTERFACE", "JOBS", "Job", "LAUNCH_FAILED", "LaunchFailed", "Launched",
            "END_GRACE_KEY", "FORCED", "HELD_STEP_S", "RUN_OPEN", "STEP_S", "WAIT_S", "WAIT_STATES", "WITH_PARENT", "duty_of", "end",
-           "end_child", "end_grace_s", "end_orphaned_children", "fire", "fired_by", "fired_path", "free_slot", "hand_later",
+           "end_child", "end_grace_s", "end_orphaned_children", "fire", "fired_by", "fired_path", "firings", "free_slot", "hand_later",
            "job_path", "context_text", "fire_one", "first_turn", "launch_child", "launch_subagent",
            "note_fired", "orphaned_children", "place",
            "process_env", "read_job", "revoke_grant", "run_log", "start", "start_end",
-           "tell", "wait_children", "with_free_slot", "write_job"]
+           "tell", "wait_children", "wait_state", "with_free_slot", "write_job"]

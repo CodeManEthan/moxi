@@ -18,6 +18,14 @@
 - `moxi launcher child --wait [--wait-s SECONDS]` waits until each child the session
   fired by name has reported or ended, or the bound passes (300 s by default), and prints
   each child's state; it exits 1 when the bound passed first.
+- A child preset's `status = "parent-tools"` puts a status line for the child, and for
+  each of its own children, on its parent's tool results while its firing is open:
+  `<label> <tags>: <state>`, the label from `status_label`, the tags the `status_tags`
+  words the fire text's head holds, the state `fired`, `running`, `reported`, `ended` or
+  `fired again`. No text a model wrote reaches it. A firing at a prompt that a status
+  line reads is now noted beside the firings by name; `moxi launcher child --wait` still
+  leaves it out. A session none of whose children sets `status` is never asked for the
+  line.
 - A run limit is enforced or refused: a limited launch whose calls turns would not judge
   is refused `run-limit-unreachable` (was `not-yet` for any harness but Claude Code),
   naming why, at the launch, `preview`, `presets check`, `queue add` and `presets set
