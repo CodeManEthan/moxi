@@ -6008,6 +6008,7 @@ services	packages/services/tests/test_acts.py	put_key	kwonly	on	on
 services	packages/services/tests/test_acts.py	put_key	name	on	enabled
 services	packages/services/tests/test_cli.py	monkeypatch.setattr(moxi.config, "set", config_set)	use	"set"	"set_value"
 services	packages/services/tests/test_declared.py	test_a_busy_store_raises	name	holder	conn
+services	packages/services/tests/test_doctor.py	stuck.set()	keep	set	set
 services	packages/services/tests/test_page_feed.py	"""A gather in place of the page's: each call recorded with its `health`, blocking	use	health	check_health
 services	packages/services/tests/test_page_feed.py	Gathers.__call__	name	health	check_health
 services	packages/services/tests/test_page_feed.py	assert seen == {"health": True, "status_seconds": pagehandlers.STATUS_SECONDS,	use	"health"	"check_health"

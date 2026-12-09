@@ -3,8 +3,11 @@
 services keeps one list of every daemon and timer on the machine: the ones modules
 declare, commands the user adds, and units already on the system the user adopts. A
 command the user adds becomes a unit through the core's writer, from services' run-time
-declarations (`UNITS_FROM`). It runs no daemon or timer of its own. With the `ui`
-extra, it has a page in the browser UI shell and a block on the shell's home.
+declarations (`UNITS_FROM`). Its one timer of its own, `alerts`, behind
+`alerts.enabled`, runs a pass every 15 minutes that tells the queue owner, through comms,
+when a doctor row or a timer's run starts failing, reminds daily and says when it clears.
+With the `ui` extra, it has a page in the browser UI shell and a block on the shell's
+home.
 """
 
 INTERFACES = frozenset()
@@ -28,7 +31,15 @@ OPTIONAL = {
 }
 GATED = {}
 INTERNAL_ENV = {}
-#: The config schema: one on/off switch per adopted Linux timer, by its row's name.
+#: The send-only name the alert pass tells under, through comms' teller.
+RESERVED_NAMES = ["services"]
+#: The timer the core writes once its switch is on: one alert pass.
+TIMERS = {"alerts": {"command": "moxi-services-alerts", "args": [], "every": "15m",
+                     "switch": "alerts.enabled",
+                     "doc": "tell the queue owner when a doctor row or a timer's run "
+                            "starts failing"}}
+#: The config schema: the alert pass's switch, and one on/off switch per adopted Linux
+#: timer, by its row's name.
 SETTINGS = "settings.toml"
 #: Run again by `moxi install services`, the upgrade path: it migrates an existing
 #: store and makes none.
@@ -43,10 +54,17 @@ UNITS_FROM = "moxi_services.units:declared"
 #: The registry of the user's rows. The first add makes it, so the core's doctor reads
 #: it as fine while it is missing. It holds what the user typed, so nothing can rebuild
 #: it. The gate's run lines and logs in services' state directory are the core's stores.
-STORES = {"registry": {"root": "data", "path": "services.db", "kind": "sqlite",
-                       "private": True, "retention": "keep", "rebuildable": False,
-                       "lazy": True}}
-#: services' own checks: its store, each user row's verdict and the project keys.
+#: The alert pass's record of each failing row's episode, its alerts and their readers:
+#: a lost one only starts the counts again.
+STORES = {
+    "alerts": {"root": "state", "path": "alerts.json", "kind": "file", "private": True,
+               "retention": "keep", "rebuildable": True, "lazy": True},
+    "registry": {"root": "data", "path": "services.db", "kind": "sqlite",
+                 "private": True, "retention": "keep", "rebuildable": False,
+                 "lazy": True},
+}
+#: services' own checks: its store, each user row's verdict, the project keys and the
+#: alert pass.
 DOCTOR = "moxi_services.doctor:rows"
 #: services' page server, which the browser UI shell starts. Nothing here imports it.
 PAGE = "moxi_services.page:PAGE"

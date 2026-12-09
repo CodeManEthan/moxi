@@ -447,3 +447,55 @@ def test_a_busy_lock_refuses_a_second_pass(quiet, monkeypatch):
     with pytest.raises(alerts.AlertsBusy, match="another pass is running"):
         Pass(comms)(FAIL)
     assert comms.calls == []
+
+
+# --- by hand and by the timer -------------------------------------------------------------
+
+def test_the_verb_and_the_timer_script_exit_0_on_a_busy_lock_and_tell_nothing(
+        quiet, monkeypatch, capsys):
+    from moxi_services import cli
+
+    @contextlib.contextmanager
+    def held(path, *, timeout_s):
+        raise moxi.files.LockTimeout(path, 4242)
+        yield
+
+    comms = FakeComms()
+    monkeypatch.setattr(alerts, "comms_api", lambda: comms)
+    monkeypatch.setattr(moxi.files, "lock", held)
+    assert cli.main(["alerts"]) == 0
+    assert capsys.readouterr().out == (
+        "moxi services alerts: another pass is running (pid 4242)\n")
+    assert alerts.main([]) == 0
+    assert "another pass is running" in capsys.readouterr().out
+    assert cli.main(["alerts", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"busy": True, "holder": 4242}
+    assert comms.calls == []
+
+
+def test_the_verb_prints_the_pass_and_its_json_names_each_key_and_reader(
+        quiet, monkeypatch, capsys):
+    from moxi_services import cli
+
+    comms, real = FakeComms(), alerts.run
+
+    def run(**options):
+        return real(comms=comms, doctor=lambda: (FAIL, None), listed=list, host="box-1",
+                    identity=lambda: "claude-app", **options)
+
+    monkeypatch.setattr(alerts, "run", run)
+    assert cli.main(["alerts", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "failing: notes snapshot push: d" in out
+    assert not alerts.path().exists() and comms.records == {}
+    assert cli.main(["alerts"]) == 0
+    capsys.readouterr()
+    assert cli.main(["alerts", "--json"]) == 0
+    found = json.loads(capsys.readouterr().out)
+    assert found["dry_run"] is False
+    assert [(one["module"], one["name"]) for one in found["failing"]] == [
+        ("notes", "snapshot push")]
+    (told,) = found["told"]
+    assert told["key"][0] == "doctor" and told["state"] == "sent"
+    (reader,) = found["readers"]
+    assert (reader["key"], reader["reader"]) == (told["key"], "owner")

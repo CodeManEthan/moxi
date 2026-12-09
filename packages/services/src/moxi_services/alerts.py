@@ -52,6 +52,10 @@ counts (`silence`), each alert of the last `KEEP_S` by its digest, each alert ke
 and the last ring's answer. It is rebuildable: a lost or unreadable
 file only starts the counts again. The whole pass holds `alerts.lock` beside it, so a pass
 by hand never runs beside the timer's.
+
+`moxi services alerts` and the timer's `moxi-services-alerts` run one pass through
+`run_and_print`: a busy lock prints "another pass is running", tells nothing and exits 0;
+a pass that completes exits 0 whatever rows are failing.
 """
 
 from __future__ import annotations
@@ -587,7 +591,7 @@ def took(told) -> bool:
         send.state == "unknown" for send in told.sends)
 
 
-def _comms():
+def comms_api():
     """comms' API with the teller's heads-up (interface 6), or None without it."""
     from moxi import modules
 
@@ -736,7 +740,7 @@ def run(*, dry_run: bool = False, now: float | None = None,
     try:
         with files.lock(lock_path(env), timeout_s=0):
             return _pass(dry_run=dry_run, now=now, env=env, say=say,
-                         comms=_comms() if comms is LOAD else comms, doctor=doctor,
+                         comms=comms_api() if comms is LOAD else comms, doctor=doctor,
                          listed=listed, host=host or platform.node() or "this machine",
                          identity=identity, sleep=sleep)
     except files.LockTimeout as exc:
@@ -809,6 +813,92 @@ def _pass(*, dry_run, now, env, say, comms, doctor, listed, host, identity,
         write_record(after, env)
     return Passed(failing, owed, told, record=after)
 
+
+def _told_state(told) -> str:
+    if told is None:
+        return "printed"
+    return str(getattr(told, "state", "unknown"))
+
+
+def recent_readers(record: Record, now: float) -> list[awake.Reader]:
+    """The record's readers whose key was first tried in the last `awake.OWED_S`."""
+    return [record.readers[key] for key in sorted(record.readers)
+            if now - epoch(record.readers[key].first_at) <= awake.OWED_S]
+
+
+def as_json(passed: Passed, *, dry_run: bool, now: float) -> dict:
+    """A pass's result as `--json` prints it: the rows failing, the lines owed, each
+    alert told with its key and state, each alert key of the last day with its reader,
+    and the last ring."""
+    record = passed.record or Record()
+    return {
+        "dry_run": dry_run,
+        "failing": [{"module": one.module, "name": one.name, "detail": one.detail,
+                     "fix": one.fix} for one in passed.failing],
+        "owed": [_owed_dict(line) for line in passed.owed],
+        "told": [{"key": list(alert.key), "state": _told_state(told)}
+                 for alert, told in passed.told],
+        "readers": [reader.as_dict() for reader in recent_readers(record, now)],
+        "ring": None if record.ring is None else record.ring.as_dict(),
+    }
+
+
+def pass_lines(passed: Passed, *, now: float) -> list[str]:
+    """A pass's result as a person reads it."""
+    found = [f"failing: {one.module} {one.name}: {one.detail}" for one in passed.failing]
+    if not passed.failing:
+        found.append("no row is failing")
+    found += [f"told {' '.join(alert.key)}: {_told_state(told)}"
+              for alert, told in passed.told]
+    record = passed.record or Record()
+    for reader in recent_readers(record, now):
+        why = f" ({reader.why})" if reader.why else ""
+        found.append(f"{' '.join(reader.key)}: read by {reader.reader}{why}")
+    return found
+
+
+def run_and_print(*, dry_run: bool, json_out: bool, prog: str, out=None) -> int:
+    """One pass by hand or by the timer, printing its lines (or its JSON with
+    `json_out`, its running lines then going to stderr). A busy lock prints "another
+    pass is running" and exits 0, having told nothing."""
+    out = sys.stdout if out is None else out
+
+    def say(text: str) -> None:
+        print(text, file=sys.stderr if json_out else out, flush=True)
+
+    now = time.time()
+    try:
+        passed = run(dry_run=dry_run, now=now, say=say)
+    except AlertsBusy as exc:
+        if json_out:
+            print(json.dumps({"busy": True, "holder": exc.holder}), file=out)
+        else:
+            print(f"{prog}: {exc}", file=out, flush=True)
+        return 0
+    if json_out:
+        print(json.dumps(as_json(passed, dry_run=dry_run, now=now), indent=2), file=out)
+    else:
+        for text in pass_lines(passed, now=now):
+            print(text, file=out)
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """`moxi-services-alerts`: one alert pass, as the timer runs it."""
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        prog="moxi-services-alerts",
+        description="Run one alert pass: tell the queue owner of doctor rows and timer "
+                    "runs that start failing, remind daily, and say when they clear.")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="print what would be told; change, send and ring nothing")
+    parser.add_argument("--json", action="store_true", help="print JSON")
+    args = parser.parse_args(argv)
+    return run_and_print(dry_run=args.dry_run, json_out=args.json,
+                         prog="moxi-services-alerts")
+
+
 __all__ = [
     "Alert",
     "AlertsBusy",
@@ -835,6 +925,8 @@ __all__ = [
     "TIMER",
     "UNDELIVERED_KEY",
     "alert_key",
+    "as_json",
+    "comms_api",
     "digest",
     "doctor_argv",
     "doctor_rows",
@@ -850,12 +942,16 @@ __all__ = [
     "interpreter",
     "iso",
     "lock_path",
+    "main",
     "mark_told",
     "message",
     "pass_failed",
+    "pass_lines",
     "path",
     "read_record",
+    "recent_readers",
     "run",
+    "run_and_print",
     "send",
     "took",
     "write_record",
