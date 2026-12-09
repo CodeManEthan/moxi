@@ -5,6 +5,9 @@ Claude's endpoint writes one line when it takes a session command (`clear`, `exi
 A command with a `taken` line and no `settled` line was received and never settled: it
 did not run, or the endpoint's process died before it settled. An endpoint that ends
 settles its open commands `failed` with its reason, and they get their `settled` line.
+A command the core accepted that settled before the endpoint handed it to the runner (it
+expired in the core's queue, or the endpoint ended first) has a `settled` line alone,
+marked `"taken": false`, in the file of the session current at its settle.
 
 The lines go to `commands/<session id>.jsonl` under turns' state directory, one file
 per session: the session the command was taken in (a `clear`'s settled line goes to the
@@ -83,8 +86,9 @@ class CommandLog:
     """One endpoint's writer of the command record.
 
     `taken` remembers which session's file each taken command went to, so its `settled`
-    line goes to the same file; a settle for a command this writer never took writes
-    nothing. Neither call raises."""
+    line goes to the same file. A settle for a command this writer never took is written
+    alone, marked `"taken": false`, to the file of the session `settled` is given. Neither
+    call raises."""
 
     def __init__(self, records_dir: str | os.PathLike | None = None, *,
                  now: Callable[[], float] = time.time):
@@ -101,17 +105,24 @@ class CommandLog:
             self._open[request.id] = head
         self._write(head, {"line": "taken"})
 
-    def settled(self, request, result) -> None:
-        """`request` settled with `result` (a `Ran`, `Passed`, `Failed` or `Refused`)."""
+    def settled(self, request, result, session_id: str | None = None) -> None:
+        """`request` settled with `result` (a `Ran`, `Passed`, `Failed` or `Refused`).
+        `session_id` is the session current at the settle: the file of a command never
+        taken."""
         with self._lock:
             head = self._open.pop(request.id, None)
+        tail: dict[str, Any] = {"line": "settled", "result": _result_wire(result)}
         if head is None:
-            return
-        self._write(head, {"line": "settled", "result": _result_wire(result)})
+            head = {"request": request.id, "command": request.name,
+                    "stop_shells": bool(request.stop_shells), "session": session_id}
+            tail["taken"] = False
+        self._write(head, tail)
 
     def _write(self, head: dict[str, Any], tail: dict[str, Any]) -> None:
         now = self.now()
         record = {"at": round(now, 3), "line": tail["line"], **head}
+        if "taken" in tail:
+            record["taken"] = tail["taken"]
         if "result" in tail:
             record["result"] = tail["result"]
         try:

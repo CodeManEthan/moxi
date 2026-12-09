@@ -48,7 +48,9 @@ session the command was taken in). It writes one JSON line when it takes a comma
 
 `at` is epoch seconds and `result` the result's wire form (`ran`, `passed`, `failed` or
 `refused`, with its `reason`). A command with a `taken` line and no `settled` line was
-received and never settled. Each file keeps its newest 500 lines, and each write first
+received and never settled. A command that settled before the endpoint handed it to
+Claude Code (it expired in turns' queue, or the endpoint ended first) has a `settled`
+line alone, marked `"taken": false`, in the file of the session current then. Each file keeps its newest 500 lines, and each write first
 removes the files not written for 14 days. A record that can't be written costs a log
 line, never the command. turns reads nothing from it.
 

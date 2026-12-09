@@ -6,7 +6,8 @@
   `commands` store (`commands/<session id>.jsonl` under turns' state directory): a
   `taken` line when it takes a `clear`, `exit` or `compact`, and a `settled` line with
   the result when the command settles, however it settles. A `taken` line with no
-  `settled` line is a command received and never settled. Each file keeps its newest 500
+  `settled` line is a command received and never settled; a command that settled before
+  it was handed to Claude Code has a `settled` line alone, marked `"taken": false`. Each file keeps its newest 500
   lines; files not written for 14 days are removed at the next write. The core endpoint
   tells its adapter of every command's settle (`Harness.on_command_settled`).
 

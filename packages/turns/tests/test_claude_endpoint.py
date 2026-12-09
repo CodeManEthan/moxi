@@ -1552,6 +1552,29 @@ def test_a_command_open_when_the_endpoint_ends_settles_failed_in_the_record(clau
                                 "reason": "SIGTERM: Claude Code ended the endpoint"}
 
 
+def test_a_command_that_expires_before_its_hand_off_has_a_settled_line_alone(claude,
+                                                                            monkeypatch):
+    monkeypatch.setenv("MOXI_TURNS_COMMANDS", "compact")
+    ep, runner = claude()
+    ep.pending_ttl_s = 0.3
+    s = turns.find(session_id="s-1")
+    held = threading.Event()
+    ep._worker.put(lambda: held.wait(5))        # hold the worker before the hand-off
+    out: queue.Queue = queue.Queue()
+    threading.Thread(target=_command, args=(s, "compact", out), daemon=True).start()
+    try:
+        result = out.get(timeout=4)
+    finally:
+        held.set()
+    assert isinstance(result, turns.Failed)
+    assert result.reason.startswith(endpoint_mod.EXPIRED)
+    got = _record("s-1")
+    assert [(x["line"], x["taken"], x["command"]) for x in got] == [
+        ("settled", False, "compact")]
+    assert got[0]["session"] == "s-1" and got[0]["result"] == {"kind": "failed",
+                                                               "reason": result.reason}
+
+
 def _settles(out, timeout=0.3):
     try:
         out.put(out.get(timeout=timeout))

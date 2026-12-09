@@ -1,6 +1,7 @@
 """The command record: a taken line and a settled line per command, a command never
-settled leaving its taken line alone, and the bounds (the newest lines per session, old
-files removed at the next write)."""
+settled leaving its taken line alone, a command settled before it was taken leaving its
+settled line alone, and the bounds (the newest lines per session, old files removed at
+the next write)."""
 
 from __future__ import annotations
 
@@ -55,10 +56,24 @@ def test_a_command_never_settled_leaves_only_its_taken_line(tmp_path):
     assert got[0]["command"] == "compact" and got[0]["stop_shells"] is True
 
 
-def test_a_settle_for_a_command_not_taken_writes_nothing(tmp_path):
+def test_a_settle_for_a_command_not_taken_is_written_alone_marked_so(tmp_path):
     log = CommandLog(tmp_path, now=lambda: NOW)
-    log.settled(CommandRequest("n-c9", "clear"), Ran("s-2"))
-    assert not list(tmp_path.glob("*.jsonl"))
+    log.settled(CommandRequest("n-c9", "compact"), Failed("expired: x"), "s-1")
+    assert lines(tmp_path / "s-1.jsonl") == [
+        {"at": NOW, "line": "settled", "request": "n-c9", "command": "compact",
+         "stop_shells": False, "session": "s-1", "taken": False,
+         "result": {"kind": "failed", "reason": "expired: x"}}]
+
+
+def test_a_taken_commands_settled_line_carries_no_taken_mark(tmp_path):
+    log = CommandLog(tmp_path, now=lambda: NOW)
+    request = CommandRequest("n-c1", "clear")
+    log.taken(request, "s-1")
+    log.settled(request, Ran("s-2"), "s-2")
+    got = lines(tmp_path / "s-1.jsonl")
+    assert [x["line"] for x in got] == ["taken", "settled"]
+    assert all("taken" not in x for x in got)
+    assert not (tmp_path / "s-2.jsonl").exists()
 
 
 def test_a_settled_line_goes_to_the_file_its_taken_line_went_to(tmp_path):

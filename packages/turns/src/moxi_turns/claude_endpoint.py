@@ -144,7 +144,8 @@ The command record: the endpoint writes a `taken` line for each command it takes
 its line goes to the runner, and a `settled` line with the result when the command
 settles, however it settles (`moxi_turns.commandlog`, `commands/<session id>.jsonl` under
 turns' state directory). A command with a `taken` line and no `settled` line never
-settled. A record that can't be written costs one log line, never the command.
+settled; one that settled before its hand-off (it expired in the core's queue) has a
+`settled` line alone, marked `"taken": false`. A record that can't be written costs one log line, never the command.
 
 The record path: the file Claude Code writes the session's records to, which the stale
 judgment (`claude_stale`) reads beside and after-tool rows get. Each `ready` names it (the
@@ -558,7 +559,7 @@ class ClaudeHarness(Harness):
 
     def on_command_settled(self, request: CommandRequest, result) -> None:
         if self.command_log is not None:
-            self.command_log.settled(request, result)
+            self.command_log.settled(request, result, self.endpoint.ledger.session_id)
 
     # -- the window ---------------------------------------------------------------------
 
