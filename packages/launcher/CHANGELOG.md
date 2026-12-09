@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A queued run whose launch set a run limit never settles `done` on its exit status
+  alone: its waiter asks turns (`run_limit_reached`) whether the run's session had a
+  run-limit refusal, and a refusal, or no answer, decides by the run's hand-off. With
+  `state: done` the job is `done` and its notify name is told the run limit stopped it
+  after it said it was done; with no hand-off it fails `run-limit`, told. A `state: left`
+  still counts toward `hand-off-loop`, and a cut-off with no hand-off stays a cut-off.
+  The run's end records `run-limit` as `refused` or `unknown`.
 - A run limit is enforced or refused: a limited launch whose calls turns would not judge
   is refused `run-limit-unreachable` (was `not-yet` for any harness but Claude Code),
   naming why, at the launch, `preview`, `presets check`, `queue add` and `presets set
