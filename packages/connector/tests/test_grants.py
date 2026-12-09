@@ -253,6 +253,70 @@ def test_the_doctors_view_counts_live_grants_and_the_stale_ones(config_file):
     assert row.state == "warn" and doctor.STALE in row.detail
 
 
+def test_grants_show_each_ones_kind_app_and_identity(config_file, monkeypatch, capsys):
+    config_file(f'public_url = "{ORIGIN.url}"\n')
+    store = grants.Store()
+    plain = made(store, label="desk")
+    key = store.add_key(label="muse", identity="muse", resource=ORIGIN.resource,
+                        access_hash=grants.digest(grants.new_token()))
+    assert cli.main(["grants", "--json"]) == 0
+    rows = {r["id"]: r for r in json.loads(capsys.readouterr().out)}
+    assert (rows[plain]["kind"], rows[plain]["app"], rows[plain]["identity"]) == \
+        ("sign-in", None, None)
+    assert (rows[key]["kind"], rows[key]["app"], rows[key]["identity"]) == \
+        ("key", None, "muse")
+    assert cli.main(["grants"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    [line] = [x for x in lines if x.startswith(key)]
+    assert line.endswith("live  key  app -  identity muse")
+    [line] = [x for x in lines if x.startswith(plain)]
+    assert line.endswith("live  sign-in  app -  identity -")
+
+
+def test_a_stale_key_asks_for_a_new_key_and_a_stale_sign_in_for_a_new_sign_in(
+        config_file, capsys):
+    config_file(f'public_url = "{OTHER.url}"\n')
+    store = grants.Store()
+    store.add_key(label="muse", identity="muse", resource=ORIGIN.resource,
+                  access_hash=grants.digest(grants.new_token()))
+    assert cli.main(["grants"]) == 0
+    out = capsys.readouterr().out
+    assert doctor.STALE_KEY in out and doctor.STALE not in out
+    view = doctor.grants_view(OTHER)
+    assert (view.count, view.stale, view.stale_keys) == (1, 1, 1)
+    row = {r.name: r for r in doctor.build(_snap(view))}["grants"]
+    assert row.state == "warn" and doctor.STALE_KEY in row.detail
+    assert doctor.STALE not in row.detail
+    made(store, resource=ORIGIN.resource)
+    view = doctor.grants_view(OTHER)
+    row = {r.name: r for r in doctor.build(_snap(view))}["grants"]
+    assert doctor.STALE in row.detail and doctor.STALE_KEY in row.detail
+    assert cli.main(["grants"]) == 0
+    out = capsys.readouterr().out
+    assert doctor.STALE in out and doctor.STALE_KEY in out
+
+
+def test_status_lists_the_live_grants_and_the_stale_key_line(config_file, no_tunnel,
+                                                              capsys):
+    config_file(f'enabled = true\npublic_url = "{OTHER.url}"\n')
+    store = grants.Store()
+    key = store.add_key(label="muse", identity="muse", resource=ORIGIN.resource,
+                        access_hash=grants.digest(grants.new_token()))
+    gone = made(store, resource=OTHER.resource)
+    store.revoke(gone, by="cli")
+    assert cli.main(["status"]) == 0
+    out = capsys.readouterr().out
+    assert "grants: 1, 1 stale" in out
+    [line] = [x for x in out.splitlines() if key in x]
+    assert line.endswith("live, stale  key  app -  identity muse")
+    assert gone not in out
+    assert f"warn: grants: 1 of 1 stale. {doctor.STALE_KEY}" in out
+    assert cli.main(["status", "--json"]) == 0
+    got = json.loads(capsys.readouterr().out)["grants"]
+    assert got["stale_keys"] == 1
+    assert {r["id"]: r["kind"] for r in got["rows"]} == {key: "key", gone: "sign-in"}
+
+
 def test_the_doctor_reads_the_grants_with_the_origin_it_reads(config_file, monkeypatch):
     config_file(f'enabled = true\npublic_url = "{ORIGIN.url}"\n')
     store = grants.Store()

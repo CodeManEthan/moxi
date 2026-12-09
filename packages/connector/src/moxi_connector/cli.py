@@ -1,11 +1,12 @@
-"""`moxi connector`: the public MCP door, from the command line.
+"""`moxi connector`: the public MCP door for chat apps, from the command line.
 
     moxi connector enable
     moxi connector disable
     moxi connector status [--json]
     moxi connector check [--json]
     moxi connector log [--days N] [--json]
-    moxi connector code [--label NAME]
+    moxi connector code [--label NAME] [--identity NAME]
+    moxi connector key [--label NAME] --identity NAME
     moxi connector grants [--json]
     moxi connector revoke <id> | --all
 
@@ -17,15 +18,18 @@ every row of the doctor that isn't ok. `check` is the one networked check: a pro
 public address through the edge, run only when typed. `log` prints the call log. `code`
 mints a one-time sign-in code through the running process, behind the mint gate: each
 installed provider's gate checks this shell first, then the process checks the caller
-again before it mints. `grants`
-lists the sign-ins the grants file keeps; `revoke` revokes one, or every one with `--all`,
-which also drops every client, so Claude needs the connector added again. Both read and
-write the grants file itself, so they work with the process up or down.
+again before it mints; `--identity` names the identity the sign-in acts as. `key` mints a
+bearer key behind the same gate, for an app that takes a key in place of a sign-in; it
+names its identity and is printed once. `grants` lists the sign-ins and keys the grants
+file keeps, with each one's kind, app and identity; `revoke` revokes one, or every one
+with `--all`, which also drops every client, so each app needs the connector added again.
+Both read and write the grants file itself, so they work with the process up or down.
 
 Exit codes: 0 ok; 1 the check failed, or a step went wrong; 2 usage; 3 refused (the
-connector is off, has no address, or its process doesn't answer). `code` exits 77 when the
-mint gate refuses or no gate is installed, naming the check that failed, and 75 when the
-connector is off or its process doesn't answer. With `--json` a refusal prints
+connector is off, has no address, or its process doesn't answer). `code` and `key` exit 77
+when the mint gate refuses or no gate is installed, naming the check that failed, or when
+the process refuses the identity or the address, and 75 when the connector is off or its
+process doesn't answer. With `--json` a refusal prints
 `{"error": ..., "fix": ...}`.
 
 Verbs are kept by name in `VERBS`, each `fn(args, out) -> int`, with their arguments added
@@ -55,6 +59,9 @@ MODULE = "connector"
 TARGET = doctor.TARGET
 #: Where Claude takes the address.
 ADD_IN_CLAUDE = "Claude's Settings, Connectors, Add custom connector"
+#: Where an app takes the address.
+ADD_IN_APP = ("the app's connector settings; in Claude, Settings, Connectors, Add custom "
+              "connector")
 
 
 class Refused(Exception):
@@ -115,9 +122,9 @@ def _on(args, out: TextIO) -> int:
         print("Next:", file=out)
         print(f"  1. moxi tunnel add {TARGET}", file=out)
         print("  2. moxi connector status, which shows the URL to paste into "
-              f"{ADD_IN_CLAUDE}", file=out)
+              f"{ADD_IN_APP}", file=out)
         return codes.OK
-    print(f"Paste this URL into {ADD_IN_CLAUDE}:", file=out)
+    print(f"Paste this URL into {ADD_IN_APP}:", file=out)
     print(f"  {snap.origin.resource}", file=out)
     warning = snap.origin.port_warning()
     if warning:
@@ -163,7 +170,7 @@ def _status(args, out: TextIO) -> int:
     if not snap.switch:
         print("The connector is off; moxi connector enable turns it on.", file=out)
     if snap.origin is not None:
-        print(f"URL: {snap.origin.resource}   (paste into {ADD_IN_CLAUDE})", file=out)
+        print(f"URL: {snap.origin.resource}   (paste into {ADD_IN_APP})", file=out)
     else:
         print(f"URL: none yet; moxi tunnel add {TARGET} gives one", file=out)
     answer = snap.answer
@@ -198,6 +205,9 @@ def _status(args, out: TextIO) -> int:
     if snap.grants is not None:
         print(f"grants: {snap.grants.count}"
               + (f", {snap.grants.stale} stale" if snap.grants.stale else ""), file=out)
+        for r in snap.grants.rows:
+            if r.get("state") == "live":
+                print(f"  {_grant_line(r)}", file=out)
     call = snap.last_call
     if call is not None:
         print(f"last call: {times.moment(call.get('at'), show_seconds=True)} "
@@ -338,54 +348,124 @@ def _refused_row(**fields: Any) -> None:
         print(f"The refusal couldn't be written to the call log: {exc}", file=sys.stderr)
 
 
-def _code(args, out: TextIO, *, source_env: dict[str, str] | None = None) -> int:
-    import os
-
+def _mint(name: str, method: str, params: dict[str, Any], env: dict[str, str]
+          ) -> tuple[int, dict[str, Any] | None]:
+    """Ask the process to mint through `method`, behind the mint gate: each installed
+    provider's shell check runs first, here. The exit and the answer, None on a refusal
+    (said on stderr)."""
     from moxi import ipc
 
     from . import codes as mint
     from . import settings
 
-    env = dict(os.environ if source_env is None else source_env)
-    name = "moxi connector code"
+    what = "key" if method == "mint_key" else "code"
     gates = _local_gates()
     if not gates:
         _refused_row(check="gate", refusal=mint.NO_GATE_TEXT)
         print(f"{name}: {mint.NO_GATE_TEXT}", file=sys.stderr)
-        return NOPERM
+        return NOPERM, None
     for module, gate in gates:
         try:
             said = gate.shell(env)
         except Exception as exc:  # noqa: BLE001 - a check that fails never lets a mint through
             said = (f"The mint gate of {module} failed in this shell "
-                    f"({type(exc).__name__}), so no code is minted.")
+                    f"({type(exc).__name__}), so no {what} is minted.")
         if said is not None:
             _refused_row(check="shell", module=module, refusal=str(said))
             print(f"{name}: {said}", file=sys.stderr)
-            return NOPERM
+            return NOPERM, None
     if not settings.enabled():
-        print(f"{name}: the connector is off, so it can't mint a code.", file=sys.stderr)
+        print(f"{name}: the connector is off, so it can't mint a {what}.", file=sys.stderr)
         print("  fix: moxi connector enable", file=sys.stderr)
-        return codes.TEMPFAIL
+        return codes.TEMPFAIL, None
     try:
-        got = checks.ask("mint_code", {"label": mint.clean_label(args.label)})
+        got = checks.ask(method, params)
     except ipc.RpcError as exc:
         print(f"{name}: {exc.message}", file=sys.stderr)
-        return NOPERM if exc.code in (mint.REFUSED, mint.NO_GATE) else codes.ERROR
+        check = exc.data.get("check") if isinstance(exc.data, dict) else None
+        if check == "address":
+            print(f"  fix: moxi tunnel add {TARGET}", file=sys.stderr)
+            return codes.REFUSED, None
+        if exc.code == mint.BAD_PARAMS:
+            return codes.USAGE, None
+        return (NOPERM if exc.code in (mint.REFUSED, mint.NO_GATE) else codes.ERROR), None
     except ipc.IpcError as exc:
-        print(f"{name}: the connector's process doesn't answer ({exc}), so no code is "
+        print(f"{name}: the connector's process doesn't answer ({exc}), so no {what} is "
               "minted.", file=sys.stderr)
         print(f"  fix: {checks.RESTART}", file=sys.stderr)
-        return codes.TEMPFAIL
-    if not isinstance(got, dict) or not isinstance(got.get("code"), str):
-        print(f"{name}: the connector answered something that isn't a code.",
+        return codes.TEMPFAIL, None
+    if not isinstance(got, dict) or not isinstance(got.get(what), str):
+        print(f"{name}: the connector answered something that isn't a {what}.",
               file=sys.stderr)
-        return codes.ERROR
+        return codes.ERROR, None
+    return codes.OK, got
+
+
+def _identity_arg(name: str, identity: str | None) -> bool:
+    """Whether `identity` (None for none given) is a name an identity can have; said on
+    stderr when it isn't."""
+    from . import codes as mint
+    from .provider import check_identity_name
+
+    if identity is None or check_identity_name(identity) is not None:
+        return True
+    print(f"{name}: {mint.BAD_IDENTITY}", file=sys.stderr)
+    return False
+
+
+#: What a sign-in from a code that names no identity acts as.
+ACTS_AS_APP = ("This sign-in will act as its app's own identity (chatgpt-app, gemini-app, "
+               "grok-app or other-app), or as the default identity when the app is Claude.")
+#: What a key's verb says beside the key.
+KEY_GIVE = ("Give it to the app as its bearer token (Authorization: Bearer ...). Moxi keeps "
+            "only its hash; it can't show it again.")
+
+
+def _code(args, out: TextIO, *, source_env: dict[str, str] | None = None) -> int:
+    import os
+
+    from . import codes as mint
+
+    env = dict(os.environ if source_env is None else source_env)
+    name = "moxi connector code"
+    if not _identity_arg(name, args.identity):
+        return codes.USAGE
+    params: dict[str, Any] = {"label": mint.clean_label(args.label)}
+    if args.identity is not None:
+        params["identity"] = args.identity
+    exit_code, got = _mint(name, "mint_code", params, env)
+    if got is None:
+        return exit_code
     until = times.clock(float(got.get("expires") or 0), show_seconds=True)
     print(got["code"], file=out)
     label = f", label {got['label']}" if got.get("label") else ""
     print(f"It works once, until {until}{label}.", file=out)
     print(mint.USE_IT, file=out)
+    identity = got.get("identity")
+    print(f"This sign-in will act as {identity}." if isinstance(identity, str)
+          else ACTS_AS_APP, file=out)
+    return codes.OK
+
+
+def _key(args, out: TextIO, *, source_env: dict[str, str] | None = None) -> int:
+    import os
+
+    from . import codes as mint
+
+    env = dict(os.environ if source_env is None else source_env)
+    name = "moxi connector key"
+    if args.identity is None:
+        print(f"{name}: {mint.KEY_NEEDS_IDENTITY}", file=sys.stderr)
+        return codes.USAGE
+    if not _identity_arg(name, args.identity):
+        return codes.USAGE
+    exit_code, got = _mint(name, "mint_key", {"label": mint.clean_label(args.label),
+                                              "identity": args.identity}, env)
+    if got is None:
+        return exit_code
+    print(got["key"], file=out)
+    print(KEY_GIVE, file=out)
+    print(f"This key will act as {got.get('identity') or args.identity}.", file=out)
     return codes.OK
 
 
@@ -404,16 +484,27 @@ def _grants(args, out: TextIO) -> int:
         print(json.dumps(rows, indent=2), file=out)
         return codes.OK
     if not rows:
-        print("No grants. A sign-in from Claude makes one.", file=out)
+        print("No grants. A sign-in from an app, or moxi connector key, makes one.",
+              file=out)
         return codes.OK
     for r in rows:
-        state = r["state"] + (", stale" if r["stale"] else "")
-        print(f"{r['id']}  {r['label'] or '-'}  client {r['client_name'] or r['client']}  "
-              f"made {times.moment(r['made']) if r['made'] else 'never'}  "
-              f"used {times.moment(r['used']) if r['used'] else 'never'}  {state}", file=out)
-    if any(r["stale"] for r in rows):
-        print(doctor.STALE, file=out)
+        print(_grant_line(r), file=out)
+    stale = [r for r in rows if r["stale"]]
+    if stale:
+        keys = sum(1 for r in stale if r.get("kind") == "key")
+        print(doctor.stale_lines(doctor.Grants(len(rows), len(stale), stale_keys=keys)),
+              file=out)
     return codes.OK
+
+
+def _grant_line(r: dict[str, Any]) -> str:
+    """One grant of `grants.listing`, as `grants` and `status` print it."""
+    state = r["state"] + (", stale" if r["stale"] else "")
+    return (f"{r['id']}  {r['label'] or '-'}  client {r['client_name'] or r['client']}  "
+            f"made {times.moment(r['made']) if r['made'] else 'never'}  "
+            f"used {times.moment(r['used']) if r['used'] else 'never'}  {state}  "
+            f"{r.get('kind') or 'sign-in'}  app {r.get('app') or '-'}  "
+            f"identity {r.get('identity') or '-'}")
 
 
 def _revoke(args, out: TextIO) -> int:
@@ -421,8 +512,8 @@ def _revoke(args, out: TextIO) -> int:
     if args.all:
         count = store.revoke_all(by="cli", drop_clients=True) if store.exists() else 0
         _revoke_row(all=True, by="cli", count=count)
-        print(f"Every grant is revoked ({count} live) and every client is dropped. In "
-              "Claude, remove the connector and add it again.", file=out)
+        print(f"Every grant and key is revoked ({count} live) and every client is dropped. "
+              "In each app, remove the connector and add it again.", file=out)
         return codes.OK
     if not args.id:
         raise Refused("name a grant, or give --all", "moxi connector grants")
@@ -540,15 +631,15 @@ def _instructions(args, out: TextIO) -> int:
 VERBS: dict[str, Callable[[argparse.Namespace, TextIO], int]] = {
     "enable": _on, "disable": _off, "status": _status, "check": _check, "log": _log,
     "code": _code, "grants": _grants, "revoke": _revoke,
-    "instructions": _instructions,
+    "instructions": _instructions, "key": _key,
 }
 
 
 def _parser(prog: str) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog=prog, description="The public MCP door for the Claude apps: turn it on and "
-                               "off, see its state, check its address, read its log, "
-                               "mint a sign-in code, list and revoke grants.")
+        prog=prog, description="The public MCP door for chat apps: turn it on and off, "
+                               "see its state, check its address, read its log, mint a "
+                               "sign-in code or a key, list and revoke grants.")
     verbs = parser.add_subparsers(dest="verb", metavar="VERB")
     verbs.required = True
 
@@ -563,9 +654,10 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                                      "rows, the grants, the last call and every warning.")
     p.add_argument("--json", action="store_true", help="print JSON")
     p = verbs.add_parser("check", help="probe the public address through the edge",
-                         description="Ask the public address for the metadata as Claude "
-                                     "would, and check the request reached this connector; "
-                                     "then check an unsigned call is answered 401.")
+                         description="Ask the public address for the metadata with "
+                                     "Claude's user agent, and check the request reached "
+                                     "this connector; then check an unsigned call is "
+                                     "answered 401.")
     p.add_argument("--json", action="store_true", help="print JSON")
     p = verbs.add_parser("log", help="the call log",
                          description="The call log's rows, oldest first.")
@@ -573,19 +665,33 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                    help="today and the N-1 days before (default 1)")
     p.add_argument("--json", action="store_true", help="one JSON object per line")
     p = verbs.add_parser("code", help="a one-time sign-in code, for a sign-in you started",
-                         description="Mint a one-time code for the sign-in page Claude "
+                         description="Mint a one-time code for the sign-in page the app "
                                      "opened. It works once, for 5 minutes. Only your own "
                                      "terminal, outside every agent session, can mint one.")
     p.add_argument("--label", metavar="NAME",
                    help="a name for the sign-in, shown by moxi connector grants")
-    p = verbs.add_parser("grants", help="the sign-ins the connector keeps",
+    p.add_argument("--identity", metavar="NAME",
+                   help="the identity the sign-in acts as (default: its app's own, or "
+                        "the default identity for Claude)")
+    p = verbs.add_parser("key", help="a bearer key, for an app that takes a key",
+                         description="Mint a bearer key for an app that takes one in place "
+                                     "of a sign-in. It is printed once, acts as the "
+                                     "identity it names, and lasts until refresh_days pass "
+                                     "with no use, the address changes or it is revoked. Only "
+                                     "your own terminal, outside every agent session, can "
+                                     "mint one.")
+    p.add_argument("--label", metavar="NAME",
+                   help="a name for the key, shown by moxi connector grants")
+    p.add_argument("--identity", metavar="NAME", help="the identity the key acts as")
+    p = verbs.add_parser("grants", help="the sign-ins and keys the connector keeps",
                          description="Each grant: id, label, client name, when made and "
-                                     "last used, and whether it is stale.")
+                                     "last used, whether it is stale, its kind (sign-in or "
+                                     "key), its app and its identity.")
     p.add_argument("--json", action="store_true", help="print JSON")
     p = verbs.add_parser("revoke", help="revoke a grant, or every grant",
                          description="Revoke a grant in the grants file; the next call with "
                                      "its tokens is answered 401. --all also drops every "
-                                     "client, so Claude needs the connector added again.")
+                                     "client, so each app needs the connector added again.")
     p.add_argument("id", nargs="?", help="the grant's id, from moxi connector grants")
     p.add_argument("--all", action="store_true", help="every grant, and every client")
     p = verbs.add_parser("instructions", help="propose or activate startup instructions",
@@ -635,4 +741,5 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi connector") -> 
         return _fail(args, name, str(exc), exc.fix, exc.exit_code)
 
 
-__all__ = ["ADD_IN_CLAUDE", "NOPERM", "REVOKED_ALL", "Refused", "VERBS", "main", "revoke_every_grant"]
+__all__ = ["ACTS_AS_APP", "ADD_IN_APP", "ADD_IN_CLAUDE", "KEY_GIVE", "NOPERM", "REVOKED_ALL",
+           "Refused", "VERBS", "main", "revoke_every_grant"]

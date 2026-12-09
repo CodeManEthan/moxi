@@ -102,7 +102,7 @@ def test_the_port_row_against_the_reached_ports(port):
     else:
         assert row.state == "warn"
         assert "known to reach only ports 443" in row.detail
-        assert "Claude may say it couldn't reach the server" in row.detail
+        assert "The app may say it couldn't reach the server" in row.detail
 
 
 def test_the_edge_warns_off_tailscale_with_the_last_check():

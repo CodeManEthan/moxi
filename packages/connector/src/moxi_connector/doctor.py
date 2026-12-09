@@ -15,11 +15,11 @@ nothing of this user holds.
 | switch | on | | |
 | process | the control socket answers | | no answer while the switch is on |
 | address | a URL from tunnel or `public_url` | tunnel's entry on while the switch is off | the switch on and no URL |
-| port | a port Claude is known to reach | any other port | |
+| port | a port chat apps are known to reach | any other port | |
 | edge | Tailscale | Cloudflare or a typed URL, with the last check | |
 | providers | each started, with its served tool count, and each tool `tools.withheld` lists | none loaded | a failed start, a refused entry, a clashing tool name |
 | mint gate | a gate is loaded | | none loaded |
-| grants | the count | a stale grant | |
+| grants | the count | a stale grant or key | |
 | each provider's own | from its `status()` | | |
 | startup | the section kinds it reads | not served (no section given), withheld, or a read running past 60 s | |
 | a provider's section or tool `startup` | | a section refused, or a tool `startup` left out | |
@@ -53,23 +53,26 @@ ADDRESS_FORWARDS = ("A public address forwards to a port nothing serves. Remove 
                     f"tunnel remove {TARGET}.")
 NO_ADDRESS = ("The switch is on and there is no public address, so the connector answers 503 "
               "to every request.")
-EDGE_WARN = ("Your edge must let User-Agent Claude-User through; quick tunnels can't. Run moxi "
-             "connector check.")
+EDGE_WARN = ("Your edge must let the apps' user agents through, Claude-User and Google's "
+             "among them; quick tunnels can't. Run moxi connector check.")
 NO_PROVIDER = "No module provides tools, so the connector serves none."
 NO_GATE = ("No code can be minted: no installed module can tell an agent session from your "
            "terminal. comms provides that check.")
-STALE = ("The connector's address changed. In Claude, remove the connector and add it again "
-         "with the new URL.")
+STALE = ("The connector's address changed. In the app, remove the connector and add it "
+         "again with the new URL.")
+STALE_KEY = ("The connector's address changed. Mint a new key with moxi connector key and "
+             "give it to the app.")
 
 
 @dataclass
 class Grants:
-    """The grants as their file holds them: how many, how many are stale, and one mapping
-    per grant for `status`."""
+    """The grants as their file holds them: how many are live, how many of those are stale
+    (`stale_keys` of them keys), and one mapping per grant for `status`."""
 
     count: int
     stale: int = 0
     rows: list[dict[str, Any]] = field(default_factory=list)
+    stale_keys: int = 0
 
 
 def grants_view(origin: origins.Origin | None = None) -> Grants | None:
@@ -87,7 +90,9 @@ def grants_view(origin: origins.Origin | None = None) -> Grants | None:
     rows = grants.listing(store.view(), resource=origin.resource if origin else None,
                           now=time.time(), days=store.days)
     live = [r for r in rows if r["state"] == "live"]
-    return Grants(len(live), sum(1 for r in live if r["stale"]), rows)
+    stale = [r for r in live if r["stale"]]
+    return Grants(len(live), len(stale), rows,
+                  stale_keys=sum(1 for r in stale if r["kind"] == grants.KEY))
 
 
 @dataclass
@@ -215,7 +220,7 @@ def build(snap: Snapshot) -> list[Row]:
         warning = snap.origin.port_warning()
         if warning is None:
             rows.append(Row(MODULE, "port", "ok",
-                            f"{snap.origin.port}, a port Claude is known to reach"))
+                            f"{snap.origin.port}, a port chat apps are known to reach"))
         else:
             rows.append(Row(MODULE, "port", "warn", f"{snap.origin.port}: {warning}"))
         if snap.edge == "tailscale":
@@ -232,10 +237,22 @@ def build(snap: Snapshot) -> list[Row]:
     if snap.grants is not None:
         if snap.grants.stale:
             rows.append(Row(MODULE, "grants", "warn",
-                            f"{snap.grants.stale} of {snap.grants.count} stale. {STALE}"))
+                            f"{snap.grants.stale} of {snap.grants.count} stale. "
+                            + stale_lines(snap.grants)))
         else:
             rows.append(Row(MODULE, "grants", "ok", _count(snap.grants.count, "grant")))
     return rows
+
+
+def stale_lines(view: Grants) -> str:
+    """What a stale grant asks of the user: `STALE` while a sign-in is stale, `STALE_KEY`
+    while a key is, both when both are."""
+    said = []
+    if view.stale > view.stale_keys:
+        said.append(STALE)
+    if view.stale_keys:
+        said.append(STALE_KEY)
+    return " ".join(said)
 
 
 def _count(n: int, word: str) -> str:
@@ -306,4 +323,5 @@ def rows() -> list[Row]:
 
 
 __all__ = ["ADDRESS_FORWARDS", "EDGE_WARN", "Grants", "NO_ADDRESS", "NO_GATE", "NO_PROVIDER",
-           "STALE", "Snapshot", "build", "check_line", "grants_view", "rows", "take"]
+           "STALE", "STALE_KEY", "Snapshot", "build", "check_line", "grants_view", "rows",
+           "stale_lines", "take"]

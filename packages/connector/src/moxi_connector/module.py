@@ -44,7 +44,7 @@ SEGMENT = None
 #: restarts, so a request in that gap waits in the backlog and no other local user can
 #: bind the port and collect bearer tokens. It starts at login while the switch is on.
 DAEMONS = {"server": {"command": "moxi-connector-server",
-                      "doc": "the public MCP door for the Claude apps",
+                      "doc": "the public MCP door for chat apps",
                       "switch": "enabled",
                       "socket": {"setting": "port", "addresses": ["127.0.0.1"],
                                  "start": "login"}}}

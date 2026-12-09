@@ -156,8 +156,8 @@ def test_a_start_with_no_origin_takes_the_first_one_at_once():
 def test_the_port_row_warns_only_off_the_ports_claude_is_known_to_reach():
     assert origin.REACHED_PORTS == frozenset({443})
     assert A.port_warning() is None
-    assert B.port_warning() == ("Claude's connector service is known to reach only ports "
-                                "443. Claude may say it couldn't reach the server.")
+    assert B.port_warning() == ("Chat apps' connector services are known to reach only "
+                                "ports 443. The app may say it couldn't reach the server.")
     assert origin.port_warning(8443, {443, 8443}) is None
 
 

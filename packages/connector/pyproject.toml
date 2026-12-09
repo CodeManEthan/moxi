@@ -1,7 +1,7 @@
 [project]
 name = "moxi-connector"
 version = "0.1.2"
-description = "The public MCP door for the Claude apps: the listener, the sign-in, the address and the tools other modules provide."
+description = "The public MCP door for chat apps: the listener, the sign-in, the address and the tools other modules provide."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"

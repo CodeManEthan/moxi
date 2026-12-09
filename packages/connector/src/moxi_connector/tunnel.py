@@ -5,4 +5,4 @@ sign-in. tunnel forwards the address to the loopback port the `port` setting nam
 """
 
 MCP = {"reach": "public", "port_setting": "port",
-       "doc": "the public MCP door for the Claude apps"}
+       "doc": "the public MCP door for chat apps"}
