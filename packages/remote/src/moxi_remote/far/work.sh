@@ -360,6 +360,35 @@ remote_size_of() {
     printf '%s\n' "${remote_bytes:-0}"
 }
 
+remote_extract() {
+    # tar lists each entry it extracts into a file; while tar runs, a progress line goes
+    # to stderr each tick the list grows and at least every 5 ticks while it doesn't (one
+    # large entry), and the list is shown if tar fails.
+    remote_list=$1.list
+    tar -xvf "$1" -C "$2" > "$remote_list" 2>&1 &
+    remote_extractor=$!
+    remote_seen_lines=0
+    remote_quiet_ticks=0
+    while kill -0 "$remote_extractor" 2>/dev/null; do
+        remote_lines=$(wc -l < "$remote_list" 2>/dev/null | tr -d ' ')
+        if [ "${remote_lines:-0}" != "$remote_seen_lines" ] ||
+                [ "$remote_quiet_ticks" -ge 5 ]; then
+            remote_seen_lines=${remote_lines:-0}
+            remote_quiet_ticks=0
+            printf 'moxi-remote-progress\n' >&2
+        fi
+        remote_tick
+        remote_quiet_ticks=$((remote_quiet_ticks + 1))
+    done
+    if wait "$remote_extractor"; then
+        rm -f -- "$remote_list"
+        return 0
+    fi
+    tail -n 20 "$remote_list" >&2
+    rm -f -- "$remote_list"
+    return 1
+}
+
 remote_prepare() {
     remote_work_raw=$1
     remote_job=$2
@@ -413,7 +442,7 @@ remote_prepare() {
             remote_fail "the shipped tree stalled for $remote_silence seconds"; return; }
         [ "$(remote_size_of "$remote_tar")" = "$remote_tar_bytes" ] || {
             remote_fail "the shipped tree ended early"; return; }
-        tar -xf "$remote_tar" -C "$remote_run_dir/tree" || return 125
+        remote_extract "$remote_tar" "$remote_run_dir/tree" || return 125
         rm -f -- "$remote_tar" || return 125
     fi
     remote_ok=1

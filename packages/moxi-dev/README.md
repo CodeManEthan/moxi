@@ -297,7 +297,9 @@ and their dependents), prints one line, the JSON object `{"packages": [...]}` wi
 workspace's order, and runs no step. It exits 0, or 2 with the reason on stderr and
 nothing on stdout when the workspace or the base can't be read. The repository's
 `queue.yml` workflow reads it, with `--with-dependents`, to check a merge queue's
-candidate: its browser jobs run only for the picked packages.
+candidate: its browser jobs run only for the picked packages. Its `check.yml` reads it
+without, to check a branch's tip pushed to a `ci/` branch: a job runs for each package
+the tip touches.
 
 `--ignore PATH`, which may be given more than once, goes with `--pick` alone and is a
 usage error with any other mode. Each changed path equal to a PATH, as git names it from
@@ -552,7 +554,14 @@ Python, with no Node, and fails a page whose sources changed without a rebuild. 
 that page's package, and `--full` picks every package. `moxi-dev check` checks every page's
 stamp, whatever the pick, then, where Node and the root's
 `node_modules` are present, `npm run check`, which compares the built files byte for byte
-with a fresh build, so a hand-edited built file fails too. As a pre-commit hook it reads the index and
+with a fresh build, so a hand-edited built file fails too. Where they are missing, the
+check prints why the compare was left out and reads `web skipped`, unless it is a scoped
+check whose changed paths hold a web input (a package's `web/` files, `tools/web/`, the
+root's npm lock) or a built file (under a package's `src/moxi_<name>/web/`): then its
+line says the change touched web inputs or built files, and it reads `web fail` and
+fails, since it could not check that change. Under `--full`, and under `--package`, which
+checks the named packages rather than the change, it reads `web skipped`. As a pre-commit
+hook it reads the index and
 checks only the pages the commit touches, so a commit that touches no page is never
 stopped by one. To install it, put this in `.git/hooks/pre-commit` and make it executable:
 

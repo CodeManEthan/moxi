@@ -7,7 +7,10 @@ names (`Workflow`): by name, and by name pattern (`matrix`, each `*` standing fo
 text), so a matrix's jobs need not be listed one by one. An entry may name its run's
 `pick` job, the job that picks which of the others run; an entry marked
 `reads_candidates` reads a merge queue's candidate (`candidate_workflows`), where the
-others read a full run (`full_workflows`), a build's or the target's; and an entry's
+others read a full run (`full_workflows`), a build's or the target's; the entries of
+`build_workflows`, a list of its own that takes the same entries less
+`reads_candidates`, are what a queue project's check by CI reads at a build's tip
+(`check_by = "ci"`, `Declared.build_workflows`); and an entry's
 `stands_for` names, for a job of its run, the job of the target's full run its failures
 are compared with (`failures.is_own`), each key a job's name or a matrix pattern
 (`stood_for`); `local`, the short local run of what CI can't do, or the word `none`
@@ -84,6 +87,12 @@ the build at the tip reads `green` and named the workflows the setting names now
 with the jobs it names now; and,
 unless `local` is `none`, the newest run of `check.local` passed at the tip with the
 argv `local` gives now. Whether the tip holds the target is the finish's to read.
+
+**A queue project's check by CI** (`build_why_not`): the newest `check.ran` of the build
+recorded `by = "ci"` (`checking.BY_CI`) is at the tip, exited 0 (its run read green), and
+names the workflows `build_workflows` names now, each with the jobs it names now. The
+`ci.read` written beside it is not read for the gate, and no `check.local` is: a build
+checked this way runs no `local` of its own (`now_of` with `is_build`).
 """
 
 from __future__ import annotations
@@ -188,8 +197,9 @@ class Declared:
     `ref` template (None where the tip goes to the build's own branch name), the
     `full_ref` template (None for none), the `status`, `ids` and `jobs` commands,
     `status_timeout_s`, the words of the `reach` command with `{base}` still unfilled
-    (None when the project declares none), `reach_timeout_s` (None then too), and the
-    focused red-batch `retest` (None when absent)."""
+    (None when the project declares none), `reach_timeout_s` (None then too), the
+    focused red-batch `retest` (None when absent), and the `build_workflows` a queue
+    project's check by CI reads (empty when it names none)."""
 
     workflows: tuple[Workflow, ...]
     local: tuple[str, ...] | None
@@ -207,6 +217,7 @@ class Declared:
     reach: tuple[str, ...] | None = None
     reach_timeout_s: float | None = None
     retest: Retest | None = None
+    build_workflows: tuple[Workflow, ...] = ()
 
     @property
     def templates(self) -> tuple[str, ...]:
@@ -216,7 +227,8 @@ class Declared:
     @property
     def reads_jobs(self) -> bool:
         """Whether a workflow is read by its jobs, so the `jobs` command runs."""
-        return any(one.jobs is not None for one in self.workflows)
+        return any(one.jobs is not None
+                   for one in (*self.workflows, *self.build_workflows))
 
     @property
     def full_workflows(self) -> tuple[Workflow, ...]:
@@ -268,7 +280,8 @@ def declared(settings, repo: str) -> Declared | None:
         full_ref=found.get("full_ref"),
         reach=reach,
         reach_timeout_s=reach_timeout_s,
-        retest=retest)
+        retest=retest,
+        build_workflows=tuple(_workflow(one) for one in found.get("build_workflows") or ()))
 
 
 def _retest_of(found: Mapping) -> Retest | None:
@@ -455,8 +468,12 @@ class Now:
     local: tuple[str, ...] | None
 
 
-def now_of(found: Declared, values: Mapping[str, str]) -> Now:
-    """What the setting `found` gives now for a build whose placeholders read `values`."""
+def now_of(found: Declared, values: Mapping[str, str], *, is_build: bool = False) -> Now:
+    """What the setting `found` gives now for a build whose placeholders read `values`;
+    with `is_build`, for a queue project's check by CI: its `build_workflows`, and no
+    local run."""
+    if is_build:
+        return Now(found.build_workflows, None)
     local = None if found.local is None else tuple(checking.fill(found.local, values))
     return Now(found.full_workflows, local)
 
@@ -690,9 +707,11 @@ def read(found: Declared, *, values: Mapping[str, str], cwd) -> Reading:
 
 
 def read_runs(found: Declared, *, values: Mapping[str, str], cwd,
-              is_candidate: bool = False) -> tuple[Reading, tuple[dict, ...]]:
+              is_candidate: bool = False,
+              is_build: bool = False) -> tuple[Reading, tuple[dict, ...]]:
     """`read`'s reading, by the candidate's workflows with `is_candidate`
-    (`Declared.candidate_workflows`), and the runs at the tip that each workflow read
+    (`Declared.candidate_workflows`), or by a build's checked by CI with `is_build`
+    (`Declared.build_workflows`), and the runs at the tip that each workflow read
     (`run_of`: the newest of its file's runs there), as the `status` command printed
     them."""
     status = tuple(checking.fill(found.status, values))
@@ -717,7 +736,8 @@ def read_runs(found: Declared, *, values: Mapping[str, str], cwd,
         return picks_in(argv, _output(argv, cwd=cwd, timeout_s=found.status_timeout_s)
                         .decode(errors="replace"))
 
-    flows = found.candidate_workflows if is_candidate else found.full_workflows
+    flows = (found.candidate_workflows if is_candidate
+             else found.build_workflows if is_build else found.full_workflows)
     each, whole = reading(flows, by_path, runs, values["tip"], jobs_of=jobs_of,
                           picked_of=picked_of)
     read_by: list[dict] = []
@@ -836,6 +856,26 @@ def candidate_why_not(state: states.State, stage: str, *, tip: str,
     return None
 
 
+def build_why_not(state: states.State, stage: str, *, tip: str, now: Now) -> str | None:
+    """Why a queue project's check by CI is not met for the stage at `tip`, in words;
+    None when it is: the newest `check.ran` of the build by CI is at `tip`, exited 0,
+    and names the workflows `now` names."""
+    found = checking.newest_by_ci(state, stage)
+    if found is None:
+        return f"{stage} has no check by CI on record"
+    if found.get("commit") != tip:
+        return (f"the newest check by CI of {stage} was at "
+                f"{str(found.get('commit'))[:12]}, not at the tip {tip[:12]}")
+    named = [_named(one) for one in found.get("workflows") or ()]
+    if named != [one.named for one in now.workflows]:
+        return (f"the check by CI at {tip[:12]} read {_names(named)}, and the workflows "
+                f"named now are {_names(one.named for one in now.workflows)}")
+    if found.get("exit_code") != 0:
+        return (f"the check by CI at {tip[:12]} exited {found.get('exit_code')}: CI "
+                "read red there")
+    return None
+
+
 def _named(recorded: Mapping) -> tuple:
     """A workflow of a `ci.read` record as the setting names one (`Workflow.named`): its
     path, the names of the jobs read by name (None where the whole run was read), its
@@ -890,6 +930,7 @@ __all__ = [
     "STATUS",
     "STATUS_TIMEOUT_S",
     "Workflow",
+    "build_why_not",
     "candidate_why_not",
     "declared",
     "gh_repo",
