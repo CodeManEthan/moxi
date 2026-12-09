@@ -62,6 +62,10 @@
   `round closed`, `not commissioned`, `no such stage` or `unreadable`), the repo it
   builds in, that repo's `origin` URL and the round's lead, reading git for that stage
   only. It takes no lock and writes nothing.
+- A sample of a run's memory gives no reading when none of the run's processes yields
+  one (each gone, unreadable, or read as ended right after its read), as when its first
+  process is gone. Before, such a sample read 0 MiB, which happened on Windows when the
+  run's processes ended between the first process's check and their reads.
 - The read API offers interface 4, which adds `check_due(name, stage)`: whether a
   stage's check is due to be run now, or the first reason it isn't (`build-ended`,
   `check-passed-at-tip`, `check-failed-at-tip`, `check-not-ready`, `check-in-line`,
