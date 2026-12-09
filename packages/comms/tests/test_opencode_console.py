@@ -41,10 +41,14 @@ BOOT = textwrap.dedent("""\
     """)
 
 #: Run in the wrapper's console by `Console.event`: Ctrl-C to every process there, or
-#: the console's window closed.
+#: the window a person sees closed. Where Windows hands a new console to Windows
+#: Terminal (GitHub's hosted runner does), the console's own window is a stand-in of
+#: class PseudoConsoleWindow that ignores a close; the terminal's window owns it, and
+#: closing that one closes the console.
 HELPER = textwrap.dedent("""\
     import ctypes, sys
     k = ctypes.WinDLL("kernel32", use_last_error=True)
+    u = ctypes.WinDLL("user32", use_last_error=True)
     k.FreeConsole()
     if not k.AttachConsole(int(sys.argv[1])):
         raise SystemExit(f"attach: {ctypes.get_last_error()}")
@@ -52,7 +56,12 @@ HELPER = textwrap.dedent("""\
     if sys.argv[2] == "ctrl-c":
         ok = k.GenerateConsoleCtrlEvent(0, 0)
     else:
-        ok = ctypes.WinDLL("user32").PostMessageW(k.GetConsoleWindow(), 0x0010, 0, 0)
+        window = k.GetConsoleWindow()
+        kind = ctypes.create_unicode_buffer(64)
+        u.GetClassNameW(window, kind, 64)
+        if kind.value == "PseudoConsoleWindow":
+            window = u.GetAncestor(window, 3) or window  # GA_ROOTOWNER
+        ok = u.PostMessageW(window, 0x0010, 0, 0)
     raise SystemExit(0 if ok else f"{sys.argv[2]}: {ctypes.get_last_error()}")
     """)
 
