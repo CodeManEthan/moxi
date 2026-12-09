@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- For module authors: a `moxi-home-row` report may carry `items`, one per thing that
+  needs the user (`key`, `title`, `words`, and optionally `needs`, `harness`,
+  `harness_label`, `model`, `detail`, `href`), read only while the report's `needs` is
+  above 0, and `figures`, up to six counts or meters (`label`, `value`, and optionally
+  `unit`, `max`, `tick`, `harness`, `harness_label`). Home leaves out one that breaks its
+  type and still draws every row from its `parts`. A row that draws its items declares the
+  `needs-drawn` attribute. `docs/home.md` has the fields.
+- For module authors: `home_as` takes `facts`, a component that draws nothing and reports
+  facts about sessions or harnesses with a `moxi-home-facts` event, and a new field,
+  `about` (`session` or `harness`), says what a facts component reports about and what a
+  row component takes facts about. Home places each facts component hidden, merges their
+  facts by key, the lower `order` winning, and sets them as the `facts` property of each
+  row with the same `about`; a harness's facts also carry the figures that name it. The
+  component check refuses another `about`, one on any other component, and a facts
+  component without one, and the modules route and `ComponentInfo` carry `about`.
+- Home's Health row sends two count figures, `failing` and `warnings`, once a run that
+  worked is read.
 - `/m/ui/client.js` defines `<moxi-ui-harness name label model size>`, the harness mark:
   two letters on a rounded square, in the harness's kind colour on a 10% tint for the
   five shipped harnesses, a monogram from the name alone in the dim colour for any other,
