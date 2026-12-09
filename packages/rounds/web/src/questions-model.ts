@@ -1,10 +1,12 @@
 // What rounds' Questions row on Home reports, worked out with no DOM so the Node tests can
 // read it: from the board `/api/rounds` gives, the line for Home's row frame, the figure
 // `open questions`, and the one item that stands for every open question, with the first
-// two questions and the rounds that hold them. It says only question texts, round names
-// and counts.
+// two questions and the rounds that hold them. A round is named by its slug alone while
+// every open round is of one project, and as `<project>/<slug>` once they are of more than
+// one. It says only question texts, round names and counts.
 
 import type { Board, Entry } from "./feed.ts";
+import { isManyProjects, slugOf } from "./model.ts";
 
 /** On Home's needs scale: something waits for the user. */
 export const WAITS = 20;
@@ -16,6 +18,8 @@ export const FIGURE = "open questions";
 export const SHOWN = 2;
 /** How many rounds the line names; past it, the first two and how many more. */
 export const NAMED = 3;
+/** The longest a question's words run in the item's detail before they are cut. */
+export const EXCERPT_CHARS = 120;
 
 export interface Part {
   text: string;
@@ -61,6 +65,22 @@ export function questionWords(question: Entry): string {
   return text || question.id;
 }
 
+/** `text` whole when it is at most `maxChars` long, else cut at the last space within
+ * them (or at `maxChars` when there is none) and ended with `…`. */
+export function excerpt(text: string, maxChars: number = EXCERPT_CHARS): string {
+  if (text.length <= maxChars) return text;
+  const room = text.slice(0, maxChars);
+  const space = room.lastIndexOf(" ");
+  return `${(space > 0 ? room.slice(0, space) : room).trimEnd()}…`;
+}
+
+/** The name a question's holder shows as: a round's slug alone, or its whole
+ * `<project>/<slug>` with `many`, the board's open rounds being of more than one project;
+ * a project, which holds a question of its own, as its name. */
+export function holderName(holder: string, many: boolean): string {
+  return many ? holder : slugOf(holder);
+}
+
 /**
  * The Questions row's report; null when no question is open, when there is no board yet,
  * and when rounds could not read its rounds.
@@ -68,15 +88,18 @@ export function questionWords(question: Entry): string {
  * The line: `3 questions` (heavy), then ` wait on you · ` and the rounds that hold them.
  * `needs` 20. The figure: `open questions`, the count. The one item, `questions`: its
  * title the count, its words `3 questions wait on you`, its detail the first two
- * questions, each after its round's name, then `and 1 more` when there are more.
+ * questions, each after its round's name (`holderName`) and cut to an `excerpt`, then
+ * `and 1 more` when there are more.
  */
 export function questionsReport(board: Board | null): QuestionsReport | null {
   if (board === null || board.state !== "up") return null;
   const open = board.waiting.questions;
   if (open.length === 0) return null;
+  const many = isManyProjects(board);
+  const name = (one: Entry) => holderName(one.holder, many);
   const count = questionsWord(open.length);
-  const holders = [...new Set(open.map((one) => one.holder))];
-  const shown = open.slice(0, SHOWN).map((one) => `${one.holder}: ${questionWords(one)}`);
+  const holders = [...new Set(open.map(name))];
+  const shown = open.slice(0, SHOWN).map((one) => `${name(one)}: ${excerpt(questionWords(one))}`);
   if (open.length > SHOWN) shown.push(`and ${open.length - SHOWN} more`);
   const waits = open.length === 1 ? "waits on you" : "wait on you";
   return {

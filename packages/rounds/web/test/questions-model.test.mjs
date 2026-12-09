@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  FIGURE, KEY, namesWords, questionsReport, questionsWord, questionWords, WAITS,
+  EXCERPT_CHARS, excerpt, FIGURE, holderName, KEY, namesWords, questionsReport, questionsWord, questionWords, WAITS,
 } from "../src/questions-model.ts";
 
 const question = (holder, id, text = `Question ${id}?`) => ({ holder, id, text });
@@ -40,8 +40,8 @@ test("one item stands for every question: the count, the need, the first two and
   ]));
   assert.deepEqual(report.items, [{
     key: KEY, title: "3 questions", words: "3 questions wait on you",
-    detail: "kestrel/ledger: Which name does the export keep? · "
-      + "kestrel/billing-export: Should the ledger read archived rows too? · and 1 more",
+    detail: "ledger: Which name does the export keep? · "
+      + "billing-export: Should the ledger read archived rows too? · and 1 more",
   }]);
   assert.equal(KEY, "questions");
 });
@@ -49,20 +49,36 @@ test("one item stands for every question: the count, the need, the first two and
 test("one question waits, and its detail is that question alone", () => {
   const report = questionsReport(board([question("kestrel/ledger", "Q1", "Which name?")]));
   assert.deepEqual(report.items, [{ key: KEY, title: "1 question", words: "1 question waits on you",
-                                    detail: "kestrel/ledger: Which name?" }]);
-  assert.deepEqual(report.parts, [{ text: "1 question", heavy: true }, { text: " waits on you · kestrel/ledger" }]);
+                                    detail: "ledger: Which name?" }]);
+  assert.deepEqual(report.parts, [{ text: "1 question", heavy: true }, { text: " waits on you · ledger" }]);
 });
 
 test("two questions show both, with no more after them", () => {
   const report = questionsReport(board([question("kestrel/ledger", "Q1", "A?"), question("kestrel/ledger", "Q2", "B?")]));
-  assert.equal(report.items[0].detail, "kestrel/ledger: A? · kestrel/ledger: B?");
+  assert.equal(report.items[0].detail, "ledger: A? · ledger: B?");
 });
 
 test("the line names the rounds that hold questions once each, in the order their questions come", () => {
   const report = questionsReport(board([question("kestrel/ledger", "Q1"), question("kestrel/billing-export", "Q1"),
                                         question("kestrel/ledger", "Q2")]));
   assert.deepEqual(report.parts, [{ text: "3 questions", heavy: true },
-                                  { text: " wait on you · kestrel/ledger and kestrel/billing-export" }]);
+                                  { text: " wait on you · ledger and billing-export" }]);
+});
+
+test("rounds of more than one project are named as project/slug, in the line and the detail", () => {
+  const report = questionsReport(board([question("kestrel/ledger", "Q1", "A?"), question("osprey/ledger", "Q1", "B?")],
+                                       { rounds: ["kestrel/ledger", "osprey/ledger"] }));
+  assert.equal(report.items[0].detail, "kestrel/ledger: A? · osprey/ledger: B?");
+  assert.equal(report.parts[1].text, " wait on you · kestrel/ledger and osprey/ledger");
+});
+
+test("a round is named by its slug while every open round is of one project, a project by its name", () => {
+  assert.equal(holderName("kestrel/ledger", false), "ledger");
+  assert.equal(holderName("kestrel/ledger", true), "kestrel/ledger");
+  assert.equal(holderName("kestrel", false), "kestrel");
+  assert.equal(holderName("kestrel", true), "kestrel");
+  const report = questionsReport(board([question("kestrel", "Q4", "Keep the ledger?")]));
+  assert.equal(report.items[0].detail, "kestrel: Keep the ledger?");
 });
 
 test("a question's words are its text on one line, else its id", () => {
@@ -79,4 +95,16 @@ test("counts and names are worded as one, two, three and more", () => {
   assert.equal(namesWords(["a", "b"]), "a and b");
   assert.equal(namesWords(["a", "b", "c"]), "a, b and c");
   assert.equal(namesWords(["a", "b", "c", "d", "e"]), "a, b and 3 more");
+});
+
+test("a long question is cut to an excerpt at a word, ending in an ellipsis", () => {
+  assert.equal(EXCERPT_CHARS, 120);
+  assert.equal(excerpt("short enough"), "short enough");
+  assert.equal(excerpt("x".repeat(120)), "x".repeat(120));
+  assert.equal(excerpt("one two three", 9), "one two…");
+  assert.equal(excerpt("abcdefghij", 4), "abcd…");
+  const report = questionsReport(board([question("kestrel/ledger", "Q1", "Why? ".repeat(900))]));
+  const detail = report.items[0].detail;
+  assert.ok(detail.startsWith("ledger: Why? Why?") && detail.endsWith("Why?…"), detail);
+  assert.ok(detail.length <= "ledger: ".length + EXCERPT_CHARS + 1, detail.length);
 });

@@ -102,8 +102,8 @@ STORES = {"ci_times": {"root": "cache", "path": "ci-times", "kind": "dir", "priv
 #: rounds' page server, which the browser UI shell starts. Nothing here imports it.
 PAGE = "moxi_rounds.page:PAGE"
 #: What rounds offers the browser UI shell: its page; the round block, one round as the
-#: page draws it; and the answers block, open questions answered into the page's tray;
-#: each block placed by attributes.
+#: page draws it; the answers block, open questions answered into the page's tray, each
+#: block placed by attributes; and the Questions row on Home, the open questions' count.
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Rounds", "contract": 1, "place": "page",
              "group": "daily", "order": 45,
@@ -135,4 +135,8 @@ COMPONENTS = {
                     "question": {"type": "string",
                                  "doc": "one question, as <round>/<id>"},
                 }},
+    "questions": {"script": "questions.js", "title": "Questions", "contract": 1,
+                  "place": "block", "home": True, "home_as": "row", "order": 150,
+                  "doc": "How many questions wait on the operator, and in which rounds, "
+                         "for Home's row"},
 }
