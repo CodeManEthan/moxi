@@ -243,10 +243,14 @@ def test_a_previous_pass_that_did_not_complete_is_told_on_sight():
 # --- the message, the key and the tell ---------------------------------------------------
 
 class FakeComms:
-    """comms' teller, faked: each key's record by key; `answer` gives a new key's state."""
+    """comms' teller and ring, faked: each key's record by key; `answer` gives a new
+    owner key's state and `copy_answer` a new copy's; `rings` answers each `ring_chat` in
+    turn (then `rung`)."""
 
-    def __init__(self, owner="fleet-helper", answer="sent", delivery="live"):
+    def __init__(self, owner="fleet-helper", answer="sent", delivery="live",
+                 copy_answer="sent", rings=()):
         self.owner, self.answer, self.delivery = owner, answer, delivery
+        self.copy_answer, self.ring_answers = copy_answer, list(rings)
         self.records, self.calls = {}, []
 
     def queue_owner(self):
@@ -256,17 +260,28 @@ class FakeComms:
         self.calls.append(("retry_told", module, prefix))
         return ()
 
-    def told_records(self, module, *, key=None):
+    def told_records(self, module, *, key=None, prefix=None):
+        if prefix is not None:
+            return tuple(told for found, told in self.records.items()
+                         if found[:len(prefix)] == tuple(prefix))
         found = self.records.get(tuple(key))
         return (found,) if found else ()
+
+    def ring_chat(self, *, by, what):
+        self.calls.append(("ring", by, what))
+        if self.ring_answers:
+            return self.ring_answers.pop(0)
+        return SimpleNamespace(state="rung", wait_s=None, why=None)
 
     def tell(self, module, name, *, key, to, text, heads_up=None, dry_run=False):
         key = tuple(key)
         self.calls.append(("tell", module, name, key, tuple(to), heads_up))
         if key in self.records:
             return self.records[key]
-        sends = (SimpleNamespace(state=self.answer, deliveries={self.owner: self.delivery}),)
-        state = {"refused": "incomplete", "unknown": "trying"}.get(self.answer, self.answer)
+        answer = self.copy_answer if key[-1] == "awake" else self.answer
+        to = tuple(to)
+        sends = (SimpleNamespace(state=answer, deliveries={to[0]: self.delivery}),)
+        state = {"refused": "incomplete", "unknown": "trying"}.get(answer, answer)
         told = SimpleNamespace(key=key, state=state, sends=sends, text=text,
                                lines=lambda: ())
         if not dry_run:
@@ -277,7 +292,15 @@ class FakeComms:
         self.records[tuple(key)].state = state
 
     def tells(self):
-        return [call for call in self.calls if call[0] == "tell"]
+        """The tells to the owner."""
+        return [call for call in self.calls if call[0] == "tell" and call[3][-1] != "awake"]
+
+    def copies(self):
+        """The copies told to the connector identity."""
+        return [call for call in self.calls if call[0] == "tell" and call[3][-1] == "awake"]
+
+    def rings(self):
+        return [call[2] for call in self.calls if call[0] == "ring"]
 
 
 class Pass:
@@ -285,6 +308,7 @@ class Pass:
 
     def __init__(self, comms, now=T0):
         self.comms, self.now, self.rows, self.records = comms, now, [], []
+        self.slept = []
 
     def __call__(self, rows=None, *, step=15 * MINUTE, dry_run=False):
         if rows is not None:
@@ -292,7 +316,8 @@ class Pass:
         self.now += step
         return alerts.run(now=self.now, comms=self.comms, host="box-1",
                           doctor=lambda: (list(self.rows), None), listed=list,
-                          dry_run=dry_run, say=lambda text: None)
+                          dry_run=dry_run, say=lambda text: None,
+                          identity=lambda: "claude-app", sleep=self.slept.append)
 
 
 FAIL = [{"module": "notes", "name": "snapshot push", "state": "fail", "detail": "d",

@@ -42,8 +42,14 @@ may have posted (`unknown`). A pass sends before it writes its record, so a pass
 dies between them recomputes the same key and the teller says it was told. Without comms
 or a queue owner the message is printed and the record kept.
 
+Each pass then applies the awake rule (`awake`) to every alert key of the last day whose
+reader is not final: an alert its owner didn't read gets a copy in the connector
+identity's mail and a ring of the operator's chat, and each key's reader is kept. A key
+whose reader ends `nobody` writes the doctor record `alerts undelivered`.
+
 `STATE/services/alerts.json` keeps the last pass's time, the episodes, the silent-timer
-counts (`silence`) and each alert of the last `KEEP_S` by its digest. It is rebuildable: a lost or unreadable
+counts (`silence`), each alert of the last `KEEP_S` by its digest, each alert key's reader
+and the last ring's answer. It is rebuildable: a lost or unreadable
 file only starts the counts again. The whole pass holds `alerts.lock` beside it, so a pass
 by hand never runs beside the timer's.
 """
@@ -69,7 +75,7 @@ import moxi.units
 from moxi import files, proc, times
 from moxi.paths import Layout
 
-from . import rows, silence, store, verdict
+from . import awake, rows, silence, store, verdict
 from .errors import ServicesError
 from .rows import MODULE
 
@@ -95,8 +101,6 @@ KEEP_S = 24 * 3600.0
 #: The most rows a section of a message lists.
 SECTION_CAP = 12
 SECTION_TITLES = {"new": "failing:", "reminder": "still failing:", "cleared": "cleared:"}
-#: The owner's delivery words that mean the owner read it.
-REACHED_DELIVERIES = ("live", "unchecked")
 #: The doctor record of an alert given up on.
 UNDELIVERED_KEY = "alerts undelivered"
 #: The bound on the doctor child, in seconds.
@@ -186,19 +190,24 @@ class Owed:
 @dataclass(frozen=True)
 class Record:
     """`alerts.json`: the last pass's time (None before the first), each row's episode,
-    the silent-timer counts, and each alert by its digest (`Alert.as_dict`)."""
+    the silent-timer counts, each alert by its digest (`Alert.as_dict`), each alert key's
+    reader (`awake.Reader`) and the last ring's answer."""
 
     at: str | None = None
     episodes: dict[tuple[str, str], Episode] = field(default_factory=dict)
     silent: dict[str, silence.Count] = field(default_factory=dict)
     alerts: dict[str, dict] = field(default_factory=dict)
+    readers: dict[tuple[str, ...], awake.Reader] = field(default_factory=dict)
+    ring: awake.Ring | None = None
 
     def as_dict(self) -> dict:
         """The record as `alerts.json` holds it."""
         return {"v": VERSION, "at": self.at,
                 "episodes": [self.episodes[row].as_dict() for row in sorted(self.episodes)],
                 "silent": silence.as_record(self.silent),
-                "alerts": {digest: self.alerts[digest] for digest in sorted(self.alerts)}}
+                "alerts": {digest: self.alerts[digest] for digest in sorted(self.alerts)},
+                "readers": [self.readers[key].as_dict() for key in sorted(self.readers)],
+                "ring": None if self.ring is None else self.ring.as_dict()}
 
 
 def path(env: Mapping[str, str] | None = None) -> Path:
@@ -264,7 +273,9 @@ def read_record(env: Mapping[str, str] | None = None) -> Record:
     found_alerts = {str(digest): dict(entry) for digest, entry in kept.items()
                     if isinstance(entry, dict) and Alert.reads(entry)}
     return Record(at=None if at is None else str(at), episodes=episodes,
-                  silent=silence.from_record(value.get("silent")), alerts=found_alerts)
+                  silent=silence.from_record(value.get("silent")), alerts=found_alerts,
+                  readers=awake.readers_of(value.get("readers")),
+                  ring=awake.Ring.of(value.get("ring")))
 
 
 def write_record(record: Record, env: Mapping[str, str] | None = None) -> None:
@@ -576,14 +587,6 @@ def took(told) -> bool:
         send.state == "unknown" for send in told.sends)
 
 
-def reached(told, owner: str) -> bool:
-    """True when the owner read a key's send: it reads `sent` and the owner's delivery
-    in the posted send is `live` or `unchecked`."""
-    if told is None or told.state != "sent":
-        return False
-    return any(send.deliveries.get(owner) in REACHED_DELIVERIES for send in told.sends)
-
-
 def _comms():
     """comms' API with the teller's heads-up (interface 6), or None without it."""
     from moxi import modules
@@ -591,7 +594,8 @@ def _comms():
     found = modules.load("comms", interface=COMMS_INTERFACE)
     api = found.api if found.ok else None
     if api is None or not all(callable(getattr(api, name, None)) for name in
-                              ("tell", "retry_told", "told_records", "queue_owner")):
+                              ("queue_owner", "retry_told", "ring_chat", "tell",
+                               "told_records")):
         return None
     return api
 
@@ -657,7 +661,7 @@ def _write_undelivered(alerts: Iterable[Alert], *, record_fn) -> None:
 
 
 def send(record: Record, owed: Sequence[Owed], episodes, *, now: float, host: str,
-         comms, dry_run: bool, say, record_fn=None, clear_fn=None
+         comms, dry_run: bool, say, record_fn=None, clear_fn=None, owner: str | None = None
          ) -> tuple[dict, dict, list[tuple[Alert, object]]]:
     """Tell this pass's owed lines, and again each kept alert whose key ended
     undelivered, under the next try's key up to `MAX_TRIES`; past it, its lines are marked
@@ -667,7 +671,8 @@ def send(record: Record, owed: Sequence[Owed], episodes, *, now: float, host: st
     with the teller's record."""
     record_fn = record_fn or moxi.doctor.record
     clear_fn = clear_fn or moxi.doctor.clear
-    owner = comms.queue_owner() if comms is not None else ""
+    if owner is None:
+        owner = comms.queue_owner() if comms is not None else ""
     kept = {d: Alert.of(d, entry) for d, entry in record.alerts.items()
             if now - epoch(str(entry["first_at"])) <= KEEP_S}
     this = digest(owed) if owed else None
@@ -702,7 +707,7 @@ def send(record: Record, owed: Sequence[Owed], episodes, *, now: float, host: st
             episodes = mark_told(episodes, alert.lines, now=now)
     if not dry_run:
         _write_undelivered(given_up, record_fn=record_fn)
-        if any(reached(told, owner) for _, told in told_now):
+        if any(awake.reached(told, owner) for _, told in told_now):
             clear_fn(MODULE, UNDELIVERED_KEY)
     return episodes, {d: kept[d].as_dict() for d in sorted(kept)}, told_now
 
@@ -720,21 +725,54 @@ def _all_rows() -> list:
 def run(*, dry_run: bool = False, now: float | None = None,
         env: Mapping[str, str] | None = None, say: Callable[[str], None] = print,
         comms=LOAD, doctor: Callable[[], tuple[list[dict], Failing | None]] = doctor_rows,
-        listed: Callable[[], list] = _all_rows, host: str | None = None) -> Passed:
+        listed: Callable[[], list] = _all_rows, host: str | None = None,
+        identity: Callable[[], str] = awake.connector_identity,
+        sleep: Callable[[float], None] = time.sleep) -> Passed:
     """One pass under the lock. A dry run says what it would tell and changes neither the
-    record nor the doctor records; it sends nothing. Raises `AlertsBusy` when another pass
-    holds the lock. `comms` stands in for comms' API (None: comms is absent; by default
-    it is loaded here)."""
+    record nor the doctor records; it sends nothing, copies nothing and rings nothing.
+    Raises `AlertsBusy` when another pass holds the lock. `comms` stands in for comms' API
+    (None: comms is absent; by default it is loaded here); `identity` gives the connector
+    identity a copy goes to, and `sleep` waits out a short `too-soon` ring."""
     try:
         with files.lock(lock_path(env), timeout_s=0):
             return _pass(dry_run=dry_run, now=now, env=env, say=say,
                          comms=_comms() if comms is LOAD else comms, doctor=doctor,
-                         listed=listed, host=host or platform.node() or "this machine")
+                         listed=listed, host=host or platform.node() or "this machine",
+                         identity=identity, sleep=sleep)
     except files.LockTimeout as exc:
         raise AlertsBusy(exc.holder) from None
 
 
-def _pass(*, dry_run, now, env, say, comms, doctor, listed, host) -> Passed:
+def _write_nobody(found: Sequence[awake.Reader], *, record_fn) -> None:
+    if not found:
+        return
+    first = min(found, key=lambda reader: reader.first_at)
+    record_fn(MODULE, f"a doctor alert on {first.key[1]} first tried at "
+                      f"{times.moment(first.first_at)} reached no one in a day: "
+                      f"{first.why}",
+              key=UNDELIVERED_KEY, fix=f"moxi services alerts --dry-run, then moxi "
+                                      f"doctor --clear {MODULE} \"{UNDELIVERED_KEY}\"")
+
+
+def _awake(record: Record, table: Mapping[str, dict], told, *, comms, owner: str,
+           now: float, dry_run: bool, say, identity, sleep) -> awake.Applied:
+    """Step 8: the awake rule over every alert key not final, and the doctor record of a
+    key whose reader ends `nobody`."""
+    if comms is None or not owner:
+        return awake.Applied(dict(record.readers), record.ring, [])
+    texts = {digest: str(entry.get("text", "")) for digest, entry in record.alerts.items()}
+    texts.update({digest: str(entry.get("text", "")) for digest, entry in table.items()})
+    applied = awake.apply(comms, owner, readers=record.readers,
+                          told_now=[(alert.key, found) for alert, found in told],
+                          texts=texts, head=(KEY_HEAD,), now=now, dry_run=dry_run,
+                          say=say, identity=identity, sleep=sleep, last_ring=record.ring)
+    if not dry_run:
+        _write_nobody(applied.nobody, record_fn=moxi.doctor.record)
+    return applied
+
+
+def _pass(*, dry_run, now, env, say, comms, doctor, listed, host, identity,
+          sleep) -> Passed:
     if comms is not None and not dry_run:
         try:
             comms.retry_told(MODULE, prefix=(KEY_HEAD,))
@@ -760,9 +798,13 @@ def _pass(*, dry_run, now, env, say, comms, doctor, listed, host) -> Passed:
             silence.write_records(record.silent, silent, timers)
     failing = failing_set(found_rows, doctor_failed, views, last_pass)
     episodes, owed = fold(record.episodes, failing, now=now, gap_s=gap)
+    owner = comms.queue_owner() if comms is not None else ""
     episodes, table, told = send(record, owed, episodes, now=now, host=host, comms=comms,
-                                 dry_run=dry_run, say=say)
-    after = Record(at=iso(now), episodes=episodes, silent=silent, alerts=table)
+                                 dry_run=dry_run, say=say, owner=owner)
+    applied = _awake(record, table, told, comms=comms, owner=owner, now=now,
+                     dry_run=dry_run, say=say, identity=identity, sleep=sleep)
+    after = Record(at=iso(now), episodes=episodes, silent=silent, alerts=table,
+                   readers=applied.readers, ring=applied.ring)
     if not dry_run:
         write_record(after, env)
     return Passed(failing, owed, told, record=after)
@@ -784,7 +826,6 @@ __all__ = [
     "Owed",
     "PASS_ROW",
     "Passed",
-    "REACHED_DELIVERIES",
     "REMIND_S",
     "Record",
     "SECTIONS",
@@ -813,7 +854,6 @@ __all__ = [
     "message",
     "pass_failed",
     "path",
-    "reached",
     "read_record",
     "run",
     "send",
