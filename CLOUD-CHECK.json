@@ -1,0 +1,66 @@
+{
+  "tip": "77566aaba507601cbe1cf5bd3834acbaabe480e2",
+  "base": "80b79223b5abbc90424e45e85262205f12dbb12d",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 80b79223b5abbc90424e45e85262205f12dbb12d",
+  "exit": 1,
+  "packages": {
+    "repo": "failed"
+  },
+  "failed_ids": [
+    "packages/repo/tests/test_committer_index.py::test_the_pieces_run_on_a_committer_commit"
+  ],
+  "environment_failures": [
+    {
+      "id": "packages/repo/tests/test_browser_acts.py::test_a_piece_added_from_the_page_is_in_the_repos_git_config[12-hour]",
+      "why": "sandbox git is 2.43.0; repo picks config-based hooks only from git 2.54 (gitconf.CONFIG_FROM), so it falls back to shim mode",
+      "rerun": "failed"
+    },
+    {
+      "id": "packages/repo/tests/test_browser_acts.py::test_a_piece_added_from_the_page_is_in_the_repos_git_config[24-hour]",
+      "why": "sandbox git is 2.43.0; repo picks config-based hooks only from git 2.54 (gitconf.CONFIG_FROM), so it falls back to shim mode",
+      "rerun": "failed"
+    },
+    {
+      "id": "packages/repo/tests/test_browser_acts.py::test_refresh_puts_back_an_entry_taken_out_by_hand[12-hour]",
+      "why": "sandbox git is 2.43.0; repo picks config-based hooks only from git 2.54 (gitconf.CONFIG_FROM), so it falls back to shim mode",
+      "rerun": "failed"
+    },
+    {
+      "id": "packages/repo/tests/test_browser_acts.py::test_refresh_puts_back_an_entry_taken_out_by_hand[24-hour]",
+      "why": "sandbox git is 2.43.0; repo picks config-based hooks only from git 2.54 (gitconf.CONFIG_FROM), so it falls back to shim mode",
+      "rerun": "failed"
+    },
+    {
+      "id": "packages/repo/tests/test_browser_questions.py::test_each_repo_says_which_git_runs_its_pieces_and_how[12-hour]",
+      "why": "sandbox git is 2.43.0; repo picks config-based hooks only from git 2.54 (gitconf.CONFIG_FROM), so it falls back to shim mode",
+      "rerun": "failed"
+    },
+    {
+      "id": "packages/repo/tests/test_browser_questions.py::test_each_repo_says_which_git_runs_its_pieces_and_how[24-hour]",
+      "why": "sandbox git is 2.43.0; repo picks config-based hooks only from git 2.54 (gitconf.CONFIG_FROM), so it falls back to shim mode",
+      "rerun": "failed"
+    },
+    {
+      "id": "packages/repo/tests/test_browser_questions.py::test_an_opened_repo_says_what_runs_in_its_commits_and_pushes[12-hour]",
+      "why": "sandbox git is 2.43.0; repo picks config-based hooks only from git 2.54 (gitconf.CONFIG_FROM), so it falls back to shim mode",
+      "rerun": "failed"
+    },
+    {
+      "id": "packages/repo/tests/test_browser_questions.py::test_a_repo_says_what_else_runs_on_its_commits[24-hour]",
+      "why": "sandbox git is 2.43.0; repo picks config-based hooks only from git 2.54 (gitconf.CONFIG_FROM), so it falls back to shim mode",
+      "rerun": "failed"
+    },
+    {
+      "id": "packages/repo/tests/test_browser_questions.py::test_an_opened_repo_says_what_runs_in_its_commits_and_pushes[24-hour]",
+      "why": "sandbox git is 2.43.0; repo picks config-based hooks only from git 2.54 (gitconf.CONFIG_FROM), so it falls back to shim mode",
+      "rerun": "failed"
+    },
+    {
+      "id": "packages/repo/tests/test_browser_questions.py::test_a_repo_says_what_else_runs_on_its_commits[12-hour]",
+      "why": "sandbox git is 2.43.0; repo picks config-based hooks only from git 2.54 (gitconf.CONFIG_FROM), so it falls back to shim mode",
+      "rerun": "failed"
+    }
+  ],
+  "duration_s": 490,
+  "notes": "Static steps all passed; 785 passed, 11 failed, browser tests ran (Chromium 1243 symlinked as 1248). 10 browser failures expect config-mode hooks needing git>=2.54 (sandbox 2.43, unchanged tests); test_committer_index::test_the_pieces_run_on_a_committer_commit (new test) missed demo/watch run - may also stem from old git but not plainly sandbox."
+}
