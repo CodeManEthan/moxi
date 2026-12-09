@@ -3,7 +3,9 @@
 `check()` yields `moxi.doctor.Row`s of module `turns`: its config, the start list, the
 registered listeners (an after-tool row's floor that does not import fails its module's
 row), the guards, the launch-additions contributors, the live endpoints (dead ones
-are swept on the way) and any version 1 endpoint directory left behind, the kept ends
+are swept on the way; a `warn` row for one whose `session` answer counts after-tool
+calls that came without their input and result, `after_tool_dropped`) and any version 1
+endpoint directory left behind, the kept ends
 (`kept ends`, and a `warn` row for each one older than a day, with its ref and its
 asker, since turns removes none by age), when a live
 Codex host last saw the account's rate limits (`codex limits`), the hook times,
@@ -387,6 +389,16 @@ def _endpoint_rows() -> Iterator[moxi_doctor.Row]:
             detail += f"; {trouble}"
         yield moxi_doctor.Row(MODULE, f"endpoint {s.harness} pid {s.pid}",
                               "warn" if trouble else "ok", detail)
+        dropped = info.get("after_tool_dropped")
+        if isinstance(dropped, dict) and dropped:
+            counts = ", ".join(f"{row_id} {n}" for row_id, n in sorted(dropped.items()))
+            yield moxi_doctor.Row(
+                MODULE, f"endpoint {s.harness} pid {s.pid}: after-tool drops", "warn",
+                "calls of a tool an after-tool row names whose input and result would not "
+                f"fit a 4 MiB message, by row: {counts}; each row got the call with "
+                "tool_io_dropped and neither",
+                "a row whose listener needs every such result reads it another way, or "
+                "leaves that tool out of its tools option")
     for endpoint_dir in protocol.v1_endpoint_dirs(client.runtime_dir()):
         yield moxi_doctor.Row(
             MODULE, f"endpoints: v1 {endpoint_dir}", "warn",
