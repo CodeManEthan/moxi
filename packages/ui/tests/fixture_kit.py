@@ -23,6 +23,20 @@ COMPONENTS["main"] = {"script": "main.js", "title": "Fixture main", "doc": "Home
                       "order": 50}
 '''
 
+#: What an install with `facts` adds to the fixture's announcement: two facts components
+#: for Home about sessions, the first with the lower `order`, and the kind of thing each
+#: row takes facts about.
+FACTS = '''
+COMPONENTS["facts-one"] = {"script": "facts-one.js", "title": "Fixture facts one",
+                           "doc": "Session facts for Home", "contract": 1, "place": "block",
+                           "home": True, "home_as": "facts", "about": "session", "order": 10}
+COMPONENTS["facts-two"] = {"script": "facts-two.js", "title": "Fixture facts two",
+                           "doc": "More session facts for Home", "contract": 1, "place": "block",
+                           "home": True, "home_as": "facts", "about": "session", "order": 20}
+COMPONENTS["row-one"]["about"] = "session"
+COMPONENTS["row-two"]["about"] = "harness"
+'''
+
 #: What an install with `table` adds to the fixture's announcement: the table of rows it
 #: keeps in a file of its own (fixture/moxi_fixture/table.py).
 TABLE = '''
@@ -78,9 +92,10 @@ FIELDS = {
 
 
 def install(site: Path, version: str = "0.1.0", *, main: bool = False, fields: bool = False,
-            table: bool = False, questions: bool = False) -> Path:
+            table: bool = False, questions: bool = False, facts: bool = False) -> Path:
     """Copy the fixture's package into `site` and write its `.dist-info` beside it. With
-    `main` the copy also announces a piece for Home's main spot; with `fields` its schema
+    `main` the copy also announces a piece for Home's main spot; with `facts` its facts
+    components (`FACTS`); with `fields` its schema
     carries `FIELDS`; with `table` it declares its table of rows (`TABLE`); with
     `questions` it asks `QUESTIONS` at install, its schema gaining `ASKS`."""
     site.mkdir(parents=True, exist_ok=True)
@@ -90,6 +105,9 @@ def install(site: Path, version: str = "0.1.0", *, main: bool = False, fields: b
         if main:
             with (target / "module.py").open("a") as fh:
                 fh.write(MAIN)
+        if facts:
+            with (target / "module.py").open("a") as fh:
+                fh.write(FACTS)
         if fields:
             add_fields(target / "settings.toml")
         if table:
