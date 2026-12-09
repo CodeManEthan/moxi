@@ -9,8 +9,9 @@
 # macOS on macos-latest. The repository variable MOXI_MAC_RUNNER is the one switch: set to
 # mac-1 (`gh variable set MOXI_MAC_RUNNER --body mac-1`) it moves every macOS job onto the
 # repository's own self-hosted runners, labelled moxi-mac-1, for when the hosted ones
-# aren't working; removed (`gh variable delete MOXI_MAC_RUNNER`), or set to anything else,
-# they run hosted again. A fork has no such variable, so it runs hosted. A matrix keeps
+# aren't working. GitHub compares the value ignoring case, so MAC-1 or Mac-1 moves them
+# too; removed (`gh variable delete MOXI_MAC_RUNNER`), or set to any other value, they run
+# hosted again. A fork has no such variable, so it runs hosted. A matrix keeps
 # macos-latest as its value either way, so the jobs' names stay. Windows and Linux jobs
 # run on GitHub's runners either way. On Windows and macOS the check runs in one
 # job per package group, with rounds in separate legs on each system, all side by side
