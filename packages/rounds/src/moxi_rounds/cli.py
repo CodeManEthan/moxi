@@ -1895,6 +1895,107 @@ def _check(args, out) -> int:
     return codes.OK if ran.passed else codes.ERROR
 
 
+# -- render ------------------------------------------------------------------------------
+
+#: How many of the render command's last output lines a run with no set prints.
+RENDER_TAIL_LINES = 20
+
+
+def _declare_render(verbs) -> None:
+    said = ("Run the project's render.command for a build at its tip, in the build's "
+            "worktree, to take a set of screenshots of the pages it changes for the "
+            "render judge, then check the set's index.json and record the run. Refused, "
+            "with nothing run, unless the build owes the render step at its tip, the "
+            "project sets render.command, and the worktree is on the build's branch with "
+            "nothing uncommitted. Its output goes to render-<n>.log in the build's "
+            "scratch folder. It keeps the build's two newest sets; the build's finish or "
+            "drop removes them all, and the round's folder keeps each set's index copy. "
+            "It exits non-zero when it took no set.")
+    parser = verbs.add_parser("render", help=said, description=said)
+    parser.add_argument("round", metavar="ROUND", nargs="?",
+                        help="the round, <project>/<slug>; left out in a build's "
+                             "worktree, the round of the open build on the branch "
+                             "checked out there")
+    parser.add_argument("stage", metavar="STAGE", nargs="?",
+                        help="the stage whose build is shot, B<n>; given with ROUND")
+    parser.add_argument("--max-pages", metavar="N", type=int, dest="max_pages",
+                        help="shoot at most N pages this run, in place of the recorded "
+                             "render.max_pages")
+    parser.add_argument("--at", choices=("base",), dest="at_base",
+                        help="base: shoot the pages of the open render findings marked "
+                             "before at the build's merge base with its target, to tell "
+                             "a defect the page already had from a new one")
+    parser.add_argument("--no-wait", action="store_true", dest="no_wait",
+                        help="refuse at once when no place of this machine's check "
+                             "lock can be taken now, in place of waiting in line")
+    _writes(parser)
+
+
+def _render(args, out) -> int:
+    from . import render_step
+
+    name, stage = args.round, args.stage
+    if name is None:
+        from . import by_branch
+
+        found = by_branch.find(os.getcwd(), verb="render")
+        name, stage = found.round, found.stage
+    elif stage is None:
+        raise BadArgument(f"{name} is named with no stage, and a set is of one build",
+                          f"moxi rounds render {name} B<n>, or moxi rounds render in the "
+                          "build's worktree")
+    ran = render_step.render(name, stage, by=_actor(args), at_base=args.at_base == "base",
+                             max_pages=args.max_pages, wait=not args.no_wait,
+                             say=lambda line: print(line, file=sys.stderr, flush=True))
+    where = f"{ran.name} {ran.stage} at {ran.head[:12]}" + (
+        f" (the base of {ran.tip[:12]})" if ran.shot_at == render_step.AT_BASE else "")
+    code = ran.exit_code
+    if ran.empty:
+        print(f"render {where}: nothing to shoot at {ran.tip[:12]}, in "
+              f"{ran.duration_s:g} s", file=out)
+    elif ran.has_set:
+        print(f"render {where}: {ran.pages} page{'' if ran.pages == 1 else 's'} shot, in "
+              f"{ran.duration_s:g} s", file=out)
+    else:
+        how = ("was ended at its time limit" if code is None
+               else f"failed: exit {code}" if code != 0
+               else "wrote no index the judge can read")
+        print(f"render {where}: no set, the command {how}, in {ran.duration_s:g} s",
+              file=out)
+    print(f"ran: {shlex.join(ran.argv)}", file=out)
+    print(f"output: {ran.output}", file=out)
+    if ran.has_set:
+        print(f"set: {ran.folder}", file=out)
+        print(f"index: {ran.folder / render_step.INDEX_FILE}", file=out)
+        print(f"copy: {ran.copy}", file=out)
+        for one in ran.missing:
+            print(f"missing: {one.get('page')} ({one.get('why')})", file=out)
+    elif ran.problems:
+        for problem in ran.problems:
+            print(f"index: {problem}", file=out)
+    else:
+        for line in _last_lines(ran.output, RENDER_TAIL_LINES):
+            print(f"  {line}", file=out)
+    for place in ran.removed:
+        print(f"removed: {place}", file=out)
+    for kept in ran.kept:
+        print(f"kept: {kept.place}: {kept.why}", file=out)
+    _warn_of(ran.failed, args.prog, args.verb)
+    return codes.OK if ran.has_set else codes.ERROR
+
+
+def _last_lines(path: os.PathLike, count: int) -> list[str]:
+    """The last `count` lines of the file at `path`, none when it can't be read."""
+    try:
+        with open(path, "rb") as file:
+            file.seek(0, os.SEEK_END)
+            file.seek(max(0, file.tell() - 64 * 1024))
+            text = file.read().decode(errors="replace")
+    except OSError:
+        return []
+    return text.splitlines()[-count:]
+
+
 # -- precheck ----------------------------------------------------------------------------
 
 def _declare_precheck(verbs) -> None:
@@ -2959,7 +3060,7 @@ def _list_questions(args, out) -> int:
 _DECLARE: tuple[Callable, ...] = (_declare_open, _declare_fold, _declare_verdict,
                                   _declare_commission, _declare_brief,
                                   _declare_claim, _declare_check,
-                                  _declare_precheck,
+                                  _declare_precheck, _declare_render,
                                   _declare_finish, _declare_merge_target, _declare_ask,
                                   _declare_rule,
                                   _declare_mark, _declare_drop, _declare_next,
@@ -2975,6 +3076,7 @@ _VERBS: dict[str, Callable] = {"open": _open, "fold": _fold, "verdict": _verdict
                                "commission": _commission, "claim": _claim,
                                "check": _check,
                                "precheck": _precheck,
+                               "render": _render,
                                "finish": _finish, "merge-target": _merge_target,
                                "ask": _ask, "rule": _rule,
                                "mark": _mark, "drop": _drop, "next": _next,

@@ -83,13 +83,17 @@ SEGMENT = None
 #: its runs' jobs, read again when missing; the index, a cache of what the rounds' logs
 #: say, made by the first write and built again from the logs whenever it is missing; the
 #: sweep's log, its account of each folder it removed, which nothing else holds, kept to a
-#: size; and the trial merges' kept answers, which a finish runs again whenever it reads
-#: one, kept to a size. The logs themselves are the user's files, in the folders the user
+#: size; the shots, the screenshots and index of each set `moxi rounds render` takes,
+#: kept while their build is open and removed by its finish or drop, with no age limit
+#: since nothing sweeps them; and the trial merges' kept answers, which a finish runs
+#: again whenever it reads one, kept to a size. The logs themselves are the user's files, in the folders the user
 #: chose, and the lock files hold nothing, so neither is a store.
 STORES = {"ci_times": {"root": "cache", "path": "ci-times", "kind": "dir", "private": True,
                        "retention": "keep", "rebuildable": True, "lazy": True},
           "index": {"root": "data", "path": "index.db", "kind": "sqlite", "private": True,
                     "retention": "keep", "rebuildable": True, "lazy": True},
+          "shots": {"root": "data", "path": "shots", "kind": "dir", "private": True,
+                    "rebuildable": True, "lazy": True},
           "sweeps": {"root": "state", "path": "sweep.jsonl", "kind": "jsonl",
                      "private": True, "retention": "2M", "rebuildable": False,
                      "lazy": True},

@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from moxi_rounds import (checking, commissioning, log, opening, paths, render_step,
-                         report_block, steps)
+from moxi_rounds import (checking, commissioning, dropping, finishing, log, opening, paths,
+                         render_step, report_block, steps, verdicts)
 from moxi_rounds import settings as own
 from moxi_rounds import state as states
 from moxi_rounds.errors import Refused
@@ -363,6 +363,83 @@ def test_remove_sets_removes_the_builds_folder(opened, work):
     assert removed == (folder.parent,) and kept == ()
     assert not folder.parent.exists()
     assert render_step.remove_sets("proj-a", "a-round", "B1") == ((), ())
+
+
+def test_the_command_says_where_the_set_is(opened, work, capsys):
+    from moxi_rounds.cli import main
+
+    assert main(["render", ROUND, "B1", "--as", "coder"]) == 0
+
+    tip = work.rev()
+    said = capsys.readouterr().out
+    folder = render_step.set_dir("proj-a", "a-round", "B1", tip)
+    assert f"render {ROUND} B1 at {tip[:12]}: 1 page shot" in said
+    assert f"set: {folder}\n" in said
+    assert f"index: {folder / 'index.json'}\n" in said
+    assert f"copy: {opened.parent / f'shots-B1-{tip[:12]}.json'}\n" in said
+
+
+@pytest.mark.parametrize(("mode", "said"), [
+    ("fail", "no set, the command failed: exit 3"),
+    ("fail", "\n  the shot run broke\n"),
+    ("version", "no set, the command wrote no index the judge can read"),
+    ("version", "is version 2, not 1"),
+])
+def test_the_command_exits_non_zero_with_no_set(opened, work, command, capsys, mode, said):
+    from moxi_rounds.cli import main
+
+    command["now"] = mode
+
+    assert main(["render", ROUND, "B1"]) == 1
+
+    out = capsys.readouterr().out
+    assert said in out and "set: " not in out
+
+
+def passed(path: Path, head: str) -> None:
+    """A render verdict at `head` with nothing found, the build's check passed and its
+    verification publishable there: every gate of the finish holds."""
+    log.append(path, "verdict.recorded",
+               {"kind": report_block.STEP, "step": "render", "verdict": "publishable",
+                "pass": report_block.FULL, "stage": "B1", "head": head, "by": "judge",
+                "findings": []}, by="judge")
+    checking.check(ROUND, "B1", by="coder")
+    report = path.parent / "build-report.md"
+    report.write_text("# report\n\n```toml rounds\n" + "\n".join([
+        'kind = "build"', 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',
+        'model = "a-model"', 'stage = "B1"', f'head = "{head}"']) + "\n```\n",
+        encoding="utf-8")
+    verdicts.record(ROUND, report, by="critic")
+
+
+def test_a_finish_removes_the_builds_shots_and_keeps_the_index_copies(opened, work, repo):
+    rendered = shoot()
+    passed(opened, work.rev())
+    # The merge commit finish makes is the user's own, so the repo names who they are.
+    repo.git("config", "user.name", "coder")
+    repo.git("config", "user.email", "coder@example.test")
+
+    done = finishing.finish(ROUND, "B1", by="coder")
+
+    assert done.event is not None
+    assert rendered.folder.parent in done.removed
+    assert not render_step.build_dir("proj-a", "a-round", "B1").exists()
+    assert rendered.copy.is_file()
+
+
+@pytest.mark.parametrize("whole", [False, True], ids=["build", "round"])
+def test_a_drop_removes_the_builds_shots_and_keeps_the_index_copies(opened, work, whole):
+    rendered = shoot()
+
+    if whole:
+        dropped = dropping.drop(ROUND, by="operator", record="comms:7654321", run_by="lead")
+    else:
+        dropped = dropping.drop_build(ROUND, "B1", by="operator", record="comms:7654321",
+                                      run_by="lead")
+
+    assert rendered.folder.parent in dropped.removed
+    assert not render_step.build_dir("proj-a", "a-round", "B1").exists()
+    assert rendered.copy.is_file()
 
 
 def test_the_store_is_in_rounds_data():

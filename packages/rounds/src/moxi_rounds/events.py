@@ -308,9 +308,9 @@ TYPES = _types(
     # A build's finish completed at this tip; `first_commit_at` is when the build's first
     # commit past its base was committed, written where git gave it.
     EventType("finish.done", ("stage", "tip", "first_commit_at")),
-    # A finish at this tip left one thing behind: `what` it is (`worktree`, `scratch`
-    # or `branch`), `where` (the folder, or the branch's name) and `why`, in the words
-    # the finish said it with.
+    # A finish at this tip left one thing behind: `what` it is (`worktree`, `scratch`,
+    # `shots` or `branch`), `where` (the folder, or the branch's name) and `why`, in the
+    # words the finish said it with.
     EventType("finish.kept", ("stage", "tip", "what", "where", "why"),
               required=("stage", "what", "where", "why")),
     # A build of a queue project joined its repo's queue at its tip `tip`, the target's
