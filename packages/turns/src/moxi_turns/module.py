@@ -112,6 +112,8 @@ DOCTOR = "moxi_turns.doctor:check"
 #: A hook may cost the agent at most twice the floor, `python -I -c pass`.
 BUDGETS = {"hook_ms": 2.0}
 STORES = {
+    "commands": {"root": "state", "path": "commands", "kind": "dir", "private": True,
+                 "retention": "14d", "rebuildable": False, "lazy": True},
     "hook-times": {"root": "state", "path": "hook-times.jsonl", "kind": "jsonl",
                    "retention": "7d", "rebuildable": True, "lazy": True},
     "hook-results": {"root": "state", "path": "hook-results", "kind": "dir",

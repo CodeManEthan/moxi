@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `capture(slot)` gives a slot's run pane's visible rows as plain text, a `Capture`
+  (`text`, `rows`, `dead`, `pane_id`, `why`), through the backend's read that
+  `read_screen` uses: tmux `capture-pane -p`, or WezTerm `get-text` on native Windows.
+  A slot with no run pane, or a pane gone before the read, answers with no text and says
+  why, with nothing to catch. It sends, keeps and redacts nothing. Interface 2 adds it;
+  interface 1 is unchanged.
+
 - On macOS a run ended by a signal is recorded with that signal again. tmux there prints
   `#{pane_dead_signal}` as a name (`hup`, `term`) where Linux tmux prints the number, and
   the run-end hook read only numbers, so such a run was recorded with no signal. The hook

@@ -233,6 +233,12 @@ had in 10 s, or the server isn't answering yet.
   and `CLAUDE_CHROME_DIALOG` the run pane shows. `answer_screen(slot, screen, wait_s)`
   answers one of the first four, and is the only call that sends a key. `pane_use` reads
   whether a person is at the pane.
+- `capture(slot)` gives the run pane's visible rows as plain text (`Capture.text`, and
+  `Capture.rows` top to bottom), through the same read as `read_screen`: tmux
+  `capture-pane -p`, or WezTerm `get-text` on native Windows. It sends, keeps and redacts
+  nothing; what is kept of it is the caller's to decide. A slot with no run pane, or a
+  pane gone before the read, gives no text and says why in `Capture.why`; an unknown slot
+  is refused `no-slot`, as `read_screen` refuses it. Interface 2 adds it.
 - Errors are `SlotsError`s: `Refused` (with a `reason` word from `REASONS`, including
   `batch-argv`), `TryAgain`, `TmuxError`, `RegistryError`, `UsageError`, and
   `PaneCapError` when a launch's pane cap is on and can't be made, or is required by the
