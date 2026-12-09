@@ -61,7 +61,7 @@ from . import corrections, ending, folders, places, pointers, questions, write
 from . import settings as own
 from . import stages as planned
 from . import state as states
-from .errors import BadArgument, NoLog, NoRound, Unmet
+from .errors import BadArgument, NoLog, NoRound, UnfencedTest, Unmet
 
 #: The events of a switch: recorded, said again, marked, and answered at the install.
 RECORDED = "switch.recorded"
@@ -385,6 +385,8 @@ def read_key(module: str, name: str) -> Reading:
     argv = [sys.executable, "-m", "moxi", "config", module, "show", "--json"]
     try:
         ran = proc.run(argv, timeout_s=READ_S)
+    except UnfencedTest:
+        raise
     except Exception as exc:  # noqa: BLE001 -- any failure is a read that shows nothing
         return Reading(declared=False, problem=f"{' '.join(argv[2:])}: {exc}")
     out = ran.stdout.decode("utf-8", "replace") if isinstance(ran.stdout, bytes) \
@@ -399,6 +401,8 @@ def fenced_timers(module: str, name: str) -> list[str]:
 
     try:
         return list(units.switched_timers(module, name))
+    except UnfencedTest:
+        raise
     except Exception:  # noqa: BLE001 -- a module the core can't read names no timer
         return []
 
