@@ -11,8 +11,10 @@ the project's git work tree: exactly one is given. `task` is the session's first
 message. `how` is `"link"`, which makes the session's link, or `"cli"`, which needs a
 task and runs `claude --cloud <task>` in the project's root on a private terminal of its
 own, types nothing into it, and ends it at Claude Code's folder trust question or at
-cloud's `cli_wait_s`, each refused. Any other `how` is refused. It never raises for a case
-it refuses: `Started.refused` says why and `code` is 1.
+cloud's `cli_wait_s`, each refused. Any other `how` is refused. Called from inside an
+agent's session with cloud's `triggers_guard.round` on, its task is judged as the trigger
+gate judges a cloud start, and a refusal gives the judge's reasons. It never raises for a
+case it refuses: `Started.refused` says why and `code` is 1.
 
 `Started` is a start's result and `Line` one line of it.
 """

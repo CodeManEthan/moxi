@@ -43,7 +43,7 @@ def test_status_tells_the_origin_the_port_and_the_providers(make_host, fake):
         assert {p["module"]: p["state"] for p in got["providers"]} == {
             "demo": "started", "other": "started"}
         assert got["clashes"] == {"echo": ["demo", "other"]}
-        assert got["tools"] == []
+        assert got["tools"] == [{"name": "facilitate", "provider": "connector"}]
         assert ["demo bound", "ok", "the fake is up"] in got["rows"]
         assert ["tool echo", "fail", "declared by demo and other; served by neither"] \
             in got["rows"]

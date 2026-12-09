@@ -243,3 +243,86 @@ def test_cli_refusal_exits_1(tmp_path, monkeypatch, capsys):
 def test_cli_takes_the_cli_flag(capsys):
     assert cli.main(["start", "--cli"]) == 1
     assert "--cli needs --task" in capsys.readouterr().err
+
+
+# -- the trigger gate on start's own task ------------------------------------------
+
+LINE = "round acme/gate   stage B2   flow full"
+
+
+def gated(monkeypatch, *, round_on=True, agent=True):
+    """cloud's round switch set, the agent test stood in for, and B2 of acme/gate an open
+    build in acme/api."""
+    from moxi_cloud import gate
+
+    write_config(f"[triggers_guard]\nround = {str(round_on).lower()}\n")
+    monkeypatch.setattr(start_mod, "under_agent", lambda: agent)
+
+    def stage_build(round_name, stage_id):
+        return {"state": "empty", "why": "nothing yet", "repo": "api",
+                "origin": "git@github.com:acme/api.git", "origin_why": None,
+                "lead": "gate-lead"}
+
+    monkeypatch.setattr(gate, "stage_reader", lambda: (stage_build, ""))
+
+
+def gate_records(name):
+    import json
+
+    from moxi_cloud import gate
+
+    path = gate.state_dir() / name
+    return [json.loads(line) for line in path.read_text().splitlines()] \
+        if path.exists() else []
+
+
+def test_an_agents_build_with_no_line_is_refused(tmp_path, monkeypatch):
+    gated(monkeypatch)
+    found = api.start(root=project(tmp_path), task="fix the parser")
+    assert not found.ok and found.code == 1 and found.project == "acme/api"
+    assert found.refused.startswith("refused (cloud.triggers): ")
+    assert "acme/api" in found.refused and found.link is None
+    assert [r["via"] for r in gate_records("refusals.jsonl")] == ["start"]
+
+
+def test_an_agents_commissioned_build_is_admitted(tmp_path, monkeypatch):
+    gated(monkeypatch)
+    found = api.start(root=project(tmp_path), task=f"{LINE}\nbuild the parser")
+    assert found.ok and found.refused is None and found.link
+    [one] = gate_records("admitted.jsonl")
+    assert (one["via"], one["round"], one["stage"], one["lead"]) == (
+        "start", "acme/gate", "B2", "gate-lead")
+
+
+@pytest.mark.parametrize(("round_on", "agent", "task"), [
+    (False, True, "fix the parser"),
+    (True, False, "fix the parser"),
+    (True, True, None),
+])
+def test_start_is_not_judged_off_a_switch_an_agent_or_a_task(tmp_path, monkeypatch,
+                                                             round_on, agent, task):
+    gated(monkeypatch, round_on=round_on, agent=agent)
+    found = api.start(root=project(tmp_path), task=task)
+    assert found.ok and found.refused is None
+    assert gate_records("refusals.jsonl") == []
+
+
+def test_a_broken_gate_refuses_naming_the_doctor(tmp_path, monkeypatch):
+    from moxi_cloud import gate
+
+    gated(monkeypatch)
+
+    def broken():
+        raise RuntimeError("rounds blew up")
+
+    monkeypatch.setattr(gate, "stage_reader", broken)
+    found = api.start(root=project(tmp_path), task="fix the parser")
+    assert "rounds blew up" in found.refused and "moxi doctor cloud" in found.refused
+
+
+def test_cli_prints_the_gates_refusal_and_exits_1(tmp_path, monkeypatch, capsys):
+    gated(monkeypatch)
+    monkeypatch.chdir(project(tmp_path) / "src")
+    assert cli.main(["start", "--task", "fix the parser"]) == 1
+    captured = capsys.readouterr()
+    assert "refused (cloud.triggers): " in captured.err and captured.out == ""

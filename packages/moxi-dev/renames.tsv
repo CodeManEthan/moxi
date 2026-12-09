@@ -3540,6 +3540,7 @@ moxi-dev	packages/moxi-dev/tests/test_fence.py	anchor = Path(os.environ[testing.
 moxi-dev	packages/moxi-dev/tests/test_fence.py	assert dirs({"UV_CACHE_DIR": "", "XDG_DATA_HOME": ""}, "/h", windows=False) == \	use	windows=	is_windows=
 moxi-dev	packages/moxi-dev/tests/test_fence.py	assert dirs({"XDG_CACHE_HOME": "/c", "XDG_DATA_HOME": "/d"}, "/h", windows=False) == {	use	windows=	is_windows=
 moxi-dev	packages/moxi-dev/tests/test_fence.py	assert dirs({}, "/h", windows=False) == {	use	windows=	is_windows=
+moxi-dev	packages/moxi-dev/tests/test_fence.py	assert env["HOME"] == str(real / "pytest-of-r" / "t0" / "home")	keep	HOME	HOME
 moxi-dev	packages/moxi-dev/tests/test_fence.py	assert os.environ["HOME"] == str(tmp_path / "home") == str(fence.home)	keep	HOME	HOME
 moxi-dev	packages/moxi-dev/tests/fixtures/copied-no-conftest/test_incident.py	roots = (Path(os.environ["HOME"]), Path(os.environ["MOXI_TEST_FENCED"]))	keep	HOME	HOME
 moxi-dev	packages/moxi-dev/tests/test_fence.py	assert os.environ["HOME"] == str(fence.home)	keep	HOME	HOME
@@ -3992,6 +3993,7 @@ rounds	packages/rounds/src/moxi_rounds/closing.py	`closed`, the answer it read t
 rounds	packages/rounds/src/moxi_rounds/closing.py	reads = questions.current(question, state, closed=closed)	use	closed=	on_closed=
 rounds	packages/rounds/src/moxi_rounds/closing.py	reads = questions.current(question, state, closed=on_closed)	use	closed=	on_closed=
 rounds	packages/rounds/src/moxi_rounds/closing.py	waits	name	closed	on_closed
+rounds	packages/rounds/src/moxi_rounds/cloud_check.py	found.append({"round": name, "stage": build.stage, "repo": build.repo,	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/commission_block.py	"record": self.ruling.record, "replaces": self.replaces,	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/commission_block.py	and any(part.get("repo") == stage.repo for part in one.scope))	keep	any	any
 rounds	packages/rounds/src/moxi_rounds/commission_block.py	owed = set(state.inherits) | {row["id"] for row in tracing.rows(state)}	keep	set	set
@@ -4476,6 +4478,7 @@ rounds	packages/rounds/src/moxi_rounds/state.py	if question.id == event.get("id"
 rounds	packages/rounds/src/moxi_rounds/state.py	put=(*question.put, event["record"]))	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/step_launch.py	"round": found.name,	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/step_launch.py	"round": summary.name,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/step_launch.py	said = {"round": found.name, "stage": stage, "state": None, "why": None,	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/stepping.py	move, with `NAME` where the flow's name goes."""	keep	NAME	NAME
 rounds	packages/rounds/src/moxi_rounds/stepping.py	step_up	name	actor	by
 rounds	packages/rounds/src/moxi_rounds/stepping.py	write.Where(home.project, home.folder, slug), actor=actor,	use	actor=	by=
@@ -4747,6 +4750,7 @@ rounds	packages/rounds/tests/test_check.py	stale = _ticket({**check_line.me(), "
 rounds	packages/rounds/tests/test_check.py	own = _ticket({**check_line.me(), "round": "proj-a/own"})	keep	round	round
 rounds	packages/rounds/tests/test_check.py	_ticket({**check_line.me(), "round": "proj-a/other"})	keep	round	round
 rounds	packages/rounds/tests/test_check.py	assert record["pid"] == os.getpid() and record["round"] == ROUND	keep	round	round
+rounds	packages/rounds/tests/test_check_in_cloud.py	assert (listed["round"], listed["stage"], listed["tip"], listed["branch"]) == (	keep	round	round
 rounds	packages/rounds/tests/test_ci.py	(self.folder / f"{kind}.exit").unlink(missing_ok=True)	use	self.folder	self.stub_dir
 rounds	packages/rounds/tests/test_ci.py	(self.folder / f"{kind}.exit").write_text(str(code))	use	self.folder	self.stub_dir
 rounds	packages/rounds/tests/test_ci.py	(self.folder / f"{kind}.json").write_text(json.dumps(data), encoding="utf-8")	use	self.folder	self.stub_dir
@@ -5534,6 +5538,7 @@ rounds	packages/rounds/tests/test_skips.py	ruling.rule(target, item=item, record
 rounds	packages/rounds/tests/test_stacked_finish.py	(found,) = [one for one in api.builds()["builds"] if one["round"] == name]	keep	round	round
 rounds	packages/rounds/tests/test_stacked_finish.py	{"round": OUTER, "stage": "B1", "relation": "inside"}]	keep	round	round
 rounds	packages/rounds/tests/test_stacked_finish.py	{"round": INNER, "stage": "B1", "relation": "contains"}]	keep	round	round
+rounds	packages/rounds/tests/test_stage_build.py	assert found == {"round": ROUND, "stage": "B1", "state": "empty", "why": found["why"],	keep	round	round
 rounds	packages/rounds/tests/test_stages.py	"applied": list(taken)}, actor="critic")	use	actor=	by=
 rounds	packages/rounds/tests/test_stages.py	"branch": f"branch-{stage_id.lower()}"}, actor="coder")	use	actor=	by=
 rounds	packages/rounds/tests/test_stages.py	actor="planner")	use	actor=	by=
@@ -6008,6 +6013,7 @@ services	packages/services/tests/test_acts.py	put_key	kwonly	on	on
 services	packages/services/tests/test_acts.py	put_key	name	on	enabled
 services	packages/services/tests/test_cli.py	monkeypatch.setattr(moxi.config, "set", config_set)	use	"set"	"set_value"
 services	packages/services/tests/test_declared.py	test_a_busy_store_raises	name	holder	conn
+services	packages/services/tests/test_doctor.py	stuck.set()	keep	set	set
 services	packages/services/tests/test_page_feed.py	"""A gather in place of the page's: each call recorded with its `health`, blocking	use	health	check_health
 services	packages/services/tests/test_page_feed.py	Gathers.__call__	name	health	check_health
 services	packages/services/tests/test_page_feed.py	assert seen == {"health": True, "status_seconds": pagehandlers.STATUS_SECONDS,	use	"health"	"check_health"
@@ -7390,6 +7396,7 @@ ui	packages/ui/tests/test_gateway_listener.py	assert gw.mount.mounted, "the next
 ui	packages/ui/tests/test_gateway_listener.py	assert gw.profile is not first and hooks.ended == 1 and hooks.stale == []	keep	stale	stale
 ui	packages/ui/tests/test_gateway_listener.py	assert hooks.ended == 2 and [k.host for k in hooks.stale] == [HOST]	keep	stale	stale
 ui	packages/ui/tests/test_gateway_listener.py	env	name	environ	shell_env
+ui	packages/ui/tests/test_gateway_listener.py	kwargs.setdefault("proc", os.path.join(os.path.dirname(env["HOME"]), "proc"))	keep	HOME	HOME
 ui	packages/ui/tests/test_gateway_listener.py	shell_env = {"HOME": os.path.join(root, "h"), "XDG_RUNTIME_DIR": os.path.join(root, "r")}	keep	HOME	HOME
 ui	packages/ui/tests/test_gateway_phone.py	assert device.stale and "mark-stale" in served.world.audit	keep	stale	stale
 ui	packages/ui/tests/test_gateway_phone.py	assert not device.stale and served.access.store.live() == 0	keep	stale	stale
@@ -8830,6 +8837,7 @@ cache	packages/cache/tests/test_api.py	env = {"HOME": "/home/someone", "CLAUDE_C
 cache	packages/cache/tests/test_harness_homes.py	env = {"USERPROFILE" if core_paths._WINDOWS else "HOME": str(home)}	keep	HOME	HOME
 cache	packages/cache/tests/test_watch.py	assert watch.sessions_dir({"HOME": "/h"}) == Path("/h/.claude/sessions")	keep	HOME	HOME
 cache	packages/cache/tests/test_watch.py	env = {"PATH": str(tmp_path / "empty"), "HOME": str(tmp_path)}	keep	HOME	HOME
+cloud	packages/cloud/src/moxi_cloud/guards.py	"NAME", "POWERSHELL_TOOL", "TRIGGER_TOOL", "WINDOWS", "judge", "setup_on",	keep	NAME	NAME
 cloud	packages/cloud/src/moxi_cloud/repos.py	__all__ = ["APPLIES", "FILE", "KEYS", "LINE", "NAME", "REPO_KEYS", "Row", "TABLE", "TITLE",	keep	NAME	NAME
 cloud	packages/cloud/src/moxi_cloud/repos.py	if op != "set" and not file.exists():	keep	set	set
 cloud	packages/cloud/src/moxi_cloud/repos.py	if op == "set":	keep	set	set

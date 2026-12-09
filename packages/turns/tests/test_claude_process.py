@@ -17,6 +17,7 @@ import time
 
 import pytest
 
+from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S
 import moxi_turns as turns
 from claude_runner import post
@@ -27,18 +28,6 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32",
                                 reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 
 ENDPOINT = [sys.executable, "-m", "moxi_turns.claude_endpoint"]
-
-
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    try:
-        with open(f"/proc/{pid}/stat") as fh:
-            return fh.read().rsplit(")", 1)[1].split()[0] != "Z"
-    except OSError:
-        return False
 
 
 def _until(predicate, timeout=PROC_WAIT_S):
@@ -143,9 +132,11 @@ def test_a_change_of_parent_ends_it(spawn):
     first = next(x for x in lines if isinstance(x, dict))
     endpoint_pid = next(x for x in lines if isinstance(x, int))
     assert first["pid"] == endpoint_pid
+    endpoint = proc.identity(endpoint_pid)
+    assert endpoint is not None
     parent.kill()
     parent.wait()
-    assert _until(lambda: not _alive(endpoint_pid), timeout=PROC_WAIT_S)
+    assert _until(lambda: not proc.alive(endpoint), timeout=PROC_WAIT_S)
     assert not os.path.exists(os.path.dirname(first["mod_sock"]))
 
 

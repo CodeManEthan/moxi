@@ -20,12 +20,19 @@ from moxi.terminal import Evidence, Run, Undecided, walk
 from moxi.terminal import _view, _walk
 from moxi.terminal._view import Gone, Proc, Unread
 
+import walk_probe
+
 RUN = 100
 VENV = "/home/ada/.local/share/uv/tools/moxi/bin"
 WIN_SCRIPTS = r"C:\Users\ada\.local\bin"
 WIN_EXE = r"C:\Users\ada\AppData\Roaming\uv\tools\moxi\Scripts\python.exe"
 WIN_BASE = r"C:\Users\ada\AppData\Roaming\uv\python\cpython-3.12\python.exe"
 WIN_MOXI = WIN_SCRIPTS + r"\moxi.exe"
+#: The program a macOS framework build's `bin/python3.12` starts, as a CI runner's view
+#: read it: it is the first argument of every process that Python runs.
+FRAMEWORK = ("/Library/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/"
+             "Contents/MacOS/Python")
+MAC_VENV = "/Users/ada/work/moxi/.venv/bin"
 #: Each shipped program with the harness the agent test names for it.
 PROGRAMS = [(program, name) for name, row in harnesses.built_in().items()
             for program in row.programs]
@@ -136,8 +143,10 @@ def test_the_run_itself_is_never_judged_by_its_command_line():
     (["python", "-Im", "moxi_loadout.pagejob"], "-m moxi_loadout.pagejob", "loadout"),
     (["python", "-W", "ignore", "-mmoxi_loadout"], "-m moxi_loadout", "loadout"),
     ([f"{VENV}/moxi-launcher-job", "x"], "moxi-launcher-job", "launcher"),
+    ([FRAMEWORK, f"{MAC_VENV}/moxi-slots-server"], "moxi-slots-server", "slots"),
+    ([FRAMEWORK, "-m", "moxi", "run", "x"], "-m moxi", None),
 ], ids=["moxi", "module-script", "m-moxi", "m-moxi-name", "m-module", "Im", "W-value",
-        "script-itself"])
+        "script-itself", "framework-script", "framework-m-moxi"])
 def test_a_moxi_program_above_the_run_stops_it(argv, detail, module):
     got = found(ME, SHELL, p(argv), *PERSON[1:])
     # The program named is the script an interpreter runs, else the interpreter.
@@ -1213,6 +1222,11 @@ PYTEST_FORMS = {
     "python-m": (p(["python3", "-m", "pytest", "-q"]), True),
     "python-mpytest": (p(["python3", "-mpytest"]), True),
     "py.test-script": (p([f"{VENV}/python", f"{VENV}/py.test"]), True),
+    "framework-script": (p([FRAMEWORK, f"{MAC_VENV}/pytest", "-n", "auto"]), True),
+    "framework-mpytest": (p([FRAMEWORK, "-mpytest", "-p", "no:cacheprovider"]), True),
+    "framework-c": (p([FRAMEWORK, "-c", "import pytest"]), False),
+    "app-program-python": (p(["/Applications/Tool.app/Contents/MacOS/Python", "-mpytest"]),
+                           False),
 }
 NAMED = str(RUN + 1)
 
@@ -1284,6 +1298,21 @@ def test_the_named_run_itself_names_no_harness_before_its_tool_marks():
     assert agent_found(ME, CLAUDE, *PERSON[1:], test_run_pid_now=str(RUN)) == "claude"
 
 
+def test_a_framework_pythons_run_named_now_names_no_harness_before_its_tool_marks():
+    """The named run's own command line, as a macOS framework build's Python gives it."""
+    pytest_run = (FRAMEWORK, f"{MAC_VENV}/pytest", "-n", "auto")
+    view = Table(chain(p(list(pytest_run)), CLAUDE, *PERSON[1:]))
+    assert _walk.agent(view, run(test_run_pid_now=str(RUN), orig_argv=pytest_run,
+                                 tool_marks=("CLAUDECODE",))) is None
+    assert view.reads == []
+
+
+def test_a_framework_pythons_pytest_run_is_the_run_a_value_names():
+    view = Table(chain(p([FRAMEWORK, f"{MAC_VENV}/pytest", "-n", "auto"])))
+    assert _walk.pytest_run_named(str(RUN), view) == RUN
+    assert _walk.pytest_run_named(str(RUN), Table(chain(p([FRAMEWORK, "-c", "pass"])))) is None
+
+
 def test_an_xdist_worker_stops_at_the_run_that_started_it():
     worker = ("/usr/bin/python3", "-c", "import sys;exec(eval(sys.stdin.readline()))")
     pytest_run = PYTEST_FORMS["python-m"][0]
@@ -1318,10 +1347,29 @@ def test_the_terminal_exports_the_cores_copy_of_the_kits_name():
 
 
 _PRINT_AGENT = "import moxi.terminal as t; print(t.agent())"
+#: What the asking child's view reads up its tree, on stderr for the row's message.
+_PRINT_CHAIN = "import sys; print(chain(), file=sys.stderr)\n"
 _START = textwrap.dedent("""\
     import subprocess, sys
     sys.exit(subprocess.run(sys.argv[1:], timeout=120).returncode)
     """)
+
+
+def stand_in_python() -> str:
+    """The interpreter a stand-in harness runs on, so the first argument it is given is
+    what the walk reads: where this run's Python is a macOS framework build's
+    `Python.app/Contents/MacOS/Python`, which that build's `bin/python3.x` starts with its
+    first argument replaced, that program as this run's command line gives it; else
+    `sys.executable`."""
+    first = sys.orig_argv[0] if sys.orig_argv else ""
+    return first if _walk.FRAMEWORK_PYTHON.fullmatch(first) else sys.executable
+
+
+@pytest.mark.parametrize("first, framework", [(FRAMEWORK, True), (f"{MAC_VENV}/python", False),
+                                              ("python3", False)])
+def test_a_stand_in_runs_on_a_framework_pythons_own_program(monkeypatch, first, framework):
+    monkeypatch.setattr(sys, "orig_argv", [first, "-m", "pytest"])
+    assert stand_in_python() == (FRAMEWORK if framework else sys.executable)
 
 
 def test_live_a_script_named_pytest_under_a_harness_passes_nothing(tmp_path):
@@ -1334,10 +1382,10 @@ def test_live_a_script_named_pytest_under_a_harness_passes_nothing(tmp_path):
     claude = os.path.join(os.path.dirname(sys.executable), "claude")
     done = subprocess.run(
         [claude, "-c", _START, sys.executable, str(pytest_script), sys.executable, "-c",
-         _PRINT_AGENT], executable=sys.executable, env=dict(os.environ),
-        capture_output=True, text=True, timeout=150)
+         walk_probe.SOURCE + _PRINT_CHAIN + _PRINT_AGENT], executable=stand_in_python(),
+        env=dict(os.environ), capture_output=True, text=True, timeout=150)
     assert done.returncode == 0, done.stderr
-    assert done.stdout.strip().splitlines()[-1] == "claude", done.stdout
+    assert done.stdout.strip().splitlines()[-1] == "claude", done.stdout + done.stderr
 
 
 # -- the programs a process tree holds ---------------------------------------------------------

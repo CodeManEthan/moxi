@@ -292,7 +292,8 @@ class Hosted:
         return bool(_until(done, timeout))
 
 
-def _registry(events: list, *, after_tool: bool = False, stop: bool = False):
+def _registry(events: list, *, after_tool: bool = False, stop: bool = False,
+              io_tools=()):
     left_out = {name for name, on in ((listeners.AFTER_TOOL, after_tool), ("stop", stop))
                 if not on}
 
@@ -306,7 +307,8 @@ def _registry(events: list, *, after_tool: bool = False, stop: bool = False):
 
     rows = [listeners.Listener("rec", frozenset(e for e in listeners.EVENTS
                                                 if e not in left_out),
-                               "rec.module:answer", _fn=answer)]
+                               "rec.module:answer", tools=frozenset(io_tools),
+                               _fn=answer)]
     return listeners.Registry(tuple(rows), order=("rec",))
 
 
@@ -327,7 +329,7 @@ def host(short_runtime, tmp_path, monkeypatch):
     made = []
 
     def start(*rest, after_tool=False, stop=False, hold_s=claude_host.HOLD_S, session_id=SID,
-              env=None, **kwargs):
+              env=None, io_tools=(), **kwargs):
         for name, value in (env or {}).items():
             monkeypatch.setenv(name, value)
         plan = parse(["--cwd", str(work), "--session-id", session_id, "--", *rest])
@@ -337,7 +339,7 @@ def host(short_runtime, tmp_path, monkeypatch):
                                     tick_s=0.1, out=open(os.devnull, "wb"),
                                     on_fatal=fatal.append, **kwargs)
         endpoint = Endpoint(harness, registry=_registry(events, after_tool=after_tool,
-                                                             stop=stop),
+                                                             stop=stop, io_tools=io_tools),
                             session_id=session_id, env=harness.env).open()
         harness.start()
         hosted = Hosted(records, work, harness, endpoint, events, fatal)
@@ -454,11 +456,42 @@ def test_after_tool_names_the_agent_and_answers_its_text(host):
     settings = json.loads(hosted.harness.settings_path.read_text())
     assert sorted(settings["hooks"]) == ["PostToolUse", "SessionStart", "Stop",
                                          "UserPromptSubmit"]
+    assert "--io-tool" not in settings["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
     hosted.ended(hosted.deliver("[[tool Bash]] [[subtool Read]]"))
     calls = hosted.named(listeners.AFTER_TOOL)
     assert [(c.tool, c.agent_id, c.point) for c in calls] == [
         ("Bash", None, "after"), ("Read", "agent-1", "after")]
+    # A row naming no tool gets no input or result, though Claude Code's hook had them.
+    assert [(c.tool_input, c.tool_response) for c in calls] == [(None, None)] * 2
     assert calls[0].record_path.endswith(f"{SID}.jsonl")
+    posted = hosted.hooks("PostToolUse")
+    assert json.loads(posted[0]["stdout"])["hookSpecificOutput"]["additionalContext"] == \
+        "after the call"
+
+
+@needs_endpoint
+def test_a_named_tools_input_and_response_reach_the_row_whole(host):
+    hosted = host(after_tool=True, io_tools=("RemoteTrigger",))
+    settings = json.loads(hosted.harness.settings_path.read_text())
+    command = settings["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+    assert command.endswith('"--io-tool" "RemoteTrigger"')
+    hosted.ended(hosted.deliver("[[tool RemoteTrigger 150000]] [[tool Bash]]"))
+    trigger, bash = hosted.named(listeners.AFTER_TOOL)
+    assert (trigger.tool, trigger.tool_input, trigger.tool_io_dropped) == (
+        "RemoteTrigger", {"name": "RemoteTrigger"}, None)
+    assert trigger.tool_response == {"status": 200, "json": "x" * 150_000, "summary": "ok"}
+    assert (bash.tool, bash.tool_input, bash.tool_response, bash.tool_io_dropped) == (
+        "Bash", None, None, None)
+
+
+@needs_endpoint
+def test_a_named_tools_pair_past_the_cap_comes_flagged_and_is_counted(host):
+    hosted = host(after_tool=True, io_tools=("RemoteTrigger",))
+    hosted.ended(hosted.deliver(f"[[tool RemoteTrigger {codex_hooks.IO_MAX_BYTES}]]"))
+    (trigger,) = hosted.named(listeners.AFTER_TOOL)
+    assert (trigger.tool_input, trigger.tool_response, trigger.tool_io_dropped) == (
+        None, None, True)
+    assert hosted.endpoint.session()["after_tool_dropped"] == {"rec.module:answer": 1}
     posted = hosted.hooks("PostToolUse")
     assert json.loads(posted[0]["stdout"])["hookSpecificOutput"]["additionalContext"] == \
         "after the call"

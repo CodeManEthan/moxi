@@ -20,13 +20,15 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import pytest
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import expect
 
 from moxi_ui.checks import CHECKS_FILE
 from moxi_ui.loopback.api import response_headers
 from moxi_ui.testing import WAIT_MS
+from moxi_ui.testing.browser import tab
 from moxi_ui.testing.phone import (HOST, ORIGIN, PhoneBridge, free_port, gateway_shell,
-                                   pair_page, set_gateway, wait_hold)
+                                   loaded_by, pair_page, set_gateway, wait_hold, watch_loads)
 from moxi_ui.testing.shell import TestShell
 from squatter import Squatter
 
@@ -53,55 +55,11 @@ WORKER = """async () => {
   }
   return null;
 }"""
-#: Waits until the gateway's worker answers this page: only it answers `/offline` with the
-#: page made from its own bytes, whose root says the case it saw. It asks once, then waits
-#: for the claim (`controllerchange`) and asks again; it allows more than the other polls,
-#: since it waits on the update check, the install and the claim.
-#:
-#: It sends nothing through the planted worker while the swap is pending. In Chromium, a
-#: fetch that lands while the planted worker is being stopped for the swap starts it again,
-#: and the swap then waits until that worker has had no event for 30 s, which a page
-#: fetching every 100 ms never allows.
-OWN_OFFLINE = """async () => {
-  const claimed = new Promise((done) => navigator.serviceWorker.addEventListener(
-    "controllerchange", () => done(true), {once: true}));
-  const own = async () => {
-    try {
-      return (await (await fetch("/offline")).text()).includes("data-reach=");
-    } catch {
-      return false;
-    }
-  };
-  if (await own()) return true;
-  const late = new Promise((done) => setTimeout(() => done(false), 30000));
-  return (await Promise.race([claimed, late])) && await own();
-}"""
-#: Takes the real worker and its cache off the phone, as a phone that never had them.
-UNREGISTER = """async () => {
-  for (const name of await caches.keys()) await caches.delete(name);
-  const reg = await navigator.serviceWorker.getRegistration();
-  return reg ? await reg.unregister() : false;
-}"""
 SETTLED = """async () => {
   const until = Date.now() + 15000;
   while (Date.now() < until) {
     const reg = await navigator.serviceWorker.getRegistration();
     if (reg && reg.active && !reg.installing && !reg.waiting) return true;
-    await new Promise((done) => setTimeout(done, 100));
-  }
-  return false;
-}"""
-#: Registers the gateway's worker at its own URL, as the shell's client.js does on each
-#: load, and waits until it controls this page with no other version left.
-OWN_WORKER = """async () => {
-  const own = location.origin + "/sw.js";
-  await navigator.serviceWorker.register("/sw.js", {scope: "/"});
-  const until = Date.now() + 15000;
-  while (Date.now() < until) {
-    const reg = await navigator.serviceWorker.getRegistration();
-    const controller = navigator.serviceWorker.controller;
-    if (reg && reg.active && reg.active.scriptURL === own && !reg.installing && !reg.waiting
-        && controller && controller.scriptURL === own) return true;
     await new Promise((done) => setTimeout(done, 100));
   }
   return false;
@@ -212,13 +170,28 @@ STILL_PLANTED = """async () => {
   }
   return true;
 }"""
+#: Checks the page's worker registration for an update now: `updated`, or `refused` when
+#: the check fails.
+UPDATE = """async () => {
+  try {
+    await (await navigator.serviceWorker.getRegistration()).update();
+    return "updated";
+  } catch {
+    return "refused";
+  }
+}"""
 
 
 class StoringSquatter(Squatter):
-    """The squatter, serving at the shell's URL a page that writes into Cache Storage."""
+    """The squatter, serving at the shell's URL a page that writes into Cache Storage, and
+    no worker: a script request gets a 404. An update check of the real worker's
+    registration that reaches it then fails, so the real worker stays, and no activation
+    of a worker tidies the written copies away."""
 
     def _answer(self, target: str, headers: dict) -> tuple[str, str, bytes, list[str]]:
-        if headers.get("service-worker") != "script" and urlsplit(target).path == "/m/ui/":
+        if headers.get("service-worker") == "script":
+            return "404 Not Found", "text/plain", b"", ["Cache-Control: no-store"]
+        if urlsplit(target).path == "/m/ui/":
             return "200 OK", "text/html; charset=utf-8", STORE_IN_CACHES.encode(), []
         return super()._answer(target, headers)
 
@@ -368,6 +341,7 @@ def phones(ui_browser, tmp_path_factory):
         opened.append(browser)
         context = browser.new_context(**PhoneBridge.context_args(engine, **context_args))
         context.set_default_timeout(WAIT_MS)
+        watch_loads(context)
         return context
 
     try:
@@ -384,6 +358,17 @@ def _authenticator(context, page):
         "protocol": "ctap2", "transport": "internal", "hasResidentKey": True,
         "hasUserVerification": True, "isUserVerified": True}})
     return cdp, made["authenticatorId"]
+
+
+def _taken(page, script: str, *args, by: str = "/sw.js") -> None:
+    """Runs `script`, which has the worker at `by` take this tab, and waits for the load
+    that worker gives the tab; that load may cut the script short."""
+    try:
+        page.evaluate(script, *args)
+    except PlaywrightError as exc:
+        if "Execution context was destroyed" not in str(exc):
+            raise
+    loaded_by(page, by)
 
 
 def _violations(page) -> list[str]:
@@ -601,14 +586,14 @@ def test_on_the_phone_tab_from_the_bands_last_name_closes_it_where_settings_is_h
     button.focus()
     page.keyboard.press("Enter")
     expect(band).to_be_visible()
-    page.keyboard.press("Tab")
+    tab(page)
     expect(names.first).to_be_focused()
-    page.keyboard.press("Shift+Tab")
+    tab(page, back=True)
     expect(button).to_be_focused()
     expect(band).to_be_visible()
     # From the last name the band closes and Tab goes on into the page: Home's first row.
     names.last.focus()
-    page.keyboard.press("Tab")
+    tab(page)
     expect(band).to_be_hidden()
     expect(button).to_have_attribute("aria-expanded", "false")
     expect(health).to_be_focused()
@@ -708,15 +693,19 @@ def test_a_planted_worker_is_replaced_at_the_next_update_check(
     try:
         page.goto("/m/ui/")
         expect(page).to_have_title("squatter")  # the planted worker takes this one
-        # The update check installs the gateway's worker, with no session on the phone, and
-        # it takes the registration.
-        assert page.evaluate(OWN_OFFLINE) is True
-        assert page.evaluate(SETTLED) is True
+        # The update check installs the gateway's worker, with no session on the phone; it
+        # takes the registration and loads this tab again, which the planted worker would
+        # have answered as `squatter`.
+        expect(page).to_have_title("Moxi: sign in", timeout=30_000)
         page.goto("/m/ui/")
         expect(page).to_have_title("Moxi: sign in")
     finally:
         bridge.stop()
         shell.stop()
+
+
+#: The most navigations a cached-start row makes before the planted worker answers one.
+CACHED_TRIES = 3
 
 
 def test_a_cached_start_page_and_client_js_planted_before_the_worker_never_run_after(
@@ -725,7 +714,11 @@ def test_a_cached_start_page_and_client_js_planted_before_the_worker_never_run_a
     controls the phone, run from the cache until the real worker takes the origin, and never
     after. The phone keeps a live session throughout, so no sign-in page clears the cache:
     the bridge sends the phone to the squatter while the shell runs, which the phone can't
-    tell from a squatter holding the port."""
+    tell from a squatter holding the port.
+
+    The phone's session moves to a new context, which has no worker and no cache, as a
+    phone that never had them: WebKit reports no registration for the rest of a context
+    whose worker was unregistered, even while a worker controls its page."""
     shell = gateway_shell(tmp_path_factory.mktemp("gw"), [fixture_site])
     bridge = PhoneBridge(shell.home, shell.gateway_port).start()
     squat = CachingSquatter().start()
@@ -735,10 +728,11 @@ def test_a_cached_start_page_and_client_js_planted_before_the_worker_never_run_a
         bridge.cut()
 
     try:
-        context = phones(bridge)
-        page = pair_page(context, shell)
-        assert page.evaluate(UNREGISTER) is True
-        page.goto("about:blank")
+        paired = phones(bridge)
+        pair_page(paired, shell)
+        session = paired.storage_state()
+        paired.close()
+        page = phones(bridge, storage_state=session).new_page()
         answer(squat.port)
         page.goto("/m/ui/")
         expect(page).to_have_title("planted client")
@@ -750,22 +744,72 @@ def test_a_cached_start_page_and_client_js_planted_before_the_worker_never_run_a
         page.goto("/plant?kind=deep")
         expect(page).to_have_title("planted", timeout=30_000)
         answer(shell.gateway_port)
-        page.goto("/m/ui/")
-        expect(page).to_have_title("squatter")  # the planted worker takes this one
-        # The update check installs the real worker, which sends client.js on past the cache.
-        assert page.evaluate(OWN_OFFLINE) is True
+        # The planted worker takes the first navigation it is asked for. WebKit may answer
+        # the first ones from its cache without asking it, in a tab that loaded the page
+        # before: a copy from before the real worker takes the origin.
+        for _ in range(CACHED_TRIES):
+            page.goto("/m/ui/")
+            if page.title() == "squatter":
+                break
+            assert page.title() in ("planted start", "planted client"), page.title()
+        expect(page).to_have_title("squatter")
+        # The update check installs the real worker, which loads this tab again and sends
+        # client.js on past the cache.
+        expect(page).to_have_title(re.compile(r"Moxi"), timeout=30_000)
+        # That worker runs at the planted script's URL, so the shell's load registers
+        # `/sw.js`, which takes over and loads the tab once more.
+        loaded_by(page)
         assert page.evaluate(SETTLED) is True
-        # That worker runs at the planted script's URL, so the shell's next load would
-        # register `/sw.js`, which takes over while that load goes on: Firefox then drops
-        # the fetches the replaced worker has open, the panel's script among them, and
-        # Chromium may hold the next navigation until the replaced worker goes idle. So
-        # `/sw.js` takes over here, from this page, which fetches nothing, before the load.
-        assert page.evaluate(OWN_WORKER) is True
         page.goto("/m/ui/")
         page.locator("#moxi-panel > moxi-ui-page").wait_for(state="attached")
         assert page.title() != "planted client"
         assert page.evaluate("() => window.__planted === undefined") is True
         assert page.evaluate("async () => (await import('/m/ui/client.js')).gateway()") is True
+    finally:
+        squat.stop()
+        bridge.stop()
+        shell.stop()
+
+
+def test_a_page_a_squatter_cached_never_runs_in_the_tab_after_the_real_worker_takes_over(
+        tmp_path_factory, fixture_site, phones):
+    """A squatter's page, cached for a year in a tab no worker controls, is never served in
+    the gateway's origin after the real worker takes that tab: the worker loads the tab
+    again when it activates, so the tab's next navigation to the cached page goes through
+    it. WebKit answers a tab's first navigation after its controller changes from the
+    cache, without the worker.
+
+    The phone keeps a live session in a new context, as in the cached-start row."""
+    shell = gateway_shell(tmp_path_factory.mktemp("gw"), [fixture_site])
+    bridge = PhoneBridge(shell.home, shell.gateway_port).start()
+    squat = CachingSquatter().start()
+
+    def answer(target):
+        bridge.target = target
+        bridge.cut()
+
+    try:
+        paired = phones(bridge)
+        pair_page(paired, shell)
+        session = paired.storage_state()
+        paired.close()
+        page = phones(bridge, storage_state=session).new_page()
+        answer(squat.port)
+        page.goto("/cached")
+        expect(page).to_have_title("squatter cached")
+        page.goto("/plant?kind=deep")
+        expect(page).to_have_title("planted", timeout=30_000)
+        answer(shell.gateway_port)
+        page.goto("/m/ui/")
+        expect(page).to_have_title("squatter")  # the planted worker takes this one
+        # The update check installs the real worker, which loads this tab again. That load
+        # registers `/sw.js`, which takes over and loads the tab once more.
+        expect(page).to_have_title(re.compile(r"Moxi"), timeout=30_000)
+        loaded_by(page)
+        assert page.evaluate(SETTLED) is True
+        for _ in range(2):
+            page.goto("/cached")
+            assert page.title() != "squatter cached"
     finally:
         squat.stop()
         bridge.stop()
@@ -807,12 +851,14 @@ def test_a_panel_script_dropped_while_the_worker_is_replaced_is_placed_on_one_mo
         panel = page.locator("#moxi-panel > moxi-ui-page")
         message = page.locator("#moxi-panel .moxi-message")
         for load in range(SWAP_LOADS):
-            assert page.evaluate(WORKER_AT, f"/m/ui/swap/{load}/sw.js") is True
+            swap = f"/m/ui/swap/{load}/sw.js"
+            _taken(page, WORKER_AT, swap, by=swap)
             relay.hold("/m/ui/api/modules", until="/sw.js",
                        delay=SWAP_DELAYS[load % len(SWAP_DELAYS)])
-            page.goto("/m/ui/")
+            page.goto("/m/ui/", wait_until="commit")
             expect(panel.or_(message)).to_be_attached()
             assert message.count() == 0, message.inner_text()
+            loaded_by(page)  # `/sw.js` took the tab during that load, and loads it again
             if dropped:
                 break
         if not dropped:
@@ -841,11 +887,20 @@ def test_an_offline_page_and_client_js_planted_in_cache_storage_never_run(
         bridge.cut()
 
     try:
-        page = pair_page(phones(bridge), shell)
+        context = phones(bridge)
+        page = pair_page(context, shell)
         assert page.evaluate(WORKER) == ORIGIN + "/sw.js"
         answer(squat.port)
         page.goto("/m/ui/")
         expect(page).to_have_title("stored in caches")
+        # WebKit drops a Cache Storage cache's entries once no page holds it open, so a page
+        # the real worker serves holds the other-name cache to the row's end.
+        holder = context.new_page()
+        holder.goto("/offline")
+        holder.evaluate("async () => { window.__held = await caches.open('planted'); }")
+        # Each engine checks for an update after a navigation, at a moment of its own; this
+        # one comes while the squatter answers, so every run takes that path.
+        assert page.evaluate(UPDATE) == "refused"
         answer(shell.gateway_port)
         page.goto("/m/ui/")
         page.locator("#moxi-panel > moxi-ui-page").wait_for(state="attached")

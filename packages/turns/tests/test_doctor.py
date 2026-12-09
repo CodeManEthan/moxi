@@ -105,6 +105,19 @@ def test_the_config_row(make_endpoint, turns_env, registry):
     assert row.state == "warn" and "clera" in row.detail and row.fix
 
 
+def test_an_endpoint_that_dropped_a_tools_input_and_result_gets_a_warn_row(
+        make_endpoint, turns_env, registry, monkeypatch):
+    ep, _ = make_endpoint()
+    rows = rows_by_name()
+    assert not any(name.endswith(": after-tool drops") for name in rows)
+    monkeypatch.setattr(ep._after_tool, "dropped",
+                        lambda: {"cloud.rows:after": 2, "a.rows:after": 1})
+    row = next(r for name, r in rows_by_name().items() if name.endswith(": after-tool drops"))
+    assert row.name.startswith("endpoint fake pid")
+    assert row.state == "warn" and row.fix
+    assert "a.rows:after 1, cloud.rows:after 2" in row.detail and "4 MiB" in row.detail
+
+
 def test_the_start_list_rows(turns_env, registry, tmp_path, monkeypatch):
     # notes stands for a listed module that is not installed, whatever this environment
     # holds.

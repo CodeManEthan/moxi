@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `api.last_requests(harness, session_id, *, projects_root=None, now=None)` reads the
+  times of a Claude session's newest requests: its main conversation's, the request the
+  clock reads, and each subagent's, from sessions' `subagents` and a backward read of
+  each subagent's file. It answers a `Requests`, `read` with the times (`main_at`, and one
+  `SubagentRequest` per subagent; none when the session has no subagents), or `unknown`
+  with a code and a reason when a request can't be ruled out: a transcript or a
+  subagent's file that can't be read, or holds lines that will not parse and no request
+  (`malformed`), or a subagents folder that can't be listed (the new code
+  `subagents-unreadable`). The clock itself still reads the main conversation only.
 - cache declares a `HEALTH` check for its `watch` daemon, the `daemon watch health` row
   `moxi doctor` shows while the watcher's unit is active. It fails when the watcher reads
   `not-reading` or `stopped`, in the words of `moxi cache doctor`'s watcher line, and when

@@ -55,6 +55,12 @@ fixture returns its value):
   OpenCode reads its homes through `XDG_*`; its content variables (`OPENCODE_*`) are
   cleared with the rest. A package that starts reading another home adds it to
   `HARNESS_HOMES`.
+  `PYTHON_KEYRING_BACKEND` names keyring's null backend on every system, so neither the
+  test nor any child it starts reaches the user's keychain (the macOS Keychain, Windows'
+  Credential Manager, a Linux desktop's Secret Service); on macOS a write there waits
+  for a password prompt no one sees. If keyring is already loaded in the test's process,
+  its chosen backend is cleared for the test, so its next use reads the variable. A test
+  that drives a keychain injects its own backend.
   On Windows the fence does the same for the user's own folders, so no test sees or
   writes the real profile: `USERPROFILE` is the test's home, `HOMEDRIVE` and `HOMEPATH`
   are that home split at its drive, `LOCALAPPDATA` and `APPDATA` are under it, and so
@@ -68,7 +74,9 @@ fixture returns its value):
   test compares the fence's directories with paths Windows hands back resolved. `TEMP`
   and `TMP` point where `TMPDIR` does. The system's own variables a process needs
   (`SYSTEMROOT`, `PATHEXT`, `COMSPEC` and the rest of `WINDOWS_KEPT_ENV`) are kept.
-  Off Windows none of these is set or kept.
+  Off Windows none of these is set or kept. On macOS too every directory the fence gives
+  is its real path: `/tmp` is a link to `/private/tmp`, the products resolve the paths
+  they are given, and a test builds what it expects from the fence's directories.
   `MOXI_ANCHOR_HOME` stands in for the account's own folder, which the core reads from
   the user database or the shell and no other variable moves: it is the test's home (on
   Windows the test's `LOCALAPPDATA`), so the core's anchor, and the record of the
@@ -612,6 +620,11 @@ REAL_SUPERVISOR_ENV = "MOXI_TEST_REAL_SUPERVISOR"
 #: its configure: the core's agent test stops at that run (module doc, The run's name).
 RUN_PID_ENV = "MOXI_TEST_RUN_PID"
 
+#: The keyring variable the fence sets, and the backend it names: keyring's null one,
+#: which keeps no secret and reaches no keychain (module doc, The environment).
+KEYRING_BACKEND_ENV = "PYTHON_KEYRING_BACKEND"
+NULL_KEYRING = "keyring.backends.null.Keyring"
+
 #: Variables carried into the fence unchanged, when set.
 KEPT_ENV = ("PATH", "LANG", "LANGUAGE", "PYTEST_CURRENT_TEST", "PYTEST_VERSION",
             "PYTEST_XDIST_WORKER", "PYTEST_XDIST_WORKER_COUNT", "PYTEST_XDIST_TESTRUNUID",
@@ -621,6 +634,10 @@ KEPT_ENV = ("PATH", "LANG", "LANGUAGE", "PYTEST_CURRENT_TEST", "PYTEST_VERSION",
 #: system's variables, and the run-level clear matches names without case; tests replace
 #: it.
 WINDOWS = os.name == "nt"
+
+#: Whether this is macOS, where the fence spells its directories by their real paths
+#: (`_spelled_long`); tests replace it.
+MACOS = sys.platform == "darwin"
 
 #: The prefixes of the variables a harness keeps in an agent's session, which the
 #: run-level clear removes (module doc, The run-level clear): Claude Code's (`CLAUDECODE`,
@@ -1020,8 +1037,14 @@ def _modules() -> list[str]:
 def _spelled_long(path: _P) -> _P:
     """On Windows, `path` in its long form: its real path, each part spelled in full
     (`C:\\Users\\RUNNER~1` reads `C:\\Users\\runneradmin`; noqa: MX6 -- GitHub's
-    Windows runner profile). Elsewhere `path` as it is."""
-    return type(path)(ntpath.realpath(path)) if WINDOWS else path
+    Windows runner profile). On macOS its real path (`/tmp/mx-...` reads
+    `/private/tmp/mx-...`), 8 bytes longer, which the socket budget allows for.
+    Elsewhere `path` as it is."""
+    if WINDOWS:
+        return type(path)(ntpath.realpath(path))
+    if MACOS:
+        return type(path)(os.path.realpath(path))
+    return path
 
 
 def _module_home(home: _P, short: _P, module: str) -> _P:
@@ -1041,6 +1064,7 @@ def _fenced_env(source: Mapping[str, str], home: Path, runtime: Path, short: Pat
     for key, rel in HARNESS_HOMES.items():
         env[key] = str(home if rel == "." else home / rel)
     env["XDG_RUNTIME_DIR"] = str(runtime)
+    env[KEYRING_BACKEND_ENV] = NULL_KEYRING
     for module in modules:
         env[f"MOXI_{module.upper()}_HOME"] = str(_module_home(home, short, module))
     if WINDOWS:
@@ -2950,6 +2974,8 @@ def _moxi_dev_fence(request: pytest.FixtureRequest, tmp_path: Path,
         for key, value in env.items():
             patcher.setenv(key, value)
         patcher.setattr(tempfile, "tempdir", str(short))
+        if (keyring_core := sys.modules.get("keyring.core")) is not None:
+            patcher.setattr(keyring_core, "_keyring_backend", None)
         _stop_bytecode()
         if not request.node.get_closest_marker("honest_fsync"):
             patcher.setattr(os, "fsync", _quiet_fsync)
@@ -3639,8 +3665,8 @@ def assert_no_raw_times(text: str, clock: str) -> None:
 __all__ = ["ANCHOR_HOME_ENV", "BROWSERS_ENV", "CHANGED_ENV", "CHILD_ENV", "DURATIONS_ENV",
            "FAR_ZONES", "FINDING_ENV", "Fence", "FenceError", "GATE_CHAIN_S",
            "GATE_RESAMPLE_S", "GATE_SAMPLE_S", "GAUGES", "Gauge", "GaugeReading",
-           "HARNESS_HOMES", "IDLE_ENV", "Idle", "KEPT_ENV", "LEAVE_OUT_ENV", "LIFTED",
-           "LIVE_ENV", "MARKERS", "NOT_MEASURED", "NO_BYTE_CODE_ENV", "PARENT_GRACE_S",
+           "HARNESS_HOMES", "IDLE_ENV", "Idle", "KEPT_ENV", "KEYRING_BACKEND_ENV", "LEAVE_OUT_ENV", "LIFTED",
+           "LIVE_ENV", "MARKERS", "NOT_MEASURED", "NO_BYTE_CODE_ENV", "NULL_KEYRING", "PARENT_GRACE_S",
            "PARENT_PID_ENV", "PARENT_POLL_S", "PROC_STAT", "PROC_WAIT_S",
            "PYCACHE_PREFIX_ENV", "REAL_SUPERVISOR_ENV", "RECORD_FORMAT", "RUN_PID_ENV",
            "SELECTION_ENV", "SHARD_ENV",

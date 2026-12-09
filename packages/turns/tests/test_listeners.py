@@ -14,7 +14,7 @@ from moxi_dev.testing import PROC_WAIT_S, console_script, toml_string
 import moxi_turns as turns
 from fake_harness import FakeHarness
 import listener_targets
-from moxi_turns import listeners
+from moxi_turns import codex_hooks, listeners
 
 
 class Entry:
@@ -333,7 +333,8 @@ def test_a_listener_written_for_the_first_events_reads_the_longer_event():
     assert names[8:] == ["cwd", "agent_id", "tool", "tool_use_id", "is_error", "point",
                          "record_path", "text", "origin", "usage", "received_at",
                          "payload", "kind", "own", "delivery_by", "delivery_senders",
-                         "opens", "deadline", "invocation", "child", "end", "recent_turns"]
+                         "opens", "deadline", "invocation", "child", "end", "recent_turns",
+                         "tool_input", "tool_response", "tool_io_dropped"]
     full = turns.SessionEvent("after-tool", "claude", "s-1", {}, None, None, None, None,
                               "/w", "a-1", "Bash", "tu-1", is_error=False, point="after", record_path="/r.jsonl")
     assert (full.cwd, full.agent_id, full.point, full.record_path) == (
@@ -422,6 +423,126 @@ def test_an_after_tool_event_carries_its_deadline_the_arrival_plus_the_bound():
     got = float(at.ask(ev))
     assert before + 0.3 <= got <= time.monotonic() + 0.3
     at.close()
+
+
+def test_a_row_names_its_tools_as_a_list_or_one_name():
+    reg = _after_reg(Entry("cloud", [("after-tool", "listener_targets:io",
+                                      {"tools": ["RemoteTrigger", "Other"]}),
+                                     ("after-tool", "listener_targets:io",
+                                      {"tools": "RemoteTrigger"}),
+                                     ("after-tool", "listener_targets:after")]))
+    assert [ls.tools for ls in reg.listeners] == [
+        frozenset({"RemoteTrigger", "Other"}), frozenset({"RemoteTrigger"}), frozenset()]
+    assert reg.notices == () and reg.broken == ()
+    at = listeners.AfterTool(listeners.after_rows(reg), 0.3)
+    assert at.io_tools == ("Other", "RemoteTrigger")
+    at.close()
+
+
+@pytest.mark.parametrize("tools", [[""], [3], 7, {"a": 1}])
+def test_tools_that_are_not_tool_names_refuse_the_row(tools):
+    reg = _after_reg(Entry("cloud", [("after-tool", "listener_targets:io",
+                                      {"tools": tools})]))
+    assert reg.listeners == ()
+    assert "tool names" in reg.broken[0].reason
+
+
+@pytest.mark.parametrize("char", sorted(codex_hooks.UNSAFE_CHARS) + ["\n", "\x00"])
+def test_a_tool_name_the_hook_command_cant_carry_refuses_only_its_row(char):
+    reg = _after_reg(Entry("cloud", [("after-tool", "listener_targets:io",
+                                      {"tools": ["RemoteTrigger", f"Remote{char}Trigger"]})]),
+                     Entry("usage", [("after-tool", "listener_targets:io",
+                                      {"tools": "Bash"})]))
+    assert [ls.tools for ls in reg.listeners] == [frozenset({"Bash"})]
+    (broken,) = reg.broken
+    assert repr(char) in broken.reason and "hook command can't carry" in broken.reason
+    at = listeners.AfterTool(listeners.after_rows(reg), 0.3)
+    assert at.io_tools == ("Bash",)
+    codex_hooks.hook_command("ping", codex_hooks.POST_TOOL, "h", 1.0,
+                             io_tools=at.io_tools)
+    at.close()
+
+
+def test_tools_on_a_row_not_naming_after_tool_are_ignored_and_named():
+    reg = _after_reg(Entry("cloud", [("usage", "listener_targets:silent",
+                                      {"tools": ["RemoteTrigger"]})]))
+    assert [ls.tools for ls in reg.listeners] == [frozenset()]
+    assert "option 'tools' is for a row naming after-tool" in reg.notices[0].reason
+
+
+def _io_rows():
+    reg = _after_reg(Entry("cloud", [("after-tool", "listener_targets:io",
+                                      {"tools": ["RemoteTrigger"]})]),
+                     Entry("usage", [("after-tool", "listener_targets:io")]))
+    return listeners.after_rows(reg)
+
+
+def _io_calls():
+    return sorted((c for c in listener_targets.CALLS if c[0] == "io"),
+                  key=lambda c: (c[1], c[2] is None, c[4] is None))
+
+
+def test_a_row_naming_a_tool_gets_its_input_and_response_and_no_other_row_does():
+    rows = _io_rows()
+    assert list(rows) == ["listener_targets:io", "listener_targets:io#2"]
+    at = listeners.AfterTool(rows, 2.0)
+    response = {"status": 200, "json": "x" * 200_000, "summary": "20 triggers"}
+    at.ask(event("after-tool", tool="RemoteTrigger", tool_input={"action": "list"},
+                 tool_response=response))
+    at.ask(event("after-tool", tool="Bash", tool_input={"command": "ls"},
+                 tool_response={"stdout": "a"}))
+    _until_calls(4)
+    # The row naming RemoteTrigger got it whole; the row naming nothing, and every
+    # row's Bash call, got today's event.
+    assert _io_calls() == [
+        ("io", "Bash", None, None, None), ("io", "Bash", None, None, None),
+        ("io", "RemoteTrigger", {"action": "list"}, response, None),
+        ("io", "RemoteTrigger", None, None, None)]
+    assert at.dropped() == {}
+    at.close()
+
+
+def test_a_dropped_pair_reaches_the_naming_row_flagged_logged_once_and_counted(caplog):
+    rows = _io_rows()
+    at = listeners.AfterTool(rows, 2.0)
+    for _ in range(3):
+        at.ask(event("after-tool", tool="RemoteTrigger", tool_io_dropped=True))
+    _until_calls(6)
+    assert _io_calls() == [("io", "RemoteTrigger", None, None, True)] * 3 \
+        + [("io", "RemoteTrigger", None, None, None)] * 3
+    assert sum("would not fit a message" in r.getMessage() for r in caplog.records) == 1
+    assert at.dropped() == {"listener_targets:io": 3}
+    at.close()
+
+
+def _until_calls(n: int) -> None:
+    deadline = time.monotonic() + PROC_WAIT_S
+    while sum(c[0] == "io" for c in listener_targets.CALLS) < n:
+        assert time.monotonic() < deadline, listener_targets.CALLS
+        time.sleep(0.01)
+
+
+def test_the_endpoint_forwards_a_named_tools_pair_and_counts_drops_in_session(
+        make_endpoint):
+    reg = _after_reg(Entry("cloud", [("after-tool", "listener_targets:io",
+                                      {"tools": ["RemoteTrigger"]})]))
+    ep, _ = make_endpoint(FakeHarness(), registry=reg)
+    assert ep.after_tool_io == ("RemoteTrigger",)
+    ep.after_tool("RemoteTrigger", tool_input={"action": "get"},
+                  tool_response={"status": 200})
+    ep.after_tool("RemoteTrigger", tool_input={"action": "get"},
+                  tool_response={"status": 200}, tool_io_dropped=True)
+    _until_calls(2)
+    assert _io_calls() == [("io", "RemoteTrigger", {"action": "get"}, {"status": 200}, None),
+                           ("io", "RemoteTrigger", None, None, True)]
+    assert ep.session()["after_tool_dropped"] == {"listener_targets:io": 1}
+
+
+def test_an_endpoint_with_no_drop_answers_session_without_the_count(make_endpoint):
+    ep, _ = make_endpoint(FakeHarness(), registry=_after_reg(
+        Entry("usage", [("after-tool", "listener_targets:io")])))
+    assert ep.after_tool_io == ()
+    assert "after_tool_dropped" not in ep.session()
 
 
 def test_four_hung_calls_then_a_new_call_skips_the_row_at_once():

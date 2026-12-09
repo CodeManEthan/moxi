@@ -23,6 +23,7 @@ packages/moxi/src/moxi/proc.py	kp_proc.p_pid	the pid field of macOS's struct kin
 packages/moxi/src/moxi/proc.py	kthreadd	Linux's kernel thread daemon, pid 2
 packages/moxi/src/moxi/proc.py	p_pid	the pid field of macOS's struct kinfo_proc
 packages/moxi/src/moxi/terminal/_walk.py	hidepid	the Linux /proc mount option that hides other users' processes
+packages/moxi/src/moxi/terminal/_walk.py	pypy3	PyPy's interpreter program, named as one of the Python base names the walk reads as an interpreter
 packages/moxi/src/moxi/units/_listener.py	TCPS_LISTEN	macOS's TCP state of a listening socket, in netinet/tcp_fsm.h
 packages/moxi/tests/test_run.py	CommandLineToArgvW	the Windows API function whose rules split a command line
 packages/moxi/tests/test_settle_procs.py	nohup	the POSIX command that starts a program with hang-ups ignored

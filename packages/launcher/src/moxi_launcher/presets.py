@@ -491,7 +491,9 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
     harness. Those contexts also reach a definition named by one level of `from`; an
     unattached definition is checked for the defaults harness. Each effective attachment
     is then resolved with defaults below the preset, exactly as a launch resolves it.
-    An attachment may not contain `from`, including one written by hand. A definition
+    An attachment may not contain `from`, including one written by hand. A child's own
+    children (`[child.A.child.B]`) are checked with it, as the launch that turns it on
+    checks them. A definition
     that reports to its caller, and its `[defaults]` attachment, are checked as
     `launch_child` checks them; that attachment turns it on for no preset. In per-where
     form a refusal is kept once per where, child, code and problem, however many
@@ -524,14 +526,21 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
                 caller: bool = False):
         """Every problem of one resolved child in one context, added under `where`;
         the `Child` when it has none. `check_child` runs first, so a refusal it
-        raises is kept beside the rest `check_child_problems` finds. `caller` checks
-        it as `launch_child` does."""
+        raises is kept beside the rest `check_child_problems` finds. The children its
+        own preset turns on are then checked as a launch checks them
+        (`with_own_children`). `caller` checks it as `launch_child` does."""
         conditions = lambda condition, h=harness: (  # noqa: E731 -- bound harness
             catalog.CONDITIONS[condition](h) is None)
         try:
-            return children.check_child(name, values, harness, available=avail,
-                                        conditions=conditions, origin=origin,
-                                        caller=caller)
+            child = children.check_child(name, values, harness, available=avail,
+                                         conditions=conditions, origin=origin,
+                                         caller=caller)
+            own = children.nested(values)
+            if not own:
+                return child
+            return children.with_own_children(
+                cat, child, own, harness=harness, available=avail,
+                conditions=conditions, has_parent_name=None, briefs=None)
         except children.ChildRefused as exc:
             add(where, exc)
             skipped_first = False
