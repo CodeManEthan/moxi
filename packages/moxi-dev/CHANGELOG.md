@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- On macOS the test fence gives every directory by its real path (`/private/tmp/mx-...`,
+  not `/tmp/mx-...`), as it gives Windows' long spelling there. The products resolve the
+  paths they are given, so a test that built its expectation from the fence's spelling
+  failed against a right answer.
+- The test fence sets `PYTHON_KEYRING_BACKEND` to keyring's null backend on every system,
+  and clears a backend keyring already chose in the test's process, so no test and no
+  child it starts reaches the user's keychain. On macOS a write to the login Keychain
+  from a test's child waited for a password prompt no one saw, and the test hung.
 - `moxi-dev check` gains a static step, `reads`, run in every check after the shown-time
   step and owed as a part by the pre-check. It fails a package whose code or tests name
   another workspace member outside the package's declared set: a dynamic import, a

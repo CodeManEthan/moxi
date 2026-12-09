@@ -13,7 +13,7 @@ import re
 
 import pytest
 from moxi import modules
-from moxi_ui.testing.browser import press, settled
+from moxi_ui.testing.browser import press, settled, tab
 from playwright.sync_api import expect
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(60, method="thread")]
@@ -312,12 +312,12 @@ def test_the_band_under_the_top_line_stays_on_escape_a_click_and_a_focus_outside
     band.locator("a").first.focus()
     ui_page.keyboard.press("Escape")
     panel.click(position={"x": 5, "y": 300})
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     expect(band).to_be_visible()
     expect(button).to_have_attribute("aria-expanded", "true")
     # Tab is the browser's own: from Settings on to the band's first name.
     ui_page.locator("#moxi-settings").focus()
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     expect(band.locator("a").first).to_be_focused()
 
 
@@ -347,27 +347,27 @@ def test_at_a_phones_width_tab_walks_the_opened_band_in_the_order_it_is_seen(ui_
     ui_page.keyboard.press("Enter")
     expect(band).to_be_visible()
     # From the button to the band's first name, and from its last to Settings.
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     expect(names.first).to_be_focused()
     names.last.focus()
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     expect(settings).to_be_focused()
     expect(band).to_be_visible()
     # Shift+Tab walks back the same way.
-    ui_page.keyboard.press("Shift+Tab")
+    tab(ui_page, back=True)
     expect(names.last).to_be_focused()
     names.first.focus()
-    ui_page.keyboard.press("Shift+Tab")
+    tab(ui_page, back=True)
     expect(button).to_be_focused()
     expect(band).to_be_visible()
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     expect(names.first).to_be_focused()
     settings.focus()
-    ui_page.keyboard.press("Shift+Tab")
+    tab(ui_page, back=True)
     expect(names.last).to_be_focused()
     # From Settings the band closes and Tab goes on into the page, past the hidden names.
     settings.focus()
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     expect(band).to_be_hidden()
     expect(button).to_have_attribute("aria-expanded", "false")
     # The install choices' line is the next stop on the way in. It shows here: modules
@@ -375,13 +375,13 @@ def test_at_a_phones_width_tab_walks_the_opened_band_in_the_order_it_is_seen(ui_
     review = ui_page.locator("#moxi-review a")
     expect(review).to_have_text(re.compile(r"^\d+ install choices? to review$"))
     expect(review).to_be_focused()
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     assert ui_page.evaluate(_IN_PANEL)
     # With the band closed, Tab and Shift+Tab are the browser's own.
     button.focus()
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     expect(settings).to_be_focused()
-    ui_page.keyboard.press("Shift+Tab")
+    tab(ui_page, back=True)
     expect(button).to_be_focused()
     expect(band).to_be_hidden()
 
@@ -394,7 +394,7 @@ def test_at_a_phones_width_the_opened_band_closes_on_escape_a_click_outside_and_
     button.focus()
     ui_page.keyboard.press("Enter")
     expect(band).to_be_visible()
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     expect(band.locator("a").first).to_be_focused()
     ui_page.keyboard.press("Escape")
     expect(band).to_be_hidden()
@@ -426,7 +426,7 @@ def test_at_a_phones_width_the_opened_band_closes_on_escape_a_click_outside_and_
     panel.focus()
     expect(panel).to_be_focused()
     expect(band).to_be_visible()
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     expect(band).to_be_hidden()
     assert ui_page.evaluate(_IN_PANEL)
     # A person's press on the page closes it as the press moves the focus, before any click.

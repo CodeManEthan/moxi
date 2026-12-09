@@ -2,8 +2,9 @@
 360 px width check and the clipped-text check (`check_clipped`, which raises on what
 `read_clipped` finds); the shots a render test takes of its page (`shoot_page`, with
 `shot_height` and `shot_stem`); the two helpers a test uses to read back what its page
-copied, `ready_copying` and `copied`, in any engine; and `press`, the click that waits until
-no read that decides the page's layout is out (`settled`).
+copied, `ready_copying` and `copied`, in any engine; `press`, the click that waits until
+no read that decides the page's layout is out (`settled`); and `tab`, the key a keyboard
+user of the page's engine and system presses to move the focus on or back.
 
 The checks take a Playwright page (the sync API) already on the shell's document, signed
 in (`TestShell.sign_in`). They call only the page's own methods, so this module imports
@@ -15,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import sys
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -941,3 +943,21 @@ def press(locator: Any, *, wait_ms: int = WAIT_MS, **click_args: Any) -> None:
     locator.wait_for(state="visible", timeout=wait_ms)
     _settle_by(locator.page, deadline, wait_ms)
     locator.click(**click_args)
+
+
+def _focus_keys(page: Any) -> tuple[str, str]:
+    """The keys that move the focus on and back on `page`. WebKit on macOS follows the
+    system's keyboard navigation: a plain Tab there skips links, and buttons too unless
+    Full Keyboard Access is on, and Option-Tab walks every control. Every other engine and
+    system walks every control with Tab."""
+    browser = page.context.browser
+    if sys.platform == "darwin" and browser is not None and browser.browser_type.name == "webkit":
+        return "Alt+Tab", "Alt+Shift+Tab"
+    return "Tab", "Shift+Tab"
+
+
+def tab(page: Any, *, back: bool = False) -> None:
+    """Move the focus on `page` to the next control (`back`: the one before) by the key a
+    keyboard user of its engine and system presses: Option-Tab (Option-Shift-Tab) in WebKit
+    on macOS, Tab (Shift+Tab) elsewhere."""
+    page.keyboard.press(_focus_keys(page)[1 if back else 0])

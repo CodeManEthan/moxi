@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The POSIX IPC client keeps its socket non-blocking after it connects. A timed call
+  whose request fills the socket's write buffer now times out on macOS instead of
+  hanging; untimed reads and writes wait for the socket to become ready.
 - New core setting `dependents`: Python environments outside this install that hold Moxi
   packages and read the same config files, one row each (`name`, `env`, optional `sync`),
   empty by default. `moxi doctor` gives one `dependent <name>` row on module `moxi` for

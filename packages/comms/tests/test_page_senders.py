@@ -7,7 +7,6 @@ The kit (the local-backend rig, the pinned date, `post`, the strict app) is
 
 from __future__ import annotations
 
-import sys
 import urllib.parse
 
 import pytest
@@ -19,8 +18,6 @@ from test_page import run
 from test_page_messages import (  # noqa: F401 -- fixtures, found by pytest by name
     MAIN, PLANNER, at, backend, fresh_log, get_with_query, post, prose, queued, today)
 
-pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                reason="comms runs on Linux only")
 
 REVIEWER = "reviewer@proj-a"
 OTHER = "main@proj-b"

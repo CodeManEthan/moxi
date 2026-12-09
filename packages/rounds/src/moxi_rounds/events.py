@@ -234,10 +234,16 @@ TYPES = _types(
     # when they couldn't be read), their `fingerprint`, and the build's line passes it
     # was handed (`passed`). A queue project's check by CI writes one with `by` = `ci`
     # and no argv: the workflows its read named (`workflows`), the ids of the runs it
-    # read (`run`), and the exit code its reading gives, 0 for green and 1 for red.
+    # read (`run`), and the exit code its reading gives, 0 for green and 1 for red. A
+    # queue project's check in a cloud session writes one with `by` = `cloud` and no
+    # argv: the request's `branch`, the commit its result was read from
+    # (`result_commit`), the result's own exit code (`result_exit`), the `packages` it
+    # checked, its `failed_ids`, `flaky` tests and `environment_failures`, and the exit
+    # code 0 for a green result, 1 for any other.
     EventType("check.ran",
               ("stage", "step", "by", "commit", "merge_base", "argv", "exit_code",
-               "workflows", "run", "duration_s",
+               "workflows", "run", "branch", "result_commit", "result_exit", "packages",
+               "failed_ids", "flaky", "environment_failures", "duration_s",
                "output", "pick", "pick_folder", "pushed", "candidate", "batch",
                "check_lock", "available_mib", "need_mib", "estimate_mib", "reserved_mib",
                "measure", "places_held", "cap_mib", "cap_end", "lane", "lane_host", "lane_check_lock", "workers",
@@ -255,6 +261,13 @@ TYPES = _types(
     # merge, its exit code (`local`). A check by CI
     # names how the pre-check's gate let it run (`precheck`), as `check.ran` does. A
     # queue project's check by CI names the run ids it read too (`run`).
+    # A queue project's check in a cloud session was asked for: the stage, the tip
+    # (`commit`) and its merge-base with the target, and the branch the check's code and
+    # result are pushed to. Nothing else rounds records means a check asked of someone
+    # else and not yet run; the `check.ran` by the cloud for that branch answers it.
+    EventType("check.requested",
+              ("stage", "commit", "merge_base", "branch"),
+              required=("stage", "commit", "merge_base", "branch")),
     EventType("ci.read",
               ("stage", "commit", "merge_base", "status_argv", "ids_argv", "jobs_argvs",
                "workflows", "reading", "pushed", "candidate", "batch", "run", "excused",

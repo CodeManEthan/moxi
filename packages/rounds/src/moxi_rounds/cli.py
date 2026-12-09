@@ -1943,7 +1943,11 @@ def _declare_check(verbs) -> None:
             "declares ci, it pushes the tip to ci.remote when set (forced, to the "
             "branch name ci.ref gives, where it names one, never to ci.full_ref's), runs "
             "the local part unless it passed at the tip, and reads CI; --full runs the "
-            "full check instead.")
+            "full check instead. In a queue project checked in a cloud session "
+            "(check_by = \"cloud\"), it runs nothing here: it asks for the check, "
+            "recording the request and the branch its code and result go to, and exits "
+            "1 while it is pending; once the result is on that branch it reads it and "
+            "records it, exiting 0 when it is green and 1 otherwise.")
     parser = verbs.add_parser("check", help=said, description=said)
     parser.add_argument("round", metavar="ROUND", nargs="?",
                         help="the round, <project>/<slug>; left out in a build's "
@@ -1977,6 +1981,18 @@ def _declare_check(verbs) -> None:
                             "[projects.<key>.lanes.NAME] names, waiting in that "
                             "machine's line; refused when it can't be reached or isn't "
                             "ready")
+    parser.add_argument("--again", action="store_true",
+                        help="for a check in a cloud session: ask for a fresh run at the "
+                             "same tip, on a branch of its own (-r<n>), after a result "
+                             "that was not green or a run that left none")
+    parser.add_argument("--wait", action="store_true",
+                        help="for a check in a cloud session: read a pending result again "
+                             "every 60 s until it is there or the project's "
+                             "cloud_check.wait_s pass")
+    parser.add_argument("--local", action="store_true",
+                        help="for a build checked in a cloud session: run its scoped "
+                             "check here, as a project checked here would, in place of "
+                             "the cloud's; its pass meets the check")
     parser.add_argument("--if-due", action="store_true", dest="if_due",
                         help="run nothing and record nothing when a run is already "
                              "recorded at the tip, of any result, or the build is "
@@ -1988,7 +2004,7 @@ def _declare_check(verbs) -> None:
 
 
 def _check(args, out) -> int:
-    from . import checking
+    from . import checking, cloud_check
 
     name, stage = args.round, args.stage
     if name is None:
@@ -2003,9 +2019,13 @@ def _check(args, out) -> int:
     ran = checking.check(name, stage, by=_actor(args), step=args.step,
                          full=args.full, timeout_s=args.timeout_s, wait=not args.no_wait,
                          say=lambda line: print(line, file=sys.stderr, flush=True),
-                         urgent=args.urgent, lane=args.lane, if_due=args.if_due)
+                         urgent=args.urgent, lane=args.lane, if_due=args.if_due,
+                         ask_again=args.again, wait_for_result=args.wait,
+                         local=args.local)
     if isinstance(ran, checking.CiChecked):
         return _ci_checked(ran, args, out)
+    if isinstance(ran, cloud_check.CloudChecked):
+        return _cloud_checked(ran, args, out)
     if isinstance(ran, checking.NotRun):
         print(ran.line, file=out)
         code = ran.exit_code
@@ -2081,6 +2101,9 @@ def _precheck_words(done) -> str:
     owed and the command to run next."""
     from . import prechecking
 
+    if done.not_needed is not None:
+        return (f"{done.stage} of {done.name}: no pre-check is needed, {done.not_needed}; "
+                f"moxi rounds check {done.name} {done.stage} is its check")
     where = f"{done.stage} of {done.name} at {done.commit[:12]}"
     wait = f"{done.again} --wait"
     if done.exit_code == prechecking.NOT_RUN:
@@ -2345,6 +2368,9 @@ def _ci_checked(ran, args, out) -> int:
                else f"failed: exit {code}")
         print(f"{ci.LOCAL}: {how}, in {local['duration_s']:g} s; ran: "
               f"{shlex.join(local['argv'])}; output: {local['output']}", file=out)
+    elif ran.is_build:
+        print(f"read: the runs of ci.build_workflows at {ran.commit[:12]}; nothing runs "
+              "here for a build checked by CI", file=out)
     else:
         print(f"{ci.LOCAL}: not run; it passed at this tip before, or none is declared",
               file=out)
@@ -2364,6 +2390,57 @@ def _ci_checked(ran, args, out) -> int:
                     print(f"    {job['name']}: {job['reading']}{url}", file=out)
         for line in _ci_way_on(ran.name, ran.stage, reading["reading"]):
             print(f"  fix: {line}", file=out)
+    _warn_of(ran.failed, args.prog, args.verb)
+    return codes.OK if ran.passed else codes.ERROR
+
+
+def _cloud_checked(ran, args, out) -> int:
+    from . import cloud_check
+
+    again = f"moxi rounds check {ran.name} {ran.stage}"
+    print(f"check {ran.name} {ran.stage} at {ran.commit[:12]} (base "
+          f"{ran.merge_base[:12]}), in a cloud session: {ran.state}", file=out)
+    print(f"branch: {ran.branch}", file=out)
+    if ran.state == cloud_check.ASKED:
+        print(f"asked: request {ran.request['n']}, for a cloud-check lane to push the tip "
+              f"to {ran.branch} and run it; nothing runs here", file=out)
+        print(f"  next: {again} reads its result, or {again} --wait waits for it",
+              file=out)
+    elif ran.state in (cloud_check.PENDING, cloud_check.UNUSABLE):
+        read = f" at {ran.read.head[:12]}" if ran.read and ran.read.head else ""
+        print(f"read{read}: {ran.state}, nothing recorded", file=out)
+        for line in ran.why:
+            print(f"  {line}", file=out)
+        if ran.state == cloud_check.UNUSABLE:
+            print(f"  next: {again} --again asks for a fresh run", file=out)
+        else:
+            print(f"  next: {again} reads again, or {again} --wait waits for it",
+                  file=out)
+    else:
+        recorded = ran.ran
+        how = "recorded before" if ran.already else "recorded"
+        print(f"read: {cloud_check.RESULT_FILE} at {str(recorded.get('result_commit'))[:12]}, "
+              f"exit {recorded.get('result_exit')}; {how} as exit "
+              f"{recorded.get('exit_code')}", file=out)
+        for one in recorded.get("environment_failures") or ():
+            if isinstance(one, dict):
+                print(f"  environment failure {one.get('id')}: {one.get('kind')}, rerun "
+                      f"{one.get('rerun')}: {one.get('why')}", file=out)
+        flaky = recorded.get("flaky") or ()
+        if flaky:
+            print(f"  flaky: {', '.join(str(one) for one in flaky)}", file=out)
+        for line in ran.why:
+            print(f"  not green: {line}", file=out)
+        not_run = cloud_check.not_run_there(recorded.get("environment_failures") or [])
+        if ran.state == cloud_check.RED and not_run:
+            print(f"  not run in the cloud: {', '.join(not_run)}", file=out)
+            print(f"  fix: {again} --local runs the build's scoped check here, and its "
+                  "pass meets the check", file=out)
+        if ran.state == cloud_check.RED and (recorded.get("failed_ids") or not not_run):
+            print(f"  fix: fix and commit, then {again}; or {again} --again for a fresh "
+                  "run at this tip", file=out)
+    if ran.waited_s:
+        print(f"waited: {ran.waited_s:.0f} s", file=out)
     _warn_of(ran.failed, args.prog, args.verb)
     return codes.OK if ran.passed else codes.ERROR
 

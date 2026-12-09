@@ -137,7 +137,8 @@ def test_a_headless_launch_runs_under_its_waiter_and_its_row_is_the_harness(
         row = store.get(conn, "r1")
         harness = proc.identity(row.pid)
         assert row.pid == result.pid and harness is not None
-        assert "time.sleep(60)" in " ".join(harness_cmdline(row.pid))
+        wait_for(lambda: "time.sleep(60)" in " ".join(harness_cmdline(row.pid)),
+                 timeout=10)
         held = row.values["waiter"]
         assert held["pid"] not in (row.pid, os.getpid())
         assert proc.alive(proc.ProcId(held["pid"], held["started"]))

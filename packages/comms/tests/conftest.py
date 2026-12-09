@@ -99,21 +99,55 @@ def same_history_lines(text: str, out: str) -> bool:
 POSIX_MODES = pytest.mark.skipif(
     sys.platform == "win32",
     reason="file mode bits mean nothing on Windows, where the token store's rule is the "
-           "user's profile, which has tests of its own")
+           "owner and the access list, which have tests of their own")
 
 #: Whether a test checks a file's POSIX mode bits. On Windows they mean nothing (`os.chmod`
 #: sets only the read-only flag), so a test that also checks other things skips only its
 #: mode-bit assertion there and runs the rest.
 CHECKS_MODE_BITS = sys.platform != "win32"
 
+#: The mark of a Windows twin of a POSIX-mode test: it widens a path's access list with
+#: `widen_to_everyone`, which only Windows has.
+WINDOWS_ACL = pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="an access list widened with icacls is Windows's; Linux and macOS widen a "
+           "mode in the POSIX-mode test this one twins")
+
+
+def widen_to_everyone(path: Path) -> None:
+    """Grant Everyone read on `path` (Windows, through icacls), passed on to what a folder
+    holds: the access list's form of a mode wider than 0600 or 0700."""
+    import subprocess
+
+    grant = "*S-1-1-0:(OI)(CI)R" if Path(path).is_dir() else "*S-1-1-0:R"
+    subprocess.run(["icacls", str(path), "/grant", grant], check=True, capture_output=True)
+
 #: The mark of a test that runs a wrapper's launch or an adapter's watch of its harness.
-#: The Claude and Codex wrappers fork their adapter (`os.fork`) and watch the harness
-#: through a pidfd, so neither launches on Windows.
+#: The Claude and Codex wrappers fork their adapter (`os.fork`), so neither launches
+#: that way on Windows.
 LAUNCHES = pytest.mark.skipif(
     sys.platform == "win32",
-    reason="Windows: the wrappers fork their adapter and watch the harness through a "
-           "pidfd (os.fork, pidfd_open, select.poll), which Windows lacks, so no launch "
-           "runs there")
+    reason="Windows: the wrappers fork their adapter (os.fork), which Windows lacks, so "
+           "no forked launch runs there")
+
+class WrapperHandle:
+    """A stand-in for an adapter's `moxi.proc.Handle` on its wrapper: it reads ended once
+    `gone` is set (`WrapperHandle(ended=True)` starts ended)."""
+
+    def __init__(self, *, ended: bool = False):
+        self.gone = threading.Event()
+        if ended:
+            self.gone.set()
+
+    def wait(self, timeout_s=None) -> bool:
+        return self.gone.wait(timeout_s)
+
+    def ended(self) -> bool:
+        return self.gone.is_set()
+
+    def close(self) -> None:
+        pass
+
 
 #: The mark of a test that makes a Unix socket of its own (a 0.2 daemon or holder, a
 #: stale socket file). Python has no `AF_UNIX` on Windows, where comms' sockets are
@@ -127,8 +161,7 @@ UNIX_SOCKETS = pytest.mark.skipif(
 @pytest.fixture
 def profile(fence) -> Path:
     """A directory of the test's own inside its profile (the fence's home, `USERPROFILE`
-    on Windows), where a token store passes Windows's rule that credentials stay inside
-    the user's profile. A test whose store is read back makes it here."""
+    on Windows). A test whose store is read back makes it here."""
     return fence.profile_dir("profile")
 
 
@@ -670,12 +703,23 @@ def no_daemon_outlives_its_test(env):
     `threads_end` is: a daemon the test started, in this process or a child, has been
     told to stop by then. One that still holds its address fails the test it belongs to,
     so a leak shows where it is made, not as a collision in a later test. The address is
-    read before the test, from the roots `env` gives it."""
+    read before the test, from the roots `env` gives it, and judged under those roots:
+    on Windows the sweep finds a pipe's lock in the runtime directory the process names
+    now, and reads a pipe of any other as live, so a test that moved the runtime
+    (`roster_kit.point_at`) would fail here with nothing serving."""
     from moxi import ipc
 
     address = str(daemon_socket())
+    # Unset where a test's own `env` parameter stands in for the fixture.
+    runtime = os.environ.get("MOXI_COMMS_RUNTIME_DIR")
     yield
-    assert ipc.sweep(address) != "live", (
+    with pytest.MonkeyPatch.context() as roots:
+        if runtime is None:
+            roots.delenv("MOXI_COMMS_RUNTIME_DIR", raising=False)
+        else:
+            roots.setenv("MOXI_COMMS_RUNTIME_DIR", runtime)
+        swept = ipc.sweep(address)
+    assert swept != "live", (
         f"a comms daemon still serves {address} after the test; stop it in the test's "
         "teardown")
 

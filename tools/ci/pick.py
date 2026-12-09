@@ -73,7 +73,7 @@ ROUNDS_LEGS = ("first", "rest")
 
 #: The packages `every-os` runs alone, with only the package and what it needs
 #: installed, on each of `SYSTEMS`.
-EVERY_OS = ("moxi", "cache")
+EVERY_OS = ("moxi", "cache", "comms")
 
 #: The packages the Linux `browser` jobs run, in Chromium and Firefox.
 BROWSER = ("ui", "cache", "comms", "launcher", "usage", "loadout", "projects", "sessions",

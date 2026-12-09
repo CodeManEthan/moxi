@@ -373,6 +373,16 @@ def _config_kept(exc) -> None:
     log.error("%s; keeping the last good settings until the file is fixed", exc)
 
 
+def unclean_end(system: str = os.name) -> str:
+    """Who left the boot fence's intervals open, for its warning. On Windows the core's
+    supervisor ends the daemon by ending its job, so no stop there is clean and the
+    line says so instead of guessing."""
+    if system == "nt":
+        return ("the last daemon, which was ended by its supervisor or crashed; Windows "
+                "gives no clean stop")
+    return "a daemon that did not shut down cleanly"
+
+
 class Daemon:
     def __init__(self, record, *, db_path=None, socket_path=None, clock=time.time,
                  start_trim_thread: bool = True, history_path=None,
@@ -674,8 +684,8 @@ class Daemon:
         if self.binding_history.open():
             fenced = self.binding_history.fence()
             if fenced:
-                log.warning("boot fence: closed %d custody interval(s) left open by a "
-                            "daemon that did not shut down cleanly", fenced)
+                log.warning("boot fence: closed %d custody interval(s) left open by %s",
+                            fenced, unclean_end())
             # The tool tokens, after the fence cleared their bindings: those whose
             # session has positively ended are revoked here, the rest wait for their
             # adapter's next registration.

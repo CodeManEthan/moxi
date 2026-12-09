@@ -32,9 +32,12 @@ def put_key(name: str, *, enabled: bool) -> None:
     moxi.config.set_value("services", state.key(name), enabled, by="test")
 
 
-def other_system(monkeypatch, platform: str = "darwin") -> None:
+def other_system(
+        monkeypatch,
+        other_platform: str = "linux" if sys.platform == "darwin" else "darwin",
+) -> None:
     """Make every row of this system read as added on another one."""
-    monkeypatch.setattr(rows, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(rows, "sys", SimpleNamespace(platform=other_platform))
 
 
 # --- add, written -----------------------------------------------------------------------

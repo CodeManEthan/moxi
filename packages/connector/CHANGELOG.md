@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- On macOS the server takes the socket launchd holds for it, which it refused before as
+  not listening: it reads a passed socket through the core's `moxi.units.is_listener`.
+  Where Python has no `SO_ACCEPTCONN`, a passed socket is no longer taken as listening
+  unread.
 - Facilitate mode: the connector serves a tool of its own, `facilitate`, that the user
   turns on and off by asking the app. While a sign-in's switch is on, every tool reply
   under it carries a fixed reminder to pass the agents' and the user's words on as they
