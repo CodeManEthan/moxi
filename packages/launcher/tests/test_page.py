@@ -1384,6 +1384,7 @@ def test_the_announcement_declares_the_home_pieces_the_blocks_and_the_state_and_
     # It takes Home's facts about sessions; no other component of the launcher does.
     assert {name for name, decl in module.COMPONENTS.items() if "about" in decl} == {"running"}
     assert running["about"] == "session"
+    assert running["attributes"]["needs-drawn"]["type"] == "bool"
     # The Launches row comes after every other row a module may place on Home.
     launches = module.COMPONENTS["launches"]
     assert (launches["title"], launches["home"], launches["home_as"], launches["order"]) == (

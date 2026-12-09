@@ -163,7 +163,10 @@ COMPONENTS = {
                 "home": True, "home_as": "row", "about": "session", "order": 100,
                 "doc": "The sessions running now: how many, and opened, the first four",
                 "attributes": {"open": {"type": "bool",
-                                        "doc": "set by Home while the row is shown opened"}}},
+                                        "doc": "set by Home while the row is shown opened"},
+                               "needs-drawn": {"type": "bool",
+                                               "doc": "set by Home while it draws the "
+                                                      "uncovered sessions itself"}}},
     "launches": {"script": "launches.js", "title": "Launches", "contract": 1,
                  "place": "block", "home": True, "home_as": "row", "order": 999,
                  "doc": "The launch log: each launch's state, why one failed, its folder "

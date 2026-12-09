@@ -6,6 +6,12 @@
 // `<moxi-ui-row>` with `Open`, led by ui's `<moxi-ui-harness>` mark of its harness, and
 // `All sessions (N)` under them.
 //
+// Home sets the property `facts`, other modules' facts about sessions by each session's
+// claim: a typed name takes the place of the launcher's, and a session in a turn or idle
+// gets ui's `<moxi-ui-mark>` beside its harness mark, with the state's word leading its
+// second line. While Home sets the attribute `needs-drawn`, Home draws the uncovered
+// sessions itself, so the row leaves them out of its line and its list.
+//
 // It reads `/api/running` each time it is connected and each time the document is shown
 // again. At the desk it follows the topic `running`; on the phone, which has no stream, it
 // reads the route again every `POLL_MS` while the document is shown. On the phone it holds
@@ -24,9 +30,10 @@ import { api, gateway, installed, navigate, setAddress, subscribe, times } from 
 
 import { go } from "./go.ts";
 import {
-  allLabel, allPlace, hrefOf, onHome, openPlace, parseRunning, rowAttrs, rowReport, shownSessions,
+  allLabel, allPlace, factFor, hrefOf, markOf, onHome, openPlace, parseRunning, readHanded, rowAttrs, rowReport,
+  shownSessions,
 } from "./running-model.ts";
-import type { Place, Running, RunningEntry } from "./running-model.ts";
+import type { Facts, Place, Running, RunningEntry } from "./running-model.ts";
 
 const TAG = "moxi-launcher-running";
 /** On the phone, how often the row reads `/api/running` again while the document is shown. */
@@ -43,14 +50,20 @@ export class LauncherRunning extends LitElement {
     .s { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
     .s moxi-ui-row { flex: 1; min-width: 0; }
     .s moxi-ui-harness { margin-top: 7px; }
+    .s moxi-ui-rail { flex: none; margin-top: 13px; }
   `;
 
   static properties = {
     open: { type: Boolean, reflect: true },
+    needsDrawn: { type: Boolean, attribute: "needs-drawn" },
+    facts: { attribute: false },
     value: { state: true },
   };
 
   open = false;
+  needsDrawn = false;
+  /** Other modules' facts about sessions, as Home hands them; read by `readHanded`. */
+  facts: unknown = null;
   value: Running | null = null;
   #stop: (() => void) | null = null;
   #timer: ReturnType<typeof setInterval> | undefined;
@@ -76,7 +89,9 @@ export class LauncherRunning extends LitElement {
   }
 
   protected updated(changed: PropertyValues<this>): void {
-    if (changed.has("open") || changed.has("value")) this.#report();
+    if (changed.has("open") || changed.has("value") || changed.has("facts") || changed.has("needsDrawn")) {
+      this.#report();
+    }
   }
 
   #take(data: unknown): void {
@@ -93,7 +108,9 @@ export class LauncherRunning extends LitElement {
   /** Tells Home the row's line. */
   #report(): void {
     this.dispatchEvent(new CustomEvent("moxi-home-row", {
-      detail: rowReport(this.value, times, { desk: !gateway(), open: this.open, sessions: installed("sessions") }), bubbles: true, composed: true,
+      detail: rowReport(this.value, times, { desk: !gateway(), open: this.open, sessions: installed("sessions"),
+                                             facts: readHanded(this.facts), drawn: this.needsDrawn }),
+      bubbles: true, composed: true,
     }));
   }
 
@@ -103,17 +120,24 @@ export class LauncherRunning extends LitElement {
     const desk = !gateway();
     const sessions = installed("sessions");
     const all = allPlace(sessions, installed("turns"));
+    const facts = readHanded(this.facts);
     return html`
-      ${repeat(shownSessions(value), (entry) => entry.request_id, (entry) => this.#row(entry, desk, sessions))}
+      ${repeat(shownSessions(value, { drawn: this.needsDrawn }), (entry) => entry.request_id,
+               (entry) => this.#row(entry, desk, sessions, facts))}
       ${desk || !onHome(all) ? html`<div class="foot"><a href=${hrefOf(all)}
         @click=${(event: MouseEvent) => this.#go(event, all)}>${allLabel(value)}</a></div>` : nothing}`;
   }
 
-  #row(entry: RunningEntry, desk: boolean, sessions: boolean) {
-    const row = rowAttrs(entry, times, desk);
+  #row(entry: RunningEntry, desk: boolean, sessions: boolean, facts: Facts) {
+    const fact = factFor(entry, facts);
+    const row = rowAttrs(entry, times, desk, fact);
+    const mark = markOf(entry, fact);
     const opens = openPlace(entry, sessions);
     return html`<div class="s"><moxi-ui-harness name=${entry.harness} label=${entry.harness_name}
-        model=${entry.model ?? nothing}></moxi-ui-harness><moxi-ui-row data-request=${entry.request_id}
+        model=${entry.model ?? nothing}></moxi-ui-harness>${mark === null ? nothing
+      : html`<moxi-ui-rail size="small" data-mark=${mark.mark}><moxi-ui-mark quiet
+        state=${mark.mark === "working" ? "owed" : "none"} ?moving=${mark.mark === "working"}
+        label=${mark.words}></moxi-ui-mark></moxi-ui-rail>`}<moxi-ui-row data-request=${entry.request_id}
         title=${row.title} name=${row.name} where=${row.where ?? nothing}
         fact=${row.fact ?? nothing} ?fact-heavy=${row.factHeavy} lead=${row.lead ?? nothing}
         ?lead-heavy=${row.leadHeavy} time=${row.time ?? nothing} said-by=${row.saidBy ?? nothing}
