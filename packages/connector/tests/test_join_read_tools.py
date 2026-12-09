@@ -65,6 +65,10 @@ if (not all(modules.load(m).ok for m in TOOLS) or not _secrets.ok
     pytest.skip("memory, sessions, notes and secrets' chat redaction aren't installed "
                 "beside the host; the joins run in the workspace", allow_module_level=True)
 
+#: Every value a tool answers here, with the facilitate reminder added, is checked against
+#: the schema the door lists for it.
+pytestmark = pytest.mark.usefixtures("reminded_values")
+
 # Memory and sessions are optional beside the host and connector doesn't depend on them,
 # so the test reaches them by name, once the skip above has found them installed:
 # sessions through its API, memory's walk through its own modules.
