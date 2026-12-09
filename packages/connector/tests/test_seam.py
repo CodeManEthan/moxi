@@ -398,6 +398,34 @@ def test_a_good_entry_loads_its_provider(monkeypatch):
     assert entry.state == "loaded" and isinstance(entry.provider, Provider)
 
 
+def test_providers_of_interfaces_three_and_six_each_get_their_own_session_taker(monkeypatch):
+    """Loaded from the group: an interface-3 provider is handed the session id alone, an
+    interface-6 one the identifier with it, and one that declares both only the latter."""
+    from moxi import modules
+
+    got: list[tuple] = []
+    older = Provider(on_chat_session=lambda session: got.append(("older", session)))
+    newer = Provider(on_identified_session=lambda identifier, session: bool(
+        got.append(("newer", identifier, session))) or True)
+    both = Provider(on_chat_session=lambda session: got.append(("both-old", session)),
+                    on_identified_session=lambda identifier, session: bool(
+                        got.append(("both", identifier, session))))
+    monkeypatch.setitem(sys.modules, "fake_takers_mod",
+                        SimpleNamespace(OLDER=older, NEWER=newer, BOTH=both))
+    monkeypatch.setattr(modules, "extensions", lambda group: [
+        SimpleNamespace(name=name, target=f"fake_takers_mod:{name.upper()}",
+                        distribution=f"moxi-{name}") for name in ("older", "newer", "both")])
+    registry = providers_mod.Registry(providers_mod.load())
+    run(registry.start({}))
+    takers = registry.takers()
+    assert [module for module, _ in takers] == ["both", "newer", "older"]
+    answers = {module: take("claude-call", "session_x") for module, take in takers}
+    assert answers == {"both": False, "newer": True, "older": None}
+    assert sorted(got) == [("both", "claude-call", "session_x"),
+                           ("newer", "claude-call", "session_x"), ("older", "session_x")]
+    assert not any(row.name.endswith("session") for row in registry.status_rows())
+
+
 # -- the seam rule: the host imports nothing of a provider --------------------------------
 
 _HOST_MAY_IMPORT = {"moxi", "mcp", "uvicorn", "jsonschema", "starlette", "moxi_connector"}
