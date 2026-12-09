@@ -18,7 +18,7 @@ const line = (data) => mailLine(parseMail(data), NOW, UTC);
 test("one name with one message: the singular, and isn't", () => {
   assert.deepEqual(line(up(entry("curator", 1, at("2026-11-12T14:02:00Z")))), {
     parts: [{ text: "1 message waiting", heavy: true }, { text: " · curator isn't running" }],
-    time: "since 14:02", needs: WAITS,
+    time: "since 14:02", needs: WAITS, figures: [{ label: "waiting", value: 1 }],
   });
   assert.equal(WAITS, 20);
 });
@@ -29,6 +29,8 @@ test("two names: the count is their sum, joined by and", () => {
   assert.deepEqual(got.parts, [{ text: "3 messages waiting", heavy: true },
                                { text: " · curator and scout aren't running" }]);
   assert.equal(got.time, "since 09:15");
+  assert.deepEqual(got.figures, [{ label: "waiting", value: 3 }]);
+  assert.equal(got.items, undefined);
 });
 
 test("three names are all spelled out", () => {
@@ -90,7 +92,7 @@ test("the line carries only names, a count and a time", () => {
   data.waiting[0].text = "the parser fix is ready";
   const got = line(data);
   assert.ok(!JSON.stringify(got).includes("parser"));
-  assert.deepEqual(Object.keys(got), ["parts", "time", "needs"]);
+  assert.deepEqual(Object.keys(got), ["parts", "time", "needs", "figures"]);
 });
 
 test("parse refuses what it cannot read and leaves out a name it cannot say", () => {

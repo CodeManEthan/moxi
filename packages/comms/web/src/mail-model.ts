@@ -1,7 +1,8 @@
 // What comms' row on Home says, worked out with no DOM so the Node tests can read it: the
-// answer of `/api/mail` read and checked, and the row's line for Home. The formatter is passed
-// in, so the tests read the same words in any zone and locale. The line holds names, a
-// count and a time, never a message's text.
+// answer of `/api/mail` read and checked, and the row's report for Home: its line and the
+// count waiting as a figure. The formatter is passed in, so the tests read the same words
+// in any zone and locale. The report holds names, a count and a time, never a message's
+// text.
 
 /** One name with mail waiting that no live session holds; `since` is the oldest
  * message's time, in epoch seconds. */
@@ -19,11 +20,13 @@ export interface Mail {
   waiting: MailName[];
 }
 
-/** The row's line, as the `detail` of a `moxi-home-row` event. */
+/** The row's report, as the `detail` of a `moxi-home-row` event. Its one figure is the
+ * count of messages waiting; it sends no items, so its line is what needs the user. */
 export interface MailLine {
   parts: Array<{ text: string; heavy?: boolean }>;
   time?: string;
   needs?: number;
+  figures: Array<{ label: "waiting"; value: number }>;
 }
 
 import type { Times } from "/m/ui/client.js";
@@ -65,7 +68,8 @@ export function sinceWords(at: number, now: number, times: Times): string {
  * answered with an error, which Health reports.
  *
  * `3 messages waiting` (heavy) then ` · curator and scout aren't running`, with `since
- * 14:02`, the oldest message's time, at the right; the row needs the user (20).
+ * 14:02`, the oldest message's time, at the right; the row needs the user (20), and its
+ * figure `waiting` counts the messages.
  */
 export function mailLine(value: Mail | null, now: number, times: Times): MailLine | null {
   if (value === null || value.state !== "up" || value.waiting.length === 0) return null;
@@ -77,5 +81,6 @@ export function mailLine(value: Mail | null, now: number, times: Times): MailLin
             { text: ` · ${namesWords(names)} ${names.length === 1 ? "isn't" : "aren't"} running` }],
     time: `since ${sinceWords(oldest, now, times)}`,
     needs: WAITS,
+    figures: [{ label: "waiting", value: count }],
   };
 }

@@ -1,7 +1,7 @@
 // <moxi-comms-mail>: comms' row on Home. It says on one line how many messages wait for
 // names no live session holds, and whose they are, from `/api/mail`, and reports that line
-// to Home with a `moxi-home-row` event. It draws nothing itself: Home draws the row, as a
-// link to the comms page.
+// to Home with a `moxi-home-row` event, with the count as its `waiting` figure. It draws
+// nothing itself: Home draws the row, as a link to the comms page.
 //
 // It reads the mail when it is connected, when the document is shown again, and every
 // 30 s while the document is visible, at the desk and on the phone alike. A read that
