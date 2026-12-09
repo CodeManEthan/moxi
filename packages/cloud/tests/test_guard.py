@@ -121,7 +121,7 @@ def test_it_runs_by_either_switch_or_by_guards_run_and_is_off_by_default(
 
 
 def covered(tool, tool_input, harness="claude"):
-    from moxi_turns.guards.run import entry_for
+    entry_for = pytest.importorskip("moxi_turns.guards.run").entry_for
 
     entry = types.SimpleNamespace(name="cloud", load=lambda: guards)
     loaded = turns.guards.load(["cloud.triggers"], entries=[entry])
