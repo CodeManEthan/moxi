@@ -21,8 +21,9 @@ while the recipient's cache is cold), and it adds these commands:
   line segment from the watcher's record, such as `cache:12m3s`, and nothing when there
   is no record.
 - `moxi cache watch` runs the watcher in the foreground. `moxi install cache` writes it
-  as a unit of your system's supervisor (a systemd user unit on Linux) and starts it;
-  `moxi cache doctor` shows the unit and its state.
+  as a unit of your system's supervisor (a systemd user unit on Linux, a launch agent on
+  macOS, a Task Scheduler task on Windows) and starts it; `moxi cache doctor` shows the
+  unit, the id the supervisor knows it by, and its state.
 - `moxi cache timers [--json]` lists the timer's subscriptions, the refused ones and why,
   and when each subscription next asks about each live session.
 - `moxi cache doctor` checks the config, the lifetime table, the drift record and the
@@ -40,6 +41,25 @@ Code's sessions, and when two or more live sessions whose process started 30 min
 or more all have no clock, so the timer asks nothing about any of them; one such session
 alone warns. It warns too when the watcher has been active over 10 minutes and has
 written no reading. It reads only the reading, the clock records and the unit's state.
+
+The timer starts each ask detached, through the core, so it outlives the watcher: a stop
+or restart of the watcher's unit leaves the asks it started running. Each ask writes its
+output to a file of its own under cache's state folder, `asks/` in it, made before it
+runs; an ask that wrote nothing leaves no file, a file keeps its last 256 KiB, and the
+newest 32 are kept. When the watcher sees an ask end, it writes the ask's exit status to
+`timer.jsonl` in the same state folder and copies the file's last 4 KiB into its own log,
+each line prefixed with the subscriber and the session: the systemd journal on Linux, the
+launch agent's log file on macOS, the core gate's `watch.log` on Windows. A subscriber
+writes for an act, the start of a block and a fault, and nothing when it has nothing to
+do, so that log carries what a person should read. A watcher stopped with its cleanup writes a `timer.jsonl` line for
+each ask still running. One stopped without it, as the Windows task's stop and a crash
+stop it, logs nothing for an ask still running: that ask's own file is its record.
+
+On Windows two kinds of subscription are refused when they load, each with its reason in
+`moxi cache timers` and `moxi cache doctor`. One with `requires_env`, since a process's
+environment can't be read there; no subscription Moxi ships sets one. And one whose
+`run[0]` is a `.cmd` or `.bat` file, since cmd.exe would read its words; a subscriber that
+wants cmd.exe names it as `run[0]`, then `/c` and the batch file.
 
 With the `ui` extra, cache's page in Moxi's browser shell lists each session that has a
 clock record. A row is named as the Sessions page names it, by its typed name, else its
@@ -101,14 +121,20 @@ say `ruling` for `basis`; it is read the same.
 
 ## Install
 
-Linux, Python 3.12 or later, and [uv](https://docs.astral.sh/uv/).
+Windows, macOS or Linux, Python 3.12 or later, and [uv](https://docs.astral.sh/uv/).
 
 ```sh
 uv tool install moxi
 moxi install cache
+moxi cache doctor
 ```
 
-`moxi install cache` brings sessions with it. The core's README, at
+`moxi install cache` brings sessions with it, and `moxi install cache --with ui` adds the
+browser page. `moxi cache doctor` then shows the watcher's unit and its state. `moxi
+uninstall cache` stops and removes the unit and takes cache out of the `moxi` tool. It
+keeps cache's config and state under the core's uninstall rules, as for any module: cache
+declares no store, so `--purge` removes only the core's own logs for it. The core's
+README, at
 [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi/tree/main/packages/moxi), covers
 the `moxi` command and how `moxi install` works; the repository's README lists the other
 modules.
@@ -124,8 +150,8 @@ at Claude Code's install place under your home, `~/.local/bin/claude` (`claude.e
 Windows). With turns installed, each tick that reads that list also calls
 `turns.sessions()`, which probes every live turns endpoint and sweeps dead ones in turns'
 runtime folder, and adds each Claude session it lists that `claude agents` did not. Its
-unit is written by the core, so it needs a supervisor the
-core writes units for: a systemd user manager, launchd or Task Scheduler.
+unit is written by the core, so it needs a supervisor the core writes units for: a
+systemd user manager on Linux, launchd on macOS or Task Scheduler on Windows.
 
 ## License
 

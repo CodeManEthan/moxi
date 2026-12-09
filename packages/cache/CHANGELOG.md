@@ -65,7 +65,13 @@
   be read" for a `requires_env` subscription where a process's environment can't be read
   (always on Windows). It says "not asked: the process's environment cannot be read";
   `timer.ENV_UNREAD` names that entry of `missing_env`.
-- The package metadata records why its operating-system support remains Linux-only.
+- moxi-cache supports Windows, macOS and Linux. Its metadata names all three and no longer
+  declares an operating-system classifier exception, and its README's install words name
+  the three systems and their units: a systemd user unit, a launch agent, a Task Scheduler
+  task.
+- On Windows cache's page is served on the core's per-home pipe address, which moxi 0.1.12
+  brought: a browser shell started under an older core must be restarted after the core's
+  upgrade before cache's page answers.
 - With launcher installed, a warm row whose launch carries launcher's `next_keep_alive_at`
   ends line two in it, in place of the cost: `next keep-alive 19:49`, or `next keep-alive
   due` once that time has come. A null or missing time, or a failed read, draws nothing.
