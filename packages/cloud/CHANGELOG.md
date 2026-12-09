@@ -21,7 +21,7 @@ The first version.
   default: `triggers_guard.round` lets a cloud task that changes a repository start only
   from a commissioned stage of a round, and `triggers_guard.setup` holds a trigger to
   cloud's environment and the loadout repo. It judges Claude Code's `RemoteTrigger`
-  calls, `claude --cloud` in shell commands, and `moxi cloud start --task` run by an
-  agent, records admissions and refusals under cloud's state folder, and fails closed.
+  calls, `claude --cloud` in shell and PowerShell commands, and `moxi cloud start --task`
+  run by an agent, records admissions and refusals under cloud's state folder, and fails closed.
   `moxi doctor cloud` reports a switch on without what it needs. turns, rounds and comms
   are optional extras.

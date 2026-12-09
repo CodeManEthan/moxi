@@ -2,14 +2,16 @@
 
 turns reads `GUARDS` from the `moxi.turns.guards` entry `cloud`, so the guard's id is
 `cloud.triggers`. It covers Claude Code's `RemoteTrigger` and each harness's shell call
-(Claude Code's and Codex's `Bash`, OpenCode's `bash` and `shell`), the main loop's and
-every subagent's. It runs while cloud's switch `triggers_guard.round` is on, in a session
+(Claude Code's `Bash` and `PowerShell`, Codex's `Bash`, OpenCode's `bash` and `shell`),
+the main loop's and every subagent's. A shell call is read as PowerShell when it is Claude
+Code's `PowerShell` or Codex's `Bash` on Windows, where Codex runs PowerShell, and as `sh`
+otherwise (`shell_dialect`), as launcher's shell guards read theirs. It runs while cloud's switch `triggers_guard.round` is on, in a session
 whose start found `triggers_guard.setup` on (`setup_on`), or when turns' `guards.run`
 names it.
 
 A guard's `match` reads each input field alone, and one guard covers both tools, so its
 pre-filter is one regex any string of the input may meet (`MATCH`): `cloud` in any case
-with any quotes or backslashes between its letters (`COMMAND_MATCH`), or a string with no
+with any quotes, backslashes or backticks between its letters (`COMMAND_MATCH`), or a string with no
 blank that is not a read action's or `create_webhook_trigger`'s name (`ACTION_MATCH`). A
 `RemoteTrigger` `list` meets neither and never leaves the runner; every call that may
 need judging meets one, an unknown action included. Of what it gets, `judge` passes,
@@ -31,6 +33,7 @@ from __future__ import annotations
 
 import logging
 import re
+import sys
 from collections.abc import Mapping
 
 from moxi import modules
@@ -48,12 +51,16 @@ if not _turns.ok or _turns.api is None:
 NAME = "triggers"
 #: Claude Code's tool that makes and fires scheduled cloud tasks.
 TRIGGER_TOOL = "RemoteTrigger"
+#: Claude Code's shell call that runs PowerShell.
+POWERSHELL_TOOL = "PowerShell"
 #: The calls the guard covers, per harness.
-CALLS = {"claude": (TRIGGER_TOOL, "Bash"), "codex": ("Bash",),
+CALLS = {"claude": ("Bash", POWERSHELL_TOOL, TRIGGER_TOOL), "codex": ("Bash",),
          "opencode": ("bash", "shell")}
+#: The platform, as `sys.platform` names it, where Codex's shell call runs PowerShell.
+WINDOWS = "win32"
 #: The pre-filter's halves: a shell command that names cloud, and a word that is no read
 #: action's name; `MATCH` joins them.
-COMMAND_MATCH = r"""[cC][\\'"]*[lL][\\'"]*[oO][\\'"]*[uU][\\'"]*[dD]"""
+COMMAND_MATCH = r"""[cC][\\'"`]*[lL][\\'"`]*[oO][\\'"`]*[uU][\\'"`]*[dD]"""
 ACTION_MATCH = ("^(?!(?:" + "|".join(triggers.READ_ACTIONS + triggers.FIRE_ACTIONS)
                 + r")$)\S+$")
 MATCH = f"{COMMAND_MATCH}|{ACTION_MATCH}"
@@ -78,8 +85,19 @@ def judge(call):
     command = tool_input.get("command")
     if not isinstance(command, str) or _COMMAND.search(command) is None:
         return None
-    return _judged(lambda gate: gate.judge_shell(command, call.cwd,
+    dialect = shell_dialect(call.harness, call.tool)
+    return _judged(lambda gate: gate.judge_shell(command, call.cwd, dialect=dialect,
                                                  session=call.session_id, env=env))
+
+
+def shell_dialect(harness: str, tool: str, *, system: str | None = None) -> str:
+    """The dialect turns' shell reader reads a shell call in: `powershell` for Claude
+    Code's `PowerShell` and for Codex's `Bash` on Windows, `sh` otherwise. `system` is
+    the platform as `sys.platform` names it, this one's when None."""
+    system = system or sys.platform
+    if tool == POWERSHELL_TOOL or (harness == "codex" and system == WINDOWS):
+        return "powershell"
+    return "sh"
 
 
 def _judged(judging):
@@ -116,4 +134,5 @@ GUARDS = (
 )
 
 __all__ = ["ACTION_MATCH", "CALLS", "COMMAND_MATCH", "DEADLINE_MS", "GUARDS", "MATCH",
-           "NAME", "TRIGGER_TOOL", "judge", "setup_on"]
+           "NAME", "POWERSHELL_TOOL", "TRIGGER_TOOL", "WINDOWS", "judge", "setup_on",
+           "shell_dialect"]

@@ -40,10 +40,11 @@ create, and to an update or run for what it sets: the environment, the sources.
 
 **Which `RemoteTrigger` calls pass unjudged** (`passes`): `list`, `get`, `list_runs` and
 `get_run_log`; `create_webhook_trigger`; a `run` or `update` with no body; and an
-`update` or `run` whose body sets only `PASS_KEYS`. Every other action is refused. A
-`create` is judged whole. An `update` or `run` that sets the brief, the sources or any
-session field must carry both the brief and the sources; one that sets only the
-environment is judged on the setup half.
+`update` or `run` whose body sets only `PASS_KEYS`. Every other action is refused, and so
+is a body key the gate doesn't know, on either half. A `create` is judged whole. While the
+round half is on, an `update` or `run` that sets the brief, the sources or any session
+field must carry both the brief and the sources. The setup half judges an `update` or
+`run` only on the environment and the sources it sets.
 """
 
 from __future__ import annotations
@@ -396,7 +397,8 @@ def judge_call(action: object, body: object, facts: Facts) -> Verdict:
                         + ".")
     whole = action == "create" or read.brief is not None or read.urls is not None \
         or bool(read.session_keys - {"sources"})
-    if whole and action != "create" and (read.brief is None or read.urls is None):
+    if facts.round_on and whole and action != "create" \
+            and (read.brief is None or read.urls is None):
         sets = ("brief without its sources" if read.brief is not None
                 else "session without its brief")
         return _refused(

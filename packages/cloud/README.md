@@ -147,9 +147,19 @@ default; a switch takes effect for agent sessions started after it is set:
 Calls that only read or fire a trigger already judged pass without the gate reading
 anything: `list`, `get`, `list_runs`, `get_run_log`, `create_webhook_trigger`, a `run`
 with no body, and an `update` that sets only its name, schedule, enabled state or MCP
-connections. A `create` is judged whole. An `update` or `run` that changes the brief or
-the sources must send both, so the brief is judged against the repositories it will run
-with. An action or a body field the gate doesn't know is refused until cloud names it.
+connections. A `create` is judged whole. With the round half on, an `update` or `run`
+that changes the brief or the sources must send both, so the brief is judged against the
+repositories it will run with; the setup half alone judges only the environment and the
+sources it sets. An action or a body field the gate doesn't know is refused until cloud
+names it.
+
+In a shell command, the gate reads Claude Code's `Bash` and `PowerShell` calls and each
+other harness's shell call. A `PowerShell` call, and Codex's shell call on Windows, where
+Codex runs PowerShell, are read as PowerShell; the rest as a POSIX shell. A
+`claude --cloud` start's task is `--cloud`'s own argument, the word right after it (or
+`--cloud=<task>`), as Claude Code reads it; a start that gives `--cloud` none and has
+more than one other word that is no option is refused, asking for the task right after
+`--cloud`.
 
 A refusal tells the agent each reason and its fix. A gate that errors or runs out of
 time refuses what it would judge, naming `moxi doctor cloud`; a broken gate never stops a
@@ -166,6 +176,8 @@ What it can't see:
 - shell indirection: a `claude --cloud` inside `bash -c` is read, but one in a script
   file, behind a variable or inside `eval` is not seen, and one after a `cd` is judged
   against the folder the command started in;
+- a command or flag spelt through an expansion, such as `--cl$'o'ud` or `--c${X}loud`:
+  the shell builds `--cloud` only when it runs, so the gate never sees it;
 - a trigger made on claude.ai or in the Claude app, outside an agent's tools;
 - a bodiless `run` or a webhook firing a trigger that was made around the gate;
 - a repo whose `origin` is an SSH host alias: the stage's repo is read from the URL

@@ -4,6 +4,7 @@ records it keeps, and the shell's `claude --cloud`."""
 
 from __future__ import annotations
 
+import functools
 import importlib
 import json
 import subprocess
@@ -147,6 +148,20 @@ def test_the_match_sends_the_judge_only_what_it_may_judge(tool, tool_input, cove
 def test_it_covers_each_harness_s_shell_call():
     assert covered("Bash", {"command": "claude --cloud x"}, harness="codex")
     assert covered("shell", {"command": "claude --cloud x"}, harness="opencode")
+    assert covered("PowerShell", {"command": "claude --cloud 'x'"})
+    assert covered("PowerShell", {"command": "& claude --cl`oud 'x'"})
+    assert not covered("PowerShell", {"command": "Get-ChildItem -Force"})
+
+
+@pytest.mark.parametrize("harness, tool, system, dialect", [
+    ("claude", "Bash", "linux", "sh"), ("claude", "Bash", "win32", "sh"),
+    ("claude", "PowerShell", "linux", "powershell"),
+    ("claude", "PowerShell", "win32", "powershell"),
+    ("codex", "Bash", "darwin", "sh"), ("codex", "Bash", "win32", "powershell"),
+    ("opencode", "bash", "win32", "sh"),
+])
+def test_a_shell_call_is_read_in_its_host_s_dialect(harness, tool, system, dialect):
+    assert guards.shell_dialect(harness, tool, system=system) == dialect
 
 
 # -- failing closed, and never for a passing call ------------------------------------
@@ -260,9 +275,39 @@ def test_the_setup_half_alone_judges_a_trigger(stage):
     ("claude --cloud", [None]),
     ("claude -p 'no cloud here'", []),
     ("echo cloud", []),
+    ("claude --cloud 'Fix it' --model opus", ["Fix it"]),
+    ("claude --cloud 'Fix it' --model 'Not a build: x'", ["Fix it"]),
+    ("claude --cloud='Fix it' --model opus", ["Fix it"]),
+    ("claude 'Fix it' --cloud", ["Fix it"]),
+    ("claude --cloud 'costs $5'; echo \"$HOME\"", ["costs $5"]),
 ])
 def test_the_shell_reader_finds_each_cloud_start_and_its_task(command, tasks):
     assert [one.task for one in gate.shell_starts(command)] == tasks
+
+
+@pytest.mark.parametrize("command", [
+    "claude --cloud --model opus 'Fix it'", "claude --model opus 'Fix it' --cloud"])
+def test_a_task_that_isn_t_cloud_s_own_argument_among_other_words_is_refused(command):
+    (one,) = gate.shell_starts(command)
+    assert one.task is None and "right after --cloud" in one.unreadable
+
+
+@pytest.mark.parametrize("command, tasks", [
+    ("claude --cloud 'Fix it' --model opus", ["Fix it"]),
+    ("& claude --cloud 'Fix it'", ["Fix it"]),
+    ("& 'C:\\Tools\\claude.exe' --cloud \"Fix it\"", ["Fix it"]),
+    ("Set-Location C:\\x; claude.cmd --cloud 'one'", ["one"]),
+    ("powershell -Command \"claude --cloud 'nested'\"", ["nested"]),
+])
+def test_the_shell_reader_reads_powershell(command, tasks):
+    assert [one.task for one in gate.shell_starts(command, dialect="powershell")] == tasks
+
+
+def test_a_powershell_variable_task_is_unreadable():
+    (one,) = gate.shell_starts('claude --cloud "$task"', dialect="powershell")
+    assert one.unreadable
+    (literal,) = gate.shell_starts("claude --cloud '$task'", dialect="powershell")
+    assert literal.task == "$task"
 
 
 @pytest.mark.parametrize("command", [
@@ -295,6 +340,37 @@ def test_a_shell_start_is_judged_against_the_cwd_s_repo(stage, repo_dir):
     unread = guards.judge(call("Bash", {"command": 'claude --cloud "$TASK"'},
                                cwd=repo_dir))
     assert isinstance(unread, turns.Deny) and "literal text" in unread.reason
+
+
+def test_a_powershell_start_is_judged_against_the_cwd_s_repo(stage, repo_dir):
+    switches()
+    refused = guards.judge(call("PowerShell", {"command": "claude --cloud 'Fix it'"},
+                                cwd=repo_dir))
+    assert isinstance(refused, turns.Deny)
+    assert "attaches acme/api" in refused.reason
+    admitted = call("PowerShell", {"command": f"& claude --cloud '{LINE}' --model opus"},
+                    cwd=repo_dir)
+    assert guards.judge(admitted) is None
+    assert records(gate.ADMITTED)[0]["via"] == "shell"
+
+
+def test_a_codex_shell_call_on_windows_is_read_as_powershell(stage, repo_dir,
+                                                              monkeypatch):
+    read = []
+    real = gate.shell_starts
+
+    def shell_starts(command, *, dialect="sh", depth=0):
+        read.append(dialect)
+        return real(command, dialect=dialect, depth=depth)
+
+    monkeypatch.setattr(gate, "shell_starts", shell_starts)
+    monkeypatch.setattr(guards, "shell_dialect",
+                        functools.partial(guards.shell_dialect, system="win32"))
+    switches()
+    refused = guards.judge(call("Bash", {"command": "claude --cloud 'Fix it'"},
+                                cwd=repo_dir, harness="codex"))
+    assert isinstance(refused, turns.Deny) and "attaches acme/api" in refused.reason
+    assert read == ["powershell"]
 
 
 def test_a_shell_start_passes_with_the_round_half_off(stage, repo_dir):

@@ -303,6 +303,17 @@ def test_the_setup_half_judges_an_env_only_update_on_its_env():
     assert triggers.judge_call("run", bad, facts()).refused
 
 
+def test_the_setup_half_alone_lets_a_brief_only_update_pass():
+    setup_only = facts(round_on=False)
+    for action in ("update", "run"):
+        found = triggers.judge_call(action, body("Fix it.", None, env=None), setup_only)
+        assert not found.refused, found.text()
+    sources_only = body(None, [gh("acme/api")], env=None)
+    found = triggers.judge_call("update", sources_only, setup_only)
+    assert found.refused
+    assert "lack the loadout repo" in found.text() and "together" not in found.text()
+
+
 def test_each_setup_check_is_off_while_its_setting_is_empty():
     off = facts(environments=(), loadout_repos=())
     sent = body("Not a build: x", [gh("acme/api")], env="env_any")
