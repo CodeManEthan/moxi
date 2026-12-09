@@ -592,6 +592,10 @@ class CodexHarness(Harness):
         given = dict(given) if isinstance(given, dict) else {}
         decision = decide(self.guards.entries, tool, agent_id, given)
         if decision.deny is not None:
+            from . import run_limit
+
+            if decision.deny == run_limit.NO_GUARD:
+                run_limit.mark_refused(self.name, self.session_id, env=self.endpoint.env)
             return {"deny": decision.deny}
         if not decision.ask:
             return {}

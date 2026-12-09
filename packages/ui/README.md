@@ -135,12 +135,16 @@ Home, at `/m/ui/`, shows one main piece and a row per module with something to r
 `/m/ui/box/resume/<id>`, `/m/ui/box/name/<id>` and `/m/ui/box/project/<id>` are Home too:
 the main piece reads which one and opens on that session, name or project. Any other
 `box` path is not Home. A module takes a seat there by announcing a component with
-`home_as` (`"main"` or `"row"`)
+`home_as` (`"main"`, `"row"` or `"facts"`)
 and an `order`; a row component reports its line with a `moxi-home-row` event and Home
-draws it. A main piece that opens a panel at the window's right edge sends
+draws it. The report may also carry `items`, what needs the user, and `figures`, the row's
+counts and meters, and a row that draws them declares the `needs-drawn` attribute. A
+facts component draws nothing: it reports facts about sessions or harnesses with a
+`moxi-home-facts` event, and Home hands them, by key, to the rows that declare the same
+`about`. A main piece that opens a panel at the window's right edge sends
 `moxi-home-side` with the panel's width, and Home moves its column aside. [docs/home.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/home.md)
-has the fields, how rows are ordered and opened, the `needs` and `order` scales and the
-side panel's event.
+has the fields, how rows are ordered and opened, the items and figures, the facts join,
+the `needs` and `order` scales and the side panel's event.
 
 ## The row of a list
 
