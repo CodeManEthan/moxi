@@ -54,8 +54,8 @@ TOOLS = {
 }
 NAMES = [name for names in TOOLS.values() for name in names]
 #: The other tools the door lists beside them: the connector's own `startup`, served while
-#: notes gives its section, and notes' `handoff`, which writes.
-OTHERS = ["startup", "handoff"]
+#: notes gives its section, its own `facilitate`, and notes' `handoff`, which writes.
+OTHERS = ["startup", "facilitate", "handoff"]
 #: The tools those modules list beside their read tools: memory's `recall` starts work.
 NOT_READ = frozenset({"recall"})
 
@@ -64,6 +64,10 @@ if (not all(modules.load(m).ok for m in TOOLS) or not _secrets.ok
         or not callable(getattr(_secrets.api, "chat_redact", None))):
     pytest.skip("memory, sessions, notes and secrets' chat redaction aren't installed "
                 "beside the host; the joins run in the workspace", allow_module_level=True)
+
+#: Every value a tool answers here, with the facilitate reminder added, is checked against
+#: the schema the door lists for it.
+pytestmark = pytest.mark.usefixtures("reminded_values")
 
 # Memory and sessions are optional beside the host and connector doesn't depend on them,
 # so the test reaches them by name, once the skip above has found them installed:

@@ -191,6 +191,9 @@ jobs:
         with:
           version: "0.12.19"
           python-version: "3.12"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc
       - run: uv sync --locked --all-packages --all-extras
       # apt gives up on a host that doesn't answer in 20 s, not in minutes, so an archive
       # outage fails a try quickly and the window below tries again.

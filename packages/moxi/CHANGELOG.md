@@ -5,6 +5,37 @@
 - The POSIX IPC client keeps its socket non-blocking after it connects. A timed call
   whose request fills the socket's write buffer now times out on macOS instead of
   hanging; untimed reads and writes wait for the socket to become ready.
+- New core setting `dependents`: Python environments outside this install that hold Moxi
+  packages and read the same config files, one row each (`name`, `env`, optional `sync`),
+  empty by default. `moxi doctor` gives one `dependent <name>` row on module `moxi` for
+  each: it compares each Moxi distribution there with this install's (version, then the
+  `RECORD` files' paths and hashes; an editable copy by its source files), runs that
+  environment's own `moxi config <module> check` only for what differs, and is `fail`
+  when a reader there refuses this install's config, `warn` when code differs, a key is
+  left out, a module doesn't load there or the check can't run, else `ok`. Its fix is the
+  row's `sync`, then a restart. A bad row is one `warn` row `dependents` and is skipped.
+  New module `moxi.dependents` (`rows`, `roots`, `check`, `compare`, `probe`).
+- A module installed in an environment the `dependents` setting registers is no longer a
+  stray: `moxi` doesn't tell it and `moxi doctor` has no stray row for it. A core config
+  that can't be read leaves every stray in.
+- `moxi.proc.run(..., terminal=True)` runs a command on a private 120x40 pseudo-terminal
+  (a ConPTY pseudo-console on Windows) and returns a `TerminalRun`: exit code, plain-text
+  output and how it ended (by itself, a `watch` callback, or the deadline). New with it:
+  `proc.plain_text`, `proc.terminal_here` and `proc.NoTerminal`.
+- The catalogue lists cloud (`moxi-cloud`), which sets up a Claude Code cloud session
+  with your chosen Moxi modules and the project's data, marked `unreleased`. Its version
+  is 12.
+- Windows: `moxi.proc.alive` no longer reads a process that has exited as alive. psutil
+  can still list such a process while some handle on it is open, so `alive` also opens
+  one of its own and takes the end the system signals on it.
+- macOS: the agent test takes a framework build's `Python.app/Contents/MacOS/Python`
+  for a Python interpreter. That build's `bin/python3.x` starts it with its first
+  argument replaced, so a pytest run, or a Moxi program run by that Python, read as
+  neither, and a test kit's named run never stopped the climb.
+- Windows: `moxi.proc.spawn(..., cap=)` starts the child suspended and lets it run only
+  once it is in the cap's job, as `run` does, for every lifeline and `detached=True`. A
+  child that ran first could start a process outside the job, so a venv's `python.exe`
+  could leave the real interpreter neither limited by the cap nor ended with the job.
 - New `moxi.units.is_listener(sock)`: whether a socket the supervisor passed (systemd,
   launchd) is listening. On macOS, which refuses `SO_ACCEPTCONN`, it reads the TCP state
   from `TCP_CONNECTION_INFO`; elsewhere `SO_ACCEPTCONN`. A read the system refuses, or an

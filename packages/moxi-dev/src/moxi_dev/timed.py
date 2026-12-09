@@ -13,7 +13,8 @@ directory up whose `pyproject.toml` declares the uv workspace, the commit is the
 `.moxi-dev/timed/commit.json`, which only a tick writes once the tree verified against its
 stamp, and the record needs `--record-dir`; with no `commit.json` or no `--record-dir` the
 run exits 2 before measuring. With `memory_cap.tests` true, the measuring verb first
-restarts as one bound core run cap in `tests`, at one worker's figures, and the caller
+restarts as one bound core run cap in `tests`, at one worker's figures, handing on the
+run lock's descriptor a tick passed in `MOXI_TEST_TIMED_LOCK_FD` at its number, and the caller
 watches it as moxi-dev's scope outer does (`moxi_dev.scope`, The end of a runaway): a
 runaway held at or above 95 % of its MemoryHigh is ended at that line, said with
 `moxi-dev timed: ended for memory`, and exits 1. On Windows each
@@ -652,6 +653,21 @@ def _warn(text: str) -> None:
     print(f"moxi-dev timed: {text}", file=sys.stderr, flush=True)
 
 
+def _handed_lock(env: Mapping[str, str]) -> tuple[int, ...]:
+    """The run lock's descriptor a tick handed on in `TIMED_LOCK_FD_ENV`, open in this
+    process, for the capped restart to inherit at its number; none on Windows, or when it
+    names no open descriptor, which the restarted run then refuses (module doc, step 1)."""
+    given = env.get(TIMED_LOCK_FD_ENV, "").strip()
+    if WINDOWS or not given:
+        return ()
+    try:
+        fd = int(given)
+        os.fstat(fd)
+    except (ValueError, OSError):
+        return ()
+    return (fd,)
+
+
 def _timed_outer(argv: Sequence[str]) -> int | None:
     """Start the whole timed run in one configured run cap; None means in place."""
     policy = scope.read_policy(say=_warn)
@@ -672,7 +688,8 @@ def _timed_outer(argv: Sequence[str]) -> int | None:
         return None
     plan = proc.cap_plan(scope.core_cap(found, name="run", held=held), os.environ)
     child = proc.spawn([sys.executable, "-m", "moxi_dev", "timed", *argv],
-                       lifeline="watch", env=os.environ, cwd=Path.cwd(), cap=plan)
+                       lifeline="watch", env=os.environ, cwd=Path.cwd(), cap=plan,
+                       pass_fds=_handed_lock(os.environ))
     if isinstance(child, int):
         raise RuntimeError("a non-detached capped start returned no child")
     code = scope.follow(child, plan, found, kind="timed")

@@ -22,7 +22,8 @@ The first line, always first, before the runner sends anything:
      "listen_wait_ms": n, "prompt_wait_ms": n, "endpoint_version": "…",
      "pid": <endpoint pid>, "stop_after_clear": bool, "guards": [<entry>, ...],
      "guards_ok": bool, "stand_in": ["<fact>", ...],
-     "after_tool_wait_ms": n, "floors": {"<row id>": n, ...}}
+     "after_tool_wait_ms": n, "floors": {"<row id>": n, ...},
+     "after_tool_io": ["<tool>", ...]}
 
 A headless endpoint (`--headless`, a session nobody attends) speaks the same leg; its
 table never holds question mode.
@@ -68,6 +69,8 @@ the rows the floors let through: on the main loop (no `agentId`), a row whose fl
 above the context's tokens from the last `session.measure` is skipped; an agent's call,
 or a context not known yet (none since the last SessionStart), skips none.
 `after_tool_wait_ms` is `after_tool.wait_ms`, the bound the endpoint keeps on the rows.
+`after_tool_io` names the tools some after-tool row names (its `tools` option); a runner
+that finds none forwards no call's input or result.
 
 or, when the endpoint cannot start (its config is broken), its only line:
 
@@ -293,7 +296,10 @@ whole prompt wait inside `prompt_wait_ms`.
 
 `/ask/after-tool` — `{call: {tool, tool_use_id, agentId, is_error}, rows: [id, ...]}` after
 a tool call ran (`next(e)` resolved with a result or an error, not a deny), naming the
-rows the floors let through. The endpoint asks those rows, bounded together by
+rows the floors let through. For a tool `after_tool_io` names, `call` also carries
+`tool_input`, the call's input, and `tool_response`, the result's `result` as the runner
+holds it; when the body with them would pass `MAX_BODY`, it carries neither and
+`tool_io_dropped: true`. The endpoint hands them only to the rows naming the tool. The endpoint asks those rows, bounded together by
 `after_tool.wait_ms` from the ask's arrival; an id it doesn't know is skipped. Answer
 `{"ok": true, "context": "<text>" | null}`: the rows' texts joined, which go into the
 result's `context` after any guard lines. The runner bounds the trip by
@@ -345,6 +351,11 @@ once a minute: how long each of its hook handlers took, entry to return less the
 (`hooktimes`), apart from the report queue, so a lost batch costs only its samples.
 Answer `{"ok": true}`.
 
+`/run-limit/refused` — `{session_id}` from the runner, once a session, when its run-limit
+stand-in refused a call after a table came. The endpoint marks the session as turns marks
+every run-limit refusal (`run_limit.mark_refused`), under the session it knows, else the
+body's. Answer `{}`.
+
 `/gate/command` — `{request, agents, draft}` from the gate, for a command its runner
 queued, as it comes off the queue. The endpoint re-checks it and records its decision
 before it answers, as `/gate/entry` does.
@@ -395,9 +406,10 @@ PATH_USAGE = "/report/usage"
 PATH_GATE_ENTRY = "/gate/entry"
 PATH_GATE_COMMAND = "/gate/command"
 PATH_HOOK_TIMES = "/hook-times"
+PATH_RUN_LIMIT_REFUSED = "/run-limit/refused"
 PATHS = (PATH_REPORT, PATH_LIVE, PATH_AGENTS, PATH_RECENT, PATH_STOP, PATH_CONTEXT,
          PATH_GUARD, PATH_AFTER_TOOL, PATH_USAGE, PATH_GATE_ENTRY, PATH_GATE_COMMAND,
-         PATH_HOOK_TIMES)
+         PATH_HOOK_TIMES, PATH_RUN_LIMIT_REFUSED)
 
 #: The report kinds.
 R_SESSION, R_TURN_START, R_TURN_COMPLETE = "session", "turn.start", "turn.complete"
@@ -580,7 +592,8 @@ __all__ = ["LEG", "STOP_AFTER_CLEAR", "NOT_STOPPED_AFTER_CLEAR", "LINE_HELLO", "
            "LINE_LIVE", "LINE_AGENTS", "LINE_GUARDS", "LINE_FLOORS", "LINE_FORK", "LINE_FORK_CONTINUE", "LINE_FORK_CANCEL", "LINE_RECENT", "PATH_REPORT",
            "PATH_LIVE", "PATH_AGENTS", "PATH_RECENT", "PATH_STOP", "PATH_CONTEXT", "PATH_GUARD",
            "PATH_AFTER_TOOL", "PATH_USAGE",
-           "PATH_GATE_ENTRY", "PATH_GATE_COMMAND", "PATH_HOOK_TIMES", "PATHS", "R_SESSION",
+           "PATH_GATE_ENTRY", "PATH_GATE_COMMAND", "PATH_HOOK_TIMES", "PATH_RUN_LIMIT_REFUSED",
+           "PATHS", "R_SESSION",
            "R_TURN_START", "R_TURN_COMPLETE", "R_SUBMIT_CLOSE", "R_SUBMIT_BOUND", "R_APPEND_DONE",
            "R_APPEND_FAILED", "R_APPEND_HELD",
            "R_COMMAND_DONE", "R_FORK_STARTED", "R_FORK_DONE", "R_FORK_RELEASED", "R_FORK_LOST", "REPORTS", "END_RESOLVE", "END_DROP", "END_FAIL", "END_CARRIED", "ENDS",

@@ -1246,8 +1246,44 @@ def test_every_module_s_session_variables_are_cleared_and_no_plugin_keeps_one():
 
 
 #: A Python child's report: the names in its environment and the core's agent test.
-CHILD_REPORT = ("import json, os, moxi.terminal as t; "
-                "print(json.dumps({'names': sorted(os.environ), 'agent': t.agent()}))")
+#: Source that defines `chain()`: the asking process's interpreter, then each process from
+#: it up as the walk's process view reads it (its program and whether it is a pytest run,
+#: as the walk reads them, the system's name for it, the file it runs, its argv), for a
+#: row's failure message.
+CHAIN = """\
+def chain(limit=8):
+    import os, sys
+    import psutil
+    from moxi.terminal import _view, _walk
+    view = _view.default_view()
+    walker = _walk._Walk(view, _walk.Run(0, "", "", None),
+                         is_windows=bool(getattr(view, "windows", False)))
+    lines = [f"here: executable {sys.executable!r} real "
+             f"{os.path.realpath(sys.executable)!r} orig_argv "
+             f"{list(getattr(sys, 'orig_argv', []))!r} launcher "
+             f"{os.environ.get('__PYVENV_LAUNCHER__')!r}"]
+    pid = os.getpid()
+    while pid > 0 and len(lines) <= limit:
+        try:
+            found = view.read(pid)
+        except Exception as exc:
+            lines.append(f"{pid}: {type(exc).__name__} {exc}")
+            break
+        try:
+            exe = psutil.Process(pid).exe()
+        except Exception as exc:
+            exe = f"<{type(exc).__name__}>"
+        argv = list(found.argv or ())
+        lines.append(f"{pid}: program {walker.program(found)!r} pytest run "
+                     f"{walker.pytest_run(argv)} name {found.name!r} exe {exe!r} "
+                     f"argv {repr(argv)[:400]}")
+        pid = found.parent
+    return chr(10).join(lines)
+"""
+
+CHILD_REPORT = (CHAIN + "import json, os, moxi.terminal as t\n"
+                "print(json.dumps({'names': sorted(os.environ), 'agent': t.agent(), "
+                "'chain': chain()}))")
 
 RUN_PROBE = """\
 import json, os, subprocess, sys
@@ -1257,6 +1293,7 @@ from moxi import terminal
 CLEARED = {cleared!r}
 KEPT = {kept!r}
 REPORT = {report!r}
+exec({chain!r})
 #: The harness homes the per-test fence points into the test's tmp.
 HOMES = {homes!r}
 #: The kept homes the run's fence points under its own roots, with the values given.
@@ -1314,13 +1351,14 @@ def test_the_run_and_its_children_hold_no_session_variable_and_ask_as_in_ci(
     assert run_env[terminal.TEST_RUN_PID_ENV] == str(os.getpid())
     assert AT_COLLECTION is None
     for (seen, own, kept), cleared in ((module_children, fenced), (children(), fenced)):
-        assert own is None
+        assert own is None, chain()
         for kind, copies in COPYING.items():
             names = set(seen[kind]["names"])
             assert not names & cleared, (kind, sorted(names & cleared))
             if copies:
                 assert kept <= names, (kind, sorted(kept - names))
-            assert seen[kind]["agent"] == ("claude" if kind == "path" else None), kind
+            assert seen[kind]["agent"] == ("claude" if kind == "path" else None), (
+                kind, seen[kind]["chain"])
 
 
 def test_no_real_module_locator_reaches_a_session_fixture_or_test(run_env):
@@ -1343,6 +1381,28 @@ START = """\
 import subprocess, sys
 sys.exit(subprocess.run(sys.argv[1:], timeout=300).returncode)
 """
+#: The interpreter a macOS framework build's `bin/python3.x` starts, giving it this path
+#: as its first argument in place of its own.
+FRAMEWORK_PYTHON = re.compile(r"(.*/)?Python\.app/Contents/MacOS/Python")
+FRAMEWORK = ("/Library/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/"
+             "Contents/MacOS/Python")
+
+
+def stand_in_python() -> str:
+    """The interpreter a stand-in harness runs on, so the first argument it is given is
+    what the agent test reads: where this run's Python is a macOS framework build's
+    `Python.app/Contents/MacOS/Python`, that program as this run's command line gives it;
+    else `sys.executable`."""
+    first = sys.orig_argv[0] if sys.orig_argv else ""
+    return first if FRAMEWORK_PYTHON.fullmatch(first) else sys.executable
+
+
+@pytest.mark.parametrize("first, framework", [(FRAMEWORK, True),
+                                              ("/Users/ada/work/.venv/bin/python", False),
+                                              ("python3", False)])
+def test_a_stand_in_runs_on_a_framework_pythons_own_program(monkeypatch, first, framework):
+    monkeypatch.setattr(sys, "orig_argv", [first, "-m", "pytest"])
+    assert stand_in_python() == (FRAMEWORK if framework else sys.executable)
 
 
 def under_claude(where: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -1353,7 +1413,7 @@ def under_claude(where: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [claude, "-c", START, sys.executable, "-mpytest", "-p", "no:cacheprovider",
          f"--basetemp={where / 'inner'}", *args],
-        executable=sys.executable, cwd=where, env=dict(os.environ), capture_output=True,
+        executable=stand_in_python(), cwd=where, env=dict(os.environ), capture_output=True,
         text=True, timeout=300)
 
 
@@ -1382,7 +1442,7 @@ def test_a_run_clears_the_session_for_every_scope_and_child_and_keeps_its_inputs
     pytester.makeconftest('pytest_plugins = ["moxi_dev.testing"]\n')
     pytester.makepyfile(xinput=INPUT_PLUGIN)
     pytester.makepyfile(test_probe=RUN_PROBE.format(
-        cleared=cleared, kept=sorted(kept), report=CHILD_REPORT,
+        cleared=cleared, kept=sorted(kept), report=CHILD_REPORT, chain=CHAIN,
         homes=sorted(testing.HARNESS_HOMES),
         moved={name: kept[name] for name in ("MOXI_HOME", "MOXI_COMMS_HOME")},
         locators=sorted(locators)))
@@ -1428,7 +1488,8 @@ REPORT = {report!r}
 def test_a_child_names_the_harness():
     done = subprocess.run([sys.executable, "-c", REPORT], env=dict(os.environ),
                           capture_output=True, text=True, check=True)
-    assert json.loads(done.stdout)["agent"] == "claude"
+    report = json.loads(done.stdout)
+    assert report["agent"] == "claude", report["chain"]
 """
 
 

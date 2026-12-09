@@ -19,7 +19,9 @@ from moxi_sessions.testing import ClaudeTranscript
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows archive folders")
 
 TWO = "0190b000-0000-7000-8000-0000000000a2"
-#: A short answer wait, so a folder that never answers costs a test little.
+#: A short answer wait for the rows whose folders never answer, so they cost a test
+#: little. A row whose folder answers keeps the product's wait: a slow machine can take
+#: longer than this to start the child that tests a folder.
 WAIT_S = 0.6
 
 
@@ -54,10 +56,12 @@ def home(tmp_path, monkeypatch) -> Path:
     return home
 
 
-def configure(own_config: Path, claude: list[str]) -> None:
+def configure(own_config: Path, claude: list[str], *, wait_s: float | None = None) -> None:
+    """Write sessions' config with Claude's archive folders and, when `wait_s` is given,
+    the answer wait; otherwise the product's default wait holds."""
     quoted = ", ".join("'" + item + "'" for item in claude)
-    write_config(own_config, f"[claude]\narchives = [{quoted}]\n"
-                             f"[archives]\nanswer_wait_s = {WAIT_S}\n")
+    wait = "" if wait_s is None else f"[archives]\nanswer_wait_s = {wait_s}\n"
+    write_config(own_config, f"[claude]\narchives = [{quoted}]\n{wait}")
     archives.forget()
 
 
@@ -100,7 +104,7 @@ def test_a_drive_with_no_disk_is_offline_after_its_test(home, own_config, spawne
     if letter is None:
         pytest.skip("every drive letter has a disk")
     missing = f"{letter}:\\old"
-    configure(own_config, [missing])
+    configure(own_config, [missing], wait_s=WAIT_S)
     found = find.find("claude", TWO, include_archives=True)
     assert found.unknown
     assert found.probes[-1].outcome != "unreadable: is not an absolute path"
@@ -109,7 +113,7 @@ def test_a_drive_with_no_disk_is_offline_after_its_test(home, own_config, spawne
 
 def test_an_unreachable_unc_share_is_tested_and_offline(home, own_config, spawned):
     share = "\\\\moxi-no-such-host.invalid\\old"
-    configure(own_config, [share])
+    configure(own_config, [share], wait_s=WAIT_S)
     found = find.find("claude", TWO, include_archives=True)
     assert found.unknown
     assert found.probes[-1].outcome.startswith("unreadable: ")

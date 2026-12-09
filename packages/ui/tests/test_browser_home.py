@@ -1,8 +1,8 @@
 """Home in a browser: the main spot and its sentence, the rows Home draws from what row
-components report (nothing to report, a late report, needing the user, opening in place, held
-open, held open bare, a script that does not load), the column moving aside for a main
-piece's side panel, the Health row on a kept run and on a real one, a small install, the colours and the
-layout at 360 px.
+components report (nothing to report, a late report, needing the user, items and figures Home
+does not draw, opening in place, held open, held open bare, a script that does not load), the
+column moving aside for a main piece's side panel, the Health row on a kept run and on a real
+one, a small install, the colours and the layout at 360 px.
 
 The module's one test shell serves `ui` and the `fixture` module, whose two rows report
 only what a test tells them to (tests/fixture/moxi_fixture/web/rows.js). It runs no
@@ -234,6 +234,41 @@ def test_a_row_that_needs_the_user_rises_above_the_rest_and_the_sentence_goes(ui
     _say(ui_page, "row-two", quiet)
     _expect_shown(ui_page, [ONE, TWO, HEALTH])
     expect(_home(ui_page).get_by_text(SENTENCE)).to_be_visible()
+
+
+def test_a_needing_row_that_sends_items_and_figures_shows_only_its_parts_and_no_row_gets_needs_drawn(
+        ui_page):
+    items = [{"key": "20261201-1614-planner", "title": "planner", "words": "goes cold at 05:07 PM",
+              "harness": "claude", "harness_label": "Claude Code", "model": "opus",
+              "detail": "slot 4", "href": "/m/fixture/"},
+             {"key": "questions", "title": "3 questions", "words": "wait for an answer",
+              "needs": 10}]
+    figures = [{"label": "jobs waiting", "value": 9, "harness": "claude"},
+               {"label": "Codex weekly", "value": 92, "unit": "%", "max": 100, "tick": 61,
+                "harness": "codex"}]
+    _say(ui_page, "row-one", {"parts": [{"text": "1 session", "heavy": True},
+                                        {"text": " · goes cold soon"}],
+                              "time": "read 19:08", "needs": 20, "items": items,
+                              "figures": figures})
+    _expect_shown(ui_page, [ONE, HEALTH])
+    expect(_home(ui_page).get_by_text(SENTENCE)).to_have_count(0)
+    line = _line(ui_page, ONE)
+    expect(line.locator(".fact")).to_have_text("1 session · goes cold soon")
+    expect(line.locator(".time")).to_have_text("read 19:08")
+    # The entry is the line and the seat of the component, and nothing of an item or a
+    # figure shows.
+    children = _entry(ui_page, ONE).evaluate(
+        """entry => [...entry.children].map((child) => [child.localName, child.className,
+             [...child.children].map((inner) => inner.localName)])""")
+    assert children == [["a", "row", ["span", "span", "span"]],
+                        ["div", "seat", ["moxi-fixture-row-one"]]]
+    home = _home(ui_page)
+    for text in ("planner", "goes cold at 05:07 PM", "slot 4", "3 questions", "wait for an answer",
+                 "Claude Code", "opus", "jobs waiting", "Codex weekly", "92"):
+        expect(home.get_by_text(text)).to_have_count(0)
+    # Home sets `needs-drawn` on no component and on nothing else it draws.
+    expect(home.locator("[needs-drawn]")).to_have_count(0)
+    assert home.locator("moxi-fixture-row-one").evaluate("el => el.hasAttribute('needs-drawn')") is False
 
 
 def test_a_row_that_opens_shows_its_component_in_place_until_hide(ui_page):

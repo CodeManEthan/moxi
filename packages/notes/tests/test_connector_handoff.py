@@ -365,6 +365,13 @@ def test_no_temporary_file_is_left_behind(root, tool):
     assert [p.name for p in _chat_handoffs(root).iterdir()] == _notes(root)
 
 
+def _refusal(result, root: Path) -> str:
+    """A refused call's code and text, and every name in the chat-handoffs folder."""
+    found = sorted(p.name for p in _chat_handoffs(root).iterdir()) \
+        if _chat_handoffs(root).exists() else []
+    return f"refused {result.refusal}: {result.text} (the folder holds {found})"
+
+
 def test_two_calls_at_once_with_one_title_file_two_notes(root):
     _, provider = build(API)
     [tool] = [t for t in provider.tools if t.name == "handoff"]
@@ -374,7 +381,8 @@ def test_two_calls_at_once_with_one_title_file_two_notes(root):
                                     call_async(tool, {**BASIC, "done": ["other"]}))
 
     (first, _), (second, _) = asyncio.run(both())
-    assert not first.is_error and not second.is_error
+    assert not first.is_error, _refusal(first, root)
+    assert not second.is_error, _refusal(second, root)
     assert first.structured["path"] != second.structured["path"]
     assert len(_notes(root)) == 2
 
@@ -388,7 +396,9 @@ def test_two_calls_at_once_with_one_input_file_one_note(root):
                                     call_async(tool, dict(BASIC)))
 
     (first, _), (second, _) = asyncio.run(both())
-    assert first.structured["path"] == second.structured["path"]
+    assert not first.is_error, _refusal(first, root)
+    assert not second.is_error, _refusal(second, root)
+    assert first.structured["path"] == second.structured["path"], _notes(root)
     assert sorted([first.structured["already_filed"],
                    second.structured["already_filed"]]) == [False, True]
     assert len(_notes(root)) == 1

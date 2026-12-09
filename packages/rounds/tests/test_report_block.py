@@ -103,6 +103,36 @@ by = "curator"
 model = "a-model"
 """
 
+RENDER = f"""
+kind = "step"
+verdict = "fold-first"
+pass = "re-check"
+step = "render"
+by = "judge"
+model = "a-model"
+stage = "B2"
+head = "{HEAD}"
+
+[[finding]]
+id = "L1"
+severity = "major"
+state = "open"
+text = "the run button is cut at 390 px"
+page = "rounds:board"
+
+[[finding]]
+id = "L2"
+severity = "minor"
+state = "no-action"
+text = "the legend overlaps the first row"
+page = "rounds"
+before = true
+
+[[wait]]
+id = "W1"
+text = "rounds: the legend overlaps the first row, as at the base (L2)"
+"""
+
 WHOLE = {"design": DESIGN, "build": BUILD, "step": STEP, "majors": MAJORS, "retro": RETRO}
 
 
@@ -353,7 +383,7 @@ def test_a_key_of_another_kind_of_report_is_refused_and_says_whose_it_is(
 
 
 @pytest.mark.parametrize(("body", "table"), [
-    (DESIGN, "wait"), (DESIGN, "decision"), (STEP, "wait"), (STEP, "decision"),
+    (DESIGN, "wait"), (DESIGN, "decision"), (STEP, "decision"),
     (MAJORS, "finding"), (MAJORS, "wait"), (RETRO, "finding"), (RETRO, "wait"),
     (RETRO, "decision")])
 def test_a_table_of_another_kind_of_report_is_refused(block, body, table):
@@ -458,12 +488,94 @@ def test_a_file_with_no_block_or_two_is_refused_as_a_reports(tmp_path):
     assert two.line == 5
 
 
+# -- a render report ----------------------------------------------------------------------
+
+def test_every_key_of_a_render_report_is_read(block):
+    read = report_block.read(block(RENDER))
+    assert (read.kind, read.step, read.verdict) == ("step", "render", "fold-first")
+    assert [(one.id, one.page, one.before) for one in read.findings] == [
+        ("L1", "rounds:board", False), ("L2", "rounds", True)]
+    assert [(one.id, one.text) for one in read.waits] == [
+        ("W1", "rounds: the legend overlaps the first row, as at the base (L2)")]
+
+
+def test_a_finding_of_another_report_names_no_page(block):
+    assert [(one.page, one.before) for one in report_block.read(block(STEP)).findings] == [
+        (None, False), (None, False)]
+
+
+def test_a_render_finding_that_names_no_page_is_refused_at_the_finding(block):
+    path = block(changed(RENDER, 'page = "rounds:board"', ""))
+    [problem] = problems(path)
+    assert problem.what == ("the finding L1 of a render report names no page: each names "
+                            "the page it was seen on")
+    assert problem.line == line_with(path, "[[finding]]")
+    assert problem.fix == ('add page = "<module> or <module>:<route>", the page it was '
+                           "seen on")
+
+
+@pytest.mark.parametrize("bad", ['"a page"', '"-rounds"', "3", '"rounds:a b"'])
+def test_a_page_that_is_no_page_s_name_is_refused_on_its_line(block, bad):
+    path = block(changed(RENDER, 'page = "rounds:board"', f"page = {bad}"))
+    [problem] = problems(path)
+    assert problem.what.startswith("`page` is ")
+    assert problem.line == line_with(path, f"page = {bad}")
+
+
+@pytest.mark.parametrize("row", ['page = "rounds"', "before = true"])
+def test_a_report_of_another_step_gives_no_finding_a_render_key(block, row):
+    path = block(changed(STEP, 'id = "L1"', f'id = "L1"\n{row}'))
+    [problem] = problems(path)
+    key = row.split()[0]
+    assert problem.what == (f"the finding L1 gives `{key}`, and this report is of the "
+                            f"step security-review: `{key}` is a key of a finding of a "
+                            "render report only")
+    assert problem.line == line_with(path, row)
+
+
+@pytest.mark.parametrize("body", [BUILD, DESIGN])
+def test_a_report_of_a_build_or_a_design_gives_no_finding_a_page(block, body):
+    path = block(changed(body, 'id = "L1"', 'id = "L1"\npage = "rounds"'))
+    [problem] = problems(path)
+    assert problem.what == ("`page` is not a key of this `[[finding]]`: `page` is a key "
+                            "of a finding of a render report only")
+
+
+def test_a_report_of_another_step_lists_no_waiting_item(block):
+    path = block(STEP + '\n[[wait]]\nid = "W1"\ntext = "look at the page"\n')
+    [problem] = problems(path)
+    assert problem.what == ("the waiting item W1 is listed by a report of the step "
+                            "security-review: only a render report of a step lists "
+                            "waiting items")
+    assert problem.line == line_with(path, "[[wait]]")
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ('state = "open"', 'state = "fixed"'),
+    ('severity = "major"', 'severity = "minor"'),
+])
+def test_a_render_report_sent_back_with_no_blocker_or_major_open_is_refused(
+        block, old, new):
+    path = block(changed(RENDER, old, new))
+    [problem] = problems(path)
+    assert problem.what == ("the render report is fold-first and leaves no blocker or "
+                            "major open: a render report sent back owes its re-check "
+                            "through an open finding, and this one would owe none")
+    assert problem.line == line_with(path, "verdict =")
+
+
+def test_a_report_of_another_step_may_be_sent_back_with_nothing_open(block):
+    body = changed(STEP, 'verdict = "publishable"', 'verdict = "fold-first"')
+    assert report_block.read(block(body)).verdict == "fold-first"
+
+
 FILL = {
     ("", "verdict"): '"fold-first"', ("", "pass"): '"full"', ("", "by"): '"critic"',
     ("", "model"): '"a-model"', ("", "design"): "2", ("", "stage"): '"B1"',
-    ("", "head"): f'"{HEAD}"', ("", "step"): '"security-review"', ("", "stages"): '["B1"]',
+    ("", "head"): f'"{HEAD}"', ("", "step"): '"render"', ("", "stages"): '["B1"]',
     ("[[finding]]", "id"): '"L1"', ("[[finding]]", "severity"): '"blocker"',
     ("[[finding]]", "state"): '"open"', ("[[finding]]", "text"): '"it loses a note"',
+    ("[[finding]]", "page"): '"rounds"', ("[[finding]]", "before"): "true",
     ("[[wait]]", "id"): '"W1"', ("[[wait]]", "text"): '"look at the page"',
     ("[[decision]]", "id"): '"M1"', ("[[decision]]", "stage"): '"B1"',
     ("[[decision]]", "weight"): '"major"', ("[[decision]]", "forecloses"): "true",
@@ -512,7 +624,7 @@ def test_the_empty_block_of_each_kind_is_read_once_filled(tmp_path, kind):
     read = report_block.read(path)
     assert (read.kind, read.by, read.line) == (kind, "critic", 3)
     assert len(read.findings) == (1 if kind in ("design", "build", "step") else 0)
-    assert len(read.waits) == (1 if kind == "build" else 0)
+    assert len(read.waits) == (1 if kind in ("build", "step") else 0)
     assert len(read.decisions) == (1 if kind in ("build", "majors") else 0)
 
 

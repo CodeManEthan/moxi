@@ -9,11 +9,12 @@ import time
 
 import pytest
 
-from moxi_services import doctor, projects_link, state, store
+from moxi_services import alerts, awake, doctor, projects_link, state, store
 from moxi_services.errors import Busy
 
 from fake_units import Unit
 from services_kit import add, written
+from test_alerts import BadConfig, FakeComms
 
 PY = sys.executable
 
@@ -24,13 +25,13 @@ def by_name(found):
 
 def test_no_store_is_ok_and_creates_nothing(fake, store_path):
     found = list(doctor.rows())
-    assert [(r.name, r.state) for r in found] == [("store", "ok")]
+    assert [(r.name, r.state) for r in found] == [("store", "ok"), ("alerts", "off")]
     assert not store_path.exists()
 
 
 def test_a_store_newer_than_the_code_fails(fake, too_new):
     found = list(doctor.rows())
-    assert [(r.name, r.state) for r in found] == [("store", "fail")]
+    assert [(r.name, r.state) for r in found] == [("store", "fail"), ("alerts", "off")]
     assert "newer than" in found[0].detail and "moxi install services" in found[0].fix
 
 
@@ -38,7 +39,7 @@ def test_an_unreadable_store_fails(fake, store_path):
     store_path.parent.mkdir(parents=True, exist_ok=True)
     store_path.write_bytes(b"this is no database, not even close" * 100)
     found = list(doctor.rows())
-    assert [(r.name, r.state) for r in found] == [("store", "fail")]
+    assert [(r.name, r.state) for r in found] == [("store", "fail"), ("alerts", "off")]
 
 
 def test_a_busy_store_warns(fake, monkeypatch):
@@ -46,7 +47,8 @@ def test_a_busy_store_warns(fake, monkeypatch):
         raise Busy()
 
     monkeypatch.setattr(store, "read_rows", busy)
-    assert [(r.name, r.state) for r in doctor.rows()] == [("store", "warn")]
+    assert [(r.name, r.state) for r in doctor.rows()] == [("store", "warn"),
+                                                          ("alerts", "off")]
 
 
 def test_each_user_row_is_its_verdict(fake):
@@ -173,3 +175,79 @@ def test_every_row_state_is_one_the_doctor_reads(state_):
     from moxi.doctor import STATES
 
     assert state_ in STATES
+
+
+# --- the alert pass's row ----------------------------------------------------------------
+
+T0 = 1_796_000_000.0
+DAY = 24 * 3600.0
+
+
+def alerts_on():
+    import moxi.config
+
+    moxi.config.set_value("services", "alerts.enabled", value=True, by="test")
+
+
+def ring_record(state, *, at=T0, why="no chat address is recorded"):
+    alerts.write_record(alerts.Record(at=alerts.iso(at), ring=awake.Ring(
+        state, alerts.iso(at), why)))
+
+
+def test_the_alerts_row_is_off_while_its_switch_is(fake):
+    row = doctor.alerts_row(comms=FakeComms())
+    assert (row.name, row.state) == ("alerts", "off")
+    assert row.fix == "moxi config set services alerts.enabled true"
+
+
+def test_the_alerts_row_warns_without_comms_or_a_queue_owner(fake):
+    alerts_on()
+    absent = doctor.alerts_row(comms=None)
+    assert absent.state == "warn" and "comms is absent" in absent.detail
+    no_owner = doctor.alerts_row(comms=FakeComms(owner=""))
+    assert no_owner.state == "warn"
+    assert no_owner.fix == "moxi config set comms policy.queue_owner NAME"
+
+
+def test_the_alerts_row_names_a_comms_config_that_does_not_read(fake):
+    alerts_on()
+    row = doctor.alerts_row(comms=BadConfig())
+    assert row.state == "warn" and "comms' config can't be read" in row.detail
+    assert "the file is malformed" in row.detail and row.fix == "fix comms.toml"
+
+
+@pytest.mark.parametrize(("state", "fix"), [("off", doctor.RING_OFF_FIX),
+                                            ("failed", doctor.RING_FAILED_FIX)])
+def test_the_alerts_row_warns_on_a_ring_of_the_last_day_off_or_failed(fake, state, fix):
+    alerts_on()
+    ring_record(state)
+    row = doctor.alerts_row(comms=FakeComms(), now=T0 + 3600)
+    assert (row.state, row.fix) == ("warn", fix)
+    assert "no chat address is recorded" in row.detail
+    assert doctor.alerts_row(comms=FakeComms(), now=T0 + DAY + 60).state == "ok"
+
+
+def test_the_alerts_row_counts_the_last_days_alerts_by_reader(fake):
+    alerts_on()
+    readers = {}
+    for n, (reader, age) in enumerate([("owner", 60), ("owner", 120), ("operator", 60),
+                                       ("pending", 30), ("nobody", 2 * DAY)]):
+        key = ("doctor", "box-1", f"d{n}", "try-1")
+        readers[key] = awake.Reader(key, alerts.iso(T0 - age), reader)
+    alerts.write_record(alerts.Record(at=alerts.iso(T0), readers=readers,
+                                      ring=awake.Ring("rung", alerts.iso(T0))))
+    row = doctor.alerts_row(comms=FakeComms(), now=T0)
+    assert row.state == "ok"
+    assert row.detail == ("on; 4 alerts in the last day, by reader: 2 owner, 1 operator, "
+                          "1 pending")
+    alerts.path().unlink()
+    assert doctor.alerts_row(comms=FakeComms(), now=T0).detail == (
+        "on; no alert in the last day")
+
+
+def test_the_alerts_row_warns_on_a_record_that_does_not_read(fake):
+    alerts_on()
+    alerts.path().parent.mkdir(parents=True, exist_ok=True)
+    alerts.path().write_text("{not json", encoding="utf-8")
+    row = doctor.alerts_row(comms=FakeComms())
+    assert row.state == "warn" and "starts its counts again" in row.detail
