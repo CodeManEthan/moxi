@@ -74,15 +74,16 @@ def clock() -> Clock:
 
 @pytest.fixture
 def door(make_host, clock):
-    """`await door(origin=ORIGIN)`: the door with the real sign-in over the grants file in
-    the test's own state directory, on a clock the test moves."""
+    """`await door(origin=ORIGIN, callbacks=None, providers=None)`: the door with the real
+    sign-in over the grants file in the test's own state directory, on a clock the test
+    moves; `callbacks` the lists (default: Claude's two), `providers` as `make_host`'s."""
 
-    async def make(origin=ORIGIN, **kw):
-        host = await make_host()
-        oauth = OAuth(grants.Store(), host.calllog, callbacks={"claude": CALLBACKS}, clock=clock,
-                      **kw)
+    async def make(origin=ORIGIN, *, callbacks=None, providers=None, **kw):
+        host = await make_host(providers=providers)
+        oauth = OAuth(grants.Store(), host.calllog,
+                      callbacks=callbacks or {"claude": CALLBACKS}, clock=clock, **kw)
         host.signin = oauth
-        host.redirect_uris = CALLBACKS
+        host.redirect_uris = oauth.callbacks.entries
         app = build_app(origin, host)
         await app.start()
         return Door(Front(app, host), oauth, clock)
