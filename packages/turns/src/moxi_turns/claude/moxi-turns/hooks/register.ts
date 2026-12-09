@@ -19,11 +19,13 @@
 // Endpoint to runner: one JSON object per line on the child's stdout, by `op`:
 //   hello    {op, leg: 6, mod_sock, stop_wait_ms, listen_wait_ms, prompt_wait_ms,
 //            endpoint_version, pid, stop_after_clear, guards, guards_ok, stand_in,
-//            after_tool_wait_ms, floors}
+//            after_tool_wait_ms, floors, after_tool_io}
 //            the first line. Before it the runner sends nothing, and it sends nothing to an
 //            endpoint whose leg it does not speak. `stop_after_clear` false: after a clear
 //            the runner stops no shell (each listed one is left, `not-stopped-after-clear`).
-//            `guards` is the guard table (below); `floors` the after-tool rows (below).
+//            `guards` is the guard table (below); `floors` the after-tool rows, and
+//            `after_tool_io` the tools whose input and result the after-tool ask carries
+//            (below).
 //            A headless session's endpoint (`--headless`) sends the same lines; its
 //            table never holds question mode.
 //   guards   {op, table, guards_ok, stand_in}   the guard table again, at each ready; it
@@ -93,10 +95,14 @@
 //                -> {deny?, lines, broken}   a call judge entries cover (the guards, below);
 //                at a permission ask {call: {tool, input, agentId, cwd, permission_mode,
 //                transcript_path, prompts?}, guards: [id], step: 'ask'} -> {deny?}
-//   /ask/after-tool {call: {tool, tool_use_id, agentId, is_error}, rows: [id]}
+//   /ask/after-tool {call: {tool, tool_use_id, agentId, is_error, tool_input?,
+//                tool_response?, tool_io_dropped?}, rows: [id]}
 //                -> {context: string | null}   after a call ran (after-tool, below)
 //   /report/usage {usage}                                   -> {}  outside the queue (below)
 //   /hook-times  {samples: [{event, ms}]}                   -> {}  at most once a minute
+//   /run-limit/refused {session_id}                         -> {}  the run-limit stand-in
+//                refused a call after a table came, once a session; the endpoint marks
+//                the session (the run-limit stand-in, below)
 //   The gate asks on the same socket: /gate/entry {nonce, draft, agents} and
 //   /gate/command {request, agents, draft} -> {verdict: pass} | {verdict: drop, reason,
 //   text}; `draft` and `agents` are the gate's readings.
@@ -280,7 +286,8 @@
 // once beside `MOXI_TURNS_TOOLS`), every tool call other than a reporting child's listed
 // safely quoted `moxi turns report` command is refused with `NO_RUN_LIMIT_DENY` while no
 // table has come, while the table holds no `turns.run-limit` entry, and while the line's
-// `stand_in` names `run_limit`: the run limit fails closed.
+// `stand_in` names `run_limit`: the run limit fails closed. Such a refusal after a table
+// came is posted to /run-limit/refused once a session, outside the report queue.
 // The stand-ins: while the runner holds a table made from a config that reads, it refuses
 // by the same rules, with the same reasons, the calls of each fact the line's `stand_in`
 // names (`removal`, `no_nested_agents`, `ask_step`: a guard that is on didn't load), before
@@ -335,7 +342,12 @@
 // SessionStart, are below its floor; an agent's call, or a context not known, skips none.
 // With every row skipped no trip is made. The answer's `context` goes into the result's
 // `context` after the guards' lines. The trip is timed as the hook-time event `after-tool`
-// and left out of the tool.call event's own time.
+// and left out of the tool.call event's own time. For a tool the hello's `after_tool_io`
+// names, `call` also carries `tool_input`, the call's input, and `tool_response`, the
+// result's `result`; when the body with them would pass the endpoint's 4 MiB body less
+// IO_MARGIN_BYTES (or can't be written as JSON), it carries neither and
+// `tool_io_dropped: true`, and the call is still asked about. A hello naming none, or an
+// endpoint that sends no `after_tool_io`, adds neither to any call.
 //
 // Usage: on each `session.measure` whose `changed` names `context` or `rateLimits`, and
 // at each main-loop `turn.complete` from `$.session.usage()`, the runner posts the
@@ -424,7 +436,7 @@ import type { MoxiTurnsSession } from '../types'
 
 type Dollar = EngineInterface
 
-const MOD_VERSION = '0.3.13'
+const MOD_VERSION = '0.3.15'
 const GATE = 'moxi-turns-gate'
 const MARGIN_MS = 1000
 const REPORT_WAIT_MS = 1000
@@ -509,13 +521,17 @@ const ENDED = /not running|no longer running|already (?:stopped|completed|finish
 const HOOK_TIMES_MS = 60_000
 /** `after_tool.wait_ms`'s default, when the hello names none. */
 const AFTER_TOOL_WAIT_MS = 300
+/** The largest body the endpoint takes (claude_leg's MAX_BODY). */
+const MAX_BODY_BYTES = 4 * 1024 * 1024
+/** What an after-tool body carrying a call's input and result leaves free of MAX_BODY_BYTES. */
+const IO_MARGIN_BYTES = 256
 const HOOK_TIMES_MAX = 1000
 
 const ENDPOINT = { plugin: 'moxi-turns', key: 'endpoint' } as const
 const COMMAND = { plugin: 'moxi-turns', key: 'command' } as const
 const SESSION = { plugin: 'moxi-turns', key: 'session' } as const
 
-type Hello = { sock: string; stopWaitMs: number; listenWaitMs: number; promptWaitMs: number; stopAfterClear: boolean; afterToolWaitMs: number }
+type Hello = { sock: string; stopWaitMs: number; listenWaitMs: number; promptWaitMs: number; stopAfterClear: boolean; afterToolWaitMs: number; afterToolIo: ReadonlySet<string> }
 type Json = Record<string, unknown>
 type Report = { kind: string; fields: Json; seq: number; landed: Promise<Json | undefined>; land: (answer?: Json) => void }
 /** One entry of the guard table, ready to match. */
@@ -634,6 +650,9 @@ let toolListStandIn = false
 /** Whether the last table's line named the run-limit stand-in (`stand_in` holds
  *  `run_limit`). */
 let runLimitStandIn = false
+/** The session whose run-limit stand-in refusal the endpoint has taken
+ *  (`/run-limit/refused`), or null. */
+let runLimitToldFor: string | null = null
 /** The prompts waiting for a main turn, in the order seen. */
 let waiting: Seen[] = []
 /** The prompts of the main turn now running (or of the last one, until the next starts). */
@@ -1569,7 +1588,7 @@ async function onLine($: Dollar, line: string): Promise<void> {
     const fields: Json = { session_id: sessionId, mod_version: MOD_VERSION }
     if (typeof kept?.transcript_path === 'string' && kept.transcript_path !== '') fields.transcript_path = kept.transcript_path
     queue.unshift({ kind: 'session', fields, seq: 0, landed, land })
-    hello = { sock, stopWaitMs: num(m.stop_wait_ms, 2000), listenWaitMs: num(m.listen_wait_ms, 2000), promptWaitMs: num(m.prompt_wait_ms, num(m.listen_wait_ms, 2000)), stopAfterClear: m.stop_after_clear !== false, afterToolWaitMs: num(m.after_tool_wait_ms, AFTER_TOOL_WAIT_MS) }
+    hello = { sock, stopWaitMs: num(m.stop_wait_ms, 2000), listenWaitMs: num(m.listen_wait_ms, 2000), promptWaitMs: num(m.prompt_wait_ms, num(m.listen_wait_ms, 2000)), stopAfterClear: m.stop_after_clear !== false, afterToolWaitMs: num(m.after_tool_wait_ms, AFTER_TOOL_WAIT_MS), afterToolIo: toolNames(m.after_tool_io) }
     if (m.guards !== undefined) takeTable($, m.guards, m)
     if (m.floors !== undefined) takeFloors($, m.floors)
     helloSeen()
@@ -2116,6 +2135,28 @@ export function runLimitDeny(
   return null
 }
 
+/** Tell the endpoint that the run-limit stand-in refused a call of this session, once a
+ *  session: it marks the session, as turns marks every run-limit refusal. Only once a
+ *  table has come, so a refusal while the endpoint starts marks nothing. A post that
+ *  fails is logged and sent again at the next such refusal. Never throws. */
+async function tellRunLimitRefused($: Dollar): Promise<void> {
+  if (hello === undefined || ended) return
+  let sessionId: string | null = null
+  try {
+    sessionId = await $.session.id()
+  } catch {
+    sessionId = null
+  }
+  if (sessionId === null || sessionId === runLimitToldFor) return
+  runLimitToldFor = sessionId
+  try {
+    await post($, hello.sock, '/run-limit/refused', { session_id: sessionId })
+  } catch (err) {
+    if (runLimitToldFor === sessionId) runLimitToldFor = null
+    log($, `the run-limit refusal was not sent: ${String(err)}`)
+  }
+}
+
 /** What refuses a call before its table decides, now: the tool-list stand-in, the
  *  run-limit stand-in, then the pre-table rule while no table made from a config that
  *  reads is held, else the stand-ins the last line named. */
@@ -2348,6 +2389,25 @@ function takeFloors($: Dollar, v: unknown): void {
   floors = parsed
 }
 
+/** The tool names an `after_tool_io` field holds; anything but a list of strings: none. */
+export function toolNames(v: unknown): ReadonlySet<string> {
+  return new Set(Array.isArray(v) ? v.filter((t): t is string => typeof t === 'string') : [])
+}
+
+/** The after-tool ask's body for a call of a tool whose input and result the rows get: with
+ *  `tool_input` and `tool_response` when the body fits `maxBytes`, else with neither and
+ *  `tool_io_dropped`. */
+export function withToolIo(call: Json, rows: string[], input: Json, response: unknown, maxBytes: number): Json {
+  const full = { call: { ...call, tool_input: input, tool_response: response }, rows }
+  let bytes: number
+  try {
+    bytes = new TextEncoder().encode(JSON.stringify(full)).length
+  } catch {
+    bytes = Infinity
+  }
+  return bytes <= maxBytes ? full : { call: { ...call, tool_io_dropped: true }, rows }
+}
+
 /** The after-tool rows a call reaches: every row for an agent's call or an unknown
  *  context; on the main loop, the rows whose floor the context has reached. */
 export function afterRows(table: Readonly<Record<string, number>>, agentId: unknown, tokens: number | null): string[] {
@@ -2362,9 +2422,12 @@ async function afterTool($: Dollar, w: Watch, e: Json, r: unknown): Promise<stri
     if (hello === undefined || ended || r === null || typeof r !== 'object' || (r as Json).deny !== undefined) return []
     const rows = afterRows(floors, e.agentId, contextTokens)
     if (rows.length === 0) return []
-    const call = { tool: e.tool, tool_use_id: e.tool_use_id, agentId: isMain(e.agentId) ? null : e.agentId, is_error: (r as Json).isError === true }
+    const call: Json = { tool: e.tool, tool_use_id: e.tool_use_id, agentId: isMain(e.agentId) ? null : e.agentId, is_error: (r as Json).isError === true }
+    const body = hello.afterToolIo.has(String(e.tool))
+      ? withToolIo(call, rows, inputOf(e), (r as Json).result, MAX_BODY_BYTES - IO_MARGIN_BYTES)
+      : { call, rows }
     const t0 = performance.now()
-    const answer = await ask($, '/ask/after-tool', { call, rows }, hello.afterToolWaitMs + MARGIN_MS)
+    const answer = await ask($, '/ask/after-tool', body, hello.afterToolWaitMs + MARGIN_MS)
     const ms = performance.now() - t0
     w.away += ms
     sample($, 'after-tool', ms)
@@ -2641,6 +2704,7 @@ export const register: Register = on => {
       const early = own ? null : await afterHello($, () => earlyDenyNow(e.tool, e.agentId, inputOf(e as Json)))
       if (early !== null) {
         log($, `refused ${e.tool}: ${tableGood() ? 'a stand-in applies' : 'no guard table has come from the endpoint'}`)
+        if (early === NO_RUN_LIMIT_DENY && tableSeen) void tellRunLimitRefused($)
         return { deny: early }
       }
       const synth = own ? null : forkToolGuard(e.agentId)

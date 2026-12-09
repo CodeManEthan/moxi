@@ -217,7 +217,7 @@ def open_page(page, route: str = ""):
     """loadout's page at `/m/loadout/<route>`, once its view is drawn."""
     page.goto(f"/m/loadout/{route}")
     panel = page.locator("#moxi-panel > moxi-loadout-page")
-    expect(panel.locator('[data-part="groups"]')).to_be_visible()
+    expect(panel.locator(".shelf-list")).to_be_visible()
     return panel
 
 

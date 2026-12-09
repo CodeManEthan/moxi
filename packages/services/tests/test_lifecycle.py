@@ -122,7 +122,7 @@ def test_the_core_reads_the_announcement():
     assert found.setup == "moxi_services.lifecycle:setup"
     assert found.teardown == "moxi_services.lifecycle:teardown"
     assert found.doctor == "moxi_services.doctor:rows"
-    assert set(found.stores) == {"registry"}
+    assert set(found.stores) == {"alerts", "registry"}
     entry = found.stores["registry"]
     assert entry["path"] == "services.db" and entry["root"] == "data"
 

@@ -45,6 +45,7 @@ FIX = "run `npm run build` and commit what it writes"
 
 _WEB_INPUT = re.compile(r"packages/[^/]+/web/")
 _BUILD_JSON = re.compile(r"packages/([^/]+)/web/build\.json")
+_PACKAGE = re.compile(r"packages/([^/]+)/")
 
 
 class StampError(Exception):
@@ -59,6 +60,12 @@ def is_input(rel: str) -> bool:
 def outdir(name: str) -> str:
     """The package's output directory, relative to the repository."""
     return f"packages/{name}/src/moxi_{name.replace('-', '_')}/web"
+
+
+def is_output(rel: str) -> bool:
+    """True for a path under a package's output directory (`outdir`): a built file."""
+    found = _PACKAGE.match(rel)
+    return found is not None and rel.startswith(outdir(found.group(1)) + "/")
 
 
 def stamp_path(name: str) -> str:

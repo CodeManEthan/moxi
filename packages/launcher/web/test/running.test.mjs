@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  allLabel, allPlace, caseOf, clock, factOf, hrefOf, leadOf, onHome, openPlace, ordered, parseRunning, rowAttrs,
-  rowReport, shownSessions, SHOWN, WAITING, whereText,
+  allLabel, allPlace, caseOf, clock, factOf, hrefOf, leadOf, modelAndWhere, onHome, openPlace, ordered, parseRunning,
+  rowAttrs, rowReport, sessionName, sessionTitle, shownSessions, SHOWN, WAITING, whereText, withoutStamp,
 } from "../src/running-model.ts";
 
 const SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f";
@@ -192,8 +192,8 @@ test("where a session runs: the slot, terminal or headless, then the project, el
 test("a desk row with no activity says when it was launched", () => {
   const started = "2026-03-01T10:00:00.000000Z";
   assert.deepEqual(rowAttrs(entry("r1"), TIMES, true), {
-    name: "r1-name", where: "slot 3 · proj-a", fact: null, factHeavy: false, lead: null, leadHeavy: false,
-    time: "10:00", saidBy: null, rest: "launched",
+    name: "r1-name", title: "r1-name · launch r1", where: "slot 3 · proj-a", fact: null, factHeavy: false, lead: null,
+    leadHeavy: false, time: "10:00", saidBy: null, rest: "launched",
   });
 });
 
@@ -201,8 +201,8 @@ test("a desk row with activity says its time and text, and You when the user sai
   const at = "2026-03-01T18:21:00Z";
   const said = entry("r1", { cache: warm(UNTIL), activity: { at, by: "you", text: "Run the suite." } });
   assert.deepEqual(rowAttrs(said, TIMES, true), {
-    name: "r1-name", where: "slot 3 · proj-a", fact: `warm until 19:22`, factHeavy: false, lead: null,
-    leadHeavy: false, time: "18:21", saidBy: "you", rest: "Run the suite.",
+    name: "r1-name", title: "r1-name · launch r1", where: "slot 3 · proj-a", fact: `warm until 19:22`, factHeavy: false,
+    lead: null, leadHeavy: false, time: "18:21", saidBy: "you", rest: "Run the suite.",
   });
   const agent = rowAttrs(entry("r1", { activity: { at, by: "agent", text: "Done." } }), TIMES, true);
   assert.equal(agent.saidBy, null);
@@ -221,11 +221,68 @@ test("a phone row has no time, no message and no where, and says where it runs o
   const at = "2026-03-01T18:21:00Z";
   const row = rowAttrs(uncovered("r1", UNTIL, { activity: { at, by: "you", text: null } }), TIMES, false);
   assert.deepEqual(row, {
-    name: "r1-name", where: null, fact: `goes cold at 19:22`, factHeavy: true,
+    name: "r1-name", title: "r1-name · launch r1", where: null, fact: `goes cold at 19:22`, factHeavy: true,
     lead: "waiting on 2 agents", leadHeavy: true, time: null, saidBy: null, rest: "slot 3 · proj-a",
   });
   const covered = rowAttrs(entry("r1", { waits: agents(3), cache: warm(UNTIL), covered: true }), TIMES, false);
   assert.equal(covered.fact, "kept warm");
+});
+
+// --- the harness, the model and the name ----------------------------------------------------------
+
+const parsed = (raw) => answer([raw]).sessions[0];
+
+test("an entry keeps its harness's display name, model and effort", () => {
+  const [full, bare] = answer([
+    entry("r1", { harness_name: "Claude Code", model: "opus", effort: "high" }),
+    entry("r2", { harness: "codex", model: "", effort: 3 }),
+  ]).sessions;
+  assert.deepEqual([full.harness, full.harness_name, full.model, full.effort], ["claude", "Claude Code", "opus", "high"]);
+  assert.deepEqual([bare.harness, bare.harness_name, bare.model, bare.effort], ["codex", "codex", null, null],
+                   "without a display name the harness stands in, and an empty model is none");
+});
+
+test("the model leads where a session runs, on the desk's line one and the phone's line two", () => {
+  const withModel = parsed(entry("r1", { model: "gpt-5.6-sol" }));
+  assert.equal(modelAndWhere(withModel), "gpt-5.6-sol · slot 3 · proj-a");
+  assert.equal(rowAttrs(withModel, TIMES, true).where, "gpt-5.6-sol · slot 3 · proj-a");
+  assert.equal(rowAttrs(withModel, TIMES, false).rest, "gpt-5.6-sol · slot 3 · proj-a");
+  assert.equal(modelAndWhere(parsed(entry("r1"))), "slot 3 · proj-a");
+});
+
+test("a launch name loses the date and time it leads with, and nothing else", () => {
+  assert.equal(withoutStamp("20261201-1614-hd-draft"), "hd-draft");
+  assert.equal(withoutStamp("2026-12-01_0414 review"), "review");
+  assert.equal(withoutStamp("1614-hd"), "hd");
+  assert.equal(withoutStamp("20261201-1614"), "");
+  assert.equal(withoutStamp("hd-draft"), "hd-draft");
+  assert.equal(withoutStamp("42-things"), "42-things", "a short number is no date");
+  assert.equal(withoutStamp("2026plan"), "2026plan");
+});
+
+test("a session is called by its comms name, else its launch name, else its folder and start time", () => {
+  const named = (more) => sessionName(parsed(entry("r1", more)), TIMES);
+  assert.equal(named({ identity: "planner", name: "20261201-1614-moxi-x" }), "planner");
+  assert.equal(named({ name: "20261201-1614-hd-draft" }), "hd-draft");
+  assert.equal(named({ name: "20261201-1614", where: { target: "slot", slot: "3", project_key: "moxi", folder: "moxi" } }),
+               "moxi · 10:00");
+  // The launcher's own fallback for a launch with neither (`<folder> HH:MM`) is drawn the same way.
+  assert.equal(named({ name: "moxi 16:14", where: { target: "slot", slot: "3", project_key: null, folder: "moxi" } }),
+               "moxi · 10:00");
+  assert.equal(named({ name: "moxi review", where: { target: "slot", slot: "3", project_key: null, folder: "moxi" } }),
+               "moxi review");
+});
+
+test("the row's tooltip is the launch's full name and its request id", () => {
+  const raw = parsed(entry("req-7", { name: "20261201-1614-hd-draft" }));
+  assert.equal(sessionTitle(raw), "20261201-1614-hd-draft · launch req-7");
+  assert.equal(rowAttrs(raw, TIMES, true).title, "20261201-1614-hd-draft · launch req-7");
+  assert.equal(rowAttrs(raw, TIMES, true).name, "hd-draft");
+});
+
+test("closed at the desk, an uncovered session is named as its row names it", () => {
+  const report = rowReport(answer([uncovered("r1", UNTIL, { name: "20261201-1614-hd-draft" })]), TIMES, DESK);
+  assert.equal(report.parts[0].text, "hd-draft goes cold at 19:22");
 });
 
 // --- where the links go -------------------------------------------------------------------------

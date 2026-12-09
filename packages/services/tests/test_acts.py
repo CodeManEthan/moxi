@@ -599,6 +599,33 @@ def test_adopt_a_linux_timer_wraps_it_and_sets_its_key(fake):
 
 
 @LINUX
+@pytest.mark.parametrize(("schedule", "kept"), [
+    ({"every": "5m"}, ("5m", None, None)),
+    ({"at": ["8:00 AM", "09:00"], "days": ["mon", "fri"]},
+     (None, ("08:00", "09:00"), ("mon", "fri"))),
+    ({}, (None, None, None)),
+])
+def test_adopt_a_timer_records_the_schedule_its_unit_runs_on(fake, schedule, kept):
+    fake.foreign["backup.timer"] = Unit("timer", enabled=True)
+    out = acts.add_adopted("backup", "backup.timer", enable=False, **schedule)
+    assert out.code == 0, out
+    row = store.get("backup")
+    assert (row.every, row.at, row.days) == kept
+    # Recorded only: nothing is written but the gate's drop-in.
+    assert [c[0] for c in fake.calls if c[0] in ("plan", "apply", "wrap")] == ["wrap"]
+
+
+@pytest.mark.parametrize("schedule", [{"every": "5m"}, {"at": ["09:00"]}])
+def test_adopt_a_daemon_with_a_schedule_is_a_usage_error(fake, store_path, schedule):
+    fake.foreign["web.service"] = Unit("daemon", enabled=True, active=True)
+    out = acts.add_adopted("web", "web.service", enable=True, **schedule)
+    assert out.code == 2
+    assert "a daemon takes no schedule" in out.lines[-1]
+    assert store.read_rows() == []
+    assert not fake.calls
+
+
+@LINUX
 def test_adopt_a_linux_timer_disabled_leaves_its_schedule_armed(fake):
     fake.foreign["backup.timer"] = Unit("timer", enabled=True)
     out = acts.add_adopted("backup", "backup.timer", enable=False)

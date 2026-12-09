@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import unicodedata
 import uuid
@@ -271,6 +272,13 @@ def test_each_system_has_one_fixed_command_line():
     assert re.fullmatch(r"[A-Za-z0-9 .\-+/=]+", windows)
     quoted = far.command("linux").split("'")[1]
     assert not set(quoted) & {"'", "\\", "\n"}
+
+
+def test_both_far_prepares_write_the_progress_line_the_near_side_knows():
+    for os_name in ("linux", "windows"):
+        assert far.PROGRESS_MARK in far.script(os_name, "prepare", work_dir="w", job="j",
+                                               from_name="n", age_hours=1,
+                                               tar_bytes=1).decode()
 
 
 def test_each_session_sends_only_the_functions_it_uses():
@@ -570,6 +578,48 @@ def test_lifeline_ends_the_whole_tree_and_removes_the_run_dir(tmp_path, end):
         kill_all(pids)
         if run.child.poll() is None:
             run.child.kill()
+
+
+def beat_until_done(run: FarRun, every_s: float) -> threading.Thread:
+    """Send a heartbeat byte every `every_s` until the far session ends."""
+    def beat():
+        while run.child.poll() is None:
+            time.sleep(every_s)
+            try:
+                run.child.stdin.write(b"\n")
+                run.child.stdin.flush()
+            except (OSError, ValueError):
+                return
+    thread = threading.Thread(target=beat, daemon=True)
+    thread.start()
+    return thread
+
+
+@pytest.mark.parametrize("beats", [True, False], ids=["beating", "silent"])
+def test_heartbeats_keep_a_run_past_its_silence_and_their_stop_ends_it(tmp_path, beats):
+    work = tmp_path / "moxi-work"
+    run_dir = prepare(work, job="beats")
+    started = tmp_path / "started"
+    words = [sys.executable, "-c",
+             "import sys, time; open(sys.argv[1], 'w').write('ran\\n'); time.sleep(8); "
+             "print('slept', flush=True)", str(started)]
+    begun = time.monotonic()
+    run = FarRun(tmp_path, work, run_dir, words, silence_s=3)
+    thread = beat_until_done(run, 1) if beats else None
+    wait_file(started, run)
+    run.wait(timeout_s=60)
+    ended_s = time.monotonic() - begun
+    if thread is not None:
+        thread.join(timeout=5)
+    out = run.out_path.read_bytes()
+    if beats:
+        assert run.exit_line() == 0, run.stderr()
+        assert b"slept" in out
+    else:
+        assert run.exit_line() == 255, run.stderr()
+        assert b"slept" not in out
+        assert ended_s >= 3
+    assert not run_dir.exists()
 
 
 @pytest.mark.skipif(POSIX, reason="Windows refuses to rename a folder a process is in")

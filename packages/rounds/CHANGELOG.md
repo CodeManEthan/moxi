@@ -2,6 +2,66 @@
 
 ## Unreleased
 
+- A queue project may set `check_by = "cloud"`, with an optional `cloud_check` table
+  (`branch`, `wait_s`, `remote`). `moxi rounds check` then runs nothing here: it records
+  a new `check.requested` (tip, merge-base, branch) and exits 1 while pending, and once a
+  cloud session has pushed `CLOUD-CHECK.json` to that branch it reads it, refusing a
+  result of the wrong shape, and records a `check.ran` with `by = "cloud"`, exit 0 for a
+  green result. The result is the build's check, so it is green only when every
+  environment failure passed its rerun, whatever its kind, an exit of 1 has a flaky test
+  or such a failure to account for it, and every package is `"passed"` (a package whose
+  only failures were flaky or passed their rerun reads `"passed"`). An environment
+  failure that didn't pass keeps it red, and the check prints the tests the cloud couldn't run and
+  the fix, `moxi rounds check --local`, which runs the build's scoped check here
+  (refused for a build not checked in the cloud) and whose pass meets the check step and
+  gate 3. `--wait` reads every 60 s up to `wait_s`, through a failed `ls-remote` or
+  `fetch`, which it says once; `--again` asks afresh on the next `-r<n>` branch. The check step and join's gate 3 read that record. `moxi rounds
+  show --json` gives each build's open `check_request`, and interface 6 of the read API
+  adds `check_requests()` across every round. `moxi rounds precheck` on a build checked by
+  CI or in the cloud says none is needed and exits 0, and `moxi rounds check` on a build
+  checked by CI says what it read in place of `ci.local: not run`.
+- A queue project may set `check_by = "ci"` (default `"local"`), with a `ci.ref` and the
+  new `ci.build_workflows` list, the workflows a build's check reads. `moxi rounds check`
+  then pushes the tip to CI's own ref and reads those workflows' runs there, recording
+  the `ci.read` with its run ids and, for a green or red reading, a `check.ran` with
+  `by = "ci"`, its workflows, run ids and exit code. That record meets the check step and
+  the join's gate 3 at the tip under the build workflows named now. Such a build runs no
+  pick, `ci.local`, pre-check gate or `skip_passed` hand-on, its commission block leaves
+  `moxi rounds precheck` out, and a branch named `main` or starting `queue-` is refused
+  before any push. The doctor's `ci` row names a project checked this way.
+- A stage may name the systems other than Linux its fix targets: `systems = ["macos"]`,
+  `["windows"]` or both in the design's `[[stage]]`, or `moxi rounds commission ...
+  --system SYSTEM`, once for each, for a stage declared at its commission. The stage records
+  them, and a later design that gives it other systems is refused. Its commission block
+  carries `target systems: <system>: prove the fix on <machine> with moxi remote run;
+  before finish your lead pushes <ref> at your tip`, the machine being the first test
+  machine of that system in the machines record, left out without one, and the ref the
+  repo's `ci.full_ref` with `{branch}` filled in; a repo with no `full_ref` gets the line
+  without its push clause.
+- A round keeps a record of its switches: what must be done after landing before the
+  work runs as built, a config key set away from its default or a step with no key.
+  `moxi rounds switch ROUND (--key MODULE:KEY | --what TEXT) --how TEXT --needs
+  lead|operator [--stage B<n>]` records one as `N<n>`, and `switch ROUND N<n>` attaches
+  a stage or says `how` or `needs` again. A build report's `[[switch]]` rows are read
+  from its verdict, and a row with `needs = "none"` records that a setting is not a
+  switch, with why. A key that switches a timer is the operator's to turn on.
+- The operator answers a switch with the ruling `N<n>=on` or `N<n>=off`, at any time;
+  `off` keeps it off. An `off` given at the keyboard install after an `on` ruling is the
+  later word. `moxi rounds mark ROUND N<n> --done` closes a switch's step: a keyed
+  switch is read on this machine and needs `--record PTR` only when the read can't show
+  it on. An `off` after a switch was turned on opens a step that turns it off. An `off`
+  for a key that is an install question, or may be one, stays open until the core reads
+  it answered `off`; its mark names the `moxi config answer` that writes it.
+- The round's close waits for every open switch, due or not. `show` and the round's
+  note list the switches, and read a finished stage with an open one as `landed, still
+  off: N1, N2`. The log gains the event types `switch.recorded`, `switch.changed`,
+  `switch.marked` and `switch.answered`, and `verdict.recorded` holds a report's switch
+  rows; `show --json` has `switches`, and each stage's `still_off`.
+- The read API offers interface 5, which adds `stage_build(name, stage)`: one stage's
+  build state (`building`, `empty`, `gone`, `merged`, `unclear`, `finished`, `dropped`,
+  `round closed`, `not commissioned`, `no such stage` or `unreadable`), the repo it
+  builds in, that repo's `origin` URL and the round's lead, reading git for that stage
+  only. It takes no lock and writes nothing.
 - The read API offers interface 4, which adds `check_due(name, stage)`: whether a
   stage's check is due to be run now, or the first reason it isn't (`build-ended`,
   `check-passed-at-tip`, `check-failed-at-tip`, `check-not-ready`, `check-in-line`,
@@ -45,6 +105,18 @@
   and never end the turn while a shell runs, since the session ends with the turn. A
   build, fix or merge brief adds "Commit what this brief has you commit before you
   report."; a check brief, which commits nothing, carries the line alone.
+- `verdict` records the judge's render report, a step report with `step = "render"`.
+  Each of its findings names its `page`, and may give `before = true` for a defect the
+  page had before the build; it takes `[[wait]]` entries. `verdict` refuses a render
+  finding with no page, `page` or `before` on any other report's finding, a waiting item
+  in another step's report, a `fold-first` render report that leaves no blocker or major
+  open, a report of the build that lists a render finding in another state than the one
+  on record, and a render report that sets `no-action` a finding raised or listed with
+  `before = true`, with no set of its page shot at the build's base since the finding was
+  raised (a base set that names the page missing, or shot no page, does not count) or no
+  `[[wait]]` naming it.
+  `finish`'s gate 8 waits for the render step where the flow has it, and the commission
+  block's finish line names it for a build that may owe it.
 - A flow with `build` has a new step, `render`, after `check`: the judge looks at the
   pages a build draws. Its row reads `done` unless the build's commission recorded render
   settings with a `render.command`; then it is owed by an open render finding, or by a

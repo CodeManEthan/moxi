@@ -10,7 +10,11 @@ macOS and a named pipe on Windows. The ping takes the second path with ``--hooks
 NAME`` in place of ``--socket PATH`` and makes the address itself, so no address is on
 a hook command; ``hook_command`` writes such a command in the one form ``sh``, Git Bash
 and ``cmd.exe`` read alike. That host renders each answer in Claude Code's hook form
-(``render_claude``), and the ping prints it as given.
+(``render_claude``), and the ping prints it as given. On that path a PostToolUse
+command names, with ``--io-tool``, each tool some after-tool row names; for a call of
+one the ping forwards the call's ``tool_input`` and ``tool_response``, or, when they
+would pass ``IO_MAX_BYTES``, neither and ``tool_io_dropped`` (``fit_io``). A Codex
+ping forwards neither.
 
 The ping (``main``) forwards a hook to the host. Run with ``--guards-only`` it has no
 host: it judges one tool call in its own process (``guards_ping``).
@@ -435,10 +439,12 @@ def trust_problem(result, keys: dict[str, str]) -> str | None:
     return None
 
 
-def hook_fields(data: dict, *, source: str | None = None, event: str | None = None) -> dict:
+def hook_fields(data: dict, *, source: str | None = None, event: str | None = None,
+                io_tools=()) -> dict:
     """What the ping forwards of a hook's input. A subagent's hook carries its
     `agent_id`; every hook its `cwd` and `transcript_path`; a tool hook the tool's name
-    and id, and `PreToolUse` its input; UserPromptSubmit the prompt's text; Claude
+    and id, and `PreToolUse` its input; a `PostToolUse` of a tool `io_tools` names its
+    `tool_input` and `tool_response` (`io_fields`); UserPromptSubmit the prompt's text; Claude
     Code's UserPromptSubmit and Stop their `prompt_id`. A Stop's background list is
     forwarded as its types (`task_types`) and as `tasks`, each entry's `id` and `type`
     (`unknown` where it gives none). Fields forwarded once read the same again: `tasks`
@@ -451,6 +457,8 @@ def hook_fields(data: dict, *, source: str | None = None, event: str | None = No
             fields[key] = value
     if event == "PreToolUse" and isinstance(data.get("tool_input"), dict):
         fields["tool_input"] = data["tool_input"]
+    if event == "PostToolUse" and fields.get("tool_name") in io_tools:
+        fields.update(io_fields(data))
     if event == "UserPromptSubmit" and isinstance(data.get("prompt"), str):
         fields["prompt"] = data["prompt"]
     value = data.get("source")
@@ -491,6 +499,36 @@ def hook_fields(data: dict, *, source: str | None = None, event: str | None = No
     elif isinstance(data.get("crons"), int) and not isinstance(data.get("crons"), bool):
         fields["crons"] = data["crons"]
     return fields
+
+
+def io_fields(data: dict) -> dict:
+    """A PostToolUse's `tool_input` (an object) and `tool_response` where it has them,
+    and `tool_io_dropped` where it is true."""
+    fields: dict = {}
+    if isinstance(data.get("tool_input"), dict):
+        fields["tool_input"] = data["tool_input"]
+    if "tool_response" in data:
+        fields["tool_response"] = data["tool_response"]
+    if data.get("tool_io_dropped") is True:
+        fields["tool_io_dropped"] = True
+    return fields
+
+
+def fit_io(ask: dict) -> dict:
+    """`ask` as the ping sends it: unchanged when it fits `IO_MAX_BYTES`, or when its
+    `input` carries no tool input or result; else with neither and `tool_io_dropped`
+    true, so the call is still asked about."""
+    given = ask.get("input")
+    if not isinstance(given, dict) or not ("tool_input" in given or "tool_response" in given):
+        return ask
+    try:
+        size = len(json.dumps(ask, separators=(",", ":"), allow_nan=False).encode())
+    except (TypeError, ValueError):
+        size = IO_MAX_BYTES
+    if size + IO_ENVELOPE_BYTES <= IO_MAX_BYTES:
+        return ask
+    kept = {k: v for k, v in given.items() if k not in IO_FIELDS}
+    return {**ask, "input": {**kept, "tool_io_dropped": True}}
 
 
 @dataclass(frozen=True)
@@ -760,6 +798,14 @@ PRINTED_METHOD = "hook.printed"
 HOOK_WORKERS = 8
 #: How long the `moxi.ipc` hook server's start waits for its address to be served.
 SERVE_WAIT_S = 10.0
+#: The most one message carries, in bytes: `moxi.ipc`'s line cap, which is also the
+#: runner's leg's (`claude_leg.MAX_BODY`). A PostToolUse ask whose tool's input and
+#: result would pass it, less `IO_ENVELOPE_BYTES` for the JSON-RPC envelope, goes without
+#: them.
+IO_MAX_BYTES = 4 * 1024 * 1024
+IO_ENVELOPE_BYTES = 256
+#: The fields of a PostToolUse the ping forwards for a tool its `--io-tool` names.
+IO_FIELDS = ("tool_input", "tool_response", "tool_io_dropped")
 #: The characters no word of a hook command holds, so `sh`, Git Bash and `cmd.exe` read
 #: each double-quoted word alike.
 UNSAFE_CHARS = frozenset('"$`%!\\')
@@ -775,19 +821,23 @@ def hooks_name(endpoint_name: str) -> str:
     return f"{endpoint_name}{HOOKS_SUFFIX}"
 
 
-def hook_command(ping, event: HookEvent, hooks: str, wait_s: float) -> str:
+def hook_command(ping, event: HookEvent, hooks: str, wait_s: float, *,
+                 io_tools=()) -> str:
     """One hook command on the `moxi.ipc` path, in the form `sh`, Git Bash and `cmd.exe`
     read alike: each word in double quotes, the ping's path with forward slashes, and
     no word holding a character of `UNSAFE_CHARS` or a control character. The words are
-    the ping, the event, `--hooks` with the hook server's name, the ping's wait and,
-    where the event has one, `--source`. No address is on the line: the ping makes it.
-    Raises `CommandFormError` naming the word that can't be written so."""
+    the ping, the event, `--hooks` with the hook server's name, the ping's wait,
+    where the event has one, `--source`, and an `--io-tool` for each of `io_tools`, the
+    tools whose input and result a PostToolUse forwards. No address is on the line: the
+    ping makes it. Raises `CommandFormError` naming the word that can't be written so."""
     from pathlib import PurePath
 
     words = [PurePath(ping).as_posix(), event.event, "--hooks", hooks,
              "--wait-s", f"{wait_s:g}"]
     if event.source:
         words += ["--source", event.source]
+    for tool in io_tools:
+        words += ["--io-tool", tool]
     for word in words:
         if not word or any(c in UNSAFE_CHARS or ord(c) < 32 for c in word):
             raise CommandFormError(f"{word!r} can't be written in a hook command that "
@@ -911,10 +961,13 @@ class IpcHookServer:
         params = params if isinstance(params, dict) else {}
         event = params.get("event")
         given = params.get("input")
-        frame = {"event": event, **hook_fields(given if isinstance(given, dict) else {},
-                                               source=params.get("source")
+        given = given if isinstance(given, dict) else {}
+        frame = {"event": event, **hook_fields(given, source=params.get("source")
                                                if isinstance(params.get("source"), str)
                                                else None, event=event)}
+        if event == "PostToolUse":
+            # The ping forwarded these only for a tool its `--io-tool` names.
+            frame.update(io_fields(given))
         if "turn_id" not in frame and "prompt_id" in frame:
             frame["turn_id"] = frame["prompt_id"]
         if event in TOOL_EVENT_NAMES:
@@ -940,12 +993,14 @@ class _IpcPing:
     `IpcHookServer` and print the line it answers."""
 
     def __init__(self, name: str, event: str, source: str | None, wait_s: float,
-                 stamp: float | None = None):
+                 stamp: float | None = None, io_tools=()):
         self.name = name
         self.event = event
         self.source = source
         self.wait_s = wait_s
         self.stamp = stamp
+        #: The tools whose PostToolUse forwards its input and result (`--io-tool`).
+        self.io_tools = frozenset(io_tools)
         self.client = None
         self.block = False
 
@@ -955,8 +1010,9 @@ class _IpcPing:
         self.client = ipc.connect(ipc.address("turns", self.name),
                                   timeout_s=min(PING_TIMEOUT, self.wait_s))
         self.client.hello(HOOKS_VERSIONS)
-        ask = {"event": self.event, "source": self.source,
-               "input": hook_fields(data, source=self.source, event=self.event)}
+        ask = fit_io({"event": self.event, "source": self.source,
+                      "input": hook_fields(data, source=self.source, event=self.event,
+                                           io_tools=self.io_tools)})
         if self.stamp is not None:
             ask["stamp"] = self.stamp
         reply = self.client.call(HOOK_METHOD, ask, timeout_s=self.wait_s)
@@ -1121,6 +1177,7 @@ def main(argv=None) -> int:
     parser.add_argument("--wait-s", type=float, default=PING_TIMEOUT,
                         help=argparse.SUPPRESS)
     parser.add_argument("--refuse-unanswered", help=argparse.SUPPRESS)
+    parser.add_argument("--io-tool", action="append", default=[], help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.wait_s <= 0:
         parser.error("--wait-s must be greater than zero")
@@ -1128,7 +1185,8 @@ def main(argv=None) -> int:
     from .hooks.run import emit, run
 
     if args.hooks is not None:
-        ipc_ping = _IpcPing(args.hooks, args.event, args.source, args.wait_s, _STARTED)
+        ipc_ping = _IpcPing(args.hooks, args.event, args.source, args.wait_s, _STARTED,
+                            io_tools=args.io_tool)
         run(args.event, ipc_ping.body, seconds=args.wait_s, on_error=ipc_ping.error,
             on_emitted=ipc_ping.on_emitted, render=ipc_ping.render)
         return 0
@@ -1152,8 +1210,9 @@ def main(argv=None) -> int:
 
 __all__ = [
     "CommandFormError", "HOOK_METHOD", "HOOKS_SUFFIX", "HOOKS_VERSIONS", "HookAnswer",
+    "IO_ENVELOPE_BYTES", "IO_FIELDS", "IO_MAX_BYTES",
     "IpcHookServer", "PRINTED_METHOD", "UNSAFE_CHARS", "answer_hook", "answer_tool",
-    "hook_command", "hooks_name", "render_claude",
+    "fit_io", "hook_command", "hooks_name", "io_fields", "render_claude",
     "EVENTS", "EVENT_NAMES", "EVERY_TOOL", "HookEvent", "HookServer", "HooksUntrusted",
     "KEY_SOURCE_POSIX", "KEY_SOURCE_WINDOWS", "PING_EVENTS", "POST_TOOL", "PRE_TOOL",
     "TOOL_EVENTS", "TOOL_EVENT_NAMES",

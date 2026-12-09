@@ -135,12 +135,16 @@ Home, at `/m/ui/`, shows one main piece and a row per module with something to r
 `/m/ui/box/resume/<id>`, `/m/ui/box/name/<id>` and `/m/ui/box/project/<id>` are Home too:
 the main piece reads which one and opens on that session, name or project. Any other
 `box` path is not Home. A module takes a seat there by announcing a component with
-`home_as` (`"main"` or `"row"`)
+`home_as` (`"main"`, `"row"` or `"facts"`)
 and an `order`; a row component reports its line with a `moxi-home-row` event and Home
-draws it. A main piece that opens a panel at the window's right edge sends
+draws it. The report may also carry `items`, what needs the user, and `figures`, the row's
+counts and meters, and a row that draws them declares the `needs-drawn` attribute. A
+facts component draws nothing: it reports facts about sessions or harnesses with a
+`moxi-home-facts` event, and Home hands them, by key, to the rows that declare the same
+`about`. A main piece that opens a panel at the window's right edge sends
 `moxi-home-side` with the panel's width, and Home moves its column aside. [docs/home.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/home.md)
-has the fields, how rows are ordered and opened, the `needs` and `order` scales and the
-side panel's event.
+has the fields, how rows are ordered and opened, the items and figures, the facts join,
+the `needs` and `order` scales and the side panel's event.
 
 ## The row of a list
 
@@ -312,6 +316,41 @@ by `--moxi-meter-height` (6px).
 
 The line is `--moxi-text-dim`, and the spark is `--moxi-spark-width` (70px) by
 `--moxi-spark-height` (18px).
+
+## The harness mark
+
+`<moxi-ui-harness>` marks which harness a session runs on: a rounded square with two
+letters in the harness's colour on a light tint of it. `/m/ui/client.js` defines it, so a
+page places it with attributes and bundles nothing. It draws what its attributes carry and
+reads nothing; ui holds no harness's display name, so the page passes it.
+
+```html
+<moxi-ui-harness name="claude" label="Claude Code" model="opus"></moxi-ui-harness>
+```
+
+| `<moxi-ui-harness>` | draws |
+|---|---|
+| `name` | The harness. claude draws `Cl`, codex `Cx`, grok `Gk`, muse `Mu` and antigravity `Ag`, each in its kind colour. Any other name draws two letters from the name alone, in `--moxi-text-dim`: its first letter upper case and its second lower case; if those are one of the five, the first and last letters; if those are too, the first letter and `x`. So two names can share letters, and a name shows the same letters on every page. `command` draws `>_` in `--moxi-text-dim`, and `any` a `*` in an outline. Names separated by commas (`claude,codex`) draw a mark each, side by side, as one image. Unset or blank, nothing is drawn. |
+| `label` | The display name, such as the `harness_name` a module's route sends. Unset, the name stands in. |
+| `model` | The model, added to the mark's name. |
+| `size` | `small` (16px, a chip's), `large` (28px) or `xlarge` (36px, a card's head); unset or any other word, 20px, a row's. |
+
+The mark is an image to assistive tech named `<label> · <model>` (`Claude Code · opus`;
+without a model, the label alone), and the same words are its tooltip, so the letters are
+never the only sign of the harness.
+
+| harness | colour |
+|---|---|
+| claude | `--moxi-harness-claude`, else `--moxi-kind-4` |
+| codex | `--moxi-harness-codex`, else `--moxi-kind-1` |
+| grok | `--moxi-harness-grok`, else `--moxi-kind-2` |
+| muse | `--moxi-harness-muse`, else `--moxi-kind-3` |
+| antigravity | `--moxi-harness-antigravity`, else `--moxi-kind-5` |
+
+No theme sets a `--moxi-harness-<name>` property, so each harness takes its kind colour;
+a theme that sets one gives that harness its own colour. The tint is
+`color-mix(in srgb, <colour> 10%, var(--moxi-bg-raised))`, and ui's contrast test holds
+each kind colour and `--moxi-text-dim` at 4.5:1 on its tint in every colour set.
 
 ## The popover and the switch
 

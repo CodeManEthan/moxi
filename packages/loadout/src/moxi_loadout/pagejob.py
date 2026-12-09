@@ -2,8 +2,8 @@
 
 The page server never runs an install on its own threads. Each act that writes the
 manifest or installs (`add`, `remove`, `enable`, `disable`, `global mode`, `global remove`,
-`install`), and `copy-back`, which writes into the loadout folder, starts a process of its
-own, the runner:
+`install`, `take`), and `copy-back`, which writes into the loadout folder, starts a
+process of its own, the runner:
 
     python -P -m moxi_loadout.pagejob <job> <verb> [<argument>...]
 
@@ -65,7 +65,8 @@ KEEP_SECONDS = 24 * 3600
 #: How long a record with no pid yet reads as running, in seconds.
 START_GRACE = 10.0
 #: The verbs a page job runs: each that writes the manifest or installs, and `copy-back`.
-VERBS = frozenset({"install", "add", "remove", "enable", "disable", "global", "copy-back"})
+VERBS = frozenset({"install", "add", "remove", "enable", "disable", "global", "take",
+                   "copy-back"})
 #: The line of a job that stopped before it wrote its end.
 INTERRUPTED = ("the job stopped before it finished (the browser shell stopped, the "
                "process was killed, or the machine restarted); run it again")
@@ -319,7 +320,17 @@ def _steps(argv: list[str]) -> tuple[int, object, list[str]]:
         prune()
     except OSError as exc:
         log.warning("old page jobs weren't removed: %s", exc)
-    return _run(argv)
+    code, outcome, lines = _run(argv)
+    if isinstance(outcome, dict) and isinstance(outcome.get("kept"), list):
+        try:
+            from moxi_loadout import kept
+
+            kept.add(outcome["kept"])
+        except Exception as exc:  # noqa: BLE001 - the completed job still gets its end
+            log.exception("page job kept copies weren't recorded")
+            lines.append(f"loadout: the page couldn't remember what the job kept "
+                         f"({type(exc).__name__})")
+    return code, outcome, lines
 
 
 def _run(argv: list[str]) -> tuple[int, object, list[str]]:

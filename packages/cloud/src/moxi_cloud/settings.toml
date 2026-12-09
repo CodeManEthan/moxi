@@ -1,0 +1,79 @@
+# cloud's config schema. The file it governs is CONFIG/cloud/config.toml; `moxi config
+# cloud` shows the keys. The per-project rows are the `repos` table, in a file of its own
+# (`moxi_cloud.repos`). Every key is read at each use: by `moxi cloud script`, `start`,
+# `setup` and the doctor.
+
+[modules]
+type = "list"
+items = "str"
+default = ["loadout"]
+doc = "The Moxi modules a cloud session installs, besides the core and cloud. loadout is always added."
+read = "use"
+label = "Modules in a session"
+line = "Installed by the setup script, besides the core and cloud; loadout is always added."
+
+[extras]
+type = "table"
+default = {}
+doc = "Per module, the extras a session installs, as lists: { memory = [] }. A module left out installs with none."
+read = "use"
+label = "Extras in a session"
+line = "Per module, the extras the setup script installs with it."
+
+[install_from]
+type = "string"
+default = ""
+doc = "Where a session installs Moxi from. Empty: the package index, which holds only released modules. Else a git URL for the Moxi repo: git+https://github.com/<owner>/<repo>@<ref>."
+read = "use"
+label = "Install Moxi from"
+line = "Empty for the package index; else git+https://github.com/<owner>/<repo>@<ref>."
+
+[environment]
+type = "string"
+default = ""
+doc = "The cloud environment's name or id that start's link names. Empty leaves the link without one. A start --cli session runs in your default cloud environment instead."
+read = "use"
+label = "Cloud environment"
+line = "Named in the session link; empty leaves it out."
+
+[loadout_repo]
+type = "string"
+default = ""
+doc = "The GitHub repo, owner/name, that holds your loadout folder. A session needs it to get your skills and global instructions."
+read = "use"
+label = "Loadout repo"
+line = "owner/name of the GitHub repo that holds your loadout folder."
+
+[env]
+type = "table"
+items = "str"
+default = { CLAUDE_CODE_PROMPT_CACHE_TTL = "1h" }
+doc = "The environment variables moxi cloud script --env prints for the cloud environment's Environment variables box; anyone who uses the environment can read them, so no secret. The default asks for the 1-hour prompt cache (Claude Code 2.1.242 or later), which subscription use within included usage already gets; with an API key or usage credits a 1-hour cache write bills at a higher rate than the 5-minute one."
+read = "use"
+label = "Session environment variables"
+line = "Printed by moxi cloud script --env for the environment's Environment variables box."
+
+[cli_wait_s]
+type = "int"
+default = 120
+doc = "The longest, in seconds, claude --cloud may run on cloud's private terminal for start --cli, from its start to its exit, before cloud ends it and refuses."
+read = "use"
+label = "Longest start --cli run"
+line = "How long claude --cloud may run on cloud's private terminal."
+unit = "seconds"
+
+[triggers_guard.round]
+type = "bool"
+default = false
+doc = "The trigger gate's round half, which turns enforces through the guard cloud.triggers: a cloud task that attaches a repository other than a data repo (the loadout repo, a project's memory_repo) starts only when its brief's commission line names an open build of a round whose repo it attaches, or its brief says 'Not a build:'. It judges Claude Code's RemoteTrigger calls, a shell command that runs claude --cloud, and moxi cloud start --task run by an agent. It needs rounds: with rounds missing, every build is refused."
+read = "use"
+label = "Trigger gate: round half"
+line = "A cloud build starts only from a commissioned build of a round, or a brief that says Not a build:."
+
+[triggers_guard.setup]
+type = "bool"
+default = false
+doc = "The trigger gate's setup half, which turns enforces through the guard cloud.triggers: a RemoteTrigger create, and an update or run that sets sources or an environment, is refused when its environment is not one cloud's settings name (environment or a repos row's, as an env_ id) or its sources lack the loadout repo. Each check is off while its setting is empty, and the environment check while environment holds no env_ id."
+read = "use"
+label = "Trigger gate: setup half"
+line = "Every trigger runs in a named environment with the loadout repo attached."

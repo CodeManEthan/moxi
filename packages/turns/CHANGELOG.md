@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- An after-tool listener row may name tools in its new `tools` option. On Claude Code,
+  for a call of a named tool, that row's event carries the call's input and the tool's
+  result whole (`tool_input`, `tool_response`); other rows and other tools' calls get
+  the event as before. A pair past 4 MiB is left out and the call is still asked about
+  with `tool_io_dropped`; the `session` answer counts such calls per row
+  (`after_tool_dropped`, an optional field: the socket protocol stays version 2), and
+  the doctor shows a `warn` row for an endpoint that has any. The runner reads the tools
+  from its hello's `after_tool_io` and is 0.3.15; the host's PostToolUse command names
+  them with `--io-tool`. Codex and OpenCode forward neither.
+- The run limit warns once a turn before it refuses: the call that crosses
+  `run_limit.warn_percent` (default 80, 0 is off) of either bound runs with the line
+  `run_limit.warning_text`, whose default names the launch's hand-off file and its first
+  line when the stamp carries one (`run_limit_stamp(..., handoff_to=)`), else the report.
+  A run-limit refusal, at the bound or fail-closed (a stamp or turn start that doesn't
+  read, or the guard missing once the table came), marks its session under the new
+  `run-limit` store, read by `run_limit_reached(harness, session_id)`;
+  `run_limit_covers(harness)` names the harnesses the guard judges. Interface 5 adds the
+  three. Claude's runner tells its endpoint when its own run-limit stand-in refuses a
+  call (`/run-limit/refused`), so that refusal marks the session too; the runner is
+  0.3.14.
 - turns' Claude host ends a turn whose result is not a success with a one-line `error`
   (`result_error`): the rate limit the run's stream last refused (`refused_limit`, a
   `rate_limit_event` whose status is neither `allowed` nor `allowed_warning`), the API
