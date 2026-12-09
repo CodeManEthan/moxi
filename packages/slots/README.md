@@ -148,9 +148,9 @@ pause after upgrading so new server, watcher or core behavior takes effect.
     found, then binds only the reserved slots mux domain.
 - It presses keys in Claude Code, on four screens only: the folder trust warning, the
   development channels warning, the bypass-permissions warning, and the exit dialog shown
-  while background shells or monitors run. `answer_screen` presses Up, Down and Enter
-  there, and only after every phrase, the option row and the marker have matched on
-  settled reads. It sends no other key or text into any pane. Answering the
+  while background shells, monitors or scheduled tasks run. `answer_screen` presses Up,
+  Down and Enter there, and only after every phrase, the option row and the marker have
+  matched on settled reads. It sends no other key or text into any pane. Answering the
   bypass-permissions warning makes Claude Code write
   `skipDangerousModePermissionPrompt: true` into `~/.claude/settings.json`, which turns
   the warning off for every later bypass session on the machine. The screens are matched

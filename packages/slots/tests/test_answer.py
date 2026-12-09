@@ -196,6 +196,22 @@ def test_exit_dialog_with_a_subagent_row_sends_nothing():
     assert pane.sent() == []
 
 
+def test_exit_dialog_with_a_scheduled_task_row_is_one_read_then_enter():
+    pane = exit_dialog(items=("scheduled task · 3,13,23,33,43,53 * * * * · Run the sweep",))
+    done = drive(pane, CLAUDE_EXIT_DIALOG, 0)
+    assert (done.outcome, done.why) == ("ended", "")
+    assert pane.sent() == ["Enter"]
+    assert pane.keys[0][2] == 0
+
+
+def test_exit_dialog_with_a_scheduled_task_and_a_subagent_row_sends_nothing():
+    pane = exit_dialog(items=("scheduled task · 3,13,23,33,43,53 * * * * · Run the sweep",
+                              "subagent · Run sleep 90"))
+    done = drive(pane, CLAUDE_EXIT_DIALOG, 0)
+    assert done.outcome == "mismatch" and "subagent" in done.why
+    assert pane.sent() == []
+
+
 def test_exit_dialog_that_ignores_enter_is_not_ended():
     pane = exit_dialog(on_enter="ignore")
     done = drive(pane, CLAUDE_EXIT_DIALOG, 0)
