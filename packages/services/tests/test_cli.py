@@ -265,6 +265,40 @@ def test_adopting_with_enable(fake, capsys):
     assert store.get("site").unit == "site.service"
 
 
+@pytest.mark.parametrize(("flags", "kept", "shown"), [
+    (["--at", "08:00,09:00"], (None, ("08:00", "09:00"), None), "at "),
+    (["--every", "5m"], ("5m", None, None), "every 5m"),
+])
+def test_adopting_a_timer_records_the_schedule_its_unit_runs_on(fake, no_modules, capsys,
+                                                                 flags, kept, shown):
+    fake.foreign["pulse.timer"] = Unit("timer", enabled=True)
+    code, _, err = run(capsys, "add", "pulse", "--unit", "pulse.timer", "--timer", *flags,
+                       "--disable")
+    assert code == 0, err
+    row = store.get("pulse")
+    assert (row.every, row.at, row.days) == kept
+    code, out, _ = run(capsys, "show", "pulse")
+    assert code == 0
+    [line] = [line for line in out.splitlines() if line.startswith("  schedule  ")]
+    assert line.split(None, 1)[1] == rows.schedule_text(row)
+    assert line.split(None, 1)[1].startswith(shown)
+    assert "  unit             pulse.timer" in out.splitlines()
+
+
+@pytest.mark.parametrize(("argv", "said"), [
+    (["add", "site", "--unit", "site.service", "--enable", "--every", "5m"],
+     "a daemon takes no schedule"),
+    (["add", "pulse", "--unit", "pulse.timer", "--timer", "--disable", "--days", "mon"],
+     "exactly one of --every and --at"),
+])
+def test_adopting_with_a_schedule_out_of_place_exits_2(fake, capsys, argv, said):
+    fake.foreign["site.service"] = Unit("daemon", enabled=True, active=True)
+    fake.foreign["pulse.timer"] = Unit("timer", enabled=True)
+    code, _, err = run(capsys, *argv)
+    assert code == 2 and said in err
+    assert store.read_rows() == []
+
+
 # --- the acts ---------------------------------------------------------------------------
 
 def test_several_ids_act_on_each_and_exit_with_the_worst(fake, capsys):

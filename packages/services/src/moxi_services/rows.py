@@ -147,7 +147,7 @@ def _one_line(value: object) -> bool:
 
 
 def check_schedule(every: object = None, at: object = None, days: object = None) -> None:
-    """A written timer's schedule in the core's form, or `Usage` (exit 2): exactly one of
+    """A timer's schedule in the core's form, or `Usage` (exit 2): exactly one of
     `every` (`<n>m` or `<n>h`, from 1m to 24h) and `at` (a list of `HH:MM`), and `days`
     (a list drawn from mon to sun) only with `at`."""
     if (every is None) == (at is None):
@@ -193,7 +193,7 @@ def schedule_at(at: object) -> object:
 
 
 def schedule_text(row: UserRow) -> str | None:
-    """A written timer's schedule for a person: `every 5m`, or `at 9:00 AM, 5:30 PM on
+    """A timer's schedule for a person: `every 5m`, or `at 9:00 AM, 5:30 PM on
     mon, fri` with each time in the clock setting. A schedule runs in the machine's zone,
     so `machine time` follows its times when times are shown in another zone. None for a
     row with no schedule."""
@@ -215,8 +215,9 @@ def check_fields(fields: Mapping[str, object]) -> None:
     fault.
 
     A written row has `argv`, a non-empty list whose first item is an absolute path, an
-    optional absolute `cwd`, and for a timer its schedule. An adopted row has `unit` and
-    none of those. Either may have `health`, a non-empty list, `project`, `doc` (one
+    optional absolute `cwd`, and for a timer its schedule. An adopted row has `unit`, no
+    `argv` or `cwd`, and for a timer optionally the schedule its unit runs on. A daemon
+    has no schedule. Either may have `health`, a non-empty list, `project`, `doc` (one
     line) and `launches_session`; `platform` is one of `PLATFORMS`."""
     get = fields.get
     check_name(get("name"))
@@ -244,9 +245,13 @@ def check_fields(fields: Mapping[str, object]) -> None:
         unit = get("unit")
         if not isinstance(unit, str) or not unit or not _one_line(unit):
             raise Usage(f"unit {unit!r}: an adopted row names its unit", None)
-        for key in ("argv", "cwd", *schedule):
+        for key in ("argv", "cwd"):
             if get(key) is not None:
                 raise Usage(f"an adopted row has no {key}: the unit keeps its own", None)
+        if kind == "timer" and any(v is not None for v in schedule.values()):
+            check_schedule(**schedule)
+        elif kind == "daemon" and any(v is not None for v in schedule.values()):
+            raise Usage("a daemon takes no schedule; add --timer for a timer", None)
     health = get("health")
     if health is not None and (not _str_list(health) or not health or not health[0]):
         raise Usage(f"health {health!r}: a health command is a non-empty list", None)
