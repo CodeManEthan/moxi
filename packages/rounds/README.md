@@ -572,7 +572,11 @@ target systems: macos: prove the fix on mac-test with moxi remote run; before fi
 
 The machine is the first test machine of that system (role `test`, reached by ssh) the
 machines record holds when the block is printed; with machines not installed, or no such
-machine, the line leaves `on <machine>` out. rounds pushes and removes no `ci-full/` ref.
+machine, the line leaves `on <machine>` out. The ref is the repo's `ci.full_ref` with
+`{branch}` filled in (here `full_ref = "ci-full/{branch}"`); a repo whose `ci` names no
+`full_ref`, or that declares no `ci`, gets the line without its push clause. rounds
+never pushes that ref; a build's end and the sweep remove it as they remove any
+`full_ref` ref.
 
 **The self-start.** With `defaults.start_when_ready` on (off as shipped; a project's own
 table may set it), rounds commissions every stage by itself once every stage in its

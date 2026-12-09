@@ -951,8 +951,7 @@ def test_a_stage_declared_at_commission_keeps_the_systems_given(repo, opened, ca
     [stage] = states.fold(log.read(path)).stages
     assert stage.systems == ("macos", "windows")
     assert ("target systems: macos: prove the fix with moxi remote run; windows: prove "
-            "the fix with moxi remote run; before finish your lead pushes ci-full/work "
-            "at your tip") in capsys.readouterr().out.splitlines()
+            "the fix with moxi remote run") in capsys.readouterr().out.splitlines()
 
 
 def test_a_stage_declared_at_commission_with_no_system_records_none(repo, opened):
@@ -979,8 +978,7 @@ def test_the_target_systems_line_names_the_first_test_machine_of_each_system(
 
     assert target_line(made) == [
         "target systems: windows: prove the fix with moxi remote run; macos: prove the "
-        "fix on mac-box with moxi remote run; before finish your lead pushes "
-        "ci-full/work at your tip"]
+        "fix on mac-box with moxi remote run"]
 
 
 def test_the_target_systems_line_names_no_machine_without_machines(
@@ -990,8 +988,7 @@ def test_the_target_systems_line_names_no_machine_without_machines(
     made = declare(repo="proj-a", branch="work", systems=["macos"])
 
     assert target_line(made) == [
-        "target systems: macos: prove the fix with moxi remote run; before finish your "
-        "lead pushes ci-full/work at your tip"]
+        "target systems: macos: prove the fix with moxi remote run"]
 
 
 def test_the_target_systems_line_names_no_machine_from_a_record_that_cant_be_read(
@@ -1002,8 +999,7 @@ def test_the_target_systems_line_names_no_machine_from_a_record_that_cant_be_rea
     made = declare(repo="proj-a", branch="work", systems=["macos"])
 
     assert target_line(made) == [
-        "target systems: macos: prove the fix with moxi remote run; before finish your "
-        "lead pushes ci-full/work at your tip"]
+        "target systems: macos: prove the fix with moxi remote run"]
 
 
 def test_the_system_flag_is_refused_with_a_stage_of_the_plan(repo, opened, capsys):
