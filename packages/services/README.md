@@ -38,6 +38,7 @@ moxi services remove ID
 moxi services start|stop|restart ID...
 moxi services enable|disable ID...
 moxi services watch [ID...] [--every-s SECONDS] [--json]
+moxi services alerts [--dry-run] [--json]
 ```
 
 A command you add starts off unless you give `--enable`. `stop` stops a daemon until the
@@ -68,6 +69,26 @@ tree is not caught.
 Exit codes: 0 done; 1 an act failed, or the state read after it doesn't match; 2 asked
 wrongly; 3 refused; 75 busy, try again. Given several ids, a verb acts on each and exits
 with the worst.
+
+## Alerts
+
+services has one timer of its own, `alerts`, which runs a pass every 15 minutes once you
+turn it on (`moxi config set services alerts.enabled true`; it ships off). It needs the
+`comms` extra and a queue owner in comms (`moxi config set comms policy.queue_owner
+NAME`). Each pass runs `moxi doctor --json` as a child process, bounded at 300 s, and
+reads services' own verdicts, and tells the queue owner, under services' send-only name,
+when a doctor row reads `fail` (or a timer's last run failed) in two passes in a row. It
+reminds once a day while the row keeps failing and says once when it clears. A pass
+that can't run doctor, or a previous pass that did not finish, is told too. An alert the
+owner doesn't read now (its session is cold, or the send was refused) is copied to
+comms' connector identity and rings the operator's chat once, if ringing is on in comms.
+
+`moxi services alerts` runs one pass by hand; `--dry-run` prints what would be told and
+changes, sends and rings nothing. `moxi doctor services` shows the `alerts` row: `off`
+while the switch is off; `warn` without comms or a queue owner, or when a ring in the
+last day answered `off` or `failed`; `ok` with the last day's alerts counted by who
+read them. The pass keeps its record in `alerts.json` in services' state directory;
+losing it only starts the counts again.
 
 ## One verdict per row
 
@@ -241,15 +262,17 @@ moxi install services
 ```
 
 The first line installs `moxi`, Moxi's core, which provides the `moxi` command; the
-second adds services beside it and offers its optional extras: `projects` (project keys
-on rows), `slots` (what stopping slots' server ends) and `ui` (the page). The repository's README, at
+second adds services beside it and offers its optional extras: `comms` (the alert pass's
+messages), `projects` (project keys on rows), `slots` (what stopping slots' server ends)
+and `ui` (the page). The repository's README, at
 [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), covers the `moxi` command and
 lists the other modules.
 
 ## Dependencies
 
 `moxi`, Moxi's core, and `psutil`, which reads a running daemon's uptime, memory and
-CPU time, and when the machine booted. The `projects` extra (`moxi-projects`) files rows
+CPU time, and when the machine booted. The `comms` extra (`moxi-comms`) carries the alert
+pass's messages, copies and rings. The `projects` extra (`moxi-projects`) files rows
 under projects, the `slots` extra (`moxi-slots`) says what stopping slots' server ends,
 and the `ui` extra (`moxi-ui`, the browser UI shell) adds the page.
 
