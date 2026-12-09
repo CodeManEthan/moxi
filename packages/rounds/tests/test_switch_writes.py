@@ -98,6 +98,38 @@ def test_record_marks_a_key_the_core_reads_as_an_install_question(round_dir):
     assert switches.find(folded(round_dir), "N1").install
 
 
+def test_record_marks_a_key_the_core_reads_declared_as_no_install_question(round_dir):
+    record(core=core(Reading(declared=True, value=False, default=False)))
+    rule("N1=off")
+
+    assert logged(round_dir)[-2]["install"] is False
+    assert switches.find(folded(round_dir), "N1").state == "off"
+
+
+def test_an_off_for_a_key_landed_as_an_install_question_waits_for_its_answer(round_dir):
+    record(stage="B1")
+    rule("N1=off")
+    unanswered = core(Reading(declared=True, value=False, default=False,
+                              install={"question": True, "answered": False}))
+    assert switches.find(folded(round_dir), "N1").state == "open"
+
+    said = refused(switches.mark, ROUND, "N1", by="lead", core=unanswered)
+
+    assert "moxi config answer rounds notices.timer off" in said
+    answered = core(Reading(declared=True, value=False, default=False,
+                            install={"question": True, "answered": True}))
+    written = switches.mark(ROUND, "N1", by="lead", core=answered)
+    assert (written.event["turn"], written.switch.state) == ("off", "off")
+
+
+def test_a_second_record_for_a_key_ruled_off_goes_by_the_same_test_as_a_row(round_dir):
+    declared = core(Reading(declared=True, value=False, default=False))
+    record(core=declared)
+    rule("N1=off")
+
+    assert record(core=declared).switch.id == "N2"
+
+
 def test_restate_attaches_a_stage_and_refuses_a_switch_the_round_lacks(round_dir):
     record()
 

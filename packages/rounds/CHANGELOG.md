@@ -13,7 +13,9 @@
   `off` keeps it off. An `off` given at the keyboard install after an `on` ruling is the
   later word. `moxi rounds mark ROUND N<n> --done` closes a switch's step: a keyed
   switch is read on this machine and needs `--record PTR` only when the read can't show
-  it on. An `off` after a switch was turned on opens a step that turns it off.
+  it on. An `off` after a switch was turned on opens a step that turns it off. An `off`
+  for a key that is an install question, or may be one, stays open until the core reads
+  it answered `off`; its mark names the `moxi config answer` that writes it.
 - The round's close waits for every open switch, due or not. `show` and the round's
   note list the switches, and read a finished stage with an open one as `landed, still
   off: N1, N2`. The log gains the event types `switch.recorded`, `switch.changed`,

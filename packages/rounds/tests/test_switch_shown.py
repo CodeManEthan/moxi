@@ -96,6 +96,14 @@ def test_an_off_ruling_or_a_row_that_finds_no_switch_frees_the_close():
     assert not [line for line in closing.waits(view) if line.startswith("switch ")]
 
 
+def test_an_off_for_a_key_that_may_be_an_install_question_holds_the_close():
+    view = folded(recorded("N1", key=KEY, stage="B1"), ruled("R1", "N1=off"),
+                  finished("B1"))
+
+    assert "switch N1, open" in closing.waits(view)
+    assert stage_lines(view)["B1"].endswith("landed, still off: N1")
+
+
 def test_a_turn_off_step_holds_the_close_again():
     view = folded(recorded("N1", key=KEY), marked("N1"), ruled("R1", "N1=off"))
 

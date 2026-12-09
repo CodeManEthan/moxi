@@ -8,13 +8,14 @@ who owes it (`needs`: `lead` when an agent can do it, `operator` when only the o
 can); and the stage it lands with, or none.
 
 **Where a record comes from.** `record(...)` appends one `switch.recorded` event, at
-any time while the round is open. It refuses a second open switch with a key an open
-switch already names, and names that one. `restate(...)` appends one `switch.changed`
+any time while the round is open. It refuses a second switch with a key an open switch
+already names, and names that one. `restate(...)` appends one `switch.changed`
 event: a stage attached later, or `how` or `needs` said again. A build report's
 `[[switch]]` rows are read from its verdict's event, as waiting items are: a row whose
 id is a switch's restates it and attaches its stage when it had none; a row with a new
-id whose key an open switch names restates that switch; any other new id is a new
-switch of the report's stage. A row with `needs = "none"` restates a switch as not a
+id whose key an open switch names, as the log stands at the report's line, restates
+that switch, by the same test `record` refuses a second one with; any other new id is a
+new switch of the report's stage. A row with `needs = "none"` restates a switch as not a
 switch, with `what` saying why.
 
 **The operator's answer.** A ruling `N<n>=on` or `N<n>=off` answers a switch, at any
@@ -28,8 +29,10 @@ the plan), `done` (a mark found it on, and no `off` stands), `off` (the operator
 stands and it is not on), or `open`. An open switch's step turns it on, or, when an
 `off` came after it was turned on, turns it off again under the same id. An `off` for a
 key that is an install question stays open until the core reads it answered `off`, so
-no install asks it again; a switch is known as one once a verb read the core so
-(`install`).
+no install asks it again. Whether a key is one is known once a verb read the core and
+found it declared (`install`); until then an `off` for a keyed switch stays open as an
+install question would, and its mark reads the core. Only an `off` for a keyless switch,
+or for a key a read found is no install question, closes it at once.
 
 **Due.** A switch with a stage is due once that stage is finished. One with no stage is
 due once the round has at least one finished stage and no stage of its plan unfinished.
@@ -108,8 +111,9 @@ class Switch:
     for a keyless one), `what` it is in words, `how` it is turned on, who it `needs`,
     its `stage` (None for none), who recorded it (`by`), when (`at`), the line that
     recorded it (`raised`) and the report whose row did (`report`). `install` says a
-    verb read its key as an install question. `answer` is the operator's answer that
-    stands (`on` or `off`), with the ruling's id or `install` (`answered_by`) and its
+    verb read its key as an install question (True), read it declared and none
+    (False), or found it declared in no read yet (None). `answer` is the operator's
+    answer that stands (`on` or `off`), with the ruling's id or `install` (`answered_by`) and its
     line (`answered_n`). `turned` is which way the newest mark found it, with that
     mark's fields (`mark`). `left` says its stage left the plan."""
 
@@ -123,7 +127,7 @@ class Switch:
     at: str | None
     raised: int
     report: str | None = None
-    install: bool = False
+    install: bool | None = None
     answer: str | None = None
     answered_by: str | None = None
     answered_n: int | None = None
@@ -148,8 +152,10 @@ class Switch:
             return LEFT
         if self.answer == OFF:
             # An `off` answered at the install is the core's record already; one
-            # ruled for an install question is written there before it closes.
-            if self.turned == ON or (self.turned is None and self.install
+            # ruled for a key that is, or may be, an install question is written
+            # there before it closes.
+            if self.turned == ON or (self.turned is None and self.key is not None
+                                     and self.install is not False
                                      and self.answered_by != "install"):
                 return OPEN
             return RULED_OFF
@@ -191,6 +197,31 @@ def _said(value) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
 
 
+def _install(*, was: bool | None, read) -> bool | None:
+    """What is known of a key as an install question once a read said `read`: a read
+    that found it one is kept, and one that found it declared and none is kept over no
+    read."""
+    if was is True or read is True:
+        return True
+    return False if was is False or read is False else None
+
+
+def _install_read(reading: Reading | None) -> dict:
+    """The `install` field an event carries for `reading`: True for an install
+    question, False for a key declared and none, nothing for a read that found no
+    key."""
+    if reading is None or not reading.declared:
+        return {}
+    return {"install": reading.is_question}
+
+
+def _open_for_key(switches, key: str | None) -> Switch | None:
+    """The open switch among `switches` that names `key`, or None: the one switch a key
+    may have open, which both `record` and a report's row go by."""
+    return next((one for one in switches
+                 if key is not None and one.key == key and one.is_open), None)
+
+
 def _restated(was: Switch, row: Mapping, stage: str | None) -> Switch:
     """`was` as a report's row says it again: its `how`, `what` and `needs` where the
     row gives them, and the report's stage where it had none."""
@@ -206,33 +237,57 @@ def of_round(state: states.State) -> tuple[Switch, ...]:
     the reports' rows, the answers and the marks leave each."""
     found: dict[str, Switch] = {}
     answers: list[tuple[int, str, str, str]] = []
+    lines = {event.get("id"): event.get("n", 0) for event in state.history
+             if event.get("type") == "ruling.recorded"}
+    ruled = sorted(
+        (lines.get(ruling.id, 0), matched.group(1), matched.group(2), str(ruling.id))
+        for ruling in corrections.live(state.rulings)
+        for matched in (ITEM.fullmatch(ruling.rules or ""),)
+        if matched is not None and matched.group(2) in ANSWERS)
+    out = questions.left_stages(state)
+    applied = 0
+
+    def answered(at: int, switch_id: str, chose: str, by: str) -> None:
+        if switch_id in found:
+            found[switch_id] = replace(found[switch_id], answer=chose, answered_by=by,
+                                       answered_n=at)
+
+    def shown(one: Switch) -> Switch:
+        return replace(one, left=one.stage is not None and one.stage in out)
+
     for event in states.with_rereads(state):
         kind = event.get("type")
+        # The rulings given before this line answer their switches first, so a row
+        # reads the switches as the log stands at its line.
+        while applied < len(ruled) and ruled[applied][0] < event.get("n", 0):
+            answered(*ruled[applied])
+            applied += 1
         if kind == RECORDED and isinstance(event.get("id"), str):
             found.setdefault(event["id"], Switch(
                 id=event["id"], key=_said(event.get("key")),
                 what=_said(event.get("what")), how=_said(event.get("how")),
                 needs=str(event.get("needs") or LEAD), stage=_said(event.get("stage")),
                 by=event.get("actor"), at=event.get("at"), raised=event.get("n", 0),
-                install=bool(event.get("install"))))
+                install=_install(was=None, read=event.get("install"))))
         elif kind == CHANGED and event.get("id") in found:
             was = found[event["id"]]
             found[event["id"]] = replace(
                 was, stage=_said(event.get("stage")) or was.stage,
                 how=_said(event.get("how")) or was.how,
                 needs=event.get("needs") if event.get("needs") in NEEDS else was.needs,
-                install=was.install or bool(event.get("install")))
+                install=_install(was=was.install, read=event.get("install")))
         elif kind == MARKED and event.get("id") in found:
             was = found[event["id"]]
             if event.get("turn") in ANSWERS:
                 found[event["id"]] = replace(
                     was, turned=event["turn"], mark={**event},
-                    install=was.install or bool(event.get("install")))
+                    install=_install(was=was.install, read=event.get("install")))
         elif kind == ANSWERED and event.get("id") in found:
             if event.get("chose") in ANSWERS:
                 answers.append((event.get("n", 0), event["id"], event["chose"],
                                 "install"))
                 found[event["id"]] = replace(found[event["id"]], install=True)
+                answered(event.get("n", 0), event["id"], event["chose"], "install")
         elif kind == "verdict.recorded":
             stage = _said(event.get("stage"))
             for row in _rows(event):
@@ -240,8 +295,7 @@ def of_round(state: states.State) -> tuple[Switch, ...]:
                 if row["id"] in found:
                     found[row["id"]] = _restated(found[row["id"]], row, stage)
                     continue
-                same = next((one for one in found.values() if key is not None
-                             and one.key == key and one.is_open), None)
+                same = _open_for_key(map(shown, found.values()), key)
                 if same is not None:
                     found[same.id] = _restated(same, row, stage)
                     continue
@@ -251,20 +305,11 @@ def of_round(state: states.State) -> tuple[Switch, ...]:
                     needs=row.get("needs") if row.get("needs") in (*NEEDS, NONE)
                     else LEAD, stage=stage, by=event.get("by"), at=event.get("at"),
                     raised=event.get("n", 0), report=event.get("report"))
-    lines = {event.get("id"): event.get("n", 0) for event in state.history
-             if event.get("type") == "ruling.recorded"}
-    for ruling in corrections.live(state.rulings):
-        matched = ITEM.fullmatch(ruling.rules or "")
-        if matched is not None and matched.group(2) in ANSWERS:
-            answers.append((lines.get(ruling.id, 0), matched.group(1),
-                            matched.group(2), str(ruling.id)))
-    for n, switch_id, chose, answered_by in sorted(answers):
-        if switch_id in found:
-            found[switch_id] = replace(found[switch_id], answer=chose,
-                                       answered_by=answered_by, answered_n=n)
-    out = questions.left_stages(state)
-    return tuple(replace(one, left=one.stage is not None and one.stage in out)
-                 for one in found.values())
+    # The newest answer that stands is each switch's, one given before its switch
+    # was on record included.
+    for at, switch_id, chose, answered_by in sorted([*answers, *ruled]):
+        answered(at, switch_id, chose, answered_by)
+    return tuple(shown(one) for one in found.values())
 
 
 def find(state: states.State, switch_id: str) -> Switch | None:
@@ -564,8 +609,7 @@ def record(target: str, *, how: str, needs: str, by: str, key: str | None = None
              f"{'--key ' + key if key else '--what TEXT'} --how TEXT --needs {needs}")
 
     def one_per_key(view):
-        same = next((one for one in open_of(view.state)
-                     if key is not None and one.key == key), None)
+        same = _open_for_key(of_round(view.state), key)
         if same is None:
             return None
         return Unmet(f"{same.id} is an open switch of {name} for {key} already",
@@ -576,9 +620,7 @@ def record(target: str, *, how: str, needs: str, by: str, key: str | None = None
         for field, value in (("key", key), ("what", what), ("stage", stage)):
             if value is not None:
                 fields[field] = value
-        if reading is not None and reading.is_question:
-            fields["install"] = True
-        return write.Entry(RECORDED, fields)
+        return write.Entry(RECORDED, {**fields, **_install_read(reading)})
 
     try:
         written = write.record(
@@ -637,9 +679,7 @@ def restate(target: str, switch_id: str, *, by: str, how: str | None = None,
         for field, value in (("stage", stage), ("how", how), ("needs", needs)):
             if value is not None:
                 fields[field] = value
-        if reading[0] is not None and reading[0].is_question:
-            fields["install"] = True
-        return write.Entry(CHANGED, fields)
+        return write.Entry(CHANGED, {**fields, **_install_read(reading[0])})
 
     try:
         written = write.record(
@@ -658,7 +698,9 @@ def marked_entry(one: Switch, reading: Reading | None, *, record: str | None,
                  host: str, name: str) -> write.Entry | Unmet | None:
     """What marking `one`'s step done writes, given what the core read of its key on
     `host` (`reading`, None for a keyless switch) and the pointer `record`: the event,
-    what is unmet, or None when the switch is closed already and nothing is written."""
+    what is unmet, or None when the switch is closed already and nothing is written.
+    The `off` of a key that may be an install question is its step: a read that finds
+    the question unanswered is refused with the `moxi config answer` that writes it."""
     again = f"moxi rounds mark {name} {one.id} --done --record PTR"
     if one.state in (DONE, RULED_OFF):
         return None

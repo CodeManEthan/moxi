@@ -158,6 +158,55 @@ def test_an_off_for_an_install_question_stays_open_until_a_mark_reads_it_answere
     assert one(view).state == "off"
 
 
+def test_an_off_for_a_key_no_read_found_declared_stays_open_as_an_install_question():
+    view = folded(recorded(key="rounds:notices.timer", stage="B1"),
+                  ruled("C1", "N1=off"), finished("B1"))
+
+    assert (one(view).install, one(view).state, one(view).step) == (None, "open", "off")
+    assert switches.open_of(view) == (one(view),)
+
+
+def test_an_off_for_a_key_a_read_found_no_install_question_closes_it_at_once():
+    view = folded(recorded(key="rounds:x.limit", install=False), ruled("C1", "N1=off"))
+    assert (one(view).install, one(view).state) == (False, "off")
+
+    found_later = folded(recorded(key="rounds:x.limit"), ruled("C1", "N1=off"),
+                         {"type": switches.CHANGED, "id": "N1", "install": False})
+    assert one(found_later).state == "off"
+    once_one = folded(recorded(key="rounds:x.limit", install=True),
+                      {"type": switches.CHANGED, "id": "N1", "install": False})
+    assert one(once_one).install is True
+
+
+def test_a_row_with_the_key_of_a_switch_ruled_off_is_a_new_switch_as_the_verb_records():
+    view = folded(recorded(key="rounds:x.limit", install=False, stage="B1"),
+                  ruled("C1", "N1=off"),
+                  verdict("B2", {"id": "N2", "key": "rounds:x.limit", "how": "again",
+                                 "needs": "lead"}))
+
+    assert [(found.id, found.stage, found.state) for found in switches.of_round(view)] == [
+        ("N1", "B1", "off"), ("N2", "B2", "open")]
+
+
+def test_a_row_restates_a_switch_whose_off_came_after_it_as_the_log_stood_then():
+    view = folded(recorded(key="rounds:x.limit", install=False),
+                  verdict("B1", {"id": "N2", "key": "rounds:x.limit", "how": "again",
+                                 "needs": "lead"}),
+                  ruled("C1", "N1=off"))
+
+    assert [(found.id, found.stage, found.state) for found in switches.of_round(view)] == [
+        ("N1", "B1", "off")]
+
+
+def test_a_row_reads_a_switch_ruled_off_for_a_key_that_may_be_a_question_as_open():
+    view = folded(recorded(key="rounds:notices.timer"), ruled("C1", "N1=off"),
+                  verdict("B2", {"id": "N2", "key": "rounds:notices.timer",
+                                 "how": "again", "needs": "lead"}))
+
+    assert [(found.id, found.stage, found.state) for found in switches.of_round(view)] == [
+        ("N1", "B2", "open")]
+
+
 def test_a_ruling_taken_back_leaves_no_answer_and_a_later_one_replaces_it():
     taken = folded(recorded(), ruled("C1", "N1=on"),
                    {"type": "ruling.recorded", "id": "C2", "record": PTR,
@@ -348,6 +397,32 @@ def test_an_off_answered_at_the_install_after_an_on_ruling_is_recorded_as_his_an
     made = entry(view, off)
     assert (made.type, made.fields) == (switches.ANSWERED, {
         "id": "N1", "chose": "off", "value": False, "host": "box"})
+
+
+def test_the_off_of_a_key_read_as_an_unanswered_install_question_is_written_first():
+    view = folded(recorded(key="rounds:notices.timer"), ruled("C1", "N1=off"))
+    unanswered = Reading(declared=True, value=False, default=False,
+                         install={"answered": False})
+    answered = Reading(declared=True, value=False, default=False,
+                       install={"answered": True})
+
+    refused = entry(view, unanswered, record=PTR)
+    assert isinstance(refused, Unmet)
+    assert refused.fix == "moxi config answer rounds notices.timer off"
+    made = entry(view, answered)
+    assert (made.type, made.fields) == (switches.MARKED, {
+        "id": "N1", "state": "done", "turn": "off", "install": True, "value": False,
+        "host": "box", "read": True})
+    assert one(folded(recorded(key="rounds:notices.timer"), ruled("C1", "N1=off"),
+                      marked(turn="off", install=True))).state == "off"
+
+
+def test_the_off_of_a_key_read_as_no_install_question_is_marked_at_its_default():
+    view = folded(recorded(key="rounds:x.limit"), ruled("C1", "N1=off"))
+
+    made = entry(view, Reading(declared=True, value=0, default=0))
+    assert (made.type, made.fields["turn"], made.fields["read"]) == (
+        switches.MARKED, "off", True)
 
 
 def test_a_turn_off_step_is_marked_once_the_key_reads_its_default_again():

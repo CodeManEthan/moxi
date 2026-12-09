@@ -1018,7 +1018,10 @@ not a switch, with `what` saying why.
 
 The operator answers a switch with `rule ROUND N1=on|off --record PTR`, at any time,
 before the build or after it lands. `on` approves turning it on; `off` keeps it off and
-closes it. An answer given at the keyboard install, which the core reads as answered
+closes it, except for a key that is an install question, or may be one because no read
+of the core has found it declared yet: its step stays open until the core reads it
+answered `off`, and its mark refuses until then, naming the `moxi config answer MODULE
+KEY off` that writes it, so no later install asks it again. An answer given at the keyboard install, which the core reads as answered
 `off` where the ruling said `on`, is the later word, and a mark records it so. A key
 that is an install question counts as answered once the core reads it answered.
 

@@ -249,7 +249,8 @@ def test_mark_done_of_a_waiting_item_is_not_taken_for_a_switch(round_dir, capsys
 
 # -- the operator's answer ---------------------------------------------------------------
 
-def test_rule_answers_a_switch_and_the_switch_reads_it(round_dir, capsys):
+def test_rule_answers_a_switch_and_the_switch_reads_it(round_dir, capsys, core):
+    core.reading = reads(value=False)
     record()
     capsys.readouterr()
 
