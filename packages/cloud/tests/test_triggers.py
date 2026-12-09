@@ -16,11 +16,11 @@ LOADOUT = "acme/loadout"
 MEMORY = "acme/api-memory"
 
 
-def body(brief=None, urls=None, environment=ENV, **top):
+def body(brief=None, urls=None, env=ENV, **top):
     """A trigger body: the brief as one event, the sources, the environment."""
     ccr = {}
-    if environment is not None:
-        ccr["environment_id"] = environment
+    if env is not None:
+        ccr["environment_id"] = env
     if brief is not None:
         ccr["events"] = [{"data": {"uuid": "u-1", "session_id": "", "type": "user",
                                    "parent_tool_use_id": None,
@@ -68,7 +68,7 @@ def facts(stages=None, *, round_on=True, setup_on=True, **more):
 
 # -- the body, the brief and the declaration -----------------------------------------
 
-def test_the_body_reader_reads_brief_sources_and_environment():
+def test_the_body_reader_reads_brief_sources_and_env():
     read = triggers.read_body(body("do it", [gh("acme/api"), gh(LOADOUT)]))
     assert (read.brief, read.urls, read.environment) == (
         "do it", (gh("acme/api"), gh(LOADOUT)), ENV)
@@ -135,8 +135,8 @@ def test_an_unknown_body_key_is_refused():
 
 
 @pytest.mark.parametrize("sent, sets", [
-    (body("Not a build: a report", None, environment=None), "brief without its sources"),
-    (body(None, [gh("acme/api")], environment=None), "session without its brief"),
+    (body("Not a build: a report", None, env=None), "brief without its sources"),
+    (body(None, [gh("acme/api")], env=None), "session without its brief"),
     ({"job_config": {"ccr": {"session_context": {"model": "m"}}}},
      "session without its brief"),
 ])
@@ -278,13 +278,13 @@ def test_a_start_is_judged_on_the_round_half_alone():
 
 # -- the setup half ------------------------------------------------------------------
 
-def test_the_setup_half_refuses_an_unnamed_environment_and_names_the_one_to_use():
+def test_the_setup_half_refuses_an_unnamed_env_and_names_the_one_to_use():
     found = triggers.judge_call("create", body("Not a build: x", [gh(LOADOUT)],
-                                               environment="env_other"), facts())
+                                               env="env_other"), facts())
     assert found.refused
     assert "environment is env_other" in found.text() and ENV in found.text()
     unset = triggers.judge_call("create", body("Not a build: x", [gh(LOADOUT)],
-                                               environment=None), facts())
+                                               env=None), facts())
     assert unset.refused and "is not set" in unset.text()
 
 
@@ -295,22 +295,22 @@ def test_the_setup_half_refuses_sources_without_the_loadout_repo_naming_the_entr
     assert '{"git_repository": {"url": "https://github.com/acme/loadout"}}' in found.text()
 
 
-def test_the_setup_half_judges_an_environment_only_update_on_its_environment():
-    good = body(None, None, environment=ENV)
+def test_the_setup_half_judges_an_env_only_update_on_its_env():
+    good = body(None, None, env=ENV)
     assert triggers.judge_call("update", good, facts()).kind == triggers.PASSED
-    bad = body(None, None, environment="env_x")
+    bad = body(None, None, env="env_x")
     assert triggers.judge_call("update", bad, facts()).refused
     assert triggers.judge_call("run", bad, facts()).refused
 
 
 def test_each_setup_check_is_off_while_its_setting_is_empty():
     off = facts(environments=(), loadout_repos=())
-    sent = body("Not a build: x", [gh("acme/api")], environment="env_any")
+    sent = body("Not a build: x", [gh("acme/api")], env="env_any")
     assert not triggers.judge_call("create", sent, off).refused
 
 
 def test_the_setup_half_off_lets_a_trigger_without_loadout_pass():
-    sent = body("Not a build: x", [gh("acme/api")], environment="env_any")
+    sent = body("Not a build: x", [gh("acme/api")], env="env_any")
     assert not triggers.judge_call("create", sent, facts(setup_on=False)).refused
 
 

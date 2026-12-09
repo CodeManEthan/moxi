@@ -129,7 +129,7 @@ def judge_shell(command: str, cwd: str | None, *, session: str | None = None,
     if not found.round_on:
         return None
     mark_round_on(env)
-    repos = folder_repos(cwd)
+    repos = cwd_repos(cwd)
     for start in starts:
         if start.unreadable:
             verdict = triggers.Verdict(triggers.REFUSED, (start.unreadable,))
@@ -217,7 +217,7 @@ def _is_claude(word: str) -> bool:
     return name == CLAUDE
 
 
-def folder_repos(cwd: str | None) -> tuple[str, ...]:
+def cwd_repos(cwd: str | None) -> tuple[str, ...]:
     """The repo of the git work tree `cwd` is in, as its `origin` names it (`owner/name`,
     else the URL), or none."""
     from . import git
@@ -248,9 +248,9 @@ def _append(name: str, line: dict, env: Mapping[str, str] | None) -> None:
     from moxi import files
 
     try:
-        folder = state_dir(env)
-        files.private_dir(folder)
-        files.append_record(folder / name, line)
+        records_dir = state_dir(env)
+        files.private_dir(records_dir)
+        files.append_record(records_dir / name, line)
     except (OSError, ValueError) as exc:
         log.warning("cloud.triggers could not write %s: %s", name, exc)
 
@@ -299,6 +299,6 @@ def round_on_since(env: Mapping[str, str] | None = None) -> str | None:
 
 __all__ = ["ADMITTED", "CLAUDE", "CLOUD_FLAG", "DIR", "REFUSALS", "ROUND_ON",
            "ROUNDS_INTERFACE", "SCRIPT_DEPTH", "Start", "VIA_SHELL", "VIA_START",
-           "VIA_TRIGGER", "facts", "folder_repos", "judge_shell", "judge_start",
+           "VIA_TRIGGER", "cwd_repos", "facts", "judge_shell", "judge_start",
            "judge_trigger", "mark_round_on", "record", "round_on_since", "shell_starts",
            "stage_reader", "state_dir", "turns_api"]

@@ -46,9 +46,9 @@ def trigger(action, body=None, **more):
     return call("RemoteTrigger", found)
 
 
-def body(brief, urls, environment=ENV):
+def body(brief, urls, env=ENV):
     return {"name": "a task", "run_once_at": "2026-12-08T22:00:00Z", "job_config": {
-        "ccr": {"environment_id": environment,
+        "ccr": {"environment_id": env,
                 "events": [{"data": {"message": {"content": brief, "role": "user"}}}],
                 "session_context": {"sources": [{"git_repository": {"url": url}}
                                                 for url in urls]}}}}
@@ -281,7 +281,7 @@ def repo_dir(tmp_path):
     return str(root)
 
 
-def test_a_shell_start_is_judged_against_the_folder_s_repo(stage, repo_dir):
+def test_a_shell_start_is_judged_against_the_cwd_s_repo(stage, repo_dir):
     switches()
     refused = guards.judge(call("Bash", {"command": "claude --cloud 'Fix it'"},
                                 cwd=repo_dir))
