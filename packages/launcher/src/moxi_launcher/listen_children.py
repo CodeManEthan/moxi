@@ -9,8 +9,9 @@ Each runs in the session's turns endpoint, for a launch this endpoint holds
 - `prompt`, in a parent: each child on for the launch (its row's `children`) with
   `trigger = "prompt-submit"` whose `trigger_prompts` admits the prompt fires. The row
   mints the firing's invocation id, starts the detached firing process
-  (`firing.start`), and answers turns a `Fired` for it, which registers the invocation
-  with this endpoint and holds the prompt as the child's `hold` says. `own` admits the
+  (`firing.start`), notes the firing (`firing.note_fired`, for the status line), and
+  answers turns a `Fired` for it, which registers the invocation with this endpoint and
+  holds the prompt as the child's `hold` says. `own` admits the
   person's own prompts; `own-and-deliveries` those and turns deliveries, less one whose
   every sender is a granted sender of one of this launch's children, so a child's report
   never fires a child. What only the running session can tell (the session has no comms
@@ -241,6 +242,7 @@ def prompt(event):
             log.warning("child.not-fired session=%s child=%s: %s", event.session_id, name,
                         exc)
             continue
+        firing.note_fired(row.request_id, invocation, name, prompted=True)
         log.info("child.fired session=%s child=%s invocation=%s problem=%s",
                  event.session_id, name, invocation, problem)
         hold = str(child.get("hold") or "none")
