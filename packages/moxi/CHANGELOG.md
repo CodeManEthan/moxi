@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- New `moxi.source`: an environment installed from a source tree records which trees and
+  commits it came from in `moxi-source.json` in its root, written by `python -m
+  moxi.source write --root PATH [--repo PATH] [--branch NAME] [--paths P ...] [--update
+  TEXT] [--state updating|done|failed]` run with the environment's own Python (a temp
+  file renamed into place). `read()` reads it (None with no file, `SourceError` naming
+  the file and the fault otherwise); `carries(repo, commit)` says whether a finished
+  record's source of `repo` holds `commit`; `behind()` gives, per source, the commits on
+  its branch since its commit that touch its paths and the oldest one's time. Git runs
+  from an argv list with a 10 s timeout.
+- `moxi doctor` has an `install source` row on module `moxi`, after the setup versions
+  row, when the environment holds a source record: `ok` when level with its branch; a
+  warning when behind it (the record's update line as the fix), built from uncommitted
+  changes, unreadable by git, or updating now; a failure for a record that can't be read
+  or an update that didn't finish (failed, or running for 10 minutes or more).
+- `moxi version` adds `source <branch> <commit> (level)` or `(behind by N)` for each
+  source of the record.
 - `moxi.proc.run(..., terminal=True)` runs a command on a private 120x40 pseudo-terminal
   (a ConPTY pseudo-console on Windows) and returns a `TerminalRun`: exit code, plain-text
   output and how it ended (by itself, a `watch` callback, or the deadline). New with it:
